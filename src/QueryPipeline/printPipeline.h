@@ -29,17 +29,12 @@ void printPipeline(const Processors & processors, const Statuses & statuses, Wri
 
     auto statuses_iter = statuses.begin();
 
-    /// Nodes
+    /// Nodes // TODO quoting and escaping
     for (const auto & processor : processors)
     {
         const auto & description = processor->getDescription();
-        out << "    n" << get_proc_id(*processor) << "[label=\"";
-        writeGraphvizEscapedString(processor->getUniqID(), out);
-        if (!description.empty())
-        {
-            out << ':';
-            writeGraphvizEscapedString(description, out);
-        }
+        out << "    n" << get_proc_id(*processor) << "[label=\"" << processor->getUniqID();
+        out << (description.empty() ? "" : ":") << description;
 
         if (statuses_iter != statuses.end())
         {

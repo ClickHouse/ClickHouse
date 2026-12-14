@@ -7,7 +7,6 @@
 
 #include <Common/Logger.h>
 #include <Common/RemoteHostFilter.h>
-#include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -21,7 +20,6 @@
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/IStorage.h>
 #include <Storages/NamedCollectionsHelpers.h>
-#include <Storages/ObjectStorage/S3/S3SecretArguments.h>
 #include <TableFunctions/TableFunctionFactory.h>
 
 #include <boost/algorithm/string.hpp>
@@ -37,7 +35,7 @@ namespace Setting
     extern const SettingsUInt64 max_parser_depth;
 }
 
-[[clang::no_destroy]] static const std::unordered_set<std::string_view> optional_configuration_keys = {
+static const std::unordered_set<std::string_view> optional_configuration_keys = {
     "url",
     "access_key_id",
     "secret_access_key",
@@ -114,9 +112,17 @@ StoragePtr DatabaseS3::getTableImpl(const String & name, ContextPtr context_) co
     else if (config.access_key_id.has_value() && config.secret_access_key.has_value())
     {
         function->arguments->children.push_back(make_intrusive<ASTLiteral>(config.access_key_id.value()));
-        function->arguments->children.push_back(make_intrusive<ASTLiteral>(String(*config.secret_access_key)));
+        function->arguments->children.push_back(make_intrusive<ASTLiteral>(config.secret_access_key.value()));
     }
-    /// With `use_environment_credentials`, the positional `s3(url)` form uses the environment credentials by default.
+    else if (config.use_environment_credentials)
+    {
+        /// Carry the opt-in as an explicit key-value arg; the positional `s3(url)` form would lose it. The
+        /// table function then applies the user-query credential restriction like any other query.
+        function->arguments->children.push_back(
+            makeASTFunction("equals",
+                make_intrusive<ASTIdentifier>("use_environment_credentials"),
+                make_intrusive<ASTLiteral>(static_cast<UInt64>(1))));
+    }
 
     auto table_function = TableFunctionFactory::instance().get(function, context_);
     if (!table_function)
@@ -174,11 +180,11 @@ ASTPtr DatabaseS3::getCreateDatabaseQueryImpl() const
     ParserCreateQuery parser;
 
     std::string creation_args;
-    creation_args += quoteString(config.url_prefix);
+    creation_args += fmt::format("'{}'", config.url_prefix);
     if (config.no_sign_request)
         creation_args += ", 'NOSIGN'";
     else if (config.access_key_id.has_value() && config.secret_access_key.has_value())
-        creation_args += fmt::format(", {}, {}", quoteString(config.access_key_id.value()), quoteString(config.secret_access_key.value()));
+        creation_args += fmt::format(", '{}', '{}'", config.access_key_id.value(), config.secret_access_key.value());
     else if (config.use_environment_credentials)
         creation_args += ", use_environment_credentials = 1";
 
@@ -214,13 +220,13 @@ DatabaseS3::Configuration DatabaseS3::parseArguments(ASTs engine_args, ContextPt
         result.use_environment_credentials = collection.getOrDefault<bool>("use_environment_credentials", false);
 
         auto key_id = collection.getOrDefault<String>("access_key_id", "");
-        auto secret_key = collection.getOrDefault<SecretString>("secret_access_key");
+        auto secret_key = collection.getOrDefault<String>("secret_access_key", "");
 
         if (!key_id.empty())
             result.access_key_id = key_id;
 
         if (!secret_key.empty())
-            result.secret_access_key = std::move(secret_key);
+            result.secret_access_key = secret_key;
 
         /// A URL-only collection is anonymous; record it as NOSIGN so `getTableImpl` does not flatten it to
         /// the positional `s3(url)` form, whose built-in `use_environment_credentials = 1` default would
@@ -293,7 +299,7 @@ DatabaseS3::Configuration DatabaseS3::parseArguments(ASTs engine_args, ContextPt
                 throw Exception::createRuntime(ErrorCodes::BAD_ARGUMENTS, error_message.c_str());
 
             result.access_key_id = key_id;
-            result.secret_access_key.emplace(secret_key);
+            result.secret_access_key = secret_key;
         }
     }
 
@@ -336,11 +342,10 @@ void registerDatabaseS3(DatabaseFactory & factory)
 
         return std::make_shared<DatabaseS3>(args.database_name, config, args.context);
     };
-    factory.registerDatabase("S3", create_fn, s3DatabaseSecretArguments(), {
+    factory.registerDatabase("S3", create_fn, {
         .supports_arguments = true,
         .is_external = true,
         .source_access_type = AccessTypeObjects::Source::S3,
-        .named_collection_argument = true,
     }, Documentation{
         .description = R"DOCS_MD(
 The `S3` database engine exposes objects in Amazon S3 and S3-compatible object storage as read-only tables. A table name is resolved as an object URL through the [`s3`](/reference/functions/table-functions/s3) table function.

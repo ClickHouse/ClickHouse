@@ -8,7 +8,6 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/registerFunctions.h>
 #include <Processors/Chunk.h>
-#include <Processors/QueryPlan/RuntimeFilterGeometry.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 #include <Processors/Transforms/BuildRuntimeFilterTransform.h>
 #include <base/defines.h>
@@ -18,7 +17,6 @@
 #include <fmt/format.h>
 
 #include <algorithm>
-#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -42,21 +40,6 @@ constexpr UInt64 BLOOM_FILTER_BYTES = 512 * 1024;
 constexpr UInt64 BLOOM_FILTER_HASH_FUNCTIONS = 3;
 constexpr Float64 DISABLE_BLOOM_FULLNESS_CHECK = 1.0;
 
-/// The sizing the filters are built with; the exact phase is byte-bounded by the bloom size, as for a
-/// filter that lives in one pipeline.
-RuntimeFilterGeometry makeGeometry(UInt64 exact_values_limit)
-{
-    return RuntimeFilterGeometry{
-        .exact_values_limit = exact_values_limit,
-        .exact_bytes_limit = BLOOM_FILTER_BYTES,
-        .bloom_filter_bytes = BLOOM_FILTER_BYTES,
-        .bloom_filter_hash_functions = BLOOM_FILTER_HASH_FUNCTIONS,
-        .pass_ratio_threshold_for_disabling = DISABLE_ADAPTIVE_SKIP_THRESHOLD,
-        .blocks_to_skip_before_reenabling = BLOCKS_TO_SKIP_BEFORE_REENABLING,
-        .max_ratio_of_set_bits_in_bloom_filter = DISABLE_BLOOM_FULLNESS_CHECK,
-    };
-}
-
 void ensureFunctionsRegistered()
 {
     static const bool registered = []
@@ -70,7 +53,6 @@ void ensureFunctionsRegistered()
 enum class HitRatio
 {
     Zero = 0,
-    One = 1,
     Half = 50,
     All = 100,
 };
@@ -114,7 +96,6 @@ UInt64 probeKey(size_t row, size_t key_count, HitRatio hit_ratio, ValuePattern p
     switch (hit_ratio)
     {
         case HitRatio::Zero: return absentKey(row, key_count, pattern);
-        case HitRatio::One: return row % 100 == 0 ? presentKey(row, key_count, pattern) : absentKey(row, key_count, pattern);
         case HitRatio::Half: return row % 2 == 0 ? presentKey(row, key_count, pattern) : absentKey(row, key_count, pattern);
         case HitRatio::All: return presentKey(row, key_count, pattern);
     }
@@ -197,7 +178,7 @@ ColumnPtr makeStringColumn(size_t rows, size_t key_count, HitRatio hit_ratio, Va
 
 ColumnPtr makeLowCardinalityStringColumn(size_t rows, size_t key_count, HitRatio hit_ratio, ValuePattern pattern)
 {
-    auto type = DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>());
+    auto type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
     auto column = type->createColumn();
     column->reserve(rows);
     for (size_t row = 0; row < rows; ++row)
@@ -232,27 +213,27 @@ ColumnPtr makeNullableUInt64Column(size_t rows, size_t key_count, HitRatio hit_r
 
 DataTypePtr uint64Type()
 {
-    return DB::make_intrusive<DataTypeUInt64>();
+    return std::make_shared<DataTypeUInt64>();
 }
 
 DataTypePtr uint32Type()
 {
-    return DB::make_intrusive<DataTypeUInt32>();
+    return std::make_shared<DataTypeUInt32>();
 }
 
 DataTypePtr nullableUInt64Type()
 {
-    return DB::make_intrusive<DataTypeNullable>(uint64Type());
+    return std::make_shared<DataTypeNullable>(uint64Type());
 }
 
 DataTypePtr stringType()
 {
-    return DB::make_intrusive<DataTypeString>();
+    return std::make_shared<DataTypeString>();
 }
 
 DataTypePtr lowCardinalityStringType()
 {
-    return DB::make_intrusive<DataTypeLowCardinality>(stringType());
+    return std::make_shared<DataTypeLowCardinality>(stringType());
 }
 
 UniqueRuntimeFilterPtr buildAdaptiveRuntimeFilter(
@@ -264,7 +245,10 @@ UniqueRuntimeFilterPtr buildAdaptiveRuntimeFilter(
         config,
         AdaptiveSetRuntimeFilter(
             type,
-            makeGeometry(ADAPTIVE_EXACT_VALUES_LIMIT),
+            BLOOM_FILTER_BYTES,
+            ADAPTIVE_EXACT_VALUES_LIMIT,
+            BLOOM_FILTER_HASH_FUNCTIONS,
+            DISABLE_BLOOM_FULLNESS_CHECK,
             /*distinct_keys_hint_=*/std::nullopt,
             /*distinct_keys_hint_matches_filter_key_=*/false));
     if (build_column)
@@ -617,7 +601,10 @@ static void BM_AdaptiveSetRuntimeFilterExactToApproximateTransitionUInt64(benchm
         {
             AdaptiveSetRuntimeFilter filter(
                 type,
-                makeGeometry(exact_rows),
+                BLOOM_FILTER_BYTES,
+                exact_rows,
+                BLOOM_FILTER_HASH_FUNCTIONS,
+                DISABLE_BLOOM_FULLNESS_CHECK,
                 /*distinct_keys_hint_=*/std::nullopt,
                 /*distinct_keys_hint_matches_filter_key_=*/false);
             filter.insert(exact_column);
@@ -674,12 +661,16 @@ static void BM_RuntimeFilterAdaptiveBuildTransformInsertOnlyUInt64(benchmark::St
                 /*filter_name_=*/"_runtime_filter_benchmark",
                 /*filter_key_=*/String{},
                 /*filters_to_merge_=*/0,
-                RuntimeFilterBuildOptions{
-                    .geometry = makeGeometry(ADAPTIVE_EXACT_VALUES_LIMIT),
-                    .polarity = RuntimeFilterPolarity::Contains,
-                    .track_key_range = false,
-                    .distinct_keys_hint = std::nullopt,
-                    .distinct_keys_hint_matches_filter_key = false},
+                ADAPTIVE_EXACT_VALUES_LIMIT,
+                BLOOM_FILTER_BYTES,
+                BLOOM_FILTER_HASH_FUNCTIONS,
+                DISABLE_ADAPTIVE_SKIP_THRESHOLD,
+                BLOCKS_TO_SKIP_BEFORE_REENABLING,
+                DISABLE_BLOOM_FULLNESS_CHECK,
+                /*allow_to_use_not_exact_filter_=*/true,
+                /*track_key_range_=*/false,
+                /*distinct_keys_hint_=*/std::nullopt,
+                /*distinct_keys_hint_matches_filter_key_=*/false,
                 /*query_context_=*/nullptr);
             state.ResumeTiming();
 
@@ -718,12 +709,16 @@ static void BM_RuntimeFilterAdaptiveBuildTransformInsertOnlyCastUInt32ToUInt64(b
                 /*filter_name_=*/"_runtime_filter_benchmark",
                 /*filter_key_=*/String{},
                 /*filters_to_merge_=*/0,
-                RuntimeFilterBuildOptions{
-                    .geometry = makeGeometry(ADAPTIVE_EXACT_VALUES_LIMIT),
-                    .polarity = RuntimeFilterPolarity::Contains,
-                    .track_key_range = false,
-                    .distinct_keys_hint = std::nullopt,
-                    .distinct_keys_hint_matches_filter_key = false},
+                ADAPTIVE_EXACT_VALUES_LIMIT,
+                BLOOM_FILTER_BYTES,
+                BLOOM_FILTER_HASH_FUNCTIONS,
+                DISABLE_ADAPTIVE_SKIP_THRESHOLD,
+                BLOCKS_TO_SKIP_BEFORE_REENABLING,
+                DISABLE_BLOOM_FULLNESS_CHECK,
+                /*allow_to_use_not_exact_filter_=*/true,
+                /*track_key_range_=*/false,
+                /*distinct_keys_hint_=*/std::nullopt,
+                /*distinct_keys_hint_matches_filter_key_=*/false,
                 /*query_context_=*/nullptr);
             state.ResumeTiming();
 
@@ -738,127 +733,6 @@ static void BM_RuntimeFilterAdaptiveBuildTransformInsertOnlyCastUInt32ToUInt64(b
 
     recordRows(state, rows);
 }
-
-namespace
-{
-
-enum class GridKeyType
-{
-    UInt64 = 0,
-    String = 1,
-    NullableUInt64 = 2,
-};
-
-constexpr size_t GRID_PROBE_ROWS = 65536;
-
-DataTypePtr gridType(GridKeyType key_type)
-{
-    switch (key_type)
-    {
-        case GridKeyType::UInt64: return uint64Type();
-        case GridKeyType::String: return stringType();
-        case GridKeyType::NullableUInt64: return nullableUInt64Type();
-    }
-    return uint64Type();
-}
-
-ColumnPtr makeGridColumn(GridKeyType key_type, size_t rows, size_t key_count, HitRatio hit_ratio, ValuePattern pattern)
-{
-    switch (key_type)
-    {
-        case GridKeyType::UInt64: return makeUInt64Column(rows, key_count, hit_ratio, pattern);
-        case GridKeyType::String: return makeStringColumn(rows, key_count, hit_ratio, pattern);
-        case GridKeyType::NullableUInt64: return makeNullableUInt64Column(rows, key_count, hit_ratio, pattern, /*null_percent=*/0);
-    }
-    return nullptr;
-}
-
-/// The build keys of a grid case, made once: the large ones take seconds to generate.
-const ColumnPtr & gridBuildColumn(GridKeyType key_type, size_t key_count)
-{
-    static std::map<std::pair<GridKeyType, size_t>, ColumnPtr> columns;
-    auto & column = columns[{key_type, key_count}];
-    if (!column)
-        column = makeGridColumn(key_type, key_count, key_count, HitRatio::All, ValuePattern::Sequential);
-    return column;
-}
-
-}
-
-/// The probe of a filter of `bytes` holding `key_count` keys, per probed row. `passed_ratio` is the share of probed rows
-/// that pass, so at 0% hits it is the false positive rate.
-static void BM_ApproximateSetRuntimeFilterGridFind(benchmark::State & state)
-{
-    const auto key_type = static_cast<GridKeyType>(state.range(0));
-    const auto key_count = static_cast<size_t>(state.range(1));
-    const auto bytes = static_cast<UInt64>(state.range(2));
-    const auto hit_ratio = static_cast<HitRatio>(state.range(3));
-    const auto type = gridType(key_type);
-
-    ApproximateSetRuntimeFilter filter(bytes, BLOOM_FILTER_HASH_FUNCTIONS);
-    filter.insert(gridBuildColumn(key_type, key_count));
-    auto probe_column = makeGridColumn(key_type, GRID_PROBE_ROWS, key_count, hit_ratio, ValuePattern::Mixed);
-
-    std::optional<size_t> rows_passed;
-    filter.find(makeArgument(probe_column, type), rows_passed);
-    state.counters["passed_ratio"] = static_cast<double>(rows_passed.value_or(GRID_PROBE_ROWS)) / static_cast<double>(GRID_PROBE_ROWS);
-
-    benchmarkFind(state, filter, type, probe_column);
-}
-
-/// The build of a filter of `bytes` from `key_count` keys, per inserted key.
-static void BM_ApproximateSetRuntimeFilterGridBuild(benchmark::State & state)
-{
-    const auto key_type = static_cast<GridKeyType>(state.range(0));
-    const auto key_count = static_cast<size_t>(state.range(1));
-    const auto bytes = static_cast<UInt64>(state.range(2));
-    const auto & build_column = gridBuildColumn(key_type, key_count);
-
-    for (auto _ [[maybe_unused]] : state)
-    {
-        state.PauseTiming();
-        std::optional<ApproximateSetRuntimeFilter> filter;
-        filter.emplace(bytes, BLOOM_FILTER_HASH_FUNCTIONS);
-        state.ResumeTiming();
-
-        filter->insert(build_column);
-        benchmark::DoNotOptimize(&*filter);
-
-        state.PauseTiming();
-        filter.reset();
-        state.ResumeTiming();
-    }
-
-    recordRows(state, key_count);
-}
-
-static void gridFindArguments(benchmark::internal::Benchmark * benchmark)
-{
-    for (const auto key_type : {GridKeyType::UInt64, GridKeyType::String})
-        for (const int64_t key_count : {512 * 1024, 1024 * 1024, 4 * 1024 * 1024, 16 * 1024 * 1024})
-            for (const int64_t bytes : {512 * 1024, 4 * 1024 * 1024})
-                for (const auto hit_ratio : {HitRatio::Zero, HitRatio::One, HitRatio::Half, HitRatio::All})
-                    benchmark->Args({static_cast<int64_t>(key_type), key_count, bytes, static_cast<int64_t>(hit_ratio)});
-    /// Reference only: production uses `ExactSetRuntimeFilter` for nullable join keys.
-    for (const int64_t bytes : {512 * 1024, 4 * 1024 * 1024})
-        benchmark->Args({static_cast<int64_t>(GridKeyType::NullableUInt64), 1024 * 1024, bytes, static_cast<int64_t>(HitRatio::One)});
-}
-
-static void gridBuildArguments(benchmark::internal::Benchmark * benchmark)
-{
-    for (const auto key_type : {GridKeyType::UInt64, GridKeyType::String})
-        for (const int64_t key_count : {512 * 1024, 1024 * 1024, 4 * 1024 * 1024, 16 * 1024 * 1024})
-            for (const int64_t bytes : {512 * 1024, 4 * 1024 * 1024})
-                benchmark->Args({static_cast<int64_t>(key_type), key_count, bytes});
-}
-
-BENCHMARK(BM_ApproximateSetRuntimeFilterGridFind)
-    ->ArgNames({"type", "keys", "bytes", "hit_percent"})
-    ->Apply(gridFindArguments);
-
-BENCHMARK(BM_ApproximateSetRuntimeFilterGridBuild)
-    ->ArgNames({"type", "keys", "bytes"})
-    ->Apply(gridBuildArguments);
 
 BENCHMARK(BM_ExactSetRuntimeFilterContainsFindUInt64)
     ->Args({/*key_count=*/0, /*rows=*/65536, /*hit_ratio=*/0})

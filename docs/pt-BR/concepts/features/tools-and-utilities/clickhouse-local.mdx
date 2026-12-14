@@ -6,17 +6,19 @@ title: 'clickhouse-local'
 doc_type: 'reference'
 ---
 
-## Quando usar clickhouse-local vs. ClickHouse {#when-to-use-clickhouse-local-vs-clickhouse}
+<div id="when-to-use-clickhouse-local-vs-clickhouse">
+  ## Quando usar clickhouse-local vs. ClickHouse
+</div>
 
 `clickhouse-local` é uma versão do ClickHouse fácil de usar, ideal para desenvolvedores que precisam processar rapidamente arquivos locais e remotos usando SQL, sem precisar instalar um servidor de banco de dados completo. Com o `clickhouse-local`, os desenvolvedores podem usar comandos SQL (com o [dialeto ClickHouse SQL](/pt-BR/reference/home)) diretamente na linha de comando, o que oferece uma maneira simples e eficiente de acessar os recursos do ClickHouse sem a necessidade de uma instalação completa. Um dos principais benefícios do `clickhouse-local` é que ele já vem incluído na instalação do [clickhouse-client](/pt-BR/concepts/features/tools-and-utilities/clickhouse-local). Isso significa que os desenvolvedores podem começar a usar o `clickhouse-local` rapidamente, sem passar por um processo de instalação complexo.
 
 Embora o `clickhouse-local` seja uma ótima ferramenta para desenvolvimento, testes e processamento de arquivos, ele não é adequado para atender usuários finais nem aplicações. Nesses cenários, recomenda-se usar o [ClickHouse](/pt-BR/get-started/setup/install) de código aberto. O ClickHouse é um poderoso banco de dados OLAP projetado para lidar com cargas de trabalho analíticas em grande escala. Ele oferece processamento rápido e eficiente de consultas complexas em grandes conjuntos de dados, o que o torna ideal para ambientes de produção em que alto desempenho é essencial. Além disso, o ClickHouse oferece uma ampla variedade de recursos, como replicação, sharding e alta disponibilidade, que são essenciais para escalar e lidar com grandes conjuntos de dados, além de atender aplicações. Se você precisa lidar com conjuntos de dados maiores ou atender usuários finais ou aplicações, recomendamos usar o ClickHouse de código aberto em vez do `clickhouse-local`.
 
-Embora o `clickhouse-local` possa [aceitar conexões de rede](#starting-listeners), ele concede a todo cliente conectado acesso irrestrito aos arquivos locais, a capacidade de executar comandos e privilégios administrativos; portanto, não deve ser usado em cenários multiusuário — consulte [Cenários multiusuário](#multi-user-scenarios).
-
 Leia a documentação abaixo, que mostra exemplos de casos de uso do `clickhouse-local`, como [consultar um arquivo local](#query_data_in_file) ou [ler um arquivo Parquet no S3](#query-data-in-a-parquet-file-in-aws-s3).
 
-## Baixe o clickhouse-local {#download-clickhouse-local}
+<div id="download-clickhouse-local">
+  ## Baixe o clickhouse-local
+</div>
 
 O `clickhouse-local` é executado usando o mesmo binário `clickhouse` que executa o servidor ClickHouse e o `clickhouse-client`. A forma mais fácil de baixar a versão mais recente é com o seguinte comando:
 
@@ -28,7 +30,9 @@ curl https://clickhouse.com/ | sh
   O binário que você acabou de baixar pode executar todos os tipos de ferramentas e utilitários do ClickHouse. Se você quiser executar o ClickHouse como um servidor de banco de dados, confira o [Quick Start](/pt-BR/get-started/setup/install).
 </Note>
 
-## Consultar dados em um arquivo usando SQL {#query_data_in_file}
+<div id="query_data_in_file">
+  ## Consultar dados em um arquivo usando SQL
+</div>
 
 Um uso comum do `clickhouse-local` é executar consultas ad hoc em arquivos, sem precisar inserir os dados em uma tabela. O `clickhouse-local` pode ler os dados de um arquivo em uma tabela temporária e executar seu SQL.
 
@@ -106,7 +110,9 @@ FROM file('reviews.tsv')"
 Monopoly Junior Board Game    5
 ```
 
-## Consultar dados em um arquivo Parquet no S3 da AWS {#query-data-in-a-parquet-file-in-aws-s3}
+<div id="query-data-in-a-parquet-file-in-aws-s3">
+  ## Consultar dados em um arquivo Parquet no S3 da AWS
+</div>
 
 Se você tiver um arquivo no S3, use `clickhouse-local` e a função de tabela `s3` para consultar o arquivo diretamente no S3 (sem inserir os dados em uma tabela do ClickHouse). Temos um arquivo chamado `house_0.parquet` em um bucket público que contém preços de imóveis vendidos no Reino Unido. Vamos ver quantas linhas ele tem:
 
@@ -181,7 +187,9 @@ NORTHWOOD    THREE RIVERS    184    731609    ███████████�
   Quando estiver pronto para inserir seus arquivos no ClickHouse, inicie o servidor ClickHouse e insira os resultados das funções de tabela `file` e `s3` em uma tabela `MergeTree`. Consulte o [Quick Start](/pt-BR/get-started/setup/install) para mais detalhes.
 </Tip>
 
-## Conversões entre formatos {#format-conversions}
+<div id="format-conversions">
+  ## Conversões entre formatos
+</div>
 
 Você pode usar `clickhouse-local` para converter dados entre diferentes formatos. Exemplo:
 
@@ -201,18 +209,11 @@ Como atalho, você pode escrevê-lo com o argumento `--copy`:
 $ clickhouse-local --copy < data.json > data.csv
 ```
 
-## Uso {#usage}
+<div id="usage">
+  ## Uso
+</div>
 
-Por padrão, o `clickhouse-local` tem acesso aos dados de um servidor ClickHouse no mesmo host e não depende da configuração do servidor. Ele também permite carregar a configuração do servidor usando o argumento `--config-file`. Os dados são armazenados em um diretório dedicado a dados de aplicações dentro do diretório home (`$XDG_DATA_HOME/clickhouse-local` ou `~/.local/share/clickhouse-local` no Linux, `~/Library/Application Support/clickhouse-local` no macOS), de modo que persistem entre execuções. Passe `--path` para usar outro local ou `--tmp` para trabalhar com um diretório temporário exclusivo, que é removido ao encerrar. Apenas uma instância pode trabalhar com o mesmo diretório por vez.
-
-Quando `--config-file` não é informado, o `clickhouse-local` procura um arquivo de configuração nos seguintes locais e usa o primeiro que existir:
-
-1. `./config.xml`, `./config.yaml`, `./config.yml`
-2. `./clickhouse-local.xml`, `./clickhouse-local.yaml`, `./clickhouse-local.yml`
-3. `$HOME/.clickhouse-local/config.xml`, `$HOME/.clickhouse-local/config.yaml`, `$HOME/.clickhouse-local/config.yml`
-4. `/etc/clickhouse-local/config.xml`, `/etc/clickhouse-local/config.yaml`, `/etc/clickhouse-local/config.yml`
-
-O arquivo de configuração pode ser escrito em XML ou YAML, no mesmo formato usado pelo servidor ClickHouse — consulte [&quot;Arquivos de configuração&quot;](/pt-BR/operations/configuration-files).
+Por padrão, o `clickhouse-local` tem acesso aos dados de um servidor ClickHouse no mesmo host e não depende da configuração do servidor. Ele também permite carregar a configuração do servidor usando o argumento `--config-file`. Para dados temporários, um diretório temporário exclusivo é criado por padrão.
 
 Uso básico (Linux):
 
@@ -252,54 +253,21 @@ Argumentos:
 * `--logger.console` — Registrar no console.
 * `--logger.log` — Nome do arquivo de log.
 * `--logger.level` — Nível de log.
-* `--ignore-error` — não interrompe o processamento se uma consulta falhar: o erro é informado em `stderr` e a próxima consulta é processada. Como os erros são ignorados, o processo termina com um código de sucesso mesmo que algumas consultas tenham falhado.
-* `-c`, `--config-file` — caminho para o arquivo de configuração no mesmo formato do servidor ClickHouse. Quando não é informado, o `clickhouse-local` procura por conta própria seu arquivo de configuração principal (veja [&quot;Arquivos de configuração&quot;](#configuration-files)); a configuração só fica vazia quando nenhum dos arquivos procurados existe.
-* `--path` — o diretório para os dados. Por padrão, é usado um diretório próprio para dados de aplicações dentro do diretório home (`$XDG_DATA_HOME/clickhouse-local` ou `~/.local/share/clickhouse-local` no Linux, `~/Library/Application Support/clickhouse-local` no macOS), e os dados são preservados entre execuções.
-* `--tmp` — usa um diretório temporário único para os dados, que é removido ao sair (este era o comportamento padrão em versões anteriores). Não tem efeito se `--path` for especificado.
+* `--ignore-error` — não interrompe o processamento se uma consulta falhar.
+* `-c`, `--config-file` — caminho para o arquivo de configuração no mesmo formato do servidor ClickHouse; por padrão, a configuração é vazia.
 * `--no-system-tables` — não anexar as tabelas do sistema.
 * `--help` — referência dos argumentos de `clickhouse-local`.
 * `-V`, `--version` — imprime informações da versão e sai.
 
 Além disso, há argumentos para cada variável de configuração do ClickHouse que são mais usados do que `--config-file`.
 
-### Arquivos de configuração {#configuration-files}
+<div id="commands">
+  ## Comandos
+</div>
 
-Quando você passa `--config-file`, o `clickhouse-local` usa esse caminho e encerra com um erro se o arquivo não existir.
-
-Quando você omite `--config-file`, o `clickhouse-local` usa o primeiro arquivo de configuração que encontrar, nesta ordem:
-
-1. `./config.xml`, `./config.yaml` ou `./config.yml`
-2. `./clickhouse-local.xml`, `./clickhouse-local.yaml` ou `./clickhouse-local.yml`
-3. `~/.clickhouse-local/config.xml`, `~/.clickhouse-local/config.yaml` ou `~/.clickhouse-local/config.yml`
-4. `/etc/clickhouse-local/config.xml`, `/etc/clickhouse-local/config.yaml` ou `/etc/clickhouse-local/config.yml`
-
-Assim como no `clickhouse-server`, os arquivos `.xml`, `.yaml`, `.yml` e `.conf` dos diretórios
-de mesclagem situados junto ao arquivo de configuração principal são mesclados a ele: `config.d` e `conf.d` para
-`config.xml`, `clickhouse-local.d` e `conf.d` para `clickhouse-local.yaml`, e assim por diante.
-
-Os diretórios de mesclagem do diretório atual são aplicados mesmo quando não há arquivo de configuração principal:
-`./config.d` e `./conf.d` são mesclados a uma configuração mínima embutida no binário. Isso
-torna um diretório self-describing — por exemplo, com
-
-```yaml title="config.d/datasets.yaml"
-storage_configuration:
-  disks:
-    datasets:
-      type: object_storage
-      object_storage_type: s3
-      metadata_type: plain_rewritable
-      endpoint: https://data.clickhouse.com/public-datasets/db/
-      no_sign_request: true
-      readonly: true
-      skip_access_check: true
-```
-
-todo `clickhouse-local` iniciado nesse diretório tem o disco `datasets`, e nenhum `config.xml`
-precisa ser criado para isso.
-
-## Comandos {#commands}
-
-### Comando LS {#ls-command}
+<div id="ls-command">
+  ### Comando LS
+</div>
 
 Lista todos os arquivos no diretório de trabalho atual aos quais o clickhouse-local tem acesso.
 
@@ -335,7 +303,9 @@ file2.json
 file3.xml
 ```
 
-### Comando CLEAR {#clear-command}
+<div id="clear-command">
+  ### Comando CLEAR
+</div>
 
 Limpa a tela do terminal (semelhante ao comando `clear` no Linux ou a Ctrl+L em muitos terminais). Esta é uma ação do lado do cliente: não é enviada ao mecanismo SQL.
 
@@ -351,7 +321,9 @@ Com `clickhouse-local` e `-q`:
 ./clickhouse-local -q clear
 ```
 
-## Exemplos {#examples}
+<div id="examples">
+  ## Exemplos
+</div>
 
 ```bash title="Query"
 $ echo -e "1,2\n3,4" | clickhouse-local --structure "a Int64, b Int64" \
@@ -409,7 +381,9 @@ Read 186 rows, 4.15 KiB in 0.035 sec., 5302 rows/sec., 118.34 KiB/sec.
 ...
 ```
 
-## Iniciando listeners TCP e HTTP {#starting-listeners}
+<div id="starting-listeners">
+  ## Iniciando listeners TCP e HTTP
+</div>
 
 O `clickhouse-local` pode ser transformado em um servidor leve que aceita conexões TCP (protocolo nativo) e HTTP. Isso é útil quando você quer permitir que outras ferramentas ou aplicações do ClickHouse acessem os bancos de dados e as tabelas de uma instância do `clickhouse-local` em execução. Observe que cada conexão de entrada recebe sua própria sessão: as tabelas temporárias e as configurações de sessão da sessão interativa do `clickhouse-local` não ficam visíveis para conexões externas.
 
@@ -436,32 +410,14 @@ O listener HTTP responde a solicitações de preflight CORS com os mesmos cabeç
 <Warning>
   **Segurança**
 
-  Por padrão, o `clickhouse-local` é executado com a configuração temporária de usuários, portanto qualquer listener que ele abra não terá autenticação. Vincule-o a um endereço de loopback (`127.0.0.1` ou `::1`), a menos que você tenha configurado explicitamente os usuários e o controle de acesso apontando a configuração `users_config` para um `users.xml` personalizado (por exemplo, via `--config-file`). Escutar em um endereço que não seja de loopback sem autenticação dá a qualquer pessoa que consiga acessar a porta escolhida acesso não apenas aos dados da instância local, mas também aos arquivos, além da capacidade de executar comandos com os privilégios do usuário do SO que executa o `clickhouse-local`. Consulte [Cenários multiusuário](#multi-user-scenarios).
+  Por padrão, o `clickhouse-local` é executado com a configuração temporária de usuários, portanto qualquer porta de escuta que ele abra não terá autenticação. Vincule-o a um endereço de loopback (`127.0.0.1` ou `::1`), a menos que você tenha configurado explicitamente os usuários e o controle de acesso apontando a configuração `users_config` para um `users.xml` personalizado (por exemplo, via `--config-file`). Escutar em um endereço que não seja de loopback sem autenticação expõe os dados da instância local a qualquer pessoa que consiga acessar a porta escolhida.
 
   Observe que um endereço de loopback ainda pode ser acessado do navegador: enquanto um listener HTTP estiver aberto, qualquer página web que você visitar poderá consultar a instância local e, graças aos cabeçalhos CORS padrão, ler os resultados.
 </Warning>
 
-### Cenários multiusuário {#multi-user-scenarios}
-
-<Note>
-  Os listeners do `clickhouse-local` são destinados a um único usuário: aquele que o iniciou, conectando-se com suas próprias ferramentas. Para cenários multiusuário, como várias pessoas ou aplicações com privilégios diferentes, ou qualquer cliente que você não deixaria fazer login na sua conta do SO, use o [`clickhouse-server`](/pt-BR/get-started/setup/install).
-</Note>
-
-O `clickhouse-local` é uma ferramenta para trabalhar com o ambiente local do usuário que o executa e, por isso, remove as restrições que o `clickhouse-server` impõe às consultas. Isso vale para o processo inteiro: toda conexão aceita por um listener recebe as mesmas capacidades da sessão do próprio `clickhouse-local`. Um cliente conectado pode:
-
-* **Ler e gravar qualquer arquivo.** O `clickhouse-server` restringe o acesso a arquivos ao diretório [`user_files_path`](/pt-BR/reference/settings/server-settings/settings/user#user_files_path). O `clickhouse-local` não tem esse diretório: uma consulta pode ler, listar, criar e sobrescrever qualquer arquivo acessível ao usuário do SO que executa o `clickhouse-local`. Isso funciona com as funções de tabela [`file`](/pt-BR/reference/functions/table-functions/file) e [`filesystem`](/pt-BR/reference/functions/table-functions/filesystem), a função [`file`](/pt-BR/reference/functions/regular-functions/files#file), o motor de tabela [`File`](/pt-BR/reference/engines/table-engines/special/file), os motores de banco de dados [`Filesystem`](/pt-BR/reference/engines/database-engines/filesystem) e [`SQLite`](/pt-BR/reference/engines/database-engines/sqlite) e também simplesmente usando um caminho como nome de tabela, como em `SELECT * FROM '/path/to/data.csv'`. Entre os arquivos acessíveis estão chaves privadas, credenciais de serviços de nuvem, arquivos de configuração do shell e as variáveis de ambiente do processo (`/proc/self/environ`).
-* **Executar comandos.** O `clickhouse-server` só aceita dicionários com as fontes de dados [`EXECUTABLE`](/pt-BR/reference/statements/create/dictionary/sources/executable-file) e [`EXECUTABLE_POOL`](/pt-BR/reference/statements/create/dictionary/sources/executable-pool) definidos nos arquivos de configuração escritos pelo administrador e se recusa a criá-los por meio de uma consulta. O `clickhouse-local` permite `CREATE DICTIONARY ... SOURCE(EXECUTABLE(COMMAND '...'))`, e o comando é executado pelo shell, de modo que uma consulta pode executar um programa arbitrário.
-* **Agir como administrador.** A menos que os usuários sejam configurados com `users_config`, o único usuário é `default`: ele não tem senha, pode se conectar de qualquer endereço e tem privilégios de administrador, incluindo o gerenciamento de acesso. Toda conexão pode ler, alterar e excluir todos os dados da instância, alterar qualquer configuração (não há restrições de configurações nem cotas), ver as consultas de outras sessões em `system.processes` e encerrá-las, fechar os listeners e encerrar o processo com `SYSTEM SHUTDOWN`. Ela também pode criar usuários, que são salvos no diretório de dados (quando ele é persistente) e continuam existindo após uma reinicialização.
-* **Conectar-se a qualquer host.** A restrição [`remote_url_allow_hosts`](/pt-BR/reference/settings/server-settings/settings/remote#remote_url_allow_hosts) não se aplica ao `clickhouse-local`, de modo que as funções de tabela e os motores para fontes externas, como `url`, `s3`, `remote`, `mysql` e `postgresql`, podem enviar requisições da sua máquina para qualquer endereço, incluindo serviços na interface de loopback e na rede interna.
-* **Usar as funções de introspecção.** As [funções de introspecção](/pt-BR/reference/functions/regular-functions/introspection) vêm habilitadas por padrão (consulte [`allow_introspection_functions`](/pt-BR/reference/settings/session-settings/allow#allow_introspection_functions)), de modo que um cliente pode resolver os stack traces do processo, como os de `system.stack_trace`, em nomes de símbolos e locais no código-fonte.
-
-Configurar usuários com senhas e privilégios limitados adiciona autenticação, mas não restabelece essas restrições. Um usuário com acesso a arquivos (`READ` e `WRITE` em `FILE`) obtém acesso ao sistema de arquivos inteiro, e não a um diretório dedicado, e, junto com a concessão `CREATE DICTIONARY`, a capacidade de executar comandos. A função `file` não verifica nenhuma concessão, portanto até um usuário sem qualquer concessão sobre arquivos pode ler qualquer arquivo.
-
-Além disso, os listeners não oferecem suporte a TLS: `SYSTEM START LISTEN` no `clickhouse-local` abre apenas listeners `TCP` e `HTTP` simples, de modo que senhas, consultas e dados trafegam pela rede sem criptografia.
-
-Tudo isso acontece com os privilégios do usuário do SO que executa o `clickhouse-local`, que normalmente é a sua conta pessoal, enquanto o `clickhouse-server` normalmente é executado em uma conta dedicada que não possui nada além dos próprios dados. Em uma máquina compartilhada por vários usuários do SO, um endereço de loopback fica acessível a todos eles: com a configuração padrão, sem autenticação, outro usuário da máquina que se conectar ao listener poderá ler seus arquivos e executar comandos com a sua conta.
-
-## Conteúdo relacionado {#related-content-1}
+<div id="related-content-1">
+  ## Conteúdo relacionado
+</div>
 
 * [Extraindo, convertendo e consultando dados em arquivos locais com o clickhouse-local](https://clickhouse.com/blog/extracting-converting-querying-local-files-with-sql-clickhouse-local)
 * [Carregando dados no ClickHouse - Parte 1](https://clickhouse.com/blog/getting-data-into-clickhouse-part-1)

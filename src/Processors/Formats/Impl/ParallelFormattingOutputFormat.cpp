@@ -138,8 +138,10 @@ namespace DB
     }
 
 
-    void ParallelFormattingOutputFormat::collectorThreadFunction()
+    void ParallelFormattingOutputFormat::collectorThreadFunction(const ThreadGroupPtr & thread_group)
     {
+        ThreadGroupSwitcher switcher(thread_group, ThreadName::PARALLEL_FORMATER_COLLECTOR);
+
         try
         {
             while (!emergency_stop)
@@ -201,8 +203,10 @@ namespace DB
         }
     }
 
-    void ParallelFormattingOutputFormat::formatterThreadFunction(size_t current_unit_number, size_t first_row_num)
+    void ParallelFormattingOutputFormat::formatterThreadFunction(size_t current_unit_number, size_t first_row_num, const ThreadGroupPtr & thread_group)
     {
+        ThreadGroupSwitcher switcher(thread_group, ThreadName::PARALLEL_FORMATER);
+
         try
         {
             auto & unit = processing_units[current_unit_number];
