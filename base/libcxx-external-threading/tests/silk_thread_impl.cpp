@@ -1,3 +1,5 @@
+#include <base/clickhouseGetEnv.h>
+
 #include <silk/fibers/event.h>
 #include <silk/fibers/fiber.h>
 #include <silk/util/init.h>
@@ -179,7 +181,7 @@ _LIBCPP_END_NAMESPACE_STD
 
 extern "C" int __wrap_main(int argc, char ** argv)
 {
-    const char * mode = std::getenv("LIBCXX_TEST_THREADS");
+    const char * mode = clickhouseGetEnv("LIBCXX_TEST_THREADS");
     if (!mode || (mode != std::string_view("fiber") && mode != std::string_view("mixed")))
     {
         std::println(stderr, "LIBCXX_TEST_THREADS must be fiber or mixed");
