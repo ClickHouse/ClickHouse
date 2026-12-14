@@ -10,6 +10,7 @@
 #include <Parsers/ParserSetQuery.h>
 
 #include <Common/SettingsChanges.h>
+#include <Common/MapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -152,9 +153,9 @@ bool ParserCreateWorkloadQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Exp
     return true;
 }
 
-std::map<String, Documentation> ParserCreateWorkloadQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserCreateWorkloadQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["CREATE WORKLOAD"] =
     {
@@ -177,7 +178,7 @@ CREATE [OR REPLACE] WORKLOAD [IF NOT EXISTS] name [ON CLUSTER cluster] [IN paren
 Workloads and resources have separate namespaces, so a workload and a resource can have the same name. A query runs in the workload named by its [`workload`](/reference/settings/session-settings/other#workload) setting, see [Workload markup](/concepts/features/configuration/server-config/workload-scheduling#workload-markup).
 
 <Note>
-Memory reservation scheduling is experimental: the `MEMORY RESERVATION` resource and the workload settings `max_memory`, `max_memory_ratio`, `max_memory_before_spill` and `max_memory_to_spill_ratio`. See [Memory reservations](/concepts/features/configuration/server-config/workload-scheduling#memory-reservations).
+Memory reservation scheduling is in beta: the `MEMORY RESERVATION` resource and the workload settings `max_memory`, `max_memory_ratio`, `max_memory_before_spill` and `max_memory_to_spill_ratio`. See [Memory reservations](/concepts/features/configuration/server-config/workload-scheduling#memory-reservations).
 </Note>
 
 ## Storage {#storage}
