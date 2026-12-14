@@ -29,8 +29,12 @@ void removeKeysThatAreFunctionsOfOtherKeys(
     const QueryTreeNodes & aggregation_keys = {},
     const QueryTreeNodePtrWithLocalHashIgnoreAliasesSet & keys_to_keep = {});
 
-/// The arguments of the functions `grouping` of `query_node`, which must be `GROUP BY` keys.
-QueryTreeNodePtrWithLocalHashIgnoreAliasesSet getGroupingFunctionArguments(const QueryNode & query_node);
+/// Whether `query` has `formatRow` or a named `tuple`. A remote server calculates them with other names of arguments
+/// (https://github.com/ClickHouse/ClickHouse/issues/130512), so such a query must not start to return other results.
+bool hasFunctionThatWritesArgumentNames(const QueryTreeNodePtr & query);
+
+/// The arguments of the functions `grouping` of `query`, which must be `GROUP BY` keys.
+QueryTreeNodePtrWithLocalHashIgnoreAliasesSet getGroupingFunctionArguments(const QueryTreeNodePtr & query);
 
 /// Returns a new key list with injective functions replaced by their non-constant arguments. An
 /// injective function gives the same grouping as its arguments, so the result does not change. When

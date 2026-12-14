@@ -17,9 +17,17 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
 #include <Functions/IFunction.h>
+#include <Interpreters/Context.h>
+#include <Core/Settings.h>
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool analyzer_compatibility_join_using_top_level_identifier;
+    extern const SettingsBool enable_named_columns_in_function_tuple;
+}
 
 namespace
 {
@@ -217,8 +225,16 @@ QueryTreeNodes unwrapInjectiveFunctionsInKeys(
     return new_keys;
 }
 
-QueryTreeNodePtrWithLocalHashIgnoreAliasesSet getGroupingFunctionArguments(const QueryNode & query_node)
+bool hasFunctionThatWritesArgumentNames(const QueryTreeNodePtr & query)
 {
+    const auto & settings = query->as<QueryNode &>().getContext()->getSettingsRef();
+    return hasFunctionNode(query, "formatRow") || hasFunctionNode(query, "formatRowNoNewline")
+        || (settings[Setting::enable_named_columns_in_function_tuple] && hasFunctionNode(query, "tuple"));
+}
+
+QueryTreeNodePtrWithLocalHashIgnoreAliasesSet getGroupingFunctionArguments(const QueryTreeNodePtr & query)
+{
+    const auto & query_node = query->as<QueryNode &>();
     QueryTreeNodePtrWithLocalHashIgnoreAliasesSet arguments;
     QueryTreeNodes nodes_to_visit;
     for (const auto & clause : query_node.getChildren())
@@ -240,6 +256,11 @@ QueryTreeNodePtrWithLocalHashIgnoreAliasesSet getGroupingFunctionArguments(const
 
         nodes_to_visit.insert(nodes_to_visit.end(), node->getChildren().begin(), node->getChildren().end());
     }
+
+    if (!arguments.empty()
+        && (hasFunctionThatWritesArgumentNames(query)
+            || query_node.getContext()->getSettingsRef()[Setting::analyzer_compatibility_join_using_top_level_identifier]))
+        return {};
 
     return arguments;
 }

@@ -22,6 +22,8 @@ public:
     using Base = InDepthQueryTreeVisitorWithContext<OptimizeLimitByFunctionKeysVisitor>;
     using Base::Base;
 
+    AggregateFunctionOfGroupByKeysPass::Queries queries_with_changed_result;
+
     void enterImpl(QueryTreeNodePtr & node)
     {
         if (!getSettings()[Setting::optimize_limit_by_function_keys])
@@ -35,7 +37,9 @@ public:
             return;
 
         /// A `GROUP BY` key is not a function of other ones in subtotals: it can have a default value there.
-        const bool has_subtotals = query->isGroupByWithRollup() || query->isGroupByWithCube() || query->isGroupByWithGroupingSets();
+        /// A replaced aggregate function must not be taken for such a key.
+        const bool has_subtotals = (query->isGroupByWithRollup() || query->isGroupByWithCube() || query->isGroupByWithGroupingSets())
+            && !queries_with_changed_result->contains(getContext());
         auto & keys = query->getLimitBy().getNodes();
         const QueryTreeNodePtrWithLocalHashSet all_keys(keys.begin(), keys.end());
         removeKeysThatAreFunctionsOfOtherKeys(keys, has_subtotals ? getGroupByKeys(*query) : QueryTreeNodes{});
@@ -52,6 +56,7 @@ public:
 void OptimizeLimitByFunctionKeysPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context)
 {
     OptimizeLimitByFunctionKeysVisitor visitor(std::move(context));
+    visitor.queries_with_changed_result = queries_with_changed_result;
     visitor.visit(query_tree_node);
 }
 

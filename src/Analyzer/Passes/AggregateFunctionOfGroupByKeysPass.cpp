@@ -1,13 +1,19 @@
 #include <Analyzer/Passes/AggregateFunctionOfGroupByKeysPass.h>
 
+#include <functional>
+
 #include <Analyzer/AggregationUtils.h>
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/LambdaNode.h>
+#include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
 #include <Analyzer/Utils.h>
+
+#include <Common/checkStackSize.h>
 
 #include <Core/Settings.h>
 
@@ -20,9 +26,9 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool analyzer_compatibility_join_using_top_level_identifier;
     extern const SettingsBool empty_result_for_aggregation_by_constant_keys_on_empty_set;
     extern const SettingsBool group_by_use_nulls;
-    extern const SettingsBool enable_named_columns_in_function_tuple;
     extern const SettingsBool optimize_aggregators_of_group_by_keys;
 }
 
@@ -50,11 +56,14 @@ public:
         QueryTreeNodePtrWithLocalHashIgnoreAliasesSet parts_of_other_keys;
         /// `WITH FILL` generates different values for a key and for an aggregate function of it. Filters are calculated before that.
         bool only_in_filters = false;
+        /// The result of a remote server can depend on the aliases, so the functions are replaced regardless of the above.
+        bool depends_on_aliases = false;
     };
 
     using GroupByKeysStack = std::vector<GroupByKeys>;
 
     bool collecting_output_nodes = true;
+    std::unordered_set<ContextPtr> queries_with_changed_result;
 
     void enterImpl(QueryTreeNodePtr & node)
     {
@@ -196,7 +205,9 @@ public:
                 query_node->getOrderBy().getNodes(),
                 [](const QueryTreeNodePtr & sort_node) { return sort_node->as<SortNode &>().withFill(); });
 
-            group_by_keys_stack.push_back({std::move(group_by_keys), std::move(parts_of_other_keys), has_with_fill});
+            const bool depends_on_aliases = !collecting_output_nodes && dependsOnAliases(node);
+            group_by_keys_stack.push_back(
+                {std::move(group_by_keys), std::move(parts_of_other_keys), has_with_fill && !depends_on_aliases, depends_on_aliases});
         }
     }
 
@@ -282,6 +293,51 @@ private:
     {
         const auto * function_node = node->as<FunctionNode>();
         return function_node && function_node->getFunctionName() == "arrayJoin";
+    }
+
+    static bool hasAliases(const QueryTreeNodePtr & node, const std::function<bool(const QueryTreeNodePtr &)> & predicate)
+    {
+        if (!node || node->as<LambdaNode>() || isTableExpressionNodeType(node->getNodeType()))
+            return false;
+
+        checkStackSize();
+        return (node->hasAlias() && predicate(node))
+            || std::ranges::any_of(node->getChildren(), [&](const QueryTreeNodePtr & child) { return hasAliases(child, predicate); });
+    }
+
+    [[nodiscard]] bool dependsOnAliases(const QueryTreeNodePtr & node) const
+    {
+        if (hasFunctionThatWritesArgumentNames(node))
+            return true;
+
+        /// A positional argument keeps the aliases that the projection loses. A remote server can find them by name, or find
+        /// different definitions of them. Both keep the aliases in the body of a SQL UDF or of a lambda in `WITH`.
+        const auto & query_node = node->as<QueryNode &>();
+        const auto is_lost = [&](const QueryTreeNodePtr & expression)
+        {
+            return !hasAliases(
+                query_node.getProjectionNode(),
+                [&](const QueryTreeNodePtr & other) { return other->getAlias() == expression->getAlias(); });
+        };
+        for (const auto & clause : {query_node.getGroupByNode(), query_node.getOrderByNode(), query_node.getLimitByNode()})
+            if (hasAliases(clause, is_lost))
+                return true;
+
+        const auto & columns = query_node.getProjectionColumns();
+        const bool finds_by_name
+            = query_node.hasInterpolate() || getSettings()[Setting::analyzer_compatibility_join_using_top_level_identifier];
+        for (const auto & clause : query_node.getChildren())
+        {
+            /// A result column is sent with its name instead of the alias.
+            const auto is_used = [&](const QueryTreeNodePtr & expression)
+            {
+                return (clause != query_node.getProjectionNode() || !std::ranges::contains(clause->getChildren(), expression))
+                    && (finds_by_name || std::ranges::contains(columns, expression->getAlias(), &NameAndTypePair::name));
+            };
+            if (hasAliases(clause, is_used))
+                return true;
+        }
+        return false;
     }
 
     /// Whether the function cannot be rewritten only in a filter: `rand(max(x))` in a filter and in the output is the same value,
@@ -441,17 +497,10 @@ private:
             }
         }
 
-        if (!changes_result)
-            return true;
+        if (changes_result && group_by_keys.depends_on_aliases)
+            queries_with_changed_result.insert(getContext());
 
-        /// A remote server would calculate them with other names of arguments (https://github.com/ClickHouse/ClickHouse/issues/130512).
-        if (hasFunctionNode(node, "formatRow") || hasFunctionNode(node, "formatRowNoNewline")
-            || (getSettings()[Setting::enable_named_columns_in_function_tuple] && hasFunctionNode(node, "tuple")))
-            return true;
-
-        /// In a positional argument it has the alias of the projection, and a remote server can find different definitions of it.
-        node->removeAlias();
-        return false;
+        return !changes_result || group_by_keys.depends_on_aliases;
     }
 
     GroupByKeysStack group_by_keys_stack;
@@ -480,6 +529,7 @@ void AggregateFunctionOfGroupByKeysPass::run(QueryTreeNodePtr & query_tree_node,
     eliminator.visit(query_tree_node);
     eliminator.collecting_output_nodes = false;
     eliminator.visit(query_tree_node);
+    *queries_with_changed_result = std::move(eliminator.queries_with_changed_result);
 }
 
 };
