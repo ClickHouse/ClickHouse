@@ -207,3 +207,16 @@ a qualified matcher of an alias of a tuple inside of a lambda with an argument o
 11
 12
 33
+a qualified matcher of an alias of a tuple inside of a lambda whose argument has the name of an identifier in an unused element
+11
+12
+13
+14
+11
+12
+13
+14
+11
+12
+13
+14

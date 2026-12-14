@@ -185,3 +185,14 @@ FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
 WITH tuple(number + 10) AS t, (number -> f(t.*)) AS g, (x -> sum(x)) AS f
 SELECT g(number + 1000) AS r
 FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+
+SELECT 'a qualified matcher of an alias of a tuple inside of a lambda whose argument has the name of an identifier in an unused element';
+WITH 10 AS v, tuple(number, toUInt64(if(isNullable(number), '1', 'invalid')) + v) AS t, (v -> f(t.*)) AS g, ((x, y) -> sum(x) + y) AS f
+SELECT g(number) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH 10 AS v, tuple(number, toUInt64(if(isNullable(number), '1', 'invalid')) + v) AS t, (v -> f(t.*)) AS g, ((x, y) -> sum(x) + y) AS f
+SELECT g(number) AS r
+FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL;
+WITH 10 AS v, tuple(number, toUInt64(if(isNullable(number), '1', 'invalid')) + v) AS t, (v -> f(t.*)) AS g, ((x, y) -> sum(x) + y) AS f
+SELECT g(number) AS r
+FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;

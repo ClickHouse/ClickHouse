@@ -1795,12 +1795,22 @@ NO_INLINE QueryTreeNodePtr QueryAnalyzer::tryGetQualifiedMatcherElementAsWritten
     if (element_index >= elements.size())
         return {};
 
-    /// The elements are resolved in the scope of the matcher, not in the scope of the alias where they are written.
+    /** The tuple is resolved in the scope of the alias where it is written, so it is there that every element must be
+      * resolved into exactly one node. Only the needed element is resolved in the scope of the matcher instead, so only
+      * it must mean the same there; a sibling can use a name that is bound in between, and it is not resolved here:
+      *
+      * WITH 10 AS v, tuple(number, toUInt64(if(isNullable(number), '1', 'invalid')) + v) AS t, (v -> f(t.*)) AS g,
+      * ((x, y) -> sum(x) + y) AS f SELECT g(number) FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+      */
     for (const auto & element : elements)
-        if (!isExpressionResolvedTheSameInInnerScope(element, scope, *alias_scope) || !isResolvedIntoOneNode(element, scope))
+        if (!isResolvedIntoOneNode(element, *alias_scope))
             return {};
 
-    return elements[element_index]->clone();
+    const auto & element = elements[element_index];
+    if (!isExpressionResolvedTheSameInInnerScope(element, scope, *alias_scope))
+        return {};
+
+    return element->clone();
 }
 
 NO_INLINE bool QueryAnalyzer::isResolvedIntoOneNode(const QueryTreeNodePtr & expression, IdentifierResolveScope & scope)
