@@ -27,6 +27,14 @@ CREATE TABLE t_remote_nc (x UInt8) ENGINE = Remote(remote2, database = 'default'
 CREATE TABLE t_replica_name (x UInt8) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_replica_name', toString(today())) ORDER BY x; -- { serverError BAD_ARGUMENTS }
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = S3(concat('http://127.0.0.1:1/', toString(today()))); -- { serverError BAD_ARGUMENTS }
 
+-- The arguments of a table function, before it replaces them with their values (#141003).
+CREATE TABLE t_tf_url AS url(concat('http://127.0.0.1:1/', toString(getSetting('max_threads'))), CSV, 'x UInt8'); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_tf_columns (x UInt8) AS url(concat('http://127.0.0.1:1/', toString(today)), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_tf_file AS file(concat('06134_', toString(getSetting('max_threads')), '.csv'), CSV, 'x UInt8'); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_tf_values AS values('s String', (SELECT 'a')); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_tf_remote_table (x UInt8) AS remote('127.0.0.1', currentDatabase(), getMacro('replica')); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_tf_executable AS executable(concat('06134_', toString(getSetting('max_threads')), '.sh'), 'TabSeparated', 'x UInt8'); -- { serverError BAD_ARGUMENTS }
+
 -- The argument of `Dictionary` is checked before it is replaced with its value.
 CREATE DICTIONARY d_06134 (id UInt64, v String) PRIMARY KEY id SOURCE(NULL()) LAYOUT(FLAT()) LIFETIME(0);
 CREATE TABLE t_dictionary (id UInt64, v String) ENGINE = Dictionary(if(getSetting('max_threads') > 0, 'd_06134', '')); -- { serverError BAD_ARGUMENTS }
@@ -61,6 +69,10 @@ CREATE TABLE t_alias_chain (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', 
 CREATE TABLE t_alias_lambda_argument (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(((arrayMap(today -> today, [1]) AS a), (a AS today), today))), CSV);
 CREATE TABLE t_alias_lambda (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(x -> ((toDate('2000-01-01') AS today) = today), [1]))), CSV);
 CREATE TABLE t_alias_outer (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(((toDate('2000-01-01') AS today), arrayMap(x -> today, [1])))), CSV);
+CREATE TABLE t_tf_view AS view(SELECT now() AS x);
+CREATE TABLE t_tf_remote (x UInt8) AS remote('127.0.0.{1,2}', currentDatabase(), t_set, rand());
+CREATE TABLE t_tf_remote_view (x UInt8) AS remote('127.0.0.1', view(SELECT toUInt8(rand()) AS x));
+CREATE TABLE t_tf_executable_input AS executable('06134_no_such_script.sh', 'TabSeparated', 'x UInt8', (SELECT now()));
 SET allow_deprecated_syntax_for_merge_tree = 1;
 CREATE TABLE t_deprecated_syntax (d Date, user UInt64) ENGINE = MergeTree(d, intHash32(user), (d, intHash32(user)), 8192);
 SET allow_deprecated_syntax_for_merge_tree = 0;
@@ -72,7 +84,11 @@ SET compatibility = '';
 SET allow_nondeterministic_engine_arguments = 1;
 CREATE TABLE t_kv_allowed (p UInt8, x UInt8) ENGINE = S3('http://127.0.0.1:1/test/{_partition_id}.json', 'NOSIGN', 'JSONEachRow', partition_strategy = if(getSetting('use_hive_partitioning'), 'wildcard', 'none')) PARTITION BY p;
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = S3(concat('http://127.0.0.1:1/', toString(getSetting('max_threads'))));
+CREATE TABLE t_tf_allowed AS url(concat('http://127.0.0.1:1/', toString(getSetting('max_threads'))), CSV, 'x UInt8');
 SET allow_nondeterministic_engine_arguments = 0;
+
+-- A table copied from it inherits the table function and is a new definition.
+CREATE TABLE t_tf_copy AS t_tf_allowed; -- { serverError BAD_ARGUMENTS }
 
 -- A stored definition keeps loading.
 DETACH TABLE t_kv_allowed;
@@ -81,6 +97,9 @@ SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 
 DETACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 ATTACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 SELECT count() FROM system.databases WHERE name = {CLICKHOUSE_DATABASE_1:String};
+DETACH TABLE t_tf_allowed;
+ATTACH TABLE t_tf_allowed;
+SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 't_tf_allowed';
 
 -- A backup is user input: RESTORE checks it like CREATE.
 BACKUP TABLE t_kv_allowed TO Memory('b') FORMAT Null;

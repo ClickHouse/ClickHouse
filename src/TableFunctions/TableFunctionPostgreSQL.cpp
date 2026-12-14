@@ -8,6 +8,7 @@
 #include <Storages/PostgreSQL/PostgreSQLSettings.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/Exception.h>
@@ -330,7 +331,10 @@ CREATE TABLE pg_table_schema_with_dots (a UInt32)
 ### Replicating or migrating Postgres data with PeerDB {#replicating-or-migrating-postgres-data-with-peerdb}
 
 > In addition to table functions, you can always use [PeerDB](https://docs.peerdb.io/introduction) by ClickHouse to set up a continuous data pipeline from Postgres to ClickHouse. PeerDB is a tool designed specifically to replicate data from Postgres to ClickHouse using change data capture (CDC).
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, mysqlPostgreSQLSecretArguments(4), {.named_collection_argument = 0});
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, mysqlPostgreSQLSecretArguments(4),
+        {.named_collection_argument = 0,
+         /// A query sent to the external database as text.
+         .is_expression_argument_fn = [](const ASTs & arguments, size_t position) { return position == 2 && arguments[2]->as<ASTSubquery>(); }});
 }
 
 }

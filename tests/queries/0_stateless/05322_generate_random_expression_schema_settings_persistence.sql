@@ -2,6 +2,7 @@
 DROP TABLE IF EXISTS t_generate_random_expression;
 DROP TABLE IF EXISTS t_generate_random_expression_snapshot;
 
+SET allow_nondeterministic_engine_arguments = 1;
 CREATE TABLE t_generate_random_expression AS generateRandom(
     concat('probe Nullable(UInt8), ', generateRandomStructure(3)), 43, 2, 1, SETTINGS null_ratio = 1);
 

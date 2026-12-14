@@ -12,6 +12,7 @@
 #include <Interpreters/evaluateConstantExpression.h>
 
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTSubquery.h>
 
 #include <TableFunctions/TableFunctionFactory.h>
 
@@ -227,7 +228,9 @@ SELECT * FROM sqlite('sqlite.db', 'table1') ORDER BY col2;
 
 - [SQLite](/reference/engines/table-engines/integrations/sqlite) table engine
 - [SQLite database engine](/reference/engines/database-engines/sqlite) — Data types support section
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{});
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{},
+        {/// A query sent to SQLite as text.
+         .is_expression_argument_fn = [](const ASTs & arguments, size_t position) { return position == 1 && arguments[1]->as<ASTSubquery>(); }});
 }
 
 }

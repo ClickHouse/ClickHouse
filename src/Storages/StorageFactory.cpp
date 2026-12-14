@@ -358,8 +358,8 @@ std::optional<String> findNonDeterministicName(
 }
 
 void checkEngineArgumentsAreDeterministic(
-    const ASTFunction & engine, std::string_view object, StorageFactory::IsExpressionArgumentFn * is_expression_argument,
-    const ContextPtr & context)
+    const ASTFunction & engine, std::string_view kind, std::string_view object,
+    StorageFactory::IsExpressionArgumentFn * is_expression_argument, const ContextPtr & context)
 {
     if (!engine.arguments || context->getSettingsRef()[Setting::allow_nondeterministic_engine_arguments])
         return;
@@ -385,10 +385,10 @@ void checkEngineArgumentsAreDeterministic(
         if (data.reason)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
-                "Argument {} of the {} engine {} {}. Its value can differ each time the {} is loaded, or be stored in the {} "
+                "Argument {} of the {} {} {}. Its value can differ each time the {} is loaded, or be stored in the {} "
                 "definition, which writes a secret to the metadata file and to backups. Use a literal value or a named collection "
                 "for secrets, or set allow_nondeterministic_engine_arguments = 1",
-                i + 1, object, engine.name, *data.reason, object, object);
+                i + 1, kind, engine.name, *data.reason, object, object);
     }
 }
 
@@ -825,7 +825,8 @@ void StorageFactory::checkEngineArgumentsAreDeterministic(const ASTCreateQuery &
             return;
         auto it = storages.find(storage.engine->name);
         if (it != storages.end())
-            DB::checkEngineArgumentsAreDeterministic(*storage.engine, "table", it->second.features.is_expression_argument_fn, context);
+            DB::checkEngineArgumentsAreDeterministic(
+                *storage.engine, "table engine", "table", it->second.features.is_expression_argument_fn, context);
     };
 
     if (create.storage)

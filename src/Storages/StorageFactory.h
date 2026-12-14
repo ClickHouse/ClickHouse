@@ -232,11 +232,12 @@ private:
 
 void checkAllTypesAreAllowedInTable(const NamesAndTypesList & names_and_types);
 
-/// Throws if an engine argument calls a non-deterministic function other than `currentDatabase`, unless
-/// `allow_nondeterministic_engine_arguments` is set. Skips the arguments for which `is_expression_argument` returns true.
+/// Throws if an argument of `engine`, a table engine, a database engine or a table function as told by `kind`, calls a
+/// non-deterministic function other than `currentDatabase`, unless `allow_nondeterministic_engine_arguments` is set. Skips
+/// the arguments for which `is_expression_argument` returns true. `object` is what the definition creates.
 void checkEngineArgumentsAreDeterministic(
-    const ASTFunction & engine, std::string_view object, StorageFactory::IsExpressionArgumentFn * is_expression_argument,
-    const ContextPtr & context);
+    const ASTFunction & engine, std::string_view kind, std::string_view object,
+    StorageFactory::IsExpressionArgumentFn * is_expression_argument, const ContextPtr & context);
 
 /// Rejects a `SETTINGS` name that is neither a setting of this engine nor a query setting. Judges only a fresh definition.
 void checkStorageSettingNames(const StorageFactory::Arguments & args);

@@ -274,7 +274,14 @@ void checkDatabaseEngineArgumentsAreDeterministic(const ASTFunction & engine, co
 {
     const auto * features = DatabaseFactory::instance().tryGetDatabaseEngineFeatures(engine.name);
     if (features && features->supports_arguments)
-        checkEngineArgumentsAreDeterministic(engine, "database", /* is_expression_argument = */ nullptr, context);
+        checkEngineArgumentsAreDeterministic(engine, "database engine", "database", /* is_expression_argument = */ nullptr, context);
+}
+
+/// An unknown table function is reported when the function is parsed.
+void checkTableFunctionArgumentsAreDeterministic(const ASTFunction & function, const ContextPtr & context)
+{
+    if (const auto properties = TableFunctionFactory::instance().tryGetProperties(function.name))
+        checkEngineArgumentsAreDeterministic(function, "table function", "table", properties->is_expression_argument_fn, context);
 }
 
 }
@@ -1350,6 +1357,10 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         if (auto access = getRequiredAccessOfTableFunction(
                 create.as_table_function->ptr(), getContext(), isReplayedTableDefinition(mode, create, getContext())))
             getContext()->checkAccess(*access);
+
+    /// Before the structure is inferred below, because parsing a table function can replace its arguments with their values.
+    if (create.as_table_function && !isReplayedTableDefinition(mode, create, getContext()))
+        checkTableFunctionArgumentsAreDeterministic(create.as_table_function->as<ASTFunction &>(), getContext());
 
     /// If this is a TimeSeries table then we need to normalize list of columns (add missing columns and reorder), and also set inner table engines.
     if (create.is_time_series_table && (isFreshDefinition(mode) || !expectsExistingState(mode)))

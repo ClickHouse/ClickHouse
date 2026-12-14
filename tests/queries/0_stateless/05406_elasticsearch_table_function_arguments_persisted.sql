@@ -1,5 +1,6 @@
 -- Evaluated positional arguments are saved in the definition, so a reload does not evaluate them again.
 SET enable_elasticsearch = 1;
+SET allow_nondeterministic_engine_arguments = 1;
 SET log_comment = 'logs';
 
 DROP TABLE IF EXISTS es_arguments;

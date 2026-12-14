@@ -1592,7 +1592,8 @@ Allow a column of a `MergeTree`-family table to have the name of one of the tabl
         {"26.11", true, false, "Reject columns named like a virtual column of a MergeTree table"}) \
     DECLARE(Bool, allow_nondeterministic_engine_arguments, false, R"(
 Allows non-deterministic functions, such as `getSetting`, `getMacro`, `getServerSetting`, `now` or `dictGet`, and
-subqueries in the arguments of the engine of a new table or database. `currentDatabase` is always allowed.
+subqueries in the arguments of the engine of a new table or database, and of the table function of
+`CREATE TABLE ... AS <table function>(...)`. `currentDatabase` is always allowed.
 
 Such a value can differ each time the definition is loaded, for example after a restart. Or the engine stores the
 value it had at creation in the definition, so a secret read with `getMacro` is written to the metadata file and to
@@ -1600,7 +1601,7 @@ backups. Use a named collection for secrets.
 
 The check applies to `CREATE`, `RESTORE` and an `ATTACH` with a full definition. Tables and databases that already
 exist keep loading. Arguments that are expressions or queries by design are not checked, such as the sharding key of
-the `Distributed` engine and the input queries of the `Executable` engine.
+the `Distributed` engine, the input queries of the `Executable` engine and the query of the `view` table function.
 
 Since version 26.12, the setting is disabled by default. Set `compatibility` to an earlier version to allow such
 arguments.

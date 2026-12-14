@@ -8,6 +8,9 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
+# The arguments below are subqueries, which a new definition may only have with this setting.
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --allow_nondeterministic_engine_arguments 1"
+
 db=${CLICKHOUSE_DATABASE}
 db_local=${CLICKHOUSE_DATABASE}_local
 user_a="user_06168_a_${CLICKHOUSE_DATABASE}_$RANDOM"
