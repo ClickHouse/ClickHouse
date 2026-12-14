@@ -89,6 +89,20 @@ if (ENABLE_CPP_ALLOCATOR)
         message (FATAL_ERROR "ENABLE_CPP_ALLOCATOR is not supported on E2K, use -DENABLE_CPP_ALLOCATOR=0")
     endif ()
     set (ALLOCATOR_MALLOC_CONF "${JEMALLOC_CONFIG_MALLOC_CONF}")
+    if (OS_LINUX AND NOT JEMALLOC_CONFIG_MALLOC_CONF_OVERRIDE)
+        # Options that only the C++ allocator has:
+        #   thp:auto                 Ask for transparent huge pages for all memory of the allocator (as `thp:always`), but only
+        #                            if `/sys/kernel/mm/transparent_hugepage/khugepaged/max_ptes_none` is 0. With the default
+        #                            511, khugepaged makes the purged pages resident again: the memory of an idle server grows
+        #                            from 3.7 to 13 GiB after a ClickBench load. With 0 it is 4.1 to 5.0 GiB, and with
+        #                            another value this option does nothing.
+        #   thp_dirty_decay_ms:2000  If `thp:auto` has enabled huge pages, purge dirty pages after 2 s instead of 5 s. With huge
+        #                            pages the shorter decay does not cost speed (without them it does), and it returns memory.
+        # Together, on ClickBench with `max_ptes_none` = 0 (c8g.metal-48xl / c6a.metal), against the same allocator without
+        # them: QPS with 10 connections +4% / +4.5%, sum of the hot runs -3.3% to -3.9% / -3.6%, RSS under the load
+        # -15% / -19%, page faults -58% / -40%.
+        set (ALLOCATOR_MALLOC_CONF "${ALLOCATOR_MALLOC_CONF},thp:auto,thp_dirty_decay_ms:2000")
+    endif ()
     set (ALLOCATOR_UAF_DETECTION ${ENABLE_JEMALLOC_UAF_SAN})
     set (ALLOCATOR_MUSL ${USE_MUSL})
     if (OS_LINUX AND ARCH_AARCH64)

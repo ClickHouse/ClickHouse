@@ -544,6 +544,8 @@ TEST(ConfigurationOracle, Enums)
              "thp:always,thp:never",
              "prof_time_resolution:high,prof_time_resolution:default"})
         strings.push_back(s);
+    /// `thp:auto` is an addition to jemalloc, which rejects it (see README.md); it is tested in malloc_conf.cpp.
+    std::erase(strings, std::string("thp:auto"));
     CHECK_EQ(runCases(envCases(strings)), size_t(0));
 }
 

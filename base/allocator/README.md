@@ -19,6 +19,24 @@ Not implemented: the HPA page allocator, SEC, allocation with `sbrk` (DSS), `pro
 the huge arena (`huge_arena_pac_thp:true` is reported as unsupported and disabled, like `hpa:true`). The `mallctl` nodes of these features report
 jemalloc's values for disabled features.
 
+Added to jemalloc (two options that jemalloc rejects as invalid):
+
+- `thp:auto` asks for transparent huge pages for all memory of the allocator, as `thp:always` does, but only if the
+  system mode of huge pages is `madvise` and `/sys/kernel/mm/transparent_hugepage/khugepaged/max_ptes_none` is 0.
+  Otherwise it is `thp:default`. The condition is there because of khugepaged: with the default `max_ptes_none` of 511
+  it collapses a range into a huge page even if only one of its pages is resident, so the pages that the allocator
+  has purged become resident again, and the memory of an idle server grows back (after a ClickBench load: 3.7 GiB
+  without huge pages, 13 to 14 GiB with them). With `max_ptes_none` equal to 0 this does not happen (4.1 to 5.0 GiB).
+  The value is read once, at startup.
+- `thp_dirty_decay_ms` replaces `dirty_decay_ms` if `thp:auto` has enabled huge pages. With huge pages a shorter
+  decay returns memory without a loss of speed; without them it costs page faults.
+
+Both are resolved by the pages boot (`resolveTransparentHugePagesAuto` in `Pages.cpp`), before anything reads the
+options, so `opt.thp` and `opt.dirty_decay_ms` report the effective values. ClickHouse's configuration string has
+`thp:auto,thp_dirty_decay_ms:2000` for this allocator (see `contrib/jemalloc-cmake`), so the behavior differs from
+jemalloc on a system with `max_ptes_none` equal to 0, and only there. The configuration string of the standalone
+project, which the tests compare with jemalloc, does not have them.
+
 ## Design
 
 Everything is in `namespace jemalloc`; only the `je_*` symbols are exported. The code does not allocate memory

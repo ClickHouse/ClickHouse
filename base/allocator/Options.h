@@ -279,6 +279,13 @@ struct Options
     /// Set to `NotSupported` by the pages boot when THP is unavailable. jemalloc: opt_thp
     TransparentHugePagesMode transparent_huge_pages
         = TransparentHugePagesMode(0); /// TRANSPARENT_HUGE_PAGES_MODE_DEFAULT = TransparentHugePagesMode::DoNothing
+    /// The value `auto` of the `thp` option (not in jemalloc): `transparent_huge_pages` is `Always` if khugepaged cannot add
+    /// resident memory by itself, and `DoNothing` otherwise. Resolved by the pages boot, see `resolveTransparentHugePagesAuto`.
+    bool transparent_huge_pages_auto = false;
+    /// The `thp_dirty_decay_ms` option (not in jemalloc): replaces `dirty_decay_ms` if `thp:auto` has enabled huge pages.
+    /// With huge pages a short decay returns memory sooner without a loss of speed; without them it costs page faults.
+    /// -2: not set.
+    ssize_t transparent_huge_pages_dirty_decay_ms = -2;
     /// jemalloc: opt_retain (`JEMALLOC_RETAIN`)
     bool retain = config::retain;
     /// One of `sbrk_precedence_names`. jemalloc: opt_dss

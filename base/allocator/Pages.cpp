@@ -419,6 +419,42 @@ void initTransparentHugePagesState()
     init_system_transparent_huge_pages_mode = SystemTransparentHugePagesMode::NotSupported;
 }
 
+/// The value `auto` of the `thp` option: request huge pages for all memory of the allocator (as `always`) only if
+/// khugepaged cannot add resident memory by itself.
+///
+/// khugepaged collapses a range of the huge page size into a huge page if at most `max_ptes_none` of its pages are
+/// not resident (511 of 512 by default). The pages that the allocator has purged are then resident again, zero-filled:
+/// the memory of an idle server grows back to a multiple of what it uses (measured: 3.7 GiB without huge pages,
+/// 13 GiB with them after khugepaged has scanned the process). With `max_ptes_none` equal to 0 only fully resident
+/// ranges are collapsed, and huge pages appear in two ways that do not add memory by themselves: at a page fault
+/// in a range that has no pages yet, and by a collapse of a fully resident range.
+void resolveTransparentHugePagesAuto()
+{
+    if (!options.transparent_huge_pages_auto || options.transparent_huge_pages != TransparentHugePagesMode::Always)
+        return;
+
+    bool enable = false;
+    if (init_system_transparent_huge_pages_mode == SystemTransparentHugePagesMode::Madvise)
+    {
+        char buf[16];
+        int fd = openFile("/sys/kernel/mm/transparent_hugepage/khugepaged/max_ptes_none", O_RDONLY);
+        if (fd != -1)
+        {
+            ssize_t num_read = readFD(fd, &buf, sizeof(buf));
+            closeFile(fd);
+            enable = num_read >= 1 && buf[0] == '0' && (num_read == 1 || buf[1] == '\n');
+        }
+    }
+
+    if (!enable)
+    {
+        options.transparent_huge_pages = TransparentHugePagesMode::DoNothing;
+        return;
+    }
+    if (options.transparent_huge_pages_dirty_decay_ms != -2)
+        options.dirty_decay_ms = options.transparent_huge_pages_dirty_decay_ms;
+}
+
 }
 
 /// --- Mapping ---------------------------------------------------------------------------------------------------
@@ -690,6 +726,7 @@ bool boot()
 #endif
 
     initTransparentHugePagesState();
+    resolveTransparentHugePagesAuto();
 
     if constexpr (!config::os_freebsd)
     {

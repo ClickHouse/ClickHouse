@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 
 using namespace jemalloc;
 
@@ -132,6 +133,60 @@ TEST(Pages, BootProbes)
     CHECK_STREQ(system_transparent_huge_pages_mode_names[0], "madvise");
     CHECK_STREQ(metadata_transparent_huge_pages_mode_names[2], "always");
     CHECK(options.retain == config::retain);
+}
+
+/// `thp:auto` is `thp:always` (with `thp_dirty_decay_ms` as the dirty decay) if the system mode is `madvise` and khugepaged
+/// does not collapse the ranges that have absent pages, and `thp:default` otherwise.
+TEST(Pages, TransparentHugePagesAuto)
+{
+    auto read_file = [](const char * path, char * buf, size_t size)
+    {
+        buf[0] = 0;
+        int fd = ::open(path, O_RDONLY);
+        if (fd < 0)
+            return;
+        ssize_t n = ::read(fd, buf, size - 1);
+        ::close(fd);
+        buf[n > 0 ? n : 0] = 0;
+    };
+    char enabled[64];
+    char max_ptes_none[64];
+    read_file("/sys/kernel/mm/transparent_hugepage/enabled", enabled, sizeof(enabled));
+    read_file("/sys/kernel/mm/transparent_hugepage/khugepaged/max_ptes_none", max_ptes_none, sizeof(max_ptes_none));
+    bool supported = std::strcmp(enabled, "always [madvise] never\n") == 0 || std::strcmp(enabled, "[always] madvise never\n") == 0
+        || std::strcmp(enabled, "always madvise [never]\n") == 0;
+    bool expect_huge_pages = std::strcmp(enabled, "always [madvise] never\n") == 0 && std::strcmp(max_ptes_none, "0\n") == 0;
+
+    /// The boot changes the options: in a child process.
+    pid_t pid = fork();
+    REQUIRE(pid >= 0);
+    if (pid == 0)
+    {
+        options.transparent_huge_pages = TransparentHugePagesMode::Always;
+        options.transparent_huge_pages_auto = true;
+        options.transparent_huge_pages_dirty_decay_ms = 1234;
+        options.dirty_decay_ms = 5000;
+        bool ok = !pages::boot();
+        if (!supported)
+            ok = ok && options.transparent_huge_pages == TransparentHugePagesMode::NotSupported && options.dirty_decay_ms == 5000;
+        else if (expect_huge_pages)
+            ok = ok && options.transparent_huge_pages == TransparentHugePagesMode::Always && options.dirty_decay_ms == 1234;
+        else
+            ok = ok && options.transparent_huge_pages == TransparentHugePagesMode::DoNothing && options.dirty_decay_ms == 5000;
+
+        /// Without `auto` the options stay as they are.
+        options.transparent_huge_pages = TransparentHugePagesMode::Always;
+        options.transparent_huge_pages_auto = false;
+        options.dirty_decay_ms = 5000;
+        ok = ok && !pages::boot();
+        ok = ok && options.dirty_decay_ms == 5000
+            && options.transparent_huge_pages == (supported ? TransparentHugePagesMode::Always : TransparentHugePagesMode::NotSupported);
+        _exit(ok ? 0 : 1);
+    }
+    int status = 0;
+    REQUIRE(waitpid(pid, &status, 0) == pid);
+    CHECK(WIFEXITED(status));
+    CHECK_EQ(WEXITSTATUS(status), 0);
 }
 
 TEST(Pages, MapAlignedAndHint)

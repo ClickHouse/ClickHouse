@@ -545,6 +545,43 @@ TEST(Configuration, PrefixQuirks)
     resetState();
 }
 
+/// The value `auto` of `thp` and the option `thp_dirty_decay_ms` are not in jemalloc.
+TEST(Configuration, TransparentHugePagesAuto)
+{
+    parseEnv("thp:auto");
+    CHECK(options.transparent_huge_pages == TransparentHugePagesMode::Always);
+    CHECK(options.transparent_huge_pages_auto);
+    CHECK_EQ(options.transparent_huge_pages_dirty_decay_ms, -2);
+    CHECK_STREQ(messages, "");
+    /// The other values are prefixes, as in jemalloc: `a` is `always`.
+    parseEnv("thp:a");
+    CHECK(options.transparent_huge_pages == TransparentHugePagesMode::Always);
+    CHECK(!options.transparent_huge_pages_auto);
+    parseEnv("thp:au");
+    CHECK_STREQ(messages, "<jemalloc>: Invalid conf value: thp:au\n");
+    /// The last value wins.
+    parseEnv("thp:auto,thp:always");
+    CHECK(options.transparent_huge_pages == TransparentHugePagesMode::Always);
+    CHECK(!options.transparent_huge_pages_auto);
+    parseEnv("thp:auto,thp:default");
+    CHECK(options.transparent_huge_pages == TransparentHugePagesMode::DoNothing);
+    CHECK(!options.transparent_huge_pages_auto);
+    parseEnv("thp:never,thp:auto");
+    CHECK(options.transparent_huge_pages == TransparentHugePagesMode::Always);
+    CHECK(options.transparent_huge_pages_auto);
+
+    /// `thp_dirty_decay_ms` does not change `dirty_decay_ms` by itself: the pages boot does, if it enables huge pages.
+    parseEnv("dirty_decay_ms:7000,thp:auto,thp_dirty_decay_ms:2000");
+    CHECK_EQ(options.transparent_huge_pages_dirty_decay_ms, 2000);
+    CHECK_EQ(options.dirty_decay_ms, 7000);
+    parseEnv("thp_dirty_decay_ms:-1");
+    CHECK_EQ(options.transparent_huge_pages_dirty_decay_ms, -1);
+    parseEnv("thp_dirty_decay_ms:-2");
+    CHECK_STREQ(messages, "<jemalloc>: Out-of-range conf value: thp_dirty_decay_ms:-2\n");
+    CHECK_EQ(options.transparent_huge_pages_dirty_decay_ms, -2);
+    resetState();
+}
+
 TEST(Configuration, Junk)
 {
     parseEnv("junk:alloc");

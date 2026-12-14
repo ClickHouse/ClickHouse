@@ -616,6 +616,16 @@ bool ConfigurationPair::handleTransparentHugePages()
     if (!match("thp"))
         return false;
     bool found = false;
+    /// `auto` is resolved to `always` or `default` by the pages boot. Checked first, because the other values
+    /// are matched by prefix.
+    if (matchValue("auto"))
+    {
+        if (!config::have_madvise_huge && !have_memcntl)
+            reportError("No THP support");
+        options.transparent_huge_pages = TransparentHugePagesMode::Always;
+        options.transparent_huge_pages_auto = true;
+        return done();
+    }
     for (unsigned m = 0; m < transparent_huge_pages_mode_names_limit; ++m)
     {
         if (matchValuePrefix(transparent_huge_pages_mode_names[m]))
@@ -623,6 +633,7 @@ bool ConfigurationPair::handleTransparentHugePages()
             if (!config::have_madvise_huge && !have_memcntl)
                 reportError("No THP support");
             options.transparent_huge_pages = TransparentHugePagesMode(m);
+            options.transparent_huge_pages_auto = false;
             found = true;
             break;
         }
@@ -694,6 +705,7 @@ void ConfigurationPair::process()
     constexpr ssize_t decay_ms_max
         = NANOSECONDS_MAX_SECONDS * 1000 < uint64_t(SSIZE_MAX) ? ssize_t(NANOSECONDS_MAX_SECONDS * 1000) : SSIZE_MAX;
     if (handleSsize(options.dirty_decay_ms, "dirty_decay_ms", -1, decay_ms_max)
+        || handleSsize(options.transparent_huge_pages_dirty_decay_ms, "thp_dirty_decay_ms", -1, decay_ms_max)
         || handleSsize(options.muzzy_decay_ms, "muzzy_decay_ms", -1, decay_ms_max)
         || handleInteger<size_t>(
             options.process_madvise_max_batch, "process_madvise_max_batch", 0, PROCESS_MADVISE_MAX_BATCH_LIMIT, false, true, true)
