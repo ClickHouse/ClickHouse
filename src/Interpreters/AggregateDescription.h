@@ -7,6 +7,7 @@
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Field.h>
 #include <Core/Names.h>
+#include <Core/SerializationVersions.h>
 #include <Core/Types.h>
 
 namespace DB
@@ -35,7 +36,7 @@ using AggregateDescriptions = std::vector<AggregateDescription>;
 void serializeAggregateDescriptions(
     const AggregateDescriptions & aggregates,
     WriteBuffer & out,
-    UInt64 type_encoding_version,
+    DataTypeBinaryEncodingVersion type_encoding_version,
     bool for_cache_key = false,
     const Block * input_header = nullptr);
 void deserializeAggregateDescriptions(AggregateDescriptions & aggregates, ReadBuffer & in, size_t max_type_complexity);
@@ -47,7 +48,7 @@ void deserializeAggregateDescriptions(AggregateDescriptions & aggregates, ReadBu
 void serializeAggregateDescriptionsWithoutArguments(
     const AggregateDescriptions & aggregates,
     WriteBuffer & out,
-    UInt64 type_encoding_version,
+    DataTypeBinaryEncodingVersion type_encoding_version,
     bool for_cache_key = false,
     const Block * input_header = nullptr);
 void deserializeAggregateDescriptionsWithoutArguments(AggregateDescriptions & aggregates, ReadBuffer & in, size_t max_type_complexity);

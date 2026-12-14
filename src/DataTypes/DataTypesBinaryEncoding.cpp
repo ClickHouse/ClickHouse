@@ -569,27 +569,27 @@ void encodeDataTypeImpl(const DataTypePtr & type, WriteBuffer & buf, UInt64 vers
 
 void encodeDataType(const DataTypePtr & type, WriteBuffer & buf)
 {
-    encodeDataTypeImpl<false>(type, buf, DATA_TYPE_BINARY_ENCODING_VERSION);
+    encodeDataTypeImpl<false>(type, buf, DataTypeBinaryEncodingVersion::max);
 }
 
-void encodeDataType(const DataTypePtr & type, WriteBuffer & buf, UInt64 version)
+void encodeDataType(const DataTypePtr & type, WriteBuffer & buf, DataTypeBinaryEncodingVersion version)
 {
-    if (version > DATA_TYPE_BINARY_ENCODING_VERSION)
+    if (version.get() > DataTypeBinaryEncodingVersion::max)
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Binary encoding version {} of data types is not supported. The last supported version is {}",
-            version, DATA_TYPE_BINARY_ENCODING_VERSION);
-    encodeDataTypeImpl<false>(type, buf, version);
+            version, DataTypeBinaryEncodingVersion::max);
+    encodeDataTypeImpl<false>(type, buf, version.get());
 }
 
 void encodeDataTypeForHashCalculation(const DataTypePtr & type, WriteBuffer & buf)
 {
-    encodeDataTypeImpl<true>(type, buf, DATA_TYPE_BINARY_ENCODING_VERSION);
+    encodeDataTypeImpl<true>(type, buf, DataTypeBinaryEncodingVersion::max);
 }
 
 String encodeDataType(const DataTypePtr & type)
 {
     WriteBufferFromOwnString buf;
-    encodeDataTypeImpl<false>(type, buf, DATA_TYPE_BINARY_ENCODING_VERSION);
+    encodeDataTypeImpl<false>(type, buf, DataTypeBinaryEncodingVersion::max);
     return buf.str();
 }
 

@@ -246,7 +246,7 @@ void ArrayJoinStep::serialize(Serialization & ctx) const
             writeIntBinary(element_filter->getOutputIdentity(element_filter_column_name, ctx.input_header, ctx.registry.for_autopr_plan_matching), ctx.out);
         else
             writeStringBinary(element_filter_column_name, ctx.out);
-        element_filter->serialize(ctx.out, ctx.actionsDAGVersion(), ctx.registry, ctx.input_header);
+        element_filter->serialize(ctx.out, ctx.actions_dag_version, ctx.registry, ctx.input_header);
     }
 }
 
@@ -287,7 +287,7 @@ QueryPlanStepPtr ArrayJoinStep::deserialize(Deserialization & ctx)
     {
         String filter_column_name;
         readStringBinary(filter_column_name, ctx.in);
-        ActionsDAG filter_dag = ActionsDAG::deserialize(ctx.in, ctx.actionsDAGVersion(), ctx.registry, ctx.context, ctx.max_type_complexity);
+        ActionsDAG filter_dag = ActionsDAG::deserialize(ctx.in, ctx.actions_dag_version, ctx.registry, ctx.context, ctx.max_type_complexity);
         step->setElementFilter(std::move(filter_dag), std::move(filter_column_name), remove_element_filter_column);
     }
 

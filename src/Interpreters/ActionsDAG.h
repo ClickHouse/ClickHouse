@@ -10,6 +10,7 @@
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/NamesAndTypes.h>
 #include <Core/Names.h>
+#include <Core/SerializationVersions.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/SipHash.h>
 #include <DataTypes/DataTypePtr_fwd.h>
@@ -53,15 +54,6 @@ class SortDescription;
 
 struct SerializedSetsRegistry;
 struct DeserializedSetsRegistry;
-
-/// Versions of `ActionsDAG::serialize`. A DAG is a part of several containers: the steps of a query plan, the read tasks of
-/// the `*Cluster` table functions, the filter that the initiator of a `*Cluster` table function pushes down in a setting.
-/// Each container chooses the version from its own version, so the code of the DAG depends only on this number.
-/// The version 0 writes no version: the layout of the containers that have no version for the DAG.
-static constexpr UInt64 ACTIONS_DAG_SERIALIZATION_VERSION_UNVERSIONED = 0;
-/// Version 1 writes the version at the start of the DAG, and the nodes as the version 0. A DAG inside another DAG (a
-/// lambda) has the version of the outer DAG and writes no version.
-static constexpr UInt64 ACTIONS_DAG_SERIALIZATION_VERSION = 1;
 
 struct PartialEvaluationParameters
 {
@@ -212,28 +204,27 @@ public:
     [[nodiscard]] std::vector<const Node *> getIdToNode() const;
     [[nodiscard]] UnorderedMapWithMemoryTracking<const Node *, size_t> getNodeToIdMap() const;
 
-    /// `version` is the version of the serialization (`ACTIONS_DAG_SERIALIZATION_VERSION`) that the container of the DAG
-    /// chooses from its own version, e.g. `actionsDAGVersionForQueryPlan`. A container without a version passes
-    /// `ACTIONS_DAG_SERIALIZATION_VERSION_UNVERSIONED`. Above it, the stream starts with the version.
-    void serialize(WriteBuffer & out, UInt64 version, SerializedSetsRegistry & registry, const Block * input_header = nullptr) const;
-    /// `version` is the version that the container chooses, as for `serialize`. Above
-    /// `ACTIONS_DAG_SERIALIZATION_VERSION_UNVERSIONED`, the version in the stream must be from 1 to `version`.
+    /// The version 0 means unversioned: the version is not written. Other versions are written at the start of the stream.
+    void serialize(
+        WriteBuffer & out, ActionsDAGSerializationVersion version, SerializedSetsRegistry & registry, const Block * input_header = nullptr) const;
+    /// The version 0 means unversioned: the version is not read. Else the version in the stream is from 1 to `version`.
     /// max_type_complexity guards binary type decoding (0 == unlimited). Callers pass the effective
     /// input_format_binary_max_type_complexity for client-reachable QueryPlan packets, or leave it at the
     /// default 0 for trusted internal metadata (e.g. data-lake schema transforms).
     static ActionsDAG deserialize(
         ReadBuffer & in,
-        UInt64 version,
+        ActionsDAGSerializationVersion version,
         DeserializedSetsRegistry & registry,
         const ContextPtr & context,
         size_t max_type_complexity = 0);
 
     /// The nodes of a DAG without the version: for a DAG inside another DAG (a lambda), which has the version of the
     /// outer DAG. `nesting_depth` is the depth of lambda captures, it is used to limit the recursion.
-    void serializeNodes(WriteBuffer & out, UInt64 version, SerializedSetsRegistry & registry, const Block * input_header) const;
+    void serializeNodes(
+        WriteBuffer & out, ActionsDAGSerializationVersion version, SerializedSetsRegistry & registry, const Block * input_header) const;
     static ActionsDAG deserializeNodes(
         ReadBuffer & in,
-        UInt64 version,
+        ActionsDAGSerializationVersion version,
         DeserializedSetsRegistry & registry,
         const ContextPtr & context,
         size_t max_type_complexity,

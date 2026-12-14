@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Core/ProtocolDefines.h>
+#include <Core/SerializationVersions.h>
 #include <base/types.h>
 
 #include <optional>
@@ -19,7 +21,7 @@ enum class QueryPlanSerializationFormat : UInt8
 /// The version and the format with which a plan is written.
 struct QueryPlanSerializationChoice
 {
-    UInt64 version = 0;
+    QueryPlanSerializationVersion version;
     QueryPlanSerializationFormat format = QueryPlanSerializationFormat::Native;
 };
 
@@ -27,18 +29,17 @@ struct QueryPlanSerializationChoice
 /// The two sides of a connection send it during the handshake (see `DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE`).
 struct QueryPlanSerializationCapabilities
 {
-    UInt64 min_version = 0;
-    UInt64 max_version = 0;
+    /// The default is the capabilities of this binary.
+    UInt64 min_version = QueryPlanSerializationVersion::min;
+    UInt64 max_version = QueryPlanSerializationVersion::max;
     /// Bit N is set if the format with the identifier N is supported.
-    UInt64 formats = 0;
-
-    /// The capabilities of this binary.
-    [[nodiscard]] static QueryPlanSerializationCapabilities current();
+    UInt64 formats = DBMS_QUERY_PLAN_SERIALIZATION_FORMATS;
 
     /// The capabilities of a peer whose protocol revision is below `DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE`.
     /// Such a peer sends only its maximum version (or nothing, below `DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION`). Its
-    /// minimum version is not known, so it is 0: the releases that do not send it have a minimum that is not above the
-    /// minimum of this binary, so the common range is correct. It supports only the format `Native`.
+    /// minimum version is not known, so it is the minimum of this binary: such releases do not have a higher minimum, and
+    /// only the common range is used. If `max_version` is below it, the common range is empty, and no plan is sent to the
+    /// peer. It supports only the format `Native`.
     [[nodiscard]] static QueryPlanSerializationCapabilities legacyPeer(UInt64 max_version);
 
     [[nodiscard]] bool supportsVersion(UInt64 version) const { return min_version <= version && version <= max_version; }
@@ -56,14 +57,6 @@ struct QueryPlanSerializationCapabilities
 
     [[nodiscard]] String toString() const;
 };
-
-/// The versions of the components that a plan carries, chosen from the version of the plan. A writer and a reader of a
-/// plan get the same versions from the version in the stream. Other containers of these components have their own
-/// functions, or write the version 0.
-/// The version of `ActionsDAG::serialize` (`ACTIONS_DAG_SERIALIZATION_VERSION`).
-UInt64 actionsDAGVersionForQueryPlan(UInt64 plan_version);
-/// The version of `encodeDataType` (`DATA_TYPE_BINARY_ENCODING_VERSION`).
-UInt64 dataTypeBinaryEncodingVersionForQueryPlan(UInt64 plan_version);
 
 /// Returns the version and the format with which this binary writes a plan for `peer`.
 /// Throws `NOT_IMPLEMENTED` if they have no common version or no common format.

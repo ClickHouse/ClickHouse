@@ -2622,8 +2622,9 @@ void TCPHandler::sendHello()
     /// The maximum version is already sent above.
     if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE)
     {
-        writeVarUInt(DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION, *out);
-        writeVarUInt(DBMS_QUERY_PLAN_SERIALIZATION_FORMATS, *out);
+        const QueryPlanSerializationCapabilities own;
+        writeVarUInt(own.min_version, *out);
+        writeVarUInt(own.formats, *out);
     }
 
     out->sync();

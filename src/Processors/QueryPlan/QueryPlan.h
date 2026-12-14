@@ -154,15 +154,14 @@ public:
     bool isCompleted() const; /// Tree is not empty and root hasOutputStream()
     const SharedHeader & getCurrentHeader() const; /// Checks that (isInitialized() && !isCompleted())
 
-    /// Writes the plan with the version `min(max_supported_version, DBMS_QUERY_PLAN_SERIALIZATION_VERSION)` and `format`.
-    /// Use `chooseQueryPlanSerialization` to choose them for a peer.
-    void serialize(
-        WriteBuffer & out, size_t max_supported_version, QueryPlanSerializationFormat format = QueryPlanSerializationFormat::Native) const;
+    /// Writes the plan with the version and the format of `choice`. Use `chooseQueryPlanSerialization` to choose them for a
+    /// peer.
+    void serialize(WriteBuffer & out, QueryPlanSerializationChoice choice = {}) const;
     /// Serialization for a distributed-plan worker task: every subquery set ships as its built
     /// values (a `TupleValues` record bounded by `sets_transfer_limits`), and a set without
     /// complete values is an error, because a `SubqueryPlan` record would make every task re-run
     /// the subquery.
-    void serializeForDistributedTask(WriteBuffer & out, size_t max_supported_version, const SizeLimits & sets_transfer_limits) const;
+    void serializeForDistributedTask(WriteBuffer & out, QueryPlanSerializationVersion version, const SizeLimits & sets_transfer_limits) const;
     static QueryPlanAndSets deserialize(ReadBuffer & in, const ContextPtr & context, size_t max_type_complexity, bool skip_data = false);
     static QueryPlan makeSets(QueryPlanAndSets plan_and_sets, const ContextPtr & context);
 
@@ -170,7 +169,7 @@ public:
     static void deserializeAndMakeSets(DeserializedSetsRegistry & registry, ReadBuffer & in, const ContextPtr & context);
 
     /// Serializes the query plan and store the result
-    void ensureSerialized(size_t max_supported_version, QueryPlanSerializationFormat format = QueryPlanSerializationFormat::Native) const;
+    void ensureSerialized(QueryPlanSerializationChoice choice = {}) const;
 
     /// The version and the format of the data that `ensureSerialized` stored.
     QueryPlanSerializationChoice getSerializedChoice() const;
@@ -324,7 +323,7 @@ private:
     struct SerializationFlags
     {
         /// Query-plan serialization version of the stream, set on deserialize from the leading version field.
-        UInt64 version = 0;
+        QueryPlanSerializationVersion version;
         /// The plan format of the stream, set on deserialize from the field after the version.
         QueryPlanSerializationFormat format = QueryPlanSerializationFormat::Native;
         bool skip_data = false;

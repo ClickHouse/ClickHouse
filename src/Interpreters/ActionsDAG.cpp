@@ -5183,7 +5183,7 @@ const ActionsDAG::Node * FindOriginalNodeForOutputName::find(const String & outp
 
 
 static void serializeCapture(
-    const LambdaCapture & capture, WriteBuffer & out, UInt64 type_encoding_version, bool for_cache_key, const Block * input_header)
+    const LambdaCapture & capture, WriteBuffer & out, DataTypeBinaryEncodingVersion type_encoding_version, bool for_cache_key, const Block * input_header)
 {
     /// `return_name` and the captured names are composed by `calculateActionNodeName`, so they carry the
     /// analyzer's table qualifiers: a lambda capturing `__table1.a` in one plan build captures
@@ -5272,18 +5272,11 @@ static void deserializeCapture(LambdaCapture & capture, ReadBuffer & in, const I
     }
 }
 
-/// The version of `encodeDataType` for the `version` of an `ActionsDAG`. Every version of `ActionsDAG` has the version 0.
-static UInt64 dataTypeBinaryEncodingVersionForActionsDAG(UInt64 /*version*/)
-{
-    static_assert(DATA_TYPE_BINARY_ENCODING_VERSION == 0);
-    return 0;
-}
-
 static void serializeConstant(
     const IDataType & type,
     const IColumn & value,
     WriteBuffer & out,
-    UInt64 version,
+    ActionsDAGSerializationVersion version,
     SerializedSetsRegistry & registry,
     const Block * input_header)
 {
@@ -5350,14 +5343,14 @@ static void serializeConstant(
         /// way too. Without the header a capture of `__table1.id` and one of `__table2.id` normalize onto
         /// one name and two different higher-order filters share a statistics entry.
         serializeCapture(
-            function_expression->getCapture(), out, dataTypeBinaryEncodingVersionForActionsDAG(version), registry.for_cache_key, input_header);
+            function_expression->getCapture(), out, version.dataTypeEncodingVersion(), registry.for_cache_key, input_header);
         function_expression->getAcionsDAG().serializeNodes(out, version, registry, input_header);
 
         const auto & captured_columns = column_function->getCapturedColumns();
         writeVarUInt(captured_columns.size(), out);
         for (const auto & captured_column : captured_columns)
         {
-            encodeDataType(captured_column.type, out, dataTypeBinaryEncodingVersionForActionsDAG(version));
+            encodeDataType(captured_column.type, out, version.dataTypeEncodingVersion());
             serializeConstant(*captured_column.type, *captured_column.column, out, version, registry, input_header);
         }
 
@@ -5504,7 +5497,7 @@ static void checkActionsDAGDeserializationDepth(size_t nesting_depth)
 static ColumnConst::Ptr deserializeConstant(
     const IDataType & type,
     ReadBuffer & in,
-    UInt64 version,
+    ActionsDAGSerializationVersion version,
     DeserializedSetsRegistry & registry,
     const ContextPtr & context,
     size_t max_type_complexity,
@@ -5592,23 +5585,25 @@ std::vector<const ActionsDAG::Node *> ActionsDAG::getIdToNode() const
     return std::ranges::to<std::vector>(nodes | std::views::transform([](const auto & node) { return &node; }));
 }
 
-/// A layout change bumps `ACTIONS_DAG_SERIALIZATION_VERSION`, and each container that can carry the new layout chooses
+/// A layout change bumps `DBMS_ACTIONS_DAG_SERIALIZATION_VERSION`, and each container that can carry the new layout chooses
 /// it from its own version: for a query plan, from a new `DBMS_QUERY_PLAN_SERIALIZATION_VERSION` (see
-/// `actionsDAGVersionForQueryPlan`). Many steps write a DAG, so no step version covers it.
-void ActionsDAG::serialize(WriteBuffer & out, UInt64 version, SerializedSetsRegistry & registry, const Block * input_header) const
+/// `QueryPlanSerializationVersion::actionsDAGVersion`). Many steps write a DAG, so no step version covers it.
+void ActionsDAG::serialize(
+    WriteBuffer & out, ActionsDAGSerializationVersion version, SerializedSetsRegistry & registry, const Block * input_header) const
 {
-    if (version > ACTIONS_DAG_SERIALIZATION_VERSION)
+    if (version.get() > ActionsDAGSerializationVersion::max)
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "ActionsDAG serialization version {} is not supported. The last supported version is {}",
-            version, ACTIONS_DAG_SERIALIZATION_VERSION);
+            version, ActionsDAGSerializationVersion::max);
 
-    if (version != ACTIONS_DAG_SERIALIZATION_VERSION_UNVERSIONED)
-        writeVarUInt(version, out);
+    if (version.isVersioned())
+        writeVarUInt(version.get(), out);
 
     serializeNodes(out, version, registry, input_header);
 }
 
-void ActionsDAG::serializeNodes(WriteBuffer & out, UInt64 version, SerializedSetsRegistry & registry, const Block * input_header) const
+void ActionsDAG::serializeNodes(
+    WriteBuffer & out, ActionsDAGSerializationVersion version, SerializedSetsRegistry & registry, const Block * input_header) const
 {
     size_t nodes_size = nodes.size();
     writeVarUInt(nodes_size, out);
@@ -5643,7 +5638,7 @@ void ActionsDAG::serializeNodes(WriteBuffer & out, UInt64 version, SerializedSet
         }
         else
             writeStringBinary(node.result_name, out);
-        encodeDataType(node.result_type, out, dataTypeBinaryEncodingVersionForActionsDAG(version));
+        encodeDataType(node.result_type, out, version.dataTypeEncodingVersion());
 
         if (write_as_column)
             writeVarUInt(0, out);
@@ -5734,7 +5729,7 @@ void ActionsDAG::serializeNodes(WriteBuffer & out, UInt64 version, SerializedSet
             if (function_capture)
             {
                 serializeCapture(
-                    function_capture->getCapture(), out, dataTypeBinaryEncodingVersionForActionsDAG(version), registry.for_cache_key, input_header);
+                    function_capture->getCapture(), out, version.dataTypeEncodingVersion(), registry.for_cache_key, input_header);
                 function_capture->getAcionsDAG().serializeNodes(out, version, registry, input_header);
             }
         }
@@ -5759,32 +5754,32 @@ void ActionsDAG::serializeNodes(WriteBuffer & out, UInt64 version, SerializedSet
 
 ActionsDAG ActionsDAG::deserialize(
     ReadBuffer & in,
-    UInt64 version,
+    ActionsDAGSerializationVersion version,
     DeserializedSetsRegistry & registry,
     const ContextPtr & context,
     size_t max_type_complexity)
 {
-    if (version > ACTIONS_DAG_SERIALIZATION_VERSION)
+    if (version.get() > ActionsDAGSerializationVersion::max)
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "ActionsDAG serialization version {} is not supported. The last supported version is {}",
-            version, ACTIONS_DAG_SERIALIZATION_VERSION);
+            version, ActionsDAGSerializationVersion::max);
 
-    UInt64 stream_version = ACTIONS_DAG_SERIALIZATION_VERSION_UNVERSIONED;
-    if (version != ACTIONS_DAG_SERIALIZATION_VERSION_UNVERSIONED)
-    {
-        readVarUInt(stream_version, in);
-        if (stream_version == ACTIONS_DAG_SERIALIZATION_VERSION_UNVERSIONED || stream_version > version)
-            throw Exception(ErrorCodes::INCORRECT_DATA,
-                "Serialized ActionsDAG has version {}, but its container allows versions from 1 to {}",
-                stream_version, version);
-    }
+    if (!version.isVersioned())
+        return deserializeNodes(in, version, registry, context, max_type_complexity, 0);
 
-    return deserializeNodes(in, stream_version, registry, context, max_type_complexity, 0);
+    UInt64 stream_version = 0;
+    readVarUInt(stream_version, in);
+    if (stream_version == 0 || stream_version > version.get())
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Serialized ActionsDAG has version {}, but its container allows versions from 1 to {}",
+            stream_version, version);
+
+    return deserializeNodes(in, ActionsDAGSerializationVersion(stream_version), registry, context, max_type_complexity, 0);
 }
 
 ActionsDAG ActionsDAG::deserializeNodes(
     ReadBuffer & in,
-    UInt64 version,
+    ActionsDAGSerializationVersion version,
     DeserializedSetsRegistry & registry,
     const ContextPtr & context,
     size_t max_type_complexity,

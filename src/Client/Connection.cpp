@@ -637,9 +637,10 @@ void Connection::sendAddendum()
 
     if (server_revision >= DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE)
     {
-        writeVarUInt(DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION, *out);
-        writeVarUInt(DBMS_QUERY_PLAN_SERIALIZATION_VERSION, *out);
-        writeVarUInt(DBMS_QUERY_PLAN_SERIALIZATION_FORMATS, *out);
+        const QueryPlanSerializationCapabilities own;
+        writeVarUInt(own.min_version, *out);
+        writeVarUInt(own.max_version, *out);
+        writeVarUInt(own.formats, *out);
     }
 
     out->next();
@@ -1351,7 +1352,7 @@ void Connection::sendQueryPlan(const QueryPlan & query_plan)
     {
         const auto choice = chooseQueryPlanSerialization(server_query_plan_serialization_capabilities);
         writeVarUInt(Protocol::Client::QueryPlan, *out);
-        query_plan.serialize(*out, choice.version, choice.format);
+        query_plan.serialize(*out, choice);
     }
 }
 

@@ -168,7 +168,7 @@ void AggregateDescription::explain(JSONBuilder::JSONMap & map) const
 }
 
 void serializeAggregateDescriptions(
-    const AggregateDescriptions & aggregates, WriteBuffer & out, UInt64 type_encoding_version, bool for_cache_key, const Block * input_header)
+    const AggregateDescriptions & aggregates, WriteBuffer & out, DataTypeBinaryEncodingVersion type_encoding_version, bool for_cache_key, const Block * input_header)
 {
     writeVarUInt(aggregates.size(), out);
     for (const auto & aggregate : aggregates)
@@ -253,7 +253,7 @@ void deserializeAggregateDescriptions(AggregateDescriptions & aggregates, ReadBu
 }
 
 void serializeAggregateDescriptionsWithoutArguments(
-    const AggregateDescriptions & aggregates, WriteBuffer & out, UInt64 type_encoding_version, bool for_cache_key, const Block * /*input_header*/)
+    const AggregateDescriptions & aggregates, WriteBuffer & out, DataTypeBinaryEncodingVersion type_encoding_version, bool for_cache_key, const Block * /*input_header*/)
 {
     writeVarUInt(aggregates.size(), out);
     for (const auto & aggregate : aggregates)

@@ -35,7 +35,14 @@ void tryRegisterReadNothingStep()
     {
         Register()
         {
-            registerReadNothingStep(QueryPlanStepRegistry::instance());
+            try
+            {
+                registerReadNothingStep(QueryPlanStepRegistry::instance());
+            }
+            catch (const Exception &) // NOLINT(bugprone-empty-catch)
+            {
+                /// `gtest_query_plan_serialization_capabilities.cpp` has registered it.
+            }
         }
     } registered;
 }
@@ -95,7 +102,7 @@ TEST(QueryPlanExecutionLimits, SerializationPreservesLimits)
     source.setConcurrencyControl(true);
 
     WriteBufferFromOwnString out;
-    source.serialize(out, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
+    source.serialize(out);
 
     ReadBufferFromString in(out.str());
     auto deserialized = QueryPlan::deserialize(in, getContext().context, /*max_type_complexity=*/0);
