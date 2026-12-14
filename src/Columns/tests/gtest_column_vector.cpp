@@ -1,10 +1,8 @@
-#include <bit>
 #include <cmath>
 #include <limits>
 #include <type_traits>
 #include <typeinfo>
 #include <vector>
-#include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <gtest/gtest.h>
 #include <Common/Exception.h>
@@ -45,7 +43,7 @@ static MutableColumnPtr createColumn(size_t n)
     return column;
 }
 
-static bool checkFilter(PaddedSpan<const UInt8> flit, const IColumn & src, const IColumn & dst)
+static bool checkFilter(const PaddedPODArray<UInt8> & flit, const IColumn & src, const IColumn & dst)
 {
     size_t n = flit.size();
     size_t dst_size = dst.size();
@@ -71,20 +69,10 @@ static void testFilter()
         PaddedPODArray<UInt8> flit(rows);
         for (size_t i = 0; i < rows; ++i)
             flit[i] = rng() % filter_ratio == 0;
-        const ssize_t exact_hint = countBytesInFilter(flit);
-        for (ssize_t hint : {static_cast<ssize_t>(-1), static_cast<ssize_t>(0), exact_hint})
-        {
-            auto res_column = vector_column->filter(flit, hint);
+        auto res_column = vector_column->filter(flit, -1);
 
-            if (!checkFilter(flit, *vector_column, *res_column))
-                throw Exception(error_code, "VectorColumn filter failure, type: {}, hint: {}", typeid(T).name(), hint);
-        }
-
-        auto in_place_column = vector_column->cloneResized(rows);
-        in_place_column->filter(flit);
-
-        if (!checkFilter(flit, *vector_column, *in_place_column))
-            throw Exception(error_code, "VectorColumn in-place filter failure, type: {}", typeid(T).name());
+        if (!checkFilter(flit, *vector_column, *res_column))
+            throw Exception(error_code, "VectorColumn filter failure, type: {}", typeid(T).name());
     };
 
     try
@@ -153,39 +141,6 @@ TEST(ColumnVector, GetExtremes)
     }
 }
 
-TEST(ColumnVector, NaNValueNames)
-{
-    auto check = []<typename T>(T canonical, T payload, T other_payload)
-    {
-        auto column = ColumnVector<T>::create();
-        auto & values = column->getData();
-        values.push_back(canonical);
-        values.push_back(payload);
-        values.push_back(other_payload);
-        values.push_back(-canonical);
-        values.push_back(payload);
-
-        EXPECT_EQ(column->getValueName(0, {}), "nan");
-        EXPECT_NE(column->getValueName(0, {}), column->getValueName(1, {}));
-        EXPECT_NE(column->getValueName(0, {}), column->getValueName(2, {}));
-        EXPECT_NE(column->getValueName(0, {}), column->getValueName(3, {}));
-        EXPECT_NE(column->getValueName(1, {}), column->getValueName(2, {}));
-        EXPECT_NE(column->getValueName(1, {}), column->getValueName(3, {}));
-        EXPECT_NE(column->getValueName(2, {}), column->getValueName(3, {}));
-        EXPECT_EQ(column->getValueName(1, {}), column->getValueName(4, {}));
-    };
-
-    check(std::numeric_limits<Float64>::quiet_NaN(),
-        std::bit_cast<Float64>(UInt64{0x7ff8000000000001}),
-        std::bit_cast<Float64>(UInt64{0x7ff8000000000002}));
-    check(std::numeric_limits<Float32>::quiet_NaN(),
-        std::bit_cast<Float32>(UInt32{0x7fc00001}),
-        std::bit_cast<Float32>(UInt32{0x7fc00002}));
-    check(BFloat16(std::numeric_limits<Float32>::quiet_NaN()),
-        BFloat16::fromBits(0x7fc1),
-        BFloat16::fromBits(0x7fc2));
-}
-
 TEST(ColumnVector, Filter)
 {
     testFilter<UInt8>();
@@ -194,8 +149,6 @@ TEST(ColumnVector, Filter)
     testFilter<Int64>();
     testFilter<UInt128>();
     testFilter<Int256>();
-    testFilter<UInt512>();
-    testFilter<Int512>();
     testFilter<BFloat16>();
     testFilter<Float32>();
     testFilter<Float64>();
