@@ -2,6 +2,7 @@
 #include <Compression/ICompressionCodec.h>
 #include <IO/BufferWithOwnMemory.h>
 #include <Interpreters/Context.h>
+#include <base/clickhouseGetEnv.h>
 #include <base/types.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
@@ -40,7 +41,7 @@ extern "C" int LLVMFuzzerInitialize(int *, char ***)
 
     MainThreadStatus::getInstance();
 
-    if (const char * env = std::getenv("CODEC_METHOD")) // NOLINT(concurrency-mt-unsafe) Ok: called once before fuzzing starts.
+    if (const char * env = clickhouseGetEnv("CODEC_METHOD"))
     {
         char * end = nullptr;
         const UInt64 value = std::strtoull(env, &end, 0);
