@@ -245,10 +245,10 @@ def test_explicit_column_uuid(started_cluster):
     )
     assert column_uuid(node_1, "uuid_explicit_table", "id") == explicit_uuid
 
-    metadata = node_1.exec_in_container(
-        ["cat", "/var/lib/clickhouse/metadata/default/uuid_explicit_table.sql"]
-    )
-    assert f"COLUMN_UUID '{explicit_uuid}'" in metadata
+    # The database metadata may live on a separate (even remote) disk, so prove that the explicit identity
+    # is stored in the definition by restarting and reading it back from the reloaded table.
+    node_1.restart_clickhouse()
+    assert column_uuid(node_1, "uuid_explicit_table", "id") == explicit_uuid
 
     # `SHOW CREATE TABLE` still hides it.
     assert "COLUMN_UUID" not in node_1.query("SHOW CREATE TABLE uuid_explicit_table")
@@ -391,10 +391,10 @@ def test_inferred_engine_columns(started_cluster):
     inferred_uuid = column_uuid(node_1, "uuid_inferred_file", "x")
     assert inferred_uuid != "00000000-0000-0000-0000-000000000000"
 
-    metadata = node_1.exec_in_container(
-        ["cat", "/var/lib/clickhouse/metadata/default/uuid_inferred_file.sql"]
-    )
-    assert "COLUMN_UUID" in metadata
+    # The inferred schema and its identities are written into the stored definition; a restart reads them
+    # back from wherever the database metadata is kept (a local or a remote database disk).
+    node_1.restart_clickhouse()
+    assert column_uuid(node_1, "uuid_inferred_file", "x") == inferred_uuid
 
     node_1.query("DROP DATABASE IF EXISTS uuid_memory_db")
     node_1.query("CREATE DATABASE uuid_memory_db ENGINE = Memory")
@@ -515,11 +515,13 @@ def test_create_as_table_after_disabling(started_cluster):
             == "1"
         )
 
-        assert "COLUMN_UUID" not in node_1.exec_in_container(
-            ["cat", "/var/lib/clickhouse/metadata/default/uuid_copy.sql"]
-        )
     finally:
         node_1.exec_in_container(
             ["bash", "-c", f"sed -i 's|false|true|' {config}"]
         )
         node_1.restart_clickhouse()
+
+    # The copy was created while identities were disabled, so its stored definition carries none: after
+    # re-enabling the feature its columns still have the nil UUID. The source keeps its identities.
+    assert column_uuid(node_1, "uuid_source", "x") == source_uuid
+    zero_uuids(node_1.query("SELECT uuid FROM system.columns WHERE table = 'uuid_copy'"))
