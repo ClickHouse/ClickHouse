@@ -6,3 +6,6 @@ target_link_libraries (mysql_protocol_fuzzer PRIVATE dbms)
 
 clickhouse_add_executable (postgres_protocol_fuzzer postgres_protocol_fuzzer.cpp)
 target_link_libraries (postgres_protocol_fuzzer PRIVATE dbms)
+
+clickhouse_add_executable (native_hello_fuzzer native_hello_fuzzer.cpp)
+target_link_libraries (native_hello_fuzzer PRIVATE dbms)

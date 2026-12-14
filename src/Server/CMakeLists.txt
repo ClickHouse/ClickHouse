@@ -3,5 +3,5 @@ if (TARGET ch_contrib::grpc)
 endif()
 
 if (ENABLE_FUZZING)
-    add_subdirectory(fuzzers)
+    add_subdirectory (fuzzers)
 endif()

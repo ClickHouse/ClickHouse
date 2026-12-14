@@ -216,7 +216,7 @@ void ColumnSparse::doInsertRangeFrom(const IColumn & src, size_t start, size_t l
     size_t end = start + length;
     if (const auto * src_sparse = typeid_cast<const ColumnSparse *>(&src))
     {
-        const auto & src_offsets = src_sparse->getOffsetsData();
+        auto src_offsets = src_sparse->getOffsetsData();
         const auto & src_values = src_sparse->getValuesColumn();
 
         size_t offset_start = std::lower_bound(src_offsets.begin(), src_offsets.end(), start) - src_offsets.begin();
@@ -226,6 +226,8 @@ void ColumnSparse::doInsertRangeFrom(const IColumn & src, size_t start, size_t l
         if (offset_start != offset_end)
         {
             offsets_data.reserve(offsets_data.size() + offset_end - offset_start);
+            /// The source can be this column, and then the reservation has moved its offsets.
+            src_offsets = src_sparse->getOffsetsData();
             insertManyDefaults(src_offsets[offset_start] - start);
             offsets_data.push_back(_size);
             ++_size;
@@ -702,28 +704,29 @@ void ColumnSparse::compareColumn(const IColumn & rhs, size_t rhs_row_num,
                     PaddedPODArray<UInt64> * row_indexes, PaddedPODArray<Int8> & compare_results,
                     int direction, int nan_direction_hint) const
 {
-    if (row_indexes || !typeid_cast<const ColumnSparse *>(&rhs))
+    if (row_indexes)
     {
         /// TODO: implement without conversion to full column.
         auto this_full = convertToFullColumnIfSparse();
         auto rhs_full = rhs.convertToFullColumnIfSparse();
         this_full->compareColumn(*rhs_full, rhs_row_num, row_indexes, compare_results, direction, nan_direction_hint);
+        return;
     }
-    else
-    {
-        const auto & rhs_sparse = assert_cast<const ColumnSparse &>(rhs);
-        PaddedPODArray<Int8> nested_result;
-        values->compareColumn(
-            rhs_sparse.getValuesColumn(),
-            rhs_sparse.getValueIndex(rhs_row_num),
-            nullptr, nested_result, direction, nan_direction_hint);
 
-        const auto & offsets_data = getOffsetsData();
-        compare_results.resize(size());
-        std::fill(compare_results.begin(), compare_results.end(), nested_result[0]);
-        for (size_t i = 0; i < offsets_data.size(); ++i)
-            compare_results[offsets_data[i]] = nested_result[i + 1];
-    }
+    /// Only the values are compared with the row of `rhs`, which is a row of a sparse column or of a full one.
+    /// The first of the values is the default one, and its result is the result of every row that is not in `offsets`.
+    const auto * rhs_sparse = typeid_cast<const ColumnSparse *>(&rhs);
+    PaddedPODArray<Int8> nested_result;
+    values->compareColumn(
+        rhs_sparse ? rhs_sparse->getValuesColumn() : rhs,
+        rhs_sparse ? rhs_sparse->getValueIndex(rhs_row_num) : rhs_row_num,
+        nullptr, nested_result, direction, nan_direction_hint);
+
+    const auto & offsets_data = getOffsetsData();
+    compare_results.resize(size());
+    std::fill(compare_results.begin(), compare_results.end(), nested_result[0]);
+    for (size_t i = 0; i < offsets_data.size(); ++i)
+        compare_results[offsets_data[i]] = nested_result[i + 1];
 }
 
 int ColumnSparse::compareAtWithCollation(size_t n, size_t m, const IColumn & rhs, int null_direction_hint, const Collator & collator) const
@@ -1055,7 +1058,7 @@ void ColumnSparse::forEachSubcolumnRecursively(RecursiveColumnCallback callback)
     offsets->forEachSubcolumnRecursively(callback);
 }
 
-const IColumn::Offsets & ColumnSparse::getOffsetsData() const
+IColumn::OffsetsView ColumnSparse::getOffsetsData() const
 {
     return assert_cast<const ColumnUInt64 &>(*offsets).getData();
 }
