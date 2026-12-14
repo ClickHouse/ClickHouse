@@ -104,7 +104,8 @@ public:
     void finishQuery(const String & query_id, TimePoint finish_time, QueryStatusInfoPtr query_info = nullptr);
 
     /// Used when the `query_metric_log_interval` setting is negative. Loaded at startup and on every config reload.
-    void loadCollectIntervalMilliseconds(const Poco::Util::AbstractConfiguration & config);
+    static UInt64 parseCollectIntervalMilliseconds(const Poco::Util::AbstractConfiguration & config);
+    void setCollectIntervalMilliseconds(UInt64 value) { collect_interval_milliseconds = value; }
     [[nodiscard]] UInt64 getCollectIntervalMilliseconds() const { return collect_interval_milliseconds.load(std::memory_order_relaxed); }
 
 private:

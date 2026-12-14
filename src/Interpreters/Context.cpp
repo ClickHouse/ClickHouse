@@ -989,7 +989,7 @@ struct ContextSharedPart : boost::noncopyable
     std::shared_ptr<AsynchronousInsertQueue> async_insert_queue;
 
     std::atomic_bool is_distributed_cache_server = false;
-    std::atomic_bool streaming_exchange_listener_started = false;
+    std::atomic<UInt16> streaming_exchange_listener_port = 0;
     std::atomic_bool auth_use_forwarded_address = false;
     MultiVersion<Context::ServerConnectionConfig> server_connection_config{std::make_unique<const Context::ServerConnectionConfig>()};
 
@@ -8422,14 +8422,14 @@ bool Context::isDistributedCacheServer() const
     return shared->is_distributed_cache_server.load(std::memory_order_relaxed);
 }
 
-bool Context::isStreamingExchangeListenerStarted() const
+UInt16 Context::getStreamingExchangeListenerPort() const
 {
-    return shared->streaming_exchange_listener_started.load(std::memory_order_relaxed);
+    return shared->streaming_exchange_listener_port.load(std::memory_order_relaxed);
 }
 
-void Context::setStreamingExchangeListenerStarted()
+void Context::setStreamingExchangeListenerPort(UInt16 port)
 {
-    shared->streaming_exchange_listener_started.store(true);
+    shared->streaming_exchange_listener_port.store(port);
 }
 
 bool Context::getAuthUseForwardedAddress() const
@@ -8437,7 +8437,7 @@ bool Context::getAuthUseForwardedAddress() const
     return shared->auth_use_forwarded_address.load(std::memory_order_relaxed);
 }
 
-void Context::loadServerConnectionConfig(const Poco::Util::AbstractConfiguration & config)
+std::unique_ptr<const Context::ServerConnectionConfig> Context::parseServerConnectionConfig(const Poco::Util::AbstractConfiguration & config)
 {
     auto connection_config = std::make_unique<ServerConnectionConfig>();
     connection_config->display_name = config.getString("display_name", getFQDNOrHostName());
@@ -8449,6 +8449,7 @@ void Context::loadServerConnectionConfig(const Poco::Util::AbstractConfiguration
     /// `allow_experimental_webterminal` is the former name of `enable_webterminal`.
     connection_config->enable_webterminal = config.getBool("enable_webterminal", config.getBool("allow_experimental_webterminal", true));
     connection_config->webterminal_allowed_origins = config.getString("webterminal_allowed_origins", "");
+    connection_config->auth_use_forwarded_address = config.getBool("auth_use_forwarded_address", false);
 
     connection_config->has_http_options_response = config.has("http_options_response");
     Strings option_keys;
@@ -8460,13 +8461,18 @@ void Context::loadServerConnectionConfig(const Poco::Util::AbstractConfiguration
 
         auto name = config.getString("http_options_response." + option_key + ".name", "");
         if (name.empty())
-            LOG_WARNING(shared->log, "Empty header was found in `http_options_response`. It will not be processed.");
+            LOG_WARNING(getLogger("Context"), "Empty header was found in `http_options_response`. It will not be processed.");
         else
             connection_config->http_options_response_headers.emplace_back(name, config.getString("http_options_response." + option_key + ".value", ""));
     }
-    shared->server_connection_config.set(std::move(connection_config));
 
-    shared->auth_use_forwarded_address.store(config.getBool("auth_use_forwarded_address", false));
+    return connection_config;
+}
+
+void Context::setServerConnectionConfig(std::unique_ptr<const ServerConnectionConfig> connection_config)
+{
+    shared->auth_use_forwarded_address.store(connection_config->auth_use_forwarded_address);
+    shared->server_connection_config.set(std::move(connection_config));
 }
 
 std::shared_ptr<const Context::ServerConnectionConfig> Context::getServerConnectionConfig() const

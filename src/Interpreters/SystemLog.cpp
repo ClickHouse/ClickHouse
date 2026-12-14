@@ -643,7 +643,7 @@ SystemLogs::SystemLogs(ContextPtr global_context, const Poco::Util::AbstractConf
     }
 
     if (query_metric_log)
-        query_metric_log->loadCollectIntervalMilliseconds(config);
+        query_metric_log->setCollectIntervalMilliseconds(QueryMetricLog::parseCollectIntervalMilliseconds(config));
 
     if (background_schedule_pool_log)
     {

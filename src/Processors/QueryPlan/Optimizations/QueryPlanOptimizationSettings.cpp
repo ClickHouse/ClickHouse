@@ -548,7 +548,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
     /// Streaming exchanges that would connect to a listener that was never started. A forced kind and
     /// local execution (which routes exchanges through in-memory queues) are left untouched.
     if (distributed_plan_force_exchange_kind.empty() && !distributed_plan_execute_locally)
-        distributed_plan_force_exchange_kind = from->isStreamingExchangeListenerStarted() ? "Streaming" : "Persisted";
+        distributed_plan_force_exchange_kind = from->getStreamingExchangeListenerPort() != 0 ? "Streaming" : "Persisted";
 #endif
 
     if (make_distributed_plan && !enable_cascades_optimizer && distributed_plan_default_reader_bucket_count == 0)

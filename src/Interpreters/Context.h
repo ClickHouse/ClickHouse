@@ -2058,9 +2058,10 @@ public:
     bool isDistributedCacheServer() const;
     void setDistributedCacheServer();
 
-    /// The listener of streaming exchanges of distributed queries is started only at server startup.
-    bool isStreamingExchangeListenerStarted() const;
-    void setStreamingExchangeListenerStarted();
+    /// The port of the listener of streaming exchanges of distributed queries, 0 if it is not started.
+    /// The listener is started only at server startup, so a config reload does not change it.
+    UInt16 getStreamingExchangeListenerPort() const;
+    void setStreamingExchangeListenerPort(UInt16 port);
 
     /// Values of the server config that every connection needs. Loaded at startup and on every config reload,
     /// so that connections and queries do not read the config.
@@ -2076,8 +2077,11 @@ public:
         bool enable_verbose_replicas_status = true;
         bool enable_webterminal = true;
         String webterminal_allowed_origins;
+        bool auth_use_forwarded_address = false;
     };
-    void loadServerConnectionConfig(const Poco::Util::AbstractConfiguration & config);
+    /// Parse the new values before the live config is replaced: a config reload does not roll back.
+    static std::unique_ptr<const ServerConnectionConfig> parseServerConnectionConfig(const Poco::Util::AbstractConfiguration & config);
+    void setServerConnectionConfig(std::unique_ptr<const ServerConnectionConfig> connection_config);
     std::shared_ptr<const ServerConnectionConfig> getServerConnectionConfig() const;
     bool getAuthUseForwardedAddress() const;
 

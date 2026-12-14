@@ -2399,7 +2399,7 @@ try
             }
             if (exchange_servers.empty())
                 throw Exception(ErrorCodes::NETWORK_ERROR, "Failed to start ExchangeServer on port {}", streaming_exchange_port);
-            global_context->setStreamingExchangeListenerStarted();
+            global_context->setStreamingExchangeListenerPort(static_cast<UInt16>(streaming_exchange_port));
         }
     }
 
@@ -2867,6 +2867,10 @@ try
                     reload_server_settings[ServerSetting::streaming_exchange_rcvbuf]);
             }
 
+            /// Parsed BEFORE config().replace below, for the same reason as above.
+            auto new_connection_config = Context::parseServerConnectionConfig(*reload_config);
+            const UInt64 new_query_metric_log_collect_interval = QueryMetricLog::parseCollectIntervalMilliseconds(*reload_config);
+
             config().replace("default", loaded_config, PRIO_DEFAULT, true);
 
             ServerSettings new_server_settings;
@@ -3011,9 +3015,9 @@ try
 
             global_context->setRemoteHostFilter(config());
             global_context->setHTTPHeaderFilter(config());
-            global_context->loadServerConnectionConfig(config());
+            global_context->setServerConnectionConfig(std::move(new_connection_config));
             if (auto query_metric_log = global_context->getQueryMetricLog())
-                query_metric_log->loadCollectIntervalMilliseconds(config());
+                query_metric_log->setCollectIntervalMilliseconds(new_query_metric_log_collect_interval);
 
             global_context->setMaxTableSizeToDrop(new_server_settings[ServerSetting::max_table_size_to_drop]);
             global_context->setMaxPartitionSizeToDrop(new_server_settings[ServerSetting::max_partition_size_to_drop]);

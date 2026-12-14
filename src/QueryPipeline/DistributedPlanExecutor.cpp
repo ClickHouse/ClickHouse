@@ -741,22 +741,14 @@ ExchangeLookupPtr createExchangeLookup(
     }
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
-    auto streaming_exchange_port = context->getConfigRefSlow().getUInt("distributed_query.streaming_exchange_port", 0);
+    /// The listener starts at server startup, and only when both the port and a listen host are configured.
+    /// Reject here instead of connecting to a listener that never started.
+    const UInt16 streaming_exchange_port = context->getStreamingExchangeListenerPort();
     if (streaming_exchange_port == 0)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "Streaming exchange requires `distributed_query.streaming_exchange_port` to be configured; "
-            "set the port, force `distributed_plan_force_exchange_kind = 'Persisted'`, or enable "
-            "`distributed_plan_execute_locally` for in-process testing");
-    if (streaming_exchange_port > 65535)
-        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
-            "`distributed_query.streaming_exchange_port` must be in range 1..65535, got {}", streaming_exchange_port);
-
-    /// The listener starts only when a listen host is also configured, so streaming peers are
-    /// unreachable without one. Reject here instead of connecting to a listener that never started.
-    if (getMultipleValuesFromConfig(context->getConfigRefSlow(), "distributed_query", "streaming_exchange_listen_host").empty())
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "Streaming exchange requires `distributed_query.streaming_exchange_listen_host` to be configured; "
-            "set it, force `distributed_plan_force_exchange_kind = 'Persisted'`, or enable "
+            "Streaming exchange requires `distributed_query.streaming_exchange_port` and "
+            "`distributed_query.streaming_exchange_listen_host` to be configured at server startup; "
+            "set them, force `distributed_plan_force_exchange_kind = 'Persisted'`, or enable "
             "`distributed_plan_execute_locally` for in-process testing");
 
     /// A task from an older initiator (version 1) ships no per-stream ports; fall back to this
@@ -764,7 +756,7 @@ ExchangeLookupPtr createExchangeLookup(
     ExchangeStreamSources sources_with_ports = exchange_stream_sources;
     for (auto & [stream, address] : sources_with_ports.stream_hosts)
         if (address.port == 0)
-            address.port = static_cast<UInt16>(streaming_exchange_port);
+            address.port = streaming_exchange_port;
 
     /// The auth token this node presents when opening an outbound exchange connection, taken from
     /// the query context (empty when connection authentication is not configured).
@@ -1401,14 +1393,9 @@ static WorkerAddress resolveWorkerAddress(
     WorkerAddress address;
     address.host = host;
 
-    auto server_level_exchange_port = context->getConfigRefSlow().getUInt("distributed_query.streaming_exchange_port", 0);
-    /// Reject out-of-range values instead of silently narrowing them to a different or unset port.
-    if (server_level_exchange_port > 65535)
-        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
-            "`distributed_query.streaming_exchange_port` must be in range 0..65535, got {}", server_level_exchange_port);
     address.streaming_exchange_port = cluster_streaming_exchange_port != 0
         ? cluster_streaming_exchange_port
-        : static_cast<UInt16>(server_level_exchange_port);
+        : context->getStreamingExchangeListenerPort();
 
     /// Fall back to the global client port, then the interserver port (read lazily, since
     /// getInterserverIOAddress throws when unconfigured, so an explicit per-node port avoids it).
