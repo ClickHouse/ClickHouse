@@ -1315,7 +1315,11 @@ The `Remote` and `RemoteSecure` database engines provide real-time access to the
 
 The list of tables and their structure are fetched from the remote server on demand (using `SHOW TABLES` and `DESCRIBE TABLE` under the hood), so the database always reflects the current state of the remote server. Each table is exposed as a [`Distributed`](/reference/engines/table-engines/special/distributed) storage over an ad-hoc cluster built from the supplied addresses, which forwards `SELECT` and `INSERT` queries to the remote server.
 
+A single `CREATE DATABASE ... ENGINE = Remote(...)` (or `RemoteSecure(...)`) statement exposes the tables of a whole remote database on demand, without a `CREATE TABLE` per table. To expose a single remote table as a persistent local table instead, use the [`Remote` and `RemoteSecure` table engines](/reference/engines/table-engines/special/remote).
+
 This is handy for federating several ClickHouse clusters or for plugging a larger ClickHouse cluster into `clickhouse-local` or a smaller cluster.
+
+The `Remote` and `RemoteSecure` database engines are available from ClickHouse 26.8. In ClickHouse Cloud, use `RemoteSecure` to reach another service over its secure native endpoint; the plaintext `Remote` engine is not usable against a ClickHouse Cloud service, which exposes only a secure native endpoint.
 
 To access a cluster defined in the server configuration by its name instead of by explicit addresses, use the [`Cluster`](/reference/engines/database-engines/cluster) database engine.
 
@@ -1355,11 +1359,25 @@ The addresses and credentials are stored in the database definition, so the pass
 
 When the address expression describes several shards, each proxy table reads from all of them, but the metadata — the list of the tables and their structure — is taken from an arbitrary shard (a local one is preferred), just like the [`remote`](/reference/functions/table-functions/remote) table function does, so that a listing costs a single query instead of one per shard. The shards of a cluster are therefore expected to serve the same set of tables; a table that only some of them have is served by a proxy whose queries then fail on the shards that do not have it. An `INSERT` into a table of a multi-shard database sends each row to a random shard (the proxy `Distributed` tables carry an implicit `rand()` sharding key); to pin the shard for a query, set [`insert_shard_id`](/reference/settings/session-settings/insert#insert_shard_id). The implicit key only distributes the inserted rows: for reading, the table behaves like a `Distributed` table without a sharding key (in particular, [`optimize_skip_unused_shards`](/reference/settings/session-settings/optimize-skip#optimize_skip_unused_shards) and [`force_optimize_skip_unused_shards`](/reference/settings/session-settings/force-optimize#force_optimize_skip_unused_shards) do not treat it as a shard-pruning key). `SHOW CREATE TABLE` includes the key in the emitted `Remote(...)` table definition, so a table recreated from it accepts multi-shard `INSERT` queries as well.
 
-Named collections are supported as well:
+Named collections are supported as well. The connection parameters can be stored in a [named collection](/concepts/features/configuration/server-config/named-collections) that holds `host`, `port`, `database`, `user` and `password`:
 
 ```sql
 CREATE DATABASE remote_db
 ENGINE = Remote(my_named_collection, database = 'default');
+```
+
+The same named collection can be shared with the [`Remote` and `RemoteSecure` table engines](/reference/engines/table-engines/special/remote), which take an extra `table` argument in the engine definition. The database engine's collection parser rejects table-specific keys such as `table` and `sharding_key`, so a shared collection must not store them — supply `table` in the table engine definition instead:
+
+```sql
+CREATE NAMED COLLECTION app_remote AS
+    host = '<remote-host>',
+    port = 9440,
+    database = 'analytics',
+    user = 'app_reader' NOT OVERRIDABLE,
+    password = '<remote-password>' NOT OVERRIDABLE;
+
+CREATE DATABASE analytics_remote
+ENGINE = RemoteSecure(app_remote);
 ```
 
 ## Notes {#notes}

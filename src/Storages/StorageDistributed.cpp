@@ -2759,8 +2759,7 @@ void registerStorageDistributed(StorageFactory & factory)
     Documentation{
         .description = R"DOCS_MD(
 <Warning title="Distributed engine in Cloud">
-To create a distributed table engine in ClickHouse Cloud, you can use the [`remote` and `remoteSecure`](/reference/functions/table-functions/remote) table functions.
-The `Distributed(...)` syntax cannot be used in ClickHouse Cloud.
+The `Distributed(...)` engine cannot be used in ClickHouse Cloud. For persistent access to a remote ClickHouse table, create a table with the [`RemoteSecure`](/reference/engines/table-engines/special/remote) table engine; for ad hoc queries, use the [`remote` and `remoteSecure`](/reference/functions/table-functions/remote) table functions.
 </Warning>
 
 Tables with Distributed engine do not store any data of their own, but allow distributed query processing on multiple servers.
@@ -2788,32 +2787,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster] AS [db2.]name2
 
 ### Remote and RemoteSecure engines {#distributed-remote-engines}
 
-`Remote` and `RemoteSecure` are persistent table engines that accept the same address expressions and credentials as the [`remote` and `remoteSecure`](/reference/functions/table-functions/remote) table functions:
-
-```sql
-CREATE TABLE [IF NOT EXISTS] [db.]table_name
-(
-    name1 [type1],
-    name2 [type2],
-    ...
-) ENGINE = Remote(addresses_expr, [db, table, [user [, password], sharding_key]])
-[SETTINGS name = value, ...]
-```
-
-`RemoteSecure` accepts the same arguments and connects over a secure connection (the secure TCP port is used by default). The arguments are interpreted exactly as for the `remote` and `remoteSecure` table functions, see their description for the supported signatures. The table structure may be omitted, in which case it is inferred from the remote table.
-
-The [settings of the created storage](#distributed-settings), such as `skip_unavailable_shards`, are specified after the engine definition, for example `ENGINE = Remote('127.0.0.1', system, one) SETTINGS skip_unavailable_shards = 1`. Note that the `remote` and `remoteSecure` table functions accept the `SETTINGS` clause among their arguments instead, `remote('127.0.0.1', system.one, SETTINGS skip_unavailable_shards = 1)`, because a table function has nowhere else to put it; the engines do not accept that form.
-
-For example:
-
-```sql
-CREATE TABLE remote_one ENGINE = Remote('127.0.0.1', system, one);
-SELECT * FROM remote_one;
-```
-
-This is the persistent equivalent of `CREATE TABLE ... AS remote(...)`. Like the `remote` table function, these engines are convenient but do not let you set up shards and replicas declaratively the way [`Distributed`](#distributed-creating-a-table) over a configured cluster does, so for a permanent, frequently used set of servers prefer defining a cluster and using the `Distributed` engine.
-
-The target may also be a table function, for example `Remote('127.0.0.1', numbers(10))` or `Remote('127.0.0.1', merge(db, '^table_'))`. Such a table is read-only: there is no remote table to insert into, so `INSERT` is rejected with a `NOT_IMPLEMENTED` exception. This read-only limitation applies equally to the `remote` and `remoteSecure` table functions: `SELECT` and `INSERT` are both supported for an ordinary `db`/`table` target, but a table-function target (`remote('127.0.0.1', numbers(10))`) is read-only for the same reason.
+`Remote` and `RemoteSecure` are persistent table engines that accept the same address expressions and credentials as the [`remote` and `remoteSecure`](/reference/functions/table-functions/remote) table functions. They are documented on their own reference page: see [Remote and RemoteSecure table engines](/reference/engines/table-engines/special/remote). In ClickHouse Cloud, where the `Distributed` engine is not available, `RemoteSecure` is the way to define a persistent remote table.
 
 ### Distributed parameters {#distributed-parameters}
 
@@ -3222,25 +3196,92 @@ void registerStorageRemote(StorageFactory & factory)
     };
 
     const String common_description = R"DOCS_MD(
+ClickHouse Cloud supports the `RemoteSecure` table engine. ClickHouse Cloud does not support the [`Distributed`](/reference/engines/table-engines/special/distributed) table engine. For an application that repeatedly queries a remote ClickHouse table, create a persistent table with `ENGINE = RemoteSecure` and store the connection credentials in a [named collection](/concepts/features/configuration/server-config/named-collections). In ClickHouse Cloud, SQL-created named collections are in private preview; contact Support to enable them for your service.
+
 The `Remote` and `RemoteSecure` table engines are the persistent counterparts of the [`remote` and `remoteSecure`](/reference/functions/table-functions/remote) table functions.
 They accept the same arguments and let you access remote servers without listing a cluster in the server configuration file: the engine builds a [`Distributed`](/reference/engines/table-engines/special/distributed)-like storage over an ad-hoc cluster created from the supplied addresses on the fly.
 
-Unlike the table functions, the addresses and credentials are stored in the table definition, so the password is hidden in `SHOW CREATE TABLE` and the engine is exposed as `Distributed` in `system.tables.engine`.
+`Remote` connects over the plain TCP port (`tcp_port`, `9000` by default) when the port is omitted; `RemoteSecure` connects over a secure TLS connection using the secure TCP port (`tcp_port_secure`, `9440` by default) when the port is omitted. Because ClickHouse Cloud services expose only a secure native endpoint, use `RemoteSecure` (and its default port `9440`) to query another ClickHouse Cloud service.
 
-The first argument `addresses_expr` is a remote server address or an expression that generates several addresses, in the form `host` or `host:port`.
-The `host` can be a server name or an IPv4/IPv6 address (an IPv6 address must be specified in `[]`).
-The address expression supports globbing patterns such as `{a,b,c}`, `{N..M}` and `{a|b}` to expand into multiple shards and replicas.
-If `db` and `table` are omitted, `system.one` is used.
+Unlike the table functions, the addresses and credentials are stored in the table definition, so the password is hidden in `SHOW CREATE TABLE`. The engine is exposed as `Distributed` in `system.tables.engine`; use `SHOW CREATE TABLE` to see the engine declaration (`Remote` or `RemoteSecure`) that you wrote.
 
-The remaining arguments are `user` (default: `default`), `password` (default: empty) and a `sharding_key` expression.
+## Creating a table {#creating-a-table}
 
-The settings of the created storage, such as `skip_unavailable_shards`, are specified after the engine definition:
-`ENGINE = Remote('127.0.0.1', system, one) SETTINGS skip_unavailable_shards = 1`.
-Note that the `remote` and `remoteSecure` table functions accept the `SETTINGS` clause among their arguments instead,
-`remote('127.0.0.1', system.one, SETTINGS skip_unavailable_shards = 1)`, because a table function has nowhere else to put it;
-the engines do not accept that form.
+```sql
+CREATE TABLE [IF NOT EXISTS] [db.]table_name
+(
+    name1 [type1],
+    name2 [type2],
+    ...
+) ENGINE = Remote(addresses_expr[, db, table, user[, password], sharding_key])
+[SETTINGS name = value, ...]
+```
 
-The target may also be a table function, e.g. `Remote('127.0.0.1', numbers(10))`. Such a table is read-only: there is no remote table to insert into, so `INSERT` is rejected with a `NOT_IMPLEMENTED` error.
+`RemoteSecure` takes the same arguments and connects over TLS:
+
+```sql
+CREATE TABLE [IF NOT EXISTS] [db.]table_name
+ENGINE = RemoteSecure(addresses_expr[, db, table, user[, password], sharding_key])
+[SETTINGS name = value, ...]
+```
+
+The table structure may be omitted, in which case it is inferred from the remote table.
+
+### Arguments {#arguments}
+
+The arguments are interpreted exactly as for the [`remote` and `remoteSecure`](/reference/functions/table-functions/remote#parameters) table functions:
+
+| Argument | Description |
+|---|---|
+| `addresses_expr` | A remote server address or an expression that generates several addresses, in the form `host` or `host:port`. The `host` can be a server name or an IPv4/IPv6 address (an IPv6 address must be given in `[]`). The address expression supports globbing patterns such as `{a,b,c}`, `{N..M}` and `{a|b}` to expand into multiple shards and replicas. When the port is omitted, `Remote` uses the plain TCP port (`tcp_port`, `9000` by default) and `RemoteSecure` uses the secure TCP port (`tcp_port_secure`, `9440` by default). |
+| `db` | Remote database name. If `db` and `table` are omitted, `system.one` is used. |
+| `table` | Remote table name. |
+| `user` | Remote user name. Optional, default: `default`. |
+| `password` | Remote user password. Optional, default: empty. |
+| `sharding_key` | Sharding key expression used to distribute inserted rows across shards. Optional. |
+
+### Named collections {#named-collections}
+
+The connection parameters can be supplied through a [named collection](/concepts/features/configuration/server-config/named-collections), which keeps the credentials out of the statement and out of `SHOW CREATE TABLE`. The collection can hold `host`, `port`, `database`, `user` and `password`; `table` is passed in the engine definition, so the same collection can also be consumed by the [`Remote` and `RemoteSecure` database engines](/reference/engines/database-engines/remote). TLS is selected by the engine name (`RemoteSecure`), not by a key in the collection.
+
+```sql
+CREATE NAMED COLLECTION app_remote AS
+    host = '<remote-host>',
+    port = 9440,
+    database = 'analytics',
+    user = 'app_reader' NOT OVERRIDABLE,
+    password = '<remote-password>' NOT OVERRIDABLE;
+
+CREATE TABLE app_events
+ENGINE = RemoteSecure(app_remote, table = 'events');
+
+SELECT * FROM app_events LIMIT 10;
+```
+
+Run this DDL on the service that will query the remote table. In ClickHouse Cloud, SQL-created named collections are in private preview; contact Support to enable them for your service.
+
+### Settings {#settings}
+
+The [settings of the created storage](/reference/engines/table-engines/special/distributed#distributed-settings), such as `skip_unavailable_shards`, are specified after the engine definition:
+
+```sql
+CREATE TABLE remote_one ENGINE = Remote('127.0.0.1', system, one) SETTINGS skip_unavailable_shards = 1;
+```
+
+Note that the `remote` and `remoteSecure` table functions accept the `SETTINGS` clause among their arguments instead, `remote('127.0.0.1', system.one, SETTINGS skip_unavailable_shards = 1)`, because a table function has nowhere else to put it; the engines do not accept that form.
+
+This is the persistent equivalent of `CREATE TABLE ... AS remote(...)`. Like the `remote` table function, these engines are convenient but do not let you set up shards and replicas declaratively the way [`Distributed`](/reference/engines/table-engines/special/distributed#distributed-creating-a-table) over a cluster configured in the server configuration file does, so for a permanent, frequently used set of self-managed servers prefer defining a cluster and using the `Distributed` engine. In ClickHouse Cloud, where `Distributed` is not available, `RemoteSecure` is the way to define a persistent remote table.
+
+### Read-only table-function targets {#read-only-table-function-targets}
+
+The target may also be a table function, for example `Remote('127.0.0.1', numbers(10))` or `Remote('127.0.0.1', merge(db, '^table_'))`. Such a table is read-only: there is no remote table to insert into, so `INSERT` is rejected with a `NOT_IMPLEMENTED` exception. This read-only limitation applies equally to the `remote` and `remoteSecure` table functions: `SELECT` and `INSERT` are both supported for an ordinary `db`/`table` target, but a table-function target (`remote('127.0.0.1', numbers(10))`) is read-only for the same reason.
+
+**See Also**
+
+- [`remote` and `remoteSecure`](/reference/functions/table-functions/remote) table functions
+- [`Distributed`](/reference/engines/table-engines/special/distributed) table engine
+- [`Remote` and `RemoteSecure`](/reference/engines/database-engines/remote) database engines
+- [Named collections](/concepts/features/configuration/server-config/named-collections)
 )DOCS_MD";
 
     factory.registerStorage("Remote", [create](const StorageFactory::Arguments & args)
@@ -3248,9 +3289,7 @@ The target may also be a table function, e.g. `Remote('127.0.0.1', numbers(10))`
         return create(args, /* secure = */ false);
     }, remoteSecretArguments(), features,
     Documentation{
-        .description = common_description + R"DOCS_MD(
-`Remote` connects over the plain TCP port (`tcp_port`, `9000` by default) when the port is omitted.
-)DOCS_MD",
+        .description = common_description,
         .syntax = "ENGINE = Remote(addresses_expr[, db, table, user[, password], sharding_key]) [SETTINGS name = value, ...]",
         .related = {"Distributed"}});
 
@@ -3259,9 +3298,7 @@ The target may also be a table function, e.g. `Remote('127.0.0.1', numbers(10))`
         return create(args, /* secure = */ true);
     }, remoteSecretArguments(), features,
     Documentation{
-        .description = common_description + R"DOCS_MD(
-`RemoteSecure` connects over a secure TLS connection using the secure TCP port (`tcp_port_secure`, `9440` by default) when the port is omitted.
-)DOCS_MD",
+        .description = common_description,
         .syntax = "ENGINE = RemoteSecure(addresses_expr[, db, table, user[, password], sharding_key]) [SETTINGS name = value, ...]",
         .related = {"Distributed"}});
 }

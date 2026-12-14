@@ -88,7 +88,26 @@ Create the database:
 create database db1;
 ```
 
-Create the remote tables with remoteSecure() to connect to the other clusters.  
+Create persistent remote tables on Cluster C to connect to the other clusters. Store the connection credentials in [named collections](/concepts/features/configuration/server-config/named-collections) rather than passing the password positionally, so the password does not appear in `SHOW CREATE TABLE`. In ClickHouse Cloud, SQL-created named collections are in private preview; contact Support to enable them for your service.
+
+```
+CREATE NAMED COLLECTION cluster_a AS
+    host = 'clusterA.us-west-2.aws.clickhouse.cloud',
+    port = 9440,
+    database = 'db1',
+    user = 'default' NOT OVERRIDABLE,
+    password = 'Password123!' NOT OVERRIDABLE;
+
+CREATE NAMED COLLECTION cluster_b AS
+    host = 'clusterB.us-east-2.aws.clickhouse.cloud',
+    port = 9440,
+    database = 'db1',
+    user = 'default' NOT OVERRIDABLE,
+    password = 'Password123!' NOT OVERRIDABLE;
+```
+
+Create the remote tables with the [`RemoteSecure`](/reference/engines/table-engines/special/remote) table engine, which connects over TLS and keeps a persistent definition.
+
 Definition for remote cluster A table:
 ```
 CREATE TABLE db1.table1_remote1_main
@@ -96,7 +115,8 @@ CREATE TABLE db1.table1_remote1_main
     `id` UInt32,
     `timestamp_column` DateTime,
     `string_column` String
-) AS remoteSecure('clusterA.us-west-2.aws.clickhouse.cloud:9440', 'db1.table1_remote1', 'default', 'Password123!');
+)
+ENGINE = RemoteSecure(cluster_a, table = 'table1_remote1');
 ```
 
 Definition for remote cluster B table:
@@ -106,8 +126,11 @@ CREATE TABLE db1.table1_remote2_main
     `id` UInt32,
     `timestamp_column` DateTime,
     `string_column` String
-) AS remoteSecure('clusterB.us-east-2.aws.clickhouse.cloud:9440', 'db1.table1_remote2', 'default', 'Password123!')
+)
+ENGINE = RemoteSecure(cluster_b, table = 'table1_remote2');
 ```
+
+For a one-off ad hoc query, you can use the `remoteSecure` table function instead of creating a persistent table, for example `remoteSecure('clusterA.us-west-2.aws.clickhouse.cloud:9440', 'db1.table1_remote1', 'default', 'Password123!')`. Prefer the persistent `RemoteSecure` engine with a named collection when the table is queried repeatedly.
 
 Create the merge table to be used to gather results:
 ```
