@@ -257,6 +257,22 @@ bool ConstantNode::requiresCastCall(const DataTypePtr & field_type, const DataTy
     return field_type->getTypeId() != data_type->getTypeId();
 }
 
+DataTypePtr ConstantNode::getTypeOfFormattedLiteral(const Field & value)
+{
+    /// Elements without a common type (a mixed-type array, with `use_variant_as_common_type`) get a `Variant`
+    /// instead of an exception; otherwise the type is the same as without it.
+    using Visitor = FieldToDataType<LeastSupertypeOnError::Variant>;
+
+    if (value.getType() == Field::Types::Int64)
+    {
+        const Int64 signed_value = value.safeGet<Int64>();
+        if (signed_value >= 0)
+            return applyVisitor(Visitor(), Field(static_cast<UInt64>(signed_value)));
+    }
+
+    return applyVisitor(Visitor(), value);
+}
+
 bool ConstantNode::receivedFromInitiatorServer() const
 {
     if (!hasSourceExpression())
@@ -420,10 +436,7 @@ boost::intrusive_ptr<ASTLiteral> ConstantNode::getCachedAST(const F &ast_generat
 
 bool ConstantNode::valueRequiresCastCall() const
 {
-    /// Elements without a common type (a mixed-type array, with `use_variant_as_common_type`) get a `Variant`
-    /// instead of an exception; otherwise the type is the same as without it.
-    auto field_type = applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), getValue());
-    return requiresCastCall(field_type, getResultType());
+    return requiresCastCall(getTypeOfFormattedLiteral(getValue()), getResultType());
 }
 
 ASTPtr ConstantNode::toASTImpl(const ConvertToASTOptions & options) const
