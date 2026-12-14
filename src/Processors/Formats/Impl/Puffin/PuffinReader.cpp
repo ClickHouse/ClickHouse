@@ -20,11 +20,16 @@ PuffinReader::PuffinReader(ReadBuffer & in_)
 {
 }
 
+String PuffinReader::readRawBlob(const PuffinBlob & blob) const
+{
+    return readPuffinBlobBytes(blob, in, footer.data, /*seekable_read=*/ true);
+}
+
 std::optional<String> PuffinReader::readBlob(const PuffinBlob & blob) const
 {
     if (static_cast<UInt64>(blob.length) > PUFFIN_BLOB_MAX_SIZE)
         throw Exception(ErrorCodes::LIMIT_EXCEEDED, "Puffin blob of {} bytes is larger than {} bytes", blob.length, PUFFIN_BLOB_MAX_SIZE);
-    String bytes = readPuffinBlobBytes(blob, in, footer.data, /*seekable_read=*/ true);
+    String bytes = readRawBlob(blob);
     if (blob.compression_codec.empty())
         return bytes;
 

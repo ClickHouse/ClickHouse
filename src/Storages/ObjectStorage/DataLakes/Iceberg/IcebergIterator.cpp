@@ -283,7 +283,8 @@ IcebergIterator::IcebergIterator(
     IDataLakeMetadata::FileProgressCallback callback_,
     Iceberg::TableStateSnapshotPtr table_snapshot_,
     Iceberg::IcebergDataSnapshotPtr data_snapshot_,
-    PersistentTableComponents persistent_components_)
+    PersistentTableComponents persistent_components_,
+    std::optional<Int64> added_after_sequence_number_)
     : logger(getLogger("IcebergIterator"))
     , object_storage(std::move(object_storage_))
     , local_context(local_context_)
@@ -292,6 +293,7 @@ IcebergIterator::IcebergIterator(
     , persistent_components(persistent_components_)
     , manifest_filter_dag(makeManifestFilterDag(filter_dag_, local_context_))
     , callback(std::move(callback_))
+    , added_after_sequence_number(added_after_sequence_number_)
 {
     chassert(local_context);
 
@@ -337,6 +339,9 @@ IcebergIterator::IcebergIterator(
                 delete_manifest_keys.push_back(manifest_list_entry);
                 continue;
             }
+            /// A manifest added at or before the bound holds only files at or before it.
+            if (added_after_sequence_number && manifest_list_entry.added_sequence_number <= *added_after_sequence_number)
+                continue;
             if (manifest_list_pruner
                 && manifest_list_pruner->canBePruned(manifest_list_entry.partition_spec_id, manifest_list_entry.partition_summaries))
             {
@@ -803,6 +808,11 @@ ObjectInfoPtr IcebergIterator::next(size_t)
             ProfileEvents::increment(ProfileEvents::IcebergRuntimeFilterPrunedFiles);
             continue;
         }
+        /// Not the data sequence number, which a file added later can carry from an older snapshot. Without a file sequence
+        /// number, the file inherits the one of its manifest, which is above the bound.
+        const auto & file_sequence_number = manifest_file_entry->parsed_entry->parsed_file_sequence_number;
+        if (added_after_sequence_number && file_sequence_number && *file_sequence_number <= *added_after_sequence_number)
+            continue;
         IcebergDataObjectInfoPtr object_info
             = std::make_shared<IcebergDataObjectInfo>(
                 manifest_file_entry,
