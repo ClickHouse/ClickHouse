@@ -50,18 +50,18 @@ doc_type: 'reference'
 
 设置字段：
 
-| 设置                 | 说明                                                                                                                                           |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `host`             | ClickHouse 主机。如果是本地主机，则查询会在没有任何网络通信的情况下处理。为提高容错能力，你可以创建一个 [Distributed](/zh/reference/engines/table-engines/special/distributed) 表，并在后续配置中填入该表。 |
-| `port`             | ClickHouse server 的端口。                                                                                                                       |
-| `user`             | ClickHouse 用户名。                                                                                                                              |
-| `password`         | ClickHouse 用户的密码。                                                                                                                            |
-| `db`               | 数据库名称。                                                                                                                                       |
-| `table`            | 表名。                                                                                                                                          |
-| `where`            | 筛选条件。可选。                                                                                                                                     |
-| `invalidate_query` | 用于检查字典状态的查询。可选。更多信息，请参见[使用 LIFETIME 刷新字典数据](/zh/reference/statements/create/dictionary/lifetime)一节。                                             |
-| `secure`           | 连接时使用 SSL。                                                                                                                                   |
-| `query`            | 自定义查询。可选。                                                                                                                                    |
+| 设置                 | 说明                                                                                                                                                              |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `host`             | ClickHouse 主机。如果是本地主机，则查询会在没有任何网络通信的情况下处理。为提高容错能力，你可以创建一个 [Distributed](/zh/reference/engines/table-engines/special/distributed) 表，并在后续配置中填入该表。可选，默认为 `localhost`。 |
+| `port`             | ClickHouse 服务端 的端口。可选，默认为当前服务端的端口。                                                                                                                           |
+| `user`             | ClickHouse 用户名。可选，参见[下文](#sql-security)。                                                                                                                        |
+| `password`         | ClickHouse 用户的密码。可选，参见[下文](#sql-security)。                                                                                                                      |
+| `db`               | 数据库名称。                                                                                                                                                          |
+| `table`            | 表名。                                                                                                                                                             |
+| `where`            | 筛选条件。可选。                                                                                                                                                        |
+| `invalidate_query` | 用于检查字典状态的查询。可选。更多信息，请参见[使用 LIFETIME 刷新字典数据](/zh/reference/statements/create/dictionary/lifetime)一节。                                                                |
+| `secure`           | 连接时使用 SSL。                                                                                                                                                      |
+| `query`            | 自定义查询。可选。查询中的列按名称与字典匹配，因此请以每列所填充的属性为其命名。参见[自定义查询的列顺序](/zh/reference/statements/create/dictionary/sources/overview#custom-query-column-order)。                      |
 
 <Note>
   `table` 或 `where` 字段不能与 `query` 字段同时使用。此外，必须声明 `table` 或 `query` 字段之一。
@@ -70,5 +70,49 @@ doc_type: 'reference'
 <Note>
   在 ClickHouse Cloud 中，如果由 `default` 以外的用户创建字典，则必须在源中同时指定 `user` 和 `password`，且 `user` 不能为 `default`，否则 `CREATE DICTIONARY` 会失败并报 `BAD_ARGUMENTS` 错误。请使用对源表拥有 `SELECT` 权限的专用用户。
 </Note>
+
+## 在无凭证的情况下从同一服务端读取 {#sql-security}
+
+当源就是拥有该字典的服务端时 (即省略 `host` 或其为本地地址，且省略 `port` 或其为该服务端的端口) ，源的查询将直接在服务端内部运行，无需建立网络连接。
+
+如果指定了 `user` 或 `password`，服务端仍会对该用户进行身份验证，查询将以该用户的特权运行。
+
+如果两者均未指定，查询将按照字典的 `SQL SECURITY` 设置运行，与[可刷新materialized view](/zh/reference/statements/create/view#refreshable-materialized-view)的查询一致：
+
+```sql
+CREATE DICTIONARY ids_dict (id UInt64, value String)
+PRIMARY KEY id
+SOURCE(CLICKHOUSE(TABLE 'ids'))
+LAYOUT(HASHED())
+LIFETIME(60)
+DEFINER = dict_reader SQL SECURITY DEFINER;
+```
+
+| 子句                                                    | source 查询的执行方式                                                                                                                                                                                    |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DEFINER = user SQL SECURITY DEFINER`                 | 使用 `user` 在每次查询时的特权、默认角色和设置执行。该用户需要对源表具有 `SELECT` 特权。若指定的用户不是自己，则需要具有针对该用户的 `SET DEFINER` 特权。与视图一样，如果字典所在数据库的表具有 UUID (`Atomic`、`Replicated`) ，则在字典存在期间无法删除该用户；在其他数据库中不会跟踪 definer，用户被删除后字典将无法加载。 |
+| `DEFINER = CURRENT_USER`，或单独使用 `SQL SECURITY DEFINER` | 同上，以创建字典的用户作为 definer。                                                                                                                                                                            |
+| `SQL SECURITY NONE`                                   | 不使用任何用户，也不进行特权检查。需要 `ALLOW SQL SECURITY NONE` 特权。                                                                                                                                                 |
+
+不支持 `SQL SECURITY INVOKER`：字典数据只加载一次，并由所有读取者共享。如需更改该子句，请使用 `CREATE OR REPLACE DICTIONARY`。
+
+字典的 `SETTINGS` 会叠加在 definer 的设置之上，并受 definer 的约束限制：definer 无权设置的值会被调整为最接近的允许值，或被忽略。`additional_table_filters` 是个例外：如果 definer 无权更改此设置，字典将直接加载失败，而不会加载被其过滤器排除的行。
+
+如果省略该子句，结果取决于服务端配置中 `access_control_improvements` 部分的 [`dictionaries_without_credentials_use_sql_security`](/zh/reference/settings/server-settings/settings/access-control#access_control_improvements) 设置：
+
+* 已启用：子句 `DEFINER = CURRENT_USER SQL SECURITY DEFINER` 会被写入字典定义，因此字典使用其创建者的特权读取 source。在配置文件中定义的字典没有创建者，会像 `SQL SECURITY NONE` 一样，不使用任何用户读取 source。
+* 已禁用 (默认) ：source 以密码为空的 `default` 用户进行身份验证，因此只有在该用户存在时才能加载字典。
+
+未指定该子句而创建的字典，在启用该设置后仍以 `default` 用户身份读取，直到重新创建为止。`RESTORE` 会重新创建字典：启用该设置后，对于备份中未包含该子句的字典，执行 `RESTORE` 的用户将成为其 definer。如果字典已存在，`RESTORE` 接受带有此子句的字典，但不接受 definer 不同或使用 `SQL SECURITY NONE` 的字典，除非设置了 `allow_different_table_def`。
+
+`RESTORE ... ON CLUSTER` 是个例外。其各主机执行查询时不使用该用户，除非 `ON CLUSTER` 查询以其发起服务器身份执行 (即启用 `distributed_ddl_use_initial_user_and_roles` 服务端设置，且 `distributed_ddl_entry_format_version` 为 8 或更高) ，因此各主机会按备份中的原样恢复此类字典：不带该子句，以 `default` 用户身份读取。
+
+只有当 ClickHouse source 从同一服务端读取，且在定义及其命名集合中均未指定 `user` 和 `password` 时，才能指定该子句。否则 `CREATE DICTIONARY` 会因 `BAD_ARGUMENTS` 错误而失败，该设置也不会添加该子句：此类 source 仍按原有方式进行身份验证。
+
+带有该子句的字典绝不会以其他身份读取其 source。如果其 source 实际上是另一台服务端 (例如，在某个副本上，定义中的 `host` 不是本地地址) ，或者 source 的命名集合后来添加了 `user` 或 `password`，字典将加载失败。
+
+使用 `ON CLUSTER` 时，发起服务端会先检查该子句并解析定义者，然后再将查询发送到各主机。与视图一样，定义者必须在每台主机上都存在：如果某台主机上不存在该定义者，查询将失败并报 `UNKNOWN_USER` 错误。这一要求同样适用于来自 `memory` 用户目录的定义者在发起服务端上创建的持久化副本 `<user>:definer`。
+
+不支持该子句的服务端版本无法解析包含该子句的字典定义。请在集群中所有服务端均完成升级后，再使用该子句并启用该设置；降级之前，请先不带该子句重新创建此类字典。
 
 {/*AUTOGENERATED_END*/}

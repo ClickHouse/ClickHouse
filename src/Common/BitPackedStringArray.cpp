@@ -12,7 +12,7 @@ BitPackedStringArray::BitPackedStringArray(std::span<const char> chars_, std::sp
     offsets = BitPackedUInt64Array(offsets_);
 }
 
-BitPackedStringArray::BitPackedStringArray(const PaddedPODArray<UInt8> & chars_, const PaddedPODArray<UInt64> & offsets_)
+BitPackedStringArray::BitPackedStringArray(PaddedSpan<const UInt8> chars_, PaddedSpan<const UInt64> offsets_)
     : BitPackedStringArray(
         std::span(reinterpret_cast<const char *>(chars_.data()), chars_.size()),
         std::span(offsets_.data(), offsets_.size()))

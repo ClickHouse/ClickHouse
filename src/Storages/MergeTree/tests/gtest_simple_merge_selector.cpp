@@ -161,7 +161,7 @@ struct SimulationResult
     size_t max_parts = 0;             /// Maximum number of parts observed at any point
     size_t final_parts = 0;           /// Number of parts at end of simulation
 
-    double writeAmplification() const
+    [[nodiscard]] double writeAmplification() const
     {
         return static_cast<double>(total_bytes_written + total_source_bytes) / static_cast<double>(total_source_bytes);
     }
@@ -1191,7 +1191,7 @@ TEST(MergeTreeDataMergerMutator, PartitionNewerThanCurrentTimeIsNotForceMerged)
         std::unordered_map<String, PartitionStatistics> stats;
         stats["p"] = PartitionStatistics{.min_age = min_age, .part_count = 2, .total_size = 2048};
         return getBestPartitionToOptimizeEntire(
-            /*max_total_size_to_merge=*/0, context, settings, stats, getLogger("PartitionNewerThanCurrentTimeIsNotForceMerged"));
+            /*max_total_size_to_merge=*/0, /*max_parts_to_merge=*/std::numeric_limits<size_t>::max(), context, settings, stats, getLogger("PartitionNewerThanCurrentTimeIsNotForceMerged"));
     };
 
     ASSERT_EQ(best_partition(/*min_age=*/120), "p");

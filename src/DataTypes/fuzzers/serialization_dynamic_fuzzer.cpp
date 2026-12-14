@@ -1,6 +1,8 @@
 #include <base/types.h>
+#include <Formats/FormatSettings.h>
 
 #include <IO/ReadBufferFromMemory.h>
+#include <DataTypes/Serializations/ISerialization.h>
 
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeDynamic.h>
@@ -97,7 +99,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         const bool limit_binary_type_complexity = (aux->flags & 16) != 0;
         const size_t max_dynamic_types = selectMaxTypes(aux->max_types_selector);
 
-        auto dynamic_type = std::make_shared<DataTypeDynamic>(max_dynamic_types);
+        auto dynamic_type = DB::make_intrusive<DataTypeDynamic>(max_dynamic_types);
         auto serialization = dynamic_type->getDefaultSerialization();
 
         size -= sizeof(AuxiliaryRandomData);

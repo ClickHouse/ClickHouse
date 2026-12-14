@@ -95,7 +95,7 @@ UInt64 sumCollapsedValues(std::string_view collapsed_output)
 std::string runCollapsedProfile(const std::string & input_filename, bool collapsed_use_count)
 {
     Block header;
-    header.insert({ColumnString::create(), std::make_shared<DataTypeString>(), "line"});
+    header.insert({ColumnString::create(), DB::make_intrusive<DataTypeString>(), "line"});
     auto source = std::make_shared<JemallocProfileSource>(
         input_filename,
         std::make_shared<const Block>(std::move(header)),
