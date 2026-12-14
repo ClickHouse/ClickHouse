@@ -3517,7 +3517,9 @@ def list_delta_data_files(started_cluster, storage_type, path):
     return sorted(
         name
         for name in names
-        if name.endswith("parquet") and not name.endswith("snappy.parquet")
+        if name.endswith("parquet")
+        and not name.endswith("snappy.parquet")
+        and "_delta_log/" not in name
     )
 
 
@@ -3793,8 +3795,10 @@ def test_concurrent_queries(started_cluster, partitioned):
     file_names = []
     for obj in s3_objects:
         print(f"File: {obj.object_name}")
-        if obj.object_name.endswith("parquet") and not obj.object_name.endswith(
-            "snappy.parquet"
+        if (
+            obj.object_name.endswith("parquet")
+            and not obj.object_name.endswith("snappy.parquet")
+            and "_delta_log/" not in obj.object_name
         ):
             file_names.append(obj.object_name)
     if partitioned:
