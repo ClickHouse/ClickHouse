@@ -5561,7 +5561,7 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
             isColumnNullable(*res))
         {
             /// A column without a null map has no NULLs.
-            if (std::optional<NullMapView> null_map = assert_cast<const ColumnNullable &>(*res).tryGetNullMapData())
+            if (const auto null_map = assert_cast<const ColumnNullable &>(*res).tryGetNullMapData())
                 row_subgroup.block_missing_values.setBitsFromNullMap(*output_info.idx_in_output_block, *null_map);
         }
 
