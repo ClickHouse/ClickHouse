@@ -6,6 +6,7 @@ DROP TABLE IF EXISTS t_proj_filter_stored;
 DROP TABLE IF EXISTS t_proj_no_key;
 DROP TABLE IF EXISTS t_proj_filter_rebuilt;
 DROP TABLE IF EXISTS t_proj_unstored_column;
+DROP TABLE IF EXISTS t_proj_changed_type;
 
 CREATE TABLE t_proj_filter_stored
 (
@@ -98,6 +99,27 @@ SELECT 'filter on a column that the parts do not store';
 SELECT count() FROM t_proj_unstored_column WHERE a = 0 SETTINGS optimize_use_projections = 0;
 SELECT count() FROM mergeTreeProjection(currentDatabase(), t_proj_unstored_column, p);
 
+-- the parts store the time with the old time zone, and the new one moves the hours
+CREATE TABLE t_proj_changed_type
+(
+    id UInt64,
+    version UInt64,
+    ts DateTime('UTC'),
+    PROJECTION p (SELECT id, ts, _part_offset WHERE toHour(ts) = 0 ORDER BY id)
+)
+ENGINE = ReplacingMergeTree(version) ORDER BY id
+SETTINGS index_granularity = 128, max_bytes_to_merge_at_max_space_in_pool = 1, merge_text_indexes_and_projections_on_delete_only_merges = 1, deduplicate_merge_projection_mode = 'rebuild';
+
+INSERT INTO t_proj_changed_type SELECT number, 1, toDateTime('2026-01-01 00:00:00', 'UTC') + number * 3600 FROM numbers(1000);
+INSERT INTO t_proj_changed_type SELECT number, 2, toDateTime('2026-01-01 00:00:00', 'UTC') + number * 3600 FROM numbers(0, 1000, 3);
+ALTER TABLE t_proj_changed_type MODIFY COLUMN ts DateTime('Asia/Tokyo');
+
+OPTIMIZE TABLE t_proj_changed_type FINAL;
+
+SELECT 'filter on a column with a changed type';
+SELECT count() FROM t_proj_changed_type WHERE toHour(ts) = 0 SETTINGS optimize_use_projections = 0;
+SELECT count() FROM (SELECT id FROM t_proj_changed_type WHERE toHour(ts) = 0 EXCEPT SELECT id FROM mergeTreeProjection(currentDatabase(), t_proj_changed_type, p));
+
 SYSTEM FLUSH LOGS part_log;
 
 SELECT 'merged, rebuilt';
@@ -110,3 +132,4 @@ DROP TABLE t_proj_filter_stored;
 DROP TABLE t_proj_no_key;
 DROP TABLE t_proj_filter_rebuilt;
 DROP TABLE t_proj_unstored_column;
+DROP TABLE t_proj_changed_type;

@@ -1657,10 +1657,14 @@ static bool keepsValueOfKeptRows(const QueryTreeNodePtr & node, const ColumnsDes
 {
     if (const auto * column = node->as<ColumnNode>())
     {
-        /// a column that a part lacks is computed on read, so its value is not fixed
+        /// a part that lacks the column or stores another type gives values that an ALTER can change
         const auto & name = column->getColumnName();
         return !column->hasExpression() && columns.hasPhysical(name)
-            && std::ranges::all_of(parts, [&](const auto & part) { return part->tryGetColumn(name).has_value(); });
+            && std::ranges::all_of(parts, [&](const auto & part)
+            {
+                auto stored_column = part->tryGetColumn(name);
+                return stored_column && stored_column->type->getName() == column->getResultType()->getName();
+            });
     }
 
     if (const auto * constant = node->as<ConstantNode>())

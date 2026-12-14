@@ -16,7 +16,11 @@ filters that are built again
 filter on a column that the parts do not store
 334
 334
+filter on a column with a changed type
+42
+0
 merged, rebuilt
+t_proj_changed_type	0	1
 t_proj_filter_rebuilt	0	6
 t_proj_filter_stored	1	0
 t_proj_no_key	1	0
