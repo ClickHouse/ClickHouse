@@ -36,6 +36,7 @@
 #include <Interpreters/Cache/QueryConditionCacheTimeConditions.h>
 #include <Interpreters/Cluster.h>
 #include <Interpreters/ClusterProxy/distributedIndexAnalysis.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -4728,7 +4729,10 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
             && (!distributed_index_analysis_min_indexes_bytes_to_activate || get_indexes_size() >= distributed_index_analysis_min_indexes_bytes_to_activate)
             /// When `distributed_index_analysis_only_on_coordinator` is set, restrict distributed index analysis to the coordinator (initial query).
             /// Otherwise, subqueries in the predicate (e.g. `IN (SELECT ...)`) on follower replicas would each independently trigger distributed index analysis, causing O(N^2) queries.
-            && (is_initial_query || !settings[Setting::distributed_index_analysis_only_on_coordinator]);
+            && (is_initial_query || !settings[Setting::distributed_index_analysis_only_on_coordinator])
+            /// The replicas analyze the indexes with `mergeTreeAnalyzeIndexes`, which is refused for a user
+            /// whose rows of the table are restricted by a row policy. Such a query analyzes the indexes locally.
+            && !getEffectiveRowPolicyFilter(data, context_);
 
         if (!distributed_index_analysis_enabled)
         {
@@ -6340,7 +6344,7 @@ void ReadFromMergeTree::readDistributedReadTaskBuckets(const BuildQueryPipelineS
     for (size_t lane = 0; lane < num_lanes; ++lane)
     {
         DistributedReadBucket bucket;
-        bucket.marks.deserialize(buf, DBMS_PARALLEL_REPLICAS_PROTOCOL_VERSION);
+        bucket.marks.deserialize(buf, DBMS_DISTRIBUTED_PLAN_READ_BUCKET_MARKS_VERSION);
         readBinary(bucket.needs_merge, buf);
         if (bucket.needs_merge)
         {
@@ -7921,9 +7925,11 @@ ReadFromMergeTree::PartsForPrewhere ReadFromMergeTree::getPartsForPrewhere(const
     /// Pruning parts decides by itself whether the read is large enough to load statistics.
     /// It prunes the parts whose statistics are in memory regardless, before the primary key is probed below.
     RangesInDataParts parts_with_deferred_statistics;
+    NameSet deferred_statistics_columns;
     res.parts = MergeTreeDataSelectExecutor::filterPartsByStatistics(
         res.parts, getStorageMetadata(), query_info, mutations_snapshot, indexes->key_condition,
-        min_marks_per_part_to_load_statistics, getContext(), log, unused_stats, &parts_with_deferred_statistics);
+        min_marks_per_part_to_load_statistics, getContext(), log, unused_stats, &parts_with_deferred_statistics,
+        &deferred_statistics_columns);
 
     if (!selectivity_estimator_columns || !settings[Setting::use_statistics] || !getStorageMetadata()->hasStatistics())
     {
@@ -7937,8 +7943,10 @@ ReadFromMergeTree::PartsForPrewhere ReadFromMergeTree::getPartsForPrewhere(const
         res.parts, getStorageMetadata(), indexes->key_condition, min_marks_to_load_statistics(res.parts), settings, log);
 
     /// The statistics are loaded for ordering the conditions anyway, so prune the parts whose statistics
-    /// were not loaded above as well. The other parts were already checked and are not checked again.
-    if (res.use_statistics && !parts_with_deferred_statistics.empty())
+    /// were not loaded above as well, if ordering loads every statistic their pruning needs. The others were checked above.
+    if (res.use_statistics && !parts_with_deferred_statistics.empty()
+        && std::ranges::all_of(deferred_statistics_columns, [&](const String & column)
+            { return std::ranges::find(*selectivity_estimator_columns, column) != selectivity_estimator_columns->end(); }))
     {
         const auto kept_parts = MergeTreeDataSelectExecutor::filterPartsByStatistics(
             parts_with_deferred_statistics, getStorageMetadata(), query_info, mutations_snapshot, /*key_condition=*/nullptr,
@@ -8656,7 +8664,7 @@ VectorWithMemoryTracking<String> ReadFromMergeTree::serializeDistributedReadBuck
         for (size_t i = start; i < end; ++i)
         {
             const auto & bucket = distributed_read_buckets[i];
-            bucket.marks.serialize(buf, DBMS_PARALLEL_REPLICAS_PROTOCOL_VERSION);
+            bucket.marks.serialize(buf, DBMS_DISTRIBUTED_PLAN_READ_BUCKET_MARKS_VERSION);
             writeBinary(bucket.needs_merge, buf);
             if (bucket.needs_merge)
             {
