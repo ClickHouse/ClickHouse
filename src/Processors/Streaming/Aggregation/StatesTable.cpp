@@ -148,7 +148,7 @@ ColumnAggregateFunction & getStatesColumn(const StreamingAggregationParams & par
 
 MutableColumns makeStatesColumns(const StreamingAggregationParams & params, const ArenaPtr & arena, size_t rows)
 {
-    auto columns = params.output_header.cloneEmptyColumns();
+    auto columns = params.intermediate_header.cloneEmptyColumns();
 
     for (auto & column : columns)
         column->reserve(rows);

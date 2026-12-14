@@ -20,7 +20,7 @@ namespace Setting
 namespace
 {
 
-Block makeOutputHeader(const Block & input_header, const Names & keys, const AggregateDescriptions & aggregates)
+Block makeIntermediateHeader(const Block & input_header, const Names & keys, const AggregateDescriptions & aggregates)
 {
     Block header;
 
@@ -38,6 +38,25 @@ Block makeOutputHeader(const Block & input_header, const Names & keys, const Agg
 
         const DataTypePtr state_type = make_intrusive<DataTypeAggregateFunction>(aggregate.function, argument_types, aggregate.parameters);
         header.insert({state_type->createColumn(), state_type, aggregate.column_name});
+    }
+
+    return header;
+}
+
+Block makeFinalizedHeader(const Block & input_header, const Names & keys, const AggregateDescriptions & aggregates)
+{
+    Block header;
+
+    for (const auto & key : keys)
+    {
+        const auto & column = input_header.getByName(key);
+        header.insert({column.type->createColumn(), column.type, column.name});
+    }
+
+    for (const auto & aggregate : aggregates)
+    {
+        const auto value_type = aggregate.function->getResultType();
+        header.insert({value_type->createColumn(), value_type, aggregate.column_name});
     }
 
     return header;
@@ -61,7 +80,8 @@ VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> findArgumentPositions
 
 StreamingAggregationParams StreamingAggregationParams::create(Block input_header, Names keys, AggregateDescriptions aggregates, const Settings & settings)
 {
-    auto output_header = makeOutputHeader(input_header, keys, aggregates);
+    auto intermediate_header = makeIntermediateHeader(input_header, keys, aggregates);
+    auto finalized_header = makeFinalizedHeader(input_header, keys, aggregates);
     auto key_positions = findPositions(input_header, keys);
     auto argument_positions = findArgumentPositions(input_header, aggregates);
     auto states_layout = StatesLayout::create(aggregates);
@@ -70,7 +90,8 @@ StreamingAggregationParams StreamingAggregationParams::create(Block input_header
 
     return StreamingAggregationParams{
         std::move(input_header),
-        std::move(output_header),
+        std::move(intermediate_header),
+        std::move(finalized_header),
         std::move(max_rows_to_group_by),
         std::move(max_block_size),
         std::move(keys),

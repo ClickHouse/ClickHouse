@@ -17,7 +17,8 @@ struct Settings;
 struct StreamingAggregationParams
 {
     const Block input_header;
-    const Block output_header;
+    const Block intermediate_header;
+    const Block finalized_header;
     const UInt64 max_rows_to_group_by = 0;
     const UInt64 max_block_size = 0;
 
