@@ -1,0 +1,23 @@
+The subquery itself
+1	0
+Only the key is read
+1
+1
+No column is read
+1
+The aggregate function is not used anymore only after the other optimizations
+1
+GROUPING SETS
+1
+One of the queries of a UNION ALL
+1
+2
+On several shards
+1
+A key that is not a constant
+0
+1
+An input that is not empty
+1
+The default value of the setting
+0
