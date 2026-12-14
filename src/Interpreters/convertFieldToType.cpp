@@ -2249,8 +2249,12 @@ Field getColumnFieldInUUIDLayout(const IColumn & column, size_t row, const IData
         const auto & column_object = assert_cast<const ColumnObject &>(column);
         Field result = column[row];
         auto & object = result.safeGet<Object>();
+        /// `convertFieldToType` keeps an `Object` value as is, so the typed paths are never converted to their types
+        /// (e.g. a `Bool` path stays `UInt64`), the same as in the `Field` of the column: otherwise a value taken through
+        /// `Dynamic` would not be equal to the same value taken directly.
         for (const auto & [path, path_type] : object_type->getTypedPaths())
-            object[path] = getColumnFieldInUUIDLayout(*column_object.getTypedPaths().at(path), row, *path_type, convert_leaves_to_type);
+            object[path] = getColumnFieldInUUIDLayout(
+                *column_object.getTypedPaths().at(path), row, *path_type, /* convert_leaves_to_type = */ false);
         return result;
     }
 
