@@ -9005,7 +9005,7 @@ This is a query-construction setting applied by the engine on the parsed query (
 It shapes result-producing `SELECT` / `UNION` queries. For a write query (`INSERT … SELECT`, `CREATE … AS SELECT`) it takes effect only when the source `SELECT` carries it in its own `SETTINGS` clause; a value inherited from a profile or session, or set on the `INSERT` / `CREATE` statement itself, does not propagate into the source `SELECT` — the same non-propagation rule that applies to any other setting.
 
 <Danger>
-`filter` is **not** an access-control mechanism and must not be used as a substitute for [row-level security policies](/concepts/features/security/access-rights#row-policy-management) or the `additional_table_filters` setting. It only adds a `WHERE` over the wrapping subquery, so the underlying data is still read and processed before the filter is applied — a query can observe the filtered-out rows during processing (for example with `throwIf` to leak information through the error path). Use row-level security or `additional_table_filters` when the goal is to restrict which rows a user may access.
+`filter` is **not** an access-control mechanism and must not be used as a substitute for [row-level security policies](/concepts/features/security/access-rights#row-policy-management). It only adds a `WHERE` over the wrapping subquery, so the underlying data is still read and processed before the filter is applied: a query can observe the filtered-out rows during processing (for example with `throwIf` to leak information through the error path). Use row-level security when the goal is to restrict which rows a user may access.
 </Danger>
 )", 0, \
         {"26.8", "", "", "New setting to add a WHERE clause around a query."}) \
@@ -9556,6 +9556,13 @@ SETTINGS additional_table_filters = {'table_1': 'x != 2'}
 ```
 
 Filters keyed on a table read through a view with `SQL SECURITY DEFINER` or `NONE` are not applied inside the view.
+
+<Warning>
+`additional_table_filters` is not an access-control mechanism, even when a [settings constraint](/concepts/features/configuration/settings/constraints-on-settings) prevents users from changing it.
+Conditions of the query, such as `PREWHERE`, can be evaluated before this filter, so they can see the rows it excludes.
+For example, an exception from such a condition can show a value of an excluded row.
+To restrict which rows a user can read, use [row policies](/concepts/features/security/access-rights#row-policy-management).
+</Warning>
 )", 0) \
     DECLARE(String, additional_result_filter, "", R"(
 An additional filter expression to apply to the result of `SELECT` query.
@@ -11201,9 +11208,14 @@ Force the s3 endpoint style. Possible values: auto, virtual_hosted, path.
 When the query prioritization mechanism is employed (see setting `priority`), low-priority queries wait for higher-priority queries to finish. This setting specifies the duration of waiting.
 )", BETA, \
         {"25.4", 1000, 1000, "New setting."}) \
-    DECLARE(UInt64, iceberg_insert_max_rows_in_data_file, 1000000, R"(
+    DECLARE(UInt64, iceberg_insert_max_rows_in_data_file, 100'000'000'000, R"(
 Max rows of iceberg parquet data file on insert operation.
+
+The size of a data file is limited by `iceberg_insert_max_bytes_in_data_file`, so the default doesn't limit the number of rows.
+A lower value splits the data of an insert into more files, and a table into more files to open, to list in its manifests,
+and to merge by the compaction.
 )", 0, \
+        {"26.12", 1000000, 100'000'000'000, "The data files are limited by their size (`iceberg_insert_max_bytes_in_data_file`), not by the number of rows: with 1 million rows, a compressed data file of a wide table was ~37 MiB, and an insert of a few million rows wrote several small files."}, \
         {"25.9", 1000000, 1000000, "New setting."}) \
     DECLARE(UInt64, iceberg_insert_max_bytes_in_data_file, 512_MiB, R"(
 Max bytes of iceberg parquet data file on insert operation.
