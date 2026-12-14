@@ -426,8 +426,20 @@ struct HashJoin::WaitingBlock
                 res += mask.getSize();
         if (!selector.isContinuousRange())
             res += selector.getIndexes().allocatedBytes();
-        res += saved_keys.allocated_bytes();
+        res += savedKeysBytes();
         return res;
+    }
+
+    /// An empty array allocates nothing, but its `allocated_bytes` counts the padding.
+    [[nodiscard]] size_t savedKeysBytes() const { return saved_keys.capacity() ? saved_keys.allocated_bytes() : 0; }
+
+    /// Frees `saved_keys` and takes their bytes out of `bytes`. Returns them.
+    size_t freeSavedKeys()
+    {
+        const size_t freed = savedKeysBytes();
+        PaddedPODArray<UInt128>().swap(saved_keys);
+        bytes -= freed;
+        return freed;
     }
 };
 
@@ -1636,13 +1648,27 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
 
             /// A stored block must leave room in the spill budget and in the memory of the query for what inserting the stored blocks
             /// adds.
-            const size_t block_bytes = data_allocated_bytes + waiting.bytes;
+            size_t block_bytes = data_allocated_bytes + waiting.bytes;
             const bool checks_budget = spill_check == SpillCheck::RefuseIfNoRoom && !data->budget->isUnlimited();
             if (checks_budget)
             {
                 const size_t next_round_min = delayed->estimated_min_next_round_bytes.load(std::memory_order_relaxed);
-                if (const auto acquired = tryAcquireForSpill(*data->budget, block_bytes, next_round_min, next_round_min);
-                    acquired != SpillAcquireResult::Acquired)
+                auto acquired = tryAcquireForSpill(*data->budget, block_bytes, next_round_min, next_round_min);
+                /// Without room, this block and the blocks that wait in this stream free the keys that the sketch saved, which only
+                /// spare the inserts building them again. No round runs while the store lock is held.
+                if (acquired != SpillAcquireResult::Acquired)
+                {
+                    size_t freed_waiting = 0;
+                    for (auto & other : stream_state.waiting)
+                        freed_waiting += other.freeSavedKeys();
+                    data->subBytes(data->waiting_bytes, freed_waiting);
+                    if (waiting.freeSavedKeys() + freed_waiting != 0)
+                    {
+                        block_bytes = data_allocated_bytes + waiting.bytes;
+                        acquired = tryAcquireForSpill(*data->budget, block_bytes, next_round_min, next_round_min);
+                    }
+                }
+                if (acquired != SpillAcquireResult::Acquired)
                 {
                     if (acquired == SpillAcquireResult::NoMemoryRoom)
                         LOG_TRACE(
@@ -3925,19 +3951,35 @@ bool HashJoin::openRound(BuildRound & round, bool checked)
             return true;
         };
         /// The sparser tables only make lookups faster, so they are taken only with room for them twice: the round keeps the
-        /// slack that its inserts may need.
-        bool acquired = sparser && acquire(*sparser, sparser->bytes());
-        if (acquired)
-            plan = *sparser;
-        else
-            acquired = acquire(plan);
-        if (!acquired)
+        /// slack that its inserts may need. Without room, the blocks free the keys that the sketch saved, and the round tries again.
+        auto free_saved_keys = [&]
         {
-            if (const auto smaller = planWithSmallerBuckets(keys, plan))
-            {
-                plan = withOldBuffers(*smaller, round.max_workers);
+            size_t freed = 0;
+            for (auto & block : round.blocks)
+                freed += block.waiting.freeSavedKeys();
+            data->subBytes(data->waiting_bytes, freed);
+            return freed != 0;
+        };
+        const RoundPlan initial_plan = plan;
+        bool acquired = false;
+        for (bool freed_saved_keys = false;; freed_saved_keys = true)
+        {
+            plan = initial_plan;
+            acquired = sparser && acquire(*sparser, sparser->bytes());
+            if (acquired)
+                plan = *sparser;
+            else
                 acquired = acquire(plan);
+            if (!acquired)
+            {
+                if (const auto smaller = planWithSmallerBuckets(keys, plan))
+                {
+                    plan = withOldBuffers(*smaller, round.max_workers);
+                    acquired = acquire(plan);
+                }
             }
+            if (acquired || freed_saved_keys || !free_saved_keys())
+                break;
         }
         if (!acquired)
         {
