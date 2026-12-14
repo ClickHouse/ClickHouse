@@ -253,8 +253,9 @@ Log in as `PGUSER_READONLY` or `PGUSER_ADMIN`, with a token of the same role as 
 As in the quick start, the connection is encrypted, and the server certificate isn't verified.
 
 ```ts
-import { Pool } from 'pg';
+import { attachDatabasePool } from '@vercel/functions';
 import { getIntegrationToken } from '@vercel/integrations';
+import { Pool } from 'pg';
 
 const pool = new Pool({
   host: process.env.PGHOST,
@@ -264,6 +265,15 @@ const pool = new Pool({
   password: () => getIntegrationToken('<resource ID>'),
   ssl: { rejectUnauthorized: false },
 });
+
+// An idle client can be disconnected by the server, for example during a failover.
+// Without this handler, the error would crash the process.
+pool.on('error', (err) => {
+  console.error('Idle client error:', err.message);
+});
+
+// Closes idle connections before Vercel suspends the function, so they don't leak.
+attachDatabasePool(pool);
 ```
 
 To log in as the admin user, set `user` to `process.env.PGUSER_ADMIN` and request its role: `getIntegrationToken('<resource ID>', { role: 'chpg_jwt_admin' })`.
