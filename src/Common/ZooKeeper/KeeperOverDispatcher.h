@@ -65,7 +65,7 @@ public:
     struct CallbackState
     {
         /// A request awaiting its response. The request is kept to build its response when the
-        /// session closes.
+        /// session expires.
         struct PendingRequest
         {
             ZooKeeperRequestPtr request;
