@@ -93,8 +93,8 @@ void forEachCase(Check && check)
 {
     for (bool nullable : {false, true})
     {
-        DataTypePtr inner = nullable ? makeNullable(std::make_shared<DataTypeUInt64>()) : std::make_shared<DataTypeString>();
-        auto type = std::make_shared<DataTypeLowCardinality>(inner);
+        DataTypePtr inner = nullable ? makeNullable(make_intrusive<DataTypeUInt64>()) : make_intrusive<DataTypeString>();
+        auto type = make_intrusive<DataTypeLowCardinality>(inner);
         auto column = type->createColumn();
         for (size_t i = 0; i < 20; ++i)
         {

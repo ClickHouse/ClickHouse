@@ -26,7 +26,7 @@ Test posting_list_codec argument.
 -- posting_list_codec must be none, bitpacking or pfor.
 -- pfor is case-insensitive, the other codecs are not.
 Test support_phrase_search argument.
--- support_phrase_search argument is experimental
+-- support_phrase_search argument is rejected when enable_text_index_phrase_search is disabled
 -- support_phrase_search argument is must be 0 or 1
 Types are incorrect.
 Same argument appears >1 times.

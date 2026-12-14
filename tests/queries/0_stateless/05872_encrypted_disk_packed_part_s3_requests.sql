@@ -1,6 +1,9 @@
 -- Tags: no-fasttest, no-distributed-cache
 -- no-fasttest: needs MinIO.
 -- no-distributed-cache: reads through the distributed cache do not make these S3 requests.
+-- Random settings limits: materialize_statistics_on_insert=(1, None)
+-- materialize_statistics_on_insert: a merge reads the statistics of its part in its own thread, so its `part_log` row
+-- has S3 requests even where `part_log` does not count the threads that prefetch for the merge.
 
 -- Reading a part in packed storage from an encrypted disk must make about as many S3 requests as from the disk under it.
 -- Every file inside the packed archive used to read the archive's encryption header with a request of its own. Now the
