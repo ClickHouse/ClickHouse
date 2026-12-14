@@ -28,9 +28,10 @@ namespace
 /// 999:59:59, the largest `Time64` value in whole seconds.
 constexpr Int128 max_time_seconds = 999 * 3600 + 59 * 60 + 59;
 
-/// An integer token is a number of ticks; out-of-range values saturate to the `Time64` range.
+/// An integer token is a number of ticks; an out-of-range value saturates to the `Time64` range
+/// or, when `saturate_on_overflow` is false, fails.
 template <typename ReturnType>
-ReturnType readTime64TicksText(Time64 & x, UInt32 scale, ReadBuffer & istr)
+ReturnType readTime64TicksText(Time64 & x, UInt32 scale, ReadBuffer & istr, bool saturate_on_overflow = true)
 {
     Int128 ticks = 0;
     if constexpr (std::is_same_v<ReturnType, void>)
@@ -39,6 +40,11 @@ ReturnType readTime64TicksText(Time64 & x, UInt32 scale, ReadBuffer & istr)
         return false;
     const Int128 multiplier = DecimalUtils::scaleMultiplier<Time64::NativeType>(scale);
     const Int128 max_ticks = max_time_seconds * multiplier + multiplier - 1;
+    if constexpr (!std::is_same_v<ReturnType, void>)
+    {
+        if (!saturate_on_overflow && (ticks < -max_ticks || ticks > max_ticks))
+            return false;
+    }
     x = static_cast<Int64>(std::clamp(ticks, -max_ticks, max_ticks));
     return ReturnType(true);
 }
@@ -218,7 +224,7 @@ bool SerializationTime64::tryDeserializeTextQuoted(IColumn & column, ReadBuffer 
     }
     else
     {
-        if (!readTime64TicksText<bool>(x, scale, istr))
+        if (!readTime64TicksText<bool>(x, scale, istr, settings.saturate_time_on_overflow))
             return false;
     }
     assert_cast<ColumnType &>(column).getData().push_back(x); /// It's important to do this at the end - for exception safety.
@@ -258,7 +264,7 @@ bool SerializationTime64::tryDeserializeTextJSON(IColumn & column, ReadBuffer & 
     }
     else
     {
-        if (!readTime64TicksText<bool>(x, scale, istr))
+        if (!readTime64TicksText<bool>(x, scale, istr, settings.saturate_time_on_overflow))
             return false;
     }
     assert_cast<ColumnType &>(column).getData().push_back(x);

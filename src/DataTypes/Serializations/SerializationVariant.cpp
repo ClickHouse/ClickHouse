@@ -1094,6 +1094,11 @@ std::tuple<size_t, size_t, size_t> getTypeTextDeserializePriority(const DataType
     return {nested_depth, it == priority_map.end() ? 0 : it->second, simple_nested_depth};
 }
 
+bool isTimeVariant(const IDataType & type)
+{
+    return WhichDataType(removeLowCardinality(type)).isTimeOrTime64();
+}
+
 }
 
 VectorWithMemoryTracking<size_t> SerializationVariant::getVariantsDeserializeTextOrder(const DB::DataTypes & variant_types)
@@ -1123,7 +1128,7 @@ bool SerializationVariant::tryDeserializeVariantFromField(
     auto & column_variant = assert_cast<ColumnVariant &>(column);
     FormatSettings modified_settings = settings;
     modified_settings.allow_special_bool_values = settings.allow_special_bool_values_inside_variant;
-    for (size_t global_discr : deserialize_text_order)
+    auto try_variant = [&](size_t global_discr)
     {
         ReadBufferFromString variant_buf(field);
         auto & variant_column = column_variant.getVariantByGlobalDiscriminator(global_discr);
@@ -1138,6 +1143,26 @@ bool SerializationVariant::tryDeserializeVariantFromField(
         {
             variant_column.popBack(variant_column.size() - prev_size);
         }
+        return false;
+    };
+
+    /// `Time` and `Time64` saturate an out-of-range integer, so they take one only if no other variant can store it.
+    bool has_time_variant = false;
+    for (size_t global_discr : deserialize_text_order)
+    {
+        bool is_time = isTimeVariant(*variant_types[global_discr]);
+        has_time_variant |= is_time;
+        modified_settings.saturate_time_on_overflow = !is_time;
+        if (try_variant(global_discr))
+            return true;
+    }
+
+    if (has_time_variant)
+    {
+        modified_settings.saturate_time_on_overflow = true;
+        for (size_t global_discr : deserialize_text_order)
+            if (isTimeVariant(*variant_types[global_discr]) && try_variant(global_discr))
+                return true;
     }
 
     return false;

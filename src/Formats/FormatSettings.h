@@ -313,6 +313,8 @@ struct FormatSettings : FormatSettingsEnums
     String bool_false_representation = "false";
     bool allow_special_bool_values = true;
     bool allow_special_bool_values_inside_variant = false;
+    /// Whether the non-throwing readers of an integer into `Time` and `Time64` saturate an out-of-range value instead of failing.
+    bool saturate_time_on_overflow = true;
 
     using CSV = CSVFormatSettings;
     CSV csv{};
