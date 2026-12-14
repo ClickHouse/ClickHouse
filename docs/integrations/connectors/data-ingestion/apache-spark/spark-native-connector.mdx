@@ -1182,9 +1182,9 @@ spark.sql.catalog.clickhouse.http_port    8443
 ```
 
 For all Java client option keys, see the
-[Java client configuration documentation](https://clickhouse.com/docs/integrations/language-clients/java/client#configuration).
+[Java client configuration documentation](/integrations/language-clients/java/client#configuration).
 For ClickHouse server session settings, see the
-[settings documentation](https://clickhouse.com/docs/operations/settings/settings).
+[settings documentation](/reference/settings/session-settings).
 
 ### Settings for reads or writes only {#query-settings-tableprovider-api}
 
@@ -2306,7 +2306,7 @@ How the connector maps Spark tasks to ClickHouse shards and partitions determine
 
 The connector creates one Spark input partition per ClickHouse partition, so the number of Spark read tasks equals the
 number of distinct partition values in the ClickHouse table. See
-[Table partitions](https://clickhouse.com/docs/partitions) for more on partitioning.
+[Table partitions](/concepts/core-concepts/partitions) for more on partitioning.
 
 | Scenario | Spark tasks created |
 |---|---|
@@ -2428,7 +2428,7 @@ Distributed coordinator.** This has three consequences:
    Distributed table engine on each cluster node directly (bypassing the single coordinator), and ClickHouse routes
    the rows to the local tables. To write directly to the underlying local `MergeTree` tables and bypass the
    Distributed engine entirely, set `spark.clickhouse.write.distributed.convertLocal=true`. This follows the
-   [recommended pattern for distributed writes](https://clickhouse.com/docs/engines/table-engines/special/distributed#distributed-writing-data)
+   [recommended pattern for distributed writes](/reference/engines/table-engines/special/distributed#distributed-writing-data)
    and requires that the local table exists on every shard and that Spark can resolve each shard's hostname.
 3. **The schema must be consistent across all shards.** Spark reads the schema from one node, so the table structure
    must be identical on all shards.
