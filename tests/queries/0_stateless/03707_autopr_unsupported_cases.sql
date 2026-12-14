@@ -34,9 +34,11 @@ SETTINGS log_comment='unsupported_union_all';
 -- The preliminary `LIMIT` puts a `Limit` step on top of the read from the other replicas, and
 -- `findTopNodeOfReplicasPlan` only looks through `Expression`, `Filter` and `CreatingSets` steps, so
 -- it does not recognize that branch and reports "Top node for parallel replicas plan is already
--- found". This holds for any query with a `LIMIT`, not only for a trivial read.
+-- found". This holds for any query with a `LIMIT`, not only for a trivial read. Plan-based parallel replicas
+-- ships the `LIMIT` with the plan fragment and supports the shape (see 05961_autopr_plan_based_limit), so the
+-- case is pinned to query-based parallel replicas.
 SELECT * FROM t LIMIT 1 FORMAT Null
-SETTINGS log_comment='unsupported_limit';
+SETTINGS parallel_replicas_plan_based=0, log_comment='unsupported_limit';
 
 -- `min` over the primary key is answered by the implicit `minmax_count` projection, so the plan
 -- reads no data at all: "Unsupported steps: ReadFromPreparedSource". The projection settings are
@@ -83,7 +85,7 @@ WITH collected AS
         ProfileEvents['RuntimeDataflowStatisticsInputBytes'] AS input_bytes,
         ProfileEvents['RuntimeDataflowStatisticsOutputBytes'] AS output_bytes
     FROM system.query_log
-    WHERE (event_date >= yesterday()) AND (event_time >= now() - INTERVAL '15 MINUTES') AND (current_database = currentDatabase()) AND (type = 'QueryFinish')
+    WHERE (event_date >= yesterday()) AND (event_time >= now() - INTERVAL '10 MINUTES') AND (current_database = currentDatabase()) AND (type = 'QueryFinish')
 )
 SELECT * FROM
 (

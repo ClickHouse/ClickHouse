@@ -50,7 +50,7 @@ public:
 
         /// Validate the name early, so that an unknown event is reported during query analysis.
         std::ignore = getEvent(arguments);
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

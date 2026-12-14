@@ -1,0 +1,131 @@
+---
+title: 'Cómo convertir marcas de tiempo usando una zona horaria almacenada en otra columna'
+sidebarTitle: 'Convertir marcas de tiempo con una columna de zona horaria'
+slug: /resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column
+description: 'toTimeZone falla con ILLEGAL_COLUMN cuando la zona horaria proviene de una columna. Descubra por qué la zona horaria debe ser constante y cómo obtener la hora local de cada fila con toString o formatDateTime.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Functions', 'Errors and Exceptions']
+keywords: ['time zone', 'toTimeZone', 'toString', 'formatDateTime', 'ILLEGAL_COLUMN', 'must be a constant string', 'DateTime', 'allow_nonconst_timezone_arguments']
+---
+
+Las funciones que devuelven un `DateTime`, como `toTimeZone`, solo aceptan una zona horaria constante, por lo que fallan cuando la zona horaria proviene de una columna. Para obtener la hora local de cada fila, convierta el valor en una cadena con [`toString`](/es/reference/functions/regular-functions/type-conversion-functions#toString) o [`formatDateTime`](/es/reference/functions/regular-functions/date-time-functions#formatDateTime). Ambas admiten una zona horaria distinta en cada fila.
+
+## El error {#the-error}
+
+```sql
+CREATE TABLE meetings
+(
+    id UInt32,
+    starts_at DateTime('UTC'),
+    time_zone String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO meetings VALUES
+    (1, '2024-11-15 23:11:01', 'Europe/Amsterdam'),
+    (2, '2024-11-15 23:11:01', 'Asia/Tokyo'),
+    (3, '2024-11-15 23:11:01', 'America/New_York');
+```
+
+```sql
+SELECT
+    id,
+    toTimeZone(starts_at, time_zone) AS local_time
+FROM meetings
+ORDER BY id;
+```
+
+```text
+Code: 44. DB::Exception: Illegal column time_zone of time zone argument of function, must be a constant string: In scope SELECT id, toTimeZone(starts_at, time_zone) AS local_time FROM meetings ORDER BY id ASC. (ILLEGAL_COLUMN)
+```
+
+## Por qué la zona horaria debe ser constante {#why-the-time-zone-must-be-constant}
+
+En ClickHouse, la zona horaria no se almacena con cada valor, sino que es una propiedad del tipo de datos: `DateTime('Asia/Tokyo')` y `DateTime('UTC')` son tipos distintos que almacenan el mismo número de segundos desde la época Unix y solo se diferencian en cómo se convierten los valores a texto y viceversa. Todos los valores de una columna comparten un único tipo, por lo que el resultado de [`toTimeZone`](/es/reference/functions/regular-functions/date-time-functions#toTimezone) solo puede tener una zona horaria, que debe conocerse antes de que se ejecute la consulta.
+
+## Obtener la hora local como cadena {#get-the-local-time-as-a-string}
+
+Un resultado de tipo `String` no tiene ninguna zona horaria asociada, por lo que `toString` y `formatDateTime` pueden usar una zona horaria distinta para cada fila:
+
+```sql
+SELECT
+    id,
+    time_zone,
+    starts_at,
+    toString(starts_at, time_zone) AS local_time,
+    formatDateTime(starts_at, '%d %b %Y, %H:%i', time_zone) AS formatted
+FROM meetings
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─time_zone────────┬───────────starts_at─┬─local_time──────────┬─formatted──────────┐
+1. │  1 │ Europe/Amsterdam │ 2024-11-15 23:11:01 │ 2024-11-16 00:11:01 │ 16 Nov 2024, 00:11 │
+2. │  2 │ Asia/Tokyo       │ 2024-11-15 23:11:01 │ 2024-11-16 08:11:01 │ 16 Nov 2024, 08:11 │
+3. │  3 │ America/New_York │ 2024-11-15 23:11:01 │ 2024-11-15 18:11:01 │ 15 Nov 2024, 18:11 │
+   └────┴──────────────────┴─────────────────────┴─────────────────────┴────────────────────┘
+```
+
+La columna debe contener nombres de zona horaria que figuren en `system.time_zones`. Si una fila contiene un nombre desconocido, la consulta falla.
+
+## Obtener la hora o la fecha de la hora local {#get-the-hour-or-the-date-of-the-local-time}
+
+Si necesita partes de la hora local, como la hora o la fecha del calendario, analice de nuevo la cadena para convertirla en un `DateTime64` con una zona horaria fija y aplíquele las funciones habituales:
+
+```sql
+SELECT
+    id,
+    time_zone,
+    toDateTime64(toString(starts_at, time_zone), 0, 'UTC') AS wall_clock,
+    toHour(wall_clock) AS local_hour,
+    toDate32(wall_clock) AS local_date
+FROM meetings
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─time_zone────────┬──────────wall_clock─┬─local_hour─┬─local_date─┐
+1. │  1 │ Europe/Amsterdam │ 2024-11-16 00:11:01 │          0 │ 2024-11-16 │
+2. │  2 │ Asia/Tokyo       │ 2024-11-16 08:11:01 │          8 │ 2024-11-16 │
+3. │  3 │ America/New_York │ 2024-11-15 18:11:01 │         18 │ 2024-11-15 │
+   └────┴──────────────────┴─────────────────────┴────────────┴────────────┘
+```
+
+<Warning>
+  `wall_clock` muestra la hora local de cada fila, pero ya no corresponde al mismo instante que `starts_at`: las tres filas comenzaron en el mismo momento y ahora contienen tres valores diferentes. Utilícelo para extraer partes de la hora local o para agrupar por ellas. No lo compare con marcas de tiempo reales ni lo almacene como la hora del evento.
+</Warning>
+
+Pase explícitamente la zona horaria a `toDateTime64`, como `'UTC'` en este ejemplo. Si no lo hace, la cadena se interpreta en la zona horaria del servidor o de la sesión, y el resultado depende de dónde se ejecute la consulta.
+
+La consulta utiliza `toDateTime64` y `toDate32` en lugar de `toDateTime` y `toDate`, porque la hora local de un valor `DateTime` puede quedar fuera del rango de `DateTime` y `Date`, que comienzan ambos el 1970-01-01. Por ejemplo, `1970-01-01 00:00:00` UTC corresponde a `1969-12-31 19:00:00` en `America/New_York`. `toDateTime` y `toDate` devuelven un valor incorrecto para esa hora local sin generar ningún error, mientras que [`DateTime64`](/es/reference/data-types/datetime64) y [`Date32`](/es/reference/data-types/date32) sí la abarcan.
+
+## No habilite allow_nonconst_timezone_arguments {#do-not-enable-allow-nonconst-timezone-arguments}
+
+El parámetro de configuración [`allow_nonconst_timezone_arguments`](/es/reference/settings/session-settings/allow#allow_nonconst_timezone_arguments) hace desaparecer el error, pero no convierte los valores. Existe únicamente por motivos de compatibilidad. Con este parámetro habilitado, el argumento no constante se ignora y el resultado conserva la zona horaria de la columna de entrada:
+
+```sql
+SELECT
+    id,
+    toTimeZone(starts_at, time_zone) AS local_time,
+    toTypeName(local_time) AS type
+FROM meetings
+ORDER BY id
+SETTINGS allow_nonconst_timezone_arguments = 1;
+```
+
+```text
+   ┌─id─┬──────────local_time─┬─type────────────┐
+1. │  1 │ 2024-11-15 23:11:01 │ DateTime('UTC') │
+2. │  2 │ 2024-11-15 23:11:01 │ DateTime('UTC') │
+3. │  3 │ 2024-11-15 23:11:01 │ DateTime('UTC') │
+   └────┴─────────────────────┴─────────────────┘
+```
+
+## Páginas relacionadas {#related-pages}
+
+* [Tipo de datos `DateTime`](/es/reference/data-types/datetime)
+* [Función `toTimeZone`](/es/reference/functions/regular-functions/date-time-functions#toTimezone)
+* [Función `toString`](/es/reference/functions/regular-functions/type-conversion-functions#toString)
+* [Función `formatDateTime`](/es/reference/functions/regular-functions/date-time-functions#formatDateTime)

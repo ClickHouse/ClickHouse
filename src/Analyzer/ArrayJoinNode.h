@@ -104,11 +104,6 @@ public:
     void setUnnestAlias(String unnest_alias_) { unnest_alias = std::move(unnest_alias_); }
     [[nodiscard]] bool isUnnest() const { return !unnest_alias.empty(); }
 
-    [[nodiscard]] QueryTreeNodeType getNodeType() const override
-    {
-        return QueryTreeNodeType::ARRAY_JOIN;
-    }
-
     void dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const override;
 
 protected:

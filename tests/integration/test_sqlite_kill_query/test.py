@@ -15,9 +15,13 @@ node1 = cluster.add_instance(
 
 SQLITE_DB_FILE_NAME = "test.db"
 
+# `max_threads = 1` keeps `sleepEachRow` from running on several threads, so that the
+# query lasts about 100 seconds and is still running when a test cancels or kills it.
+# With the default `max_threads` it finishes in about 20 seconds, which a slow
+# sanitizer run can exceed before `stop_clickhouse_client` looks for the client.
 SELECT_FROM_SQLITE_TABLE = """SELECT sleepEachRow(0.0001), id, random_int, random_string
 FROM test_sqlite.big_data_table
-SETTINGS max_block_size = 10000"""
+SETTINGS max_block_size = 10000, max_threads = 1"""
 
 # Filled in by started_cluster: absolute path to the SQLite db file on the host,
 # used to take an exclusive lock and force SQLITE_BUSY on the reader.

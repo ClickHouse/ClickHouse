@@ -22,13 +22,13 @@ constexpr UInt64 current_version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
 
 SharedHeader makeHeader()
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = DB::make_intrusive<DataTypeUInt64>();
     return std::make_shared<const Block>(Block({ColumnWithTypeAndName(type->createColumn(), type, "number")}));
 }
 
 std::unique_ptr<LimitByStep> makeStep(const SharedHeader & header, bool always_read_till_end)
 {
-    return std::make_unique<LimitByStep>(header, 2, 1, Names{"number"}, always_read_till_end);
+    return std::make_unique<LimitByStep>(header, LimitByStep::Settings{}, 2, 1, Names{"number"}, always_read_till_end);
 }
 
 String serializeStep(const IQueryPlanStep & step, UInt64 version)
