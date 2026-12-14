@@ -249,7 +249,10 @@ bytes) replace it to SipHash128
     DECLARE(Bool, escape_index_filenames, true, R"(
 Prior to 26.1 we didn't escape special symbols in filenames created for secondary indices, which could lead to issues with some
 characters in index names producing broken parts. This is added purely for compatibility reasons. It should not be changed unless you
-are reading old parts with indices using non-ascii characters in their names.
+are reading old parts with indices whose names contain characters other than ASCII letters, digits and underscores.
+
+Since version 26.12, the setting is read-only: `ALTER TABLE ... MODIFY SETTING` and `ALTER TABLE ... RESET SETTING` cannot change it.
+To use such an old index again, rebuild it with `ALTER TABLE ... MATERIALIZE INDEX`.
 )", 0, \
         {"26.1", false, true, "Escape non-ascii characters in filenames created for indices"}) \
     DECLARE(UInt64, max_file_name_length, 127, R"(
@@ -357,7 +360,8 @@ Escape special symbols in filenames created for subcolumns of Variant data type 
     DECLARE(Bool, share_nested_offsets, true, R"(
 When enabled (default), Array columns with dotted names that share a common prefix (e.g. n.a and n.b)
 are treated as part of a Nested structure: they share a single offsets file on disk (e.g. n.size0),
-and their array sizes are validated to be equal during INSERT.
+and their array sizes are validated to be equal during INSERT. As n.size0 names the shared array sizes,
+no Array column can be named n.size0 then.
 When disabled, each Array column gets its own independent offset file, dotted names carry no special
 semantics, and a scalar column may coexist with dotted Array columns sharing the same prefix
 (e.g. n UInt32 alongside n.a Array(String)). This setting is immutable after table creation.
@@ -964,6 +968,13 @@ ALTER TABLE tab MODIFY SETTING exclude_materialize_skip_indexes_on_merge = '';
 ```
 )", 0, \
         {"25.10", "", "", "New setting."}) \
+    DECLARE(Bool, merge_text_indexes_and_projections_on_delete_only_merges, true, R"(
+When enabled, merges that can only delete source rows (e.g. merges in `ReplacingMergeTree` and `CollapsingMergeTree`,
+merges applying lightweight deletes or `TTL ... DELETE`) merge text indexes and projections with the `_part_offset` column
+instead of rebuilding them for the resulting part. A text index of a column is still built for the resulting part
+when a vertical merge keeps at most a tenth of the source rows.
+)", 0, \
+        {"26.12", false, true, "New setting to merge text indexes and projections with the `_part_offset` column instead of rebuilding them in merges that can only delete rows"}) \
     DECLARE(NonZeroUInt64, text_index_dictionary_block_size, 8192, R"(
 Default dictionary block size for text indexes.
 Can be overridden by explicit `dictionary_block_size` index argument.
@@ -3190,6 +3201,9 @@ All foreground operations that would modify the table are rejected: inserts, mut
 (`ATTACH`/`MOVE`/`DROP`/`DROP DETACHED`/`FETCH`/`REPLACE PARTITION`, as well as `MOVE PARTITION ... TO TABLE` targeting this table). Operations
 that do not modify the table's data, such as `FREEZE`/`UNFREEZE` and `FORGET PARTITION`, remain allowed.
 
+Since version 26.12, a `RESTORE` of data into the table is rejected as well. Only a `RESTORE` with the setting
+`create_table = 'create'` is allowed, because it creates the table. Use that setting to restore a backup of a read-only table.
+
 Background work that modifies table data is not scheduled: regular merges, TTL merges (`DELETE`/`MOVE`/recompression), recompression merges, background mutations,
 and background part moves are all suppressed. As a consequence, a table with a TTL no longer reclaims or moves its expired data while this setting
 is enabled. Cleanup is stopped, waiting for an active cleanup iteration to finish. The asynchronous loading of outdated (inactive) parts that a
@@ -3967,6 +3981,7 @@ bool MergeTreeSettings::isReadonlySetting(const String & name)
         || name == "table_disk"
         || name == "allow_tuple_element_aggregation"
         || name == "share_nested_offsets"
+        || name == "escape_index_filenames"
     ;
 }
 

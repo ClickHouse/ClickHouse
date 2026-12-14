@@ -40,9 +40,14 @@ Actívelo solo para tablas cuyos archivos de metadatos sigan todos el formato `v
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "100"},{"label": "Alineado con el valor predeterminado documentado de la propiedad de tabla Iceberg `commit.manifest.min-count-to-merge` (100), consulte https:\/\/iceberg.apache.org\/docs\/1.5.2\/configuration\/."}]}, {"id": "row-2","items": [{"label": "26.7"},{"label": "30"},{"label": "Nueva configuración para controlar la compactación de archivos de manifiesto en tablas Iceberg."}]}]} />
 
-Número mínimo de archivos de manifiesto necesario para activar la compactación únicamente de manifiestos mediante OPTIMIZE TABLE ... MANIFEST.
+Número mínimo de archivos de manifiesto necesario para activar la compactación únicamente de manifiestos mediante `OPTIMIZE TABLE ... MANIFEST`.
 Si el número actual de archivos de manifiesto es menor o igual que este umbral, se omite la compactación.
-Requiere que allow&#95;experimental&#95;iceberg&#95;compaction esté habilitado.
+`OPTIMIZE TABLE ... MANIFEST` requiere que `allow_experimental_iceberg_compaction` esté habilitado.
+
+Un `INSERT` en una tabla Iceberg fusiona los pequeños archivos de manifiesto de datos de la instantánea actual en el mismo commit cuando
+su número en la nueva instantánea superaría este umbral, salvo que
+[iceberg&#95;insert&#95;merge&#95;manifests](/es/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests) esté deshabilitado. Para `INSERT`, la propiedad de tabla Iceberg
+`commit.manifest.min-count-to-merge` tiene precedencia sobre este parámetro de configuración.
 
 El valor predeterminado refleja el valor predeterminado documentado de la propiedad de tabla Iceberg `commit.manifest.min-count-to-merge` (100),
 consulte https://iceberg.apache.org/docs/1.5.2/configuration/.

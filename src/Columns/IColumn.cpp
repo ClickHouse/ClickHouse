@@ -463,7 +463,7 @@ void IColumnHelper<Derived, Parent>::insertFromEither(
 template <typename Derived, bool reversed>
 void compareColumnImpl(
     const Derived & lhs,
-    const Derived & rhs,
+    const IColumn & rhs,
     size_t rhs_row_num,
     PaddedPODArray<UInt64> * row_indexes [[maybe_unused]],
     PaddedPODArray<Int8> & compare_results,
@@ -493,7 +493,7 @@ void compareColumnImpl(
 template <typename Derived, bool reversed>
 void compareWithIndexImpl(
     const Derived & lhs,
-    const Derived & rhs,
+    const IColumn & rhs,
     size_t rhs_row_num,
     PaddedPODArray<UInt64> * row_indexes [[maybe_unused]],
     PaddedPODArray<Int8> & compare_results,
@@ -540,21 +540,20 @@ void IColumnHelper<Derived, Parent>::compareColumn(
     int nan_direction_hint) const
 {
     const auto & lhs = static_cast<const Derived &>(*this);
-    const auto & rhs = static_cast<const Derived &>(rhs_base);
     if (direction < 0)
     {
         if (row_indexes)
-            compareWithIndexImpl<Derived, true>(lhs, rhs, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
+            compareWithIndexImpl<Derived, true>(lhs, rhs_base, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
         else
-            compareColumnImpl<Derived, true>(lhs, rhs, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
+            compareColumnImpl<Derived, true>(lhs, rhs_base, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
     }
     else if (row_indexes)
     {
-        compareWithIndexImpl<Derived, false>(lhs, rhs, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
+        compareWithIndexImpl<Derived, false>(lhs, rhs_base, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
     }
     else
     {
-        compareColumnImpl<Derived, false>(lhs, rhs, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
+        compareColumnImpl<Derived, false>(lhs, rhs_base, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
     }
 }
 
