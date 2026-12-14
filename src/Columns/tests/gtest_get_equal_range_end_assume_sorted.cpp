@@ -241,7 +241,7 @@ ColumnPtr makeSortedSparse(const RunLengths & runs)
 
 ColumnPtr makeSortedLowCardinality(const RunLengths & runs)
 {
-    auto type = DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>());
+    auto type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
     auto col = type->createColumn();
     size_t value = 0;
     for (size_t rl : runs)
@@ -366,7 +366,7 @@ ColumnPtr makeKeyColumn(KeyType type, const std::vector<UInt64> & values)
         }
         case KeyType::LowCardinalityString:
         {
-            auto type_lc = DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>());
+            auto type_lc = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
             auto builder = type_lc->createColumn();
             const UInt64 max_value = values.empty() ? 0 : *std::max_element(values.begin(), values.end());
             for (UInt64 v = max_value + 1; v > 0; --v)
@@ -568,7 +568,7 @@ TEST(SortedEqualRuns, ColumnLowCardinality)
     }
 
     {
-        auto type = DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>());
+        auto type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
         auto builder = type->createColumn();
         builder->insert(Field(String("b")));
         builder->insert(Field(String("a")));
