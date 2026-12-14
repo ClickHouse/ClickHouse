@@ -84,6 +84,7 @@ struct AmacNotFound
 constexpr size_t max_amac_batch_rows = 1uz << 16;
 
 /// AMAC (asynchronous memory access chaining) overlaps cache misses by prefetching the next step of each lookup.
+/// The size matches the cache misses one core can keep in flight. CPUs do not report that limit, so one constant serves every CPU.
 constexpr size_t amac_ring_size = 32;
 static_assert(amac_ring_size <= 64, "`amacRun` keeps active slots in a 64-bit mask");
 
