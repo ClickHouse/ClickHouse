@@ -2499,7 +2499,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                 const std::string_view storage_endpoint = database_settings[DatabaseDataLakeSetting::storage_endpoint].value;
                 if (!storage_endpoint.empty() && collection->has("url")
                     && !isSameEndpoint(collection->getOrDefault<String>("url", ""), storage_endpoint))
-                    checkNamedCollectionOverride(*collection, "url", args.context);
+                    checkNamedCollectionOverride(*collection, "url", args.context, s3DatabaseSecretArguments());
             }
             engine_args.pop_back();
         }
