@@ -511,6 +511,10 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
     /// Will be activated by restarting thread.
     mutations_finalizing_task->deactivate();
 
+    /// The query that creates the table with a temporary name tells the name that the table is going to have.
+    if (!keeper_path_claim.table_name.empty() && keeper_path_claim.table_name != table_id_.table_name)
+        published_table_name = keeper_path_claim.table_name;
+
     bool has_zookeeper = getContext()->hasZooKeeper() || getContext()->hasAuxiliaryZooKeeper(zookeeper_info.zookeeper_name);
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::StorageReplicatedMergeTree");
     if (has_zookeeper)
@@ -8179,6 +8183,9 @@ void StorageReplicatedMergeTree::updateNameInKeeper()
     /// the one with the last name, see `ReplicatedMergeTreeRestartingThread::activateReplica`.
     std::lock_guard lock(host_node_mutex);
 
+    /// The table has been renamed, so the users know it by the name that it has.
+    published_table_name.clear();
+
     /// Until the address is written. The activation of the replica writes it as well.
     host_node_is_outdated = true;
 
@@ -11071,7 +11078,7 @@ ReplicatedMergeTreeAddress StorageReplicatedMergeTree::getReplicatedMergeTreeAdd
     res.replication_port = host_port.second;
     res.queries_port = getContext()->getTCPPort();
     res.database = table_id.database_name;
-    res.table = table_id.table_name;
+    res.table = published_table_name.empty() ? table_id.table_name : published_table_name;
     res.scheme = getContext()->getInterserverScheme();
     return res;
 }

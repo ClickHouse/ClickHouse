@@ -23,7 +23,6 @@
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/KeeperPathOwner.h>
-#include <Interpreters/TemporaryReplaceTableName.h>
 
 #include <Compression/CompressionFactory.h>
 #include <Compression/CompressedWriteBuffer.h>
@@ -458,6 +457,10 @@ StorageKeeperMap::StorageKeeperMap(
 {
     auto component_guard = Coordination::setCurrentComponent("StorageKeeperMap::StorageKeeperMap");
     std::string path_prefix = context_->getConfigRef().getString("keeper_map_path_prefix", "");
+
+    /// The query that creates the table with a temporary name tells the name that the table is going to have.
+    if (!keeper_path_claim.table_name.empty() && keeper_path_claim.table_name != table_id.table_name)
+        published_table_name = keeper_path_claim.table_name;
 
     verifyTableId(table_id);
     setInMemoryMetadata(metadata.withVirtuals(createVirtuals()));
@@ -1546,7 +1549,10 @@ StorageKeeperMap::TableStatus StorageKeeperMap::getTableStatus(const ContextPtr 
     if (table_status != TableStatus::UNKNOWN)
     {
         if (table_status == TableStatus::VALID && name_in_keeper_is_outdated)
-            updateNameInKeeper();
+        {
+            std::lock_guard name_lock(name_in_keeper_mutex);
+            writeNameToKeeper();
+        }
         return table_status;
     }
 
@@ -1616,7 +1622,10 @@ StorageKeeperMap::TableStatus StorageKeeperMap::getTableStatus(const ContextPtr 
 
             /// A table created by a version that does not write the name, or renamed while Keeper was not available.
             if (table_status == TableStatus::VALID)
-                updateNameInKeeper();
+            {
+                std::lock_guard name_lock(name_in_keeper_mutex);
+                writeNameToKeeper();
+            }
         }
         catch (const Coordination::Exception & e)
         {
@@ -1773,21 +1782,26 @@ void StorageKeeperMap::rename(const String & /*new_path_to_table_data*/, const S
 
 void StorageKeeperMap::updateNameInKeeper() const
 {
-    auto component_guard = Coordination::setCurrentComponent("StorageKeeperMap::updateNameInKeeper");
-
     /// The name is read and written under the mutex: the last write has the last name.
     std::lock_guard lock(name_in_keeper_mutex);
+
+    /// The table has been renamed, so the users know it by the name that it has.
+    published_table_name.clear();
+
+    writeNameToKeeper();
+}
+
+void StorageKeeperMap::writeNameToKeeper() const
+{
+    auto component_guard = Coordination::setCurrentComponent("StorageKeeperMap::writeNameToKeeper");
 
     try
     {
         const auto table_id = getStorageID();
-
-        /// A table that is being created with a temporary name has written the name that it will be renamed to,
-        /// and it is renamed when it is created.
-        if (TemporaryReplaceTableName::fromString(table_id.table_name))
-            return;
-
-        const String name_for_keeper = formatKeeperPathOwner(KeeperPathKind::KeeperMapTable, table_id.database_name, table_id.table_name);
+        const String name_for_keeper = formatKeeperPathOwner(
+            KeeperPathKind::KeeperMapTable,
+            table_id.database_name,
+            published_table_name.empty() ? table_id.table_name : published_table_name);
 
         /// If the write fails, it is repeated when the table is used the next time.
         name_in_keeper_is_outdated = true;

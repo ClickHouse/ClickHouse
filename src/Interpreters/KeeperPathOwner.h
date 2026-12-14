@@ -14,16 +14,17 @@ namespace DB
 /// So whoever may define an object with the path of another object may read and change that object.
 ///
 /// So the objects that use a path keep their names there:
-/// - Every table keeps its current name in a node of its own: a replica of a replicated table in its `host` node, and
-///   a `KeeperMap` table in the node that it registers itself with (`metadata/tables/<id>`). The table writes the name
-///   when it is created, and updates it when it is renamed, see `updateNameOfTableInKeeper`. A replica also writes it
-///   every time it is activated in a session of Keeper, and a `KeeperMap` table when it is used for the first time
-///   after the server has started. These are the names of the tables that use the path.
+/// - Every table keeps the name that the users know it by in a node of its own: a replica of a replicated table
+///   in its `host` node, and a `KeeperMap` table in the node that it registers itself with (`metadata/tables/<id>`).
+///   The table writes the name when it is created, and updates it when it is renamed, see `updateNameOfTableInKeeper`.
+///   A replica also writes it every time it is activated in a session of Keeper, and a `KeeperMap` table when it is
+///   used for the first time after the server has started. These are the names of the tables that use the path.
+///   A table that is created with a temporary name and renamed afterwards (see `KeeperPathClaim`) writes the name
+///   that it is going to be renamed to, until it is renamed. The table is told this name by the query that creates it,
+///   so a name that only looks like a temporary one is a name like any other.
 /// - The table that creates the path also writes its name to the value of the root node. This record is not updated.
-///   It tells what kind of object the path belongs to. It also tells the name of a replicated table until its replicas
-///   have written their own: a replica writes its address only when it is activated, and a table that is created
-///   with a temporary name and renamed afterwards (see `KeeperPathClaim`) has the temporary name in its `host` node
-///   until then, while the record has the name that the users know it by. A `KeeperMap` table writes that name
+///   It tells what kind of object the path belongs to. It also tells the name of a replicated table until a replica
+///   has written its own: a replica writes its address only when it is activated. A `KeeperMap` table writes its name
 ///   to its own node when it registers itself, so the record is not used as the name of such a table.
 /// - The root node of a `Replicated` database holds its mark, so the name of the database is in the node
 ///   `first_replica_database_name`.
@@ -56,7 +57,8 @@ struct KeeperPathClaim
     /// The name that the users know the table by: the name to compare with the names of the objects that use the path,
     /// and to record as the name of the object that has created it. It is not always the name that the table has while
     /// it is being created: `CREATE OR REPLACE TABLE` and `CREATE TABLE ... AS SELECT` create the table with a temporary
-    /// name and rename it afterwards. Empty means the current name of the table.
+    /// name and rename it afterwards. The table writes this name to its own node in Keeper until it is renamed.
+    /// Empty means the current name of the table.
     String table_name;
 
     /// Checks the access of the query to the path, for a table that finds out that the path is in use already.

@@ -21,7 +21,6 @@
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
-#include <Interpreters/TemporaryReplaceTableName.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeAddress.h>
 #include <Storages/StorageKeeperMap.h>
 #include <Storages/StorageProxy.h>
@@ -148,13 +147,6 @@ bool isSameNodeWithSameChildren(
     return error_before != Coordination::Error::ZOK || (before.czxid == after.czxid && before.cversion == after.cversion);
 }
 
-/// A table that is created with a temporary name and renamed afterwards has the temporary name in its own node
-/// until it is renamed. It is not a name that the users know the table by: that one is in the root node of the path.
-bool isNameOfTableThatIsBeingCreated(const String & table_name)
-{
-    return TemporaryReplaceTableName::fromString(table_name).has_value();
-}
-
 KeeperPathState readKeeperPathState(const zkutil::ZooKeeperPtr & zookeeper, const String & path, KeeperPathKind kind)
 {
     KeeperPathState state;
@@ -272,8 +264,7 @@ KeeperPathState readKeeperPathState(const zkutil::ZooKeeperPtr & zookeeper, cons
                 continue;
 
             ReplicatedMergeTreeAddress address(host.data);
-            if (!isNameOfTableThatIsBeingCreated(address.table))
-                state.user_table_names.push_back(QualifiedTableName{.database = address.database, .table = address.table});
+            state.user_table_names.push_back(QualifiedTableName{.database = address.database, .table = address.table});
         }
     }
     else if (kind == KeeperPathKind::KeeperMapTable && state.has_metadata && !state.has_metadata_dropped)
@@ -298,7 +289,7 @@ KeeperPathState readKeeperPathState(const zkutil::ZooKeeperPtr & zookeeper, cons
                 continue;
 
             const auto table_name = tryParseOwner(table_value.data);
-            if (table_name && table_name->kind == KeeperPathKind::KeeperMapTable && !isNameOfTableThatIsBeingCreated(table_name->name.table))
+            if (table_name && table_name->kind == KeeperPathKind::KeeperMapTable)
                 state.user_table_names.push_back(table_name->name);
         }
     }
@@ -386,10 +377,9 @@ bool findOwnersOfKeeperPath(
                 throw_is_not_empty();
             }
 
-            /// The replicas tell the names of their tables themselves, and these are their current names.
-            /// A replica writes its name only when it is activated, and a table that is created with a temporary name
-            /// has that name until it is renamed. Until then the record in the root node tells the name
-            /// of the table that has created the path.
+            /// The replicas tell the names of their tables themselves, and these are the names that the users
+            /// know the tables by now. A replica writes its name only when it is activated. Until a replica has done it,
+            /// the record in the root node tells the name of the table that has created the path.
             if (!state.user_table_names.empty())
                 owners.insert(owners.end(), state.user_table_names.begin(), state.user_table_names.end());
             else if (recorded_owner)

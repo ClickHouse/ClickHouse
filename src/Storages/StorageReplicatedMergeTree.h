@@ -212,9 +212,9 @@ public:
     void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
 
     /// Writes the address of the replica, which has the name of the table, to the `host` node of the replica.
-    /// A rename in a database with UUIDs does not call `rename`, so it is called after such a rename as well:
-    /// the name tells who uses the path of the table in Keeper, see `KeeperPathOwner.h`. Does not throw:
-    /// a write that has failed is repeated, see `host_node_is_outdated`.
+    /// It is for a table that has been renamed. A rename in a database with UUIDs does not call `rename`,
+    /// so it is called after such a rename as well: the name tells who uses the path of the table in Keeper,
+    /// see `KeeperPathOwner.h`. Does not throw: a write that has failed is repeated, see `host_node_is_outdated`.
     void updateNameInKeeper();
 
     ActionLock getActionLock(StorageActionBlockType action_type) override;
@@ -424,6 +424,10 @@ private:
     /// A rename could not write the address. The write is repeated when the replica is activated in the next session
     /// of Keeper, or when the session of the replica is checked the next time, see `ReplicatedMergeTreeRestartingThread`.
     std::atomic<bool> host_node_is_outdated{false};
+    /// The name that the table is going to be renamed to, for a table that is being created with a temporary name
+    /// (see `KeeperPathClaim`). The address has it as the name of the table until the table is renamed: it is the name
+    /// that the users know the table by. Nothing else reads the name of the table from the address.
+    String published_table_name TSA_GUARDED_BY(host_node_mutex);
 
     zkutil::ZooKeeperPtr tryGetZooKeeper() const;
     zkutil::ZooKeeperPtr getZooKeeper() const;
@@ -921,7 +925,7 @@ private:
         zkutil::ZooKeeper & zookeeper, const String & partition_id, Int64 min_block_num, Int64 max_block_num);
 
     /// Info about how other replicas can access this one.
-    ReplicatedMergeTreeAddress getReplicatedMergeTreeAddress() const;
+    ReplicatedMergeTreeAddress getReplicatedMergeTreeAddress() const TSA_REQUIRES(host_node_mutex);
 
     bool addOpsToDropAllPartsInPartition(
         zkutil::ZooKeeper & zookeeper, const String & partition_id, bool detach,
