@@ -1,6 +1,7 @@
 #pragma once
 
 #include <base/types.h>
+#include <Access/Common/SQLSecurityDefs.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Core/Block_fwd.h>
 #include <Core/Joins.h>
@@ -664,6 +665,11 @@ protected:
     /// replicas (including the replicas of a `Distributed` shard) or a `-Cluster` storage: a replica cannot run them with its
     /// privileges. Plan-based local reads stay allowed.
     bool is_sql_security_overridden_body = false;
+    /// The value of `sql_security_view_isolation` that decides how the body of a `SQL SECURITY DEFINER` / `NONE` view is read:
+    /// the one of its definer (or of the profile of a `NONE` view). It is kept apart from the settings on purpose: the settings
+    /// of the body take the invoker's `compatibility`, which would change the value, and they are sent to other servers,
+    /// which may not know every value.
+    std::optional<SQLSecurityViewIsolation> sql_security_view_isolation_of_body;
 
     /// True when positional arguments in the outer query have already been resolved by the
     /// initiator node. Set by distributed/parallel-replicas local plan builders to prevent
@@ -2038,6 +2044,8 @@ public:
 
     bool isSQLSecurityOverriddenBody() const { return is_sql_security_overridden_body; }
     void setSQLSecurityOverriddenBody(bool value) { is_sql_security_overridden_body = value; }
+    std::optional<SQLSecurityViewIsolation> getSQLSecurityViewIsolationOfBody() const { return sql_security_view_isolation_of_body; }
+    void setSQLSecurityViewIsolationOfBody(SQLSecurityViewIsolation value) { sql_security_view_isolation_of_body = value; }
     /// Turns off in the body of a `SQL SECURITY DEFINER` / `NONE` view the parallel replicas modes that would hand its reads
     /// to other replicas. Called once the settings of the body are applied, and again after each `SETTINGS` clause inside it.
     void restrictParallelReplicasInSQLSecurityOverriddenBody();
