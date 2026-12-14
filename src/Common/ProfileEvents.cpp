@@ -2109,7 +2109,7 @@ The server successfully detected this situation and will download merged part fr
     M(RuntimeFilterLookupsBeforeBuildFinished, "Number of blocks looked up in a JOIN Runtime Filter whose build side had not finished yet, which pass through unfiltered", ValueType::Number) \
     \
     M(JoinBuildPostProcessingMicroseconds, "Elapsed time of post-processing steps after building the right JOIN side.", ValueType::Microseconds) \
-    M(HashJoinSaveKeysMicroseconds, "Time hash joins spent on the pass over the keys of each right block when it was added, summed over the build streams. The pass adds the keys to the estimate of the number of distinct keys.", ValueType::Microseconds) \
+    M(HashJoinSaveKeysMicroseconds, "Time hash joins spent on the pass over the keys of each right block when it was added, summed over the build streams. The pass adds the keys to the estimate of the number of distinct keys. For a `hashed` or packed `String` map it also builds the keys, which the insert reuses.", ValueType::Microseconds) \
     M(HashJoinBuildRounds, "Number of rounds of hash joins. A round inserts the waiting right blocks into the hash tables, and sizes the tables for the number of keys it estimates. It does not size a fixed-size table, such as the one for a key of one or two bytes. Nor does it size the tables of a join with `OR` in its `ON` clause, or of a round that could take the join to `max_bytes_in_join`: these grow as the keys come. A round that has no room for its tables under the spill threshold or the memory limits counts too, and inserts nothing.", ValueType::Number) \
     M(HashJoinBuildRoundMicroseconds, "Elapsed time of the rounds of hash joins (see `HashJoinBuildRounds`).", ValueType::Microseconds) \
     \

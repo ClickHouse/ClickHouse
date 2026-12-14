@@ -62,7 +62,8 @@ $CLICKHOUSE_CLIENT --compatibility 26.11 --query "SELECT 'compatibility 26.11', 
 # `RIGHT` keeps a used flag per cell.
 check right "SELECT count(), sum(cityHash64(l.k, r.v)) FROM $LEFT AS l RIGHT JOIN $RIGHT AS r ON l.k = r.k" "" "$DEFAULT"
 STRING_QUERY="SELECT count(), sum(cityHash64(l.s, r.v)) FROM $LEFT AS l INNER JOIN $RIGHT AS r ON l.s = r.s"
-check packed_string "$STRING_QUERY" "enable_packed_string_keys_in_hash_join = 1" "$DEFAULT"
+# Until their insert, the blocks of a packed `String` map also hold the keys that the sketch built, 16 bytes per row.
+PERCENT=95 check packed_string "$STRING_QUERY" "enable_packed_string_keys_in_hash_join = 1" "$DEFAULT"
 # Without packing, the hash tables store the strings with their hashes.
 check string "$STRING_QUERY" "enable_packed_string_keys_in_hash_join = 0" "$DEFAULT"
 # The map of a `LEFT ANTI` join holds only the keys.

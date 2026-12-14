@@ -406,7 +406,10 @@ struct HashJoin::WaitingBlock
     /// The stored columns were copied to fit when the block was stored, or by the round that inserted it, so a round that
     /// shrinks does not copy them again.
     bool shrunk = false;
-    /// What `key_columns`, `join_masks` and `selector` hold beyond the columns of the stored block, see `bytesBeyondStoredBlock`.
+    /// The keys that the sketch saved for the insert of the first clause, see `HashJoinTable::sketchKeys`.
+    PaddedPODArray<UInt128> saved_keys{};
+    /// What `key_columns`, `join_masks`, `selector` and `saved_keys` hold beyond the columns of the stored block, see
+    /// `bytesBeyondStoredBlock`.
     size_t bytes = 0;
     /// Its part of `DelayedBuild::waiting_key_bytes`.
     size_t key_bytes = 0;
@@ -423,6 +426,7 @@ struct HashJoin::WaitingBlock
                 res += mask.getSize();
         if (!selector.isContinuousRange())
             res += selector.getIndexes().allocatedBytes();
+        res += saved_keys.allocated_bytes();
         return res;
     }
 };
@@ -1576,7 +1580,6 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
             .join_masks = std::move(join_masks),
             .selector = copySelector(stored_columns->selector),
             .shrunk = shrunk};
-        waiting.bytes = waiting.bytesBeyondStoredBlock();
 
         /// The sketch takes the keys that the insert takes. Before the lock, which a round that opens waits for, and before the
         /// block is registered, so that a throw leaves no block that the waiting counters do not count. A block that is refused
@@ -1589,11 +1592,15 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
             for (const auto & name : table_join->getOnlyClause().key_names_right)
                 key_columns.push_back(waiting.key_columns.at(name).get());
             null_map_holder = extractNestedColumnsAndNullMap(key_columns, null_map);
+            const auto & table = *data->tables.front();
+            /// The insert reuses the keys that the sketch builds, if the memory limits have room for them.
+            const bool save_keys = table.buildsKeysAhead() && key_columns.front()->size() * sizeof(UInt128) <= getQueryRoom();
             {
                 ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::HashJoinSaveKeysMicroseconds);
-                data->tables.front()->sketchKeys(
+                table.sketchKeys(
                     {key_columns, stored_columns->selector, /*stored_block_no=*/0, null_map, waiting.join_masks.front()},
-                    delayed->sketchOf(context.getStream()));
+                    delayed->sketchOf(context.getStream()),
+                    save_keys ? &waiting.saved_keys : nullptr);
             }
             if (delayed->copies_keys_to_arena)
                 waiting.key_bytes = keyColumnBytes(key_columns);
@@ -1605,6 +1612,8 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
                 for (const auto & name : clause.key_names_right)
                     waiting.key_bytes += waiting.key_columns.at(name)->byteSize();
         }
+
+        waiting.bytes = waiting.bytesBeyondStoredBlock();
 
         /// A refused block comes again once, after a repeated round.
         for (size_t attempt = 0;; ++attempt)
@@ -1849,7 +1858,12 @@ HashJoin::BlockState HashJoin::insertStoredBlock(const WaitingBlock & waiting, s
                 ArenaReservation arena_reservation;
                 result = data->tables[onexpr_idx]->insert<Maps>(
                     settings,
-                    {key_columns, waiting.selector, stored_columns->block_no, null_map, join_mask_col},
+                    {key_columns,
+                     waiting.selector,
+                     stored_columns->block_no,
+                     null_map,
+                     join_mask_col,
+                     onexpr_idx == 0 && !waiting.saved_keys.empty() ? &waiting.saved_keys : nullptr},
                     stream,
                     [&](size_t bytes, bool buffers)
                     {
@@ -4055,6 +4069,7 @@ void HashJoin::insertRoundBlocks(BuildRound & round, size_t stream)
             data->subBytes(data->waiting_bytes, waiting.bytes);
             waiting.key_columns.clear();
             waiting.join_masks.clear();
+            PaddedPODArray<UInt128>().swap(waiting.saved_keys);
             /// Read after the insert, which acquired the growth of the tables past the plan, and after the block released its
             /// waiting bytes.
             const bool exhausted = round.checked && data->budget->exhausted();
