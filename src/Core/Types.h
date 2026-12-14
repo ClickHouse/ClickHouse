@@ -31,9 +31,9 @@ struct Null
 
     Value value{Value::Null};
 
-    [[nodiscard]] bool isNull() const { return value == Value::Null; }
-    [[nodiscard]] bool isPositiveInfinity() const { return value == Value::PositiveInfinity; }
-    [[nodiscard]] bool isNegativeInfinity() const { return value == Value::NegativeInfinity; }
+    bool isNull() const { return value == Value::Null; }
+    bool isPositiveInfinity() const { return value == Value::PositiveInfinity; }
+    bool isNegativeInfinity() const { return value == Value::NegativeInfinity; }
 
     auto operator<=>(const Null & other) const
     {
@@ -45,10 +45,8 @@ struct Null
 
 using UInt128 = ::UInt128;
 using UInt256 = ::UInt256;
-using UInt512 = ::UInt512;
 using Int128 = ::Int128;
 using Int256 = ::Int256;
-using Int512 = ::Int512;
 
 /// Not a data type in database, defined just for convenience.
 using Strings = std::vector<String>;

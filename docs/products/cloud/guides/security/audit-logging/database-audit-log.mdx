@@ -12,93 +12,39 @@ ClickHouse provides database audit logs by default. This page focuses on securit
 <Tip>
 **Log retention**
 
-Information is logged directly to the system tables and is retained for up to 30 days by default. Data older than the retention period is no longer available in the service, so if you're investigating an incident, [export the relevant time window](#exporting-logs) as soon as possible. Customers may take additional measures to store logs for longer or export logs to a security information and event management (SIEM) system for long term storage. Details below.
+Information is logged directly to the system tables and are retained for up to 30 days by default. This period can be longer or shorter and is affected by the frequency of merges in the system. Customers may take additional measures to store logs for longer or export logs to a security information and event management (SIEM) system for long term storage. Details below.
 </Tip>
-
-## Querying the full log history {#querying-full-log-history}
-
-System log tables such as `system.query_log` and `system.session_log` are specific to each replica. Upgrades and schema changes also rename the current table with a numeric suffix, for example `query_log_1`, and start a new one. A query against `system.query_log` on its own only returns data from the replica you're connected to, written since the most recent rename. That can be as little as one day of data.
-
-To search the full retained history, combine [`clusterAllReplicas`](/reference/functions/table-functions/cluster) with the [`merge`](/reference/functions/table-functions/merge) table function. For example, to check how far back your query log goes:
-
-```sql
-SELECT min(event_time) AS oldest, max(event_time) AS newest
-FROM clusterAllReplicas('default', merge('system', '^query_log'))
-```
-
-When searching a specific time window, filter on `event_date` as well as any other conditions. The filter lets ClickHouse skip data outside the window, which keeps queries fast across many table versions.
-
-The `default` cluster contains the replicas of the service you're connected to. If the service is part of a [warehouse](/products/cloud/features/infrastructure/warehouses#changes-in-behavior), use `all_groups.default` instead to include every service in the warehouse. For more detail, see [querying across nodes and versions](/reference/system-tables/overview#querying-across-nodes-and-versions).
 
 ## Security relevant logs {#security-relevant-logs}
 
-ClickHouse logs security relevant database events primarily to session and query logs. The sample queries below use placeholder dates, a placeholder IP address `203.0.113.10`, and a placeholder user `compromised_account`. Replace them with the values from your investigation.
+ClickHouse logs security relevant database events primarily to session and query logs. 
 
 The [system.session_log](/reference/system-tables/session_log) records successful and failed login attempts, as well as the location of the authentication attempt. This information can be used to identify credential stuffing or brute force attacks against a ClickHouse instance.
 
 Sample query showing login failures
 ```sql
-SELECT event_time, type, user, auth_type, client_address AS ip, failure_reason
-FROM clusterAllReplicas('default', merge('system', '^session_log'))
-WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
-  AND type = 'LoginFailure'
-ORDER BY event_time DESC
+select event_time
+    ,type
+    ,user
+    ,auth_type
+    ,client_address 
+FROM clusterAllReplicas('default',system.session_log) 
+WHERE type='LoginFailure' 
 LIMIT 100
 ```
 
-Sample query showing logins, logouts, and failed attempts from a specific IP address
+The [system.query_log](/reference/system-tables/query_log) captures query activity executed in a ClickHouse instance. This information can be useful to determine what queries a threat actor executed.
+
+Sample query to search for activities of a "compromised_account" user
 ```sql
-SELECT event_time, type, user, interface, client_address AS ip,
-       client_port, client_name, auth_type, failure_reason
-FROM clusterAllReplicas('default', merge('system', '^session_log'))
-WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
-  AND client_address = toIPv6('203.0.113.10')
-ORDER BY event_time
-```
-
-The [system.query_log](/reference/system-tables/query_log) captures query activity executed in a ClickHouse instance. This information can be useful to determine what queries a threat actor executed, which databases and tables they accessed, and how much data they read.
-
-Sample query to search for activities of a `compromised_account` user
-```sql
-SELECT event_time, type, address AS ip, client_name, query_kind,
-       databases, tables, read_rows, result_rows, query
-FROM clusterAllReplicas('default', merge('system', '^query_log'))
-WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
-  AND user = 'compromised_account'
-  AND is_initial_query
-  AND type != 'QueryStart'
-ORDER BY event_time
-```
-
-Sample query summarizing activity for each IP address and user
-```sql
-SELECT address AS ip, user,
-       min(event_time) AS first_seen, max(event_time) AS last_seen,
-       count() AS queries,
-       sum(ProfileEvents['NetworkSendBytes']) AS bytes_sent,
-       sum(ProfileEvents['NetworkReceiveBytes']) AS bytes_received,
-       groupUniqArray(http_user_agent) AS user_agents,
-       groupUniqArray(client_name) AS clients
-FROM clusterAllReplicas('default', merge('system', '^query_log'))
-WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
-  AND is_initial_query
-  AND type != 'QueryStart'
-GROUP BY ip, user
-ORDER BY bytes_sent DESC
-```
-
-Results may include activity from internal users that ClickHouse Cloud manages to operate the service, for example for monitoring, metrics collection, and the Cloud console. These users connect through the ClickHouse Cloud internal network, so their address is an internal one rather than a public IP address.
-
-Sample query listing writes, schema changes, and access changes made by a `compromised_account` user
-```sql
-SELECT event_time, type, address AS ip, query_kind, query
-FROM clusterAllReplicas('default', merge('system', '^query_log'))
-WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
-  AND user = 'compromised_account'
-  AND is_initial_query
-  AND type != 'QueryStart'
-  AND query_kind IN ('Insert', 'Create', 'Alter', 'Drop', 'Rename', 'Delete', 'Update', 'Grant', 'Revoke', 'Backup')
-ORDER BY event_time
+SELECT event_time
+    ,address
+    ,initial_user
+    ,initial_address
+    ,forwarded_for
+    ,query 
+FROM clusterAllReplicas('default', system.query_log) 
+WHERE user=’compromised_account’
 ```
 
 ## Retaining log data within services {#reatining-log-data-within-services}
@@ -111,14 +57,3 @@ System logs may be written or exported to a storage location using various forma
 - [Write to S3](/reference/functions/table-functions/s3)
 - [Write to GCS](/reference/functions/table-functions/gcs)
 - [Write to Azure Blob Storage](/reference/functions/table-functions/azureBlobStorage)
-
-For example, to export one week of query log data from all replicas and table versions to an S3 bucket in Parquet format:
-
-```sql
-INSERT INTO FUNCTION s3(
-    'https://<bucket>.s3.amazonaws.com/audit/query_log_2025-11-01_2025-11-07.parquet',
-    '<aws_access_key_id>', '<aws_secret_access_key>', 'Parquet')
-SELECT *
-FROM clusterAllReplicas('default', merge('system', '^query_log'))
-WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
-```

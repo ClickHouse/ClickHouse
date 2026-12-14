@@ -1,4 +1,4 @@
--- Tags: no-random-settings
+-- Tags: no-fasttest, no-random-settings
 -- Tag no-random-settings: depends on Parquet push-down defaults (filter_push_down, bloom_filter, page_index).
 -- IN (subquery) on Parquet must push down to page index / row-group stats / bloom filter, same as a literal IN.
 SET engine_file_truncate_on_insert = 1;
@@ -13,6 +13,7 @@ SETTINGS
     output_format_parquet_data_page_size      = 4096,
     output_format_parquet_write_page_index    = 1,
     output_format_parquet_write_bloom_filter  = 1,
+    output_format_parquet_use_custom_encoder  = 1,
     max_threads                               = 1;
 
 -- Three matching keys, deliberately landing in three different row groups.
