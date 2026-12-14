@@ -24,7 +24,7 @@ set history_file $CLICKHOUSE_TMP/$basename.history
 
 log_user 0
 set timeout 60
-match_max 100000
+match_max -d 100000
 # The profiling suffix `(... CPU, ... IO)` is dropped when it does not fit next to the progress bar,
 # and the width is re-read from the pty on every render - so make the pty wide.
 set stty_init "rows 60 columns 300"
