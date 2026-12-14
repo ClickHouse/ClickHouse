@@ -806,6 +806,14 @@ void StorageMergeTreeTextIndex::checkAccess(
             "Cannot read from `mergeTreeTextIndex` because a row policy is applied on table {}. "
             "The text index covers all rows of the table, so reading its tokens would violate the row policy",
             source_storage_id.getNameForLogs());
+
+    /// A masking policy rewrites values at read time, so it cannot be applied to the dictionary either.
+    /// NOLINT(storage-cast): the callers resolve the source table to the MergeTree table before calling this.
+    if (dynamic_cast<const MergeTreeData &>(source_table).hasEnabledMaskingPolicies(context))
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "Cannot read from `mergeTreeTextIndex` because a masking policy is applied on table {}. "
+            "The text index stores the unmasked values, so reading its tokens would bypass the masking policy",
+            source_storage_id.getNameForLogs());
 }
 
 void StorageMergeTreeTextIndex::readImpl(

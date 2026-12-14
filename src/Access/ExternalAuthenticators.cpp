@@ -565,6 +565,11 @@ HTTPAuthClientParams ExternalAuthenticators::getHTTPAuthenticationParams(const S
 bool ExternalAuthenticators::checkHTTPBasicCredentials(
     const String & server, const BasicCredentials & credentials, const ClientInfo & client_info, SettingsChanges & settings) const
 {
+    /// The server splits Basic credentials at the first colon (RFC 7617), so it would check a user name
+    /// with a colon as another user.
+    if (credentials.getUserName().contains(':'))
+        return false;
+
     auto params = getHTTPAuthenticationParams(server);
 
     /// Rejected as if it did not match, like an empty password for LDAP (see `LDAPSimpleAuthClient::authenticate`),

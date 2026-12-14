@@ -118,6 +118,9 @@ public:
     /// (the `clickhouse` source does that even without a connection). The other sources read local files or run local programs.
     static bool isRemoteDictionarySource(const String & source_name);
 
+    /// The grants on the FILE source for the files in `user_files` that a dictionary's source reads and its layout writes.
+    static AccessRightsElements getFileAccessOfDictionary(const ASTCreateQuery & create, bool source_replaced_to_null = false);
+
     static std::optional<AccessRightsElement> getRequiredAccessOfTableFunction(
         const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition);
 
