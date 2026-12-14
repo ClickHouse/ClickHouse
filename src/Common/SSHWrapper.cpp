@@ -1,10 +1,11 @@
 #include <Common/SSHWrapper.h>
+#include <base/clickhouseGetEnv.h>
 
 # if USE_SSH
 #    include <Common/Crypto/OpenSSLInitializer.h>
+#    include <Common/Hex.h>
+#    include <Common/OpenSSLHelpers.h>
 #    include <Common/SSHAgent.h>
-#    include <Poco/DigestEngine.h>
-#    include <Poco/SHA1Engine.h>
 #    include <base/scope_guard.h>
 
 #    include <algorithm>
@@ -71,7 +72,7 @@ constexpr std::string_view GLOBAL_SSH_CONFIG_FILE = "/etc/ssh/ssh_config";
 
 String getHomeDirectory()
 {
-    const char * home_directory = std::getenv("HOME"); // NOLINT(concurrency-mt-unsafe)
+    const char * home_directory = clickhouseGetEnv("HOME");
     if (home_directory && *home_directory)
         return home_directory;
 
@@ -125,13 +126,14 @@ struct ExpansionTokens
 /// `%C` is a hash of the connection, computed exactly the way `ssh` computes it.
 String getConnectionHash(const ExpansionTokens & tokens)
 {
-    Poco::SHA1Engine engine;
+    MessageDigest engine(EVP_sha1());
     engine.update(tokens.local_host);
     engine.update(tokens.host);
     engine.update(tokens.port);
     engine.update(tokens.remote_user);
     /// `ssh` also hashes the jump host here, but we never have one, and an empty string contributes nothing.
-    return Poco::DigestEngine::digestToHex(engine.digest());
+    const std::string digest = engine.finalize();
+    return hexString(digest.data(), digest.size());
 }
 
 /// Substitutes the home directory and the `%`-tokens in the value of `IdentityFile` or `IdentityAgent`.
@@ -212,7 +214,7 @@ std::optional<String> expandSSHConfigEnvironmentVariables(std::string_view value
         }
 
         String variable_name = String(value.substr(variable_begin, variable_end - variable_begin));
-        const char * variable_value = std::getenv(variable_name.c_str()); // NOLINT(concurrency-mt-unsafe)
+        const char * variable_value = clickhouseGetEnv(variable_name.c_str());
         if (variable_value == nullptr)
             return std::nullopt;
         result += variable_value;
@@ -233,7 +235,7 @@ std::optional<String> getAgentSocketPath(ssh_session session, const ExpansionTok
         return String{};
     if (socket_path == "SSH_AUTH_SOCK")
     {
-        const char * environment_socket_path = std::getenv("SSH_AUTH_SOCK"); // NOLINT(concurrency-mt-unsafe)
+        const char * environment_socket_path = clickhouseGetEnv("SSH_AUTH_SOCK");
         return environment_socket_path ? String(environment_socket_path) : String{};
     }
 

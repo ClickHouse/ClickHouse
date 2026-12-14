@@ -27,6 +27,8 @@ import { DeprecatedBadge } from "/snippets/ja/components/DeprecatedBadge/Depreca
 導入バージョン: v20.1.0
 
 ClickHouseサーバーの完全修飾ドメイン名を返します。
+分散テーブルのコンテキストで実行された場合は、各分片に対応する値を持つ通常のカラムを生成します。
+それ以外の場合は定数値を生成します。
 
 <Note>
   この関数は非決定論的です。同じ引数に対して異なる結果を返す場合があります。
@@ -859,7 +861,7 @@ SELECT countDigits(toDecimal32(1, 9)), countDigits(toDecimal32(-1, 9)),
 currentDatabase()
 ```
 
-**別名**: `current_database`, `DATABASE`, `SCHEMA`
+**別名**: `current_schema`, `current_database`, `DATABASE`, `SCHEMA`
 
 **引数**
 
@@ -897,7 +899,7 @@ SELECT CURRENT_DATABASE
 
 ## currentHandler {#currentHandler}
 
-導入バージョン: v26.6.0
+導入バージョン: v26.8.0
 
 クエリを呼び出した、SQL で定義された HTTP ハンドラー (`CREATE HANDLER` で作成) の名前を返します。
 このようなハンドラー経由でクエリが呼び出されなかった場合は、空文字列を返します。
@@ -905,7 +907,7 @@ SELECT CURRENT_DATABASE
 呼び出されたハンドラーに応じてクエリの動作をカスタマイズする場合に役立ちます。
 
 <Note>
-  この関数は非決定論的です。同じ引数に対しても異なる結果を返すことがあります。
+  この関数は非決定的です。同じ引数に対しても異なる結果を返すことがあります。
 </Note>
 
 **構文**
@@ -1008,7 +1010,7 @@ SELECT currentQueryID();
 
 ## currentRequestURL {#currentRequestURL}
 
-導入バージョン: v26.6.0
+導入バージョン: v26.8.0
 
 クエリを実行した HTTP リクエストの URL (パスおよびクエリ文字列) を返します。
 クエリが HTTP 経由で実行されなかった場合は、空文字列を返します。
@@ -1017,7 +1019,7 @@ SQL で定義された HTTP ハンドラー (`CREATE HANDLER`) と組み合わ�
 埋め込まれたパラメータを抽出できます。
 
 <Note>
-  この関数は非決定論的です。同じ引数に対して異なる結果を返す場合があります。
+  この関数は非決定的です。同じ引数に対して異なる結果を返す場合があります。
 </Note>
 
 **構文**
@@ -1179,6 +1181,43 @@ SELECT CURRENT_USER
 ┌─CURRENT_USER─┐
 │ default      │
 └──────────────┘
+```
+
+## current_setting {#current_setting}
+
+導入バージョン: v26.8.0
+
+PostgreSQL 互換性関数です。実行時の設定パラメーターの値を返します。エミュレートされるのは、クライアントによるイントロスペクションに使用される少数の読み取り専用パラメータのみです。
+
+<Note>
+  この関数は非決定的です。同じ引数に対して異なる結果を返す場合があります。
+</Note>
+
+**構文**
+
+```sql
+current_setting(name [, missing_ok])
+```
+
+**引数**
+
+* `name` — 設定パラメーター名。[`String`](/ja/reference/data-types/string)
+* `missing_ok` — 不明なパラメーターが指定された場合に、例外をスローせず `NULL` を返します。[`UInt8`](/ja/reference/data-types/int-uint)
+
+**戻り値**
+
+設定パラメーターの値。`missing_ok` が true の場合、不明なパラメーターに対しては `NULL` を返します。[`Nullable(String)`](/ja/reference/data-types/nullable)
+
+**例**
+
+**例**
+
+```sql title=Query
+SELECT current_setting('server_version_num')
+```
+
+```response title=Response
+120000
 ```
 
 ## defaultProfiles {#defaultProfiles}
@@ -2350,6 +2389,39 @@ SELECT formatReadableTimeDelta(INTERVAL 12345 SECOND) AS time_delta
 └────────────────────────────────────┘
 ```
 
+## format_type {#format_type}
+
+導入バージョン: v26.8.0
+
+PostgreSQL 互換性関数です。型の OID を受け取り、その型の SQL 名を返します。`numeric` の場合、型修飾子はデコードされて精度と小数点以下の桁数 (`numeric(p, s)`) に変換されます。それ以外の型では、修飾子は無視されます。型修飾子が `NULL` の場合は、`-1` と同様に修飾子が不明であることを意味します。また、型 OID が `NULL` の場合は `NULL` を返します。
+
+**構文**
+
+```sql
+format_type(type_oid, typemod)
+```
+
+**引数**
+
+* `type_oid` — 型の OID。[`(U)Int*`](/ja/reference/data-types/int-uint)
+* `typemod` — 型修飾子、または `NULL`。[`(U)Int*`](/ja/reference/data-types/int-uint) または [`NULL`](/ja/reference/syntax#null)
+
+**戻り値**
+
+型の SQL 名。[`String`](/ja/reference/data-types/string)
+
+**例**
+
+**例**
+
+```sql title=Query
+SELECT format_type(23, -1)
+```
+
+```response title=Response
+integer
+```
+
 ## fuzzQuery {#fuzzQuery}
 
 導入バージョン: v26.2.0
@@ -2592,6 +2664,7 @@ SELECT getClientHTTPHeader('Content-Type') SETTINGS allow_get_client_http_header
 この関数を分散テーブルのコンテキストで実行すると、各分片に対応する値を持つ通常のカラムが生成されます。
 
 そのテーブルを読み取る場合と同様に、`system.macros` に対する `SELECT` 権限が必要です。
+また、`system.macros` に行ポリシーが設定されていないか、条件が定数 `1` (`true`) の行ポリシーのみである必要があります。それ以外の場合は `ACCESS_DENIED` エラーが返されます。
 
 <Note>
   この関数は非決定論的です。同じ引数に対して異なる結果を返すことがあります。
@@ -2666,6 +2739,7 @@ SELECT getMaxTableNameLengthForDatabase('default');
 MergeTree設定の現在の値を返します。
 
 このテーブルを読み取る場合と同様に、`system.merge_tree_settings` に対する `SELECT` 権限が必要です。
+また、`system.merge_tree_settings` に行ポリシーが存在しないか、条件が定数 `1` (`true`) である行ポリシーのみが存在する必要があります。それ以外の場合は `ACCESS_DENIED` エラーが返されます。
 
 <Note>
   この関数は非決定論的です。同じ引数でも異なる結果を返すことがあります。
@@ -2782,6 +2856,7 @@ SELECT getServerPort('tcp_port');
 サーバー設定名を指定すると、現在設定されている値を返します。
 
 このテーブルを直接読み取る場合と同様に、`system.server_settings` に対する `SELECT` 権限が必要です。
+また、`system.server_settings` に行ポリシーが存在しないか、存在する場合はその条件が定数 `1` (`true`) である必要があります。そうでない場合は `ACCESS_DENIED` エラーが返されます。
 
 <Note>
   この関数は非決定論的です。同じ引数でも異なる結果を返すことがあります。
@@ -3705,6 +3780,72 @@ SELECT finalizeAggregation(state), toTypeName(state) FROM (SELECT initializeAggr
 └────────────────────────────┴───────────────────────────────┘
 ```
 
+## intersectAggregations {#intersectAggregations}
+
+導入バージョン: v26.12.0
+
+同じ集約関数の複数のステートを受け取り、それらすべてに共通して含まれる値のみを集約した場合に関数が持つはずのステート、すなわち集約された値の集合の積集合を返します。
+
+この関数は [`bitmapAnd`](/ja/reference/functions/regular-functions/bitmap-functions#bitmapAnd)
+および [`uniqThetaIntersect`](/ja/reference/functions/regular-functions/uniqtheta-functions#uniqthetaintersect)
+を、ステートの積集合をサポートするすべての集約関数向けに一般化したものです。
+
+* [`uniqExact`](/ja/reference/functions/aggregate-functions/uniqExact)、[`groupUniqArray`](/ja/reference/functions/aggregate-functions/groupUniqArray) (`max_size` パラメータを指定しない場合) 、および [`groupBitmap`](/ja/reference/functions/aggregate-functions/groupBitmap) は値の正確な集合を保持するため、結果は正確です。
+* [`uniq`](/ja/reference/functions/aggregate-functions/uniq) は値のハッシュ値の決定論的なサンプルを保持しており、積集合は値ではなくハッシュ値に対して計算されます。結果は 2 つのステートのうちより粗いサンプリングで求められるため、積集合から直接集約したステートよりも精度が低くなる場合があります。また、32 ビットハッシュが同じである異なる値も共通とみなされるため、共通の値を持たない集合同士でもわずかな重なりが報告されることがあります。たとえば、それぞれ 6 万個の値を持つ互いに素な 2 つの集合では約 1 件、それぞれ 100 万個の値を持つ互いに素な 2 つの集合では数百件の誤一致が生じます。積集合が入力に比べて小さい場合は推定値の信頼性が低くなるため、`uniqExact` または `uniqTheta` を使用してください。
+* [`uniqTheta`](/ja/reference/functions/aggregate-functions/uniqthetasketch) は Thetaスケッチの積集合を適用します。
+
+ステートは、`-If` や `-Array` のようにネストされた関数のステートを保持するコンビネータを使用するか、
+`Nullable` 引数を使用して生成できます。[`uniqCombined`](/ja/reference/functions/aggregate-functions/uniqCombined)
+および [`uniqHLL12`](/ja/reference/functions/aggregate-functions/uniqHLL12) のステートは積集合を計算できません。
+HyperLogLog スケッチでは、どの値が含まれているかを判別できないためです。
+
+**構文**
+
+```sql
+intersectAggregations(state1[, state2, ...])
+```
+
+**引数**
+
+* `state1[, state2, ...]` — 同一の集約関数のステート、または同じステート表現を持つ関数のステート (例: 同じ型に対する `uniqState` と `uniqIfState`) 。[`AggregateFunction`](/ja/reference/data-types/aggregatefunction)
+
+**戻り値**
+
+積集合のステートを返します。型は最初の引数と同じです。[`AggregateFunction`](/ja/reference/data-types/aggregatefunction)
+
+**例**
+
+**厳密な積集合**
+
+```sql title=Query
+SELECT finalizeAggregation(intersectAggregations(
+    uniqExactStateIf(number, number % 2 = 0),
+    uniqExactStateIf(number, number % 3 = 0),
+    uniqExactStateIf(number, number % 5 = 0))) AS divisible_by_30
+FROM numbers(1000);
+```
+
+```response title=Response
+┌─divisible_by_30─┐
+│              34 │
+└─────────────────┘
+```
+
+**値の集合の積集合**
+
+```sql title=Query
+SELECT arraySort(finalizeAggregation(intersectAggregations(
+    groupUniqArrayStateIf(number % 10, number < 50),
+    groupUniqArrayStateIf(number % 10, number % 4 = 0)))) AS res
+FROM numbers(100);
+```
+
+```response title=Response
+┌─res─────────┐
+│ [0,2,4,6,8] │
+└─────────────┘
+```
+
 ## isConstant {#isConstant}
 
 導入バージョン: v20.3.0
@@ -4190,7 +4331,7 @@ SELECT minSampleSizeConversion(0.25, 0.03, 0.80, 0.05) AS sample_size
 ```
 
 ```response title=Response
-(3396.077603219163,0.22,0.28)
+(3396.077603219162,0.22,0.28)
 ```
 
 ## neighbor {#neighbor}
@@ -4994,7 +5135,8 @@ SELECT pg_get_userbyid(10)
 
 PostgreSQL ワイヤプロトコルとの互換性関数で、`pg_catalog.pg_table_is_visible` に相当します。
 PostgreSQL クライアント (たとえば `psql` の `\d` コマンド) は、検索パス内で可視のテーブルを絞り込むためにこの関数を使用します。
-ClickHouse がエミュレートする `pg_class` ビューには、すべて可視である現在のデータベースのテーブルのみが含まれるため、この関数は常に `1` を返します。
+PostgreSQL ワイヤプロトコルの session 外では、oid の解決先となるエミュレートされたカタログが存在しないため、この関数は `1` を返します。
+そのような session 内では、エミュレートされたカタログがすべてのデータベースをスキーマとして公開しているため、PostgreSQL ハンドラーはこの呼び出しを、エミュレートされたカタログに対する検索パスのチェックに書き換えます。
 
 **構文**
 
@@ -5024,6 +5166,73 @@ SELECT pg_table_is_visible(0)
 ┌─pg_table_is_visible(0)─┐
 │                      1 │
 └────────────────────────┘
+```
+
+## planToASCII {#planToASCII}
+
+導入バージョン: v26.12.0
+
+[`log_query_plans`](/ja/reference/settings/session-settings/log-query#log_query_plans) 設定が有効な場合に [`system.query_log`](/ja/reference/system-tables/query_log) の `query_plan` カラムに書き込まれるクエリ実行計画を、`EXPLAIN ANALYZE` が出力するテキストツリー形式でレンダリングします。
+
+レンダリングはベストエフォートで行われ、実行計画に含まれる処理ステップ、その詳細、索引、プロジェクション、およびステップごとの統計情報が表示されます。プロジェクションは、`EXPLAIN ANALYZE projections = 1` を指定した場合と同様に常に表示されます。一方、`EXPLAIN ANALYZE` がツリーの上に出力するクエリの概要は表示されません。プランニング時間、読み取られた行数とバイト数、およびピークメモリ使用量は実行計画に含まれず、`system.query_log` の別のカラムに格納されているためです。
+
+`QueryStart` 行の実行計画のような空の実行計画は、空文字列としてレンダリングされます。ログに記録できなかった実行計画は、`Error: ` の後に理由が続く形でレンダリングされます。このサーバーが読み取れないバージョンの実行計画も同様です。これにより、該当する行が 1 つ含まれていても、多数の行を対象とするクエリ全体が失敗することはありません。
+
+**構文**
+
+```sql
+planToASCII(query_plan)
+```
+
+**引数**
+
+* `query_plan` — `system.query_log` の `query_plan` カラムに保存されている、JSON 形式のクエリ実行計画。[`JSON`](/ja/reference/data-types/newjson) または [`String`](/ja/reference/data-types/string)
+
+**戻り値**
+
+テキストツリー形式のクエリ実行計画。[`String`](/ja/reference/data-types/string)
+
+**例**
+
+**実行計画がログに記録された直近のクエリについて、その実行計画を表示する**
+
+```sql title=Query
+SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
+SYSTEM FLUSH LOGS query_log;
+
+SELECT planToASCII(query_plan)
+FROM system.query_log
+WHERE type = 'QueryFinish' AND query_plan::String != '{}'
+ORDER BY event_time_microseconds DESC
+LIMIT 1
+FORMAT TSVRaw
+```
+
+```response title=Response
+Output: count()
+
+Expression ((Project names + Projection))
+│  I/O: rows 1 → 1 · 8 B → 8 B
+│    time 1.15 us (0.27%) · parallelism 0.95/1
+└──Aggregating
+   │  Keys:
+   │  Aggregates: count()
+   │  Skip merging: 0
+   │  Memory: bytes 4.10 KB
+   │  I/O: rows 334 → 1 (0.30%) · 0 B → 8 B
+   │    Stage (partial aggregation): time 48.86 us (11.48%) · parallelism 1.00/1
+   │    Stage (final aggregation): time 6.38 us (1.50%) · parallelism 0.98/1
+   └──Expression (Before GROUP BY)
+      │  I/O: rows 334 → 334
+      │    time 1.09 us (0.26%) · parallelism 0.95/1
+      └──Filter ((WHERE + Change column names to column identifiers))
+         │  Filter column: number MOD 3 = 0
+         │  I/O: rows 1.00 thousand → 334 (33.40%) · 8.00 KB → 0 B
+         │    time 13.05 us (3.07%) · parallelism 0.99/1
+         └──ReadFromSystemNumbers
+               Output: number
+               I/O: rows 0 → 1.00 thousand · 0 B → 8.00 KB
+                 time 17.52 us (4.12%) · parallelism 0.99/1
 ```
 
 ## queryID {#queryID}
@@ -5893,6 +6102,67 @@ Received exception:
 Code: 395. DB::Exception: Too many. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)
 ```
 
+## timeAttribute {#timeAttribute}
+
+導入バージョン: v26.12.0
+
+ストリームの現在の行の時刻属性、すなわちイベント時刻を返します。
+
+`STREAM ... WATERMARK FOR column AS expression` で読み取ったテーブルの行では、そのカラムの値になります。
+この値はテーブルのカラムではないため、この関数は `PREWHERE` では使用できません。
+
+<Note>
+  この関数は非決定的です。同じ引数に対して異なる結果を返す場合があります。
+</Note>
+
+**構文**
+
+```sql
+timeAttribute()
+```
+
+**別名**: `rowTime`
+
+**引数**
+
+* なし。
+
+**戻り値**
+
+現在の行の時刻属性を、`WATERMARK FOR` カラムの型で返します。[`Date`](/ja/reference/data-types/date)、[`Date32`](/ja/reference/data-types/date32)、[`DateTime`](/ja/reference/data-types/datetime)、または [`DateTime64`](/ja/reference/data-types/datetime64)
+
+**例**
+
+**ストリームの各行の時刻**
+
+```sql title=Query
+SET enable_streaming_queries = 1;
+
+CREATE TABLE events
+(
+    ts DateTime,
+    x UInt64
+)
+ENGINE = MergeTree
+ORDER BY ts
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+
+INSERT INTO events VALUES
+    ('2025-01-01 00:00:10', 1),
+    ('2025-01-01 00:00:20', 2);
+
+SELECT x, timeAttribute()
+FROM events STREAM BOUNDED WATERMARK FOR ts AS ts - INTERVAL 5 SECOND
+ORDER BY x;
+```
+
+```response title=Response
+┌─x─┬─────timeAttribute()─┐
+│ 1 │ 2025-01-01 00:00:10 │
+│ 2 │ 2025-01-01 00:00:20 │
+└───┴─────────────────────┘
+```
+
 ## toColumnTypeName {#toColumnTypeName}
 
 導入バージョン: v1.1.0
@@ -6085,6 +6355,10 @@ ROLLBACK;
   詳細については、[Transactional (ACID) support](/ja/concepts/features/operations/insert/transactions#transactions-commit-and-rollback)のページを参照してください。
 </Note>
 
+<Note>
+  この関数は非決定的です。同じ引数に対しても異なる結果を返す場合があります。
+</Note>
+
 **構文**
 
 ```sql
@@ -6135,6 +6409,10 @@ ROLLBACK;
   ```
 
   詳細については、[Transactional (ACID) support](/ja/concepts/features/operations/insert/transactions#transactions-commit-and-rollback) のページを参照してください。
+</Note>
+
+<Note>
+  この関数は非決定的です。同じ引数に対しても異なる結果を返す場合があります。
 </Note>
 
 **構文**
@@ -6275,11 +6553,11 @@ uniqThetaIntersect(uniqThetaSketch,uniqThetaSketch)
 
 **引数**
 
-* `uniqThetaSketch` — uniqThetaSketch オブジェクト。[`Tuple`](/ja/reference/data-types/tuple) または [`Array`](/ja/reference/data-types/array) または [`Date`](/ja/reference/data-types/date) または [`DateTime`](/ja/reference/data-types/datetime) または [`String`](/ja/reference/data-types/string) または [`(U)Int*`](/ja/reference/data-types/int-uint) または [`Float*`](/ja/reference/data-types/float) または [`Decimal`](/ja/reference/data-types/decimal)
+* `uniqThetaSketch` — uniqThetaSketch オブジェクト。[`AggregateFunction(uniqTheta, T)`](/ja/reference/data-types/aggregatefunction). [`AggregateFunction(uniqTheta, T)`](/ja/reference/data-types/aggregatefunction)
 
 **戻り値**
 
-積集合の結果を含む新しい uniqThetaSketch。 [`UInt64`](/ja/reference/data-types/int-uint)
+積集合の結果を含む新しい uniqThetaSketch。 [`AggregateFunction(uniqTheta, T)`](/ja/reference/data-types/aggregatefunction)
 
 **例**
 
@@ -6311,11 +6589,11 @@ uniqThetaNot(uniqThetaSketch,uniqThetaSketch)
 
 **引数**
 
-* `uniqThetaSketch` — uniqThetaSketch オブジェクト。[`Tuple`](/ja/reference/data-types/tuple) または [`Array`](/ja/reference/data-types/array) または [`Date`](/ja/reference/data-types/date) または [`DateTime`](/ja/reference/data-types/datetime) または [`String`](/ja/reference/data-types/string) または [`(U)Int*`](/ja/reference/data-types/int-uint) または [`Float*`](/ja/reference/data-types/float) または [`Decimal`](/ja/reference/data-types/decimal)
+* `uniqThetaSketch` — uniqThetaSketch オブジェクト。[`AggregateFunction(uniqTheta, T)`](/ja/reference/data-types/aggregatefunction). [`AggregateFunction(uniqTheta, T)`](/ja/reference/data-types/aggregatefunction)
 
 **戻り値**
 
-a&#95;not&#95;b の結果を含む、新しい uniqThetaSketch を返します。[`UInt64`](/ja/reference/data-types/int-uint)
+a&#95;not&#95;b の結果を含む、新しい uniqThetaSketch を返します。[`AggregateFunction(uniqTheta, T)`](/ja/reference/data-types/aggregatefunction)
 
 **例**
 
@@ -6347,11 +6625,11 @@ uniqThetaUnion(uniqThetaSketch,uniqThetaSketch)
 
 **引数**
 
-* `uniqThetaSketch` — uniqThetaSketch オブジェクト。[`Tuple`](/ja/reference/data-types/tuple) または [`Array`](/ja/reference/data-types/array) または [`Date`](/ja/reference/data-types/date) または [`DateTime`](/ja/reference/data-types/datetime) または [`String`](/ja/reference/data-types/string) または [`(U)Int*`](/ja/reference/data-types/int-uint) または [`Float*`](/ja/reference/data-types/float) または [`Decimal`](/ja/reference/data-types/decimal)
+* `uniqThetaSketch` — uniqThetaSketch オブジェクト。[`AggregateFunction(uniqTheta, T)`](/ja/reference/data-types/aggregatefunction)。[`AggregateFunction(uniqTheta, T)`](/ja/reference/data-types/aggregatefunction)
 
 **戻り値**
 
-ユニオン結果を含む新しい uniqThetaSketch を返します。[`UInt64`](/ja/reference/data-types/int-uint)
+ユニオン結果を含む新しい uniqThetaSketch を返します。[`AggregateFunction(uniqTheta, T)`](/ja/reference/data-types/aggregatefunction)
 
 **例**
 
