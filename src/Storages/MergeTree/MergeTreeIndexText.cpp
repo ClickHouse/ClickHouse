@@ -2223,8 +2223,11 @@ void PostingListBuilder::add(UInt32 value, UInt32 position, const PostingListBui
         {
             if (context.scoring == TextIndexScoringKind::BM25)
             {
-                state.emplace<Large>(inline_state->values, inline_state->size);
-                std::get<Large>(state).addRowRepeat(value);
+                /// Copy the inline values first: `emplace` destroys the `Inline` alternative before it constructs `Large`.
+                auto inline_values = inline_state->values;
+                const UInt8 inline_size = inline_state->size;
+                auto & large = state.emplace<Large>(inline_values, inline_size);
+                large.addRowRepeat(value);
             }
             return;
         }

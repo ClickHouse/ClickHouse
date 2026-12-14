@@ -228,7 +228,11 @@ SegmentedPostingListCodec::SegmentedPostingListCodec(IPostingListCodec::Type blo
     , block_codec(createPostingListBlockCodec(block_codec_type_))
     , weights_codec(hasScoring() ? createWeightsCodec(scoring, block_codec_type_) : nullptr)
 {
+    /// Reserve the buffers: the first `push_back` into an empty `PODArray` would allocate 4 KiB,
+    /// while the builder of an index keeps an encoder for each token with more than a block of row ids.
     compressed_data.reserve(BLOCK_SIZE);
+    if (hasScoring())
+        compressed_weights.reserve(BLOCK_SIZE);
     block_values.reserve(BLOCK_SIZE);
 }
 
@@ -252,6 +256,16 @@ void SegmentedPostingListCodec::append(std::span<const UInt32> row_ids, std::spa
     {
         chassert(context.doc_lengths && !context.doc_lengths->empty());
         doc_lengths = *context.doc_lengths;
+
+        /// The row ids of a merge are decoded from disk, and `encodeBlock` uses them to index `doc_lengths`.
+        /// They are sorted by the format, so the two ends bound them all.
+        const UInt32 first_row_id = context.doc_lengths_first_row_id;
+        if (row_ids.front() < first_row_id || row_ids.back() - first_row_id >= doc_lengths.size())
+        {
+            throw Exception(ErrorCodes::CORRUPTED_DATA,
+                "Corrupted data in text index: row ids [{}, {}] are outside of the {} document lengths starting at row {}",
+                row_ids.front(), row_ids.back(), doc_lengths.size(), first_row_id);
+        }
     }
 
     total_row_ids += row_ids.size();
