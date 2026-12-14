@@ -52,7 +52,7 @@ namespace
         {
             /// A literal `NULL` carries no argument type to validate, and the result is `NULL` anyway.
             if (!arguments.empty() && arguments[0].type->onlyNull())
-                return makeNullable(std::make_shared<DataTypeFloat64>());
+                return makeNullable(make_intrusive<DataTypeFloat64>());
 
             ColumnsWithTypeAndName arguments_without_nullable = arguments;
             for (auto & argument : arguments_without_nullable)
@@ -64,7 +64,7 @@ namespace
 
             validateFunctionArguments(*this, arguments_without_nullable, mandatory_args);
 
-            DataTypePtr result_type = std::make_shared<DataTypeFloat64>();
+            DataTypePtr result_type = make_intrusive<DataTypeFloat64>();
             if (arguments[0].type->isNullable())
                 result_type = makeNullable(result_type);
             return result_type;
@@ -72,7 +72,7 @@ namespace
 
         [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
         {
-            return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeFloat64>();
         }
 
         [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }

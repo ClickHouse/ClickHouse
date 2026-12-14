@@ -8,22 +8,16 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/ko/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 ClickHouse는 여러 카탈로그(OneLake, Unity, Glue, Polaris 등)와의 통합을 지원합니다. 이 가이드에서는 ClickHouse와 [OneLake](https://learn.microsoft.com/en-us/fabric/onelake/onelake-overview)를 사용해 Microsoft OneLake에 저장된 데이터를 쿼리하는 방법을 안내합니다.
 
 Microsoft OneLake는 lakehouse에 대해 여러 테이블 포맷을 지원합니다. ClickHouse를 사용하면 Iceberg 테이블을 쿼리할 수 있습니다.
 
 <Note>
-  이 기능은 베타이므로 다음 설정을 활성화해야 합니다:
+  이 카탈로그는 버전 26.12부터 기본적으로 활성화되어 있습니다. 이전 버전을 사용하거나 `compatibility` 설정이 26.12보다 이전 버전으로 지정되어 있다면 다음 명령으로 활성화하십시오:
   `SET allow_database_iceberg = 1;`
 </Note>
 
-<div id="gathering-requirements">
-  ## OneLake 요구 사항 준비
-</div>
+## OneLake 요구 사항 준비 {#gathering-requirements}
 
 Microsoft Fabric에서 테이블을 쿼리하기 전에 다음 정보를 준비해야 합니다:
 
@@ -38,19 +32,11 @@ Microsoft Fabric에서 테이블을 쿼리하기 전에 다음 정보를 준비�
 
 이 값들을 찾는 방법은 [Microsoft OneLake 문서](http://learn.microsoft.com/en-us/fabric/onelake/table-apis/table-apis-overview#prerequisites)를 참조하십시오.
 
-<div id="creating-a-connection-between-unity-catalog-and-clickhouse">
-  ## OneLake와 ClickHouse 연결 만들기
-</div>
+## OneLake와 ClickHouse 연결 만들기 {#creating-a-connection-between-unity-catalog-and-clickhouse}
 
-위의 필수 정보를 준비했다면 이제 Microsoft OneLake와 ClickHouse 간의 연결을 만들 수 있습니다. 다만 그 전에 카탈로그를 활성화해야 합니다:
+위의 필수 정보를 준비했다면 이제 Microsoft OneLake와 ClickHouse 간의 연결을 만들 수 있습니다.
 
-```sql
-SET allow_database_iceberg=1
-```
-
-<div id="connect-onelake">
-  ### OneLake에 연결하기
-</div>
+### OneLake에 연결하기 {#connect-onelake}
 
 ```sql
 CREATE DATABASE onelake_catalog
@@ -65,9 +51,7 @@ onelake_client_id = '<client_id>',
 onelake_client_secret = '<client_secret>'
 ```
 
-<div id="querying-onelake-using-clickhouse">
-  ## ClickHouse를 사용해 OneLake 쿼리하기
-</div>
+## ClickHouse를 사용해 OneLake 쿼리하기 {#querying-onelake-using-clickhouse}
 
 이제 연결이 완료되었으므로 OneLake에 쿼리를 실행할 수 있습니다:
 
@@ -169,9 +153,7 @@ Query id: 8bd5bd8e-83be-453e-9a88-32de12ba7f24
    └─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-<div id="loading-data-from-onelake-into-clickhouse">
-  ## 데이터 레이크에서 ClickHouse로 데이터 로드하기
-</div>
+## 데이터 레이크에서 ClickHouse로 데이터 로드하기 {#loading-data-from-onelake-into-clickhouse}
 
 OneLake에서 ClickHouse로 데이터를 로드해야 하는 경우:
 

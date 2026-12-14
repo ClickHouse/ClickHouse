@@ -108,6 +108,7 @@ namespace Setting
     extern const SettingsBool async_insert;
     extern const SettingsUInt64 async_insert_max_data_size;
     extern const SettingsBool calculate_text_stack_trace;
+    extern const SettingsString cluster_for_parallel_replicas;
     extern const SettingsBool discard_query_data;
     extern const SettingsUInt64 idle_connection_timeout;
     extern const SettingsBool input_format_defaults_for_omitted_fields;
@@ -675,10 +676,24 @@ void TCPHandler::runImpl()
 
             if (query_state->stage == QueryProcessingStage::QueryPlan)
             {
-                if (!session->globalContext()->getServerSettings()[ServerSetting::process_query_plan_packet])
+                /// A plan from another server of a cluster, which has proven that it knows the cluster secret, is always
+                /// accepted. A plan from a client is accepted only with `process_query_plan_packet`.
+                if (!is_interserver_authenticated
+                    && !session->globalContext()->getServerSettings()[ServerSetting::process_query_plan_packet])
+                {
+                    /// The cluster is the one the initiator used: a `Distributed` table or the `cluster` table function
+                    /// puts its own cluster into `cluster_for_parallel_replicas` of the query it sends.
+                    if (query_state->query_context->getClientInfo().collaborate_with_initiator)
+                        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                            "A plan fragment of parallel replicas is accepted only from a server of a cluster with a `secret`. "
+                            "Configure the same `secret` for the cluster `{}` on all its servers, "
+                            "or enable process_query_plan_packet in server config.",
+                            query_state->query_context->getSettingsRef()[Setting::cluster_for_parallel_replicas].value);
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                        "Reading of QueryPlan packet is disabled. "
-                        "Enable process_query_plan_packet in server config or disable serialize_query_plan setting.");
+                        "Reading of QueryPlan packet from a client is disabled. "
+                        "Enable process_query_plan_packet in server config, configure a `secret` for the cluster "
+                        "or disable serialize_query_plan setting.");
+                }
 
                 query_state->query_context->setQueryPlanDeserializationCallback([&query_state]()
                 {

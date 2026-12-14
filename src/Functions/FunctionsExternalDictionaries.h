@@ -27,6 +27,7 @@
 #include <Functions/FunctionFactory.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
 
 #include <Interpreters/Context.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
@@ -167,6 +168,49 @@ public:
         return external_loader.getDictionaryStructure(external_loader.resolveDictionaryCheckingAccess(dictionary_name, context));
     }
 
+    /// Checks access to the dictionary named by a constant argument, without loading the dictionary.
+    /// A stored expression is executed later without the user, so functions call it from `checkArgumentsAccessOnBuild`.
+    void checkDictionaryAccess(const ColumnsWithTypeAndName & arguments, size_t name_position = 0, bool analysis_needs_dictionary = false) const
+    {
+        if (arguments.size() <= name_position)
+            return;
+
+        const auto & name_column = arguments[name_position].column;
+        if (!name_column || !isColumnConst(*name_column))
+        {
+            /// The function rejects such a name itself, unless an adaptor defers that to execution, as the one for `Dynamic` does.
+            if (std::ranges::any_of(arguments, [](const auto & argument) { return isDynamic(argument.type) || isVariant(argument.type); }))
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "The name of a dictionary must be a constant string");
+            return;
+        }
+
+        /// `NULL`, an empty string or a value of another type names no dictionary.
+        const Field name_field = (*name_column)[0];
+        if (name_field.getType() != Field::Types::String || name_field.safeGet<String>().empty())
+            return;
+
+        const auto & name = name_field.safeGet<String>();
+        const auto & loader = context->getExternalDictionariesLoader();
+        auto dictionary = loader.resolveDictionary(name, context);
+
+        /// A name without a database that names no dictionary here is resolved where the function is executed: on a shard,
+        /// or by the server itself for a stored expression. Both resolve it in the default database of the server.
+        const auto qualified_name = QualifiedTableName::tryParseFromString(name);
+        if (!analysis_needs_dictionary && dictionary.key.empty() && qualified_name && qualified_name->database.empty())
+        {
+            const auto in_default_database = loader.resolveDictionary(name, context->getGlobalContext()->getCurrentDatabase(), context);
+
+            /// Without the right for either name the error names the current database, as it does for a dictionary that exists there.
+            const auto & id = in_default_database.id;
+            if (!context->getAccess()->isGranted(AccessType::dictGet, IDictionary::getDatabaseOrNoDatabaseTag(id), id.getTableName()))
+                context->checkAccess(AccessType::dictGet, IDictionary::getDatabaseOrNoDatabaseTag(dictionary.id), dictionary.id.getTableName());
+
+            dictionary = in_default_database;
+        }
+
+        context->checkAccess(AccessType::dictGet, IDictionary::getDatabaseOrNoDatabaseTag(dictionary.id), dictionary.id.getTableName());
+    }
+
     const ContextPtr context;
 
 private:
@@ -208,6 +252,8 @@ public:
     {
         return "(const String, Any, ...) -> UInt8";
     }
+
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { helper.checkDictionaryAccess(arguments); }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
@@ -393,6 +439,17 @@ public:
         return "(const String, const String | Tuple, Any) -> Any";
     }
 
+    /// The analysis reads the structure of the dictionary, unless an adaptor for `Dynamic` defers the analysis to execution.
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override
+    {
+        checkDictionaryAccess(arguments, !std::ranges::any_of(arguments, [](const auto & argument) { return isDynamic(argument.type); }));
+    }
+
+    void checkDictionaryAccess(const ColumnsWithTypeAndName & arguments, bool analysis_needs_dictionary) const
+    {
+        helper.checkDictionaryAccess(arguments, 0, analysis_needs_dictionary);
+    }
+
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         if (arguments.size() < 3)
@@ -430,14 +487,14 @@ public:
 
             // Wrap all the attribute types in Array()
             for (auto & attr_type : attribute_types)
-                attr_type = std::make_shared<DataTypeArray>(attr_type);
+                attr_type = make_intrusive<DataTypeArray>(attr_type);
         }
         if (attribute_types.size() > 1)
         {
             if (key_is_nullable)
                 throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Function {} support nullable key only for single dictionary attribute", getName());
 
-            return std::make_shared<DataTypeTuple>(attribute_types, attribute_names);
+            return make_intrusive<DataTypeTuple>(attribute_types, attribute_names);
         }
 
         if (key_is_nullable)
@@ -772,7 +829,7 @@ private:
         auto if_func = FunctionFactory::instance().get("if", helper.context);
         ColumnsWithTypeAndName if_args =
         {
-            {mask_column, std::make_shared<DataTypeUInt8>(), {}},
+            {mask_column, make_intrusive<DataTypeUInt8>(), {}},
             {defaults_column, result_type, {}},
             {result_column, result_type, {}},
         };
@@ -950,10 +1007,16 @@ private:
         /// (dict, attr, key); a default-value tuple may follow.
         DataTypePtr result;
         if constexpr (IsDataTypeDecimal<DataType>)
-            result = std::make_shared<DataType>(DataType::maxPrecision(), 0);
+            result = make_intrusive<DataType>(DataType::maxPrecision(), 0);
         else
-            result = std::make_shared<DataType>();
+            result = make_intrusive<DataType>();
         return "(const String, const String, Any, ...) -> " + result->getName();
+    }
+
+    /// The analysis of a function with a fixed result type does not read the dictionary.
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override
+    {
+        impl.checkDictionaryAccess(arguments, /*analysis_needs_dictionary=*/ false);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -1103,7 +1166,7 @@ private:
             for (auto & element_type : elements_types_copy)
                 element_type = makeNullable(element_type);
 
-            result_type = std::make_shared<DataTypeTuple>(elements_types_copy, data_type_tuple.getElementNames());
+            result_type = make_intrusive<DataTypeTuple>(elements_types_copy, data_type_tuple.getElementNames());
         }
         else
             result_type = makeNullable(result_type);
@@ -1135,7 +1198,7 @@ private:
         auto dict_has_arguments = filterAttributeNameArgumentForDictHas(arguments);
         /// `dictHas` expects a key that is not `Nullable`. `NULL` keys are already `NULL` in the `dictGet` result below.
         dict_has_arguments[1] = columnGetNested(dict_has_arguments[1]);
-        auto is_key_in_dictionary_column = dictionary_has_func_impl.executeImpl(dict_has_arguments, std::make_shared<DataTypeUInt8>(), input_rows_count);
+        auto is_key_in_dictionary_column = dictionary_has_func_impl.executeImpl(dict_has_arguments, make_intrusive<DataTypeUInt8>(), input_rows_count);
         auto is_key_in_dictionary_column_mutable = IColumn::mutate(std::move(is_key_in_dictionary_column));
         ColumnVector<UInt8> & is_key_in_dictionary_column_typed = assert_cast<ColumnVector<UInt8> &>(*is_key_in_dictionary_column_mutable);
         PaddedPODArray<UInt8> & is_key_in_dictionary_data = is_key_in_dictionary_column_typed.getData();
@@ -1268,6 +1331,8 @@ private:
         return "(const String, UInt64) -> Array(UInt64)";
     }
 
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { helper.checkDictionaryAccess(arguments); }
+
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         String dictionary_name;
@@ -1282,7 +1347,7 @@ private:
         auto dictionary = helper.getDictionary(arguments[0].column);
         const auto & hierarchical_attribute = FunctionDictHelper::getDictionaryHierarchicalAttribute(dictionary);
 
-        return std::make_shared<DataTypeArray>(removeNullable(hierarchical_attribute.type));
+        return make_intrusive<DataTypeArray>(removeNullable(hierarchical_attribute.type));
     }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -1324,6 +1389,7 @@ public:
 
 private:
     size_t getNumberOfArguments() const override { return 2; }
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { helper.checkDictionaryAccess(arguments); }
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     bool useDefaultImplementationForConstants() const final { return true; }
@@ -1412,6 +1478,8 @@ private:
     {
         return "(const String, Any, Any) -> UInt8";
     }
+
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { helper.checkDictionaryAccess(arguments); }
 
     bool isDeterministic() const override { return false; }
 
@@ -1567,6 +1635,8 @@ public:
         return std::make_shared<FunctionDictGetDescendantsOverloadResolverImpl>(std::move(context));
     }
 
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { dictionary_helper->checkDictionaryAccess(arguments); }
+
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override
     {
         auto dictionary = dictionary_helper->getDictionary(arguments[0].column);
@@ -1630,7 +1700,7 @@ public:
         auto dictionary = dictionary_helper->getDictionary(arguments[0].column);
         const auto & hierarchical_attribute = FunctionDictHelper::getDictionaryHierarchicalAttribute(dictionary);
 
-        return std::make_shared<DataTypeArray>(removeNullable(hierarchical_attribute.type));
+        return make_intrusive<DataTypeArray>(removeNullable(hierarchical_attribute.type));
     }
 
     std::shared_ptr<FunctionDictHelper> dictionary_helper;
