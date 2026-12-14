@@ -4648,6 +4648,8 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                 }
 
                 auto hints = TypoCorrection::collectIdentifierTypoHints(unresolved_identifier, valid_identifiers);
+                /// `SELECT uptime` is likely meant as `SELECT uptime()`.
+                hints.append_range(TypoCorrection::collectFunctionCallHints(unresolved_identifier, scope.context));
 
                 /// The caller may accept only a part of the columns the expression is resolved over,
                 /// in which case suggesting any other one sends the user down a dead end: the name
