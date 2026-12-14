@@ -48,8 +48,7 @@ public:
         size_t offset,
         size_t limit,
         const VectorWithMemoryTracking<Float64> & weights,
-        Float64 bias,
-        ContextPtr context) const
+        Float64 bias) const
         = 0;
 };
 
@@ -74,8 +73,7 @@ public:
         size_t offset,
         size_t limit,
         const VectorWithMemoryTracking<Float64> & weights,
-        Float64 bias,
-        ContextPtr context) const override;
+        Float64 bias) const override;
 };
 
 
@@ -99,8 +97,7 @@ public:
         size_t offset,
         size_t limit,
         const VectorWithMemoryTracking<Float64> & weights,
-        Float64 bias,
-        ContextPtr context) const override;
+        Float64 bias) const override;
 };
 
 
@@ -300,8 +297,7 @@ public:
         ColumnVector<Float64>::Container & container,
         const ColumnsWithTypeAndName & arguments,
         size_t offset,
-        size_t limit,
-        ContextPtr context) const;
+        size_t limit) const;
 
     void returnWeights(IColumn & to) const;
 private:
@@ -403,8 +399,7 @@ public:
         IColumn & to,
         const ColumnsWithTypeAndName & arguments,
         size_t offset,
-        size_t limit,
-        ContextPtr context) const override
+        size_t limit) const override
     {
         if (arguments.size() != param_num + 1)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -417,7 +412,7 @@ public:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Cast of column of predictions is incorrect. "
                             "getReturnTypeToPredict must return same value as it is cast to");
 
-        this->data(place).predict(column->getData(), arguments, offset, limit, context);
+        this->data(place).predict(column->getData(), arguments, offset, limit);
     }
 
     /** This function is called if aggregate function without State modifier is selected in a query.

@@ -28,7 +28,8 @@ enum class ErrorHandlingMode : uint8_t
 };
 
 /// Get the value of a setting.
-class FunctionGetSetting final : public IFunction, WithContext
+/// Keeps a copy of the settings instead of the context, so that the function can be executed after the context is destroyed.
+class FunctionGetSetting final : public IFunction
 {
 public:
     static FunctionPtr create(ContextPtr context_, ErrorHandlingMode mode_)
@@ -37,8 +38,10 @@ public:
     }
 
     FunctionGetSetting(ContextPtr context_, ErrorHandlingMode mode_)
-        : WithContext(context_), mode(mode_)
+        : mode(mode_)
         , function_name(mode == ErrorHandlingMode::Exception ? "getSetting" : "getSettingOrDefault")
+        , settings(context_->getSettingsRef())
+        , can_display_secrets(canDisplaySecrets(context_))
     {}
 
     [[nodiscard]] String getName() const override { return function_name; }
@@ -85,7 +88,7 @@ private:
         std::string_view setting_name{column->getDataAt(0)};
         Field setting_value;
         if (mode == ErrorHandlingMode::Exception)
-            setting_value = getContext()->getSettingsRef().get(setting_name);
+            setting_value = settings.get(setting_name);
         else
         {
             const auto * default_value_column = arguments[1].column.get();
@@ -94,13 +97,13 @@ private:
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                                 "The 2nd argument of function {} should be a constant with the default value of a setting", function_name);
             }
-            if (!getContext()->getSettingsRef().tryGet(setting_name, setting_value))
+            if (!settings.tryGet(setting_name, setting_value))
                 setting_value = (*default_value_column)[0];
         }
 
         /// Hide the credential the value may carry, exactly as `system.settings` does: it is the same
         /// value read by the same user, so returning it here would be a way around that column.
-        if (!canDisplaySecrets(getContext()))
+        if (!can_display_secrets)
         {
             String rendered;
             if (setting_value.tryGet<String>(rendered) && CoreSettings::maskSettingValue(String(setting_name), rendered))
@@ -112,6 +115,8 @@ private:
 
     ErrorHandlingMode mode;
     String function_name;
+    const Settings settings;
+    const bool can_display_secrets;
 };
 
 }

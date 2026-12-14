@@ -47,19 +47,21 @@ public:
 /// can be instantiated without a configured transaction log (e.g. by
 /// `system.functions`, which only reads `getSignatureString`).
 template <bool latest>
-class FunctionTransactionSnapshot : public IFunction, public WithContext
+class FunctionTransactionSnapshot : public IFunction
 {
 public:
     static constexpr auto name = latest ? "transactionLatestSnapshot" : "transactionOldestSnapshot";
     static FunctionPtr create(ContextPtr context_) { return std::make_shared<FunctionTransactionSnapshot>(context_); }
-    explicit FunctionTransactionSnapshot(ContextPtr context_) : WithContext(context_) {}
+
+    /// Do not keep the context: the function can be executed after the context that created it is destroyed.
+    explicit FunctionTransactionSnapshot(ContextPtr context_) : is_distributed(context_->isDistributed()) {}
 
     String getName() const override { return name; }
     size_t getNumberOfArguments() const override { return 0; }
     String getSignatureString() const override { return "() -> UInt64"; }
 
     bool isDeterministic() const override { return false; }
-    bool isSuitableForConstantFolding() const override { return !getContext()->isDistributed(); }
+    bool isSuitableForConstantFolding() const override { return !is_distributed; }
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
 
     /// Reads the executing node's transaction state.
@@ -72,7 +74,8 @@ public:
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
-        getContext()->checkTransactionsAreAllowed(/* explicit_tcl_query */ true);
+        /// The check reads only the server configuration, which is a part of the global context.
+        Context::getGlobalContextInstance()->checkTransactionsAreAllowed(/* explicit_tcl_query */ true);
         /// Capture the snapshot once per function instance (i.e. once per query) so that every block
         /// produced by a single query observes the same value, even when the function is not
         /// constant-folded (e.g. a distributed query) and the transaction log advances while the
@@ -88,6 +91,7 @@ public:
     }
 
 private:
+    const bool is_distributed;
     mutable std::once_flag snapshot_initialized;
     mutable UInt64 snapshot = 0;
 };

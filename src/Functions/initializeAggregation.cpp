@@ -29,13 +29,13 @@ namespace ErrorCodes
 namespace
 {
 
-class FunctionInitializeAggregation final : public IFunction, private WithContext
+class FunctionInitializeAggregation final : public IFunction
 {
 public:
     static constexpr auto name = "initializeAggregation";
 
-    FunctionInitializeAggregation(ContextPtr context_, AggregateFunctionPtr aggregate_function_)
-        : WithContext(context_), aggregate_function(std::move(aggregate_function_)) {}
+    explicit FunctionInitializeAggregation(AggregateFunctionPtr aggregate_function_)
+        : aggregate_function(std::move(aggregate_function_)) {}
 
     [[nodiscard]] String getName() const override { return name; }
 
@@ -170,7 +170,7 @@ public:
             arg.column = recursiveRemoveLowCardinality(arg.column);
         }
         auto aggregate_function = resolveAggregateFunction(args);
-        auto function = std::make_shared<FunctionInitializeAggregation>(getContext(), std::move(aggregate_function));
+        auto function = std::make_shared<FunctionInitializeAggregation>(std::move(aggregate_function));
 
         DataTypes data_types(arguments.size());
         for (size_t i = 0; i < arguments.size(); ++i)

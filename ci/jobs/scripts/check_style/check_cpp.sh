@@ -562,6 +562,56 @@ xargs < "$STYLE_TMPDIR/all_excluded" rg -Hn '#[[:space:]]*include[[:space:]]*[<"
     echo "Do not include Boost.Geometry: use the geometry kernel in src/Common/Geometry (namespace DB::Geo). See check 22 in ci/jobs/scripts/check_style/check_cpp.sh"
 } > "$O.22" 2>&1 &
 
+# 23: Functions must not keep the context
+# A function can live much longer than the query that created it (for example, in the metadata of a table),
+# so it must not keep the context: neither a `ContextPtr`, which prolongs the lifetime of the context,
+# nor a `ContextWeakPtr` or `WithContext`, which expire. Copy what the function needs when it is created.
+# The list of exceptions must only become shorter. See also `gtest_functions_do_not_keep_context.cpp`.
+{
+FUNCTIONS_KEEPING_CONTEXT_EXCLUDES=(
+    # Not functions: loaders and storages of user-defined functions, which keep the global context.
+    'src/Functions/UserDefined/ExternalUserDefinedExecutableFunctionsLoader\.(h|cpp)'
+    'src/Functions/UserDefined/UserDefinedSQLFunctionFactory\.(h|cpp)'
+    'src/Functions/UserDefined/UserDefinedSQLObjectsStorageBase\.(h|cpp)'
+
+    # Functions that still keep the context.
+    'src/Functions/FunctionBaseAI\.h'
+    'src/Functions/FunctionBinaryArithmetic\.h'
+    'src/Functions/FunctionJoinGet\.cpp'
+    'src/Functions/FunctionNaiveBayesClassifier\.cpp'
+    'src/Functions/FunctionPredictXGBoost\.cpp'
+    'src/Functions/FunctionUnaryArithmetic\.h'
+    'src/Functions/FunctionsExternalDictionaries\.h'
+    'src/Functions/ITupleFunction\.h'
+    'src/Functions/Kusto/FunctionKQLBin\.cpp'
+    'src/Functions/Kusto/FunctionKQLBinAt\.cpp'
+    'src/Functions/Kusto/FunctionKQLDivide\.cpp'
+    'src/Functions/Kusto/FunctionKQLMultiply\.cpp'
+    'src/Functions/Kusto/FunctionKQLParameterCast\.cpp'
+    'src/Functions/Kusto/KQLPlan\.h'
+    'src/Functions/LeastGreatestGeneric\.h'
+    'src/Functions/UserDefined/UserDefinedExecutableFunctionFactory\.cpp'
+    'src/Functions/UserDefined/UserDefinedWebAssembly\.cpp'
+    'src/Functions/aiEmbed\.cpp'
+    'src/Functions/aiSimilarity\.cpp'
+    'src/Functions/array/arrayReduce\.cpp'
+    'src/Functions/array/arrayReduceInRanges\.cpp'
+    'src/Functions/formatRow\.cpp'
+    'src/Functions/generateSerialID\.cpp'
+    'src/Functions/getScalar\.cpp'
+    'src/Functions/hasColumnInTable\.cpp'
+    'src/Functions/initializeAggregation\.cpp'
+    'src/Functions/midpoint\.h'
+    'src/Functions/structureToFormatSchema\.cpp'
+)
+FUNCTIONS_KEEPING_CONTEXT_EXCLUDE_REGEX=$(IFS='|'; echo "(${FUNCTIONS_KEEPING_CONTEXT_EXCLUDES[*]})$")
+find "$ROOT_PATH/src/Functions" \( -name '*.h' -or -name '*.cpp' \) -not -path '*/tests/*' |
+    grep -vP "$FUNCTIONS_KEEPING_CONTEXT_EXCLUDE_REGEX" |
+    xargs rg -Hn -P '\bWith(Mutable)?Context\b|^\s*(mutable\s+)?(const\s+)?Context(Mutable|Weak|WeakMutable)?Ptr\s+\w+\s*;' |
+    grep . &&
+    echo "^ Functions must not keep the context. Copy what the function needs when it is created. See check 23 in ci/jobs/scripts/check_style/check_cpp.sh"
+} > "$O.23" 2>&1 &
+
 # Wait for all parallel checks to complete, then output results in order
 
 wait

@@ -27,12 +27,12 @@ namespace
 class ConcatWithSeparatorImpl final : public IFunction
 {
 public:
-    ConcatWithSeparatorImpl(ContextPtr context_, const char * name_, bool is_injective_)
-        : context(context_), function_name(name_), injective(is_injective_) {}
+    ConcatWithSeparatorImpl(const char * name_, bool is_injective_)
+        : function_name(name_), injective(is_injective_) {}
 
-    static FunctionPtr create(ContextPtr context, const char * name, bool is_injective)
+    static FunctionPtr create(const char * name, bool is_injective)
     {
-        return std::make_shared<ConcatWithSeparatorImpl>(context, name, is_injective);
+        return std::make_shared<ConcatWithSeparatorImpl>(name, is_injective);
     }
 
     [[nodiscard]] String getName() const override { return function_name; }
@@ -171,7 +171,6 @@ public:
     }
 
 private:
-    ContextWeakPtr context;
     const char * function_name;
     bool injective;
 };
@@ -373,8 +372,8 @@ Values of types other than `String` and `FixedString` are converted to strings u
         .category = FunctionDocumentation::Category::String
     };
 
-    factory.registerFunction("concatWithSeparator", [](ContextPtr ctx){ return ConcatWithSeparatorImpl::create(ctx, "concatWithSeparator", false); }, documentation);
-    factory.registerFunction("concatWithSeparatorAssumeInjective", [](ContextPtr ctx){ return ConcatWithSeparatorImpl::create(ctx, "concatWithSeparatorAssumeInjective", true); }, documentation_injective);
+    factory.registerFunction("concatWithSeparator", [](ContextPtr){ return ConcatWithSeparatorImpl::create("concatWithSeparator", false); }, documentation);
+    factory.registerFunction("concatWithSeparatorAssumeInjective", [](ContextPtr){ return ConcatWithSeparatorImpl::create("concatWithSeparatorAssumeInjective", true); }, documentation_injective);
     factory.registerFunction<ConcatWithSeparatorIgnoreNullsImpl>(documentation_ignore_nulls);
 
     /// Compatibility with Spark and MySQL:
