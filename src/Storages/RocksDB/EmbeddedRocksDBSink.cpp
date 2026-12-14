@@ -1,11 +1,8 @@
 #include <IO/WriteBufferFromString.h>
-#include <Formats/FormatSettings.h>
 #include <Storages/RocksDB/EmbeddedRocksDBSink.h>
 #include <Storages/RocksDB/StorageEmbeddedRocksDB.h>
 
 #include <rocksdb/utilities/db_ttl.h>
-
-#include <Common/SharedLockGuard.h>
 
 
 namespace DB
@@ -14,7 +11,6 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int ROCKSDB_ERROR;
-extern const int TABLE_IS_DROPPED;
 }
 
 EmbeddedRocksDBSink::EmbeddedRocksDBSink(StorageEmbeddedRocksDB & storage_, const StorageMetadataPtr & metadata_snapshot_)
@@ -43,24 +39,19 @@ void EmbeddedRocksDBSink::consume(Chunk & chunk)
         wb_value.restart();
 
         for (const auto idx : primary_key_pos)
-            serializations[idx]->serializeBinary(*columns[idx], i, wb_key, getDefaultFormatSettings());
+            serializations[idx]->serializeBinary(*columns[idx], i, wb_key, {});
 
         for (const auto idx : value_column_pos)
-            serializations[idx]->serializeBinary(*columns[idx], i, wb_value, getDefaultFormatSettings());
+            serializations[idx]->serializeBinary(*columns[idx], i, wb_value, {});
 
         status = batch.Put(wb_key.str(), wb_value.str());
         if (!status.ok())
             throw Exception(ErrorCodes::ROCKSDB_ERROR, "RocksDB write error: {}", status.ToString());
     }
 
-    {
-        SharedLockGuard lock(storage.rocksdb_ptr_mx);
-        if (!storage.rocksdb_ptr)
-            throw Exception(ErrorCodes::TABLE_IS_DROPPED, "Table is dropped");
-        status = storage.rocksdb_ptr->Write(rocksdb::WriteOptions(), &batch);
-        if (!status.ok())
-            throw Exception(ErrorCodes::ROCKSDB_ERROR, "RocksDB write error: {}", status.ToString());
-    }
+    status = storage.rocksdb_ptr->Write(rocksdb::WriteOptions(), &batch);
+    if (!status.ok())
+        throw Exception(ErrorCodes::ROCKSDB_ERROR, "RocksDB write error: {}", status.ToString());
 }
 
 }

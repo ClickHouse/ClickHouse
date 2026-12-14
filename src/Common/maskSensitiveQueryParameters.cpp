@@ -3,7 +3,7 @@
 #include <Common/HiddenSecret.h>
 #include <Common/maskURIPassword.h>
 #include <Common/StringUtils.h>
-#include <Common/Hex.h>
+#include <base/hex.h>
 
 #include <algorithm>
 #include <array>
