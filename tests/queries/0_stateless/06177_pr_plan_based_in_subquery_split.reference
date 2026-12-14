@@ -23,7 +23,7 @@ view	14286	714264285
 99988
 99981
 limit 0 on the broadcast side
-MergingAggregated
+0
 100000	0
 materialized CTE in the sets	4
 materialized CTE in the outer query	143	71071

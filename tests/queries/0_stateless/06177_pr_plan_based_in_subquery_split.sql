@@ -1,6 +1,6 @@
 -- Plan-based parallel replicas lift the split through the step that builds the `IN` sets of a subquery, so the aggregation,
--- the join or the sort above the subquery runs on the replicas. The sets are built at the root of the plan, as for an `IN`
--- of the outer query, and the replicas build their own from the plans the fragment carries.
+-- the join or the sort above the subquery runs on the replicas. The sets are built right above the plan fragment, where the
+-- local replica uses them, and the replicas build their own from the plans the fragment carries.
 -- https://github.com/ClickHouse/ClickHouse/issues/141124
 
 DROP TABLE IF EXISTS t_in;
@@ -73,10 +73,10 @@ SETTINGS parallel_replicas_local_plan = 0;
 
 SELECT k FROM (SELECT k FROM t_in WHERE k IN (SELECT k FROM t_in2 WHERE k % 7 = 0)) ORDER BY k DESC LIMIT 3 SETTINGS parallel_replicas_local_plan = 0;
 
--- The set of a subquery that returns no rows is not built: it is not moved to the root of the plan, so the top step is not
--- `CreatingSets`. Without `use_index_for_in_with_subqueries = 0`, the index analysis builds it anyway.
+-- The set of a subquery that returns no rows is not built: it is not taken to the plan fragment, so the plan has no step that
+-- creates it. Without `use_index_for_in_with_subqueries = 0`, the index analysis builds it anyway.
 SELECT 'limit 0 on the broadcast side';
-SELECT arrayFirst(x -> match(x, '^[A-Z][A-Za-z]*$'), groupArray(explain))
+SELECT countIf(explain LIKE '%CreatingSet%')
 FROM (EXPLAIN description = 0 SELECT count(), sum(b.k) FROM t_in AS a
     ALL LEFT JOIN (SELECT k FROM t_in2 WHERE k IN (SELECT k FROM t_in2 WHERE k < 10) LIMIT 0) AS b USING k
     SETTINGS use_index_for_in_with_subqueries = 0, parallel_replicas_local_plan = 0);

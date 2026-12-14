@@ -39,8 +39,8 @@ SELECT count() FROM t_pr_join_fact ALL INNER JOIN
     ON t_pr_join_fact.k = r.k
 SETTINGS query_plan_optimize_join_order_limit = 0;
 
--- The join is shipped with the read of the left side: the sets of the subquery are built at the root of the plan, as for
--- an `IN` of the outer query, so the `Join` step is not above the `Union` of the local plan and `ReadFromParallelReplicas`.
+-- The join is shipped with the read of the left side: the sets of the subquery are built right above the plan fragment, so
+-- the `Join` step is not above the `Union` of the local plan and `ReadFromParallelReplicas`.
 -- https://github.com/ClickHouse/ClickHouse/issues/141124
 SELECT
     arrayExists(x -> x LIKE '%ReadFromParallelReplicas%', plan) AS read_distributed,
