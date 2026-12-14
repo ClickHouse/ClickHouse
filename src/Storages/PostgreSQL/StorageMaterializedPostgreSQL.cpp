@@ -556,7 +556,9 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
         else
             metadata.primary_key = KeyDescription::getKeyFromAST(args.storage_def->order_by->ptr(), metadata.columns, args.getContext());
 
-        auto configuration = StoragePostgreSQL::getConfiguration(args.engine_args, args.getContext());
+        /// The arguments are evaluated and the named collection is authorized with the context of the query,
+        /// as for the `PostgreSQL` engine, and not with the global context, which is allowed everything.
+        auto configuration = StoragePostgreSQL::getConfiguration(args.engine_args, args.getLocalContext());
         auto connection_info = postgres::formatConnectionString(
             configuration.database,
             configuration.host,
