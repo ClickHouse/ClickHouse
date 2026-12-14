@@ -949,7 +949,7 @@ static void splitAndModifyMutationCommands(
     /// a MATERIALIZE COLUMN of it, or an UPDATE of it with no later command that may change what its DEFAULT reads.
     std::unordered_map<String, NameSet> updated_ordinary_columns; /// -> columns its DEFAULT reads
     NameSet materialized_ordinary_columns;
-    NameSet stored_by_materialize; /// columns the part does not store that an earlier MATERIALIZE COLUMN wrote
+    NameSet stored_by_command; /// columns the part does not store that an earlier UPDATE or MATERIALIZE COLUMN wrote
     const bool has_materialize_column = std::ranges::any_of(
         commands, [](const auto & command) { return command.type == MutationCommand::Type::MATERIALIZE_COLUMN; });
     auto is_ordinary = [&](const String & name) { return table_columns.tryGetColumn(GetColumnsOptions::Ordinary, name).has_value(); };
@@ -958,7 +958,7 @@ static void splitAndModifyMutationCommands(
     {
         if (!table_columns.tryGetColumn(GetColumnsOptions::AllPhysical, name))
             return false;
-        if (stored_by_materialize.contains(name))
+        if (stored_by_command.contains(name))
             return true;
         const auto name_in_part = nameInPart(name);
         if (part->getSerializationInfos().isMissingColumn(name_in_part))
@@ -994,6 +994,8 @@ static void splitAndModifyMutationCommands(
                 {
                     return std::ranges::any_of(entry.second, [&](const auto & input) { return changed.contains(input); });
                 });
+                /// From here on the part stores the assigned columns.
+                stored_by_command.insert(assigned.begin(), assigned.end());
                 for (const auto & name : assigned)
                     if (is_ordinary(name))
                         updated_ordinary_columns[name] = MutationsInterpreter::getColumnsReadByDefault(table_columns, {name}, part_stores);
@@ -1008,7 +1010,7 @@ static void splitAndModifyMutationCommands(
                 if (!part_stores(name))
                 {
                     /// From here on the part stores the column, with the value it reads as now.
-                    stored_by_materialize.insert(name);
+                    stored_by_command.insert(name);
                     for (auto & [column, inputs] : updated_ordinary_columns)
                         if (inputs.contains(name))
                             inputs = MutationsInterpreter::getColumnsReadByDefault(table_columns, {column}, part_stores);
@@ -1043,14 +1045,14 @@ static void splitAndModifyMutationCommands(
                         return is_dropped(entry.first) || std::ranges::any_of(entry.second, is_dropped);
                     });
                     std::erase_if(materialized_ordinary_columns, is_dropped);
-                    std::erase_if(stored_by_materialize, is_dropped);
+                    std::erase_if(stored_by_command, is_dropped);
                     break;
                 }
                 [[fallthrough]];
             default:
                 updated_ordinary_columns.clear();
                 materialized_ordinary_columns.clear();
-                stored_by_materialize.clear();
+                stored_by_command.clear();
         }
     };
     auto written_by_previous_command = [&](const String & name)

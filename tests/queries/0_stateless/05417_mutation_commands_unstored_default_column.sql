@@ -336,6 +336,16 @@ ALTER TABLE t_materialized_barrier UPDATE d = -1 WHERE id = 1, MATERIALIZE COLUM
 SELECT 'materialized_barrier', id, x, c, d FROM t_materialized_barrier ORDER BY id;
 DROP TABLE t_materialized_barrier;
 
+-- An UPDATE of an unstored input stores it, so an UPDATE of the input's own input does not change what the DEFAULT reads.
+DROP TABLE IF EXISTS t_update_barrier;
+CREATE TABLE t_update_barrier (id Int64, x Int64) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_update_barrier SELECT number, number FROM numbers(3);
+ALTER TABLE t_update_barrier ADD COLUMN b Int64 DEFAULT x + 1;
+ALTER TABLE t_update_barrier ADD COLUMN d Int64 DEFAULT b * 10;
+ALTER TABLE t_update_barrier UPDATE b = 100 WHERE id = 1, UPDATE d = -1 WHERE id = 1, UPDATE x = 200 WHERE 1, MATERIALIZE COLUMN d;
+SELECT 'update_barrier', id, x, b, d FROM t_update_barrier ORDER BY id;
+DROP TABLE t_update_barrier;
+
 -- Queued mutations with a DROP COLUMN of another column, added again, between the UPDATE and the MATERIALIZE COLUMN.
 DROP TABLE IF EXISTS t_queued_drop;
 CREATE TABLE t_queued_drop (id Int64, x Int64, z Int64) ENGINE = MergeTree ORDER BY id;
