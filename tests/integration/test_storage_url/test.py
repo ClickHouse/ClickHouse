@@ -895,7 +895,7 @@ def test_partitioned_write_filtered_grant():
         return [obj.object_name for obj in cluster.minio_client.list_objects(bucket, prefix=prefix, recursive=True)]
 
     node1.query(f"CREATE USER {user}")
-    node1.query(f"GRANT CREATE TEMPORARY TABLE ON *.*, NAMED COLLECTION ON url_file TO {user}")
+    node1.query(f"GRANT CREATE TEMPORARY TABLE ON *.*, NAMED COLLECTION ON url_file, SHOW NAMED COLLECTIONS SECRETS ON url_file TO {user}")
     # The filter is matched against the normalized URI, which omits the default port of the scheme.
     node1.query(f"GRANT WRITE ON URL('^http://nginx/{allowed}/.*$') TO {user}")
     node1.query(f"GRANT WRITE ON S3('^{minio_url}/{allowed}/.*$') TO {user}")
