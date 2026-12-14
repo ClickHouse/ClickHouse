@@ -40,7 +40,7 @@ struct BuildQueryPipelineSettings
     BlockMarshallingCallback block_marshalling_callback;
     ParameterLookupPtr parameter_lookup;
     ExchangeLookupPtr exchange_lookup;
-    /// A worker task sets the formats of the plan version it got; the initiator keeps its own.
+    /// The formats of the data a distributed plan task exchanges, those of the version its initiator sent; the newest outside a task.
     DistributedPlanFormats distributed_plan_formats = DBMS_DISTRIBUTED_PLAN_FORMATS;
 
 
