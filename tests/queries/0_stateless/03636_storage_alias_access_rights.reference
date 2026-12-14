@@ -59,3 +59,8 @@ ACCESS_DENIED
 0
 Test refreshable MV reading the alias
 ACCESS_DENIED
+Test push to count() MV over alias with a grant on only an ALIAS column of the target
+1
+Test push to count() MV over alias without a grant on the target
+ACCESS_DENIED
+1

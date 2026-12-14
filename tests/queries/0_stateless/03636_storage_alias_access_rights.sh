@@ -159,6 +159,7 @@ ${CLICKHOUSE_CLIENT} -m --query "
     GRANT SELECT ON ${db_src}.t TO ${definer};
     GRANT SELECT ON ${db_src}.p TO ${definer};
     GRANT CREATE TABLE, CREATE VIEW, SELECT, INSERT, DROP TABLE ON ${db_mine}.* TO ${definer};
+    GRANT TABLE ENGINE ON MergeTree TO ${definer};
 "
 
 function create_view()
@@ -251,3 +252,17 @@ ${CLICKHOUSE_CLIENT} -m --query "SYSTEM REFRESH VIEW ${db_mine}.rmv_append; SYST
 canaries mv_r
 echo "Test refreshable MV reading the alias"
 ${CLICKHOUSE_CLIENT} -m --query "SYSTEM REFRESH VIEW ${db_mine}.rmv_read; SYSTEM WAIT VIEW ${db_mine}.rmv_read;" 2>&1 | grep -o -m1 "ACCESS_DENIED"
+
+${CLICKHOUSE_CLIENT} -m --query "
+    DROP TABLE ${db_mine}.mv_r SYNC;
+    REVOKE SELECT ON ${db_src}.t FROM ${definer};
+    GRANT SELECT(y) ON ${db_src}.t TO ${definer};
+"
+create_view mv_cnt_y "SELECT count() AS c FROM ${db_al}.t"
+echo "Test push to count() MV over alias with a grant on only an ALIAS column of the target"
+insert "${db_al}.t" "(8, 'z')"
+${CLICKHOUSE_CLIENT} --query "SELECT sum(c) FROM ${db_mine}.mv_cnt_y"
+${CLICKHOUSE_CLIENT} --query "REVOKE SELECT ON ${db_src}.t FROM ${definer}"
+echo "Test push to count() MV over alias without a grant on the target"
+insert "${db_al}.t" "(9, 'z')"
+${CLICKHOUSE_CLIENT} --query "SELECT sum(c) FROM ${db_mine}.mv_cnt_y"

@@ -1012,6 +1012,10 @@ void prepareBuildQueryPlanForTableExpression(const QueryTreeNodePtr & table_expr
         checkAccessRightsForSubquery(table_expression, query_context);
     }
 
+    /// The column added below to count the rows of a trivial query needs no grant on the hops of an `Alias`:
+    /// `checkAccessRights` checked such a query on every hop.
+    const bool is_trivial_query = columns_names.empty() && table_expression_data.getSelectedColumnsNames().empty();
+
     if (columns_names.empty())
     {
         NameAndTypePair additional_column_to_read;
@@ -1053,7 +1057,7 @@ void prepareBuildQueryPlanForTableExpression(const QueryTreeNodePtr & table_expr
     }
 
     /// The pushed block replaces a read through the `Alias`, so it needs the grants that read would check on each hop.
-    if (table_node)
+    if (table_node && !is_trivial_query)
         if (const auto alias = tryGetAliasOfViewSource(table_node->getStorage()))
             alias->as<StorageAlias &>().checkSelectThroughChain(
                 query_context, table_node->getStorageSnapshot()->metadata->getColumns(), columns_names);
