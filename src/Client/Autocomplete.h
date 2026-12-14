@@ -10,6 +10,7 @@
 #include <Client/ConnectionParameters.h>
 #include <Client/IServerConnection.h>
 #include <Common/ThreadWithStackSize.h>
+#include <Core/ProtocolDefines.h>
 #include <IO/ConnectionTimeouts.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
@@ -41,9 +42,20 @@ public:
             loading_thread.join();
     }
 
+    /// The history is read from `system.user_query_log`, which the servers have since version 26.8.
+    /// They speak this revision of the protocol or a newer one, while the servers of version 26.7
+    /// and older speak an older one. The client does not ask such a server for the history, because
+    /// the query can only fail there (see `startWithoutHistory`).
+    static constexpr UInt64 MIN_SERVER_REVISION = DBMS_MIN_REVISION_WITH_HTTP_HANDLER_IN_CLIENT_INFO;
+
     /// Seed the model from the query history in a background thread, through a connection of its own.
     template <typename ConnectionType>
     void load(ContextPtr context, const ConnectionParameters & connection_parameters);
+
+    /// Start with an empty model, without reading the history: for a server that does not have it
+    /// (see `MIN_SERVER_REVISION`). The model learns the queries of this session, as it does when
+    /// the history is unavailable for another reason.
+    void startWithoutHistory();
 
     /// Seed the model from the query history through an already established connection,
     /// synchronously. Errors are reported to `error_stream` (inside the embedded client, `std::cerr`

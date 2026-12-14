@@ -8288,7 +8288,14 @@ void ClientBase::runInteractive()
                 connection_needs_resynchronization = false;
         }
         else if (client_context->getApplicationType() == Context::ApplicationType::CLIENT)
-            autocomplete->load<Connection>(client_context, connection_parameters);
+        {
+            /// A server that is older than `system.user_query_log` is not asked for the history:
+            /// the model starts empty and learns from this session.
+            if (server_revision >= Autocomplete::MIN_SERVER_REVISION)
+                autocomplete->load<Connection>(client_context, connection_parameters);
+            else
+                autocomplete->startWithoutHistory();
+        }
         /// `clickhouse-local` reads its own context: usually there is no query log there and the
         /// seeding quietly yields an empty model that then learns from this session, but a
         /// `clickhouse-local` with a persisted path and a configured query log genuinely seeds

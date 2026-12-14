@@ -35,6 +35,7 @@ namespace ErrorCodes
     extern const int DEADLOCK_AVOIDED;
     extern const int USER_SESSION_LIMIT_EXCEEDED;
     extern const int UNKNOWN_TABLE;
+    extern const int ACCESS_DENIED;
 }
 
 namespace
@@ -88,9 +89,10 @@ constexpr double NEXT_TOKEN_CONFIDENT_PROBABILITY = 0.8;
 /// The history is read from `system.user_query_log`: it shows only the current user's records of
 /// the query log (matching them by the initiating user, which is also correct for queries that
 /// arrived through an initiator), and reading it requires no grants, so any user can seed the
-/// model from their own history. Servers without `system.user_query_log` (older versions, or
-/// `query_log.enable_user_query_log = 0`) make this query fail with `UNKNOWN_TABLE`; `load`
-/// handles that quietly.
+/// model from their own history. A server that is older than this table is not asked at all (see
+/// `Autocomplete::MIN_SERVER_REVISION`). On a newer server the table can still be absent or closed
+/// to the session, and this query fails with `UNKNOWN_TABLE` or `ACCESS_DENIED`; `load` handles
+/// that quietly (see `isQuietSeedingFailure`).
 ///
 /// The queries that the client sends by itself are in that history too, as normal queries of the
 /// user, and the model must not learn them: they are not what the user types, and those that are
@@ -187,15 +189,21 @@ std::optional<String> textOfHistoryQueryToLearn(const String & query)
 }
 
 /// The history is unavailable for a reason that needs no message: the model stays empty and still
-/// learns from this session. A server without `system.user_query_log` (an older version, or
-/// `query_log.enable_user_query_log = 0`) fails with `UNKNOWN_TABLE`, and a server that allows
-/// only one session per user rejects the second session with `USER_SESSION_LIMIT_EXCEEDED`
-/// (`ClientBase` then retries the seeding through the main session). Reading
-/// `system.user_query_log` itself requires no grants, so unlike a direct read of
-/// `system.query_log` there is no expected `ACCESS_DENIED` to hide.
+/// learns from this session. The model is on by default, so a message here would be printed at
+/// every start of the client, to a user who has not asked for anything and cannot do anything
+/// about it.
+///  - `UNKNOWN_TABLE`: the server has no `system.user_query_log`
+///    (`query_log.enable_user_query_log = 0`, or no query log at all, as in `clickhouse-local`).
+///  - `ACCESS_DENIED`: the session may not read it. The table needs no grants, but a session
+///    whose authentication method has a `GRANTS` clause does not get that implicit right, and on a
+///    server where the feature is disabled the name can belong to an ordinary table.
+///  - `USER_SESSION_LIMIT_EXCEEDED`: the server allows only one session per user and rejects the
+///    second one (`ClientBase` then retries the seeding through the main session).
 bool isQuietSeedingFailure(int code)
 {
-    return code == ErrorCodes::USER_SESSION_LIMIT_EXCEEDED || code == ErrorCodes::UNKNOWN_TABLE;
+    return code == ErrorCodes::USER_SESSION_LIMIT_EXCEEDED
+        || code == ErrorCodes::UNKNOWN_TABLE
+        || code == ErrorCodes::ACCESS_DENIED;
 }
 
 }
@@ -572,6 +580,11 @@ void Autocomplete::load(
     }
 
     seed(history, /*final=*/ true);
+}
+
+void Autocomplete::startWithoutHistory()
+{
+    seed({}, /*final=*/ true);
 }
 
 template void Autocomplete::load<Connection>(ContextPtr context, const ConnectionParameters & connection_parameters);
