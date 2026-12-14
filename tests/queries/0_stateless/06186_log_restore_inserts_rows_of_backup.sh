@@ -243,3 +243,12 @@ for engine in Log TinyLog; do
         fi
     done
 done
+
+echo "--- Log, the restore reads blocks of the query's max_block_size"
+$CLICKHOUSE_CLIENT -m -q "
+    CREATE TABLE b_src (s String) ENGINE = Log;
+    INSERT INTO b_src SELECT repeat('xx', 524288) FROM numbers(24);
+    BACKUP TABLE b_src TO Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}_b') FORMAT Null;"
+# 24 rows of 1 MiB do not fit the memory limit in one block.
+echo "b restore: $(run_restore "RESTORE TABLE b_src AS b FROM Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}_b') SETTINGS max_block_size = 1, max_memory_usage = 25165824")"
+$CLICKHOUSE_CLIENT -q "SELECT 'b', count(), sum(length(s)) FROM b"

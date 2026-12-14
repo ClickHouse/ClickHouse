@@ -71,6 +71,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsSeconds lock_acquire_timeout;
+    extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsUInt64 max_compress_block_size;
     extern const SettingsSeconds max_execution_time;
 }
@@ -1378,11 +1379,11 @@ void StorageLog::restoreDataFromBackup(RestorerFromBackup & restorer, const Stri
 
     auto lock_timeout = getLockTimeout(restorer.getContext());
     restorer.addDataRestoreTask(
-        [storage = std::static_pointer_cast<StorageLog>(shared_from_this()), backup, data_path_in_backup, lock_timeout]
-        { storage->restoreDataImpl(backup, data_path_in_backup, lock_timeout); });
+        [storage = std::static_pointer_cast<StorageLog>(shared_from_this()), backup, data_path_in_backup, lock_timeout, context = restorer.getContext()]
+        { storage->restoreDataImpl(backup, data_path_in_backup, lock_timeout, context); });
 }
 
-void StorageLog::restoreDataImpl(const BackupPtr & backup, const String & data_path_in_backup, std::chrono::seconds lock_timeout)
+void StorageLog::restoreDataImpl(const BackupPtr & backup, const String & data_path_in_backup, std::chrono::seconds lock_timeout, const ContextPtr & restore_context)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageLog::restoreDataImpl");
 
@@ -1408,13 +1409,16 @@ void StorageLog::restoreDataImpl(const BackupPtr & backup, const String & data_p
     auto physical_columns = Nested::convertToSubcolumns(storage_snapshot->getColumnsByNames(
         GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), metadata_snapshot->getSampleBlock().getNames()));
 
-    auto read_settings = getContext()->getReadSettings();
+    /// The copies are read once and removed, so like the restore's reads of the backup they bypass the caches.
+    auto read_settings = restore_context->getReadSettings();
+    read_settings.enable_filesystem_cache = false;
+    read_settings.read_through_distributed_cache = false;
 
     /// The rows of the backup go through the table's writer, so its marks are always the writer's.
     auto source = std::make_shared<LogSource>(
         physical_columns,
         NamesAndTypesList{},
-        DEFAULT_BLOCK_SIZE,
+        restore_context->getSettingsRef()[Setting::max_block_size],
         std::static_pointer_cast<const StorageLog>(shared_from_this()),
         std::numeric_limits<size_t>::max(),
         std::vector<size_t>(num_data_files, 0),

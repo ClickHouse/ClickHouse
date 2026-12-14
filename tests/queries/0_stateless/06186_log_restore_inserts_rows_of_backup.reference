@@ -148,3 +148,6 @@ e5_TinyLog restore: DATA_ENCRYPTION_ERROR
 e5_TinyLog total_bytes unchanged: 1
 e5_TinyLog	7	x	x
 e5_TinyLog	threads 1 = 16:	1	count = total_rows:	1
+--- Log, the restore reads blocks of the query's max_block_size
+b restore: RESTORED
+b	24	25165824
