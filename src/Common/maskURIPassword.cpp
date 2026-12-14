@@ -151,8 +151,7 @@ bool maskMongoDBConnectionString(String & str)
 
     auto equals = [](std::string_view name, std::string_view lowercase_name)
     {
-        return std::ranges::equal(name, lowercase_name,
-            [](char c, char expected) { return toLowerASCII(c) == expected; });
+        return equalsCaseInsensitive(name, lowercase_name);
     };
     auto is_one_of = [&](std::string_view name, const auto & lowercase_names)
     {
