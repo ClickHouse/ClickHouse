@@ -456,8 +456,15 @@ PrewhereExprSteps AlterConversions::getMutationSteps(
     const bool bind_sample_factor = metadata_snapshot->isVirtualColumn("_sample_factor");
 
     PrewhereExprSteps steps;
+    NameSet changed_columns;
     for (auto & actions : actions_chain)
     {
+        for (const auto * output : actions.dag.getOutputs())
+        {
+            if (output->type != ActionsDAG::ActionType::INPUT)
+                changed_columns.insert(output->result_name);
+        }
+
         if (bind_sample_factor)
         {
             DataTypePtr type = make_intrusive<DataTypeFloat64>();
@@ -489,12 +496,14 @@ PrewhereExprSteps AlterConversions::getMutationSteps(
     if (steps.empty())
         return steps;
 
-    /// subcolumns come from the columns the chain returns, the part has their old values
+    /// subcolumns of the columns the chain changes come from its result, the part has their old values
     auto header = steps.back()->actions->getSampleBlock().cloneWithoutColumns();
     ActionsDAG subcolumns_dag;
     for (const auto & column : read_columns)
     {
-        const auto * column_in_storage = column.isSubcolumn() ? header.findByName(column.getNameInStorage()) : nullptr;
+        const auto * column_in_storage = column.isSubcolumn() && changed_columns.contains(column.getNameInStorage())
+            ? header.findByName(column.getNameInStorage())
+            : nullptr;
         if (column_in_storage)
             subcolumns_dag = ActionsDAG::merge(std::move(subcolumns_dag), createSubcolumnsExtractionActions(Block{*column_in_storage}, {column.name}, context));
     }
