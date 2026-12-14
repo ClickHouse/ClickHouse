@@ -368,9 +368,9 @@ FFI_VortexExpression *vortex_ffi_expr_or(const FFI_VortexExpression *lhs, const 
 /// Creates `needle IN (elements)`: true for the rows whose value is one of the `count` literals in
 /// `elements`. The scan looks each row up in a set built once from the literals, so the cost per
 /// row barely grows with the number of elements, unlike a chain of `vortex_ffi_expr_or` over
-/// equalities. The elements have to be non-null literals of one type, and the scan fails unless it
-/// is the type of `needle`, the nullability aside. Returns null for an empty list and for elements
-/// that are not such literals.
+/// equalities. The elements have to be non-null literals of one type, which has an order, and the
+/// scan fails unless it is the type of `needle`, the nullability aside. Returns null for an empty
+/// list and for elements that are not such literals.
 FFI_VortexExpression *vortex_ffi_expr_list_contains(const FFI_VortexExpression *needle,
                                                     const FFI_VortexExpression *const *elements,
                                                     uint64_t count,

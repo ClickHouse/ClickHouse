@@ -7,9 +7,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # An `IN` set reaches the Vortex scan as `list_contains`, or as a chain of equalities for dates and
-# timestamps (up to 64 elements), 5 to 16 numbers and up to 3 strings. The results must be the same as with the pushdown off, and the
-# `ProfileEvents` show what reached the scan and that a selective set drops whole splits. The set
-# above 2048 elements that is not pushed is in `05236_vortex_in_subquery_pushdown_file`.
+# timestamps (up to 64 elements), 5 to 32 numbers and up to 3 strings. The results must be the same
+# as with the pushdown off, and the `ProfileEvents` show what reached the scan and that a selective
+# set drops whole splits. The set above 2048 elements that is not pushed is in
+# `05236_vortex_in_subquery_pushdown_file`.
 
 USER_FILES_PATH=$($CLICKHOUSE_CLIENT -q "SELECT value FROM system.server_settings WHERE name = 'user_files_path'")
 WORKING_DIR="${USER_FILES_PATH%/}/${CLICKHOUSE_TEST_UNIQUE_NAME}"

@@ -22,7 +22,7 @@ use vortex::expr::stats::session::StatsSessionExt;
 use vortex::expr::BoundExpression;
 use vortex::functions::list_contains::{ListContains, PreparedSet, PreparedSetData};
 use vortex::io::session::RuntimeSessionExt;
-use vortex::scalar::Scalar;
+use vortex::scalar::ScalarValue;
 use vortex::scalar_fn::builtin::literal::Literal;
 use vortex::scalar_fn::{ScalarFnId, ScalarFnVTable};
 use vortex::session::VortexSession;
@@ -42,10 +42,14 @@ static SESSION: LazyLock<VortexSession> = LazyLock::new(|| {
 /// with the smallest and largest element above that. Then the scan reads every zone between two
 /// elements far apart, as with a lookup of ids spread over a sorted column. This rule tests the
 /// elements of a larger list as well; Vortex combines its proof with the ones of its own rules with
-/// `OR`. Each test is bound for every file the scan opens, so up to 64 elements are tested one by
-/// one, and the sorted elements of a larger list in 64 ranges of consecutive elements.
-const MIN_LIST_SIZE: usize = 17;
+/// `OR`. The tests are bound again for every file the scan opens, so the rule tests up to
+/// `MAX_TESTS` elements one by one, as the chain of equalities the caller used before did, and the
+/// elements of a larger list in `MAX_TESTS` ranges of consecutive elements. The elements have to be
+/// sorted, as `vortex_ffi_expr_list_contains` sorts them.
 const MAX_TESTS: usize = 64;
+
+/// Smaller lists are tested per element by the rules of Vortex itself.
+const MIN_LIST_SIZE: usize = 17;
 
 /// The rule for each of the two proofs that a column has no `NaN`, as Vortex registers its own.
 struct ListContainsPerElement<P>(PhantomData<fn() -> P>);
@@ -53,6 +57,24 @@ struct ListContainsPerElement<P>(PhantomData<fn() -> P>);
 impl<P> std::fmt::Debug for ListContainsPerElement<P> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ListContainsPerElement")
+    }
+}
+
+/// Whether `lhs <= rhs` in the order of the comparisons of Vortex, or `None` for values that are
+/// not numbers or strings of one type.
+fn ordered(lhs: &ScalarValue, rhs: &ScalarValue) -> Option<bool> {
+    match (lhs, rhs) {
+        // In the total order of floating-point values.
+        (ScalarValue::Primitive(lhs), ScalarValue::Primitive(rhs)) => {
+            lhs.partial_cmp(rhs).map(Ordering::is_le)
+        }
+        (ScalarValue::Utf8(lhs), ScalarValue::Utf8(rhs)) => {
+            Some(lhs.as_str().as_bytes() <= rhs.as_str().as_bytes())
+        }
+        (ScalarValue::Binary(lhs), ScalarValue::Binary(rhs)) => {
+            Some(lhs.as_slice() <= rhs.as_slice())
+        }
+        _ => None,
     }
 }
 
@@ -68,42 +90,44 @@ impl<P: NonNanProof + 'static> StatsRewriteRule for ListContainsPerElement<P> {
     ) -> VortexResult<Option<BoundExpression>> {
         let list = expr.child(0);
         let needle = expr.child(1);
+        // Only the rule of the first proof emits a predicate for a column that has no `NaN`.
+        if !P::EMIT_UNGUARDED_REWRITES && !needle.dtype().is_float() {
+            return Ok(None);
+        }
         // Reduction replaces a literal list with a set prepared from it.
-        let Some(elements) = list
+        let Some(list) = list
             .as_opt::<Literal>()
             .or_else(|| list.as_opt::<PreparedSet>().map(PreparedSetData::list))
             .and_then(|list| list.as_list_opt())
-            .and_then(|list| list.elements())
         else {
             return Ok(None);
         };
-        if elements.len() < MIN_LIST_SIZE {
+        let Some(values) = list.element_values() else {
             return Ok(None);
-        }
-        let mut elements: Vec<Scalar> = elements.into_iter().filter(|e| !e.is_null()).collect();
-        let mut unordered = false;
-        elements.sort_by(|lhs, rhs| {
-            lhs.partial_cmp(rhs).unwrap_or_else(|| {
-                unordered = true;
-                Ordering::Equal
+        };
+        if values.len() < MIN_LIST_SIZE
+            || !values.windows(2).all(|pair| match pair {
+                [Some(lhs), Some(rhs)] => ordered(lhs, rhs) == Some(true),
+                _ => false,
             })
-        });
-        if unordered {
+        {
             return Ok(None);
         }
         let (Some(needle_max), Some(needle_min)) = (max(needle, session), min(needle, session))
         else {
             return Ok(None);
         };
-        // A zone has no element of a range when its values are all smaller or all larger. `Scalar`
-        // orders floating-point values in their total order, as the comparisons of Vortex do.
-        let range_size = elements.len().div_ceil(MAX_TESTS);
-        let Some(predicate) = and_collect(elements.chunks(range_size).map(|range| {
-            or(
-                lt(needle_max.clone(), lit(range[0].clone())),
-                gt(needle_min.clone(), lit(range[range.len() - 1].clone())),
-            )
-        })) else {
+        // A zone has no element of a range when its values are all smaller or all larger.
+        let range_size = values.len().div_ceil(MAX_TESTS);
+        let Some(predicate) =
+            and_collect((0..values.len()).step_by(range_size).filter_map(|first| {
+                let last = (first + range_size).min(values.len()) - 1;
+                Some(or(
+                    lt(needle_max.clone(), lit(list.element(first)?)),
+                    gt(needle_min.clone(), lit(list.element(last)?)),
+                ))
+            }))
+        else {
             return Ok(None);
         };
         with_non_nan_guards::<P>([needle], predicate, session)

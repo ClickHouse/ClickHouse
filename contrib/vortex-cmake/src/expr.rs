@@ -458,9 +458,9 @@ pub unsafe extern "C" fn vortex_ffi_expr_or(
 /// Creates `needle IN (elements)`: true for the rows whose value is one of the `count` literals in
 /// `elements`. The scan looks each row up in a set built once from the literals, so the cost per
 /// row barely grows with the number of elements, unlike a chain of `vortex_ffi_expr_or` over
-/// equalities. The elements have to be non-null literals of one type, and the scan fails unless it
-/// is the type of `needle`, the nullability aside. Returns null for an empty list and for elements
-/// that are not such literals.
+/// equalities. The elements have to be non-null literals of one type, which has an order, and the
+/// scan fails unless it is the type of `needle`, the nullability aside. Returns null for an empty
+/// list and for elements that are not such literals.
 #[no_mangle]
 pub unsafe extern "C" fn vortex_ffi_expr_list_contains(
     needle: *const FFI_VortexExpression,
@@ -474,7 +474,7 @@ pub unsafe extern "C" fn vortex_ffi_expr_list_contains(
                 return Ok(std::ptr::null_mut());
             }
             let elements = std::slice::from_raw_parts(elements, count as usize);
-            let Some(scalars) = elements
+            let Some(mut scalars) = elements
                 .iter()
                 .map(|element| {
                     let scalar = element.as_ref()?.0.as_opt::<Literal>()?;
@@ -490,6 +490,17 @@ pub unsafe extern "C" fn vortex_ffi_expr_list_contains(
                 .iter()
                 .any(|scalar| *scalar.dtype() != element_dtype)
             {
+                return Ok(std::ptr::null_mut());
+            }
+            // Sorted for the pruning rule in `session.rs`.
+            let mut unordered = false;
+            scalars.sort_by(|lhs, rhs| {
+                lhs.partial_cmp(rhs).unwrap_or_else(|| {
+                    unordered = true;
+                    std::cmp::Ordering::Equal
+                })
+            });
+            if unordered {
                 return Ok(std::ptr::null_mut());
             }
             let list = lit(Scalar::list(

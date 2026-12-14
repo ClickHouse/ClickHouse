@@ -38,11 +38,11 @@ constexpr size_t MAX_PUSHED_DOWN_SET_SIZE = 2048;
 /// - Vortex looks up the values of dates, timestamps and `Bool` in `list_contains` with a generic
 ///   comparator, which is slower than the reapplied filter alone.
 /// - It compares a number with up to 4 elements directly, and searches more in a sorted array (or a
-///   bitmap, for a dense set), which is slower than up to 16 comparisons.
+///   bitmap, for a dense set), which can be slower than up to 32 comparisons.
 /// - It looks strings up in a hash table, which is slower than up to 3 comparisons.
 constexpr size_t MAX_PUSHED_DOWN_EQUALITY_CHAIN_SIZE = 64;
 constexpr size_t MAX_NUMBERS_COMPARED_DIRECTLY_BY_LIST = 4;
-constexpr size_t MAX_NUMBERS_IN_EQUALITY_CHAIN = 16;
+constexpr size_t MAX_NUMBERS_IN_EQUALITY_CHAIN = 32;
 constexpr size_t MAX_STRINGS_IN_EQUALITY_CHAIN = 3;
 
 /// The scale a `DateTime64` header must have for its ticks to be the file's ticks. A coarser or
