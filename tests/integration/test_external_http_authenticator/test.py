@@ -12,6 +12,8 @@ from .http_auth_server import (
     BAD_VALUE_USER_RESPONSES,
     EARLY_HINTS_USER,
     GOOD_PASSWORD,
+    PREFIX_USER,
+    PREFIX_USER_PASSWORD,
     PROFILE_USER_RESPONSES,
     RETRY_USER,
     USER_RESPONSES,
@@ -286,3 +288,65 @@ def test_bad_setting_value_from_auth_response(started_cluster: ClickHouseCluster
     finally:
         for user in BAD_VALUE_USER_RESPONSES:
             instance.query(f"DROP USER IF EXISTS {user}")
+
+
+def get_basic_auth_requests() -> int:
+    return int(
+        instance.exec_in_container(
+            ["curl", "-s", "http://localhost:8000/basic_auth_requests"]
+        )
+    )
+
+
+def test_user_name_with_colon(started_cluster: ClickHouseCluster):
+    """The server splits the credentials at the first colon, so `prefix_user:segment` with the password
+    `secret` would be checked as `prefix_user` with the password `segment:secret`."""
+    colon_user = f"{PREFIX_USER}:segment"
+    instance.query(
+        f"CREATE USER {PREFIX_USER} IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'BASIC'"
+    )
+    instance.query(
+        f"CREATE USER `{colon_user}` IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'BASIC', "
+        "sha256_password BY 'local_password'"
+    )
+    try:
+        # The credentials are valid for the prefix user, and a password with a colon is sent as is.
+        assert (
+            instance.query(
+                "SELECT currentUser()", user=PREFIX_USER, password=PREFIX_USER_PASSWORD
+            )
+            == f"{PREFIX_USER}\n"
+        )
+
+        requests_before = get_basic_auth_requests()
+        assert "Authentication failed" in instance.query_and_get_error(
+            "SELECT currentUser()", user=colon_user, password="secret"
+        )
+        http_response = instance.exec_in_container(
+            [
+                "curl",
+                "-s",
+                "-H",
+                f"X-ClickHouse-User: {colon_user}",
+                "-H",
+                "X-ClickHouse-Key: secret",
+                "--data",
+                "SELECT currentUser()",
+                "http://localhost:8123",
+            ],
+            nothrow=True,
+        )
+        assert "Authentication failed" in http_response
+
+        # The other authentication method of the user still works.
+        assert (
+            instance.query(
+                "SELECT currentUser()", user=colon_user, password="local_password"
+            )
+            == f"{colon_user}\n"
+        )
+
+        # The credentials of the colon user are never sent.
+        assert get_basic_auth_requests() == requests_before
+    finally:
+        instance.query(f"DROP USER IF EXISTS {PREFIX_USER}, `{colon_user}`")

@@ -211,6 +211,8 @@ Tipo de filtro a ser usado com chave personalizada para réplicas paralelas. def
 
 Decide se e onde usar réplicas paralelas analisando o plano da consulta, em vez de usar a análise baseada na árvore de consulta. Como resultado, um fragmento do plano é enviado às réplicas remotas em vez de uma consulta SQL. Experimental.
 
+As réplicas só aceitam um fragmento de plano vindo de outro servidor se o cluster definido em [cluster&#95;for&#95;parallel&#95;replicas](/pt-BR/reference/settings/session-settings/cluster#cluster_for_parallel_replicas) tiver um `secret` idêntico em todos os seus servidores, ou se elas habilitarem a configuração do servidor `process_query_plan_packet`. Caso contrário, uma consulta que usa réplicas paralelas falha com `SUPPORT_IS_DISABLED`. No caso de uma tabela `Distributed` ou das funções de tabela `cluster` e `remote` sobre um cluster nomeado, é esse cluster que precisa ter o `secret`.
+
 Não tem efeito em um `INSERT SELECT` distribuído ([parallel&#95;distributed&#95;insert&#95;select](/pt-BR/reference/settings/session-settings/parallel#parallel_distributed_insert_select) = 2), que envia o `INSERT` inteiro como consulta para cada réplica: uma réplica que executa essa consulta faz a leitura usando a implementação baseada na árvore de consulta; por isso, o iniciador, que participa como mais uma réplica, também a utiliza.
 
 ## parallel_replicas_prefer_local_join {#parallel_replicas_prefer_local_join}

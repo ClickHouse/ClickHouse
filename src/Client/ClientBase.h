@@ -88,6 +88,7 @@ enum ProgressOption
 ProgressOption toProgressOption(std::string progress);
 std::istream& operator>> (std::istream & in, ProgressOption & progress);
 
+class Autocomplete;
 class InternalTextLogs;
 class TestHint;
 class TerminalKeystrokeInterceptor;
@@ -412,9 +413,9 @@ protected:
     void recordErrorForAIContext(std::string_view query_or_input, const ASTPtr & parsed_query);
 
     /// Make the error of a query that the AI agent runs without asking the user safe to print: its
-    /// message is chosen by the model as much as the result is (`throwIf(1, <escape sequence>)`), and
-    /// `processError` writes it to the terminal as it is. Called after the error is recorded into the
-    /// AI context, so the model still sees the message unchanged.
+    /// message is chosen by the model (`throwIf(1, <escape sequence>)`), and `processError` writes
+    /// it to the terminal as it is. Called after the error is recorded into the AI context, so the
+    /// model still sees the message unchanged.
     void sanitizeErrorOfUnconfirmedAIQuery();
 
     /// The same, for a query that failed to parse. In interactive mode the parse error is only
@@ -642,6 +643,12 @@ protected:
     bool load_suggestions = false;
     bool wait_for_suggestions_to_load = false;
 
+    /// Optional predictive next-token model (opt-in via --autocomplete_model), layered on top of
+    /// `suggest`. A member so it outlives the line reader, which holds a pointer to it. Held by
+    /// pointer (with a forward declaration) to keep the heavy model/connection headers out of the
+    /// widely-included ClientBase.h.
+    std::unique_ptr<Autocomplete> autocomplete;
+
     std::vector<String> queries; /// Queries passed via '--query'
     std::vector<String> queries_files; /// If not empty, queries will be read from these files
     std::vector<String> interleave_queries_files; /// If not empty, run queries from these files before processing every file from 'queries_files'.
@@ -700,9 +707,6 @@ protected:
 
     /// The user can specify to redirect query output to a file.
     std::unique_ptr<WriteBuffer> out_file_buf;
-    /// Makes the control characters in the output of a query the AI agent runs without asking the
-    /// user visible, see `initOutputFormat`. It wraps `std_out_wrapper`, and `out_file_buf` wraps it.
-    std::unique_ptr<WriteBuffer> sanitizing_out_buf;
     std::shared_ptr<IOutputFormat> output_format;
 
     /// The user could specify special file for server logs (stderr by default)

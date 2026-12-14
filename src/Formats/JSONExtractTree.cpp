@@ -2027,7 +2027,7 @@ template <typename JSONParser>
 class DynamicNode : public JSONExtractTreeNode<JSONParser>
 {
 public:
-    explicit DynamicNode(DataTypePtr object_type_ = std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON))
+    explicit DynamicNode(DataTypePtr object_type_ = make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON))
         :  object_type(std::move(object_type_))
     {
     }
@@ -2278,19 +2278,19 @@ private:
         switch (element.type())
         {
             case ElementType::NULL_VALUE:
-                return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNothing>());
+                return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNothing>());
             case ElementType::BOOL:
                 return DataTypeFactory::instance().get("Bool");
             case ElementType::INT64:
             {
                 if (element.getInt64() < 0)
                     return json_inference_info.getNegativeInt64();
-                return std::make_shared<DataTypeInt64>();
+                return make_intrusive<DataTypeInt64>();
             }
             case ElementType::UINT64:
-                return std::make_shared<DataTypeUInt64>();
+                return make_intrusive<DataTypeUInt64>();
             case ElementType::DOUBLE:
-                return std::make_shared<DataTypeFloat64>();
+                return make_intrusive<DataTypeFloat64>();
             case ElementType::STRING:
             {
                 auto data = element.getString();
@@ -2304,7 +2304,7 @@ private:
                         return json_inference_info.getNumberParsedFromString(type);
                 }
 
-                return std::make_shared<DataTypeString>();
+                return make_intrusive<DataTypeString>();
             }
             case ElementType::ARRAY:
             {
@@ -2320,10 +2320,10 @@ private:
                 }
 
                 if (types.empty())
-                    return std::make_shared<DataTypeArray>(std::make_shared<DataTypeNothing>());
+                    return make_intrusive<DataTypeArray>(make_intrusive<DataTypeNothing>());
 
                 if (checkIfTypesAreEqual(types))
-                    return std::make_shared<DataTypeArray>(types.back());
+                    return make_intrusive<DataTypeArray>(types.back());
 
                 /// For JSON if we have not complete types, we should not try to transform them
                 /// and return it as a Tuple.
@@ -2336,7 +2336,7 @@ private:
                 for (const auto & type : types)
                 {
                     if (!checkIfTypeIsComplete(type))
-                        return std::make_shared<DataTypeTuple>(types);
+                        return make_intrusive<DataTypeTuple>(types);
                 }
 
                 auto types_copy = types;
@@ -2348,9 +2348,9 @@ private:
                 transformInferredJSONTypesIfNeeded(types_copy, format_settings_copy, &json_inference_info);
 
                 if (checkIfTypesAreEqual(types_copy))
-                    return std::make_shared<DataTypeArray>(types_copy.back());
+                    return make_intrusive<DataTypeArray>(types_copy.back());
 
-                return std::make_shared<DataTypeTuple>(types);
+                return make_intrusive<DataTypeTuple>(types);
             }
             case ElementType::OBJECT:
                 return object_type;
@@ -3014,7 +3014,7 @@ private:
 
         auto element_type = getScalarType(kind);
         bool is_nullable = format_settings.schema_inference_make_columns_nullable;
-        encodeDataType(std::make_shared<DataTypeArray>(is_nullable ? makeNullable(element_type) : element_type), buf);
+        encodeDataType(make_intrusive<DataTypeArray>(is_nullable ? makeNullable(element_type) : element_type), buf);
         writeVarUInt(array.size(), buf);
         size_t i = 0;
         for (auto value : array)

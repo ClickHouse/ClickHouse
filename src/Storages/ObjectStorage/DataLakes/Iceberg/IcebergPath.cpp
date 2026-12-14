@@ -304,6 +304,7 @@ std::optional<String> IcebergPathResolver::resolveImpl(const String & raw_path) 
     if (in_location && compatible_space)
         return joinPath(table_root, remainderAfter(raw_path, path, common));
 
+    std::optional<size_t> last_table_root_pos;
     if (!table_root.empty())
     {
         auto pos = raw_path.find(table_root);
@@ -324,7 +325,9 @@ std::optional<String> IcebergPathResolver::resolveImpl(const String & raw_path) 
                     break;
                 pos = new_pos;
             }
-            return raw_path.substr(good_pos != std::string::npos ? good_pos : pos);
+            if (good_pos != std::string::npos)
+                return raw_path.substr(good_pos);
+            last_table_root_pos = pos;
         }
     }
 
@@ -339,6 +342,9 @@ std::optional<String> IcebergPathResolver::resolveImpl(const String & raw_path) 
         return joinPath(parent, remainderAfter(raw_path, path, common));
     }
 
+    /// The last occurrence of the table path is only a guess, used when the components give no place.
+    if (last_table_root_pos)
+        return raw_path.substr(*last_table_root_pos);
     return std::nullopt;
 }
 
