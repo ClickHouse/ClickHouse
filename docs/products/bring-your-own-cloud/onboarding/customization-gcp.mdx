@@ -131,8 +131,7 @@ The module also defines four custom roles. They exist only when `include_iam_wri
 - `clickhouseBucketReaderRole`
 - `clickhouseWorkloadIdentityBinderRole`
 
-{/* Placeholder: 3.1.0 is the expected first release with customer-managed IAM. Confirm the version on the Terraform Registry before publication. */}
-Replace `<version>` with the latest version from the [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/google). Customer-managed IAM needs version 3.1.0 or later. Use the same version for the onboarding module and the per-infra module.
+Replace `<version>` with the latest version from the [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/google). Use a version that supports customer-managed IAM. Use the same version for the onboarding module and the per-infra module.
 </Step>
 <Step title="Create the per-infrastructure service accounts" id="byo-iam-gcp-per-infra">
 Before each BYOC infrastructure is provisioned, create its service accounts and grants with the per-infra module. Use one BYOC project for all the infrastructures of your organization.
