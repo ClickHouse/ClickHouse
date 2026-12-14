@@ -4,6 +4,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -120,6 +121,7 @@ struct KeeperPathState
     bool has_metadata = false;
     bool has_metadata_dropped = false;
     bool has_counter = false;
+    /// The node `max_log_ptr` with a number, see `isValueOfMaxLogPtr`.
     bool has_max_log_ptr = false;
 
     /// The name that a `Replicated` database keeps in its path.
@@ -133,6 +135,18 @@ struct KeeperPathState
 bool isValueOfObjectRoot(const String & value)
 {
     return DatabaseReplicated::isRootNodeValue(value) || tryParseOwner(value).has_value();
+}
+
+/// Whether the value of a node `max_log_ptr` is the one of a `Replicated` database: the number of the last entry of its log.
+///
+/// A `Replicated` database of a version that does not write the mark to the root node gets the mark only when a replica
+/// is added to it, so until then it is known by the nodes inside its path: `replicas`, `counter` and `max_log_ptr`.
+/// The names of these nodes are not enough. The root node of a table has any name, so a user who may create tables
+/// can create nodes with these names inside a path that others use, and every path inside it would be refused then.
+/// But the root node of a table has no number in it: it is empty, or it has the name of the table.
+bool isValueOfMaxLogPtr(const String & value)
+{
+    return !value.empty() && std::ranges::all_of(value, isNumericASCII);
 }
 
 /// Whether the value of a node `metadata` is the definition of a replicated table or of a `KeeperMap` table.
@@ -178,16 +192,22 @@ KeeperPathState readKeeperPathState(const zkutil::ZooKeeperPtr & zookeeper, cons
 
     /// The root node of a table created by a version that does not write anything to it is known by the nodes inside it:
     /// `metadata` with the definition of the table, and `replicas` of a replicated table or `data` of a `KeeperMap` table.
-    /// The root node of a `Replicated` database has its mark since long ago.
+    /// The root node of a `Replicated` database has its mark, and the one of a database of a version that does not write
+    /// the mark is known by `replicas`, `counter` and `max_log_ptr` with a number, see `isValueOfMaxLogPtr`.
     VectorWithMemoryTracking<String> value_paths = ancestors;
     value_paths.push_back(path);
     const size_t first_metadata_of_ancestor = value_paths.size();
     for (const auto & ancestor : ancestors)
         value_paths.push_back(zkutil::joinZooKeeperPath(ancestor, "metadata"));
+    const size_t first_max_log_ptr_of_ancestor = value_paths.size();
+    for (const auto & ancestor : ancestors)
+        value_paths.push_back(zkutil::joinZooKeeperPath(ancestor, "max_log_ptr"));
+    const size_t max_log_ptr_of_path = value_paths.size();
+    value_paths.push_back(zkutil::joinZooKeeperPath(path, "max_log_ptr"));
     auto values = zookeeper->tryGet(value_paths.begin(), value_paths.end());
 
-    static constexpr std::array ancestor_markers{"replicas", "data"};
-    static constexpr std::array path_markers{"replicas", "dropped", "metadata", "metadata/dropped", "counter", "max_log_ptr"};
+    static constexpr std::array ancestor_markers{"replicas", "data", "counter"};
+    static constexpr std::array path_markers{"replicas", "dropped", "metadata", "metadata/dropped", "counter"};
 
     VectorWithMemoryTracking<String> marker_paths;
     marker_paths.reserve(ancestors.size() * ancestor_markers.size() + path_markers.size() + 2);
@@ -225,6 +245,10 @@ KeeperPathState readKeeperPathState(const zkutil::ZooKeeperPtr & zookeeper, cons
     }
 
     auto has_marker = [&](size_t index) { return markers[index].error == Coordination::Error::ZOK; };
+    auto has_max_log_ptr = [&](size_t index)
+    {
+        return values[index].error == Coordination::Error::ZOK && isValueOfMaxLogPtr(values[index].data);
+    };
 
     for (size_t i = 0; i < ancestors.size(); ++i)
     {
@@ -234,9 +258,14 @@ KeeperPathState readKeeperPathState(const zkutil::ZooKeeperPtr & zookeeper, cons
 
         const auto & metadata = values[first_metadata_of_ancestor + i];
         const size_t first_marker = i * ancestor_markers.size();
-        const bool is_object_root = isValueOfObjectRoot(response.data)
-            || (metadata.error == Coordination::Error::ZOK && isValueOfTableMetadata(metadata.data)
-                && (has_marker(first_marker) || has_marker(first_marker + 1)));
+        const bool has_replicas = has_marker(first_marker);
+        const bool has_data = has_marker(first_marker + 1);
+        const bool has_counter = has_marker(first_marker + 2);
+
+        const bool is_table_without_name
+            = metadata.error == Coordination::Error::ZOK && isValueOfTableMetadata(metadata.data) && (has_replicas || has_data);
+        const bool is_database_without_mark = has_replicas && has_counter && has_max_log_ptr(first_max_log_ptr_of_ancestor + i);
+        const bool is_object_root = isValueOfObjectRoot(response.data) || is_table_without_name || is_database_without_mark;
 
         if (is_object_root)
         {
@@ -270,7 +299,7 @@ KeeperPathState readKeeperPathState(const zkutil::ZooKeeperPtr & zookeeper, cons
     state.has_metadata = has_marker(first_marker_of_path + 2);
     state.has_metadata_dropped = has_marker(first_marker_of_path + 3);
     state.has_counter = has_marker(first_marker_of_path + 4);
-    state.has_max_log_ptr = has_marker(first_marker_of_path + 5);
+    state.has_max_log_ptr = has_max_log_ptr(max_log_ptr_of_path);
 
     if (kind == KeeperPathKind::ReplicatedDatabase)
     {
@@ -418,8 +447,8 @@ bool findOwnersOfKeeperPath(
     const bool is_database_root = DatabaseReplicated::isRootNodeValue(state.value);
 
     /// An object created by a version that does not write anything to the root node is known by the nodes inside it,
-    /// whatever kind of object the path is asked for. A `Replicated` database has `replicas`, `counter` and `max_log_ptr`.
-    /// A replicated table has `replicas` and not the other two. A `KeeperMap` table has no `replicas`.
+    /// whatever kind of object the path is asked for. A `Replicated` database has `replicas`, `counter` and `max_log_ptr`
+    /// with a number. A replicated table has `replicas` and not the other two. A `KeeperMap` table has no `replicas`.
     const bool has_nodes_of_database = state.has_replicas && state.has_counter && state.has_max_log_ptr;
     const bool is_database = is_database_root || (!recorded_owner && has_nodes_of_database);
 
