@@ -241,6 +241,7 @@ void ExternalTablesHandler::handlePart(const Poco::Net::MessageHeader & header, 
 
     /// Get parameters
     name = content.get("name", "_data");
+    uploaded_table_names.insert(name);
     format = params.get(name + "_format", "TabSeparated");
 
     /// Check if data should be decompressed (native compressed format).

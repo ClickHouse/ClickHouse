@@ -1074,23 +1074,42 @@ void HTTPHandler::processQuery(
     /// NOTE: this may create pretty huge allocations that will not be accounted in trace_log,
     /// because memory_profiler_sample_probability/memory_profiler_step are not applied yet,
     /// they will be applied in ProcessList::insert() from executeQuery() itself.
+    request_external_table_names.clear();
     const auto & raw_query = getQuery(request, params, context, *in_post_maybe_compressed);
 
     /// The external tables are loaded now. A parameter that only looks like the metadata of an
-    /// external table, while no external table of that name was uploaded, is an unrecognized
-    /// parameter: treat it as a filter when that is enabled. Otherwise it is ignored, as before.
-    if (!possible_external_table_metadata.empty() && settings[Setting::http_allow_filters_as_unrecognized_url_parameters])
+    /// external table, while this request uploads no external table of that name, is an unrecognized
+    /// parameter, handled like the other unrecognized parameters above: a filter when that is enabled,
+    /// otherwise a setting (which fails as an unknown setting). Only the tables uploaded by this
+    /// request count, not the temporary tables of the session. For compatibility, parameters with the
+    /// historical suffixes `_format`, `_types` and `_structure` are still ignored when filters are not
+    /// enabled, as they were before the `_decompress` and `_disable_checksum` suffixes were added.
+    if (!possible_external_table_metadata.empty())
     {
-        const Tables external_tables = context->getExternalTables();
+        const bool filters_enabled = settings[Setting::http_allow_filters_as_unrecognized_url_parameters];
+        SettingsChanges extra_changes;
         for (const auto & [key, value, table] : possible_external_table_metadata)
         {
-            if (external_tables.contains(table))
+            if (request_external_table_names.contains(table))
+                continue;
+            const bool historical_suffix = endsWith(key, "_format") || endsWith(key, "_types") || endsWith(key, "_structure");
+            if (!filters_enabled && historical_suffix)
                 continue;
             if (runs_with_sql_security)
                 rejectRequestInput(key);
-            String f = parseURLParameterAsFilter(key, value);
-            if (!f.empty())
-                url_filters_from_unrecognized.push_back(f);
+            if (filters_enabled)
+            {
+                String f = parseURLParameterAsFilter(key, value);
+                if (!f.empty())
+                    url_filters_from_unrecognized.push_back(f);
+            }
+            else
+                extra_changes.setSetting(key, value);
+        }
+        if (!extra_changes.empty())
+        {
+            context->checkSettingsConstraints(extra_changes, SettingSource::QUERY);
+            context->applySettingsChanges(extra_changes);
         }
     }
 
@@ -2128,6 +2147,7 @@ std::string DynamicQueryHandler::getQuery(HTTPServerRequest & request, HTMLForm 
     /// re-apply the body-parsing limits from the authenticated user's settings.
     params.applyBodyLimits(context->getSettingsRef());
     params.loadBody(request, body, handler);
+    request_external_table_names = handler.getUploadedTableNames();
 
     std::string full_query;
     NameToNameMap query_parameters = context->getQueryParameters();
@@ -2318,6 +2338,7 @@ std::string PredefinedQueryHandler::getQuery(HTTPServerRequest & request, HTMLFo
         }
         else
             params.loadBody(request, body, handler);
+        request_external_table_names = external_tables_handler.getUploadedTableNames();
         body_fields_loaded = true;
     }
     else if (unlikely(isContentType(request, "application/x-www-form-urlencoded")))
