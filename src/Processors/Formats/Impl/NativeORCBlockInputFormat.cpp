@@ -3992,6 +3992,10 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
         return it;
     };
 
+    /// A column absent by field id is not read from a field that has its name, only as an element of its parent.
+    auto find_requested_orc_column = [&](const String & name)
+    { return absent_columns.contains(name) ? name_to_column_ptr.end() : find_orc_column(name); };
+
     Columns columns_list;
     columns_list.reserve(header.columns());
     using NestedRead = std::pair<BlockPtr, std::shared_ptr<NestedColumnExtractHelper>>;
@@ -4019,8 +4023,7 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
         const ColumnWithTypeAndName & header_column = header.getByPosition(column_i);
 
         ColumnWithTypeAndName column;
-        /// A column absent by field id is not read from a field that has its name, only as an element of its parent.
-        auto orc_column_it = absent_columns.contains(header_column.name) ? name_to_column_ptr.end() : find_orc_column(header_column.name);
+        auto orc_column_it = find_requested_orc_column(header_column.name);
         if (orc_column_it == name_to_column_ptr.end())
         {
             bool read_from_nested = false;
@@ -4038,7 +4041,9 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                     NamesAndTypesList nested_columns;
                     for (const auto & name_and_type : header.getNamesAndTypesList())
                     {
-                        if (name_and_type.name.starts_with(nested_table_name + "."))
+                        /// A request that is a column of the file itself is not read from the nested table.
+                        if (name_and_type.name.starts_with(nested_table_name + ".")
+                            && find_requested_orc_column(name_and_type.name) == name_to_column_ptr.end())
                             nested_columns.push_back(name_and_type);
                     }
                     auto nested_table_type = Nested::collect(nested_columns).front().type;

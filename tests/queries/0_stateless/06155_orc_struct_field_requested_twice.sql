@@ -71,3 +71,8 @@ SELECT * FROM file(currentDatabase() || '_06155_s.orc', ORC, '`s.a.x` UInt32, `s
 -- A whole field requested as an unnamed tuple with fewer elements, next to a field after them.
 INSERT INTO FUNCTION file(currentDatabase() || '_06155_t.orc', ORC) SELECT tuple(tuple(1, 2))::Tuple(x Tuple(a UInt32, b UInt32)) AS s;
 SELECT * FROM file(currentDatabase() || '_06155_t.orc', ORC, '`s.x` Tuple(UInt32), `s.x.b` UInt32');
+
+-- A column of the file whose name is the path of a struct field, next to that struct field.
+INSERT INTO FUNCTION file(currentDatabase() || '_06155_k.orc', ORC) SELECT tuple(tuple(toDateTime64('2300-01-01 00:00:00.123', 3, 'UTC')))::Tuple(a Tuple(x DateTime64(3, 'UTC'))) AS s, toUInt8(7) AS `s.a.x`;
+SELECT * FROM file(currentDatabase() || '_06155_k.orc', ORC, '`s.a` Tuple(x DateTime64(3, \'UTC\')), `s.a.x` UInt8');
+SELECT * FROM file(currentDatabase() || '_06155_k.orc', ORC, '`s.a` Tuple(x DateTime64(3, \'UTC\')), `s.A.X` UInt8') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
