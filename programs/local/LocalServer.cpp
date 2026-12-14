@@ -152,6 +152,7 @@ namespace Setting
 namespace ServerSetting
 {
     extern const ServerSettingsUInt32 allow_feature_tier;
+    extern const ServerSettingsString public_macros;
     extern const ServerSettingsUInt64 backups_io_thread_pool_queue_size;
     extern const ServerSettingsDouble cache_size_to_ram_max_ratio;
     extern const ServerSettingsString columns_cache_policy;
@@ -1668,9 +1669,12 @@ void LocalServer::processConfig()
 
     LoggerRawPtr log = &logger();
 
-    /// Maybe useless
-    if (getClientConfiguration().has("macros"))
-        global_context->setMacros(std::make_unique<Macros>(getClientConfiguration(), "macros", log));
+    {
+        auto macros = getClientConfiguration().has("macros") ? std::make_unique<Macros>(getClientConfiguration(), "macros", log)
+                                                             : std::make_unique<Macros>();
+        macros->setPublicMacros(server_settings[ServerSetting::public_macros].value);
+        global_context->setMacros(std::move(macros));
+    }
 
     setDefaultFormatsAndCompressionFromConfiguration();
 

@@ -4353,7 +4353,7 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"seccomp", {SettingFieldSeccompMode(*seccomp_mode).toString(), ChangeableWithoutRestart::No}});
 
     /// `getMacro` and `system.macros` apply the list loaded together with the macros, which follows config reloads.
-    if (context->getApplicationType() == Context::ApplicationType::SERVER)
+    if (context->getApplicationType() == Context::ApplicationType::SERVER || context->getApplicationType() == Context::ApplicationType::LOCAL)
         changeable_settings.insert(
             {"public_macros", {fmt::format("{}", fmt::join(context->getMacros()->getPublicMacros(), ",")), ChangeableWithoutRestart::Yes}});
 

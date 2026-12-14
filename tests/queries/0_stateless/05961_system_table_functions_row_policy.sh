@@ -114,3 +114,5 @@ run_as "$unmatched_user_name" "SELECT count() FROM system.server_settings"
 run_as "$unmatched_user_name" "SELECT getServerSetting('max_connections')"
 run_as "$unmatched_user_name" "SELECT count() FROM system.merge_tree_settings"
 run_as "$unmatched_user_name" "SELECT getMergeTreeSetting('index_granularity')"
+# `system.completions` stays readable, without the macros.
+run_as "$unmatched_user_name" "SELECT countIf(context = 'keyword') > 0, countIf(context = 'macro') FROM system.completions"

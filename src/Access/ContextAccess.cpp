@@ -660,7 +660,7 @@ std::shared_ptr<const EnabledMaskingPolicies> ContextAccess::getEnabledMaskingPo
 }
 #endif
 
-RowPolicyFilterPtr ContextAccess::getRowPolicyFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type) const
+RowPolicyFilterPtr ContextAccess::getRowPolicyFilterUnchecked(const String & database, const String & table_name, RowPolicyFilterType filter_type) const
 {
     RowPolicyFilterPtr filter;
 
@@ -692,6 +692,13 @@ RowPolicyFilterPtr ContextAccess::getRowPolicyFilter(const String & database, co
         }
     }
 
+    return filter;
+}
+
+RowPolicyFilterPtr ContextAccess::getRowPolicyFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type) const
+{
+    RowPolicyFilterPtr filter = getRowPolicyFilterUnchecked(database, table_name, filter_type);
+
     if (filter)
         checkRowPolicyFilterExpression(filter->expression);
 
@@ -716,6 +723,16 @@ RowPolicyFilterPtr ContextAccess::getRowPolicyFilter(const String & database, co
     }
 
     return filter;
+}
+
+bool ContextAccess::doRowPoliciesHideRows(const String & database, const String & table_name) const
+{
+    RowPolicyFilterPtr filter = getRowPolicyFilterUnchecked(database, table_name, RowPolicyFilterType::SELECT_FILTER);
+    if (!filter)
+        return false;
+    if (filter->policies.empty() && access_control->shouldThrowOnUnmatchedRowPolicies())
+        return true;
+    return !filter->isAlwaysTrue();
 }
 
 std::shared_ptr<const EnabledQuota> ContextAccess::getQuota() const

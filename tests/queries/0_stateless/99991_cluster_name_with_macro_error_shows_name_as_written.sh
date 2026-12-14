@@ -18,13 +18,14 @@ CREATE USER $user_name IDENTIFIED WITH no_password;
 # `default_path_test`, whose value has the macro `database`, which is not defined outside a table definition.
 function cluster_error()
 {
-    $CLICKHOUSE_CLIENT -q "$1" 2>&1 | grep -o -m1 -E "Requested cluster '[^']*' not found|No macro '[^']*' in config[^.(]*"
+    $CLICKHOUSE_CLIENT -q "$1" 2>&1 | grep -o -m1 -E "Requested cluster '[^']*' not found|(No|Unknown) macro[^.(]*"
 }
 
 cluster_error "SYSTEM FLUSH LOGS ON CLUSTER '{test}'"
 cluster_error "CREATE TABLE ${CLICKHOUSE_DATABASE}.distributed_with_macro ENGINE = Distributed('{test}', system, one)"
 cluster_error "CREATE TABLE ${CLICKHOUSE_DATABASE}.distributed_with_macro (dummy UInt8) ENGINE = Distributed('{test}', system, one)"
 cluster_error "SYSTEM FLUSH LOGS ON CLUSTER '{default_path_test}'"
+cluster_error "SELECT * FROM clusterAllReplicas('{default_path_test}', system.one)"
 
 # `SHOW CLUSTER` checks the grant on `system.clusters` before it expands the macros, so the query it runs, which
 # the logs show, does not reveal their values to a user without the grant.

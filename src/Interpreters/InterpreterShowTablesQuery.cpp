@@ -1,4 +1,5 @@
 #include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeString.h>
 #include <IO/Operators.h>
@@ -22,6 +23,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int SYNTAX_ERROR;
 }
 
@@ -92,12 +94,17 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
             << "SELECT cluster, shard_num, replica_num, host_name, host_address, port FROM system.clusters";
 
         /// The logs show the query below. So that it does not reveal the values of macros to a user who cannot read them,
-        /// the grant for it is checked before the macros are expanded, and a name with macros must be a cluster.
+        /// a name with macros must be a cluster that the user can read in `system.clusters`, checked before it is expanded.
         getContext()->checkAccess(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "clusters",
             Strings{"cluster", "shard_num", "replica_num", "host_name", "host_address", "port"});
         String cluster_name_expanded = query.cluster_str;
         if (cluster_name_expanded.contains('{'))
+        {
+            if (getContext()->getAccess()->doRowPoliciesHideRows(DatabaseCatalog::SYSTEM_DATABASE, "clusters"))
+                throw Exception(ErrorCodes::ACCESS_DENIED,
+                    "Cannot expand macros in SHOW CLUSTER because a row policy is applied on table system.clusters");
             getContext()->getClusterExpandingMacros(cluster_name_expanded);
+        }
 
         rewritten_query << " WHERE cluster = " << DB::quote << cluster_name_expanded;
 

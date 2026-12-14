@@ -161,8 +161,8 @@ String Macros::expand(const String & s,
             info.has_unknown = true;
         }
         else if (info.level)
-            throw Exception(ErrorCodes::NO_ELEMENTS_IN_CONFIG, "No macro '{}' in config while processing substitutions "
-                            "in the value of a macro, or macro is not supported here", macro_name);
+            throw Exception(ErrorCodes::NO_ELEMENTS_IN_CONFIG, "Unknown macro in config while processing substitutions "
+                            "in the value of a macro, or macro is not supported here");
         else
             throw Exception(ErrorCodes::NO_ELEMENTS_IN_CONFIG, "No macro '{}' in config while processing substitutions in "
                             "'{}' at '{}' or macro is not supported here", macro_name, s, toString(begin));
