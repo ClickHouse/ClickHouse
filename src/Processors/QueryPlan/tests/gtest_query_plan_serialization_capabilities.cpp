@@ -169,7 +169,8 @@ TEST(QueryPlanSerializationCapabilities, UnsupportedChoiceWritesNothing)
     }
 
     WriteBufferFromOwnString out;
-    const auto unknown_format = static_cast<QueryPlanSerializationFormat>(1);
+    /// A format that this binary does not know, as a peer could send it.
+    const auto unknown_format = static_cast<QueryPlanSerializationFormat>(1); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
     EXPECT_THROW(plan.serialize(out, QueryPlanSerializationChoice{.version = QueryPlanSerializationVersion(), .format = unknown_format}), Exception);
     out.finalize();
     EXPECT_TRUE(out.str().empty());
