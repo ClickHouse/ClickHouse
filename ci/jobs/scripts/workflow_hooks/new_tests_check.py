@@ -2,10 +2,6 @@ import sys
 from pathlib import Path
 
 from ci.defs.defs import JobNames
-from ci.jobs.scripts.docker_server.docker_library import (
-    changed_tests as changed_docker_tests,
-)
-from ci.jobs.scripts.workflow_hooks.can_be_merged import is_draft_only_run
 from ci.jobs.scripts.workflow_hooks.pr_labels_and_category import Labels
 from ci.praktika.gh import GH
 from ci.praktika.info import Info
@@ -204,13 +200,6 @@ def unit_bugfix_validation_refuted():
 
 
 def check():
-    # A draft runs only the fast test, so the bug-fix validation jobs are skipped and there
-    # is nothing to check yet. The draft cannot merge (`can_be_merged.py` blocks it); the
-    # validation runs with the full CI once the PR is ready for review.
-    if is_draft_only_run(Info()):
-        print("Draft PR ran only the fast test - the bug-fix validation is deferred")
-        return True
-
     _title, _body, labels, _is_draft = GH.get_pr_title_body_labels()
     if not labels:
         labels = Info().pr_labels
@@ -222,18 +211,11 @@ def check():
         print("Not a bug fix PR - skip")
         return True
 
-    if Labels.CI_SKIP_NEW_TESTS_CHECK in labels:
-        print(
-            f"Label `{Labels.CI_SKIP_NEW_TESTS_CHECK}` is set - new tests are not required"
-        )
-        return True
-
     changed_files = Info().get_changed_files()
     has_unit = has_new_unit_tests(changed_files)
     has_ft = has_new_functional_tests(changed_files)
     has_it = has_new_integration_tests(changed_files)
     has_docker = has_new_integration_test_docker_images(changed_files)
-    has_docker_server = bool(changed_docker_tests(changed_files))
 
     # Branching by what kinds of new tests the PR adds. The structure
     # below is deliberately mutually exclusive on the FT/IT-vs-rest axis
@@ -294,26 +276,9 @@ def check():
         )
         return True
 
-    # Docker server/keeper image test: the `Docker server image` job validates it itself, it fails when the test passes on
-    # the `head` images built from master. It reads the labels the workflow started with.
-    if has_docker_server:
-        if not any(lb in Info().pr_labels for lb in _BUGFIX_LABELS):
-            print(
-                "The PR became a bug fix after the workflow started, so the Docker image tests were not run on the "
-                "`head` images built from master; re-run the workflow"
-            )
-            return False
-        print(
-            "Docker image test changed (no new functional/integration/unit tests) - pass"
-        )
-        return True
-
-    # No new tests at all. Not every bug fix can be covered by a test (for
-    # example, races, resource exhaustion, or environment-specific failures),
-    # so this is not a reason to fail. Validation is only enforced for the
-    # tests a PR does add.
-    print("No new tests have been added - bugfix validation is not applicable, pass")
-    return True
+    # No new tests at all.
+    print("No new tests have been added")
+    return False
 
 
 if __name__ == "__main__":

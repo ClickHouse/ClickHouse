@@ -7,15 +7,19 @@
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
-#include <Common/ColumnsHashing/Hash128ManyRows.h>
 #include <Common/HashTable/ClearableHashSet.h>
+#include <Common/SipHash.h>
 #include <Common/assert_cast.h>
-
-#include <optional>
 
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+}
+
 
 /// Find different elements in an array.
 class FunctionArrayDistinct final : public IFunction
@@ -28,22 +32,32 @@ public:
         return std::make_shared<FunctionArrayDistinct>();
     }
 
-    [[nodiscard]] String getName() const override
+    String getName() const override
     {
         return name;
     }
 
-    [[nodiscard]] bool isVariadic() const override { return false; }
+    bool isVariadic() const override { return false; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    size_t getNumberOfArguments() const override { return 1; }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
-    [[nodiscard]] String getSignatureString() const override { return "(Array(T)) -> Array(removeNullable(T))"; }
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    {
+        const DataTypeArray * array_type = checkAndGetDataType<DataTypeArray>(arguments[0].get());
+        if (!array_type)
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Argument for function {} must be array but it has type {}.",
+                getName(), arguments[0]->getName());
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
+        auto nested_type = removeNullable(array_type->getNestedType());
+
+        return std::make_shared<DataTypeArray>(nested_type);
+    }
+
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
 
 private:
     /// Initially allocate a piece of memory for 512 elements. NOTE: This is just a guess.
@@ -52,7 +66,7 @@ private:
     template <typename T>
     static bool executeNumber(
         const IColumn & src_data,
-        ColumnArray::OffsetsView src_offsets,
+        const ColumnArray::Offsets & src_offsets,
         IColumn & res_data_col,
         ColumnArray::Offsets & res_offsets,
         const ColumnNullable * nullable_col);
@@ -62,20 +76,20 @@ private:
     NO_INLINE static void executeNumberImpl(
         const T * values,
         const UInt8 * null_map,
-        ColumnArray::OffsetsView src_offsets,
+        const ColumnArray::Offsets & src_offsets,
         PaddedPODArray<T> & res_data,
         ColumnArray::Offsets & res_offsets);
 
     static bool executeString(
         const IColumn & src_data,
-        ColumnArray::OffsetsView src_offsets,
+        const ColumnArray::Offsets & src_offsets,
         IColumn & res_data_col,
         ColumnArray::Offsets & res_offsets,
         const ColumnNullable * nullable_col);
 
     static void executeHashed(
         const IColumn & src_data,
-        ColumnArray::OffsetsView src_offsets,
+        const ColumnArray::Offsets & src_offsets,
         IColumn & res_data_col,
         ColumnArray::Offsets & res_offsets,
         const ColumnNullable * nullable_col);
@@ -93,7 +107,7 @@ ColumnPtr FunctionArrayDistinct::executeImpl(const ColumnsWithTypeAndName & argu
     ColumnArray & res = assert_cast<ColumnArray &>(*res_ptr);
 
     const IColumn & src_data = array.getData();
-    ColumnArray::OffsetsView offsets = array.getOffsets();
+    const ColumnArray::Offsets & offsets = array.getOffsets();
 
     IColumn & res_data = res.getData();
     ColumnArray::Offsets & res_offsets = res.getOffsets();
@@ -134,7 +148,7 @@ ColumnPtr FunctionArrayDistinct::executeImpl(const ColumnsWithTypeAndName & argu
 template <typename T>
 bool FunctionArrayDistinct::executeNumber(
     const IColumn & src_data,
-    ColumnArray::OffsetsView src_offsets,
+    const ColumnArray::Offsets & src_offsets,
     IColumn & res_data_col,
     ColumnArray::Offsets & res_offsets,
     const ColumnNullable * nullable_col)
@@ -151,8 +165,8 @@ bool FunctionArrayDistinct::executeNumber(
     const T * values = src_data_concrete->getData().data();
     PaddedPODArray<T> & res_data = typeid_cast<ColVecType &>(res_data_col).getData();
 
-    if (std::optional<NullMapView> null_map = nullable_col ? nullable_col->tryGetNullMapData() : std::nullopt)
-        executeNumberImpl<T, true>(values, null_map->data(), src_offsets, res_data, res_offsets);
+    if (nullable_col)
+        executeNumberImpl<T, true>(values, nullable_col->getNullMapData().data(), src_offsets, res_data, res_offsets);
     else
         executeNumberImpl<T, false>(values, nullptr, src_offsets, res_data, res_offsets);
     return true;
@@ -162,7 +176,7 @@ template <typename T, bool has_null_map>
 void FunctionArrayDistinct::executeNumberImpl(
     const T * values,
     const UInt8 * null_map,
-    ColumnArray::OffsetsView src_offsets,
+    const ColumnArray::Offsets & src_offsets,
     PaddedPODArray<T> & res_data,
     ColumnArray::Offsets & res_offsets)
 {
@@ -197,7 +211,7 @@ void FunctionArrayDistinct::executeNumberImpl(
 
 bool FunctionArrayDistinct::executeString(
     const IColumn & src_data,
-    ColumnArray::OffsetsView src_offsets,
+    const ColumnArray::Offsets & src_offsets,
     IColumn & res_data_col,
     ColumnArray::Offsets & res_offsets,
     const ColumnNullable * nullable_col)
@@ -212,7 +226,10 @@ bool FunctionArrayDistinct::executeString(
     using Set = ClearableHashSetWithStackMemory<std::string_view, StringViewHash,
         INITIAL_SIZE_DEGREE>;
 
-    std::optional<NullMapView> src_null_map = nullable_col ? nullable_col->tryGetNullMapData() : std::nullopt;
+    const PaddedPODArray<UInt8> * src_null_map = nullptr;
+
+    if (nullable_col)
+        src_null_map = &nullable_col->getNullMapData();
 
     Set set;
 
@@ -225,7 +242,7 @@ bool FunctionArrayDistinct::executeString(
 
         for (ColumnArray::Offset j = prev_src_offset; j < curr_src_offset; ++j)
         {
-            if (src_null_map && (*src_null_map)[j])
+            if (nullable_col && (*src_null_map)[j])
                 continue;
 
             std::string_view str_ref = src_data_concrete->getDataAt(j);
@@ -244,7 +261,7 @@ bool FunctionArrayDistinct::executeString(
 
 void FunctionArrayDistinct::executeHashed(
     const IColumn & src_data,
-    ColumnArray::OffsetsView src_offsets,
+    const ColumnArray::Offsets & src_offsets,
     IColumn & res_data_col,
     ColumnArray::Offsets & res_offsets,
     const ColumnNullable * nullable_col)
@@ -252,10 +269,12 @@ void FunctionArrayDistinct::executeHashed(
     using Set = ClearableHashSetWithStackMemory<UInt128, UInt128TrivialHash,
         INITIAL_SIZE_DEGREE>;
 
-    std::optional<NullMapView> src_null_map = nullable_col ? nullable_col->tryGetNullMapData() : std::nullopt;
+    const PaddedPODArray<UInt8> * src_null_map = nullptr;
+
+    if (nullable_col)
+        src_null_map = &nullable_col->getNullMapData();
 
     Set set;
-    ColumnsHashing::Hash128InOrder hashes({&src_data}, src_data.size(), src_null_map ? src_null_map->data() : nullptr);
 
     ColumnArray::Offset prev_src_offset = 0;
     ColumnArray::Offset res_offset = 0;
@@ -266,10 +285,12 @@ void FunctionArrayDistinct::executeHashed(
 
         for (ColumnArray::Offset j = prev_src_offset; j < curr_src_offset; ++j)
         {
-            if (src_null_map && (*src_null_map)[j])
+            if (nullable_col && (*src_null_map)[j])
                 continue;
 
-            const auto hash = hashes.get(j);
+            SipHash hash_function;
+            src_data.updateHashWithValue(j, hash_function);
+            const auto hash = hash_function.get128();
 
             if (set.insert(hash).second)
                 res_data_col.insertFrom(src_data, j);

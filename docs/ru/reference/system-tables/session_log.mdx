@@ -76,8 +76,6 @@ ALTER TABLE system.session_log_1
 * `certificate_issuer` ([LowCardinality(String)](/ru/reference/data-types/lowcardinality)) — Издатель TLS-сертификата клиента. Пусто, если сертификат не был представлен.
 * `certificate_not_before` ([Nullable(DateTime64(0, &#39;UTC&#39;))](/ru/reference/data-types/nullable)) — Время, начиная с которого TLS-сертификат клиента действителен. NULL, если сертификат не был представлен.
 * `certificate_not_after` ([Nullable(DateTime64(0, &#39;UTC&#39;))](/ru/reference/data-types/nullable)) — Время, после которого TLS-сертификат клиента становится недействительным. NULL, если сертификат не был представлен.
-* `tls_sni` ([LowCardinality(String)](/ru/reference/data-types/lowcardinality)) — Имя сервера, запрошенное клиентом в расширении Server Name Indication (SNI) при TLS-рукопожатии. Показывает, какое имя хоста клиент использовал для обращения к серверу. Пусто, если соединение не было защищённым или клиент не передал SNI.
-* `http_host` ([LowCardinality(String)](/ru/reference/data-types/lowcardinality)) — HTTP-заголовок `Host` HTTP-запроса, через который был выполнен вход. Показывает, какое имя хоста (и, возможно, порт) клиент использовал для обращения к серверу. Пусто, если вход был выполнен не через HTTP.
 
 ## Пример {#example}
 

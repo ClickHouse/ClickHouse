@@ -102,10 +102,6 @@ void registerAggregateFunctionAvg(AggregateFunctionFactory & factory)
 {
     FunctionDocumentation::Description description_avg = R"(
 Calculates the arithmetic mean.
-
-For integer arguments, the sum is accumulated in an integer of the same signedness (`Int64` for `Int8`..`Int64`, `UInt64` for `UInt8`..`UInt64`, the argument type for wider integers) and can overflow, which produces a wrong result, for example for `Int64` values close to the limits of the type.
-To avoid it, cast the argument to a wider type: with `avg(toInt128(x))` the sum is accumulated exactly as long as it fits into `Int128`, with `avg(toFloat64(x))` it is accumulated approximately.
-In both cases the result is a `Float64`, so the mean itself is approximate for values beyond 2^53, e.g. `avg(toInt128(9007199254740993))` returns `9007199254740992`.
     )";
     FunctionDocumentation::Syntax syntax_avg = R"(
 avg(x)
@@ -160,6 +156,6 @@ SELECT avg(duration) AS avg_duration, toTypeName(avg_duration) FROM requests;
     FunctionDocumentation::Category category_avg = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation_avg = {description_avg, syntax_avg, arguments_avg, parameters_avg, returned_value_avg, examples_avg, introduced_in_avg, category_avg};
 
-    factory.registerFunction("avg", {createAggregateFunctionAvg, documentation_avg, {.variant_arguments_conversion = VariantArgumentsConversion::All}}, AggregateFunctionFactory::Case::Insensitive);
+    factory.registerFunction("avg", {createAggregateFunctionAvg, documentation_avg}, AggregateFunctionFactory::Case::Insensitive);
 }
 }

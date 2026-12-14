@@ -16,7 +16,7 @@ namespace
 
 Block getHeader()
 {
-    return Block{{ColumnUInt64::create(), DB::make_intrusive<DataTypeUInt64>(), "x"}};
+    return Block{{ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "x"}};
 }
 
 Chunk getChunk(const std::vector<UInt64> & values)
@@ -106,6 +106,7 @@ size_t countMergedRows(Pipe pipe, const SortDescription & sort_description, Sort
         /*limit=*/ 0,
         /*always_read_till_end=*/ false,
         /*out_row_sources_buf=*/ nullptr,
+        /*filter_column_name=*/ std::nullopt,
         /*use_average_block_sizes=*/ false);
 
     pipe.addTransform(std::move(transform));
