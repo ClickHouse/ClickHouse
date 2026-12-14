@@ -4935,8 +4935,12 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
         column_lookup.allow_ambiguous_join_tree_identifier = true;
         for (auto * column_scope = &scope; column_scope; column_scope = column_scope->parent_scope)
         {
+            /** A column that is ambiguous between joined tables does not take precedence: an alias of the same name
+              * takes over in the scope that defines it, as `v` in `WITH x AS v ... FROM t CROSS JOIN u` with `v` in both,
+              * and in any other scope the identifier is not resolved at all.
+              */
             auto column = identifier_resolver.tryResolveIdentifierFromJoinTree(column_lookup, *column_scope);
-            if (column.resolved_identifier || column.ambiguous_in_join_tree)
+            if (column.resolved_identifier)
                 return true;
             if (column_scope == defining_scope)
                 break;
@@ -5096,14 +5100,55 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
             const auto * join_tree_query = join_tree ? join_tree->as<QueryNode>() : nullptr;
             if (join_tree_query && !join_tree_query->getProjection().getNodes().empty())
             {
+                /// The names of the aliases defined in the subquery in `FROM`, as the lambda `g` in `SELECT (y -> untuple(y)) AS g, ...`.
+                std::unordered_set<std::string> join_tree_aliases;
+                auto collect_join_tree_aliases = [&](this auto && collect, const QueryTreeNodePtr & join_tree_node, size_t alias_depth) -> void
+                {
+                    if (!join_tree_node || alias_depth > max_depth)
+                        return;
+                    if (join_tree_node->hasAlias())
+                        join_tree_aliases.insert(join_tree_node->getAlias());
+                    for (const auto & child : join_tree_node->getChildren())
+                        collect(child, alias_depth + 1);
+                };
+                collect_join_tree_aliases(join_tree, 0);
+
+                /** Whether the projection item may produce a list of columns, so that its alias is not the name of a column,
+                  * as `x` in `untuple((1, 2)) AS x`, which produces `x.1` and `x.2`. It is so for `untuple` anywhere in it,
+                  * as in `if(1, untuple(t), ...)`, and for a call that is not a known function, as of a lambda `f((1, 2))`
+                  * with `WITH (y -> untuple(y)) AS f` (also if it is named as a known function) or of a user-defined function, which may expand to `untuple`.
+                  */
+                auto may_produce_list = [&](this auto && produces, const QueryTreeNodePtr & projection_part, size_t part_depth) -> bool
+                {
+                    if (!projection_part)
+                        return false;
+                    if (part_depth > max_depth || projection_part->as<MatcherNode>())
+                        return true;
+                    if (projection_part->as<QueryNode>() || projection_part->as<UnionNode>())
+                        return false;
+                    if (const auto * part_function = projection_part->as<FunctionNode>())
+                    {
+                        const auto & part_function_name = part_function->getFunctionName();
+                        if (part_function_name == "untuple"
+                            || try_get_called_lambda(*part_function)
+                            || join_tree_aliases.contains(part_function_name)
+                            || (!FunctionFactory::instance().hasNameOrAlias(part_function_name)
+                                && !AggregateFunctionFactory::instance().isAggregateFunctionName(part_function_name)))
+                            return true;
+                    }
+                    for (const auto & child : projection_part->getChildren())
+                    {
+                        if (produces(child, part_depth + 1))
+                            return true;
+                    }
+                    return false;
+                };
+
                 bool join_tree_has_column = false;
                 for (const auto & projection_node : join_tree_query->getProjection().getNodes())
                 {
-                    /** The columns of a matcher are not known, and neither are the columns of `untuple`: its alias
-                      * is not the name of a column, as `x` in `untuple((1, 2)) AS x`, which produces `x.1` and `x.2`.
-                      */
-                    const auto * projection_function = projection_node->as<FunctionNode>();
-                    if (projection_node->as<MatcherNode>() || (projection_function && projection_function->getFunctionName() == "untuple"))
+                    /// The columns of a matcher are not known, and neither are the columns of an item producing a list.
+                    if (may_produce_list(projection_node, 0))
                     {
                         join_tree_has_column = false;
                         break;
