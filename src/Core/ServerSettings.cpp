@@ -2404,7 +2404,7 @@ DECLARE_SETTINGS_TRAITS_WITH_PATH(ServerSettingsTraits, LIST_OF_SERVER_SETTINGS_
 struct ServerSettingsImpl : public BaseSettings<ServerSettingsTraits>
 {
     void loadSettingsFromConfig(const Poco::Util::AbstractConfiguration & config);
-    void set(std::string_view name, const Field & value) override;
+    void set(std::string_view name, const Field & value);
 };
 
 void ServerSettingsImpl::set(std::string_view name, const Field & value)
