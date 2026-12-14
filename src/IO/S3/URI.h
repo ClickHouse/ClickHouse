@@ -48,7 +48,8 @@ struct URI
         bool allow_archive_path_syntax = false,
         bool keep_presigned_query_parameters = true,
         S3UriStyle uri_style = S3UriStyle::AUTO,
-        bool validate_bucket_name = true);
+        bool validate_bucket_name = true,
+        bool enable_url_encoding = true);
     void addRegionToURI(std::string_view region);
 
     /// Allowed by an <s3_bucket> entry for the endpoint and bucket, or by a <host>/<host_regexp> entry for the host.

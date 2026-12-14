@@ -23,10 +23,12 @@ namespace DB
 
 struct URIConverter
 {
-    static void modifyURI(Poco::URI & uri, NameToNameMap mapper)
+    static void modifyURI(Poco::URI & uri, NameToNameMap mapper, bool enable_url_encoding = true)
     {
         Macros macros({{"bucket", uri.getHost()}});
-        uri = macros.expand(mapper[uri.getScheme()]).empty() ? uri : parseURI(macros.expand(mapper[uri.getScheme()]) + uri.getPathAndQuery());
+        uri = macros.expand(mapper[uri.getScheme()]).empty()
+            ? uri
+            : parseURI(macros.expand(mapper[uri.getScheme()]) + uri.getPathAndQuery(), enable_url_encoding);
     }
 };
 
@@ -96,7 +98,12 @@ String maskedQuotedString(String value)
 }
 
 URI::URI(
-    std::string_view uri_, bool allow_archive_path_syntax, bool keep_presigned_query_parameters, S3UriStyle uri_style, bool validate_bucket_name)
+    std::string_view uri_,
+    bool allow_archive_path_syntax,
+    bool keep_presigned_query_parameters,
+    S3UriStyle uri_style,
+    bool validate_bucket_name,
+    bool enable_url_encoding)
 {
     /// Case when AWS Private Link Interface is being used
     /// E.g. (bucket.vpce-07a1cd78f1bd55c5f-j3a3vg6w.s3.us-east-1.vpce.amazonaws.com/bucket-name/key)
@@ -108,9 +115,9 @@ URI::URI(
     else
         uri_str = uri_;
 
-    uri = parseURI(String(uri_str));
+    uri = parseURI(String(uri_str), enable_url_encoding);
     /// Keep a copy of how Poco parsed the original string before any mapping
-    Poco::URI original_uri{String(uri_str)};
+    Poco::URI original_uri(String(uri_str), enable_url_encoding);
     bool looks_like_presigned = false;
     for (const auto & [qk, qv] : getURIQueryParameters(original_uri))
     {
@@ -129,7 +136,7 @@ URI::URI(
 
     const NameToNameMap mapper = getSchemeMapper();
     if (!mapper.empty())
-        URIConverter::modifyURI(uri, mapper);
+        URIConverter::modifyURI(uri, mapper, enable_url_encoding);
 
     storage_name = "S3";
 

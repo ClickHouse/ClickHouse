@@ -8,6 +8,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <Common/Exception.h>
+#include <Common/maskSensitiveQueryParameters.h>
 
 #include <roaring/roaring64map.hh>
 
@@ -91,7 +92,7 @@ void checkIcebergDeletionVectorBlob(
     Int64 content_size_in_bytes,
     const IcebergPathFromMetadata & data_file,
     const IcebergPathFromMetadata & puffin_file,
-    const IcebergPathResolver & path_resolver)
+    const StorageIdentityFunction & storage_identity)
 {
     auto it = descriptors.blobs.find({content_offset, content_size_in_bytes});
     if (it == descriptors.blobs.end() || it->second.type != PUFFIN_DELETION_VECTOR_BLOB_TYPE)
@@ -99,10 +100,10 @@ void checkIcebergDeletionVectorBlob(
             ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
             "Iceberg deletion vector of data file '{}' points at offset {} and size {} of Puffin file '{}', "
             "which is not a deletion vector blob in its footer",
-            data_file.serialize(),
+            data_file,
             content_offset,
             content_size_in_bytes,
-            puffin_file.serialize());
+            puffin_file);
 
     const String & referenced_data_file = it->second.referenced_data_file;
     if (referenced_data_file == data_file.serialize())
@@ -111,19 +112,18 @@ void checkIcebergDeletionVectorBlob(
     /// The footer may spell the path of the data file differently, like `file:/x` for `file:///x`, as the manifest entry
     /// of the vector may in its `referenced_data_file`: paths that resolve to one file of the storage name the same
     /// data file, see `IcebergPathResolver::matchPositionDeleteBounds`.
-    const auto data_file_identity = path_resolver.tryStorageIdentity(data_file);
-    if (data_file_identity
-        && path_resolver.tryStorageIdentity(IcebergPathFromMetadata::deserialize(referenced_data_file)) == data_file_identity)
+    const auto data_file_identity = storage_identity(data_file);
+    if (data_file_identity && storage_identity(IcebergPathFromMetadata::deserialize(referenced_data_file)) == data_file_identity)
         return;
 
     throw Exception(
         ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
         "Iceberg deletion vector of data file '{}' points at the blob at offset {} of Puffin file '{}', "
         "whose `referenced-data-file` is '{}'",
-        data_file.serialize(),
+        data_file,
         content_offset,
-        puffin_file.serialize(),
-        referenced_data_file);
+        puffin_file,
+        maskCredentialsInURI(referenced_data_file));
 }
 
 }

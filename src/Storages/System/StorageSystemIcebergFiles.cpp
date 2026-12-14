@@ -156,7 +156,7 @@ protected:
             try
             {
                 auto files = cur.iceberg_metadata->getFilesForManifest(
-                    cur.data_snapshot, cur.table_state, cur.next_manifest_index, context_copy);
+                    cur.data_snapshot, cur.table_state, cur.next_manifest_index, context_copy, verified_directories);
 
                 for (auto & file : files)
                 {
@@ -370,6 +370,7 @@ private:
         bool broken = false;
     };
     std::optional<TableCursor> current_table_cursor;
+    VerifiedLocalDirectories verified_directories;
 #endif
 };
 
@@ -456,7 +457,7 @@ StorageSystemIcebergFiles::StorageSystemIcebergFiles(const StorageID & table_id_
         {"table", make_intrusive<DataTypeString>(), "Table name."},
         {"snapshot_id", make_intrusive<DataTypeInt64>(), "Snapshot ID at which the file was added."},
         {"content", content_enum, "File content kind."},
-        {"file_path", make_intrusive<DataTypeString>(), "Resolved storage path of the file."},
+        {"file_path", make_intrusive<DataTypeString>(), "Path of the file as written in the manifest, which may be an absolute URI outside the table location."},
         {"file_format", make_intrusive<DataTypeString>(), "File format, e.g. 'PARQUET'."},
         {"record_count", make_intrusive<DataTypeInt64>(), "Number of records in the file."},
         {"file_size_in_bytes", make_intrusive<DataTypeInt64>(), "Size of the file in bytes."},

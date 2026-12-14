@@ -255,6 +255,7 @@ AlterDropPartitionExecutor::AlterDropPartitionExecutor(
     ObjectStoragePtr object_storage_,
     const PersistentTableComponents & components_,
     const DataLakeStorageSettings & data_lake_settings_,
+    std::shared_ptr<ExternalStorageCache> external_storages_,
     String write_format_,
     LoggerPtr log_,
     std::shared_ptr<DataLake::ICatalog> catalog_,
@@ -265,6 +266,7 @@ AlterDropPartitionExecutor::AlterDropPartitionExecutor(
     , object_storage(std::move(object_storage_))
     , components(components_)
     , data_lake_settings(data_lake_settings_)
+    , external_storages(std::move(external_storages_))
     , write_format(std::move(write_format_))
     , log(std::move(log_))
     , catalog(std::move(catalog_))
@@ -430,14 +432,15 @@ AlterDropPartitionExecutor::discoverTargetFilePaths(const SnapshotState & state,
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Manifest file entry is not parsed");
 
             if (matches(entry))
-                targets.emplace(components.path_resolver.resolve(parsed->file_path_key));
+                targets.emplace(parsed->file_path_key.serialize());
         }
     };
 
     for (const auto & manifest_key : state.snapshot->manifest_list_entries)
     {
         auto handle = getManifestFileEntriesHandle(
-            object_storage, components, context, log, manifest_key, state.schema_id, state.snapshot->format_version);
+            object_storage, components, context, log, manifest_key, state.schema_id, state.snapshot->format_version,
+            *external_storages);
 
         collect(handle.getFilesWithoutDeleted(FileContentType::DATA));
         collect(handle.getFilesWithoutDeleted(FileContentType::POSITION_DELETE));
@@ -503,8 +506,8 @@ AlterDropPartitionExecutor::buildDropPlan(const SnapshotState & state, const Tar
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Manifest file entry is not parsed");
 
             const auto & parsed_entry = *entry->parsed_entry;
-            const String storage_path = components.path_resolver.resolve(parsed_entry.file_path_key);
-            if (!targets.contains(storage_path))
+            const String & file_path = parsed_entry.file_path_key.serialize();
+            if (!targets.contains(file_path))
             {
                 ++entries_to_keep;
                 continue;
@@ -513,7 +516,7 @@ AlterDropPartitionExecutor::buildDropPlan(const SnapshotState & state, const Tar
             assert_on_ambigious_partition_key(canonicalPartitionKey(entry->normalized_partition_key_value, state.truncate_widths));
 
             ++entries_to_remove;
-            unprocessed_target_file_paths.erase(storage_path);
+            unprocessed_target_file_paths.erase(file_path);
             switch (parsed_entry.content_type)
             {
                 case FileContentType::DATA:
@@ -536,7 +539,8 @@ AlterDropPartitionExecutor::buildDropPlan(const SnapshotState & state, const Tar
     for (const auto & manifest_key : state.snapshot->manifest_list_entries)
     {
         auto handle = getManifestFileEntriesHandle(
-            object_storage, components, context, log, manifest_key, state.schema_id, state.snapshot->format_version);
+            object_storage, components, context, log, manifest_key, state.schema_id, state.snapshot->format_version,
+            *external_storages);
 
         size_t entries_to_keep = 0;
         size_t entries_to_remove = 0;
@@ -602,6 +606,7 @@ AlterDropPartitionExecutor::ManifestListWriteResult AlterDropPartitionExecutor::
             state.metadata_object,
             components,
             object_storage,
+            external_storages,
             context,
             /// Only used for fresh statistics; the rewrite carries the statistics over as they are.
             std::make_shared<const Block>(),
@@ -710,7 +715,7 @@ AlterDropPartitionExecutor::ManifestListWriteResult AlterDropPartitionExecutor::
     for (const auto & manifest : rewritten.manifests)
         snapshot.addManifest(manifest);
     snapshot.carryOverParentManifests(std::move(carry_forward_manifest_paths));
-    snapshot.writeManifestListToObjectStorage(object_storage, components.path_resolver, context);
+    snapshot.writeManifestListToObjectStorage(object_storage, *external_storages, components.path_resolver, context);
 
     return ManifestListWriteResult{.metadata_info = metadata_info, .new_snapshot = new_snapshot};
 }
@@ -797,7 +802,7 @@ bool AlterDropPartitionExecutor::tryCommit(SnapshotState & state, const DropPlan
     if (write_statistics)
         if (auto statistics_file_path = writeIcebergTableStatisticsNdv(
                 /*column_sketches=*/ nullptr, /*union_with_parent=*/ true, state.metadata_object, new_snapshot, filename_generator,
-                components.path_resolver, object_storage, context))
+                components.path_resolver, object_storage, *external_storages, context))
             files_for_cleanup.push_back(*statistics_file_path);
 
     try

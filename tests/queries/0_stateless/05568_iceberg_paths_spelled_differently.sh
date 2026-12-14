@@ -65,16 +65,14 @@ for s in m['snapshots']:
 "
 local_query "SELECT x FROM icebergLocal('b/warehouse/db/t') ORDER BY x"
 
+# Another storage is read where the path names it, so the read fails on the missing bucket.
 echo "a path in another storage"
 edit_metadata d "
 m['location'] = 'file:///src/warehouse/db/t'
 for s in m['snapshots']:
     s['manifest-list'] = 's3://bucket/x/' + s['manifest-list'].rsplit('/', 1)[1]
 "
-error=$(local_query "SELECT x FROM icebergLocal('d/warehouse/db/t')" 2>&1)
-echo "${error}" | grep -oE '^Code: [0-9]+' | head -1
-# The message names the path, the table location and the table path.
-echo "${error}" | grep -q "s3://bucket/x/snap-.*file:///src/warehouse/db/t.*d/warehouse/db/t" && echo "message ok"
+local_query "SELECT x FROM icebergLocal('d/warehouse/db/t')" 2>&1 | grep -qE '^Code: [0-9]+' && echo "error"
 
 # $1: table directory. Prints whether the manifest bounds of `file_path` of the only position delete file are equal,
 # then rewrites the file so that it names data files as `hdfs://namenode:8020/...`.

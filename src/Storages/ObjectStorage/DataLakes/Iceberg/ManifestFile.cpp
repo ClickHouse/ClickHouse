@@ -189,7 +189,7 @@ std::span<const ProcessedManifestFileEntryPtr> defineDeletesSpan(
 }
 
 PositionDeletesByDataFile groupPositionDeletesByDataFile(
-    const std::vector<ProcessedManifestFileEntryPtr> & position_deletes, const IcebergPathResolver & path_resolver)
+    const std::vector<ProcessedManifestFileEntryPtr> & position_deletes, const StorageIdentityFunction & storage_identity)
 {
     PositionDeletesByDataFile result;
     for (const auto & position_delete : position_deletes)
@@ -197,7 +197,7 @@ PositionDeletesByDataFile groupPositionDeletesByDataFile(
         const auto & lower = position_delete->parsed_entry->lower_reference_data_file_path;
         std::optional<String> data_file_identity;
         if (lower.has_value() && lower == position_delete->parsed_entry->upper_reference_data_file_path)
-            data_file_identity = path_resolver.tryStorageIdentity(*lower);
+            data_file_identity = storage_identity(*lower);
         if (data_file_identity)
             result.single_data_file[*data_file_identity].push_back(position_delete);
         else

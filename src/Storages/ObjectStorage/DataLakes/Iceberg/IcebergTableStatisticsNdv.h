@@ -26,6 +26,7 @@ namespace DB
 {
 
 class FileNamesGenerator;
+struct ExternalStorageCache;
 
 /// Theta sketches of the distinct values of the written columns, published per snapshot as the
 /// `apache-datasketches-theta-v1` blobs of an Iceberg Puffin statistics file.
@@ -67,6 +68,7 @@ std::optional<String> writeIcebergTableStatisticsNdv(
     FileNamesGenerator & generator,
     const Iceberg::IcebergPathResolver & resolver,
     const ObjectStoragePtr & object_storage,
+    ExternalStorageCache & external_storages,
     const ContextPtr & context);
 
 /// The same for a commit of several writers with the sketches `column_sketches` each, unioned.
@@ -79,6 +81,7 @@ std::optional<String> writeIcebergTableStatisticsNdv(
     FileNamesGenerator & generator,
     const Iceberg::IcebergPathResolver & resolver,
     const ObjectStoragePtr & object_storage,
+    ExternalStorageCache & external_storages,
     const ContextPtr & context);
 
 }

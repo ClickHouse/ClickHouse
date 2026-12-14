@@ -19,6 +19,7 @@
 namespace DB
 {
 class IObjectStorage;
+struct ExternalStorageCache;
 using ObjectStoragePtr = std::shared_ptr<IObjectStorage>;
 }
 
@@ -60,6 +61,7 @@ RewrittenDeleteManifest rewriteDeleteManifest(
     FileNamesGenerator & filename_generator,
     const IcebergPathResolver & path_resolver,
     ObjectStoragePtr object_storage,
+    ExternalStorageCache & external_storages,
     ContextPtr context);
 
 }
