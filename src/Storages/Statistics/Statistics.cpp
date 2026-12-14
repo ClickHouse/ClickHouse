@@ -344,12 +344,20 @@ void ColumnStatistics::merge(const ColumnStatisticsPtr & other)
             stat_it.second->merge(it->second);
         }
     }
-    for (const auto & stat_it : other->stats)
+    for (const auto & [type, other_single_stats] : other->stats)
     {
-        if (!stats.contains(stat_it.first))
-        {
-            stats.insert(stat_it);
-        }
+        if (stats.contains(type))
+            continue;
+
+        /// Adopt a copy, not the object of `other`: `other` may be shared, e.g. the statistics of a part in the statistics
+        /// cache, and the following merges into this object would modify it.
+        auto single_stats = MergeTreeStatisticsFactory::instance().tryCreateSingle(type, other->getDataType());
+        if (!single_stats)
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR, "Cannot create statistics of type '{}' for data type {}", type, other->getDataType()->getName());
+        single_stats->copyStructureFrom(*other_single_stats);
+        single_stats->merge(other_single_stats);
+        stats.emplace(type, std::move(single_stats));
     }
 }
 
