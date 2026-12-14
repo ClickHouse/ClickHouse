@@ -794,6 +794,12 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
                 "TTL values will be calculated forcefully during merge because a TTL expression reads a `Nested` column the merge may reconcile with the shared offsets");
             ctx->need_remove_expired_values = true;
             ctx->force_ttl = true;
+
+            /// The bounds aggregated from the source parts above are stale as well. `TTLTransform`
+            /// trusts them for shortcuts that skip the evaluation of the rows (a whole part dropped
+            /// by an expired rows TTL, a whole column reset by an expired column TTL), so they are
+            /// discarded here and calculated from the rows the merged part stores.
+            global_ctx->new_data_part->ttl_infos.resetBounds();
         }
     }
 
@@ -1208,6 +1214,8 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         global_ctx->future_part->merge_type == MergeType::TTLDrop
         && global_ctx->metadata_snapshot->hasOnlyRowsTTL()
         && ctx->need_remove_expired_values
+        /// The bounds of the source parts do not describe the reconciled values.
+        && !ttl_reads_reconciled_column
         && std::ranges::all_of(global_ctx->future_part->parts, [&](const auto & part) { return isRowsTTLExpired(*part, global_ctx->time_of_merge); });
 
     /// The short-circuit below commits a 0-row part without ever running a pipeline, so nothing

@@ -1,0 +1,8 @@
+stored value kept
+1	1
+2	1
+1	['','']
+2	['x']
+rows kept by TTL
+1	['','']
+2	['','']
