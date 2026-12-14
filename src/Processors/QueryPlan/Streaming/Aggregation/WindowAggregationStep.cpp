@@ -2,7 +2,7 @@
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/Streaming/Aggregation/Panes/AggregatePanesTransform.h>
 #include <Processors/Streaming/Aggregation/Panes/AssignPanesTransform.h>
-#include <Processors/Streaming/Aggregation/TumbleWindowsTransform.h>
+#include <Processors/Streaming/Aggregation/TumbleAggregationTransform.h>
 #include <Processors/Streaming/scatterByKeys.h>
 
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -34,7 +34,7 @@ ITransformingStep::Traits getTraits()
 
 SharedHeader makeOutputHeader(const Block & input_header, const StreamingAggregationParams & params, const String & time_attribute_column)
 {
-    return std::make_shared<const Block>(TumbleWindowsTransform::transformHeader(params, input_header.getByName(time_attribute_column).type));
+    return std::make_shared<const Block>(TumbleAggregationTransform::transformHeader(params, input_header.getByName(time_attribute_column).type));
 }
 
 void describeKeys(const Names & keys, IQueryPlanStep::FormatSettings & settings)
@@ -111,7 +111,7 @@ void WindowAggregationStep::transformPipeline(QueryPipelineBuilder & pipeline, c
 
     pipeline.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<TumbleWindowsTransform>(header, getOutputHeader(), params, grid);
+        return std::make_shared<TumbleAggregationTransform>(header, getOutputHeader(), params, grid);
     });
 }
 

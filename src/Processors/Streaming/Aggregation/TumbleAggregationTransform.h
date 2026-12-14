@@ -11,13 +11,13 @@
 namespace DB
 {
 
-class TumbleWindowsTransform final : public ISimpleTransform
+class TumbleAggregationTransform final : public ISimpleTransform
 {
     void transform(Chunk & chunk) override;
     [[nodiscard]] String getName() const override;
 
 public:
-    TumbleWindowsTransform(SharedHeader input_header_, SharedHeader output_header_, const StreamingAggregationParams & params_, const PaneGrid & grid_);
+    TumbleAggregationTransform(SharedHeader input_header_, SharedHeader output_header_, const StreamingAggregationParams & params_, const PaneGrid & grid_);
 
     static Block transformHeader(const StreamingAggregationParams & params, const DataTypePtr & time_attribute_type);
 

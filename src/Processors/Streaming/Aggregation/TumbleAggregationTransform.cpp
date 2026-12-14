@@ -1,4 +1,4 @@
-#include <Processors/Streaming/Aggregation/TumbleWindowsTransform.h>
+#include <Processors/Streaming/Aggregation/TumbleAggregationTransform.h>
 #include <Processors/Streaming/Aggregation/Panes/AssignPanesTransform.h>
 
 #include <Core/Streaming/StreamColumns.h>
@@ -30,7 +30,7 @@ void validateInputHeader(const Block & input_header)
                              && input_header.getByPosition(pane_start_position).name == PaneStartColumn::name;
     if (!has_pane_start)
         throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "The input of TumbleWindowsTransform must have the column {} at position {}: {}",
+            "The input of TumbleAggregationTransform must have the column {} at position {}: {}",
             PaneStartColumn::name,
             pane_start_position,
             input_header.dumpStructure());
@@ -65,7 +65,7 @@ Columns makeStreamColumns(const DataTypePtr & time_attribute_type, Int64 time_at
 
 }
 
-void TumbleWindowsTransform::transform(Chunk & chunk)
+void TumbleAggregationTransform::transform(Chunk & chunk)
 {
     const size_t rows = chunk.getNumRows();
     const Int64 window_start = getWindowStart(*chunk.getColumns()[pane_start_position]);
@@ -83,12 +83,12 @@ void TumbleWindowsTransform::transform(Chunk & chunk)
     chunk.setColumns(std::move(columns), rows);
 }
 
-String TumbleWindowsTransform::getName() const
+String TumbleAggregationTransform::getName() const
 {
-    return "TumbleWindowsTransform";
+    return "TumbleAggregationTransform";
 }
 
-TumbleWindowsTransform::TumbleWindowsTransform(SharedHeader input_header_, SharedHeader output_header_, const StreamingAggregationParams & params_, const PaneGrid & grid_)
+TumbleAggregationTransform::TumbleAggregationTransform(SharedHeader input_header_, SharedHeader output_header_, const StreamingAggregationParams & params_, const PaneGrid & grid_)
     : ISimpleTransform(input_header_, output_header_, /*skip_empty_chunks_=*/false)
     , params(params_)
     , grid(grid_)
@@ -99,7 +99,7 @@ TumbleWindowsTransform::TumbleWindowsTransform(SharedHeader input_header_, Share
     validateInputHeader(*input_header_);
 }
 
-Block TumbleWindowsTransform::transformHeader(const StreamingAggregationParams & params, const DataTypePtr & time_attribute_type)
+Block TumbleAggregationTransform::transformHeader(const StreamingAggregationParams & params, const DataTypePtr & time_attribute_type)
 {
     Block header;
 
