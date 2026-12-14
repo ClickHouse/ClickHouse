@@ -1,6 +1,12 @@
 #include <Processors/QueryPlan/Profiling/PlanStatisticsLayout.h>
 
 #include <Common/Exception.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Processors/QueryPlan/Profiling/Capture/PlanIndexStats.h>
+#include <Processors/QueryPlan/RuntimeFilterLookup.h>
+#include <base/EnumReflection.h>
+
+#include <fmt/format.h>
 
 #include <algorithm>
 #include <array>
@@ -16,51 +22,89 @@ namespace ErrorCodes
 namespace
 {
 
-namespace Kind = PlanStatisticsKind;
+namespace Target = PlanStatisticsTarget;
 
 constexpr std::array group_placements = {
-    GroupPlacement{MetricGroupKey::Cost, Kind::join, "Cost", {}},
-    GroupPlacement{MetricGroupKey::Selectivity, Kind::join, "Selectivity", {}},
-    GroupPlacement{MetricGroupKey::Output, Kind::join, "Output", {}},
+    GroupPlacement{MetricGroupKey::Cost, Target::join, "Cost", {}},
+    GroupPlacement{MetricGroupKey::Selectivity, Target::join, "Selectivity", {}},
+    GroupPlacement{MetricGroupKey::Output, Target::join, "Output", {}},
     /// The sides of a join, as they are when its inputs are not swapped: `Left` is probed and `Right`
     /// built. A swapped join has them the other way round (see `joinSidePlacement`).
-    GroupPlacement{MetricGroupKey::Left, Kind::join, "Probe", {}},
-    GroupPlacement{MetricGroupKey::Right, Kind::join, "Build", {}},
-    GroupPlacement{MetricGroupKey::HashTable, Kind::join, "HashTable", {}},
-    GroupPlacement{MetricGroupKey::Buffer, Kind::join, "Buffer", {}},
+    GroupPlacement{MetricGroupKey::Left, Target::join, "Probe", {}},
+    GroupPlacement{MetricGroupKey::Right, Target::join, "Build", {}},
+    GroupPlacement{MetricGroupKey::HashTable, Target::join, "HashTable", {}},
+    GroupPlacement{MetricGroupKey::Buffer, Target::join, "Buffer", {}},
     /// The total bytes the step spilled; a join also has the bytes of each side as fields of that side.
-    GroupPlacement{MetricGroupKey::Spill, Kind::common, "Spilled", {}},
-    /// At the step only when the stage they belong to did not run; otherwise they are moved into it.
-    GroupPlacement{MetricGroupKey::Build, Kind::join, "Build", {}},
-    GroupPlacement{MetricGroupKey::RuntimeFilter, Kind::runtime_filter, "", {}},
-    GroupPlacement{MetricGroupKey::Probe, Kind::join, "Probe", {}},
-    GroupPlacement{MetricGroupKey::FilterProbe, Kind::runtime_filter, "Probe", {}},
-    GroupPlacement{MetricGroupKey::Memory, Kind::aggregate, "MemoryBytes", MetricKey::Bytes},
-    GroupPlacement{MetricGroupKey::InputLeft, Kind::join, "Probe.InputColumns", MetricKey::Unnamed},
-    GroupPlacement{MetricGroupKey::InputRight, Kind::join, "Build.InputColumns", MetricKey::Unnamed},
+    GroupPlacement{MetricGroupKey::Spill, Target::common, "Spilled", {}},
+    /// What a join reported about a stage that did not run; otherwise it is reported with the stage.
+    GroupPlacement{MetricGroupKey::Build, Target::join, "Build", {}},
+    GroupPlacement{MetricGroupKey::RuntimeFilter, Target::runtime_filter, "", {}},
+    GroupPlacement{MetricGroupKey::Probe, Target::join, "Probe", {}},
+    GroupPlacement{MetricGroupKey::FilterProbe, Target::runtime_filter, "Probe", {}},
+    GroupPlacement{MetricGroupKey::Memory, Target::aggregation, "MemoryBytes", MetricKey::Bytes},
+    GroupPlacement{MetricGroupKey::InputLeft, Target::join, "Probe.InputColumns", MetricKey::Unnamed},
+    GroupPlacement{MetricGroupKey::InputRight, Target::join, "Build.InputColumns", MetricKey::Unnamed},
 
-    GroupPlacement{MetricGroupKey::IO, Kind::common, "IO", {}},
-    GroupPlacement{MetricGroupKey::Time, Kind::common, "Time", {}},
-    GroupPlacement{MetricGroupKey::Concurrency, Kind::common, "Concurrency", {}},
+    GroupPlacement{MetricGroupKey::IO, Target::common, "IO", {}},
+    GroupPlacement{MetricGroupKey::Time, Target::common, "Time", {}},
+    GroupPlacement{MetricGroupKey::Concurrency, Target::common, "Concurrency", {}},
 };
 
+/// The values of `StageName`, coded by their position: a value is only ever added at the end.
 constexpr std::array stage_placements = {
-    StagePlacement{"", Kind::common, "Main"},
-
-    StagePlacement{"build", Kind::join, "Build"},
-    StagePlacement{"probe", Kind::join, "Probe"},
-
-    StagePlacement{"partial aggregation", Kind::aggregate, "PartialAggregation"},
-    StagePlacement{"final aggregation", Kind::aggregate, "FinalAggregation"},
-
-    StagePlacement{"scatter by partition", Kind::sort, "ScatterByPartition"},
-    StagePlacement{"sorting", Kind::sort, "Sorting"},
-    StagePlacement{"merge sorted streams", Kind::sort, "MergeSortedStreams"},
-    StagePlacement{"finish sort", Kind::sort, "FinishSort"},
-
-    StagePlacement{"read & aggregate", Kind::lazy_final, "ReadAndAggregate"},
-    StagePlacement{"replacing merge", Kind::lazy_final, "ReplacingMerge"},
+    StagePlacement{"", "Main"},
+    StagePlacement{"build", "Build"},
+    StagePlacement{"probe", "Probe"},
+    StagePlacement{"partial aggregation", "PartialAggregation"},
+    StagePlacement{"final aggregation", "FinalAggregation"},
+    StagePlacement{"scatter by partition", "ScatterByPartition"},
+    StagePlacement{"sorting", "Sorting"},
+    StagePlacement{"merge sorted streams", "MergeSortedStreams"},
+    StagePlacement{"finish sort", "FinishSort"},
+    StagePlacement{"read & aggregate", "ReadAndAggregate"},
+    StagePlacement{"replacing merge", "ReplacingMerge"},
 };
+
+/// An `Enum8` type name with these values, coded by their position.
+String enumTypeName(const VectorWithMemoryTracking<std::string_view> & values)
+{
+    String result = "Enum8(";
+    for (size_t i = 0; i < values.size(); ++i)
+        result += fmt::format("{}'{}' = {}", i ? ", " : "", values[i], i);
+    return result + ")";
+}
+
+template <typename E>
+VectorWithMemoryTracking<std::string_view> enumValueNames()
+{
+    VectorWithMemoryTracking<std::string_view> result;
+    for (const auto value : magic_enum::enum_values<E>())
+    {
+        /// The code of a value in the column is its position, which has to be its code in C++.
+        chassert(static_cast<size_t>(value) == result.size());
+        result.push_back(magic_enum::enum_name(value));
+    }
+    return result;
+}
+
+/// The runtime filter kinds, after `None` for a filter that replaced no other.
+VectorWithMemoryTracking<std::string_view> replacedFilterValueNames()
+{
+    VectorWithMemoryTracking<std::string_view> result{"None"};
+    for (const auto name : enumValueNames<RuntimeFilterKind>())
+        result.push_back(name);
+    return result;
+}
+
+/// The value of `E` that the step reports as `reported`.
+template <typename E>
+std::optional<E> enumOfReported(std::string_view reported)
+{
+    for (const auto value : magic_enum::enum_values<E>())
+        if (toString(value) == reported)
+            return value;
+    return std::nullopt;
+}
 
 /// Every metric that is a field of a group, for `metricOfField`.
 constexpr std::array metrics_with_fields = {
@@ -117,6 +161,32 @@ const StagePlacement & placementOfStage(std::string_view name)
     if (it == stage_placements.end())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The stage `{}` has no place in the query plan column", name);
     return *it;
+}
+
+std::string_view joinSideOfStage(std::string_view name)
+{
+    if (name == "build")
+        return "Build";
+    if (name == "probe")
+        return "Probe";
+    return {};
+}
+
+bool isDerivedMetric(MetricGroupKey group, MetricKey key)
+{
+    switch (key)
+    {
+        case MetricKey::TimeShare:
+        case MetricKey::SortTimeShare:
+        case MetricKey::MatchRate:
+        case MetricKey::QError:
+        case MetricKey::PassRate:
+            return true;
+        case MetricKey::Actual:
+            return group == MetricGroupKey::Output;
+        default:
+            return false;
+    }
 }
 
 std::string_view fieldName(MetricKey key)
@@ -191,6 +261,72 @@ std::optional<MetricKey> metricOfField(std::string_view field)
     if (it == metrics_with_fields.end())
         return std::nullopt;
     return *it;
+}
+
+String stageNameEnumType()
+{
+    VectorWithMemoryTracking<std::string_view> values;
+    for (const auto & placement : stage_placements)
+        values.push_back(placement.value);
+    return enumTypeName(values);
+}
+
+String indexTypeEnumType()
+{
+    return enumTypeName(enumValueNames<PlanIndexType>());
+}
+
+String runtimeFilterEnumType(MetricKey key)
+{
+    switch (key)
+    {
+        case MetricKey::FilterType: return enumTypeName(enumValueNames<RuntimeFilterKind>());
+        case MetricKey::Reason: return enumTypeName(enumValueNames<RuntimeFilterDisabledReason>());
+        case MetricKey::ReplacedFilterType: return enumTypeName(replacedFilterValueNames());
+        default: throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The metric `{}` is not an enum of a runtime filter", toString(key));
+    }
+}
+
+String runtimeFilterValueToColumn(MetricKey key, std::string_view reported)
+{
+    std::optional<std::string_view> stored;
+    switch (key)
+    {
+        case MetricKey::FilterType:
+        case MetricKey::ReplacedFilterType:
+            if (const auto kind = enumOfReported<RuntimeFilterKind>(reported))
+                stored = magic_enum::enum_name(*kind);
+            break;
+        case MetricKey::Reason:
+            if (const auto reason = enumOfReported<RuntimeFilterDisabledReason>(reported))
+                stored = magic_enum::enum_name(*reason);
+            break;
+        default:
+            break;
+    }
+    if (!stored)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "The value `{}` of the metric `{}` of a runtime filter has no value in the query plan column", reported, toString(key));
+    return String(*stored);
+}
+
+String runtimeFilterValueFromColumn(MetricKey key, std::string_view stored)
+{
+    switch (key)
+    {
+        case MetricKey::FilterType:
+        case MetricKey::ReplacedFilterType:
+            if (const auto kind = magic_enum::enum_cast<RuntimeFilterKind>(stored))
+                return String(toString(*kind));
+            /// `None` of `ReplacedFilterType`: the filter replaced no other.
+            return {};
+        case MetricKey::Reason:
+            if (const auto reason = magic_enum::enum_cast<RuntimeFilterDisabledReason>(stored))
+                return String(toString(*reason));
+            return {};
+        default:
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The metric `{}` is not an enum of a runtime filter", toString(key));
+    }
 }
 
 }

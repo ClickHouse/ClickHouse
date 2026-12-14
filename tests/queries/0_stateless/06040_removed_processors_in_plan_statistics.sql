@@ -18,11 +18,7 @@ FROM
 (
     SELECT
         q.query_id AS query_id,
-        node.Statistics.Main.Processors
-            + node.Statistics.Sort.ScatterByPartition.Processors
-            + node.Statistics.Sort.Sorting.Processors
-            + node.Statistics.Sort.MergeSortedStreams.Processors
-            + node.Statistics.Sort.FinishSort.Processors AS plan_processors
+        arraySum(s -> s.Processors, node.Stages) AS plan_processors
     FROM system.query_log AS q
     ARRAY JOIN q.query_plan.Nodes AS node
     WHERE q.event_date >= yesterday() AND q.current_database = currentDatabase() AND q.log_comment = '06040_sort'

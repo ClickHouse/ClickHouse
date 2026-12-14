@@ -62,6 +62,9 @@ struct AnalyzedStepData
     /// reverse order when this is set (`JoinStep::swap_streams`): the side reported as `Left` is then the
     /// one the join built.
     bool join_sides_swapped = false;
+    /// For a join, the algorithm that ran (`IJoin::getAlgorithm`), as `HASH` or `GRACE_HASH`. Read after
+    /// the query ran, because a join can switch to another algorithm while it runs.
+    String join_algorithm;
 };
 
 struct StepTimeAndConcurrency

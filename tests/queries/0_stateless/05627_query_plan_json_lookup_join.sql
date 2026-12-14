@@ -29,14 +29,17 @@ SYSTEM FLUSH LOGS query_log;
 -- join holds rather than a step, so no second read appears.
 SELECT
     'lookup_join',
-    countIf(node.NodeType = 'FilledJoin'),
-    countIf(node.NodeType = 'ReadFromMergeTree'),
-    countIf(node.NodeType = 'JoinStepLogicalLookup')
+    countIf(node.1 = 'FilledJoin'),
+    countIf(node.1 = 'ReadFromMergeTree'),
+    countIf(node.1 = 'JoinStepLogicalLookup')
 FROM
 (
     WITH one_plan AS
     (
-        SELECT query_plan.Nodes AS nodes
+        SELECT arrayConcat(
+            arrayMap(n -> (n.NodeType, n.Statistics), query_plan.Nodes),
+            arrayMap(n -> (n.NodeType, n.Statistics), query_plan.Joins),
+            arrayMap(n -> (n.NodeType, n.Statistics), query_plan.Aggregations)) AS nodes
         FROM system.query_log
         WHERE current_database = currentDatabase()
           AND log_comment = '05627_lookup_join'
@@ -50,12 +53,15 @@ FROM
 -- The join reports what it matched, which is what makes the step worth logging.
 SELECT
     'matched',
-    node.Statistics.IO.OutputRows > 0
+    node.2[1].IO.OutputRows > 0
 FROM
 (
     WITH one_plan AS
     (
-        SELECT query_plan.Nodes AS nodes
+        SELECT arrayConcat(
+            arrayMap(n -> (n.NodeType, n.Statistics), query_plan.Nodes),
+            arrayMap(n -> (n.NodeType, n.Statistics), query_plan.Joins),
+            arrayMap(n -> (n.NodeType, n.Statistics), query_plan.Aggregations)) AS nodes
         FROM system.query_log
         WHERE current_database = currentDatabase()
           AND log_comment = '05627_lookup_join'
@@ -65,7 +71,7 @@ FROM
     )
     SELECT arrayJoin(nodes) AS node FROM one_plan
 )
-WHERE node.NodeType = 'FilledJoin';
+WHERE node.1 = 'FilledJoin';
 
 DROP TABLE t_05627_fact;
 DROP TABLE t_05627_dim;

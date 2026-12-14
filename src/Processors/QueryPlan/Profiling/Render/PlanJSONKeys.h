@@ -1,9 +1,11 @@
 #pragma once
 
+#include <string_view>
+
 /// Names of the fields of `system.query_log.query_plan`, shared by the code that writes it
 /// (`QueryPlanLogColumn`) and the code that reads it (`planToASCII`), so that a field cannot be renamed on
-/// one side only. The fields of the statistics come from `PlanStatisticsLayout.h`. The index and
-/// projection names are also the keys of `EXPLAIN json = 1` (`indexStatsToJSON`, `projectionStatsToJSON`).
+/// one side only. The fields of the statistics come from `PlanStatisticsLayout.h`. The keys of
+/// `EXPLAIN json = 1` for indexes and projections (`indexStatsToJSON`, `projectionStatsToJSON`) are here too.
 namespace DB::PlanJSONKeys
 {
 
@@ -34,10 +36,22 @@ constexpr const char * indexes = "Indexes";
 constexpr const char * projections = "Projections";
 constexpr const char * children = "Children";
 
-/// A side of a join, `Statistics.Join.Build` or `Statistics.Join.Probe`, besides its stage and its metrics.
+/// A join, a row of `Joins`, besides its statistics.
+constexpr const char * join_kind = "Kind";
+constexpr const char * join_strictness = "Strictness";
+constexpr const char * join_algorithm = "Algorithm";
+constexpr const char * build = "Build";
+constexpr const char * probe = "Probe";
+constexpr const char * build_child = "Build.Child";
+constexpr const char * probe_child = "Probe.Child";
+constexpr const char * child = "Child";
+/// A side of a join besides its metrics.
 constexpr const char * input_columns = "InputColumns";
 
-/// A stage of a step, under `Statistics`.
+/// A stage of a step, an element of its `Stages`.
+constexpr const char * stages = "Stages";
+/// The stage of a step without named stages, the field of a join that holds it.
+constexpr std::string_view main_stage = "Main";
 constexpr const char * group_id = "GroupId";
 constexpr const char * wall_clock_time_ns = "WallClockTimeNs";
 constexpr const char * processors = "Processors";
@@ -55,7 +69,18 @@ constexpr const char * branch = "Branch";
 constexpr const char * numerator = "Numerator";
 constexpr const char * denominator = "Denominator";
 
-/// An index of a read.
+/// An index or a projection of a read in `system.query_log.query_plan`, as a row of `Indexes` or
+/// `Projections`, besides `type` and `name`.
+constexpr const char * index_initial_parts = "InitialParts";
+constexpr const char * index_selected_parts = "SelectedParts"; /// also of a projection
+constexpr const char * index_initial_granules = "InitialGranules";
+constexpr const char * index_selected_granules = "SelectedGranules";
+constexpr const char * projection_selected_marks = "SelectedMarks";
+constexpr const char * projection_selected_ranges = "SelectedRanges";
+constexpr const char * projection_selected_rows = "SelectedRows";
+constexpr const char * projection_filtered_parts = "FilteredParts";
+
+/// An index of a read, in `EXPLAIN json = 1`.
 constexpr const char * type = "Type";
 constexpr const char * name = "Name"; /// also of a projection
 constexpr const char * description = "Description"; /// `EXPLAIN` only, also of a projection
@@ -67,7 +92,7 @@ constexpr const char * selected_parts = "Selected Parts";
 constexpr const char * initial_granules = "Initial Granules";
 constexpr const char * selected_granules = "Selected Granules";
 
-/// What each replica contributed to a distributed index analysis.
+/// What each replica contributed to a distributed index analysis, in `EXPLAIN json = 1`.
 constexpr const char * distributed = "Distributed";
 constexpr const char * address = "Address"; /// `EXPLAIN` only
 constexpr const char * parts_send = "Parts send";
@@ -75,7 +100,7 @@ constexpr const char * parts_received = "Parts received";
 constexpr const char * granules_send = "Granules send";
 constexpr const char * granules_received = "Granules received";
 
-/// A projection of a read, besides `name`, `description`, `condition`, `search_algorithm` and
+/// A projection of a read in `EXPLAIN json = 1`, besides `name`, `description`, `condition`, `search_algorithm` and
 /// `selected_parts`.
 constexpr const char * selected_marks = "Selected Marks";
 constexpr const char * selected_ranges = "Selected Ranges";

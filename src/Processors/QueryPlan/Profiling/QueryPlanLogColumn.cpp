@@ -1,7 +1,7 @@
 #include <Processors/QueryPlan/Profiling/QueryPlanLogColumn.h>
 
 #include <Common/Exception.h>
-#include <Common/VectorWithMemoryTracking.h>
+#include <Common/DequeWithMemoryTracking.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -9,10 +9,13 @@
 #include <Processors/QueryPlan/Profiling/Capture/CapturedPlan.h>
 #include <Processors/QueryPlan/Profiling/Render/PlanJSONKeys.h>
 #include <Processors/QueryPlan/Profiling/PlanStatisticsLayout.h>
+#include <base/EnumReflection.h>
 
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <array>
+#include <limits>
 #include <string_view>
 #include <variant>
 
@@ -27,8 +30,9 @@ namespace ErrorCodes
 namespace
 {
 
-/// The type of the column. `{stage}` is the tuple of one stage of a step, and `{stage_fields}` its
-/// fields, which a side of a join starts with.
+/// The type of the column. `{step}` is what every step has, whichever array it is in, `{stages}` the
+/// stages of a step other than a join, which has its stages as named fields, `{stage_fields}` the
+/// fields of a stage, and the `{..._enum}` the `Enum` types, built from the C++ enums of their values.
 constexpr std::string_view type_template =
     "Tuple("
         "Version UInt32, "
@@ -40,95 +44,106 @@ constexpr std::string_view type_template =
         /// The statistics collected beyond the default ones, so that a reader can tell one that was
         /// not collected from one that came out zero.
         "Collected Tuple(Time Bool, JoinMatches Bool), "
+
+        /// Every step that is not a join or an aggregation.
         "Nodes Array(Tuple("
+            "{step}, "
+            "{stages})), "
+
+        "Joins Array(Tuple("
+            "{step}, "
+            "Kind LowCardinality(String), "
+            "Strictness LowCardinality(String), "
+            "Algorithm LowCardinality(String), "
+            /// The stage of a join without named stages, such as a full sorting merge join.
+            "Main Tuple({stage_fields}), "
+            /// The sides of a join by their role: it builds from one side, such as a hash table, and
+            /// probes it with the rows of the other. Each holds the stage of that role and what the join
+            /// reported about the side.
+            "Build Tuple("
+                "Child UInt64, {stage_fields}, SortTimeNs UInt64, RowsEstimated Float64, Rows UInt64, Matched UInt64, Fanout Float64, "
+                "Size UInt64, Blocks UInt64, Storage LowCardinality(String), Spilled UInt64, InputColumns String), "
+            "Probe Tuple("
+                "Child UInt64, {stage_fields}, SortTimeNs UInt64, RowsEstimated Float64, Rows UInt64, Matched UInt64, Fanout Float64, "
+                "Spilled UInt64, InputColumns String), "
+            "HashTable Tuple(UniqueKeys UInt64, Memory UInt64, Buckets UInt64, Rehashes UInt64), "
+            "Buffer Tuple(Memory UInt64, Compressed Bool), "
+            /// The estimates of the join-order optimizer are `NaN` when there is none.
+            "Cost Tuple(Estimated Float64, Actual UInt64), "
+            "Selectivity Tuple(EstimatedNDV Float64, ActualCartesian Float64), "
+            "Output Tuple(Estimated Float64))), "
+
+        "Aggregations Array(Tuple("
+            "{step}, "
+            "{stages}, "
+            "MemoryBytes UInt64)), "
+
+        /// One row per index a `ReadFromMergeTree` applied, in the order it applied them.
+        "Indexes Array(Tuple("
             "NodeId UInt64, "
-            "NodeType LowCardinality(String), "
-            "Children Array(UInt64), "
-            "Statistics Tuple("
-                /// What every step reports.
-                "IO Tuple(InputRows UInt64, OutputRows UInt64, InputBytes UInt64, OutputBytes UInt64), "
-                "Time Tuple(StepTimeNs UInt64, StepTimeShare Float64, BranchTimeNs UInt64, BranchTimeShare Float64), "
-                "Concurrency Tuple("
-                    "Step Tuple(Numerator Float64, Denominator Float64), "
-                    "Branch Tuple(Numerator Float64, Denominator Float64)), "
-                "Main {stage}, "
-                /// The compressed bytes the step wrote to temporary files; zero when it did not spill.
-                "Spilled UInt64, "
+            "Type {index_type_enum}, "
+            "Name LowCardinality(String), "
+            "InitialParts UInt64, "
+            "SelectedParts UInt64, "
+            "InitialGranules UInt64, "
+            "SelectedGranules UInt64)), "
 
-                /// The sides of a join by their role: it builds from one side, such as a hash table, and
-                /// probes it with the rows of the other. Each holds the stage of that role and what the
-                /// join reported about the side.
-                "Join Tuple("
-                    "Build Tuple("
-                        "{stage_fields}, SortTimeNs UInt64, SortShare Float64, "
-                        "RowsEstimated Nullable(UInt64), Rows UInt64, QError Float64, "
-                        "Matched UInt64, MatchRate Float64, Fanout Float64, "
-                        "Size UInt64, Blocks UInt64, Storage LowCardinality(String), "
-                        "Spilled UInt64, InputColumns String), "
-                    "Probe Tuple("
-                        "{stage_fields}, SortTimeNs UInt64, SortShare Float64, "
-                        "RowsEstimated Nullable(UInt64), Rows UInt64, QError Float64, "
-                        "Matched UInt64, MatchRate Float64, Fanout Float64, "
-                        "Spilled UInt64, InputColumns String), "
-                    "HashTable Tuple(UniqueKeys UInt64, Memory UInt64, Buckets UInt64, Rehashes UInt64), "
-                    "Buffer Tuple(Memory UInt64, Compressed Bool), "
-                    "Cost Tuple(Estimated Nullable(Float64), Actual UInt64), "
-                    "Selectivity Tuple(EstimatedNDV Nullable(Float64), ActualCartesian Float64), "
-                    "Output Tuple(Estimated Nullable(UInt64), Actual UInt64, QError Float64)), "
+        /// One row per projection a `ReadFromMergeTree` analysed.
+        "Projections Array(Tuple("
+            "NodeId UInt64, "
+            "Name LowCardinality(String), "
+            "SelectedParts UInt64, "
+            "SelectedMarks UInt64, "
+            "SelectedRanges UInt64, "
+            "SelectedRows UInt64, "
+            "FilteredParts UInt64)), "
 
-                "Aggregate Tuple("
-                    "MemoryBytes UInt64, "
-                    "PartialAggregation {stage}, "
-                    "FinalAggregation {stage}), "
+        /// One row per runtime filter that was built, keyed by the step that built it, which is in `Nodes`.
+        "RuntimeFilters Array(Tuple("
+            "NodeId UInt64, "
+            "Type {filter_type_enum}, "
+            "Reason {filter_reason_enum}, "
+            "Replaced {filter_replaced_enum}, "
+            "UniqueKeys UInt64, "
+            "Size UInt64, "
+            "SetBits Float64, "
+            "Probe Tuple(RowsChecked UInt64, RowsPassed UInt64, RowsSkipped UInt64, RowsBeforeReady UInt64))))";
 
-                "Sort Tuple("
-                    "ScatterByPartition {stage}, "
-                    "Sorting {stage}, "
-                    "MergeSortedStreams {stage}, "
-                    "FinishSort {stage}), "
+constexpr std::string_view step_template =
+    "NodeId UInt64, "
+    "NodeType LowCardinality(String), "
+    "Children Array(UInt64), "
+    /// One element when the step has statistics, none when it has not, as in the plan of a query that threw.
+    "Statistics Array(Tuple("
+        "IO Tuple(InputRows UInt64, OutputRows UInt64, InputBytes UInt64, OutputBytes UInt64), "
+        "Time Tuple(StepTimeNs UInt64, BranchTimeNs UInt64), "
+        "Concurrency Tuple("
+            "Step Tuple(Numerator Float64, Denominator Float64), "
+            "Branch Tuple(Numerator Float64, Denominator Float64)), "
+        /// The compressed bytes the step wrote to temporary files; zero when it did not spill.
+        "Spilled UInt64))";
 
-                "RuntimeFilter Tuple("
-                    "Type LowCardinality(String), "
-                    "Reason String, "
-                    "Replaced String, "
-                    "UniqueKeys UInt64, "
-                    "Size UInt64, "
-                    "SetBits Float64, "
-                    "Probe Tuple(RowsChecked UInt64, RowsPassed UInt64, PassRate Float64, RowsSkipped UInt64, RowsBeforeReady UInt64)), "
+/// One element per stage that ran.
+constexpr std::string_view stages_template = "Stages Array(Tuple(Name {stage_name_enum}, {stage_fields}))";
 
-                "LazyFinal Tuple("
-                    "ReadAndAggregate {stage}, "
-                    "ReplacingMerge {stage})), "
-
-            /// Only a `ReadFromMergeTree` has any.
-            "Indexes Array(Tuple("
-                "Type LowCardinality(String), "
-                "Name String, "
-                "`Search Algorithm` String, "
-                "`Initial Parts` UInt64, "
-                "`Selected Parts` UInt64, "
-                "`Initial Granules` UInt64, "
-                "`Selected Granules` UInt64, "
-                "Distributed Array(Tuple(`Parts send` UInt64, `Parts received` UInt64, `Granules send` UInt64, `Granules received` UInt64)))), "
-            "Projections Array(Tuple("
-                "Name String, "
-                "`Search Algorithm` String, "
-                "`Selected Parts` UInt64, "
-                "`Selected Marks` UInt64, "
-                "`Selected Ranges` UInt64, "
-                "`Selected Rows` UInt64, "
-                "`Filtered Parts` UInt64)))))";
-
+/// A stage that did not run has no processors.
 constexpr std::string_view stage_fields
-    = "GroupId UInt64, WallClockTimeNs UInt64, Processors UInt64, "
+    = "WallClockTimeNs UInt64, GroupId UInt64, Processors UInt64, "
       "ProcessorTimeNs Tuple(Min UInt64, Median UInt64, Max UInt64, Sum UInt64)";
 
 DataTypePtr makeType()
 {
+    const String stages = fmt::format(
+        fmt::runtime(stages_template), fmt::arg("stage_name_enum", stageNameEnumType()), fmt::arg("stage_fields", stage_fields));
     const String type_name = fmt::format(
         fmt::runtime(type_template),
-        fmt::arg("stage", fmt::format("Tuple({})", stage_fields)),
-        fmt::arg("stage_fields", stage_fields));
+        fmt::arg("step", step_template),
+        fmt::arg("stages", stages),
+        fmt::arg("stage_fields", stage_fields),
+        fmt::arg("index_type_enum", indexTypeEnumType()),
+        fmt::arg("filter_type_enum", runtimeFilterEnumType(MetricKey::FilterType)),
+        fmt::arg("filter_reason_enum", runtimeFilterEnumType(MetricKey::Reason)),
+        fmt::arg("filter_replaced_enum", runtimeFilterEnumType(MetricKey::ReplacedFilterType)));
     return DataTypeFactory::instance().get(type_name);
 }
 
@@ -164,6 +179,14 @@ public:
         if (target.value)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The field `{}` of the query plan column is set twice", path);
         target.value = std::move(field_value);
+    }
+
+    /// Sets the field unless it was set already.
+    void setIfUnset(std::string_view path, Field field_value)
+    {
+        auto & target = at(path);
+        if (!target.value)
+            target.value = std::move(field_value);
     }
 
     /// A new element of the array of tuples at `path`.
@@ -238,20 +261,12 @@ private:
     }
 
     std::optional<Field> value;
-    /// A handful of fields per tuple, so a lookup is a scan.
-    VectorWithMemoryTracking<std::pair<String, PlanValue>> fields;
+    /// A handful of fields per tuple, so a lookup is a scan. Deques, so that a field or an element
+    /// stays where it is while others are added: the writer holds on to several at once.
+    DequeWithMemoryTracking<std::pair<String, PlanValue>> fields;
     bool is_array = false;
-    VectorWithMemoryTracking<PlanValue> elements;
+    DequeWithMemoryTracking<PlanValue> elements;
 };
-
-String joinPath(std::string_view a, std::string_view b)
-{
-    if (a.empty())
-        return String(b);
-    if (b.empty())
-        return String(a);
-    return fmt::format("{}.{}", a, b);
-}
 
 /// Null for a metric the step did not collect, which then keeps the default of its field.
 std::optional<Field> metricToField(const StepMetric & metric)
@@ -278,6 +293,20 @@ std::optional<Field> metricToField(const StepMetric & metric)
             return Field(concrete);
     }, metric.value);
 }
+
+/// The array a step is a row of.
+std::string_view arrayOf(CapturedStepKind kind)
+{
+    switch (kind)
+    {
+        case CapturedStepKind::Other: return PlanJSONKeys::nodes;
+        case CapturedStepKind::Join: return PlanStatisticsTarget::join;
+        case CapturedStepKind::Aggregation: return PlanStatisticsTarget::aggregation;
+    }
+}
+
+/// The estimates of the join-order optimizer, `NaN` when there is none.
+constexpr std::array join_estimates = {"Build.RowsEstimated", "Probe.RowsEstimated", "Cost.Estimated", "Selectivity.EstimatedNDV", "Output.Estimated"};
 
 /// Builds the value of the column for one plan, keeping count of its text against the limit.
 class PlanValueWriter
@@ -312,7 +341,7 @@ public:
         /// crosses it rather than once all of it is.
         for (const auto & step : captured.nodes)
         {
-            writeStep(root.append(PlanJSONKeys::nodes), step);
+            writeStep(root, step);
             if (max_text_size && text_size > max_text_size)
                 return std::nullopt;
         }
@@ -321,31 +350,84 @@ public:
     }
 
 private:
+    /// Where the statistics of one step go.
+    struct StepTargets
+    {
+        PlanValue & root;
+        const CapturedStep & step;
+        /// Its row in `Nodes`, `Joins` or `Aggregations`.
+        PlanValue & row;
+        /// The element of its `Statistics`.
+        PlanValue & common;
+        /// Its row in `RuntimeFilters`, added once the step reports a runtime filter.
+        PlanValue * runtime_filter = nullptr;
+    };
+
     Field string(const String & text)
     {
         text_size += text.size();
         return text;
     }
 
-    void writeStep(PlanValue & node, const CapturedStep & step)
+    void writeStep(PlanValue & root, const CapturedStep & step)
     {
-        node.set(PlanJSONKeys::node_id, step.id);
-        node.set(PlanJSONKeys::node_type, string(step.type));
+        auto & row = root.append(arrayOf(step.kind));
+        row.set(PlanJSONKeys::node_id, step.id);
+        row.set(PlanJSONKeys::node_type, string(step.type));
 
         Array children;
         children.reserve(step.children.size());
         for (const auto child : step.children)
             children.push_back(child);
-        node.set(PlanJSONKeys::children, std::move(children));
+        row.set(PlanJSONKeys::children, std::move(children));
+
+        if (step.join)
+        {
+            row.set(PlanJSONKeys::join_kind, string(step.join->kind));
+            row.set(PlanJSONKeys::join_strictness, string(step.join->strictness));
+            row.set(PlanJSONKeys::build_child, step.join->build_child);
+            row.set(PlanJSONKeys::probe_child, step.join->probe_child);
+        }
 
         if (step.statistics)
-            writeStatistics(node.at(PlanJSONKeys::statistics), *step.statistics);
+        {
+            StepTargets targets{.root = root, .step = step, .row = row, .common = row.append(PlanJSONKeys::statistics)};
+            writeStatistics(targets, *step.statistics);
+        }
 
-        writeIndexes(node, step.indexes);
-        writeProjections(node, step.projections);
+        if (step.kind == CapturedStepKind::Join)
+            for (const auto * estimate : join_estimates)
+                row.setIfUnset(estimate, std::numeric_limits<Float64>::quiet_NaN());
+
+        writeIndexes(root, step);
+        writeProjections(root, step);
     }
 
-    void writeStatistics(PlanValue & statistics, const AnalyzedStepData & data)
+    /// The tuple a group, or what a join reported about a stage, goes to.
+    static PlanValue & targetOf(StepTargets & targets, std::string_view target, std::string_view what)
+    {
+        if (target == PlanStatisticsTarget::common)
+            return targets.common;
+
+        if (target == PlanStatisticsTarget::runtime_filter)
+        {
+            if (!targets.runtime_filter)
+            {
+                targets.runtime_filter = &targets.root.append(PlanStatisticsTarget::runtime_filter);
+                targets.runtime_filter->set(PlanJSONKeys::node_id, targets.step.id);
+            }
+            return *targets.runtime_filter;
+        }
+
+        /// A statistic of a kind of step, reported by a step that is not of that kind.
+        if (target != arrayOf(targets.step.kind))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "The step `{}` reports `{}`, which the query plan column has a place for in `{}` only, but the step is in `{}`",
+                targets.step.type, what, target, arrayOf(targets.step.kind));
+        return targets.row;
+    }
+
+    void writeStatistics(StepTargets & targets, const AnalyzedStepData & data)
     {
         /// The bytes come from its `Spill` group, and from the bytes a partial merge join flushed from
         /// its build side, which it reports with that side instead.
@@ -360,37 +442,57 @@ private:
             switch (group.key)
             {
                 case MetricGroupKey::Time:
-                    writeTime(statistics, group);
+                    writeTime(targets.common, group);
                     break;
                 case MetricGroupKey::Concurrency:
-                    writeConcurrency(statistics, group);
+                    writeConcurrency(targets.common, group);
                     break;
                 case MetricGroupKey::Spill:
-                    spilled += writeSpill(statistics, group, data.join_sides_swapped);
+                    spilled += writeSpill(targets, group, data.join_sides_swapped);
                     break;
                 default:
-                    spilled += writeGroup(statistics, group, data.join_sides_swapped);
+                    spilled += writeGroup(targets, group, data.join_sides_swapped);
                     break;
             }
         }
 
         if (spilled)
-            statistics.set(placementOf(MetricGroupKey::Spill).field, spilled);
+            targets.common.set(placementOf(MetricGroupKey::Spill).field, spilled);
+
+        if (!data.join_algorithm.empty())
+            targetOf(targets, PlanStatisticsTarget::join, "the algorithm of a join").set(PlanJSONKeys::join_algorithm, string(data.join_algorithm));
 
         for (const auto & stage : data.stage_reports)
-            writeStage(statistics, stage);
+            writeStage(targets, stage);
+    }
+
+    /// A value to store for the metric: empty when the step did not collect it, or when it is derived.
+    std::optional<Field> valueOf(MetricGroupKey group, const StepMetric & metric, std::string_view target)
+    {
+        if (isDerivedMetric(group, metric.key))
+            return std::nullopt;
+
+        auto value = metricToField(metric);
+        if (!value || value->getType() != Field::Types::String)
+            return value;
+
+        if (target == PlanStatisticsTarget::runtime_filter
+            && (metric.key == MetricKey::FilterType || metric.key == MetricKey::Reason || metric.key == MetricKey::ReplacedFilterType))
+            return runtimeFilterValueToColumn(metric.key, value->safeGet<String>());
+
+        return string(value->safeGet<String>());
     }
 
     /// Returns the bytes the group reports spilled from a side of a join.
-    UInt64 writeGroup(PlanValue & statistics, const MetricGroup & group, bool join_sides_swapped)
+    UInt64 writeGroup(StepTargets & targets, const MetricGroup & group, bool join_sides_swapped)
     {
         const auto & placement = joinSidePlacement(group.key, join_sides_swapped);
-        auto & target = statistics.at(joinPath(placement.kind, placement.field));
+        auto & target = targetOf(targets, placement.target, toString(group.key)).at(placement.field);
 
         UInt64 spilled = 0;
         for (const auto & metric : group.metrics)
         {
-            auto value = metricToField(metric);
+            auto value = valueOf(group.key, metric, placement.target);
             if (!value)
                 continue;
 
@@ -400,8 +502,6 @@ private:
                     throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                         "The metric group `{}` is stored as a single value, but has the metric `{}`",
                         toString(group.key), toString(metric.key));
-                if (value->getType() == Field::Types::String)
-                    text_size += value->safeGet<String>().size();
                 target.set("", std::move(*value));
             }
             else
@@ -412,17 +512,15 @@ private:
                         toString(group.key));
                 if (metric.key == MetricKey::Spilled)
                     spilled += spilledBytes(metric);
-                if (value->getType() == Field::Types::String)
-                    text_size += value->safeGet<String>().size();
                 target.set(fieldName(metric.key), std::move(*value));
             }
         }
         return spilled;
     }
 
-    /// For a join, the bytes it spilled from each side, as `Spilled` of `Join.Build` and `Join.Probe`.
-    /// Returns the bytes the step spilled, which go to `Statistics.Spilled`.
-    static UInt64 writeSpill(PlanValue & statistics, const MetricGroup & group, bool join_sides_swapped)
+    /// For a join, the bytes it spilled from each side, as `Spilled` of `Build` and `Probe`. Returns the
+    /// bytes the step spilled, which go to `Statistics.Spilled`.
+    static UInt64 writeSpill(StepTargets & targets, const MetricGroup & group, bool join_sides_swapped)
     {
         UInt64 spilled = 0;
         for (const auto & metric : group.metrics)
@@ -449,7 +547,7 @@ private:
                     const auto side = metric.key == MetricKey::LeftSpilled ? MetricGroupKey::Left : MetricGroupKey::Right;
                     const auto & placement = joinSidePlacement(side, join_sides_swapped);
                     if (auto value = metricToField(metric))
-                        statistics.at(joinPath(placement.kind, placement.field)).set(fieldName(MetricKey::Spilled), std::move(*value));
+                        targetOf(targets, placement.target, toString(metric.key)).at(placement.field).set(fieldName(MetricKey::Spilled), std::move(*value));
                     break;
                 }
                 default:
@@ -474,28 +572,29 @@ private:
         }, metric.value);
     }
 
-    /// The group holds the time of the step and then that of its branch, under repeating metric keys.
-    static void writeTime(PlanValue & statistics, const MetricGroup & group)
+    /// The group holds the time of the step, its share of the query's time, and then the same for its
+    /// branch, under repeating metric keys. The shares are derived, and not stored.
+    static void writeTime(PlanValue & common, const MetricGroup & group)
     {
         if (group.metrics.size() != 4)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Unexpected layout of the `Time` group: {} metrics", group.metrics.size());
 
-        constexpr std::array<std::string_view, 4> names{
-            PlanJSONKeys::step_time_ns, PlanJSONKeys::step_time_share, PlanJSONKeys::branch_time_ns, PlanJSONKeys::branch_time_share};
-        auto & time = statistics.at(placementOf(MetricGroupKey::Time).field);
-        for (size_t i = 0; i < names.size(); ++i)
-            if (auto value = metricToField(group.metrics[i]))
-                time.set(names[i], std::move(*value));
+        constexpr std::array<std::pair<size_t, std::string_view>, 2> times{{
+            {0, PlanJSONKeys::step_time_ns}, {2, PlanJSONKeys::branch_time_ns}}};
+        auto & time = common.at(placementOf(MetricGroupKey::Time).field);
+        for (const auto & [position, name] : times)
+            if (auto value = metricToField(group.metrics[position]))
+                time.set(name, std::move(*value));
     }
 
     /// The group holds the concurrency of the step and then that of its branch, each a fraction.
-    static void writeConcurrency(PlanValue & statistics, const MetricGroup & group)
+    static void writeConcurrency(PlanValue & common, const MetricGroup & group)
     {
         if (group.metrics.size() != 2)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Unexpected layout of the `Concurrency` group: {} metrics", group.metrics.size());
 
         constexpr std::array<std::string_view, 2> names{PlanJSONKeys::step, PlanJSONKeys::branch};
-        auto & concurrency = statistics.at(placementOf(MetricGroupKey::Concurrency).field);
+        auto & concurrency = common.at(placementOf(MetricGroupKey::Concurrency).field);
         for (size_t i = 0; i < names.size(); ++i)
         {
             const auto & value = group.metrics[i].value;
@@ -510,13 +609,29 @@ private:
         }
     }
 
-    static void writeStage(PlanValue & statistics, const AnalyzedStage & stage)
+    /// A join has its stages as named fields: `Main`, and those of its sides, `Build` and `Probe`, which
+    /// they share with what it reported about the side. Any other step has an element of `Stages` each.
+    PlanValue & stageTarget(StepTargets & targets, const AnalyzedStage & stage)
     {
         const auto & placement = placementOfStage(stage.name);
-        auto & target = statistics.at(joinPath(placement.kind, placement.field));
+        if (targets.step.kind != CapturedStepKind::Join)
+        {
+            auto & target = targets.row.append(PlanJSONKeys::stages);
+            target.set(PlanJSONKeys::name, String(placement.value));
+            return target;
+        }
 
-        target.set(PlanJSONKeys::group_id, stage.group_id);
+        if (placement.value != PlanJSONKeys::main_stage && joinSideOfStage(stage.name).empty())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "The join step `{}` reports a stage `{}`, which the query plan column has no place for", targets.step.type, stage.name);
+        return targets.row.at(placement.value);
+    }
+
+    void writeStage(StepTargets & targets, const AnalyzedStage & stage)
+    {
+        auto & target = stageTarget(targets, stage);
         target.set(PlanJSONKeys::wall_clock_time_ns, stage.wall_clock_time_ns);
+        target.set(PlanJSONKeys::group_id, stage.group_id);
         target.set(PlanJSONKeys::processors, stage.total_num_processors);
 
         auto & processor_time = target.at(PlanJSONKeys::processor_time_ns);
@@ -524,14 +639,23 @@ private:
             if (auto value = metricToField(metric))
                 processor_time.set(fieldName(metric.key), std::move(*value));
 
-        /// What a join reported about one of its stages, such as the time a merge join spent sorting in it.
+        /// What a join reported about one of its stages, such as the time a merge join spent sorting
+        /// in it, which is a field of the side of the join the stage belongs to.
+        if (stage.inline_metrics.empty())
+            return;
+        const auto side = joinSideOfStage(stage.name);
+        if (side.empty() || targets.step.kind != CapturedStepKind::Join)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "The step `{}` reports metrics of its stage `{}`, which the query plan column has no place for", targets.step.type, stage.name);
+        const auto group = side == PlanJSONKeys::build ? MetricGroupKey::Build : MetricGroupKey::Probe;
         for (const auto & metric : stage.inline_metrics)
-            if (auto value = metricToField(metric))
+            if (auto value = valueOf(group, metric, PlanStatisticsTarget::join))
                 target.set(fieldName(metric.key), std::move(*value));
     }
 
-    void writeIndexes(PlanValue & node, const PlanIndexStats & indexes)
+    void writeIndexes(PlanValue & root, const CapturedStep & step)
     {
+        const auto & indexes = step.indexes;
         for (size_t i = 0; i < indexes.size(); ++i)
         {
             const auto & stat = indexes[i];
@@ -539,44 +663,34 @@ private:
             if (stat.type == PlanIndexType::None)
                 continue;
 
-            auto & index = node.append(PlanJSONKeys::indexes);
-            index.set(PlanJSONKeys::type, string(toString(stat.type)));
+            auto & index = root.append(PlanJSONKeys::indexes);
+            index.set(PlanJSONKeys::node_id, step.id);
+            index.set(PlanJSONKeys::type, String(magic_enum::enum_name(stat.type)));
             index.set(PlanJSONKeys::name, string(stat.name));
-            index.set(PlanJSONKeys::search_algorithm, string(String(toString(stat.search_algorithm))));
 
             /// What an index started from is what the one before it left, so the first has none.
             if (i)
             {
-                index.set(PlanJSONKeys::initial_parts, indexes[i - 1].num_parts_after);
-                index.set(PlanJSONKeys::initial_granules, indexes[i - 1].num_granules_after);
+                index.set(PlanJSONKeys::index_initial_parts, indexes[i - 1].num_parts_after);
+                index.set(PlanJSONKeys::index_initial_granules, indexes[i - 1].num_granules_after);
             }
-            index.set(PlanJSONKeys::selected_parts, stat.num_parts_after);
-            index.set(PlanJSONKeys::selected_granules, stat.num_granules_after);
-
-            /// What each replica contributed, but not which replica it was.
-            for (const auto & replica : stat.distributed)
-            {
-                auto & distributed = index.append(PlanJSONKeys::distributed);
-                distributed.set(PlanJSONKeys::parts_send, replica.num_parts_send);
-                distributed.set(PlanJSONKeys::parts_received, replica.num_parts_received);
-                distributed.set(PlanJSONKeys::granules_send, replica.num_granules_send);
-                distributed.set(PlanJSONKeys::granules_received, replica.num_granules_received);
-            }
+            index.set(PlanJSONKeys::index_selected_parts, stat.num_parts_after);
+            index.set(PlanJSONKeys::index_selected_granules, stat.num_granules_after);
         }
     }
 
-    void writeProjections(PlanValue & node, const PlanProjectionStats & projections)
+    void writeProjections(PlanValue & root, const CapturedStep & step)
     {
-        for (const auto & stat : projections)
+        for (const auto & stat : step.projections)
         {
-            auto & projection = node.append(PlanJSONKeys::projections);
+            auto & projection = root.append(PlanJSONKeys::projections);
+            projection.set(PlanJSONKeys::node_id, step.id);
             projection.set(PlanJSONKeys::name, string(stat.name));
-            projection.set(PlanJSONKeys::search_algorithm, string(String(toString(stat.search_algorithm))));
-            projection.set(PlanJSONKeys::selected_parts, stat.selected_parts);
-            projection.set(PlanJSONKeys::selected_marks, stat.selected_marks);
-            projection.set(PlanJSONKeys::selected_ranges, stat.selected_ranges);
-            projection.set(PlanJSONKeys::selected_rows, stat.selected_rows);
-            projection.set(PlanJSONKeys::filtered_parts, stat.filtered_parts);
+            projection.set(PlanJSONKeys::index_selected_parts, stat.selected_parts);
+            projection.set(PlanJSONKeys::projection_selected_marks, stat.selected_marks);
+            projection.set(PlanJSONKeys::projection_selected_ranges, stat.selected_ranges);
+            projection.set(PlanJSONKeys::projection_selected_rows, stat.selected_rows);
+            projection.set(PlanJSONKeys::projection_filtered_parts, stat.filtered_parts);
         }
     }
 

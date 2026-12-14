@@ -1,6 +1,6 @@
 -- Tags: no-old-analyzer
 
--- What projection analysis decided is captured under `Projections` on the `ReadFromMergeTree` node,
+-- What projection analysis decided is captured in `Projections`, keyed by the `ReadFromMergeTree` step,
 -- the same data `EXPLAIN projections = 1` renders.
 --
 -- The projection has to cover the table only in part for there to be anything to report: when it
@@ -26,21 +26,20 @@ SETTINGS optimize_use_projections = 1 FORMAT Null;
 SET log_query_plans = 0;
 SYSTEM FLUSH LOGS query_log;
 
--- The projection is named on the step that read the table, and its counters report what was read
+-- The projection points at the step that read the table, and its counters report what was read
 -- through it: the part that has the projection.
 SELECT
     'projections',
-    anyLast(node.NodeType),
+    anyLast(arrayFirst(n -> n.NodeId = projection.NodeId, nodes).NodeType),
     anyLast(projection.Name),
-    anyLast(projection.`Selected Parts`) > 0,
-    anyLast(projection.`Selected Marks`) > 0,
-    anyLast(projection.`Selected Rows`) > 0
+    anyLast(projection.SelectedParts) > 0,
+    anyLast(projection.SelectedMarks) > 0,
+    anyLast(projection.SelectedRows) > 0
 FROM
 (
-    SELECT node, projection
+    SELECT query_plan.Nodes AS nodes, projection
     FROM system.query_log
-    ARRAY JOIN query_plan.Nodes AS node
-    ARRAY JOIN node.Projections AS projection
+    ARRAY JOIN query_plan.Projections AS projection
     WHERE current_database = currentDatabase() AND type = 'QueryFinish'
       AND position(query, '05326_projection') > 0
 );

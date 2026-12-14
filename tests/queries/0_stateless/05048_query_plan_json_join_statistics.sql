@@ -2,8 +2,8 @@
 
 -- A join reports metrics of its own -- how many rows each side saw, how large the hash table grew --
 -- only when the query runs with the join analyze mode on, which `log_query_plans` turns on. The
--- plan stored for a query with a join therefore fills `Join.Build`, `Join.Probe` and `Join.HashTable`
--- alongside its I/O and its timings.
+-- plan stored for a query with a join therefore fills the `Build`, `Probe` and `HashTable` of its
+-- `Joins` row alongside its I/O and its timings.
 --
 -- The mode has to be set before the interpreter is built, because every join reads it while the
 -- planner constructs it; a join built without it does not even allocate the counters. That makes
@@ -36,18 +36,18 @@ SELECT
     -- side is the optimiser's choice, and the test harness randomises settings that influence it,
     -- so pinning `Build.Rows` to the size of one table passes or fails depending on the draw.
     -- Without the analyze mode, the join's own statistics would all be zero.
-    anyLast(n.Statistics.Join.Build.Rows) > 0,
-    anyLast(n.Statistics.Join.HashTable.UniqueKeys) > 0,
-    anyLast(n.Statistics.Join.HashTable.Memory) > 0,
+    anyLast(n.Build.Rows) > 0,
+    anyLast(n.HashTable.UniqueKeys) > 0,
+    anyLast(n.HashTable.Memory) > 0,
     -- How many rows the probe side sees is not pinned: a runtime filter built from the build side
     -- prunes the left scan first, so the count depends on an optimisation, not on the join. What
     -- must hold is that the join cannot match more rows than it probed.
-    anyLast(n.Statistics.Join.Probe.Matched) <= anyLast(n.Statistics.Join.Probe.Rows),
-    anyLast(n.Statistics.Join.Probe.Rows) > 0,
+    anyLast(n.Probe.Matched) <= anyLast(n.Probe.Rows),
+    anyLast(n.Probe.Rows) > 0,
     -- A hash join splits into two stages, which are also only told apart in analyze mode.
-    anyLast(n.Statistics.Join.Build.Processors) > 0,
-    anyLast(n.Statistics.Join.Probe.Processors) > 0
-FROM system.query_log ARRAY JOIN query_plan.Nodes AS n
+    anyLast(n.Build.Processors) > 0,
+    anyLast(n.Probe.Processors) > 0
+FROM system.query_log ARRAY JOIN query_plan.Joins AS n
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05048_hash' AND n.NodeType = 'Join';
 
 -- Nothing is captured at all with the setting off, so no counters were collected either.

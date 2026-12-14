@@ -8,6 +8,7 @@
 #include <Common/formatReadable.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -15,8 +16,10 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
+#include <base/EnumReflection.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
+#include <Processors/QueryPlan/Profiling/Capture/PlanIndexStats.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 #include <Processors/QueryPlan/Profiling/Render/PlanJSONKeys.h>
 #include <Processors/QueryPlan/Profiling/PlanStatisticsLayout.h>
@@ -56,7 +59,11 @@ bool isDefaultValue(const Field & field)
         case Field::Types::Int64:
             return field.safeGet<Int64>() == 0;
         case Field::Types::Float64:
-            return field.safeGet<Float64>() == 0;
+        {
+            /// `NaN` is an estimate that was not made.
+            const Float64 value = field.safeGet<Float64>();
+            return value == 0 || std::isnan(value);
+        }
         case Field::Types::Bool:
             return !field.safeGet<bool>();
         case Field::Types::String:
@@ -146,6 +153,9 @@ public:
 
     [[nodiscard]] String text() const
     {
+        if (const auto * enum_type = typeid_cast<const DataTypeEnum8 *>(type))
+            return String(enum_type->getNameForValue(static_cast<Int8>(field->safeGet<Int64>())));
+
         switch (field->getType())
         {
             case Field::Types::Null:
@@ -217,34 +227,48 @@ String formatMetricValue(MetricKey key, const PlanView & value)
     return value.text();
 }
 
-/// The fields every stage has. What follows them in a stage is what the step reported about it.
-bool isStageField(std::string_view name)
-{
-    return name == PlanJSONKeys::group_id || name == PlanJSONKeys::wall_clock_time_ns || name == PlanJSONKeys::processors
-        || name == PlanJSONKeys::processor_time_ns;
-}
-
-/// What a side of a join, `Join.Build` or `Join.Probe`, holds besides its stage: what the join reported
-/// about the side.
+/// What a side of a join, `Build` or `Probe` of its row in `Joins`, holds that the join reported about
+/// the side, rather than about the stage of that role.
 bool isJoinSideField(std::string_view name)
 {
     static constexpr std::array side_metrics{
-        MetricKey::RowsEstimated, MetricKey::Rows, MetricKey::QError, MetricKey::Matched, MetricKey::MatchRate,
-        MetricKey::Fanout, MetricKey::Size, MetricKey::Blocks, MetricKey::Storage, MetricKey::Spilled};
-    return name == PlanJSONKeys::input_columns
-        || std::ranges::any_of(side_metrics, [&](MetricKey key) { return fieldName(key) == name; });
+        MetricKey::RowsEstimated, MetricKey::Rows, MetricKey::Matched, MetricKey::Fanout,
+        MetricKey::Size, MetricKey::Blocks, MetricKey::Storage, MetricKey::Spilled};
+    return std::ranges::any_of(side_metrics, [&](MetricKey key) { return fieldName(key) == name; });
 }
 
 /// Which fields of a tuple a line prints.
 enum class FieldSet : uint8_t
 {
     All,
-    /// What a step reported about one of its stages: neither the fields of the stage nor, in a side of a
-    /// join, what it reported about the side.
+    /// What a join reported about the stage of one of its sides, such as the time it spent sorting.
     StageReport,
-    /// What a join reported about one of its sides. Its input columns are a line of their own.
+    /// What a join reported about one of its sides.
     JoinSide,
 };
+
+/// The fields every stage has, which a side of a join starts with.
+bool isStageField(std::string_view name)
+{
+    return name == PlanJSONKeys::group_id || name == PlanJSONKeys::wall_clock_time_ns || name == PlanJSONKeys::processors
+        || name == PlanJSONKeys::processor_time_ns;
+}
+
+bool isInSet(std::string_view name, FieldSet set)
+{
+    /// Neither is a metric: the step that is the side, and the input columns, a line of their own.
+    if (name == PlanJSONKeys::child || name == PlanJSONKeys::input_columns)
+        return set == FieldSet::All;
+    /// The stage of a side of a join is printed on the line of the stage.
+    if (isStageField(name) && set != FieldSet::All)
+        return false;
+    switch (set)
+    {
+        case FieldSet::All: return true;
+        case FieldSet::StageReport: return !isJoinSideField(name);
+        case FieldSet::JoinSide: return isJoinSideField(name);
+    }
+}
 
 /// The metrics of a group, as `name value` parts in the order of the fields. A field that holds its
 /// default is left out, and so is one that `set` does not include.
@@ -255,11 +279,7 @@ VectorWithMemoryTracking<String> formatMetrics(const PlanView & group, FieldSet 
     {
         const auto name = group.nameAt(i);
         const auto element = group.elementAt(i);
-        if (element.isDefault())
-            continue;
-        if (set == FieldSet::StageReport && (isStageField(name) || isJoinSideField(name)))
-            continue;
-        if (set == FieldSet::JoinSide && (!isJoinSideField(name) || name == PlanJSONKeys::input_columns))
+        if (element.isDefault() || !isInSet(name, set))
             continue;
         /// A tuple of its own, such as the probe counters of a runtime filter, is a group of its own.
         if (element.value().getType() == Field::Types::Tuple)
@@ -289,8 +309,7 @@ void writeJoined(WriteBuffer & out, const VectorWithMemoryTracking<String> & par
     }
 }
 
-/// Whether the group shares its tuple with the stage of the same name: the metrics a join reports
-/// about its `Build` and `Probe`.
+/// Whether the group is what a join reported about the stage of the same name, `Build` or `Probe`.
 bool sharesStage(MetricGroupKey key)
 {
     return key == MetricGroupKey::Build || key == MetricGroupKey::Probe;
@@ -320,6 +339,13 @@ String groupTitle(MetricGroupKey key)
     }
 }
 
+/// One step: its row in `Nodes`, `Joins` or `Aggregations`, and the array that is.
+struct StepRow
+{
+    PlanView row;
+    std::string_view array;
+};
+
 /// Renders one plan in the layout of `EXPLAIN ANALYZE`.
 class PlanRenderer
 {
@@ -332,13 +358,23 @@ public:
         max_threads = plan.at(PlanJSONKeys::max_threads).unsignedNumber();
         collected_time = !plan.at(PlanJSONKeys::collected).at(PlanJSONKeys::collected_time).isDefault();
 
-        nodes = plan.at(PlanJSONKeys::nodes).elements();
-        for (size_t i = 0; i < nodes.size(); ++i)
+        for (const std::string_view array : {std::string_view(PlanJSONKeys::nodes), PlanStatisticsTarget::join, PlanStatisticsTarget::aggregation})
         {
-            const UInt64 id = nodes[i].at(PlanJSONKeys::node_id).unsignedNumber();
-            if (!nodes_by_id.emplace(id, i).second)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The query plan has more than one node with id {}", id);
+            for (const auto & row : plan.at(array).elements())
+            {
+                const UInt64 id = row.at(PlanJSONKeys::node_id).unsignedNumber();
+                if (!steps.emplace(id, StepRow{row, array}).second)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "The query plan has more than one step with id {}", id);
+            }
         }
+
+        for (const auto & row : plan.at(PlanJSONKeys::indexes).elements())
+            indexes[row.at(PlanJSONKeys::node_id).unsignedNumber()].push_back(row);
+        for (const auto & row : plan.at(PlanJSONKeys::projections).elements())
+            projections[row.at(PlanJSONKeys::node_id).unsignedNumber()].push_back(row);
+        for (const auto & row : plan.at(PlanStatisticsTarget::runtime_filter).elements())
+            if (!runtime_filters.emplace(row.at(PlanJSONKeys::node_id).unsignedNumber(), row).second)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The query plan has more than one runtime filter of step {}", row.at(PlanJSONKeys::node_id).unsignedNumber());
     }
 
     void render()
@@ -354,16 +390,29 @@ private:
     UInt64 max_threads = 0;
     bool collected_time = false;
 
-    VectorWithMemoryTracking<PlanView> nodes;
-    UnorderedMapWithMemoryTracking<UInt64, size_t> nodes_by_id;
+    UnorderedMapWithMemoryTracking<UInt64, StepRow> steps;
+    UnorderedMapWithMemoryTracking<UInt64, VectorWithMemoryTracking<PlanView>> indexes;
+    UnorderedMapWithMemoryTracking<UInt64, VectorWithMemoryTracking<PlanView>> projections;
+    UnorderedMapWithMemoryTracking<UInt64, PlanView> runtime_filters;
     UnorderedSetWithMemoryTracking<UInt64> visited;
 
-    [[nodiscard]] const PlanView & findNode(UInt64 id) const
+    /// What one step has, for rendering it.
+    struct StepView
     {
-        auto it = nodes_by_id.find(id);
-        if (it == nodes_by_id.end())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The query plan refers to node {}, which is not in `Nodes`", id);
-        return nodes[it->second];
+        UInt64 id = 0;
+        const StepRow & step;
+        /// The element of its `Statistics`.
+        PlanView common;
+        /// Its stages that ran, by the name `IQueryPlanStep::getStepGroupName` gives them.
+        VectorWithMemoryTracking<std::pair<std::string_view, PlanView>> stages;
+    };
+
+    [[nodiscard]] const StepRow & findStep(UInt64 id) const
+    {
+        auto it = steps.find(id);
+        if (it == steps.end())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The query plan refers to step {}, which is in none of `Nodes`, `Joins` and `Aggregations`", id);
+        return it->second;
     }
 
     /// `parent_prefix` is what every line of this node and its subtree starts with: one segment for
@@ -375,98 +424,177 @@ private:
         if (!visited.insert(id).second)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Node {} appears more than once in the query plan tree", id);
 
-        const auto & node = findNode(id);
+        const auto & step = findStep(id);
+        const auto & row = step.row;
 
         VectorWithMemoryTracking<UInt64> children;
-        for (const auto & child : node.at(PlanJSONKeys::children).elements())
+        for (const auto & child : row.at(PlanJSONKeys::children).elements())
             children.push_back(child.unsignedNumber());
 
         const char * continuation = is_last ? "   " : "│  ";
         String header_prefix = is_root ? parent_prefix : parent_prefix + (is_last ? "└──" : "├──");
         String detail_prefix = (is_root ? parent_prefix : parent_prefix + continuation) + (children.empty() ? "   " : "│  ");
 
-        out << header_prefix << node.at(PlanJSONKeys::node_type).text() << "\n";
+        out << header_prefix << row.at(PlanJSONKeys::node_type).text() << "\n";
 
-        /// All defaults for a step of a query that threw, whose plan carries no statistics.
-        const auto statistics = node.at(PlanJSONKeys::statistics);
-        const bool has_statistics = !statistics.isDefault();
+        renderJoin(step, detail_prefix);
+        renderIndexes(id, detail_prefix);
+        renderProjections(id, detail_prefix);
 
-        VectorWithMemoryTracking<MetricGroupKey> groups;
-        if (has_statistics)
-            groups = reportedGroups(statistics);
-
-        renderIndexes(node, detail_prefix);
-        renderProjections(node, detail_prefix);
-        if (has_statistics)
-            renderStatistics(statistics, groups, detail_prefix);
+        /// None for a step of a query that threw, whose plan carries no statistics.
+        if (const auto statistics = row.at(PlanJSONKeys::statistics).elements(); !statistics.empty())
+        {
+            StepView view{.id = id, .step = step, .common = statistics.front(), .stages = stagesOf(step)};
+            renderStatistics(view, detail_prefix);
+        }
 
         const String children_prefix = is_root ? parent_prefix : parent_prefix + continuation;
         for (size_t i = 0; i < children.size(); ++i)
             renderNode(children[i], children_prefix, /*is_root=*/ false, /*is_last=*/ i + 1 == children.size());
     }
 
-    /// The tuple that holds a group, or a stage.
-    static PlanView placed(const PlanView & statistics, std::string_view kind, std::string_view field)
+    /// The stages of a step that ran, by the name `IQueryPlanStep::getStepGroupName` gives them. A join
+    /// has them as named fields, which hold zeros for a stage that did not run.
+    static VectorWithMemoryTracking<std::pair<std::string_view, PlanView>> stagesOf(const StepRow & step)
     {
-        const auto target = kind.empty() ? statistics : statistics.at(kind);
-        return field.empty() ? target : target.at(field);
+        VectorWithMemoryTracking<std::pair<std::string_view, PlanView>> result;
+        if (step.array != PlanStatisticsTarget::join)
+        {
+            for (const auto & stage : step.row.at(PlanJSONKeys::stages).elements())
+                result.emplace_back(stageName(stage), stage);
+            return result;
+        }
+
+        for (const auto & placement : stagePlacements())
+        {
+            if (placement.value != PlanJSONKeys::main_stage && joinSideOfStage(placement.name).empty())
+                continue;
+            const auto stage = step.row.at(placement.value);
+            if (stage.at(PlanJSONKeys::processors).unsignedNumber() != 0)
+                result.emplace_back(placement.name, stage);
+        }
+        return result;
     }
 
-    /// Every stage that ran has a processor.
-    static bool stageRan(const PlanView & stage) { return stage.at(PlanJSONKeys::processors).unsignedNumber() != 0; }
+    /// The name a step gives a stage, from its value of `StageName`.
+    static std::string_view stageName(const PlanView & stage)
+    {
+        const String value = stage.at(PlanJSONKeys::name).text();
+        const auto placements = stagePlacements();
+        const auto it = std::ranges::find(placements, value, &StagePlacement::value);
+        if (it == placements.end())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The query plan has a stage `{}`, which this server does not know", value);
+        return it->name;
+    }
+
+    /// The tuple that holds a group. Empty when the step has none, such as a step that is not a join
+    /// for a group of a join, or a step that built no runtime filter.
+    [[nodiscard]] std::optional<PlanView> placed(const StepView & view, const GroupPlacement & placement) const
+    {
+        std::optional<PlanView> target;
+        if (placement.target == PlanStatisticsTarget::common)
+            target = view.common;
+        else if (placement.target == PlanStatisticsTarget::runtime_filter)
+        {
+            if (const auto it = runtime_filters.find(view.id); it != runtime_filters.end())
+                target = it->second;
+        }
+        else if (placement.target == view.step.array)
+            target = view.step.row;
+
+        if (!target || placement.field.empty())
+            return target;
+        return target->at(placement.field);
+    }
+
+    static bool hasStage(const StepView & view, std::string_view name)
+    {
+        return std::ranges::any_of(view.stages, [&](const auto & stage) { return stage.first == name; });
+    }
 
     /// The groups other than `IO`, `Time` and `Concurrency` that the step reported, in the order
     /// `EXPLAIN ANALYZE` prints them: those with a value other than the default.
-    static VectorWithMemoryTracking<MetricGroupKey> reportedGroups(const PlanView & statistics)
+    [[nodiscard]] VectorWithMemoryTracking<std::pair<MetricGroupKey, PlanView>> reportedGroups(const StepView & view) const
     {
-        VectorWithMemoryTracking<MetricGroupKey> result;
+        VectorWithMemoryTracking<std::pair<MetricGroupKey, PlanView>> result;
         for (const auto & placement : groupPlacements())
         {
             if (placement.group == MetricGroupKey::IO || placement.group == MetricGroupKey::Time
                 || placement.group == MetricGroupKey::Concurrency)
                 continue;
 
-            const auto group = placed(statistics, placement.kind, placement.field);
-            if (placement.group == MetricGroupKey::Spill)
-            {
-                if (!group.isDefault())
-                    result.push_back(placement.group);
+            const auto group = placed(view, placement);
+            if (!group)
                 continue;
-            }
+
+            /// The row of the filter is there only when the step built one.
             if (placement.group == MetricGroupKey::RuntimeFilter)
             {
-                if (!group.at(fieldName(MetricKey::FilterType)).isDefault())
-                    result.push_back(placement.group);
+                result.emplace_back(placement.group, *group);
+                continue;
+            }
+
+            /// The bytes the step spilled, zero when it did not.
+            if (placement.group == MetricGroupKey::Spill)
+            {
+                if (!group->isDefault())
+                    result.emplace_back(placement.group, *group);
                 continue;
             }
 
             /// A group of its own only when the stage it belongs to did not run; otherwise it is
             /// printed on the line of the stage.
-            if (sharesStage(placement.group) && stageRan(group))
+            if (sharesStage(placement.group) && hasStage(view, joinSideStage(placement.group)))
                 continue;
 
-            if (placement.single_value ? !group.isDefault() : !formatMetrics(group, fieldsOf(placement.group)).empty())
-                result.push_back(placement.group);
+            if (placement.single_value ? !group->isDefault() : !formatMetrics(*group, fieldsOf(placement.group)).empty())
+                result.emplace_back(placement.group, *group);
         }
         return result;
     }
 
-    /// Mirrors `ReadFromMergeTree::describeIndexes`, without the description, keys and condition of
-    /// an index, which the plan does not hold. The number of selected ranges is not in the plan
-    /// either, so the `Ranges:` line is not printed.
-    void renderIndexes(const PlanView & node, const String & prefix)
+    /// The name of the stage of a side of a join.
+    static std::string_view joinSideStage(MetricGroupKey key)
     {
-        const auto indexes = node.at(PlanJSONKeys::indexes).elements();
-        if (indexes.empty())
+        return key == MetricGroupKey::Build ? "build" : "probe";
+    }
+
+    /// The kind, strictness and algorithm of a join, as `EXPLAIN` describes a join step.
+    void renderJoin(const StepRow & step, const String & prefix)
+    {
+        if (step.array != PlanStatisticsTarget::join)
+            return;
+
+        const std::array<std::pair<const char *, const char *>, 3> fields = {{
+            {"Type", PlanJSONKeys::join_kind},
+            {"Strictness", PlanJSONKeys::join_strictness},
+            {"Algorithm", PlanJSONKeys::join_algorithm},
+        }};
+        for (const auto & [title, key] : fields)
+        {
+            if (String value = step.row.at(key).text(); !value.empty())
+                out << prefix << title << ": " << value << "\n";
+        }
+    }
+
+    /// Mirrors `ReadFromMergeTree::describeIndexes`, without what the plan does not hold: the
+    /// description, keys and condition of an index, its search algorithm, the number of selected
+    /// ranges and what each replica analysed.
+    void renderIndexes(UInt64 id, const String & prefix)
+    {
+        const auto it = indexes.find(id);
+        if (it == indexes.end())
             return;
 
         const String indent = "  ";
         out << prefix << "Indexes:\n";
 
-        for (size_t i = 0; i < indexes.size(); ++i)
+        for (size_t i = 0; i < it->second.size(); ++i)
         {
-            const auto & index = indexes[i];
-            out << prefix << indent << index.at(PlanJSONKeys::type).text() << "\n";
+            const auto & index = it->second[i];
+            const String type = index.at(PlanJSONKeys::type).text();
+            const auto type_value = magic_enum::enum_cast<PlanIndexType>(type);
+            out << prefix << indent << (type_value ? toString(*type_value) : type.c_str()) << "\n";
 
             if (String name = index.at(PlanJSONKeys::name).text(); !name.empty())
                 out << prefix << indent << indent << "Name: " << name << "\n";
@@ -479,59 +607,44 @@ private:
                     out << "/" << index.at(initial_key).text();
                 out << "\n";
             };
-            print_selected("Parts", PlanJSONKeys::selected_parts, PlanJSONKeys::initial_parts);
-            print_selected("Granules", PlanJSONKeys::selected_granules, PlanJSONKeys::initial_granules);
-
-            if (String algorithm = index.at(PlanJSONKeys::search_algorithm).text(); !algorithm.empty())
-                out << prefix << indent << indent << "Search Algorithm: " << algorithm << "\n";
-
-            if (const auto distributed = index.at(PlanJSONKeys::distributed).elements(); !distributed.empty())
-            {
-                out << prefix << indent << indent << "Distributed:\n";
-                for (const auto & replica : distributed)
-                    for (const char * key : {PlanJSONKeys::parts_send, PlanJSONKeys::parts_received, PlanJSONKeys::granules_send, PlanJSONKeys::granules_received})
-                        out << prefix << indent << indent << indent << key << ": " << replica.at(key).text() << "\n";
-            }
+            print_selected("Parts", PlanJSONKeys::index_selected_parts, PlanJSONKeys::index_initial_parts);
+            print_selected("Granules", PlanJSONKeys::index_selected_granules, PlanJSONKeys::index_initial_granules);
         }
     }
 
     /// Mirrors `ReadFromMergeTree::describeProjections`, which `EXPLAIN ANALYZE` prints with
-    /// `projections = 1`, without the description and condition, which the plan does not hold.
-    /// The plan always holds the projections, so they are always printed.
-    void renderProjections(const PlanView & node, const String & prefix)
+    /// `projections = 1`, without the description, condition and search algorithm, which the plan
+    /// does not hold. The plan always holds the projections, so they are always printed.
+    void renderProjections(UInt64 id, const String & prefix)
     {
-        const auto projections = node.at(PlanJSONKeys::projections).elements();
-        if (projections.empty())
+        const auto it = projections.find(id);
+        if (it == projections.end())
             return;
 
         const String indent = "  ";
         out << prefix << "Projections:\n";
 
-        for (const auto & projection : projections)
+        for (const auto & projection : it->second)
         {
             out << prefix << indent << "Name: " << projection.at(PlanJSONKeys::name).text() << "\n";
 
-            if (String algorithm = projection.at(PlanJSONKeys::search_algorithm).text(); !algorithm.empty())
-                out << prefix << indent << indent << PlanJSONKeys::search_algorithm << ": " << algorithm << "\n";
-
             const std::array<std::pair<const char *, const char *>, 5> counts = {{
-                {"Parts", PlanJSONKeys::selected_parts},
-                {"Marks", PlanJSONKeys::selected_marks},
-                {"Ranges", PlanJSONKeys::selected_ranges},
-                {"Rows", PlanJSONKeys::selected_rows},
-                {"Filtered Parts", PlanJSONKeys::filtered_parts},
+                {"Parts", PlanJSONKeys::index_selected_parts},
+                {"Marks", PlanJSONKeys::projection_selected_marks},
+                {"Ranges", PlanJSONKeys::projection_selected_ranges},
+                {"Rows", PlanJSONKeys::projection_selected_rows},
+                {"Filtered Parts", PlanJSONKeys::projection_filtered_parts},
             }};
             for (const auto & [title, key] : counts)
                 out << prefix << indent << indent << title << ": " << projection.at(key).text() << "\n";
         }
     }
 
-    void renderStatistics(const PlanView & statistics, const VectorWithMemoryTracking<MetricGroupKey> & groups, const String & prefix)
+    void renderStatistics(const StepView & view, const String & prefix)
     {
-        for (const auto key : groups)
+        for (const auto & [key, group] : reportedGroups(view))
         {
             const auto & placement = placementOf(key);
-            const auto group = placed(statistics, placement.kind, placement.field);
             if (key == MetricGroupKey::RuntimeFilter)
                 renderRuntimeFilter(group, prefix);
             else if (key == MetricGroupKey::Spill)
@@ -550,18 +663,16 @@ private:
             }
         }
 
-        renderIO(statistics.at(placementOf(MetricGroupKey::IO).field), prefix);
+        renderIO(view.common.at(placementOf(MetricGroupKey::IO).field), prefix);
         if (collected_time)
         {
-            renderTime(statistics.at(placementOf(MetricGroupKey::Time).field), prefix);
-            renderConcurrency(statistics.at(placementOf(MetricGroupKey::Concurrency).field), prefix);
+            renderTime(view.common.at(placementOf(MetricGroupKey::Time).field), prefix);
+            renderConcurrency(view.common.at(placementOf(MetricGroupKey::Concurrency).field), prefix);
         }
 
-        renderStages(statistics, prefix);
+        renderStages(view, prefix);
     }
 
-    /// Mirrors `printRuntimeFilterGroup`: the type, then the reason if the filter is disabled, then the
-    /// optional details, e.g. `Runtime filter (disabled: bloom filter saturated, size 524.29 KB, set bits 0.07%)`.
     /// The bytes the step spilled. A join also tells how much from each side on the line of that side.
     void renderSpill(const PlanView & spilled, const String & prefix)
     {
@@ -569,12 +680,16 @@ private:
             << formatMetricValue(MetricKey::Spilled, spilled) << "\n";
     }
 
+    /// Mirrors `printRuntimeFilterGroup`: the type, then the reason if the filter is disabled, then the
+    /// optional details, e.g. `Runtime filter (disabled: bloom filter saturated, size 524.29 KB, set bits 0.07%)`.
     void renderRuntimeFilter(const PlanView & group, const String & prefix)
     {
-        out << prefix << toString(MetricGroupKey::RuntimeFilter) << " (" << group.at(fieldName(MetricKey::FilterType)).text();
-        if (String reason = group.at(fieldName(MetricKey::Reason)).text(); !reason.empty())
+        const auto reported = [&](MetricKey key) { return runtimeFilterValueFromColumn(key, group.at(fieldName(key)).text()); };
+
+        out << prefix << toString(MetricGroupKey::RuntimeFilter) << " (" << reported(MetricKey::FilterType);
+        if (String reason = reported(MetricKey::Reason); !reason.empty())
             out << ": " << reason;
-        if (String replaced = group.at(fieldName(MetricKey::ReplacedFilterType)).text(); !replaced.empty())
+        if (String replaced = reported(MetricKey::ReplacedFilterType); !replaced.empty())
             out << ", replaced " << replaced;
         /// Not rounded, to compare it with `join_runtime_filter_exact_values_limit`.
         if (const UInt64 unique_keys = group.at(fieldName(MetricKey::UniqueKeys)).unsignedNumber())
@@ -584,8 +699,8 @@ private:
         {
             const auto name = group.nameAt(i);
             const auto key = metricOfField(name);
-            if (key == MetricKey::FilterType || key == MetricKey::Reason || key == MetricKey::ReplacedFilterType
-                || key == MetricKey::UniqueKeys)
+            if (name == PlanJSONKeys::node_id || key == MetricKey::FilterType || key == MetricKey::Reason
+                || key == MetricKey::ReplacedFilterType || key == MetricKey::UniqueKeys)
                 continue;
             const auto element = group.elementAt(i);
             if (element.isDefault() || element.value().getType() == Field::Types::Tuple)
@@ -622,19 +737,20 @@ private:
         out << "\n";
     }
 
-    /// Mirrors `printTimeGroup`.
+    /// Mirrors `printTimeGroup`, computing the shares of the query's time as `analyzeTime` does.
     void renderTime(const PlanView & time, const String & prefix)
     {
-        const auto print_part = [&](std::string_view name, const char * time_key, const char * share_key)
+        const auto print_part = [&](std::string_view name, const char * time_key)
         {
-            out << name << " " << formatMetricValue(MetricKey::Time, time.at(time_key))
-                << " (" << formatMetricValue(MetricKey::TimeShare, time.at(share_key)) << ")";
+            const double time_ns = time.at(time_key).number();
+            const double share = execution_time_ns != 0 ? 100.0 * time_ns / execution_time_ns : 0;
+            out << name << " " << formatReadableTime(time_ns) << " (" << fmt::format("{:.2f}%", share) << ")";
         };
 
         out << prefix << "Time: ";
-        print_part("step", PlanJSONKeys::step_time_ns, PlanJSONKeys::step_time_share);
+        print_part("step", PlanJSONKeys::step_time_ns);
         out << " · ";
-        print_part("branch", PlanJSONKeys::branch_time_ns, PlanJSONKeys::branch_time_share);
+        print_part("branch", PlanJSONKeys::branch_time_ns);
         out << "\n";
     }
 
@@ -655,13 +771,9 @@ private:
 
     /// Mirrors `printStage`, recomputing the share of the query's time and the parallelism of the
     /// stage the way `buildAnalyzedStages` does, from the values the plan keeps.
-    void renderStages(const PlanView & statistics, const String & prefix)
+    void renderStages(const StepView & view, const String & prefix)
     {
-        VectorWithMemoryTracking<std::pair<std::string_view, PlanView>> stages;
-        for (const auto & placement : stagePlacements())
-            if (const auto stage = placed(statistics, placement.kind, placement.field); stageRan(stage))
-                stages.emplace_back(placement.name, stage);
-
+        const auto & stages = view.stages;
         const bool label_stages = stages.size() > 1 || (stages.size() == 1 && !stages.front().first.empty());
 
         for (const auto & [name, stage] : stages)
@@ -692,9 +804,10 @@ private:
             else
                 out << unknown_value_text;
 
-            /// What the step reported about the stage, such as the time a merge join spent sorting in it.
-            for (const auto & part : formatMetrics(stage, FieldSet::StageReport))
-                out << " · " << part;
+            /// What the join reported about the stage of a side, such as the time it spent sorting in it.
+            if (const auto side = joinSideOfStage(name); !side.empty() && view.step.array == PlanStatisticsTarget::join)
+                for (const auto & part : formatMetrics(view.step.row.at(side), FieldSet::StageReport))
+                    out << " · " << part;
 
             out << "\n";
         }
@@ -796,7 +909,7 @@ REGISTER_FUNCTION(PlanToASCII)
     FunctionDocumentation::Description description = R"(
 Renders a query plan, as written to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log) when the [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans) setting is enabled, as the text tree that `EXPLAIN ANALYZE` prints.
 
-The rendering is best effort: it shows the steps, their indexes, projections and per-step statistics that the plan holds. The plan does not hold the text a step describes itself with, so the descriptions and details of the steps, the conditions of indexes and the output columns are not shown. Projections are always shown, as `EXPLAIN ANALYZE projections = 1` does. The query summary that `EXPLAIN ANALYZE` prints above the tree is not shown, because the planning time, the rows and bytes read and the peak memory usage are not part of the plan. They are in other columns of `system.query_log`.
+The rendering is best effort: it shows the steps, their indexes, projections and per-step statistics that the plan holds, and the type, strictness and algorithm of each join. The plan does not hold the text a step describes itself with, so the descriptions and details of the steps, the conditions and search algorithms of indexes and the output columns are not shown. Nor does it hold values that can be computed from others: the shares of the query's time are computed and shown, while the match rates, q-errors and sort shares of joins and the pass rates of runtime filters are not shown. Projections are always shown, as `EXPLAIN ANALYZE projections = 1` does. The query summary that `EXPLAIN ANALYZE` prints above the tree is not shown, because the planning time, the rows and bytes read and the peak memory usage are not part of the plan. They are in other columns of `system.query_log`.
 
 The column stores a statistic that does not apply to a step as zero, so a statistic that is zero is not shown, except for the rows and bytes of `I/O`. The time and the concurrency of the steps are shown when the query collected them.
 

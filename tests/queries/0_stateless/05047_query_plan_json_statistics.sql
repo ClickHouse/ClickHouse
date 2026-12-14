@@ -21,11 +21,11 @@ SELECT
     -- nodes are addressed by type rather than by position: a flat array has no guaranteed order,
     -- and that is also the shape the column exists for -- every step reachable without knowing
     -- how deep it sits.
-    anyLast(source.Statistics.IO.OutputRows),
-    anyLast(root.Statistics.IO.InputRows),
-    anyLast(root.Statistics.IO.OutputRows),
+    anyLast(source.Statistics[1].IO.OutputRows),
+    anyLast(root.Statistics[1].IO.InputRows),
+    anyLast(root.Statistics[1].IO.OutputRows),
     -- 12345 UInt64 values.
-    anyLast(source.Statistics.IO.OutputBytes),
+    anyLast(source.Statistics[1].IO.OutputBytes),
     -- Two steps, and the root names the one below it.
     anyLast(length(nodes)),
     anyLast(root.Children) = [anyLast(source.NodeId)]
@@ -61,7 +61,7 @@ FROM
     SELECT
         query_plan.ExecutionTimeNs AS execution_time_ns,
         query_plan.MaxThreads AS max_threads,
-        arrayFilter(n -> n.NodeType = 'ReadFromSystemNumbers', query_plan.Nodes)[1].Statistics.Main AS stage
+        arrayFirst(s -> s.Name = 'Main', arrayFilter(n -> n.NodeType = 'ReadFromSystemNumbers', query_plan.Nodes)[1].Stages) AS stage
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05047_stats'
 );

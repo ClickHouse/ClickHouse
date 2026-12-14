@@ -17,6 +17,30 @@ namespace DB
 
 class AnalyzeStepsStats;
 
+/// The kinds of step that the logged plan keeps in an array of their own, with the fields only
+/// that kind has, so that a query about one kind reads only its array.
+enum class CapturedStepKind : uint8_t
+{
+    Other,
+    /// A step that reports join statistics: `JoinStep`, `FilledJoinStep`, `BlockNestedLoopJoinStep`.
+    Join,
+    /// `AggregatingStep`, `AggregatingProjectionStep`, `MergingAggregatedStep`.
+    Aggregation,
+};
+
+/// What a join step is, as `EXPLAIN` describes it, and which of its inputs it builds from and which
+/// it probes with.
+struct CapturedJoin
+{
+    /// As the join runs it: `Left` keeps the rows of the probe side.
+    String kind;
+    String strictness;
+    /// `PlanStepIndex::NONE` for a side that is not a step of the plan, such as the storage a
+    /// `FilledJoinStep` builds from.
+    UInt64 build_child = 0;
+    UInt64 probe_child = 0;
+};
+
 /// One step of the plan: what it is, the steps below it, and what it measured. Not how it
 /// describes itself: rendering that text takes reading the whole plan for readable column names,
 /// which would cost every logged query more than the statistics do.
@@ -24,6 +48,10 @@ struct CapturedStep
 {
     UInt64 id = 0;
     String type;
+    CapturedStepKind kind = CapturedStepKind::Other;
+
+    /// Set for a step of the `Join` kind.
+    std::optional<CapturedJoin> join;
 
     /// Ids of this step's children, and of the roots of any plans it has already built
     /// (`getBuiltChildPlans`).

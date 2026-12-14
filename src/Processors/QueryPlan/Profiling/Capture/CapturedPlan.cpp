@@ -4,7 +4,14 @@
 #include <Common/maskURIPassword.h>
 #include <Common/typeid_cast.h>
 
+#include <Interpreters/IJoin.h>
+#include <Interpreters/TableJoin.h>
+#include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/BlockNestedLoopJoinStep.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
+#include <Processors/QueryPlan/JoinStep.h>
+#include <Processors/QueryPlan/MergingAggregatedStep.h>
+#include <Processors/QueryPlan/PlanStepIndex.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/Profiling/Analysis/AnalyzePlanStats.h>
@@ -43,9 +50,8 @@ PlanIndexStats stepIndexes(const IQueryPlanStep & step, const SensitiveDataMaske
         index.condition.clear();
         index.used_keys.clear();
 
-        /// The logged plan does not say which replica analysed what: the type of `query_plan` has no field for it.
-        for (auto & replica : index.distributed)
-            replica.address.clear();
+        /// The type of `query_plan` has no field for what each replica analysed.
+        index.distributed.clear();
     }
 
     return indexes;
@@ -81,6 +87,52 @@ std::optional<AnalyzedStepData> stepStatistics(
     return steps_to_stats->analyzeStep(&step);
 }
 
+CapturedStepKind stepKind(const IQueryPlanStep & step)
+{
+    if (typeid_cast<const JoinStep *>(&step) || typeid_cast<const FilledJoinStep *>(&step)
+        || typeid_cast<const BlockNestedLoopJoinStep *>(&step))
+        return CapturedStepKind::Join;
+
+    if (typeid_cast<const AggregatingStep *>(&step) || typeid_cast<const AggregatingProjectionStep *>(&step)
+        || typeid_cast<const MergingAggregatedStep *>(&step))
+        return CapturedStepKind::Aggregation;
+
+    return CapturedStepKind::Other;
+}
+
+/// `children` are those of the walk: the inputs of the step come first.
+CapturedJoin captureJoin(const IQueryPlanStep & step, const VectorWithMemoryTracking<UInt64> & children)
+{
+    CapturedJoin captured;
+
+    const auto input = [&](size_t i) { return i < step.getInputHeaders().size() && i < children.size() ? children[i] : PlanStepIndex::NONE; };
+
+    /// The join probes with its first input and builds from its second, unless the step swapped them.
+    bool swapped = false;
+    if (const auto * join_step = typeid_cast<const JoinStep *>(&step))
+    {
+        const auto & table_join = join_step->getJoin()->getTableJoin();
+        captured.kind = toString(table_join.kind());
+        captured.strictness = toString(table_join.strictness());
+        swapped = join_step->areInputsSwapped();
+    }
+    else if (const auto * filled_join_step = typeid_cast<const FilledJoinStep *>(&step))
+    {
+        const auto & table_join = filled_join_step->getJoin()->getTableJoin();
+        captured.kind = toString(table_join.kind());
+        captured.strictness = toString(table_join.strictness());
+    }
+    else if (const auto * block_nested_loop_join_step = typeid_cast<const BlockNestedLoopJoinStep *>(&step))
+    {
+        captured.kind = toString(block_nested_loop_join_step->getKind());
+        captured.strictness = toString(block_nested_loop_join_step->getStrictness());
+    }
+
+    captured.probe_child = input(swapped ? 1 : 0);
+    captured.build_child = input(swapped ? 0 : 1);
+    return captured;
+}
+
 /// Everything the logged plan needs about one step, read while the step and its pipeline are alive.
 /// `children` is left empty: only the walk knows the shape.
 CapturedStep captureStep(
@@ -92,6 +144,7 @@ CapturedStep captureStep(
 
     captured.id = step.getStepIndex();
     captured.type = step.getName();
+    captured.kind = stepKind(step);
     captured.indexes = stepIndexes(step, masker);
     captured.projections = stepProjections(step, masker);
     captured.statistics = stepStatistics(step, steps_to_stats);
@@ -118,6 +171,8 @@ CapturedPlan CapturedPlan::capture(const PlanWalk & walk, const AnalyzeStepsStat
     {
         auto captured = captureStep(*visited.step, steps_to_stats, masker.get());
         captured.children = visited.children;
+        if (captured.kind == CapturedStepKind::Join)
+            captured.join = captureJoin(*visited.step, captured.children);
         result.nodes.push_back(std::move(captured));
     }
 

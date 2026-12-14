@@ -43,19 +43,21 @@ SELECT
     toUInt8(plan.Collected.Time),
     toUInt8(plan.Collected.JoinMatches),
     -- Whether any step measured a `Time` and a `Concurrency`, which come from the work intervals.
-    arrayExists(n -> n.Statistics.Time.StepTimeNs > 0, plan.Nodes),
-    arrayExists(n -> n.Statistics.Concurrency.Branch.Denominator > 0, plan.Nodes),
+    arrayExists(s -> s.Time.StepTimeNs > 0, statistics),
+    arrayExists(s -> s.Concurrency.Branch.Denominator > 0, statistics),
     -- The query-level split of the execution time comes from the work intervals too.
     plan.ExecutionTimeBreakdown.InStepsNs + plan.ExecutionTimeBreakdown.IdleNs > 0,
     plan.ExecutionTimeBreakdown.InStepsNs > 0,
     -- Which table ends up on the build side is the optimiser's choice, so the count is not pinned.
-    join_stats.Join.Build.Matched > 0
+    join_step.Build.Matched > 0
 FROM
 (
     SELECT
         log_comment,
         query_plan AS plan,
-        arrayFilter(n -> n.NodeType = 'Join', plan.Nodes)[1].Statistics AS join_stats
+        -- The statistics of every step: joins and aggregations are stored apart from the other steps.
+        arrayFlatten(arrayConcat(plan.Nodes.Statistics, plan.Joins.Statistics, plan.Aggregations.Statistics)) AS statistics,
+        arrayFilter(n -> n.NodeType = 'Join', plan.Joins)[1] AS join_step
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05315_default', '05315_time', '05315_matches', '05315_both')
 )

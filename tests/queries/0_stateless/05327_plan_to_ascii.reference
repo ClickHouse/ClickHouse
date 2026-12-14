@@ -4,28 +4,29 @@
 │  Concurrency: step 1.00/4 · branch Unknown
 │    time 1.20 us (0.06%) · parallelism 0.83/1
 └──Join
+   │  Type: INNER
+   │  Strictness: ALL
+   │  Algorithm: HASH
    │  Cost: estimated 100.00 · actual 5.00 thousand
-   │  Output rows: estimated 10.00 · actual 10.00 · q-error 1.00
-   │  Probe side: rows estimated 50.00 · rows 5.00 thousand · q-error 100.00 · matched 5.00 thousand · match rate 100.00% · fanout 1.00
+   │  Output rows: estimated 10.00
+   │  Probe side: rows estimated 50.00 · rows 5.00 thousand · matched 5.00 thousand · fanout 1.00
    │  Build side: rows 40.00
    │  Hash table: unique keys 40.00 · memory 4.10 KB
    │  I/O: rows 5.04 thousand → 10 (0.20%) · 80.64 KB → 160 B
    │  Time: step 0.00 ns (0.00%) · branch 0.00 ns (0.00%)
    │  Concurrency: step Unknown · branch Unknown
    │    Stage (build): time 300.00 us (15.00%) · parallelism 0.97/1
-   │    Stage (probe): time 500.00 us (25.00%) · parallelism 3.00/4 · sort time 62.50 us · sort share 12.50%
+   │    Stage (probe): time 500.00 us (25.00%) · parallelism 3.00/4 · sort time 62.50 us
    ├──ReadFromMergeTree
    │     Indexes:
-   │       MinMax
+   │       Min-Max
    │         Parts: 2
    │         Granules: 10
    │       PrimaryKey
    │         Parts: 1/2
    │         Granules: 3/10
-   │         Search Algorithm: binary search
    │     Projections:
    │       Name: p_by_d
-   │         Search Algorithm: binary search
    │         Parts: 1
    │         Marks: 1
    │         Ranges: 1
@@ -41,7 +42,7 @@
            time 0.00 ns (0.00%) · parallelism Unknown
 2	BuildRuntimeFilter
 │  Runtime filter (exact set, replaced bloom filter, 123456 unique keys, size 32.77 KB)
-│  Probe: checked 200.00 · passed 50.00 · pass rate 25.00%
+│  Probe: checked 200.00 · passed 50.00
 │  I/O: rows 100 → 100
 └──BuildRuntimeFilter
       Runtime filter (disabled: bloom filter saturated, size 524.29 KB, set bits 0.07%)

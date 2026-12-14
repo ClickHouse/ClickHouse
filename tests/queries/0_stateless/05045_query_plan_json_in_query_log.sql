@@ -7,7 +7,8 @@
 -- themselves, an earlier run, or another test running in parallel.
 --
 -- The column is a named `Tuple` and the plan is stored flat: `Version`, `Root`, `ExecutionTimeNs`,
--- `MaxThreads`, `Output` and an array of `Nodes`, with each node naming its children by `NodeId`.
+-- `MaxThreads` and arrays of steps (`Nodes`, `Joins`, `Aggregations`), with each step naming its
+-- children by `NodeId`.
 
 SET log_query_plans = 0;
 SELECT count() FROM numbers(1000) WHERE number > 900 SETTINGS log_comment = '05045_off' FORMAT Null;
@@ -43,12 +44,12 @@ SELECT
     count(),
     anyLast(query_plan.Version != 0),
     anyLast(query_plan.Version),
-    -- The root it names is one of its nodes.
-    anyLast(has(arrayMap(n -> n.NodeId, query_plan.Nodes), query_plan.Root)),
+    -- The root it names is one of its steps.
+    anyLast(has(arrayConcat(query_plan.Nodes.NodeId, query_plan.Joins.NodeId, query_plan.Aggregations.NodeId), query_plan.Root)),
     anyLast(notEmpty(query_plan.Nodes)),
-    anyLast(arrayExists(n -> n.Statistics.IO.OutputRows > 0, query_plan.Nodes)),
+    anyLast(arrayExists(n -> arrayExists(s -> s.IO.OutputRows > 0, n.Statistics), query_plan.Nodes)),
     anyLast(arrayExists(n -> n.NodeType = 'ReadFromSystemNumbers', query_plan.Nodes)),
-    anyLast(arrayExists(n -> n.Statistics.Main.WallClockTimeNs > 0, query_plan.Nodes)),
+    anyLast(arrayExists(n -> arrayExists(s -> s.Name = 'Main' AND s.WallClockTimeNs > 0, n.Stages), query_plan.Nodes)),
     anyLast(arrayExists(n -> n.NodeType = 'Filter', query_plan.Nodes)),
     anyLast(arrayExists(n -> n.NodeType = 'Sorting', query_plan.Nodes))
 FROM system.query_log
@@ -60,9 +61,9 @@ SELECT
     'exception',
     count(),
     anyLast(query_plan.Version != 0),
-    anyLast(has(arrayMap(n -> n.NodeId, query_plan.Nodes), query_plan.Root)),
-    -- Every step has `Statistics` in the typed column, all zeros when nothing was measured.
-    anyLast(arrayExists(n -> n.Statistics.IO.OutputRows > 0 OR n.Statistics.Main.Processors > 0, query_plan.Nodes))
+    anyLast(has(arrayConcat(query_plan.Nodes.NodeId, query_plan.Joins.NodeId, query_plan.Aggregations.NodeId), query_plan.Root)),
+    -- No step has an element in `Statistics`, and no stage reports processors that ran.
+    anyLast(arrayExists(n -> notEmpty(n.Statistics) OR arrayExists(s -> s.Processors > 0, n.Stages), query_plan.Nodes))
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'ExceptionWhileProcessing'
   AND log_comment = '05045_throw';
