@@ -69,7 +69,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
             schema_directory);
 
         CapnProtoSchemaParser parser;
-        auto message_schema = parser.getMessageSchema(schema_info);
+        const auto & message_schema = parser.getMessageSchema(schema_info);
         try
         {
             capnProtoSchemaToCHSchema(message_schema, /*skip_unsupported_fields=*/ true);
