@@ -40,6 +40,7 @@ ACCESS_DENIED
 Test push to MV over alias after revoke with materialized_views_ignore_errors
 OK
 0
+1
 Test push to MV over plain table after revoke
 ACCESS_DENIED
 Test push of granted columns, count() and an ALIAS column after revoke

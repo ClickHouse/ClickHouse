@@ -184,6 +184,7 @@ canaries mv_all
 echo "Test push to MV over alias after revoke with materialized_views_ignore_errors"
 ${CLICKHOUSE_CLIENT} --async_insert 0 --materialized_views_ignore_errors 1 --query "INSERT INTO ${db_al}.t (id, secret) VALUES (3, 'canary_ignored')" > /dev/null 2>&1 && echo "OK"
 canaries mv_all
+${CLICKHOUSE_CLIENT} --query "SELECT countIf(secret = 'canary_ignored') FROM ${db_src}.t"
 
 ${CLICKHOUSE_CLIENT} -m --query "
     DROP TABLE ${db_mine}.mv_all SYNC;
