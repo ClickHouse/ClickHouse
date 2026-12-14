@@ -642,12 +642,14 @@ private:
     /**
      * Creates a replica in ZooKeeper and adds to the queue all that it takes to catch up with the rest of the replicas.
      */
-    void createReplica(const StorageMetadataPtr & metadata_snapshot, const ZooKeeperRetriesInfo & zookeeper_retries_info);
-
-    /// After the replica is created in a table that existed: removes the replica and throws if the table is not the one
-    /// that the query was checked for, or if it cannot be found out. See `isSameObjectAtKeeperPath`.
-    void removeNewReplicaIfTableIsReplaced(const KeeperPathObject & table_in_keeper, const ZooKeeperRetriesInfo & zookeeper_retries_info);
-    void createReplicaAttempt(const StorageMetadataPtr & metadata_snapshot, QueryStatusPtr process_list_element) const;
+    /// `table_in_keeper` is the table that the query that adds a replica was checked for: the replica is created
+    /// only in this table, see `addKeeperPathObjectChecks`.
+    void createReplica(
+        const StorageMetadataPtr & metadata_snapshot,
+        const ZooKeeperRetriesInfo & zookeeper_retries_info,
+        const KeeperPathObject & table_in_keeper = {});
+    void createReplicaAttempt(
+        const StorageMetadataPtr & metadata_snapshot, QueryStatusPtr process_list_element, const KeeperPathObject & table_in_keeper) const;
 
     /** Create nodes in the ZK, which must always be, but which might not exist when older versions of the server are running.
       */
@@ -994,6 +996,19 @@ private:
         const String & from,
         bool fetch_part,
         ContextPtr query_context) override;
+
+    /// What `fetchPartition` does after the path `from` in Keeper is checked for the query: it reads from the table
+    /// at this path, which is `source_table_in_keeper` as long as it is not replaced, see `isSameObjectAtKeeperPath`.
+    void fetchPartitionFromPath(
+        const ASTPtr & partition,
+        const StorageMetadataPtr & metadata_snapshot,
+        const String & from_,
+        const String & from_zookeeper_name,
+        String from,
+        bool fetch_part,
+        const zkutil::ZooKeeperPtr & zookeeper,
+        const KeeperPathObject & source_table_in_keeper,
+        ContextPtr query_context);
     void forgetPartition(const ASTPtr & partition, ContextPtr query_context) override;
 
 

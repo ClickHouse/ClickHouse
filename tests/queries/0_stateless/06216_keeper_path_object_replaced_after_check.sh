@@ -11,9 +11,11 @@
 # of the tests enables, a query may use the path of an object in Keeper if the user has the `ALTER` grant on the object.
 # The grant is checked for the name that the object has when the path is checked. Another query can drop the object
 # after that, and create another one at the same path, with another name. The query was not checked for that object.
-# So the query looks at the path once more after it has used it. If the object is not the same, the query fails,
-# and nothing of it is left: no replica in the new object, and no parts of the new table. A query of a user
-# who may use the path of every object does not depend on what uses the path, and goes on.
+# So the request of the query that writes to the path makes sure by itself that the object is the same,
+# and a query that reads from the path looks at it once more afterwards. If the object is not the same, the query fails,
+# and nothing of it is left: no replica in the new object, and no parts of the new table. The error does not tell
+# what the new object has. A query of a user who may use the path of every object does not depend on what uses the path,
+# and goes on.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -69,19 +71,24 @@ function show_nodes()
 
 $CLICKHOUSE_CLIENT -q "
     CREATE USER ${user} IDENTIFIED WITH no_password;
-    GRANT CREATE TABLE, DROP TABLE, SELECT, INSERT, ALTER FETCH PARTITION ON ${CLICKHOUSE_DATABASE}.own TO ${user};
+    GRANT CREATE TABLE, DROP TABLE, SELECT, INSERT, ALTER FETCH PARTITION, ALTER MOVE PARTITION ON ${CLICKHOUSE_DATABASE}.own TO ${user};
+    GRANT MOVE PARTITION BETWEEN SHARDS ON *.* TO ${user};
     GRANT CREATE TABLE, DROP TABLE, SELECT, INSERT ON ${CLICKHOUSE_DATABASE}.copy TO ${user};
     GRANT CREATE TABLE, DROP TABLE, SELECT, INSERT ON ${CLICKHOUSE_DATABASE}.copy_map TO ${user};
     GRANT ALTER TABLE ON ${CLICKHOUSE_DATABASE}.old_table TO ${user};
+    GRANT ALTER TABLE ON ${CLICKHOUSE_DATABASE}.old_shape TO ${user};
     GRANT ALTER TABLE ON ${CLICKHOUSE_DATABASE}.old_source TO ${user};
     GRANT ALTER TABLE ON ${CLICKHOUSE_DATABASE}.old_part_source TO ${user};
+    GRANT ALTER TABLE ON ${CLICKHOUSE_DATABASE}.old_gone_source TO ${user};
     GRANT ALTER TABLE ON ${CLICKHOUSE_DATABASE}.old_map TO ${user};
+    GRANT ALTER TABLE ON ${CLICKHOUSE_DATABASE}.old_shape_map TO ${user};
     GRANT ALTER TABLE ON ${CLICKHOUSE_DATABASE}.map_that_stays TO ${user};
     GRANT ALTER DATABASE ON ${old_database}.* TO ${user};
     GRANT CREATE DATABASE, DROP DATABASE, SHOW DATABASES ON ${copy_database}.* TO ${user};
     GRANT TABLE ENGINE ON * TO ${user};
 
-    CREATE TABLE own (x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/own', 'r1') ORDER BY x;
+    CREATE TABLE own (x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/own', 'r1') ORDER BY x
+        SETTINGS part_moves_between_shards_enable = 1;
 "
 
 echo "--- a replica of a table that is dropped after the check, with another table created at its path"
@@ -100,6 +107,17 @@ show_nodes "${path}/table/replicas"
 $CLICKHOUSE_CLIENT -q "EXISTS TABLE copy"
 echo "the same query once more:"
 run_as_user "CREATE TABLE copy (x UInt64) ENGINE = ReplicatedMergeTree('${path}/table', 'r2') ORDER BY x"
+echo "the table created at the path has other columns, and the error does not tell them:"
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE old_shape (x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/shape', 'r1') ORDER BY x;
+"
+start_and_pause "CREATE TABLE copy (x UInt64) ENGINE = ReplicatedMergeTree('${path}/shape', 'r2') ORDER BY x"
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE old_shape SYNC;
+    CREATE TABLE new_shape (x UInt64, secret_column String) ENGINE = ReplicatedMergeTree('/clickhouse/tables/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/shape', 'r1') ORDER BY x;
+"
+resume
+grep -c "secret_column" "${output}"
 
 echo "--- the parts of a table that is dropped after the check, with another table created at its path"
 $CLICKHOUSE_CLIENT -q "
@@ -127,6 +145,17 @@ $CLICKHOUSE_CLIENT -q "
 "
 resume
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.detached_parts WHERE database = currentDatabase() AND table = 'own'"
+echo "a part that the table created at the path does not have:"
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE old_gone_source (x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/gone_source', 'r1') ORDER BY x;
+    INSERT INTO old_gone_source VALUES (1);
+"
+start_and_pause "ALTER TABLE own FETCH PART 'all_0_0_0' FROM '${path}/gone_source'"
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE old_gone_source SYNC;
+    CREATE TABLE new_gone_source (x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/gone_source', 'r1') ORDER BY x;
+"
+resume
 
 echo "--- a table that stays is fetched from"
 $CLICKHOUSE_CLIENT -q "GRANT ALTER TABLE ON ${CLICKHOUSE_DATABASE}.new_source TO ${user}"
@@ -144,6 +173,15 @@ $CLICKHOUSE_CLIENT -q "
 resume
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.zookeeper WHERE path = '/test_keeper_map${map_path}/map/metadata/tables'"
 $CLICKHOUSE_CLIENT -q "EXISTS TABLE copy_map"
+echo "the table created at the path has another definition, and the error does not tell it:"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE old_shape_map (key String, value String) ENGINE = KeeperMap('${map_path}/shape_map') PRIMARY KEY key"
+start_and_pause "CREATE TABLE copy_map (key String, value String) ENGINE = KeeperMap('${map_path}/shape_map') PRIMARY KEY key"
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE old_shape_map SYNC;
+    CREATE TABLE new_shape_map (secret_key UInt64, value String) ENGINE = KeeperMap('${map_path}/shape_map') PRIMARY KEY secret_key;
+"
+resume
+grep -c "secret_key" "${output}"
 
 echo "--- a KeeperMap table over a table that stays, and the names of the tables in Keeper"
 $CLICKHOUSE_CLIENT -q "CREATE TABLE map_that_stays (key String, value String) ENGINE = KeeperMap('${map_path}/map_that_stays') PRIMARY KEY key"
@@ -163,6 +201,18 @@ $CLICKHOUSE_CLIENT -q "
 resume
 show_nodes "${path}/database/replicas"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.databases WHERE name = '${copy_database}'"
+
+echo "--- the first replica of a Replicated database is created by the request that creates the database"
+run_as_user "CREATE DATABASE ${copy_database} ENGINE = Replicated('${path}/own_database', 's1', 'r1')"
+$CLICKHOUSE_CLIENT -q "
+    SELECT (SELECT czxid FROM system.zookeeper WHERE path = '${path}' AND name = 'own_database')
+        = (SELECT czxid FROM system.zookeeper WHERE path = '${path}/own_database/replicas' AND name = 's1|r1')"
+$CLICKHOUSE_CLIENT -q "DROP DATABASE ${copy_database} SYNC"
+
+echo "--- a part is moved to another shard in the background, so only by a user who may use the path of every table"
+$CLICKHOUSE_CLIENT --user "${user}" -q "ALTER TABLE own MOVE PART 'all_9_9_0' TO SHARD '${path}/source'" > "${output}" 2>&1
+grep -o -m1 -E "\([A-Z][A-Z_0-9]+\)" "${output}" | head -n1
+grep -o -m1 "the part is moved in the background" "${output}" | head -n1
 
 echo "--- a table that stays gets the replica, and the replica gets the name of its table in Keeper"
 $CLICKHOUSE_CLIENT -q "GRANT ALTER TABLE ON ${CLICKHOUSE_DATABASE}.new_table TO ${user}"
@@ -186,14 +236,19 @@ $CLICKHOUSE_CLIENT -q "
 resume
 show_nodes "${path}/table/replicas"
 $CLICKHOUSE_CLIENT -q "SYSTEM SYNC REPLICA copy; SELECT * FROM copy"
+echo "and may move a part to another shard:"
+run_as_user "ALTER TABLE own MOVE PART 'all_9_9_0' TO SHARD '${path}/source'"
 
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE copy SYNC;
     DROP TABLE newer_table SYNC;
+    DROP TABLE new_shape SYNC;
     DROP TABLE new_source SYNC;
     DROP TABLE new_part_source SYNC;
+    DROP TABLE new_gone_source SYNC;
     DROP TABLE own SYNC;
     DROP TABLE new_map SYNC;
+    DROP TABLE new_shape_map SYNC;
     DROP TABLE copy_map SYNC;
     DROP TABLE map_that_stays SYNC;
 "

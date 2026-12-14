@@ -562,39 +562,68 @@ StorageKeeperMap::StorageKeeperMap(
                     if (keeper_path_claim.check_access)
                         table_in_keeper = keeper_path_claim.check_access().object;
 
-                    isMetadataStringCompatible(stored_metadata_string, metadata_string, /*throw_on_error=*/ true);
+                    /// The table could be dropped after the check, and another one could be created at its path.
+                    /// It is not the table that the query was checked for, so the next attempt checks the path again.
+                    auto check_path_again = [&]
+                    {
+                        LOG_INFO(log, "The table at the path {} has been replaced by another one, will check the path again", zk_root_path);
+                    };
 
-                    FailPointInjection::pauseFailPoint(FailPoints::keeper_path_pause_before_using_object);
+                    if (table_in_keeper.needsVerification())
+                    {
+                        FailPointInjection::pauseFailPoint(FailPoints::keeper_path_pause_before_using_object);
 
-                    /// A query that depends on what uses the path registers the table without its name at first:
-                    /// what is left of a table that could not be taken out must not let the next query in by its name.
-                    auto code = client->tryCreate(
-                        zk_table_path, table_in_keeper.needsVerification() ? String{} : name_for_keeper, zkutil::CreateMode::Persistent);
+                        /// The definition that is compared with the one of the query is the one of the table
+                        /// that the query was checked for: what was read before the check could be of another table.
+                        if (!client->tryGet(zk_metadata_path, stored_metadata_string))
+                        {
+                            check_path_again();
+                            return;
+                        }
+                    }
+
+                    try
+                    {
+                        isMetadataStringCompatible(stored_metadata_string, metadata_string, /*throw_on_error=*/ true);
+                    }
+                    catch (...)
+                    {
+                        /// The exception tells the definition that the path has.
+                        if (isSameObjectAtKeeperPath(client, table_in_keeper))
+                            throw;
+
+                        check_path_again();
+                        return;
+                    }
+
+                    /// The table registers itself by a request that makes sure by itself that the table at the path
+                    /// is the one that the query was checked for, see `addKeeperPathObjectChecks`. So it is either
+                    /// registered with this table, with its name, or not registered at all.
+                    Coordination::Requests register_requests;
+                    const size_t num_checks_of_table = addKeeperPathObjectChecks(register_requests, client, table_in_keeper);
+                    register_requests.push_back(zkutil::makeCreateRequest(zk_table_path, name_for_keeper, zkutil::CreateMode::Persistent));
+
+                    Coordination::Responses register_responses;
+                    auto code = client->tryMulti(register_requests, register_responses);
+
+                    if (isKeeperPathObjectCheckFailed(code, register_responses, num_checks_of_table))
+                    {
+                        check_path_again();
+                        return;
+                    }
 
                     /// A table on the same Keeper path already exists, we just appended our table id to subscribe as a new replica
                     /// We still don't know if the table matches the expected metadata so table_is_valid is not changed
                     /// It will be checked lazily on the first operation
-                    /// `ZNODEEXISTS`: we most likely created the path but got a timeout or disconnect
-                    if (code == Coordination::Error::ZOK
-                        || (code == Coordination::Error::ZNODEEXISTS && (zk_retry.isRetry() || override_metadata)))
+                    if (code == Coordination::Error::ZOK)
                     {
-                        if (table_in_keeper.needsVerification())
-                        {
-                            /// The table that the query was checked for could be dropped since then, and another one
-                            /// could be created at its path. Then this table has registered itself with a table that
-                            /// the query was not checked for. It takes itself out, and the next attempt checks the path again.
-                            /// See `isSameObjectAtKeeperPath`.
-                            if (!isSameObjectAtKeeperPath(client, table_in_keeper))
-                            {
-                                LOG_INFO(log, "The table at the path {} has been replaced by another one, will check the path again", zk_root_path);
-                                client->tryRemove(zk_table_path);
-                                return;
-                            }
+                        success = true;
+                        return;
+                    }
 
-                            /// The table that it is registered with cannot be dropped anymore, so the name is of a table over it.
-                            client->set(zk_table_path, name_for_keeper);
-                        }
-
+                    /// We most likely created the path but got a timeout or disconnect
+                    if (code == Coordination::Error::ZNODEEXISTS && (zk_retry.isRetry() || override_metadata))
+                    {
                         success = true;
                         return;
                     }

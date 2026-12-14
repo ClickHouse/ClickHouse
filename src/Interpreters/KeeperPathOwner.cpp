@@ -43,6 +43,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int FAULT_INJECTED;
     extern const int LOGICAL_ERROR;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int UNFINISHED;
 }
 
@@ -685,6 +686,49 @@ void addKeeperPathConditions(
         zkutil::addCheckNotExistsRequest(requests, *zookeeper, node);
 }
 
+size_t addKeeperPathObjectChecks(
+    Coordination::Requests & requests, const zkutil::ZooKeeperPtr & zookeeper, const KeeperPathObject & object)
+{
+    if (!requests.empty())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The checks of the object at a path in Keeper are the first requests of a transaction");
+
+    if (!object.needsVerification())
+        return 0;
+
+    if (!zookeeper->isFeatureEnabled(KeeperFeatureFlag::CHECK_STAT))
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "Cannot use the path {} in Keeper: an object uses this path, and the query has to make sure by the request "
+            "that writes to the path that the object is still the one that the query was checked for. "
+            "For that Keeper has to compare the transaction that has created a node (the feature flag `check_stat` "
+            "of ClickHouse Keeper, enabled by default), and this Keeper does not do it. "
+            "A user who may use the path of every object (the grant ALTER TABLE ON *.* for a table "
+            "and ALTER DATABASE ON *.* for a database) does not need it", object.path);
+
+    /// A node that was absent when the path was checked has no `czxid` to compare, so it has to be absent.
+    /// Nothing is inside a root node that is absent.
+    auto add_check = [&](const String & node_path, Int64 czxid)
+    {
+        if (czxid)
+            requests.push_back(zkutil::makeCheckRequest(node_path, /* version= */ -1, /* not_exists= */ false, Coordination::Stat{
+                .czxid = czxid, .mzxid = -1, .ctime = -1, .mtime = -1, .version = -1, .cversion = -1,
+                .aversion = -1, .ephemeralOwner = -1, .dataLength = -1, .numChildren = -1, .pzxid = -1}));
+        else
+            zkutil::addCheckNotExistsRequest(requests, *zookeeper, node_path);
+    };
+
+    add_check(object.path, object.root_czxid);
+    if (object.root_czxid)
+        add_check(zkutil::joinZooKeeperPath(object.path, "metadata"), object.metadata_czxid);
+
+    return requests.size();
+}
+
+bool isKeeperPathObjectCheckFailed(Coordination::Error code, const Coordination::Responses & responses, size_t num_checks)
+{
+    return num_checks && code != Coordination::Error::ZOK && Coordination::isUserError(code)
+        && zkutil::getFailedOpIndex(code, responses) < num_checks;
+}
+
 bool isSameObjectAtKeeperPath(const zkutil::ZooKeeperPtr & zookeeper, const KeeperPathObject & object)
 {
     if (!object.needsVerification())
@@ -710,6 +754,12 @@ void throwObjectAtKeeperPathIsReplaced(const KeeperPathObject & object)
         "What uses the path {} in Keeper is not what used it when the query was checked: an object has been dropped "
         "or created there since then. So the query is not allowed to use what is at this path now, "
         "and nothing of the query is left there. The query can be repeated", object.path);
+}
+
+void throwIfObjectAtKeeperPathIsReplaced(const zkutil::ZooKeeperPtr & zookeeper, const KeeperPathObject & object)
+{
+    if (!isSameObjectAtKeeperPath(zookeeper, object))
+        throwObjectAtKeeperPathIsReplaced(object);
 }
 
 KeeperPathConditions checkAccessToKeeperPath(
@@ -783,7 +833,7 @@ KeeperPathConditions checkAccessToKeeperPath(
     const bool is_database = kind == KeeperPathKind::ReplicatedDatabase;
 
     /// A query that may use the path of every object does not depend on what uses the path,
-    /// so it has nothing to make sure of after it has used it. Every other query is allowed by what the path has now.
+    /// so it has nothing to make sure of when it uses it. Every other query is allowed by what the path has now.
     const bool may_use_path_of_every_object = context->getUserID()
         && (is_database ? context->getAccess()->isGranted(AccessType::ALTER_DATABASE)
                         : context->getAccess()->isGranted(AccessType::ALTER_TABLE));

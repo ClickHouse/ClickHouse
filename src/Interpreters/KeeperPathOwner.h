@@ -70,10 +70,23 @@ namespace DB
 /// with this name is being renamed: both queries lock the name.
 ///
 /// Another query could also drop the object after the check and create another one at the same path. The name of that
-/// object is not the one that the query was checked for. So a query that uses the path of an object that exists looks
-/// at the path once more after it has used it, and undoes what it has done if the object is not the same,
-/// see `isSameObjectAtKeeperPath`. What it has done is of no use to anybody until then: a replica or a table gets
-/// its name in Keeper, and a fetched part gets the name that it can be attached by, only after that.
+/// object is not the one that the query was checked for. Its nodes are not the ones that were checked either: every node
+/// has `czxid`, the number of the transaction that has created it, and no two nodes of a path have the same one.
+/// So the check tells which nodes the object had (`KeeperPathObject`), and a query that uses the path of an object
+/// that exists makes sure that the path still has them:
+/// - What the query writes to the path, it writes by a request that compares `czxid` of these nodes by itself
+///   (`addKeeperPathObjectChecks`). So nothing is written to another object, and there is nothing to undo.
+///   ClickHouse Keeper does this comparison (the request `CheckStat`, the feature flag `check_stat`, enabled by default).
+///   ZooKeeper does not: its requests compare only the version of a node, and a node that is created again has
+///   the versions that the node before it could have. So with a Keeper without this feature such a query is refused.
+/// - What the query reads from the path, it reads before it looks at the nodes once more (`isSameObjectAtKeeperPath`):
+///   if the nodes are the same, they were there all the time in between. So a part that is fetched gets the name
+///   that it can be attached by only after that, and an exception that is thrown in between does not tell
+///   what another object has: it is replaced by the one of `throwObjectAtKeeperPathIsReplaced`.
+/// - `MOVE PART ... TO SHARD` writes to the path of the destination in the background, after the query has finished.
+///   So it requires the grant to use the path of every table.
+/// A query of a user who may use the path of every object does not depend on what uses the path, and has nothing
+/// to make sure of.
 ///
 /// Another query could also create an object above the path, or nodes inside it, between the check and the creation
 /// of the first object at the path. So the request that creates the object makes sure by itself that it did not happen,
@@ -113,7 +126,8 @@ struct KeeperPathConditions
     bool is_checked = false;
 
     /// What used the path when it was checked. A query that uses the path of an object that exists
-    /// makes sure afterwards that it is still the same, see `isSameObjectAtKeeperPath`.
+    /// makes sure that it is still the same: by the request that writes to the path, see `addKeeperPathObjectChecks`,
+    /// and after it has read from the path, see `isSameObjectAtKeeperPath`.
     KeeperPathObject object;
 
     /// The parts of the path above it that did not exist when the path was checked, from the top.
@@ -135,21 +149,35 @@ struct KeeperPathConditions
 void addKeeperPathConditions(
     Coordination::Requests & requests, const zkutil::ZooKeeperPtr & zookeeper, const KeeperPathConditions & conditions);
 
-/// Whether what uses the path is what used it when the path was checked.
+/// Adds the requests to `requests`, which is empty, so that the transaction fails unless what uses the path is `object`:
+/// the path has the nodes with `czxid` that they had when the path was checked, and it has no node that was absent then.
+/// The other requests of the transaction are added after them. So what the transaction writes is written to the object
+/// that the query was checked for, or not at all: another query can drop this object after the check and create
+/// another one at the same path, with another name.
 ///
-/// A query is allowed to use the path of an object by the name that the object has when the path is checked.
-/// Another query can drop the object after that and create another one at the same path, with another name.
-/// A request to Keeper cannot tell that a node is not the one that was read before: it can only compare the version
-/// of a node, and a node that is created again has the versions that the node before it could have. So the check
-/// cannot be made a part of the requests of the query. Instead the query looks at the path once more after it has used it.
-/// If the nodes are the ones that were there when the path was checked, they were there all the time in between,
-/// so what the query has read or written is of the object that it was checked for. Otherwise the query undoes
-/// what it has done, and throws, see `throwObjectAtKeeperPathIsReplaced`.
+/// Returns the number of the requests that it has added, see `isKeeperPathObjectCheckFailed`.
+/// Adds nothing for an `object` that needs no verification.
+/// Throws if Keeper cannot compare `czxid` in a request (it has no feature flag `check_stat`, as ZooKeeper):
+/// then the query cannot make sure of what it writes to.
+size_t addKeeperPathObjectChecks(
+    Coordination::Requests & requests, const zkutil::ZooKeeperPtr & zookeeper, const KeeperPathObject & object);
+
+/// Whether the transaction with `responses` has failed because of the first `num_checks` requests,
+/// which `addKeeperPathObjectChecks` has added: what uses the path is not what the query was checked for.
+bool isKeeperPathObjectCheckFailed(Coordination::Error code, const Coordination::Responses & responses, size_t num_checks);
+
+/// Whether what uses the path is what used it when the path was checked. For what a query has read from the path:
+/// if the nodes are the ones that were there when the path was checked, they were there all the time in between,
+/// so what the query has read is of the object that it was checked for.
 ///
 /// True for an `object` that needs no verification.
 bool isSameObjectAtKeeperPath(const zkutil::ZooKeeperPtr & zookeeper, const KeeperPathObject & object);
 
 [[noreturn]] void throwObjectAtKeeperPathIsReplaced(const KeeperPathObject & object);
+
+/// Throws if what uses the path is not what used it when the path was checked. A query calls it instead of throwing
+/// an exception that tells what it has read from the path, and then throws that exception.
+void throwIfObjectAtKeeperPathIsReplaced(const zkutil::ZooKeeperPtr & zookeeper, const KeeperPathObject & object);
 
 /// How the query that defines a table claims the path of the table in Keeper.
 struct KeeperPathClaim
