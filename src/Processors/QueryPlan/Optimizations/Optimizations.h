@@ -410,6 +410,9 @@ void optimizeLimitForAggregationInOrder(QueryPlan::Node & root);
 void useShuffleForOrderByRand(QueryPlan::Node & node);
 void optimizeLimitByInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void pushLimitByIntoSort(const Stack & stack, bool push_down_limit);
+bool canStopReadingEarly(const Stack & stack);
+/// Marks the join at the top of `stack` when a `LIMIT` above it can stop reading early.
+void pushLimitIntoJoin(const Stack & stack);
 /// Descends from `node` through order-preserving steps to the reading step below it and marks that
 /// read as preferring multiple streams, so `PrefetchingConcatProcessor` does not collapse the
 /// per-stream pipeline into a single stream and serialize per-stream work above the read.
