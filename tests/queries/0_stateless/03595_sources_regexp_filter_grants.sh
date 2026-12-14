@@ -70,7 +70,11 @@ nc="nc03595_${CLICKHOUSE_DATABASE}"
 
 function is_denied()
 {
-    ${CLICKHOUSE_CLIENT} --user "$1" --query "$2" 2>&1 | grep -q "ACCESS_DENIED" && echo "denied" || echo "not denied"
+    local out
+    out=$(${CLICKHOUSE_CLIENT} --user "$1" --query "$2" 2>&1)
+    if grep -q "ACCESS_DENIED" <<< "$out"; then echo "denied"
+    elif grep -q "ARROWFLIGHT_FETCH_SCHEMA_ERROR" <<< "$out"; then echo "not denied"
+    else echo "unexpected: $out"; fi
 }
 
 ${CLICKHOUSE_CLIENT} <<EOF
@@ -105,6 +109,8 @@ is_denied "$wide" "SELECT * FROM arrowFlight('localhost?x:56789', 'ds')"
 is_denied "$wide" "DESCRIBE TABLE arrowFlight('localhost%00.x:56789', 'ds')"
 is_denied "$v6" "SELECT * FROM arrowFlight('[::1]:56789', 'ds')"
 is_denied "$v6" "SELECT * FROM arrowFlight('[::1]:56790', 'ds')"
+# A host named after a gRPC resolver is resolved as a host name: `unix:56789` is not the Unix socket `56789`.
+${CLICKHOUSE_CLIENT} --user "$wide" --query "SELECT * FROM arrowFlight('unix:56789', 'ds')" 2>&1 | grep -q "errors resolving unix:56789" && echo "resolved" || echo "not resolved"
 
 ${CLICKHOUSE_CLIENT} <<EOF
 DROP USER IF EXISTS $reader, $default_port, $writer, $wide, $v6;
