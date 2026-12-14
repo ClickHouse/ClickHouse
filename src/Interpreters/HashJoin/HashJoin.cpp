@@ -333,8 +333,8 @@ static void correctNullabilityInplace(ColumnWithTypeAndName & column, bool nulla
     {
         /// We have to replace values masked by NULLs with defaults.
         if (column.column)
-            if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(&*column.column))
-                column.column = JoinCommon::filterWithBlanks(column.column, nullable_column->getNullMapColumn().getData(), true);
+            if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(&*column.column); nullable_column && nullable_column->hasNullMap())
+                column.column = JoinCommon::filterWithBlanks(column.column, *nullable_column->tryGetNullMapData(), true);
 
         JoinCommon::removeColumnNullability(column);
     }
@@ -1506,9 +1506,10 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
                 if (asof_const_column->isNullAt(0))
                     return AddBlockResult::StopReading;
             }
-            else
+            else if (auto asof_null_map = assert_cast<const ColumnNullable &>(*all_key_columns.at(asof_key_name)).tryGetNullMapData())
             {
-                const auto & asof_column_nullable = assert_cast<const ColumnNullable &>(*all_key_columns.at(asof_key_name)).getNullMapData();
+                /// A column without a null map has no NULLs.
+                const auto & asof_column_nullable = *asof_null_map;
 
                 auto new_selector = ScatteredBlock::Indexes::create();
                 auto & new_selector_data = new_selector->getData();
@@ -2051,7 +2052,7 @@ void HashJoin::shrinkStoredBlock(StoredBlock & stored_block)
             /// counts such a map only in the block, see `insertStoredBlock`. A copy would leave the old map outside the budget.
             if (const auto * nullable = typeid_cast<const ColumnNullable *>(column.get()))
                 column = ColumnNullable::create(
-                    ColumnPtr(nullable->getNestedColumn().cloneResized(column->size())), nullable->getNullMapColumnPtr());
+                    ColumnPtr(nullable->getNestedColumn().cloneResized(column->size())), nullable->tryGetNullMapColumnPtr());
             else
                 column = column->cloneResized(column->size());
         }
@@ -2082,7 +2083,7 @@ bool HashJoin::containsNullMap(const Columns & columns, const IColumn * null_map
         [&](const ColumnPtr & column)
         {
             const auto * nullable = typeid_cast<const ColumnNullable *>(column.get());
-            return nullable && nullable->getNullMapColumnPtr().get() == null_map;
+            return nullable && nullable->tryGetNullMapColumn() == null_map;
         });
 }
 
