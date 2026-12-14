@@ -578,17 +578,36 @@ void IMergeTreeReader::evaluateMissingDefaults(
                     {
                         const auto all_storage_columns = storage_columns_description.getAllPhysical().getNameSet();
                         auto column_default = storage_columns_description.getDefault(column_name);
+                        auto is_stored_in_part = [&](const String & name)
+                        {
+                            String name_in_part = name;
+                            if (alter_conversions && alter_conversions->isColumnRenamed(name))
+                                name_in_part = alter_conversions->getColumnOldName(name);
+                            return part_columns.has(name_in_part);
+                        };
+
                         for (const auto & dependency : collectDefaultStorageDependencies(
                                  column_default->expression, storage_columns_description, all_storage_columns))
                         {
-                            if (dependency == column_name || additional_columns.has(dependency))
+                            if (dependency == column_name)
                                 continue;
 
-                            String name_in_part = dependency;
-                            if (alter_conversions && alter_conversions->isColumnRenamed(dependency))
-                                name_in_part = alter_conversions->getColumnOldName(dependency);
+                            if (is_stored_in_part(dependency))
+                            {
+                                if (additional_columns.has(dependency))
+                                    continue;
 
-                            if (part_columns.has(name_in_part))
+                                cached->second = false;
+                                break;
+                            }
+
+                            /// An input the part lacks is filled from its own default. If that default
+                            /// is non-deterministic (`r UInt64 DEFAULT rand64()`), the stored value was
+                            /// computed from a value that cannot be reproduced, and evaluating the
+                            /// expression again would replace it with a different one.
+                            if (!getNonDeterministicDefaults(
+                                     {dependency}, storage_columns_description,
+                                     [&](const String & name) { return !is_stored_in_part(name); }, context_copy).empty())
                             {
                                 cached->second = false;
                                 break;
