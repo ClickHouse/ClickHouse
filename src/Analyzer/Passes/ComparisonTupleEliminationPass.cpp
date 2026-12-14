@@ -192,10 +192,8 @@ private:
         tuple_arguments_equals_functions.reserve(lhs_tuple_function_arguments_nodes_size);
 
         for (size_t i = 0; i < lhs_tuple_function_arguments_nodes_size; ++i)
-        {
-            auto equals_function = makeEqualsFunction(lhs_tuple_function_arguments_nodes[i], rhs_tuple_function_arguments_nodes[i]);
-            tuple_arguments_equals_functions.push_back(std::move(equals_function));
-        }
+            tuple_arguments_equals_functions.push_back(
+                makeEqualsFunction(lhs_tuple_function_arguments_nodes[i], rhs_tuple_function_arguments_nodes[i]));
 
         return makeEquivalentTupleComparisonFunction(std::move(tuple_arguments_equals_functions), comparison_function_name);
     }
@@ -231,20 +229,18 @@ private:
             return {};
 
         if (function_arguments_nodes_size == 1)
-        {
-            auto comparison_argument_constant_node = std::make_shared<ConstantNode>(constant_tuple[0], tuple_data_type_elements[0]);
-            return makeNonFoldingComparisonFunction(function_arguments_nodes[0], std::move(comparison_argument_constant_node), comparison_function_name);
-        }
+            return makeNonFoldingComparisonFunction(function_arguments_nodes[0],
+                                                    std::make_shared<ConstantNode>(
+                                                        constant_tuple[0], tuple_data_type_elements[0]),
+                                                    comparison_function_name);
 
         QueryTreeNodes tuple_arguments_equals_functions;
         tuple_arguments_equals_functions.reserve(function_arguments_nodes_size);
 
         for (size_t i = 0; i < function_arguments_nodes_size; ++i)
-        {
-            auto equals_argument_constant_node = std::make_shared<ConstantNode>(constant_tuple[i], tuple_data_type_elements[i]);
-            auto equals_function = makeEqualsFunction(function_arguments_nodes[i], std::move(equals_argument_constant_node));
-            tuple_arguments_equals_functions.push_back(std::move(equals_function));
-        }
+            tuple_arguments_equals_functions.push_back(makeEqualsFunction(
+                function_arguments_nodes[i],
+                std::make_shared<ConstantNode>(constant_tuple[i], tuple_data_type_elements[i])));
 
         return makeEquivalentTupleComparisonFunction(std::move(tuple_arguments_equals_functions), comparison_function_name);
     }
@@ -269,33 +265,31 @@ private:
             return {};
 
         if (comparison_function_name == "notEquals")
-        {
-            result_function = FunctionNode::make_shared_function("not", QueryTreeNodes{std::move(result_function)}, getContext(),
-                                                                 true);
-        }
+            return FunctionNode::make_shared_function("not", QueryTreeNodes{result_function}, getContext(),
+                                                      true);
 
         return result_function;
     }
 
-    [[nodiscard]] QueryTreeNodePtr makeEqualsFunction(QueryTreeNodePtr lhs_argument, QueryTreeNodePtr rhs_argument) const
+    [[nodiscard]] QueryTreeNodePtr makeEqualsFunction(const QueryTreeNodePtr &lhs_argument, const QueryTreeNodePtr &rhs_argument) const
     {
-        return makeComparisonFunction(std::move(lhs_argument), std::move(rhs_argument), "equals");
+        return makeComparisonFunction(lhs_argument, rhs_argument, "equals");
     }
 
-    [[nodiscard]] QueryTreeNodePtr makeComparisonFunction(QueryTreeNodePtr lhs_argument,
-                                                          QueryTreeNodePtr rhs_argument,
+    [[nodiscard]] QueryTreeNodePtr makeComparisonFunction(const QueryTreeNodePtr &lhs_argument,
+                                                          const QueryTreeNodePtr &rhs_argument,
                                                           const std::string &comparison_function_name) const
     {
         return FunctionNode::make_shared_function(comparison_function_name,
-                                                  QueryTreeNodes{std::move(lhs_argument), std::move(rhs_argument)},
+                                                  QueryTreeNodes{lhs_argument, rhs_argument},
                                                   getContext(),
                                                   true);
     }
 
-    [[nodiscard]] QueryTreeNodePtr makeNonFoldingComparisonFunction(QueryTreeNodePtr lhs_argument, QueryTreeNodePtr rhs_argument,
+    [[nodiscard]] QueryTreeNodePtr makeNonFoldingComparisonFunction(const QueryTreeNodePtr &lhs_argument, const QueryTreeNodePtr &rhs_argument,
         const std::string & comparison_function_name) const
     {
-        auto comparison_function = makeComparisonFunction(std::move(lhs_argument), std::move(rhs_argument), comparison_function_name);
+        auto comparison_function = makeComparisonFunction(lhs_argument, rhs_argument, comparison_function_name);
 
         /// A remote server analyzes the query again and names the constant it folds this comparison into differently.
         if (tryFoldFunction(comparison_function, getFoldingArgumentColumns(comparison_function->as<const FunctionNode &>(), getContext())))
