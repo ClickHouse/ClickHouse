@@ -84,8 +84,8 @@ public:
 
         /// The result has no `SimpleAggregateFunction` wrapper which the `samples` and `histograms` columns have.
         if (tuple_type->hasExplicitNames())
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(tuple_type->getElements(), tuple_type->getElementNames()));
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(tuple_type->getElements()));
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(tuple_type->getElements(), tuple_type->getElementNames()));
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(tuple_type->getElements()));
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -201,7 +201,7 @@ private:
     /// Detects again the hint of every kept sample whose predecessor was removed, as `timeSeriesGroupArray` does for a sample
     /// whose predecessor changes. `histograms` holds the kept samples, `filter` and `offsets` describe the source arrays.
     static void updateCounterResetHints(
-        ColumnTuple & histograms, const IColumn::Filter & filter, const ColumnArray::Offsets & offsets, size_t input_rows_count)
+        ColumnTuple & histograms, const IColumn::Filter & filter, ColumnArray::OffsetsView offsets, size_t input_rows_count)
     {
         const TimeSeriesHistogramsColumnsMutableView columns{histograms};
         const TimeSeriesHistogramPayloadColumnsView payload{columns};
