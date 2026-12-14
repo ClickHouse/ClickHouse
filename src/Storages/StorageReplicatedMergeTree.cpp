@@ -447,7 +447,7 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
     std::unique_ptr<MergeTreeSettings> settings_,
     bool need_check_structure,
     const ZooKeeperRetriesInfo & create_query_zookeeper_retries_info_,
-        const std::function<void()> & check_access_to_existing_table)
+    const KeeperPathClaim & keeper_path_claim)
     : MergeTreeData(table_id_,
                     metadata_,
                     context_,
@@ -655,13 +655,16 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
 
     try
     {
-        bool is_first_replica = createTableIfNotExists(metadata_snapshot, getCreateQueryZooKeeperRetriesInfo());
+        bool is_first_replica = createTableIfNotExists(
+            metadata_snapshot,
+            getCreateQueryZooKeeperRetriesInfo(),
+            keeper_path_claim.table_name.empty() ? getStorageID().table_name : keeper_path_claim.table_name);
 
         /// The path was checked before the table was looked for there, and another query could create the table
         /// in between. So a definition that turns out to be one more replica is checked now, when the table
         /// is known to exist and nothing of this replica is written yet. See `KeeperPathOwner.h`.
-        if (!is_first_replica && check_access_to_existing_table)
-            check_access_to_existing_table();
+        if (!is_first_replica && keeper_path_claim.check_access_to_existing_table)
+            keeper_path_claim.check_access_to_existing_table();
 
         try
         {
@@ -1124,7 +1127,8 @@ void StorageReplicatedMergeTree::createNewZooKeeperNodesAttempt() const
     }
 }
 
-bool StorageReplicatedMergeTree::createTableIfNotExists(const StorageMetadataPtr & metadata_snapshot, const ZooKeeperRetriesInfo & zookeeper_retries_info)
+bool StorageReplicatedMergeTree::createTableIfNotExists(
+    const StorageMetadataPtr & metadata_snapshot, const ZooKeeperRetriesInfo & zookeeper_retries_info, const String & owner_table_name)
 {
     bool table_created = false;
     if (zookeeper_retries_info.max_retries > 0)
@@ -1135,17 +1139,18 @@ bool StorageReplicatedMergeTree::createTableIfNotExists(const StorageMetadataPtr
             /// Refresh current_zookeeper on retry since it's not auto-updated during creation (RestartingThread not yet running).
             if (retries_ctl.isRetry())
                 setZooKeeper();
-            table_created = createTableIfNotExistsAttempt(metadata_snapshot, zookeeper_retries_info.query_status);
+            table_created = createTableIfNotExistsAttempt(metadata_snapshot, zookeeper_retries_info.query_status, owner_table_name);
         });
     }
     else
     {
-        table_created = createTableIfNotExistsAttempt(metadata_snapshot, zookeeper_retries_info.query_status);
+        table_created = createTableIfNotExistsAttempt(metadata_snapshot, zookeeper_retries_info.query_status, owner_table_name);
     }
     return table_created;
 }
 
-bool StorageReplicatedMergeTree::createTableIfNotExistsAttempt(const StorageMetadataPtr & metadata_snapshot, QueryStatusPtr process_list_element) const
+bool StorageReplicatedMergeTree::createTableIfNotExistsAttempt(
+    const StorageMetadataPtr & metadata_snapshot, QueryStatusPtr process_list_element, const String & owner_table_name) const
 {
     auto zookeeper = getZooKeeper();
     zookeeper->createAncestors(zookeeper_path);
@@ -1201,7 +1206,9 @@ bool StorageReplicatedMergeTree::createTableIfNotExistsAttempt(const StorageMeta
         /// The root node keeps the name of the table that creates the path. See `KeeperPathOwner.h`.
         Coordination::Requests ops;
         ops.emplace_back(zkutil::makeCreateRequest(
-            zookeeper_path, formatKeeperPathOwner(KeeperPathKind::ReplicatedTable, getStorageID()), zkutil::CreateMode::Persistent));
+            zookeeper_path,
+            formatKeeperPathOwner(KeeperPathKind::ReplicatedTable, getStorageID().database_name, owner_table_name),
+            zkutil::CreateMode::Persistent));
 
         ops.emplace_back(zkutil::makeCreateRequest(zookeeper_path + "/metadata", metadata_str,
             zkutil::CreateMode::Persistent));
@@ -7877,7 +7884,7 @@ void StorageReplicatedMergeTree::restoreMetadataInZooKeeper(
     /// so the caches keyed by them must not serve the data of those parts.
     getContext()->clearCaches();
 
-    const bool is_first_replica = createTableIfNotExists(metadata_snapshot, zookeeper_retries_info);
+    const bool is_first_replica = createTableIfNotExists(metadata_snapshot, zookeeper_retries_info, getStorageID().table_name);
 
     LOG_INFO(log, "Created initial ZK nodes, replica is first: {}", is_first_replica);
 
@@ -10900,9 +10907,13 @@ void StorageReplicatedMergeTree::movePartitionToShard(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Source and destination are the same");
 
     /// The part is written to the table of the destination path, which is in the Keeper of this table. See `KeeperPathOwner.h`.
-    const auto table_id = getStorageID();
-    checkAccessToKeeperPath(
-        query_context, zookeeper_info.zookeeper_name, to, KeeperPathKind::ReplicatedTable, table_id.database_name, table_id.table_name);
+    /// A replica of a `Replicated` database that replays the query does not repeat the check of the replica that has got it.
+    if (!isSecondaryDDLReplay(query_context))
+    {
+        const auto table_id = getStorageID();
+        checkAccessToKeeperPath(
+            query_context, zookeeper_info.zookeeper_name, to, KeeperPathKind::ReplicatedTable, table_id.database_name, table_id.table_name);
+    }
 
     auto zookeeper = getZooKeeperAndAssertNotReadonly();
 

@@ -3604,7 +3604,8 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                 properties.columns,
                 properties.constraints,
                 mode,
-                is_restore_from_backup);
+                is_restore_from_backup,
+                name_to_publish_table_with);
 
             /// If schema was inferred while storage creation, add columns description to create query.
             auto & create_query = query_ptr->as<ASTCreateQuery &>();
@@ -3951,6 +3952,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         DDLGuardPtr ddl_guard;
         InterpreterCreateQuery create_interpreter(query_ptr, create_context);
         create_interpreter.setInternal(internal);
+        create_interpreter.name_to_publish_table_with = table_to_replace_name;
         [[maybe_unused]] bool done = create_interpreter.doCreateTable(create, properties, ddl_guard, mode);
         ddl_guard.reset();
         chassert(done);

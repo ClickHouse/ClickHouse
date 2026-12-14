@@ -603,8 +603,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     /// Extract zookeeper path and replica name from engine arguments.
     TableZnodeInfo zookeeper_info;
 
-    /// The check of the path of a replicated table in Keeper. See `KeeperPathOwner.h`.
-    std::function<void()> check_access_to_keeper_path;
+    /// The claim of a replicated table to its path in Keeper. See `KeeperPathOwner.h`.
+    KeeperPathClaim keeper_path_claim{.table_name = args.getPublishedTableName(), .check_access_to_existing_table = {}};
 
     if (replicated)
     {
@@ -629,15 +629,16 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         /// The table repeats the check if it finds out that it is one more replica of a table that exists.
         if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()))
         {
-            check_access_to_keeper_path = [local_context = args.getLocalContext(),
+            keeper_path_claim.check_access_to_existing_table = [local_context = args.getLocalContext(),
                 zookeeper_name = zookeeper_info.zookeeper_name,
                 path = zookeeper_info.path,
-                table_id = args.table_id]
+                database_name = args.table_id.database_name,
+                table_name = args.getPublishedTableName()]
             {
                 checkAccessToKeeperPath(
-                    local_context, zookeeper_name, path, KeeperPathKind::ReplicatedTable, table_id.database_name, table_id.table_name);
+                    local_context, zookeeper_name, path, KeeperPathKind::ReplicatedTable, database_name, table_name);
             };
-            check_access_to_keeper_path();
+            keeper_path_claim.check_access_to_existing_table();
         }
 
         arg_cnt = engine_args.size(); /// Update `arg_cnt` here because extractZooKeeperPathAndReplicaNameFromEngineArgs() could add arguments.
@@ -1360,7 +1361,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             std::move(storage_settings),
             need_check_table_structure,
             create_query_zk_retries_info,
-            check_access_to_keeper_path);
+            keeper_path_claim);
     }
 
     return std::make_shared<StorageMergeTree>(

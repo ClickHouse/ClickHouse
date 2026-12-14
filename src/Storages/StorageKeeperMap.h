@@ -2,6 +2,7 @@
 
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/IKeyValueEntity.h>
+#include <Interpreters/KeeperPathOwner.h>
 
 #include <QueryPipeline/Pipe.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
@@ -13,7 +14,6 @@
 #include <Backups/IBackup.h>
 #include <Backups/WithRetries.h>
 
-#include <functional>
 #include <span>
 
 namespace DB
@@ -39,7 +39,7 @@ public:
         const std::string & root_path_,
         UInt64 keys_limit_,
         bool override_metadata,
-        const std::function<void()> & check_access_to_existing_table = {});
+        const KeeperPathClaim & keeper_path_claim = {});
 
     void readImpl(
         QueryPlan & query_plan,

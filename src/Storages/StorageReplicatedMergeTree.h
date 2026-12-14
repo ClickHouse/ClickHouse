@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Interpreters/Cluster.h>
+#include <Interpreters/KeeperPathOwner.h>
 #include <Interpreters/PartLog.h>
 #include <Parsers/SyncReplicaMode.h>
 #include <QueryPipeline/Pipe.h>
@@ -115,7 +116,7 @@ public:
         std::unique_ptr<MergeTreeSettings> settings_,
         bool need_check_structure,
         const ZooKeeperRetriesInfo & create_query_zookeeper_retries_info_,
-        const std::function<void()> & check_access_to_existing_table = {});
+        const KeeperPathClaim & keeper_path_claim = {});
 
     void startup() override;
 
@@ -585,8 +586,11 @@ private:
     /** Creates the minimum set of nodes in ZooKeeper and create first replica.
       * Returns true if was created, false if exists.
       */
-    bool createTableIfNotExists(const StorageMetadataPtr & metadata_snapshot, const ZooKeeperRetriesInfo & zookeeper_retries_info);
-    bool createTableIfNotExistsAttempt(const StorageMetadataPtr & metadata_snapshot, QueryStatusPtr process_list_element) const;
+    /// `owner_table_name` is the name of the table to record in the path, see `KeeperPathClaim`.
+    bool createTableIfNotExists(
+        const StorageMetadataPtr & metadata_snapshot, const ZooKeeperRetriesInfo & zookeeper_retries_info, const String & owner_table_name);
+    bool createTableIfNotExistsAttempt(
+        const StorageMetadataPtr & metadata_snapshot, QueryStatusPtr process_list_element, const String & owner_table_name) const;
 
     /**
      * Creates a replica in ZooKeeper and adds to the queue all that it takes to catch up with the rest of the replicas.

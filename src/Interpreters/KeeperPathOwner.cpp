@@ -21,7 +21,6 @@
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
-#include <Interpreters/StorageID.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeAddress.h>
 
 #include <algorithm>
@@ -36,6 +35,7 @@ namespace ErrorCodes
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
+    extern const int UNFINISHED;
 }
 
 namespace Setting
@@ -94,6 +94,9 @@ struct KeeperPathState
     /// The nodes of the path belong to another identity of Keeper, and this server may not read them.
     bool is_unreadable = false;
 
+    /// The nodes of the path were created or removed while they were read, so what is read does not tell the state of the path.
+    bool is_changing = false;
+
     /// The part of the path that is the path of another object, if there is one.
     String enclosing_object_path;
 
@@ -119,6 +122,24 @@ struct KeeperPathState
 bool isValueOfObjectRoot(const String & value)
 {
     return DatabaseReplicated::isRootNodeValue(value) || tryParseOwner(value).has_value();
+}
+
+/// A read of a batch reports its failure in its own response, and the batch as a whole reports only the first one.
+/// A node is either read or absent. Anything else is an exception, as it is for a single read:
+/// `ZNOAUTH` of a node that this server may not read makes the path unreadable, see `checkAccessToKeeperPath`.
+void throwIfNeitherReadNorAbsent(Coordination::Error error, const String & node_path)
+{
+    if (error != Coordination::Error::ZOK && error != Coordination::Error::ZNONODE)
+        throw Coordination::Exception::fromPath(error, node_path);
+}
+
+/// Whether two reads of a node have found the same node with the same set of nodes inside, or no node both times.
+bool isSameNodeWithSameChildren(
+    Coordination::Error error_before, const Coordination::Stat & before, Coordination::Error error_after, const Coordination::Stat & after)
+{
+    if (error_before != error_after)
+        return false;
+    return error_before != Coordination::Error::ZOK || (before.czxid == after.czxid && before.cversion == after.cversion);
 }
 
 KeeperPathState readKeeperPathState(const zkutil::ZooKeeperPtr & zookeeper, const String & path, KeeperPathKind kind)
@@ -149,9 +170,35 @@ KeeperPathState readKeeperPathState(const zkutil::ZooKeeperPtr & zookeeper, cons
     for (const auto & ancestor : ancestors)
         for (const auto * marker : ancestor_markers)
             marker_paths.push_back(zkutil::joinZooKeeperPath(ancestor, marker));
+    const size_t first_marker_of_path = marker_paths.size();
     for (const auto * marker : path_markers)
         marker_paths.push_back(zkutil::joinZooKeeperPath(path, marker));
+
+    /// The nodes are read with two requests, and with a request for every node if Keeper has no `MultiRead`, while the object
+    /// of the path can be created or dropped. What is read tells the state of the path only if the nodes inside the path
+    /// did not change in between. So the path and its `metadata` are looked at once more after everything else:
+    /// the requests of a session are processed in their order.
+    const size_t metadata_guard = marker_paths.size();
+    marker_paths.push_back(zkutil::joinZooKeeperPath(path, "metadata"));
+    const size_t path_guard = marker_paths.size();
+    marker_paths.push_back(path);
+
     auto markers = zookeeper->exists(marker_paths);
+
+    for (size_t i = 0; i < value_paths.size(); ++i)
+        throwIfNeitherReadNorAbsent(values[i].error, value_paths[i]);
+    for (size_t i = 0; i < marker_paths.size(); ++i)
+        throwIfNeitherReadNorAbsent(markers[i].error, marker_paths[i]);
+
+    const auto & path_response = values[ancestors.size()];
+    const auto & metadata_response = markers[first_marker_of_path + 2];
+    if (!isSameNodeWithSameChildren(path_response.error, path_response.stat, markers[path_guard].error, markers[path_guard].stat)
+        || !isSameNodeWithSameChildren(
+            metadata_response.error, metadata_response.stat, markers[metadata_guard].error, markers[metadata_guard].stat))
+    {
+        state.is_changing = true;
+        return state;
+    }
 
     auto has_marker = [&](size_t index) { return markers[index].error == Coordination::Error::ZOK; };
 
@@ -172,21 +219,19 @@ KeeperPathState readKeeperPathState(const zkutil::ZooKeeperPtr & zookeeper, cons
         }
     }
 
-    const auto & response = values[ancestors.size()];
-    if (response.error != Coordination::Error::ZOK)
+    if (path_response.error != Coordination::Error::ZOK)
         return state;
 
     state.exists = true;
-    state.value = response.data;
-    state.num_children = response.stat.numChildren;
+    state.value = path_response.data;
+    state.num_children = path_response.stat.numChildren;
 
-    const size_t first_marker = ancestors.size() * ancestor_markers.size();
-    state.has_replicas = has_marker(first_marker);
-    state.has_dropped = has_marker(first_marker + 1);
-    state.has_metadata = has_marker(first_marker + 2);
-    state.has_metadata_dropped = has_marker(first_marker + 3);
-    state.has_counter = has_marker(first_marker + 4);
-    state.has_max_log_ptr = has_marker(first_marker + 5);
+    state.has_replicas = has_marker(first_marker_of_path);
+    state.has_dropped = has_marker(first_marker_of_path + 1);
+    state.has_metadata = has_marker(first_marker_of_path + 2);
+    state.has_metadata_dropped = has_marker(first_marker_of_path + 3);
+    state.has_counter = has_marker(first_marker_of_path + 4);
+    state.has_max_log_ptr = has_marker(first_marker_of_path + 5);
 
     if (kind == KeeperPathKind::ReplicatedDatabase)
     {
@@ -209,6 +254,7 @@ KeeperPathState readKeeperPathState(const zkutil::ZooKeeperPtr & zookeeper, cons
         for (size_t i = 0; i < host_paths.size(); ++i)
         {
             const auto & host = hosts[i];
+            throwIfNeitherReadNorAbsent(host.error, host_paths[i]);
             if (host.error != Coordination::Error::ZOK || host.data.empty())
                 continue;
 
@@ -216,6 +262,13 @@ KeeperPathState readKeeperPathState(const zkutil::ZooKeeperPtr & zookeeper, cons
             state.replica_table_names.push_back(QualifiedTableName{.database = address.database, .table = address.table});
         }
     }
+
+    /// The names are read after the nodes of the path, so the path is looked at for the last time.
+    Coordination::Stat stat_after_names;
+    const auto error_after_names
+        = zookeeper->exists(path, &stat_after_names) ? Coordination::Error::ZOK : Coordination::Error::ZNONODE;
+    if (!isSameNodeWithSameChildren(path_response.error, path_response.stat, error_after_names, stat_after_names))
+        state.is_changing = true;
 
     return state;
 }
@@ -336,12 +389,12 @@ bool findOwnersOfKeeperPath(
 
 }
 
-String formatKeeperPathOwner(KeeperPathKind kind, const StorageID & table_id)
+String formatKeeperPathOwner(KeeperPathKind kind, const String & database_name, const String & table_name)
 {
     WriteBufferFromOwnString out;
     out << getOwnerTag(kind) << '\n'
-        << "database: " << escape << table_id.database_name << '\n'
-        << "table: " << escape << table_id.table_name << '\n';
+        << "database: " << escape << database_name << '\n'
+        << "table: " << escape << table_name << '\n';
     return out.str();
 }
 
@@ -383,6 +436,11 @@ void checkAccessToKeeperPath(
         try
         {
             state = readKeeperPathState(context->getDefaultOrAuxiliaryZooKeeper(zookeeper_name), path, kind);
+
+            /// An object is being created or dropped there right now. The path is read again, as after a failure of Keeper.
+            if (state.is_changing)
+                retries_ctl.setUserError(Exception(ErrorCodes::UNFINISHED,
+                    "Cannot find out what uses the path {} in Keeper: its nodes were changing while they were read", path));
         }
         catch (const Coordination::Exception & e)
         {

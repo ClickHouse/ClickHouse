@@ -446,7 +446,7 @@ StorageKeeperMap::StorageKeeperMap(
     const std::string & zk_root_path_,
     UInt64 keys_limit_,
     bool override_metadata,
-    const std::function<void()> & check_access_to_existing_table)
+    const KeeperPathClaim & keeper_path_claim)
     : StorageWithCommonVirtualColumns(table_id)
     , WithContext(context_->getGlobalContext())
     , zk_root_path(zkutil::extractZooKeeperPath(zk_root_path_, false))
@@ -556,8 +556,8 @@ StorageKeeperMap::StorageKeeperMap(
                     /// The path was checked before the table was looked for there, and another query could create
                     /// the table in between. So a definition that turns out to be one more table over the path
                     /// is checked now, when the table is known to exist. See `KeeperPathOwner.h`.
-                    if (check_access_to_existing_table)
-                        check_access_to_existing_table();
+                    if (keeper_path_claim.check_access_to_existing_table)
+                        keeper_path_claim.check_access_to_existing_table();
 
                     isMetadataStringCompatible(stored_metadata_string, metadata_string, /*throw_on_error=*/ true);
 
@@ -681,7 +681,12 @@ StorageKeeperMap::StorageKeeperMap(
                 /// The root node keeps the name of the table that creates the path. See `KeeperPathOwner.h`.
                 if (zk_root_path != "/")
                     create_requests.push_back(zkutil::makeSetRequest(
-                        zk_root_path, formatKeeperPathOwner(KeeperPathKind::KeeperMapTable, getStorageID()), -1));
+                        zk_root_path,
+                        formatKeeperPathOwner(
+                            KeeperPathKind::KeeperMapTable,
+                            table_id.database_name,
+                            keeper_path_claim.table_name.empty() ? table_id.table_name : keeper_path_claim.table_name),
+                        -1));
 
                 Coordination::Responses create_responses;
                 auto code = client->tryMulti(create_requests, create_responses);
@@ -1989,23 +1994,23 @@ StoragePtr create(const StorageFactory::Arguments & args)
     /// The path may be the one of another table. Only a definition that the user supplies now is checked.
     /// A path that is not valid is refused by the constructor.
     /// The table repeats the check if it finds out that it is one more table over a path that is in use.
-    std::function<void()> check_access_to_keeper_path;
+    KeeperPathClaim keeper_path_claim{.table_name = args.getPublishedTableName(), .check_access_to_existing_table = {}};
     if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()))
     {
         const String path = zkutil::extractZooKeeperPath(zk_root_path, /* check_starts_with_slash= */ false);
         if (path.starts_with('/'))
         {
-            check_access_to_keeper_path = [local_context = args.getLocalContext(),
+            keeper_path_claim.check_access_to_existing_table = [local_context = args.getLocalContext(),
                 zookeeper_name = zkutil::extractZooKeeperName(zk_root_path),
                 path_with_prefix = StorageKeeperMap::getRootPathWithPrefix(
                     args.getContext()->getConfigRef().getString("keeper_map_path_prefix", ""), path),
-                table_id = args.table_id]
+                database_name = args.table_id.database_name,
+                table_name = args.getPublishedTableName()]
             {
                 checkAccessToKeeperPath(
-                    local_context, zookeeper_name, path_with_prefix, KeeperPathKind::KeeperMapTable,
-                    table_id.database_name, table_id.table_name);
+                    local_context, zookeeper_name, path_with_prefix, KeeperPathKind::KeeperMapTable, database_name, table_name);
             };
-            check_access_to_keeper_path();
+            keeper_path_claim.check_access_to_existing_table();
         }
     }
 
@@ -2018,7 +2023,7 @@ StoragePtr create(const StorageFactory::Arguments & args)
 #endif
 
     return std::make_shared<StorageKeeperMap>(
-        args.getContext(), args.table_id, metadata, args.query.attach, isFreshDefinition(args.mode), primary_key_names[0], zk_root_path, keys_limit, override_metadata, check_access_to_keeper_path); // STYLE_CHECK_ALLOW_ATTACH_FLAG
+        args.getContext(), args.table_id, metadata, args.query.attach, isFreshDefinition(args.mode), primary_key_names[0], zk_root_path, keys_limit, override_metadata, keeper_path_claim); // STYLE_CHECK_ALLOW_ATTACH_FLAG
 }
 
 }

@@ -1,0 +1,26 @@
+--- the root node of the path has the name that the users know the table by
+KeeperMap
+database: default
+table: victim_map
+
+ReplicatedMergeTree
+database: default
+table: victim_replicated
+
+KeeperMap
+database: default
+table: replaced_map
+
+--- without the grant on the table that uses the path
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+0
+--- with the grant on the table that uses the path
+k	hidden
+k	hidden
+k	hidden
+--- a table with the name that the path has, created with a temporary name
+k	hidden
+own	row

@@ -167,6 +167,11 @@ ContextMutablePtr StorageFactory::Arguments::getLocalContext() const
     return ptr;
 }
 
+const String & StorageFactory::Arguments::getPublishedTableName() const
+{
+    return published_table_name.empty() ? table_id.table_name : published_table_name;
+}
+
 DiskPtr StorageFactory::Arguments::getDisk(const String & name) const
 {
     auto disk = getContext()->getDisk(name);
@@ -301,7 +306,8 @@ StoragePtr StorageFactory::get(
     const ColumnsDescription & columns,
     const ConstraintsDescription & constraints,
     LoadingStrictnessLevel mode,
-    bool is_restore_from_backup) const
+    bool is_restore_from_backup,
+    const String & published_table_name) const
 {
     String name;
     String comment;
@@ -404,7 +410,8 @@ StoragePtr StorageFactory::get(
         .constraints = constraints,
         .mode = mode,
         .comment = comment,
-        .is_restore_from_backup = is_restore_from_backup};
+        .is_restore_from_backup = is_restore_from_backup,
+        .published_table_name = published_table_name};
 
     chassert(arguments.getContext() == arguments.getContext()->getGlobalContext());
 

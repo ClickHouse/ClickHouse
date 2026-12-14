@@ -1,0 +1,9 @@
+--- a node above the path cannot be read, and the nodes between them do not exist
+(ACCESS_DENIED)
+--- the node right above the path cannot be read
+(ACCESS_DENIED)
+--- the node of the path cannot be read
+(ACCESS_DENIED)
+--- with the grant at the global level the path is not refused, and Keeper refuses to create the table there
+(KEEPER_EXCEPTION)
+0
