@@ -955,6 +955,13 @@ Coordination::Requests DatabaseReplicated::buildDatabaseNodesInZooKeeper()
     ops.emplace_back(
         zkutil::makeCreateRequest(zookeeper_path + "/logs_to_keep", std::to_string(logs_to_keep), zkutil::CreateMode::Persistent));
 
+    /// The name of the database is written by the request that creates the path. A path of a database without the name
+    /// is the path of a database of a version that does not write it, and what such a path belongs to is not known
+    /// (see `KeeperPathOwner.h`). Another replica that is created at the same moment must not see the path this way:
+    /// it finds the path right after this request, and it is one more replica of a database with this name.
+    ops.emplace_back(zkutil::makeCreateRequest(
+        zkutil::joinZooKeeperPath(zookeeper_path, FIRST_REPLICA_DATABASE_NAME), getDatabaseName(), zkutil::CreateMode::Persistent));
+
     return ops;
 }
 
