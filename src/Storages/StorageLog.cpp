@@ -1385,13 +1385,20 @@ void StorageLog::restoreDataImpl(const BackupPtr & backup, const String & data_p
 {
     auto component_guard = Coordination::setCurrentComponent("StorageLog::restoreDataImpl");
 
+    /// The backup is read through copies on the table's disk because an entry encrypted by its source disk can only be decrypted by an encrypted disk.
+    TemporaryFileOnDisk temp_dir_owner(disk, "tmp/");
+    fs::path temp_dir = temp_dir_owner.getRelativePath();
+    disk->createDirectories(pathToGenericString(temp_dir));
+
     std::vector<size_t> file_sizes(num_data_files, 0);
     for (const auto & data_file : data_files)
     {
         String file_path_in_backup = joinBackupPath(data_path_in_backup, fileName(data_file.path));
         if (!backup->fileExists(file_path_in_backup))
             throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE, "File {} in backup is required to restore table", file_path_in_backup);
-        file_sizes[data_file.index] = backup->getFileSize(file_path_in_backup);
+        String temp_file_path = pathToGenericString(temp_dir / fileName(data_file.path));
+        backup->copyFileToDisk(file_path_in_backup, disk, temp_file_path, WriteMode::Rewrite, /* sync= */ false);
+        file_sizes[data_file.index] = disk->getFileSize(temp_file_path);
     }
 
     auto metadata_handle = getInMemoryMetadataPtr(getContext(), false);
@@ -1399,6 +1406,8 @@ void StorageLog::restoreDataImpl(const BackupPtr & backup, const String & data_p
     auto storage_snapshot = getStorageSnapshot(metadata_snapshot, getContext());
     auto physical_columns = Nested::convertToSubcolumns(storage_snapshot->getColumnsByNames(
         GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), metadata_snapshot->getSampleBlock().getNames()));
+
+    auto read_settings = getContext()->getReadSettings();
 
     /// The rows of the backup go through the table's writer, so its marks are always the writer's.
     auto source = std::make_shared<LogSource>(
@@ -1410,9 +1419,9 @@ void StorageLog::restoreDataImpl(const BackupPtr & backup, const String & data_p
         std::vector<size_t>(num_data_files, 0),
         file_sizes,
         /* limited_by_file_sizes = */ true,
-        getContext()->getReadSettings(),
-        [backup, data_path_in_backup](const String & data_file_path)
-        { return backup->readFile(joinBackupPath(data_path_in_backup, fileName(data_file_path))); });
+        read_settings,
+        [table_disk = disk, temp_dir, read_settings](const String & data_file_path)
+        { return table_disk->readFile(pathToGenericString(temp_dir / fileName(data_file_path)), read_settings); });
 
     WriteLock lock{rwlock, lock_timeout};
     if (!lock)
