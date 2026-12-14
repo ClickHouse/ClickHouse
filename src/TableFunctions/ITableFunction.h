@@ -167,6 +167,9 @@ public:
     /// Check that the user has the required source access (e.g. READ ON MYSQL, WRITE ON S3).
     void checkSourceAccess(ContextPtr context, bool is_insert_query) const;
 
+    /// Whether `checkSourceAccess` passes, without throwing.
+    bool isSourceAccessGranted(ContextPtr context, bool is_insert_query) const;
+
     /// Check the access needed to read the metadata of the objects this function derives from, as
     /// opposed to its source kind, which `checkSourceAccess` covers. Called from both base-class
     /// seams: resolving a structure is a `DESCRIBE` and needs `SHOW COLUMNS`, naming needs `SHOW TABLES`.
@@ -258,6 +261,9 @@ struct TableFunctionProperties
       * In those cases, the table function should not be allowed in readonly mode.
       */
     bool allow_readonly = false;
+    /// The position among the arguments of the name of a named collection, if the function takes one as an identifier.
+    /// The hosts of a replay may use the collection named this way, see `getNamedCollectionsOfQuery`.
+    std::optional<size_t> named_collection_argument = std::nullopt;
 };
 
 
