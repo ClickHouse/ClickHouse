@@ -19,7 +19,10 @@ namespace DB
   * The name of a set that is built from a subquery has the hash of the subquery (see `PlannerContext::createSetKey`),
   * and it is a part of the name of every expression that uses the set. So a column that is removed inside a subquery of `IN`
   * changes the names of the columns of the query that has this `IN`, and the reader does not find them.
-  * Therefore, with `header_must_not_change`, the subqueries of `IN` in the expressions of the outermost query stay as they are.
+  * Therefore, with `header_must_not_change`, the subqueries of `IN` in the expressions of the outermost query stay
+  * in the query tree as they are, and the removal is deferred (see `QueryNode::isRemovalOfUnusedColumnsDeferred`):
+  * the columns are removed from a copy of the subquery when it is planned (see `removeDeferred`).
+  * So the names are the ones that the reader knows, and the subquery that runs has no unused columns.
   * The names in the subqueries of `FROM` are not seen from outside, and these subqueries are processed as usual.
   */
 class RemoveUnusedProjectionColumnsPass final : public IQueryTreePass
@@ -35,6 +38,12 @@ public:
     String getDescription() override { return "Remove unused projection columns in subqueries."; }
 
     void run(QueryTreeNodePtr & query_tree_node, ContextPtr context) override;
+
+    /** Returns the query to plan instead of `query_or_union_node`.
+      * It is a copy without the unused projection columns of the subqueries, if their removal was deferred,
+      * and the node itself otherwise.
+      */
+    static QueryTreeNodePtr removeDeferred(const QueryTreeNodePtr & query_or_union_node, ContextPtr context);
 
 private:
     const bool header_must_not_change;

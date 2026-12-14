@@ -53,3 +53,21 @@ WITH TOTALS
 0	4
 the outer query is a subquery
 4
+a shard does not calculate the column that is not used
+0	0
+1	2
+2	2
+a shard does not calculate the column that is not used, IN is only in WHERE
+4
+a shard reads a Distributed table
+0	0
+1	2
+2	2
+two shards read a Distributed table
+0	0
+1	4
+2	4
+a Merge table over a Distributed table
+0	0
+1	2
+2	2
