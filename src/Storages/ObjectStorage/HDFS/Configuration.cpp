@@ -114,7 +114,7 @@ void HDFSStorageParsedArguments::fromNamedCollection(const NamedCollection & col
 {
     auto filename = collection.getOrDefault<String>("filename", "");
     if (!filename.empty())
-        url_str = std::filesystem::path(collection.get<String>("url")) / filename;
+        url_str = appendFilenameToNamedCollectionURL(collection.get<String>("url"), filename);
     else
         url_str = collection.get<String>("url");
 
@@ -147,7 +147,7 @@ void StorageHDFSConfiguration::setURL(const std::string & url_)
 static void addStructureAndFormatToArgsIfNeededHDFS(
     ASTs & args, const String & structure_, const String & format_, ContextPtr context, bool with_structure)
 {
-    if (auto collection = tryGetNamedCollectionWithOverrides(args, context))
+    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, {"url"}))
     {
         /// In case of named collection, just add key-value pairs "format='...', structure='...'"
         /// at the end of arguments to override existed format and structure with "auto" values.
