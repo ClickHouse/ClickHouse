@@ -27,9 +27,9 @@ SELECT intDiv(-x, 2) AS k, count() FROM t_negate_min_i64 GROUP BY k ORDER BY k D
 
 SELECT 'plan';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_min_i64 ORDER BY -x SETTINGS optimize_read_in_order = 1) WHERE explain ILIKE '%Read%Type: In%Order%';
-SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_min_i64 ORDER BY x DESC SETTINGS optimize_read_in_order = 1) WHERE explain ILIKE '%Read%Type: In%Order%';
-SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_min_i64 ORDER BY intDiv(x, -2) SETTINGS optimize_read_in_order = 1) WHERE explain ILIKE '%Read%Type: In%Order%';
-SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_min_i64 ORDER BY x / -2 SETTINGS optimize_read_in_order = 1) WHERE explain ILIKE '%Read%Type: In%Order%';
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_min_i64 ORDER BY x DESC SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0) WHERE explain ILIKE '%Read%Type: In%Order%';
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_min_i64 ORDER BY intDiv(x, -2) SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0) WHERE explain ILIKE '%Read%Type: In%Order%';
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_min_i64 ORDER BY x / -2 SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0) WHERE explain ILIKE '%Read%Type: In%Order%';
 
 SELECT 'equal keys at both ends';
 -- `intDiv(-x, 3)` maps the minimum and the maximum to the same key, at the two ends of the sorting key.
