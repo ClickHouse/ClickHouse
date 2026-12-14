@@ -33,6 +33,7 @@ namespace Net {
 const std::string SSLManager::CFG_PRIV_KEY_FILE("privateKeyFile");
 const std::string SSLManager::CFG_CERTIFICATE_FILE("certificateFile");
 const std::string SSLManager::CFG_CA_LOCATION("caConfig");
+const std::string SSLManager::CFG_CRL_FILE("crlFile");
 const std::string SSLManager::CFG_VER_MODE("verificationMode");
 const Context::VerificationMode SSLManager::VAL_VER_MODE(Context::VERIFY_RELAXED);
 const std::string SSLManager::CFG_VER_DEPTH("verificationDepth");
@@ -261,6 +262,7 @@ void SSLManager::initDefaultContext(bool server)
 	params.privateKeyFile = config.getString(prefix + CFG_PRIV_KEY_FILE, "");
 	params.certificateFile = config.getString(prefix + CFG_CERTIFICATE_FILE, params.privateKeyFile);
 	params.caLocation = config.getString(prefix + CFG_CA_LOCATION, "");
+	params.crlFile = config.getString(prefix + CFG_CRL_FILE, "");
 
     bool keys_are_explicitly_set = !params.privateKeyFile.empty() && !params.certificateFile.empty();
     bool acme_certificate_provided = config.has("acme");

@@ -1,10 +1,11 @@
 """
-Hot reload of the trusted CA certificates (`openSSL.*.caConfig`).
+Hot reload of the trusted CA certificates (`openSSL.*.caConfig`), and certificate revocation lists (`crlFile`).
 
 The certificates in certs/ are produced by certs/generate_certs.sh:
 two unrelated root CAs (ca1, ca2) and one leaf certificate issued by each of them (cert1, cert2).
 Every instance starts with ca.crt = ca1 as the trusted CA and node.crt/node.key = cert1 as its own certificate,
 and the tests overwrite these files in the container to rotate them without restarting anything.
+`node_with_crl` uses the crl_* certificates and crl.pem instead, see generate_certs.sh.
 """
 
 import time
@@ -40,6 +41,24 @@ node_with_default_cas = cluster.add_instance(
     env_variables={"SSL_CERT_FILE": f"{CONFIG_DIR}/ca2.crt"},
 )
 
+CRL_FILES = [
+    "certs/crl_root.crt",
+    "certs/crl_server.crt",
+    "certs/crl_server.key",
+    "certs/crl.pem",
+    "certs/crl_initial.pem",
+    "certs/crl_more.pem",
+]
+CRL_CLIENT_CERTS = ["crl_good", "crl_revoked", "crl_bad_int"]
+
+# Checks client and server certificates against crl.pem, also on a TLS layer that has a key pair of its own (port 8444).
+node_with_crl = cluster.add_instance(
+    "node_with_crl",
+    main_configs=["configs/ssl_with_crl.xml"]
+    + CRL_FILES
+    + [f"certs/{cert}.{ext}" for cert in CRL_CLIENT_CERTS for ext in ("crt", "key")],
+)
+
 # Three nodes with embedded Keeper talking Raft over TLS. `loadDefaultCAFile` is not set for them: Keeper assumes `false` for
 # the Raft connections then, unlike everything else, and their CA certificates have to be reloaded all the same.
 keeper_nodes = [
@@ -62,6 +81,13 @@ def set_trusted_cas(instance, *cas):
     instance.exec_in_container(["bash", "-c", f"cat {sources} > {CONFIG_DIR}/ca.crt.tmp && mv {CONFIG_DIR}/ca.crt.tmp {CONFIG_DIR}/ca.crt"])
 
 
+def set_crl(bundle):
+    """Overwrite crl.pem (the configured `crlFile`) of `node_with_crl` with the given CRL bundle."""
+    node_with_crl.exec_in_container(
+        ["bash", "-c", f"cp {CONFIG_DIR}/{bundle}.pem {CONFIG_DIR}/crl.pem.tmp && mv {CONFIG_DIR}/crl.pem.tmp {CONFIG_DIR}/crl.pem"]
+    )
+
+
 def set_own_certificate(instance, cert):
     """Overwrite node.crt/node.key (the configured `certificateFile`/`privateKeyFile`) with the given leaf certificate."""
     instance.exec_in_container(
@@ -81,22 +107,35 @@ def restore_certificates(started_cluster):
         set_trusted_cas(instance, "ca1")
         set_own_certificate(instance, "cert1")
         instance.query("SYSTEM RELOAD CONFIG")
+    set_crl("crl_initial")
+    node_with_crl.query("SYSTEM RELOAD CONFIG")
     for instance in keeper_nodes:
         kill_raft_connections(instance)
     ku.wait_nodes(cluster, keeper_nodes)
 
 
-def https_request_with_client_certificate(cert, instance=node):
-    """Query the HTTPS port of `instance` presenting the given client certificate. Returns the response, or None if the TLS handshake failed."""
-    result = instance.exec_in_container(
+def curl_with_client_certificate(instance, cert, cacert="ca1", port=8443, extra_args=""):
+    """Query an HTTPS port of `instance` presenting the given client certificate. Returns the output of curl, with CURL_FAILED if it failed."""
+    return instance.exec_in_container(
         [
             "bash",
             "-c",
-            f"curl --silent --show-error --cacert {CONFIG_DIR}/ca1.crt --cert {CONFIG_DIR}/{cert}.crt --key {CONFIG_DIR}/{cert}.key "
-            f"'https://localhost:8443/?query=SELECT%201' 2>&1 || echo CURL_FAILED",
+            f"curl --silent --show-error {extra_args} --cacert {CONFIG_DIR}/{cacert}.crt --cert {CONFIG_DIR}/{cert}.crt --key {CONFIG_DIR}/{cert}.key "
+            f"'https://localhost:{port}/?query=SELECT%201' 2>&1 || echo CURL_FAILED",
         ]
     )
+
+
+def https_request_with_client_certificate(cert, instance=node):
+    """Query the HTTPS port of `instance` presenting the given client certificate. Returns the response, or None if the TLS handshake failed."""
+    result = curl_with_client_certificate(instance, cert)
     return None if "CURL_FAILED" in result else result
+
+
+def crl_request(cert, port=8443, tls12=False):
+    """Query `node_with_crl` presenting the given client certificate. With TLS 1.2 the server's alert is part of the handshake,
+    so it reliably shows up in the output."""
+    return curl_with_client_certificate(node_with_crl, cert, "crl_root", port, "--tls-max 1.2" if tls12 else "")
 
 
 def assert_eventually(predicate, description, timeout=60):
@@ -188,6 +227,49 @@ def test_ca_directory(started_cluster):
         node.replace_in_config(f"{CONFIG_DIR}/ssl.xml", ca_dir, f"{CONFIG_DIR}/ca.crt")
         node.exec_in_container(["rm", "-rf", ca_dir])
         node.query("SYSTEM RELOAD CONFIG")
+
+
+def test_crl_revokes_certificates(started_cluster):
+    """With `crlFile`, a revoked client certificate and a certificate issued by a revoked intermediate CA are refused."""
+    assert crl_request("crl_good") == "1\n"
+    # The TLS layer on 8444 has no `caConfig` and `crlFile` of its own: it uses the ones of `openSSL.server`.
+    for port in (8443, 8444):
+        assert crl_request("crl_good", port, tls12=True) == "1\n"
+        result = crl_request("crl_revoked", port, tls12=True)
+        assert "certificate revoked" in result, result
+
+    # The CRL of crl_int2 is empty, crl_int2 itself is revoked by crl_root.
+    result = crl_request("crl_bad_int", tls12=True)
+    assert "certificate revoked" in result, result
+
+
+def test_crl_reload(started_cluster):
+    """Changes of the CRL file are noticed without an explicit reload, and without `crlFile` revoked certificates are accepted."""
+    set_crl("crl_more")
+    assert_eventually(lambda: "certificate revoked" in crl_request("crl_good", tls12=True), "crl_good is refused after it was revoked")
+
+    config = f"{CONFIG_DIR}/ssl_with_crl.xml"
+    crl_file = f"<crlFile>{CONFIG_DIR}/crl.pem</crlFile>"
+    node_with_crl.replace_in_config(config, crl_file, "<crlFile></crlFile>")
+    try:
+        node_with_crl.query("SYSTEM RELOAD CONFIG")
+        assert crl_request("crl_revoked") == "1\n"
+        assert crl_request("crl_good") == "1\n"
+    finally:
+        node_with_crl.replace_in_config(config, "<crlFile></crlFile>", crl_file)
+        node_with_crl.query("SYSTEM RELOAD CONFIG")
+
+
+def test_crl_client(started_cluster):
+    """The server certificates of outgoing connections are checked against `openSSL.client.crlFile`."""
+    # `node_with_crl` connects to its own HTTPS port, which serves crl_server. `Connection: close` rules out reusing a pooled connection.
+    query = "SELECT * FROM url('https://localhost:8443/?query=SELECT%201', 'TSV', 'x UInt8', headers('Connection'='close'))"
+    assert node_with_crl.query(query) == "1\n"
+
+    set_crl("crl_more")
+    node_with_crl.query("SYSTEM RELOAD CONFIG")
+    error = node_with_crl.query_and_get_error(query)
+    assert "certificate verify failed" in error, error
 
 
 def kill_raft_connections(instance):

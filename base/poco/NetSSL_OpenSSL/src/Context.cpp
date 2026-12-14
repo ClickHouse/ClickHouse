@@ -465,6 +465,21 @@ void Context::init(const Params& params)
 			}
 		}
 
+		if (!params.crlFile.empty())
+		{
+			ERR_clear_error();
+			X509_STORE * store = SSL_CTX_get_cert_store(_pSSLContext);
+			X509_LOOKUP * lookup = X509_STORE_add_lookup(store, X509_LOOKUP_file());
+			/// Only CRLs: a certificate in this file must not become trusted.
+			if (!lookup || X509_load_crl_file(lookup, Poco::Path::transcode(params.crlFile).c_str(), X509_FILETYPE_PEM) <= 0)
+			{
+				std::string msg = Utility::getLastError();
+				throw SSLContextException(std::string("Cannot load CRL file ") + params.crlFile, msg);
+			}
+			X509_STORE_set_flags(store, X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL);
+			_caPaths.crlFile = params.crlFile;
+		}
+
 		if (!params.privateKeyFile.empty())
 		{
 			errCode = SSL_CTX_use_PrivateKey_file(_pSSLContext, Poco::Path::transcode(params.privateKeyFile).c_str(), SSL_FILETYPE_PEM);

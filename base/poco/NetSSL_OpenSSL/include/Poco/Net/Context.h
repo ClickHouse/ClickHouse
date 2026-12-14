@@ -111,6 +111,8 @@ namespace Net
             std::string caDefaultDir;
             std::string caDefaultFile;
             std::string caLocation;
+            std::string crlFile;
+            /// The file the certificate revocation lists of the store were loaded from.
             bool caEmbedded = false;
             /// Whether the CA certificates embedded into the binary were added to the store
             /// because none were found on the filesystem.
@@ -134,6 +136,11 @@ namespace Net
             /// Path to the file or directory containing the CA/root certificates.
             /// Can be empty if the OpenSSL builtin CA certificates
             /// are used (see loadDefaultCAs).
+
+            std::string crlFile;
+            /// Path to a PEM file with certificate revocation lists (CRLs).
+            /// If set, every certificate of the peer's chain is checked against them,
+            /// so the file must contain a CRL from every CA in the chain.
 
             VerificationMode verificationMode;
             /// Specifies whether and how peer certificates are validated.

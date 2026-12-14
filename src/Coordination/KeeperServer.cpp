@@ -168,6 +168,10 @@ auto getSslContextProvider(const Poco::Util::AbstractConfiguration & config, std
     if (config.has(root_ca_file_property))
         params.caLocation = config.getString(root_ca_file_property);
 
+    const String crl_file_property = config_prefix + "crlFile";
+    if (config.has(crl_file_property))
+        params.crlFile = config.getString(crl_file_property);
+
     /// Unlike `Poco::Net::SSLManager`, the default CA certificates are not trusted unless `loadDefaultCAFile` is set.
     constexpr bool load_default_cas_default = false;
     params.loadDefaultCAs = config.getBool(load_default_ca_file_property, load_default_cas_default);

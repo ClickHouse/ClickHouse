@@ -103,6 +103,7 @@ public:
         bool other_load_default_cas_default = false;
 
         File ca_file{"CA"};
+        File crl_file{"CRL"};
 
         explicit MultiData(SSL_CTX * ctx_) : ctx(ctx_) {}
     };

@@ -96,6 +96,11 @@ int verifyCertificateWithStore(X509_STORE_CTX * original_ctx, X509 * certificate
         X509_STORE_CTX_set_error(original_ctx, X509_V_ERR_UNSPECIFIED);
         return 0;
     }
+    /// Revocation checks follow `store`, not the store the connection's context was created with.
+    X509_VERIFY_PARAM * param = X509_STORE_CTX_get0_param(verify_ctx.get());
+    constexpr unsigned long crl_flags = X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL;
+    X509_VERIFY_PARAM_clear_flags(param, crl_flags);
+    X509_VERIFY_PARAM_set_flags(param, X509_VERIFY_PARAM_get_flags(X509_STORE_get0_param(store)) & crl_flags);
     X509_STORE_CTX_set_verify_cb(verify_ctx.get(), X509_STORE_CTX_get_verify_cb(original_ctx));
 
     int ok = defaultVerifyCertificate(verify_ctx.get());
@@ -131,10 +136,12 @@ void checkKeyMatchesCertificate(
 
 /// Load the trusted CA certificates the same way `Poco::Net::Context` does it for the contexts created at startup,
 /// so that a reload results in the same set of trusted certificates as a restart would.
-std::unique_ptr<const CertificateReloader::CAStore> loadCAStore(const std::string & ca_path, bool load_default_cas)
+std::unique_ptr<const CertificateReloader::CAStore>
+loadCAStore(const std::string & ca_path, const std::string & crl_path, bool load_default_cas)
 {
     Poco::Net::Context::Params params;
     params.caLocation = ca_path;
+    params.crlFile = crl_path;
     params.loadDefaultCAs = load_default_cas;
     /// Only the certificate store is taken from this context, so the usage does not matter.
     Poco::Net::Context context(Poco::Net::Context::CLIENT_USE, params);
@@ -316,6 +323,7 @@ void CertificateReloader::tryLoadACMECertificate(SSL_CTX * ctx, const std::strin
 void CertificateReloader::tryLoadCAImpl(const Poco::Util::AbstractConfiguration & config, SSL_CTX * ctx, const std::string & prefix)
 {
     std::string new_ca_path = config.getString(prefix + Poco::Net::SSLManager::CFG_CA_LOCATION, "");
+    std::string new_crl_path = config.getString(prefix + Poco::Net::SSLManager::CFG_CRL_FILE, "");
 
     /// Without `caConfig` the trusted certificates come only from the system locations (if at all), there is nothing to reload.
     /// But if `caConfig` was there before, keep following the configuration, like a restart would.
@@ -330,17 +338,28 @@ void CertificateReloader::tryLoadCAImpl(const Poco::Util::AbstractConfiguration 
     {
         auto it = findOrInsert(ctx, prefix);
         bool ca_file_changed = it->ca_file.changeIfModified(std::move(new_ca_path), log);
+        bool crl_file_changed = it->crl_file.changeIfModified(std::move(new_crl_path), log);
 
         auto load = [&](CAData & ca, bool load_default_cas_default)
         {
             bool new_load_default_cas = config.getBool(prefix + Poco::Net::SSLManager::CFG_ENABLE_DEFAULT_CA, load_default_cas_default);
-            if (!ca_file_changed && ca.store.get() && new_load_default_cas == ca.load_default_cas)
+            if (!ca_file_changed && !crl_file_changed && ca.store.get() && new_load_default_cas == ca.load_default_cas)
                 return;
 
-            LOG_DEBUG(log, "Reloading CA certificates ({}), load default CAs: {}.", it->ca_file.path, new_load_default_cas);
-            ca.store.set(loadCAStore(it->ca_file.path, new_load_default_cas));
+            LOG_DEBUG(
+                log,
+                "Reloading CA certificates ({}), CRLs ({}), load default CAs: {}.",
+                it->ca_file.path,
+                it->crl_file.path,
+                new_load_default_cas);
+            ca.store.set(loadCAStore(it->ca_file.path, it->crl_file.path, new_load_default_cas));
             ca.load_default_cas = new_load_default_cas;
-            LOG_INFO(log, "Reloaded CA certificates ({}), load default CAs: {}.", it->ca_file.path, new_load_default_cas);
+            LOG_INFO(
+                log,
+                "Reloaded CA certificates ({}), CRLs ({}), load default CAs: {}.",
+                it->ca_file.path,
+                it->crl_file.path,
+                new_load_default_cas);
         };
 
         load(it->ca, Poco::Net::SSLManager::VAL_ENABLE_DEFAULT_CA);

@@ -40,10 +40,14 @@ DB::TLSHandler::TLSHandler(
     }
 
     params.caLocation = config.getString(prefix + SSLManager::CFG_CA_LOCATION, "");
+    params.crlFile = config.getString(prefix + SSLManager::CFG_CRL_FILE, "");
     if (params.caLocation.empty())
     {
         auto ctx = SSLManager::instance().defaultServerContext();
         params.caLocation = ctx->getCAPaths().caLocation;
+        /// Trusts the CAs of `openSSL.server`, so also their revocation lists.
+        if (params.crlFile.empty())
+            params.crlFile = ctx->getCAPaths().crlFile;
     }
 
     // optional options for which we have defaults defined
