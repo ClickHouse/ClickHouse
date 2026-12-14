@@ -2,22 +2,23 @@
 # Tags: no-fasttest
 # no-fasttest: needs the stateless worker endpoint of the test configuration.
 
-# Every control request of a stateless worker task carries the formats version of the initiator, so the worker answers in
-# what the initiator reads. A request without one comes from an initiator of release 26.11.
+# Every request about a query on a stateless worker carries the formats version of the initiator, so the worker answers in
+# what the initiator reads. A request without one reads what version 1 reads.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
 echo "-- worker: no version and the known versions get a reply, an unknown version is refused."
-url="${CLICKHOUSE_URL_INTERSERVER}?endpoint=stateless_worker/localhost&compress=false&operation=get_status&task_id=${CLICKHOUSE_DATABASE}_no_such_task&wait_for_ms=0"
+# The cleanup of a query the worker does not know changes nothing.
+url="${CLICKHOUSE_URL_INTERSERVER}?endpoint=stateless_worker/localhost&compress=false&operation=cleanup_query&query_id=${CLICKHOUSE_DATABASE}_no_such_query&token=none"
 for version in "" "&formats_version=1" "&formats_version=2" "&formats_version=1000"
 do
     code=$(${CLICKHOUSE_CURL} -sS -o "${CLICKHOUSE_TMP}/reply" -w '%{http_code}' "${url}${version}")
-    echo "${version:-no version}: ${code} $(grep -a -o -m1 'Unknown task\|Unknown version 1000' "${CLICKHOUSE_TMP}/reply")"
+    echo "${version:-no version}: ${code} $(grep -a -o -m1 'Unknown version 1000' "${CLICKHOUSE_TMP}/reply")"
 done
 
-echo "-- initiator: every control request of a query at formats version 1 carries it."
+echo "-- initiator: every request about a query at formats version 1 carries it."
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE t (k UInt64) ENGINE = MergeTree ORDER BY k"
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO t SELECT number FROM numbers(1000) SETTINGS enable_parallel_replicas = 0"
 ${CLICKHOUSE_CLIENT} --query "
@@ -26,7 +27,7 @@ ${CLICKHOUSE_CLIENT} --query "
         distributed_plan_fallback_to_local_execution = 0, distributed_plan_default_reader_bucket_count = 2, max_rows_to_group_by = 0,
         ast_fuzzer_runs = 0, distributed_plan_formats_version = 1, log_comment = '${CLICKHOUSE_DATABASE}_version_1'"
 ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log, text_log"
-# The worker logs the URI of every request; its task ids start with the distributed query id of the worker tasks.
+# The worker logs the URI of every request; its `query_id` is the distributed query id of the worker tasks.
 ${CLICKHOUSE_CLIENT} --query "
     WITH (
         SELECT any(splitByString('::', query_id)[1]) FROM system.query_log
