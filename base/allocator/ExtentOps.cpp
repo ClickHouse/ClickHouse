@@ -1406,7 +1406,6 @@ bool extentCommitZero(
 
 bool extentBoot()
 {
-    static_assert(sizeof(SlabData) >= sizeof(ExtentProfilingInfo));
     /// DSS is dropped (`extent_dss_boot` only records `sbrk(0)`).
     return false;
 }

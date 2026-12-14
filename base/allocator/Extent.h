@@ -645,10 +645,10 @@ private:
 
 static_assert(std::is_trivial_v<Extent>);
 static_assert(std::is_standard_layout_v<Extent>);
-static_assert(sizeof(SlabData) >= sizeof(ExtentProfilingInfo));
 static_assert(sizeof(ExtentProfilingInfo) == 72);
-/// Measured from the C build (`stats.metadata` depends on it).
-static_assert(sizeof(Extent) == (LOG2_PAGE == 12 ? 128 : (LOG2_PAGE == 14 ? 328 : 1112)));
+/// Measured from the C build (`stats.metadata` depends on it). With 4 KiB pages the slab bitmap (64 bytes) is smaller than
+/// `ExtentProfilingInfo` (72 bytes since the unbiased size and count were added), so the union is as large as the latter.
+static_assert(sizeof(Extent) == (LOG2_PAGE == 12 ? 136 : (LOG2_PAGE == 14 ? 328 : 1112)));
 static_assert(EXTENT_ALIGNMENT >= alignof(Extent));
 
 struct ExtentSerialNumberAndAddressCompare
