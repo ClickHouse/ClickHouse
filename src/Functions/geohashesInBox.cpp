@@ -1,13 +1,15 @@
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
-#include <Interpreters/CancellationBudget.h>
 #include <Functions/GeoHash.h>
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
+#include <Common/CurrentThread.h>
 
 #include <memory>
 #include <string>
@@ -18,7 +20,9 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int LOGICAL_ERROR;
+extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 extern const int TOO_LARGE_ARRAY_SIZE;
+extern const int TIMEOUT_EXCEEDED;
 }
 
 namespace
@@ -30,23 +34,37 @@ public:
     static constexpr auto name = "geohashesInBox";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionGeohashesInBox>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 5; }
+    size_t getNumberOfArguments() const override { return 5; }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        /// Enforce the same exact native Float type across the 4 coordinate args via a shared
-        /// type variable. The matcher is `NativeFloat` (Float32 or Float64), not `Float`, because
-        /// only Float32 and Float64 have an `execute` specialization; a `BFloat16` coordinate —
-        /// which `Float` would admit — must be rejected with a clean `ILLEGAL_TYPE_OF_ARGUMENT`
-        /// rather than reaching the dispatch below and raising a `LOGICAL_ERROR`.
-        return "(T : NativeFloat, T : NativeFloat, T : NativeFloat, T : NativeFloat, UInt8) -> Array(String)";
+        FunctionArgumentDescriptors args{
+            {"longitute_min", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeFloat), nullptr, "Float32 or Float64"},
+            {"latitude_min", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeFloat), nullptr, "Float32 or Float64"},
+            {"longitute_max", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeFloat), nullptr, "Float32 or Float64"},
+            {"latitude_max", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeFloat), nullptr, "Float32 or Float64"},
+            {"precision", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), nullptr, "UInt8"}
+        };
+        validateFunctionArguments(*this, arguments, args);
+
+        if (!(arguments[0].type->equals(*arguments[1].type) &&
+              arguments[0].type->equals(*arguments[2].type) &&
+              arguments[0].type->equals(*arguments[3].type)))
+        {
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                            "Illegal type of argument of {} all coordinate arguments must have the same type, "
+                            "instead they are:{}, {}, {}, {}.", getName(), arguments[0].type->getName(),
+                            arguments[1].type->getName(), arguments[2].type->getName(), arguments[3].type->getName());
+        }
+
+        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
     }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     template <typename LonAndLatType, typename PrecisionType>
     void execute(
@@ -57,9 +75,15 @@ public:
         const IColumn * precision_column,
         ColumnPtr & result,
         size_t input_rows_count,
-        CancellationBudget & budget) const
+        const QueryStatusPtr & process_list_element) const
     {
         static constexpr size_t max_array_size = 10'000'000;
+        /// The span between two checkpoints is the work a cancelled query still has to finish, so it
+        /// is what the caller waits for. 100k items are ~1.2 MB of geohashes: tens of milliseconds
+        /// of work against a check that costs a clock read and an uncontended lock. A million items,
+        /// the first choice here, was over three seconds of uninterruptible work on a loaded
+        /// sanitizer build, which is not what "cancelled promptly" should mean.
+        static constexpr UInt64 items_between_cancellation_checks = 100'000;
 
         const auto * lon_min_const = typeid_cast<const ColumnConst *>(lon_min_column);
         const auto * lat_min_const = typeid_cast<const ColumnConst *>(lat_min_column);
@@ -98,6 +122,8 @@ public:
         ColumnString::Chars & res_strings_chars = res_strings.getChars();
         ColumnString::Offsets & res_strings_offsets = res_strings.getOffsets();
 
+        UInt64 items_since_check = 0;
+
         for (size_t row = 0; row < input_rows_count; ++row)
         {
             const LonAndLatType lon_min_value = lon_min->getElement(lon_min_const ? 0 : row);
@@ -118,8 +144,16 @@ public:
                                 getName(), prepared_args.items_count, max_array_size);
             }
 
-            /// Charged before the output grows, so that a deadline that has already passed is seen before a large allocation.
-            budget.chargeUnits(prepared_args.items_count);
+            /// The whole block's rows run inside one `executeImpl` call, so the pipeline's
+            /// between-blocks cancellation check cannot interrupt them. Throttle on accumulated work
+            /// units rather than rows, counting each row as at least one: a row can hold up to
+            /// max_array_size items, and a degenerate box (reversed bounds or NaN) holds none.
+            items_since_check += std::max<UInt64>(1, prepared_args.items_count);
+            if (items_since_check >= items_between_cancellation_checks)
+            {
+                items_since_check = 0;
+                checkQueryTimeLimit(process_list_element);
+            }
 
             res_strings_offsets.reserve(res_strings_offsets.size() + prepared_args.items_count);
             res_strings_chars.resize(res_strings_chars.size() + prepared_args.items_count * prepared_args.precision);
@@ -127,13 +161,10 @@ public:
             char * out = reinterpret_cast<char *>(res_strings_chars.data() + starting_offset);
 
             // Actually write geohashes into preallocated buffer.
-            geohashesInBox(prepared_args, out, budget);
+            geohashesInBox(prepared_args, out);
 
             for (UInt64 i = 1; i <= prepared_args.items_count ; ++i)
-            {
-                budget.charge();
                 res_strings_offsets.push_back(starting_offset + prepared_args.precision * i);
-            }
             res_offsets.push_back(res_offsets.back() + prepared_args.items_count);
         }
 
@@ -151,7 +182,7 @@ public:
         result = ColumnArray::create(std::move(res_strings_column), std::move(res_offsets_column));
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const IColumn * lon_min = arguments[0].column.get();
         const IColumn * lat_min = arguments[1].column.get();
@@ -160,20 +191,31 @@ public:
         const IColumn * precision = arguments[4].column.get();
         ColumnPtr res;
 
-        /// A single box expands to up to max_array_size geohashes inside one call, so a checkpoint placed
-        /// around the row loop would not bound the work: it has to be charged inside the expansion.
-        const std::function<void()> check_cancellation = makeCancellationCheck(name);
-        CancellationBudget budget(check_cancellation);
+        /// Resolved from the executing thread rather than captured: this instance can be stored in table
+        /// metadata and then run by any later query.
+        QueryStatusPtr process_list_element;
+        if (auto query_context = CurrentThread::tryGetQueryContext())
+            process_list_element = query_context->getProcessListElementSafe();
 
         // Dispatch on the declared argument type, not the runtime column class: a constant
         // coordinate stays wrapped in ColumnConst when the call mixes const and non-const
         // arguments, so checkColumn<ColumnVector<...>> on the raw column would misclassify it.
         if (WhichDataType(arguments[0].type).isFloat32())
-            execute<Float32, UInt8>(lon_min, lat_min, lon_max, lat_max, precision, res, input_rows_count, budget);
+            execute<Float32, UInt8>(lon_min, lat_min, lon_max, lat_max, precision, res, input_rows_count, process_list_element);
         else
-            execute<Float64, UInt8>(lon_min, lat_min, lon_max, lat_max, precision, res, input_rows_count, budget);
+            execute<Float64, UInt8>(lon_min, lat_min, lon_max, lat_max, precision, res, input_rows_count, process_list_element);
 
         return res;
+    }
+
+private:
+    /// `checkTimeLimit` throws for `KILL QUERY` and the 'throw' overflow mode; for the 'break' mode it
+    /// returns false instead. A half-filled `Array(String)` result is a wrong value, not a smaller one,
+    /// so we throw on the false return too; the pipeline absorbs it into a clean cancellation.
+    static void checkQueryTimeLimit(const QueryStatusPtr & process_list_element)
+    {
+        if (process_list_element && !process_list_element->checkTimeLimit())
+            throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded: elapsed time limit reached in function {}", name);
     }
 };
 

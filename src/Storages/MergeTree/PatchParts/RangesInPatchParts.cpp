@@ -429,9 +429,7 @@ MaybeMinMaxStats getPatchMinMaxStats(const DataPartPtr & patch_part, const MarkR
         mark_cache.get(),
         uncompressed_cache.get(),
         /*vector_similarity_index_cache=*/ nullptr,
-        settings,
-        /// This reader's caller reports a cancellation exception as a broken part.
-        /*interruptible_marks_read=*/ false);
+        settings);
 
     MergeTreeIndexGranulePtr granule = nullptr;
     MinMaxStats result(ranges.size());
@@ -444,12 +442,12 @@ MaybeMinMaxStats getPatchMinMaxStats(const DataPartPtr & patch_part, const MarkR
         if (ranges[i].begin == last_mark)
             continue;
 
-        reader.read(ranges[i].begin, nullptr, granule, /*readable_ranges=*/ nullptr, /*index_read_task=*/ nullptr);
+        reader.read(ranges[i].begin, nullptr, granule, /*readable_ranges=*/ nullptr);
         std::tie(stats.min, stats.max) = getMinMaxValues(*granule);
 
         for (size_t j = ranges[i].begin + 1; j < last_mark; ++j)
         {
-            reader.read(j, nullptr, granule, /*readable_ranges=*/ nullptr, /*index_read_task=*/ nullptr);
+            reader.read(j, nullptr, granule, /*readable_ranges=*/ nullptr);
             auto [min, max] = getMinMaxValues(*granule);
 
             stats.min = std::min(stats.min, min);

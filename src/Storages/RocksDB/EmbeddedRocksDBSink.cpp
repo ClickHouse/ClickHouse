@@ -1,5 +1,4 @@
 #include <IO/WriteBufferFromString.h>
-#include <Formats/FormatSettings.h>
 #include <Storages/RocksDB/EmbeddedRocksDBSink.h>
 #include <Storages/RocksDB/StorageEmbeddedRocksDB.h>
 
@@ -43,10 +42,10 @@ void EmbeddedRocksDBSink::consume(Chunk & chunk)
         wb_value.restart();
 
         for (const auto idx : primary_key_pos)
-            serializations[idx]->serializeBinary(*columns[idx], i, wb_key, getDefaultFormatSettings());
+            serializations[idx]->serializeBinary(*columns[idx], i, wb_key, {});
 
         for (const auto idx : value_column_pos)
-            serializations[idx]->serializeBinary(*columns[idx], i, wb_value, getDefaultFormatSettings());
+            serializations[idx]->serializeBinary(*columns[idx], i, wb_value, {});
 
         status = batch.Put(wb_key.str(), wb_value.str());
         if (!status.ok())
