@@ -426,7 +426,8 @@ void ConstantJoin::shrinkStoredBlocksToFit(size_t & total_bytes_in_join)
     LOG_DEBUG(
         log,
         "Shrunk stored blocks {} freed ({} by memory tracker), new memory consumption is {} ({} by memory tracker)",
-        ReadableSize(total_bytes_in_join - new_total_bytes_in_join),
+        /// The shrink can also grow the byte count, e.g. when it rewrites blocks that refer to borrowed memory into new allocations.
+        ReadableSize(static_cast<double>(total_bytes_in_join) - static_cast<double>(new_total_bytes_in_join)),
         ReadableSize(current_memory_usage - new_current_memory_usage),
         ReadableSize(new_total_bytes_in_join),
         ReadableSize(new_current_memory_usage));
