@@ -30,7 +30,7 @@ public:
     }
 
     explicit AggregateFunctionTimeSeriesAvg(const DataTypes & arguments)
-        : IAggregateFunctionDataHelper<KahanBabuskaNeumaierMean, AggregateFunctionTimeSeriesAvg<ValueType>>(arguments, {}, std::make_shared<DataTypeFloat64>())
+        : IAggregateFunctionDataHelper<KahanBabuskaNeumaierMean, AggregateFunctionTimeSeriesAvg<ValueType>>(arguments, {}, make_intrusive<DataTypeFloat64>())
     {
     }
 
