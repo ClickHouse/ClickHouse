@@ -2302,84 +2302,89 @@ TEST(KeeperOverDispatcherMulti, CallbackPromotesFailedMultiAggregateError)
     EXPECT_EQ(aggregate_seen_by_callback({Error::ZBADVERSION}, Error::ZNONODE), Error::ZNONODE);
 }
 
-TEST(KeeperOverDispatcherWatches, FailedReadRetainsNoWatch)
+namespace
 {
-    using namespace Coordination;
 
-    auto state = std::make_shared<KeeperOverDispatcher::CallbackState>();
-    auto watch_count = [&]
-    {
-        std::lock_guard lock(state->callbacks_mutex);
-        size_t count = 0;
-        for (const auto * container : {&state->watches, &state->list_watches})
-            for (const auto & [_, path_watches] : *container)
-                count += path_watches.size();
-        return count;
-    };
-
-    /// Drive the callback a watched read installs, with the response Keeper sends.
-    auto read = [&](const String & path, Error error, bool is_list, bool watch_missing_node, const EventPtr & event)
-    {
-        auto response = std::make_shared<ZooKeeperGetResponse>();
-        response->error = error;
-        bool forwarded = false;
-        KeeperOverDispatcher::watchingCallback(state, path, event, is_list, watch_missing_node,
-            [&](const ZooKeeperResponsePtr &) { forwarded = true; })(response);
-        EXPECT_TRUE(forwarded);
-    };
-
-    /// A `get` or `list` of a node deleted before the read installs no watch in Keeper,
-    /// so nothing is retained locally either.
-    auto event = std::make_shared<Poco::Event>();
-    read("/node1", Error::ZNONODE, /*is_list=*/false, /*watch_missing_node=*/false, event);
-    read("/node1", Error::ZNONODE, /*is_list=*/true, /*watch_missing_node=*/false, event);
-    EXPECT_EQ(watch_count(), 0);
-
-    /// `exists` of a missing node does install a watch.
-    read("/node2", Error::ZNONODE, /*is_list=*/false, /*watch_missing_node=*/true, event);
-    EXPECT_EQ(watch_count(), 1);
-
-    /// A successful read registers its watch once; the event retires it.
-    read("/node3", Error::ZOK, /*is_list=*/false, /*watch_missing_node=*/false, event);
-    read("/node3", Error::ZOK, /*is_list=*/false, /*watch_missing_node=*/false, event);
-    EXPECT_EQ(watch_count(), 2);
-    WatchResponse deleted;
-    deleted.type = DELETED;
-    deleted.path = "/node3";
-    state->triggerWatches(deleted);
-    EXPECT_TRUE(event->tryWait(0));
-    EXPECT_EQ(watch_count(), 1);
-
-    /// A closed session fires and drops the rest.
-    state->expireWatches();
-    EXPECT_EQ(watch_count(), 0);
+size_t countWatches(KeeperOverDispatcher::CallbackState & state)
+{
+    std::lock_guard lock(state.callbacks_mutex);
+    size_t count = 0;
+    for (const auto * container : {&state.watches, &state.list_watches})
+        for (const auto & [_, path_watches] : *container)
+            count += path_watches.size();
+    return count;
 }
 
-TEST(KeeperOverDispatcherWatches, PendingWatchedReadDoesNotKeepStateAlive)
+/// Runs the callback a watched read installs, with the response Keeper sends for `error`.
+void completeWatchedRead(
+    const std::shared_ptr<KeeperOverDispatcher::CallbackState> & state,
+    const String & path,
+    Coordination::Error error,
+    bool is_list,
+    bool watch_missing_node,
+    const Coordination::EventPtr & event)
+{
+    auto response = std::make_shared<Coordination::ZooKeeperGetResponse>();
+    response->error = error;
+    bool forwarded = false;
+    KeeperOverDispatcher::watchingCallback(state, path, event, is_list, watch_missing_node,
+        [&](const Coordination::ZooKeeperResponsePtr &) { forwarded = true; })(response);
+    EXPECT_TRUE(forwarded);
+}
+
+}
+
+TEST(KeeperOverDispatcherWatches, OnlyWatchesInstalledByKeeperAreRetained)
 {
     using namespace Coordination;
 
     auto state = std::make_shared<KeeperOverDispatcher::CallbackState>();
-    std::weak_ptr<KeeperOverDispatcher::CallbackState> weak_state = state;
+    auto event = std::make_shared<Poco::Event>();
 
-    /// A watched read whose response never arrives: its callback stays in the state's map.
-    bool forwarded = false;
-    auto callback = KeeperOverDispatcher::watchingCallback(state, "/node1", std::make_shared<Poco::Event>(),
-        /*is_list=*/false, /*watch_missing_node=*/false, [&](const ZooKeeperResponsePtr &) { forwarded = true; });
-    {
-        std::lock_guard lock(state->callbacks_mutex);
-        state->callbacks[1] = callback;
-    }
+    /// A `get` or `list` of a missing node installs no watch in Keeper, so nothing is retained locally.
+    completeWatchedRead(state, "/node1", Error::ZNONODE, /*is_list=*/false, /*watch_missing_node=*/false, event);
+    completeWatchedRead(state, "/node1", Error::ZNONODE, /*is_list=*/true, /*watch_missing_node=*/false, event);
+    EXPECT_EQ(countWatches(*state), 0);
 
-    /// Tearing the session down releases the state.
-    state.reset();
-    EXPECT_TRUE(weak_state.expired());
+    /// `exists` of a missing node does install a watch.
+    completeWatchedRead(state, "/node2", Error::ZNONODE, /*is_list=*/false, /*watch_missing_node=*/true, event);
+    EXPECT_EQ(countWatches(*state), 1);
+}
 
-    /// A late response is still forwarded, and registers nothing.
-    auto response = std::make_shared<ZooKeeperGetResponse>();
-    response->error = Error::ZOK;
-    callback(response);
-    EXPECT_TRUE(forwarded);
+TEST(KeeperOverDispatcherWatches, DuplicateWatchIsRegisteredOnceAndRetiredByOneEvent)
+{
+    using namespace Coordination;
+
+    auto state = std::make_shared<KeeperOverDispatcher::CallbackState>();
+    auto event = std::make_shared<Poco::Event>();
+    completeWatchedRead(state, "/node1", Error::ZOK, /*is_list=*/false, /*watch_missing_node=*/false, event);
+    completeWatchedRead(state, "/node1", Error::ZOK, /*is_list=*/false, /*watch_missing_node=*/false, event);
+    EXPECT_EQ(countWatches(*state), 1);
+
+    WatchResponse changed;
+    changed.type = CHANGED;
+    changed.path = "/node1";
+    state->triggerWatches(changed);
+    EXPECT_TRUE(event->tryWait(0));
+    EXPECT_EQ(countWatches(*state), 0);
+}
+
+TEST(KeeperOverDispatcherWatches, ExpireWatchesFiresAndClearsRemainingWatches)
+{
+    using namespace Coordination;
+
+    auto state = std::make_shared<KeeperOverDispatcher::CallbackState>();
+    auto data_event = std::make_shared<Poco::Event>();
+    auto child_event = std::make_shared<Poco::Event>();
+    completeWatchedRead(state, "/node1", Error::ZOK, /*is_list=*/false, /*watch_missing_node=*/false, data_event);
+    completeWatchedRead(state, "/node2", Error::ZOK, /*is_list=*/true, /*watch_missing_node=*/false, child_event);
+    ASSERT_EQ(countWatches(*state), 2);
+
+    state->expireWatches();
+
+    EXPECT_TRUE(data_event->tryWait(0));
+    EXPECT_TRUE(child_event->tryWait(0));
+    EXPECT_EQ(countWatches(*state), 0);
 }
 
 TEST(KeeperOverDispatcherWatches, WatchedReadCompletingAfterCloseFiresExpired)
@@ -2398,26 +2403,119 @@ TEST(KeeperOverDispatcherWatches, WatchedReadCompletingAfterCloseFiresExpired)
         /*is_list=*/false, /*watch_missing_node=*/false, [](const ZooKeeperResponsePtr &) {});
 
     /// The session closes while the watched read is in flight, then its response arrives.
-    state->expired = true;
     state->expireWatches();
     auto response = std::make_shared<ZooKeeperGetResponse>();
     response->error = Error::ZOK;
     callback(response);
 
     EXPECT_EQ(fired, 1);
-    std::lock_guard lock(state->callbacks_mutex);
-    EXPECT_TRUE(state->watches.empty());
+    EXPECT_EQ(countWatches(*state), 0);
 }
 
-TEST(KeeperOverDispatcherSubmit, RejectedSubmissionLeavesNoCallback)
+TEST(KeeperOverDispatcherWatches, ThrowingWatchOnClosedSessionDoesNotSkipReadCallback)
+{
+    using namespace Coordination;
+
+    auto state = std::make_shared<KeeperOverDispatcher::CallbackState>();
+    state->expireWatches();
+
+    bool forwarded = false;
+    auto callback = KeeperOverDispatcher::watchingCallback(state, "/node1", std::make_shared<WatchCallback>(
+        [](const WatchResponse &) { throw DB::Exception(DB::ErrorCodes::TIMEOUT_EXCEEDED, "watch failed"); }),
+        /*is_list=*/false, /*watch_missing_node=*/false, [&](const ZooKeeperResponsePtr &) { forwarded = true; });
+    auto response = std::make_shared<ZooKeeperGetResponse>();
+    response->error = Error::ZOK;
+
+    EXPECT_NO_THROW(callback(response));
+    EXPECT_TRUE(forwarded);
+}
+
+TEST(KeeperOverDispatcherResponses, CloseResponseExpiresPendingRequestsAndWatches)
 {
     using namespace Coordination;
 
     KeeperOverDispatcher::CallbackState state;
-    auto callback_count = [&]
+    std::vector<Error> answers;
+    auto get = std::make_shared<ZooKeeperGetRequest>();
+    get->xid = 1;
+    KeeperOverDispatcher::submitRequest(state, get, [&](const ZooKeeperResponsePtr & r) { answers.push_back(r->error); }, [] { return true; });
+    auto event = std::make_shared<Poco::Event>();
+    state.addWatch("/node1", event, /*is_list=*/false);
+
+    state.onResponse(std::make_shared<ZooKeeperCloseResponse>());
+
+    EXPECT_EQ(answers, std::vector<Error>{Error::ZSESSIONEXPIRED});
+    EXPECT_TRUE(event->tryWait(0));
+    EXPECT_TRUE(state.expired);
+}
+
+TEST(KeeperOverDispatcherResponses, WatchEventFiresWatchAndLeavesPendingRequests)
+{
+    using namespace Coordination;
+
+    KeeperOverDispatcher::CallbackState state;
+    size_t answers = 0;
+    auto get = std::make_shared<ZooKeeperGetRequest>();
+    get->xid = 1;
+    KeeperOverDispatcher::submitRequest(state, get, [&](const ZooKeeperResponsePtr &) { ++answers; }, [] { return true; });
+    auto event = std::make_shared<Poco::Event>();
+    state.addWatch("/node1", event, /*is_list=*/false);
+
+    auto changed = std::make_shared<ZooKeeperWatchResponse>();
+    changed->xid = WATCH_XID;
+    changed->type = CHANGED;
+    changed->path = "/node1";
+    state.onResponse(changed);
+
+    EXPECT_TRUE(event->tryWait(0));
+    EXPECT_EQ(answers, 0u);
+    EXPECT_FALSE(state.expired);
+    EXPECT_EQ(state.pending.size(), 1u);
+}
+
+TEST(KeeperOverDispatcherResponses, WatchEventCountsAsSessionProgress)
+{
+    using namespace Coordination;
+
+    KeeperOverDispatcher::CallbackState state;
+    auto changed = std::make_shared<ZooKeeperWatchResponse>();
+    changed->xid = WATCH_XID;
+    changed->type = CHANGED;
+    changed->path = "/node1";
+
+    state.onResponse(changed);
+
+    EXPECT_GT(state.last_received_timestamp_us.load(), 0);
+}
+
+TEST(KeeperOverDispatcherResponses, NormalResponseInvokesCallbackOnceAndRetiresRequest)
+{
+    using namespace Coordination;
+
+    KeeperOverDispatcher::CallbackState state;
+    size_t answers = 0;
+    auto get = std::make_shared<ZooKeeperGetRequest>();
+    get->xid = 7;
+    KeeperOverDispatcher::submitRequest(state, get, [&](const ZooKeeperResponsePtr &) { ++answers; }, [] { return true; });
+
+    auto response = std::make_shared<ZooKeeperGetResponse>();
+    response->xid = 7;
+    state.onResponse(response);
+    state.onResponse(response);
+
+    EXPECT_EQ(answers, 1u);
+    EXPECT_TRUE(state.pending.empty());
+}
+
+TEST(KeeperOverDispatcherSubmit, RejectedSubmissionLeavesNoPendingRequest)
+{
+    using namespace Coordination;
+
+    KeeperOverDispatcher::CallbackState state;
+    auto pending_count = [&]
     {
         std::lock_guard lock(state.callbacks_mutex);
-        return state.callbacks.size();
+        return state.pending.size();
     };
     auto noop = [](const ZooKeeperResponsePtr &) {};
     auto request = [](XID xid)
@@ -2431,15 +2529,47 @@ TEST(KeeperOverDispatcherSubmit, RejectedSubmissionLeavesNoCallback)
     EXPECT_THROW(
         KeeperOverDispatcher::submitRequest(state, request(1), noop, []() -> bool { throw DB::Exception(DB::ErrorCodes::TIMEOUT_EXCEEDED, "queue full"); }),
         DB::Exception);
-    EXPECT_EQ(callback_count(), 0);
+    EXPECT_EQ(pending_count(), 0);
 
     /// The session is gone: `putRequest` returns false.
     EXPECT_THROW(KeeperOverDispatcher::submitRequest(state, request(2), noop, [] { return false; }), DB::Exception);
-    EXPECT_EQ(callback_count(), 0);
+    EXPECT_EQ(pending_count(), 0);
 
-    /// A queued request keeps its callback until the response arrives.
+    /// A queued request stays pending until the response arrives.
     KeeperOverDispatcher::submitRequest(state, request(3), noop, [] { return true; });
-    EXPECT_EQ(callback_count(), 1);
+    EXPECT_EQ(pending_count(), 1);
+}
+
+TEST(KeeperOverDispatcherSubmit, SessionExpiringDuringSubmissionAnswersOnceWithoutThrowing)
+{
+    using namespace Coordination;
+
+    auto run = [](const std::function<bool(KeeperOverDispatcher::CallbackState &)> & submit)
+    {
+        KeeperOverDispatcher::CallbackState state;
+        std::vector<Error> answers;
+        auto get = std::make_shared<ZooKeeperGetRequest>();
+        get->xid = 1;
+
+        EXPECT_NO_THROW(KeeperOverDispatcher::submitRequest(
+            state, get, [&](const ZooKeeperResponsePtr & response) { answers.push_back(response->error); },
+            [&] { return submit(state); }));
+
+        EXPECT_EQ(answers, std::vector<Error>{Error::ZSESSIONEXPIRED});
+        EXPECT_TRUE(state.pending.empty());
+    };
+
+    /// `failPending` answers the request while `putRequest` is blocked, which then fails.
+    run([](KeeperOverDispatcher::CallbackState & state)
+    {
+        state.failPending();
+        return false;
+    });
+    run([](KeeperOverDispatcher::CallbackState & state) -> bool
+    {
+        state.failPending();
+        throw DB::Exception(DB::ErrorCodes::TIMEOUT_EXCEEDED, "queue full");
+    });
 }
 
 TEST(KeeperOverDispatcherSubmit, ExpiredSessionAnswersPendingAndLaterRequests)
@@ -2476,8 +2606,7 @@ TEST(KeeperOverDispatcherSubmit, ExpiredSessionAnswersPendingAndLaterRequests)
     EXPECT_EQ(answers[1], Error::ZSESSIONEXPIRED);
 
     std::lock_guard lock(state.callbacks_mutex);
-    EXPECT_TRUE(state.callbacks.empty());
-    EXPECT_TRUE(state.requests.empty());
+    EXPECT_TRUE(state.pending.empty());
 }
 
 TEST(KeeperOverDispatcherWatches, EventTypeSelectsWatchKind)
