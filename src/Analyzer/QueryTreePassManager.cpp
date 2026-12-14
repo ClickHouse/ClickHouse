@@ -375,6 +375,12 @@ void addQueryTreePasses(
     manager.addPass(std::make_unique<CrossToInnerJoinPass>());
     manager.addPass(std::make_unique<ShardNumColumnToFunctionPass>());
 
+    /// Once more, after the passes above: they remove expressions, such as an argument of `if` with a constant condition,
+    /// and a column of a subquery that only such an expression used is not used anymore. A shard removes this column
+    /// in the query that it receives (see `runOnlyResolve`), so without this pass the subquery of the initiator
+    /// and of the shard would differ, and so would the names of the sets that are built from the subquery.
+    manager.addPass(std::make_unique<RemoveUnusedProjectionColumnsPass>());
+
     manager.addPass(std::make_unique<InjectRandomOrderIfNoOrderByPass>());
 
     manager.addPass(std::make_unique<DisableParallelReplicasPass>());
