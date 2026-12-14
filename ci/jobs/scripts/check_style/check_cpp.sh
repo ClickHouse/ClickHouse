@@ -576,6 +576,9 @@ xargs < "$STYLE_TMPDIR/all_excluded" rg -Hn '#[[:space:]]*include[[:space:]]*[<"
     echo "Do not include Boost.Geometry: use the geometry kernel in src/Common/Geometry (namespace DB::Geo). See check 22 in ci/jobs/scripts/check_style/check_cpp.sh"
 } > "$O.22" 2>&1 &
 
+# 23: Casts to a storage engine whose table can be deferred behind `StorageTableProxy` must use `castStorage`.
+(cd "$ROOT_PATH" && python3 ci/jobs/scripts/check_style/check_storage_casts.py) > "$O.23" 2>&1 &
+
 # Wait for all parallel checks to complete, then output results in order
 
 wait
