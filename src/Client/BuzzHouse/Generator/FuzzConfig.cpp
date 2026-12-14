@@ -1496,7 +1496,10 @@ void FuzzConfig::validateClickHouseHealth()
         + data_conversion_errors + ") "
         /// A replicated CLEANUP merge assigned while `allow_experimental_replacing_merge_with_cleanup` was on
         /// fails on every retry once the setting is turned off, which BuzzHouse does with `ALTER ... MODIFY SETTING`
-        + R"(AND NOT (startsWith("last_exception", 'Code: 344.') AND "last_exception" LIKE '%merges with CLEANUP are not allowed%'))";
+        + R"(AND NOT (startsWith("last_exception", 'Code: 344.') AND "last_exception" LIKE '%merges with CLEANUP are not allowed%'))"
+        /// A Keeper interruption fails the tasks until the session is back, and a replica that never reconnects fails check 6
+        + R"( AND NOT (startsWith("last_exception", 'Code: 999.') AND )"
+          R"(match("last_exception", 'Coordination error: (Connection loss|Session expired|Operation timeout)')))";
     /// Temporary data only in the distributed cache fails merges while no cache server is registered, e.g. after a restart
     static const String unexpected_part_error = "exception != '' AND error != 710 AND error NOT IN " + data_conversion_errors
         + " AND NOT (error = 241 AND exception LIKE '%fault injected%')"

@@ -254,6 +254,9 @@ class ElOraculoDeTablas:
         # A replicated CLEANUP merge assigned while `allow_experimental_replacing_merge_with_cleanup` was on
         # fails on every retry once the setting is turned off, which BuzzHouse does with `ALTER ... MODIFY SETTING`
         " AND NOT (startsWith(last_exception, 'Code: 344.') AND last_exception LIKE '%merges with CLEANUP are not allowed%')"
+        # A Keeper interruption fails the tasks until the session is back, and a replica that never reconnects fails check 6
+        " AND NOT (startsWith(last_exception, 'Code: 999.') AND "
+        "match(last_exception, 'Coordination error: (Connection loss|Session expired|Operation timeout)'))"
     )
     # Temporary data only in the distributed cache fails merges while no cache server is registered, e.g. after a restart
     UNEXPECTED_PART_ERROR = (
