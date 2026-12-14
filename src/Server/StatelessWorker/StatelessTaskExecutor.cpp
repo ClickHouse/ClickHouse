@@ -246,21 +246,9 @@ String StatelessTaskExecutor::openQuery(const String & unique_query_id, UInt64 l
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The lease of query {} must be between {} and {} ms, got {}", unique_query_id,
             MIN_QUERY_LEASE_MS, MAX_QUERY_LEASE_MS, lease_ms);
 
-    /// The first query of the group opened here creates it under the workload and scheduling settings of the coordinator's query.
     QuerySchedulingGroupPtr scheduling_group;
     if (scheduling)
-    {
-        scheduling_group = DistributedQuerySchedulingGroups::instance().getOrCreate(
-            scheduling->group_id,
-            [&]
-            {
-                const auto global_context = Context::getGlobalContextInstance();
-                ClassifierSettings settings = scheduling->settings;
-                settings.throw_on_unknown_workload = global_context->getThrowOnUnknownWorkload();
-                return std::make_shared<QuerySchedulingGroup>(
-                    scheduling->workload, settings, global_context->getResourceManager()->acquire(scheduling->workload, settings));
-            });
-    }
+        scheduling_group = QuerySchedulingGroup::getOrCreate(scheduling->group_id, scheduling->workload, scheduling->settings);
 
     String token = toString(UUIDHelpers::generateV4());
     std::chrono::steady_clock::time_point expires_at;

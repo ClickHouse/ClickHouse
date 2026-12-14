@@ -357,7 +357,7 @@ void StatelessWorkerEndpoint::processQuery(const String &, const HTMLForm & para
         if (params.has("sched_id"))
         {
             scheduling.emplace();
-            scheduling->group_id = params.get("sched_id");
+            scheduling->group_id = parseFromString<UUID>(params.get("sched_id"));
             scheduling->workload = params.get("sched_workload", "");
             auto & settings = scheduling->settings;
             settings.weight = parse<Float64>(params.get("sched_weight", "1"));

@@ -1525,8 +1525,7 @@ public:
         /// the local executor instead.
         chassert(task_to_host_map);
         /// Tasks of the query that run on this server are scheduled together with the query.
-        auto scheduling_group = context->getSchedulingGroup();
-        DistributedQuerySchedulingGroups::instance().add(toString(scheduling_group->getId()), scheduling_group);
+        QuerySchedulingGroup::registerGroup(context->getSchedulingGroup());
         dispatcher.emplace(unique_query_id, task_to_host_map->getWorkerAddresses(), logicalQueryId(context->getClientInfo()),
             distributed_query_plan.exchange_descriptions, /// TODO: add only exchanges for this stage
             getTaskSettingsChanges(context), context, cancellation, stage_wakeup, logger);

@@ -9,16 +9,16 @@
 #include <boost/noncopyable.hpp>
 
 #include <chrono>
-#include <functional>
 #include <memory>
 #include <mutex>
-#include <unordered_map>
 
 
 namespace DB
 {
 
 class QuerySlot;
+class QuerySchedulingGroup;
+using QuerySchedulingGroupPtr = std::shared_ptr<QuerySchedulingGroup>;
 
 /// The scheduling identity of one query on this server, shared by its query context, the copies of it and
 /// the tasks of its distributed plans, in this process or on a stateless worker. They share one classifier,
@@ -29,7 +29,15 @@ class QuerySlot;
 class QuerySchedulingGroup : private boost::noncopyable
 {
 public:
-    QuerySchedulingGroup(String workload_, const ClassifierSettings & settings_, ClassifierPtr classifier_);
+    QuerySchedulingGroup(String workload_, const ClassifierSettings & settings_, ClassifierPtr classifier_, const UUID & id_ = UUIDHelpers::generateV4());
+
+    /// Lets the tasks of the query that come to this server through the stateless-worker endpoint find
+    /// `group` by its id. Registering does not keep the group alive.
+    static void registerGroup(const QuerySchedulingGroupPtr & group);
+
+    /// Returns the registered group with id `id`. If there is none, creates one under `workload` and
+    /// `settings` and registers it, so the tasks of one query get one group on this server.
+    static QuerySchedulingGroupPtr getOrCreate(const UUID & id, const String & workload, const ClassifierSettings & settings);
 
     /// Unique id of the group, sent to the servers that run tasks of the query's distributed plans.
     const UUID & getId() const { return id; }
@@ -55,33 +63,6 @@ private:
 
     std::timed_mutex admission_mutex;
     std::weak_ptr<QuerySlot> query_slot; /// Guarded by `admission_mutex`
-};
-
-using QuerySchedulingGroupPtr = std::shared_ptr<QuerySchedulingGroup>;
-
-/// Groups of the queries whose distributed plans run on this server, by the id of the initiator's
-/// group. The initiator registers the group of its query, and the tasks of the query that run on
-/// this server join it here (the first one registers its own group if the initiator runs elsewhere).
-/// An entry does not keep a group alive: on a stateless worker, the group lives while the query is
-/// open there.
-class DistributedQuerySchedulingGroups : private boost::noncopyable
-{
-public:
-    static DistributedQuerySchedulingGroups & instance();
-
-    /// Registers `group` under `group_id`, replacing a previous group with that id.
-    void add(const String & group_id, const QuerySchedulingGroupPtr & group);
-
-    /// Returns the live group registered under `group_id`. If there is none, registers and returns the
-    /// group made by `create`, so concurrent callers with one id get one group. `create` is called under
-    /// the lock of the registry.
-    QuerySchedulingGroupPtr getOrCreate(const String & group_id, const std::function<QuerySchedulingGroupPtr()> & create);
-
-private:
-    void addLocked(const String & group_id, const QuerySchedulingGroupPtr & group) TSA_REQUIRES(mutex);
-
-    std::mutex mutex;
-    std::unordered_map<String, std::weak_ptr<QuerySchedulingGroup>> groups TSA_GUARDED_BY(mutex);
 };
 
 }

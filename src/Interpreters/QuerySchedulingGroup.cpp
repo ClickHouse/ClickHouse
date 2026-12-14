@@ -1,11 +1,13 @@
 #include <Interpreters/QuerySchedulingGroup.h>
 
+#include <Interpreters/Context.h>
 #include <Interpreters/QuerySlot.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 #include <Core/UUID.h>
 
 #include <algorithm>
+#include <unordered_map>
 
 namespace ProfileEvents
 {
@@ -20,8 +22,8 @@ namespace ErrorCodes
     extern const int QUERY_SLOT_ACQUISITION_TIMEOUT;
 }
 
-QuerySchedulingGroup::QuerySchedulingGroup(String workload_, const ClassifierSettings & settings_, ClassifierPtr classifier_)
-    : id(UUIDHelpers::generateV4())
+QuerySchedulingGroup::QuerySchedulingGroup(String workload_, const ClassifierSettings & settings_, ClassifierPtr classifier_, const UUID & id_)
+    : id(id_)
     , workload(std::move(workload_))
     , settings(settings_)
     , classifier(std::move(classifier_))
@@ -51,35 +53,66 @@ std::shared_ptr<QuerySlot> QuerySchedulingGroup::acquireQuerySlot(
     return slot;
 }
 
-DistributedQuerySchedulingGroups & DistributedQuerySchedulingGroups::instance()
+namespace
 {
-    static DistributedQuerySchedulingGroups instance;
+
+/// Groups of the queries whose tasks run on this server, by group id.
+struct Registry
+{
+    std::mutex mutex;
+    std::unordered_map<UUID, std::weak_ptr<QuerySchedulingGroup>> groups TSA_GUARDED_BY(mutex);
+
+    QuerySchedulingGroupPtr find(const UUID & id) TSA_REQUIRES(mutex)
+    {
+        auto it = groups.find(id);
+        return it == groups.end() ? nullptr : it->second.lock();
+    }
+
+    void add(const QuerySchedulingGroupPtr & group) TSA_REQUIRES(mutex)
+    {
+        // Drop the entries of finished queries; there are as many entries as distributed queries running here.
+        std::erase_if(groups, [](const auto & entry) { return entry.second.expired(); });
+        groups[group->getId()] = group;
+    }
+};
+
+Registry & registry()
+{
+    static Registry instance;
     return instance;
 }
 
-void DistributedQuerySchedulingGroups::add(const String & group_id, const QuerySchedulingGroupPtr & group)
-{
-    std::lock_guard lock{mutex};
-    addLocked(group_id, group);
 }
 
-QuerySchedulingGroupPtr DistributedQuerySchedulingGroups::getOrCreate(
-    const String & group_id, const std::function<QuerySchedulingGroupPtr()> & create)
+void QuerySchedulingGroup::registerGroup(const QuerySchedulingGroupPtr & group)
 {
-    std::lock_guard lock{mutex};
-    if (auto it = groups.find(group_id); it != groups.end())
-        if (auto group = it->second.lock())
+    auto & groups = registry();
+    std::lock_guard lock{groups.mutex};
+    groups.add(group);
+}
+
+QuerySchedulingGroupPtr QuerySchedulingGroup::getOrCreate(const UUID & id, const String & workload, const ClassifierSettings & settings)
+{
+    auto & groups = registry();
+    {
+        std::lock_guard lock{groups.mutex};
+        if (auto group = groups.find(id))
             return group;
-    auto group = create();
-    addLocked(group_id, group);
-    return group;
-}
+    }
 
-void DistributedQuerySchedulingGroups::addLocked(const String & group_id, const QuerySchedulingGroupPtr & group)
-{
-    // Drop the entries of finished queries; there are as many entries as distributed queries running here.
-    std::erase_if(groups, [](const auto & entry) { return entry.second.expired(); });
-    groups[group_id] = group;
+    // Acquiring a classifier waits for the scheduler threads, so it is done outside the lock.
+    const auto global_context = Context::getGlobalContextInstance();
+    ClassifierSettings group_settings = settings;
+    group_settings.throw_on_unknown_workload = global_context->getThrowOnUnknownWorkload();
+    auto created = std::make_shared<QuerySchedulingGroup>(
+        workload, group_settings, global_context->getResourceManager()->acquire(workload, group_settings), id);
+
+    std::lock_guard lock{groups.mutex};
+    // Another task of the query may have created the group meanwhile.
+    if (auto group = groups.find(id))
+        return group;
+    groups.add(created);
+    return created;
 }
 
 }

@@ -26,10 +26,10 @@ QuerySchedulingGroupPtr makeGroup()
     return std::make_shared<QuerySchedulingGroup>("all", ClassifierSettings{}, /*classifier_=*/ nullptr);
 }
 
-/// Joins the query whose group is registered under `group_id`, the way a worker does.
-QuerySchedulingGroupPtr join(DistributedQuerySchedulingGroups & groups, const String & group_id)
+/// Joins the query whose group has id `group_id`, the way a stateless worker does.
+QuerySchedulingGroupPtr join(const UUID & group_id)
 {
-    return groups.getOrCreate(group_id, makeGroup);
+    return QuerySchedulingGroup::getOrCreate(group_id, "all", ClassifierSettings{});
 }
 
 }
@@ -83,9 +83,9 @@ TEST(QuerySchedulingGroup, NewQueryGetsItsOwnGroup)
 }
 
 /// Parts of one query that join concurrently, with no group registered yet, get one group.
-TEST(DistributedQuerySchedulingGroups, ConcurrentJoinGetsOneGroup)
+TEST(QuerySchedulingGroup, ConcurrentJoinGetsOneGroup)
 {
-    DistributedQuerySchedulingGroups groups;
+    const auto group_id = UUIDHelpers::generateV4();
     constexpr size_t num_threads = 16;
     std::vector<QuerySchedulingGroupPtr> joined(num_threads);
     std::barrier<> start(num_threads);
@@ -95,33 +95,33 @@ TEST(DistributedQuerySchedulingGroups, ConcurrentJoinGetsOneGroup)
         threads.emplace_back([&, i]
         {
             start.arrive_and_wait();
-            joined[i] = join(groups, "query");
+            joined[i] = join(group_id);
         });
     for (auto & thread : threads)
         thread.join();
 
     for (const auto & group : joined)
         EXPECT_EQ(group, joined.front());
+    EXPECT_EQ(joined.front()->getId(), group_id);
 }
 
 /// A part joins the group the initiator registered.
-TEST(DistributedQuerySchedulingGroups, PartJoinsRegisteredGroup)
+TEST(QuerySchedulingGroup, PartJoinsRegisteredGroup)
 {
-    DistributedQuerySchedulingGroups groups;
     auto initiator = makeGroup();
-    groups.add("query", initiator);
+    QuerySchedulingGroup::registerGroup(initiator);
 
-    EXPECT_EQ(join(groups, "query"), initiator);
-    EXPECT_NE(join(groups, "other query"), initiator);
+    EXPECT_EQ(join(initiator->getId()), initiator);
+    EXPECT_NE(join(UUIDHelpers::generateV4()), initiator);
 }
 
-/// A part that finds only an expired entry registers its own group.
-TEST(DistributedQuerySchedulingGroups, ExpiredGroupIsReplaced)
+/// A part whose group is no longer alive gets a new one.
+TEST(QuerySchedulingGroup, ExpiredGroupIsReplaced)
 {
-    DistributedQuerySchedulingGroups groups;
-    groups.add("query", makeGroup());
+    const auto group_id = UUIDHelpers::generateV4();
+    QuerySchedulingGroup::registerGroup(std::make_shared<QuerySchedulingGroup>("all", ClassifierSettings{}, nullptr, group_id));
 
-    auto group = join(groups, "query");
+    auto group = join(group_id);
     ASSERT_NE(group, nullptr);
-    EXPECT_EQ(join(groups, "query"), group);
+    EXPECT_EQ(join(group_id), group);
 }

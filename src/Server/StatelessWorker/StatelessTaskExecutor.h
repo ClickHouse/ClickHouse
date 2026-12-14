@@ -68,7 +68,7 @@ public:
     /// The scheduling group of the coordinator's query: its id, `workload` and scheduling settings.
     struct QueryScheduling
     {
-        String group_id;
+        UUID group_id;
         String workload;
         ClassifierSettings settings;
     };
