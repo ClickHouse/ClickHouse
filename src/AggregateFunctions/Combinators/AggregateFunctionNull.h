@@ -1426,7 +1426,9 @@ private:
             {
                 const ColumnNullable & nullable_col = assert_cast<const ColumnNullable &>(*columns[i]);
                 nested_columns[i] = &nullable_col.getNestedColumn();
-                null_maps.push_back(nullable_col.getNullMapData().data());
+                /// A column without a null map has no NULLs.
+                if (const auto null_map = nullable_col.tryGetNullMapData())
+                    null_maps.push_back(null_map->data());
             }
             else
                 nested_columns[i] = columns[i];

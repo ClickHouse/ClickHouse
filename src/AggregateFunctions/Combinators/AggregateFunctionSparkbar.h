@@ -241,7 +241,7 @@ private:
         const auto * nullable = typeid_cast<const ColumnNullable *>(key_column);
         if (!nullable)
             return {key_column, nullptr};
-        return {&nullable->getNestedColumn(), nullable->getNullMapData().data()};
+        return {&nullable->getNestedColumn(), nullable->getNullMapRawDataOrZeros()};
     }
 
     /// The positions of the conditions of the nested `-If`s, see `nested_condition_positions`.
@@ -601,9 +601,9 @@ public:
         const IColumn * data_col = result_col.get();
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(data_col))
         {
-            const NullMapView null_map = nullable->getNullMapData();
-            for (size_t i = 0; i < width; ++i)
-                skip[i] |= null_map[i];
+            if (const auto null_map = nullable->tryGetNullMapData())
+                for (size_t i = 0; i < width; ++i)
+                    skip[i] |= (*null_map)[i];
             data_col = &nullable->getNestedColumn();
         }
 
