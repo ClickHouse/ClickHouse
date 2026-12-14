@@ -1518,7 +1518,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             optimization_settings.max_step_description_length = query_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
             plan.optimize(optimization_settings);
 
-            const auto json = serializeQueryPlanToSubstraitJSON(plan);
+            const auto json = serializeQueryPlanToSubstraitJSON(plan, context);
             if (const auto masked = hideSecretsInExplainOutput(json, query_context); masked && *masked != json)
                 throw Exception(
                     ErrorCodes::ACCESS_DENIED,

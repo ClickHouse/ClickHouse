@@ -37,9 +37,11 @@ struct ConvertedRelation
 class SubstraitExpressionConverter
 {
 public:
-    SubstraitExpressionConverter(const SubstraitSchema & input_schema_, SubstraitPlanExtensions & extensions_)
+    SubstraitExpressionConverter(
+        const SubstraitSchema & input_schema_, SubstraitPlanExtensions & extensions_, size_t & expression_nodes_left_)
         : input_schema(input_schema_)
         , extensions(extensions_)
+        , expression_nodes_left(expression_nodes_left_)
     {
     }
 
@@ -93,8 +95,8 @@ private:
     /// The column that each INPUT node reads. Two columns can have the same name, so the key is the node.
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> input_positions;
 
-    /// Without memoization a shared node re-converts once per path.
-    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, ConvertedExpression> converted_nodes;
+    /// How many more expression nodes the plan can hold.
+    size_t & expression_nodes_left;
 };
 
 /// `is_nan` over input column `position`, which has the float `type`.

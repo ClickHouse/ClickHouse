@@ -42,6 +42,7 @@ namespace Setting
 {
 extern const SettingsBool apply_mutations_on_fly;
 extern const SettingsBool apply_patch_parts;
+extern const SettingsUInt64 max_expanded_ast_elements;
 }
 
 namespace ErrorCodes
@@ -328,6 +329,11 @@ using SubstraitBlockingSteps = VectorWithMemoryTracking<SubstraitBlockingStep>;
 class SubstraitPlanSerializer
 {
 public:
+    explicit SubstraitPlanSerializer(size_t max_expression_nodes)
+        : expression_nodes_left(max_expression_nodes)
+    {
+    }
+
     /// The plan of the subtree under `root`, or the lowest blocking step of each branch.
     std::expected<substrait::Plan, SubstraitBlockingSteps> convert(const QueryPlan::Node & root);
 
@@ -346,6 +352,7 @@ private:
     SubstraitResult<ConvertedRelation> convertJoin(const JoinStepLogical & join, ConvertedRelation left, ConvertedRelation right);
 
     SubstraitPlanExtensions extensions;
+    size_t expression_nodes_left;
 };
 
 std::expected<substrait::Plan, SubstraitBlockingSteps> SubstraitPlanSerializer::convert(const QueryPlan::Node & root)
@@ -546,7 +553,7 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertExpression(co
         return blocked("ARRAY JOIN has no Substrait representation");
 
     /// The step returns the DAG outputs and then the input columns that no input reads.
-    SubstraitExpressionConverter converter(child.schema, extensions);
+    SubstraitExpressionConverter converter(child.schema, extensions, expression_nodes_left);
     const auto passing_by = converter.bindInputs(dag.getInputs(), *expression.getInputHeaders().front());
     return converter.convertProjection(dag.getOutputs(), passing_by, std::move(child.rel));
 }
@@ -557,7 +564,7 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertFilter(const 
     if (dag.hasArrayJoin())
         return blocked("ARRAY JOIN has no Substrait representation");
 
-    SubstraitExpressionConverter converter(child.schema, extensions);
+    SubstraitExpressionConverter converter(child.schema, extensions, expression_nodes_left);
     const auto passing_by = converter.bindInputs(dag.getInputs(), *filter.getInputHeaders().front());
 
     const auto * condition_node = dag.tryFindInOutputs(filter.getFilterColumnName());
@@ -876,7 +883,7 @@ SubstraitPlanSerializer::convertJoin(const JoinStepLogical & join, ConvertedRela
         side_inputs[input.fromLeft() ? 0 : 1].push_back(input.getNode());
     }
 
-    SubstraitExpressionConverter converter(combined, extensions);
+    SubstraitExpressionConverter converter(combined, extensions, expression_nodes_left);
     converter.bindInputs(side_inputs[0], *join.getInputHeaders().at(0));
     converter.bindInputs(side_inputs[1], *join.getInputHeaders().at(1), left.schema.size());
 
@@ -923,7 +930,7 @@ SubstraitPlanSerializer::convertJoin(const JoinStepLogical & join, ConvertedRela
     if (post_join_schema != &combined)
     {
         const size_t kept_side = post_join_schema == &left.schema ? 0 : 1;
-        side_converter.emplace(*post_join_schema, extensions);
+        side_converter.emplace(*post_join_schema, extensions, expression_nodes_left);
         side_converter->bindInputs(side_inputs[kept_side], *join.getInputHeaders().at(kept_side));
     }
     auto & output_converter = side_converter ? *side_converter : converter;
@@ -1013,13 +1020,14 @@ QueryPlanOptimizationSettings makeSubstraitCompatibleOptimizationSettings(const 
     return settings;
 }
 
-String serializeQueryPlanToSubstraitJSON(const QueryPlan & plan)
+String serializeQueryPlanToSubstraitJSON(const QueryPlan & plan, const ContextPtr & context)
 {
     const auto * root = plan.getRootNode();
     if (!root)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot serialize an uninitialized query plan");
 
-    const auto substrait_plan = SubstraitPlanSerializer().convert(*root);
+    /// The analyzer limits an expanded expression by the same setting, but subqueries merged into one step get around it.
+    const auto substrait_plan = SubstraitPlanSerializer(context->getSettingsRef()[Setting::max_expanded_ast_elements]).convert(*root);
     if (!substrait_plan)
     {
         String blocking_steps;

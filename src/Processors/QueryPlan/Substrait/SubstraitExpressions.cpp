@@ -28,6 +28,7 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int LOGICAL_ERROR;
+extern const int TOO_BIG_AST;
 }
 
 substrait::Expression makeColumnReference(size_t position)
@@ -609,14 +610,16 @@ SubstraitExpressionConverter::convertConjunction(const VectorWithMemoryTracking<
 
 SubstraitResult<SubstraitExpressionConverter::ConvertedExpression> SubstraitExpressionConverter::convert(const ActionsDAG::Node & node)
 {
-    if (const auto it = converted_nodes.find(&node); it != converted_nodes.end())
-        return it->second;
+    if (expression_nodes_left == 0)
+        throw Exception(
+            ErrorCodes::TOO_BIG_AST,
+            "The Substrait plan would hold more than `max_expanded_ast_elements` expression nodes, "
+            "because Substrait writes a shared expression in full at every use");
+    --expression_nodes_left;
 
     auto converted = convertNodeImpl(node);
-    if (converted)
-        converted_nodes.emplace(&node, *converted);
     /// The innermost failing node gets here first. The nodes above it keep its expression.
-    else if (converted.error().expression.empty())
+    if (!converted && converted.error().expression.empty())
         converted.error().expression = node.result_name;
     return converted;
 }
