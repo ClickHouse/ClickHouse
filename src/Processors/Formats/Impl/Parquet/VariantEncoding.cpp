@@ -1072,8 +1072,8 @@ WrittenTypesOfVariantMembers getWrittenTypesOfVariantMembers(const DataTypeVaria
 ColumnPtr convertDynamicToVariant(const ColumnPtr & dynamic, const DataTypeVariant & type, std::string_view column_name)
 {
     const auto [written_types, member_of_written_type] = getWrittenTypesOfVariantMembers(type, column_name);
-    const auto written_variant_type = std::make_shared<DataTypeVariant>(written_types);
-    const ColumnPtr written = castColumn({dynamic, std::make_shared<DataTypeDynamic>(), ""}, written_variant_type);
+    const auto written_variant_type = make_intrusive<DataTypeVariant>(written_types);
+    const ColumnPtr written = castColumn({dynamic, make_intrusive<DataTypeDynamic>(), ""}, written_variant_type);
     const auto & written_variant = assert_cast<const ColumnVariant &>(*written);
 
     const auto & members = type.getVariants();
@@ -1106,7 +1106,7 @@ const ColumnString & unwrapLeaf(const IColumn & column, std::optional<NullMapVie
     const IColumn * inner = &column;
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
     {
-        out_null_map = nullable->getNullMapData();
+        out_null_map = nullable->tryGetNullMapData();
         inner = &nullable->getNestedColumn();
     }
     const auto * string = typeid_cast<const ColumnString *>(inner);
@@ -1665,7 +1665,7 @@ void decodeVariantColumn(
 {
     if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(output_type.get()); variant_type && !output_type->getCustomName())
     {
-        const DataTypePtr dynamic_type = std::make_shared<DataTypeDynamic>();
+        const DataTypePtr dynamic_type = make_intrusive<DataTypeDynamic>();
         auto dynamic = dynamic_type->createColumn();
         decodeVariantColumn(metadata, value, *dynamic, dynamic_type, column_name, num_rows, settings);
         const ColumnPtr converted = convertDynamicToVariant(std::move(dynamic), *variant_type, column_name);

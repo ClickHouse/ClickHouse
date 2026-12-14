@@ -13,6 +13,7 @@
 
 
 #include "Poco/Environment_UNIX.h"
+#include <base/clickhouseGetEnv.h>
 #include "Poco/Exception.h"
 #include "Poco/Buffer.h"
 #include <cstring>
@@ -39,7 +40,7 @@ std::string EnvironmentImpl::getImpl(const std::string& name)
 {
 	FastMutex::ScopedLock lock(_mutex);
 
-	const char* val = getenv(name.c_str());
+	const char* val = clickhouseGetEnv(name.c_str());
 	if (val)
 		return std::string(val);
 	else
@@ -51,7 +52,7 @@ bool EnvironmentImpl::hasImpl(const std::string& name)
 {
 	FastMutex::ScopedLock lock(_mutex);
 
-	return getenv(name.c_str()) != 0;
+	return clickhouseGetEnv(name.c_str()) != 0;
 }
 
 
