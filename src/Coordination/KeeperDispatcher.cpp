@@ -1318,9 +1318,7 @@ try
         }
         else
         {
-            std::stringstream ss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-            action_obj->stringify(ss);
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown reconfigure action {}", ss.str());
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown reconfigure action {}", action_obj->stringify());
         }
     }
 

@@ -110,9 +110,7 @@ String CostConfig::dump() const
     obj.set("unknown_leaf_cost", unknown_leaf_cost);
     obj.set("funnel_sequential_cost_per_row", funnel_sequential_cost_per_row);
     obj.set("merge_sequential_cost_per_row", merge_sequential_cost_per_row);
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    obj.stringify(oss);
-    return oss.str();
+    return obj.stringify();
 }
 
 namespace ErrorCodes

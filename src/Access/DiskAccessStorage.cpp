@@ -273,10 +273,7 @@ String DiskAccessStorage::getStorageParamsJSON() const
     bool readonly_loaded = readonly;
     if (readonly_loaded)
         json.set("readonly", Poco::Dynamic::Var{true});
-    std::ostringstream oss;         // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    oss.exceptions(std::ios::failbit);
-    Poco::JSON::Stringifier::stringify(json, oss);
-    return oss.str();
+    return Poco::JSON::Stringifier::stringify(json);
 }
 
 
