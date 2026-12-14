@@ -7,13 +7,19 @@ CREATE TABLE t (`key` UInt64) ENGINE = RabbitMQ(collection, rabbitmq_client_key_
 3 contents in a collection created by SQL
 OK
 4 empty contents as an override of the collection
-BAD_ARGUMENTS cannot be dropped by an empty value
+BAD_ARGUMENTS `rabbitmq_ca_pem` of the named collection cannot be dropped
+BAD_ARGUMENTS `rabbitmq_client_cert_pem` of the named collection cannot be dropped
+BAD_ARGUMENTS `rabbitmq_client_key_pem` of the named collection cannot be dropped
 5 empty contents in SETTINGS over the collection
-BAD_ARGUMENTS cannot be dropped by an empty value
+BAD_ARGUMENTS `rabbitmq_ca_pem` of the named collection cannot be dropped
+BAD_ARGUMENTS `rabbitmq_client_cert_pem` of the named collection cannot be dropped
+BAD_ARGUMENTS `rabbitmq_client_key_pem` of the named collection cannot be dropped
 6 empty contents over a collection without contents
 OK
 7 contents together with the path of the collection
-BAD_ARGUMENTS cannot be specified together
+BAD_ARGUMENTS `rabbitmq_ca_file` and `rabbitmq_ca_pem`
+BAD_ARGUMENTS `rabbitmq_client_cert_file` and `rabbitmq_client_cert_pem`
+BAD_ARGUMENTS `rabbitmq_client_key_file` and `rabbitmq_client_key_pem`
 8 client certificate without its key
 BAD_ARGUMENTS must be specified together
 9 key of another certificate

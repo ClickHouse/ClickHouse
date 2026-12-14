@@ -73,18 +73,24 @@ ${CLICKHOUSE_CLIENT} -q "SHOW CREATE TABLE t1" | grep -c 'BEGIN'
 ${CLICKHOUSE_FORMAT} --oneline <<< "CREATE TABLE t (key UInt64) ENGINE = RabbitMQ(collection, rabbitmq_client_key_pem = 'x') SETTINGS rabbitmq_ca_pem = 'y'"
 
 echo "3 contents in a collection created by SQL"
-${CLICKHOUSE_CLIENT} -q "CREATE NAMED COLLECTION ${SQL_COLLECTION} AS ${DESTINATION}, rabbitmq_secure = '1', rabbitmq_queue_consume = '1', rabbitmq_ca_pem = '${CERT}'"
+${CLICKHOUSE_CLIENT} -q "CREATE NAMED COLLECTION ${SQL_COLLECTION} AS ${DESTINATION}, rabbitmq_secure = '1', rabbitmq_queue_consume = '1', rabbitmq_ca_pem = '${CERT}', rabbitmq_client_cert_pem = '${CERT}', rabbitmq_client_key_pem = '${KEY}'"
 run '' "CREATE TABLE t2 (key UInt64) ENGINE = RabbitMQ(${SQL_COLLECTION})"
 echo "4 empty contents as an override of the collection"
-run 'cannot be dropped by an empty value' "CREATE TABLE t3 (key UInt64) ENGINE = RabbitMQ(${SQL_COLLECTION}, rabbitmq_ca_pem = '')"
+for name in rabbitmq_ca_pem rabbitmq_client_cert_pem rabbitmq_client_key_pem; do
+    run "\`${name}\` of the named collection cannot be dropped" "CREATE TABLE t3 (key UInt64) ENGINE = RabbitMQ(${SQL_COLLECTION}, ${name} = '')"
+done
 echo "5 empty contents in SETTINGS over the collection"
-run 'cannot be dropped by an empty value' "CREATE TABLE t3 (key UInt64) ENGINE = RabbitMQ(${SQL_COLLECTION}) SETTINGS rabbitmq_ca_pem = ''"
+for name in rabbitmq_ca_pem rabbitmq_client_cert_pem rabbitmq_client_key_pem; do
+    run "\`${name}\` of the named collection cannot be dropped" "CREATE TABLE t3 (key UInt64) ENGINE = RabbitMQ(${SQL_COLLECTION}) SETTINGS ${name} = ''"
+done
 echo "6 empty contents over a collection without contents"
 ${CLICKHOUSE_CLIENT} -q "CREATE NAMED COLLECTION ${EMPTY_COLLECTION} AS ${DESTINATION}, rabbitmq_secure = '1', rabbitmq_queue_consume = '1'"
 run '' "CREATE TABLE t3 (key UInt64) ENGINE = RabbitMQ(${EMPTY_COLLECTION}, rabbitmq_ca_pem = '')"
 
 echo "7 contents together with the path of the collection"
-run 'cannot be specified together' "CREATE TABLE t4 (key UInt64) ENGINE = RabbitMQ(rabbitmq_config_certificates, rabbitmq_queue_consume = 1, rabbitmq_ca_pem = '${CERT}')"
+run '`rabbitmq_ca_file` and `rabbitmq_ca_pem`' "CREATE TABLE t4 (key UInt64) ENGINE = RabbitMQ(rabbitmq_config_certificates, rabbitmq_queue_consume = 1, rabbitmq_ca_pem = '${CERT}')"
+run '`rabbitmq_client_cert_file` and `rabbitmq_client_cert_pem`' "CREATE TABLE t4 (key UInt64) ENGINE = RabbitMQ(rabbitmq_config_certificates, rabbitmq_queue_consume = 1, rabbitmq_client_cert_pem = '${CERT}')"
+run '`rabbitmq_client_key_file` and `rabbitmq_client_key_pem`' "CREATE TABLE t4 (key UInt64) ENGINE = RabbitMQ(rabbitmq_config_certificates, rabbitmq_queue_consume = 1, rabbitmq_client_key_pem = '${KEY}')"
 echo "8 client certificate without its key"
 run 'must be specified together' "CREATE TABLE t5 (key UInt64) ENGINE = RabbitMQ SETTINGS ${DESTINATION}, ${TLS}, rabbitmq_client_cert_pem = '${CERT}'"
 echo "9 key of another certificate"
