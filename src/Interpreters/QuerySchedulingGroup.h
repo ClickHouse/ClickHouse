@@ -53,11 +53,8 @@ private:
     const ClassifierSettings settings;
     const ClassifierPtr classifier;
 
-    /// Held by the member being admitted, so members are admitted one at a time.
     std::timed_mutex admission_mutex;
-
-    std::mutex mutex;
-    std::weak_ptr<QuerySlot> query_slot TSA_GUARDED_BY(mutex);
+    std::weak_ptr<QuerySlot> query_slot; /// Guarded by `admission_mutex`
 };
 
 using QuerySchedulingGroupPtr = std::shared_ptr<QuerySchedulingGroup>;
