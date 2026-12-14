@@ -8,6 +8,29 @@ keywords: ['install', 'self-managed', 'linux', 'macos', 'windows', 'docker', 'ku
 
 Install ClickHouse on the platform you operate.
 
+<div className="ch-install-cloud-card">
+  <span className="ch-install-cloud-badge">No install needed</span>
+
+  <span className="ch-install-cloud-icon" aria-hidden="true"></span>
+
+  <p className="ch-install-cloud-title">ClickHouse Cloud</p>
+
+  <p className="ch-install-cloud-description">
+    Skip the install and get a running ClickHouse service in minutes. ClickHouse Cloud takes care of sizing,
+    scaling, security, reliability and upgrades.
+  </p>
+
+  <div className="ch-install-cloud-actions">
+    <a className="ch-install-cloud-cta" href="https://clickhouse.cloud/signUp?loc=docs-install-self-managed-banner">
+      Get started free
+    </a>
+
+    <a className="ch-install-cloud-cta ch-install-cloud-cta-secondary" href="/get-started/setup/cloud">
+      Read the quickstart tutorial
+    </a>
+  </div>
+</div>
+
 <Note>
 The Linux binaries for `amd64` and `aarch64` are statically linked with the `musl` C library. Hostnames are resolved from `/etc/hosts` and the DNS servers listed in `/etc/resolv.conf` only: the Name Service Switch (`/etc/nsswitch.conf`) is not used, so hostnames provided only by NSS modules such as `sss`, `mdns` or `ldap` cannot be resolved.
 </Note>
