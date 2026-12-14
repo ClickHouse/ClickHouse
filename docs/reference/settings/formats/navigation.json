@@ -4,6 +4,9 @@
   "directory": "none",
   "pages": [
     "reference/settings/formats/bool",
+    "reference/settings/formats/chart",
+    "reference/settings/formats/chart-image",
+    "reference/settings/formats/chart-text",
     "reference/settings/formats/date-time",
     "reference/settings/formats/format",
     "reference/settings/formats/format-avro",

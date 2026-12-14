@@ -755,7 +755,7 @@ public:
         return children[correlated_columns_list_index]->as<ListNode &>();
     }
 
-    [[nodiscard]] ColumnNodePtrWithHashSet getCorrelatedColumnsSet() const;
+    [[nodiscard]] ColumnNodePtrWithLocalHashSet getCorrelatedColumnsSet() const;
 
     void addCorrelatedColumn(const QueryTreeNodePtr & correlated_column);
 
