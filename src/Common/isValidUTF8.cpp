@@ -643,8 +643,9 @@ ALWAYS_INLINE size_t findInvalidImpl(const UInt8 * data, size_t len, UInt8 * dst
 }
 
 /// Validates `unroll` vectors of `N` bytes per iteration. With `copy`, also copies the bytes it reads to `dst`, which
-/// is all of them if they are ASCII.
-template <size_t N, size_t unroll, Memory memory, bool copy = false>
+/// is all of them if they are ASCII. With `align`, the blocks after the first vector start at a multiple of `N` bytes,
+/// and their loads do not cross cache lines.
+template <size_t N, size_t unroll, Memory memory, bool copy = false, bool align = false>
 ALWAYS_INLINE bool isASCIIImpl(const UInt8 * data, size_t len, UInt8 * dst = nullptr)
 {
     static_assert(!copy || memory == Memory::Padded);
@@ -663,7 +664,8 @@ ALWAYS_INLINE bool isASCIIImpl(const UInt8 * data, size_t len, UInt8 * dst = nul
         copy_vector(any, 0);
         if (anyHighBit<N>(any))
             return false;
-        for (pos = N; pos + block <= len; pos += block)
+        pos = align ? N - reinterpret_cast<uintptr_t>(data) % N : N;
+        for (; pos + block <= len; pos += block)
         {
 #pragma clang loop unroll(full)
             for (size_t i = 0; i < unroll; ++i)
@@ -762,7 +764,7 @@ ALWAYS_INLINE void isASCIIRowsImpl(const UInt8 * chars, const UInt64 * offsets, 
             continue;
         }
         for (size_t i = block; i < block_end; ++i)
-            res[i] = isASCIIImpl<N, ascii_rows_unroll, Memory::Padded>(chars + row_start(i), row_start(i + 1) - row_start(i));
+            res[i] = isASCIIImpl<N, ascii_rows_unroll, Memory::Padded, false, true>(chars + row_start(i), row_start(i + 1) - row_start(i));
     }
 }
 
