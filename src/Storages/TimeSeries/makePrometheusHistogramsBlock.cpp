@@ -357,9 +357,9 @@ Block makePrometheusHistogramsBlockImpl(
     }
     offsets_data.resize_fill(num_rows, columns.view.size()); /// The metadata rows have no histograms.
 
-    MutableColumns elements(Registry::getAll().size() + 1);
+    MutableColumns elements(Registry::getPayloadElements().size() + 1);
     elements[Registry::getTimestampPosition()] = std::move(columns.timestamps);
-    for (const auto column : Registry::getAll())
+    for (const auto column : Registry::getPayloadElements())
         elements[Registry::getTuplePosition(column)] = std::move(columns.payload[static_cast<size_t>(column)]);
 
     Block block;

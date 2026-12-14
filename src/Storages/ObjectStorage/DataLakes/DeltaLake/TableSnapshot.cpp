@@ -963,17 +963,15 @@ TableSnapshot::KernelSnapshotState::KernelSnapshotState(const IKernelHelper & he
     auto * engine_builder = helper_.createBuilder();
     engine = KernelUtils::unwrapResult(::builder_build(engine_builder), "builder_build");
 
-    using KernelSnapshotBuilder = KernelPointerWrapper<::MutableFfiSnapshotBuilder, ::free_snapshot_builder>;
+    using KernelSnapshotBuilder = KernelPointerWrapper<::ExclusiveSnapshotBuilder, ::free_snapshot_builder>;
     KernelSnapshotBuilder snapshot_builder(KernelUtils::unwrapResult(
         ::get_snapshot_builder(
             KernelUtils::toDeltaString(helper_.getTableLocation()),
             engine.get()),
         "get_snapshot_builder"));
+    /// `snapshot_builder_with_version` takes the builder and returns it.
     if (snapshot_version_.has_value())
-    {
-        auto * builder_handle = snapshot_builder.get();
-        ::snapshot_builder_set_version(&builder_handle, snapshot_version_.value());
-    }
+        snapshot_builder = ::snapshot_builder_with_version(snapshot_builder.release(), snapshot_version_.value());
     /// `snapshot_builder_build` consumes the handle, so release() prevents the RAII destructor
     /// from double-freeing on success. The destructor still frees on early exception paths.
     snapshot = KernelUtils::unwrapResult(
@@ -1086,6 +1084,13 @@ Poco::JSON::Array::Ptr TableSnapshot::getRawDeltaSchemaFields() const
     std::lock_guard lock(mutex);
     auto state = getKernelSnapshotState();
     return getDeltaSchemaFieldsFromSnapshot(state->snapshot.get());
+}
+
+DB::NameSet TableSnapshot::getUtcAdjustedTimestampColumns(const DB::Names & columns) const
+{
+    std::lock_guard lock(mutex);
+    auto state = getKernelSnapshotState();
+    return DeltaLake::getUtcAdjustedTimestampColumns(state->snapshot.get(), columns);
 }
 
 const DB::Names & TableSnapshot::getPartitionColumns() const

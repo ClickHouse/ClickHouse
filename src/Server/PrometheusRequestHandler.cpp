@@ -64,7 +64,6 @@ namespace Setting
     extern const SettingsUInt64 http_response_buffer_size;
     extern const SettingsInt64 http_zlib_compression_level;
     extern const SettingsString log_comment;
-    extern const SettingsUInt64 output_format_compression_level;
 }
 
 namespace FailPoints
@@ -81,7 +80,9 @@ namespace ErrorCodes
     extern const int INCOMPATIBLE_SCHEMA;
     extern const int SUPPORT_IS_DISABLED;
     extern const int NOT_IMPLEMENTED;
+    extern const int PROMETHEUS_REMOTE_WRITE_TIMEOUT;
     extern const int SNAPPY_UNCOMPRESS_FAILED;
+    extern const int TIMEOUT_EXCEEDED;
     extern const int UNSUPPORTED_MEDIA_TYPE;
     extern const int ZSTD_DECODER_FAILED;
 }
@@ -95,7 +96,7 @@ void writePrometheusError(WriteBuffer & out, std::string_view error_type, std::s
     writeString(R"({"status":"error","errorType":")", out);
     writeString(error_type, out);
     writeString(R"(","error":)", out);
-    writeJSONString(message, out, FormatSettings{});
+    writeJSONString(message, out, getDefaultFormatSettings());
     writeChar('}', out);
 }
 
@@ -449,9 +450,9 @@ public:
             }
         }
 
-        if (is_v2)
+        try
         {
-            try
+            if (is_v2)
             {
                 const auto written = protocol.write(*v2_request);
                 set_v2_written_headers(written);
@@ -462,20 +463,23 @@ public:
                         written.dropped_histograms,
                         TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS);
             }
-            catch (const Exception & e)
+            else
             {
-                if (e.code() == ErrorCodes::ASYNC_INSERT_FLUSH_TIMEOUT)
-                {
-                    response.erase("X-Prometheus-Remote-Write-Samples-Written");
-                    response.erase("X-Prometheus-Remote-Write-Histograms-Written");
-                    response.erase("X-Prometheus-Remote-Write-Exemplars-Written");
-                }
-                throw;
+                protocol.write(write_request->timeseries(), write_request->metadata());
             }
         }
-        else
+        catch (const Exception & e)
         {
-            protocol.write(write_request->timeseries(), write_request->metadata());
+            if (is_v2 && (e.code() == ErrorCodes::ASYNC_INSERT_FLUSH_TIMEOUT || e.code() == ErrorCodes::TIMEOUT_EXCEEDED))
+            {
+                response.erase("X-Prometheus-Remote-Write-Samples-Written");
+                response.erase("X-Prometheus-Remote-Write-Histograms-Written");
+                response.erase("X-Prometheus-Remote-Write-Exemplars-Written");
+            }
+            /// A sender drops a batch answered with 408, so a timed-out write gets a 503, which it retries.
+            if (e.code() == ErrorCodes::TIMEOUT_EXCEEDED)
+                throw Exception(ErrorCodes::PROMETHEUS_REMOTE_WRITE_TIMEOUT, "{}", e.message());
+            throw;
         }
 
         response.setStatusAndReason(Poco::Net::HTTPResponse::HTTPStatus::HTTP_NO_CONTENT, Poco::Net::HTTPResponse::HTTP_REASON_NO_CONTENT);
@@ -847,16 +851,11 @@ private:
         if (method == CompressionMethod::None || !settings[Setting::enable_http_compression])
             return;
 
-        /// Like the HTTP interface: the zlib level is for gzip and deflate only.
-        int level = (method == CompressionMethod::Gzip || method == CompressionMethod::Zlib)
-            ? static_cast<int>(settings[Setting::http_zlib_compression_level])
-            : static_cast<int>(settings[Setting::output_format_compression_level]);
-
         auto & out = parent().getOutputStream(response);
         parent().compressed_write_buffer = wrapWriteBufferWithCompressionMethod(
             &out,
             method,
-            level,
+            getContentEncodingCompressionLevel(method, settings[Setting::http_zlib_compression_level]),
             /* zstd_window_log = */ 0,
             SnappyMode::Framed,
             DBMS_DEFAULT_BUFFER_SIZE,
@@ -907,7 +906,7 @@ private:
         promql_tree.parse(query);
 
         writeString(R"({"status":"success","data":)", out);
-        writeJSONString(promql_tree.toString(), out, FormatSettings{});
+        writeJSONString(promql_tree.toString(), out, getDefaultFormatSettings());
         writeChar('}', out);
     }
 

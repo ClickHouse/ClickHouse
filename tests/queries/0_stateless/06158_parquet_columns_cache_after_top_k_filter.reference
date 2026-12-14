@@ -1,0 +1,34 @@
+1	150000
+1	50000
+--- a column of the main step, the filter passes every row
+149999	3
+149998	2
+149997	1
+k	3	150000
+--- a column of the main step, the filter passes the rows of the first chunk
+0	0
+1	1
+2	2
+k	3	150000
+--- a column of a later step
+149999	[0,1]
+149998	[0]
+149996	[0,1]
+k	3	150000
+--- a query without the filter writes the columns, and the TopN query reads them
+150000	449994	150000
+arr	3	150000
+k	3	150000
+v	3	150000
+149999	[0,1]
+149998	[0]
+149996	[0,1]
+0	0
+1	1
+2	2
+--- a row group of one chunk
+49999	5
+49998	4
+49997	3
+k	1	50000
+v	1	50000

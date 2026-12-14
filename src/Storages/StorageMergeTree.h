@@ -127,6 +127,8 @@ public:
 
     MergeTreeDeduplicationLog * getDeduplicationLog() { return deduplication_log.get(); }
 
+    void dropDeduplicationOfRolledBackPart(const IMergeTreeDataPart & part) override;
+
     void deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr context) override;
 
     /// Called when the deferred fsync of an inserted part failed, see `DeferredPartsSync`. Its data may not be durable,
@@ -229,6 +231,9 @@ private:
     /// Load and initialize deduplication logs. Even if deduplication setting
     /// equals zero creates object with deduplication window equals zero.
     void loadDeduplicationLog();
+
+    /// Remove the block ids of parts whose data is discarded from the deduplication log.
+    void dropDeduplicationLogParts(const DataPartsVector & parts);
 
     /** Determines what parts should be merged and merges it.
       * If aggressive - when selects parts don't takes into account their ratio size and novelty (used for OPTIMIZE query).
@@ -359,7 +364,7 @@ private:
     size_t clearOldPartsFromFilesystem(bool force = false, bool with_pause_fail_point = false);
 
     // Partition helpers
-    void dropPartNoWaitNoThrow(const String & part_name) override;
+    void dropPartsNoWaitNoThrow(const Strings & part_names) override;
     void dropPart(const String & part_name, bool detach, ContextPtr context) override;
     void dropPartition(const ASTPtr & partition, bool detach, ContextPtr context) override;
     void dropPartsImpl(DataPartsVector && parts_to_remove, bool detach, ContextPtr context);
@@ -372,6 +377,10 @@ private:
     /// errors if mutation was successful. Otherwise update last_failed* fields
     /// in mutation entries.
     void updateMutationEntriesErrors(FutureMergedMutatedPartPtr result_part, bool is_successful, const String & exception_message, const String & error_code_name);
+
+    /// Add the rows affected by the commands of mutations in a mutated part to the mutation entries.
+    /// Must be called after the part is committed.
+    void addAffectedRowsToMutationEntries(const AffectedRowsByMutationCommandsMap & affected_rows);
 
     /// Return empty optional if mutation was killed. Otherwise return partially
     /// filled mutation status with information about error (latest_fail*) and

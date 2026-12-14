@@ -43,7 +43,7 @@ FROM
         maxIf(ProfileEvents['SelectedMarks'], log_comment = '04839_single') AS marks_single
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
-      AND event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE
+      AND event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
       AND log_comment IN ('04839_single', '04839_auto')
 );
 
