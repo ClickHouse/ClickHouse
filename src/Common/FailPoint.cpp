@@ -178,6 +178,7 @@ static struct InitFiu
     REGULAR(file_cache_background_eviction_push_fail) \
     REGULAR(file_cache_slru_downgrade_fail_before_finalize) \
     REGULAR(file_cache_modify_size_limits_fail) \
+    REGULAR(file_cache_empty_key_directory_queue_memory_limit) \
     REGULAR(check_table_query_delay_for_part) \
     ONCE(check_table_inject_retryable_zk_error) \
     ONCE(check_table_inject_shutdown_abort) \
@@ -222,6 +223,7 @@ static struct InitFiu
     PAUSEABLE_ONCE(nats_pause_before_building_insert_pipeline) \
     PAUSEABLE_ONCE(nats_pause_before_checking_direct_select_connection) \
     PAUSEABLE_ONCE(keeper_map_delete_pause_before_multi) \
+    PAUSEABLE_ONCE(auto_parallel_replicas_pause_before_building_replicas_plan) \
     PAUSEABLE_ONCE(paimon_incremental_read_pause_before_is_active_remove) \
     PAUSEABLE(smt_create_table_pause_before_replicas_check) \
     PAUSEABLE(dummy_pausable_failpoint) \
@@ -270,6 +272,7 @@ static struct InitFiu
     ONCE(aggregator_merge_batch_throw) \
     REGULAR(adaptive_aggregation_spill_no_room_to_append) \
     REGULAR(keepermap_fail_drop_data) \
+    REGULAR(storage_buffer_fail_capturing_flush_identity) \
     PAUSEABLE_ONCE(keepermap_create_pause_before_drop_lock_version) \
     REGULAR(keeper_fault_on_watch_request) \
     REGULAR(keeper_shutdown_delay_before_queue_check) \
@@ -352,6 +355,7 @@ static struct InitFiu
     ONCE(backup_fail_lock_file_write_after_commit) \
     ONCE(backup_fail_lock_file_write_after_open) \
     ONCE(backup_fail_reading_archive_size) \
+    ONCE(backup_coordination_finish_zk_fail_before_op) \
     PAUSEABLE_ONCE(backup_pause_before_lock_file_creation) \
     PAUSEABLE_ONCE(backup_pause_after_lock_file_creation) \
     PAUSEABLE(backup_pause_before_reading_file_contents) \

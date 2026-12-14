@@ -1043,6 +1043,8 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
     auto storage_snapshot = getStorageSnapshot(metadata_snapshot, getContext());
     auto queue_context = Context::createCopy(getContext());
     queue_context->makeQueryContext();
+    /// The files are consumed without a user, so they must not be run as code: see `Context::areExpressionsInInputDataAllowed`.
+    queue_context->forbidExpressionsInInputData();
 
     /// Propagate the background schedule pool task's query_id (e.g. `BgSchPool::<uuid>`) to the
     /// insert into dependent tables. Without this, the insert pipeline runs with an empty query_id,

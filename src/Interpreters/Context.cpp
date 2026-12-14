@@ -297,6 +297,9 @@ namespace CurrentMetrics
     extern const Metric IcebergCatalogThreads;
     extern const Metric IcebergCatalogThreadsActive;
     extern const Metric IcebergCatalogThreadsScheduled;
+    extern const Metric CacheDictionaryThreads;
+    extern const Metric CacheDictionaryThreadsActive;
+    extern const Metric CacheDictionaryThreadsScheduled;
     extern const Metric IndexMarkCacheBytes;
     extern const Metric IndexMarkCacheFiles;
     extern const Metric MarkCacheBytes;
@@ -489,6 +492,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 threadpool_writer_queue_size;
     extern const ServerSettingsUInt64 iceberg_catalog_threadpool_pool_size;
     extern const ServerSettingsUInt64 iceberg_catalog_threadpool_queue_size;
+    extern const ServerSettingsNonZeroUInt64 max_cache_dictionary_update_thread_pool_size;
     extern const ServerSettingsBool dictionaries_lazy_load;
     extern const ServerSettingsInt32 os_threads_nice_value_zookeeper_client_send_receive;
     extern const ServerSettingsBool enforce_keeper_component_tracking;
@@ -786,6 +790,8 @@ struct ContextSharedPart : boost::noncopyable
     mutable OnceFlag iceberg_catalog_threadpool_initialized;
     mutable OnceFlag build_vector_similarity_index_threadpool_initialized;
     mutable std::unique_ptr<ThreadPool> build_vector_similarity_index_threadpool; /// Threadpool for vector-similarity index creation.
+    mutable OnceFlag cache_dictionary_update_threadpool_initialized;
+    mutable std::unique_ptr<ThreadPool> cache_dictionary_update_threadpool; /// Threadpool for the updates of all cache dictionaries.
     mutable ColumnsCachePtr columns_cache TSA_GUARDED_BY(mutex);                      /// Cache of deserialized columns for MergeTree tables.
     mutable UncompressedCachePtr index_uncompressed_cache TSA_GUARDED_BY(mutex);      /// The cache of decompressed blocks for MergeTree indices.
     mutable bool index_uncompressed_cache_enabled TSA_GUARDED_BY(mutex) = false;      /// Whether index_uncompressed_cache should be used.
@@ -1731,6 +1737,7 @@ ContextData::ContextData(const ContextData &o) :
     join_analyze_mode(o.join_analyze_mode),
     is_automatic_parallel_replicas_probe(o.is_automatic_parallel_replicas_probe),
     totals_without_storage_access(o.totals_without_storage_access),
+    allow_expressions_in_input_data(o.allow_expressions_in_input_data),
     temp_data_on_disk(o.temp_data_on_disk),
     classifier(o.classifier),
     is_metadata_query(o.is_metadata_query),
@@ -4493,9 +4500,9 @@ void Context::setCurrentDatabase(const String & name)
     setCurrentDatabaseWithLock(name, lock);
 }
 
-void Context::setCurrentDatabaseUnchecked(const String & name)
+void Context::setCurrentDatabaseUnchecked(const String & name, bool allow_empty)
 {
-    if (name.empty())
+    if (name.empty() && !allow_empty)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Database name cannot be empty");
 
     std::lock_guard lock(mutex);
@@ -5715,6 +5722,26 @@ ThreadPool & Context::getIcebergCatalogThreadpool() const
     });
 
     return *shared->iceberg_catalog_threadpool;
+}
+
+ThreadPool & Context::getCacheDictionaryUpdateThreadPool() const
+{
+    callOnce(shared->cache_dictionary_update_threadpool_initialized, [&]
+    {
+        size_t pool_size = shared->server_settings[ServerSetting::max_cache_dictionary_update_thread_pool_size];
+
+        /// The queue size equals the pool size: a job gets a thread at once or is refused, it never waits for a thread.
+        shared->cache_dictionary_update_threadpool = std::make_unique<ThreadPool>(
+            CurrentMetrics::CacheDictionaryThreads,
+            CurrentMetrics::CacheDictionaryThreadsActive,
+            CurrentMetrics::CacheDictionaryThreadsScheduled,
+            pool_size,
+            /*max_free_threads_=*/ 0,
+            /*queue_size_=*/ pool_size,
+            /*shutdown_on_exception_=*/ false);
+    });
+
+    return *shared->cache_dictionary_update_threadpool;
 }
 
 void Context::setPrimaryIndexCache(const String & cache_policy, size_t max_cache_size_in_bytes, double size_ratio)
@@ -9378,14 +9405,31 @@ const NameToNameMap & Context::getQueryParameters() const
 }
 
 
+NameToNameMap Context::getQueryParametersCopy() const
+{
+    SharedLockGuard lock(mutex);
+    return query_parameters;
+}
+
+
 void Context::setQueryParameter(const String & name, const String & value)
 {
+    std::lock_guard lock(mutex);
     if (!query_parameters.emplace(name, value).second)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate name {} of query parameter", backQuote(name));
 }
 
+void Context::setQueryParameters(const NameToNameMap & parameters)
+{
+    std::lock_guard lock(mutex);
+    query_parameters = parameters;
+}
+
 void Context::addQueryParameters(const NameToNameMap & parameters)
 {
+    /// The session context is shared by the subqueries of a `PARALLEL WITH` query, which run in different threads,
+    /// and each `SET param_name = value` of them gets here.
+    std::lock_guard lock(mutex);
     for (const auto & [name, value] : parameters)
         query_parameters.insert_or_assign(name, value);
 }
@@ -9486,6 +9530,21 @@ void Context::resetInputCallbacks()
 
     if (input_blocks_reader)
         input_blocks_reader = {};
+}
+
+void Context::resetClientRequestCallbacks()
+{
+    resetInputCallbacks();
+    external_tables_initializer_callback = {};
+    query_plan_deserialization_callback = {};
+    progress_callback = {};
+    file_progress_callback = {};
+    interactive_cancel_callback = {};
+    client_connected_callback = {};
+    next_task_callback.reset();
+    merge_tree_read_task_callback.reset();
+    merge_tree_all_ranges_callback.reset();
+    block_marshalling_callback = {};
 }
 
 void Context::clearTableFunctionResults()

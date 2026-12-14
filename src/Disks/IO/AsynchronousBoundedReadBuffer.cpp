@@ -551,9 +551,28 @@ size_t AsynchronousBoundedReadBuffer::readBigAt(char * to, size_t n, size_t rang
 
 std::optional<Field> AsynchronousBoundedReadBuffer::getMetadata(const String & name) const
 {
-    if (auto * provider = dynamic_cast<IReadBufferMetadataProvider *>(impl.get()))
-        return provider->getMetadata(name);
-    return std::nullopt;
+    const auto * provider = dynamic_cast<const IReadBufferMetadataProvider *>(impl.get());
+    if (!provider)
+        return std::nullopt;
+
+    /// An in-flight prefetch reads from `impl` in another thread, and `impl` is not thread-safe.
+    /// Besides, the metadata can be a result of that read (e.g. the headers of the HTTP response),
+    /// so asking for it earlier gives an answer that depends on timing. Wait for the prefetch
+    /// without consuming it. `readBigAt` can consume it concurrently, hence the same locking as there.
+    if (prefetch_pending.load(std::memory_order_acquire))
+    {
+        std::lock_guard lock(prefetch_future_mutex);
+        if (prefetch_future.valid())
+        {
+            /// Park the CPU lease while waiting for the prefetch
+            CPULeaseParkGuard cpu_park;
+            ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::AsynchronousRemoteReadWaitMicroseconds);
+            CurrentMetrics::Increment metric_increment{CurrentMetrics::AsynchronousReadWait};
+            prefetch_future.wait();
+        }
+    }
+
+    return provider->getMetadata(name);
 }
 
 }

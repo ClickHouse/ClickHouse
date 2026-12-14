@@ -58,6 +58,7 @@
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/HashTablesStatistics.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/StorageID.h>
 #include <Interpreters/Cache/QueryResultCache.h>
 #include <Interpreters/Cache/QueryResultCacheOnDisk.h>
@@ -329,6 +330,17 @@ Planner::Planner(const QueryTreeNodePtr & query_tree_,
 {
 }
 
+/// Whether the planned query runs a subquery, in its expressions or in a row policy or an additional filter,
+/// or ran a scalar subquery not exempt from quotas while it was analyzed.
+static bool runsSubquery(const QueryTreeNodePtr & query_tree, PlannerContext & planner_context)
+{
+    if (planner_context.getPreparedSets().hasSubqueries() || containsCorrelatedSubquery(query_tree))
+        return true;
+
+    auto process_list_element = planner_context.getQueryContext()->getProcessListElement();
+    return process_list_element && process_list_element->hasExecutedNonExemptScalarSubquery();
+}
+
 void Planner::buildQueryPlanIfNeeded()
 {
     if (query_plan.isInitialized())
@@ -355,6 +367,10 @@ void Planner::buildQueryPlanIfNeeded()
         buildPlanForUnionNode();
     else
         buildPlanForQueryNode();
+
+    /// The quota exemption of a system table does not cover the subqueries the query runs.
+    if (select_query_options.ignore_quota && runsSubquery(query_tree, *planner_context))
+        select_query_options.ignore_quota = false;
 
     extendQueryContextAndStoragesLifetime(query_plan, planner_context);
 }
@@ -661,9 +677,12 @@ void Planner::buildPlanForUnionNode()
     SharedHeaders query_plans_headers;
     query_plans_headers.reserve(queries_size);
 
+    bool all_branches_ignore_quota = true;
     for (const auto & query_node : union_queries_nodes)
     {
-        Planner query_planner(query_node, select_query_options, planner_context->getGlobalPlannerContext());
+        /// Every branch has its own options, so that the exemptions of one branch do not leak into its siblings.
+        SelectQueryOptions branch_select_query_options = select_query_options;
+        Planner query_planner(query_node, branch_select_query_options, planner_context->getGlobalPlannerContext());
         if (!allow_propagation_to_arms)
             query_planner.disableQueryCacheForSubqueriesPropagation();
 
@@ -675,7 +694,14 @@ void Planner::buildPlanForUnionNode()
         auto query_node_plan = std::make_unique<QueryPlan>(std::move(query_planner).extractQueryPlan());
         query_plans_headers.push_back(query_node_plan->getCurrentHeader());
         query_plans.push_back(std::move(query_node_plan));
+
+        /// The quota and limit exemptions of the system tables are a property of the whole query -
+        /// `InterpreterSelectQueryAnalyzer` reads them back from the options after the plan is
+        /// built. The quota exemption holds only if every branch is exempt.
+        all_branches_ignore_quota = all_branches_ignore_quota && branch_select_query_options.ignore_quota;
+        select_query_options.ignore_limits |= branch_select_query_options.ignore_limits;
     }
+    select_query_options.ignore_quota |= all_branches_ignore_quota;
 
     bool has_unbounded_arm = std::ranges::any_of(query_plans, [](const auto & plan) { return hasUnboundedSource(*plan); });
     if (has_unbounded_arm && union_mode != SelectUnionMode::UNION_ALL && union_mode != SelectUnionMode::UNION_DISTINCT)

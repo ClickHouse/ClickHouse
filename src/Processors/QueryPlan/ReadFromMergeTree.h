@@ -449,6 +449,13 @@ public:
     AnalysisResultPtr getAnalyzedResultForEstimation() const { return analyzed_result_for_estimation_ptr; }
     void setAnalyzedResult(AnalysisResultPtr analyzed_result_ptr_) { analyzed_result_ptr = std::move(analyzed_result_ptr_); }
 
+    /// About how many tasks the read of the given parts by `replicas` replicas with `streams` streams each has.
+    /// A task is the fewest marks a stream takes at a time, and a replica asks the coordinator for a task per stream
+    /// at once. Out of order every mark is in a task. In order a request to a pool takes marks of every part of the
+    /// pool at once (see `InOrderCoordinator::handleRequest`), so parts read together do not add to the number of
+    /// tasks: a pool has them for as long as a part lasts. The parts of such a read are taken as equal.
+    size_t getTasksForParallelReplicas(const RangesInDataParts & parts_with_ranges, size_t streams, size_t replicas) const;
+
     /// Adopt from another read of the same table, for the same query, everything that
     /// `optimizePrimaryKeyConditionAndLimit` and `applyFilters` would have produced. A plan optimized
     /// without that pass has none of it, and a read handed an analysis result never builds it later
@@ -492,6 +499,9 @@ public:
     AnalysisResultPtr getOrCreateAnalyzedResult() const { return analyzed_result_ptr ? analyzed_result_ptr : selectRangesToRead(); }
 
     const RangesInDataParts & getParts() const { return analyzed_result_ptr ? analyzed_result_ptr->parts_with_ranges : *prepared_parts; }
+    /// Whether the read was built over projection parts: by the projection optimizers or `mergeTreeProjection`.
+    /// Known from construction on, since a later analysis may select no parts at all.
+    bool readsProjectionParts() const { return reads_projection_parts; }
     MergeTreeData::MutationsSnapshotPtr getMutationsSnapshot() const { return mutations_snapshot; }
 
     const MergeTreeData & getMergeTreeData() const { return data; }
@@ -517,8 +527,8 @@ public:
     /// Announce an empty read set to the parallel-replicas coordinator (what initializePipeline() sends
     /// when there are no ranges). Callable from the projection optimizer when it replaces this step and
     /// initializePipeline() will not run. No-op unless this is the initiator local plan; returns whether
-    /// an announcement was sent.
-    bool announceEmptyReadRangesToCoordinatorIfInitiator();
+    /// an announcement was sent. `mode` overrides the coordination mode the read order implies.
+    bool announceEmptyReadRangesToCoordinatorIfInitiator(std::optional<CoordinationMode> mode = {});
 
     bool isParallelReplicasLocalPlanForInitiator() const;
     bool isParallelReplicasLocalPlanForFollower() const;
@@ -557,6 +567,19 @@ public:
     /// `selectivity_estimator_columns` are the columns whose statistics would order the conditions,
     /// or nullptr if statistics are not used for that.
     PartsForPrewhere getPartsForPrewhere(const Names * selectivity_estimator_columns) const;
+
+    /// What `optimizePrewhere` ordered the conditions of this read by: the compressed sizes of the columns and the
+    /// statistics, over the parts its index analysis left at that time. A read of the probe plan of automatic parallel
+    /// replicas has no index analysis of its own, so it orders its conditions by those of the single-node read it
+    /// stands for, and both plans put them in the same order.
+    struct PrewhereSizing
+    {
+        UnorderedMapWithMemoryTracking<String, UInt64> column_compressed_sizes;
+        ConditionSelectivityEstimatorPtr selectivity_estimator;
+    };
+    void setPrewhereSizing(std::shared_ptr<const PrewhereSizing> sizing) { prewhere_sizing = std::move(sizing); }
+    const std::shared_ptr<const PrewhereSizing> & getPrewhereSizing() const { return prewhere_sizing; }
+
     IStorage::ColumnSizeByName getColumnSizesForPrewhere(const Names & columns, const RangesInDataParts & parts) const;
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const Names & required_columns, const RangesInDataParts & parts) const;
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const Names & required_columns) const;
@@ -707,14 +730,30 @@ public:
     /// them: the read keeps more than it is asked to, such as the inputs of PREWHERE and virtual columns.
     Names getLazilyReadColumns(const NameSet & required_outputs) const;
 
-    /// Of `unneeded_output_positions`, the ones whose storage column `removeUnusedColumns` would stop reading, so that a
-    /// lazy read can read it instead. The read keeps the others: FINAL merges by them, PREWHERE or the row policy reads
-    /// them, or they are virtual.
-    VectorWithMemoryTracking<size_t> getLazilyReadablePositions(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const;
+    /// The output positions a lazy read can read, after `removeUnusedColumns` with `unneeded_output_positions`: the
+    /// storage columns that are not virtual, and that no part fills from a non-deterministic default. Some of them the
+    /// main read reads as well - something below the `LIMIT` needs them, FINAL merges by them, PREWHERE or the row policy
+    /// reads them - so a lazy read reads them a second time, with the same values: those are in `read_twice` as well. A read
+    /// that computes columns again with a non-deterministic expression has no lazy read (see
+    /// `recomputesColumnsNonDeterministically` and `canReadLazily` of lazy materialization over joins).
+    struct LazilyReadablePositions
+    {
+        VectorWithMemoryTracking<size_t> positions;
+        VectorWithMemoryTracking<size_t> read_twice;
+    };
+    LazilyReadablePositions getLazilyReadablePositions(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const;
     /// `removeUnusedColumns`, and a lazy read of the columns at `lazy_output_positions`, which are among the ones
-    /// `getLazilyReadablePositions` returns for `unneeded_output_positions`. Without them, it is `removeUnusedColumns`.
+    /// `getLazilyReadablePositions` returns for `unneeded_output_positions`. The read still outputs the ones it reads twice
+    /// and does not drop as unneeded. Without them, it is `removeUnusedColumns`.
     std::pair<RemoveUnusedColumnsResult, std::unique_ptr<LazilyReadFromMergeTree>> removeUnusedColumnsAndCreateLazyReadStep(
         const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<size_t> & lazy_output_positions);
+
+    /// Whether the read computes a column again with a non-deterministic expression, so that two reads of the same rows
+    /// differ: a data mutation applied on the fly, or a masking policy, which is applied the same way, computes again the
+    /// `MATERIALIZED` columns computed from the columns it changes, also the ones the read needs only to compute others. The
+    /// expressions of the changes are deterministic - `AlterConversions` does not apply others on the fly - but they, their
+    /// predicates and the `MATERIALIZED` columns can read a column the read fills from a non-deterministic default.
+    bool recomputesColumnsNonDeterministically() const;
 
     /// Whether some columns of this read were moved to a lazy read, which addresses the rows of this one by their part
     /// offsets. The read puts the parts it reads where the lazy read reads them from, when it builds its pipeline.
@@ -795,8 +834,7 @@ private:
         VectorWithMemoryTracking<std::optional<size_t>> storage_position_of_output;
     };
     ColumnPruning pruneColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const;
-    /// Of the dropped output positions, the ones a lazy read can read: storage columns the read stops reading.
-    VectorWithMemoryTracking<size_t> getLazilyReadablePositions(const ColumnPruning & pruning) const;
+    LazilyReadablePositions getLazilyReadablePositions(const ColumnPruning & pruning) const;
     /// Prunes the filters and the columns of this read as `pruning` says.
     RemoveUnusedColumnsResult applyColumnPruning(const ColumnPruning & pruning);
 
@@ -814,6 +852,7 @@ private:
 
     RangesInDataPartsPtr prepared_parts;
     MergeTreeData::MutationsSnapshotPtr mutations_snapshot;
+    bool reads_projection_parts = false;
 
     Names all_column_names;
 
@@ -991,6 +1030,8 @@ private:
     bool allow_top_k_prewhere_query_condition_cache = true;
     bool allow_spreading_small_read = true;
     bool no_rows_needed = false;
+
+    std::shared_ptr<const PrewhereSizing> prewhere_sizing;
 
     LazyMaterializingRowsPtr lazy_materializing_rows;
 

@@ -199,7 +199,7 @@ template <typename T>
 static FillColumnDescription::StepFunction getStepFunction(
     IntervalKind::Kind kind, Int64 step, const DateLUTImpl & date_lut, UInt16 scale = DataTypeDateTime64::default_scale)
 {
-    static const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
+    const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
 
     /// A day or week step over Date and Date32 is a plain addition of days, which the generic functions do in the
     /// storage type with wraparound (`INTERVAL 4294967297 DAY` over Date32 adds one day). Add the days exactly
@@ -224,7 +224,7 @@ static FillColumnDescription::StepFunction getStepFunction(
     {
 #define DECLARE_CASE(NAME) \
         case IntervalKind::Kind::NAME: \
-            return [step, scale, &date_lut](Field & field, Int64 jumps_count) { \
+            return [step, scale, &date_lut, &utc_time_zone](Field & field, Int64 jumps_count) { \
                 const auto value = static_cast<T>(field.safeGet<T>()); \
                 Int64 delta = 0; \
                 if (stepDeltaOverflows(IntervalKind::Kind::NAME, step, jumps_count, delta)) \
@@ -302,7 +302,7 @@ static FillColumnDescription::StepFunction getStepFunction(
         {
             const auto & step_dec = step.safeGet<DecimalField<Decimal64>>();
             Int64 converted_step = DecimalUtils::convertTo<Int64>(step_dec.getValue(), step_dec.getScale());
-            static const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
+            const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
 
             /// `FillingRow::doLongJump` multiplies the step by exponentially growing jump counts. The functions adding
             /// seconds and finer kinds to DateTime64 throw `DECIMAL_OVERFLOW` when the ticks do not fit Int64, and the
@@ -332,7 +332,7 @@ static FillColumnDescription::StepFunction getStepFunction(
             {
 #define DECLARE_CASE(NAME) \
                 case IntervalKind::Kind::NAME: \
-                    return [converted_step, &time_zone = date_time64->getTimeZone()](Field & field, Int64 jumps_count) \
+                    return [converted_step, &time_zone = date_time64->getTimeZone(), &utc_time_zone](Field & field, Int64 jumps_count) \
                     { \
                         auto field_decimal = field.safeGet<DecimalField<DateTime64>>(); \
                         const Int64 value = field_decimal.getValue().value; \

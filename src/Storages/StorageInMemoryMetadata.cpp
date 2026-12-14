@@ -189,6 +189,8 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     new_context->setProcessListElement(context->getProcessListElement());
     /// A part of the outer query: plan it from the same snapshot.
     new_context->shareQueryMaxThreadsSnapshot(*context);
+    if (context->isBackgroundContext())
+        new_context->setBackgroundOperation();
     /// Carry the outer query's normalized hash so that `NORMALIZED_QUERY_HASH` quotas keep bucketing
     /// per query pattern when the pipeline runs under a fresh SQL-security-overridden context (the
     /// `DEFINER`/`NONE` branch starts from the global context, where the hash would otherwise be 0).
@@ -220,6 +222,8 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     auto changed_settings = context->getSettingsRef().changes();
     /// Invoker filters must not be injected into a DEFINER/NONE body.
     changed_settings.removeSetting("additional_table_filters");
+    /// Only the definer decides how much a view shows about the rows it hides.
+    changed_settings.removeSetting("sql_security_view_isolation");
 
     /// Internal initiator-set settings: kept for secondary queries so that followers read their slice of a body's SAMPLE,
     /// dropped for an initial query where only the invoker could supply them. The query kind is client-declared, not authenticated.
