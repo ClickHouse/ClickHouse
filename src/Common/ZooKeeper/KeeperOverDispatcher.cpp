@@ -74,13 +74,14 @@ void KeeperOverDispatcher::CallbackState::addWatch(const String & path, WatchCal
     invokeWatch(watch, sessionExpiredWatchResponse());
 }
 
-void KeeperOverDispatcher::CallbackState::expire()
+bool KeeperOverDispatcher::CallbackState::expire()
 {
     std::unordered_map<XID, PendingRequest> failed;
     std::vector<WatchCallbackPtrOrEventPtr> fired;
+    bool was_alive = false;
     {
         std::lock_guard lock(callbacks_mutex);
-        expired = true;
+        was_alive = !expired.exchange(true);
         failed.swap(pending);
         for (auto * container : {&watches, &list_watches})
         {
@@ -105,6 +106,8 @@ void KeeperOverDispatcher::CallbackState::expire()
     const auto response = sessionExpiredWatchResponse();
     for (const auto & watch : fired)
         invokeWatch(watch, response);
+
+    return was_alive;
 }
 
 void KeeperOverDispatcher::CallbackState::onResponse(const ZooKeeperResponsePtr & response)
@@ -234,7 +237,7 @@ KeeperOverDispatcher::KeeperOverDispatcher(
         }
         catch (...)
         {
-            keeper_dispatcher->finishSession(session_id);
+            closeSession();
             throw;
         }
     }
@@ -282,13 +285,32 @@ void KeeperOverDispatcher::stopHeartbeats()
 KeeperOverDispatcher::~KeeperOverDispatcher()
 {
     stopHeartbeats();
-    keeper_dispatcher->finishSession(session_id);
-    callback_state->expire();
+    closeSession();
 }
 
 void KeeperOverDispatcher::finalize(const String & /* reason */)
 {
-    callback_state->expire();
+    closeSession();
+}
+
+void KeeperOverDispatcher::closeSession()
+{
+    const bool was_alive = callback_state->expire();
+    keeper_dispatcher->finishSession(session_id);
+    if (!was_alive)
+        return;
+
+    /// Keeper would otherwise keep the session, with its ephemeral nodes and watches, until it times out.
+    auto request = std::make_shared<ZooKeeperCloseRequest>();
+    request->xid = CLOSE_XID;
+    try
+    {
+        keeper_dispatcher->putRequest(request, session_id, /*use_xid_64=*/false);
+    }
+    catch (...)
+    {
+        tryLogCurrentException("KeeperOverDispatcher", "Failed to send a session close request");
+    }
 }
 
 silk::FiberEvent & KeeperOverDispatcher::getExpiredEvent()

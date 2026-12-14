@@ -88,8 +88,9 @@ public:
         void triggerWatches(const WatchResponse & response);
         /// Marks the session expired, answers every pending request with `ZSESSIONEXPIRED` and
         /// fires every watch with a session-expired event: the dispatcher drops the requests of a
-        /// closed session without a response. Safe to call repeatedly.
-        void expire();
+        /// closed session without a response. Safe to call repeatedly; returns whether this call
+        /// expired the session.
+        bool expire();
         /// Handles a response from the dispatcher: a close expires the session, a watch event
         /// fires watches, any other response is passed to the callback of its request.
         void onResponse(const ZooKeeperResponsePtr & response);
@@ -198,6 +199,7 @@ public:
 
 private:
     void pushRequest(ZooKeeperRequestPtr request, ResponseCallback callback);
+    void closeSession();
     void pushWatchedRead(
         ZooKeeperRequestPtr request,
         const String & path,

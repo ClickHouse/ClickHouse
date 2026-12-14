@@ -2388,13 +2388,13 @@ TEST(KeeperOverDispatcherWatches, ExpireFiresAndClearsRemainingWatches)
     completeWatchedRead(state, "/node2", Error::ZOK, /*is_list=*/true, /*watch_missing_node=*/false, child_event);
     ASSERT_EQ(countWatches(*state), 2);
 
-    state->expire();
+    EXPECT_TRUE(state->expire());
 
     EXPECT_TRUE(data_event->tryWait(0));
     EXPECT_TRUE(child_event->tryWait(0));
     EXPECT_EQ(countWatches(*state), 0);
 
-    state->expire();
+    EXPECT_FALSE(state->expire());
     EXPECT_FALSE(data_event->tryWait(0));
     EXPECT_FALSE(child_event->tryWait(0));
 }
@@ -3873,11 +3873,13 @@ TEST(KeeperOverDispatcherClient, WatchedReadRequestsAndRegistersItsWatch)
          Error::ZOK, CHILD, true},
     };
 
-    KeeperOverDispatcherHarness harness;
     for (const auto & row : rows)
     {
         SCOPED_TRACE(row.name);
 
+        /// A harness per row: the previous client's `Close` would otherwise be popped as the next
+        /// client's `SessionID` request.
+        KeeperOverDispatcherHarness harness;
         auto client = harness.makeClient(Poco::Timespan(10 * Poco::Timespan::SECONDS), /*keep_alive=*/false);
         auto event = std::make_shared<Poco::Event>();
         row.read(*client, event);
@@ -3977,6 +3979,57 @@ TEST(KeeperOverDispatcherClient, DestructionAnswersPendingRequestWhenDispatcherD
     client.reset();
 
     EXPECT_EQ(answers, std::vector<Error>{Error::ZSESSIONEXPIRED});
+
+    auto close = harness.waitForRequest(std::chrono::seconds(10));
+    ASSERT_TRUE(close.has_value());
+    EXPECT_EQ(close->request->getOpNum(), OpNum::Close);
+}
+
+TEST(KeeperOverDispatcherClient, DestructionAsksKeeperToCloseTheSession)
+{
+    using namespace Coordination;
+
+    KeeperOverDispatcherHarness harness;
+    auto client = harness.makeClient(Poco::Timespan(10 * Poco::Timespan::SECONDS), /*keep_alive=*/false);
+    EXPECT_FALSE(harness.waitForRequest(std::chrono::milliseconds(0)).has_value());
+
+    client.reset();
+
+    auto close = harness.waitForRequest(std::chrono::seconds(10));
+    ASSERT_TRUE(close.has_value());
+    EXPECT_EQ(close->request->getOpNum(), OpNum::Close);
+    EXPECT_EQ(close->request->xid, CLOSE_XID);
+    EXPECT_EQ(close->session_id, KeeperOverDispatcherHarness::session_id);
+    EXPECT_FALSE(harness.waitForRequest(std::chrono::milliseconds(0)).has_value());
+}
+
+TEST(KeeperOverDispatcherClient, FinalizeAsksKeeperToCloseTheSessionOnce)
+{
+    using namespace Coordination;
+
+    KeeperOverDispatcherHarness harness;
+    auto client = harness.makeClient(Poco::Timespan(10 * Poco::Timespan::SECONDS), /*keep_alive=*/false);
+
+    client->finalize("");
+    client->finalize("");
+    client.reset();
+
+    auto close = harness.waitForRequest(std::chrono::seconds(10));
+    ASSERT_TRUE(close.has_value());
+    EXPECT_EQ(close->request->getOpNum(), OpNum::Close);
+    EXPECT_FALSE(harness.waitForRequest(std::chrono::milliseconds(0)).has_value());
+}
+
+TEST(KeeperOverDispatcherClient, DestructionDoesNotCloseASessionKeeperAlreadyClosed)
+{
+    KeeperOverDispatcherHarness harness;
+    auto client = harness.makeClient(Poco::Timespan(10 * Poco::Timespan::SECONDS), /*keep_alive=*/false);
+
+    harness.request_dispatcher->finishSession(KeeperOverDispatcherHarness::session_id);
+    ASSERT_TRUE(client->isExpired());
+    client.reset();
+
+    EXPECT_FALSE(harness.waitForRequest(std::chrono::milliseconds(0)).has_value());
 }
 
 #endif
