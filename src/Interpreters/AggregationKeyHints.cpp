@@ -5,6 +5,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
 #include <Core/TypeId.h>
+#include <base/memcmpSmall.h>
 
 #include <algorithm>
 #include <bit>
@@ -345,15 +346,16 @@ size_t findRunsOfEqualKeys(const ColumnRawPtrs & key_columns, size_t row_begin, 
         else if (const auto * column_string = typeid_cast<const ColumnString *>(column))
         {
             const auto & offsets = column_string->getOffsets();
-            const auto & chars = column_string->getChars();
+            const UInt8 * chars = column_string->getChars().data();
             /// The offset before the first row is zero: `offsets[-1]`.
             size_t prev_begin = offsets[static_cast<ssize_t>(row_begin) - 1];
             for (size_t i = row_begin + 1; i < row_end; ++i)
             {
                 const size_t begin = offsets[i - 1];
-                const size_t size = offsets[i] - begin;
-                const size_t prev_size = begin - prev_begin;
-                const bool differs = size != prev_size || 0 != memcmp(&chars[begin], &chars[prev_begin], size);
+                /// Compared in place, without a call: the strings of keys are mostly short, and a call for every
+                /// row costs as much as the lookup in a hash table that a run saves.
+                const bool differs
+                    = !memequalSmallAllowOverflow15(chars + begin, offsets[i] - begin, chars + prev_begin, begin - prev_begin);
                 mask[i] = first ? differs : (mask[i] | differs);
                 prev_begin = begin;
             }
@@ -361,10 +363,10 @@ size_t findRunsOfEqualKeys(const ColumnRawPtrs & key_columns, size_t row_begin, 
         else if (const auto * column_fixed_string = typeid_cast<const ColumnFixedString *>(column))
         {
             const size_t n = column_fixed_string->getN();
-            const auto & chars = column_fixed_string->getChars();
+            const UInt8 * chars = column_fixed_string->getChars().data();
             for (size_t i = row_begin + 1; i < row_end; ++i)
             {
-                const bool differs = 0 != memcmp(&chars[i * n], &chars[(i - 1) * n], n);
+                const bool differs = !memequalSmallAllowOverflow15(chars + i * n, n, chars + (i - 1) * n, n);
                 mask[i] = first ? differs : (mask[i] | differs);
             }
         }
