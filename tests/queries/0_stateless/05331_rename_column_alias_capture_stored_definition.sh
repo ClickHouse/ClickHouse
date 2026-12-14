@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # RENAME COLUMN on tables that an older server stored with an alias in a constraint or a TTL
-# (05331_rename_column_alias_capture covers the column defaults).
+# (05331_rename_column_alias_capture covers the column defaults), and of a column named like the
+# table of `IN` in a TTL, which needs a fixed database name.
 #
 # Such a definition can no longer be written through SQL, so the stored metadata of tables
 # created without the aliases is edited into the form the older server wrote.
@@ -39,6 +40,23 @@ $CLICKHOUSE_LOCAL --path "${WORKING_DIR}" -q "ALTER TABLE db.t_ttl_set_alias REN
 $CLICKHOUSE_LOCAL --path "${WORKING_DIR}" -q "
 ALTER TABLE db.t_ttl_set_other_alias RENAME COLUMN c1 TO v;
 SELECT position(create_table_query, 'SET value = any((c0 AS z) + v)') > 0 FROM system.tables WHERE database = 'db' AND name = 't_ttl_set_other_alias';
+"
+
+# The table name of `id IN db.t_in_set` is a subquery: `id IN (SELECT * FROM db.t_in_set)`. The rename would make
+# the TTL use the table `u`. The TTL keeps working.
+$CLICKHOUSE_LOCAL --path "${WORKING_DIR}" -q "
+CREATE TABLE db.t_in_set (v UInt64) ENGINE = Set;
+INSERT INTO db.t_in_set VALUES (1);
+CREATE TABLE default.u (v UInt64) ENGINE = Set;
+INSERT INTO default.u VALUES (2);
+CREATE TABLE db.t_in_table (d DateTime, id UInt64, \`db.t_in_set\` UInt64) ENGINE = MergeTree ORDER BY tuple() TTL d WHERE id IN db.t_in_set SETTINGS share_nested_offsets = 0;
+"
+$CLICKHOUSE_LOCAL --path "${WORKING_DIR}" -q "ALTER TABLE db.t_in_table RENAME COLUMN \`db.t_in_set\` TO u" 2>&1 \
+    | grep -c -F 'Cannot rename column `db.t_in_set` to `u`: in an expression of the table, the name `db.t_in_set` is in a subquery'
+$CLICKHOUSE_LOCAL --path "${WORKING_DIR}" -q "
+INSERT INTO db.t_in_table VALUES ('2000-01-01 00:00:00', 1, 0), ('2000-01-01 00:00:00', 2, 0);
+OPTIMIZE TABLE db.t_in_table FINAL;
+SELECT id FROM db.t_in_table;
 "
 
 rm -rf "${WORKING_DIR}"

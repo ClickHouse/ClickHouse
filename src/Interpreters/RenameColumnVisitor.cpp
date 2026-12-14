@@ -1,5 +1,6 @@
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/RenameColumnVisitor.h>
+#include <Interpreters/misc.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -118,15 +119,23 @@ bool canReferToAlias(const String & name, const String & alias)
     return !alias.empty() && name.starts_with(alias) && (name.size() == alias.size() || name[alias.size()] == '.');
 }
 
-/// A subquery resolves its names against its own tables, so a name in it is never the column.
+/// A subquery resolves its names against its own tables, so a name in it is never the column. Neither is the table name
+/// of `x IN t`, which is `x IN (SELECT * FROM t)`.
 void collectSubqueryHashes(const IAST & ast, VectorWithMemoryTracking<IASTHash> & hashes)
 {
     checkStackSize();
     if (ast.as<ASTSubquery>())
+    {
         hashes.push_back(ast.getTreeHash(/*ignore_aliases=*/ false));
-    else
-        for (const auto & child : ast.children)
-            collectSubqueryHashes(*child, hashes);
+        return;
+    }
+
+    if (const auto * function = ast.as<ASTFunction>(); function && functionIsInOrGlobalInOperator(function->name)
+        && function->arguments && function->arguments->children.size() == 2 && function->arguments->children[1]->as<ASTIdentifier>())
+        hashes.push_back(function->arguments->children[1]->getTreeHash(/*ignore_aliases=*/ false));
+
+    for (const auto & child : ast.children)
+        collectSubqueryHashes(*child, hashes);
 }
 
 VectorWithMemoryTracking<IASTHash> getSubqueryHashes(const IAST & ast)
@@ -227,8 +236,8 @@ void renameColumnInStoredExpression(ASTPtr & ast, RenameColumnData & data)
 
     if (getSubqueryHashes(*ast) != subqueries_before)
         throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
-            "Cannot rename column {} to {}: a subquery in an expression of the table uses the name {} for a column of its own "
-            "tables. The expression would become {}",
+            "Cannot rename column {} to {}: in an expression of the table, the name {} is in a subquery or is the table name on "
+            "the right of IN, so it does not refer to the column. The expression would become {}",
             backQuote(data.column_name), backQuote(data.rename_to), backQuote(data.column_name), ast->formatForErrorMessage());
 
     if (ast->getTreeHash(/*ignore_aliases=*/ false) != hash_before && hasAliasOfRename(*ast, data))
