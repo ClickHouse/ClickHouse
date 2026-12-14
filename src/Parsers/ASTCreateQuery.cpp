@@ -104,6 +104,14 @@ void ASTColumns::readJSON(const Poco::JSON::Object & json)
     readDeclarationList.operator()<ASTColumnDeclaration>("columns", columns);
     readDeclarationList.operator()<ASTIndexDeclaration>("lookup_indices", lookup_indices);
 
+    /// `part_of_create_index_query` is parser-private state of `CREATE INDEX`: it makes `formatImpl` omit the
+    /// index name, so a lookup index carrying it would be persisted as an unparsable `LOOKUP INDEX (id) TYPE ...`.
+    if (lookup_indices)
+        for (const auto & element : lookup_indices->children)
+            if (element->as<ASTIndexDeclaration &>().part_of_create_index_query)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "A lookup index cannot set 'part_of_create_index_query' during AST JSON deserialization");
+
     /// A column-level PRIMARY KEY is a parser-intermediate bit in a CREATE column list:
     /// `ParserTablePropertiesDeclarationList` transfers it into `primary_key_from_columns` (which
     /// `ParserCreateQuery` then normalizes into the storage definition or rejects) and clears the

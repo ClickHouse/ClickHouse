@@ -495,6 +495,13 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
             if (first && index)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "`ADD INDEX`/`ADD LOOKUP INDEX` cannot set both 'first' (FIRST) and 'column' (AFTER) during AST JSON deserialization");
+            /// `part_of_create_index_query` is parser-private state of `CREATE INDEX` (cleared when it is converted
+            /// to an `ALTER` command). It makes `formatImpl` omit the index name, so the DDL replayed by `ON CLUSTER`
+            /// or a `Replicated` database, and the persisted metadata, would become unparsable.
+            if (const auto * index_declaration = index_decl->as<ASTIndexDeclaration>();
+                index_declaration && index_declaration->part_of_create_index_query)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "`ADD INDEX`/`ADD LOOKUP INDEX` cannot set 'part_of_create_index_query' during AST JSON deserialization");
             break;
         case ASTAlterCommand::DROP_INDEX:
         case ASTAlterCommand::MATERIALIZE_INDEX:
