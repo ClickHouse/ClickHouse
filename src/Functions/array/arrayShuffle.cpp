@@ -139,8 +139,7 @@ ColumnPtr FunctionArrayShuffleImpl<Traits>::executeImpl(const ColumnsWithTypeAnd
         {
             if (arguments.size() > 1)
             {
-                const auto * val = arguments[1].column.get();
-                return val->getUInt(0);
+                return clampIntegerColumnToInt64(arguments[1].column)->getUInt(0);
             }
         }
         return 0;
