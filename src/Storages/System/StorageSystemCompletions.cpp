@@ -60,10 +60,10 @@ static constexpr const char * DICTIONARY_CONTEXT = "dictionary";
 ColumnsDescription StorageSystemCompletions::getColumnsDescription()
 {
     auto description = ColumnsDescription{
-        {"word", std::make_shared<DataTypeString>(), "Completion token."},
-        {"context", std::make_shared<DataTypeString>(), "Token entity kind (e.g. table)."},
+        {"word", make_intrusive<DataTypeString>(), "Completion token."},
+        {"context", make_intrusive<DataTypeString>(), "Token entity kind (e.g. table)."},
         {"belongs",
-         std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()),
+         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()),
          "Token for entity, this token belongs to (e.g. name of owning database)."}};
     return description;
 }
