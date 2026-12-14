@@ -101,8 +101,8 @@ SELECT 1 AS x, 2 AS y UNION ALL SELECT 3 AS z, 4 AS z UNION ALL SELECT 5, 6; -- 
 SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 'a' SETTINGS use_variant_as_common_type = 0; -- { serverError NO_COMMON_TYPE }
 
 SELECT '-- The rows are read in several streams, as the queries of a chain are: what is done with every row next is done in parallel';
-SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT x FROM (SELECT 3 AS x UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 0 UNION ALL SELECT 4) SETTINGS max_threads = 3, max_threads_min_free_memory_per_thread = 0) WHERE explain LIKE '%UnionOfConstants%' SETTINGS max_rows_to_sort = 0, max_bytes_to_sort = 0;
-SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT x FROM (SELECT 3 AS x UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 0 UNION ALL SELECT 4) SETTINGS max_threads = 8, max_threads_min_free_memory_per_thread = 0) WHERE explain LIKE '%UnionOfConstants%' SETTINGS max_rows_to_sort = 0, max_bytes_to_sort = 0;
+SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT x FROM (SELECT 3 AS x UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 0 UNION ALL SELECT 4) SETTINGS max_threads = 3, max_threads_min_free_memory_per_thread = 0) WHERE explain LIKE '%UnionOfConstants%' SETTINGS max_rows_to_sort = 0, max_bytes_to_sort = 0, max_rows_to_group_by = 0, max_rows_in_distinct = 0, max_bytes_in_distinct = 0;
+SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT x FROM (SELECT 3 AS x UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 0 UNION ALL SELECT 4) SETTINGS max_threads = 8, max_threads_min_free_memory_per_thread = 0) WHERE explain LIKE '%UnionOfConstants%' SETTINGS max_rows_to_sort = 0, max_bytes_to_sort = 0, max_rows_to_group_by = 0, max_rows_in_distinct = 0, max_bytes_in_distinct = 0;
 SELECT x, y FROM (SELECT 3 AS x, 'c' AS y UNION ALL SELECT 1, 'a' UNION ALL SELECT 2, 'b' UNION ALL SELECT 0, 'z') ORDER BY x SETTINGS max_threads = 3;
 
 SELECT '-- In one stream the rows are in the order of the queries';
