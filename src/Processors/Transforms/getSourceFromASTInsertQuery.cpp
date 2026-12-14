@@ -365,6 +365,7 @@ String getInsertDataSchemaMismatchDescriptionImpl(
     BoolValueIntoNumericColumn format_bool_value_into_numeric = BoolValueIntoNumericColumn::AllNumeric;
     bool format_stores_typed_numeric_values = false;
     bool format_reads_logical_date_time_values_as_numbers = false;
+    bool format_reads_logical_date_time_values_into_any_integer_or_decimal = false;
     bool format_always_skips_unknown_fields = false;
     bool format_allows_missing_named_columns = true;
     bool format_read_rows_ahead_to_detect_header = false;
@@ -416,6 +417,7 @@ String getInsertDataSchemaMismatchDescriptionImpl(
         format_bool_value_into_numeric = schema_reader->readsBoolValueIntoNumericColumn();
         format_stores_typed_numeric_values = schema_reader->storesTypedNumericValues();
         format_reads_logical_date_time_values_as_numbers = schema_reader->readsLogicalDateTimeValuesAsNumbers();
+        format_reads_logical_date_time_values_into_any_integer_or_decimal = schema_reader->readsLogicalDateTimeValuesIntoAnyIntegerOrDecimal();
         format_always_skips_unknown_fields = schema_reader->alwaysSkipsUnknownFields();
         format_allows_missing_named_columns = schema_reader->allowsMissingNamedColumns();
         format_read_rows_ahead_to_detect_header = schema_reader->readRowsAheadToDetectHeaderAndFoundNone();
@@ -983,12 +985,15 @@ String getInsertDataSchemaMismatchDescriptionImpl(
         /// physically an `int` / `long`, which `AvroDeserializer` reads with `insertNumber` into every
         /// column that function supports (see `readsLogicalDateTimeValuesAsNumbers`), e.g. a `date` into
         /// a `UInt8` column. `XLSX` / `XLS` infer a date-formatted cell the same way, while the cell
-        /// holds the serial number that the parser stores into a numeric column. Such a pair shares no
+        /// holds the serial number that the parser stores into a numeric column, including the wide
+        /// integers and `Decimal128` / `Decimal256` (see `readsLogicalDateTimeValuesIntoAnyIntegerOrDecimal`),
+        /// which `Avro` does not support. Such a pair shares no
         /// supertype, so without this rule it would be reported as a mismatch for a valid field.
         if (format_reads_logical_date_time_values_as_numbers && (which_inferred.isDate32() || which_inferred.isDateTime64())
             && (which_expected.isNativeInt() || which_expected.isNativeUInt() || which_expected.isFloat()
                 || which_expected.isDateOrDate32() || which_expected.isDateTime() || which_expected.isDateTime64()
-                || which_expected.isDecimal32() || which_expected.isDecimal64() || which_expected.isIPv4()))
+                || which_expected.isDecimal32() || which_expected.isDecimal64() || which_expected.isIPv4()
+                || (format_reads_logical_date_time_values_into_any_integer_or_decimal && which_expected.isIntegerOrDecimal())))
             return true;
 
         const bool inferred_is_numeric = which_inferred.isInt() || which_inferred.isUInt() || which_inferred.isFloat();

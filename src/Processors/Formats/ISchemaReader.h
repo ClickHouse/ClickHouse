@@ -301,6 +301,13 @@ public:
     /// number that `Excel::insertNotNullCell` writes into a numeric destination.
     [[nodiscard]] virtual bool readsLogicalDateTimeValuesAsNumbers() const { return false; }
 
+    /// Together with `readsLogicalDateTimeValuesAsNumbers`: true when the parser accepts such a value
+    /// in every integer and `Decimal` destination, including the wide ones (`UInt128`, `Int256`,
+    /// `Decimal128`, `Decimal256`, ...). `Excel::insertNotNullCell` writes the serial number of a
+    /// date-formatted cell into any `isIntegerOrDecimal` column, while `Avro` `insertNumber` supports
+    /// only the native integers and `Decimal32` / `Decimal64`.
+    [[nodiscard]] virtual bool readsLogicalDateTimeValuesIntoAnyIntegerOrDecimal() const { return false; }
+
     /// True when the parser skips input fields that are absent from the destination unconditionally,
     /// without consulting `input_format_skip_unknown_fields`. `Avro` recurses past a path with no
     /// matching column in `AvroDeserializer::createAction`, building a skip action for it, and the

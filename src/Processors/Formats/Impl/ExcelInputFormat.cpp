@@ -170,6 +170,9 @@ public:
     /// stores the underlying number into a numeric or `Decimal` destination as well.
     [[nodiscard]] bool readsLogicalDateTimeValuesAsNumbers() const override { return true; }
 
+    /// The serial number goes into any integer or `Decimal` column, including `UInt128` and `Decimal256`.
+    [[nodiscard]] bool readsLogicalDateTimeValuesIntoAnyIntegerOrDecimal() const override { return true; }
+
     NamesAndTypesList readSchema() override
     {
         String data;
