@@ -3,6 +3,8 @@
 
 SET enable_analyzer = 1;
 SET allow_experimental_lookup_index = 1;
+-- The `query_log` check below expects only the shard queries, not the queries of parallel replicas.
+SET enable_parallel_replicas = 0;
 
 DROP TABLE IF EXISTS lookup_global_in_dim;
 DROP TABLE IF EXISTS lookup_global_in_fact;

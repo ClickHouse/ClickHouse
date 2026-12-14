@@ -3914,7 +3914,10 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
     /// is going to be serialized: either for execution with parallel replicas on the initiator,
     /// when `serialize_query_plan` is enabled (e.g. for distributed queries), or when the plan
     /// may be split and shipped to other nodes (`make_distributed_plan`, plan-based parallel replicas).
+    /// A parallel replicas follower must build the same plan as the initiator, which declines the
+    /// lookup join, otherwise the follower may read a stream the coordinator does not know.
     bool allow_lookup_join = !query_context->canUseParallelReplicasOnInitiator()
+        && !query_context->canUseParallelReplicasOnFollower()
         && !settings[Setting::serialize_query_plan]
         && !planner_context->mayBeSerializedForRemoteExecution();
 
