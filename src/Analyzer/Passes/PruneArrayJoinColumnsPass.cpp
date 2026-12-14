@@ -48,7 +48,7 @@ struct ExpressionUsage
     /// Filled after pruning: old 1-based tupleElement index -> new 1-based index.
     std::unordered_map<UInt64, UInt64> index_remap;
 
-    [[nodiscard]] bool hasNested() const { return !nested_subcolumn_names.empty(); }
+    bool hasNested() const { return !nested_subcolumn_names.empty(); }
 
     /// `type` resolves the name to a substream path, as `getSubcolumn` does. The first tuple element of the path is the used subcolumn.
     void markUsedBySubcolumn(const IDataType & type, const String & subcolumn_name)
@@ -66,7 +66,7 @@ struct ExpressionUsage
         fully_used = true;
     }
 
-    [[nodiscard]] bool isUsed() const { return fully_used || !used_subcolumns.empty(); }
+    bool isUsed() const { return fully_used || !used_subcolumns.empty(); }
 };
 
 struct ArrayJoinUsage
@@ -208,24 +208,17 @@ public:
             if (!isSubcolumnFunction(*function_node))
                 return;
 
-            auto & arguments = function_node->getArguments().getNodes();
+            const auto & arguments = function_node->getArguments().getNodes();
             if (arguments.size() < 2)
                 return;
 
             auto * column_node = arguments[0]->as<ColumnNode>();
-            if (!column_node)
+            auto * constant_node = arguments[1]->as<ConstantNode>();
+            if (!column_node || !constant_node)
                 return;
 
             auto * expr_usage = findReferencedExpression(*column_node, usage_map);
-            if (!expr_usage)
-                return;
-
-            /// needChildVisit skips all arguments, but the default argument may reference ARRAY JOIN columns too.
-            for (size_t i = 1; i < arguments.size(); ++i)
-                visit(arguments[i]);
-
-            auto * constant_node = arguments[1]->as<ConstantNode>();
-            if (!constant_node || expr_usage->fully_used)
+            if (!expr_usage || expr_usage->fully_used)
                 return;
 
             if (expr_usage->hasNested())
@@ -370,11 +363,6 @@ public:
         if (!expr_usage || !expr_usage->pruned_type)
             return;
 
-        /// The same node can be reached from several clauses (e.g. ORDER BY ALL shares the projection node),
-        /// and the index remap must be applied to it once.
-        if (!processed_nodes.insert(function_node).second)
-            return;
-
         /// Rewrite numeric tupleElement index if pruning changed positions.
         auto * constant_node = arguments[1]->as<ConstantNode>();
         if (constant_node)
@@ -389,7 +377,7 @@ public:
             }
         }
 
-        /// `join_use_nulls` makes a reference `Nullable` while the ARRAY JOIN expression is not.
+        /// `join_use_nulls` and `group_by_use_nulls` make a reference `Nullable` while the ARRAY JOIN expression is not.
         auto new_column_type = expr_usage->pruned_type;
         if (isNullableOrLowCardinalityNullable(column_node->getColumnType()))
             new_column_type = makeNullableOrLowCardinalityNullableSafe(new_column_type);
@@ -405,7 +393,6 @@ public:
 
 private:
     ArrayJoinUsageMap & usage_map;
-    std::unordered_set<const FunctionNode *> processed_nodes;
 };
 
 }
