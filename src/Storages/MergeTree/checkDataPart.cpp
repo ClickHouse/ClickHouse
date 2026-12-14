@@ -158,27 +158,6 @@ bool isRetryableException(std::exception_ptr exception_ptr)
     }
 }
 
-bool isIOErrorException(std::exception_ptr exception_ptr)
-{
-    try
-    {
-        rethrow_exception(exception_ptr);
-    }
-    catch (const ErrnoException & e)
-    {
-        return e.getErrno() == EIO;
-    }
-    catch (const std::filesystem::filesystem_error & e)
-    {
-        return e.code() == std::errc::io_error;
-    }
-    catch (...)
-    {
-        /// Ok: any other exception is not an I/O error.
-        return false;
-    }
-}
-
 /// A query that was killed or hit `max_execution_time` can throw from inside a part read, e.g. from
 /// `FileSegment::wait`, from the S3 client or from the marks loader. Such an exception says nothing
 /// about the data on disk, so a reader must not report the part as broken because of it.
@@ -265,9 +244,6 @@ static IMergeTreeDataPart::Checksums checkDataPart(
         }
         catch (...)
         {
-            if (isIOErrorException(std::current_exception()))
-                throw;
-
             throw Exception(
                 ErrorCodes::CORRUPTED_DATA,
                 "Failed to load file {} of data part {}, with error {}",
@@ -459,6 +435,9 @@ static IMergeTreeDataPart::Checksums checkDataPart(
                 projection_columns, projection->getType(),
                 projection->getFileNamesWithoutChecksums(),
                 read_settings, require_checksums, is_cancelled, noop, /* throw_on_broken_projection */false);
+
+            if (String reason = data_part->getProjectionPartDeletedRowsReason(*projection); !reason.empty())
+                throw Exception(ErrorCodes::BROKEN_PROJECTION, "{}", reason);
         }
         catch (...)
         {

@@ -1,8 +1,4 @@
 #include <algorithm>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/ListWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block.h>
 #include <Core/Names.h>
 #include <Core/Settings.h>
@@ -28,6 +24,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_calculating_subcolumns_sizes_for_merge_tree_reading;
+    extern const SettingsUInt64 automatic_parallel_replicas_mode;
     extern const SettingsBool enable_multiple_prewhere_read_steps;
     extern const SettingsBool optimize_move_to_prewhere;
     extern const SettingsBool optimize_move_to_prewhere_if_final;
@@ -98,8 +95,8 @@ ActionsDAG splitAndFillPrewhereInfo(
     bool remove_prewhere_column,
     ActionsDAG filter_expression,
     const String & filter_column_name,
-    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & prewhere_nodes,
-    const ListWithMemoryTracking<const ActionsDAG::Node *> & prewhere_nodes_list)
+    const std::unordered_set<const ActionsDAG::Node *> & prewhere_nodes,
+    const std::list<const ActionsDAG::Node *> & prewhere_nodes_list)
 {
     prewhere_info->need_filter = true;
     prewhere_info->remove_prewhere_column = remove_prewhere_column;
@@ -129,7 +126,7 @@ ActionsDAG splitAndFillPrewhereInfo(
     ///
     /// So, here we restore removed inputs for PREWHERE actions
     {
-        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> first_outputs(
+        std::unordered_set<const ActionsDAG::Node *> first_outputs(
             split_result.first.getOutputs().begin(), split_result.first.getOutputs().end());
         for (const auto * input : split_result.first.getInputs())
         {
@@ -212,12 +209,12 @@ static void setQueryConditionCacheAttribution(
     if (condition_root.type != ActionsDAG::ActionType::FUNCTION || condition_root.function_base->getName() != "and")
         return;
 
-    UnorderedSetWithMemoryTracking<UInt64> filter_atom_hashes;
+    std::unordered_set<UInt64> filter_atom_hashes;
     for (const auto * atom : ActionsDAG::extractConjunctionAtoms(outputs.front()))
         if (auto hash = getNormalizedHash(atom))
             filter_atom_hashes.insert(*hash);
 
-    VectorWithMemoryTracking<UInt64> conjunct_hashes;
+    std::vector<UInt64> conjunct_hashes;
     for (const auto * conjunct : condition_root.children)
     {
         if (!VirtualColumnUtils::isDeterministic(conjunct))
@@ -238,7 +235,11 @@ static void setQueryConditionCacheAttribution(
     };
 }
 
-void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_columns, const bool suppress_for_vector_search)
+void optimizePrewhere(
+    QueryPlan::Node & parent_node,
+    const bool remove_unused_columns,
+    const bool suppress_for_vector_search,
+    const FindSingleNodeRead * find_single_node_read)
 {
     /// Assume that there are at least 2 nodes:
     /// 1. FilterNode - parent_node
@@ -293,18 +294,34 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
     const bool has_multiple_conditions = filter_root_node.type == ActionsDAG::ActionType::FUNCTION
         && filter_root_node.function_base && filter_root_node.function_base->getName() == "and";
 
-    /// Candidate parallel-replica plans have not applied filters yet. Keep their existing
-    /// column-size estimates until pruning filters or analyzed parts are available.
+    /// A read analyzed by indexes sizes the conditions over the parts left. A read of the probe plan of automatic parallel
+    /// replicas has no index analysis of its own: sized over whole parts, its conditions could come out unlike those of
+    /// the single-node read it stands for, and the plans would not match, so it takes what that read ordered its own by.
+    /// Any other read keeps the column sizes of the whole table.
     const bool use_pruned_parts = read_from_merge_tree_step
         && (read_from_merge_tree_step->getIndexes() || read_from_merge_tree_step->getAnalyzedResult());
+    std::shared_ptr<const ReadFromMergeTree::PrewhereSizing> single_node_sizing;
+    if (read_from_merge_tree_step && !use_pruned_parts && find_single_node_read && *find_single_node_read)
+        if (const auto * single_node_read = (*find_single_node_read)(*read_from_merge_tree_step))
+            single_node_sizing = single_node_read->getPrewhereSizing();
     ReadFromMergeTree::PartsForPrewhere prewhere_parts;
     if (use_pruned_parts)
         prewhere_parts = read_from_merge_tree_step->getPartsForPrewhere(has_multiple_conditions ? &queried_columns : nullptr);
-    auto column_sizes = use_pruned_parts
-        ? read_from_merge_tree_step->getColumnSizesForPrewhere(queried_columns, prewhere_parts.parts)
-        : storage.getColumnSizes(queried_columns, settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading]);
-    if (column_sizes.empty())
-        return;
+    std::unordered_map<std::string, UInt64> column_compressed_sizes;
+    if (single_node_sizing)
+    {
+        column_compressed_sizes = single_node_sizing->column_compressed_sizes;
+    }
+    else
+    {
+        auto column_sizes = use_pruned_parts
+            ? read_from_merge_tree_step->getColumnSizesForPrewhere(queried_columns, prewhere_parts.parts)
+            : storage.getColumnSizes(queried_columns, settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading]);
+        if (column_sizes.empty())
+            return;
+        for (const auto & [name, sizes] : column_sizes)
+            column_compressed_sizes[name] = sizes.data_compressed;
+    }
 
     /// These two optimizations conflict:
     /// - vector search lookups
@@ -314,20 +331,24 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
     if (suppress_for_vector_search && read_from_merge_tree_step && shouldSuppressPrewhereForVectorSearch(*read_from_merge_tree_step, settings))
         return;
 
-    /// Extract column compressed sizes
-    UnorderedMapWithMemoryTracking<std::string, UInt64> column_compressed_sizes;
-    for (const auto & [name, sizes] : column_sizes)
-        column_compressed_sizes[name] = sizes.data_compressed;
-
     /// Without statistics for a small read, the conditions are ordered by the sizes of their columns.
     ConditionSelectivityEstimatorPtr selectivity_estimator;
-    if (has_multiple_conditions && read_from_merge_tree_step)
+    if (single_node_sizing)
+    {
+        selectivity_estimator = single_node_sizing->selectivity_estimator;
+    }
+    else if (has_multiple_conditions && read_from_merge_tree_step)
     {
         if (!use_pruned_parts)
             selectivity_estimator = read_from_merge_tree_step->getConditionSelectivityEstimatorForPrewhere(queried_columns, &filter_root_node);
         else if (prewhere_parts.use_statistics)
             selectivity_estimator = read_from_merge_tree_step->getConditionSelectivityEstimator(queried_columns, prewhere_parts.parts);
     }
+
+    /// Only the probe plan of automatic parallel replicas reads it.
+    if (use_pruned_parts && settings[Setting::automatic_parallel_replicas_mode] != 0)
+        read_from_merge_tree_step->setPrewhereSizing(
+            std::make_shared<ReadFromMergeTree::PrewhereSizing>(column_compressed_sizes, selectivity_estimator));
 
     MergeTreeWhereOptimizer where_optimizer{
         std::move(column_compressed_sizes),
@@ -364,8 +385,7 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
         source_step_with_filter->getContext(),
         is_final,
         columns_read_before_filter,
-        top_k_filter_column,
-        existing_prewhere_info ? &existing_prewhere_info->prewhere_actions : nullptr);
+        top_k_filter_column);
 
     if (optimize_result.prewhere_nodes.empty())
         return;
@@ -432,13 +452,11 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
     QueryPlanStepPtr new_step;
     if (!optimize_result.fully_moved_to_prewhere)
     {
-        auto new_filter_step = std::make_unique<FilterStep>(
+        new_step = std::make_unique<FilterStep>(
             source_step_with_filter->getOutputHeader(),
             std::move(remaining_expr),
             filter_step->getFilterColumnName(),
             filter_step->removesFilterColumn());
-        new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
-        new_step = std::move(new_filter_step);
     }
     else
     {

@@ -64,7 +64,7 @@ private:
     size_t & visit_depth; /// shared with children
     const char * label;
 
-    [[nodiscard]] String nodeId() const { return ast.getID(' '); }
+    String nodeId() const { return ast.getID(' '); }
 
     void printNode() const
     {
@@ -125,19 +125,21 @@ private:
     bool root;
     const char * label;
 
-    [[nodiscard]] String getASTId() const { return ast.getID(' '); }
-    [[nodiscard]] String getNodeId(const IAST & a) const { return "n" + std::to_string(node_ids.try_emplace(&a, node_ids.size()).first->second); }
+    String getASTId() const { return ast.getID(' '); }
+    String getNodeId(const IAST & a) const { return "n" + std::to_string(node_ids.try_emplace(&a, node_ids.size()).first->second); }
 
     void printNode() const
     {
         (*ostr) << "    " << getNodeId(ast) << "[label=\"";
-        (*ostr) << getASTId();
+        writeGraphvizEscapedString(getASTId(), *ostr);
 
         String alias = ast.tryGetAlias();
         if (!alias.empty())
-            (*ostr) << " ("
-                    << "alias"
-                    << " " << alias << ")";
+        {
+            (*ostr) << " (alias ";
+            writeGraphvizEscapedString(alias, *ostr);
+            (*ostr) << ")";
+        }
 
         if (!ast.children.empty())
             (*ostr) << " (children"

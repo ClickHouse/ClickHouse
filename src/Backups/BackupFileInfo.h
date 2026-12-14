@@ -73,7 +73,7 @@ struct BackupFileInfo
 
     /// Note: this format doesn't allow to parse data back.
     /// Must be used only for debugging purposes.
-    [[nodiscard]] String describe() const;
+    String describe() const;
 };
 
 using BackupFileInfos = std::vector<BackupFileInfo>;
