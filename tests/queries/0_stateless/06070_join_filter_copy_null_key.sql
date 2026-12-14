@@ -31,12 +31,16 @@ SELECT count() FROM l INNER JOIN r ON l.k = r.k WHERE CAST(r.k, 'UInt64') >= 0;
 SELECT count() FROM r INNER JOIN l ON r.k = l.k WHERE CAST(r.k, 'UInt64') >= 0;
 SELECT count() FROM r LEFT SEMI JOIN l ON r.k = l.k WHERE CAST(r.k, 'UInt64') >= 0;
 SELECT count() FROM r INNER JOIN l ON r.k + 5 = l.k WHERE CAST(r.k, 'UInt64') >= 0;
+-- a key that every branch of a disjunction compares
+SELECT count() FROM l INNER JOIN r ON l.k = r.k OR l.k + 5 = r.k WHERE CAST(r.k, 'UInt64') >= 0;
 SELECT count() FROM (SELECT k, k * 2 AS v FROM l) AS a INNER JOIN r ON a.k = r.k
     WHERE (CAST(r.k, 'UInt64') > 5 AND a.v = 12) OR (CAST(r.k, 'UInt64') < 2 AND a.v = 2)
     SETTINGS use_join_disjunctions_push_down = 1;
 -- a table whose rows that match nothing stay gets no check
 SELECT count() FROM r LEFT JOIN l ON r.k = l.k WHERE isNull(r.k) OR r.k > 0;
 SELECT count() FROM r LEFT ANTI JOIN l ON r.k = l.k WHERE isNull(r.k) OR r.k > 0;
+-- nor a key with which one branch of a disjunction matches a null
+SELECT count() FROM l INNER JOIN r ON l.k = r.k OR l.k = ifNull(r.k, 7) WHERE isNull(r.k) OR r.k > 0;
 -- nor does a key compared as `Dynamic`, where a null key matches a null key
 CREATE TABLE d (k Dynamic) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO d VALUES (NULL), (1::UInt64);
