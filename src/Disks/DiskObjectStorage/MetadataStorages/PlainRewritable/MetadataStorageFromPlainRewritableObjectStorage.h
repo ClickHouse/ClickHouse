@@ -123,7 +123,10 @@ namespace DB
   *   writes the same bytes for the same state, and without a condition, so it can put its file back over a newer
   *   one, and it removes the file of an empty disk. A server that finds such a file, or no file, replaces it with
   *   a file without the state before it lists the object storage, and names that file in the condition
-  *   (see `replaceSnapshotThatMayComeBack`).
+  *   (see `replaceSnapshotThatMayComeBack`). The request that replaces such a file, or the absence of the file, has
+  *   to name it in its own condition, and that condition can hold again. So this request is sent to the object
+  *   storage once and is never repeated with the same content (`WriteSettings::object_storage_write_single_request`):
+  *   a copy of it that is applied late would put the replacement back as well.
   *
   *   Every server publishes its own changes, and a server that takes over the writes of another one publishes what it
   *   has listed. What a server picks up from the others by the periodic refresh, it does not publish. So while one
@@ -305,7 +308,8 @@ class MetadataStorageFromPlainRewritableObjectStorage final : public IMetadataSt
     void writeSnapshotIfDirty(UInt64 required_generation = 0, bool is_snapshot_task = false);
     /// Replaces the snapshot file with a file without the state, unless that was done after the latest change.
     /// The write is conditional on the file that is there, so that a request that the object storage applies late cannot
-    /// put the file back after it was replaced. Must be called under `snapshot_write_mutex`.
+    /// put the file back after it was replaced; if that file can come back itself, the request is sent only once.
+    /// Must be called under `snapshot_write_mutex`.
     void writeSnapshotWithoutState(const LoggerPtr & log, UInt64 generation);
     /// The attributes of a file without the state: the token of the writer, which differs from the one of a state.
     ObjectAttributes getSnapshotWithoutStateAttributes() const;
@@ -346,7 +350,8 @@ class MetadataStorageFromPlainRewritableObjectStorage final : public IMetadataSt
     SnapshotBase confirmSnapshotBase(const SnapshotBase & base_before_write) const;
     /// Makes the base of a listing a file that never comes back after it is replaced. `observed` is a file without
     /// the token of its writer, or no file (see the comment on the class): it is replaced with a file without the state,
-    /// on the condition that it is still there, and the result is the base with the ETag of the new file. If another
+    /// on the condition that it is still there, by a request that is sent once, and the result is the base with the ETag
+    /// of the new file. If another
     /// server has put a file with a token there meanwhile, that file is the base. The base is not known if neither
     /// could be done.
     SnapshotBase replaceSnapshotThatMayComeBack(SnapshotBase observed, const LoggerPtr & log) const;

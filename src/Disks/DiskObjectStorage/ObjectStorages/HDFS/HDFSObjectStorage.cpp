@@ -157,6 +157,12 @@ std::unique_ptr<WriteBufferFromFileBase> HDFSObjectStorage::writeObject( /// NOL
             "requested compare-and-swap on {} cannot be performed atomically",
             object.remote_path);
 
+    /// The client library repeats a request by itself, and it cannot be told not to.
+    if (write_settings.object_storage_write_single_request)
+        throw Exception(
+            ErrorCodes::UNSUPPORTED_METHOD,
+            "HDFSObjectStorage cannot write {} by a request that is sent at most once", object.remote_path);
+
     if (attributes.has_value())
         throw Exception(
             ErrorCodes::UNSUPPORTED_METHOD,

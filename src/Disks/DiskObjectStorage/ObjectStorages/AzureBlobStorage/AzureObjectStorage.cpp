@@ -432,6 +432,13 @@ std::unique_ptr<WriteBufferFromFileBase> AzureObjectStorage::writeObject( /// NO
     if (mode != WriteMode::Rewrite)
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Azure storage doesn't support append");
 
+    /// The retries of the SDK are set for a client, and the write buffers repeat a request as well
+    /// (see `WriteSettings::object_storage_write_single_request`).
+    if (write_settings.object_storage_write_single_request)
+        throw Exception(
+            ErrorCodes::UNSUPPORTED_METHOD,
+            "Azure storage cannot write {} by a request that is sent at most once", object.remote_path);
+
     LOG_TEST(log, "Writing file: {}", object.remote_path);
 
     auto blob_storage_log = BlobStorageLogWriter::create(name);

@@ -1619,6 +1619,13 @@ MetadataStorageFromPlainRewritableObjectStorage::SnapshotBase MetadataStorageFro
             else
                 write_settings.object_storage_write_if_match = observed.etag;
 
+            /// What the condition names can come back, and the condition holds again then. The client sends a request
+            /// again after a timeout, with the same content, while the first one may still be in flight: if the object
+            /// storage applied that one after the file of this attempt was replaced and the named file was back, this
+            /// file would come back too, although a server may have taken it for the base of a listing. So the request
+            /// is sent once. If it fails, the outcome is not known, and the next attempt writes another file.
+            write_settings.object_storage_write_single_request = true;
+
             bool refused = false;
             auto out = object_storage->writeObject(
                 StoredObject(key), WriteMode::Rewrite, getSnapshotWithoutStateAttributes(), DBMS_DEFAULT_BUFFER_SIZE, write_settings);
@@ -1910,9 +1917,12 @@ void MetadataStorageFromPlainRewritableObjectStorage::writeSnapshotWithoutState(
     /// Without the condition, such a request would put this file back after another server has replaced it, and then
     /// a server that has seen this file before a listing would publish the state of that listing over a newer one on the
     /// condition of its ETag (see `SnapshotBase`). With the condition, a request is refused once the file it names is gone,
-    /// so this file never comes back, as `replaceSnapshotThatMayComeBack` expects as well. Only when the file has no strong
-    /// ETag, it cannot be named, and the file is replaced without the condition: no server publishes on the condition of
-    /// such a file, and the file that replaces it has no strong ETag either.
+    /// so this file never comes back, as `replaceSnapshotThatMayComeBack` expects as well, provided that the named file
+    /// does not come back itself. A file with the token of its writer does not. A file without the token, and the absence
+    /// of the file, can (see the comment on the class), so a request that names one of them is sent only once: the client
+    /// does not repeat it, a failure of it is the failure of this write, and the callers write another file later. Only
+    /// when the file has no strong ETag, it cannot be named, and the file is replaced without the condition: no server
+    /// publishes on the condition of such a file, and the file that replaces it has no strong ETag either.
     for (size_t attempt = 0;; ++attempt)
     {
         /// A file without the state is random, so no other file has its ETag (see `SNAPSHOT_FORMAT_VERSION_WITHOUT_STATE`).
@@ -1930,6 +1940,7 @@ void MetadataStorageFromPlainRewritableObjectStorage::writeSnapshotWithoutState(
             write_settings.object_storage_write_if_none_match = "*";
         else if (observed.known)
             write_settings.object_storage_write_if_match = observed.etag;
+        write_settings.object_storage_write_single_request = observed.known && !has_token;
 
         auto out = object_storage->writeObject(StoredObject(key), WriteMode::Rewrite, getSnapshotWithoutStateAttributes(), DBMS_DEFAULT_BUFFER_SIZE, write_settings);
         try
