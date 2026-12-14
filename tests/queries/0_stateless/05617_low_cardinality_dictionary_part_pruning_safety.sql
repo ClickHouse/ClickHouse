@@ -123,3 +123,19 @@ SELECT 'cache analysis, too small', count() FROM t_lc_cache_analysis WHERE s != 
 
 DROP TABLE t_lc_cache_on_read;
 DROP TABLE t_lc_cache_analysis;
+
+-- Index analysis compares `min_marks_per_part_to_load_statistics` with the average number of marks of the parts, and the
+-- read with the number of marks of each part, so a part excluded by analysis because of `indexHint` may not be excluded on
+-- read. Such exclusions are not recorded in the query condition cache.
+DROP TABLE IF EXISTS t_lc_cache_modes;
+CREATE TABLE t_lc_cache_modes (id UInt64, s LowCardinality(String)) ENGINE = MergeTree ORDER BY id
+SETTINGS storage_policy = 'default', min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granularity = 1, index_granularity_bytes = 0,
+    auto_statistics_types = '', write_low_cardinality_complete_dictionaries_marker = 1;
+SYSTEM STOP MERGES t_lc_cache_modes;
+INSERT INTO t_lc_cache_modes SELECT number, 'a' FROM numbers(200);
+INSERT INTO t_lc_cache_modes VALUES (1000, 'a');
+SET use_low_cardinality_dictionaries_for_part_pruning = 1, min_marks_per_part_to_load_statistics = 64, optimize_use_implicit_projections = 0;
+SELECT 'cache modes, on read', count() FROM t_lc_cache_modes WHERE s != 'absent' AND indexHint(s = 'missing') SETTINGS use_query_condition_cache = 0, use_skip_indexes_on_data_read = 1;
+SELECT 'cache modes, analysis', count() FROM t_lc_cache_modes WHERE s != 'absent' AND indexHint(s = 'missing') SETTINGS use_skip_indexes_on_data_read = 0;
+SELECT 'cache modes, on read after analysis', count() FROM t_lc_cache_modes WHERE s != 'absent' AND indexHint(s = 'missing') SETTINGS use_skip_indexes_on_data_read = 1;
+DROP TABLE t_lc_cache_modes;

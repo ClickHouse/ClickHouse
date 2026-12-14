@@ -333,6 +333,11 @@ MergeTreeLowCardinalityDictionariesFilter::MergeTreeLowCardinalityDictionariesFi
     const auto * predicate = query_info.filter_actions_dag->getOutputs().front();
     const auto & columns = metadata_snapshot->getColumns();
 
+    can_cache_exclusions = std::ranges::none_of(query_info.filter_actions_dag->getNodes(), [](const auto & node)
+    {
+        return node.type == ActionsDAG::ActionType::FUNCTION && node.function_base && node.function_base->getName() == "indexHint";
+    });
+
     NameSet used_columns;
     for (const auto * input : query_info.filter_actions_dag->getInputs())
     {

@@ -56,6 +56,13 @@ public:
 
     [[nodiscard]] Names getColumnNames() const;
 
+    /// Whether no row of a part that the filter excludes matches the filter of the query, so the exclusion can be
+    /// recorded in the query condition cache. Not if the filter has `indexHint`: the dictionaries evaluate its arguments,
+    /// so whether a part with rows matching the filter is excluded depends on the thresholds of the dictionaries
+    /// (`min_marks_per_part_to_load_statistics`), which are applied differently by index analysis and on data read,
+    /// and depend on the other parts and the ranges to read, not on the filter only.
+    [[nodiscard]] bool canCacheExclusions() const { return can_cache_exclusions; }
+
 private:
     struct ColumnCondition;
     std::vector<ColumnCondition> conditions;
@@ -64,6 +71,7 @@ private:
     ContextPtr context;
     UInt64 max_dictionaries_bytes;
     size_t min_marks_per_part;
+    bool can_cache_exclusions = true;
     LoggerPtr log;
 };
 

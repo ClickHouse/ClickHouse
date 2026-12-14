@@ -4842,12 +4842,19 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
         /// After the query condition cache, the primary key and skip indexes, so the dictionaries are not read for the
         /// parts they exclude. A read that supports it prunes by the dictionaries right before reading each part instead,
         /// so it does not read them for the parts that it does not reach either.
+        /// If its exclusions cannot be recorded in the query condition cache, it prunes after they are recorded below.
+        MergeTreeLowCardinalityDictionariesFilterPtr uncacheable_dictionaries_filter;
         if (!supports_low_cardinality_dictionaries_on_data_read)
         {
             if (auto dictionaries_filter = MergeTreeLowCardinalityDictionariesFilter::create(
                     data, metadata_snapshot, query_info_, mutations_snapshot, context_))
-                result.parts_with_ranges = MergeTreeDataSelectExecutor::filterPartsByLowCardinalityDictionaries(
-                    result.parts_with_ranges, *dictionaries_filter, metadata_snapshot, context_, log, result.index_stats);
+            {
+                if (dictionaries_filter->canCacheExclusions())
+                    result.parts_with_ranges = MergeTreeDataSelectExecutor::filterPartsByLowCardinalityDictionaries(
+                        result.parts_with_ranges, *dictionaries_filter, metadata_snapshot, context_, log, result.index_stats);
+                else
+                    uncacheable_dictionaries_filter = std::move(dictionaries_filter);
+            }
         }
 
         std::optional<size_t> condition_hash;
@@ -4999,6 +5006,10 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
                     data_part->index_granularity->hasFinalMark());
             }
         }
+
+        if (uncacheable_dictionaries_filter)
+            result.parts_with_ranges = MergeTreeDataSelectExecutor::filterPartsByLowCardinalityDictionaries(
+                result.parts_with_ranges, *uncacheable_dictionaries_filter, metadata_snapshot, context_, log, result.index_stats);
     }
 
     size_t sum_marks_pk = total_marks_pk;
@@ -7169,10 +7180,15 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     }
 
     if (skip_index_reader && low_cardinality_dictionaries_filter)
+    {
+        const auto query_condition_cache_hash = low_cardinality_dictionaries_filter->canCacheExclusions()
+            ? result.query_condition_cache_index_exclusions_hash
+            : std::nullopt;
         skip_index_reader->setLowCardinalityDictionariesFilter(
             std::move(low_cardinality_dictionaries_filter),
-            result.query_condition_cache_index_exclusions_hash,
+            query_condition_cache_hash,
             query_info.filter_actions_dag->getOutputs().front()->result_name);
+    }
 
     if (skip_index_reader && runtime_prune_global_row_index && global_row_index_predicate_builder)
         skip_index_reader->setGlobalRowIndexPruning(std::move(global_row_index_predicate_builder));

@@ -32,3 +32,6 @@ cache on read, disabled	2
 cache on read, too small	2
 cache analysis, disabled	2
 cache analysis, too small	2
+cache modes, on read	1
+cache modes, analysis	0
+cache modes, on read after analysis	1
