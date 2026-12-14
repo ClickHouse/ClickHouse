@@ -37,8 +37,7 @@ struct AggregateFunctionTimeseriesCompensatedSumTraits
 
     /// Float64 sum with Kahan-Babuska-Neumaier compensation and a sample count. Without compensation a plain sum
     /// would swallow small samples next to a large one, and its rounding would depend on how the two-stacks queue
-    /// groups the buckets.
-    /// NOTE: No `unmerge`: Float64 subtraction does not undo an addition (1e18 + 2 + 3 + 5 - 1e18 gives 0).
+    /// groups the buckets. No `unmerge`: Float64 subtraction does not undo an addition (1e18 + 2 + 3 + 5 - 1e18 gives 0).
     struct SumSummary
     {
         KahanBabuskaNeumaierSum sum;
@@ -56,11 +55,9 @@ struct AggregateFunctionTimeseriesCompensatedSumTraits
             count += added.count;
         }
 
-        [[nodiscard]] Float64 get() const { return sum.get(); }
-
         [[nodiscard]] UInt64 getCount() const { return count; }
 
-        [[nodiscard]] ResultType getResult() const { return static_cast<ResultType>(get()); }
+        [[nodiscard]] ResultType getResult() const { return sum.get(); }
     };
 
     /// The mean of the samples, kept as a mean because their sum may overflow where the mean does not.
@@ -71,13 +68,11 @@ struct AggregateFunctionTimeseriesCompensatedSumTraits
 
         void add(TimestampType /*timestamp*/, ValueType value) { mean.add(static_cast<Float64>(value)); }
 
-        void merge(const MeanSummary & added) { mean.add(added.mean); }
-
-        [[nodiscard]] Float64 get() const { return mean.get(); }
+        void merge(const MeanSummary & added) { mean.merge(added.mean); }
 
         [[nodiscard]] UInt64 getCount() const { return mean.getCount(); }
 
-        [[nodiscard]] ResultType getResult() const { return static_cast<ResultType>(get()); }
+        [[nodiscard]] ResultType getResult() const { return mean.get(); }
     };
 
     using Summary = std::conditional_t<is_avg, MeanSummary, SumSummary>;

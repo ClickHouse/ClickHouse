@@ -16,6 +16,12 @@ SELECT '-- negative overflow';
 SELECT timeSeriesAvg(value), avg(value)
 FROM (SELECT arrayJoin([-9.988465674311579e+307, -9.988465674311579e+307, -9.988465674311579e+307, -9.988465674311579e+307]) AS value);
 
+-- The values fit into a sum, but only without the rounding errors it has collected: the sum stays at the largest
+-- number and the two small values are kept beside it. The mean is still a normal number.
+SELECT '-- sum at the limit';
+SELECT timeSeriesAvg(value), avg(value)
+FROM (SELECT arrayJoin([1.7976931348623157e308, 9e291, 9e291]) AS value);
+
 -- The sum of the two negative values overflows before the positive values are added.
 SELECT '-- mixed signs';
 SELECT timeSeriesAvg(value)
@@ -112,6 +118,18 @@ FROM (SELECT arrayJoin([8., 10., 12.]) AS value);
 SELECT finalizeAggregation(CAST(unhex(hex(timeSeriesAvgState(value))), 'AggregateFunction(timeSeriesAvg, Float64)'))
 FROM (SELECT arrayJoin([9.988465674311579e+307, 9.988465674311579e+307, 9.988465674311579e+307]) AS value);
 
+-- A stored state is two bytes of the format version, then the sum, its compensation and the count of the values with
+-- eight bytes each, then one byte that tells a sum (0) from a mean (1). The first state is the one of 8, 10, 12.
+SELECT '-- stored state that is refused';
+SELECT hex(timeSeriesAvgState(value)) FROM (SELECT arrayJoin([8., 10., 12.]) AS value);
+SELECT finalizeAggregation(CAST(unhex('01000000000000003E400000000000000000030000000000000000'), 'AggregateFunction(timeSeriesAvg, Float64)'));
+-- Another format version.
+SELECT finalizeAggregation(CAST(unhex('02000000000000003E400000000000000000030000000000000000'), 'AggregateFunction(timeSeriesAvg, Float64)')); -- { serverError INCORRECT_DATA }
+-- Neither a sum nor a mean.
+SELECT finalizeAggregation(CAST(unhex('01000000000000003E400000000000000000030000000000000007'), 'AggregateFunction(timeSeriesAvg, Float64)')); -- { serverError INCORRECT_DATA }
+-- A mean of no values.
+SELECT finalizeAggregation(CAST(unhex('01000000000000003E400000000000000000000000000000000001'), 'AggregateFunction(timeSeriesAvg, Float64)')); -- { serverError INCORRECT_DATA }
+
 SELECT '-- wrong calls';
 -- Exactly one argument.
 SELECT timeSeriesAvg(1., 2.); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
@@ -120,7 +138,13 @@ SELECT timeSeriesAvg('a'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 -- There are no parameters.
 SELECT timeSeriesAvg(1)(1.); -- { serverError AGGREGATE_FUNCTION_DOESNT_ALLOW_PARAMETERS }
 
--- The function is behind the setting, like the other time series aggregate functions.
-SELECT '-- setting off';
+-- The function is enabled by its own setting or by the setting of the `TimeSeries` table engine, like the other
+-- time series aggregate functions: a PromQL query needs only the second one.
+SELECT '-- table setting only';
 SET enable_time_series_aggregate_functions = 0;
+SET enable_time_series_table = 1;
+SELECT timeSeriesAvg(value) FROM (SELECT arrayJoin([8., 10., 12.]) AS value);
+
+SELECT '-- settings off';
+SET enable_time_series_table = 0;
 SELECT timeSeriesAvg(1.); -- { serverError UNKNOWN_AGGREGATE_FUNCTION }

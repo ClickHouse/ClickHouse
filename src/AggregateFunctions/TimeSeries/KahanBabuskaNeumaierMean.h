@@ -30,7 +30,7 @@ class KahanBabuskaNeumaierMean
         /// `accumulated` is the sum of the values.
         Sum = 0,
         /// `accumulated` is the mean of the values.
-        Mean,
+        Mean = 1,
     };
 
     /// The sum of the values at first, and their mean after an addition that would overflow the sum.
@@ -79,36 +79,36 @@ public:
         }
     }
 
-    /// Adds the values of another accumulator. Prometheus only adds values one by one, so this rule is ours: it is
+    /// Merges the values of another accumulator. Prometheus only adds values one by one, so this rule is ours: it is
     /// needed where partial results are combined, such as the states of an aggregate function.
-    void add(const KahanBabuskaNeumaierMean & added)
+    void merge(const KahanBabuskaNeumaierMean & rhs)
     {
-        if (added.count == 0)
+        if (rhs.count == 0)
             return;
 
         if (count == 0)
         {
-            *this = added;
+            *this = rhs;
             return;
         }
 
-        if (state == State::Sum && added.state == State::Sum && !std::isinf(accumulated.sum + added.accumulated.sum)) [[likely]]
+        if (state == State::Sum && rhs.state == State::Sum && !std::isinf(accumulated.sum + rhs.accumulated.sum)) [[likely]]
         {
-            accumulated.add(added.accumulated);
-            count += added.count;
+            accumulated.add(rhs.accumulated);
+            count += rhs.count;
             return;
         }
 
         /// The sum of all values may not fit, so the two means are combined, each weighted by its share of the values.
-        KahanBabuskaNeumaierMean added_mean = added;
+        KahanBabuskaNeumaierMean added_mean = rhs;
         added_mean.convertToMean();
         convertToMean();
 
-        const Float64 total_count = static_cast<Float64>(count + added.count);
+        const Float64 total_count = static_cast<Float64>(count + rhs.count);
         accumulated.scale(static_cast<Float64>(count) / total_count);
-        added_mean.accumulated.scale(static_cast<Float64>(added.count) / total_count);
+        added_mean.accumulated.scale(static_cast<Float64>(rhs.count) / total_count);
         accumulated.add(added_mean.accumulated);
-        count += added.count;
+        count += rhs.count;
     }
 
     /// The number of the values added.
@@ -122,7 +122,11 @@ public:
         else if (state == State::Mean)
             return accumulated.get();
         else
-            return accumulated.get() / static_cast<Float64>(count);
+        {
+            /// Each part is divided on its own: the sum plus its compensation can be infinite where the mean is not.
+            const Float64 values_count = static_cast<Float64>(count);
+            return accumulated.sum / values_count + accumulated.compensation / values_count;
+        }
     }
 
     /// Writes the accumulator, so that `deserialize` restores it exactly.
