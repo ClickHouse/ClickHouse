@@ -1027,7 +1027,7 @@ df.write()
 
 | Key | Default | Description | Since |
 |-----|---------|-------------|-------|
-| `spark.clickhouse.client.queryTimeout` | `60s` | Maximum time the connector waits for a single query or ping to complete, on both the read and write paths. Inserts are unaffected: they have no connector-level timeout. See [Connector-internal timeouts](#timeout-connector). | 0.10.1 |
+| `spark.clickhouse.client.queryTimeout` | `60s` | Timeout the connector applies to each query and ping it waits on. Because the Java client runs requests synchronously by default, it doesn't stop a slow query: bound queries with `max_execution_time` and `socket_timeout` instead. Inserts have no connector-level timeout. See [Connector-internal timeouts](#timeout-connector). | 0.10.1 |
 | `spark.clickhouse.ignoreUnsupportedTransform` | `true` | ClickHouse supports complex expressions as sharding keys or partition values, for example `cityHash64(col_1, col_2)`, that Spark can't currently evaluate. If `true`, ignore them and log a warning; otherwise fail fast with an exception. See [Writing to local tables with an unsupported sharding key](#convert-local-unsupported-sharding) for the risk with `convertLocal`. | 0.4.0 |
 | `spark.clickhouse.read.compression.codec` | `lz4` | Accepted values: `none`, `lz4`. Currently has no effect: the ClickHouse Java client always asks the server for compressed responses and decompresses them itself. | 0.5.0 |
 | `spark.clickhouse.read.distributed.convertLocal` | `true` | When reading a Distributed table, read the local tables instead. If `true`, `spark.clickhouse.read.distributed.useClusterNodes` is ignored. | 0.1.0 |
@@ -1313,7 +1313,7 @@ df.write()
 | `option.clickhouse_setting_wait_for_async_insert` | `1` | Wait for async insert acknowledgement before returning |
 | `option.clickhouse_setting_insert_deduplicate` | `0` | Turn off deduplication of identical inserted blocks. Retried inserts can then create duplicate rows |
 | `option.clickhouse_setting_max_insert_block_size` | `1048576` | Control the maximum block size for inserts |
-| `option.clickhouse_setting_max_execution_time` | `300` | Extend the server-side query timeout (seconds) for large reads. To allow reads longer than the connector default, also raise `spark.clickhouse.client.queryTimeout` (default `60s`) |
+| `option.clickhouse_setting_max_execution_time` | `300` | Server-side limit on query execution time (seconds). The most reliable way to bound long or runaway reads |
 | `option.clickhouse_setting_session_timeout` | `60` | Extend the HTTP session timeout (seconds) |
 
 ## Timeout configuration {#timeout-configuration}
@@ -1323,18 +1323,17 @@ fires, first work out which layer it came from.
 
 ### Connector-internal timeouts {#timeout-connector}
 
-The connector enforces its own timeout on each Java client `query` and `ping` operation, independent of any ClickHouse
-server setting:
-
 | Behavior | Default | Configurable via |
 |---|---|---|
 | Query / ping timeout | **60 seconds** | `spark.clickhouse.client.queryTimeout` (since 0.10.1) |
 | Insert timeout | **None** | Not configurable at the connector level. Bound stalled inserts with the Java client's `option.socket_timeout` (see below) |
 
-The query timeout is applied as a future-handle timeout on every `client.query(...)` and `client.ping(...)` call a
-`NodeClient` makes. That covers all reads, all DDL and metadata operations, and the metadata queries the write path
-issues before each batch. If a query takes longer than the configured value end-to-end, the connector aborts it,
-regardless of `max_execution_time` or any other server setting.
+The connector waits on each Java client `query(...)` call it makes (reads, DDL and metadata queries) with
+`spark.clickhouse.client.queryTimeout`. However, the Java client runs requests synchronously by default: the call
+returns only after the server has answered, so the timeout is checked too late to stop a slow or stuck query, and a
+query that runs longer than the timeout still succeeds. Reading the response is also outside the timeout. To bound
+queries, use the server-side `max_execution_time` setting and the Java client's `socket_timeout` (both below). This
+is tracked in [ClickHouse/ClickHouse#141264](https://github.com/ClickHouse/ClickHouse/issues/141264).
 
 Before 0.10.1 the value was hard-coded at 60 seconds. From 0.10.1, override it in the Spark session configuration, for
 example `spark.conf.set("spark.clickhouse.client.queryTimeout", "300s")`. The value uses Spark's `TimeUnit` syntax
@@ -1354,7 +1353,7 @@ These options control the TCP/HTTP connection lifecycle. Pass them to the ClickH
 | `option.socket_timeout` | `0` (unlimited) | ms | Deadline for each TCP read/write operation. `0` means no deadline: the call blocks indefinitely if the server stops responding. |
 | `option.connection_timeout` | not set (Java client default) | ms | Time allowed to establish a new TCP connection to ClickHouse. |
 | `option.connection_ttl` | `-1` (unlimited) | ms | Maximum lifetime of a pooled connection, after which it's retired and not reused. **Set this below the idle timeout of any network appliance between Spark and ClickHouse** (for example `300000` for AWS NLB). |
-| `option.http_keep_alive_timeout` | server default | ms | Overrides the HTTP keep-alive timeout. Set to `0` to disable keep-alive on network paths with aggressive idle-connection cutoffs. |
+| `option.http_keep_alive_timeout` | server default | ms | How long an idle connection is kept for reuse. A value greater than `0` replaces the server's keep-alive timeout; `0` or unset keeps the server's value, and doesn't disable keep-alive. On network paths with aggressive idle-connection cutoffs, set it below the cutoff, or use `connection_ttl`. |
 
 ### ClickHouse server-side timeouts {#timeout-server}
 
@@ -1363,7 +1362,7 @@ connector or the TCP layer does.
 
 | Catalog property | Default | Unit | What it controls |
 |---|---|---|---|
-| `option.clickhouse_setting_max_execution_time` | `0` (unlimited) | seconds | Server-side hard cap on query execution time. Useful to stop runaway reads from consuming server resources. **Doesn't override the connector's client query timeout**: if you raise this for long reads, also raise `spark.clickhouse.client.queryTimeout` (default `60s`). |
+| `option.clickhouse_setting_max_execution_time` | `0` (unlimited) | seconds | Server-side hard cap on query execution time. Useful to stop runaway reads from consuming server resources. Unlike `spark.clickhouse.client.queryTimeout`, the server enforces it while the query runs. |
 | `option.clickhouse_setting_session_timeout` | `60` | seconds | HTTP session lifetime on the server. |
 
 ## Supported data types {#supported-data-types}
