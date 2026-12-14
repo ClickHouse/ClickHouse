@@ -640,10 +640,11 @@ struct PatternScanBudget
 /// are still readable in the columns the index is built on. The scan decodes and matches every token of the blocks,
 /// so its cost has two parts: the per-token cost, estimated from the number of blocks times the dictionary block size
 /// of the index, and the per-byte cost of the decoded tokens, which the matcher reads. The cost of the rows is their
-/// uncompressed bytes, estimated from the sizes of the indexed columns, which are known only for wide parts. The scan
-/// decodes each token once for all `num_pattern_queries` queries, and the filter reads each row once for all of them,
-/// but both match the bytes separately for every pattern, so the per-byte costs of the tokens and of the rows grow
-/// with the number of queries by `PATTERN_MATCH_COST_RATIO` each.
+/// uncompressed bytes, estimated from the sizes of the indexed columns, which are known only for wide parts; for other
+/// parts, the total size of all columns is the estimate. The scan decodes each token once for all `num_pattern_queries`
+/// queries, and the filter reads each row once for all of them, but both match the bytes separately for every pattern,
+/// so the per-byte costs of the tokens and of the rows grow with the number of queries by `PATTERN_MATCH_COST_RATIO`
+/// each.
 ///
 /// The decoded bytes are known only once the blocks are decoded. Neither the compressed nor the serialized bytes bound
 /// them: front coding stores only the suffix of a token after the prefix it shares with the previous one, so long
@@ -678,12 +679,21 @@ PatternScanBudget getPatternScanBudget(
         return unlimited;
 
     size_t indexed_columns_bytes = 0;
-    for (const auto & column_name : state.index.index.expression->getRequiredColumns())
+    if (part_info.isWidePart())
     {
-        size_t column_bytes = part_info.getColumnSize(column_name).data_uncompressed;
-        if (column_bytes == 0)
-            return unlimited;
-        indexed_columns_bytes += column_bytes;
+        for (const auto & column_name : state.index.index.expression->getRequiredColumns())
+        {
+            size_t column_bytes = part_info.getColumnSize(column_name).data_uncompressed;
+            if (column_bytes == 0)
+                return unlimited;
+            indexed_columns_bytes += column_bytes;
+        }
+    }
+    else
+    {
+        /// Other parts keep all columns in one file and record only its total size, not the sizes of the columns.
+        /// The total size is an upper estimate of the bytes of the indexed columns.
+        indexed_columns_bytes = part_info.getDataPart()->getTotalColumnsSize().data_uncompressed;
     }
 
     if (indexed_columns_bytes == 0)
