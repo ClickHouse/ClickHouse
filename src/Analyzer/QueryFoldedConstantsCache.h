@@ -3,15 +3,15 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/IQueryTreeNode.h>
 #include <Columns/ColumnConst.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/SipHash.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
 #include <Parsers/IAST.h>
 
-#include <map>
 #include <mutex>
-#include <unordered_map>
 #include <utility>
-#include <vector>
 
 namespace DB
 {
@@ -55,7 +55,7 @@ public:
         const auto source_hash = source.getTreeHash(/*ignore_aliases=*/true);
         hash.update(source_hash.low64);
         hash.update(source_hash.high64);
-        std::vector<const IQueryTreeNode *> stack{&resolved};
+        VectorWithMemoryTracking<const IQueryTreeNode *> stack{&resolved};
         while (!stack.empty())
         {
             const auto * node = stack.back();
@@ -101,8 +101,8 @@ private:
     }
 
     mutable std::mutex mutex;
-    std::map<std::pair<IQueryTreeNode::Hash, bool>, ColumnConstPtr> values;
-    std::unordered_map<UInt128, UInt64> sources;
+    MapWithMemoryTracking<std::pair<IQueryTreeNode::Hash, bool>, ColumnConstPtr> values;
+    UnorderedMapWithMemoryTracking<UInt128, UInt64> sources;
 };
 
 }

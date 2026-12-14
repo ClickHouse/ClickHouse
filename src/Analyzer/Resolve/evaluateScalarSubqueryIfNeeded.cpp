@@ -32,6 +32,7 @@
 #include <Storages/IStorage.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/ProfileEvents.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace ProfileEvents
 {
@@ -87,7 +88,7 @@ bool subtreeHasViewSource(const IQueryTreeNode * node, const Context & context)
 /// folded from one. Only then can its value differ between two executions over the same data.
 bool callsNonDeterministicFunction(const IQueryTreeNode & node, const QueryFoldedConstantsCache & folded_constants)
 {
-    std::vector<const IQueryTreeNode *> stack{&node};
+    VectorWithMemoryTracking<const IQueryTreeNode *> stack{&node};
     while (!stack.empty())
     {
         const auto * current = stack.back();
