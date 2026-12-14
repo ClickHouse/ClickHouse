@@ -207,7 +207,7 @@ std::string PostgreSQLDictionarySource::doInvalidateQuery(const std::string & re
 
     Block invalidate_sample_block;
     ColumnPtr column(ColumnString::create());
-    invalidate_sample_block.insert(ColumnWithTypeAndName(column, std::make_shared<DataTypeString>(), "Sample Block"));
+    invalidate_sample_block.insert(ColumnWithTypeAndName(column, make_intrusive<DataTypeString>(), "Sample Block"));
 
     QueryPipeline pipeline(std::make_unique<PostgreSQLSource<>>(pool->get(), request, std::make_shared<const Block>(std::move(invalidate_sample_block)), 1));
     return readInvalidateQuery(pipeline);
@@ -425,7 +425,7 @@ void registerDictionarySourcePostgreSQL(DictionarySourceFactory & factory)
 #endif
     };
 
-    factory.registerSource("postgresql", create_table_source, SecretArgumentsSpec{.secret_keys = {"password", "sslrootcert_pem", "sslcert_pem", "sslkey_pem"}}, Documentation{
+    factory.registerSource("postgresql", create_table_source, SecretArgumentsSpec{.secret_keys = {"password", "sslrootcert_pem", "sslcert_pem", "sslkey_pem"}, .destination_keys = {"host", "port"}}, Documentation{
         .description = R"DOCS_MD(
 # PostgreSQL dictionary source
 

@@ -50,7 +50,9 @@
                 "products/cloud/features/infrastructure/on-demand-compute",
                 "products/cloud/features/large-single-replica-services",
                 "products/cloud/features/compute-generations",
+                "products/cloud/features/infrastructure/cross-region-replication",
                 "products/cloud/features/infrastructure/parallel-replicas",
+                "products/cloud/features/infrastructure/automatic-parallel-replicas",
                 "products/cloud/features/infrastructure/replica-aware-routing",
                 "products/cloud/features/infrastructure/shared-catalog",
                 "products/cloud/features/infrastructure/shared-merge-tree",
@@ -300,7 +302,8 @@
                 "products/cloud/reference/billing/marketplace/azure-marketplace-payg",
                 "products/cloud/reference/billing/marketplace/gcp-marketplace-committed",
                 "products/cloud/reference/billing/marketplace/gcp-marketplace-payg",
-                "products/cloud/reference/billing/marketplace/migrate-marketplace-payg-committed"
+                "products/cloud/reference/billing/marketplace/migrate-marketplace-payg-committed",
+                "products/cloud/reference/billing/marketplace/vercel-marketplace"
               ]
             },
             {

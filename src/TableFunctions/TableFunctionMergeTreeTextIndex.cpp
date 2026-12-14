@@ -95,12 +95,12 @@ void TableFunctionMergeTreeTextIndex::parseArguments(const ASTPtr & ast_function
     source_index_name = checkAndGetLiteralArgument<String>(index_name_arg, "index_name");
 }
 
-static std::shared_ptr<DataTypeEnum8> getDictionaryCompressionType()
+static boost::intrusive_ptr<DataTypeEnum8> getDictionaryCompressionType()
 {
     DataTypeEnum8::Values values;
     values.emplace_back("raw", static_cast<Int8>(0));
     values.emplace_back("front_coded", static_cast<Int8>(1));
-    return std::make_shared<DataTypeEnum8>(std::move(values));
+    return make_intrusive<DataTypeEnum8>(std::move(values));
 }
 
 TableFunctionMergeTreeTextIndex::ResolvedIndex TableFunctionMergeTreeTextIndex::resolveIndex(ContextPtr context) const
@@ -143,8 +143,8 @@ ColumnsDescription TableFunctionMergeTreeTextIndex::getColumns(const MergeTreeIn
 {
     NamesAndTypesList columns
     {
-        {"part_name", std::make_shared<DataTypeString>()},
-        {"token", std::make_shared<DataTypeString>()},
+        {"part_name", make_intrusive<DataTypeString>()},
+        {"token", make_intrusive<DataTypeString>()},
     };
 
     /// A `keyValuePairs` token is a `(key, value)` pair of a `Map` with a binary trailer. Expose its parts.
@@ -152,18 +152,18 @@ ColumnsDescription TableFunctionMergeTreeTextIndex::getColumns(const MergeTreeIn
 
     if (text_index.tokenizer->getType() == ITokenizer::Type::KeyValuePairs)
     {
-        columns.emplace_back("token_key", std::make_shared<DataTypeString>());
-        columns.emplace_back("token_value", std::make_shared<DataTypeString>());
+        columns.emplace_back("token_key", make_intrusive<DataTypeString>());
+        columns.emplace_back("token_value", make_intrusive<DataTypeString>());
     }
 
     columns.insert(columns.end(),
     {
         {"dictionary_compression", getDictionaryCompressionType()},
-        {"cardinality", std::make_shared<DataTypeUInt64>()},
-        {"num_posting_blocks", std::make_shared<DataTypeUInt64>()},
-        {"has_embedded_postings", std::make_shared<DataTypeUInt8>()},
-        {"has_raw_postings", std::make_shared<DataTypeUInt8>()},
-        {"has_compressed_postings", std::make_shared<DataTypeUInt8>()},
+        {"cardinality", make_intrusive<DataTypeUInt64>()},
+        {"num_posting_blocks", make_intrusive<DataTypeUInt64>()},
+        {"has_embedded_postings", make_intrusive<DataTypeUInt8>()},
+        {"has_raw_postings", make_intrusive<DataTypeUInt8>()},
+        {"has_compressed_postings", make_intrusive<DataTypeUInt8>()},
     });
 
     return ColumnsDescription{columns};
@@ -275,8 +275,7 @@ CREATE TABLE tab
     INDEX idx_s (s) TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 1)
 )
 ENGINE = MergeTree
-ORDER BY id
-SETTINGS allow_experimental_text_index_phrase_search = 1;
+ORDER BY id;
 
 INSERT INTO tab VALUES (0, 'apple banana apple'), (1, 'banana cherry'), (2, 'cherry apple');
 

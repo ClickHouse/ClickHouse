@@ -17,6 +17,14 @@ import { CloudOnlyBadge } from "/snippets/zh/components/CloudOnlyBadge/CloudOnly
 
 这些设置可在 [system.settings](/zh/reference/system-tables/settings) 中查看，由 [源代码](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) 自动生成。
 
+## adaptive_aggregator_combine_arg_min_max {#adaptive_aggregator_combine_arg_min_max}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新增设置：当所有聚合函数均为按同一列计算的 argMax、argMin、max 或 min 时，在自适应聚合器中合并相同键的行。"}]}]} />
+
+当所有聚合函数均为按同一个整数、`Decimal32`、`Decimal64`、日期、时间、`Enum` 或 `IPv4` 列计算的 `argMax`、`argMin`、`argAndMax`、`argAndMin`、`max` 或 `min` (也可以同时包含 `any` 和 `count`) 时，允许自适应聚合器 (参见 `enable_adaptive_aggregator`) 将相近时间内到达的相同键的行合并为一行。这样，诸如 `SELECT id, argMax(value, updated_at) FROM t GROUP BY id` 之类的去重查询会占用更少内存，且通常运行得更快；当表按键或按时间排序时，效果最为明显。查询结果保持不变，唯一的区别在于：当多行的排序值相等时，`argMax` 或 `argMin` 返回其中哪一行，以及 `any` 从哪一行取值——可能会取自 `argMax` 或 `argMin` 选中的那一行。而在并行聚合中，这两者本来就是不确定的。
+
 ## adaptive_aggregator_disable_thaw {#adaptive_aggregator_disable_thaw}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -47,7 +55,9 @@ import { CloudOnlyBadge } from "/snippets/zh/components/CloudOnlyBadge/CloudOnly
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-写入 HTTP CORS 请求头。
+在 HTTP 接口的响应中添加 `Access-Control-Allow-Origin: *` 响应头，使来自其他源的 Web 应用程序能够在浏览器中读取查询结果。
+
+仅当请求包含 `Origin` 请求头，且未设置 `http_options_response` 服务器配置时，才会添加该响应头。由于该设置读取自已通过身份验证的用户的设置，因此身份验证失败的请求，其响应中不会添加该响应头。
 
 ## analyze_index_with_multiple_key_columns_per_condition {#analyze_index_with_multiple_key_columns_per_condition}
 
@@ -162,7 +172,7 @@ import { CloudOnlyBadge } from "/snippets/zh/components/CloudOnlyBadge/CloudOnly
 
 <SettingsInfoBlock type="UInt64" default_value="120000" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "120000"},{"label": "在令牌过期后重试 S3 备份和恢复请求；设置为 0 可恢复之前的行为。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "120000"},{"label": "在令牌过期后重试 S3 备份和恢复请求；设置为 0 可恢复之前的行为。"}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "120000"},{"label": "此变更已回移到 26.8，并记录在该版本中。"}]}]} />
 
 在备份或恢复期间，如果 S3 请求的响应标识为 `ExpiredToken`，则对该请求进行重试的最长时间 (以毫秒为单位) 。重试次数达到 `backup_restore_s3_retry_attempts` 时也会停止重试。设置为 0 则禁用此类重试。由于 AWS S3 的 `HEAD` 响应仅返回通用的 HTTP 状态码，此重试不适用于 `HEAD` 元数据请求。
 
@@ -437,6 +447,27 @@ SETTINGS convert_query_to_cnf = true;
 通过避免跨不同分区合并来提升 FINAL 查询的性能。
 
 启用后，在 SELECT FINAL 查询期间，来自不同分区的 parts 不会被合并到一起，而是只会在各个分区内分别进行合并。这在处理分区表时可以显著提升查询性能。
+
+## drop_partition_removes_parts_immediately {#drop_partition_removes_parts_immediately}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置。对 `MergeTree` 表执行 `DROP PARTITION`、`DROP PART`、`DETACH PARTITION|PART` 和 `REPLACE PARTITION` 时，被移除的 parts 会保留 `old_parts_lifetime` 秒，而不是立即删除"}]}]} />
+
+启用后，以下查询会立即从磁盘上删除其所移除的 parts：
+
+* `DROP PARTITION` 和 `DROP PART`
+* `DETACH PARTITION` 和 `DETACH PART`
+* `REPLACE PARTITION`
+
+此设置适用于非复制的 `MergeTree` 表。复制表始终会立即删除 parts。对于使用已弃用的 `MergeTree(date_column, ...)` 语法创建的表，`REPLACE PARTITION` 同样会立即删除 parts。
+
+未启用时，已删除的 parts 会变为非活跃状态，并在 `old_parts_lifetime` 秒后被删除，与合并的源数据片段的处理方式相同。在此期间，正在运行的查询以及持有过时 parts 列表的读取器仍可读取这些 parts。
+
+可选值：
+
+* 0 - 已删除的 parts 在 `old_parts_lifetime` 秒后移除。
+* 1 - 已删除的 parts 立即移除。
 
 ## dynamic_throw_on_type_mismatch {#dynamic_throw_on_type_mismatch}
 
@@ -871,13 +902,20 @@ curl "http://localhost:8123/?framing_output_format=JSONEachPacketString" -d "SEL
 
 * `auto` — 由 `parallel_hash_join_threshold` 根据右表的估计行数决定。对于没有估计行数的连接，请参阅该设置。
 * `serial` — 无论估计值如何，哈希表均为单个分片，由一个线程填充。
-* `parallel` — 无论估计值如何，哈希表均拆分为多个分片，最多由 `max_threads` 个线程并行填充 (当 `max_threads = 1` 时为一个线程) 。
+* `parallel` — 无论估计值如何，哈希表均拆分为多个分片，最多由 `max_threads` 个线程并行填充 (当 `max_threads = 1` 时为一个线程) 。此时，对于从磁盘加载的桶，Grace 哈希连接也会拆分其哈希表，并由查询管道中连接该桶的各个流共同加载，最多使用 `max_threads` 个线程。连接不会为此额外启动线程：与管道的其余部分一样，加载在查询自身的线程上运行。在设有内存限制时，这比单线程加载需要更多内存。
+
+  在以下情况下，Grace 哈希连接仍使用单个线程加载桶：
+
+  * 连接在单个流中运行，例如 `max_threads = 1` 时。
+  * 该桶的右侧数据只有一个分片。当某个块使分片大小达到 8 MiB 时，该分片在此块之后结束，因此小于 8 MiB 的桶只有一个分片，以单个块写入的桶同样如此。
+  * 设置了 `max_bytes_in_join`，或已启用 `legacy_join_size_limits_trigger_spilling`。
+  * 空的拆分哈希表所占用的内存会超过落盘阈值 (`max_bytes_before_external_join` 或 `max_bytes_ratio_before_external_join`) 的四分之一。
 
 无论取何值，以下连接始终只构建一个分片：
 
 * 其他类型的连接，例如 `CROSS`；
 * 右侧为 `Join` 表或键值存储的连接；
-* Grace 哈希连接的每个桶；
+* Grace 哈希连接的每个桶，但 `parallel` 使用多个线程加载的桶除外；
 * 当连接无法落盘 (例如 `max_bytes_before_external_join` 和 `max_bytes_ratio_before_external_join` 均为 `0`) 且可以转而切换为部分合并连接时，`join_algorithm = 'auto'` 初始使用的哈希连接；
 * `query_plan_join_shard_by_pk_ranges` 中按分片执行的每个连接。
 
@@ -976,6 +1014,14 @@ HSTS 的过期时长。0 表示禁用 HSTS。
 
 如果所选解析器无法读取该值，函数会直接返回该类型的默认值 (`1970-01-01 00:00:00`) ，且不会报错。因此，若这两个设置不一致，提取出的值可能会在无任何提示的情况下发生变化。
 
+## json_use_optimized_type_conversion {#json_use_optimized_type_conversion}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新增设置，用于启用经过优化的 JSON 到 JSON 类型转换，在仅有部分路径发生变化时，可避免完整的序列化 + 解析过程。"}]}]} />
+
+启用后，在参数 (类型化路径、跳过规则) 不同的 JSON 类型之间进行转换时，将采用优化路径：通过指针复用未发生变化的子列，仅对发生变化的路径应用 CAST。这样可以避免完整的“序列化为字符串、再从字符串解析”的处理管道。禁用此设置后，所有 JSON 类型变更都将强制使用旧版的“格式化 + 解析”转换方式。
+
 ## kill_throw_if_noop {#kill_throw_if_noop}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -1005,7 +1051,7 @@ HSTS 的过期时长。0 表示禁用 HSTS。
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "与 `arrayJoin` 函数并列的非确定性函数和依赖块的函数，其求值方式与 `ARRAY JOIN` 子句一致。"}]}]} />
 
-控制与 `arrayJoin` 函数并列的非确定性函数和依赖块的函数的求值方式。默认情况下，`rand()` 会在每个输出行上生成不同的值，而 `runningDifference` 或 `neighbor` 处理的是展开后的块，与 `ARRAY JOIN` 子句的行为一致。启用此设置可恢复旧版本的行为。
+控制与 `arrayJoin` 函数并列的非确定性函数和依赖块的函数的求值方式。默认情况下，`rand()` 会在每个输出行上生成不同的值，而 `runningDifference` 或 `neighbor` 处理的是展开后的块，与 `ARRAY JOIN` 子句的行为一致。启用此设置可恢复旧版本的行为：此时 `arrayJoin` 函数不会被规划为 `ARRAY JOIN` 步骤，效果与 `query_plan_lower_array_join_function = 0` 相同。
 
 ## legacy_column_name_of_tuple_literal {#legacy_column_name_of_tuple_literal}
 
@@ -1317,6 +1363,14 @@ a   Tuple(
 
 查询的priority。1 表示最高priority，值越大priority越低；0 表示不使用priority。
 
+## pulsar_max_wait_ms {#pulsar_max_wait_ms}
+
+<SettingsInfoBlock type="Milliseconds" default_value="5000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "5000"},{"label": "Pulsar 存储引擎的新增设置：从 Pulsar 读取数据失败后，重试前的等待时间。"}]}]} />
+
+从 Pulsar 读取数据失败后，重试前的等待时间。
+
 ## push_external_roles_in_interserver_queries {#push_external_roles_in_interserver_queries}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -1381,6 +1435,21 @@ a   Tuple(
 
 在 `readonly = 1` 时，不要将 `readonly` 本身设为可修改：否则会话可以执行 `SET readonly = 0` 将其清除，除非同一约束同时禁止取值 `0`。请参阅[设置约束](/zh/concepts/features/configuration/settings/constraints-on-settings#readonly-changeable-in-readonly)。
 
+## reattach_tables_before_query_execution_probability {#reattach_tables_before_query_execution_probability}
+
+<SettingsInfoBlock type="Float" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增的仅用于测试的设置。"}]}]} />
+
+仅用于测试。在执行每个查询之前，按此概率对当前数据库中的每个表执行 `DETACH` 后再重新 `ATTACH`，无论查询使用了哪些表，也无论查询属于何种类型。
+
+仅重新附加 `Atomic` 和 `Ordinary` 数据库中的表，`system` 数据库除外。以下对象会被跳过：仅在内存中保存数据的表 (`Memory`、`Buffer`、`Set` 以及 `persistent = 0` 的 `Join`) 、字典、带有操作锁的表 (例如执行 `SYSTEM STOP MERGES` 之后) 、当前正被其他查询或 DDL 使用的表，以及用户自身无权执行 `DETACH` 和 `ATTACH` 的表。带有操作锁的 materialized view 或别名所对应的表同样会被跳过。在事务内不会重新附加任何表。此设置仅影响初始查询，不影响内部查询和次级查询。
+
+可选值：
+
+* 0 — 已禁用。
+* 范围 [0..1] 内的正浮点数。
+
 ## recursive_cte_max_steps_in_type_inference {#recursive_cte_max_steps_in_type_inference}
 
 <SettingsInfoBlock type="UInt64" default_value="10" />
@@ -1425,7 +1494,7 @@ a   Tuple(
 
 此设置用于为由 `file` 表函数处理的文件指定重命名模式。设置此选项后，`file` 表函数读取的所有文件都会在处理成功后，按照包含占位符的指定模式重命名。
 
-重命名会写入源文件，因此，使用此选项读取文件的查询除需要 `READ ON FILE` 外，还需要 `WRITE ON FILE` 授权。`DESCRIBE` 不会构建用于重命名的数据读取管道，因此只需要 `READ ON FILE`。
+重命名会写入源文件，因此，使用此选项读取文件的查询除需要 `READ ON FILE` 外，还需要 `WRITE ON FILE` 授权，并且在 readonly 模式下 (即 `readonly` 大于 0，所有 HTTP GET 请求均隐含此设置) 会被拒绝。`DESCRIBE` 不会构建用于重命名的数据读取管道，因此上述两项限制均不适用于它。
 
 ### 占位符 {#placeholders}
 
@@ -1823,6 +1892,23 @@ TCPHandler 收到查询后休眠的时长
 对于新提交的 SQL，该设置的取值会在表达式存储到表元数据、视图、SQL 函数或变更之前被记录下来。
 现有定义和 `ATTACH` 查询将保留其原有的除法语义，不受此设置影响。
 
+## sql_security_view_isolation {#sql_security_view_isolation}
+
+<SettingsInfoBlock type="SQLSecurityViewIsolation" default_value="opaque" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "新增设置"}]}]} />
+
+对于会向读取它的用户隐藏部分行的 `SQL SECURITY DEFINER` 或 `NONE` 视图，此设置决定该视图会从该用户的查询中获取哪些内容。
+
+可选值：
+
+* `opaque` — 不获取任何内容。视图会被完整读取，然后再将查询中的条件应用于其结果。
+* `key_lookup` — 获取 `column = constant` 和 `column IN (constants)` 形式的条件，前提是 `column` 是该视图所读取的 `MergeTree` 表的主键列或分区键列。这些条件会在视图内部应用。
+
+`key_lookup` 以牺牲隔离性为代价换取性能。用户可以根据查询读取的数据量，推断出视图所隐藏的行中是否包含某个键列的特定值。如果键列的值属于机密信息，请勿使用该选项。
+
+读取视图的用户所设置的值会被忽略。此设置仅在视图定义者的设置中生效；对于 `SQL SECURITY NONE` 视图，则仅在默认配置文件中生效。
+
 ## statistics_max_set_size_for_exact_selectivity_estimation {#statistics_max_set_size_for_exact_selectivity_estimation}
 
 <SettingsInfoBlock type="UInt64" default_value="10000" />
@@ -2018,6 +2104,19 @@ SELECT idx, i FROM null_in WHERE i IN (1, NULL) SETTINGS transform_null_in = 1;
 
 查询 system.remote&#95;data&#95;paths 时，除实际表数据外，也遍历冻结数据 (shadow 目录)
 
+## truncate_removes_parts_immediately {#truncate_removes_parts_immediately}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置。对 `MergeTree` 表执行 `TRUNCATE` 时，被移除的 parts 会保留 `old_parts_lifetime` 秒，而不是立即删除"}]}]} />
+
+启用后，对非复制的 `MergeTree` 表执行 `TRUNCATE` 时，会立即从磁盘上删除被截断的 parts。否则，这些 parts 会变为非活跃状态，并像合并操作的源数据片段一样，在 `old_parts_lifetime` 秒后才被删除，从而确保正在运行的查询以及持有过时 parts 列表的读取器仍能读取它们。复制表始终会立即删除这些 parts。
+
+可选值：
+
+* 0 - 被截断的 parts 在 `old_parts_lifetime` 秒后删除。
+* 1 - 被截断的 parts 立即删除。
+
 ## union_default_mode {#union_default_mode}
 
 设置用于合并 `SELECT` 查询结果的模式。只有在使用 [UNION](/zh/reference/statements/select/union) 且未显式指定 `UNION ALL` 或 `UNION DISTINCT` 时，此设置才会生效。
@@ -2078,6 +2177,21 @@ SELECT idx, i FROM null_in WHERE i IN (1, NULL) SETTINGS transform_null_in = 1;
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "新增查询设置：查询在其所属工作负载内的基础调度权重，供 `fair` 工作负载调度器使用。"}]}]} />
 
 查询在其所属工作负载内的基础调度权重，供 `fair` 工作负载调度器使用 (参见 `scheduler` 工作负载设置) 。当多个查询在同一工作负载内争用时间共享资源 (CPU、IO) 时，权重越高的查询按比例分得的份额越大。默认的 `fifo` 调度器会忽略此设置。非正值 (`<= 0`) 对公平分配没有意义，将按默认值 `1.0` 处理。
+
+## window_sliding_aggregation_min_frame_rows {#window_sliding_aggregation_min_frame_rows}
+
+<SettingsInfoBlock type="UInt64" default_value="1000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000"},{"label": "新增设置。基于长滑动窗口帧的聚合函数将通过已合并的部分聚合状态进行计算。"}]}]} />
+
+对于起始位置会移动的窗口帧上的聚合函数 (例如 `sum(x) OVER (ORDER BY t ROWS BETWEEN 10000 PRECEDING AND CURRENT ROW)`) ，当窗口帧的行数达到此最小值时，将通过已合并的部分聚合状态进行计算，而不是针对每一行重新累加窗口帧中的所有行。这样，每行的计算开销不会随窗口帧的增大而增长。
+
+该设置适用于状态较小且大小固定的聚合函数，例如作用于数值的 `sum`、`avg`、`min`、`max` 或 `stddevPop`。其他函数、从 `UNBOUNDED PRECEDING` 开始的窗口帧以及较短的窗口帧仍按原有方式计算。作用于浮点值的函数，其结果可能在最后几个数字位上有所不同，这与单线程和多线程执行 `GROUP BY` 时的差异类似。
+
+可选值：
+
+* 0 — 禁用。
+* 正整数 — 通过部分聚合状态进行计算的最小窗口帧行数。
 
 ## workload {#workload}
 
