@@ -64,6 +64,9 @@ struct CountSubstringsImpl
         /// Current index in the column of strings.
         size_t i = 0;
 
+        /// Row whose start position has already been applied (`input_rows_count` means none yet). `Impl::advancePos`
+        /// is O(n) for UTF-8 policies, so the start is resolved once per row, when the first match lands in it,
+        /// instead of on every match, which would make the loop quadratic in the row size.
         size_t row_with_start_applied = input_rows_count;
 
         typename Impl::SearcherInBigHaystack searcher = Impl::createSearcherInBigHaystack(needle.data(), needle.size(), end - pos);
