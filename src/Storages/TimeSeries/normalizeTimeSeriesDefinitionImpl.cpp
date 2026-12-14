@@ -106,13 +106,17 @@ namespace
     template <typename Rewrite>
     void rewriteExpressionSettings(SettingsChanges & changes, Rewrite && rewrite)
     {
-        for (const auto setting_name : expression_setting_names)
+        /// A setting can be repeated, and `TimeSeriesSettings::loadFromQuery` applies every occurrence, so the last one
+        /// wins. Every occurrence is rewritten, not only the first one that `SettingsChanges::tryGet` would find.
+        for (auto & change : changes)
         {
-            const Field * expression_field = changes.tryGet(setting_name);
-            if (!expression_field || (expression_field->getType() != Field::Types::String))
+            if (std::ranges::find(expression_setting_names, change.name) == expression_setting_names.end())
                 continue;
 
-            const auto & expression = expression_field->safeGet<String>();
+            if (change.value.getType() != Field::Types::String)
+                continue;
+
+            const auto & expression = change.value.safeGet<String>();
             Tokens tokens(expression.data(), expression.data() + expression.size());
             IParser::Pos pos(tokens, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
             Expected expected;
@@ -121,7 +125,7 @@ namespace
                 continue;
 
             if (rewrite(expression_ast))
-                changes.setSetting(setting_name, Field(expression_ast->formatWithSecretsOneLine()));
+                change.value = Field(expression_ast->formatWithSecretsOneLine());
         }
     }
 }
@@ -226,20 +230,24 @@ namespace
         if (!create_query.storage || !create_query.storage->settings)
             return;
 
-        const Field * id_type_field = create_query.storage->settings->changes.tryGet("id_type");
-        if (!id_type_field || (id_type_field->getType() != Field::Types::String))
-            return;
+        /// The setting can be repeated and the last occurrence wins (see `rewriteExpressionSettings`), so every
+        /// occurrence is rewritten.
+        for (auto & change : create_query.storage->settings->changes)
+        {
+            if (change.name != "id_type" || (change.value.getType() != Field::Types::String))
+                continue;
 
-        const auto & id_type_name = id_type_field->safeGet<String>();
-        Tokens tokens(id_type_name.data(), id_type_name.data() + id_type_name.size());
-        IParser::Pos pos(tokens, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
-        Expected expected;
-        ASTPtr type_ast;
-        if (!ParserDataType{}.parse(pos, type_ast, expected) || !type_ast || (pos->type != TokenType::EndOfStream))
-            return;
+            const auto & id_type_name = change.value.safeGet<String>();
+            Tokens tokens(id_type_name.data(), id_type_name.data() + id_type_name.size());
+            IParser::Pos pos(tokens, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+            Expected expected;
+            ASTPtr type_ast;
+            if (!ParserDataType{}.parse(pos, type_ast, expected) || !type_ast || (pos->type != TokenType::EndOfStream))
+                continue;
 
-        if (rewrite(*type_ast))
-            create_query.storage->settings->changes.setSetting("id_type", Field(type_ast->formatWithSecretsOneLine()));
+            if (rewrite(*type_ast))
+                change.value = Field(type_ast->formatWithSecretsOneLine());
+        }
     }
 
     /// Conflict-checking setter for `DataTypePtr`.

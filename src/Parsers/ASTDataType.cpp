@@ -279,6 +279,9 @@ VectorWithMemoryTracking<ASTPtr *> getTableFunctionStructureArguments(ASTFunctio
     {
         /// Named arguments override a positional structure slot. This also covers the object-storage table-function
         /// family, whose positional signatures differ according to credentials, but all share `structure = ...`.
+        /// The argument can be repeated, and the last one wins (as in `tryGetNamedCollectionWithOverrides`), so all
+        /// of them are returned.
+        VectorWithMemoryTracking<ASTPtr *> named_structure_arguments;
         for (auto & argument : arguments)
         {
             auto * equals = argument->as<ASTFunction>();
@@ -288,8 +291,10 @@ VectorWithMemoryTracking<ASTPtr *> getTableFunctionStructureArguments(ASTFunctio
 
             const auto * name = equals->arguments->children[0]->as<ASTIdentifier>();
             if (name && equalsCaseInsensitiveString(name->name(), "structure"))
-                return {&equals->arguments->children[1]};
+                named_structure_arguments.push_back(&equals->arguments->children[1]);
         }
+        if (!named_structure_arguments.empty())
+            return named_structure_arguments;
     }
 
     const auto all_columns_list_arguments = [&arguments](size_t begin)
