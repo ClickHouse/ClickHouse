@@ -8,3 +8,6 @@ if (USE_MONGODB)
     clickhouse_add_executable (mongodb_reply_fuzzer mongodb_reply_fuzzer.cpp)
     target_link_libraries (mongodb_reply_fuzzer PRIVATE dbms)
 endif()
+
+clickhouse_add_executable (native_hello_fuzzer native_hello_fuzzer.cpp)
+target_link_libraries (native_hello_fuzzer PRIVATE dbms)
