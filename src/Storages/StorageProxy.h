@@ -3,6 +3,7 @@
 #include <Storages/IStorage.h>
 #include <Storages/SelectQueryInfo.h>
 #include <QueryPipeline/Pipe.h>
+#include <QueryPipeline/QueryPipeline.h>
 
 
 namespace DB
@@ -33,12 +34,14 @@ public:
     bool supportsTruncate() const override { return getNested()->supportsTruncate(); }
     bool supportsSampling() const override { return getNested()->supportsSampling(); }
     bool supportsFinal() const override { return getNested()->supportsFinal(); }
+    bool supportsStreaming() const override { return getNested()->supportsStreaming(); }
     bool supportsPrewhere() const override { return getNested()->supportsPrewhere(); }
     bool canMoveConditionsToPrewhere() const override { return getNested()->canMoveConditionsToPrewhere(); }
     std::optional<NameSet> supportedPrewhereColumns() const override { return getNested()->supportedPrewhereColumns(); }
     bool supportedPrewhereColumnsIncludeSubcolumns() const override { return getNested()->supportedPrewhereColumnsIncludeSubcolumns(); }
     bool supportsReplication() const override { return getNested()->supportsReplication(); }
     bool supportsParallelInsert() const override { return getNested()->supportsParallelInsert(); }
+    bool isInsertOrderSensitive() const override { return getNested()->isInsertOrderSensitive(); }
     bool supportsDeduplication() const override { return getNested()->supportsDeduplication(); }
     bool noPushingToViewsOnInserts() const override { return getNested()->noPushingToViewsOnInserts(); }
     bool hasEvenlyDistributedRead() const override { return getNested()->hasEvenlyDistributedRead(); }
@@ -47,7 +50,10 @@ public:
     /// storage that opts out of the rewrite (e.g. Distributed) does not re-advertise true.
     bool supportsOptimizationToSubcolumns() const override { return getNested()->supportsOptimizationToSubcolumns(); }
     bool supportsOptimizationToTupleElementSubcolumns() const override { return getNested()->supportsOptimizationToTupleElementSubcolumns(); }
+    bool supportsSubcolumnOptimizationWithFinal() const override { return getNested()->supportsSubcolumnOptimizationWithFinal(); }
+    bool hasBucketedMapSerialization() const override { return getNested()->hasBucketedMapSerialization(); }
     bool supportsColumnsWithDynamicStructure() const override { return getNested()->supportsColumnsWithDynamicStructure(); }
+    bool supportsQuantizedCodec() const override { return getNested()->supportsQuantizedCodec(); }
     /// `ReadFromMerge::getSelectedTables` prunes children by name based on this flag; a lazy
     /// `StorageTableProxy` around a delegating storage (`Distributed`, `Merge`, `Buffer`, `Alias`)
     /// answering false would let a `_table`/`_database` filter incorrectly prune the child.
@@ -71,6 +77,7 @@ public:
 
     ColumnSizeByName getColumnSizes() const override { return getNested()->getColumnSizes(); }
     ColumnSizeByName getColumnSizes(const Names & columns, bool calculate_subcolumn_sizes) const override { return getNested()->getColumnSizes(columns, calculate_subcolumn_sizes); }
+    NameSet getUnreadableColumns(const ContextPtr & query_context) const override { return getNested()->getUnreadableColumns(query_context); }
 
     StorageSnapshotPtr getStorageSnapshot(const StorageMetadataPtr & base_metadata, ContextPtr query_context) const override
     {
@@ -105,6 +112,15 @@ public:
     SinkToStoragePtr write(const ASTPtr & query, const StorageMetadataPtr & metadata_snapshot, ContextPtr context, bool async_insert) override
     {
         return getNested()->write(query, metadata_snapshot, context, async_insert);
+    }
+
+    StorageWriteSessionPtr beginWrite(
+        const ASTPtr & query,
+        const StorageMetadataPtr & metadata_snapshot,
+        ContextPtr context,
+        bool async_insert) override
+    {
+        return getNested()->beginWrite(query, metadata_snapshot, context, async_insert);
     }
 
     void checkInsertIsAllowed(ContextPtr context) const override { getNested()->checkInsertIsAllowed(context); }
@@ -178,6 +194,18 @@ public:
     void startup() override { getNested()->startup(); }
     void shutdown(bool is_drop) override { getNested()->shutdown(is_drop); }
     void flushAndPrepareForShutdown() override { getNested()->flushAndPrepareForShutdown(); }
+    /// Only an existing nested storage can write in the background, so these must not create it.
+    bool hasBackgroundWrites() const override
+    {
+        auto nested = tryGetNested();
+        return nested && nested->hasBackgroundWrites();
+    }
+
+    void stopBackgroundWrites() override
+    {
+        if (auto nested = tryGetNested())
+            nested->stopBackgroundWrites();
+    }
 
     ActionLock getActionLock(StorageActionBlockType action_type) override { return getNested()->getActionLock(action_type); }
 
@@ -200,6 +228,11 @@ public:
     StoragePolicyPtr getStoragePolicy() const override { return getNested()->getStoragePolicy(); }
     std::optional<UInt64> totalRows(ContextPtr query_context) const override { return getNested()->totalRows(query_context); }
     std::optional<UInt64> totalBytes(ContextPtr query_context) const override { return getNested()->totalBytes(query_context); }
+    std::optional<MinMaxCountStatistics>
+    getMinMaxCountStatistics(const MinMaxCountColumns & columns, const StorageSnapshotPtr &, ContextPtr query_context) const override
+    {
+        return getNested()->getMinMaxCountStatistics(columns, nullptr, query_context);
+    }
     std::optional<UInt64> lifetimeRows() const override { return getNested()->lifetimeRows(); }
     std::optional<UInt64> lifetimeBytes() const override { return getNested()->lifetimeBytes(); }
 

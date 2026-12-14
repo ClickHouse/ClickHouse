@@ -13,8 +13,7 @@ class ResultBase;
 
 
 /** Result row.
-  * Unlike mysql++,
-  *  this is a wrapper over MYSQL_ROW (char**), references ResultBase, does not own any data itself.
+  * It references ResultBase and does not own any data itself.
   * This means that if the result object or connection is destroyed,
   *  or the next query is executed, then Row becomes invalid.
   * When using UseQueryResult, only one result row is stored in memory,
@@ -22,28 +21,19 @@ class ResultBase;
   */
 class Row
 {
-private:
-    /** @brief Pointer to bool data member, for use by safe bool conversion operator.
-      * @see http://www.artima.com/cppsource/safebool.html
-      * Taken from mysql++.
-      */
-    typedef MYSQL_ROW Row::*private_bool_type; /// NOLINT
-
 public:
     /** For delayed initialization capability. */
-    Row() /// NOLINT
-    {
-    }
+    Row() = default;
 
-    /** To create a Row, use the corresponding methods of UseQueryResult. */
-    Row(MYSQL_ROW row_, ResultBase * res_, MYSQL_LENGTHS lengths_)
+    /** To create a Row, use the corresponding methods of UseQueryResult.
+      * `row_` are the pointers to the values (null for NULL) and `lengths_` are their lengths.
+      */
+    Row(const char * const * row_, ResultBase * res_, const size_t * lengths_)
         : row(row_), res(res_), lengths(lengths_)
     {
     }
 
-    /** Get value by index.
-      * Here int is used instead of unsigned to avoid ambiguity with the same method that takes const char *.
-      */
+    /** Get value by index. */
     Value operator[] (size_t n) const
     {
         if (unlikely(n >= res->getNumFields()))
@@ -52,39 +42,36 @@ public:
     }
 
     /** Get value by column name. Less efficient. */
-    Value operator[] (const char * name) const;
-
-    Value operator[] (const std::string & name) const
+    Value operator[] (const char * name) const
     {
-        return operator[](name.c_str());
+        return operator[](std::string(name));
     }
 
+    Value operator[] (const std::string & name) const;
+
     /** Get value by index. */
-    Value at(size_t n) const
+    [[nodiscard]] Value at(size_t n) const
     {
         return operator[](n);
     }
 
     /** Number of columns. */
-    size_t size() const { return res->getNumFields(); }
+    [[nodiscard]] size_t size() const { return res->getNumFields(); }
 
     /** Is it empty? Such an object is used to indicate the end of the result
       * when using UseQueryResult. Or it means that the object is not initialized.
       * You can use bool conversion instead.
       */
-    bool empty() const { return row == nullptr; }
+    [[nodiscard]] bool empty() const { return row == nullptr; }
 
-    /** Conversion to bool.
-      * (More precisely - to a type that converts to bool, and with which you can do almost nothing else.)
-      */
-    operator private_bool_type() const { return row == nullptr ? nullptr : &Row::row; } /// NOLINT
+    explicit operator bool() const { return row != nullptr; }
 
-    enum enum_field_types getFieldType(size_t i);
+    [[nodiscard]] FieldType getFieldType(size_t i) const;
 
 private:
-    MYSQL_ROW row{};
-    ResultBase * res{};
-    MYSQL_LENGTHS lengths{};
+    const char * const * row = nullptr;
+    ResultBase * res = nullptr;
+    const size_t * lengths = nullptr;
 };
 
 }

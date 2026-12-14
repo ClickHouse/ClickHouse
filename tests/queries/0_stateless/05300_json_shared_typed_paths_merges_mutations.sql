@@ -1,10 +1,15 @@
--- Tags: long
+-- Tags: long, no-msan
 -- long: many statements; over the time limit of the flaky check under the thread fuzzer.
+-- no-msan: a median of 299 s under MSan against 7 s in a debug build, and it hits the 600 s per-test timeout;
+-- the test still runs under ASan, UBSan and TSan.
 
 -- The writers through merges and mutations: horizontal and vertical merges in small blocks, mutations that rewrite the
 -- column and mutations that hardlink it, lightweight deletes and updates, indexes and columns materialized from a SHARED
 -- path, rename and drop, FINAL, mixed part types, a materialized view and a projection holding the column. Compared
 -- with a Memory table of the type without SHARED; each line prints an equality flag.
+
+-- Disable force_primary_key_reverse_order: the test reads rows in the physical order of the sorting key
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS mem; CREATE TABLE mem (x UInt64, y UInt64, json JSON(a UInt64, b String, c Array(UInt8))) ENGINE = Memory; INSERT INTO mem SELECT number, number, concat('{"a":', toString(number * 10), ',"b":"', repeat('x', number % 7), '","c":', toString(range(number % 4)), if(number % 2 = 0, concat(',"d":', toString(number)), ''), '}') FROM numbers(40);
 SELECT '-- w: merges, mutations rewriting and hardlinking the column, indexes and columns from a SHARED path, deletes, rename, drop';

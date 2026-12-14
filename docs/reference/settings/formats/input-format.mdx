@@ -293,6 +293,34 @@ Possible values:
 - 0 — Disabled.
 - 1 — Enabled.
 
+## input_format_excel_header {#input_format_excel_header}
+
+<SettingsInfoBlock type="UInt64Auto" default_value="auto" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "auto"},{"label": "New setting for the `XLSX` and `XLS` input formats: whether the first row is a header."}]}]}/>
+
+Whether the first row of the range in `XLSX` and `XLS` input is a header with the column names. Possible values: `1`, `0`, or `auto` - the first row is a header if all its non-empty cells are strings.
+
+## input_format_excel_range {#input_format_excel_range}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "New setting for the `XLSX` and `XLS` input formats: the range of cells to read."}]}]}/>
+
+The range of cells to read from `XLSX` and `XLS` input, like `B2:D10`. The range can be open-ended: `B2:D` (from row 2 to the end of the data), `A:C` (whole columns), `3:10` (whole rows), or just the top-left cell like `B2`. If empty, the used range of the sheet is read. A range with the last column has all its columns, even if the last ones are empty.
+
+## input_format_excel_sheet {#input_format_excel_sheet}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "New setting for the `XLSX` and `XLS` input formats: the sheet to read."}]}]}/>
+
+The sheet to read from `XLSX` and `XLS` input: its name, or its 1-based index if no sheet has such a name. If empty, the first visible worksheet is read.
+
+## input_format_excel_skip_empty_rows {#input_format_excel_skip_empty_rows}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "New setting for the `XLSX` and `XLS` input formats: skip empty rows."}]}]}/>
+
+Skip empty rows inside the data in `XLSX` and `XLS` input. If disabled, empty rows are read as rows with all values empty (`NULL` or default values). Empty rows before and after the data are skipped, unless the range is set by `input_format_excel_range`: then the empty rows from its first row and up to its last row are read too.
+
 ## input_format_force_null_for_omitted_fields {#input_format_force_null_for_omitted_fields}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -757,7 +785,7 @@ Name of the table in MySQL dump from which to read data
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "23.3"},{"label": "1"},{"label": "Allow types conversion in Native input forma"}]}]}/>
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "23.3"},{"label": "1"},{"label": "Allow types conversion in Native input format"}]}]}/>
 
 Allow data types conversion in Native input format
 
@@ -852,7 +880,7 @@ Possible values:
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.5"},{"label": "1"},{"label": "A new setting to use geo columns in parquet file"}]}]}/>
 
-When reading Parquet files, decode geometry columns as ClickHouse geo types (`Point`, `MultiPoint`, `LineString`, `Polygon`, `MultiLineString`, `MultiPolygon` or `Geometry`). Applies to columns described by the GeoParquet `geo` metadata and to columns annotated with the Parquet `GEOMETRY` or `GEOGRAPHY` logical type. If disabled, such columns are read as `String` with the raw WKB (or WKT) bytes, unless a geo type is requested explicitly.
+When reading Parquet files, decode geometry columns as ClickHouse geo types (`Point`, `MultiPoint`, `LineString`, `Polygon`, `MultiLineString`, `MultiPolygon` or `Geometry`). Applies to columns described by the GeoParquet `geo` metadata and to columns annotated with the Parquet `GEOMETRY` or `GEOGRAPHY` logical type. If disabled, such columns are read as `String` with the raw WKB (or WKT) bytes, unless a geo type is requested explicitly. Columns with a native (GeoArrow) encoding of GeoParquet 1.1 are then read as the underlying nested `Array` and `Tuple` types.
 
 ## input_format_parquet_allow_missing_columns {#input_format_parquet_allow_missing_columns}
 
@@ -890,7 +918,9 @@ Read a Parquet group that has no `VARIANT` logical type, but has the layout of a
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1048576"},{"label": "New setting enabling Parquet row-group pruning based on dictionary page contents (reader v3). The value is the maximum dictionary page size in bytes for which the optimization applies; 0 (the previous behavior) disables it."}]}]}/>
 
-When reading Parquet files (with reader v3), skip whole row groups based on the WHERE/PREWHERE expressions and the dictionary page contents, when all data pages of a column chunk are dictionary-encoded. The value is the maximum dictionary page size (in bytes) for which this optimization is applied; set to 0 to disable. This takes precedence over the bloom filter when both are available.
+When reading Parquet files (with reader v3), skip whole row groups based on the WHERE/PREWHERE expressions and the dictionary page contents, when all data pages of a column chunk are dictionary-encoded. The value is the maximum dictionary page size (in bytes) for which this optimization is applied; set to 0 to disable.
+
+Since version 26.10, when bloom filters are also used (see `input_format_parquet_bloom_filter_push_down`), they are checked first. The dictionary filter then runs only on the row groups that the bloom filters did not rule out.
 
 ## input_format_parquet_enable_json_parsing {#input_format_parquet_enable_json_parsing}
 
@@ -908,6 +938,22 @@ When reading Parquet files, parse JSON columns as ClickHouse JSON Column.
 
 Enable row group prefetching during parquet parsing. Currently, only single-threaded parsing can prefetch.
 
+## input_format_parquet_filesystem_cache_min_bytes_for_seek {#input_format_parquet_filesystem_cache_min_bytes_for_seek}
+
+<SettingsInfoBlock type="UInt64" default_value="8192" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8192"},{"label": "New setting: the seek threshold of a Parquet file whose ranges are all in the filesystem cache; the value of `remote_read_min_bytes_for_seek` (4 MiB by default) reads such files as before."}]}]}/>
+
+Min bytes required to do seek, instead of read with ignore, in Parquet input format (reader v3) for a file in object storage when everything the reader would read with this threshold is already in the filesystem cache. Every read from the cache has a fixed cost, so a shorter gap between the needed ranges is read from the cache instead of skipped. A value not lower than `remote_read_min_bytes_for_seek` skips gaps in such files as if they were not cached. Column chunks are split into pages by `input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read`.
+
+## input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read {#input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read}
+
+<SettingsInfoBlock type="UInt64" default_value="4194304" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "4194304"},{"label": "New setting: the length from which a column chunk of a Parquet file whose ranges are all in the filesystem cache is read page by page; the default, the same as the default of `remote_read_min_bytes_for_seek`, splits such files as before."}]}]}/>
+
+Min length of a column chunk (or a bloom filter) that Parquet input format (reader v3) reads page by page (block by block) instead of in one piece, for a file in object storage whose ranges to read are all in the filesystem cache (see `input_format_parquet_filesystem_cache_min_bytes_for_seek`). Every read from the cache has a fixed cost, so a shorter chunk is read with one read instead of one read per row subgroup. A value not lower than `remote_read_min_bytes_for_seek` splits such files as if they were not cached.
+
 ## input_format_parquet_filter_push_down {#input_format_parquet_filter_push_down}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -920,7 +966,7 @@ When reading Parquet files, skip whole row groups based on the WHERE/PREWHERE ex
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "New setting for the Parquet footer initial read size; 0 reads 64 KiB of a local file and sizes the read adaptively for other sources."}]}]}/>
 
-Size (in bytes) of the initial tail read that fetches the Parquet footer (`FileMetaData`) when opening a file with reader v3. `0` (default) reads a 64 KiB tail when the file is read directly from the local filesystem, and for other sources (object storage, URL, HDFS) sizes the read adaptively - 1% of the file size, clamped to `[128 KiB, 2 MiB]` - so it usually covers the whole footer in a single read even for wide files with hundreds of columns. Set a non-zero value to force a fixed initial read size instead of the adaptive one; this is useful for very high-latency object storage where reading a larger tail up front avoids a second round trip. The value is clamped to the file size.
+Size (in bytes) of the initial tail read that fetches the Parquet footer (`FileMetaData`) when opening a file with reader v3. `0` (default) reads a 64 KiB tail when the file is read directly from the local filesystem or when the adaptive tail is already in the filesystem cache, and otherwise (object storage, URL, HDFS) sizes the read adaptively - 1% of the file size, clamped to `[128 KiB, 2 MiB]` - so it usually covers the whole footer in a single read even for wide files with hundreds of columns. Set a non-zero value to force a fixed initial read size instead of the adaptive one; this is useful for very high-latency object storage where reading a larger tail up front avoids a second round trip. The value is clamped to the file size.
 
 ## input_format_parquet_local_file_min_bytes_for_seek {#input_format_parquet_local_file_min_bytes_for_seek}
 
@@ -990,6 +1036,14 @@ Avoid reordering rows when reading from Parquet files. Not recommended as row or
 
 Skip columns with unsupported types while schema inference for format Parquet
 
+## input_format_parquet_skip_prewhere_for_matching_row_groups {#input_format_parquet_skip_prewhere_for_matching_row_groups}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "New setting."}]}]}/>
+
+When reading Parquet files, do not evaluate PREWHERE in the row groups where the min/max statistics in the Parquet metadata show that all rows pass it, and do not read the columns that only PREWHERE uses there. Not used when a row policy applies to the query. Requires `input_format_parquet_filter_push_down`.
+
 ## input_format_parquet_spatial_filter_push_down {#input_format_parquet_spatial_filter_push_down}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -1013,6 +1067,22 @@ Minor tweak to how pages are read from parquet file when no page filtering is us
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.11"},{"label": "1"},{"label": "New setting."}]}]}/>
 
 Verify page checksums when reading parquet files.
+
+## input_format_pcap_max_block_size {#input_format_pcap_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "New setting: the maximum number of packets in one block produced by the `PCAP` input format."}]}]}/>
+
+The maximum number of packets (rows) in one block produced by the `PCAP` input format.
+
+## input_format_pcap_prefer_block_bytes {#input_format_pcap_prefer_block_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="16744704" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16744704"},{"label": "New setting: the `PCAP` input format stops filling a block once the packet bytes it stores (`raw` and the copied `payload`) reach this amount."}]}]}/>
+
+The `PCAP` input format stops filling a block once the packet bytes it stores reach this amount, even if the block has fewer than `input_format_pcap_max_block_size` rows. The count includes the captured bytes of every packet when the `raw` column is read and the payload bytes copied into the `payload` column when it is read, so it bounds the string data of one block for captures with large packets. Reads of other columns only are not limited by bytes. 0 means no byte limit.
 
 ## input_format_protobuf_flatten_google_wrappers {#input_format_protobuf_flatten_google_wrappers}
 
@@ -1062,6 +1132,23 @@ escaped/whole-text formats are unaffected: there a large unquoted `DateTime64` n
 ## input_format_record_errors_file_path {#input_format_record_errors_file_path}
 
 Path of the file used to record errors while reading text formats (CSV, TSV).
+
+## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "New setting to skip the repeated occurrences of a field in a row of input data instead of throwing an exception."}]}]}/>
+
+Enables or disables skipping the repeated occurrences of a field within one row of input data.
+
+When enabled, a field that appears more than once in a row keeps its first value and its other occurrences are skipped, instead of throwing the `Duplicate field found` exception. Schema inference then infers the type of such a field from its first value.
+
+Supported formats:
+
+- `JSONEachRow` and the formats that read JSON objects the same way (`JSONStringsEachRow`, `JSONObjectEachRow`, the rows of `JSON`), including the nested fields read with `input_format_import_nested_json`
+- `BSONEachRow`
+- `TSKV`
+- `Form`
 
 ## input_format_skip_unknown_fields {#input_format_skip_unknown_fields}
 
@@ -1215,6 +1302,30 @@ For Values format: if the field could not be parsed by streaming parser, run SQL
 <SettingsInfoBlock type="Bool" default_value="1" />
 
 For Values format: if the field could not be parsed by streaming parser, run SQL parser and try to interpret it as SQL expression.
+
+## input_format_vortex_filter_push_down {#input_format_vortex_filter_push_down}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "New setting to push translatable parts of WHERE conditions on top-level integer, floating-point, string\/binary, `Bool`, `Date`, `Date32` and `DateTime64` columns down into the Vortex format scan, which may reduce the rows decoded; a condition that is only partly translatable is widened to one that keeps at least every matching row, and ClickHouse reapplies the full filter after the scan."}]}]}/>
+
+When reading Vortex files, push translatable parts of WHERE conditions on top-level integer, floating-point, string/binary, `Bool`, `Date`, `Date32` and `DateTime64` columns down into the scan, so that a selective query reads and decodes less data. Only the translated part of the condition is enforced inside the scan: a condition that is only partly translatable is widened to one that keeps at least every matching row, so rows that do not match can still be read and decoded. ClickHouse reapplies the full filter after the scan.
+
+## input_format_vortex_max_block_size {#input_format_vortex_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "New setting for the maximum number of rows in a block that the Vortex reader returns."}]}]}/>
+
+The maximum number of rows in a block that the Vortex reader returns. The reader converts each split of the file into blocks of at most this many rows. If a column that the query reads has the type `IPv6`, `Int128`, `UInt128`, `Int256` or `UInt256`, also inside another type, each split is one block, because the reader decides from all values of a block if strings are the raw bytes of these types or text.
+
+## input_format_vortex_preserve_order {#input_format_vortex_preserve_order}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "New setting to return the rows of a Vortex file in file order; by default the file is decoded in parallel and the row order is not guaranteed."}]}]}/>
+
+Return the rows of a Vortex file in file order. By default the row splits of a file are decoded in parallel (see `max_parsing_threads`) and returned as soon as they are ready, so the row order is not guaranteed; with this setting a slow split holds back the ones after it. Not recommended as row ordering is generally not guaranteed, and other parts of the query pipeline may break it.
 
 ## input_format_with_names_use_header {#input_format_with_names_use_header}
 

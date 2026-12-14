@@ -10,6 +10,7 @@
 
 #include <Common/likePatternToRegexp.h>
 #include <Common/isValidUTF8.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Core/Field.h>
 
@@ -18,6 +19,7 @@
 
 #include <Functions/FunctionFactory.h>
 #include <Functions/checkHyperscanRegexp.h>
+#include <Functions/indexHint.h>
 #include <Functions/logical.h>
 
 #include <Interpreters/Context.h>
@@ -68,7 +70,7 @@ bool isExpressionNonDeterministic(const QueryTreeNodePtr & node)
     /// Only check ORDINARY functions for determinism, WINDOW/AGGREGATE functions need
     /// to have their children checked instead, so we fall through to the recursive check.
     if (auto * function = node->as<FunctionNode>())
-        if (function->isOrdinaryFunction())
+        if (function->isOrdinaryCall())
             if (auto func = function->getFunctionOrThrow(); !func->isDeterministicInScopeOfQuery())
                 return true;
 
@@ -97,7 +99,7 @@ struct PatternInfo
 {
     std::vector<PatternData> patterns;
 
-    bool canUseMultiSearchAny() const
+    [[nodiscard]] bool canUseMultiSearchAny() const
     {
         if (patterns.empty())
             return false;
@@ -130,7 +132,7 @@ struct PatternInfo
             && patterns.size() <= std::numeric_limits<UInt8>::max();
     }
 
-    bool needsCaseInsensitive() const
+    [[nodiscard]] bool needsCaseInsensitive() const
     {
         for (const auto & p : patterns)
             if (p.is_case_insensitive)
@@ -138,7 +140,7 @@ struct PatternInfo
         return false;
     }
 
-    Array getSubstrings() const
+    [[nodiscard]] Array getSubstrings() const
     {
         Array result;
         for (const auto & p : patterns)
@@ -146,7 +148,7 @@ struct PatternInfo
         return result;
     }
 
-    Array getRegexps() const
+    [[nodiscard]] Array getRegexps() const
     {
         Array result;
         for (const auto & p : patterns)
@@ -156,7 +158,7 @@ struct PatternInfo
 
     /// Returns true if all per-pattern lengths and the total length fit within the hyperscan
     /// regexp size limits. A limit value of 0 means "unlimited".
-    bool fitsHyperscanLimits(size_t max_length, size_t max_total_length) const
+    [[nodiscard]] bool fitsHyperscanLimits(size_t max_length, size_t max_total_length) const
     {
         if (max_length == 0 && max_total_length == 0)
             return true;
@@ -175,7 +177,7 @@ struct PatternInfo
     /// guard (`SlowWithHyperscanChecker`). Used to pre-check `reject_expensive_hyperscan_regexps`
     /// so the rewrite cannot turn a previously-working query into a `HYPERSCAN_CANNOT_SCAN_TEXT`
     /// failure: if any pattern is "slow", we fall back to plain `match` instead of `multiMatchAny`.
-    bool hasExpensiveRegexp() const
+    [[nodiscard]] bool hasExpensiveRegexp() const
     {
         SlowWithHyperscanChecker checker;
         for (const auto & p : patterns)
@@ -191,7 +193,7 @@ struct PatternInfo
     /// when any pattern is not valid UTF-8 we must not emit `multiMatchAny`; the combined-`match`
     /// fallback (also RE2) preserves behavior. Only the regexp path is affected: pure-substring
     /// patterns go to the byte-oriented `multiSearchAny*` path, which has no such restriction.
-    bool allRegexpsValidUTF8() const
+    [[nodiscard]] bool allRegexpsValidUTF8() const
     {
         for (const auto & p : patterns)
             if (!UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(p.regexp.data()), p.regexp.size()))
@@ -211,7 +213,7 @@ struct PatternInfo
     /// restricted grammar (literals, `.`, `.*`, escaped metacharacters, optional `(?i)`) that
     /// Vectorscan always accepts, so they stay eligible for `multiMatchAny` (subject only to the
     /// `allRegexpsValidUTF8` byte check).
-    bool hasRawRegexp() const
+    [[nodiscard]] bool hasRawRegexp() const
     {
         for (const auto & p : patterns)
             if (p.is_raw_regexp)
@@ -226,7 +228,7 @@ struct PatternInfo
     /// the full length, so the truncated `multiMatchAny` pattern matches a *broader* set than the original.
     /// When any pattern has an embedded NUL we therefore keep the originals. The byte-oriented
     /// `multiSearchAny*` substring path is length-aware and preserving, so it needs no such guard.
-    bool allRegexpsHaveNoEmbeddedNul() const
+    [[nodiscard]] bool allRegexpsHaveNoEmbeddedNul() const
     {
         for (const auto & p : patterns)
             if (p.regexp.contains('\0'))
@@ -238,7 +240,7 @@ struct PatternInfo
     /// end in an unescaped `%`, and `multiMatchAny` runs it through Vectorscan, whose `$` also matches before
     /// a final newline (PCRE), while the original `like`/`ilike` uses RE2, where `$` is the absolute end. So
     /// rewriting such a chain matches a broader set: `LIKE 'a'` would also match `'a\n'`.
-    bool allRegexpsHaveNoEndAnchor() const
+    [[nodiscard]] bool allRegexpsHaveNoEndAnchor() const
     {
         for (const auto & p : patterns)
             if (p.may_have_end_anchor)
@@ -251,6 +253,7 @@ class ConvertOrLikeChainVisitor : public InDepthQueryTreeVisitorWithContext<Conv
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<ConvertOrLikeChainVisitor>;
+    static constexpr bool collects_group_by_key_readers = true;
     using Base::Base;
 
     explicit ConvertOrLikeChainVisitor(FunctionOverloadResolverPtr or_function_resolver_,
@@ -277,23 +280,21 @@ public:
         return true;
     }
 
-    void enterImpl(QueryTreeNodePtr & node)
+    void leaveImpl(QueryTreeNodePtr & node)
     {
         auto * function_node = node->as<FunctionNode>();
         if (!function_node || function_node->getFunctionName() != "or")
             return;
 
-        /// Prevent infinite recursion - don't process the same OR node twice
-        /// (this can happen when we wrap the transformed OR in an AND node)
+        if (readsGroupByKey(node))
+            return;
+
+        /// A node shared by several references is reached once per reference.
         if (processed_nodes.contains(function_node))
             return;
         processed_nodes.insert(function_node);
 
-        /// Each "slot" in the OR's argument list. A slot is either a single non-LIKE branch we kept
-        /// as-is, or a placeholder for a group of LIKE/ILIKE/match patterns sharing the same LHS
-        /// expression. We resolve the placeholder to either a single optimized match function or
-        /// (when the rewrite is unsafe) the original branches kept verbatim, then flatten back into
-        /// the OR's argument list.
+        /// One slot per argument of the OR, in order; a rewritten group's function takes its first branch's slot.
         std::vector<QueryTreeNodes> slots;
 
         struct PerKeyData
@@ -301,11 +302,12 @@ public:
             QueryTreeNodePtr key;
             PatternInfo info;
             QueryTreeNodes originals;  /// Original LIKE/ILIKE/match argument nodes for this key
-            size_t slot_index = 0;     /// Index into `slots` reserved for this key
+            VectorWithMemoryTracking<size_t> slot_indices;  /// Slots of `originals`, in order
             bool keep_originals = false;  /// Force keeping originals (e.g. a pattern failed to convert)
         };
         std::vector<PerKeyData> per_key_data;
         QueryTreeNodePtrWithHashMap<size_t> key_to_index;
+        size_t num_pattern_branches = 0;
 
         for (auto & argument : function_node->getArguments())
         {
@@ -405,8 +407,6 @@ public:
                 key_to_index.emplace(like_first_argument, idx);
                 per_key_data.emplace_back();
                 per_key_data.back().key = like_first_argument;
-                per_key_data.back().slot_index = slots.size();
-                slots.emplace_back();  /// reserved placeholder slot
             }
             else
             {
@@ -414,6 +414,9 @@ public:
             }
 
             per_key_data[idx].originals.push_back(argument);
+            per_key_data[idx].slot_indices.push_back(slots.size());
+            slots.push_back({argument});
+            ++num_pattern_branches;
             per_key_data[idx].info.patterns.push_back(std::move(data));
             if (conversion_failed)
                 per_key_data[idx].keep_originals = true;
@@ -449,7 +452,7 @@ public:
         /// LIKE/ILIKE/match (no `URL = 'foo'`-style branches that the index might match independently
         /// of the LIKE chain), and include originals for *all* per-key groups — both rewritten and
         /// the ones we keep as-is (below the threshold or ineligible for a fast path).
-        const bool is_pure_like_chain = per_key_data.size() == slots.size();
+        const bool is_pure_like_chain = num_pattern_branches == slots.size();
 
         bool any_rewrite = false;
         QueryTreeNodes index_hint_originals;
@@ -457,7 +460,6 @@ public:
         for (auto & key_data : per_key_data)
         {
             auto & info = key_data.info;
-            QueryTreeNodes & slot = slots[key_data.slot_index];
 
             std::shared_ptr<FunctionNode> match_function;
 
@@ -542,11 +544,12 @@ public:
                 /// expensive regexp, or a pattern that failed to convert. We do not fall back to a combined
                 /// `match` alternation (it regresses — see the comment above), so we keep the original
                 /// `OR LIKE` branches: always executable and result-preserving.
-                slot = std::move(key_data.originals);
                 continue;
             }
 
-            slot.push_back(std::move(match_function));
+            slots[key_data.slot_indices.front()] = {std::move(match_function)};
+            for (size_t i = 1; i < key_data.slot_indices.size(); ++i)
+                slots[key_data.slot_indices[i]].clear();
             any_rewrite = true;
         }
 
@@ -569,7 +572,7 @@ public:
                 index_hint_arg = std::move(original_or);
             }
 
-            auto index_hint_resolver = FunctionFactory::instance().get("indexHint", context);
+            auto index_hint_resolver = FunctionIndexHint::createImplied();
             auto index_hint_fn = std::make_shared<FunctionNode>("indexHint");
             index_hint_fn->getArguments().getNodes().push_back(std::move(index_hint_arg));
             index_hint_fn->resolveAsFunction(index_hint_resolver);
@@ -586,26 +589,41 @@ public:
         if (flattened.size() == 1)
             flattened.push_back(std::make_shared<ConstantNode>(static_cast<UInt8>(0)));
 
-        function_node->getArguments().getNodes() = std::move(flattened);
-        function_node->resolveAsFunction(or_function_resolver);
+        rewrites.push_back({node, std::move(flattened), std::move(index_hint_node)});
+    }
 
-        if (!index_hint_node)
-            return;
+    /// `rewrites` is in post-order, so each chain is copied after the chains inside it are final.
+    void applyRewrites()
+    {
+        for (auto & rewrite : rewrites)
+        {
+            auto & function_node = rewrite.node->as<FunctionNode &>();
+            function_node.getArguments().getNodes() = std::move(rewrite.arguments);
+            function_node.resolveAsFunction(or_function_resolver);
+        }
 
-        /// Clone the optimized OR node
-        auto optimized_or_clone = node->clone();
-
-        /// Mark the cloned OR as processed to prevent re-visiting
-        processed_nodes.insert(optimized_or_clone->as<FunctionNode>());
-
-        /// Rewrite the node in place to optimized_or AND indexHint(original_like_chain), as it may be shared by several references.
-        function_node->getArguments().getNodes() = {std::move(optimized_or_clone), std::move(index_hint_node)};
-        function_node->resolveAsFunction(and_function_resolver);
+        for (auto & rewrite : rewrites)
+        {
+            if (!rewrite.index_hint)
+                continue;
+            auto rewritten_or_copy = rewrite.node->clone();
+            auto & function_node = rewrite.node->as<FunctionNode &>();
+            function_node.getArguments().getNodes() = {std::move(rewritten_or_copy), std::move(rewrite.index_hint)};
+            function_node.resolveAsFunction(and_function_resolver);
+        }
     }
 private:
+    struct Rewrite
+    {
+        QueryTreeNodePtr node;
+        QueryTreeNodes arguments;
+        QueryTreeNodePtr index_hint;
+    };
+
     const FunctionOverloadResolverPtr or_function_resolver;
     const FunctionOverloadResolverPtr and_function_resolver;
     std::unordered_set<const FunctionNode *> processed_nodes;
+    std::vector<Rewrite> rewrites;
 };
 
 }
@@ -617,6 +635,7 @@ void ConvertOrLikeChainPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr 
 
     ConvertOrLikeChainVisitor visitor(std::move(or_function_resolver), std::move(and_function_resolver), std::move(context));
     visitor.visit(query_tree_node);
+    visitor.applyRewrites();
 }
 
 }
