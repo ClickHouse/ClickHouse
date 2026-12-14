@@ -16,6 +16,7 @@
 
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/ReadHelpers.h>
+#include <IO/WriteHelpers.h>
 
 #include <Core/Settings.h>
 #include <Core/UUID.h>
@@ -23,6 +24,7 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/ParserCreateQuery.h>
 
@@ -85,6 +87,9 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_GET_CREATE_TABLE_QUERY;
+    extern const int BACKUP_UUID_MISMATCH;
+    extern const int ACCESS_DENIED;
+    extern const int UNKNOWN_SETTING;
 }
 
 namespace
@@ -97,6 +102,64 @@ public:
         : Poco::Util::LayeredConfiguration()
     {}
 };
+
+constexpr std::string_view backup_uuids_setting = "backup_uuids";
+
+[[nodiscard]] String formatBackupChain(const VectorWithMemoryTracking<UUID> & chain)
+{
+    String result;
+    for (const auto & uuid : chain)
+    {
+        if (!result.empty())
+            result += ',';
+        result += toString(uuid);
+    }
+    return result;
+}
+
+[[nodiscard]] VectorWithMemoryTracking<UUID> parsePinnedBackupChain(const ASTStorage & storage)
+{
+    VectorWithMemoryTracking<UUID> chain;
+    if (!storage.settings)
+        return chain;
+
+    /// `SETTINGS name = DEFAULT` and `param_x = ...` are not in `changes`, and would be silently dropped.
+    const auto & settings = *storage.settings;
+    if (!settings.default_settings.empty() || !settings.query_parameters.empty() || settings.changes.size() > 1)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "A `Backup` database has only one setting, `{}`, given once with a value",
+            backup_uuids_setting);
+    if (settings.changes.empty())
+        return chain;
+
+    const auto & change = settings.changes.front();
+    if (change.name != backup_uuids_setting)
+        throw Exception(ErrorCodes::UNKNOWN_SETTING, "Unknown setting `{}` of a `Backup` database", change.name);
+    if (change.value.getType() != Field::Types::String)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `{}` must be a string", backup_uuids_setting);
+
+    VectorWithMemoryTracking<String> parts;
+    boost::split(parts, change.value.safeGet<String>(), boost::is_any_of(","));
+    for (const auto & part : parts)
+    {
+        UUID uuid;
+        if (!tryParse(uuid, part))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Setting `{}` must list the UUIDs of the backup and of its base backups, separated by commas", backup_uuids_setting);
+        chain.push_back(uuid);
+    }
+    return chain;
+}
+
+/// The locator is not named in the message: it can carry credentials.
+void checkPinnedBackupChain(const VectorWithMemoryTracking<UUID> & pinned, const VectorWithMemoryTracking<UUID> & opened)
+{
+    if (pinned != opened)
+        throw Exception(ErrorCodes::BACKUP_UUID_MISMATCH,
+            "The destination of the `Backup` database holds the backups {} (the backup first, then its base backups), "
+            "but its definition pins the backups {} (setting `{}`). To read the backups the destination holds now, "
+            "create the database without this setting",
+            formatBackupChain(opened), formatBackupChain(pinned), backup_uuids_setting);
+}
 
 /// The name is the cache key of the storage policy, so it must cover every input the policy's disk
 /// depends on, including the local database name. Fields are length-prefixed to keep their
@@ -113,6 +176,14 @@ String buildStoragePolicyName(const String & local_database_name, const Database
     hash.update(config.database_name);
     hash.update(backup_info_string.size());
     hash.update(backup_info_string);
+    /// Only when there is a pin: an unpinned database keeps the name it had before the pin existed. With the pin, a
+    /// database created again under the same name over another backup does not reuse the cached disk of the old one.
+    if (!config.pinned_backup_chain.empty())
+    {
+        hash.update(config.pinned_backup_chain.size());
+        for (const auto & uuid : config.pinned_backup_chain)
+            hash.update(uuid);
+    }
 
     return fmt::format("__database_backup_config_{}", getSipHash128AsHexString(hash));
 }
@@ -251,7 +322,12 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
 
     try
     {
-        backup = BackupFactory::instance().createBackup(backup_open_params);
+        auto opened_backup = BackupFactory::instance().createBackup(backup_open_params);
+        /// The locator is resolved again here, with no user, so it can name other backups than the authorized ones:
+        /// a re-pointed named collection, or a backup created again at the same path.
+        if (!config.pinned_backup_chain.empty())
+            checkPinnedBackupChain(config.pinned_backup_chain, BackupUtils::openBaseBackups(*opened_backup));
+        backup = std::move(opened_backup);
     }
     catch (...)
     {
@@ -482,8 +558,10 @@ ASTPtr DatabaseBackup::getCreateDatabaseQueryImpl() const
     /// The locator is emitted as the function it is, not as a string literal holding its text: this
     /// definition is what `ALTER DATABASE ... MODIFY COMMENT` writes back into the metadata file, and
     /// the load path parses the second argument with `BackupInfo::fromAST`, which takes a function.
-    const String query = fmt::format("CREATE DATABASE {} ENGINE = Backup({}, {})",
+    String query = fmt::format("CREATE DATABASE {} ENGINE = Backup({}, {})",
         backQuoteIfNeed(database_name), quoteString(config.database_name), config.backup_info);
+    if (!config.pinned_backup_chain.empty())
+        query += fmt::format(" SETTINGS {} = {}", backup_uuids_setting, quoteString(formatBackupChain(config.pinned_backup_chain)));
 
     ParserCreateQuery parser;
     ASTPtr ast = parseQuery(parser,
@@ -563,7 +641,7 @@ DatabaseBackup::Configuration parseArguments(ASTs engine_args, ContextPtr, bool 
 
 }
 
-void DatabaseBackup::parseAndAuthorizeLocator(const ASTs & engine_args, ContextPtr query_context)
+VectorWithMemoryTracking<UUID> DatabaseBackup::parseAndAuthorizeLocator(const ASTStorage & storage, ContextPtr query_context)
 {
     /** A locator that is not a function is refused right here rather than left to creation time.
       *
@@ -578,18 +656,53 @@ void DatabaseBackup::parseAndAuthorizeLocator(const ASTs & engine_args, ContextP
       * Only `parseArguments` may formulate the refusal: the offending text can carry credentials and must
       * not be echoed.
       */
+    ASTs engine_args;
+    if (storage.engine->arguments)
+        engine_args = storage.engine->arguments->children;
     auto config = parseArguments(engine_args, query_context, /*allow_locator_in_string_literal=*/ false);
-    authorizeBackup(config.backup_info, query_context);
+    config.pinned_backup_chain = parsePinnedBackupChain(storage);
+    return authorizeBackup(config, query_context);
 }
 
-void DatabaseBackup::authorizeBackup(const SecretString & backup_info, ContextPtr query_context)
+VectorWithMemoryTracking<UUID> DatabaseBackup::authorizeBackup(const Configuration & config, ContextPtr query_context)
 {
     /// The database opens the backup and its base backups later with its own context, which checks nothing.
     BackupFactory::CreateParams backup_open_params;
     backup_open_params.open_mode = IBackup::OpenMode::READ;
     backup_open_params.context = query_context;
-    backup_open_params.backup_info = BackupInfo::fromString(backup_info);
-    BackupUtils::openBaseBackups(*BackupFactory::instance().createBackup(backup_open_params));
+    backup_open_params.backup_info = BackupInfo::fromString(config.backup_info);
+    auto chain = BackupUtils::openBaseBackups(*BackupFactory::instance().createBackup(backup_open_params));
+    if (!config.pinned_backup_chain.empty())
+        checkPinnedBackupChain(config.pinned_backup_chain, chain);
+    return chain;
+}
+
+void DatabaseBackup::pinBackupChain(ASTStorage & storage, const VectorWithMemoryTracking<UUID> & chain)
+{
+    if (!storage.settings)
+    {
+        auto settings = make_intrusive<ASTSetQuery>();
+        settings->is_standalone = false;
+        storage.set(storage.settings, settings);
+    }
+    storage.settings->changes.setSetting(backup_uuids_setting, Field(formatBackupChain(chain)));
+}
+
+bool DatabaseBackup::removePinnedBackupChain(ASTCreateQuery & create)
+{
+    auto * storage = create.storage;
+    if (!storage || !storage->engine || storage->engine->name != "Backup" || !storage->settings)
+        return false;
+    if (!storage->settings->changes.removeSetting(backup_uuids_setting))
+        return false;
+    if (storage->settings->changes.empty())
+        storage->reset(storage->settings);
+    return true;
+}
+
+bool DatabaseBackup::hasBuiltinSetting(std::string_view name)
+{
+    return name == backup_uuids_setting;
 }
 
 namespace
@@ -851,13 +964,33 @@ void registerDatabaseBackup(DatabaseFactory & factory)
             = isLoadingFromExistingMetadata(args.mode) || args.create_query.attach_short_syntax || is_internal_metadata_replay;
 
         auto config = parseArguments(engine_args, args.context, /*allow_locator_in_string_literal=*/ from_existing_metadata);
-        if (has_real_user && !from_existing_metadata)
-            DatabaseBackup::authorizeBackup(config.backup_info, args.context);
+        config.pinned_backup_chain = parsePinnedBackupChain(*engine_define);
+
+        /// A new definition stores the chain authorized here, and every later open reads only that chain. Without a user
+        /// there is nothing to authorize: the definition must carry the pin of whoever authorized it (the initiator of
+        /// `ON CLUSTER`, or a backup made by a server that pins); `beforeLoadingMetadata` checks it.
+        if (!from_existing_metadata)
+        {
+            if (has_real_user)
+            {
+                config.pinned_backup_chain = DatabaseBackup::authorizeBackup(config, args.context);
+                /// Metadata is written from this query after the database is created (`InterpreterCreateQuery::createDatabase`).
+                DatabaseBackup::pinBackupChain(*engine_define, config.pinned_backup_chain);
+            }
+            else if (config.pinned_backup_chain.empty())
+                throw Exception(ErrorCodes::ACCESS_DENIED,
+                    "A `Backup` database without setting `{}` cannot be created with no user to authorize its backup: "
+                    "such a definition comes from a server that does not pin the backup (an older initiator of `ON CLUSTER`, "
+                    "or a backup made by an older server). Create the database as a user",
+                    backup_uuids_setting);
+        }
 
         return std::make_shared<DatabaseBackup>(args.database_name, args.metadata_path, config, args.context);
     };
 
-    factory.registerDatabase("Backup", create_fn, {.custom = findBackupDatabaseSecretArguments}, {.supports_arguments = true, .is_external = true}, Documentation{
+    factory.registerDatabase("Backup", create_fn, {.custom = findBackupDatabaseSecretArguments},
+        {.supports_arguments = true, .supports_settings = true, .is_external = true, .has_builtin_setting_fn = DatabaseBackup::hasBuiltinSetting},
+        Documentation{
         .description = R"DOCS_MD(
 Database backup allows to instantly attach table/database from [backups](/concepts/features/backup-restore/overview) in read-only mode.
 
@@ -876,6 +1009,10 @@ The backup destination can be any valid backup [destination](/concepts/features/
 
 - `database_name_inside_backup` — Name of the database inside the backup.
 - `backup_destination` — Backup destination.
+
+## Settings {#settings}
+
+- `backup_uuids` — The UUIDs of the backup and of its base backups, the backup first, separated by commas. It is set by the server when the database is created, from the backups it opened with the rights of the user who creates the database, and is shown by `SHOW CREATE DATABASE`. The database later opens only these backups: if its destination holds other ones, for example because a named collection in the destination was changed or the backup was created again at the same path, attaching the database fails with `BACKUP_UUID_MISMATCH`, and at server startup the database is loaded without tables. Create the database again to read the new backups. If the setting is given in `CREATE DATABASE`, it must name the backups the destination holds. A database created by a server without this setting has none and opens whatever its destination holds.
 
 ## Usage example {#usage-example}
 

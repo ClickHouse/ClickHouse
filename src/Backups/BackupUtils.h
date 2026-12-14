@@ -3,6 +3,8 @@
 #include <Parsers/ASTBackupQuery.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/IStorage_fwd.h>
+#include <Core/UUID.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <optional>
 
@@ -89,7 +91,8 @@ bool isCreatedOnBackupMetadataOnlyStoragePolicy(const ASTCreateQuery & create_qu
 
 /// Opens the chain of base backups of `backup`, with the context it was opened with: so the rights on their locators are
 /// checked for the user who opens it, before another context opens them without a user. Throws for a cycle.
-void openBaseBackups(const IBackup & backup);
+/// Returns the UUIDs of `backup` and of its base backups, `backup` first.
+[[nodiscard]] VectorWithMemoryTracking<UUID> openBaseBackups(const IBackup & backup);
 
 }
 

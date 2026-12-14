@@ -3,6 +3,7 @@
 #include <Backups/BackupUtils.h>
 #include <Backups/IBackup.h>
 #include <Backups/DDLAdjustingForBackupVisitor.h>
+#include <Databases/DatabaseBackup.h>
 #include <Databases/DDLRenamingVisitor.h>
 #include <Databases/LoadingStrictnessLevel.h>
 #include <Disks/IStoragePolicy.h>
@@ -310,9 +311,20 @@ bool compareRestoredDatabaseDef(
     const ContextPtr & global_context)
 {
     /// A legacy BigLake database still has the `disk` that its restored definition does not, so it must have the same one.
-    return compareRestoredTableDef(restored_database_create_query, create_query_from_backup, global_context)
+    if (compareRestoredTableDef(restored_database_create_query, create_query_from_backup, global_context)
         || (create_query_from_backup_with_disk
-            && compareRestoredTableDef(restored_database_create_query, *create_query_from_backup_with_disk, global_context));
+            && compareRestoredTableDef(restored_database_create_query, *create_query_from_backup_with_disk, global_context)))
+        return true;
+
+    /// A `Backup` database pins the backups it was authorized for when it is created, and a definition backed up
+    /// before the pin existed has none. Only this difference is ignored: two pins must be the same.
+    auto restored = boost::static_pointer_cast<ASTCreateQuery>(restored_database_create_query.clone());
+    auto from_backup = boost::static_pointer_cast<ASTCreateQuery>(create_query_from_backup.clone());
+    const bool restored_had_pin = DatabaseBackup::removePinnedBackupChain(*restored);
+    const bool from_backup_had_pin = DatabaseBackup::removePinnedBackupChain(*from_backup);
+    if (restored_had_pin == from_backup_had_pin)
+        return false;
+    return compareRestoredTableDef(*restored, *from_backup, global_context);
 }
 
 bool isInnerTable(const QualifiedTableName & table_name)
@@ -435,14 +447,17 @@ bool isCreatedOnBackupMetadataOnlyStoragePolicy(const ASTCreateQuery & create_qu
     return policy && policy->isBackupMetadataOnly();
 }
 
-void openBaseBackups(const IBackup & backup)
+VectorWithMemoryTracking<UUID> openBaseBackups(const IBackup & backup)
 {
+    VectorWithMemoryTracking<UUID> chain{backup.getUUID()};
     UnorderedSetWithMemoryTracking<UUID> opened{backup.getUUID()};
     for (auto base_backup = backup.getBaseBackup(); base_backup; base_backup = base_backup->getBaseBackup())
     {
         if (!opened.insert(base_backup->getUUID()).second)
             throw Exception(ErrorCodes::BACKUP_DAMAGED, "Backup {}: Its base backups form a cycle", backup.getNameForLogging());
+        chain.push_back(base_backup->getUUID());
     }
+    return chain;
 }
 
 }

@@ -28,8 +28,12 @@ SELECT '--';
 
 DROP DATABASE IF EXISTS ${db}_backup_database;
 CREATE DATABASE ${db}_backup_database ENGINE = Backup('${db}', Disk('backups', '${db}'));
-SHOW CREATE DATABASE ${db}_backup_database;
+"
 
+# The pin of the backups is a random UUID.
+$CLICKHOUSE_CLIENT -q "SHOW CREATE DATABASE ${db}_backup_database" | sed -E 's/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/<uuid>/g'
+
+$CLICKHOUSE_CLIENT -nm -q "
 SELECT name, total_rows FROM system.tables WHERE database = '${db}_backup_database' ORDER BY name;
 
 SELECT '--';
