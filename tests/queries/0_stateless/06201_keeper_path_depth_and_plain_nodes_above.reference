@@ -1,0 +1,17 @@
+--- a path of 100 000 parts
+(BAD_ARGUMENTS)
+(BAD_ARGUMENTS)
+(BAD_ARGUMENTS)
+(BAD_ARGUMENTS)
+1
+--- a path with an empty part
+(BAD_ARGUMENTS)
+(BAD_ARGUMENTS)
+(BAD_ARGUMENTS)
+--- a path of 20 parts is used as before
+1
+--- nodes with the names of the nodes of a table above a path
+next_to_nodes
+next_to_tables
+--- a table of a version that keeps no names in Keeper above a path
+(BAD_ARGUMENTS)

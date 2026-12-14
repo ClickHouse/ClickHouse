@@ -1,10 +1,19 @@
 #pragma once
 
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/ZooKeeper/IKeeper.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/IStorage_fwd.h>
 #include <base/types.h>
 
 #include <functional>
+#include <memory>
+
+namespace zkutil
+{
+class ZooKeeper;
+using ZooKeeperPtr = std::shared_ptr<ZooKeeper>;
+}
 
 namespace DB
 {
@@ -31,6 +40,9 @@ namespace DB
 /// A replicated table created by a version that does not write these names is known by the `host` nodes of its replicas,
 /// and a `KeeperMap` table is not known by name until a version that writes the name works with it.
 /// An object of another kind created by such a version is known by the nodes that it has inside its path.
+/// A part of the path above it is the path of a table created by such a version if its node `metadata` has the definition
+/// of a table: the nodes with the names that a table has inside are not enough, because whoever defines an object
+/// creates the nodes above its path, with any names.
 ///
 /// With `access_control_improvements.keeper_path_of_another_object_requires_alter_grant` a path that an object already
 /// uses may be used:
@@ -43,6 +55,14 @@ namespace DB
 ///
 /// The check is done before anything is read from the path or written to it, and once more by the object itself,
 /// if it finds out when it creates its nodes that the object already exists: another query could create it in between.
+///
+/// Another query could also create an object above the path, or nodes inside it, between the check and the creation
+/// of the first object at the path. So the request that creates the object makes sure by itself that it did not happen,
+/// see `KeeperPathConditions`: it is the request that fails, and nothing is written inside the path of another object.
+///
+/// The check reads every part of the path above it, so its work grows with the total length of these parts,
+/// which is quadratic in the depth of the path. A path with too much of it is refused before anything is read,
+/// and so is a path with an empty part, which is not a path of Keeper.
 
 enum class KeeperPathKind : uint8_t
 {
@@ -50,6 +70,32 @@ enum class KeeperPathKind : uint8_t
     ReplicatedDatabase,
     KeeperMapTable,
 };
+
+/// What the check of a path tells to the request that creates the first object at the path.
+struct KeeperPathConditions
+{
+    /// False if the path is not checked: the setting is disabled, or the nodes of the path cannot be read.
+    /// Then the object is created as it is without the setting.
+    bool is_checked = false;
+
+    /// The parts of the path above it that did not exist when the path was checked, from the top.
+    /// The request creates them, so it fails if one of them has been created since then, by whatever it was.
+    VectorWithMemoryTracking<String> nodes_to_create;
+
+    /// The node `metadata` of every part of the path above it that existed without such a node when the path was checked.
+    /// An object of every kind has this node and creates it along with its path. So while these nodes are absent,
+    /// no part of the path above it has become the path of an object. A node that is a part of the path itself
+    /// is not here: it is created by the request.
+    VectorWithMemoryTracking<String> nodes_that_must_be_absent;
+};
+
+/// Adds `conditions` to `requests`, which create the first object at a path in one transaction: the creation of the nodes
+/// above the path, and the checks that the nodes are absent. So the nodes above the path are not created in advance,
+/// and the transaction fails with `ZNODEEXISTS` if a node above the path, or an object there, has been created
+/// after the path was checked. Then the path is checked again, which tells if something is wrong with it.
+/// Only for `conditions` that are checked.
+void addKeeperPathConditions(
+    Coordination::Requests & requests, const zkutil::ZooKeeperPtr & zookeeper, const KeeperPathConditions & conditions);
 
 /// How the query that defines a table claims the path of the table in Keeper.
 struct KeeperPathClaim
@@ -61,9 +107,10 @@ struct KeeperPathClaim
     /// Empty means the current name of the table.
     String table_name;
 
-    /// Checks the access of the query to the path, for a table that finds out that the path is in use already.
-    /// Empty means that the definition is not checked: it is loaded, or replayed.
-    std::function<void()> check_access_to_existing_table;
+    /// Checks the access of the query to the path. The query does it before the table is created. The table does it
+    /// once more before it creates the path, to get the conditions for the request that creates it, and when it finds out
+    /// that the path is in use already. Empty means that the definition is not checked: it is loaded, or replayed.
+    std::function<KeeperPathConditions()> check_access;
 };
 
 /// The name of a replicated table or of a `KeeperMap` table as it is written to the value of the root node of its path,
@@ -79,7 +126,8 @@ void updateNameOfTableInKeeper(const StoragePtr & table);
 /// Checks that the query of `context` may use `path` of the Keeper `zookeeper_name` for the object of `kind`
 /// with the name `database_name`.`table_name` (a database has no `table_name`).
 /// Does nothing unless `access_control_improvements.keeper_path_of_another_object_requires_alter_grant` is enabled.
-void checkAccessToKeeperPath(
+/// Returns what the request that creates the first object at the path has to make sure of.
+KeeperPathConditions checkAccessToKeeperPath(
     const ContextPtr & context,
     const String & zookeeper_name,
     const String & path,

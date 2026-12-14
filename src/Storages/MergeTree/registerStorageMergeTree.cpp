@@ -604,7 +604,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     TableZnodeInfo zookeeper_info;
 
     /// The claim of a replicated table to its path in Keeper. See `KeeperPathOwner.h`.
-    KeeperPathClaim keeper_path_claim{.table_name = args.getPublishedTableName(), .check_access_to_existing_table = {}};
+    KeeperPathClaim keeper_path_claim{.table_name = args.getPublishedTableName(), .check_access = {}};
 
     if (replicated)
     {
@@ -626,19 +626,20 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
         /// The path may be the one of another table. Only a definition that the user supplies now is checked,
         /// and it is checked before anything is read from the path or written to it.
-        /// The table repeats the check if it finds out that it is one more replica of a table that exists.
+        /// The table repeats the check before it creates the path, and if it finds out that it is one more replica
+        /// of a table that exists.
         if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()))
         {
-            keeper_path_claim.check_access_to_existing_table = [local_context = args.getLocalContext(),
+            keeper_path_claim.check_access = [local_context = args.getLocalContext(),
                 zookeeper_name = zookeeper_info.zookeeper_name,
                 path = zookeeper_info.path,
                 database_name = args.table_id.database_name,
                 table_name = args.getPublishedTableName()]
             {
-                checkAccessToKeeperPath(
+                return checkAccessToKeeperPath(
                     local_context, zookeeper_name, path, KeeperPathKind::ReplicatedTable, database_name, table_name);
             };
-            keeper_path_claim.check_access_to_existing_table();
+            keeper_path_claim.check_access();
         }
 
         arg_cnt = engine_args.size(); /// Update `arg_cnt` here because extractZooKeeperPathAndReplicaNameFromEngineArgs() could add arguments.

@@ -134,10 +134,12 @@ namespace ErrorCodes
     extern const int KEEPER_EXCEPTION;
     extern const int SYNTAX_ERROR;
     extern const int FAULT_INJECTED;
+    extern const int UNFINISHED;
     }
 namespace FailPoints
 {
     extern const char database_replicated_startup_pause[];
+    extern const char keeper_path_pause_before_creating_object[];
     extern const char database_replicated_drop_before_removing_keeper_failed[];
     extern const char database_replicated_drop_after_removing_keeper_failed[];
     extern const char database_replicated_force_metadata_digest_check[];
@@ -792,21 +794,21 @@ void DatabaseReplicated::tryConnectToZooKeeperAndInitDatabase(LoadingStrictnessL
         }
 
         /// The query that creates the database is gone after the first initialization.
-        const auto check_access_to_existing_database_now = std::exchange(check_access_to_existing_database, {});
+        const auto check_access_to_path = std::exchange(check_access_to_keeper_path, {});
 
         auto current_zookeeper = getZooKeeper();
         bool is_first_replica = false;
         if (!expectsExistingState(mode) && !current_zookeeper->exists(zookeeper_path))
         {
             /// Create new database, multiple nodes can execute it concurrently
-            is_first_replica = createDatabaseNodesInZooKeeper(current_zookeeper);
+            is_first_replica = createDatabaseNodesInZooKeeper(current_zookeeper, check_access_to_path);
         }
 
         /// The path was checked before the database was looked for there, and another query could create the database
         /// in between. So a definition that turns out to be one more replica is checked now, when the database
         /// is known to exist and nothing of this replica is written yet.
-        if (!is_first_replica && check_access_to_existing_database_now)
-            check_access_to_existing_database_now();
+        if (!is_first_replica && check_access_to_path)
+            check_access_to_path();
 
         initDatabaseReplica(current_zookeeper, mode);
     }
@@ -956,22 +958,53 @@ Coordination::Requests DatabaseReplicated::buildDatabaseNodesInZooKeeper()
     return ops;
 }
 
-bool DatabaseReplicated::createDatabaseNodesInZooKeeper(const zkutil::ZooKeeperPtr & current_zookeeper)
+bool DatabaseReplicated::createDatabaseNodesInZooKeeper(
+    const zkutil::ZooKeeperPtr & current_zookeeper, const std::function<KeeperPathConditions()> & check_access_to_path)
 {
-    current_zookeeper->createAncestors(zookeeper_path);
+    for (size_t i = 0; i < 1000; ++i)
+    {
+        /// The path is checked once more, now for the request that creates it: an object could be created above the path
+        /// after the query has checked it. A path that is checked gets the nodes above it from the same request,
+        /// so that nothing is written inside the path of such an object. See `KeeperPathOwner.h`.
+        KeeperPathConditions keeper_path_conditions;
+        if (check_access_to_path)
+            keeper_path_conditions = check_access_to_path();
 
-    Coordination::Requests ops = buildDatabaseNodesInZooKeeper();
+        Coordination::Requests ops;
+        if (keeper_path_conditions.is_checked)
+            addKeeperPathConditions(ops, current_zookeeper, keeper_path_conditions);
+        else
+            current_zookeeper->createAncestors(zookeeper_path);
 
-    Coordination::Responses responses;
-    auto res = current_zookeeper->tryMulti(ops, responses);
-    if (res == Coordination::Error::ZOK)
-        return true;    /// Created new database (it's the first replica)
-    if (res == Coordination::Error::ZNODEEXISTS)
-        return false;   /// Database exists, we will add new replica
+        for (auto & op : buildDatabaseNodesInZooKeeper())
+            ops.emplace_back(std::move(op));
 
-    /// Other codes are unexpected, will throw
-    zkutil::KeeperMultiException::check(res, ops, responses);
-    UNREACHABLE();
+        FailPointInjection::pauseFailPoint(FailPoints::keeper_path_pause_before_creating_object);
+
+        Coordination::Responses responses;
+        auto res = current_zookeeper->tryMulti(ops, responses);
+        if (res == Coordination::Error::ZOK)
+            return true;    /// Created new database (it's the first replica)
+
+        if (res == Coordination::Error::ZNODEEXISTS)
+        {
+            /// Database exists, we will add new replica
+            if (!keeper_path_conditions.is_checked || current_zookeeper->exists(zookeeper_path))
+                return false;
+
+            /// A node above the path, or an object there, has been created at the same moment.
+            /// The next attempt checks the path again, which tells if something is wrong with it.
+            LOG_INFO(log, "The nodes above the path {} were changed by another query at the same moment, will retry", zookeeper_path);
+            continue;
+        }
+
+        /// Other codes are unexpected, will throw
+        zkutil::KeeperMultiException::check(res, ops, responses);
+        UNREACHABLE();
+    }
+
+    throw Exception(ErrorCodes::UNFINISHED,
+        "Cannot create the database in Keeper: the nodes above its path {} were changing all the time", zookeeper_path);
 }
 
 bool DatabaseReplicated::isRootNodeValue(const String & value)
@@ -3345,13 +3378,14 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
 
         /// The path may be the one of another database. Only a definition that the user supplies now is checked:
         /// a `CREATE`, a full-syntax `ATTACH` and a `RESTORE`, whose backup may be written by the user.
-        /// The database repeats the check if it finds out that it is one more replica of a database that exists.
-        std::function<void()> check_access_to_keeper_path;
+        /// The database repeats the check before it creates the path, and if it finds out that it is one more replica
+        /// of a database that exists.
+        std::function<KeeperPathConditions()> check_access_to_keeper_path;
         if (!args.isLoadingFromExistingMetadata() && !args.create_query.attach_short_syntax)
         {
             check_access_to_keeper_path = [context = args.context, zookeeper_name, zookeeper_path, database_name = args.database_name]
             {
-                checkAccessToKeeperPath(
+                return checkAccessToKeeperPath(
                     context, zookeeper_name, zookeeper_path, KeeperPathKind::ReplicatedDatabase, database_name, /* table_name= */ {});
             };
             check_access_to_keeper_path();
@@ -3380,7 +3414,7 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
             shard_name,
             replica_name,
             std::move(database_replicated_settings), args.context);
-        database->setCheckOfAccessToExistingDatabase(std::move(check_access_to_keeper_path));
+        database->setCheckOfAccessToKeeperPath(std::move(check_access_to_keeper_path));
         return database;
     };
     factory.registerDatabase("Replicated", create_fn, SecretArgumentsSpec{}, {.supports_arguments = true, .supports_settings = true, .has_builtin_setting_fn = DatabaseReplicatedSettings::hasBuiltin}, Documentation{

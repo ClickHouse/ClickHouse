@@ -101,6 +101,7 @@ namespace FailPoints
 {
     extern const char keepermap_fail_drop_data[];
     extern const char keeper_map_delete_pause_before_multi[];
+    extern const char keeper_path_pause_before_creating_object[];
     extern const char keepermap_create_pause_before_drop_lock_version[];
 }
 
@@ -537,19 +538,6 @@ StorageKeeperMap::StorageKeeperMap(
             settings[Setting::keeper_retry_max_backoff_ms],
             context_->getProcessListElement()}};
 
-    zk_retry.retryLoop(
-        [&]
-        {
-            auto client = getClient();
-
-            if (zk_root_path != "/" && !client->exists(zk_root_path))
-            {
-                LOG_TRACE(log, "Creating root path {}", zk_root_path);
-                client->createAncestors(zk_root_path);
-                client->createIfNotExists(zk_root_path, "");
-            }
-        });
-
     int32_t drop_lock_version = -1;
     for (size_t i = 0; i < 1000; ++i)
     {
@@ -567,8 +555,8 @@ StorageKeeperMap::StorageKeeperMap(
                     /// The path was checked before the table was looked for there, and another query could create
                     /// the table in between. So a definition that turns out to be one more table over the path
                     /// is checked now, when the table is known to exist. See `KeeperPathOwner.h`.
-                    if (keeper_path_claim.check_access_to_existing_table)
-                        keeper_path_claim.check_access_to_existing_table();
+                    if (keeper_path_claim.check_access)
+                        keeper_path_claim.check_access();
 
                     isMetadataStringCompatible(stored_metadata_string, metadata_string, /*throw_on_error=*/ true);
 
@@ -674,24 +662,43 @@ StorageKeeperMap::StorageKeeperMap(
                     }
                 }
 
-                /// Root path may have been removed by dropTableData above.
-                if (zk_root_path != "/" && !client->exists(zk_root_path))
+                /// The path is checked once more, now for the request that creates the table: an object could be created
+                /// above the path, and nodes inside it, after the query has checked it. See `KeeperPathOwner.h`.
+                KeeperPathConditions keeper_path_conditions;
+                if (keeper_path_claim.check_access)
+                    keeper_path_conditions = keeper_path_claim.check_access();
+
+                /// The root node keeps the name of the table that creates the path.
+                Coordination::Requests create_requests;
+                if (keeper_path_conditions.is_checked)
                 {
+                    /// A path that is checked gets the nodes above it and the root node from the request that creates
+                    /// the table, so that nothing is written inside the path of an object that has been created above.
+                    /// A node that exists is the root of the table only if it has nothing inside. So it is removed
+                    /// and created again by the same request: a node with other nodes inside cannot be removed.
+                    addKeeperPathConditions(create_requests, client, keeper_path_conditions);
+                    if (client->exists(zk_root_path))
+                        create_requests.push_back(zkutil::makeRemoveRequest(zk_root_path, -1));
+                    create_requests.push_back(zkutil::makeCreateRequest(zk_root_path, name_for_keeper, zkutil::CreateMode::Persistent));
+                }
+                else if (zk_root_path != "/" && !client->exists(zk_root_path))
+                {
+                    /// The root path does not exist yet, or it has been removed by dropTableData above.
+                    LOG_TRACE(log, "Creating root path {}", zk_root_path);
                     client->createAncestors(zk_root_path);
                     client->createIfNotExists(zk_root_path, "");
                 }
 
-                Coordination::Requests create_requests{
-                    zkutil::makeCreateRequest(zk_metadata_path, metadata_string, zkutil::CreateMode::Persistent),
-                    zkutil::makeCreateRequest(zk_data_path, metadata_string, zkutil::CreateMode::Persistent),
-                    zkutil::makeCreateRequest(zk_dropped_lock_version_path, "", zkutil::CreateMode::Persistent),
-                    zkutil::makeCreateRequest(zk_tables_path, "", zkutil::CreateMode::Persistent),
-                    zkutil::makeCreateRequest(zk_table_path, name_for_keeper, zkutil::CreateMode::Persistent),
-                };
+                create_requests.push_back(zkutil::makeCreateRequest(zk_metadata_path, metadata_string, zkutil::CreateMode::Persistent));
+                create_requests.push_back(zkutil::makeCreateRequest(zk_data_path, metadata_string, zkutil::CreateMode::Persistent));
+                create_requests.push_back(zkutil::makeCreateRequest(zk_dropped_lock_version_path, "", zkutil::CreateMode::Persistent));
+                create_requests.push_back(zkutil::makeCreateRequest(zk_tables_path, "", zkutil::CreateMode::Persistent));
+                create_requests.push_back(zkutil::makeCreateRequest(zk_table_path, name_for_keeper, zkutil::CreateMode::Persistent));
 
-                /// The root node keeps the name of the table that creates the path. See `KeeperPathOwner.h`.
-                if (zk_root_path != "/")
+                if (zk_root_path != "/" && !keeper_path_conditions.is_checked)
                     create_requests.push_back(zkutil::makeSetRequest(zk_root_path, name_for_keeper, -1));
+
+                FailPointInjection::pauseFailPoint(FailPoints::keeper_path_pause_before_creating_object);
 
                 Coordination::Responses create_responses;
                 auto code = client->tryMulti(create_requests, create_responses);
@@ -699,6 +706,14 @@ StorageKeeperMap::StorageKeeperMap(
                 {
                     LOG_INFO(
                         log, "It looks like a table on path {} was created by another server at the same moment, will retry", zk_root_path);
+                    return;
+                }
+
+                /// The root node of a path that is checked has got nodes inside.
+                /// The next attempt checks the path again, which tells what is wrong with it.
+                if (keeper_path_conditions.is_checked && code == Coordination::Error::ZNOTEMPTY)
+                {
+                    LOG_INFO(log, "The root node {} has got nodes inside from another query at the same moment, will retry", zk_root_path);
                     return;
                 }
 
@@ -2052,24 +2067,25 @@ StoragePtr create(const StorageFactory::Arguments & args)
 
     /// The path may be the one of another table. Only a definition that the user supplies now is checked.
     /// A path that is not valid is refused by the constructor.
-    /// The table repeats the check if it finds out that it is one more table over a path that is in use.
-    KeeperPathClaim keeper_path_claim{.table_name = args.getPublishedTableName(), .check_access_to_existing_table = {}};
+    /// The table repeats the check before it creates the path, and if it finds out that it is one more table
+    /// over a path that is in use.
+    KeeperPathClaim keeper_path_claim{.table_name = args.getPublishedTableName(), .check_access = {}};
     if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()))
     {
         const String path = zkutil::extractZooKeeperPath(zk_root_path, /* check_starts_with_slash= */ false);
         if (path.starts_with('/'))
         {
-            keeper_path_claim.check_access_to_existing_table = [local_context = args.getLocalContext(),
+            keeper_path_claim.check_access = [local_context = args.getLocalContext(),
                 zookeeper_name = zkutil::extractZooKeeperName(zk_root_path),
                 path_with_prefix = StorageKeeperMap::getRootPathWithPrefix(
                     args.getContext()->getConfigRef().getString("keeper_map_path_prefix", ""), path),
                 database_name = args.table_id.database_name,
                 table_name = args.getPublishedTableName()]
             {
-                checkAccessToKeeperPath(
+                return checkAccessToKeeperPath(
                     local_context, zookeeper_name, path_with_prefix, KeeperPathKind::KeeperMapTable, database_name, table_name);
             };
-            keeper_path_claim.check_access_to_existing_table();
+            keeper_path_claim.check_access();
         }
     }
 

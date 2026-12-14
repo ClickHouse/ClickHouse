@@ -104,6 +104,11 @@ struct KeeperPathState
     /// The part of the path that is the path of another object, if there is one.
     String enclosing_object_path;
 
+    /// The parts of the path above it that do not exist, from the top, and the node `metadata` of every part
+    /// that exists without such a node, see `KeeperPathConditions`.
+    VectorWithMemoryTracking<String> absent_ancestors;
+    VectorWithMemoryTracking<String> absent_metadata_of_ancestors;
+
     bool exists = false;
     String value;
     Int32 num_children = 0;
@@ -129,6 +134,15 @@ bool isValueOfObjectRoot(const String & value)
     return DatabaseReplicated::isRootNodeValue(value) || tryParseOwner(value).has_value();
 }
 
+/// Whether the value of a node `metadata` is the definition of a replicated table or of a `KeeperMap` table.
+/// A node with this name and with another value is a node above the path of some object, or the path of an object itself.
+/// Such a node is created by whoever defines an object with a path through it. So it does not tell that the node above it
+/// is the path of an object: otherwise it would close all the paths through that node.
+bool isValueOfTableMetadata(const String & value)
+{
+    return value.starts_with("metadata format version: ") || value.starts_with("KeeperMap metadata format version: ");
+}
+
 /// A read of a batch reports its failure in its own response, and the batch as a whole reports only the first one.
 /// A node is either read or absent. Anything else is an exception, as it is for a single read:
 /// `ZNOAUTH` of a node that this server may not read makes the path unreadable, see `checkAccessToKeeperPath`.
@@ -152,26 +166,30 @@ KeeperPathState readKeeperPathState(const zkutil::ZooKeeperPtr & zookeeper, cons
     KeeperPathState state;
 
     /// The parts of the path above it. The root of Keeper is not the path of an object.
-    /// A part that ends with a separator is not a valid path, and the definition of the object fails on it by itself.
-    std::vector<String> ancestors;
+    /// Every part is a copy of the beginning of the path. Their total length is limited, and no part is empty,
+    /// see `checkShapeOfKeeperPath`.
+    VectorWithMemoryTracking<String> ancestors;
     for (auto parent = Coordination::parentNodePath(path); parent != "/"; parent = Coordination::parentNodePath(parent))
-        if (!parent.ends_with('/'))
-            ancestors.emplace_back(parent);
+        ancestors.emplace_back(parent);
 
     /// So that a path that another session has created before is seen here.
     zookeeper->sync(path);
 
-    std::vector<String> value_paths = ancestors;
+    /// The root node of a table created by a version that does not write anything to it is known by the nodes inside it:
+    /// `metadata` with the definition of the table, and `replicas` of a replicated table or `data` of a `KeeperMap` table.
+    /// The root node of a `Replicated` database has its mark since long ago.
+    VectorWithMemoryTracking<String> value_paths = ancestors;
     value_paths.push_back(path);
-    auto values = zookeeper->tryGet(value_paths);
+    const size_t first_metadata_of_ancestor = value_paths.size();
+    for (const auto & ancestor : ancestors)
+        value_paths.push_back(zkutil::joinZooKeeperPath(ancestor, "metadata"));
+    auto values = zookeeper->tryGet(value_paths.begin(), value_paths.end());
 
-    /// The root node of an object created by a version that does not write anything to it is known by the nodes
-    /// inside it: a replicated table and a `Replicated` database have `metadata` and `replicas`,
-    /// and a `KeeperMap` table has `metadata` and `data`.
-    static constexpr std::array ancestor_markers{"metadata", "replicas", "data"};
+    static constexpr std::array ancestor_markers{"replicas", "data"};
     static constexpr std::array path_markers{"replicas", "dropped", "metadata", "metadata/dropped", "counter", "max_log_ptr"};
 
-    std::vector<String> marker_paths;
+    VectorWithMemoryTracking<String> marker_paths;
+    marker_paths.reserve(ancestors.size() * ancestor_markers.size() + path_markers.size() + 2);
     for (const auto & ancestor : ancestors)
         for (const auto * marker : ancestor_markers)
             marker_paths.push_back(zkutil::joinZooKeeperPath(ancestor, marker));
@@ -188,7 +206,7 @@ KeeperPathState readKeeperPathState(const zkutil::ZooKeeperPtr & zookeeper, cons
     const size_t path_guard = marker_paths.size();
     marker_paths.push_back(path);
 
-    auto markers = zookeeper->exists(marker_paths);
+    auto markers = zookeeper->exists(marker_paths.begin(), marker_paths.end());
 
     for (size_t i = 0; i < value_paths.size(); ++i)
         throwIfNeitherReadNorAbsent(values[i].error, value_paths[i]);
@@ -213,16 +231,31 @@ KeeperPathState readKeeperPathState(const zkutil::ZooKeeperPtr & zookeeper, cons
         if (response.error != Coordination::Error::ZOK)
             continue;
 
+        const auto & metadata = values[first_metadata_of_ancestor + i];
         const size_t first_marker = i * ancestor_markers.size();
         const bool is_object_root = isValueOfObjectRoot(response.data)
-            || (has_marker(first_marker) && (has_marker(first_marker + 1) || has_marker(first_marker + 2)));
+            || (metadata.error == Coordination::Error::ZOK && isValueOfTableMetadata(metadata.data)
+                && (has_marker(first_marker) || has_marker(first_marker + 1)));
 
         if (is_object_root)
         {
             state.enclosing_object_path = ancestors[i];
             return state;
         }
+
+        /// A node `metadata` that is a part of the path itself is created by the request that creates the object,
+        /// if it does not exist.
+        const auto & metadata_path = value_paths[first_metadata_of_ancestor + i];
+        const bool is_part_of_path
+            = path.starts_with(metadata_path) && (path.size() == metadata_path.size() || path[metadata_path.size()] == '/');
+        if (metadata.error != Coordination::Error::ZOK && !is_part_of_path)
+            state.absent_metadata_of_ancestors.push_back(metadata_path);
     }
+
+    /// The parts are listed from the path up.
+    for (size_t i = ancestors.size(); i > 0; --i)
+        if (values[i - 1].error != Coordination::Error::ZOK)
+            state.absent_ancestors.push_back(ancestors[i - 1]);
 
     if (path_response.error != Coordination::Error::ZOK)
         return state;
@@ -302,6 +335,34 @@ KeeperPathState readKeeperPathState(const zkutil::ZooKeeperPtr & zookeeper, cons
         state.is_changing = true;
 
     return state;
+}
+
+/// The check reads every part of the path above it, and every part is the beginning of the path. So the names of
+/// the nodes to read take as much memory as these parts have in total, which is quadratic in the depth of the path:
+/// 100 000 parts of two bytes are 10 GB. The request that creates an object has the names of these nodes as well.
+/// It is far above what the path of an object has: a path of 10 parts of 40 bytes has 2 KB of it.
+constexpr size_t max_total_length_of_parts_above_keeper_path = 64 * 1024;
+
+void checkShapeOfKeeperPath(const String & path, const String & object)
+{
+    /// Keeper has no node with an empty name, so nothing can be created at such a path or inside it.
+    if (path.contains("//") || path.ends_with('/'))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot use the path {} in Keeper for {}: it has an empty part", path, object);
+
+    size_t num_parts = 0;
+    size_t total_length = 0;
+    for (size_t pos = path.find('/', 1); pos != String::npos; pos = path.find('/', pos + 1))
+    {
+        ++num_parts;
+        total_length += pos;
+    }
+
+    if (total_length > max_total_length_of_parts_above_keeper_path)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Cannot use a path of {} bytes with {} parts above it in Keeper for {}: the path is too deep. "
+            "What uses a path is found out by reading every part above it, and these parts have {} bytes in total, "
+            "which is more than {}",
+            path.size(), num_parts, object, total_length, max_total_length_of_parts_above_keeper_path);
 }
 
 String getObjectDescription(KeeperPathKind kind, const String & database_name, const String & table_name)
@@ -458,7 +519,20 @@ String formatKeeperPathOwner(KeeperPathKind kind, const String & database_name, 
     return out.str();
 }
 
-void checkAccessToKeeperPath(
+void addKeeperPathConditions(
+    Coordination::Requests & requests, const zkutil::ZooKeeperPtr & zookeeper, const KeeperPathConditions & conditions)
+{
+    if (!conditions.is_checked)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A path in Keeper that is not checked has no conditions to add");
+
+    for (const auto & node : conditions.nodes_to_create)
+        requests.push_back(zkutil::makeCreateRequest(node, "", zkutil::CreateMode::Persistent));
+
+    for (const auto & node : conditions.nodes_that_must_be_absent)
+        zkutil::addCheckNotExistsRequest(requests, *zookeeper, node);
+}
+
+KeeperPathConditions checkAccessToKeeperPath(
     const ContextPtr & context,
     const String & zookeeper_name,
     const String & path_,
@@ -467,16 +541,21 @@ void checkAccessToKeeperPath(
     const String & table_name)
 {
     if (!context->getAccessControl().doesKeeperPathOfAnotherObjectRequireAlterGrant())
-        return;
+        return {};
 
     /// An object that needs Keeper cannot be defined without it, and the definition tells it by itself.
     if (zookeeper_name == zkutil::DEFAULT_ZOOKEEPER_NAME && !context->hasZooKeeper())
-        return;
+        return {};
 
     /// The root of Keeper has nothing above it and is not recorded as the path of an object.
     const String path = zkutil::normalizeZooKeeperPath(path_, /* check_starts_with_slash= */ false);
     if (path.empty())
-        return;
+        return {};
+
+    const String object = getObjectDescription(kind, database_name, table_name);
+
+    /// Before the names of the nodes to read are made of the path.
+    checkShapeOfKeeperPath(path, object);
 
     auto component_guard = Coordination::setCurrentComponent("checkAccessToKeeperPath");
 
@@ -513,17 +592,22 @@ void checkAccessToKeeperPath(
         }
     });
 
-    const String object = getObjectDescription(kind, database_name, table_name);
+    /// What the request that creates the first object at the path makes sure of. A path that cannot be read has no conditions:
+    /// nothing is known about it, and the object is created as it is without the check.
+    KeeperPathConditions conditions{
+        .is_checked = !state.is_unreadable,
+        .nodes_to_create = std::move(state.absent_ancestors),
+        .nodes_that_must_be_absent = std::move(state.absent_metadata_of_ancestors)};
 
     /// The names of the objects that use the path.
     VectorWithMemoryTracking<QualifiedTableName> owners;
 
     if (!state.is_unreadable && !findOwnersOfKeeperPath(state, path, object, kind, owners))
-        return;
+        return conditions;
 
     /// One more replica of the same object.
     if (std::ranges::find(owners, QualifiedTableName{.database = database_name, .table = table_name}) != owners.end())
-        return;
+        return conditions;
 
     /// The hosts of an `ON CLUSTER` query execute it without the user, unless they are told to use the user of the initiator.
     if (!context->getUserID())
@@ -541,7 +625,7 @@ void checkAccessToKeeperPath(
     if (owners.empty())
     {
         if (is_database ? access->isGranted(AccessType::ALTER_DATABASE) : access->isGranted(AccessType::ALTER_TABLE))
-            return;
+            return conditions;
 
         if (state.is_unreadable)
             throw Exception(ErrorCodes::ACCESS_DENIED,
@@ -559,7 +643,7 @@ void checkAccessToKeeperPath(
     {
         if (is_database ? access->isGranted(AccessType::ALTER_DATABASE, owner.database)
                         : access->isGranted(AccessType::ALTER_TABLE, owner.database, owner.table))
-            return;
+            return conditions;
     }
 
     throw Exception(ErrorCodes::ACCESS_DENIED,

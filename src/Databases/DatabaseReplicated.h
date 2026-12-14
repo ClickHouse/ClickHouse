@@ -7,6 +7,7 @@
 
 #include <Databases/DatabaseAtomic.h>
 #include <Databases/DatabaseReplicatedSettings.h>
+#include <Interpreters/KeeperPathOwner.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/QueryFlags.h>
 #include <Parsers/SyncReplicaMode.h>
@@ -141,9 +142,9 @@ public:
     static String getDatabaseNameNodePath(const String & zookeeper_path);
 
     /// Sets the check that the query creating the database does of the path in Keeper. The database repeats it
-    /// if it finds out, when it is initialized, that it is one more replica of a database that exists.
-    /// See `KeeperPathOwner.h`.
-    void setCheckOfAccessToExistingDatabase(std::function<void()> check) { check_access_to_existing_database = std::move(check); }
+    /// when it is initialized: before it creates the path, and if it finds out that it is one more replica
+    /// of a database that exists. See `KeeperPathOwner.h`.
+    void setCheckOfAccessToKeeperPath(std::function<KeeperPathConditions()> check) { check_access_to_keeper_path = std::move(check); }
     static std::pair<String, String> parseFullReplicaName(const String & name);
 
     const String & getZooKeeperName() const { return zookeeper_name; }
@@ -208,12 +209,12 @@ private:
 
     void tryConnectToZooKeeperAndInitDatabase(LoadingStrictnessLevel mode);
 
-    /// The check of the query that creates the database, for the case when the database turns out to exist in Keeper.
-    /// It is used by the first initialization only.
-    std::function<void()> check_access_to_existing_database;
+    /// The check of the path in Keeper of the query that creates the database. It is used by the first initialization only.
+    std::function<KeeperPathConditions()> check_access_to_keeper_path;
     void initDatabaseReplica(const ZooKeeperPtr & current_zookeeper, LoadingStrictnessLevel mode);
     Coordination::Requests buildDatabaseNodesInZooKeeper();
-    bool createDatabaseNodesInZooKeeper(const ZooKeeperPtr & current_zookeeper);
+    bool createDatabaseNodesInZooKeeper(
+        const ZooKeeperPtr & current_zookeeper, const std::function<KeeperPathConditions()> & check_access_to_path);
     static bool looksLikeReplicatedDatabasePath(const ZooKeeperPtr & current_zookeeper, const String & path);
     void createReplicaNodesInZooKeeper(const ZooKeeperPtr & current_zookeeper);
     /// For Replicated database will return ATTACH for MVs with inner table

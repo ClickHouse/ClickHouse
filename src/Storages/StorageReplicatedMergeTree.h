@@ -604,11 +604,13 @@ private:
     /** Creates the minimum set of nodes in ZooKeeper and create first replica.
       * Returns true if was created, false if exists.
       */
-    /// `owner_table_name` is the name of the table to record in the path, see `KeeperPathClaim`.
+    /// `keeper_path_claim` tells the name of the table to record in the path, and how the path is checked before it is created.
     bool createTableIfNotExists(
-        const StorageMetadataPtr & metadata_snapshot, const ZooKeeperRetriesInfo & zookeeper_retries_info, const String & owner_table_name);
+        const StorageMetadataPtr & metadata_snapshot,
+        const ZooKeeperRetriesInfo & zookeeper_retries_info,
+        const KeeperPathClaim & keeper_path_claim);
     bool createTableIfNotExistsAttempt(
-        const StorageMetadataPtr & metadata_snapshot, QueryStatusPtr process_list_element, const String & owner_table_name) const;
+        const StorageMetadataPtr & metadata_snapshot, QueryStatusPtr process_list_element, const KeeperPathClaim & keeper_path_claim) const;
 
     /**
      * Creates a replica in ZooKeeper and adds to the queue all that it takes to catch up with the rest of the replicas.
