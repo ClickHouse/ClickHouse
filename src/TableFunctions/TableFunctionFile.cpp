@@ -79,6 +79,12 @@ StorageFile::FileSource parseFileSourceFromStringArray(const Array & sources, co
 
 }
 
+/// Listing the files tells whether they exist, so it needs a FILE grant that lets the query use them in some direction.
+bool TableFunctionFile::mayListFiles(const ContextPtr & context) const
+{
+    return isSourceAccessGranted(context, /*is_insert_query=*/ false) || isSourceAccessGranted(context, /*is_insert_query=*/ true);
+}
+
 void TableFunctionFile::parseFirstArguments(const ASTPtr & arg, const ContextPtr & context)
 {
     const auto * literal = arg->as<ASTLiteral>();
@@ -95,14 +101,15 @@ void TableFunctionFile::parseFirstArguments(const ASTPtr & arg, const ContextPtr
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The first argument of table function '{}' must be a path, not an array", getName());
 
         filename = arg->formatForErrorMessage();
-        file_source = parseFileSourceFromStringArray(literal->value.safeGet<Array>(), context);
+        file_source = mayListFiles(context) ? parseFileSourceFromStringArray(literal->value.safeGet<Array>(), context)
+                                            : StorageFile::FileSource{};
         return;
     }
 
     if (context->getApplicationType() != Context::ApplicationType::LOCAL)
     {
         ITableFunctionFileLike::parseFirstArguments(arg, context);
-        file_source = StorageFile::FileSource::parse(filename, context);
+        file_source = mayListFiles(context) ? StorageFile::FileSource::parse(filename, context) : StorageFile::FileSource{};
         return;
     }
 
@@ -116,7 +123,7 @@ void TableFunctionFile::parseFirstArguments(const ASTPtr & arg, const ContextPtr
         else if (filename == "stderr")
             fd = STDERR_FILENO;
         else
-            file_source = StorageFile::FileSource::parse(filename, context);
+            file_source = mayListFiles(context) ? StorageFile::FileSource::parse(filename, context) : StorageFile::FileSource{};
     }
     else if (type == Field::Types::Int64 || type == Field::Types::UInt64)
     {
