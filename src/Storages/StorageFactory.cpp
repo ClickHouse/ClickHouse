@@ -162,12 +162,13 @@ Names bindLambdaParameters(const ASTs & arguments, Names bound)
 
 /// The aliases of an expression, which the analyzer resolves before a niladic function or a table, without the ones in a lambda,
 /// which has its own and sees these. An alias that reaches a cycle through the names in alias expressions can be resolved in
-/// another way, so it does not bind a name.
+/// another way, so it does not bind a name. `bound` are the lambda parameters in this scope.
 class ExpressionAliases
 {
 public:
-    ExpressionAliases(const IAST & root, const ExpressionAliases * parent_)
-        : parent(parent_)
+    ExpressionAliases(const IAST & root, const Names & bound_, const ExpressionAliases * parent_)
+        : bound(bound_)
+        , parent(parent_)
     {
         collectAliases(root);
 
@@ -214,7 +215,7 @@ public:
         return scope && scope->binding.contains(identifier.name());
     }
 
-    /// On the right side of `IN`, an alias of a name is resolved like that name.
+    /// On the right side of `IN`, an alias of a name is resolved like that name, in the scope of the alias.
     [[nodiscard]] bool bindsValue(const ASTIdentifier & identifier) const
     {
         UnorderedSetWithMemoryTracking<const IAST *> checked;
@@ -223,6 +224,8 @@ public:
         {
             auto [from, name] = to_check.back();
             to_check.pop_back();
+            if (from->bound.contains(name->name()))
+                continue;
             if (!from->binds(*name))
                 return false;
             const auto * scope = from->findScope(name->name());
@@ -239,6 +242,7 @@ public:
     }
 
 private:
+    const Names & bound;
     const ExpressionAliases * parent;
     UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<const IAST *>> expressions;
     Names binding;
@@ -321,8 +325,9 @@ std::optional<String> findNonDeterministicName(
     const ASTs & arguments = function->arguments->children;
     if (function->name == "lambda" && arguments.size() == 2)
     {
-        const ExpressionAliases lambda_aliases(*arguments[1], aliases);
-        return findNonDeterministicNameInExpression(arguments[1], bindLambdaParameters(arguments, bound), lambda_aliases, context);
+        const Names lambda_bound = bindLambdaParameters(arguments, bound);
+        const ExpressionAliases lambda_aliases(*arguments[1], lambda_bound, aliases);
+        return findNonDeterministicNameInExpression(arguments[1], lambda_bound, lambda_aliases, context);
     }
 
     const auto properties = tryGetFunctionProperties(function->name, context);
@@ -336,7 +341,7 @@ std::optional<String> findNonDeterministicName(
     /// The outermost known function is evaluated as one expression, with its own aliases.
     std::optional<ExpressionAliases> expression_aliases;
     if (!reads_names && !aliases)
-        aliases = &expression_aliases.emplace(*node, nullptr);
+        aliases = &expression_aliases.emplace(*node, bound, nullptr);
 
     if (functionIsInOrGlobalInOperator(function->name) && arguments.size() == 2)
     {
