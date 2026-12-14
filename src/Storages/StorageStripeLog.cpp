@@ -772,11 +772,8 @@ void StorageStripeLog::restoreDataImpl(
             extra_indices.read(index_compressed_in);
 
             /// The index comes from the backup: check that reads of the table can use it on the appended data.
-            /// The backup has the definition of the table unless `allow_different_table_def`, so each block has all its columns.
             auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
             const auto physical_columns = metadata_snapshot->getColumns().getAllPhysical();
-            if (check_columns)
-                std::ignore = extra_indices.extractIndexForColumns(physical_columns.getNameSet());
 
             /// Adjust the offsets.
             size_t new_data_size = disk->getFileSize(data_file_path);
@@ -795,6 +792,12 @@ void StorageStripeLog::restoreDataImpl(
                             index_path_in_backup, data_path_in_backup_file);
                     column.location.offset_in_compressed_file += old_data_size;
                 }
+                /// The backup has the definition of the table unless `allow_different_table_def`, so each block has all its columns.
+                if (check_columns)
+                    for (const auto & column : physical_columns)
+                        if (!names.contains(column.name))
+                            throw Exception(ErrorCodes::INCORRECT_INDEX, "File {} in backup has no column {} in a block",
+                                index_path_in_backup, column.name);
             }
 
             {
