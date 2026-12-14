@@ -446,6 +446,9 @@ QValue aggregate(Call & call, const std::function<ASTPtr(ASTPtr)> & over_column,
     result.qtype = qtype ? qtype : value.qtype;
     if (qtype)
         result.is_string = false;
+    /// The q type given by the aggregate itself is exact, like the float of `avg`: `(avg 1 3)~2` is false. Otherwise the
+    /// result has the q type of the items: exact for a list of literals, not for a column (see `QValue::qtype_is_exact`).
+    result.qtype_is_exact = result.qtype && (qtype || (value.kind != QValueKind::Column && value.qtype_is_exact));
     return result;
 }
 

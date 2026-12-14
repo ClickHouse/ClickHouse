@@ -1620,6 +1620,9 @@ QValue QCompiler::applyValue(const QValue & target, QValues args, QEnvironment &
         result.depth += values.depth - 1;
         result.is_string = values.is_string;
         result.qtype = values.qtype;
+        /// A value of a dictionary keeps the exactness of the q type of the values: `(1 2!1 2h) 1` is a short, so
+        /// `((1 2!1 2h) 1)~1` is false. The values taken from a column are not exact (see `QValue::qtype_is_exact`).
+        result.qtype_is_exact = values.kind != QValueKind::Column && values.qtype_is_exact && result.qtype.has_value();
         return result;
     }
 
