@@ -3,6 +3,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeEnum.h>
@@ -13,6 +14,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
+#include <Functions/CastOverloadResolver.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
@@ -88,6 +90,7 @@ namespace ErrorCodes
     extern const int DUPLICATE_COLUMN;
     extern const int NOT_IMPLEMENTED;
     extern const int ALTER_OF_COLUMN_IS_FORBIDDEN;
+    extern const int CANNOT_CONVERT_TYPE;
     extern const int ILLEGAL_SYNTAX_FOR_DATA_TYPE;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int SUPPORT_IS_DISABLED;
@@ -250,6 +253,37 @@ void checkColumnDeclarationIsSupportedByAlter(const ASTColumnDeclaration & ast_c
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Cannot specify PRIMARY KEY in ALTER TABLE ... {}. The primary key can only be defined when the table is created",
             alter_name);
+}
+
+/// Stored `SimpleAggregateFunction` values are results of its function, and merges apply the current one, also to `Tuple` elements.
+void checkSimpleAggregateFunctionsAreKept(const String & name, const DataTypePtr & from, const DataTypePtr & to)
+{
+    if (dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(from->getCustomName())
+        && dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(to->getCustomName()))
+    {
+        if (!isSameType(*from, *to))
+            throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
+                "Cannot change column {} from {} to {}: a SimpleAggregateFunction column keeps the values aggregated by its function, "
+                "so the function, its parameters and its argument types cannot change",
+                backQuote(name), from->getName(), to->getName());
+        return;
+    }
+
+    const auto * from_tuple = Nested::tryGetFlattenableTuple(from);
+    const auto * to_tuple = Nested::tryGetFlattenableTuple(to);
+    if (!from_tuple || !to_tuple)
+        return;
+
+    const auto positions = tryGetTupleCastElementPositions(*from_tuple, *to_tuple);
+    if (!positions)
+        return;
+
+    for (size_t i = 0; i < positions->size(); ++i)
+        if (const auto & position = (*positions)[i])
+            checkSimpleAggregateFunctionsAreKept(
+                Nested::concatenateName(name, to_tuple->getElementNames()[i]),
+                from_tuple->getElements()[*position],
+                to_tuple->getElements()[i]);
 }
 
 }
@@ -957,6 +991,8 @@ void AlterCommand::apply(
 
                 if (data_type)
                 {
+                    if (!isSecondaryDDLReplay(context))
+                        checkSimpleAggregateFunctionsAreKept(target_column, column.type, data_type);
                     column.type = data_type;
                     /// Update statistics data type to match the new column type
                     if (!column.statistics.empty())

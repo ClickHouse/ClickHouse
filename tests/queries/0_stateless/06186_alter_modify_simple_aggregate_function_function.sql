@@ -1,0 +1,67 @@
+-- https://github.com/ClickHouse/ClickHouse/issues/140533
+DROP TABLE IF EXISTS t_saf;
+CREATE TABLE t_saf (k UInt8, s SimpleAggregateFunction(sum, UInt64), m SimpleAggregateFunction(max, UInt32),
+    b SimpleAggregateFunction(any, UInt8)) ENGINE = AggregatingMergeTree ORDER BY k;
+INSERT INTO t_saf VALUES (1, 10, 10, 1);
+INSERT INTO t_saf VALUES (1, 20, 20, 1);
+OPTIMIZE TABLE t_saf FINAL;
+
+-- Another function, the same storage type.
+ALTER TABLE t_saf MODIFY COLUMN s SimpleAggregateFunction(max, UInt64); -- { serverError CANNOT_CONVERT_TYPE }
+ALTER TABLE t_saf MODIFY COLUMN s SimpleAggregateFunction(any, UInt64); -- { serverError CANNOT_CONVERT_TYPE }
+ALTER TABLE t_saf MODIFY COLUMN s SimpleAggregateFunction(sumWithOverflow, UInt64); -- { serverError CANNOT_CONVERT_TYPE }
+-- Other argument types.
+ALTER TABLE t_saf MODIFY COLUMN s SimpleAggregateFunction(sum, Nullable(UInt64)); -- { serverError CANNOT_CONVERT_TYPE }
+ALTER TABLE t_saf MODIFY COLUMN m SimpleAggregateFunction(max, UInt64); -- { serverError CANNOT_CONVERT_TYPE }
+ALTER TABLE t_saf MODIFY COLUMN b SimpleAggregateFunction(any, Bool); -- { serverError CANNOT_CONVERT_TYPE }
+
+SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = 't_saf' ORDER BY name;
+INSERT INTO t_saf VALUES (1, 5, 5, 1);
+OPTIMIZE TABLE t_saf FINAL;
+SELECT k, s, m FROM t_saf;
+
+-- From and to the plain type, and the same type restated, are still allowed.
+ALTER TABLE t_saf MODIFY COLUMN s UInt64;
+ALTER TABLE t_saf MODIFY COLUMN s SimpleAggregateFunction(sum, UInt64);
+ALTER TABLE t_saf MODIFY COLUMN s SimpleAggregateFunction(sum, UInt64) COMMENT 'sum';
+SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = 't_saf' ORDER BY name;
+SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_saf';
+DROP TABLE t_saf;
+
+-- Arrays and parameters.
+DROP TABLE IF EXISTS t_saf_array;
+CREATE TABLE t_saf_array (k UInt8, a SimpleAggregateFunction(groupArrayArray, Array(UInt64)),
+    l SimpleAggregateFunction(groupArrayLastArray(2), Array(UInt64))) ENGINE = AggregatingMergeTree ORDER BY k;
+ALTER TABLE t_saf_array MODIFY COLUMN a SimpleAggregateFunction(groupUniqArrayArray, Array(UInt64)); -- { serverError CANNOT_CONVERT_TYPE }
+ALTER TABLE t_saf_array MODIFY COLUMN l SimpleAggregateFunction(groupArrayLastArray(3), Array(UInt64)); -- { serverError CANNOT_CONVERT_TYPE }
+SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_saf_array';
+DROP TABLE t_saf_array;
+
+-- Tuple elements, which `allow_tuple_element_aggregation` aggregates one by one.
+DROP TABLE IF EXISTS t_saf_tuple;
+CREATE TABLE t_saf_tuple (k UInt8, t Tuple(a SimpleAggregateFunction(sum, UInt64), b SimpleAggregateFunction(max, UInt64)))
+ENGINE = AggregatingMergeTree ORDER BY k SETTINGS allow_tuple_element_aggregation = 1;
+INSERT INTO t_saf_tuple VALUES (1, (10, 10));
+INSERT INTO t_saf_tuple VALUES (1, (20, 20));
+OPTIMIZE TABLE t_saf_tuple FINAL;
+ALTER TABLE t_saf_tuple MODIFY COLUMN t Tuple(a SimpleAggregateFunction(max, UInt64), b SimpleAggregateFunction(max, UInt64)); -- { serverError CANNOT_CONVERT_TYPE }
+-- Renamed elements are converted by position.
+ALTER TABLE t_saf_tuple MODIFY COLUMN t Tuple(c SimpleAggregateFunction(max, UInt64), d SimpleAggregateFunction(max, UInt64)); -- { serverError CANNOT_CONVERT_TYPE }
+INSERT INTO t_saf_tuple VALUES (1, (5, 5));
+OPTIMIZE TABLE t_saf_tuple FINAL;
+SELECT k, t FROM t_saf_tuple;
+SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_saf_tuple';
+DROP TABLE t_saf_tuple;
+
+-- ReplicatedMergeTree goes through the same check.
+DROP TABLE IF EXISTS t_saf_replicated;
+CREATE TABLE t_saf_replicated (k UInt8, s SimpleAggregateFunction(sum, UInt64))
+ENGINE = ReplicatedAggregatingMergeTree('/clickhouse/tables/{database}/t_saf_replicated', 'r1') ORDER BY k;
+ALTER TABLE t_saf_replicated MODIFY COLUMN s SimpleAggregateFunction(max, UInt64); -- { serverError CANNOT_CONVERT_TYPE }
+-- So does an ALTER forwarded by an `Alias` table.
+DROP TABLE IF EXISTS t_saf_alias;
+CREATE TABLE t_saf_alias ENGINE = Alias('t_saf_replicated');
+ALTER TABLE t_saf_alias MODIFY COLUMN s SimpleAggregateFunction(max, UInt64); -- { serverError CANNOT_CONVERT_TYPE }
+SELECT type FROM system.columns WHERE database = currentDatabase() AND table = 't_saf_replicated' AND name = 's';
+DROP TABLE t_saf_alias;
+DROP TABLE t_saf_replicated;

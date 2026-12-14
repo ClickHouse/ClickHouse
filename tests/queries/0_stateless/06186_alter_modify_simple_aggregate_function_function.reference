@@ -1,0 +1,14 @@
+b	SimpleAggregateFunction(any, UInt8)
+k	UInt8
+m	SimpleAggregateFunction(max, UInt32)
+s	SimpleAggregateFunction(sum, UInt64)
+1	35	20
+b	SimpleAggregateFunction(any, UInt8)
+k	UInt8
+m	SimpleAggregateFunction(max, UInt32)
+s	SimpleAggregateFunction(sum, UInt64)
+0
+0
+1	(35,20)
+0
+SimpleAggregateFunction(sum, UInt64)
