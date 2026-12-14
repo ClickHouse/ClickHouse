@@ -108,9 +108,10 @@ inline size_t bulkEncode(const T * in, size_t n, Delta mode, uint8_t * out) noex
 }
 
 // With non-null `end`, a corrupt block makes blockDecode return 0, propagated as a 0 return here so the caller can report CORRUPTED_DATA.
-// With `check_order`, so is a block out of order; only the first value of the stream may equal `prev` (with `first_may_equal_prev`).
-template <typename T, bool check_order = false>
-inline size_t bulkDecode(const uint8_t * in, size_t count, Delta mode, T * out, const uint8_t * end = nullptr, T prev = 0, bool first_may_equal_prev = false) noexcept
+// So does a block out of `order`, with or without `end`; only the first value of the stream may equal `prev` in
+// `Order::strictly_increasing` in mode `d0` (with `first_may_equal_prev`).
+template <typename T, Delta mode, Order order>
+inline size_t bulkDecode(const uint8_t * in, size_t count, T * out, const uint8_t * end, T prev, bool first_may_equal_prev) noexcept
 {
     if (count == 0)
         return 0;
@@ -119,7 +120,7 @@ inline size_t bulkDecode(const uint8_t * in, size_t count, Delta mode, T * out, 
     {
         const unsigned cnt = static_cast<unsigned>((count - s < BLOCK) ? (count - s) : BLOCK);
         // blockDecode reconstructs delta in-place, threading the running carry through `prev`.
-        const size_t bytes = blockDecode<T, check_order>(p, cnt, out + s, mode, prev, end, first_may_equal_prev && s == 0);
+        const size_t bytes = blockDecode<T, mode, order>(p, cnt, out + s, prev, end, first_may_equal_prev && s == 0);
         if (bytes == 0)
             return 0;
         p += bytes;

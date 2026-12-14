@@ -117,7 +117,7 @@ inline ALWAYS_INLINE void unpackVertical32(const uint8_t * in, unsigned b, uint3
     }
 }
 
-/// The smallest of the deltas of two groups `x` and `y`, folded into `min_delta` for the check of `check_order` that
+/// The smallest of the deltas of two groups `x` and `y`, folded into `min_delta` for the check of `check_zero_delta` that
 /// no delta is zero. The first delta of a block may be zero if the first value may equal the value before the block:
 /// `skip_first` is then 1 in its lane, and zero after the first step.
 inline ALWAYS_INLINE void foldMinDelta(v4u32 & min_delta, v4u32 & skip_first, v4u32 x, v4u32 y) noexcept
@@ -135,9 +135,9 @@ inline ALWAYS_INLINE v4u32 initialSkipFirst(bool first_may_equal_prev) noexcept
 // array, with a running carry across blocks. `plus` is 0 for d0 and 1 for d1 (gap-1).
 // Replaces the scalar prefix-sum: each 4-lane group does a 2-step in-vector scan
 // (lane-wise left shifts, which lower to a single byte-shift each) plus the carry.
-// With `check_order`, returns whether a delta is zero, except the first one with `first_may_equal_prev`.
-// The sums wrap around on corrupted input, which the order check detects.
-template <uint32_t plus, bool check_order = false>
+// With `check_zero_delta`, returns whether a delta is zero, except the first one with `first_may_equal_prev`.
+// The sums overflow on corrupted input, which the order check detects.
+template <uint32_t plus, bool check_zero_delta = false>
 inline ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW bool deltaDecode32(uint32_t * out, unsigned cnt, uint32_t & carry, bool first_may_equal_prev = false) noexcept
 {
     const v4u32 plusv = {plus, plus, plus, plus};
@@ -155,7 +155,7 @@ inline ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW bool deltaDecode32(uint32_t *
         std::memcpy(&y, out + i + 4, 16);
         x += plusv;
         y += plusv;
-        if constexpr (check_order)
+        if constexpr (check_zero_delta)
             foldMinDelta(min_delta, skip_first, x, y);
         x += __builtin_shufflevector(zero, x, 3, 4, 5, 6);
         y += __builtin_shufflevector(zero, y, 3, 4, 5, 6);
@@ -170,7 +170,7 @@ inline ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW bool deltaDecode32(uint32_t *
     }
     uint32_t c = cv[0];
     bool has_zero_delta = false;
-    if constexpr (check_order)
+    if constexpr (check_zero_delta)
     {
         /// A block of less than 8 values has no vector step, and its first delta is in the tail.
         has_zero_delta = cnt >= 8 && __builtin_reduce_min(min_delta) == 0;
@@ -186,7 +186,7 @@ inline ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW bool deltaDecode32(uint32_t *
     {
         const uint32_t delta = out[i] + plus;
         /// Not a minimum: the compiler may turn it into a branch on the data.
-        if constexpr (check_order)
+        if constexpr (check_zero_delta)
             has_zero_delta |= delta == 0;
         c += delta;
         out[i] = c;
@@ -198,8 +198,8 @@ inline ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW bool deltaDecode32(uint32_t *
 // Fused single-pass unpack + delta: like unpackVertical32 but each row's 4 residuals are
 // prefix-summed with the running carry and stored as final values, so there is no second
 // pass over the output. Valid only for exception-free blocks (residuals == decoded base).
-// plus is 0 for d0, 1 for d1. With `check_order`, returns whether a delta is zero as `deltaDecode32` does.
-template <uint32_t plus, bool check_order = false>
+// plus is 0 for d0, 1 for d1. With `check_zero_delta`, returns whether a delta is zero as `deltaDecode32` does.
+template <uint32_t plus, bool check_zero_delta = false>
 inline ALWAYS_INLINE bool unpackVertical32FusedDelta(
     const uint8_t * in, unsigned b, uint32_t * out, uint32_t & carry, bool first_may_equal_prev = false) noexcept
 {
@@ -237,7 +237,7 @@ inline ALWAYS_INLINE bool unpackVertical32FusedDelta(
     {
         v4u32 x = unpack_row();
         v4u32 y = unpack_row();
-        if constexpr (check_order)
+        if constexpr (check_zero_delta)
             foldMinDelta(min_delta, skip_first, x, y);
         x += __builtin_shufflevector(zero, x, 3, 4, 5, 6);
         y += __builtin_shufflevector(zero, y, 3, 4, 5, 6);
@@ -251,7 +251,7 @@ inline ALWAYS_INLINE bool unpackVertical32FusedDelta(
         cv = __builtin_shufflevector(y, y, 3, 3, 3, 3);
     }
     carry = cv[0];
-    return check_order && __builtin_reduce_min(min_delta) == 0;
+    return check_zero_delta && __builtin_reduce_min(min_delta) == 0;
 }
 
 }

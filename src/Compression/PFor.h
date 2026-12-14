@@ -29,21 +29,23 @@ inline size_t encodeBlocks(std::span<const T> in, Delta mode, uint8_t * out) noe
 }
 
 /// Inverse of encodeBlocks; returns bytes consumed. Pass `end` to decode fail-closed (reads bounded, returns 0 on corrupt input); nullptr keeps the unchecked fast path.
-/// With a delta mode, `prev` is the value before the stream: the first residual is a delta from it.
-template <typename T>
-inline size_t decodeBlocks(const uint8_t * in, size_t count, Delta mode, T * out, const uint8_t * end = nullptr, T prev = 0) noexcept
+/// With a delta mode, `prev` is the value before the stream: the first residual is a delta from it. The values must keep
+/// `order` from `prev`, or the decode returns 0, with or without `end`: `prev < out[0] < out[1] < ...` in
+/// `Order::strictly_increasing`, or `prev <= out[0] < out[1] < ...` with `first_may_equal_prev` in mode `d0` (see `Order`).
+template <typename T, Order order = Order::monotonic>
+inline size_t decodeBlocks(const uint8_t * in, size_t count, Delta mode, T * out, const uint8_t * end = nullptr, T prev = 0, bool first_may_equal_prev = false) noexcept
 {
-    return detail::bulkDecode<T>(in, count, mode, out, end, prev);
-}
-
-/// `decodeBlocks` in mode `d0` for values that strictly increase from `prev`: `prev < out[0] < out[1] < ...`, or
-/// `prev <= out[0] < ...` with `first_may_equal_prev`. Fail-closed: returns 0 on malformed input and on values out of
-/// this order, which a zero delta or a sum of deltas wrapping around T breaks. The order costs a vector minimum of the
-/// deltas and a comparison of the last value per block, unless the widths of a block allow its deltas to sum to 2^typeBits.
-template <typename T>
-inline size_t decodeStrictlyIncreasing(const uint8_t * in, size_t count, T * out, const uint8_t * end, T prev, bool first_may_equal_prev) noexcept
-{
-    return detail::bulkDecode<T, true>(in, count, Delta::d0, out, end, prev, first_may_equal_prev);
+    /// The mode is a template parameter of the decode, so that a caller with a constant mode compiles only its own one.
+    switch (mode)
+    {
+        case Delta::none:
+            return detail::bulkDecode<T, Delta::none, order>(in, count, out, end, prev, first_may_equal_prev);
+        case Delta::d0:
+            return detail::bulkDecode<T, Delta::d0, order>(in, count, out, end, prev, first_may_equal_prev);
+        case Delta::d1:
+            return detail::bulkDecode<T, Delta::d1, order>(in, count, out, end, prev, first_may_equal_prev);
+    }
+    return 0;
 }
 
 /// Header of a block of zeros.

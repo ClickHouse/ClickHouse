@@ -232,16 +232,16 @@ inline size_t blockEncode(const T * residuals, unsigned cnt, uint8_t * out) noex
 }
 
 // Reconstruct values from residuals in `out` (prefix sum + carry). SIMD for uint32, scalar for uint64; `plus` is 0 for d0, 1 for d1.
-// With `check_order`, returns whether a delta is zero, except the first one with `first_may_equal_prev`.
-// The sums wrap around on corrupted input, which the order check detects.
-template <typename T, uint32_t plus, bool check_order = false>
+// With `check_zero_delta`, returns whether a delta is zero, except the first one with `first_may_equal_prev`.
+// The sums overflow on corrupted input, which the order check detects.
+template <typename T, uint32_t plus, bool check_zero_delta = false>
 inline ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW bool deltaApply(T * out, unsigned cnt, T & prev, bool first_may_equal_prev = false) noexcept
 {
 #if PFOR_HAS_VERTICAL
     if constexpr (sizeof(T) == 4)
     {
         uint32_t carry = static_cast<uint32_t>(prev);
-        const bool has_zero_delta = deltaDecode32<plus, check_order>(reinterpret_cast<uint32_t *>(out), cnt, carry, first_may_equal_prev);
+        const bool has_zero_delta = deltaDecode32<plus, check_zero_delta>(reinterpret_cast<uint32_t *>(out), cnt, carry, first_may_equal_prev);
         prev = static_cast<T>(carry);
         return has_zero_delta;
     }
@@ -251,7 +251,7 @@ inline ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW bool deltaApply(T * out, unsi
     for (unsigned i = 0; i < cnt; ++i)
     {
         const T delta = static_cast<T>(out[i] + plus);
-        if constexpr (check_order)
+        if constexpr (check_zero_delta)
             has_zero_delta |= (delta == 0) & ((i != 0) | !first_may_equal_prev);
         acc = static_cast<T>(acc + delta);
         out[i] = acc;
@@ -260,43 +260,61 @@ inline ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW bool deltaApply(T * out, unsi
     return has_zero_delta;
 }
 
-/// Whether the values of a restored block strictly increase from `prev`, from which they were restored: `prev < out[0]`
-/// or, with `first_may_equal_prev`, `prev <= out[0]`. Compares the values one by one, so it also sees wraps around T.
+/// Whether the values of a restored block keep their order from `prev`, from which they were restored: strictly increasing
+/// with `strict` (from `prev` inclusive with `first_may_equal_prev`), non-decreasing otherwise. Compares the values one by
+/// one, so it also sees an overflow of the prefix sum.
 template <typename T>
-inline bool isStrictlyIncreasingFrom(const T * out, unsigned cnt, T prev, bool first_may_equal_prev) noexcept
+inline bool isOrderedFrom(const T * out, unsigned cnt, T prev, bool strict, bool first_may_equal_prev) noexcept
 {
+    if (!strict)
+    {
+        bool non_decreasing = out[0] >= prev;
+        for (unsigned i = 1; i < cnt; ++i)
+            non_decreasing &= out[i] >= out[i - 1];
+        return non_decreasing;
+    }
+
     bool increasing = first_may_equal_prev ? out[0] >= prev : out[0] > prev;
     for (unsigned i = 1; i < cnt; ++i)
         increasing &= out[i] > out[i - 1];
     return increasing;
 }
 
-/// The largest sum of `cnt` deltas of `width` bits each (`width <= typeBits<T>`).
+/// The largest sum of `cnt` deltas restored from residuals of `width` bits each (`width <= typeBits<T>`) plus `plus`.
 template <typename T>
-inline ALWAYS_INLINE Wide<T> maxDeltaSum(unsigned cnt, unsigned width) noexcept
+inline ALWAYS_INLINE Wide<T> maxDeltaSum(unsigned cnt, unsigned width, uint32_t plus) noexcept
 {
-    return ((Wide<T>(1) << width) - 1) * cnt;
+    return ((Wide<T>(1) << width) - 1 + plus) * cnt;
 }
 
-/// Checks the order of a block of `d0` values restored from `prev` up to `last`, given whether a delta is zero (except
-/// the first one with `first_may_equal_prev`) and a bound on the sum of the deltas, which comes from the widths in the
-/// block header. Below 2^typeBits<T>, the sum wraps the values around T at most once, and then `last` is below `prev`.
-/// Only a block with a larger bound, which needs deltas of at least 2^25 for full uint32 blocks, is compared value by value.
+/// Checks the order of a block of values restored from `prev` up to `last`, given whether a delta is zero and a bound on
+/// the sum of the deltas, which comes from the widths in the block header. Below 2^typeBits<T>, the prefix sum overflows T
+/// at most once, and then `last` is below `prev`. A delta of `d1` is not zero then either: it is zero only if its residual
+/// is the largest T, which exceeds the bound. Only a block with a larger bound, which needs deltas of at least 2^25 for full
+/// uint32 blocks, is compared value by value.
 template <typename T>
 inline ALWAYS_INLINE bool checkRestoredOrder(
-    const T * out, unsigned cnt, T prev, T last, bool first_may_equal_prev, bool has_zero_delta, Wide<T> max_delta_sum) noexcept
+    const T * out, unsigned cnt, T prev, T last, bool strict, bool first_may_equal_prev, bool has_zero_delta, Wide<T> max_delta_sum) noexcept
 {
     if (max_delta_sum <= static_cast<Wide<T>>(static_cast<T>(~T(0))))
         return !has_zero_delta && last >= prev;
-    return isStrictlyIncreasingFrom(out, cnt, prev, first_may_equal_prev);
+    return isOrderedFrom(out, cnt, prev, strict, first_may_equal_prev);
 }
 
 // Decodes one block. With non-null `end` it is fail-closed: reads are bounded and every header field validated; returns 0 on any violation (a valid block is >= 1 byte) so the caller can report corruption. nullptr keeps the fast path (field validation still runs).
-// With `check_order` (only in mode d0), also returns 0 unless the values strictly increase from `prev`, as `decodeStrictlyIncreasing` documents.
-template <typename T, bool check_order = false>
-inline size_t blockDecode(const uint8_t * in, unsigned cnt, T * out, Delta mode, T & prev, const uint8_t * end = nullptr, bool first_may_equal_prev = false) noexcept
+// In a delta mode, also returns 0 unless the values keep `order` from `prev` (see `Order`), with or without `end`.
+// `first_may_equal_prev` lets the first value equal `prev` in `Order::strictly_increasing` in mode `d0`.
+template <typename T, Delta mode, Order order>
+inline size_t blockDecode(const uint8_t * in, unsigned cnt, T * out, T & prev, const uint8_t * end, bool first_may_equal_prev) noexcept
 {
-    [[maybe_unused]] const T prev_before_block = prev;
+    constexpr uint32_t plus = mode == Delta::d1 ? 1 : 0;
+    /// Only a delta of `d0` can be zero without exceeding the bound of `checkRestoredOrder`. In `d1`, a zero delta comes
+    /// from a residual that overflows, which breaks the order also for the first value.
+    constexpr bool check_zero_delta = order == Order::strictly_increasing && mode == Delta::d0;
+    constexpr bool strict = order == Order::strictly_increasing || mode == Delta::d1;
+    first_may_equal_prev = check_zero_delta && first_may_equal_prev;
+    const T prev_before_block = prev;
+
     const auto need = [end](const uint8_t * from, size_t bytes) noexcept
     {
         return !end || (from <= end && static_cast<size_t>(end - from) >= bytes);
@@ -311,19 +329,17 @@ inline size_t blockDecode(const uint8_t * in, unsigned cnt, T * out, Delta mode,
         if (k > sizeof(T) || !need(in + 1, k)) // loadLE reads k bytes
             return 0;
         const T c = static_cast<T>(loadLE(in + 1, k));
-        if constexpr (check_order)
-        {
-            /// Every delta is `c`, so their sum is known exactly.
-            const bool has_zero_delta = c == 0 && (cnt > 1 || !first_may_equal_prev);
-            if (has_zero_delta || static_cast<Wide<T>>(c) * cnt > static_cast<T>(~prev))
-                return 0;
-        }
         for (unsigned i = 0; i < cnt; ++i)
             out[i] = c;
-        if (mode == Delta::d1)
-            deltaApply<T, 1>(out, cnt, prev);
-        else if (mode == Delta::d0)
-            deltaApply<T, 0>(out, cnt, prev);
+        if constexpr (mode != Delta::none)
+        {
+            /// Every delta is `c + plus`, so their sum is known exactly.
+            const Wide<T> delta = static_cast<Wide<T>>(c) + plus;
+            const bool has_zero_delta = check_zero_delta && delta == 0 && (cnt > 1 || !first_may_equal_prev);
+            if (has_zero_delta || delta * cnt > static_cast<T>(~prev))
+                return 0;
+            deltaApply<T, plus>(out, cnt, prev);
+        }
         return 1u + k;
     }
 
@@ -351,20 +367,14 @@ inline size_t blockDecode(const uint8_t * in, unsigned cnt, T * out, Delta mode,
 
     // Fused single pass: a full uint32 delta block with no exceptions unpacks and prefix-sums in one sweep.
 #if PFOR_HAS_VERTICAL
-    if constexpr (sizeof(T) == 4)
-        if (mode != Delta::none && e == 0 && cnt == BLOCK && b >= 1 && b <= 31)
+    if constexpr (sizeof(T) == 4 && mode != Delta::none)
+        if (e == 0 && cnt == BLOCK && b >= 1 && b <= 31)
         {
             uint32_t carry = static_cast<uint32_t>(prev);
-            if constexpr (check_order)
-            {
-                const bool has_zero_delta = unpackVertical32FusedDelta<0, true>(p, b, reinterpret_cast<uint32_t *>(out), carry, first_may_equal_prev);
-                if (!checkRestoredOrder<T>(out, cnt, prev_before_block, carry, first_may_equal_prev, has_zero_delta, maxDeltaSum<T>(BLOCK, b)))
-                    return 0;
-            }
-            else if (mode == Delta::d1)
-                unpackVertical32FusedDelta<1>(p, b, reinterpret_cast<uint32_t *>(out), carry);
-            else
-                unpackVertical32FusedDelta<0>(p, b, reinterpret_cast<uint32_t *>(out), carry);
+            const bool has_zero_delta
+                = unpackVertical32FusedDelta<plus, check_zero_delta>(p, b, reinterpret_cast<uint32_t *>(out), carry, first_may_equal_prev);
+            if (!checkRestoredOrder<T>(out, cnt, prev_before_block, carry, strict, first_may_equal_prev, has_zero_delta, maxDeltaSum<T>(BLOCK, b, plus)))
+                return 0;
             prev = static_cast<T>(carry);
             return static_cast<size_t>((p + base_bytes) - in);
         }
@@ -373,8 +383,8 @@ inline size_t blockDecode(const uint8_t * in, unsigned cnt, T * out, Delta mode,
     unpackBase<T>(p, cnt, b, out);
     p += base_bytes;
 
-    /// The base parts of the deltas take `b` bits, and the exceptions add their patches.
-    [[maybe_unused]] Wide<T> max_delta_sum = maxDeltaSum<T>(cnt, b);
+    /// The base parts of the residuals take `b` bits, and the exceptions add their patches.
+    [[maybe_unused]] Wide<T> max_delta_sum = maxDeltaSum<T>(cnt, b, plus);
 
     if (e)
     {
@@ -394,20 +404,17 @@ inline size_t blockDecode(const uint8_t * in, unsigned cnt, T * out, Delta mode,
             if ((pos[j] >= cnt) || ((j > 0) && (pos[j] <= pos[j - 1])))
                 return 0;
             out[pos[j]] |= patches[j] << b;
-            if constexpr (check_order)
+            if constexpr (mode != Delta::none)
                 max_delta_sum += static_cast<Wide<T>>(patches[j]) << b;
         }
     }
-    if constexpr (check_order)
+
+    if constexpr (mode != Delta::none)
     {
-        const bool has_zero_delta = deltaApply<T, 0, true>(out, cnt, prev, first_may_equal_prev);
-        if (!checkRestoredOrder<T>(out, cnt, prev_before_block, prev, first_may_equal_prev, has_zero_delta, max_delta_sum))
+        const bool has_zero_delta = deltaApply<T, plus, check_zero_delta>(out, cnt, prev, first_may_equal_prev);
+        if (!checkRestoredOrder<T>(out, cnt, prev_before_block, prev, strict, first_may_equal_prev, has_zero_delta, max_delta_sum))
             return 0;
     }
-    else if (mode == Delta::d1)
-        deltaApply<T, 1>(out, cnt, prev);
-    else if (mode == Delta::d0)
-        deltaApply<T, 0>(out, cnt, prev);
     return static_cast<size_t>(p - in);
 }
 

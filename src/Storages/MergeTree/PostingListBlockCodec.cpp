@@ -142,7 +142,8 @@ namespace
             const auto * data = reinterpret_cast<const uint8_t *>(in.data());
 
             /// `count` is never zero here, so a zero return means malformed input or row ids out of order, not an empty block.
-            const size_t consumed = PFor::decodeStrictlyIncreasing<uint32_t>(data, count, out.data(), data + in.size(), base, is_first_block);
+            const size_t consumed = PFor::decodeBlocks<uint32_t, PFor::Order::strictly_increasing>(
+                data, count, PFor::Delta::d0, out.data(), data + in.size(), base, /*first_may_equal_prev=*/ is_first_block);
             if (consumed == 0)
                 throw Exception(ErrorCodes::CORRUPTED_DATA,
                     "Corrupted data: malformed PFor block of {} values in {} available bytes, "
