@@ -6,7 +6,19 @@ title: 'Overlay'
 doc_type: 'reference'
 ---
 
+import { ExperimentalBadge } from "/snippets/pt-BR/components/ExperimentalBadge/ExperimentalBadge.jsx";
+
+<ExperimentalBadge />
+
 O motor de banco de dados `Overlay` expõe a união das tabelas de vários bancos de dados existentes.
+
+<Note>
+  Este motor de banco de dados é experimental. Para usá-lo, defina `enable_database_overlay` como 1 nos seus arquivos de configuração ou com o comando `SET`:
+
+  ```sql
+  SET enable_database_overlay=1
+  ```
+</Note>
 
 ## Criando um banco de dados {#creating-a-database}
 
@@ -32,6 +44,7 @@ Um nome é resolvido no primeiro banco de dados de origem em que o usuário cons
 ## Exemplo {#example}
 
 ```sql
+SET enable_database_overlay = 1;
 CREATE DATABASE db1;
 CREATE DATABASE db2;
 CREATE TABLE db1.a (x UInt8) ENGINE = Memory;

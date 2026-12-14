@@ -6,7 +6,19 @@ title: 'Cluster'
 doc_type: 'reference'
 ---
 
+import { ExperimentalBadge } from "/snippets/es/components/ExperimentalBadge/ExperimentalBadge.jsx";
+
+<ExperimentalBadge />
+
 El motor de base de datos `Cluster` proporciona acceso en tiempo real a las tablas de una base de datos de un cluster definido en la configuración del servidor. Es el equivalente de [`Remote`](/es/reference/engines/database-engines/remote) para un cluster con nombre, del mismo modo que la función de tabla [`cluster`](/es/reference/functions/table-functions/cluster) es el equivalente de la función de tabla [`remote`](/es/reference/functions/table-functions/remote).
+
+<Note>
+  Este motor de base de datos es experimental. Para usarlo, establezca `enable_database_cluster` en 1 en sus archivos de configuración o mediante el comando `SET`:
+
+  ```sql
+  SET enable_database_cluster=1
+  ```
+</Note>
 
 La lista de tablas y su estructura se obtienen del cluster cuando se necesitan, de modo que la base de datos siempre refleja el estado actual del cluster. Cada tabla se expone mediante el motor de almacenamiento [`Distributed`](/es/reference/engines/table-engines/special/distributed), que reenvía las consultas `SELECT` e `INSERT` al cluster con nombre.
 
@@ -49,6 +61,7 @@ No existe una definición equivalente que pueda volver a ejecutarse para una tab
 Cree una base de datos `Cluster` que apunte a la base de datos `default` del cluster `test_shard_localhost` especificado en la configuración del servidor y úsela:
 
 ```sql
+SET enable_database_cluster = 1;
 CREATE DATABASE cluster_db
 ENGINE = Cluster('test_shard_localhost', 'default');
 ```

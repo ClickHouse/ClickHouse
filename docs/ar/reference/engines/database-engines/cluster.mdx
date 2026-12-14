@@ -6,7 +6,19 @@ title: 'العنقود'
 doc_type: 'reference'
 ---
 
+import { ExperimentalBadge } from "/snippets/ar/components/ExperimentalBadge/ExperimentalBadge.jsx";
+
+<ExperimentalBadge />
+
 يوفّر محرك قاعدة البيانات `Cluster` وصولًا آنيًا إلى جداول قاعدة بيانات على عنقود محدّد في تهيئة الخادم. وهو نظير محرك قاعدة البيانات [`Remote`](/ar/reference/engines/database-engines/remote) المخصّص للعناقيد المُسمّاة، كما أن دالة الجدول [`cluster`](/ar/reference/functions/table-functions/cluster) هي نظير دالة الجدول [`remote`](/ar/reference/functions/table-functions/remote) للعناقيد المُسمّاة.
+
+<Note>
+  محرك قاعدة البيانات هذا تجريبي. لاستخدامه، اضبط `enable_database_cluster` على 1 في ملفات التهيئة أو باستخدام الأمر `SET`:
+
+  ```sql
+  SET enable_database_cluster=1
+  ```
+</Note>
 
 تُجلب قائمة الجداول وبُنية كل منها من العنقود عند الطلب، لذا تعكس قاعدة البيانات وضعه الراهن دائمًا. ويُتاح كل جدول عبر محرك التخزين [`Distributed`](/ar/reference/engines/table-engines/special/distributed) على العنقود المُسمّى، الذي يوجّه إليه استعلامات `SELECT` و`INSERT`.
 
@@ -46,9 +58,10 @@ ENGINE = Cluster('cluster_name', 'database');
 
 ## مثال {#example}
 
-أنشئ قاعدة بيانات `Cluster` تشير إلى قاعدة البيانات `default` في العنقود `test_shard_localhost` المُعرَّف في تهيئة الخادم، ثم استخدمها:
+أنشئ قاعدة بيانات `Cluster` تشير إلى قاعدة البيانات `default` في العنقود `test_shard_localhost` المُعرَّف في تهيئة الخادم، ثم استخدمها:
 
 ```sql
+SET enable_database_cluster = 1;
 CREATE DATABASE cluster_db
 ENGINE = Cluster('test_shard_localhost', 'default');
 ```

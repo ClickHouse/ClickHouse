@@ -6,7 +6,19 @@ title: 'Cluster'
 doc_type: 'reference'
 ---
 
+import { ExperimentalBadge } from "/snippets/ko/components/ExperimentalBadge/ExperimentalBadge.jsx";
+
+<ExperimentalBadge />
+
 `Cluster` 데이터베이스 엔진은 서버 구성에 정의된 클러스터의 데이터베이스 테이블에 실시간으로 액세스할 수 있도록 합니다. 이 엔진은 [`Remote`](/ko/reference/engines/database-engines/remote) 데이터베이스 엔진에 대응하는 명명된 클러스터(named cluster)용 엔진이며, 두 엔진의 관계는 [`cluster`](/ko/reference/functions/table-functions/cluster) 테이블 함수와 [`remote`](/ko/reference/functions/table-functions/remote) 테이블 함수의 관계와 정확히 같습니다.
+
+<Note>
+  이 데이터베이스 엔진은 실험적 기능입니다. 사용하려면 설정 파일에서 `enable_database_cluster`를 1로 설정하거나 다음과 같이 `SET` 명령을 사용하십시오.
+
+  ```sql
+  SET enable_database_cluster=1
+  ```
+</Note>
 
 테이블 목록과 구조는 필요할 때마다 클러스터에서 가져오므로, 데이터베이스는 항상 클러스터의 현재 상태를 반영합니다. 각 테이블은 명명된 클러스터를 대상으로 하는 [`Distributed`](/ko/reference/engines/table-engines/special/distributed) 저장소로 노출되며, 이 저장소가 `SELECT` 및 `INSERT` 쿼리를 클러스터로 전달합니다.
 
@@ -49,6 +61,7 @@ ENGINE = Cluster('cluster_name', 'database');
 서버 구성에 정의된 `test_shard_localhost` 클러스터의 `default` 데이터베이스를 가리키는 `Cluster` 데이터베이스를 생성한 후 사용합니다:
 
 ```sql
+SET enable_database_cluster = 1;
 CREATE DATABASE cluster_db
 ENGINE = Cluster('test_shard_localhost', 'default');
 ```

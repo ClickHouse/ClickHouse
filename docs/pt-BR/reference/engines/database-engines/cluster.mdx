@@ -6,7 +6,19 @@ title: 'Cluster'
 doc_type: 'reference'
 ---
 
+import { ExperimentalBadge } from "/snippets/pt-BR/components/ExperimentalBadge/ExperimentalBadge.jsx";
+
+<ExperimentalBadge />
+
 O motor de banco de dados `Cluster` fornece acesso em tempo real às tabelas de um banco de dados em um cluster definido na configuração do servidor. Ele equivale ao motor de banco de dados [`Remote`](/pt-BR/reference/engines/database-engines/remote), mas usa um cluster nomeado, assim como a função de tabela [`cluster`](/pt-BR/reference/functions/table-functions/cluster) corresponde à função de tabela [`remote`](/pt-BR/reference/functions/table-functions/remote).
+
+<Note>
+  Este motor de banco de dados é experimental. Para usá-lo, defina `enable_database_cluster` como 1 nos seus arquivos de configuração ou por meio do comando `SET`:
+
+  ```sql
+  SET enable_database_cluster=1
+  ```
+</Note>
 
 A lista de tabelas e a estrutura de cada uma são obtidas do cluster sob demanda, de modo que o banco de dados sempre reflita o estado atual do cluster. Cada tabela é exposta como um armazenamento [`Distributed`](/pt-BR/reference/engines/table-engines/special/distributed) sobre o cluster nomeado, para o qual são encaminhadas as consultas `SELECT` e `INSERT`.
 
@@ -49,6 +61,7 @@ Não existe uma definição reexecutável equivalente para uma tabela proxy `Clu
 Crie um banco de dados `Cluster` que aponte para o banco de dados `default` do cluster `test_shard_localhost` especificado na configuração do servidor e use-o:
 
 ```sql
+SET enable_database_cluster = 1;
 CREATE DATABASE cluster_db
 ENGINE = Cluster('test_shard_localhost', 'default');
 ```

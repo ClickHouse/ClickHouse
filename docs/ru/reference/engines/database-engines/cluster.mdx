@@ -6,7 +6,19 @@ title: 'Кластер'
 doc_type: 'reference'
 ---
 
+import { ExperimentalBadge } from "/snippets/ru/components/ExperimentalBadge/ExperimentalBadge.jsx";
+
+<ExperimentalBadge />
+
 Движок баз данных `Cluster` обеспечивает доступ в реальном времени к таблицам базы данных на кластере, указанном в конфигурации сервера. Это аналог движка баз данных [`Remote`](/ru/reference/engines/database-engines/remote) для именованного кластера: соотношение между ними такое же, как между табличными функциями [`cluster`](/ru/reference/functions/table-functions/cluster) и [`remote`](/ru/reference/functions/table-functions/remote).
+
+<Note>
+  Этот движок баз данных является экспериментальным. Чтобы использовать его, задайте для `enable_database_cluster` значение 1 в файлах конфигурации или с помощью команды `SET`:
+
+  ```sql
+  SET enable_database_cluster=1
+  ```
+</Note>
 
 Список таблиц и их структура запрашиваются у кластера по мере необходимости, поэтому база данных всегда отражает его текущее состояние. Каждая таблица доступна через хранилище на движке [`Distributed`](/ru/reference/engines/table-engines/special/distributed), которое перенаправляет запросы `SELECT` и `INSERT` в именованный кластер.
 
@@ -49,6 +61,7 @@ ENGINE = Cluster('cluster_name', 'database');
 Создайте базу данных `Cluster`, которая обращается к базе данных `default` в кластере `test_shard_localhost`, указанном в конфигурации сервера, и используйте её:
 
 ```sql
+SET enable_database_cluster = 1;
 CREATE DATABASE cluster_db
 ENGINE = Cluster('test_shard_localhost', 'default');
 ```

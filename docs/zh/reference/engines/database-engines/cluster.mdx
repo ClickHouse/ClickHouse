@@ -6,7 +6,19 @@ title: '集群'
 doc_type: 'reference'
 ---
 
+import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/ExperimentalBadge.jsx";
+
+<ExperimentalBadge />
+
 `Cluster` 数据库引擎支持实时访问服务器配置中所定义集群上的数据库表。它相当于 [`Remote`](/zh/reference/engines/database-engines/remote) 数据库引擎的命名集群版本，两者的关系与 [`cluster`](/zh/reference/functions/table-functions/cluster) 和 [`remote`](/zh/reference/functions/table-functions/remote) 表函数之间的关系相同。
+
+<Note>
+  此数据库引擎为实验性功能。如需使用，请在配置文件中将 `enable_database_cluster` 设置为 1，或使用 `SET` 命令进行设置：
+
+  ```sql
+  SET enable_database_cluster=1
+  ```
+</Note>
 
 系统会按需从集群获取表列表及其结构，因此数据库始终反映集群的当前状态。每个表都以命名集群上的 [`Distributed`](/zh/reference/engines/table-engines/special/distributed) 存储形式提供，并将 `SELECT` 和 `INSERT` 查询转发到该集群。
 
@@ -49,6 +61,7 @@ ENGINE = Cluster('cluster_name', 'database');
 创建一个 `Cluster` 数据库，使其指向服务器配置中集群 `test_shard_localhost` 的 `default` 数据库，然后使用该数据库：
 
 ```sql
+SET enable_database_cluster = 1;
 CREATE DATABASE cluster_db
 ENGINE = Cluster('test_shard_localhost', 'default');
 ```
