@@ -36,9 +36,10 @@ struct ToValidUTF8Impl
         const auto * chars = reinterpret_cast<const char *>(data.data());
         auto * res = res_offsets.data();
         auto row_begin = [&](size_t i) { return offsets[static_cast<ssize_t>(i) - 1]; };
-        /// Whether each row of a block is valid, from one pass over its bytes. A run of valid rows is copied at once,
-        /// and only the other rows are converted one by one. The first block is small, in case most rows are invalid,
-        /// and each block with few invalid rows doubles the next one.
+        /// Whether each row of a block is valid, from one pass over its bytes, which also copies the valid rows at its
+        /// start. A later run of valid rows is copied at once, and only the other rows are converted one by one. The
+        /// first block is small, in case most rows are invalid, and each block with few invalid rows doubles the next
+        /// one.
         static constexpr size_t min_block_rows = 256;
         static constexpr size_t max_block_rows = 4096;
         /// The bytes of an invalid row are scanned twice, so after a block with many of them this many rows are
@@ -51,7 +52,11 @@ struct ToValidUTF8Impl
         {
             const size_t block = row;
             const size_t block_end = std::min(input_rows_count, block + block_rows);
-            UTF8::isValidUTF8Rows(data.data(), offsets.data() + block, 0, block_end - block, valid);
+            bool copied = write_buffer.available() >= offsets[block_end - 1] - row_begin(block);
+            if (copied)
+                UTF8::isValidUTF8RowsCopy(data.data(), offsets.data() + block, block_end - block, valid, reinterpret_cast<UInt8 *>(write_buffer.position()));
+            else
+                UTF8::isValidUTF8Rows(data.data(), offsets.data() + block, 0, block_end - block, valid);
             size_t invalid_rows = 0;
             while (row < block_end)
             {
@@ -61,11 +66,16 @@ struct ToValidUTF8Impl
                 {
                     const size_t in_begin = row_begin(row);
                     const size_t out_begin = write_buffer.count();
-                    write_buffer.write(chars + in_begin, offsets[run_end - 1] - in_begin);
+                    const size_t size = offsets[run_end - 1] - in_begin;
+                    if (copied)
+                        write_buffer.position() += size;
+                    else
+                        write_buffer.write(chars + in_begin, size);
                     for (size_t i = row; i < run_end; ++i)
                         res[i] = out_begin + (offsets[i] - in_begin);
                     row = run_end;
                 }
+                copied = false;
                 if (row < block_end)
                 {
                     writeValidUTF8(chars + row_begin(row), chars + offsets[row], write_buffer);

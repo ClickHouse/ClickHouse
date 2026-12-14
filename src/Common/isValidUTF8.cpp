@@ -444,10 +444,21 @@ enum class Memory : UInt8
 };
 
 /// Validates blocks of `unroll` vectors of `N` bytes. Each window holds the bytes before it, so a block needs nothing
-/// from the previous one.
-template <size_t N, size_t unroll, Memory memory>
-ALWAYS_INLINE size_t findInvalidImpl(const UInt8 * data, size_t len)
+/// from the previous one. With `copy`, also copies to `dst` the bytes it reads, at least the valid prefix, and writes
+/// nothing after `dst + len`.
+template <size_t N, size_t unroll, Memory memory, bool copy = false>
+ALWAYS_INLINE size_t findInvalidImpl(const UInt8 * data, size_t len, UInt8 * dst = nullptr)
 {
+    static_assert(!copy || memory == Memory::Padded);
+    auto copy_vector = [&](size_t at) ALWAYS_INLINE
+    {
+        if constexpr (copy)
+        {
+            U8<N> v;
+            load<N>(v, data + at);
+            store<N>(dst + at, v);
+        }
+    };
     /// A window would read `N` bytes, but an empty row at the end of a column has only `N - 1` after it.
     if (len == 0)
         return 0;
@@ -545,7 +556,12 @@ ALWAYS_INLINE size_t findInvalidImpl(const UInt8 * data, size_t len)
     else
     {
         if (len < N)
+        {
+            if constexpr (copy)
+                memcpy(dst, data, len);
             return window.template operator()<true, true>(0) ? len : fail(0);
+        }
+        copy_vector(0);
         if (!window.template operator()<true, false>(0))
             return fail(0);
     }
@@ -561,6 +577,8 @@ ALWAYS_INLINE size_t findInvalidImpl(const UInt8 * data, size_t len)
         {
             U8<N> cur;
             load<N>(cur, data + pos + i * N);
+            if constexpr (copy)
+                store<N>(dst + pos + i * N, cur);
             any |= cur;
         }
         if (!anyHighBit<N>(any))
@@ -588,6 +606,7 @@ ALWAYS_INLINE size_t findInvalidImpl(const UInt8 * data, size_t len)
     }
     for (; pos + N <= len; pos += N)
     {
+        copy_vector(pos);
         if (!window.template operator()<false, false>(pos))
             return fail(pos);
     }
@@ -610,7 +629,10 @@ ALWAYS_INLINE size_t findInvalidImpl(const UInt8 * data, size_t len)
     else
     {
         if (pos < len)
+        {
+            copy_vector(len - N);
             return window.template operator()<false, true>(pos) ? len : fail(pos);
+        }
         /// Cheaper than a window of nothing but the end.
         U8<N> cur;
         load<N>(cur, data + len - N);
@@ -620,10 +642,17 @@ ALWAYS_INLINE size_t findInvalidImpl(const UInt8 * data, size_t len)
     }
 }
 
-/// Validates `unroll` vectors of `N` bytes per iteration.
-template <size_t N, size_t unroll, Memory memory>
-ALWAYS_INLINE bool isASCIIImpl(const UInt8 * data, size_t len)
+/// Validates `unroll` vectors of `N` bytes per iteration. With `copy`, also copies the bytes it reads to `dst`, which
+/// is all of them if they are ASCII.
+template <size_t N, size_t unroll, Memory memory, bool copy = false>
+ALWAYS_INLINE bool isASCIIImpl(const UInt8 * data, size_t len, UInt8 * dst = nullptr)
 {
+    static_assert(!copy || memory == Memory::Padded);
+    auto copy_vector = [&](const U8<N> & v, size_t at) ALWAYS_INLINE
+    {
+        if constexpr (copy)
+            store<N>(dst + at, v);
+    };
     constexpr size_t block = N * unroll;
     U8<N> any{};
     size_t pos = 0;
@@ -631,6 +660,7 @@ ALWAYS_INLINE bool isASCIIImpl(const UInt8 * data, size_t len)
     {
         /// A long row that is not ASCII is usually so from its start, which one vector, in fewer cache lines, tells.
         load<N>(any, data);
+        copy_vector(any, 0);
         if (anyHighBit<N>(any))
             return false;
         for (pos = N; pos + block <= len; pos += block)
@@ -640,6 +670,7 @@ ALWAYS_INLINE bool isASCIIImpl(const UInt8 * data, size_t len)
             {
                 U8<N> v;
                 load<N>(v, data + pos + i * N);
+                copy_vector(v, pos + i * N);
                 any |= v;
             }
             if (anyHighBit<N>(any))
@@ -651,6 +682,7 @@ ALWAYS_INLINE bool isASCIIImpl(const UInt8 * data, size_t len)
         {
             U8<N> v;
             load<N>(v, data + len - block + i * N);
+            copy_vector(v, len - block + i * N);
             any |= v;
         }
         return !anyHighBit<N>(any);
@@ -659,7 +691,24 @@ ALWAYS_INLINE bool isASCIIImpl(const UInt8 * data, size_t len)
     {
         U8<N> v;
         load<N>(v, data + pos);
+        copy_vector(v, pos);
         any |= v;
+    }
+    if constexpr (copy)
+    {
+        if (pos < len)
+        {
+            if (len >= N)
+            {
+                U8<N> v;
+                load<N>(v, data + len - N);
+                copy_vector(v, len - N);
+            }
+            else
+            {
+                memcpy(dst + pos, data + pos, len - pos);
+            }
+        }
     }
     if (pos < len)
     {
@@ -730,9 +779,12 @@ constexpr size_t dense_rows = 64;
 /// The bytes before the end of the valid prefix of a chunk are valid UTF-8 and end with a complete code point, so a row
 /// there is valid iff it starts and ends at a boundary between code points, which a continuation byte is not. The end
 /// of a row is the start of the next one, so each row costs the load of one byte.
-template <size_t N, bool fixed>
-ALWAYS_INLINE void isValidUTF8RowsImpl(const UInt8 * chars, const UInt64 * offsets, size_t n, size_t count, UInt8 * res)
+/// With `copy`, also copies the rows before the first invalid one to `dst`, which corresponds to the start of the first
+/// row, and writes at most the size of all rows there.
+template <size_t N, bool fixed, bool copy = false>
+ALWAYS_INLINE void isValidUTF8RowsImpl(const UInt8 * chars, const UInt64 * offsets, size_t n, size_t count, UInt8 * res, UInt8 * dst = nullptr)
 {
+    static_assert(!copy || !fixed);
     auto row_end = [&](size_t i) ALWAYS_INLINE -> size_t
     {
         if constexpr (fixed)
@@ -771,6 +823,8 @@ ALWAYS_INLINE void isValidUTF8RowsImpl(const UInt8 * chars, const UInt64 * offse
     auto is_boundary = [&](size_t pos) ALWAYS_INLINE { return static_cast<UInt8>((chars[pos] & 0xC0) != 0x80); };
 
     const size_t data_end = count ? row_end(count - 1) : 0;
+    /// The place in `dst` of the chunk at `begin`.
+    auto dst_at = [&](size_t begin) ALWAYS_INLINE -> UInt8 * { return copy ? dst + (begin - row_start(0)) : nullptr; };
     size_t row = 0;
     while (row < count)
     {
@@ -779,10 +833,10 @@ ALWAYS_INLINE void isValidUTF8RowsImpl(const UInt8 * chars, const UInt64 * offse
         const size_t scan_end = std::min(data_end, std::max(begin + rows_chunk, row_end(row)));
         /// A chunk of ASCII is read once. Otherwise the check stops at the first block that is not ASCII.
         size_t valid_end = scan_end;
-        bool ascii = isASCIIImpl<N, 4, Memory::Padded>(chars + begin, scan_end - begin);
+        bool ascii = isASCIIImpl<N, 4, Memory::Padded, copy>(chars + begin, scan_end - begin, dst_at(begin));
         if (!ascii)
         {
-            valid_end = begin + findInvalidImpl<N, 2, Memory::Padded>(chars + begin, scan_end - begin);
+            valid_end = begin + findInvalidImpl<N, 2, Memory::Padded, copy>(chars + begin, scan_end - begin, dst_at(begin));
             ascii = isASCIIImpl<N, 4, Memory::Padded>(chars + begin, valid_end - begin);
         }
         const size_t last = rows_ending_before(row, valid_end);
@@ -826,6 +880,11 @@ ALWAYS_INLINE void isValidUTF8RowsImpl(const UInt8 * chars, const UInt64 * offse
                     const size_t size = row_end(row) - start;
                     res[row] = findInvalidImpl<N, 2, Memory::Padded>(chars + start, size) == size;
                 }
+            }
+            if constexpr (copy)
+            {
+                isValidUTF8RowsImpl<N, false>(chars, offsets + row, n, count - row, res + row);
+                return;
             }
         }
     }
@@ -883,6 +942,10 @@ DECLARE_X86_ICELAKE_SPECIFIC_CODE(
     {
         UTF8::Validation::isValidUTF8RowsDispatch<64>(reinterpret_cast<const UInt8 *>(chars), offsets, n, count, reinterpret_cast<UInt8 *>(res));
     }
+    inline void isValidUTF8RowsCopy(const UInt8 * chars, const UInt64 * offsets, size_t count, UInt8 * res, UInt8 * dst)
+    {
+        UTF8::Validation::isValidUTF8RowsImpl<64, false, true>(chars, offsets, 0, count, res, dst);
+    }
     inline void isASCIIRows(const UInt8 * chars, const UInt64 * offsets, size_t n, size_t count, UInt8 * res)
     {
         UTF8::Validation::isASCIIRowsDispatch<64>(reinterpret_cast<const UInt8 *>(chars), offsets, n, count, reinterpret_cast<UInt8 *>(res));
@@ -916,6 +979,10 @@ DECLARE_DEFAULT_CODE(
     inline void isValidUTF8Rows(const UInt8 * chars, const UInt64 * offsets, size_t n, size_t count, UInt8 * res)
     {
         UTF8::Validation::isValidUTF8RowsDispatch<ByteVectors::default_vector_bytes>(reinterpret_cast<const UInt8 *>(chars), offsets, n, count, reinterpret_cast<UInt8 *>(res));
+    }
+    inline void isValidUTF8RowsCopy(const UInt8 * chars, const UInt64 * offsets, size_t count, UInt8 * res, UInt8 * dst)
+    {
+        UTF8::Validation::isValidUTF8RowsImpl<ByteVectors::default_vector_bytes, false, true>(chars, offsets, 0, count, res, dst);
     }
     inline void isASCIIRows(const UInt8 * chars, const UInt64 * offsets, size_t n, size_t count, UInt8 * res)
     {
@@ -960,6 +1027,15 @@ void isValidUTF8Rows(const UInt8 * chars, const UInt64 * offsets, size_t n, size
         return TargetSpecific::x86_64_icelake::isValidUTF8Rows(chars, offsets, n, count, res);
 #endif
     TargetSpecific::Default::isValidUTF8Rows(chars, offsets, n, count, res);
+}
+
+void isValidUTF8RowsCopy(const UInt8 * chars, const UInt64 * offsets, size_t count, UInt8 * res, UInt8 * dst)
+{
+#if USE_X86_64_MULTITARGET_CODE
+    if (isArchSupported(TargetArch::x86_64_icelake))
+        return TargetSpecific::x86_64_icelake::isValidUTF8RowsCopy(chars, offsets, count, res, dst);
+#endif
+    TargetSpecific::Default::isValidUTF8RowsCopy(chars, offsets, count, res, dst);
 }
 
 void isASCIIRows(const UInt8 * chars, const UInt64 * offsets, size_t n, size_t count, UInt8 * res)
