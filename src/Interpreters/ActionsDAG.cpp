@@ -4102,10 +4102,30 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::splitActionsForF
     if (predicate->type == ActionType::COLUMN || conjunctions_to_push.empty())
         return {};
 
+    auto is_pushed = [&](const Node * node) { return std::ranges::find(conjunctions_to_push, node) != conjunctions_to_push.end(); };
+
+    /// The conjuncts in written order. An alias of `and` is entered only if it hides a pushed conjunct.
     NodeRawConstPtrs rejected;
-    for (const auto * atom : extractConjunctionAtomsInWrittenOrder(predicate))
-        if (std::ranges::find(conjunctions_to_push, atom) == conjunctions_to_push.end())
-            rejected.push_back(atom);
+    UnorderedSetWithMemoryTracking<const Node *> expanded;
+    VectorWithMemoryTracking<const Node *> stack{predicate};
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        if (is_pushed(node))
+            continue;
+
+        const auto * without_alias = node->getWithoutAlias();
+        if (without_alias->type == ActionType::FUNCTION && without_alias->function_base->getName() == "and"
+            && (without_alias == node || anyReachableNode(without_alias->children, is_pushed)))
+        {
+            if (expanded.insert(without_alias).second)
+                stack.insert(stack.end(), without_alias->children.rbegin(), without_alias->children.rend());
+            continue;
+        }
+
+        rejected.push_back(node);
+    }
 
     auto actions = createActionsForConjunction(conjunctions_to_push, all_inputs);
     if (!actions)

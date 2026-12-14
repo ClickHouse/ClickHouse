@@ -117,3 +117,19 @@ SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT count() FROM t_04545_guard F
 WHERE explain ILIKE '%Prewhere filter column:%';
 
 DROP TABLE t_04545_guard;
+
+-- A filter that is an alias of a conjunction still moves its key condition to PREWHERE.
+DROP TABLE IF EXISTS t_04545_alias;
+
+CREATE TABLE t_04545_alias (k UInt64, v UInt64) ENGINE = SummingMergeTree ORDER BY k;
+
+SYSTEM STOP MERGES t_04545_alias;
+INSERT INTO t_04545_alias SELECT number, 1 FROM numbers(10);
+INSERT INTO t_04545_alias SELECT number, 2 FROM numbers(10);
+
+SELECT k, v FROM (SELECT k, v, k * 10 > 50 AND v > 0 AS c FROM t_04545_alias FINAL) WHERE c ORDER BY k;
+
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT k, v FROM (SELECT k, v, k * 10 > 50 AND v > 0 AS c FROM t_04545_alias FINAL) WHERE c)
+WHERE explain ILIKE '%Prewhere filter column:%';
+
+DROP TABLE t_04545_alias;

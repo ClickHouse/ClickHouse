@@ -16,6 +16,7 @@ namespace DB
 {
 
 class AggregatingStep;
+class FilterStep;
 class JoinStepLogical;
 class ReadFromMergeTree;
 
@@ -379,6 +380,10 @@ bool optimizePrewhere(
     bool remove_unused_columns,
     bool suppress_for_vector_search = true,
     const FindSingleNodeRead * find_single_node_read = nullptr);
+
+/// Splits the expression of `filter` with `split`, and keeps the filter column it outputs constant or full, as before.
+std::optional<ActionsDAG::ActionsForFilterPushDown> splitFilterExpression(
+    FilterStep & filter, const std::function<std::optional<ActionsDAG::ActionsForFilterPushDown>(ActionsDAG &)> & split);
 
 /// Makes the filter of the node the `PREWHERE` of the table read below it, merging it with the expressions and filters in between.
 /// Returns false if the read cannot execute the whole filter as `PREWHERE`, and the plan is not usable then.

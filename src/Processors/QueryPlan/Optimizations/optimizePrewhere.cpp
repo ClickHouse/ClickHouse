@@ -11,6 +11,7 @@
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExtractExpressionInfoVisitor.h>
 #include <Interpreters/PreparedSets.h>
@@ -386,6 +387,62 @@ bool hasRowDependentFilters(const SourceStepWithFilterBase & read)
         || (prewhere_info && hasRowDependentFunctions(prewhere_info->prewhere_actions));
 }
 
+namespace
+{
+
+struct PrewhereSplit
+{
+    PrewhereInfoPtr prewhere_info = std::make_shared<PrewhereInfo>();
+    ActionsDAG remaining_expression;
+    bool fully_moved_to_prewhere = false;
+};
+
+std::optional<PrewhereSplit> splitPrewhere(FilterStep & filter_step, const MergeTreeWhereOptimizer::FilterActionsOptimizeResult & optimize_result)
+{
+    PrewhereSplit split;
+    split.remaining_expression = splitAndFillPrewhereInfo(
+        split.prewhere_info,
+        optimize_result.fully_moved_to_prewhere && filter_step.removesFilterColumn(),
+        std::move(filter_step.getExpression()),
+        filter_step.getFilterColumnName(),
+        optimize_result.prewhere_nodes,
+        optimize_result.prewhere_nodes_list);
+    split.fully_moved_to_prewhere = optimize_result.fully_moved_to_prewhere;
+    return split;
+}
+
+/// The FINAL merge takes every column it reads for a table column (`SummingMergeTree` sums it),
+/// so PREWHERE computes only the conditions, and the step above computes the rest.
+std::optional<PrewhereSplit> splitPrewhereUnderFinal(FilterStep & filter_step, const ListWithMemoryTracking<const ActionsDAG::Node *> & prewhere_nodes_list)
+{
+    const auto & filter_column_name = filter_step.getFilterColumnName();
+    const ActionsDAG::NodeRawConstPtrs conditions(prewhere_nodes_list.begin(), prewhere_nodes_list.end());
+    const auto reachable = findReachableNodes(conditions);
+    ColumnsWithTypeAndName condition_inputs;
+    for (const auto * input : filter_step.getExpression().getInputs())
+        if (reachable.contains(input))
+            condition_inputs.emplace_back(nullptr, input->result_type, input->result_name);
+
+    auto pushed = splitFilterExpression(filter_step, [&](ActionsDAG & expression)
+    {
+        return expression.splitActionsForFilterPushDown(filter_column_name, filter_step.removesFilterColumn(), conditions, condition_inputs);
+    });
+    if (!pushed)
+        return {};
+
+    PrewhereSplit split;
+    split.prewhere_info->need_filter = true;
+    split.prewhere_info->prewhere_column_name = pushed->dag.getOutputs()[pushed->filter_pos]->result_name;
+    split.prewhere_info->remove_prewhere_column = pushed->remove_filter;
+    split.prewhere_info->prewhere_actions = std::move(pushed->dag);
+    split.fully_moved_to_prewhere
+        = pushed->is_filter_const_after_push_down || !filter_step.getExpression().tryFindInOutputs(filter_column_name);
+    split.remaining_expression = std::move(filter_step.getExpression());
+    return split;
+}
+
+}
+
 bool optimizePrewhere(
     QueryPlan::Node & parent_node,
     const bool remove_unused_columns,
@@ -603,60 +660,13 @@ bool optimizePrewhere(
     if (optimize_result.prewhere_nodes.empty())
         return false;
 
-    PrewhereInfoPtr prewhere_info = std::make_shared<PrewhereInfo>();
-    bool fully_moved_to_prewhere = optimize_result.fully_moved_to_prewhere;
-    ActionsDAG remaining_expr;
-    if (is_final)
-    {
-        /// The FINAL merge takes every column it reads for a table column (`SummingMergeTree` sums it),
-        /// so PREWHERE computes only the conditions, and the step above computes the rest.
-        auto & expression = filter_step->getExpression();
-        const auto & filter_column_name = filter_step->getFilterColumnName();
-        const auto atoms = ActionsDAG::extractConjunctionAtoms(&expression.findInOutputs(filter_column_name));
-        ActionsDAG::NodeRawConstPtrs conditions;
-        for (const auto * node : optimize_result.prewhere_nodes_list)
-            if (std::ranges::find(atoms, node) != atoms.end())
-                conditions.push_back(node);
-        if (conditions.empty())
-            return false;
+    auto split = is_final
+        ? splitPrewhereUnderFinal(*filter_step, optimize_result.prewhere_nodes_list)
+        : splitPrewhere(*filter_step, optimize_result);
+    if (!split)
+        return false;
 
-        ColumnsWithTypeAndName condition_inputs;
-        for (const auto & column : ActionsDAG::cloneSubDAG(conditions, /*remove_aliases=*/ false).getRequiredColumns())
-            condition_inputs.emplace_back(nullptr, column.type, column.name);
-
-        auto pushed = expression.splitActionsForFilterPushDown(
-            filter_column_name, filter_step->removesFilterColumn(), conditions, condition_inputs);
-        if (!pushed)
-            return false;
-
-        prewhere_info->need_filter = true;
-        prewhere_info->prewhere_column_name = pushed->dag.getOutputs()[pushed->filter_pos]->result_name;
-        prewhere_info->remove_prewhere_column = pushed->remove_filter;
-        prewhere_info->prewhere_actions = std::move(pushed->dag);
-        fully_moved_to_prewhere = pushed->is_filter_const_after_push_down || !expression.tryFindInOutputs(filter_column_name);
-
-        /// A kept filter column that the remaining conjuncts make constant stays a full column, as in the header of the filter.
-        if (!fully_moved_to_prewhere && !filter_step->removesFilterColumn())
-        {
-            const auto & column_before = filter_step->getOutputHeader()->getByName(filter_column_name).column;
-            const auto header_after = expression.updateHeader(*filter_step->getInputHeaders().front());
-            const auto & column_after = header_after.getByName(filter_column_name).column;
-            if (column_before && !isColumnConst(*column_before) && column_after && isColumnConst(*column_after))
-                expression.addOrReplaceInOutputs(expression.materializeNode(expression.findInOutputs(filter_column_name), false));
-        }
-
-        remaining_expr = std::move(expression);
-    }
-    else
-    {
-        remaining_expr = splitAndFillPrewhereInfo(
-            prewhere_info,
-            optimize_result.fully_moved_to_prewhere && filter_step->removesFilterColumn(),
-            std::move(filter_step->getExpression()),
-            filter_step->getFilterColumnName(),
-            optimize_result.prewhere_nodes,
-            optimize_result.prewhere_nodes_list);
-    }
+    auto & prewhere_info = split->prewhere_info;
 
     if (existing_prewhere_info)
     {
@@ -705,11 +715,11 @@ bool optimizePrewhere(
     source_step_with_filter->updatePrewhereInfo(prewhere_info);
 
     QueryPlanStepPtr new_step;
-    if (!fully_moved_to_prewhere)
+    if (!split->fully_moved_to_prewhere)
     {
         auto new_filter_step = std::make_unique<FilterStep>(
             source_step_with_filter->getOutputHeader(),
-            std::move(remaining_expr),
+            std::move(split->remaining_expression),
             filter_step->getFilterColumnName(),
             filter_step->removesFilterColumn());
         new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
@@ -720,13 +730,13 @@ bool optimizePrewhere(
         /// Have to keep this expression to change column names to column identifiers
         new_step = std::make_unique<ExpressionStep>(
             source_step_with_filter->getOutputHeader(),
-            std::move(remaining_expr));
+            std::move(split->remaining_expression));
     }
 
     new_step->setStepDescription(*filter_step);
     parent_node.step = std::move(new_step);
 
-    const bool needs_split = is_final && !fully_moved_to_prewhere;
+    const bool needs_split = is_final && !split->fully_moved_to_prewhere;
     if (!remove_unused_columns)
         return needs_split;
 
