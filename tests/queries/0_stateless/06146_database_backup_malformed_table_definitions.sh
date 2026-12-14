@@ -46,10 +46,10 @@ DROP DATABASE backup_database;
 "
 
 echo 'a definition with an engine that stays replicated without one Replicated prefix is rejected'
-sed -i 's/ ENGINE = [A-Za-z]*/ ENGINE = ReplicatedReplicatedMergeTree/' "${METADATA_FILE}"
+sed -i 's/ ENGINE = \([A-Za-z]*\)/ ENGINE = ReplicatedReplicated\1/' "${METADATA_FILE}"
 
 run_local -q "CREATE DATABASE backup_database ENGINE = Backup('source', Disk('backups', 'backup'))" 2>&1 \
-    | grep -oF 'Table engine ReplicatedReplicatedMergeTree is not supported in Backup database' | head -n 1
+    | grep -oF 'is not supported in Backup database' | head -n 1
 
 echo 'a definition without the ENGINE clause is rejected'
 sed -i 's/ ENGINE = .*$/ SETTINGS index_granularity = 8192/' "${METADATA_FILE}"
