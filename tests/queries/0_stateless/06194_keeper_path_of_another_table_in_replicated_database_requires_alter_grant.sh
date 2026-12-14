@@ -46,7 +46,7 @@ $CLICKHOUSE_CLIENT "${settings[@]}" -q "
     CREATE DATABASE ${database} ENGINE = Replicated('/clickhouse/databases/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}', 's1', 'r1');
 
     CREATE TABLE ${database}.victim_replicated (id UInt64, secret String)
-    ENGINE = ReplicatedMergeTree('${tables_path}/victim/{shard}', 'r1_{replica}') ORDER BY id;
+    ENGINE = ReplicatedMergeTree('/clickhouse/tables/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/victim/{shard}', 'r1_{replica}') ORDER BY id;
     INSERT INTO ${database}.victim_replicated VALUES (1, 'hidden');
 
     CREATE TABLE ${database}.victim_keeper_map (key String, secret String)

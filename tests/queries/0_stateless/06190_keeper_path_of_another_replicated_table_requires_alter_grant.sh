@@ -30,7 +30,8 @@ function run_as_user()
 }
 
 $CLICKHOUSE_CLIENT -q "
-    CREATE TABLE victim (id UInt64, secret String) ENGINE = ReplicatedMergeTree('${path}/victim', 'r1_{replica}') ORDER BY id;
+    CREATE TABLE victim (id UInt64, secret String)
+    ENGINE = ReplicatedMergeTree('/clickhouse/tables/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/victim', 'r1_{replica}') ORDER BY id;
     INSERT INTO victim VALUES (1, 'hidden');
 
     CREATE DATABASE ${other_database} ENGINE = Atomic;
