@@ -3,12 +3,12 @@ h_Log restore: RESTORED
 h_Log rows of the backup: 1
 h_Log old rows: 1
 h_Log after an INSERT, threads 1 = 16: 1, after ATTACH: 1
-h_Log	71013
+h_Log	3013
 h_TinyLog restore: RESTORED
 h_TinyLog rows of the backup: 1
 h_TinyLog old rows: 1
 h_TinyLog after an INSERT, threads 1 = 16: 1, after ATTACH: 1
-h_TinyLog	71013
+h_TinyLog	3013
 --- allow_different_table_def = 1, Int64 data into a UInt64 column
 h3 restore: RESTORED
 h3	1	a

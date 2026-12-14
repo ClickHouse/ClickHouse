@@ -32,23 +32,39 @@ function put_object()
     $CLICKHOUSE_CLIENT -q "INSERT INTO FUNCTION s3(s3_conn, filename = '${S3_DIR}/$1', format = 'RawBLOB') SETTINGS s3_truncate_on_insert = 1 SELECT $2"
 }
 
+# An expression that gives the size of an object of the backup.
 function object_size()
 {
-    $CLICKHOUSE_CLIENT -q "SELECT _size FROM s3(s3_conn, filename = '${S3_DIR}/$1', format = 'RawBLOB')"
+    echo "assumeNotNull((SELECT _size FROM s3(s3_conn, filename = '${S3_DIR}/$1', format = 'RawBLOB')))"
 }
 
-# The rows of the table, then whether a read by 16 threads and the recorded row count agree with them.
+# The rows of table $1, then whether a read by 16 threads and the recorded row count agree with them.
+# $2 = statements after which the same is printed again; $3 = total_bytes of the table before a refused
+# restore, which must be unchanged.
 function show()
 {
-    local t=$1 rows_1 rows_16 cnt
-    $CLICKHOUSE_CLIENT -q "SELECT '$t', * FROM $t ORDER BY ALL SETTINGS max_threads = 1"
-    rows_1=$($CLICKHOUSE_CLIENT -q "SELECT * FROM $t ORDER BY ALL SETTINGS max_threads = 1")
-    rows_16=$($CLICKHOUSE_CLIENT -q "SELECT * FROM $t ORDER BY ALL SETTINGS max_threads = 16")
-    cnt=$($CLICKHOUSE_CLIENT -q "SELECT count() FROM $t WHERE NOT ignore(*)")
-    $CLICKHOUSE_CLIENT -q "
-        SELECT '$t', 'threads 1 = 16:', $([[ "$rows_1" == "$rows_16" ]] && echo 1 || echo 0),
-               'count = total_rows:', $cnt = ifNull(total_rows, $cnt)
-        FROM system.tables WHERE database = currentDatabase() AND name = '$t'"
+    local t=$1 snapshot out first=1 read_1 read_16 total_rows total_bytes line
+    snapshot="
+        SELECT count(), sum(cityHash64(*)) FROM $t SETTINGS max_threads = 1;
+        SELECT count(), sum(cityHash64(*)) FROM $t SETTINGS max_threads = 16;
+        SELECT total_rows, total_bytes FROM system.tables WHERE database = currentDatabase() AND name = '$t';
+        SELECT '$t', * FROM $t ORDER BY ALL SETTINGS max_threads = 1;
+        SELECT 'end of snapshot';"
+    out=$($CLICKHOUSE_CLIENT -m -q "$snapshot ${2:+$2 $snapshot}") || return
+    while IFS= read -r read_1; do
+        IFS= read -r read_16
+        IFS=$'\t' read -r total_rows total_bytes
+        if [[ $first == 1 && $# -ge 3 ]]; then
+            echo "$t total_bytes unchanged: $([[ "$total_bytes" == "$3" ]] && echo 1 || echo 0)"
+        fi
+        while IFS= read -r line && [[ "$line" != "end of snapshot" ]]; do
+            echo "$line"
+        done
+        printf '%s\tthreads 1 = 16:\t%s\tcount = total_rows:\t%s\n' "$t" \
+            "$([[ "$read_1" == "$read_16" ]] && echo 1 || echo 0)" \
+            "$([[ "$total_rows" == '\N' || "$total_rows" == "${read_1%%$'\t'*}" ]] && echo 1 || echo 0)"
+        first=0
+    done <<< "$out"
 }
 
 function total_bytes()
@@ -62,28 +78,24 @@ function total_bytes()
 function check_crafted()
 {
     local t=$1 query=$2 expected=$3 bytes_before r
-    bytes_before=$(total_bytes "$t")
+    [[ "$expected" == "refused" ]] && bytes_before=$(total_bytes "$t")
     r=$(run_restore "$query")
     echo "$t restore: $r"
     if [[ "$expected" == "rows" && "$r" == "RESTORED" ]]; then
-        show "$t"
-        $CLICKHOUSE_CLIENT -q "INSERT INTO $t VALUES (5, 'e')"
-        show "$t"
+        show "$t" "INSERT INTO $t VALUES (5, 'e');"
     elif [[ "$expected" == "refused" ]]; then
-        echo "$t total_bytes unchanged: $([[ "$(total_bytes "$t")" == "$bytes_before" ]] && echo 1 || echo 0)"
-        [[ "$r" == "RESTORED" ]] && return
-        show "$t"
-        $CLICKHOUSE_CLIENT -q "DETACH TABLE $t"
-        $CLICKHOUSE_CLIENT -q "ATTACH TABLE $t"
-        show "$t"
+        if [[ "$r" == "RESTORED" ]]; then
+            echo "$t total_bytes unchanged: $([[ "$(total_bytes "$t")" == "$bytes_before" ]] && echo 1 || echo 0)"
+            return
+        fi
+        show "$t" "DETACH TABLE $t; ATTACH TABLE $t;" "$bytes_before"
     fi
 }
 
+# The statements that create the target $1 of engine $2.
 function create_target()
 {
-    $CLICKHOUSE_CLIENT -m -q "
-        CREATE TABLE $1 (id UInt64, secret String) ENGINE = $2;
-        INSERT INTO $1 VALUES (1, 'a'), (2, 'b');"
+    echo "CREATE TABLE $1 (id UInt64, secret String) ENGINE = $2; INSERT INTO $1 VALUES (1, 'a'), (2, 'b');"
 }
 
 echo "--- honest backups with many types into a non-empty table"
@@ -94,48 +106,57 @@ ROWS="SELECT number, [range(number % 3), [toInt64(-number)]], range(number % 4),
       toString(number % 7), if(number % 5 = 0, NULL, toString(number % 11)), arrayMap(x -> toString(x % 3), range(number % 3)),
       map(toString(number % 2), number), (toUInt8(number % 200), if(number % 2, NULL, toString(number))), (), [],
       arrayReduce('uniqState', [number, number + 1])"
-DUMP="SELECT id, aa, n.x, n.y, lc, lcn, alc, m, tup, et, ea, finalizeAggregation(agg) FROM"
+# The number of rows of $1 that match $2 and the sum of the hashes of the rows; $3 = max_threads.
+function digest()
+{
+    echo "SELECT count(), sum(cityHash64(formatRow('TSV', id, aa, n.x, n.y, lc, lcn, alc, m, tup, et, ea,
+        finalizeAggregation(agg)))) FROM $1 WHERE $2 SETTINGS max_threads = $3;"
+}
 for engine in Log TinyLog; do
     src="h_src_${engine}"
     t="h_${engine}"
-    $CLICKHOUSE_CLIENT -m -q "
+    before=$($CLICKHOUSE_CLIENT -m -q "
         CREATE TABLE $src ($COLS) ENGINE = $engine;
         INSERT INTO $src $ROWS FROM numbers(1000);
-        INSERT INTO $src $ROWS FROM numbers(1000, 70000);
+        INSERT INTO $src $ROWS FROM numbers(1000, 2000);
         CREATE TABLE $t ($COLS) ENGINE = $engine;
         INSERT INTO $t $ROWS FROM numbers(100000, 10);
-        BACKUP TABLE $src TO S3(s3_conn, '${S3_DIR}/$src') FORMAT Null;"
-    src_dump=$($CLICKHOUSE_CLIENT -q "$DUMP $src ORDER BY id" | md5sum)
-    old_dump=$($CLICKHOUSE_CLIENT -q "$DUMP $t ORDER BY id" | md5sum)
-    echo "$t restore: $(run_restore "RESTORE TABLE $src AS $t FROM S3(s3_conn, '${S3_DIR}/$src') SETTINGS allow_non_empty_tables = 1")"
-    echo "$t rows of the backup: $([[ "$($CLICKHOUSE_CLIENT -q "$DUMP $t WHERE id < 100000 ORDER BY id" | md5sum)" == "$src_dump" ]] && echo 1 || echo 0)"
-    echo "$t old rows: $([[ "$($CLICKHOUSE_CLIENT -q "$DUMP $t WHERE id >= 100000 ORDER BY id" | md5sum)" == "$old_dump" ]] && echo 1 || echo 0)"
-    $CLICKHOUSE_CLIENT -q "INSERT INTO $t $ROWS FROM numbers(200000, 3)"
-    dump_1=$($CLICKHOUSE_CLIENT -q "$DUMP $t ORDER BY id SETTINGS max_threads = 1" | md5sum)
-    dump_16=$($CLICKHOUSE_CLIENT -q "$DUMP $t ORDER BY id SETTINGS max_threads = 16" | md5sum)
-    $CLICKHOUSE_CLIENT -q "DETACH TABLE $t"
-    $CLICKHOUSE_CLIENT -q "ATTACH TABLE $t"
-    dump_attached=$($CLICKHOUSE_CLIENT -q "$DUMP $t ORDER BY id SETTINGS max_threads = 16" | md5sum)
-    echo "$t after an INSERT, threads 1 = 16: $([[ "$dump_1" == "$dump_16" ]] && echo 1 || echo 0), after ATTACH: $([[ "$dump_1" == "$dump_attached" ]] && echo 1 || echo 0)"
-    $CLICKHOUSE_CLIENT -q "SELECT '$t', count() FROM $t WHERE NOT ignore(*)"
+        BACKUP TABLE $src TO S3(s3_conn, '${S3_DIR}/$src') FORMAT Null;
+        $(digest "$src" 1 1)
+        $(digest "$t" 1 1)")
+    # A block of 1700 rows ends inside the rows of the second INSERT.
+    echo "$t restore: $(run_restore "RESTORE TABLE $src AS $t FROM S3(s3_conn, '${S3_DIR}/$src') SETTINGS allow_non_empty_tables = 1, max_block_size = 1700")"
+    after=$($CLICKHOUSE_CLIENT -m -q "$(digest "$t" 'id < 100000' 1) $(digest "$t" 'id >= 100000' 1)")
+    echo "$t rows of the backup: $([[ "$(sed -n 1p <<< "$after")" == "$(sed -n 1p <<< "$before")" ]] && echo 1 || echo 0)"
+    echo "$t old rows: $([[ "$(sed -n 2p <<< "$after")" == "$(sed -n 2p <<< "$before")" ]] && echo 1 || echo 0)"
+    reads=$($CLICKHOUSE_CLIENT -m -q "
+        INSERT INTO $t $ROWS FROM numbers(200000, 3);
+        $(digest "$t" 1 1)
+        $(digest "$t" 1 16)
+        DETACH TABLE $t;
+        ATTACH TABLE $t;
+        $(digest "$t" 1 16)")
+    { read -r read_1; read -r read_16; read -r read_attached; } <<< "$reads"
+    echo "$t after an INSERT, threads 1 = 16: $([[ "$read_1" == "$read_16" ]] && echo 1 || echo 0), after ATTACH: $([[ "$read_1" == "$read_attached" ]] && echo 1 || echo 0)"
+    printf '%s\t%s\n' "$t" "${read_attached%%$'\t'*}"
 done
 
 echo "--- allow_different_table_def = 1, Int64 data into a UInt64 column"
 $CLICKHOUSE_CLIENT -m -q "
     CREATE TABLE h3_src (id Int64, secret String) ENGINE = Log;
     INSERT INTO h3_src VALUES (-1, 'z');
-    BACKUP TABLE h3_src TO S3(s3_conn, '${S3_DIR}/h3') FORMAT Null;"
-create_target h3 Log
+    BACKUP TABLE h3_src TO S3(s3_conn, '${S3_DIR}/h3') FORMAT Null;
+    $(create_target h3 Log)"
 check_crafted h3 "RESTORE TABLE h3_src AS h3 FROM S3(s3_conn, '${S3_DIR}/h3') SETTINGS allow_non_empty_tables = 1, allow_different_table_def = 1" rows
 
 echo "--- Log, marks claim 2 rows over 1 row of data"
 $CLICKHOUSE_CLIENT -m -q "
     CREATE TABLE l1_src (id UInt64, secret String) ENGINE = Log;
     INSERT INTO l1_src VALUES (999, 'p');
-    BACKUP TABLE l1_src TO S3(s3_conn, '${S3_DIR}/l1') FORMAT Null;"
+    BACKUP TABLE l1_src TO S3(s3_conn, '${S3_DIR}/l1') FORMAT Null;
+    $(create_target l1 Log)"
 # One mark per file, 16 bytes each: the number of rows up to the end of the mark, then the offset of its block.
 put_object "l1/data/${CLICKHOUSE_DATABASE}/l1_src/__marks.mrk" "unhex(repeat('0200000000000000' || '0000000000000000', 2))"
-create_target l1 Log
 check_crafted l1 "RESTORE TABLE l1_src AS l1 FROM S3(s3_conn, '${S3_DIR}/l1') SETTINGS allow_non_empty_tables = 1" rows
 
 echo "--- Log, the second mark is at the end of the data and claims a row"
@@ -143,32 +164,32 @@ $CLICKHOUSE_CLIENT -m -q "
     CREATE TABLE l2_src (id UInt64, secret String) ENGINE = Log;
     INSERT INTO l2_src VALUES (999, 'p');
     INSERT INTO l2_src VALUES (998, 'q');
-    BACKUP TABLE l2_src TO S3(s3_conn, '${S3_DIR}/l2') FORMAT Null;"
+    BACKUP TABLE l2_src TO S3(s3_conn, '${S3_DIR}/l2') FORMAT Null;
+    $(create_target l2 Log)"
 l2_dir="l2/data/${CLICKHOUSE_DATABASE}/l2_src"
 # The files of the marks are in the order of the columns.
 put_object "$l2_dir/__marks.mrk" "concat(
     unhex(repeat('0100000000000000' || '0000000000000000', 2)),
     reinterpretAsFixedString(toUInt64(2)), reinterpretAsFixedString(toUInt64($(object_size "$l2_dir/id.bin"))),
     reinterpretAsFixedString(toUInt64(2)), reinterpretAsFixedString(toUInt64($(object_size "$l2_dir/secret.bin"))))"
-create_target l2 Log
 check_crafted l2 "RESTORE TABLE l2_src AS l2 FROM S3(s3_conn, '${S3_DIR}/l2') SETTINGS allow_non_empty_tables = 1" rows
 
 for engine in Log TinyLog; do
     echo "--- $engine, columns of different lengths"
     src="d_src_${engine}"
+    t="d_${engine}"
+    target_file="$src/data/${CLICKHOUSE_DATABASE}/$src/secret.bin"
+    donor_file="d_donor_${engine}/data/${CLICKHOUSE_DATABASE}/d_donor_${engine}/secret.bin"
     $CLICKHOUSE_CLIENT -m -q "
         CREATE TABLE $src (id UInt64, secret String) ENGINE = $engine;
         INSERT INTO $src VALUES (999, 'p'), (998, 'q');
         CREATE TABLE d_donor_${engine} (id UInt64, secret String) ENGINE = $engine;
         INSERT INTO d_donor_${engine} VALUES (997, 'pqr');
         BACKUP TABLE $src TO S3(s3_conn, '${S3_DIR}/$src') FORMAT Null;
-        BACKUP TABLE d_donor_${engine} TO S3(s3_conn, '${S3_DIR}/d_donor_${engine}') FORMAT Null;"
-    target_file="$src/data/${CLICKHOUSE_DATABASE}/$src/secret.bin"
-    donor_file="d_donor_${engine}/data/${CLICKHOUSE_DATABASE}/d_donor_${engine}/secret.bin"
-    echo "same size: $([[ "$(object_size "$target_file")" == "$(object_size "$donor_file")" ]] && echo 1 || echo 0)"
+        BACKUP TABLE d_donor_${engine} TO S3(s3_conn, '${S3_DIR}/d_donor_${engine}') FORMAT Null;
+        $(create_target "$t" "$engine")
+        SELECT 'same size: ' || toString($(object_size "$target_file") = $(object_size "$donor_file"));"
     put_object "$target_file" "raw_blob FROM s3(s3_conn, filename = '${S3_DIR}/$donor_file', format = 'RawBLOB')"
-    t="d_${engine}"
-    create_target "$t" "$engine"
     check_crafted "$t" "RESTORE TABLE $src AS $t FROM S3(s3_conn, '${S3_DIR}/$src') SETTINGS allow_non_empty_tables = 1" refused
 done
 
@@ -176,18 +197,18 @@ echo "--- Log, bytes that do not decode"
 $CLICKHOUSE_CLIENT -m -q "
     CREATE TABLE l5_src (id UInt64, secret String) ENGINE = Log;
     INSERT INTO l5_src VALUES (999, 'p');
-    BACKUP TABLE l5_src TO S3(s3_conn, '${S3_DIR}/l5') FORMAT Null;"
+    BACKUP TABLE l5_src TO S3(s3_conn, '${S3_DIR}/l5') FORMAT Null;
+    $(create_target l5 Log)"
 l5_file="l5/data/${CLICKHOUSE_DATABASE}/l5_src/id.bin"
 put_object "$l5_file" "repeat(char(0), $(object_size "$l5_file"))"
-create_target l5 Log
 check_crafted l5 "RESTORE TABLE l5_src AS l5 FROM S3(s3_conn, '${S3_DIR}/l5') SETTINGS allow_non_empty_tables = 1" refused
 
 echo "--- allow_different_table_def = 1, String data into a UInt64 column"
 $CLICKHOUSE_CLIENT -m -q "
     CREATE TABLE l6_src (id String, secret String) ENGINE = Log;
     INSERT INTO l6_src VALUES ('x', 'y');
-    BACKUP TABLE l6_src TO S3(s3_conn, '${S3_DIR}/l6') FORMAT Null;"
-create_target l6 Log
+    BACKUP TABLE l6_src TO S3(s3_conn, '${S3_DIR}/l6') FORMAT Null;
+    $(create_target l6 Log)"
 check_crafted l6 "RESTORE TABLE l6_src AS l6 FROM S3(s3_conn, '${S3_DIR}/l6') SETTINGS allow_non_empty_tables = 1, allow_different_table_def = 1" refused
 
 # A default backup of a table on an encrypted disk keeps the disk's ciphertext.
@@ -223,13 +244,7 @@ for engine in Log TinyLog; do
         [[ "$t" == e3_* ]] && bk=$bk_dec
         r=$(run_restore "RESTORE TABLE $src AS $t FROM $bk SETTINGS allow_non_empty_tables = 1")
         echo "$t restore: $r"
-        if [[ "$r" == "RESTORED" ]]; then
-            show "$t"
-            $CLICKHOUSE_CLIENT -q "INSERT INTO $t VALUES (8, 'y', 'y')"
-            $CLICKHOUSE_CLIENT -q "DETACH TABLE $t"
-            $CLICKHOUSE_CLIENT -q "ATTACH TABLE $t"
-            show "$t"
-        fi
+        [[ "$r" == "RESTORED" ]] && show "$t" "INSERT INTO $t VALUES (8, 'y', 'y'); DETACH TABLE $t; ATTACH TABLE $t;"
     done
 
     # On a disk without the key of the backup.
@@ -237,10 +252,7 @@ for engine in Log TinyLog; do
         bytes_before=$(total_bytes "$t")
         r=$(run_restore "RESTORE TABLE $src AS $t FROM $bk_enc SETTINGS allow_non_empty_tables = 1, allow_different_table_def = 1")
         echo "$t restore: $r"
-        if [[ "$r" != "RESTORED" ]]; then
-            echo "$t total_bytes unchanged: $([[ "$(total_bytes "$t")" == "$bytes_before" ]] && echo 1 || echo 0)"
-            show "$t"
-        fi
+        [[ "$r" != "RESTORED" ]] && show "$t" "" "$bytes_before"
     done
 done
 
