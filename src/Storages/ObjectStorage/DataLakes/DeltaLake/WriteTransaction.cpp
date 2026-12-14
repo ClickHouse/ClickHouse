@@ -113,8 +113,7 @@ WriteMetadata getWriteMetadata(
 /// The Delta default of `delta.checkpointInterval`.
 constexpr UInt64 default_checkpoint_interval = 10;
 
-/// Reads `delta.checkpointInterval` into `context` if it is a positive integer, as the kernel's table
-/// properties parser accepts it. Called from the kernel, so it must not throw.
+/// Called from the kernel, so it must not throw.
 void visitCheckpointInterval(void * context, ::KernelStringSlice key, ::KernelStringSlice value)
 {
     if (std::string_view(key.ptr, key.len) != "delta.checkpointInterval")
@@ -345,8 +344,7 @@ void WriteTransaction::writeCheckpointIfDue(::ExclusiveCommittedTransaction * co
         if (version % interval != 0)
             return;
 
-        /// The default engine runs the checkpoint write in `block_on` and reads the log inside it with a nested
-        /// `block_on`, which only its multi-threaded executor can serve.
+        /// Checkpointing nests `block_on`, which only the multi-threaded executor can serve.
         auto * engine_builder = ::builder_with_multithreaded_executor(kernel_helper->createBuilder(), 2, 0);
         KernelExternEngine checkpoint_engine(DeltaLake::KernelUtils::unwrapResult(::builder_build(engine_builder), "builder_build"));
 
@@ -361,8 +359,7 @@ void WriteTransaction::writeCheckpointIfDue(::ExclusiveCommittedTransaction * co
     }
     catch (...)
     {
-        /// The commit is durable already: failing the INSERT would make a retry duplicate its rows.
-        /// `LOG_ERROR` does not throw while it builds the message, even when an allocation fails.
+        /// The commit is durable, so this must not throw; `LOG_ERROR` does not, even when an allocation fails.
         LOG_ERROR(
             log,
             "Failed to write the checkpoint at version {} of the Delta Lake table: {}",
