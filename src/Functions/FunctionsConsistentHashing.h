@@ -51,7 +51,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return make_intrusive<DataTypeNumber<ResultType>>();
+        return std::make_shared<DataTypeNumber<ResultType>>();
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override

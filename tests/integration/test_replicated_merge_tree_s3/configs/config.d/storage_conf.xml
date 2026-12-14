@@ -6,7 +6,6 @@
                 <endpoint>http://minio1:9001/root/data/</endpoint>
                 <access_key_id>minio</access_key_id>
                 <secret_access_key>ClickHouse_Minio_P@ssw0rd</secret_access_key>
-                <persistent_removal_log>true</persistent_removal_log>
             </s3>
             <s3_cache>
                 <type>cache</type>
@@ -39,9 +38,6 @@
         <min_bytes_for_wide_part>0</min_bytes_for_wide_part>
         <ratio_of_defaults_for_sparse_serialization>1.0</ratio_of_defaults_for_sparse_serialization>
         <serialization_info_version>basic</serialization_info_version>
-        <!-- The test relies on every file of a part being a separate object: on object storage the parts
-             smaller than 1 GiB are in packed storage by default (`min_bytes_for_full_part_storage_on_object_storage`). -->
-        <min_bytes_for_full_part_storage>0</min_bytes_for_full_part_storage>
     </merge_tree>
 
     <remote_servers>

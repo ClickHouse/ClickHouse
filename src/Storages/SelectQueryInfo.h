@@ -49,6 +49,17 @@ struct PrewhereInfo
     bool remove_prewhere_column = false;
     bool need_filter = false;
 
+    /// Set when only a leading part of the PREWHERE conjunction consists of conjuncts of
+    /// `SelectQueryInfo::filter_actions_dag`. Marks emptied by that part alone are recorded under its key.
+    struct QueryConditionCacheAttribution
+    {
+        UInt64 key;
+        String condition;
+        /// Hashes of the leading conjuncts of the PREWHERE condition that the key covers.
+        VectorWithMemoryTracking<UInt64> conjunct_hashes;
+    };
+    std::optional<QueryConditionCacheAttribution> query_condition_cache_attribution;
+
     PrewhereInfo() = default;
     explicit PrewhereInfo(ActionsDAG prewhere_actions_, String prewhere_column_name_)
             : prewhere_actions(std::move(prewhere_actions_)), prewhere_column_name(std::move(prewhere_column_name_)) {}
@@ -216,8 +227,6 @@ struct SelectQueryInfo
     bool is_secondary_query_root = false;
     bool is_parameterized_view = false;
     bool optimize_trivial_count = false;
-    /// With `optimize_trivial_count`: the aggregate is `count()` without arguments, so the values of the columns the storage returns are not read.
-    bool trivial_count_without_arguments = false;
 
     // If not 0, that means it's a trivial limit query.
     UInt64 trivial_limit = 0;
