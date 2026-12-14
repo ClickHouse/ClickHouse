@@ -2,7 +2,6 @@
 
 #include <Common/assert_cast.h>
 #include <Common/SipHash.h>
-#include <Common/FieldVisitorToString.h>
 #include <Common/quoteString.h>
 
 #include <IO/WriteBuffer.h>
@@ -17,10 +16,8 @@
 #include <Parsers/ASTSelectIntersectExceptQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
 
-#include <Core/ColumnWithTypeAndName.h>
 #include <Core/NamesAndTypes.h>
 #include <Core/Settings.h>
 
@@ -34,7 +31,6 @@
 
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/QueryNode.h>
-#include <Analyzer/Utils.h>
 
 namespace DB
 {

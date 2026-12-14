@@ -7,7 +7,6 @@
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTStreamSettings.h>
-#include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
@@ -97,29 +96,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int TYPE_MISMATCH;
-}
-
-bool isNodePartOfTree(const IQueryTreeNode * node, const IQueryTreeNode * root)
-{
-    std::vector<const IQueryTreeNode *> nodes_to_process;
-    nodes_to_process.push_back(root);
-
-    while (!nodes_to_process.empty())
-    {
-        const auto * subtree_node = nodes_to_process.back();
-        nodes_to_process.pop_back();
-
-        if (subtree_node == node)
-            return true;
-
-        for (const auto & child : subtree_node->getChildren())
-        {
-            if (child)
-                nodes_to_process.push_back(child.get());
-        }
-    }
-
-    return false;
 }
 
 bool isStorageUsedInTree(const StoragePtr & storage, const IQueryTreeNode * root)

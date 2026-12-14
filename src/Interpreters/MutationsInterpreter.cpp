@@ -2464,7 +2464,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
 
                 deleting_command_index_node
                     = makeDeletingCommandIndexNode({expression_nodes.data(), num_filters}, execution_context);
-                filter_node = FunctionNode::make_shared_function("equals", QueryTreeNodes{deleting_command_index_node, zero}, execution_context);
+                filter_node = FunctionNode::from_args("equals", execution_context, deleting_command_index_node, zero);
 
                 /// The rows deleted by a lightweight delete of a previous stage are not counted as deleted again,
                 /// so the index is `if(_row_exists, multiIf(NOT filter_1, 1, ..., 0), 0)`. The filter still deletes them.

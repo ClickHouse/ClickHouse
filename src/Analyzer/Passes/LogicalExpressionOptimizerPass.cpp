@@ -20,7 +20,6 @@
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -240,6 +239,9 @@ static bool isTwoArgumentsFromDifferentSides(const FunctionNode & node_function,
            (first_src->isEqual(rhs_join) && second_src->isEqual(lhs_join));
 }
 
+namespace
+{
+
 /// Keys of one common-expression extraction, each computed once: hashing a column also hashes its whole source.
 class CommonExpressionKeys
 {
@@ -255,6 +257,7 @@ public:
 private:
     std::unordered_map<QueryTreeNodePtr, QueryTreeNodePtrWithHash> keys;
 };
+}
 
 static void insertIfNotPresentInSet(QueryTreeNodePtrWithHashSet & set, QueryTreeNodes & nodes, const QueryTreeNodePtrWithHash & key)
 {
@@ -350,6 +353,8 @@ static bool hasNonDeterministicFunction(const QueryTreeNodePtr & node)
     return false;
 }
 
+namespace
+{
 enum class ComparisonFunction : uint8_t
 {
     EQUALS,
@@ -359,6 +364,7 @@ enum class ComparisonFunction : uint8_t
     GREATER,
     GREATER_OR_EQUALS
 };
+}
 
 static std::optional<ComparisonFunction> toComparisonFunction(const String & name)
 {
@@ -441,6 +447,8 @@ static ComparisonFunction strengthenComparison(ComparisonFunction f)
     }
 }
 
+namespace
+{
 /// Result of comparing two filters on the same expression.
 enum class ValueComparisonResult
 {
@@ -457,7 +465,7 @@ enum class AddComparisonFilterResult
 {
     ALWAYS_FALSE, /// Contradiction detected — the whole AND is always false.
     ALWAYS_TRUE,  /// The new filter always holds: for the column type (boundary folding) or given
-                  /// the existing filters (pruning), so it can be discarded.
+        /// the existing filters (pruning), so it can be discarded.
     ADDED         /// The filter was added (possibly after pruning weaker existing filters).
 };
 
@@ -479,9 +487,10 @@ struct ComparisonFilterInfo
     bool modified = false;
 };
 
+
 /// A `Bool` column constant may be stored as `Types::Bool` (strict conversion) or as an integer
 /// Field (boundary folding); unify so that map lookups agree with `accurateEquals`/`accurateLess`.
-static Field canonicalizeNotEqualsKey(const Field & value)
+Field canonicalizeNotEqualsKey(const Field & value)
 {
     if (value.getType() == Field::Types::Bool)
         return Field(static_cast<UInt64>(value.safeGet<bool>()));
@@ -503,6 +512,7 @@ struct ExpressionFilters
     /// Index in `opaque_filters` of the first `equals` on this expression; set only when pruning is disabled.
     std::optional<size_t> first_equals_position;
 };
+}
 
 using ComparisonFilterMap = QueryTreeNodePtrWithHashMap<ExpressionFilters>;
 
@@ -552,6 +562,8 @@ static bool isLowerScaleTimePoint(const DataTypePtr & from, const DataTypePtr & 
     return from_date_time64 && from_date_time64->getScale() < to_date_time64->getScale();
 }
 
+namespace
+{
 enum class BoundaryCheckResult : uint8_t
 {
     ABOVE_MAX,
@@ -560,6 +572,7 @@ enum class BoundaryCheckResult : uint8_t
     AT_MIN,
     IN_RANGE
 };
+}
 
 template <typename T>
 static BoundaryCheckResult checkBoundaryImpl(const Field & value)
@@ -1031,8 +1044,7 @@ static AddComparisonFilterResult addComparisonFilter(
     auto & range_filters = filters.range_filters;
     for (size_t i = 0; i < range_filters.size(); ++i)
     {
-        auto result = compareComparisonFilters(range_filters[i], new_filter);
-        switch (result)
+        switch (compareComparisonFilters(range_filters[i], new_filter))
         {
         case ValueComparisonResult::PRUNE_LEFT:
             take_slot(range_filters[i]);
@@ -1244,6 +1256,8 @@ static void convertNotEqualsChainToNotIn(
     }
 }
 
+namespace
+{
 struct CommonExpressionExtractionResult
 {
     // new_node: if the new node is not empty, then it contains the new node, otherwise nullptr
@@ -1267,6 +1281,7 @@ struct CommonExpressionExtractionResult
     // The first `leading_common_expressions` of `common_expressions` start every disjunct, in this order.
     size_t leading_common_expressions = 0;
 };
+}
 
 /// True if an element of `nodes` absent from `kept` contains `arrayJoin`.
 /// Dropping such an element from a filter also drops the rows its `arrayJoin` produces.
@@ -1621,7 +1636,10 @@ static void tryOptimizeCommonExpressionsInAnd(QueryTreeNodePtr & node, const Con
         node = std::move(new_node);
 }
 
-static void tryOptimizeCommonExpressions(QueryTreeNodePtr & node, FunctionNode& function_node, const ContextPtr & context)
+namespace
+{
+
+void tryOptimizeCommonExpressions(QueryTreeNodePtr & node, const FunctionNode& function_node, const ContextPtr & context)
 {
     chassert(node.get() == &function_node);
     if (function_node.getFunctionName() == "or")
@@ -1629,7 +1647,6 @@ static void tryOptimizeCommonExpressions(QueryTreeNodePtr & node, FunctionNode& 
     else if (function_node.getFunctionName() == "and")
         tryOptimizeCommonExpressionsInAnd(node, context);
 }
-
 
 /// Visitor that optimizes logical expressions _only_ in JOIN ON section
 class JoinOnLogicalExpressionOptimizerVisitor : public InDepthQueryTreeVisitorWithContext<JoinOnLogicalExpressionOptimizerVisitor>
@@ -1711,7 +1728,7 @@ private:
     bool need_rerun_resolve = false;
 
     /// Returns optimized node or nullptr if nothing have been changed
-    QueryTreeNodePtr tryOptimizeJoinOnNulls(const QueryTreeNodes & nodes, const ContextPtr & context)
+    [[nodiscard]] QueryTreeNodePtr tryOptimizeJoinOnNulls(const QueryTreeNodes & nodes, const ContextPtr & context) const
     {
         QueryTreeNodes or_operands;
         or_operands.reserve(nodes.size());
@@ -1927,8 +1944,8 @@ public:
     [[nodiscard]] bool andCompareChainHashBudgetExceeded() const
     {
         return and_compare_chain_max_hash_work != 0
-            && getTreeHashWorkCounter() - and_compare_chain_hash_work_start + and_compare_chain_reused_hash_work
-                > and_compare_chain_max_hash_work;
+               && getTreeHashWorkCounter() - and_compare_chain_hash_work_start + and_compare_chain_reused_hash_work
+               > and_compare_chain_max_hash_work;
     }
 
     /// `and` nodes the compare chain appended conjuncts to, with their state before the first append.
@@ -1997,7 +2014,7 @@ public:
     bool join_left_side_preserved = false;
 
     /// Whether the join may evaluate `node` with a preserved side: it reads a column of `preserved_join_tables` (constant folding in the
-    /// join can drop every other column), or no column outside lambda and `indexHint` arguments, as the join evaluates that on the left.
+/// join can drop every other column), or no column outside lambda and `indexHint` arguments, as the join evaluates that on the left.
     [[nodiscard]] bool mayReadPreservedJoinTables(const QueryTreeNodePtr & node) const
     {
         if (preserved_join_tables.empty())
@@ -2073,7 +2090,7 @@ public:
                 tables.append_range(extractTableExpressions(join_node->getRightTableExpressionNodeTyped(), /*add_array_join=*/ true));
             /// the planner may swap the sides of a GLOBAL RIGHT JOIN, see tryRewriteGlobalRightJoinAsLeftJoin
             left_side_preserved = isLeftOrFull(join_node->getKind())
-                || (join_node->getKind() == JoinKind::Right && isGlobalJoin(*join_node, getSettings()));
+                                  || (join_node->getKind() == JoinKind::Right && isGlobalJoin(*join_node, getSettings()));
         }
 
         visitWithPreservedJoinSides(child, std::move(tables), left_side_preserved);
@@ -2213,7 +2230,7 @@ private:
       * After processing all operands, surviving filters are reassembled into the AND.
       * Non-comparison operands are kept as-is.
       */
-    void tryOptimizeAndCompareNotEqualsChain(QueryTreeNodePtr & node)
+    void tryOptimizeAndCompareNotEqualsChain(QueryTreeNodePtr & node) const
     {
         auto & function_node = node->as<FunctionNode &>();
         chassert(function_node.getFunctionName() == "and");
@@ -2256,7 +2273,7 @@ private:
             bool constant_on_left = false;
 
             /// A NULL-valued constant is not a usable bound, and its type can still be non-Nullable
-            /// (e.g. a NULL-valued `Variant`), so the `isNullable` early-return does not exclude it.
+        /// (e.g. a NULL-valued `Variant`), so the `isNullable` early-return does not exclude it.
             if (const auto * lhs_literal = lhs->as<ConstantNode>();
                 lhs_literal && !lhs_literal->getValue().isNull())
             {
@@ -2265,7 +2282,7 @@ private:
                 constant_on_left = true;
             }
             else if (const auto * rhs_literal = rhs->as<ConstantNode>();
-                     rhs_literal && !rhs_literal->getValue().isNull())
+                rhs_literal && !rhs_literal->getValue().isNull())
             {
                 constant = rhs_literal;
                 expression = lhs;
@@ -2382,7 +2399,7 @@ private:
 
         /// Reassemble: sort by original index to preserve the original operand order.
         std::sort(all_operands.begin(), all_operands.end(),
-            [](const auto & a, const auto & b) { return a.first < b.first; });
+                  [](const auto & a, const auto & b) { return a.first < b.first; });
 
         QueryTreeNodes and_operands;
         and_operands.reserve(all_operands.size());
@@ -2472,8 +2489,8 @@ private:
     }
 
     /// If one side is a constant the comparison converts once to the other side's type (a `String`/`FixedString`
-    /// vs a non-string, as `executeWithConstString` does, or a `DateTime`/lower-scale `DateTime64` vs a `DateTime64`,
-    /// widened exactly), convert the literal to that type and return the edge's domain.
+/// vs a non-string, as `executeWithConstString` does, or a `DateTime`/lower-scale `DateTime64` vs a `DateTime64`,
+/// widened exactly), convert the literal to that type and return the edge's domain.
     ComparisonOrderDomain tryNormalizeConstEdge(const String & function_name, QueryTreeNodePtr & lhs, QueryTreeNodePtr & rhs) const
     {
         const auto * lhs_constant = lhs->as<ConstantNode>();
@@ -2608,8 +2625,8 @@ private:
 
             auto * argument_function = argument->as<FunctionNode>();
             /// `notEquals` never forms a chain edge (it matches no branch below), but it must seed
-            /// the conflict map: a derived conjunct contradicting it (e.g. `x = 3` derived against
-            /// `x != 3`) has to stay plain so the next pass folds the AND to `false`.
+        /// the conflict map: a derived conjunct contradicting it (e.g. `x = 3` derived against
+        /// `x != 3`) has to stay plain so the next pass folds the AND to `false`.
             const auto valid_functions = std::unordered_set<std::string>{
                 "less", "greater", "lessOrEquals", "greaterOrEquals", "equals", "notEquals"};
             if (!argument_function || !valid_functions.contains(argument_function->getFunctionName()))
@@ -2621,11 +2638,11 @@ private:
             auto rhs = function_arguments[1];
 
             /// Conservatively skip comparisons whose operands contain a non-deterministic function.
-            /// Common subexpression elimination makes structurally identical occurrences (e.g. two
-            /// `rand() % 2`) share one value, so transitive inference over them (e.g. deriving
-            /// `number % 2 = 1` from `rand() % 2 = number % 2 AND rand() % 2 = 1`) would be consistent
-            /// with that; still, we do not want the inference, or the conflict detection that consumes
-            /// it, to depend on that folding.
+        /// Common subexpression elimination makes structurally identical occurrences (e.g. two
+        /// `rand() % 2`) share one value, so transitive inference over them (e.g. deriving
+        /// `number % 2 = 1` from `rand() % 2 = number % 2 AND rand() % 2 = 1`) would be consistent
+        /// with that; still, we do not want the inference, or the conflict detection that consumes
+        /// it, to depend on that folding.
             if (hasNonDeterministicFunction(lhs) || hasNonDeterministicFunction(rhs))
                 continue;
 
@@ -2753,7 +2770,7 @@ private:
                 return false;
             auto bucket = it->second.find(constant_of(conjunct));
             return bucket != it->second.end()
-                && std::ranges::any_of(bucket->second, [&](const auto & existing) { return existing->isEqual(*conjunct); });
+                   && std::ranges::any_of(bucket->second, [&](const auto & existing) { return existing->isEqual(*conjunct); });
         };
         auto insert_conjunct = [&](ConjunctIndex & index, const QueryTreeNodePtr & operand, const QueryTreeNodePtr & conjunct)
         {
@@ -2845,13 +2862,13 @@ private:
                                 "Inferred comparison {} has an inconsistent order domain",
                                 compare_function_name);
                         /// A bound that may read the preserved side of an outer join can't leave ON, so it is derived only
-                        /// to expose a contradiction with a conjunct already written on that expression.
+                    /// to expose a contradiction with a conjunct already written on that expression.
                         const bool reads_preserved = mayReadPreservedJoinTables(left.node);
                         if (!contains_conjunct(existing_plain_conjuncts, left.node, and_node)
                             && (!reads_preserved || derived_conjunct_filters.contains(key_of(left.node))))
                         {
                             /// Do not append a derived conjunct implied by an existing or already-derived
-                            /// one; contradictions are appended so the next pass folds the AND to `false`.
+                        /// one; contradictions are appended so the next pass folds the AND to `false`.
                             auto derived_func = toComparisonFunction(compare_function_name);
                             chassert(derived_func);
                             ComparisonFilterInfo derived_filter{constant, *derived_func, and_node, {}, 0};
@@ -2867,15 +2884,15 @@ private:
                                 if (left.crosses_source)
                                 {
                                     /// Derived across a join: the only conjunct pushable to the other
-                                    /// side (e.g. it shrinks a hash join build side), keep it executable.
+                                /// side (e.g. it shrinks a hash join build side), keep it executable.
                                     insert_conjunct(existing_plain_conjuncts, left.node, and_node);
                                     function_node.getArguments().getNodes().push_back(and_node);
                                 }
                                 else if (!join_left_side_preserved && insert_conjunct(existing_hint_conjuncts, left.node, and_node))
                                 {
                                     /// Within one source it filters nothing beyond the original chain,
-                                    /// so add it as `indexHint`: it still prunes, but does not execute.
-                                    /// Not if the join's left side is preserved: the join evaluates the input-less `indexHint` there.
+                                /// so add it as `indexHint`: it still prunes, but does not execute.
+                                /// Not if the join's left side is preserved: the join evaluates the input-less `indexHint` there.
                                     auto index_hint_node = std::make_shared<FunctionNode>("indexHint");
                                     index_hint_node->getArguments().getNodes().push_back(and_node);
                                     index_hint_node->resolveAsFunction(FunctionIndexHint::createImplied());
@@ -3030,8 +3047,8 @@ private:
                 tuple_element_types.push_back(literal->getResultType());
 
                 /// The set converts each element to the expression's type, while the comparison it
-                /// replaces is evaluated in the wider of the two: a lossy conversion makes them disagree.
-                /// A NULL constant is excluded above, so it never reaches this check.
+            /// replaces is evaluated in the wider of the two: a lossy conversion makes them disagree.
+            /// A NULL constant is excluded above, so it never reaches this check.
                 if (!tryConvertToColumnType(literal, expr_type))
                     all_constants_convert_losslessly = false;
 
@@ -3115,7 +3132,7 @@ private:
         function_node.resolveAsFunction(or_function_resolver);
     }
 
-    void tryOptimizeOutRedundantEquals(QueryTreeNodePtr & node)
+    void tryOptimizeOutRedundantEquals(QueryTreeNodePtr & node) const
     {
         auto match = matchRedundantBooleanComparison(node->as<FunctionNode &>());
         if (!match)
@@ -3156,6 +3173,7 @@ private:
         }
     }
 };
+}
 
 void LogicalExpressionOptimizerPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context)
 {

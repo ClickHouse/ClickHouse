@@ -26,7 +26,7 @@ namespace Setting
 namespace
 {
 
-bool matchFnUniq(String name)
+bool matchFnUniq(const String &name)
 {
     return name == "uniq" || name == "uniqHLL12" || name == "uniqExact" || name == "uniqTheta" || name == "uniqCombined"
         || name == "uniqCombined64";
@@ -124,6 +124,9 @@ bool nodeListContainsAll(const QueryTreeNodes & query_columns, const NamesAndTyp
 
 }
 
+namespace
+{
+
 class UniqToCountVisitor : public InDepthQueryTreeVisitorWithContext<UniqToCountVisitor>
 {
 public:
@@ -217,7 +220,7 @@ public:
                 return false;
 
             /// These modifiers emit rows beyond one per group - the super-aggregate "total" rows -
-            /// which `count()` would count as additional distinct values.
+        /// which `count()` would count as additional distinct values.
             if (subquery_node->isGroupByWithRollup() || subquery_node->isGroupByWithCube()
                 || subquery_node->isGroupByWithTotals() || subquery_node->isGroupByWithGroupingSets())
                 return false;
@@ -245,6 +248,7 @@ public:
         }
     }
 };
+}
 
 
 void UniqToCountPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context)

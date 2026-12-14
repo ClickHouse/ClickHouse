@@ -36,9 +36,6 @@ struct IdentifierResolveScope;
 struct NameAndTypePair;
 using NamesAndTypes = VectorWithMemoryTracking<NameAndTypePair>;
 
-/// Returns true if node part of root tree, false otherwise
-bool isNodePartOfTree(const IQueryTreeNode * node, const IQueryTreeNode * root);
-
 /// Returns true if storage is used in tree, false otherwise
 bool isStorageUsedInTree(const StoragePtr & storage, const IQueryTreeNode * root);
 

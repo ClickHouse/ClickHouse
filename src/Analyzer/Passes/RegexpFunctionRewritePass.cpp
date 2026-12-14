@@ -51,7 +51,7 @@ public:
 
 private:
     /// Returns true if the character at pos is unescaped
-    bool isUnescaped(const std::string & str, size_t pos)
+    static bool isUnescaped(const std::string & str, size_t pos)
     {
         if (pos == 0 || pos >= str.size())
             return true;
@@ -65,7 +65,7 @@ private:
 
     /// Whether the pattern turns the `m` (multiline) flag on with an inline group, `(?m)` or
     /// `(?im:...)`. The scope of such a group is not tracked - any occurrence is enough to decline.
-    bool enablesMultiline(const std::string & regexp)
+    static bool enablesMultiline(const std::string & regexp)
     {
         for (size_t i = 0; i + 2 < regexp.size(); ++i)
         {
@@ -479,7 +479,7 @@ private:
         return true;
     }
 
-    void handleExtract(FunctionNode & function_node)
+    static void handleExtract(FunctionNode & function_node)
     {
         auto & function_node_arguments_nodes = function_node.getArguments().getNodes();
         if (function_node_arguments_nodes.size() != 2)

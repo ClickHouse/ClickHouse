@@ -117,11 +117,7 @@ private:
     requires (std::is_convertible_v<Args, QueryTreeNodePtr> && ...) && (sizeof...(Args) >= 1)
     FunctionNodePtr operation(const String & op, Args&&... operands)
     {
-        auto op_function = std::make_shared<FunctionNode>(op);
-        auto op_resolver = FunctionFactory::instance().get(op, getContext());
-        op_function->getArguments().getNodes() = {std::forward<Args>(operands)...};
-        op_function->resolveAsFunction(op_resolver);
-        return op_function;
+        return FunctionNode::from_args(op, getContext(), std::forward<Args>(operands)...);
     }
 
     bool isStr(const DataTypePtr & type, const bool for_suffix)

@@ -559,14 +559,13 @@ public:
 
         QueryTreeNodePtr index_hint_node;
         if (is_pure_like_chain && !index_hint_originals.empty())
-            index_hint_node = FunctionNode::make_shared_function("indexHint", index_hint_originals.size() == 1
-                                                                                  ? index_hint_originals
-                                                                                  : QueryTreeNodes{
-                                                                                      FunctionNode::make_shared_function(
-                                                                                          "or", index_hint_originals,
-                                                                                          or_function_resolver)
-                                                                                  },
-                                                                 FunctionIndexHint::createImplied());
+            index_hint_node = FunctionNode::from_args("indexHint",
+                                                      FunctionIndexHint::createImplied(),
+                                                      index_hint_originals.size() == 1
+                                                          ? index_hint_originals[0]
+                                                          : FunctionNode::make_shared_function(
+                                                              "or", index_hint_originals,
+                                                              or_function_resolver));
 
         /// Flatten the slot list back into the OR's argument list.
         QueryTreeNodes flattened;

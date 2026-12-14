@@ -590,16 +590,10 @@ void optimizeDistinctJSONPaths(QueryTreeNodePtr & node, FunctionNode &, ColumnCo
         || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationObjectDistinctPaths::isDistinctPathsSubcolumn, column.type))
         return;
 
-    auto new_column_node = std::make_shared<ColumnNode>(column, ctx.column_source);
     auto function_group_uniq_array_node = std::make_shared<FunctionNode>("groupUniqArrayArray");
-    function_group_uniq_array_node->getArguments().getNodes().push_back(std::move(new_column_node));
+    function_group_uniq_array_node->getArguments().getNodes().push_back(std::make_shared<ColumnNode>(column, ctx.column_source));
     resolveAggregateFunctionNodeByName(*function_group_uniq_array_node, "groupUniqArrayArray");
-
-    auto function_array_sort_node = std::make_shared<FunctionNode>("arraySort");
-    function_array_sort_node->getArguments().getNodes().push_back(std::move(function_group_uniq_array_node));
-    function_array_sort_node->resolveAsFunction(ctx.context);
-
-    node = std::move(function_array_sort_node);
+    node = FunctionNode::from_args("arraySort", ctx.context, function_group_uniq_array_node);
 }
 
 bool optimizeMapFunctionToKeys(FunctionNode & function_node, ColumnContext & ctx)

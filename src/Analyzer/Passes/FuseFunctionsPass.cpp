@@ -162,8 +162,9 @@ FunctionNodePtr createResolvedAggregateFunction(
     function_node->getArguments().getNodes() = { argument };
 
     AggregateFunctionProperties properties;
-    auto aggregate_function = AggregateFunctionFactory::instance().get(name, NullsAction::EMPTY, {argument->getResultType()}, parameters, properties);
-    function_node->resolveAsAggregateFunction(std::move(aggregate_function));
+    function_node->resolveAsAggregateFunction(
+        AggregateFunctionFactory::instance().get(name, NullsAction::EMPTY, {argument->getResultType()}, parameters,
+                                                 properties));
 
     return function_node;
 }

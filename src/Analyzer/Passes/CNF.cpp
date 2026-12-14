@@ -563,24 +563,14 @@ QueryTreeNodePtr CNF::toQueryTree() const
             for (const auto & atom : or_group)
                 or_arguments.push_back(function_node_from_atom(atom));
 
-            auto or_function = std::make_shared<FunctionNode>("or");
-            or_function->markAsOperator();
-            or_function->getArguments().getNodes() = std::move(or_arguments);
-            or_function->resolveAsFunction(or_resolver);
-
-            and_arguments.push_back(std::move(or_function));
+            and_arguments.push_back(FunctionNode::make_shared_function("or", or_arguments, or_resolver, true));
         }
     }
 
     if (and_arguments.size() == 1)
         return std::move(and_arguments[0]);
 
-    auto and_function = std::make_shared<FunctionNode>("and");
-    and_function->markAsOperator();
-    and_function->getArguments().getNodes() = std::move(and_arguments);
-    and_function->resolveAsFunction(and_resolver);
-
-    return and_function;
+    return FunctionNode::make_shared_function("and", and_arguments, and_resolver, true);
 }
 
 }

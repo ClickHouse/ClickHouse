@@ -88,7 +88,7 @@ public:
             return;
 
         const String replacement_func = (func_name == "equals") ? "empty" : "notEmpty";
-        node = FunctionNode::make_shared_function(replacement_func, QueryTreeNodes{expr_node}, getContext());
+        node = FunctionNode::from_args(replacement_func, getContext(), expr_node);
     }
 };
 
