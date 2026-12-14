@@ -1,0 +1,24 @@
+-- version 14: the sample at 3600 is the last one of the bucket 3600
+3540	[1]
+3600	[2,3]
+3660	[4]
+3600
+7200
+-- version 13: the sample at 3600 is the first one of the bucket 3600
+3540	[1,2]
+3600	[3,4]
+0
+3600
+-- the same two samples of a range ending at 3600 are read from one row in version 14 and from two rows in version 13
+1	2
+2	2
+-- PromQL windows ending at the boundaries of the buckets
+2
+2
+1
+1
+-- the last bucket ends at the maximum of the timestamp type
+4294967295
+9223372036854775807
+1
+1
