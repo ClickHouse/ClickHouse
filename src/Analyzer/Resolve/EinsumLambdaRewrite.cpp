@@ -1411,8 +1411,15 @@ private:
         if (const auto * function = node.as<FunctionNode>())
         {
             auto binding = resolveFunctionName(function->getFunctionName(), scope, is_scoped_function);
-            if (binding.lambda && visited_aliases.insert(binding.lambda).second)
-                collectIndices(*binding.lambda, scope, used, visited_aliases);
+            /// Every call is resolved on its own, so the aliases visited in a call of the same lambda function in
+            /// another scope, e.g. `f(0)` inside and outside of `arrayMap(v -> f(0), [10])`, are visited again.
+            /// The lambda function itself is kept in the copy of the visited set to stop the recursion.
+            if (binding.lambda && !visited_aliases.contains(binding.lambda))
+            {
+                auto visited_in_call = visited_aliases;
+                visited_in_call.insert(binding.lambda);
+                collectIndices(*binding.lambda, scope, used, visited_in_call);
+            }
         }
 
         for (const auto & child : node.getChildren())
