@@ -1,5 +1,6 @@
 -- Join planning loads the column statistics only of the columns it uses: the join keys, the columns of the
 -- conditions of a read, the keys of an aggregation, and the `String` columns of the right side of a hash join.
+-- A read whose used columns have no statistics loads those of one other column, for the estimated rows.
 -- Each query runs twice, and the second run counts one statistics cache lookup per part and column.
 
 SET use_statistics = 1, materialize_statistics_on_insert = 1;
@@ -12,6 +13,9 @@ DROP TABLE IF EXISTS wide_small;
 DROP TABLE IF EXISTS dim;
 DROP TABLE IF EXISTS big;
 DROP TABLE IF EXISTS payload_stats;
+DROP TABLE IF EXISTS string_key;
+DROP TABLE IF EXISTS string_key_dim;
+DROP TABLE IF EXISTS string_key_probe;
 
 CREATE TABLE wide
 (
@@ -30,7 +34,11 @@ CREATE TABLE wide_small
 ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = 'basic, uniq_v2';
 CREATE TABLE dim (k UInt64) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = 'basic, uniq_v2';
 CREATE TABLE big (k UInt64) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = 'basic, uniq_v2';
-CREATE TABLE payload_stats (k UInt64, n UInt64 STATISTICS(basic, uniq_v2)) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = '';
+CREATE TABLE payload_stats (k UInt64, n UInt64 STATISTICS(basic, uniq_v2), m UInt64 STATISTICS(basic, uniq_v2), s String STATISTICS(basic))
+ENGINE = MergeTree PARTITION BY k % 4 ORDER BY k SETTINGS auto_statistics_types = '';
+CREATE TABLE string_key (id UInt64, s_key String) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = 'basic, uniq_v2';
+CREATE TABLE string_key_dim (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = 'basic, uniq_v2';
+CREATE TABLE string_key_probe (s_key String) ENGINE = MergeTree ORDER BY tuple() SETTINGS auto_statistics_types = 'basic, uniq_v2';
 
 INSERT INTO wide SELECT number, toString(number), toString(number + 1), toString(number + 2), toString(number + 3), toString(number + 4),
     toString(number + 5), toString(number + 6), toString(number + 7), number, number + 1, number + 2, number + 3, number + 4, number + 5,
@@ -38,7 +46,10 @@ INSERT INTO wide SELECT number, toString(number), toString(number + 1), toString
 INSERT INTO wide_small SELECT * FROM wide WHERE k < 100;
 INSERT INTO dim SELECT number FROM numbers(100);
 INSERT INTO big SELECT number FROM numbers(10000);
-INSERT INTO payload_stats SELECT number, number FROM numbers(1000);
+INSERT INTO payload_stats SELECT number, number, number, toString(number) FROM numbers(1000);
+INSERT INTO string_key SELECT number, toString(number) FROM numbers(3000);
+INSERT INTO string_key_dim SELECT number FROM numbers(3000);
+INSERT INTO string_key_probe SELECT toString(number % 3000) FROM numbers(6000);
 
 SELECT table, count() FROM system.parts WHERE database = currentDatabase() AND active GROUP BY table ORDER BY table;
 
@@ -86,7 +97,7 @@ FORMAT Null SETTINGS query_plan_merge_expression_into_join = 1, enable_hash_join
 SELECT * FROM (SELECT wide.n1 AS wn, wide.n2 AS wn2 FROM wide JOIN dim ON wide.k = dim.k) AS sub JOIN big ON sub.wn = big.k
 FORMAT Null SETTINGS query_plan_merge_expression_into_join = 1, enable_hash_join_row_store = 0, log_comment = 'used_columns_renamed_key';
 
--- The key has no statistics, so the read loads those of all its columns: 1 part of `payload_stats` x `n` + 1 part of `dim` x `k`.
+-- The key has no statistics, so the read loads those of one other column: 4 parts of `payload_stats` x `n` + 1 part of `dim` x `k`.
 SELECT * FROM payload_stats JOIN dim ON payload_stats.k = dim.k FORMAT Null SETTINGS log_comment = 'used_columns_warmup';
 SELECT * FROM payload_stats JOIN dim ON payload_stats.k = dim.k FORMAT Null SETTINGS log_comment = 'used_columns_keys_without_statistics';
 
@@ -99,6 +110,28 @@ SELECT * FROM big JOIN wide_small ON big.k = wide_small.k FORMAT Null SETTINGS m
 SELECT * FROM big JOIN wide_small ON big.k = wide_small.k FORMAT Null SETTINGS max_rows_to_read = 1000000000, read_overflow_mode = 'throw', log_comment = 'used_columns_read_limit';
 SELECT * FROM big JOIN wide_small ON big.k = wide_small.k FORMAT Null SETTINGS max_rows_to_read = 1000000000, read_overflow_mode = 'throw', enable_hash_join_row_store = 0, log_comment = 'used_columns_warmup';
 SELECT * FROM big JOIN wide_small ON big.k = wide_small.k FORMAT Null SETTINGS max_rows_to_read = 1000000000, read_overflow_mode = 'throw', enable_hash_join_row_store = 0, log_comment = 'used_columns_read_limit_no_row_store';
+
+-- No join key: 4 parts of `wide` x one column + 1 part of `dim` x `k`.
+SELECT * FROM wide CROSS JOIN dim FORMAT Null SETTINGS log_comment = 'used_columns_warmup';
+SELECT * FROM wide CROSS JOIN dim FORMAT Null SETTINGS log_comment = 'used_columns_cross_join';
+
+-- An aggregation without keys: 4 parts of `wide` x one column + 1 part of `dim` x `k`. Unused columns would make the hash join
+-- estimate its right side again.
+SELECT count() FROM (SELECT count() AS c, any(s1) AS a1, any(s2) AS a2 FROM wide) AS g JOIN dim ON g.c = dim.k
+WHERE length(a1) + length(a2) >= 0 FORMAT Null SETTINGS query_plan_remove_unused_columns = 1, log_comment = 'used_columns_warmup';
+SELECT count() FROM (SELECT count() AS c, any(s1) AS a1, any(s2) AS a2 FROM wide) AS g JOIN dim ON g.c = dim.k
+WHERE length(a1) + length(a2) >= 0 FORMAT Null SETTINGS query_plan_remove_unused_columns = 1, log_comment = 'used_columns_global_aggregation';
+
+-- The merged projection computes the key with `materialize`, which keeps the statistics of `s_key`, such as the width that packed
+-- `String` keys need: 1 part each of `string_key_probe` x `s_key`, `string_key` x (`id`, `s_key`) and `string_key_dim` x `id`.
+SELECT count() FROM string_key_probe AS p
+JOIN (SELECT materialize(string_key.s_key) AS ms_key, string_key.id AS rid FROM string_key JOIN string_key_dim ON string_key.id = string_key_dim.id) AS sub
+ON p.s_key = sub.ms_key
+FORMAT Null SETTINGS query_plan_merge_expression_into_join = 1, enable_hash_join_row_store = 0, log_comment = 'used_columns_warmup';
+SELECT count() FROM string_key_probe AS p
+JOIN (SELECT materialize(string_key.s_key) AS ms_key, string_key.id AS rid FROM string_key JOIN string_key_dim ON string_key.id = string_key_dim.id) AS sub
+ON p.s_key = sub.ms_key
+FORMAT Null SETTINGS query_plan_merge_expression_into_join = 1, enable_hash_join_row_store = 0, log_comment = 'used_columns_materialized_key';
 
 SYSTEM FLUSH LOGS query_log;
 
@@ -122,3 +155,6 @@ DROP TABLE wide_small;
 DROP TABLE dim;
 DROP TABLE big;
 DROP TABLE payload_stats;
+DROP TABLE string_key;
+DROP TABLE string_key_dim;
+DROP TABLE string_key_probe;

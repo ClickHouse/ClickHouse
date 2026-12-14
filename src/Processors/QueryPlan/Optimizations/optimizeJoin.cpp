@@ -31,6 +31,7 @@
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsUtils.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/Optimizations/joinOrder.h>
 #include <Processors/QueryPlan/Optimizations/joinOrderAlgorithms.h>
 #include <Processors/QueryPlan/Optimizations/optimizeReadInOrder.h>
@@ -1929,7 +1930,7 @@ void markJoinInputsSortedByKey(QueryPlan::Node & node)
 }
 
 /// The inputs that the join conditions under `root` read, and the columns that a projection merged into the join graph
-/// renames them from: a join graph looks up the statistics of a relation by these names only.
+/// traces them to (see `traceActionsDAGLineage`): a join graph looks up the statistics of a relation by these names only.
 static NameSet collectJoinConditionColumns(const QueryPlan::Node & root)
 {
     NameSet columns;
@@ -1951,7 +1952,7 @@ static NameSet collectJoinConditionColumns(const QueryPlan::Node & root)
                 if (!columns.contains(output->result_name))
                     continue;
                 const ActionsDAG::Node * node = output;
-                while (node->type == ActionsDAG::ActionType::ALIAS)
+                while (node->type != ActionsDAG::ActionType::INPUT && describeActionsDAGLineageHop(*node))
                     node = node->children.front();
                 if (node->type == ActionsDAG::ActionType::INPUT)
                     columns.insert(node->result_name);

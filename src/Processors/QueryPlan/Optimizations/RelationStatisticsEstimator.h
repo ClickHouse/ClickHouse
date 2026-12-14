@@ -22,7 +22,8 @@ struct RelationStatsOptions
     /// estimate.
     const FindSingleNodeRead * find_single_node_read = nullptr;
     /// The output columns whose statistics are used, null for all of them. A `MergeTree` read loads the statistics only of
-    /// these and of the columns of its conditions, and the estimated rows are the same. Other reads ignore it.
+    /// these and of the columns of its conditions, or else of as few other columns as give the estimated rows, which are
+    /// the same. Other reads ignore it.
     const NameSet * required_columns = nullptr;
     /// Only `ColumnStats::avg_bytes` of `required_columns` is used, of a relation already estimated in this plan. A `MergeTree`
     /// read skips its condition columns and, under a throwing read limit, reuses that analysis; the estimated rows are meaningless.

@@ -325,6 +325,15 @@ void collectNodeNames(const ActionsDAG::Node * node, NameSet & names)
     }
 }
 
+/// Whether the table declares statistics of a read column, where `<col>.null` has those of `<col>`, as in `loadStatistics`.
+bool hasDeclaredStatistics(const ColumnsDescription & columns, const String & read_column)
+{
+    const auto * column = columns.tryGet(read_column);
+    if (!column && read_column.ends_with(".null"))
+        column = columns.tryGet(read_column.substr(0, read_column.size() - std::string_view(".null").size()));
+    return column && !column->statistics.empty();
+}
+
 /// The conditions on the rows of a read: the filter above it and the `PREWHERE`, as MergeTree estimates them, and the row policy.
 std::vector<RPNBuilderTreeNode> getConditionsToEstimate(const SourceStepWithFilter & reading, const ActionsDAG::Node * filter) // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `ConditionSelectivityEstimator::estimateRelationProfile` takes std::vector
 {
@@ -696,8 +705,10 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
         if (use_statistics)
         {
             const Names & read_columns = reading->getAllColumnNames();
-            Names statistics_columns;
-            if (options.required_columns)
+            ConditionSelectivityEstimatorPtr estimator;
+            if (!options.required_columns)
+                estimator = reading->getConditionSelectivityEstimator(read_columns, analyzed_result);
+            else
             {
                 NameSet condition_columns;
                 if (!options.only_avg_bytes)
@@ -705,26 +716,40 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
                     collectNodeNames(plan_time_filter, condition_columns);
                     collectNodeNames(prewhere_node, condition_columns);
                 }
+                const auto & columns_description = reading->getStorageMetadata()->getColumns();
+                Names statistics_columns;
+                Names other_columns;
                 for (const auto & column : read_columns)
+                {
+                    if (!hasDeclaredStatistics(columns_description, column))
+                        continue;
                     if (options.required_columns->contains(column) || condition_columns.contains(column))
                         statistics_columns.push_back(column);
-            }
+                    else
+                        other_columns.push_back(column);
+                }
 
-            ConditionSelectivityEstimatorPtr estimator;
-            /// An empty list would load the statistics of every column of a part.
-            if (!statistics_columns.empty())
-                estimator = reading->getConditionSelectivityEstimator(statistics_columns, analyzed_result);
-            else if (!options.only_avg_bytes)
-                estimator = reading->getConditionSelectivityEstimator(read_columns, analyzed_result);
-            /// Without statistics of these columns, those of the other read columns still give the estimate of the rows.
-            if (!estimator && !options.only_avg_bytes && !statistics_columns.empty() && statistics_columns.size() < read_columns.size())
-                estimator = reading->getConditionSelectivityEstimator(read_columns, analyzed_result);
-            if (!estimator && options.only_avg_bytes)
-                return RelationStats{
-                    .estimated_rows = {},
-                    .table_name = table_display_name,
-                    .imprecise_estimate = true,
-                    .source = RowEstimateSource::NoStatistics};
+                /// An empty list would load the statistics of every column of a part.
+                if (!statistics_columns.empty())
+                    estimator = reading->getConditionSelectivityEstimator(statistics_columns, analyzed_result);
+
+                /// The statistics of any one read column give the estimated rows. Those of one other column usually exist; when
+                /// they are not materialized, the remaining columns are tried in one pass over the parts, not one pass each.
+                if (!estimator && !options.only_avg_bytes && !other_columns.empty())
+                {
+                    estimator = reading->getConditionSelectivityEstimator(Names{other_columns.front()}, analyzed_result);
+                    if (!estimator && other_columns.size() > 1)
+                        estimator = reading->getConditionSelectivityEstimator(
+                            Names(other_columns.begin() + 1, other_columns.end()), analyzed_result);
+                }
+
+                if (!estimator && options.only_avg_bytes)
+                    return RelationStats{
+                        .estimated_rows = {},
+                        .table_name = table_display_name,
+                        .imprecise_estimate = true,
+                        .source = RowEstimateSource::NoStatistics};
+            }
 
             if (estimator)
             {
