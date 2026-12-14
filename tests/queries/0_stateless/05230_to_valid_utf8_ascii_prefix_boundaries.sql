@@ -28,7 +28,7 @@ SELECT countIf(
 FROM
 (
     SELECT
-        arrayJoin([0, 1, 15, 16, 31, 32, 63, 64, 127, 128]) AS prefix,
+        arrayJoin([0, 1, 15, 16, 31, 32, 63, 64, 125, 127, 128]) AS prefix,
         arrayJoin([
             ('\xC2', ''),
             ('\xE2\x82', ''),
@@ -36,5 +36,7 @@ FROM
             ('\xE2X', 'X'),
             ('\xF0XY', 'XY'),
             ('\xF0\x9FX', 'X'),
+            ('\xF0\xE2X', 'X'),
+            ('\xF0X\xC2', 'X\xEF\xBF\xBD'),
             ('\xF0é', 'é')]) AS sample
 );
