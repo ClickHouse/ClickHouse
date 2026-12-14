@@ -53,6 +53,7 @@ public:
     ObjectStorageType getType() const override { return type; }
     std::string getTypeName() const override { return type_name; }
     std::string getEngineName() const override { return engine_name; }
+    std::vector<String> getNamedCollectionDestinationKeys() const override { return {"url"}; }
 
     bool supportsPartialPathPrefix() const override { return false; }
 

@@ -750,7 +750,7 @@ static void addStructureAndFormatToArgsIfNeededAzure(
     ContextPtr context,
     bool with_structure)
 {
-    if (auto collection = tryGetNamedCollectionWithOverrides(args, context))
+    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, {"connection_string", "storage_account_url"}))
     {
         /// In case of named collection, just add key-value pairs "format='...', structure='...'"
         /// at the end of arguments to override existed format and structure with "auto" values.
