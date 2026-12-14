@@ -5,6 +5,7 @@
 namespace DB
 {
 
+class Field;
 class IDataType;
 struct WindowSettings;
 
@@ -24,5 +25,17 @@ struct PaneGrid
 public:
     static PaneGrid create(const WindowSettings & window, const IDataType & time_attribute_type);
 };
+
+/// The start of the pane that holds value.
+Int64 paneStart(const PaneGrid & grid, Int64 value);
+
+/// value + delta.
+Int64 addTimeUnits(Int64 value, Int64 delta);
+
+/// Convert time attribute into the time unit.
+Int64 toTimeUnits(const Field & value, const IDataType & time_attribute_type);
+
+/// The reverse of toTimeUnits.
+Field fromTimeUnits(Int64 units, const IDataType & time_attribute_type);
 
 }
