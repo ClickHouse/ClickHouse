@@ -16,6 +16,8 @@ SELECT if(abs(x) < 1e18, intDiv(x, 10), 0) FROM (SELECT arrayJoin([25., 1e300]) 
 
 SELECT 'float divisor';
 SELECT if(x < 100, intDiv(x, 0.5), 0) FROM (SELECT arrayJoin([toInt64(3), toInt64(9223372036854775807)]) AS x);
+SELECT if(x < 100, intDivOrZero(x, 0.5), 0) FROM (SELECT arrayJoin([toInt64(3), toInt64(9223372036854775807)]) AS x);
+SELECT if(x < 100, intDivOrNull(x, 0.5), 0) FROM (SELECT arrayJoin([toInt64(3), toInt64(9223372036854775807)]) AS x);
 SELECT if(x < 100, intDiv(x, 2.), 0) FROM (SELECT arrayJoin([toUInt64(3), toUInt64(18446744073709551615)]) AS x);
 SELECT if(x < 100, intDiv(x, 0.5), 0) FROM (SELECT arrayJoin([toUInt8(3), toUInt8(255)]) AS x);
 SELECT if(x < 100, intDiv(x, toFloat32(4)), 0) FROM (SELECT arrayJoin([toUInt128(3), toUInt128('340282366920938463463374607431768211455')]) AS x);
@@ -60,6 +62,8 @@ SELECT if(x >= 0, positiveModulo(x, toInt8(-128)), 0) FROM (SELECT arrayJoin([1.
 SELECT if(x >= 0, positiveModulo(x, -1.7976931348623157e308), 0) FROM (SELECT arrayJoin([toInt8(1), toInt8(-1)]) AS x);
 SELECT if(x >= 0, positiveModuloOrNull(x, toInt8(-128)), 0) FROM (SELECT arrayJoin([toInt8(1), toInt8(-1)]) AS x);
 SELECT if(x >= 0, positiveModuloOrNull(x, materialize(toInt8(-128))), 0) FROM (SELECT arrayJoin([toInt8(1), toInt8(-1)]) AS x);
+SELECT if(x >= 0, positiveModuloOrNull(x, -1.7976931348623157e308), 0) FROM (SELECT arrayJoin([toInt8(1), toInt8(-1)]) AS x);
+SELECT if(x >= 0, positiveModuloOrNull(x, materialize(-1.7976931348623157e308)), 0) FROM (SELECT arrayJoin([toInt8(1), toInt8(-1)]) AS x);
 
 SELECT 'sumIf rewrite is kept';
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT sum(if(number % 2 = 0, intDiv(number, 10), 0)) FROM (SELECT number, toInt64(number) AS i64, toInt32(number) AS i32 FROM numbers(10)) SETTINGS optimize_rewrite_aggregate_function_with_if = 1) WHERE explain ILIKE '%sumIf%';
