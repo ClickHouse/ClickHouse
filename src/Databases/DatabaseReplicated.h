@@ -84,6 +84,7 @@ public:
                        const String & zookeeper_name_, const String & zookeeper_path_,
                        const String & shard_name_, const String & replica_name_,
                        DatabaseReplicatedSettings db_settings_,
+                       bool loading_from_existing_metadata,
                        ContextPtr context);
 
     ~DatabaseReplicated() override;
@@ -211,7 +212,12 @@ private:
         bool cluster_secure_connection{false};
     } cluster_auth_info;
 
-    void fillClusterAuthInfo(const String & collection_name, const ContextPtr & local_context);
+    void fillClusterAuthInfo(const String & collection_name, const ContextPtr & local_context, bool loading_from_existing_metadata);
+
+    /// False if `cluster_secret` is set in a named collection created with SQL.
+    /// Only a database loaded from stored metadata can have this.
+    /// The secret is then not used, and the cluster forbids connections.
+    bool is_cluster_secret_trusted = true;
 
     void checkQueryValid(const ASTPtr & query, ContextPtr query_context) const;
     void checkTableEngine(const ASTCreateQuery & query, ASTStorage & storage, ContextPtr query_context) const;

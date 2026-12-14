@@ -219,6 +219,7 @@ DatabaseReplicated::DatabaseReplicated(
     const String & shard_name_,
     const String & replica_name_,
     DatabaseReplicatedSettings db_settings_,
+    bool loading_from_existing_metadata,
     ContextPtr context_)
     : DatabaseAtomic(name_, metadata_path_, uuid, "DatabaseReplicated (" + name_ + ")", context_)
     , zookeeper_name(zookeeper_name_)
@@ -239,7 +240,7 @@ DatabaseReplicated::DatabaseReplicated(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Shard and replica names should not contain '|'");
 
     if (!db_settings[DatabaseReplicatedSetting::collection_name].value.empty())
-        fillClusterAuthInfo(db_settings[DatabaseReplicatedSetting::collection_name].value, context_);
+        fillClusterAuthInfo(db_settings[DatabaseReplicatedSetting::collection_name].value, context_, loading_from_existing_metadata);
 
     replica_group_name = context_->getConfigRef().getString("replica_group_name", "");
 
@@ -473,6 +474,15 @@ ClusterPtr DatabaseReplicated::updateCluster(bool all_groups, bool force_overwri
         cluster_name,
         cluster_auth_info.cluster_secret};
 
+    /// The secret is not loaded. Without it a remote query would run as `cluster_username`, so forbid connections.
+    String forbid_connections_reason;
+    if (!is_cluster_secret_trusted)
+        forbid_connections_reason = fmt::format(
+            "Cannot use the cluster of the database {}: its named collection `{}` sets `cluster_secret`, "
+            "but it is not defined in the server config. "
+            "To fix it, drop this named collection, define it with the same name in the server config, and restart the server",
+            backQuoteIfNeed(database_name), db_settings[DatabaseReplicatedSetting::collection_name].value);
+
     /// The shard-scope identity (see `Cluster::getShardScopeIdentity`) is keyed by the Keeper name and
     /// path rather than by `cluster_name`: `<db>` and `all_groups.<db>` are two spellings of this one
     /// database, and while both see the same ordered shards a `_shard_num` produced through either denotes
@@ -486,7 +496,8 @@ ClusterPtr DatabaseReplicated::updateCluster(bool all_groups, bool force_overwri
         shards,
         params,
         db_settings[DatabaseReplicatedSetting::internal_replication],
-        /* shard_scope_key = */ Cluster::makeKeeperScopeKey(zookeeper_name, zookeeper_path));
+        /* shard_scope_key = */ Cluster::makeKeeperScopeKey(zookeeper_name, zookeeper_path),
+        forbid_connections_reason);
 
     if (all_groups)
     {
@@ -769,15 +780,37 @@ std::vector<ReplicasInfo> DatabaseReplicated::tryGetReplicasInfoBatch(std::span<
     return result;
 }
 
-void DatabaseReplicated::fillClusterAuthInfo(const String & collection_name, const ContextPtr & local_context)
+void DatabaseReplicated::fillClusterAuthInfo(const String & collection_name, const ContextPtr & local_context, bool loading_from_existing_metadata)
 {
     /// The administrator chooses the default of the server configuration, so it is read with the global context, not with the grants of the user.
     const bool is_server_default = collection_name == local_context->getDatabaseReplicatedSettings()[DatabaseReplicatedSetting::collection_name].value;
     auto collection = NamedCollectionFactory::instance().get(collection_name, is_server_default ? local_context->getGlobalContext() : local_context);
 
+    /// A peer that knows `cluster_secret` can run a query as any user without a password.
+    /// So only the server config can set it. A user must not set it with `CREATE NAMED COLLECTION`.
+    /// Read the secret once, so the check and the stored value agree.
+    auto cluster_secret = collection->getOrDefault<SecretString>("cluster_secret");
+    if (!cluster_secret.empty() && collection->getSourceId() != NamedCollection::SourceId::CONFIG)
+    {
+        if (!loading_from_existing_metadata)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Named collection `{}` sets `cluster_secret`, but it is not defined in the server config. "
+                "A `Replicated` database accepts `cluster_secret` only from a named collection defined in the server config",
+                collection_name);
+
+        /// Stored metadata must still load.
+        is_cluster_secret_trusted = false;
+        LOG_WARNING(log,
+            "Named collection `{}` sets `cluster_secret`, but it is not defined in the server config. "
+            "The database ignores this `cluster_secret`, and connections to other replicas of the cluster `{}` will fail. "
+            "To fix it, drop this named collection, define it with the same name in the server config, and restart the server",
+            collection_name, getDatabaseName());
+    }
+
     cluster_auth_info.cluster_username = collection->getOrDefault<String>("cluster_username", "");
     cluster_auth_info.cluster_password = collection->getOrDefault<SecretString>("cluster_password");
-    cluster_auth_info.cluster_secret = collection->getOrDefault<SecretString>("cluster_secret");
+    if (is_cluster_secret_trusted)
+        cluster_auth_info.cluster_secret = std::move(cluster_secret);
     cluster_auth_info.cluster_secure_connection = collection->getOrDefault<bool>("cluster_secure_connection", false);
 }
 
@@ -3324,17 +3357,17 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
 
         const auto & initial_storage_settings = args.context->getDatabaseReplicatedSettings();
         DatabaseReplicatedSettings database_replicated_settings{initial_storage_settings};
+
+        /// Whether the definition is replayed from stored metadata (startup, short-syntax ATTACH, RESTORE)
+        /// rather than supplied by the user now. A full-syntax ATTACH is user input, validated like CREATE.
+        /// Not `args.internal`: wrappers such as `PARALLEL WITH` run fresh user statements as internal queries.
+        const bool loading_from_existing_metadata = args.is_metadata_replay
+            || args.create_query.attach_short_syntax
+            || args.is_restore_from_backup
+            || isLoadingFromExistingMetadata(args.mode);
+
         if (engine_define->settings)
-        {
-            /// Whether the definition is replayed from stored metadata (startup, short-syntax ATTACH, RESTORE)
-            /// rather than supplied by the user now. A full-syntax ATTACH is user input, validated like CREATE.
-            /// Not `args.internal`: wrappers such as `PARALLEL WITH` run fresh user statements as internal queries.
-            const bool loading_from_existing_metadata = args.is_metadata_replay
-                || args.create_query.attach_short_syntax
-                || args.is_restore_from_backup
-                || isLoadingFromExistingMetadata(args.mode);
             database_replicated_settings.loadFromQuery(*engine_define, loading_from_existing_metadata);
-        }
 
         return std::make_shared<DatabaseReplicated>(
             args.database_name,
@@ -3344,7 +3377,7 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
             zookeeper_path,
             shard_name,
             replica_name,
-            std::move(database_replicated_settings), args.context);
+            std::move(database_replicated_settings), loading_from_existing_metadata, args.context);
     };
     factory.registerDatabase("Replicated", create_fn, SecretArgumentsSpec{}, {.supports_arguments = true, .supports_settings = true, .has_builtin_setting_fn = DatabaseReplicatedSettings::hasBuiltin}, Documentation{
         .description = R"DOCS_MD(
