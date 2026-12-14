@@ -36,11 +36,12 @@ KEYS=$(seq -s, 1000 7 1693) # 100 keys
 STRING_KEYS="'${KEYS//,/\',\'}'"
 FLOAT_KEYS="0.0,$(seq -s, -f '%.1f' 1000 7 1693)"
 
+# check <case> <condition> [<more settings of the query with the pushdown>...]
 check() {
     local query="SELECT count(), sum(n) FROM file('$DATA_FILE', 'Vortex') WHERE $2"
     local off on
     off=$($CLICKHOUSE_CLIENT --input_format_vortex_filter_push_down 0 -q "$query")
-    on=$($CLICKHOUSE_CLIENT --input_format_vortex_preserve_order 1 --use_query_condition_cache 0 --log_comment "case: $1" -q "$query")
+    on=$($CLICKHOUSE_CLIENT --input_format_vortex_preserve_order 1 --use_query_condition_cache 0 "${@:3}" --log_comment "case: $1" -q "$query")
     echo "$1: $on, same as without pushdown: $([ "$on" = "$off" ] && echo 1 || echo 0)"
 }
 
@@ -59,11 +60,13 @@ check "Float64 NOT IN with a zero key" "f NOT IN ($FLOAT_KEYS)"
 
 # 19 keys at the start of the file and one at its end: the scan tests each key against the zones,
 # so it reads much less than for the whole range between them (with the smallest and the largest key
-# alone, it would read as much).
+# alone, it would read as much). The scan runs on one thread: with several, the reads that are
+# pending at once are coalesced together with the gaps between them, and how many there are depends
+# on the timing, so under load the scan read most of the range.
 FAR_KEYS=$($CLICKHOUSE_CLIENT -q "
     SELECT arrayStringConcat(groupArray(concat('''', p, '''')), ',') FROM file('$DATA_FILE', 'Vortex') WHERE n < 19 OR n = 299999 FORMAT TSVRaw")
-check "Keys far apart" "p IN ($FAR_KEYS)"
-check "The range between them" "p BETWEEN '000000' AND '300000'"
+check "Keys far apart" "p IN ($FAR_KEYS)" --max_parsing_threads 1
+check "The range between them" "p BETWEEN '000000' AND '300000'" --max_parsing_threads 1
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
 $CLICKHOUSE_CLIENT -q "
