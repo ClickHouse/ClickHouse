@@ -1176,10 +1176,12 @@ size_t MergeTreeRangeReader::Stream::alignRowsToColumnsCacheStripesImpl(size_t r
         }
         if (below && rows_num - below <= rows - rows_num)
             return below;
-        /// The block grows to reach the end of a stripe, but only by a quarter. With stripes of a few granules (a
-        /// column of long values, see `ColumnsCacheStripes::forColumn`) the end of a stripe is always near, and every
-        /// block would be up to twice what was asked for, of the heaviest columns. A whole stripe is read when the
-        /// cache serves or keeps it, see `alignRowsToColumnsCacheStripes`.
+        /// The block grows to end at a stripe, but only by a quarter. A block of up to twice the rows asked for
+        /// doubles the memory of everything computed from it: e.g. with blocks of one granule, the last two
+        /// granules of every stripe came as one block. With stripes of a few granules (a column of long values,
+        /// see `ColumnsCacheStripes::forColumn`) the end of a stripe is always near. Otherwise the block is what
+        /// was asked for, and a later one ends at the stripe. A whole stripe is read when the cache serves or
+        /// keeps it, see `alignRowsToColumnsCacheStripes`.
         if (rows - rows_num <= rows_num / 4)
             return rows;
         return below ? below : rows_num;
