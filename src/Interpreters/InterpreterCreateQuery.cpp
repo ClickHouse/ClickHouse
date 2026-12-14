@@ -2083,8 +2083,6 @@ namespace
         create_query.reset(create_query.sql_security);
     }
 
-    /// Whether `prepareSQLSecurityOfDictionary` writes `DEFINER = CURRENT_USER SQL SECURITY DEFINER` into a dictionary without the
-    /// clause: on this host, or with `on_any_host` possibly on some host, which decides by its own named collections.
     bool dictionaryGetsDefaultSQLSecurity(
         const ASTCreateQuery & create, const ContextPtr & context, const String & database_name, bool on_any_host = false)
     {
@@ -4641,8 +4639,7 @@ BlockIO InterpreterCreateQuery::executeQueryOnCluster(ASTCreateQuery & create)
     {
         const auto & captured_create = captured_query_ptr->as<const ASTCreateQuery &>();
 
-        /// The hosts that run the query as this user, without the limit of its credential, give a dictionary without the clause
-        /// `DEFINER = CURRENT_USER` where they find its source local.
+        /// Hosts that run the query as this user drop the limit of its credential and may make it the definer of such a dictionary.
         if (!throw_if_unresolved && captured_create.is_dictionary && !captured_create.sql_security)
             context->checkAccess(getSQLSecurityAccess(captured_create, context));
 
@@ -4939,9 +4936,6 @@ AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(
 
     /// The same defaults as `execute` and `processSQLSecurityOption` apply where the view is created.
     const auto * sql_security = create.sql_security ? &create.sql_security->as<const ASTSQLSecurity &>() : nullptr;
-    /// Where the hosts of `ON CLUSTER` create it as the user, a dictionary without the clause gets `DEFINER = CURRENT_USER` on each
-    /// host that finds its source local, which only a session limited by `GRANTS` needs `SET DEFINER` for. Elsewhere the creation
-    /// checks it, after `RESTORE` restored the named collections.
     const bool dictionary_gets_default = on_any_host && !sql_security && create.is_dictionary && !created_without_user
         && context_->getAuthenticationGrants()
         && dictionaryGetsDefaultSQLSecurity(create, context_, create.getDatabase(), /* on_any_host= */ true);
@@ -4971,7 +4965,6 @@ AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(
     /// Without a user, `processSQLSecurityOption` resolves `CURRENT_USER` to `NONE` for a materialized view.
     if (*type == SQLSecurityType::NONE || (created_without_user && definer_is_current_user && create.is_materialized_view))
         required_access.emplace_back(AccessType::ALLOW_SQL_SECURITY_NONE);
-    /// `CURRENT_USER` is the user of the session, except where the hosts create the view without a user.
     const String definer_to_check = definer_is_current_user ? (created_without_user ? "" : context_->getUserName()) : definer;
     if (!definer_to_check.empty() && isSetDefinerRequired(definer_to_check, *type, context_))
         required_access.emplace_back(AccessType::SET_DEFINER, definer_to_check);

@@ -130,18 +130,15 @@ public:
     /// The grants that the stated `SQL SECURITY` of a view requires, checked where the query is not executed by the user
     /// (`ON CLUSTER`, `RESTORE ... ON CLUSTER`). `processSQLSecurityOption` checks them where it is.
     /// `created_without_user`: the hosts create the view without a user, as for `RESTORE ... ON CLUSTER`.
-    /// `on_any_host`: the hosts of `ON CLUSTER` create it, each deciding for itself whether the source of a dictionary is local;
-    /// otherwise a dictionary without the clause is checked where it is created.
+    /// `on_any_host`: the hosts of `ON CLUSTER` create it; otherwise a dictionary without the clause is checked where it is created.
     static AccessRightsElements getSQLSecurityAccess(
         const ASTCreateQuery & create, const ContextPtr & context_, bool created_without_user = false, bool on_any_host = true);
 
-    /// Whether naming `definer` for an object with SQL security `type` requires `SET DEFINER`: for any user other than the user
-    /// of the session; for that user too when the object runs as its definer and the session is limited by `GRANTS`.
+    /// `SET DEFINER` is needed for any other user, and for the session's own user if `type` is `DEFINER` and `GRANTS` limit the session.
     static bool isSetDefinerRequired(const String & definer, SQLSecurityType type, const ContextPtr & context_);
 
     /// Check access right, validate definer statement and replace `CURRENT USER` with actual name.
-    /// `query_checked`: the caller has checked the query that runs as the definer against the session (`CREATE HANDLER`),
-    /// so a session limited by `GRANTS` needs no `SET DEFINER` for its own user.
+    /// `query_checked`: the caller checked the definer's query against the session (`CREATE HANDLER`), so it needs no `SET DEFINER`.
     static void processSQLSecurityOption(
         ContextMutablePtr context_,
         ASTSQLSecurity & sql_security,
