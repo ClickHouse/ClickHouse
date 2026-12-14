@@ -62,7 +62,7 @@ function show_names_in_keeper()
 
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE old_map (key String, secret String) ENGINE = KeeperMap('${map_path}/map') PRIMARY KEY key;
-    CREATE TABLE old_replicated (key String, secret String) ENGINE = ReplicatedMergeTree('${path}/replicated', 'r1_{replica}') ORDER BY key;
+    CREATE TABLE old_replicated (key String, secret String) ENGINE = ReplicatedMergeTree('/clickhouse/tables/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/replicated', 'r1_{replica}') ORDER BY key;
 
     CREATE TABLE swap_map (key String, secret String) ENGINE = KeeperMap('${map_path}/swap') PRIMARY KEY key;
     CREATE TABLE swap_replicated (key String, secret String) ENGINE = ReplicatedMergeTree('${path}/swap', 'r1_{replica}') ORDER BY key;
