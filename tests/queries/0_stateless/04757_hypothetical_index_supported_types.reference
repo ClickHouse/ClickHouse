@@ -14,5 +14,5 @@ NOT_IMPLEMENTED
 NOT_IMPLEMENTED
 --- arguments the creator rejects fail at CREATE, not later ---
 BAD_ARGUMENTS
---- a schema change that invalidates the index degrades to not_applicable ---
-status: not_applicable
+--- a schema change that invalidates the index makes EXPLAIN WHATIF fail with the error of ADD INDEX ---
+BAD_ARGUMENTS

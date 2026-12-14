@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# EXPLAIN WHATIF validates each stored hypothetical index and projection against the table as it is now,
+# with the checks of CREATE, so it agrees with a real ALTER TABLE ... ADD INDEX / ADD PROJECTION on a twin table
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+table_settings="add_minmax_index_for_numeric_columns = 0, index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0"
+
+status()
+{
+    echo "SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t WHERE $1 = 42) WHERE explain LIKE 'With %' OR explain LIKE '  status:%'"
+}
+
+# one client per case, as the hypothetical objects live in the session
+run_case()
+{
+    local order_by="$1" filter_column="$2" alter="$3" create="$4" add="$5"
+    $CLICKHOUSE_CLIENT -n -q "
+        SET enable_parallel_replicas = 0, optimize_use_projections = 1;
+        DROP TABLE IF EXISTS t; DROP TABLE IF EXISTS t_twin;
+        CREATE TABLE t (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY ${order_by} SETTINGS ${table_settings};
+        CREATE TABLE t_twin AS t;
+        INSERT INTO t SELECT number, number FROM numbers(1000);
+        ${create};
+        ALTER TABLE t ${alter};
+        ALTER TABLE t_twin ${alter};
+        $(status "${filter_column}");
+        ALTER TABLE t_twin ${add};
+        SELECT 'twin: ok';
+    "
+}
+
+echo "--- COLUMNS(a, b) EXCEPT b, then a new type of b ---"
+run_case "tuple()" a "MODIFY COLUMN b Float64 SETTINGS mutations_sync = 2" \
+    "CREATE HYPOTHETICAL PROJECTION p ON t (SELECT COLUMNS(a, b) EXCEPT b ORDER BY a)" \
+    "ADD PROJECTION p (SELECT COLUMNS(a, b) EXCEPT b ORDER BY a)"
+
+echo "--- a new table setting ---"
+run_case a b "MODIFY SETTING parts_to_throw_insert = 3000" \
+    "CREATE HYPOTHETICAL INDEX i_b ON t (b) TYPE minmax; CREATE HYPOTHETICAL PROJECTION p_b ON t (SELECT a, b ORDER BY b)" \
+    "ADD INDEX i_b (b) TYPE minmax, ADD PROJECTION p_b (SELECT a, b ORDER BY b)"
+
+echo "--- a real index under the name of the hypothetical one ---"
+$CLICKHOUSE_CLIENT -n -q "
+    DROP TABLE IF EXISTS t;
+    CREATE TABLE t (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a SETTINGS ${table_settings};
+    INSERT INTO t SELECT number, number FROM numbers(1000);
+    CREATE HYPOTHETICAL INDEX i ON t (b) TYPE minmax;
+    ALTER TABLE t ADD INDEX i (b) TYPE minmax;
+    $(status b);
+" 2>&1 | grep -m1 -oE 'ILLEGAL_COLUMN|status: +applicable'
+$CLICKHOUSE_CLIENT -q "ALTER TABLE t ADD INDEX i (b) TYPE minmax" 2>&1 | grep -m1 -oE 'ILLEGAL_COLUMN'
+
+echo "--- a new type of a column that the index reads ---"
+run_case a b "MODIFY COLUMN b UInt32 SETTINGS mutations_sync = 2" \
+    "CREATE HYPOTHETICAL INDEX i_b ON t (b) TYPE minmax" \
+    "ADD INDEX i_b (b) TYPE minmax"
+
+echo "--- a new column under * ---"
+run_case a b "ADD COLUMN d UInt64" \
+    "CREATE HYPOTHETICAL PROJECTION p ON t (SELECT * ORDER BY b)" \
+    "ADD PROJECTION p (SELECT * ORDER BY b)"
+
+echo "--- a dropped column that the index reads: the error names the index ---"
+$CLICKHOUSE_CLIENT -n -q "
+    DROP TABLE IF EXISTS t;
+    CREATE TABLE t (a UInt64, b UInt64, c UInt64) ENGINE = MergeTree ORDER BY a SETTINGS ${table_settings};
+    INSERT INTO t SELECT number, number, number FROM numbers(1000);
+    CREATE HYPOTHETICAL INDEX i_c ON t (c) TYPE minmax;
+    ALTER TABLE t DROP COLUMN c SETTINGS mutations_sync = 2;
+    $(status b);
+" 2>&1 | grep -oE 'UNKNOWN_IDENTIFIER|hypothetical index `i_c`|status: +applicable' | LC_ALL=C sort -u
+
+echo "--- a dropped column that the projection reads: the error names the projection ---"
+$CLICKHOUSE_CLIENT -n -q "
+    SET optimize_use_projections = 1;
+    DROP TABLE IF EXISTS t;
+    CREATE TABLE t (a UInt64, b UInt64, c UInt64) ENGINE = MergeTree ORDER BY a SETTINGS ${table_settings};
+    INSERT INTO t SELECT number, number, number FROM numbers(1000);
+    CREATE HYPOTHETICAL PROJECTION p_c ON t (SELECT a, b, c ORDER BY b);
+    ALTER TABLE t DROP COLUMN c SETTINGS mutations_sync = 2;
+    $(status b);
+" 2>&1 | grep -oE 'UNKNOWN_IDENTIFIER|hypothetical projection `p_c`|status: +applicable' | LC_ALL=C sort -u
+
+echo "--- without SHOW COLUMNS an estimate with a hypothetical index is denied ---"
+user="u_06188_${CLICKHOUSE_DATABASE}"
+url="${CLICKHOUSE_URL}&user=${user}&session_id=sess_06188_${CLICKHOUSE_DATABASE}&session_timeout=60"
+$CLICKHOUSE_CLIENT -n -q "
+    DROP TABLE IF EXISTS t;
+    CREATE TABLE t (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a SETTINGS ${table_settings};
+    INSERT INTO t SELECT number, number FROM numbers(1000);
+    DROP USER IF EXISTS ${user};
+    CREATE USER ${user} NOT IDENTIFIED;
+    GRANT SELECT(a, b), SHOW COLUMNS ON ${CLICKHOUSE_DATABASE}.t TO ${user};
+"
+${CLICKHOUSE_CURL} -sS "${url}" --data-binary "CREATE HYPOTHETICAL INDEX i_b ON ${CLICKHOUSE_DATABASE}.t (b) TYPE minmax"
+$CLICKHOUSE_CLIENT -q "REVOKE SHOW COLUMNS ON ${CLICKHOUSE_DATABASE}.t FROM ${user}"
+${CLICKHOUSE_CURL} -sS "${url}" --data-binary "EXPLAIN WHATIF SELECT a FROM ${CLICKHOUSE_DATABASE}.t WHERE b = 42" \
+    | grep -oE 'ACCESS_DENIED|SHOW COLUMNS|status: +applicable' | LC_ALL=C sort -u
+
+$CLICKHOUSE_CLIENT -q "DROP USER ${user}; DROP TABLE t; DROP TABLE IF EXISTS t_twin;"

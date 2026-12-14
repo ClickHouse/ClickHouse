@@ -1,0 +1,30 @@
+--- COLUMNS(a, b) EXCEPT b, then a new type of b ---
+With p (normal projection, hypothetical):
+status:       applicable
+twin: ok
+--- a new table setting ---
+With i_b (minmax, hypothetical):
+status:       applicable
+With p_b (normal projection, hypothetical):
+status:       applicable
+twin: ok
+--- a real index under the name of the hypothetical one ---
+ILLEGAL_COLUMN
+ILLEGAL_COLUMN
+--- a new type of a column that the index reads ---
+With i_b (minmax, hypothetical):
+status:       applicable
+twin: ok
+--- a new column under * ---
+With p (normal projection, hypothetical):
+status:       applicable
+twin: ok
+--- a dropped column that the index reads: the error names the index ---
+UNKNOWN_IDENTIFIER
+hypothetical index `i_c`
+--- a dropped column that the projection reads: the error names the projection ---
+UNKNOWN_IDENTIFIER
+hypothetical projection `p_c`
+--- without SHOW COLUMNS an estimate with a hypothetical index is denied ---
+ACCESS_DENIED
+SHOW COLUMNS
