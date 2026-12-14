@@ -2672,7 +2672,8 @@ EXPLAIN indexes = 1 SELECT count() FROM test_stats WHERE value > 5000;
 
     A summary of the most common values of size `M` (rounded up, see below) for numeric columns,
     combined with a mergeable [t-digest](https://github.com/tdunning/t-digest) of the other values.
-    The parameter is required and must be between `1` and `768`.
+    On `String` and `FixedString` columns it keeps only the summary of the most common values, see
+    below. The parameter is required and must be between `1` and `768`.
 
     Every row is counted by a [Misra-Gries](https://en.wikipedia.org/wiki/Misra%E2%80%93Gries_summary)
     summary of the most common values first. While it counts the rows of a part, the summary counts up
@@ -2723,6 +2724,17 @@ EXPLAIN indexes = 1 SELECT count() FROM test_stats WHERE value > 5000;
     for the most common values, so adjacent integers above `2^53` and similarly large decimal values
     can lose precision.
 
+    On `String` and `FixedString` columns (also in `LowCardinality` and `Nullable`), the summary counts
+    a 64-bit hash of each value, the [xxh3](/reference/functions/regular-functions/hash-functions#xxh3) of the bytes
+    of the value (with the zero padding of a `FixedString`), and there is no t-digest: the evicted rows
+    are not kept. The statistic estimates `=`, `!=` and `IN`, but not ranges or `LIKE`. A tracked value
+    whose counter plus subtracted rows exceed the maximum error is estimated with these rows, which are
+    exact if the value was tracked from its first row. A value that is not tracked is known to be
+    absent only if no row was evicted, and otherwise has at most as many rows as the maximum error. The
+    other values are estimated by the other statistics of the column within these bounds, as for
+    numeric columns. A value whose hash equals the hash of a tracked value is estimated as that value,
+    which is very unlikely with 64-bit hashes.
+
 ### Supported data types {#supported-data-types}
 
 |          | (U)Int*, Float*, Decimal(*), Date*, Boolean, Enum* | IPv4 | String or FixedString | UUID | Any other type |
@@ -2733,7 +2745,7 @@ EXPLAIN indexes = 1 SELECT count() FROM test_stats WHERE value > 5000;
 | tdigest  | ✔                                                  | ✗    | ✗                     | ✗    | ✗              |
 | uniq     | ✔                                                  | ✔    | ✔                     | ✔    | ✗              |
 | uniq_v2  | ✔                                                  | ✔    | ✔                     | ✔    | ✗              |
-| histogram | ✔                                                 | ✔    | ✗                     | ✗    | ✗              |
+| histogram | ✔                                                 | ✔    | ✔ (most common values only) | ✗    | ✗              |
 
 All of the above also accept `Nullable` and `LowCardinality(Nullable)` wrappers of the listed types. `basic` may additionally be declared on any other type (including composite types such as `Array`, `Tuple`, and `Map`), where it records only the default-value count.
 
@@ -2747,7 +2759,7 @@ All of the above also accept `Nullable` and `LowCardinality(Nullable)` wrappers 
 | tdigest  | ✗                        | ✔ (numeric columns only)       |
 | uniq     | ✔                        | ✗                              |
 | uniq_v2  | ✔                        | ✗                              |
-| histogram | ✔ (most common values; exact for low-cardinality columns) | ✔ |
+| histogram | ✔ (most common values; exact for low-cardinality columns) | ✔ (numeric columns only) |
 
 `basic` answers an equality filter exactly only when the compared value matches the column's
 internal storage default (raw integer `0` for numeric types, `''` / N zero bytes for `String` /

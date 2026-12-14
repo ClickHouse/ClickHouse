@@ -30,7 +30,7 @@ Prewhere filter column: and(less(b, 100_UInt8), equals(a, 42_UInt8)) (removed)
 Prewhere filter column: and(equals(a, 4242_UInt16), less(b, 300_UInt16)) (removed)
 auto_statistics_types
 id	['Histogram']
-s	[]
+s	['Histogram']
 v	['Histogram']
 1001
 Invalid parameters

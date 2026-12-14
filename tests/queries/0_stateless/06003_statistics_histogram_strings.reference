@@ -1,0 +1,64 @@
+Few distinct values: s
+s = \'v0\'	1	1761
+s = \'v19\'	1	27
+s = \'v20\'	1	0
+s IN (\'v1\', \'v2\', \'v20\')	1	2324
+s != \'v3\'	1	9079
+s NOT IN (\'v1\', \'v2\')	1	7676
+Few distinct values: f
+f = \'v0\'	1	1761
+f = \'v19\'	1	27
+f = \'v20\'	1	0
+f IN (\'v1\', \'v2\', \'v20\')	1	2324
+f != \'v3\'	1	9079
+f NOT IN (\'v1\', \'v2\')	1	7676
+Few distinct values: lc
+lc = \'v0\'	1	1761
+lc = \'v19\'	1	27
+lc = \'v20\'	1	0
+lc IN (\'v1\', \'v2\', \'v20\')	1	2324
+lc != \'v3\'	1	9079
+lc NOT IN (\'v1\', \'v2\')	1	7676
+Few distinct values: n
+n = \'v0\'	1	1512
+n = \'v19\'	1	25
+n = \'v20\'	1	0
+n IN (\'v1\', \'v2\', \'v20\')	1	1989
+n != \'v3\'	1	7780
+n NOT IN (\'v1\', \'v2\')	1	6582
+Few distinct values: lcn
+lcn = \'v0\'	1	1512
+lcn = \'v19\'	1	25
+lcn = \'v20\'	1	0
+lcn IN (\'v1\', \'v2\', \'v20\')	1	1989
+lcn != \'v3\'	1	7780
+lcn NOT IN (\'v1\', \'v2\')	1	6582
+Skewed values in three parts
+s = \'a\'	1	36000
+s = \'b\'	1	24000
+s = \'c7\'	1	600
+s IN (\'a\', \'c3\', \'c19\')	1	37200
+s != \'b\'	1	96000
+s NOT IN (\'a\', \'b\')	1	60000
+s = \'d1006\'	1	1
+s = \'absent\'	1	0
+s IN (\'d1006\', \'d2007\')	1	2
+Skewed values after OPTIMIZE FINAL
+s = \'a\'	1	36000
+s = \'b\'	1	24000
+s = \'c7\'	1	600
+s IN (\'a\', \'c3\', \'c19\')	1	37200
+s != \'b\'	1	96000
+s NOT IN (\'a\', \'b\')	1	60000
+s = \'d1006\'	1	1
+s = \'absent\'	1	0
+s IN (\'d1006\', \'d2007\')	1	2
+auto_statistics_types
+f	['Histogram']
+id	['Histogram']
+lcn	['Histogram']
+s	['Histogram']
+u	[]
+Determinism
+1
+1

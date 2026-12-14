@@ -31,6 +31,7 @@
 #include <Storages/Statistics/Statistics.h>
 #include <Storages/Statistics/StatisticsBasic.h>
 #include <Storages/Statistics/StatisticsHistogram.h>
+#include <Storages/Statistics/StatisticsStringHistogram.h>
 #include <Storages/Statistics/StatisticsMinMax.h>
 #include <Storages/StatisticsDescription.h>
 #include <Storages/ColumnsDescription.h>
@@ -3869,4 +3870,587 @@ TEST(Statistics, HistogramMCVEqualityFallback)
     ASSERT_TRUE(count_min_estimate.has_value());
     EXPECT_LE(*count_min_estimate, static_cast<Float64>(getHistogram(with_count_min).getMaximumError()));
 #endif
+}
+
+namespace
+{
+
+/// A column of `data_type` (a `String` or `FixedString` type, also in `Nullable` and `LowCardinality`) with
+/// `values[begin, end)`, where `std::nullopt` is NULL.
+ColumnPtr makeStringColumn(
+    const DataTypePtr & data_type,
+    const std::vector<std::optional<String>> & values,
+    size_t begin = 0,
+    size_t end = std::numeric_limits<size_t>::max())
+{
+    end = std::min(end, values.size());
+    auto column = data_type->createColumn();
+    for (size_t i = begin; i < end; ++i)
+        column->insert(values[i] ? Field(*values[i]) : Field());
+    return column;
+}
+
+/// The values of `generateZipf` as strings.
+std::vector<std::optional<String>> generateZipfStrings(size_t rows, UInt64 ranks, Float64 s, UInt64 seed)
+{
+    std::vector<std::optional<String>> result;
+    result.reserve(rows);
+    for (Float64 value : generateZipf(rows, ranks, s, seed))
+        result.emplace_back(fmt::format("value {}", static_cast<UInt64>(value)));
+    return result;
+}
+
+const StatisticsStringHistogram & getStringHistogram(const ColumnStatisticsPtr & stats)
+{
+    return assert_cast<const StatisticsStringHistogram &>(*stats->getStats().at(StatisticsType::Histogram));
+}
+
+/// The payload of the histogram of `stats` alone, without the type of the column.
+String serializeStringHistogram(const ColumnStatisticsPtr & stats)
+{
+    WriteBufferFromOwnString out;
+    stats->getStats().at(StatisticsType::Histogram)->serialize(out, StatisticsFileVersion::V4);
+    out.finalize();
+    return out.str();
+}
+
+/// Checks the estimates of the histogram of `stats` for every value of `values` against its true count, and for the
+/// `absent` values, which do not occur. Every certainly frequent value is answered with its guaranteed rows, which are at
+/// most its true count and at least its true count minus the maximum error. The other values are bounded, and every value
+/// with more rows than the maximum error is tracked. Returns the number of values that are answered exactly.
+size_t checkStringHistogram(
+    const ColumnStatisticsPtr & stats, const std::vector<std::optional<String>> & values, const std::vector<String> & absent)
+{
+    const auto & histogram = getStringHistogram(stats);
+    const UInt64 maximum_error = histogram.getMaximumError();
+    const auto items = histogram.getFrequentValues();
+    std::set<UInt64> tracked;
+    for (const auto & item : items)
+        tracked.insert(item.value);
+    /// The hash of the bytes that the column stores for `value`, with the zero padding of a `FixedString`.
+    const auto value_type = removeLowCardinalityAndNullable(stats->getDataType());
+    auto stored_hash = [&](const String & value)
+    {
+        auto column = value_type->createColumn();
+        column->insert(Field(value));
+        return StatisticsStringHistogram::hashValue(column->getDataAt(0));
+    };
+
+    std::map<String, UInt64> truth;
+    UInt64 non_null = 0;
+    for (const auto & value : values)
+    {
+        if (!value)
+            continue;
+        ++truth[*value];
+        ++non_null;
+    }
+    EXPECT_EQ(histogram.getNonNullCount(), non_null);
+
+    size_t exact = 0;
+    for (const auto & [value, count] : truth)
+    {
+        SCOPED_TRACE(value);
+        const auto estimate = histogram.estimateEqualWithBounds(Field(value));
+        const auto true_count = static_cast<Float64>(count);
+        if (estimate.rows)
+        {
+            EXPECT_FALSE(estimate.bounds.has_value());
+            EXPECT_GT(*estimate.rows, static_cast<Float64>(maximum_error));
+            EXPECT_LE(*estimate.rows, true_count);
+            EXPECT_LE(true_count, *estimate.rows + static_cast<Float64>(maximum_error));
+            exact += *estimate.rows == true_count;
+        }
+        else
+        {
+            EXPECT_TRUE(estimate.bounds.has_value());
+            if (estimate.bounds)
+            {
+                EXPECT_LE(estimate.bounds->lower, true_count);
+                EXPECT_LE(true_count, estimate.bounds->upper);
+            }
+        }
+        if (count > maximum_error)
+            EXPECT_TRUE(tracked.contains(stored_hash(value)));
+    }
+
+    for (const auto & value : absent)
+    {
+        SCOPED_TRACE(value);
+        EXPECT_FALSE(truth.contains(value));
+        const auto estimate = histogram.estimateEqualWithBounds(Field(value));
+        if (maximum_error == 0)
+        {
+            EXPECT_EQ(estimate.rows, 0.0);
+        }
+        else
+        {
+            EXPECT_FALSE(estimate.rows.has_value());
+            EXPECT_TRUE(estimate.bounds.has_value());
+            if (estimate.bounds)
+            {
+                EXPECT_EQ(estimate.bounds->lower, 0.0);
+                EXPECT_EQ(estimate.bounds->upper, static_cast<Float64>(maximum_error));
+            }
+        }
+    }
+
+    const auto summary = histogram.getNonFrequentSummary();
+    UInt64 frequent_values = 0;
+    UInt64 frequent_rows = 0;
+    for (const auto & item : items)
+    {
+        if (item.count + item.purged_rows <= maximum_error)
+            continue;
+        ++frequent_values;
+        frequent_rows += item.count + item.purged_rows;
+    }
+    EXPECT_EQ(summary.finite_rows, static_cast<Float64>(non_null));
+    EXPECT_EQ(summary.maximum_error, maximum_error);
+    EXPECT_EQ(summary.frequent_values, frequent_values);
+    EXPECT_EQ(summary.frequent_rows, static_cast<Float64>(frequent_rows));
+    return exact;
+}
+
+}
+
+TEST(Statistics, StringHistogramTypesAndHash)
+{
+    for (const char * type_name :
+         {"String",
+          "FixedString(4)",
+          "LowCardinality(String)",
+          "LowCardinality(FixedString(4))",
+          "Nullable(String)",
+          "Nullable(FixedString(4))",
+          "LowCardinality(Nullable(String))"})
+    {
+        SCOPED_TRACE(type_name);
+        const auto data_type = DataTypeFactory::instance().get(type_name);
+        EXPECT_TRUE(histogramStatisticsValidator(makeHistogramDescription(64), data_type));
+        const auto stats = createHistogramStats(data_type, 64);
+        EXPECT_NE(typeid_cast<const StatisticsStringHistogram *>(stats->getStats().at(StatisticsType::Histogram).get()), nullptr);
+        EXPECT_EQ(getStringHistogram(stats).getMcvValues(), 64u);
+        EXPECT_EQ(stats->getStats().at(StatisticsType::Histogram)->getNameForLogs(), "Histogram(64) of hashes");
+        EXPECT_EQ(stats->getStats().at(StatisticsType::Histogram)->getDescriptionAST()->formatForErrorMessage(), "histogram(64)");
+    }
+    for (const char * type_name : {"UUID", "IPv6", "Array(String)"})
+    {
+        SCOPED_TRACE(type_name);
+        EXPECT_FALSE(histogramStatisticsValidator(makeHistogramDescription(64), DataTypeFactory::instance().get(type_name)));
+    }
+    /// Numeric columns keep the numeric histogram.
+    const auto numeric = createHistogramStats(std::make_shared<DataTypeInt32>(), 64);
+    EXPECT_NE(typeid_cast<const StatisticsHistogram *>(numeric->getStats().at(StatisticsType::Histogram).get()), nullptr);
+
+    /// The hash is persisted. It is the SQL function `xxh3` (the example of its documentation), and it must not change.
+    EXPECT_EQ(StatisticsStringHistogram::hashValue("ClickHouse"), 18009318874338624809ULL);
+    EXPECT_EQ(StatisticsStringHistogram::hashValue(""), 0x2D06800538D394C2ULL);
+}
+
+/// With at most as many distinct values as the summary size, nothing is evicted, and every estimate is exact.
+TEST(Statistics, StringHistogramExactForFewValues)
+{
+    tryRegisterAggregateFunctions();
+    for (const char * type_name :
+         {"String", "FixedString(4)", "LowCardinality(String)", "Nullable(String)", "LowCardinality(Nullable(String))"})
+    {
+        SCOPED_TRACE(type_name);
+        const auto data_type = DataTypeFactory::instance().get(type_name);
+        const bool nullable = isNullableOrLowCardinalityNullable(data_type);
+
+        /// 20 distinct values, `vNN` has NN + 1 rows per round, and 4 NULLs per round in a `Nullable` column.
+        std::vector<std::optional<String>> values;
+        for (size_t round = 0; round < 10; ++round)
+        {
+            for (size_t i = 0; i < 20; ++i)
+            {
+                for (size_t j = 0; j <= i; ++j)
+                    values.emplace_back(fmt::format("v{:02}", i));
+                if (nullable && i % 5 == 0)
+                    values.emplace_back(std::nullopt);
+            }
+        }
+
+        auto stats = createHistogramStats(data_type, 24, {StatisticsType::Basic});
+        stats->build(makeStringColumn(data_type, values));
+        for (const auto & current : {stats, roundTrip(stats, data_type)})
+        {
+            EXPECT_EQ(getStringHistogram(current).getMaximumError(), 0u);
+            /// `v0` and the empty string do not occur. A `FixedString(4)` pads the values and the constants with zero bytes.
+            EXPECT_EQ(checkStringHistogram(current, values, {"v20", "v0", ""}), 20u);
+            EXPECT_EQ(current->estimateEqual(Field(String("v07"))), 80.0);
+            EXPECT_EQ(current->estimateEqual(Field(String("v20"))), 0.0);
+            EXPECT_EQ(current->getNonNullRowCount(), nullable ? values.size() - 40 : values.size());
+        }
+    }
+}
+
+/// Several parts with skewed values, merged like the estimator does. Every value with more rows than the maximum error is
+/// tracked, and the most common values are tracked through every purge, so they are estimated exactly.
+TEST(Statistics, StringHistogramSkewedAccuracy)
+{
+    const auto data_type = std::make_shared<DataTypeString>();
+    const auto values = generateZipfStrings(200000, 20000, 1.1, 42);
+    auto build = [&](UInt64 mcv_values)
+    {
+        auto merged = createHistogramStats(data_type, mcv_values);
+        for (size_t part = 0; part < 4; ++part)
+        {
+            auto part_stats = createHistogramStats(data_type, mcv_values);
+            part_stats->build(makeStringColumn(data_type, values, part * 50000, (part + 1) * 50000));
+            merged->merge(roundTrip(part_stats, data_type));
+        }
+        return merged;
+    };
+
+    const std::vector<String> absent = {"absent", "value 100003", ""};
+    const auto large = build(256);
+    EXPECT_GT(getStringHistogram(large).getMaximumError(), 0u);
+    EXPECT_GE(checkStringHistogram(large, values, absent), 12u);
+    checkStringHistogram(build(1), values, absent);
+}
+
+/// The rows are counted in their order, so the payload does not depend on the blocks. NULLs are not counted, and the values
+/// of a `LowCardinality` column are hashed like those of a `String` column.
+TEST(Statistics, StringHistogramBlockBoundaryIndependence)
+{
+    const auto values = generateZipfStrings(30000, 100000, 1.05, 77);
+    std::vector<std::optional<String>> values_with_nulls;
+    for (size_t i = 0; i < values.size(); ++i)
+    {
+        values_with_nulls.push_back(values[i]);
+        if (i % 3 == 0)
+            values_with_nulls.emplace_back(std::nullopt);
+    }
+
+    for (UInt64 mcv_values : {UInt64(1), UInt64(16), UInt64(768)})
+    {
+        SCOPED_TRACE(mcv_values);
+        auto payload = [&](const char * type_name, const std::vector<std::optional<String>> & rows, std::optional<UInt64> split_seed)
+        {
+            const auto data_type = DataTypeFactory::instance().get(type_name);
+            auto stats = createHistogramStats(data_type, mcv_values);
+            std::optional<TestRandom> block_random;
+            if (split_seed)
+                block_random.emplace(*split_seed);
+            size_t begin = 0;
+            while (begin < rows.size())
+            {
+                const size_t size = block_random ? 1 + block_random->below(block_random->below(2) ? 7 : 5000) : rows.size();
+                stats->build(makeStringColumn(data_type, rows, begin, begin + size));
+                begin += size;
+            }
+            return serializeStringHistogram(stats);
+        };
+
+        const String expected = payload("String", values, std::nullopt);
+        for (UInt64 split_seed = 1; split_seed <= 3; ++split_seed)
+        {
+            SCOPED_TRACE(split_seed);
+            EXPECT_EQ(payload("String", values, split_seed), expected);
+            EXPECT_EQ(payload("LowCardinality(String)", values, split_seed), expected);
+            EXPECT_EQ(payload("Nullable(String)", values_with_nulls, split_seed), expected);
+            EXPECT_EQ(payload("LowCardinality(Nullable(String))", values_with_nulls, split_seed), expected);
+        }
+        EXPECT_EQ(payload("LowCardinality(String)", values, std::nullopt), expected);
+    }
+}
+
+TEST(Statistics, StringHistogramMergeAndRoundTrip)
+{
+    const auto data_type = std::make_shared<DataTypeString>();
+    const auto values = generateZipfStrings(40000, 5000, 1.2, 5);
+    auto left = createHistogramStats(data_type, 32);
+    left->build(makeStringColumn(data_type, values, 0, 20000));
+    auto right = createHistogramStats(data_type, 128);
+    right->build(makeStringColumn(data_type, values, 20000, 40000));
+
+    /// Different parameters are compatible, and the merged statistic keeps the parameter of the accumulating statistic.
+    EXPECT_TRUE(left->structureEquals(*right));
+    auto merged_built = left->cloneEmpty();
+    merged_built->merge(left);
+    merged_built->merge(right);
+    EXPECT_EQ(getStringHistogram(merged_built).getMcvValues(), 32u);
+    EXPECT_EQ(getStringHistogram(merged_built).getNonNullCount(), 40000u);
+    checkStringHistogram(merged_built, values, {"absent"});
+
+    /// Statistics that were just built and statistics read from a payload merge the same.
+    auto merged_read = roundTrip(left, data_type)->cloneEmpty();
+    merged_read->merge(roundTrip(left, data_type));
+    merged_read->merge(roundTrip(right, data_type));
+    EXPECT_EQ(serializeStatistics(merged_read), serializeStatistics(merged_built));
+
+    /// Estimates and repeated load/store cycles preserve the payload byte-for-byte.
+    const String serialized = serializeStatistics(merged_built);
+    auto restored = roundTrip(merged_built, data_type);
+    for (size_t round = 0; round < 3; ++round)
+    {
+        [[maybe_unused]] auto estimate = restored->estimateEqual(Field(String("value 0")));
+        EXPECT_EQ(serializeStatistics(restored), serialized);
+        restored = roundTrip(restored, data_type);
+    }
+    EXPECT_EQ(getStringHistogram(restored).getMcvValues(), 32u);
+
+    /// Merging a statistic into itself doubles every counter.
+    auto self = roundTrip(left, data_type);
+    const auto before = getStringHistogram(self).getFrequentValues();
+    const UInt64 maximum_error_before = getStringHistogram(self).getMaximumError();
+    self->merge(self);
+    const auto after = getStringHistogram(self).getFrequentValues();
+    ASSERT_EQ(after.size(), before.size());
+    for (size_t i = 0; i < before.size(); ++i)
+    {
+        EXPECT_EQ(after[i].value, before[i].value);
+        EXPECT_EQ(after[i].count, 2 * before[i].count);
+        EXPECT_EQ(after[i].purged_rows, 2 * before[i].purged_rows);
+    }
+    EXPECT_EQ(getStringHistogram(self).getMaximumError(), 2 * maximum_error_before);
+    EXPECT_EQ(getStringHistogram(self).getNonNullCount(), 40000u);
+
+    /// Merges build the statistic of a part from its rows instead of merging a smaller summary that has evicted rows, and the
+    /// estimator accumulates the parts with the declared parameter.
+    std::vector<std::optional<String>> hundred_values;
+    for (size_t i = 0; i < 1000; ++i)
+        hundred_values.emplace_back(fmt::format("{}", i % 100));
+    auto small_lossy = createHistogramStats(data_type, 1);
+    small_lossy->build(makeStringColumn(data_type, hundred_values));
+    ASSERT_GT(getStringHistogram(small_lossy).getMaximumError(), 0u);
+    EXPECT_TRUE(createHistogramStats(data_type, 100)->mergeLosesInformation(*small_lossy));
+    EXPECT_FALSE(createHistogramStats(data_type, 6)->mergeLosesInformation(*small_lossy));
+    const auto declared = makeStatisticsDescription(data_type, 768);
+    EXPECT_EQ(getStringHistogram(small_lossy->cloneEmpty(&declared)).getMcvValues(), 768u);
+}
+
+/// A `FixedString(N)` stores N bytes, with zero padding. A constant is padded the same way, a longer one is no value of the
+/// column.
+TEST(Statistics, StringHistogramFixedString)
+{
+    const auto data_type = std::make_shared<DataTypeFixedString>(4);
+    const std::vector<std::optional<String>> values = {String("ab"), String("ab"), String("abcd"), String("ab\0\0", 4)};
+    auto stats = createHistogramStats(data_type, 64);
+    stats->build(makeStringColumn(data_type, values));
+    const auto & histogram = getStringHistogram(stats);
+    EXPECT_EQ(histogram.estimateEqual(Field(String("ab"))), 3.0);
+    EXPECT_EQ(histogram.estimateEqual(Field(String("ab\0\0", 4))), 3.0);
+    EXPECT_EQ(histogram.estimateEqual(Field(String("abcd"))), 1.0);
+    EXPECT_EQ(histogram.estimateEqual(Field(String("abc"))), 0.0);
+    const auto longer = histogram.estimateEqualWithBounds(Field(String("abcde")));
+    EXPECT_FALSE(longer.rows.has_value());
+    EXPECT_FALSE(longer.bounds.has_value());
+}
+
+namespace
+{
+
+/// A valid payload of `StatisticsStringHistogram` whose fields can be corrupted one at a time.
+struct StringHistogramPayload
+{
+    UInt8 version = 1;
+    UInt64 mcv_values = 4;
+    UInt64 summary_size = 6;
+    UInt64 non_null = 10;
+    UInt64 maximum_error = 1;
+    /// The tracked hashes (hash, count, purged rows).
+    std::vector<HistogramFrequentHashes::Item> items = {{3, 5, 1}, {7, 3, 0}};
+
+    String serialize() const
+    {
+        String result;
+        WriteBufferFromString buf(result);
+        writeBinary(version, buf);
+        writeVarUInt(mcv_values, buf);
+        writeVarUInt(summary_size, buf);
+        writeVarUInt(non_null, buf);
+        writeVarUInt(maximum_error, buf);
+        writeVarUInt(items.size(), buf);
+        for (const auto & item : items)
+        {
+            writeBinaryLittleEndian(item.value, buf);
+            writeVarUInt(item.count, buf);
+            writeVarUInt(item.purged_rows, buf);
+        }
+        buf.finalize();
+        return result;
+    }
+};
+
+/// The histogram of a `String` column read from `bytes`, which must be read completely. Throws if the payload is invalid.
+std::shared_ptr<StatisticsStringHistogram> deserializeStringHistogram(const String & bytes)
+{
+    auto histogram = std::make_shared<StatisticsStringHistogram>(makeHistogramDescription(64), std::make_shared<DataTypeString>());
+    ReadBufferFromString rb(bytes);
+    histogram->deserialize(rb, StatisticsFileVersion::V4);
+    if (!rb.eof())
+        throw std::logic_error("payload was not consumed completely");
+    return histogram;
+}
+
+}
+
+TEST(Statistics, StringHistogramRejectsCorruptPayload)
+{
+    {
+        /// The base payload is valid: 8 rows are counted, and 2 were evicted.
+        const auto histogram = deserializeStringHistogram(StringHistogramPayload{}.serialize());
+        EXPECT_FALSE(histogram->isUnusable());
+        EXPECT_EQ(histogram->getMcvValues(), 4u);
+        EXPECT_EQ(histogram->getNonNullCount(), 10u);
+        EXPECT_EQ(histogram->getMaximumError(), 1u);
+        const auto items = histogram->getFrequentValues();
+        ASSERT_EQ(items.size(), 2u);
+        EXPECT_EQ(items[0].value, 3u);
+        EXPECT_EQ(items[1].purged_rows, 0u);
+        /// Writing it again gives the same bytes.
+        WriteBufferFromOwnString out;
+        histogram->serialize(out, StatisticsFileVersion::V4);
+        out.finalize();
+        EXPECT_EQ(out.str(), StringHistogramPayload{}.serialize());
+    }
+
+    auto expect_rejected = [](const std::function<void(StringHistogramPayload &)> & corrupt, const char * what)
+    {
+        SCOPED_TRACE(what);
+        StringHistogramPayload payload;
+        corrupt(payload);
+        try
+        {
+            [[maybe_unused]] auto histogram = deserializeStringHistogram(payload.serialize());
+            ADD_FAILURE() << "the payload was accepted";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.code(), ErrorCodes::ILLEGAL_STATISTICS) << e.message();
+        }
+    };
+    expect_rejected([](auto & payload) { payload.mcv_values = 0; }, "M = 0");
+    expect_rejected([](auto & payload) { payload.mcv_values = 769; payload.summary_size = 769; }, "M = 769");
+    expect_rejected([](auto & payload) { payload.summary_size = 3; }, "summary smaller than M");
+    expect_rejected([](auto & payload) { payload.summary_size = 769; }, "summary too large");
+    expect_rejected([](auto & payload) { payload.mcv_values = 1; payload.summary_size = 1; }, "more values than the summary size");
+    expect_rejected([](auto & payload) { payload.items = {{7, 5, 1}, {3, 3, 0}}; }, "hashes not increasing");
+    expect_rejected([](auto & payload) { payload.items = {{3, 5, 1}, {3, 3, 0}}; }, "duplicate hashes");
+    expect_rejected([](auto & payload) { payload.items[1].count = 0; }, "zero count");
+    expect_rejected([](auto & payload) { payload.non_null = 7; }, "more counted rows than rows");
+    expect_rejected([](auto & payload) { payload.maximum_error = 0; }, "evicted rows without a maximum error");
+    expect_rejected([](auto & payload) { payload.maximum_error = 3; }, "maximum error above the evicted rows");
+    expect_rejected([](auto & payload) { payload.non_null = 8; }, "maximum error without evicted rows");
+    expect_rejected([](auto & payload) { payload.items[0].purged_rows = 2; }, "purged rows above the maximum error");
+
+    /// A truncated payload is rejected.
+    const String valid = StringHistogramPayload{}.serialize();
+    for (size_t size = 0; size < valid.size(); ++size)
+        EXPECT_ANY_THROW(deserializeStringHistogram(valid.substr(0, size))) << size;
+
+    /// A payload of an unknown version is skipped after its version byte, and `ColumnStatistics::deserialize` drops it.
+    StringHistogramPayload unknown;
+    unknown.version = 2;
+    {
+        StatisticsStringHistogram histogram(makeHistogramDescription(64), std::make_shared<DataTypeString>());
+        const String bytes = unknown.serialize();
+        ReadBufferFromString rb(bytes);
+        histogram.deserialize(rb, StatisticsFileVersion::V4);
+        EXPECT_TRUE(histogram.isUnusable());
+        EXPECT_EQ(rb.count(), 1u);
+    }
+    const auto data_type = std::make_shared<DataTypeString>();
+    auto stats = createHistogramStats(data_type, 64, {StatisticsType::Basic});
+    stats->build(makeStringColumn(data_type, {String("a"), String("b"), String("b")}));
+    String serialized = serializeStatistics(stats);
+    /// Version, type mask, type name, rows, then (size, payload) per statistic in type order.
+    size_t offset = sizeof(UInt16) + sizeof(UInt64) + 1 + data_type->getName().size() + sizeof(UInt64);
+    UInt64 basic_size = 0;
+    std::memcpy(&basic_size, serialized.data() + offset, sizeof(basic_size));
+    offset += sizeof(UInt64) + basic_size + sizeof(UInt64);
+    ASSERT_EQ(static_cast<UInt8>(serialized[offset]), UInt8(1));
+    serialized[offset] = 2;
+    ReadBufferFromString rb(serialized);
+    auto restored = ColumnStatistics::deserialize(rb, data_type);
+    ASSERT_TRUE(restored != nullptr);
+    EXPECT_TRUE(rb.eof());
+    EXPECT_TRUE(restored->getStats().contains(StatisticsType::Basic));
+    EXPECT_FALSE(restored->getStats().contains(StatisticsType::Histogram));
+}
+
+/// A value that is not certainly frequent is estimated by the other statistics within the bounds of the histogram.
+TEST(Statistics, StringHistogramEqualityFallback)
+{
+    tryRegisterAggregateFunctions();
+    tryRegisterFunctions();
+    const auto data_type = std::make_shared<DataTypeString>();
+
+    /// Half of the rows are one heavy hitter, the rest are distinct.
+    std::vector<std::optional<String>> values;
+    for (size_t i = 0; i < 100000; ++i)
+        values.emplace_back(i % 2 ? String("heavy") : fmt::format("distinct {}", i));
+    auto make_stats = [&](std::vector<StatisticsType> other_types)
+    {
+        auto stats = createHistogramStats(data_type, 16, other_types);
+        stats->build(makeStringColumn(data_type, values));
+        return stats;
+    };
+
+    const Field heavy(String("heavy"));
+    const Field untracked(String("distinct 31338"));
+    auto histogram_only = make_stats({});
+    const auto & histogram = getStringHistogram(histogram_only);
+    const UInt64 maximum_error = histogram.getMaximumError();
+    EXPECT_GT(maximum_error, 0u);
+    EXPECT_EQ(histogram.estimateEqual(heavy), 50000.0);
+    EXPECT_FALSE(histogram.estimateEqual(untracked).has_value());
+    EXPECT_EQ(histogram.getNonFrequentSummary().frequent_values, 1u);
+    /// Without other statistics, the maximum error caps the default estimate of 1% of the rows.
+    EXPECT_EQ(histogram_only->estimateEqual(untracked), std::min(1000.0, static_cast<Float64>(maximum_error)));
+
+    /// With uniq, the rows that are not the heavy hitter are spread over the other distinct values.
+    for (auto uniq_type : {StatisticsType::Uniq, StatisticsType::UniqV2})
+    {
+        auto with_uniq = make_stats({uniq_type});
+        const auto estimate = with_uniq->estimateEqual(untracked);
+        ASSERT_TRUE(estimate.has_value());
+        const auto remaining_values = static_cast<Float64>(with_uniq->estimateCardinality() - 1);
+        EXPECT_DOUBLE_EQ(*estimate, std::clamp(50000.0 / remaining_values, 0.0, static_cast<Float64>(maximum_error)));
+        EXPECT_NEAR(*estimate, 1.0, 0.1);
+        EXPECT_EQ(with_uniq->estimateEqual(heavy), 50000.0);
+
+        /// The estimator: `=` and `!=` of the heavy hitter.
+        ConditionSelectivityEstimatorBuilder builder(getContext().context);
+        builder.addStatistics("s", with_uniq);
+        builder.incrementRowCount(values.size());
+        const auto estimator = builder.getEstimator();
+        NamesAndTypesList columns{{"s", data_type}};
+        EXPECT_EQ(estimateRowsFor(estimator, "s = 'heavy'", columns), 50000u);
+        EXPECT_EQ(estimateRowsFor(estimator, "s != 'heavy'", columns), 50000u);
+        EXPECT_LE(estimateRowsFor(estimator, "s = 'distinct 31338'", columns), 2u);
+    }
+
+#if USE_DATASKETCHES
+    /// `countmin` never underestimates, so it is capped at the maximum error.
+    auto with_count_min = make_stats({StatisticsType::CountMinSketch, StatisticsType::UniqV2});
+    const auto count_min_estimate = with_count_min->estimateEqual(untracked);
+    ASSERT_TRUE(count_min_estimate.has_value());
+    EXPECT_GE(*count_min_estimate, 1.0);
+    EXPECT_LE(*count_min_estimate, static_cast<Float64>(maximum_error));
+    EXPECT_EQ(with_count_min->estimateEqual(heavy), 50000.0);
+#endif
+}
+
+TEST(Statistics, StringHistogramAllocatedBytesDoNotChangeOnEstimation)
+{
+    const auto data_type = std::make_shared<DataTypeString>();
+    const auto values = generateZipfStrings(30000, 20000, 1.05, 3);
+    auto built = createHistogramStats(data_type, 100);
+    built->build(makeStringColumn(data_type, values));
+    /// The summary that was just built has more counters than its size, so it is estimated from a finalized copy.
+    ASSERT_GT(getStringHistogram(built).getFrequentValues().size(), 0u);
+    auto read = roundTrip(built, data_type);
+    for (const auto & stats : {built, read})
+    {
+        const size_t before = stats->allocatedBytes();
+        EXPECT_GT(before, sizeof(StatisticsStringHistogram));
+        for (const char * probe : {"value 0", "absent", "value 7919"})
+            [[maybe_unused]] auto estimate = stats->estimateEqual(Field(String(probe)));
+        [[maybe_unused]] auto summary = getStringHistogram(stats).getNonFrequentSummary();
+        EXPECT_EQ(stats->allocatedBytes(), before);
+    }
 }

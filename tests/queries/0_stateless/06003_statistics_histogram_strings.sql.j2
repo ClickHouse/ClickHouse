@@ -1,0 +1,119 @@
+-- `histogram(M)` statistics on `String`, `FixedString` and `LowCardinality(String)` columns, also `Nullable`, keep a
+-- summary of the most common values that counts hashes of the values. While the summary has not evicted rows, `=`, `IN`,
+-- `!=` and `NOT IN` are estimated exactly. When it has, the most common values are still estimated exactly, and the other
+-- values are bounded by the maximum error of the summary. The estimated rows of a table are read from the plan of a join
+-- with a one-row table.
+-- Random settings limits: query_plan_optimize_join_order_limit=(10, None); use_statistics=(1, 1); materialize_statistics_on_insert=(1, 1); query_plan_optimize_join_order_randomize=(0, 0)
+SET allow_statistics = 1, use_statistics = 1, materialize_statistics_on_insert = 1;
+SET enable_analyzer = 1, enable_parallel_replicas = 0;
+-- The parts are small, load their statistics anyway.
+SET min_marks_per_part_to_load_statistics = 0;
+-- The rows of an insert go into one part.
+SET max_insert_threads = 1, max_block_size = 65536, min_insert_block_size_rows = 1000000, min_insert_block_size_bytes = 0;
+
+{#- The estimated rows of `table` with `cond`, from the plan of a join with the one-row table `one`. -#}
+{%- macro estimate(table, cond) -%}
+toUInt64OrNull((SELECT extract(explain, '{{ table }}\\[(\\d+)\\]') FROM (EXPLAIN actions = 1, compact = 1, pretty = 1 SELECT count() FROM {{ table }}, one WHERE {{ table }}.k = one.k AND {{ cond }}) WHERE explain LIKE '%⋈%' LIMIT 1))
+{%- endmacro %}
+{#- Prints `cond`, whether the estimate is exact, and the actual rows. -#}
+{%- macro check_exact(table, conds) -%}
+{%- for cond in conds %}
+SELECT '{{ cond | replace("'", "\\'") }}', estimate = actual, actual FROM (SELECT {{ estimate(table, cond) }} AS estimate, (SELECT count() FROM {{ table }} WHERE {{ cond }}) AS actual);
+{%- endfor %}
+{%- endmacro %}
+{#- Prints `cond`, whether the estimate is at most `bound`, and the actual rows. -#}
+{%- macro check_at_most(table, conds, bound) -%}
+{%- for cond in conds %}
+SELECT '{{ cond | replace("'", "\\'") }}', estimate <= {{ bound }}, actual FROM (SELECT {{ estimate(table, cond) }} AS estimate, (SELECT count() FROM {{ table }} WHERE {{ cond }}) AS actual);
+{%- endfor %}
+{%- endmacro %}
+{%- set skewed_exact = ["s = 'a'", "s = 'b'", "s = 'c7'", "s IN ('a', 'c3', 'c19')", "s != 'b'", "s NOT IN ('a', 'b')"] %}
+{%- set skewed_rare = ["s = 'd1006'", "s = 'absent'", "s IN ('d1006', 'd2007')"] %}
+
+DROP TABLE IF EXISTS one;
+DROP TABLE IF EXISTS t;
+DROP TABLE IF EXISTS skewed;
+DROP TABLE IF EXISTS auto;
+DROP TABLE IF EXISTS determinism_1;
+DROP TABLE IF EXISTS determinism_2;
+
+CREATE TABLE one (k UInt64) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = '';
+INSERT INTO one VALUES (1);
+
+-- 20 distinct values `v0` to `v19`, skewed towards the small ones, and NULLs in the `Nullable` columns. The summary size of
+-- `histogram(24)` is 24, so it counts every value exactly.
+CREATE TABLE t
+(
+    id UInt64,
+    k UInt64,
+    s String STATISTICS(histogram(24)),
+    f FixedString(3) STATISTICS(histogram(24)),
+    lc LowCardinality(String) STATISTICS(histogram(24)),
+    n Nullable(String) STATISTICS(histogram(24)),
+    lcn LowCardinality(Nullable(String)) STATISTICS(histogram(24))
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS auto_statistics_types = '';
+INSERT INTO t SELECT number, 1, v, v, v, if(number % 7 = 0, NULL, v), if(number % 7 = 0, NULL, v)
+FROM (SELECT number, concat('v', toString(cityHash64(number, 1) % (cityHash64(number, 2) % 20 + 1))) AS v FROM numbers(10000));
+
+{%- for column in ['s', 'f', 'lc', 'n', 'lcn'] %}
+
+SELECT 'Few distinct values: {{ column }}';
+{{ check_exact('t', [column ~ " = 'v0'", column ~ " = 'v19'", column ~ " = 'v20'", column ~ " IN ('v1', 'v2', 'v20')", column ~ " != 'v3'", column ~ " NOT IN ('v1', 'v2')"]) }}
+{%- endfor %}
+
+-- With the default `auto_statistics_types`, so the column has `basic` and `uniq_v2` too. 30% of the rows are `a`, 20% are
+-- `b`, 1% each are `c0` to `c19`, the rest is distinct. The summary of `histogram(16)` has 24 values, so it evicts the
+-- distinct values, but it counts `a`, `b` and `c0` to `c19` from their first row. Without the histogram, every value is
+-- estimated as about 2 rows.
+CREATE TABLE skewed (id UInt64, k UInt64, s String STATISTICS(histogram(16))) ENGINE = MergeTree ORDER BY id;
+-- Keep the three parts, so the estimator merges their statistics.
+SYSTEM STOP MERGES skewed;
+{%- for begin in [0, 40000, 80000] %}
+INSERT INTO skewed SELECT number, 1, multiIf(number % 10 < 3, 'a', number % 10 < 5, 'b', number % 10 = 5, concat('c', toString(intDiv(number, 10) % 20)), concat('d', toString(number)))
+FROM numbers({{ begin }}, 40000);
+{%- endfor %}
+
+SELECT 'Skewed values in three parts';
+{{ check_exact('skewed', skewed_exact) }}
+{{ check_at_most('skewed', skewed_rare, 2) }}
+
+SELECT 'Skewed values after OPTIMIZE FINAL';
+SYSTEM START MERGES skewed;
+OPTIMIZE TABLE skewed FINAL;
+{{ check_exact('skewed', skewed_exact) }}
+{{ check_at_most('skewed', skewed_rare, 2) }}
+
+SELECT 'auto_statistics_types';
+CREATE TABLE auto (id UInt64, s String, f FixedString(2), lcn LowCardinality(Nullable(String)), u UUID) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = 'histogram(64)';
+INSERT INTO auto (id) VALUES (1);
+SELECT column, statistics FROM system.parts_columns WHERE database = currentDatabase() AND table = 'auto' AND active ORDER BY column;
+
+-- The statistics of the same rows are the same bytes. The summaries purge while they count, and when they are merged.
+{%- for table in ['determinism_1', 'determinism_2'] %}
+CREATE TABLE {{ table }} (id UInt64, small_head String STATISTICS(histogram(16)), long_tail Nullable(String) STATISTICS(histogram(768))) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = '';
+SYSTEM STOP MERGES {{ table }};
+INSERT INTO {{ table }} SELECT number, toString(intDiv(1000, 1 + cityHash64(number) % 1000)), if(number % 5 = 0, NULL, toString(intDiv(1000000, 1 + cityHash64(number, 1) % 1000000))) FROM numbers(30000);
+INSERT INTO {{ table }} SELECT number + 30000, toString(number % 13), toString(number % 3000) FROM numbers(20000);
+SYSTEM START MERGES {{ table }};
+OPTIMIZE TABLE {{ table }} FINAL;
+{%- endfor %}
+
+SELECT 'Determinism';
+SELECT (SELECT hash_of_all_files FROM system.parts WHERE database = currentDatabase() AND table = 'determinism_1' AND active)
+    = (SELECT hash_of_all_files FROM system.parts WHERE database = currentDatabase() AND table = 'determinism_2' AND active);
+-- Rebuilding the statistics from the rows of the merged parts gives the same bytes too. They differ from the merged
+-- statistics, because the summaries of the parts purge other counters than one summary of all rows.
+ALTER TABLE determinism_1 MATERIALIZE STATISTICS small_head, long_tail SETTINGS mutations_sync = 2;
+ALTER TABLE determinism_2 MATERIALIZE STATISTICS small_head, long_tail SETTINGS mutations_sync = 2;
+SELECT (SELECT hash_of_all_files FROM system.parts WHERE database = currentDatabase() AND table = 'determinism_1' AND active)
+    = (SELECT hash_of_all_files FROM system.parts WHERE database = currentDatabase() AND table = 'determinism_2' AND active);
+
+DROP TABLE t;
+DROP TABLE skewed;
+DROP TABLE auto;
+DROP TABLE determinism_1;
+DROP TABLE determinism_2;
+DROP TABLE one;

@@ -13,6 +13,7 @@
 #include <Storages/Statistics/Statistics.h>
 #include <Storages/StatisticsDescription.h>
 #include <base/defines.h>
+#include <Common/assert_cast.h>
 
 #include <benchmark/benchmark.h>
 
@@ -358,11 +359,26 @@ ColumnPtr makeHistogramColumn(HistogramData data, size_t rows, UInt64 seed)
     return column;
 }
 
-ColumnStatisticsPtr makeHistogramStatistics(UInt64 mcv_values)
+/// The values of `makeHistogramColumn` as strings, so that a string column has the same distribution.
+ColumnPtr makeHistogramStringColumn(HistogramData data, size_t rows, UInt64 seed)
+{
+    const auto numbers = makeHistogramColumn(data, rows, seed);
+    const auto & values = assert_cast<const ColumnFloat64 &>(*numbers).getData();
+    auto column = ColumnString::create();
+    column->reserve(rows);
+    for (Float64 value : values)
+    {
+        const std::string text = "value " + std::to_string(value);
+        column->insertData(text.data(), text.size());
+    }
+    return column;
+}
+
+ColumnStatisticsPtr makeHistogramStatistics(UInt64 mcv_values, const DataTypePtr & data_type = std::make_shared<DataTypeFloat64>())
 {
     auto ast = makeASTFunction("histogram", make_intrusive<ASTLiteral>(mcv_values));
     ColumnStatisticsDescription description;
-    description.data_type = std::make_shared<DataTypeFloat64>();
+    description.data_type = data_type;
     description.types_to_desc.emplace(StatisticsType::Histogram, SingleStatisticsDescription(StatisticsType::Histogram, ast, false));
     return MergeTreeStatisticsFactory::instance().get(description);
 }
@@ -444,6 +460,84 @@ void benchmarkHistogramMerge(benchmark::State & state)
     state.SetItemsProcessed(static_cast<int64_t>(state.iterations()) * static_cast<int64_t>(parts));
 }
 
+/// `histogram(M)` on a `String` column, which counts hashes of the values in its summary and has no residual.
+void benchmarkStringHistogramBuild(benchmark::State & state)
+{
+    const auto data = static_cast<HistogramData>(state.range(0));
+    const auto mcv_values = static_cast<UInt64>(state.range(1));
+    const auto data_type = std::make_shared<DataTypeString>();
+    auto column = makeHistogramStringColumn(data, benchmark_rows, 1);
+
+    for (auto _ [[maybe_unused]] : state)
+    {
+        auto statistics = makeHistogramStatistics(mcv_values, data_type);
+        statistics->build(column);
+        benchmark::DoNotOptimize(statistics->getNumRows());
+        benchmark::ClobberMemory();
+    }
+
+    state.SetItemsProcessed(static_cast<int64_t>(state.iterations()) * static_cast<int64_t>(benchmark_rows));
+}
+
+/// Deserializes and merges 8 parts of a `String` column into an accumulator, like the query-time estimator and `MergeTask` do.
+void benchmarkStringHistogramMerge(benchmark::State & state)
+{
+    const auto data = static_cast<HistogramData>(state.range(0));
+    const auto mcv_values = static_cast<UInt64>(state.range(1));
+    const auto data_type = std::make_shared<DataTypeString>();
+    constexpr size_t parts = 8;
+    std::vector<String> serialized_parts;
+    for (size_t part = 0; part < parts; ++part)
+    {
+        auto statistics = makeHistogramStatistics(mcv_values, data_type);
+        statistics->build(makeHistogramStringColumn(data, benchmark_rows, part + 1));
+        String serialized;
+        WriteBufferFromString buffer(serialized);
+        statistics->serialize(buffer, LATEST_STATISTICS_FILE_VERSION);
+        buffer.finalize();
+        serialized_parts.push_back(std::move(serialized));
+    }
+
+    for (auto _ [[maybe_unused]] : state)
+    {
+        auto accumulator = makeHistogramStatistics(mcv_values, data_type);
+        for (const auto & serialized : serialized_parts)
+        {
+            ReadBufferFromString buffer(serialized);
+            accumulator->merge(ColumnStatistics::deserialize(buffer, data_type));
+        }
+        benchmark::DoNotOptimize(accumulator->estimateEqual(Field(String("value 0.000000"))));
+        benchmark::ClobberMemory();
+    }
+
+    state.SetItemsProcessed(static_cast<int64_t>(state.iterations()) * static_cast<int64_t>(parts));
+}
+
+/// Another statistic of a `String` column (`countmin`), built over the same values as `benchmarkStringHistogramBuild`.
+[[maybe_unused]] void benchmarkStringStatisticsBuild(benchmark::State & state, StatisticsType type)
+{
+    const auto data = static_cast<HistogramData>(state.range(0));
+    const auto data_type = std::make_shared<DataTypeString>();
+    auto column = makeHistogramStringColumn(data, benchmark_rows, 1);
+
+    for (auto _ [[maybe_unused]] : state)
+    {
+        auto statistics = makeStatistics({type}, data_type);
+        statistics->build(column);
+        benchmark::DoNotOptimize(statistics->getNumRows());
+        benchmark::ClobberMemory();
+    }
+
+    state.SetItemsProcessed(static_cast<int64_t>(state.iterations()) * static_cast<int64_t>(benchmark_rows));
+}
+
+[[maybe_unused]] void stringStatisticsArguments(benchmark::internal::Benchmark * benchmark)
+{
+    benchmark->ArgNames({"data"});
+    for (auto data : {HistogramData::Uniform, HistogramData::Zipf, HistogramData::LowCardinality})
+        benchmark->Args({static_cast<int64_t>(data)});
+}
+
 void histogramArguments(benchmark::internal::Benchmark * benchmark)
 {
     benchmark->ArgNames({"data", "mcv_values"});
@@ -469,6 +563,16 @@ static void BM_StatisticsMergeHistogram(benchmark::State & state)
     benchmarkHistogramMerge(state);
 }
 
+static void BM_StatisticsBuildStringHistogram(benchmark::State & state)
+{
+    benchmarkStringHistogramBuild(state);
+}
+
+static void BM_StatisticsMergeStringHistogram(benchmark::State & state)
+{
+    benchmarkStringHistogramMerge(state);
+}
+
 #if USE_DATASKETCHES
 static void BM_StatisticsSerializeCountMinSketchUInt64(benchmark::State & state)
 {
@@ -488,6 +592,11 @@ static void BM_StatisticsSerializeCountMinSketchFloat64(benchmark::State & state
 static void BM_StatisticsBuildCountMinSketchFloat64(benchmark::State & state)
 {
     benchmarkBuild(state, {StatisticsType::CountMinSketch}, ColumnKind::Float64);
+}
+
+static void BM_StatisticsBuildCountMinSketchStringValues(benchmark::State & state)
+{
+    benchmarkStringStatisticsBuild(state, StatisticsType::CountMinSketch);
 }
 
 #endif
@@ -519,6 +628,8 @@ BENCHMARK(BM_StatisticsBuildBasicNullableUInt64);
 BENCHMARK(BM_StatisticsBuildHistogram)->Apply(histogramArguments);
 BENCHMARK(BM_StatisticsSerializeHistogram)->Apply(histogramArguments);
 BENCHMARK(BM_StatisticsMergeHistogram)->Apply(histogramArguments);
+BENCHMARK(BM_StatisticsBuildStringHistogram)->Apply(histogramArguments);
+BENCHMARK(BM_StatisticsMergeStringHistogram)->Apply(histogramArguments);
 
 #if USE_DATASKETCHES
 BENCHMARK(BM_StatisticsSerializeCountMinSketchUInt64);
@@ -526,4 +637,6 @@ BENCHMARK(BM_StatisticsBuildCountMinSketchUInt64);
 
 BENCHMARK(BM_StatisticsSerializeCountMinSketchFloat64);
 BENCHMARK(BM_StatisticsBuildCountMinSketchFloat64);
+
+BENCHMARK(BM_StatisticsBuildCountMinSketchStringValues)->Apply(stringStatisticsArguments);
 #endif

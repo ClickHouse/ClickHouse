@@ -549,12 +549,14 @@ std::optional<Float64> ColumnStatistics::estimateEqual(const Field & val) const
     /// a tracked value with fewer guaranteed rows at most its counter plus `maximum_error` times, with its counted rows, which
     /// include an estimate, as the lower end. Such a value is estimated by the other statistics in the same order as without
     /// the histogram, within this range: the histogram only narrows their estimates, and it replaces the assumption that all
-    /// distinct values are equally frequent by the one that the values that are not certainly frequent are.
-    const StatisticsHistogram * histogram = nullptr;
-    std::optional<StatisticsHistogram::EqualBounds> bounds;
+    /// distinct values are equally frequent by the one that the values that are not certainly frequent are. On a string column
+    /// (`StatisticsStringHistogram`), the histogram knows a value to be absent only if it never evicted a row, and the lower
+    /// end for a tracked value is its guaranteed rows, without an estimate.
+    const IHistogramStatistics * histogram = nullptr;
+    std::optional<IHistogramStatistics::EqualBounds> bounds;
     if (auto it = stats.find(StatisticsType::Histogram); it != stats.end())
     {
-        histogram = &assert_cast<const StatisticsHistogram &>(*it->second);
+        histogram = &assert_cast<const IHistogramStatistics &>(*it->second);
         const auto histogram_estimate = histogram->estimateEqualWithBounds(val);
         if (histogram_estimate.rows)
             return histogram_estimate.rows;
@@ -692,7 +694,7 @@ UInt64 ColumnStatistics::getNullCount() const
     }
     if (auto it = stats.find(StatisticsType::Histogram); it != stats.end())
     {
-        const UInt64 non_null_count = assert_cast<const StatisticsHistogram &>(*it->second).getNonNullCount();
+        const UInt64 non_null_count = assert_cast<const IHistogramStatistics &>(*it->second).getNonNullCount();
         return non_null_count <= rows ? rows - non_null_count : 0;
     }
     return 0;

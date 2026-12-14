@@ -118,7 +118,7 @@ CREATE TABLE histogram_mcv_bad (x UInt32 STATISTICS(histogram(0))) ENGINE = Merg
 CREATE TABLE histogram_mcv_bad (x UInt32 STATISTICS(histogram(769))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE histogram_mcv_bad (x UInt32 STATISTICS(histogram(16.5))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE histogram_mcv_bad (x UInt32 STATISTICS(histogram(-1))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
-CREATE TABLE histogram_mcv_bad (x String STATISTICS(histogram(16))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_STATISTICS }
+CREATE TABLE histogram_mcv_bad (x UUID STATISTICS(histogram(16))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_STATISTICS }
 CREATE TABLE histogram_mcv_bad (x UInt32) ENGINE = MergeTree ORDER BY tuple() SETTINGS auto_statistics_types = 'histogram'; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE histogram_mcv ADD STATISTICS id TYPE histogram; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE histogram_mcv MODIFY STATISTICS a TYPE histogram(1000); -- { serverError BAD_ARGUMENTS }

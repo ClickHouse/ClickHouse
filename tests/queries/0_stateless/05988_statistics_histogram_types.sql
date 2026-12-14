@@ -1,5 +1,5 @@
--- `histogram(M)` statistics are accepted for the types whose values are represented by numbers, also wrapped in
--- `Nullable` and `LowCardinality`, and they take exactly one unsigned integer parameter. Estimates for `IPv4` and
+-- `histogram(M)` statistics are accepted for the types whose values are represented by numbers and for `String` and
+-- `FixedString`, also wrapped in `Nullable` and `LowCardinality`, and they take exactly one unsigned integer parameter. Estimates for `IPv4` and
 -- `Decimal` columns are exact for few distinct values. The estimated rows of `t` are read from the plan of a join with a
 -- one-row table.
 -- Random settings limits: query_plan_optimize_join_order_limit=(10, None); use_statistics=(1, 1); materialize_statistics_on_insert=(1, 1); query_plan_optimize_join_order_randomize=(0, 0)
@@ -35,6 +35,11 @@ CREATE TABLE types
     c15 Nullable(Int32) STATISTICS(histogram(64)),
     c16 LowCardinality(UInt32) STATISTICS(histogram(64)),
     c17 LowCardinality(Nullable(Float64)) STATISTICS(histogram(64)),
+    c18 String STATISTICS(histogram(64)),
+    c19 FixedString(4) STATISTICS(histogram(64)),
+    c20 LowCardinality(String) STATISTICS(histogram(64)),
+    c21 Nullable(String) STATISTICS(histogram(64)),
+    c22 LowCardinality(Nullable(String)) STATISTICS(histogram(64)),
     smallest UInt32 STATISTICS(histogram(1)),
     largest UInt32 STATISTICS(histogram(768))
 )
@@ -46,12 +51,11 @@ SELECT name, type, statistics FROM system.columns WHERE database = currentDataba
 SELECT column, statistics FROM system.parts_columns WHERE database = currentDatabase() AND table = 'types' AND active ORDER BY column;
 
 SELECT 'Rejected types';
-CREATE TABLE bad (x String STATISTICS(histogram(64))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_STATISTICS }
-CREATE TABLE bad (x FixedString(4) STATISTICS(histogram(64))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_STATISTICS }
 CREATE TABLE bad (x UUID STATISTICS(histogram(64))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_STATISTICS }
 CREATE TABLE bad (x IPv6 STATISTICS(histogram(64))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_STATISTICS }
 CREATE TABLE bad (x Array(UInt32) STATISTICS(histogram(64))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_STATISTICS }
-CREATE TABLE bad (x LowCardinality(String) STATISTICS(histogram(64))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_STATISTICS }
+CREATE TABLE bad (x Array(String) STATISTICS(histogram(64))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_STATISTICS }
+CREATE TABLE bad (x Map(String, String) STATISTICS(histogram(64))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_STATISTICS }
 
 SELECT 'Rejected parameters';
 -- The other invalid parameters are checked by `05981_statistics_histogram_mcv`.

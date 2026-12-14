@@ -17,6 +17,11 @@ c14	IPv4	histogram(64)
 c15	Nullable(Int32)	histogram(64)
 c16	LowCardinality(UInt32)	histogram(64)
 c17	LowCardinality(Nullable(Float64))	histogram(64)
+c18	String	histogram(64)
+c19	FixedString(4)	histogram(64)
+c20	LowCardinality(String)	histogram(64)
+c21	Nullable(String)	histogram(64)
+c22	LowCardinality(Nullable(String))	histogram(64)
 smallest	UInt32	histogram(1)
 largest	UInt32	histogram(768)
 c01	['Histogram']
@@ -36,6 +41,11 @@ c14	['Histogram']
 c15	['Histogram']
 c16	['Histogram']
 c17	['Histogram']
+c18	['Histogram']
+c19	['Histogram']
+c20	['Histogram']
+c21	['Histogram']
+c22	['Histogram']
 id	[]
 largest	['Histogram']
 smallest	['Histogram']

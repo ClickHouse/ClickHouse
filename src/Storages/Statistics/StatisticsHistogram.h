@@ -12,8 +12,9 @@
 namespace DB
 {
 
-/// Misra-Gries summary of the most common finite values of a histogram column statistic.
-/// Keys are finite Float64 values with canonical zero.
+/// Misra-Gries summary of the most common values of a histogram column statistic, keyed by `Value`: the finite `Float64`
+/// values with canonical zero of a numeric column (`HistogramFrequentValues`), or the 64-bit hashes of the values of a
+/// string column (`HistogramFrequentHashes`). "Value order" is the order of the keys.
 ///
 /// A purge subtracts the counter of the `(capacity + 1)`-th most common value from every counter and deletes the counters
 /// that reach zero, so that at most `capacity` counters are left. This is the rule that makes Misra-Gries summaries
@@ -34,14 +35,16 @@ namespace DB
 ///
 /// Every unit of weight that a purge removes from a counter is appended to a spill buffer, so the counters
 /// and the spilled weight together account for every update exactly. This is not an `IStatistics`: it is
-/// owned by `StatisticsHistogram`, which adds the spilled weight to its residual t-digest.
+/// owned by `StatisticsHistogram`, which adds the spilled weight to its residual t-digest, or by
+/// `StatisticsStringHistogram`, which drops it.
 ///
 /// Every counter also keeps its purged rows: the rows that purges subtracted from it while its value was tracked. A
 /// purge adds what it subtracts from a surviving counter to its purged rows, and a counter that a purge deletes forgets
 /// them. Merges add the purged rows of a value like its counters. So for every tracked value: counter + purged rows <=
 /// true count <= counter + maximum error, and counter + purged rows is the true count of a value that was tracked from
 /// its first row in every merged summary. A value that enters again after a purge deleted it starts without purged rows.
-class HistogramFrequentValues
+template <typename Value>
+class GenericHistogramFrequentValues
 {
 public:
     static constexpr UInt64 MIN_VALUES = 1;
@@ -53,27 +56,27 @@ public:
 
     struct Item
     {
-        Float64 value;
+        Value value;
         UInt64 count;
         /// The rows that purges subtracted from the counter while the value was tracked, at most the maximum error.
         UInt64 purged_rows;
     };
     using Items = VectorWithMemoryTracking<Item>;
     /// (value, weight) pairs removed from counters by purges, in the order in which they were removed.
-    using Spill = VectorWithMemoryTracking<std::pair<Float64, UInt64>>;
+    using Spill = VectorWithMemoryTracking<std::pair<Value, UInt64>>;
 
     /// A summary of `getCapacityFor(requested_values_)` counters.
-    explicit HistogramFrequentValues(UInt64 requested_values_);
+    explicit GenericHistogramFrequentValues(UInt64 requested_values_);
     /// A summary of `capacity_` counters, at least `requested_values_`: the size stored in a payload, which does not depend
     /// on how `getCapacityFor` rounds.
-    HistogramFrequentValues(UInt64 requested_values_, UInt64 capacity_);
+    GenericHistogramFrequentValues(UInt64 requested_values_, UInt64 capacity_);
 
     /// The number of counters kept for `requested_values`: the summary sizes 6, 12, 24, ..., 768, rounded up.
     [[nodiscard]] static UInt64 getCapacityFor(UInt64 requested_values);
 
-    /// Counts one row with a finite value with canonical zero. Purges if the summary has more than
-    /// `capacity + COUNTING_SLACK` counters then. Weight evicted by a purge is appended to `spill` in value order.
-    void update(Float64 finite_value, Spill & spill);
+    /// Counts one row with a value (a finite `Float64` value with canonical zero, or a hash). Purges if the summary has more
+    /// than `capacity + COUNTING_SLACK` counters then. Weight evicted by a purge is appended to `spill` in value order.
+    void update(Value value, Spill & spill);
     /// True if the summary has at most `capacity` counters.
     [[nodiscard]] bool isFinal() const { return counters.size() <= capacity; }
     /// Purges if the summary is not final, which makes it final. Weight evicted by the purge is appended to `spill` in value
@@ -81,11 +84,11 @@ public:
     void finalize(Spill & spill);
     /// A copy of this summary after `finalize`, whose purge appends the evicted weight to `spill`. Does not modify this
     /// summary, so counting more rows gives the same result as if it was not called.
-    [[nodiscard]] HistogramFrequentValues getFinalized(Spill & spill) const;
+    [[nodiscard]] GenericHistogramFrequentValues getFinalized(Spill & spill) const;
     /// Adds the counters and purged rows of `other` to those of this summary, and purges once if there are more than
     /// `capacity` counters then, so the result depends only on the counters, purged rows, total weights and maximum errors
     /// of both summaries. Both summaries must be final. Weight evicted by the purge is appended to `spill` in value order.
-    void merge(const HistogramFrequentValues & other, Spill & spill);
+    void merge(const GenericHistogramFrequentValues & other, Spill & spill);
 
     /// The number of values requested in `histogram(M)` (`M`).
     [[nodiscard]] UInt64 getRequestedValues() const { return requested_values; }
@@ -97,7 +100,7 @@ public:
     [[nodiscard]] UInt64 getMaximumError() const { return maximum_error; }
     /// Sum of all counters.
     [[nodiscard]] UInt64 getRetainedWeight() const { return retained_weight; }
-    /// Number of finite rows seen.
+    /// Number of rows seen.
     [[nodiscard]] UInt64 getTotalWeight() const { return total_weight; }
     [[nodiscard]] size_t size() const { return counters.size(); }
 
@@ -110,9 +113,9 @@ public:
     /// Writes the maximum error and the counters with their purged rows of a final summary. The owner stores `M` and the
     /// summary size.
     void serialize(WriteBuffer & buf) const;
-    /// Reads and validates the summary of `finite_rows` finite rows within the given finite bounds, with at most
-    /// `getCapacity` counters.
-    void deserialize(ReadBuffer & buf, UInt64 finite_rows, Float64 finite_min, Float64 finite_max);
+    /// Reads and validates the summary of `total_rows` rows whose values are within [`min_value`, `max_value`], with at most
+    /// `getCapacity` counters. `Float64` values must also be finite and canonical.
+    void deserialize(ReadBuffer & buf, UInt64 total_rows, Value min_value, Value max_value);
 
 private:
     struct Counter
@@ -121,10 +124,10 @@ private:
         UInt64 purged_rows;
     };
     /// Iteration order is never observable: purges are order independent and outputs are sorted by value.
-    using Counters = HashMap<Float64, Counter>;
+    using Counters = HashMap<Value, Counter>;
 
     /// Adds `weight` to the counter of `value` and `purged_rows` to its purged rows, without purging.
-    void add(Float64 value, UInt64 weight, UInt64 purged_rows);
+    void add(Value value, UInt64 weight, UInt64 purged_rows);
     /// Purges to at most `capacity` counters, if there are more.
     void purge(Spill & spill);
     /// Purges `purge_items`, more than `capacity` counters in value order with distinct values, and replaces the counters and
@@ -132,7 +135,7 @@ private:
     /// does not count yet.
     void purgeSortedItems(UInt64 added_weight, Spill & spill);
     /// `merge` of another summary when both have sorted items: merges the sorted items in one pass and purges them.
-    void mergeSortedItems(const HistogramFrequentValues & other, Spill & spill);
+    void mergeSortedItems(const GenericHistogramFrequentValues & other, Spill & spill);
     /// True if `sorted_items` holds the counters.
     [[nodiscard]] bool hasSortedItems() const { return sorted_items.size() == counters.size(); }
 
@@ -148,6 +151,63 @@ private:
     /// Scratch space of `purge`, reserved when a purge starts, so that it does not allocate while it modifies the counters.
     Items purge_items;
     VectorWithMemoryTracking<UInt64> purge_counts;
+};
+
+/// The summary of the finite values of a numeric column, see `StatisticsHistogram`.
+using HistogramFrequentValues = GenericHistogramFrequentValues<Float64>;
+/// The summary of the hashes of the values of a string column, see `StatisticsStringHistogram`.
+using HistogramFrequentHashes = GenericHistogramFrequentValues<UInt64>;
+
+extern template class GenericHistogramFrequentValues<Float64>;
+extern template class GenericHistogramFrequentValues<UInt64>;
+
+/// What `ColumnStatistics` asks `histogram(M)` for to combine it with the other statistics of a column, see
+/// `ColumnStatistics::estimateEqual`. `StatisticsHistogram` implements it for numeric columns, and
+/// `StatisticsStringHistogram` for string columns.
+class IHistogramStatistics : public IStatistics
+{
+public:
+    using IStatistics::IStatistics;
+
+    /// The range of the rows of a value that `estimateEqual` has no answer for. `upper` is a bound. `lower` is a bound for
+    /// an untracked value, but it can include an estimate for a tracked value, see `EqualEstimate`.
+    struct EqualBounds
+    {
+        Float64 lower = 0;
+        Float64 upper = 0;
+    };
+    /// The answer of `estimateEqual`, and the bounds of the rows of a value that it looked up but has no answer for.
+    struct EqualEstimate
+    {
+        std::optional<Float64> rows;
+        /// Set iff `rows` is not set and the value was looked up. An untracked value occurs from 0 to the maximum error
+        /// times. A tracked value whose guaranteed rows (counter plus purged rows) are at most the maximum error, which can
+        /// have entered the summary shortly before the end, occurs at least its guaranteed rows and at most its counter plus
+        /// the maximum error times. For it, `lower` is the rows that it is counted with: its guaranteed rows, to which
+        /// `StatisticsHistogram` adds an estimate of its forgotten rows (see `StatisticsHistogram::Model`), so its rows can be
+        /// below `lower` there. Not set for a value that cannot be converted to the type of the column.
+        std::optional<EqualBounds> bounds;
+    };
+    [[nodiscard]] virtual EqualEstimate estimateEqualWithBounds(const Field & val) const = 0;
+
+    /// Data for estimating values that are not certainly frequent, tracked or not (PostgreSQL's non-MCV formula).
+    struct NonFrequentSummary
+    {
+        /// Number of rows that the summary counts (F): the finite rows of a numeric column, the non-NULL rows of a string
+        /// column.
+        Float64 finite_rows = 0;
+        /// Upper bound for the count of an untracked value (delta).
+        UInt64 maximum_error = 0;
+        /// Estimated rows of the MCVs whose guaranteed rows (counter plus purged rows) exceed delta, i.e. that are
+        /// certainly frequent: the rows that they are counted with, which `estimateEqual` answers for them.
+        Float64 frequent_rows = 0;
+        /// Number of MCVs whose guaranteed rows exceed delta.
+        UInt64 frequent_values = 0;
+    };
+    [[nodiscard]] virtual NonFrequentSummary getNonFrequentSummary() const = 0;
+
+    /// The rows that are not NULL.
+    [[nodiscard]] virtual UInt64 getNonNullCount() const = 0;
 };
 
 /// The cumulative distribution of the residual t-digest of `StatisticsHistogram`, as `QuantileTDigest::getCountLessThan`
@@ -206,7 +266,9 @@ private:
 /// accumulating statistic, which merges of parts and the query-time estimator create from the table definition (see
 /// `ColumnStatistics::cloneEmpty`). Merges of parts build the statistic of a part from its rows instead of merging a
 /// smaller summary that has evicted rows, see `mergeLosesInformation`.
-class StatisticsHistogram final : public IStatistics
+///
+/// String columns get `StatisticsStringHistogram` instead, see `histogramStatisticsCreator`.
+class StatisticsHistogram final : public IHistogramStatistics
 {
 public:
     static constexpr UInt64 MIN_MCV_VALUES = HistogramFrequentValues::MIN_VALUES;
@@ -244,26 +306,10 @@ public:
     [[nodiscard]] std::optional<Float64> estimateGreater(const Field & val) const override;
     [[nodiscard]] std::optional<Float64> estimateGreaterOrEqual(const Field & val) const override;
 
-    /// The range of the rows of a value that `estimateEqual` has no answer for. `upper` is a bound. `lower` is a bound for
-    /// an untracked value, but it includes an estimate for a tracked value, see `EqualEstimate`.
-    struct EqualBounds
-    {
-        Float64 lower = 0;
-        Float64 upper = 0;
-    };
-    /// The answer of `estimateEqual`, and the bounds of the rows of a value that it looked up but has no answer for.
-    struct EqualEstimate
-    {
-        std::optional<Float64> rows;
-        /// Set iff `rows` is not set and the value was looked up. An untracked value inside the bounds of the residual
-        /// occurs from 0 to the maximum error times. A tracked value whose guaranteed rows are at most the maximum error,
-        /// which can have entered the summary shortly before the end, occurs at least its guaranteed rows and at most its
-        /// counter plus the maximum error times. For it, `lower` is its counted rows, which add the estimated forgotten rows
-        /// to the guaranteed rows (see `Model`), so its rows can be below `lower`. Not set for a value that cannot be
-        /// converted to `Float64`.
-        std::optional<EqualBounds> bounds;
-    };
-    [[nodiscard]] EqualEstimate estimateEqualWithBounds(const Field & val) const;
+    /// See `IHistogramStatistics::EqualEstimate`. An untracked value is bounded only inside the bounds of the residual. The
+    /// lower end of the bounds of a tracked value is its counted rows, see `Model`. No bounds for a value that cannot be
+    /// converted to `Float64`.
+    [[nodiscard]] EqualEstimate estimateEqualWithBounds(const Field & val) const override;
 
     [[nodiscard]] String getNameForLogs() const override;
     /// `histogram(M)` with the parameter that the statistic was built, merged or read with.
@@ -274,7 +320,7 @@ public:
     [[nodiscard]] bool mergeLosesInformation(const IStatistics & other) const override;
 
     [[nodiscard]] UInt64 getMcvValues() const { return frequent_values.getRequestedValues(); }
-    [[nodiscard]] UInt64 getNonNullCount() const { return non_null_count; }
+    [[nodiscard]] UInt64 getNonNullCount() const override { return non_null_count; }
     [[nodiscard]] UInt64 getFiniteCount() const { return non_null_count - nan_count - negative_inf_count - positive_inf_count; }
     /// Number of finite rows held by the residual, after `finalize`.
     [[nodiscard]] UInt64 getResidualCount() const;
@@ -283,20 +329,9 @@ public:
     /// The MCVs with their counters and purged rows, sorted by value, after `finalize`.
     [[nodiscard]] HistogramFrequentValues::Items getFrequentValues() const;
 
-    /// Data for estimating values that are not certainly frequent, tracked or not (PostgreSQL's non-MCV formula).
-    struct NonFrequentSummary
-    {
-        /// Number of finite rows (F).
-        Float64 finite_rows = 0;
-        /// Upper bound for the count of an untracked value (delta).
-        UInt64 maximum_error = 0;
-        /// Estimated rows of the MCVs whose guaranteed rows (counter plus purged rows) exceed delta, i.e. that are
-        /// certainly frequent: their counted rows, see `Model`.
-        Float64 frequent_rows = 0;
-        /// Number of MCVs whose guaranteed rows exceed delta.
-        UInt64 frequent_values = 0;
-    };
-    [[nodiscard]] NonFrequentSummary getNonFrequentSummary() const;
+    /// See `IHistogramStatistics::NonFrequentSummary`. The certainly frequent values are counted with their counted rows,
+    /// see `Model`.
+    [[nodiscard]] NonFrequentSummary getNonFrequentSummary() const override;
 
 private:
     using Residual = QuantileTDigest<Float64, Float64, Float64>;

@@ -1,4 +1,5 @@
 #include <Storages/Statistics/StatisticsHistogram.h>
+#include <Storages/Statistics/StatisticsStringHistogram.h>
 
 #include <DataTypes/DataTypeIPv4andIPv6.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -15,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <type_traits>
 
 namespace DB
 {
@@ -51,7 +53,8 @@ bool isCanonicalFinite(Float64 value)
 }
 
 /// Grows `spill` geometrically, so that it is not reallocated by every purge.
-void reserveSpill(HistogramFrequentValues::Spill & spill, size_t additional)
+template <typename Spill>
+void reserveSpill(Spill & spill, size_t additional)
 {
     const size_t required = spill.size() + additional;
     if (spill.capacity() < required)
@@ -169,7 +172,8 @@ UInt64 takeWeightAt(std::span<ResidualCentroid> centroids, Float64 value, UInt64
 
 }
 
-UInt64 HistogramFrequentValues::getCapacityFor(UInt64 requested_values)
+template <typename Value>
+UInt64 GenericHistogramFrequentValues<Value>::getCapacityFor(UInt64 requested_values)
 {
     UInt64 result = 6;
     while (result < requested_values)
@@ -177,12 +181,14 @@ UInt64 HistogramFrequentValues::getCapacityFor(UInt64 requested_values)
     return result;
 }
 
-HistogramFrequentValues::HistogramFrequentValues(UInt64 requested_values_)
-    : HistogramFrequentValues(requested_values_, getCapacityFor(requested_values_))
+template <typename Value>
+GenericHistogramFrequentValues<Value>::GenericHistogramFrequentValues(UInt64 requested_values_)
+    : GenericHistogramFrequentValues(requested_values_, getCapacityFor(requested_values_))
 {
 }
 
-HistogramFrequentValues::HistogramFrequentValues(UInt64 requested_values_, UInt64 capacity_)
+template <typename Value>
+GenericHistogramFrequentValues<Value>::GenericHistogramFrequentValues(UInt64 requested_values_, UInt64 capacity_)
     : requested_values(requested_values_)
     , capacity(capacity_)
 {
@@ -193,22 +199,26 @@ HistogramFrequentValues::HistogramFrequentValues(UInt64 requested_values_, UInt6
             ErrorCodes::LOGICAL_ERROR, "Invalid size {} of the summary of {} histogram frequent values", capacity, requested_values);
 }
 
-void HistogramFrequentValues::update(Float64 finite_value, Spill & spill)
+template <typename Value>
+void GenericHistogramFrequentValues<Value>::update(Value value, Spill & spill)
 {
-    chassert(isCanonicalFinite(finite_value));
-    add(finite_value, 1, 0);
+    if constexpr (std::is_floating_point_v<Value>)
+        chassert(isCanonicalFinite(value));
+    add(value, 1, 0);
     if (counters.size() > capacity + COUNTING_SLACK)
         purge(spill);
 }
 
-void HistogramFrequentValues::finalize(Spill & spill)
+template <typename Value>
+void GenericHistogramFrequentValues<Value>::finalize(Spill & spill)
 {
     purge(spill);
 }
 
-HistogramFrequentValues HistogramFrequentValues::getFinalized(Spill & spill) const
+template <typename Value>
+GenericHistogramFrequentValues<Value> GenericHistogramFrequentValues<Value>::getFinalized(Spill & spill) const
 {
-    HistogramFrequentValues result(requested_values, capacity);
+    GenericHistogramFrequentValues result(requested_values, capacity);
     result.counters = counters;
     result.sorted_items = sorted_items;
     result.total_weight = total_weight;
@@ -218,11 +228,12 @@ HistogramFrequentValues HistogramFrequentValues::getFinalized(Spill & spill) con
     return result;
 }
 
-void HistogramFrequentValues::add(Float64 value, UInt64 weight, UInt64 purged_rows)
+template <typename Value>
+void GenericHistogramFrequentValues<Value>::add(Value value, UInt64 weight, UInt64 purged_rows)
 {
     /// The counters change, so they are no longer the items that were read.
     sorted_items.clear();
-    Counters::LookupResult it = nullptr;
+    typename Counters::LookupResult it = nullptr;
     bool inserted = false;
     counters.emplace(value, it, inserted);
     total_weight += weight;
@@ -237,7 +248,8 @@ void HistogramFrequentValues::add(Float64 value, UInt64 weight, UInt64 purged_ro
     it->getMapped() = Counter{.count = weight, .purged_rows = purged_rows};
 }
 
-void HistogramFrequentValues::purge(Spill & spill)
+template <typename Value>
+void GenericHistogramFrequentValues<Value>::purge(Spill & spill)
 {
     if (counters.size() <= capacity)
         return;
@@ -251,7 +263,8 @@ void HistogramFrequentValues::purge(Spill & spill)
     purgeSortedItems(0, spill);
 }
 
-void HistogramFrequentValues::purgeSortedItems(UInt64 added_weight, Spill & spill)
+template <typename Value>
+void GenericHistogramFrequentValues<Value>::purgeSortedItems(UInt64 added_weight, Spill & spill)
 {
     chassert(purge_items.size() > capacity);
 
@@ -293,7 +306,8 @@ void HistogramFrequentValues::purgeSortedItems(UInt64 added_weight, Spill & spil
     maximum_error += subtracted;
 }
 
-void HistogramFrequentValues::mergeSortedItems(const HistogramFrequentValues & other, Spill & spill)
+template <typename Value>
+void GenericHistogramFrequentValues<Value>::mergeSortedItems(const GenericHistogramFrequentValues & other, Spill & spill)
 {
     chassert(&other != this && hasSortedItems() && other.hasSortedItems());
 
@@ -337,7 +351,8 @@ void HistogramFrequentValues::mergeSortedItems(const HistogramFrequentValues & o
     retained_weight += other.retained_weight;
 }
 
-void HistogramFrequentValues::merge(const HistogramFrequentValues & other, Spill & spill)
+template <typename Value>
+void GenericHistogramFrequentValues<Value>::merge(const GenericHistogramFrequentValues & other, Spill & spill)
 {
     if (!isFinal() || !other.isFinal())
         throw Exception(
@@ -380,7 +395,8 @@ void HistogramFrequentValues::merge(const HistogramFrequentValues & other, Spill
     purge(spill);
 }
 
-HistogramFrequentValues::Items HistogramFrequentValues::getSortedItems() const
+template <typename Value>
+typename GenericHistogramFrequentValues<Value>::Items GenericHistogramFrequentValues<Value>::getSortedItems() const
 {
     if (hasSortedItems())
         return sorted_items;
@@ -393,13 +409,15 @@ HistogramFrequentValues::Items HistogramFrequentValues::getSortedItems() const
     return items;
 }
 
-size_t HistogramFrequentValues::allocatedBytes() const
+template <typename Value>
+size_t GenericHistogramFrequentValues<Value>::allocatedBytes() const
 {
     return counters.getBufferSizeInBytes() + sorted_items.capacity() * sizeof(Item) + purge_items.capacity() * sizeof(Item)
         + purge_counts.capacity() * sizeof(UInt64);
 }
 
-void HistogramFrequentValues::serialize(WriteBuffer & buf) const
+template <typename Value>
+void GenericHistogramFrequentValues<Value>::serialize(WriteBuffer & buf) const
 {
     if (!isFinal())
         throw Exception(
@@ -419,8 +437,11 @@ void HistogramFrequentValues::serialize(WriteBuffer & buf) const
     }
 }
 
-void HistogramFrequentValues::deserialize(ReadBuffer & buf, UInt64 finite_rows, Float64 finite_min, Float64 finite_max)
+template <typename Value>
+void GenericHistogramFrequentValues<Value>::deserialize(ReadBuffer & buf, UInt64 total_rows, Value min_value, Value max_value)
 {
+    /// The rows that the summary counts: the finite rows of a numeric column, the non-NULL rows of a string column.
+    const UInt64 finite_rows = total_rows;
     UInt64 stored_maximum_error = 0;
     readVarUInt(stored_maximum_error, buf);
 
@@ -429,7 +450,7 @@ void HistogramFrequentValues::deserialize(ReadBuffer & buf, UInt64 finite_rows, 
     if (item_count > capacity || item_count > finite_rows)
         throw Exception(
             ErrorCodes::ILLEGAL_STATISTICS,
-            "Histogram has {} frequent values, but at most {} are possible for {} finite rows",
+            "Histogram has {} frequent values, but at most {} are possible for {} rows",
             item_count,
             capacity,
             finite_rows);
@@ -439,23 +460,26 @@ void HistogramFrequentValues::deserialize(ReadBuffer & buf, UInt64 finite_rows, 
     restored_items.reserve(item_count);
     UInt64 sum = 0;
     UInt64 purged_rows_sum = 0;
-    Float64 previous_value = 0;
+    Value previous_value = 0;
     for (UInt64 i = 0; i < item_count; ++i)
     {
-        Float64 value = 0;
+        Value value = 0;
         UInt64 count = 0;
         UInt64 purged_rows = 0;
         readBinaryLittleEndian(value, buf);
         readVarUInt(count, buf);
         readVarUInt(purged_rows, buf);
 
-        if (!isCanonicalFinite(value))
-            throw Exception(ErrorCodes::ILLEGAL_STATISTICS, "Histogram frequent value {} is not finite or not canonical", value);
+        if constexpr (std::is_floating_point_v<Value>)
+        {
+            if (!isCanonicalFinite(value))
+                throw Exception(ErrorCodes::ILLEGAL_STATISTICS, "Histogram frequent value {} is not finite or not canonical", value);
+        }
         /// Strictly increasing values are also unique.
         if (i > 0 && !(previous_value < value))
             throw Exception(ErrorCodes::ILLEGAL_STATISTICS, "Histogram frequent values are not strictly increasing");
-        if (value < finite_min || value > finite_max)
-            throw Exception(ErrorCodes::ILLEGAL_STATISTICS, "Histogram frequent value {} is outside of the finite bounds", value);
+        if (value < min_value || value > max_value)
+            throw Exception(ErrorCodes::ILLEGAL_STATISTICS, "Histogram frequent value {} is outside of the bounds of the values", value);
         if (count == 0 || count > finite_rows - sum)
             throw Exception(ErrorCodes::ILLEGAL_STATISTICS, "Histogram frequent value {} has an invalid count {}", value, count);
         /// Purges subtract at most the maximum error from a counter. The sum of the purged rows is checked against the
@@ -498,6 +522,9 @@ void HistogramFrequentValues::deserialize(ReadBuffer & buf, UInt64 finite_rows, 
     retained_weight = sum;
     maximum_error = stored_maximum_error;
 }
+
+template class GenericHistogramFrequentValues<Float64>;
+template class GenericHistogramFrequentValues<UInt64>;
 
 HistogramCumulativeCentroids::HistogramCumulativeCentroids(std::span<const Centroid> centroids)
 {
@@ -631,7 +658,7 @@ StatisticsHistogram::tryGetParametersFromDescription(const SingleStatisticsDescr
 }
 
 StatisticsHistogram::StatisticsHistogram(const SingleStatisticsDescription & description, const DataTypePtr & data_type_)
-    : IStatistics(description)
+    : IHistogramStatistics(description)
     , data_type(removeLowCardinalityAndNullable(data_type_))
     , data_type_name(data_type_->getName())
     , frequent_values(getParametersFromDescription(description, false).mcv_values)
@@ -1328,11 +1355,16 @@ bool histogramStatisticsValidator(const SingleStatisticsDescription & descriptio
 {
     const bool is_internal_placeholder = !description.ast || description.ast->as<ASTIdentifier>();
     [[maybe_unused]] const auto parameters = StatisticsHistogram::getParametersFromDescription(description, !is_internal_placeholder);
-    return removeLowCardinalityAndNullable(data_type)->isValueRepresentedByNumber();
+    const auto nested_type = removeLowCardinalityAndNullable(data_type);
+    return nested_type->isValueRepresentedByNumber() || isStringOrFixedString(nested_type);
 }
 
 StatisticsPtr histogramStatisticsCreator(const SingleStatisticsDescription & description, const DataTypePtr & data_type)
 {
+    /// The class depends only on the column type, which the statistics file stores, so a payload is always read by the
+    /// class that wrote it.
+    if (isStringOrFixedString(removeLowCardinalityAndNullable(data_type)))
+        return std::make_shared<StatisticsStringHistogram>(description, data_type);
     return std::make_shared<StatisticsHistogram>(description, data_type);
 }
 
