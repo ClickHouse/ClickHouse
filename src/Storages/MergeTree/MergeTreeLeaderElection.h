@@ -513,6 +513,10 @@ private:
         /// Steady time at which this ETag was first seen, for the expiration.
         std::chrono::steady_clock::time_point etag_since;
         UInt64 session_timeout_ms = 0;
+        /// The instance of the table that wrote the file and the number of the write (see `buildReaderFileContent`).
+        /// Empty and zero if the file could not be understood.
+        String writer_incarnation;
+        UInt64 write_sequence = 0;
         ReadersSnapshot::Reader reader;
     };
 

@@ -1190,6 +1190,12 @@ MergeTreeLeaderElection::ObservedReaderFile MergeTreeLeaderElection::parseReader
         if (json.has("session_timeout_ms"))
             observed.session_timeout_ms = json["session_timeout_ms"].getUInt();
 
+        if (json.has("incarnation") && json.has("sequence"))
+        {
+            observed.writer_incarnation = json["incarnation"].getString();
+            observed.write_sequence = json["sequence"].getUInt();
+        }
+
         const String lease_incarnation = json["lease_incarnation"].getString();
         observed.reader.names_own_lease = !lease_incarnation.empty() && lease_incarnation == incarnation;
         observed.reader.lease_sequence = json["lease_sequence"].getUInt();
@@ -1205,6 +1211,8 @@ MergeTreeLeaderElection::ObservedReaderFile MergeTreeLeaderElection::parseReader
         tryLogCurrentException(log, fmt::format("Cannot parse the reader file '{}'; no outdated part is removed while it is fresh", reader_key));
         observed.reader.keeps_everything = true;
         observed.reader.pinned_parts.clear();
+        observed.writer_incarnation.clear();
+        observed.write_sequence = 0;
     }
 
     return observed;
@@ -1271,11 +1279,28 @@ MergeTreeLeaderElection::ReadersSnapshot MergeTreeLeaderElection::scanReaders()
                 observed = parseReaderFile(key, *content);
             }
 
-            /// The content may be of a later write than the listed ETag. The next scan then sees another ETag and
-            /// reads the file again; meanwhile a newer content only says more precisely what the reader keeps now.
-            observed.etag = std::move(version_token);
-            observed.etag_since = steady_now;
-            it = observed_reader_files.insert_or_assign(key, std::move(observed)).first;
+            /// A write of the file that is older than the one seen before: a request of its writer that was sent
+            /// again by the transport, or that was delayed, landed after a newer one. Its pinned parts are not what
+            /// the reader keeps now, so the newer registration stays. The time of the newer write stays as well: a
+            /// late write does not say that the reader is alive. Only the ETag is updated, so the file is not read
+            /// again on every scan.
+            if (it != observed_reader_files.end()
+                && !observed.writer_incarnation.empty()
+                && observed.writer_incarnation == it->second.writer_incarnation
+                && observed.write_sequence < it->second.write_sequence)
+            {
+                LOG_DEBUG(log, "Reader file '{}' went back from write {} to write {}; the newer one is kept",
+                    key, it->second.write_sequence, observed.write_sequence);
+                it->second.etag = std::move(version_token);
+            }
+            else
+            {
+                /// The content may be of a later write than the listed ETag. The next scan then sees another ETag and
+                /// reads the file again; meanwhile a newer content only says more precisely what the reader keeps now.
+                observed.etag = std::move(version_token);
+                observed.etag_since = steady_now;
+                it = observed_reader_files.insert_or_assign(key, std::move(observed)).first;
+            }
         }
 
         const auto & reader_file = it->second;
