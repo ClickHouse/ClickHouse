@@ -323,6 +323,8 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 
 `boolean_expr_1` pode ser qualquer expressão booleana. Se forem definidas restrições para a tabela, cada uma delas será verificada para cada linha na consulta `INSERT`. Se alguma restrição não for atendida — o servidor gerará uma exceção com o nome da restrição e a expressão de verificação.
 
+Subconsultas e nomes de tabelas não são permitidos em uma expressão de restrição `CHECK`, com duas exceções no lado direito de um operador `IN`: uma subconsulta direta, por exemplo `CONSTRAINT c CHECK x IN (SELECT ...)`, e o nome de uma tabela `Set`, por exemplo `CONSTRAINT c CHECK x IN set_table`, cujo conjunto já está construído. O nome de uma tabela de qualquer outro motor nesse lado, como `CONSTRAINT c CHECK x IN other_table`, não é permitido. Qualquer identificador simples nesse lado é um nome de tabela, mesmo quando uma coluna da tabela tem o mesmo nome: a restrição é armazenada com o identificador qualificado pelo banco de dados atual, de modo que `CONSTRAINT c CHECK x IN arr` é um conjunto baseado em tabela e também é rejeitado (a menos que exista uma tabela `Set` com esse nome). Use `CONSTRAINT c CHECK has(arr, x)` para verificar se um valor pertence a uma coluna de array. Qualquer outra subconsulta (incluindo uma subconsulta escalar como `x = (SELECT 1)`, uma subconsulta aninhada mais profundamente no operando de `IN` ou uma subconsulta oculta no corpo de uma função definida pelo usuário em SQL) é rejeitada com uma exceção `BAD_ARGUMENTS` no momento de `CREATE TABLE`, de `ATTACH TABLE t (...) ENGINE = ...` com definição completa e de `ALTER TABLE ... ADD|MODIFY CONSTRAINT`. Tabelas cujos metadados já contêm uma restrição desse tipo continuam sendo carregadas, mas a mesma exceção é lançada quando a restrição é compilada no `INSERT`.
+
 Adicionar um grande número de restrições pode afetar negativamente o desempenho de consultas `INSERT` grandes.
 
 As restrições existentes em todas as tabelas podem ser inspecionadas por meio da tabela [`system.constraints`](/pt-BR/reference/system-tables/constraints).
@@ -403,7 +405,7 @@ Define por quanto tempo os valores são armazenados. Pode ser especificada apena
 
 <a id="adaptive-codec-selection" />
 
-Por padrão, o ClickHouse usa a compressão `lz4` na versão autogerenciada e `zstd` no ClickHouse Cloud. Também é possível definir o método de compressão de cada coluna na consulta `CREATE TABLE`:
+Por padrão, o ClickHouse comprime os dados com `ZSTD(3)`. As partes de tabelas `MergeTree` com menos de 100 MiB no momento em que são gravadas são comprimidas com o `LZ4`, que é mais rápido, e as mesclagens as recomprimem com `ZSTD(3)` à medida que crescem (consulte a configuração do servidor [compression](/pt-BR/reference/settings/server-settings/settings/other#compression)). Também é possível definir o método de compressão de cada coluna na consulta `CREATE TABLE`:
 
 ```sql
 CREATE TABLE codec_example

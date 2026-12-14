@@ -1,0 +1,208 @@
+---
+title: 'ClickHouse 是否使用后量子密码学？'
+sidebarTitle: '后量子密码学'
+slug: /resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography
+description: 'ClickHouse 中处于静态存储状态的数据使用 AES 加密，而 AES 不会被量子计算机破解。传输中的数据由 TLS 1.3 中的混合后量子密钥交换 X25519MLKEM768 保护，该算法默认通过协商启用，也可通过配置强制使用。'
+doc_type: 'reference'
+date: 2026-12-02
+tags: ['Security and Authentication', 'Concepts', 'Server Admin']
+keywords: ['post-quantum', 'PQC', 'quantum', 'ML-KEM', 'X25519MLKEM768', 'ML-DSA', 'TLS', 'encryption', 'AES', 'harvest now decrypt later']
+---
+
+是的。ClickHouse 中数据的机密性并不依赖于会被量子计算机破解的密码学：
+
+* **处于静态存储状态的数据**使用对称加密算法 AES 加密。该过程不涉及密钥交换，也没有公钥环节，因此量子计算机无从利用 Shor 算法发起攻击。
+* **传输中的数据**由 TLS 1.3 及混合后量子密钥交换 `X25519MLKEM768` 保护。自 25.11 版本起，ClickHouse 默认会与所有支持该算法的客户端协商使用它，也可以配置为拒绝其他所有算法。
+* **SSH 接口**在当前版本中同样会协商使用混合后量子密钥交换。
+
+本页其余部分将介绍相关细节、在您自己的服务器上进行检查的命令，以及目前的限制：哪些部分尚未实现后量子保护，以及为什么这一点影响不大。
+
+## 量子计算机能破解什么 {#what-a-quantum-computer-breaks}
+
+规模足够大的量子计算机对两类密码学的影响各不相同：
+
+* **基于大整数分解和离散对数的公钥密码学** (RSA、Diffie-Hellman、椭圆曲线) 会被 Shor 算法破解。在 TLS 中，这些算法承担两项任务：一是密钥交换，生成用于加密会话的密钥；二是签名，用于对服务器进行身份验证。
+* **对称密码学和哈希函数** (AES、ChaCha20、SHA-2) 仅受 Grover 算法影响，而该算法对穷举搜索的加速最多只有平方级。即便在这种模型下，256 位密钥仍能保留 128 位的安全余量。
+
+当务之急是密钥交换。攻击者可以现在就截获并记录加密流量，待量子计算机问世后再将其解密 (即“先收集，后解密”) ，因此如今在经典密钥交换下传输的数据，已经暴露在未来的量子计算机面前。签名则不同：伪造签名必须在建立连接的当下就拥有量子计算机，而且对过去记录的会话毫无影响。
+
+后量子算法将取代这些易受攻击的算法。NIST 于 2024-08-13 将首批三种算法正式标准化：用于密钥交换的 ML-KEM ([FIPS 203](https://csrc.nist.gov/pubs/fips/203/final)) ，以及用于签名的 ML-DSA 和 SLH-DSA ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)、[FIPS 205](https://csrc.nist.gov/pubs/fips/205/final)) 。
+
+## 静态存储状态的数据 {#data-at-rest}
+
+针对已存储数据的加密功能均使用 AES 算法，密钥由您自行提供：
+
+| 功能                                                                                                | 算法                                              | 密钥                                                                                           |
+| ------------------------------------------------------------------------------------------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| [加密磁盘](/zh/concepts/features/configuration/server-config/storing-data#encrypted-virtual-file-system) | `AES_128_CTR` (默认) 、`AES_192_CTR`、`AES_256_CTR` | 服务器配置中该磁盘的 `key` 或 `key_hex`                                                                 |
+| 用于列的[加密编解码器](/zh/reference/statements/create/table/codec#encryption-codecs)                          | `AES_128_GCM_SIV`、`AES_256_GCM_SIV`             | 服务器配置中的 [`encryption_codecs`](/zh/reference/settings/server-settings/settings/other#encryption) |
+| [`encrypt`、`decrypt`](/zh/reference/functions/regular-functions/encryption-functions) 及相关函数          | 支持多种模式、采用 128、192 或 256 位密钥的 AES                | 函数的一个参数                                                                                      |
+
+密钥从配置中读取或在查询中传入，并直接用于加密和解密。整个过程不涉及任何协商，也不使用公钥封装任何内容，因此这些功能从未依赖易受量子攻击的密码算法。
+
+Grover 算法是唯一适用的量子攻击，而且远未达到实用程度：[NIST 认为](https://csrc.nist.gov/projects/post-quantum-cryptography/faqs)“Grover 算法很可能在攻击 AES 时几乎或完全不具优势，AES 128 在未来几十年内仍将保持安全”。如果您的安全策略仍要求针对该攻击预留安全余量 (例如 [CNSA 2.0](https://media.defense.gov/2022/Sep/07/2003071834/-1/-1/0/CSA_CNSA_2.0_ALGORITHMS_.PDF) 即有此要求) ，请使用 256 位密钥。对于加密磁盘，这意味着需要显式设置算法，因为默认算法为 `AES_128_CTR`：
+
+```xml
+<clickhouse>
+    <storage_configuration>
+        <disks>
+            <disk_encrypted>
+                <type>encrypted</type>
+                <disk>disk_local</disk>
+                <path>encrypted/</path>
+                <algorithm>AES_256_CTR</algorithm>
+                <key_hex>00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff</key_hex>
+            </disk_encrypted>
+        </disks>
+    </storage_configuration>
+</clickhouse>
+```
+
+有两项内容不在 ClickHouse 的控制范围内：
+
+* **密钥的传递。** 如果密钥是从 Secret 管理器或部署系统传递到服务器的，那么传输密钥的通道也必须具备后量子安全性。
+* **存储提供商执行的加密。** 对象存储或块设备的服务端加密由提供商使用其自有密钥完成。在 ClickHouse Cloud 中，处于静态存储状态的数据使用 [AES-256 密钥](/zh/products/cloud/features/security#encryption)进行加密。
+
+## 传输中的数据 {#data-in-transit}
+
+本节介绍由 ClickHouse 服务器自身终止 TLS 的情况。如果连接经过执行 TLS 终止的 proxy 或负载均衡器，则协商结果取决于该组件所支持的配置：请使用[如何检查](#how-to-check)中的命令确认某个端点的实际行为。
+
+### 默认协商的内容 {#what-is-negotiated-by-default}
+
+ClickHouse 使用 OpenSSL 3.5，该版本实现了 ML-KEM，并在 TLS 1.3 中优先使用混合组 `X25519MLKEM768` ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024)) 。该分组结合了两种密钥交换，即经典的 X25519 和后量子的 ML-KEM-768，并基于两者的结果派生会话密钥。
+
+只要两者中有任意一个未被攻破，会话就仍然是安全的。这正是部署混合方案、而非单独使用 ML-KEM 的原因：基于格的密码学比椭圆曲线密码学更年轻，其密码分析仍是一个活跃的研究领域，但该领域无论取得何种进展，都不会使混合连接比其所取代的经典连接更弱。
+
+在默认配置下：
+
+* 服务器接受 `X25519MLKEM768`，只要客户端将其列为支持项，服务器就会选用它。即使客户端最初猜测发送的是经典密钥共享，服务器也会选用它：服务器会要求客户端改用混合组重试。
+* ClickHouse 作为客户端时会优先提供 `X25519MLKEM768`。这涵盖 `clickhouse-client`、用于分布式查询和复制的服务器间连接，以及出站 HTTPS 连接 (例如 `url` 和 `s3` 表函数) 。
+* 如果对端不支持更好的方案，服务器和客户端都会回退到经典密钥交换 (X25519、NIST 曲线) 或 TLS 1.2。
+
+这适用于服务器的所有 TLS 端口：HTTPS 接口、原生协议 (`tcp_port_secure`) 、服务器间 HTTPS 端口、MySQL 和 PostgreSQL 传输协议、gRPC，以及 ClickHouse Keeper 的客户端端口和 Raft 端口。
+
+TLS 中唯一发生变化的只是密钥交换部分。数据仍使用与之前相同的对称密码算法加密，默认为 `TLS_AES_256_GCM_SHA384`。
+
+### 版本 {#versions}
+
+所有基于 OpenSSL 3.5 或更高版本构建的发行版均支持混合密钥交换：
+
+* ClickHouse 25.11 及更高版本。
+* 25.8 长期支持版，自 25.8.23 起。
+
+更早的版本 (包括 25.9 和 25.10) 协商使用的是传统的椭圆曲线密钥交换。要查看您的服务器基于哪个版本构建：
+
+```sql
+SELECT value FROM system.build_options WHERE name = 'OPENSSL_VERSION';
+```
+
+```text
+   ┌─value─┐
+1. │ 3.5.9 │
+   └───────┘
+```
+
+### 需要双方共同支持 {#it-takes-both-sides}
+
+密钥交换是协商确定的，因此客户端也必须支持该混合组。基于 OpenSSL 3.5 或更高版本构建的客户端均已支持，`clickhouse-client` 25.11 或更高版本、Go 1.24 或更高版本，以及最新版本的 Chrome 和 Firefox 也同样支持。这已不再是小众技术：据 Cloudflare [报告](https://blog.cloudflare.com/pq-is-still-safe/)，截至 2026-12-01，其所服务的人类流量中已有 73% 采用后量子加密。
+
+不支持该混合组的客户端仍可通过经典密钥交换建立连接，除非您[强制要求](#how-to-require-it)使用混合组。
+
+### 检查方法 {#how-to-check}
+
+在客户端机器上使用 OpenSSL 3.5 或更高版本，连接服务器的任一 TLS 端口：
+
+```bash
+openssl s_client -connect clickhouse.example.com:9440 -brief </dev/null
+```
+
+```text
+CONNECTION ESTABLISHED
+Protocol version: TLSv1.3
+Ciphersuite: TLS_AES_256_GCM_SHA384
+Peer certificate: CN=clickhouse.example.com
+Hash used: SHA256
+Signature type: rsa_pss_rsae_sha256
+Verification: OK
+Negotiated TLS1.3 group: X25519MLKEM768
+```
+
+最后一行显示的是密钥交换算法。`curl -v` 同样会输出该信息，位于第三个字段：
+
+```text
+* SSL connection using TLSv1.3 / TLS_AES_256_GCM_SHA384 / X25519MLKEM768 / RSASSA-PSS
+```
+
+要验证在您[强制要求](#how-to-require-it)使用混合密钥交换后，服务器会拒绝经典密钥交换，请仅提供 X25519。此时握手应当失败：
+
+```bash
+openssl s_client -connect clickhouse.example.com:9440 -groups X25519 -brief </dev/null
+```
+
+### 如何强制要求 {#how-to-require-it}
+
+默认情况下，服务器会优先使用混合密钥交换，但并不强制要求。若要拒绝经典密钥交换，需要限制 TLS 组列表。服务器配置中的 [`openSSL`](/zh/reference/settings/server-settings/settings/other#openssl) 部分没有用于指定组列表的选项，因此需要在 OpenSSL 配置文件中进行设置。只有当 `OPENSSL_CONF` 环境变量指向该文件时，ClickHouse 才会加载它。
+
+创建该文件，例如 `/etc/clickhouse-server/openssl-pq.cnf`：
+
+```ini
+openssl_conf = openssl_init
+
+[openssl_init]
+ssl_conf = ssl_sect
+
+[ssl_sect]
+system_default = system_default_sect
+
+[system_default_sect]
+Groups = X25519MLKEM768
+MinProtocol = TLSv1.3
+```
+
+然后为服务器进程设置该变量。如果使用 systemd，请运行 `sudo systemctl edit clickhouse-server`，并添加以下内容：
+
+```ini
+[Service]
+Environment=OPENSSL_CONF=/etc/clickhouse-server/openssl-pq.cnf
+```
+
+使用 Docker 时，传入 `-e OPENSSL_CONF=/etc/clickhouse-server/openssl-pq.cnf` 并挂载该文件，然后重启服务器。
+
+执行此操作前，需要了解以下三点：
+
+* **保留 `MinProtocol = TLSv1.3`。** 后量子组仅存在于 TLS 1.3 中。如果限制了组列表，却仍允许 TLS 1.2，那么 TLS 1.2 客户端将无法再使用椭圆曲线密钥交换，转而回退到 RSA 密钥交换，而后者既不具备后量子安全性，也不具备[前向保密性](/zh/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy)。
+* **该设置作用于整个进程**：既包括上面列出的所有 TLS 端口，也包括服务器作为客户端发起的连接。所有对端都必须支持该混合组，包括其他 ClickHouse 服务器、对象存储端点，以及字典和表函数的数据源。不支持的对端会被拒绝，并报 `handshake failure` 错误。
+* **所有客户端都必须支持它**，否则将无法再建立连接。
+
+OpenSSL 还提供了更多后量子组，可在 `Groups` 中以冒号分隔列出。`SecP256r1MLKEM768` 和 `SecP384r1MLKEM1024` 是同一 RFC 中定义的基于 NIST 曲线的混合组，适用于要求使用这些曲线或 ML-KEM-1024 的策略。也可以使用仅含 ML-KEM 的组 (例如 `MLKEM1024`) ，但它们舍弃了经典算法部分提供的保护，因此建议优先使用混合组。
+
+如果希望客户端拒绝连接不支持后量子密钥交换的服务器，也可以将同一文件用于 `clickhouse-client` 及其他 ClickHouse 工具。
+
+## 身份验证 {#authentication}
+
+身份验证是经典密码学仍在使用的环节，也是最不急于替换的环节。替换的截止时间取决于量子计算机何时问世，而非当下被记录的流量：NIST 的过渡计划 ([IR 8547](https://csrc.nist.gov/pubs/ir/8547/final)) 将在 2030 年之后弃用易受量子攻击的签名和密钥交换算法，并在 2035 年之后禁止使用。
+
+* **服务器证书**通常使用 RSA 或 ECDSA 签名，这与互联网上的其他场景并无二致。攻击者必须在建立连接时就拥有量子计算机，才能破解证书并冒充服务器；而且即便破解，也不会泄露此前被记录的任何会话内容。ClickHouse 已为替换做好准备：它能够加载带有 ML-DSA 私钥的证书，并用其对 TLS 1.3 连接进行身份验证，前提是您的证书颁发机构能够签发此类证书，且您的客户端能够验证这些证书 (需 OpenSSL 3.5 或更高版本) 。
+* **密码**以哈希值形式存储，例如 `sha256_password` 和 `bcrypt_password`，不受 Shor 算法影响。
+* 用于用户身份验证的 **SSH 密钥和客户端证书**依赖经典签名，其道理与服务器证书相同。
+
+## SSH 接口 {#ssh-interface}
+
+[SSH 接口](/zh/concepts/features/connect-to-clickhouse/protocols/ssh)不使用 TLS，而是采用自身的密钥交换机制。在 ClickHouse 26.7 及更高版本，以及从 25.8.31 和 26.3.20 起的长期支持版发行版中，配合较新版本的 OpenSSH 客户端，它会协商使用 `mlkem768x25519-sha256`，即 ML-KEM-768 与 X25519 的混合方案。
+
+更早的发行版则视具体版本而定，会协商使用 `sntrup761x25519-sha512` (同样是一种混合后量子密钥交换方案，基于 Streamlined NTRU Prime) 或经典的 `curve25519-sha256`。如需确认，请在 `ssh -v` 的输出中查找 `kex: algorithm` 这一行：
+
+```text
+debug1: kex: algorithm: mlkem768x25519-sha256
+```
+
+## 摘要 {#summary}
+
+|                | 算法                        | 后量子 | 说明                                     |
+| -------------- | ------------------------- | --- | -------------------------------------- |
+| 静态存储数据         | AES-128、AES-192、AES-256   | 是   | 对称加密。建议使用 256 位密钥，以针对 Grover 算法保留安全余量。 |
+| TLS 会话加密       | AES-GCM、ChaCha20-Poly1305 | 是   | 对称加密。默认使用 AES-256-GCM。                 |
+| TLS 密钥交换       | `X25519MLKEM768`          | 是   | 自 25.11 版本起，在客户端支持时默认启用。可配置为强制使用。      |
+| SSH 密钥交换       | `mlkem768x25519-sha256`   | 是   | 自 26.7 版本起，搭配当前版本的 OpenSSH 客户端时默认启用。   |
+| TLS 和 SSH 身份验证 | RSA、ECDSA、Ed25519         | 否   | 不受“先收集、后解密”攻击的影响。支持 ML-DSA 证书。         |
+| 密码存储           | SHA-256、bcrypt            | 是   | 哈希函数。                                  |
