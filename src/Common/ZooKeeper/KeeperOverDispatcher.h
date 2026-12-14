@@ -81,20 +81,16 @@ public:
         /// and child watches (`list`, `listWithOptions`). Guarded by `callbacks_mutex`.
         std::unordered_map<String, std::vector<WatchCallbackPtrOrEventPtr>> watches;
         std::unordered_map<String, std::vector<WatchCallbackPtrOrEventPtr>> list_watches;
-        /// Set by `expireWatches`; a watch added afterwards fires as expired at once.
-        /// Guarded by `callbacks_mutex`.
-        bool watches_closed = false;
 
         /// Registers `watch` for `path`; a watch already registered there is not added again.
-        /// After `expireWatches`, fires `watch` with a session-expired event instead.
+        /// After `expire`, fires `watch` with a session-expired event instead.
         void addWatch(const String & path, WatchCallbackPtrOrEventPtr watch, bool is_list);
         /// Fires and drops the watches that `response.type` selects for `response.path`.
         void triggerWatches(const WatchResponse & response);
-        /// Fires every watch with a session-expired event, and drops them.
-        void expireWatches();
-        /// Marks the session expired and answers every pending request with `ZSESSIONEXPIRED`:
-        /// the dispatcher drops the requests of a closed session without a response.
-        void failPending();
+        /// Marks the session expired, answers every pending request with `ZSESSIONEXPIRED` and
+        /// fires every watch with a session-expired event: the dispatcher drops the requests of a
+        /// closed session without a response. Safe to call repeatedly.
+        void expire();
         /// Handles a response from the dispatcher: a close expires the session, a watch event
         /// fires watches, any other response is passed to the callback of its request.
         void onResponse(const ZooKeeperResponsePtr & response);
@@ -102,8 +98,8 @@ public:
 
     /// Registers `callback` under the request's xid, then runs `submit`. When `submit` returns
     /// false or throws, the request was not queued, so the callback is removed again before
-    /// the error propagates, unless `failPending` already answered it: then `callback` has
-    /// its `ZSESSIONEXPIRED` response and nothing is thrown. After `failPending`, nothing is
+    /// the error propagates, unless `expire` already answered it: then `callback` has
+    /// its `ZSESSIONEXPIRED` response and nothing is thrown. After `expire`, nothing is
     /// submitted and `callback` gets a `ZSESSIONEXPIRED` response at once.
     static void submitRequest(CallbackState & state, const ZooKeeperRequestPtr & request, ResponseCallback callback, const std::function<bool()> & submit);
 

@@ -2370,7 +2370,7 @@ TEST(KeeperOverDispatcherWatches, DuplicateWatchIsRegisteredOnceAndRetiredByOneE
     EXPECT_EQ(countWatches(*state), 0);
 }
 
-TEST(KeeperOverDispatcherWatches, ExpireWatchesFiresAndClearsRemainingWatches)
+TEST(KeeperOverDispatcherWatches, ExpireFiresAndClearsRemainingWatches)
 {
     using namespace Coordination;
 
@@ -2381,14 +2381,18 @@ TEST(KeeperOverDispatcherWatches, ExpireWatchesFiresAndClearsRemainingWatches)
     completeWatchedRead(state, "/node2", Error::ZOK, /*is_list=*/true, /*watch_missing_node=*/false, child_event);
     ASSERT_EQ(countWatches(*state), 2);
 
-    state->expireWatches();
+    state->expire();
 
     EXPECT_TRUE(data_event->tryWait(0));
     EXPECT_TRUE(child_event->tryWait(0));
     EXPECT_EQ(countWatches(*state), 0);
+
+    state->expire();
+    EXPECT_FALSE(data_event->tryWait(0));
+    EXPECT_FALSE(child_event->tryWait(0));
 }
 
-TEST(KeeperOverDispatcherWatches, WatchedReadCompletingAfterCloseFiresExpired)
+TEST(KeeperOverDispatcherWatches, WatchedReadCompletingAfterExpiryFiresExpiredAndStoresNothing)
 {
     using namespace Coordination;
 
@@ -2403,8 +2407,8 @@ TEST(KeeperOverDispatcherWatches, WatchedReadCompletingAfterCloseFiresExpired)
         }),
         /*is_list=*/false, /*watch_missing_node=*/false, [](const ZooKeeperResponsePtr &) {});
 
-    /// The session closes while the watched read is in flight, then its response arrives.
-    state->expireWatches();
+    /// The session expires while the watched read is in flight, then its response arrives.
+    state->expire();
     auto response = std::make_shared<ZooKeeperGetResponse>();
     response->error = Error::ZOK;
     callback(response);
@@ -2418,7 +2422,7 @@ TEST(KeeperOverDispatcherWatches, ThrowingWatchOnClosedSessionDoesNotSkipReadCal
     using namespace Coordination;
 
     auto state = std::make_shared<KeeperOverDispatcher::CallbackState>();
-    state->expireWatches();
+    state->expire();
 
     bool forwarded = false;
     auto callback = KeeperOverDispatcher::watchingCallback(state, "/node1", std::make_shared<WatchCallback>(
@@ -2560,15 +2564,15 @@ TEST(KeeperOverDispatcherSubmit, SessionExpiringDuringSubmissionAnswersOnceWitho
         EXPECT_TRUE(state.pending.empty());
     };
 
-    /// `failPending` answers the request while `putRequest` is blocked, which then fails.
+    /// `expire` answers the request while `putRequest` is blocked, which then fails.
     run([](KeeperOverDispatcher::CallbackState & state)
     {
-        state.failPending();
+        state.expire();
         return false;
     });
     run([](KeeperOverDispatcher::CallbackState & state) -> bool
     {
-        state.failPending();
+        state.expire();
         throw DB::Exception(DB::ErrorCodes::TIMEOUT_EXCEEDED, "queue full");
     });
 }
@@ -2595,7 +2599,7 @@ TEST(KeeperOverDispatcherSubmit, ExpiredSessionAnswersPendingAndLaterRequests)
     /// Queued before the session closes: the dispatcher will drop it, so the close answers it.
     KeeperOverDispatcher::submitRequest(state, get_request(1), record, [] { return true; });
     EXPECT_TRUE(answers.empty());
-    state.failPending();
+    state.expire();
     ASSERT_EQ(answers.size(), 1u);
     EXPECT_EQ(answers[0], Error::ZSESSIONEXPIRED);
 
@@ -2669,7 +2673,7 @@ TEST(KeeperOverDispatcherMulti, PendingMultiFailsWithSessionExpired)
     KeeperOverDispatcher::submitRequest(
         state, request, KeeperOverDispatcher::promotingMultiCallback([&](const MultiResponse & response) { seen = response.error; }),
         [] { return true; });
-    state.failPending();
+    state.expire();
 
     ASSERT_TRUE(seen.has_value());
     EXPECT_EQ(*seen, Error::ZSESSIONEXPIRED);
