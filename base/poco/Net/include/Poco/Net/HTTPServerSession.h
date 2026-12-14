@@ -78,6 +78,7 @@ namespace Net
         bool _firstRequest;
         Poco::Timespan _keepAliveTimeout;
         size_t _maxKeepAliveRequests;
+        Poco::Timespan _shutdownPollInterval;
         std::function<bool()> _stopCallback;
     };
 

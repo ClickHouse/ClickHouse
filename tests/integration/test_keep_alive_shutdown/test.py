@@ -23,34 +23,24 @@ def started_cluster():
         cluster.shutdown()
 
 
-def test_shutdown_with_idle_keep_alive_connection(started_cluster):
-    """
-    An idle keep-alive connection must not block server shutdown for the whole
-    keep_alive_timeout.
-
-    The interserver HTTP server belongs to the group stopped before tables; that
-    shutdown phase waits on `server_pool.joinAll`, which blocks until the handler
-    thread exits. A handler parked in `HTTPServerSession::hasMoreRequests` (a socket
-    read bounded by keep_alive_timeout) does not observe `server.stop` until the
-    read returns, so shutdown used to stall for the whole keep_alive_timeout
-    (set to 50s here). Shutdown must complete quickly regardless.
-    """
-    # Open a connection to the interserver HTTP port, send one request and read the
-    # full response, then leave the connection idle in keep-alive state. The
-    # server-side handler thread now parks waiting for the next request.
-    conn = http.client.HTTPConnection(node.ip_address, 9009, timeout=30)
+@pytest.mark.parametrize("port, path", [(9009, "/"), (8123, "/ping")])
+def test_shutdown_with_idle_keep_alive_connection(started_cluster, port, path):
+    # Both listeners must observe shutdown with the default poll interval.
+    # Read the full response so the server is waiting for the next request.
+    conn = http.client.HTTPConnection(node.ip_address, port, timeout=30)
     try:
-        conn.request("GET", "/")
+        conn.request("GET", path)
         response = conn.getresponse()
         response.read()
-        # The connection must actually be kept alive for the test to be meaningful.
-        assert response.getheader("Connection", "").lower() != "close"
+        assert conn.sock is not None and not response.will_close
+        if path == "/ping":
+            assert response.status == 200
 
         node.query("SYSTEM SHUTDOWN")
 
         timeout = 20
-        start_time = time.time()
-        while time.time() - start_time < timeout:
+        start_time = time.monotonic()
+        while time.monotonic() - start_time < timeout:
             if node.get_process_pid("clickhouse") is None:
                 break
             time.sleep(0.5)

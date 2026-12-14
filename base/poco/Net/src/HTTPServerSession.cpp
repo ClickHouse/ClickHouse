@@ -24,6 +24,7 @@ HTTPServerSession::HTTPServerSession(const StreamSocket & socket, HTTPServerPara
     , _firstRequest(true)
     , _keepAliveTimeout(pParams->getKeepAliveTimeout())
     , _maxKeepAliveRequests(pParams->getMaxKeepAliveRequests())
+    , _shutdownPollInterval(pParams->getShutdownPollInterval())
 {
 	setTimeout(pParams->getTimeout());
 }
@@ -45,22 +46,16 @@ void HTTPServerSession::setStopCallback(std::function<bool()> stopCallback)
 
 bool HTTPServerSession::waitForRequest(Poco::Timespan timeout)
 {
-    if (!_stopCallback)
+    if (!_stopCallback || _shutdownPollInterval <= 0 || timeout <= 0)
         return socket().poll(timeout, Socket::SELECT_READ);
 
-    // Poll in bounded slices so that a connection idle in keep-alive does not
-    // block server shutdown for the whole timeout: the stop callback is checked
-    // between slices and aborts the wait as soon as the server stops.
-    static const Poco::Timespan slice(1, 0); // 1 second
-    Poco::Timespan remaining = timeout;
-    while (remaining > 0)
+    while (!_stopCallback())
     {
-        if (_stopCallback())
-            return false;
-        Poco::Timespan step = remaining < slice ? remaining : slice;
-        if (socket().poll(step, Socket::SELECT_READ))
+        if (timeout <= _shutdownPollInterval)
+            return socket().poll(timeout, Socket::SELECT_READ);
+        if (socket().poll(_shutdownPollInterval, Socket::SELECT_READ))
             return true;
-        remaining -= step;
+        timeout -= _shutdownPollInterval;
     }
     return false;
 }
