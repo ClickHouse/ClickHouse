@@ -157,7 +157,7 @@ void MergeRuntimeFiltersStep::serialize(Serialization & ctx) const
             DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_EXCHANGES);
 
     writeStringBinary(filter_name, ctx.out);
-    encodeDataType(filter_column_type, ctx.out);
+    encodeDataType(filter_column_type, ctx.out, ctx.dataTypeBinaryEncodingVersion());
     writeStringBinary(input_exchange_id, ctx.out);
     writeVectorBinary(source_buckets, ctx.out);
     writeVarUInt(fan_in, ctx.out);

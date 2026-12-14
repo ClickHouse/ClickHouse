@@ -194,7 +194,11 @@ RemoteQueryExecutor::RemoteQueryExecutor(
 
             const auto protocol_version = result.entry->getServerRevision(ConnectionTimeouts{});
             const auto parallel_replicas_version = result.entry->getParallelReplicasProtocolVersion();
-            const auto query_plan_serialization_version = result.entry->getQueryPlanSerializationVersion();
+            const auto & query_plan_serialization = result.entry->getQueryPlanSerializationCapabilities();
+            /// The remote plan of parallel replicas is serialized once, and the same data is sent to every replica.
+            const bool can_read_query_plan = !query_plan
+                || (query_plan->isSerialized() ? query_plan_serialization.supports(query_plan->getSerializedChoice())
+                                               : QueryPlanSerializationCapabilities::current().intersect(query_plan_serialization).choose().has_value());
 
             if (extension_ && extension_->parallel_reading_coordinator)
             {
@@ -202,7 +206,7 @@ RemoteQueryExecutor::RemoteQueryExecutor(
                 // replicas with older version considered as unavailable
                 if (protocol_version >= DBMS_MIN_REVISION_WITH_PARALLEL_REPLICAS
                     && parallel_replicas_version >= DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_STREAM_ID
-                    && (!query_plan || query_plan_serialization_version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS))
+                    && can_read_query_plan)
                 {
                     ProfileEvents::increment(ProfileEvents::ParallelReplicasAvailableCount);
 
@@ -213,15 +217,14 @@ RemoteQueryExecutor::RemoteQueryExecutor(
                     LOG_DEBUG(
                         log,
                         "Disconnecting replica {} (protocol_version={}, parallel_replicas_version={}, "
-                        "query_plan_serialization_version={}): "
-                        "remote replica doesn't support stream id (requires parallel_replicas_version >= {}) or query plan serialization "
-                        "for parallel replicas (requires query_plan_serialization_version >= {})",
+                        "query plan serialization: {}): "
+                        "remote replica doesn't support stream id (requires parallel_replicas_version >= {}) or cannot read "
+                        "the query plan for parallel replicas",
                         result.entry->getDescription(),
                         protocol_version,
                         parallel_replicas_version,
-                        query_plan_serialization_version,
-                        DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_STREAM_ID,
-                        DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS);
+                        query_plan_serialization.toString(),
+                        DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_STREAM_ID);
                     result.entry->disconnect();
                 }
             }

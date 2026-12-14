@@ -178,6 +178,9 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 22 also adds the `max_external_merge_fan_in` plan setting to the steps that merge temporary files: `Sorting`,
 /// `Window`, `Distinct`, `LimitBy` and `Join`. A peer below it receives no such setting and merges all its temporary
 /// files at once, as before.
+/// Version 22 also writes the plan format (`QueryPlanSerializationFormat`) right after the version at the start of the
+/// plan, and the version of every top-level `ActionsDAG` (`ACTIONS_DAG_SERIALIZATION_VERSION`) at its start. A peer
+/// below it reads neither.
 ///
 /// Rules for this version:
 /// - Bump it once in every release, on master right after the previous release is cut: 26.12 is 22, the next release 23.
@@ -211,11 +214,17 @@ static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = 22;
 /// from such a peer is not deserialized. Raise it only when the releases that write a lower version are end of life,
 /// so a worker reads the plans of every supported initiator.
 static constexpr auto DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION = 21;
-/// The parallel-replicas remote plan is serialized once (at DBMS_QUERY_PLAN_SERIALIZATION_VERSION) and
-/// that one blob is reused for every replica, so a replica below this version must be excluded up front
-/// rather than sent a blob it cannot parse. Tied to DBMS_QUERY_PLAN_SERIALIZATION_VERSION itself so a
-/// future bump can't silently leave this gate behind.
-static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
+/// The plan formats that this binary can write and read, as a bitmap: bit N is the format with the identifier N
+/// (`QueryPlanSerializationFormat`). The format is the encoding of the plan container: the header of the plan, the
+/// tree of the steps, the framing of a step and of its settings, the sets. What the steps and the settings are, and the
+/// bytes that a step writes, are the content, and `DBMS_QUERY_PLAN_SERIALIZATION_VERSION` versions them. The formats are
+/// not ordered, so they are a set and not a range. A peer that does not send its formats (see
+/// `DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE`) supports only the format `Native`.
+static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_FORMATS = 1ULL << 0;
+/// First query-plan serialization version that writes the plan format after the version.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FORMAT = 22;
+/// First query-plan serialization version that writes the version of a top-level `ActionsDAG` at its start.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ACTIONS_DAG_VERSION = 22;
 /// First query-plan serialization version that registers a `BlocksMarshalling` step. It is the step's
 /// introduction version in the registry, so `QueryPlanStepRegistry::versionToWrite` refuses to write
 /// the step into an older stream.
@@ -477,6 +486,13 @@ static constexpr auto DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT = 54498
 /// of the connection that the initial query came through, in `ClientInfo`.
 static constexpr auto DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO = 54499;
 
+/// Both sides send the whole range of query-plan serialization versions that they support
+/// (`DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION`, `DBMS_QUERY_PLAN_SERIALIZATION_VERSION`) and the bitmap of
+/// the plan formats (`DBMS_QUERY_PLAN_SERIALIZATION_FORMATS`): the server in `Hello`, the client in the addendum.
+/// Before it, only the server sent its maximum version, so the writer of a plan did not know if the reader had removed
+/// the support of an old version.
+static constexpr auto DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE = 54501;
+
 
 /// Version of ClickHouse TCP protocol.
 ///
@@ -485,7 +501,7 @@ static constexpr auto DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INF
 /// NOTE: DBMS_TCP_PROTOCOL_VERSION has nothing common with VERSION_REVISION,
 /// later is just a number for server version (one number instead of commit SHA)
 /// for simplicity (sometimes it may be more convenient in some use cases).
-static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54500;
+static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54501;
 
 /// The `Native` revision of exchange data, its temporary files and runtime filter sets in a distributed plan. Fixed, so a bump of
 /// `DBMS_TCP_PROTOCOL_VERSION` does not change them. Before raising it, see the rules above

@@ -359,7 +359,7 @@ void MergingAggregatedStep::serialize(Serialization & ctx) const
         }
     }
 
-    serializeAggregateDescriptions(params.aggregates, ctx.out, ctx.for_cache_key, ctx.input_header);
+    serializeAggregateDescriptions(params.aggregates, ctx.out, ctx.dataTypeBinaryEncodingVersion(), ctx.for_cache_key, ctx.input_header);
 
     serializeSortDescription(group_by_sort_description, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
 

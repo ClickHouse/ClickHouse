@@ -1,4 +1,6 @@
 #pragma once
+
+#include <Core/QueryPlanSerializationCapabilities.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Interpreters/Context_fwd.h>
@@ -46,6 +48,9 @@ struct QueryPlanStepSerialization
     /// join inputs, so the column's position in `input_header` is written alongside to tell those apart.
     /// See `writeCacheKeyColumnName` and `ActionsDAG::Node::updateHash`.
     void writeColumnName(const String & name) const;
+
+    UInt64 actionsDAGVersion() const { return actionsDAGVersionForQueryPlan(version); }
+    UInt64 dataTypeBinaryEncodingVersion() const { return dataTypeBinaryEncodingVersionForQueryPlan(version); }
 };
 
 struct SerializedSetsRegistry;
@@ -103,6 +108,8 @@ struct QueryPlanStepDeserialization
     /// Steps that are expensive or need execution-only context (index analysis, parallel-replicas
     /// callbacks) may read their bytes but build a lightweight placeholder instead of a real step.
     bool skipping = false;
+
+    UInt64 actionsDAGVersion() const { return actionsDAGVersionForQueryPlan(version); }
 };
 
 }

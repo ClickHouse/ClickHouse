@@ -1,6 +1,7 @@
 #include <Core/Block.h>
 #include <Core/Names.h>
 #include <Core/SortDescription.h>
+#include <Core/QueryPlanSerializationCapabilities.h>
 #include <Analyzer/TableQualifiers.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
@@ -446,7 +447,7 @@ IntervalKind readIntervalKind(ReadBuffer & in)
 
 /// The `WITH FILL` bounds of one column. `step_func`/`staleness_step_func` are not written: they are
 /// rebuilt from the bounds and the column type by `FillingTransform`, which is where they are set.
-void serializeFillColumnDescription(const FillColumnDescription & fill, WriteBuffer & out)
+void serializeFillColumnDescription(const FillColumnDescription & fill, UInt64 type_encoding_version, WriteBuffer & out)
 {
     UInt8 flags = 0;
     if (fill.fill_from_type)
@@ -462,11 +463,11 @@ void serializeFillColumnDescription(const FillColumnDescription & fill, WriteBuf
 
     writeFieldBinary(fill.fill_from, out);
     if (fill.fill_from_type)
-        encodeDataType(fill.fill_from_type, out);
+        encodeDataType(fill.fill_from_type, out, type_encoding_version);
 
     writeFieldBinary(fill.fill_to, out);
     if (fill.fill_to_type)
-        encodeDataType(fill.fill_to_type, out);
+        encodeDataType(fill.fill_to_type, out, type_encoding_version);
 
     writeFieldBinary(fill.fill_step, out);
     if (fill.step_kind)
@@ -547,7 +548,7 @@ void serializeSortDescription(
             /// The alias travels for the `INTERPOLATE` conflict check in `FillingTransform`, which rejects
             /// a fill column that is also an interpolate output under either of its names.
             writeStringBinary(desc.alias, out);
-            serializeFillColumnDescription(desc.fill_description, out);
+            serializeFillColumnDescription(desc.fill_description, dataTypeBinaryEncodingVersionForQueryPlan(version), out);
         }
     }
 }

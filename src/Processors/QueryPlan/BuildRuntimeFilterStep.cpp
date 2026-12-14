@@ -430,7 +430,7 @@ void BuildRuntimeFilterStep::serializeSettings(QueryPlanSerializationSettings & 
 void BuildRuntimeFilterStep::serialize(Serialization & ctx) const
 {
     ctx.writeColumnName(filter_column_name);
-    encodeDataType(filter_column_type, ctx.out);
+    encodeDataType(filter_column_type, ctx.out, ctx.dataTypeBinaryEncodingVersion());
     /// `filter_name` is `_runtime_filter_<fingerprint>` and `calculateJoinFingerprint` folds the join
     /// keys' composed names, so the id reads differently in the two plan builds exactly when the keys do
     /// (`__table1.k` here, `__table2.k` there). It is a per-build rendezvous id between the build and the

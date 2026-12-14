@@ -201,8 +201,20 @@ Aggregate function parameter binary encoding (binary encoding of a Field, see sr
 |------------------------|------------------------------------------------------------------------------------------------------------------------------|
 */
 
+/// The version of the binary encoding of data types that this binary writes. The encoding is read without a version: a
+/// type identifier and the inline versions of some types (`JSON`, `AggregateFunction`) describe the bytes. So a version
+/// is only for a writer, which must not write what the reader cannot decode, such as a new type identifier. A container
+/// that sends types to another binary chooses the version from its own version, e.g. a query plan from its
+/// serialization version (`dataTypeBinaryEncodingVersionForQueryPlan`). A change of the encoding must keep the bytes of
+/// every version that a container still writes.
+/// Version 0 is the encoding that every release writes.
+static constexpr UInt64 DATA_TYPE_BINARY_ENCODING_VERSION = 0;
+
+/// Encode a type with `DATA_TYPE_BINARY_ENCODING_VERSION`. For data that stays in this binary or is stored on disk.
 String encodeDataType(const DataTypePtr & type);
 void encodeDataType(const DataTypePtr & type, WriteBuffer & buf);
+/// Encode a type for a reader that decodes the `version` of the encoding.
+void encodeDataType(const DataTypePtr & type, WriteBuffer & buf, UInt64 version);
 
 /// Special version of type encoding that is used for generic hash calculation.
 /// It can skip serializing some data types parameters.

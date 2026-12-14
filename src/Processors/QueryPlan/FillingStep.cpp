@@ -200,7 +200,7 @@ void FillingStep::serialize(Serialization & ctx) const
     if (!interpolate_description)
         return;
 
-    interpolate_description->actions.serialize(ctx.out, ctx.registry, ctx.input_header);
+    interpolate_description->actions.serialize(ctx.out, ctx.actionsDAGVersion(), ctx.registry, ctx.input_header);
 
     /// The reader rebuilds `result_columns_order` from the DAG's outputs, which is exactly how
     /// `InterpolateDescription` built it - unless the query's aliases renamed an output. Only the analyzer
@@ -269,7 +269,7 @@ QueryPlanStepPtr FillingStep::deserialize(Deserialization & ctx)
     InterpolateDescriptionPtr interpolate_description;
     if (flags & 2)
     {
-        auto actions = ActionsDAG::deserialize(ctx.in, ctx.registry, ctx.context, ctx.max_type_complexity);
+        auto actions = ActionsDAG::deserialize(ctx.in, ctx.actionsDAGVersion(), ctx.registry, ctx.context, ctx.max_type_complexity);
 
         /// `FillingTransform` executes the expression on a single row and copies row 0 of each result,
         /// but `ARRAY JOIN` changes the number of rows (an empty array leaves none). The analyzer rejects
