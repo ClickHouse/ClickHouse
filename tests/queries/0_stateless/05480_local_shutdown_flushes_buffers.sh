@@ -9,7 +9,7 @@ WORKING_DIR="${CLICKHOUSE_TMP:?}/${CLICKHOUSE_TEST_UNIQUE_NAME:?}"
 rm -rf "${WORKING_DIR}"
 mkdir -p "${WORKING_DIR}"
 
-LOCAL="${CLICKHOUSE_LOCAL} --path ${WORKING_DIR}"
+LOCAL="${CLICKHOUSE_LOCAL} --allow_alias_table_engine=1 --path ${WORKING_DIR}"
 
 $LOCAL -q "
 CREATE DATABASE db;
