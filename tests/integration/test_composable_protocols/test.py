@@ -1,11 +1,9 @@
-import http.client
 import os
 import socket
 import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
-import uuid
 import warnings
 
 import pytest
@@ -105,42 +103,6 @@ def offer_single_tls13_suite(port, suite):
     return f"Ciphersuite: {suite}" in result
 
 
-def resume_tls_session(port, version, second_port=None):
-    """Run `SELECT 1` over two TLS connections, to `port` and then to `second_port` (default: `port`),
-    the second offering the session of the first.
-
-    Returns whether each connection resumed a session, and the two results.
-    """
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.check_hostname = False
-    context.verify_mode = ssl.CERT_NONE
-    context.minimum_version = version
-    context.maximum_version = version
-
-    def request(port, session):
-        with socket.create_connection(
-            (server.ip_address, port), timeout=30
-        ) as connection:
-            with context.wrap_socket(connection, session=session) as tls:
-                # HTTP/1.0: the server closes the connection after the response, which ends the loop below.
-                tls.sendall(
-                    b"GET /?query=SELECT%201 HTTP/1.0\r\nHost: localhost\r\n\r\n"
-                )
-                response = b""
-                while chunk := tls.recv(65536):
-                    response += chunk
-                # Taken after the response: a TLS 1.3 server sends the session ticket after the handshake.
-                return (
-                    tls.session,
-                    tls.session_reused,
-                    response.split(b"\r\n\r\n", 1)[1],
-                )
-
-    session, first_reused, first = request(port, None)
-    _, second_reused, second = request(second_port or port, session)
-    return first_reused, first, second_reused, second
-
-
 def test_connections():
     client = Client(server.ip_address, 9000, command=cluster.client_bin_path)
     assert client.query("SELECT 1") == "1\n"
@@ -235,40 +197,6 @@ def test_tls13_cipher_suites_per_endpoint():
     assert not offer_single_tls13_suite(8446, EXCLUDED_TLS13_SUITE)
 
 
-@pytest.mark.parametrize(
-    "port, version",
-    [
-        # The default server context.
-        (8443, ssl.TLSVersion.TLSv1_2),
-        # An endpoint with its own certificate that requests the client certificate (the default `verificationMode`,
-        # `relaxed`). https://github.com/ClickHouse/ClickHouse/issues/139519
-        (8445, ssl.TLSVersion.TLSv1_2),
-        (8445, ssl.TLSVersion.TLSv1_3),
-    ],
-)
-def test_tls_session_resumption(port, version):
-    assert resume_tls_session(port, version) == (False, b"1\n", True, b"1\n")
-
-
-@pytest.mark.parametrize(
-    "port, second_port",
-    [
-        # From the default server context to an endpoint with its own certificate, and back.
-        (8443, 8445),
-        (8445, 8443),
-        # Between two endpoints with their own certificates.
-        (8445, 8447),
-    ],
-)
-def test_tls_session_not_resumed_on_another_endpoint(port, second_port):
-    assert resume_tls_session(port, ssl.TLSVersion.TLSv1_2, second_port) == (
-        False,
-        b"1\n",
-        False,
-        b"1\n",
-    )
-
-
 # tests when using PROXYv1 with enabled auth_use_forwarded_address that forwarded address is used for authentication and query's source address
 def test_proxy_1():
 
@@ -343,30 +271,6 @@ def test_http_proxy_1():
     port = proxy.start((server.ip_address, 8223))
 
     assert execute_query_http("localhost", port, "SELECT 1") == "1\n"
-
-
-def test_http_proxy_1_replaces_forwarded_for_header():
-    proxy = Proxy1("TCP4 123.231.132.213 255.255.255.255 12345 65535")
-    port = proxy.start((server.ip_address, 8223))
-
-    query_id = str(uuid.uuid4())
-    connection = http.client.HTTPConnection("localhost", port)
-    connection.putrequest("POST", f"/?query_id={query_id}")
-    connection.putheader("X-Forwarded-For", "1.1.1.1")
-    connection.putheader("X-Forwarded-For", "2.2.2.2")
-    connection.putheader("Content-Length", "8")
-    connection.endheaders(b"SELECT 1")
-    response = connection.getresponse()
-    assert response.read() == b"1\n"
-    connection.close()
-
-    server.query("SYSTEM FLUSH LOGS")
-    assert (
-        server.query(
-            f"SELECT forwarded_for FROM system.query_log WHERE query_id = '{query_id}' AND type = 'QueryStart'"
-        )
-        == "123.231.132.213:12345\n"
-    )
 
 
 def test_http_forwarded_address_validation():

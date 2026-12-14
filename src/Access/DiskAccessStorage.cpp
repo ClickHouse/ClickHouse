@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <Common/StringUtils.h>
 #include <Access/DiskAccessStorage.h>
 #include <Access/AccessEntityIO.h>
@@ -8,12 +7,8 @@
 #include <IO/ReadHelpers.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/WriteBufferFromFile.h>
-#include <Disks/LocalDirectorySyncGuard.h>
 #include <Interpreters/Access/InterpreterCreateUserQuery.h>
 #include <Interpreters/Access/InterpreterShowGrantsQuery.h>
-#include <Interpreters/Context.h>
-#include <Core/Settings.h>
-#include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
 #include <Common/ThreadPool.h>
 #include <Poco/JSON/JSON.h>
@@ -27,11 +22,6 @@
 
 namespace DB
 {
-namespace Setting
-{
-    extern const SettingsBool fsync_metadata;
-}
-
 namespace ErrorCodes
 {
     extern const int DIRECTORY_DOESNT_EXIST;
@@ -42,23 +32,6 @@ namespace ErrorCodes
 
 namespace
 {
-    bool shouldFsyncMetadata()
-    {
-        if (auto query_context = CurrentThread::tryGetQueryContext())
-            return query_context->getSettingsRef()[Setting::fsync_metadata];
-        if (auto global_context = Context::getGlobalContextInstance())
-            return global_context->getSettingsRef()[Setting::fsync_metadata];
-        return true;
-    }
-
-    /// Opened before the entries of `directory_path` are changed, see `LocalDirectorySyncGuard`.
-    SyncGuardPtr openDirectoryForSync(const String & directory_path, bool fsync)
-    {
-        if (!fsync)
-            return nullptr;
-        return std::make_unique<LocalDirectorySyncGuard>(directory_path);
-    }
-
     /// Reads a file containing ATTACH queries and then parses it to build an access entity.
     AccessEntityPtr readEntityFile(const String & file_path)
     {
@@ -86,12 +59,12 @@ namespace
     }
 
     /// Writes ATTACH queries for building a specified access entity to a file.
-    void writeEntityFile(const String & file_path, const IAccessEntity & entity, bool fsync)
+    void writeEntityFile(const String & file_path, const IAccessEntity & entity)
     {
         String file_contents = serializeAccessEntity(entity);
 
         /// First we save *.tmp file and then we rename if everything's ok.
-        auto tmp_file_path = pathFromString(file_path).replace_extension(".tmp");
+        auto tmp_file_path = std::filesystem::path{file_path}.replace_extension(".tmp");
         bool succeeded = false;
         SCOPE_EXIT(
         {
@@ -100,16 +73,12 @@ namespace
         });
 
         /// Write the file.
-        WriteBufferFromFile out{pathToGenericString(tmp_file_path)};
+        WriteBufferFromFile out{tmp_file_path.string()};
         out.write(file_contents.data(), file_contents.size());
-        if (fsync)
-            out.sync();
         out.close();
 
-        /// Rename. `directory_sync` syncs in its destructor, which only logs a failure:
-        /// after the rename, an exception would tell the callers that nothing has changed.
-        auto directory_sync = openDirectoryForSync(pathToString(pathFromString(file_path).parent_path()), fsync);
-        std::filesystem::rename(tmp_file_path, pathFromString(file_path));
+        /// Rename.
+        std::filesystem::rename(tmp_file_path, file_path);
         succeeded = true;
     }
 
@@ -117,10 +86,10 @@ namespace
     /// Converts a path to an absolute path and append it with a separator.
     String makeDirectoryPathCanonical(const String & directory_path)
     {
-        auto canonical_directory_path = std::filesystem::weakly_canonical(pathFromString(directory_path));
+        auto canonical_directory_path = std::filesystem::weakly_canonical(directory_path);
         if (canonical_directory_path.has_filename())
             canonical_directory_path += std::filesystem::path::preferred_separator;
-        return pathToGenericString(canonical_directory_path);
+        return canonical_directory_path;
     }
 
 
@@ -155,7 +124,7 @@ namespace
 
 
     /// Writes a map of name of access entity to UUID for access entities of some type to a file.
-    void writeListFile(const String & file_path, const std::vector<std::pair<UUID, std::string_view>> & id_name_pairs, bool fsync)
+    void writeListFile(const String & file_path, const std::vector<std::pair<UUID, std::string_view>> & id_name_pairs)
     {
         WriteBufferFromFile out(file_path);
         writeVarUInt(id_name_pairs.size(), out);
@@ -164,8 +133,6 @@ namespace
             writeStringBinary(name, out);
             writeUUIDText(id, out);
         }
-        if (fsync)
-            out.sync();
         out.close();
     }
 
@@ -187,15 +154,10 @@ namespace
     }
 
 
-    void createNeedRebuildListsMark(const String & directory_path, bool fsync)
+    void createNeedRebuildListsMark(const String & directory_path)
     {
-        auto directory_sync = openDirectoryForSync(directory_path, fsync);
         WriteBufferFromFile out{getNeedRebuildListsMarkFilePath(directory_path)};
-        if (fsync)
-            out.sync();
         out.close();
-        if (directory_sync)
-            directory_sync->sync();
     }
 
 
@@ -214,18 +176,14 @@ DiskAccessStorage::DiskAccessStorage(const String & storage_name_, const String 
     backup_allowed = allow_backup_;
 
     std::error_code create_dir_error_code;
-    const auto directory = pathFromString(directory_path);
-    std::filesystem::create_directories(directory, create_dir_error_code);
+    std::filesystem::create_directories(directory_path, create_dir_error_code);
 
-    if (!std::filesystem::exists(directory) || !std::filesystem::is_directory(directory) || create_dir_error_code)
+    if (!std::filesystem::exists(directory_path) || !std::filesystem::is_directory(directory_path) || create_dir_error_code)
         throw Exception(ErrorCodes::DIRECTORY_DOESNT_EXIST, "Couldn't create directory {} reason: '{}'",
                         directory_path, create_dir_error_code.message());
 
-    bool should_rebuild_lists = std::filesystem::exists(pathFromString(getNeedRebuildListsMarkFilePath(directory_path)));
+    bool should_rebuild_lists = std::filesystem::exists(getNeedRebuildListsMarkFilePath(directory_path));
     LOG_DEBUG(getLogger(), "File need_rebuild_lists.mark {} in {}", should_rebuild_lists ? "found" : "not found", directory_path);
-
-    /// The lists guarded by a mark which survived a restart still have to be written durably.
-    pending_lists_fsync = should_rebuild_lists;
 
     if (!should_rebuild_lists)
     {
@@ -293,7 +251,7 @@ bool DiskAccessStorage::readLists()
     for (auto type : collections::range(AccessEntityType::MAX))
     {
         auto file_path = getListFilePath(directory_path, type);
-        if (!std::filesystem::exists(pathFromString(file_path)))
+        if (!std::filesystem::exists(file_path))
         {
             LOG_WARNING(getLogger(), "File {} doesn't exist", file_path);
             return false;
@@ -329,8 +287,6 @@ void DiskAccessStorage::writeLists()
     if (types_of_lists_to_write.empty())
         return;
 
-    const bool fsync = pending_lists_fsync || shouldFsyncMetadata();
-
     for (const auto & type : types_of_lists_to_write)
     {
         auto file_path = getListFilePath(directory_path, type);
@@ -341,14 +297,13 @@ void DiskAccessStorage::writeLists()
             id_name_pairs.reserve(all_entities.size());
             for (const auto & [id, entity] : all_entities)
                 id_name_pairs.emplace_back(id, entity->getName());
-            writeListFile(file_path, id_name_pairs, fsync);
+            writeListFile(file_path, id_name_pairs);
         }
         catch (...)
         {
             tryLogCurrentException(getLogger(), "Could not write " + file_path);
             failed_to_write_lists = true;
             types_of_lists_to_write.clear();
-            /// Keep `pending_lists_fsync`, these lists still have to be written durably.
             return;
         }
     }
@@ -356,12 +311,11 @@ void DiskAccessStorage::writeLists()
     /// The list files were successfully written.
     if (!has_stale_files_on_disk)
     {
-        (void)std::filesystem::remove(pathFromString(getNeedRebuildListsMarkFilePath(directory_path)));
+        (void)std::filesystem::remove(getNeedRebuildListsMarkFilePath(directory_path));
         LOG_TRACE(getLogger(), "Successfully wrote .list files, removed need_rebuild_lists.mark");
     }
 
     types_of_lists_to_write.clear();
-    pending_lists_fsync = false;
 }
 
 
@@ -370,13 +324,10 @@ void DiskAccessStorage::scheduleWriteLists(AccessEntityType type)
     LOG_TRACE(getLogger(), "Scheduling writing .list file for type {}, failed_to_write_lists={}, lists_writing_thread_is_waiting={}",
         AccessEntityTypeInfo::get(type).plural_raw_name, failed_to_write_lists, lists_writing_thread_is_waiting);
 
-    const bool fsync = shouldFsyncMetadata();
-    pending_lists_fsync = pending_lists_fsync || fsync;
-
     /// Create the 'need_rebuild_lists.mark' file.
     /// This file will be used later to find out if writing lists is successful or not.
     /// Created on every call, because `reloadAllAndRebuildLists` can remove it while the lists-writing thread is waiting.
-    createNeedRebuildListsMark(directory_path, fsync);
+    createNeedRebuildListsMark(directory_path);
 
     if (failed_to_write_lists)
         return; /// We don't try to write list files after the first fail.
@@ -407,7 +358,7 @@ void DiskAccessStorage::listsWritingThreadFunc()
         /// the following timeout.
         const auto timeout = std::chrono::minutes(1);
         SCOPE_EXIT({ lists_writing_thread_is_waiting = false; });
-        if (lists_writing_thread_should_exit.wait_for(lock, timeout, [this] { return lists_writing_thread_must_exit; }))
+        if (lists_writing_thread_should_exit.wait_for(lock, timeout) != std::cv_status::timeout)
             return; /// The destructor requires us to exit.
     }
 
@@ -419,11 +370,6 @@ void DiskAccessStorage::stopListsWritingThread()
 {
     if (lists_writing_thread && lists_writing_thread->joinable())
     {
-        {
-            /// `mutex` has to be released before `join`: `listsWritingThreadFunc` acquires it.
-            std::lock_guard lock{mutex};
-            lists_writing_thread_must_exit = true;
-        }
         lists_writing_thread_should_exit.notify_one();
         lists_writing_thread->join();
     }
@@ -445,14 +391,14 @@ void DiskAccessStorage::reloadAllAndRebuildLists()
     std::vector<std::filesystem::path> files_to_remove;
 
     /// Iterate through the access directory: load <uuid>.sql files, find stale files for removal.
-    for (const auto & directory_entry : std::filesystem::directory_iterator(pathFromString(directory_path)))
+    for (const auto & directory_entry : std::filesystem::directory_iterator(directory_path))
     {
         if (!directory_entry.is_regular_file())
             continue;
 
         const auto & path = directory_entry.path();
         UUID id;
-        if (!tryParseUUID(pathToGenericString(path.stem()), id))
+        if (!tryParseUUID(path.stem(), id))
             continue; /// Not an access-entity file (e.g. `users.list`, `need_rebuild_lists.mark`).
 
         if (path.extension() == ".tmp")
@@ -473,7 +419,7 @@ void DiskAccessStorage::reloadAllAndRebuildLists()
         std::error_code mtime_ec;
         auto mtime = std::filesystem::last_write_time(path, mtime_ec);
         if (mtime_ec)
-            LOG_WARNING(getLogger(), "Failed to stat {}: {}", pathToGenericString(path), mtime_ec.message());
+            LOG_WARNING(getLogger(), "Failed to stat {}: {}", path.string(), mtime_ec.message());
 
         auto key = std::make_pair(entity->getType(), entity->getName());
         auto it = loaded_entities.find(key);
@@ -492,7 +438,7 @@ void DiskAccessStorage::reloadAllAndRebuildLists()
             {
                 LOG_WARNING(getLogger(), "Duplicate {} {} on disk; keeping newer file {}, removing older {}",
                     AccessEntityTypeInfo::get(entity->getType()).name, entity->getName(),
-                    pathToGenericString(path), pathToGenericString(it->second.path));
+                    path.string(), it->second.path.string());
                 files_to_remove.push_back(it->second.path);
                 it->second = LoadedEntity{id, entity, path, mtime};
             }
@@ -500,7 +446,7 @@ void DiskAccessStorage::reloadAllAndRebuildLists()
             {
                 LOG_WARNING(getLogger(), "Duplicate {} {} on disk; keeping newer file {}, removing older {}",
                     AccessEntityTypeInfo::get(entity->getType()).name, entity->getName(),
-                    pathToGenericString(it->second.path), pathToGenericString(path));
+                    it->second.path.string(), path.string());
                 files_to_remove.push_back(path);
             }
         }
@@ -534,7 +480,7 @@ void DiskAccessStorage::reloadAllAndRebuildLists()
             std::filesystem::remove(p, ec);
             if (ec)
             {
-                LOG_WARNING(getLogger(), "Failed to remove file {}: {}", pathToGenericString(p), ec.message());
+                LOG_WARNING(getLogger(), "Failed to remove file {}: {}", p.string(), ec.message());
                 stale_files_removed = false;
             }
         }
@@ -544,7 +490,7 @@ void DiskAccessStorage::reloadAllAndRebuildLists()
             /// Disk is now consistent: list files are persisted, orphan tmps and older
             /// duplicates are gone. Clear the flag and drop the marker that writeLists()
             /// preserved while we did the cleanup.
-            (void)std::filesystem::remove(pathFromString(getNeedRebuildListsMarkFilePath(directory_path)));
+            (void)std::filesystem::remove(getNeedRebuildListsMarkFilePath(directory_path));
             has_stale_files_on_disk = false;
         }
     }
@@ -558,15 +504,11 @@ void DiskAccessStorage::reload(ReloadMode reload_mode)
 
     std::lock_guard lock{mutex};
 
-    /// The lists guarded by a mark left by earlier changes still have to be written durably.
-    if (std::filesystem::exists(getNeedRebuildListsMarkFilePath(directory_path)))
-        pending_lists_fsync = true;
-
     /// Stays on disk if `reloadAllAndRebuildLists` fails to write the lists.
     /// Best effort, so that a directory which refuses new files is still reloadable.
     try
     {
-        createNeedRebuildListsMark(directory_path, shouldFsyncMetadata());
+        createNeedRebuildListsMark(directory_path);
     }
     catch (...)
     {
@@ -817,8 +759,7 @@ bool DiskAccessStorage::updateNoLock(const UUID & id, const UpdateFunc & update_
     /// Step 2: Modify files first.
     if (write_on_disk)
     {
-        /// The `.list` files on disk may be unsynced, so a synced `<id>.sql` needs the synced mark too.
-        if (name_changed || shouldFsyncMetadata())
+        if (name_changed)
             scheduleWriteLists(new_entity->getType());
         writeAccessEntityToDisk(id, *new_entity);   /// tmp + atomic rename overwrites <id>.sql
     }
@@ -847,7 +788,7 @@ AccessEntityPtr DiskAccessStorage::readAccessEntityFromDisk(const UUID & id) con
 void DiskAccessStorage::writeAccessEntityToDisk(const UUID & id, const IAccessEntity & entity) const
 {
     LOG_TRACE(getLogger(), "Writing file for entity with id {} and name {}", id, entity.getName());
-    writeEntityFile(getEntityFilePath(directory_path, id), entity, shouldFsyncMetadata());
+    writeEntityFile(getEntityFilePath(directory_path, id), entity);
 }
 
 
@@ -855,9 +796,7 @@ void DiskAccessStorage::deleteAccessEntityOnDisk(const UUID & id) const
 {
     auto file_path = getEntityFilePath(directory_path, id);
     LOG_TRACE(getLogger(), "Deleting file {} for entity with id {}", file_path, id);
-    /// Synced by the destructor, see `writeEntityFile`.
-    auto directory_sync = openDirectoryForSync(directory_path, shouldFsyncMetadata());
-    if (!std::filesystem::remove(pathFromString(file_path)))
+    if (!std::filesystem::remove(file_path))
         throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "Couldn't delete {}", file_path);
 }
 

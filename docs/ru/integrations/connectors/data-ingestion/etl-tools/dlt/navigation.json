@@ -1,9 +1,0 @@
-{
-  "expanded": false,
-  "group": "dltHub",
-  "pages": [
-    "ru/integrations/connectors/data-ingestion/etl-tools/dlt/index",
-    "ru/integrations/connectors/data-ingestion/etl-tools/dlt/tutorial",
-    "ru/integrations/connectors/data-ingestion/etl-tools/dlt/dlt-oss"
-  ]
-}
