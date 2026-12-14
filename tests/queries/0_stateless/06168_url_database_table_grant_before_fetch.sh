@@ -53,7 +53,68 @@ SELECT countIf(query LIKE '%AS attacker %'), countIf(query LIKE '%AS reader %') 
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND user = '${PROVIDER}' AND query LIKE '%${CLICKHOUSE_DATABASE}.secrets%'"
 
+# The TO table of a materialized view is resolved by the identity of the INSERT check on it: the definer of
+# a SQL SECURITY DEFINER view, and nobody for NONE and for a view without SQL SECURITY.
+FILES="files_${CLICKHOUSE_DATABASE}"
+DEFINER="definer_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+NO_GRANT_DEFINER="no_grant_definer_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+INSERTER="inserter_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+FILE_INSERTER="file_inserter_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+mkdir -p "${CLICKHOUSE_USER_FILES_UNIQUE}"
+for M in definer none empty; do
+    printf 'seed\n' > "${CLICKHOUSE_USER_FILES_UNIQUE}/${M}.csv"
+    chmod 666 "${CLICKHOUSE_USER_FILES_UNIQUE}/${M}.csv"
+done
+target() { echo "${FILES}.\`${CLICKHOUSE_USER_FILES_UNIQUE}/$1.csv\`"; }
+
 ${CLICKHOUSE_CLIENT} -q "
-DROP DATABASE ${WEB};
-DROP USER ${PROVIDER}, ${ATTACKER}, ${READER}, ${COLUMN_READER}, ${DESCRIBER};
+DROP DATABASE IF EXISTS ${FILES};
+DROP USER IF EXISTS ${DEFINER}, ${NO_GRANT_DEFINER}, ${INSERTER}, ${FILE_INSERTER};
+CREATE DATABASE ${FILES} ENGINE = URL('file://');
+CREATE USER ${DEFINER}, ${NO_GRANT_DEFINER}, ${INSERTER}, ${FILE_INSERTER} IDENTIFIED WITH no_password;
+GRANT READ, WRITE ON FILE TO ${DEFINER}, ${FILE_INSERTER};
+GRANT READ, WRITE ON URL TO ${NO_GRANT_DEFINER};
+GRANT SELECT ON ${CLICKHOUSE_DATABASE}.* TO ${DEFINER}, ${NO_GRANT_DEFINER};
+GRANT SELECT, INSERT ON ${FILES}.* TO ${DEFINER};
 "
+for M in definer none empty no_grant; do
+    ${CLICKHOUSE_CLIENT} -q "CREATE TABLE src_${M} (x UInt8) ENGINE = MergeTree ORDER BY x"
+    ${CLICKHOUSE_CLIENT} -q "GRANT INSERT, SELECT ON ${CLICKHOUSE_DATABASE}.src_${M} TO ${INSERTER}, ${FILE_INSERTER}"
+done
+${CLICKHOUSE_CLIENT} -q "
+CREATE MATERIALIZED VIEW mv_definer TO $(target definer) DEFINER = ${DEFINER} SQL SECURITY DEFINER AS SELECT toString(x) AS c1 FROM src_definer;
+CREATE MATERIALIZED VIEW mv_none TO $(target none) SQL SECURITY NONE AS SELECT toString(x) AS c1 FROM src_none;
+CREATE MATERIALIZED VIEW mv_empty TO $(target empty) AS SELECT toString(x) AS c1 FROM src_empty;
+CREATE MATERIALIZED VIEW mv_no_grant TO ${WEB}.\`$(table_name mv_no_grant Values)\` DEFINER = ${NO_GRANT_DEFINER} SQL SECURITY DEFINER AS SELECT toString(x) AS c1 FROM src_no_grant;
+"
+
+echo '--- the user inserting into the source of a materialized view needs no grant on its TO table'
+${CLICKHOUSE_CLIENT} --user "${INSERTER}" -q "INSERT INTO src_definer VALUES (7)"
+${CLICKHOUSE_CLIENT} --user "${INSERTER}" -q "INSERT INTO src_none VALUES (7)"
+# Without SQL SECURITY the view writes with the context of the inserting user, so the write still needs the write source grant.
+${CLICKHOUSE_CLIENT} --user "${FILE_INSERTER}" -q "INSERT INTO src_empty VALUES (7)"
+for M in definer none empty; do
+    echo "${M}: $(tr '\n' ' ' < "${CLICKHOUSE_USER_FILES_UNIQUE}/${M}.csv")"
+done
+
+echo '--- a definer without a grant on the TO table is refused before any request'
+provider_requests() {
+    ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS query_log"
+    ${CLICKHOUSE_CLIENT} -q "
+    SELECT count() FROM system.query_log
+    WHERE event_date >= yesterday() AND current_database = currentDatabase() AND user = '${PROVIDER}' AND query LIKE '%AS mv_no_grant %'"
+}
+BEFORE=$(provider_requests)
+OUT=$(${CLICKHOUSE_CLIENT} --user "${INSERTER}" -q "INSERT INTO src_no_grant VALUES (7)" 2>&1)
+echo "denied as the definer: $(echo "${OUT}" | grep -q "${NO_GRANT_DEFINER}: Not enough privileges" && echo yes || echo no), requests: $(( $(provider_requests) - BEFORE ))"
+
+${CLICKHOUSE_CLIENT} -q "
+DROP TABLE mv_definer SYNC;
+DROP TABLE mv_none SYNC;
+DROP TABLE mv_empty SYNC;
+DROP TABLE mv_no_grant SYNC;
+DROP DATABASE ${FILES};
+DROP DATABASE ${WEB};
+DROP USER ${PROVIDER}, ${ATTACKER}, ${READER}, ${COLUMN_READER}, ${DESCRIBER}, ${DEFINER}, ${NO_GRANT_DEFINER}, ${INSERTER}, ${FILE_INSERTER};
+"
+rm -rf "${CLICKHOUSE_USER_FILES_UNIQUE}"
