@@ -1,4 +1,4 @@
-#include <Processors/Streaming/Aggregation/StatesTable.h>
+#include <Processors/Streaming/Aggregation/States/StatesTable.h>
 #include <Processors/Streaming/Aggregation/StreamingAggregationParams.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>

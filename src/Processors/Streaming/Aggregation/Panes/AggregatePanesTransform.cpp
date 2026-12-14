@@ -1,5 +1,5 @@
-#include <Processors/Streaming/Aggregation/AggregatePanesTransform.h>
-#include <Processors/Streaming/Aggregation/AssignPanesTransform.h>
+#include <Processors/Streaming/Aggregation/Panes/AggregatePanesTransform.h>
+#include <Processors/Streaming/Aggregation/Panes/AssignPanesTransform.h>
 #include <Processors/Streaming/Markers.h>
 
 #include <Core/Streaming/StreamColumns.h>

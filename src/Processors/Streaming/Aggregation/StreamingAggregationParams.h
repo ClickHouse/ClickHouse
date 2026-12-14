@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Processors/Streaming/Aggregation/StatesLayout.h>
+#include <Processors/Streaming/Aggregation/States/StatesLayout.h>
 
 #include <Interpreters/AggregateDescription.h>
 

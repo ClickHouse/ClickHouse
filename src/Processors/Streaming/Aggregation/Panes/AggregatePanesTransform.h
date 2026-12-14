@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Processors/IProcessor.h>
-#include <Processors/Streaming/Aggregation/StatesTable.h>
+#include <Processors/Streaming/Aggregation/States/StatesTable.h>
 #include <Processors/Streaming/Aggregation/StreamingAggregationParams.h>
 
 #include <Core/Streaming/PaneGrid.h>
