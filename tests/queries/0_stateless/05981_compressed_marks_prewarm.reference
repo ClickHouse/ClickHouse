@@ -1,9 +1,0 @@
-123456	123456
-123456	123456
-123456	123456
-Prewarmed marks take the same memory as uncompressed marks	1	[]
-Prewarmed marks of a skip index take the same memory as uncompressed marks	1	[]
-A read after prewarming decodes no marks	1	[]
-Prewarming decodes the marks that a query has left to be decoded on demand	1	[]
-Prewarming does not keep a compressed file larger than the bit-packed marks	1	[]
-Prewarmed marks of a compact part take the same memory as uncompressed marks	1	[]

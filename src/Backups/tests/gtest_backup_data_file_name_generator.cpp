@@ -4,7 +4,6 @@
 #include <Backups/BackupSettings.h>
 #include <Backups/getBackupDataFileName.h>
 
-#include <Poco/AutoPtr.h>
 #include <Poco/Util/MapConfiguration.h>
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
@@ -70,7 +69,7 @@ TEST(BackupDataFileNameGeneratorTest, ChecksumGeneratorWithMaxPrefixLength32)
     auto suffix = hex.substr(prefix_length);
     EXPECT_TRUE(suffix.empty());
 
-    EXPECT_TRUE(!path.contains('/')) << "Should not contain slash";
+    EXPECT_TRUE(path.find('/') == std::string::npos) << "Should not contain slash";
 }
 
 TEST(BackupDataFileNameGeneratorTest, ThrowsWhenChecksumPrefixOutOfBound)
@@ -81,7 +80,7 @@ TEST(BackupDataFileNameGeneratorTest, ThrowsWhenChecksumPrefixOutOfBound)
     auto prefix_length = 33;
     std::string path = getBackupDataFileName(info, BackupDataFileNameGeneratorType::Checksum, prefix_length);
 
-    EXPECT_TRUE(!path.contains('/')) << "Should not contain slash";
+    EXPECT_TRUE(path.find('/') == std::string::npos) << "Should not contain slash";
 }
 
 TEST(BackupDataFileNameGeneratorTest, ThrowsOnZeroChecksum)
@@ -93,14 +92,6 @@ TEST(BackupDataFileNameGeneratorTest, ThrowsOnZeroChecksum)
     auto info = makeFileInfo("test.bin", checksum);
 
     auto prefix_length = 2;
-    try
-    {
-        getBackupDataFileName(info, BackupDataFileNameGeneratorType::Checksum, prefix_length);
-        FAIL() << "Expected DB::Exception with LOGICAL_ERROR for zero checksum";
-    }
-    catch (Exception & e)
-    {
-        e.markAsLogged();
-    }
+    EXPECT_THROW(getBackupDataFileName(info, BackupDataFileNameGeneratorType::Checksum, prefix_length), Exception);
 #endif
 }
