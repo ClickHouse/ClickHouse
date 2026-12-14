@@ -242,12 +242,12 @@ public:
     }
     BaseSettings & operator=(const BaseSettings &) = default;
     BaseSettings & operator=(BaseSettings &&) noexcept = default;
-    virtual ~BaseSettings() = default;
+    ~BaseSettings() = default;
 
     using Traits = TTraits;
 
-    /// Set a setting by name
-    virtual void set(std::string_view name, const Field & value);
+    /// Set a setting by name. A derived settings class can define its own `set`, which `applyChange` calls.
+    void set(std::string_view name, const Field & value);
 
     /// Forcibly store `name` as a custom (string-valued) field, even when it collides with a
     /// built-in setting. Used to transport query parameters (whose user-chosen names may match a
@@ -267,11 +267,13 @@ public:
     /// Get all changed settings as a SettingsChanges struct
     [[nodiscard]] SettingsChanges changes() const;
 
-    /// Apply a single setting change
-    void applyChange(const SettingChange & change);
+    /// Apply a single setting change with the `set` of the class of `self`
+    template <typename Self>
+    void applyChange(this Self & self, const SettingChange & change);
 
-    /// Apply multiple setting changes
-    void applyChanges(const SettingsChanges & changes);
+    /// Apply multiple setting changes with the `set` of the class of `self`
+    template <typename Self>
+    void applyChanges(this Self & self, const SettingsChanges & changes);
 
     /// Reject `SET name` with no value unless `name` is a Bool setting. Every path that applies or
     /// validates a `SettingChange` has to call this, not only `applyChange`: `Context` applies
@@ -577,17 +579,19 @@ void BaseSettings<TTraits>::checkShorthandChanges(const SettingsChanges & change
 }
 
 template <typename TTraits>
-void BaseSettings<TTraits>::applyChange(const SettingChange & change)
+template <typename Self>
+void BaseSettings<TTraits>::applyChange(this Self & self, const SettingChange & change)
 {
-    checkShorthandChange(change);
-    set(change.name, change.value);
+    self.checkShorthandChange(change);
+    self.set(change.name, change.value);
 }
 
 template <typename TTraits>
-void BaseSettings<TTraits>::applyChanges(const SettingsChanges & changes)
+template <typename Self>
+void BaseSettings<TTraits>::applyChanges(this Self & self, const SettingsChanges & changes)
 {
     for (const auto & change : changes)
-        applyChange(change);
+        self.applyChange(change);
 }
 
 template <typename TTraits>
