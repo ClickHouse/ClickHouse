@@ -241,6 +241,8 @@ void QueryNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, s
         buffer << ", is_shuffle: " << is_shuffle;
     if (is_limit_after_all)
         buffer << ", is_limit_after_all: " << is_limit_after_all;
+    if (is_removal_of_unused_columns_deferred)
+        buffer << ", is_removal_of_unused_columns_deferred: " << is_removal_of_unused_columns_deferred;
 
     std::string group_by_type;
     if (is_group_by_with_rollup)
@@ -514,6 +516,7 @@ QueryTreeNodePtr QueryNode::cloneImpl() const
     result_query_node->is_limit_by_all = is_limit_by_all;
     result_query_node->is_shuffle = is_shuffle;
     result_query_node->is_limit_after_all = is_limit_after_all;
+    result_query_node->is_removal_of_unused_columns_deferred = is_removal_of_unused_columns_deferred;
     result_query_node->cte_name = cte_name;
     result_query_node->projection_columns = projection_columns;
     result_query_node->settings_changes = settings_changes;
