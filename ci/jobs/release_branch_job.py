@@ -73,11 +73,9 @@ def main():
     step(
         name="Fetch Repository History (treeless)",
         command=[
-            # The default refspec of `origin` is every branch: restrict the full history to master.
+            # The default refspec of `origin` is every branch: restrict the history and the tags to master.
             "git fetch --quiet --filter=tree:0 --unshallow --no-recurse-submodules origin '+refs/heads/master:refs/remotes/origin/master'",
-            # `prepare` needs `origin/<release_branch>`, whichever it is.
-            "git fetch --quiet --no-recurse-submodules origin '+refs/heads/*:refs/remotes/origin/*'",
-            "git fetch --quiet --tags --no-recurse-submodules origin",
+            "git fetch --quiet --tags --no-recurse-submodules origin '+refs/heads/master:refs/remotes/origin/master'",
         ],
         workdir=REPO_PATH,
     )
