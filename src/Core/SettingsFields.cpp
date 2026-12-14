@@ -9,7 +9,6 @@
 #include <DataTypes/DataTypeString.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
-#include <IO/parseURI.h>
 #include <IO/WriteHelpers.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Common/DateLUTImpl.h>
@@ -53,7 +52,7 @@ namespace
         auto column = type_map.createColumn();
 
         ReadBufferFromString buf(str);
-        serialization->deserializeTextEscaped(*column, buf, getDefaultFormatSettings());
+        serialization->deserializeTextEscaped(*column, buf, {});
         return (*column)[0].safeGet<Map>();
     }
 
@@ -470,7 +469,14 @@ void SettingFieldURI::readBinary(ReadBuffer & in)
 
 Poco::URI SettingFieldURI::parseURI(const String & str)
 {
-    return DB::parseURI(str);
+    try
+    {
+        return Poco::URI{str};
+    }
+    catch (const Poco::SyntaxException & e)
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse URI: {}", e.displayText());
+    }
 }
 
 

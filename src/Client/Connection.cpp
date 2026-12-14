@@ -28,7 +28,7 @@
 #include <Common/Exception.h>
 #include <Common/NetException.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/ServerOwnedMemory.h>
+#include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/DNSResolver.h>
 #include <Common/makeSocketAddress.h>
 #include <Common/StringUtils.h>
@@ -37,7 +37,6 @@
 #include <Common/randomSeed.h>
 #include <Core/Block.h>
 #include <Core/ProtocolDefines.h>
-#include <Core/QueryProcessingStage.h>
 #include <Interpreters/ClientInfo.h>
 #include <Interpreters/OpenTelemetrySpanLog.h>
 #include <Interpreters/ClusterFunctionReadTask.h>
@@ -255,8 +254,6 @@ void Connection::connectToAnyAddress(const ConnectionTimeouts & timeouts)
 
         try
         {
-            /// Set only now, so a failure in the local setup above is not reported as this peer's.
-            current_resolved_address = *it;
             if (async_callback)
             {
                 address_connect_timeout_expired = false;
@@ -269,7 +266,7 @@ void Connection::connectToAnyAddress(const ConnectionTimeouts & timeouts)
                 }
 
                 if (auto err = socket->impl()->socketError())
-                    Poco::Net::SocketImpl::error(err, it->toString());
+                    socket->impl()->error(err); // Throws an exception /// NOLINT(readability-static-accessed-through-instance)
 
                 socket->setBlocking(true);
             }
@@ -278,6 +275,7 @@ void Connection::connectToAnyAddress(const ConnectionTimeouts & timeouts)
                 socket->connect(*it, connection_timeout);
             }
 
+            current_resolved_address = *it;
             have_more_addresses_to_connect = false;
             break;
         }
@@ -310,19 +308,6 @@ void Connection::connect(const ConnectionTimeouts & timeouts)
 {
     /// if connection was broken it is necessary to cancel it before reconnecting
     disconnect();
-    current_resolved_address.reset();
-    setDescription();
-
-    /// The socket error names the dialled address in its canonical form (IPv6 literals are bracketed).
-    /// Suppress the duplicate only when the configured host is that very address, not a name resolving to it.
-    const auto endpoint_already_named = [this](const String & message)
-    {
-        if (!current_resolved_address || port != current_resolved_address->port())
-            return false;
-        const auto address = current_resolved_address->host().toString();
-        return (host == address || host == "[" + address + "]")
-            && message.contains(current_resolved_address->toString());
-    };
 
     ProfileEvents::increment(ProfileEvents::DistributedConnectionConnectCount);
 
@@ -377,7 +362,7 @@ void Connection::connect(const ConnectionTimeouts & timeouts)
         {
             /// The buffers live as long as the connection, which outlives the query that connects it. Only here: the
             /// I/O around can suspend the coroutine that connects, and a blocker left active would block its thread.
-            ServerOwnedMemoryScope connection_buffers_not_charged_to_the_query;
+            MemoryTrackerBlockerInThread connection_buffers_not_charged_to_the_query;
             in = std::make_shared<ReadBufferFromPocoSocketChunked>(*socket);
             in->setAsyncCallback(async_callback);
 
@@ -385,7 +370,6 @@ void Connection::connect(const ConnectionTimeouts & timeouts)
             out->setAsyncCallback(async_callback);
         }
         connected = true;
-        ++number_of_established_connections;
         setDescription();
 
         sendHello();
@@ -459,9 +443,8 @@ void Connection::connect(const ConnectionTimeouts & timeouts)
 
         remove_stale_entries_from_dns_cache();
 
-        /// Add server address to exception unless the error already names it. Exception will preserve stack trace.
-        if (!endpoint_already_named(e.displayText()))
-            e.addMessage("({})", getDescription(/*with_extra*/ true));
+        /// Add server address to exception. Exception will preserve stack trace.
+        e.addMessage("({})", getDescription(/*with_extra*/ true));
         throw;
     }
     catch (Poco::Net::NetException & e)
@@ -470,10 +453,7 @@ void Connection::connect(const ConnectionTimeouts & timeouts)
 
         remove_stale_entries_from_dns_cache();
 
-        /// Add server address to exception unless the error already names it. Exception will remember new stack trace.
-        /// It's a pity that more precise exception type is lost.
-        if (endpoint_already_named(e.displayText()))
-            throw NetException(ErrorCodes::NETWORK_ERROR, "{}", e.displayText());
+        /// Add server address to exception. Also Exception will remember new stack trace. It's a pity that more precise exception type is lost.
         throw NetException(ErrorCodes::NETWORK_ERROR, "{} ({})", e.displayText(), getDescription(/*with_extra*/ true));
     }
     catch (Poco::TimeoutException & e)
@@ -482,11 +462,9 @@ void Connection::connect(const ConnectionTimeouts & timeouts)
 
         remove_stale_entries_from_dns_cache();
 
-        /// This exception can only be thrown from socket->connect(), so add the connection timeout.
+        /// Add server address to exception. Also Exception will remember new stack trace. It's a pity that more precise exception type is lost.
+        /// This exception can only be thrown from socket->connect(), so add information about connection timeout.
         const auto & connection_timeout = static_cast<bool>(secure) ? timeouts.secure_connection_timeout : timeouts.connection_timeout;
-        if (endpoint_already_named(e.displayText()))
-            throw NetException(
-                ErrorCodes::SOCKET_TIMEOUT, "{} (connection timeout {} ms)", e.displayText(), connection_timeout.totalMilliseconds());
         throw NetException(
             ErrorCodes::SOCKET_TIMEOUT,
             "{} ({}, connection timeout {} ms)",
@@ -520,7 +498,7 @@ void Connection::reset() noexcept
     maybe_compressed_out.reset();
     {
         /// Allocated by `connect`, not charged to any query.
-        ServerOwnedMemoryScope connection_buffers_not_charged_to_the_query;
+        MemoryTrackerBlockerInThread connection_buffers_not_charged_to_the_query;
         out.reset();
     }
     socket.reset();
@@ -534,7 +512,7 @@ void Connection::disconnect()
 {
     {
         /// Allocated by `connect`, not charged to any query.
-        ServerOwnedMemoryScope connection_buffers_not_charged_to_the_query;
+        MemoryTrackerBlockerInThread connection_buffers_not_charged_to_the_query;
         in.reset();
     }
     last_input_packet_type.reset();
@@ -1025,13 +1003,34 @@ TablesStatusResponse Connection::getTablesStatus(const ConnectionTimeouts & time
 }
 
 
-void Connection::reconnectIfNeeded(const ConnectionTimeouts & timeouts)
+void Connection::sendQuery(
+    const ConnectionTimeouts & timeouts,
+    const String & query,
+    const NameToNameMap & query_parameters,
+    const String & query_id_,
+    UInt64 stage,
+    const Settings * settings,
+    const ClientInfo * client_info,
+    bool with_pending_data,
+    const std::vector<String> & external_roles,
+    std::function<void(const Progress &)>)
 {
-    reconnectIfNeededImpl(timeouts, /*reconnect_allowed=*/ true);
-}
+    OpenTelemetry::SpanHolder span("Connection::sendQuery()", OpenTelemetry::SpanKind::CLIENT);
+    span.addAttribute("clickhouse.query_id", query_id_);
+    span.addAttribute("clickhouse.query", query);
+    span.addAttribute("target", [this] () { return this->getHost() + ":" + std::to_string(this->getPort()); });
 
-void Connection::reconnectIfNeededImpl(const ConnectionTimeouts & timeouts, bool reconnect_allowed)
-{
+    ClientInfo new_client_info;
+    const auto &current_trace_context = OpenTelemetry::CurrentContext();
+    if (client_info && current_trace_context.isTraceEnabled())
+    {
+        // use current span as the parent of remote span
+        new_client_info = *client_info;
+        new_client_info.client_trace_context = current_trace_context;
+
+        client_info = &new_client_info;
+    }
+
 #if USE_JWT_CPP && USE_SSL
     if (jwt_provider && !jwt.empty())
     {
@@ -1049,56 +1048,8 @@ void Connection::reconnectIfNeededImpl(const ConnectionTimeouts & timeouts, bool
     }
 #endif
 
-    if (connected)
-        return;
-
-    /// The caller checked the query against the session of the connection that is gone now (it was
-    /// closed, or the renewed token above closed it), and a new connection is another session,
-    /// possibly on another server. It stays closed, for the owner to connect again and to see it.
-    if (!reconnect_allowed)
-        throw Exception(
-            ErrorCodes::NETWORK_ERROR,
-            "The connection to {} has to be established again before the query can be sent, "
-            "and the query was to be sent only on the connection that already existed",
-            getDescription());
-
-    connect(timeouts);
-}
-
-void Connection::sendQuery(
-    const ConnectionTimeouts & timeouts,
-    const String & query,
-    const NameToNameMap & query_parameters,
-    const String & query_id_,
-    UInt64 stage,
-    const Settings * settings,
-    const ClientInfo * client_info,
-    bool with_pending_data,
-    const std::vector<String> & external_roles,
-    std::function<void(const Progress &)>)
-{
-    OpenTelemetry::SpanHolder span("Connection::sendQuery()", OpenTelemetry::SpanKind::CLIENT);
-
-    /// Only an intermediate result can have rows that carry no columns: at `Complete` a result always has
-    /// columns. A block of this kind in answer to any other query is malformed data.
-    rows_without_columns_expected = stage != QueryProcessingStage::Complete;
-
-    span.addAttribute("clickhouse.query_id", query_id_);
-    span.addAttribute("clickhouse.query", query);
-    span.addAttribute("target", [this] () { return this->getHost() + ":" + std::to_string(this->getPort()); });
-
-    ClientInfo new_client_info;
-    const auto &current_trace_context = OpenTelemetry::CurrentContext();
-    if (client_info && current_trace_context.isTraceEnabled())
-    {
-        // use current span as the parent of remote span
-        new_client_info = *client_info;
-        new_client_info.client_trace_context = current_trace_context;
-
-        client_info = &new_client_info;
-    }
-
-    reconnectIfNeededImpl(timeouts, reconnect_in_send_query_allowed);
+    if (!connected)
+        connect(timeouts);
 
     /// Query is not executed within sendQuery() function.
     ///
@@ -1156,11 +1107,6 @@ void Connection::sendQuery(
             modified_settings.emplace(*settings);
             for (const SettingChange & change : settings_from_server)
             {
-                /// The caller relies on this value being in force for the query, and the session
-                /// may hold another one by now - see `setSettingsAlwaysSent`.
-                if (settings_always_sent.contains(change.name))
-                    continue;
-
                 Field value;
                 if (settings->tryGet(change.name, value) && value == change.value)
                 {
@@ -1812,7 +1758,6 @@ void Connection::initBlockInput()
         /// The server may send marshalled result blocks; their consumers convert them back.
         block_in = std::make_unique<NativeReader>(
             *maybe_compressed_in, server_revision, optionalFormatSettings(), ISerialization::KindSet::all());
-        block_in->setAllowRowsWithoutColumns(rows_without_columns_expected);
     }
 }
 

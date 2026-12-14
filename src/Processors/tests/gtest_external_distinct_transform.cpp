@@ -145,8 +145,7 @@ struct ConnectedDistinct
 
     RunProcessors attachRun()
     {
-        IProcessor::PipelineUpdate update;
-        transform.updatePipeline(update);
+        auto update = transform.updatePipeline();
         RunProcessors run;
         for (const auto & processor : update.to_add)
         {
@@ -163,8 +162,7 @@ struct ConnectedDistinct
 void readFirstSpillRun(ExternalDistinctTransform & transform, Blocks & blocks)
 {
     ASSERT_EQ(transform.prepare(), IProcessor::Status::UpdatePipeline);
-    IProcessor::PipelineUpdate update;
-    transform.updatePipeline(update);
+    auto update = transform.updatePipeline();
     auto sink_it = std::ranges::find_if(update.to_add, [](const auto & processor)
     {
         return typeid_cast<BufferingToFileSink *>(processor.get());
@@ -1006,15 +1004,13 @@ TEST_F(ExternalDistinctTransformTest, SuppressionSortingKeepsSortEquivalentKeys)
     {
         const auto header = std::make_shared<const Block>(Block{
             ColumnWithTypeAndName(std::make_shared<DataTypeFloat64>(), "k")});
-        /// Hashing retains distinct NaN bit patterns. Sorting suppression keys must keep every
-        /// representation even when different NaNs compare equal in the sort order.
-        /// `-0.` is the same key as `0.` (see `replaceNegativeZeros`), so it is dropped as a duplicate.
-        const std::vector<UInt64> input_bits{0, 0x8000000000000000ULL, 0x7ff8000000000000ULL, 0x7ff8000000000001ULL};
-        std::vector<UInt64> expected{0, 0x7ff8000000000000ULL, 0x7ff8000000000001ULL};
+        /// Hashing retains distinct floating-point bit patterns. Sorting suppression keys must keep
+        /// every representation even when zeros or different NaNs compare equal in the sort order.
+        std::vector<UInt64> expected{0, 0x8000000000000000ULL, 0x7ff8000000000000ULL, 0x7ff8000000000001ULL};
         auto keys = ColumnFloat64::create();
-        for (const auto bits : input_bits)
+        for (const auto bits : expected)
             keys->insertValue(std::bit_cast<Float64>(bits));
-        Chunk input(Columns{std::move(keys)}, input_bits.size());
+        Chunk input(Columns{std::move(keys)}, expected.size());
         constexpr size_t threshold = 64 << 20;
         ExternalDistinctTransform transform(header, SizeLimits{}, /*limit_hint_=*/ 0, Names{}, threshold,
             tmp_data, /*min_free_disk_space_=*/ 0, /*max_block_size_rows_=*/ 1,

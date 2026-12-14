@@ -1294,7 +1294,7 @@ public:
             {
                 const auto & array = assert_cast<const ColumnArray &>(column);
                 const auto & nested_type = *assert_cast<const DataTypeArray &>(type).getNestedType();
-                const size_t begin = array.getOffsets()[static_cast<ssize_t>(row) - 1];
+                const size_t begin = array.getOffsets()[row - 1];
                 ArrayLayout::serialize(
                     array.getOffsets()[row] - begin,
                     [&](size_t i, String & values) { encodeNested(array.getData(), nested_type, begin + i, 1, values); },
@@ -1327,7 +1327,7 @@ public:
                 const auto & nested = assert_cast<const ColumnMap &>(column).getNestedColumn();
                 const auto & map_keys = assert_cast<const ColumnTuple &>(nested.getData()).getColumn(0);
                 const auto & map_values = assert_cast<const ColumnTuple &>(nested.getData()).getColumn(1);
-                const size_t begin = nested.getOffsets()[static_cast<ssize_t>(row) - 1];
+                const size_t begin = nested.getOffsets()[row - 1];
 
                 VectorWithMemoryTracking<std::string_view> row_keys(nested.getOffsets()[row] - begin);
                 for (size_t i = 0; i < row_keys.size(); ++i)
@@ -1453,7 +1453,7 @@ private:
             ReadBufferFromMemory buf(dynamic.getSharedVariant().getDataAt(variant.offsetAt(row)));
             const DataTypePtr value_type = decodeDataType(buf);
             auto value_column = value_type->createColumn();
-            value_type->getDefaultSerialization()->deserializeBinary(*value_column, buf, getDefaultFormatSettings());
+            value_type->getDefaultSerialization()->deserializeBinary(*value_column, buf, FormatSettings{});
             encode(*value_column, *value_type, 0, out);
             return;
         }

@@ -10,7 +10,7 @@ if (USE_BINARY_HASH)
     add_subdirectory (hash-binary)
 endif ()
 
-if (ADD_COMPACT_SYMBOLS_SECTION)
+if (SYMBOL_SECTIONS STREQUAL "compact")
     add_subdirectory (compact-symbols)
 endif ()
 

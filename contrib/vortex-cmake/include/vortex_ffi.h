@@ -70,7 +70,7 @@ struct ArrowArray
 
 
 /// The queue a task waits in.
-enum class FFI_VortexTaskQueue
+enum class FFI_VortexTaskQueue : int32_t
 {
     /// Decoding, filtering and exporting to Arrow: work that needs a core.
     CPU = 0,
@@ -288,54 +288,53 @@ void vortex_ffi_scan_cancel(const FFI_VortexScan *scan);
 void vortex_ffi_scan_free(FFI_VortexScan *scan);
 
 /// Creates an expression referencing the top-level column `name`.
-FFI_VortexExpression *vortex_ffi_expr_column(const char *name, char **error);
+FFI_VortexExpression *vortex_ffi_expr_column(const char *name);
 
 /// Creates a signed integer literal of the given type. Returns null if the value does not fit.
-FFI_VortexExpression *vortex_ffi_expr_literal_int(FFI_VortexPrimitiveType ptype, int64_t value, char **error);
+FFI_VortexExpression *vortex_ffi_expr_literal_int(FFI_VortexPrimitiveType ptype, int64_t value);
 
 /// Creates an unsigned integer literal of the given type. Returns null if the value does not fit.
-FFI_VortexExpression *vortex_ffi_expr_literal_uint(FFI_VortexPrimitiveType ptype, uint64_t value, char **error);
+FFI_VortexExpression *vortex_ffi_expr_literal_uint(FFI_VortexPrimitiveType ptype, uint64_t value);
 
 /// Creates a floating-point literal of the given type. An `F32` value has to be exactly
 /// representable as `f32`; a rounded bound would change which rows the comparison matches.
-FFI_VortexExpression *vortex_ffi_expr_literal_float(FFI_VortexPrimitiveType ptype, double value, char **error);
+FFI_VortexExpression *vortex_ffi_expr_literal_float(FFI_VortexPrimitiveType ptype, double value);
 
 /// Creates a boolean literal.
-FFI_VortexExpression *vortex_ffi_expr_literal_bool(bool value, char **error);
+FFI_VortexExpression *vortex_ffi_expr_literal_bool(bool value);
 
 /// Creates a string literal. `is_utf8` selects a `Utf8` literal, whose bytes have to be valid
 /// UTF-8, or a `Binary` one. A null `data` is only accepted for length 0.
-FFI_VortexExpression *vortex_ffi_expr_literal_string(const uint8_t *data, uint64_t length, bool is_utf8, char **error);
+FFI_VortexExpression *vortex_ffi_expr_literal_string(const uint8_t *data, uint64_t length, bool is_utf8);
 
 /// Creates a `vortex.date` literal: days or milliseconds since the Unix epoch. The only units a
 /// date supports are `Days`, whose value has to fit `i32`, and `Milliseconds`. Returns null
 /// otherwise.
-FFI_VortexExpression *vortex_ffi_expr_literal_date(FFI_VortexTimeUnit unit, int64_t value, char **error);
+FFI_VortexExpression *vortex_ffi_expr_literal_date(FFI_VortexTimeUnit unit, int64_t value);
 
 /// Creates a `vortex.timestamp` literal: ticks of `unit` since the Unix epoch, with `timezone`
 /// naming the zone or null for a zone-less timestamp. `Days` is not a timestamp unit. The unit and
 /// the zone have to be exactly the file column's: Vortex only compares timestamps whose metadata
 /// is identical.
-FFI_VortexExpression *vortex_ffi_expr_literal_timestamp(FFI_VortexTimeUnit unit, const char *timezone, int64_t value, char **error);
+FFI_VortexExpression *vortex_ffi_expr_literal_timestamp(FFI_VortexTimeUnit unit, const char *timezone, int64_t value);
 
 /// Creates a comparison `lhs op rhs`. A comparison with a null value yields null, which the scan
 /// treats as a row that does not match.
 FFI_VortexExpression *vortex_ffi_expr_compare(FFI_VortexComparisonOperator comparison,
                                               const FFI_VortexExpression *lhs,
-                                              const FFI_VortexExpression *rhs,
-                                              char **error);
+                                              const FFI_VortexExpression *rhs);
 
 /// Creates a Kleene, three-valued AND of two boolean expressions.
-FFI_VortexExpression *vortex_ffi_expr_and(const FFI_VortexExpression *lhs, const FFI_VortexExpression *rhs, char **error);
+FFI_VortexExpression *vortex_ffi_expr_and(const FFI_VortexExpression *lhs, const FFI_VortexExpression *rhs);
 
 /// Creates a Kleene, three-valued OR of two boolean expressions.
-FFI_VortexExpression *vortex_ffi_expr_or(const FFI_VortexExpression *lhs, const FFI_VortexExpression *rhs, char **error);
+FFI_VortexExpression *vortex_ffi_expr_or(const FFI_VortexExpression *lhs, const FFI_VortexExpression *rhs);
 
 /// Creates a logical NOT of a boolean expression. NOT of a null is null.
-FFI_VortexExpression *vortex_ffi_expr_not(const FFI_VortexExpression *child, char **error);
+FFI_VortexExpression *vortex_ffi_expr_not(const FFI_VortexExpression *child);
 
 /// Creates an expression that is true for the rows where the child expression is null.
-FFI_VortexExpression *vortex_ffi_expr_is_null(const FFI_VortexExpression *child, char **error);
+FFI_VortexExpression *vortex_ffi_expr_is_null(const FFI_VortexExpression *child);
 
 /// Renders the expression the way the library prints it, for logs and error messages. The string
 /// has to be freed with `vortex_ffi_free_string`.
@@ -362,7 +361,5 @@ void vortex_ffi_writer_free(FFI_VortexWriter *writer);
 
 /// Frees a string returned by this library, such as an error message.
 void vortex_ffi_free_string(char *string);
-
-const char *vortex_ffi_version();
 
 }  // extern "C"

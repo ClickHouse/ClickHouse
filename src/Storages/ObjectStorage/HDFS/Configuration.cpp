@@ -6,7 +6,6 @@
 #include <Core/Settings.h>
 #include <Parsers/IAST.h>
 #include <Formats/FormatFactory.h>
-#include <IO/parseURI.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/HDFS/HDFSObjectStorage.h>
 
 #include <Interpreters/Context.h>
@@ -44,7 +43,7 @@ namespace ErrorCodes
 
 void StorageHDFSConfiguration::check(ContextPtr context)
 {
-    context->getRemoteHostFilter().checkURL(parseURI(url));
+    context->getRemoteHostFilter().checkURL(Poco::URI(url));
     checkHDFSURL(fs::path(url) / path.path.substr(1));
     StorageObjectStorageConfiguration::check(context);
 }

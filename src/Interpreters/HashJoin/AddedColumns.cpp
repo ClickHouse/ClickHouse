@@ -1,6 +1,5 @@
 #include <Interpreters/HashJoin/AddedColumns.h>
 #include <DataTypes/NullableUtils.h>
-#include <Columns/replaceNegativeZeros.h>
 
 namespace DB
 {
@@ -15,11 +14,9 @@ JoinOnKeyColumns::JoinOnKeyColumns(
           : JoinCommon::materializeColumns(block.getSourceBlock(), key_names))
     , key_columns(JoinCommon::getRawPointers(materialized_keys_holder))
     , null_map(nullptr)
+    , null_map_holder(extractNestedColumnsAndNullMap(key_columns, null_map))
     , join_mask_column(JoinCommon::getColumnAsMask(block.getSourceBlock(), cond_column_name))
 {
-    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
-    replaceNegativeZeros(key_columns, materialized_keys_holder);
-    null_map_holder = extractNestedColumnsAndNullMap(key_columns, null_map);
 }
 
 namespace
@@ -57,19 +54,19 @@ const UInt8 * buildRowSkipDataImpl(
 
 }
 
-const UInt8 * buildRowSkipData(ConstNullMapPtr null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer)
+const UInt8 * buildRowSkipData(
+    ConstNullMapPtr null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer, size_t range_begin, size_t range_size)
 {
-    const size_t rows = mask.getSize();
     return buildRowSkipDataImpl(null_map, mask, buffer, [&](auto && set_at)
     {
-        for (size_t i = 0; i < rows; ++i)
+        for (size_t i = range_begin; i < range_begin + range_size; ++i)
             set_at(i);
     });
 }
 
-const UInt8 * JoinOnKeyColumns::buildRowSkipData(IColumn::Filter & buffer) const
+const UInt8 * JoinOnKeyColumns::buildRowSkipData(IColumn::Filter & buffer, size_t range_begin, size_t range_size) const
 {
-    return DB::buildRowSkipData(null_map, join_mask_column, buffer);
+    return DB::buildRowSkipData(null_map, join_mask_column, buffer, range_begin, range_size);
 }
 
 void LazyOutput::addRef(UInt64 ref_word)

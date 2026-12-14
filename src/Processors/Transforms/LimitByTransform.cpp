@@ -3,7 +3,6 @@
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>
-#include <Columns/replaceNegativeZeros.h>
 #include <Core/Block.h>
 #include <Core/SortCursor.h>
 #include <DataTypes/IDataType.h>
@@ -289,9 +288,6 @@ void LimitByTransform::transform(Chunk & chunk)
             grouping_key_columns.push_back(normalized_grouping_key_columns.back().get());
         }
 
-        /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
-        replaceNegativeZeros(grouping_key_columns, normalized_grouping_key_columns);
-
         /// `consumeImpl` maps rows to groups and splits the chunk into runs.
         switch (data.type)
         {
@@ -333,18 +329,12 @@ LimitBySortedStreamTransform::LimitBySortedStreamTransform(
     UInt64 group_length_,
     UInt64 group_offset_,
     const SortDescription & sorted_columns_descr,
-    bool always_read_till_end_,
-    UInt64 outer_limit_,
-    UInt64 final_limit_by_offset_)
+    bool always_read_till_end_)
     : ISimpleTransform(header, header, true)
     , group_offset(group_offset_)
     , group_limit_end(computeGroupLimitEnd(group_length_, group_offset_))
     , always_read_till_end(always_read_till_end_)
-    , outer_limit(outer_limit_)
-    , final_limit_by_offset(final_limit_by_offset_)
 {
-    chassert(!outer_limit || !always_read_till_end);
-
     Names key_names;
     key_names.reserve(sorted_columns_descr.size());
     for (const auto & column_description : sorted_columns_descr)
@@ -391,18 +381,6 @@ void LimitBySortedStreamTransform::processRun(UInt64 run_start_row, UInt64 run_r
     current_group_rows_seen = group_rows_seen_before_run + run_row_count;
 }
 
-UInt64 LimitBySortedStreamTransform::rowsReturnedByFinalLimitBy(UInt64 group_rows) const
-{
-    const UInt64 rows = std::min(group_rows, group_limit_end);
-    return rows > final_limit_by_offset ? rows - final_limit_by_offset : 0;
-}
-
-void LimitBySortedStreamTransform::finishGroup()
-{
-    finished_groups_rows_returned += rowsReturnedByFinalLimitBy(current_group_rows_seen);
-    current_group_rows_seen = 0;
-}
-
 void LimitBySortedStreamTransform::transform(Chunk & chunk)
 {
     /// See `LimitByTransform::transform`: a previous call may have thrown after populating
@@ -433,7 +411,7 @@ void LimitBySortedStreamTransform::transform(Chunk & chunk)
     const bool have_previous_chunk_key
         = !previous_chunk_last_grouping_key_columns.empty() && !previous_chunk_last_grouping_key_columns.front()->empty();
     if (have_previous_chunk_key && !firstRowContinuesPreviousChunkGroup(normalized_grouping_key_columns))
-        finishGroup();
+        current_group_rows_seen = 0;
 
     /// Segment the sorted chunk into maximal runs of rows that share one grouping key. Each run is
     /// one group.
@@ -460,7 +438,7 @@ void LimitBySortedStreamTransform::transform(Chunk & chunk)
 
         /// A group boundary inside the chunk resets the per-group counter before the next run.
         if (run_end != row_count)
-            finishGroup();
+            current_group_rows_seen = 0;
         current_run_start_row = run_end;
         ++run_count;
     }
@@ -483,10 +461,6 @@ void LimitBySortedStreamTransform::transform(Chunk & chunk)
         stopReading();
         return;
     }
-
-    /// The final `LIMIT BY` returns at least this many rows before this stream's next row, so the outer `LIMIT` never needs it.
-    if (outer_limit && finished_groups_rows_returned + rowsReturnedByFinalLimitBy(current_group_rows_seen) >= outer_limit)
-        stopReading();
 
     /// No row from this chunk survived.
     if (output_slices.empty())

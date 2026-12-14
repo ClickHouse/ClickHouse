@@ -27,13 +27,6 @@
 void memoryGuardInstall(void *addr, size_t len);
 /// Uses MADV_GUARD_REMOVE if available, or mprotect() if not
 void memoryGuardRemove(void *addr, size_t len);
-/// Whether the guard pages are installed with `MADV_GUARD_INSTALL`.
-/// Such a guard page does not split the mapping: it does not count against `vm.max_map_count`,
-/// and installing it does not take the lock of the address space for writing.
-///
-/// The first calls ask the kernel, and throw if there is no memory to do that.
-/// Once a guard page is installed, the answer is known, so the removal of the guard page does not ask.
-bool memoryGuardIsLightweight();
 
 namespace Memory
 {

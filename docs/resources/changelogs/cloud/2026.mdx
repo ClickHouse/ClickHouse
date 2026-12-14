@@ -10,64 +10,6 @@ rss: true
 
 In addition to this ClickHouse Cloud changelog, please see the [Cloud Compatibility](/products/cloud/guides/cloud-compatibility) page.
 
-<Update label="2026-11-30">
-
-This week brings a faster path from ClickHouse to Power BI and a broad refresh of ClickHouse Agents. The new Power BI connector, built on Arrow Flight SQL, is now in public preview and keeps data columnar from ClickHouse all the way into Power BI. ClickHouse Agents gets a ClickHouse-native interface, easier switching between Cloud products and organizations, inline answers to agent questions, better visibility into parallel agent work, and a smoother everyday chat experience.
-
-## Integrations {#2026-11-30-integrations}
-
-### Power BI connector on Arrow Flight SQL (public preview) {#power-bi-connector-on-arrow-flight-sql}
-
-A new Power BI connector built on ADBC / Arrow Flight SQL is now in public preview. It replaces the row-based ODBC path, so large imports and refreshes stay columnar end to end. It also removes the need for a gateway and gives you more control over the SQL it generates. Arrow Flight SQL with TLS must be enabled for your ClickHouse Cloud service before you can connect. See the [launch blog](https://clickhouse.com/blog/power-bi-arrow-flight-connector-public-preview) to get started.
-
-## Console / UI {#2026-11-30-console-ui}
-
-### Easier switching between Cloud products and organizations in ClickHouse Agents {#easier-switching-between-cloud-products-and-organizations-in-clickhouse-agents}
-
-A new app switcher connects ClickHouse Agents with the rest of ClickHouse Cloud and keeps your current organization when you move between Agents and Databases. Changing organizations is now smoother and more reliable. Active agent runs stay pinned to the organization where they started, and database activity has clearer labels.
-
-## New features {#2026-11-30-new-features}
-
-### Answer agent questions directly in the conversation {#answer-agent-questions-directly-in-the-conversation}
-
-When an agent needs clarification, its questions now appear inline in the chat. You can reply using choice cards or free text. Stopping, resuming, steering, and queuing messages are also more reliable during long-running agent work.
-
-### Follow parallel agent work from one place {#follow-parallel-agent-work-from-one-place}
-
-Subagent runs now show clearer live activity, stream their work separately, and make their conversations easier to open. A new Session rail gathers subagents and other background work from the current chat into a single view.
-
-## Improvements {#2026-11-30-improvements}
-
-### A smoother everyday chat experience in ClickHouse Agents {#smoother-everyday-chat-experience-in-clickhouse-agents}
-
-Saved drafts restore more reliably, and Read Aloud starts streaming sooner. Right-to-left layouts now work across more of the interface, and conversations load and render more efficiently.
-
-</Update>
-
-<Update label="2026-11-23">
-
-This week's releases strengthen safeguards for production databases, improve security-incident communication, and add a new option for billing Claude usage.
-
-## New features {#2026-11-23-new-features}
-
-### Deletion protection for Managed Postgres {#deletion-protection-for-managed-postgres}
-
-You can now enable deletion protection for a [ClickHouse Managed Postgres](/cloud/managed-postgres) service from its **Settings** page or through the OpenAPI. While protection is enabled, deletion requests from the console or API are rejected with `409` until protection is turned off, helping prevent accidental deletion of production databases. Deletion protection is not yet available for read replicas.
-
-## Integrations {#2026-11-23-integrations}
-
-### Linked billing with Anthropic's Claude Platform {#linked-billing-with-anthropics-claude-platform}
-
-ClickHouse Cloud organizations can now link their Claude Platform organization under **Organization settings → Claude organization**. Once linked, Anthropic bills Claude usage across supported ClickHouse Cloud products, including [ClickHouse Agents](/agents/index), directly to that organization, drawing down the existing Anthropic commitment. You approve the link in Claude without sharing an API key, set a monthly spend limit that you can change in the Claude Console, and can unlink from either side. Linked organizations can use the Claude models in ClickHouse's catalog, including Opus 5.5 and Haiku 5.5. This opt-in feature is available to all eligible organizations; see [linked billing with Claude Platform](/products/cloud/features/ai-ml/linked-billing-claude-platform) for details.
-
-## Security {#2026-11-23-security}
-
-### Designate security contacts for your organization {#designate-security-contacts-for-your-organization}
-
-Organization administrators can now designate up to three security contacts. If a security incident occurs, ClickHouse will know exactly who to reach at your organization. This feature is generally available.
-
-</Update>
-
 <Update label="2026-11-16">
 
 This week's updates add safeguards for Cloud services and support sessions, and preview more secure credential management. ClickHouse Observability and ClickHouse Managed Postgres are also now available.

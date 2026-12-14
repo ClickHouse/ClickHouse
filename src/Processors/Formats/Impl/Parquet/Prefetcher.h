@@ -27,16 +27,7 @@ private:
     struct Task;
 
 public:
-    /// If `is_cancelled` is given and gets set while the whole file is being read into memory (when the input is not
-    /// seekable), reading stops early: the caller has to check `is_cancelled` before using the data.
-    void init(
-        ReadBuffer * reader_,
-        const ReadOptions & options,
-        FormatParserSharedResourcesPtr parser_shared_resources_,
-        const std::atomic<int> * is_cancelled = nullptr);
-
-    /// Whether `init` can read only the needed ranges of the file. Otherwise it reads the whole file into memory.
-    static bool supportsRandomAccess(ReadBuffer & reader_, const ReadOptions & options);
+    void init(ReadBuffer * reader_, const ReadOptions & options, FormatParserSharedResourcesPtr parser_shared_resources_);
 
     /// Waits for in-progress reads to complete, cancels queued reads that haven't started yet.
     ~Prefetcher();
@@ -87,9 +78,6 @@ public:
     /// Nullopt if the handles' ranges are not such ranges.
     std::optional<AdjacentRanges> getAdjacentRanges(const VectorWithMemoryTracking<PrefetchHandle *> & handles);
     bool extendsAdjacentRanges(const AdjacentRanges & run, const AdjacentRanges & next) const;
-
-    /// Whether startPrefetch would read the unstarted of these requests without covering any other request; false if all are started.
-    bool readsSeparately(const VectorWithMemoryTracking<PrefetchHandle *> & handles);
 
     /// If prefetched, returns prefetched data.
     /// If prefetch in progress, waits for it to complete.
@@ -245,7 +233,7 @@ private:
     /// (One mutex for all tasks because it's not used frequently.)
     std::mutex exception_mutex;
 
-    void determineReadModeAndFileSize(ReadBuffer * reader_, const ReadOptions & options, const std::atomic<int> * is_cancelled);
+    void determineReadModeAndFileSize(ReadBuffer * reader_, const ReadOptions & options);
     /// Reads from the underlying ReadBuffer, for readSync and for tasks.
     void readImpl(char * to, size_t n, size_t offset);
     /// Creates and starts a Task covering this request and possibly other nearby ranges.
@@ -255,18 +243,6 @@ private:
     void pickRangesAndCreateTaskIfNotExists(RequestState *, const PrefetchHandle &, bool splitting, size_t start_offset, size_t end_offset, std::unique_lock<std::mutex> lock);
     /// Returns nullptr if the request already has a task. If set, only requests in `coalesce_only` are coalesced into it.
     Task * pickRangesAndCreateTaskLocked(RequestState * initial_req, bool splitting, size_t start_offset, size_t end_offset, const UnorderedSetWithMemoryTracking<const RequestState *> * coalesce_only);
-    struct PickedRanges
-    {
-        size_t start_idx;
-        size_t end_idx;
-        size_t start_offset;
-        size_t end_offset;
-        size_t total_length_of_covered_ranges;
-    };
-    /// The ranges a task for `initial_req` covers. A neighbour may be covered if it is in `coalesce_set`, or if `allow_incidental` and
-    /// its `allow_incidental_read` is set.
-    PickedRanges pickRangesLocked(const RequestState * initial_req, bool splitting, size_t start_offset, size_t end_offset,
-        const UnorderedSetWithMemoryTracking<const RequestState *> * coalesce_set, bool allow_incidental) const;
     static void decreaseTaskRefcount(Task * task, size_t amount);
     void scheduleTask(Task * task);
     Task::State runTask(Task * task);

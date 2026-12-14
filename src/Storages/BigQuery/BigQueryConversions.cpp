@@ -42,6 +42,12 @@ namespace ErrorCodes
 namespace
 {
 
+const FormatSettings & formatSettings()
+{
+    static const FormatSettings settings;
+    return settings;
+}
+
 [[noreturn]] void throwIncorrectValue(const BigQueryField & field, const String & value)
 {
     throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected value '{}' of BigQuery field '{}'", value, field.name);
@@ -317,7 +323,7 @@ void insertLeafValue(IColumn & column, const DataTypePtr & type, const BigQueryF
             ReadBufferFromString buf(text);
             try
             {
-                type->getDefaultSerialization()->deserializeWholeText(column, buf, getDefaultFormatSettings());
+                type->getDefaultSerialization()->deserializeWholeText(column, buf, formatSettings());
             }
             catch (Exception & e)
             {
@@ -460,7 +466,7 @@ Poco::Dynamic::Var leafJSONValue(const BigQueryField & field, const DataTypePtr 
             /// A TIMESTAMP without a time zone suffix is interpreted as UTC, which matches
             /// the DateTime64(6, 'UTC') serialization.
             WriteBufferFromOwnString out;
-            type->getDefaultSerialization()->serializeText(column, row, out, getDefaultFormatSettings());
+            type->getDefaultSerialization()->serializeText(column, row, out, formatSettings());
             return Poco::Dynamic::Var(out.str());
         }
         case BigQueryField::Type::Record:
@@ -498,7 +504,7 @@ Poco::Dynamic::Var bigQueryJSONValue(const BigQueryField & field, const DataType
         const auto & nested_type = assert_cast<const DataTypeArray &>(*type).getNestedType();
 
         Poco::JSON::Array::Ptr elements = new Poco::JSON::Array;
-        size_t start = row == 0 ? 0 : offsets[static_cast<ssize_t>(row) - 1];
+        size_t start = row == 0 ? 0 : offsets[row - 1];
         for (size_t i = start; i < offsets[row]; ++i)
             elements->add(nonRepeatedJSONValue(field, nested_type, column_array.getData(), i));
         return Poco::Dynamic::Var(elements);

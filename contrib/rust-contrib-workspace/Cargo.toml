@@ -1,6 +1,18 @@
+# workspace is required to vendor crates for all packages.
+[workspace]
+members = [
+    "../prql-cmake",
+    "../polyglot-cmake",
+    "../vortex-cmake",
+    "../pcodec-cmake",
+    "../wasmtime-cmake",
+    "../delta-kernel-rs-cmake",
+    "../chdig-cmake",
+]
+resolver = "2"
+
 # Re-exports every enabled member: the one static library of the workspace (see CMakeLists.txt).
 [package]
-workspace = ".."
 name = "_ch_rust_workspace"
 version = "0.1.0"
 edition = "2021"

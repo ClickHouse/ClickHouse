@@ -39,7 +39,7 @@ void RangeHashedDictionary<dictionary_key_type>::getItemsShortCircuitImpl(
         {
             default_mask[key_index] = 0;
 
-            AttributeLookupValue<ValueType> value = attribute_container[value_index];
+            ValueType value = attribute_container[value_index];
 
             if constexpr (is_nullable)
             {

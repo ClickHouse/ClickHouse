@@ -33,9 +33,10 @@ namespace ErrorCodes
 
 IQueryPlanStep::IQueryPlanStep() = default;
 
-PlanStepIndex::PlanStepIndex()
-: value(CurrentThread::getGroup() ? CurrentThread::get().getNextPlanStepIndex() : NONE)
-{}
+IQueryPlanStep::StepIndex::StepIndex()
+    : value(CurrentThread::isInitialized() ? CurrentThread::get().getNextPlanStepIndex() : 0)
+{
+}
 
 void IQueryPlanStep::updateInputHeaders(SharedHeaders input_headers_)
 {
@@ -586,7 +587,7 @@ StepAnalyzer IQueryPlanStep::makeAnalyzer() const
 
 String IQueryPlanStep::getUniqID() const
 {
-    return fmt::format("{}_{}", getName(), step_index.get());
+    return fmt::format("{}_{}", getName(), step_index.value);
 }
 
 void IQueryPlanStep::serialize(Serialization & /*ctx*/) const

@@ -62,7 +62,6 @@
 #include <Storages/Freeze.h>
 #include <Storages/MaterializedView/RefreshTask.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
-#include <Storages/ObjectStorage/GCS/Configuration.h>
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
@@ -126,10 +125,6 @@
 #include <IO/S3/Client.h>
 #endif
 
-#if USE_GOOGLE_CLOUD
-#include <poco_rest_options.h>
-#endif
-
 #if USE_FILELOG
 #include <Storages/FileLog/StorageFileLog.h>
 #endif
@@ -147,7 +142,7 @@
 #include <delta_kernel_ffi.hpp>
 namespace DB
 {
-    void tracingCallback(struct ::Event event);
+    void tracingCallback(struct ffi::Event event);
 }
 #endif
 
@@ -488,6 +483,7 @@ BlockIO InterpreterSystemQuery::execute()
             /// It's better than doing 'raise' or 'kill', because they have no effect for 'init' process (with pid = 0, usually in Docker).
             LOG_INFO(log, "Exit immediately as the SYSTEM KILL command has been issued.");
             _exit(128 + SIGKILL);
+            // break; /// unreachable
         }
         case Type::SUSPEND:
         {
@@ -524,10 +520,6 @@ BlockIO InterpreterSystemQuery::execute()
         {
             getContext()->checkAccess(AccessType::SYSTEM_DROP_CONNECTIONS_CACHE);
             HTTPConnectionPools::instance().dropCache();
-#if USE_GOOGLE_CLOUD
-            /// The native GCS transport keeps its idle sessions in a pool of its own.
-            ClickHouse::dropPocoRestIdleSessions();
-#endif
             break;
         }
         case Type::PREWARM_MARK_CACHE:
@@ -815,7 +807,7 @@ BlockIO InterpreterSystemQuery::execute()
             getContext()->checkAccess(AccessType::SYSTEM_DROP_SCHEMA_CACHE);
             std::unordered_set<String> caches_to_drop;
             if (query.schema_cache_storage.empty())
-                caches_to_drop = {"FILE", "S3", "HDFS", "URL", "AZURE", "GCS"};
+                caches_to_drop = {"FILE", "S3", "HDFS", "URL", "AZURE"};
             else
                 caches_to_drop = {query.schema_cache_storage};
 
@@ -834,10 +826,6 @@ BlockIO InterpreterSystemQuery::execute()
 #if USE_AZURE_BLOB_STORAGE
             if (caches_to_drop.contains("AZURE"))
                 StorageObjectStorage::getSchemaCache(getContext(), StorageAzureConfiguration::type_name).clear();
-#endif
-#if USE_AWS_S3 && USE_GOOGLE_CLOUD
-            if (caches_to_drop.contains("GCS"))
-                StorageObjectStorage::getSchemaCache(getContext(), StorageGCSConfiguration::type_name).clear();
 #endif
             break;
         }
@@ -954,23 +942,23 @@ BlockIO InterpreterSystemQuery::execute()
         {
 #if USE_PARQUET && USE_DELTA_KERNEL_RS
             const auto & level_str = query.delta_kernel_tracing_level;
-            ::Level level = {};
+            ffi::Level level = {};
 
             if (level_str == "ERROR")
-                level = ::Level::ERROR;
+                level = ffi::Level::ERROR;
             else if (level_str == "WARN")
-                level = ::Level::WARN;
+                level = ffi::Level::WARN;
             else if (level_str == "INFO")
-                level = ::Level::INFO;
+                level = ffi::Level::INFO;
             else if (level_str == "DEBUG")
-                level = ::Level::DEBUG;
+                level = ffi::Level::DEBUG;
             else if (level_str == "TRACE")
-                level = ::Level::TRACE;
+                level = ffi::Level::TRACE;
             else
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid delta kernel tracing level: {}", level_str);
 
             /// Reload tracing with the new level (can be called multiple times)
-            bool success = ::enable_event_tracing(tracingCallback, level);
+            bool success = ffi::enable_event_tracing(tracingCallback, level);
 
             if (success)
                 LOG_INFO(log, "Delta kernel tracing level reloaded to {}", level_str);
@@ -1552,6 +1540,7 @@ StoragePtr InterpreterSystemQuery::doRestartReplica(const StorageID & replica, C
 
     std::optional<Exception> exception;
     auto [database, table] = DatabaseCatalog::instance().getTableImpl(replica, getContext(), &exception);
+    ASTPtr create_ast;
 
     if (!table)
     {
@@ -1588,24 +1577,6 @@ StoragePtr InterpreterSystemQuery::doRestartReplica(const StorageID & replica, C
         return nullptr;
     }
 
-    /// Analyze the stored definition while the table is still attached and working, so that a failure
-    /// (e.g. a constraint's subquery reads a missing table) aborts the restart instead of losing the table.
-    /// Not under the exclusive lock below: such a subquery may need to lock a table that is being restarted.
-    /// The DDL guard held above keeps the definition from changing until the detach.
-    ASTPtr create_ast = database->getCreateTableQuery(replica_table_id.table_name, getContext());
-
-    /// getCreateTableQuery must return canonical CREATE query representation, there are no need for AST postprocessing
-    auto & create = create_ast->as<ASTCreateQuery &>();
-    create.attach = true;
-    /// The definition comes from metadata stored on this server, not from a user, so it must load the
-    /// same way a short `ATTACH TABLE t` does: storage creators read this flag to skip the validation
-    /// that only a freshly introduced definition needs.
-    create.attach_short_syntax = true;
-
-    auto columns = InterpreterCreateQuery::getColumnsDescription(*create.columns_list, system_context, LoadingStrictnessLevel::ATTACH);
-    auto constraints = InterpreterCreateQuery::getConstraintsDescription(create.columns_list->constraints, columns, system_context);
-    auto data_path = database->getTableDataPath(create);
-
     SCOPE_EXIT({
         if (table)
             table->is_being_restarted = false;
@@ -1629,9 +1600,32 @@ StoragePtr InterpreterSystemQuery::doRestartReplica(const StorageID & replica, C
     {
         /// If table was already dropped by anyone, an exception will be thrown
         auto table_lock = table->lockExclusively(getContext()->getCurrentQueryId(), getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
+        create_ast = database->getCreateTableQuery(replica_table_id.table_name, getContext());
+
         database->detachTable(system_context, replica_table_id.table_name);
     }
     table.reset();
+    {
+        QueryStatusPtr query_status = getContext()->getProcessListElementSafe();
+        database->waitDetachedTableNotInUse(replica_table_id.uuid, [&]()
+        {
+            if (query_status)
+                query_status->throwIfKilled();
+        });
+    }
+
+    /// Attach actions
+    /// getCreateTableQuery must return canonical CREATE query representation, there are no need for AST postprocessing
+    auto & create = create_ast->as<ASTCreateQuery &>();
+    create.attach = true;
+    /// The definition comes from metadata stored on this server, not from a user, so it must load the
+    /// same way a short `ATTACH TABLE t` does: storage creators read this flag to skip the validation
+    /// that only a freshly introduced definition needs.
+    create.attach_short_syntax = true;
+
+    auto columns = InterpreterCreateQuery::getColumnsDescription(*create.columns_list, system_context, LoadingStrictnessLevel::ATTACH);
+    auto constraints = InterpreterCreateQuery::getConstraintsDescription(create.columns_list->constraints, columns, system_context);
+    auto data_path = database->getTableDataPath(create);
 
     /// After the table is detached, we must re-create and re-attach it.
     /// If table creation fails (e.g. due to memory allocation failure from fault injection),
@@ -1645,15 +1639,6 @@ StoragePtr InterpreterSystemQuery::doRestartReplica(const StorageID & replica, C
     StoragePtr new_table;
     try
     {
-        {
-            QueryStatusPtr query_status = getContext()->getProcessListElementSafe();
-            database->waitDetachedTableNotInUse(replica_table_id.uuid, [&]()
-            {
-                if (query_status)
-                    query_status->throwIfKilled();
-            });
-        }
-
         size_t non_zk_retries = 0;
         constexpr size_t max_non_zk_retries = 10;
         while (true)
@@ -2528,7 +2513,6 @@ void InterpreterSystemQuery::waitQueryRunner()
 
 void InterpreterSystemQuery::restartDisk(const String & disk_name)
 {
-    auto component_guard = Coordination::setCurrentComponent("InterpreterSystemQuery::restartDisk");
     getContext()->checkAccess(AccessType::SYSTEM_RESTART_DISK);
 
     auto disk = getContext()->getDisk(disk_name);
