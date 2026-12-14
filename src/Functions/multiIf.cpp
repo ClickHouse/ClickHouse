@@ -332,7 +332,7 @@ public:
         if (!isColumnConst(*result))
             return {};
 
-        return result;
+        return makeConstantResult(*result, result_type);
     }
 
     struct Instruction
@@ -413,12 +413,7 @@ public:
 
         /// Special case if first instruction condition is always true and source is constant
         if (instructions.size() == 1 && instructions.front().source_is_constant && instructions.front().condition_always_true)
-        {
-            MutableColumnPtr res = return_type->createColumn();
-            auto & instruction = instructions.front();
-            res->insertFrom(assert_cast<const ColumnConst &>(*instruction.source).getDataColumn(), 0);
-            return ColumnConst::create(std::move(res), instruction.source->size());
-        }
+            return makeConstantResult(*instructions.front().source, return_type);
 
         /// Fast path when data is empty.
         /// We should account for the above case when the result is constant, otherwise we might produce a full column instead of a
@@ -566,6 +561,14 @@ private:
             return branch.column;
 
         return cast_to_result_type(branch);
+    }
+
+    /// Built from result_type, so the column has its aggregate state versions.
+    static ColumnPtr makeConstantResult(const IColumn & source, const DataTypePtr & result_type)
+    {
+        MutableColumnPtr res = result_type->createColumn();
+        res->insertFrom(assert_cast<const ColumnConst &>(source).getDataColumn(), 0);
+        return ColumnConst::create(std::move(res), source.size());
     }
 
     /// The `LowCardinality` result for constant branches (see `optimize_if_transform_const_strings_to_lowcardinality`):
