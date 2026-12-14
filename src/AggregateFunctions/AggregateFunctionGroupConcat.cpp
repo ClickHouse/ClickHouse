@@ -65,7 +65,7 @@ template <bool has_limit>
 void GroupConcatData::insert(const IColumn * column, const SerializationPtr & serialization, size_t row_num, Arena * arena)
 {
     WriteBufferFromOwnString buff;
-    serialization->serializeText(*column, row_num, buff, {});
+    serialization->serializeText(*column, row_num, buff, getDefaultFormatSettings());
     insertString<has_limit>(buff.stringView(), arena);
 }
 
@@ -73,7 +73,7 @@ template <bool has_limit>
 GroupConcatImpl<has_limit>::GroupConcatImpl(
     const DataTypePtr & data_type_, const Array & parameters_, UInt64 limit_, const String & delimiter_)
     : IAggregateFunctionDataHelper<GroupConcatData, GroupConcatImpl<has_limit>>(
-        {data_type_}, parameters_, std::make_shared<DataTypeString>())
+        {data_type_}, parameters_, make_intrusive<DataTypeString>())
     , limit(limit_)
     , delimiter(delimiter_)
     , is_string(isString(data_type_))

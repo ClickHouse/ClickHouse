@@ -1,4 +1,5 @@
 #include <Common/EnvironmentProxyConfigurationResolver.h>
+#include <base/clickhouseGetEnv.h>
 
 #include <Common/logger_useful.h>
 #include <Common/proxyConfigurationToPocoProxyConfig.h>
@@ -32,15 +33,15 @@ namespace
         switch (protocol)
         {
             case ProxyConfiguration::Protocol::HTTP:
-                return std::getenv(PROXY_HTTP_ENVIRONMENT_VARIABLE); // NOLINT(concurrency-mt-unsafe)
+                return clickhouseGetEnv(PROXY_HTTP_ENVIRONMENT_VARIABLE);
             case ProxyConfiguration::Protocol::HTTPS:
-                return std::getenv(PROXY_HTTPS_ENVIRONMENT_VARIABLE); // NOLINT(concurrency-mt-unsafe)
+                return clickhouseGetEnv(PROXY_HTTPS_ENVIRONMENT_VARIABLE);
         }
     }
 
     const char * getNoProxyHosts()
     {
-        return std::getenv(NO_PROXY_ENVIRONMENT_VARIABLE); // NOLINT(concurrency-mt-unsafe)
+        return clickhouseGetEnv(NO_PROXY_ENVIRONMENT_VARIABLE);
     }
 
     /// Credentials in the proxy URI are expected to be percent-encoded, but a password

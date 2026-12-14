@@ -7,14 +7,11 @@
 #include <Core/BlockMissingValues.h>
 #include <DataTypes/Serializations/ISerialization.h>
 
-#include <map>
 #include <memory>
 #include <optional>
 
 namespace DB
 {
-
-using ValueSizeMap = std::map<std::string, double>;
 
 class CompressedReadBufferFromFile;
 struct FormatSettings;
@@ -98,6 +95,9 @@ private:
     IndexForNativeFormat::Blocks::const_iterator index_block_it;
     IndexForNativeFormat::Blocks::const_iterator index_block_end;
     IndexOfBlockForNativeFormat::Columns::const_iterator index_column_it;
+
+    /// Makes the header describe the current block of the index.
+    void setHeaderFromIndex();
 
     /// If an index is specified, then `istr` must be CompressedReadBufferFromFile. Unused otherwise.
     CompressedReadBufferFromFile * istr_concrete = nullptr;

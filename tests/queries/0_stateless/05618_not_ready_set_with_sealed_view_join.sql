@@ -13,12 +13,18 @@
 -- (the failpoint does not fire there) and the subquery runs once, so the rows read by the query tell
 -- which path was taken.
 
+-- Disable force_primary_key_reverse_order: with a descending key the range of marks selected for the set covers one more row of `t_outer_sv`
+-- (the main query reads 11 rows instead of 10).
+SET force_primary_key_reverse_order = 0;
+
 DROP VIEW IF EXISTS v_sealed_join;
 DROP TABLE IF EXISTS t_outer_sv;
 DROP TABLE IF EXISTS t_small_sv;
 DROP TABLE IF EXISTS t_big_sv;
 
-CREATE TABLE t_outer_sv (k UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
+-- No implicit min-max index on `k`: it would prune the main query with the set built by the deferred
+-- pipeline, so the rows read would no longer tell which path was taken.
+CREATE TABLE t_outer_sv (k UInt64) ENGINE = MergeTree ORDER BY k SETTINGS add_minmax_index_for_numeric_columns = 0, index_granularity = 1;
 INSERT INTO t_outer_sv SELECT number FROM numbers(1000);
 
 CREATE TABLE t_small_sv (k UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
