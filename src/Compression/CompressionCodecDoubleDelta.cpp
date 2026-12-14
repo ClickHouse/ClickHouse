@@ -581,9 +581,6 @@ UInt32 CompressionCodecDoubleDelta::doDecompressData(const char * source, UInt32
     if (source_size < 2)
         throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress double-delta encoded data. File has wrong header");
 
-    if (uncompressed_size == 0)
-        return 0;
-
     UInt8 bytes_size = source[0];
 
     if (bytes_size != 1 && bytes_size != 2 && bytes_size != 4 && bytes_size != 8)
