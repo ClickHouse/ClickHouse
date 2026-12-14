@@ -2277,9 +2277,33 @@ make&#95;distributed&#95;plan으로 쿼리를 실행할 때 하나 이상의 작
 
 make&#95;distributed&#95;plan 쿼리가 원격 worker로 전달되지 않고 로컬 실행기(local executor, distributed&#95;plan&#95;execute&#95;locally)를 통해 프로세스 내에서 실행된 경우 1로 설정됩니다.
 
+### DistributedPlanQueryCancelRequests {#distributedplanquerycancelrequests}
+
+분산 쿼리(Distributed Query)가 상태 비저장 worker에 완료되지 않은 작업이 남아 있는 채로 종료될 때 해당 worker로 전송한 `cancel_query` 요청의 수입니다.
+
+### DistributedPlanQueryCleanupRequests {#distributedplanquerycleanuprequests}
+
+분산 쿼리(Distributed Query)가 자신이 열려 있던 상태 비저장 워커에 전송한 `cleanup_query` 요청 수입니다.
+
+### DistributedPlanQueryOpenRequests {#distributedplanqueryopenrequests}
+
+분산 쿼리(Distributed Query)가 열린(`open_query`) 상태 비저장 워커의 수입니다. 해당 워커에서 첫 번째 `start_tasks`가 실행되기 전에 집계됩니다.
+
 ### DistributedPlanRemoteTasks {#distributedplanremotetasks}
 
-make&#95;distributed&#95;plan을 사용해 쿼리를 실행할 때 원격 워커로 전달된 작업 수입니다. 0이 아닌 값은 해당 쿼리가 실제로 분산 실행되었음을 의미합니다.
+make&#95;distributed&#95;plan을 사용해 쿼리를 실행할 때 원격 worker용으로 큐에 추가된 작업 수이며, 이 작업들은 `start_tasks` 배치로 전송됩니다. 0이 아닌 값은 해당 쿼리가 실제로 분산 실행되었음을 의미합니다.
+
+### DistributedPlanRemoteTasksSent {#distributedplanremotetaskssent}
+
+`start_tasks` 배치에 포함된 쿼리 작업 중 상태 비저장 워커가 수락한 작업의 수입니다. 모든 배치가 전송되기 전에 쿼리가 종료되면 `DistributedPlanRemoteTasks`보다 작은 값이 됩니다.
+
+### DistributedPlanTaskBatches {#distributedplantaskbatches}
+
+상태 비저장 워커가 수락한 쿼리의 `start_tasks` 배치 수입니다. 각 배치에는 하나의 worker에 할당된 작업이 포함됩니다.
+
+### DistributedPlanTaskStatusRequests {#distributedplantaskstatusrequests}
+
+분산 쿼리(Distributed Query)가 상태 비저장 워커에 보낸 `get_statuses` 요청 수입니다. 각 요청은 worker 하나에서 실행 중인 해당 쿼리의 작업을 폴링합니다.
 
 ### DistributedPlanWorkerPartsPruned {#distributedplanworkerpartspruned}
 
@@ -3288,6 +3312,10 @@ manifest 목록의 파티션 요약 정보를 사용하여 읽지 않고 건너�
 ### IcebergRuntimeFilterPrunedFiles {#icebergruntimefilterprunedfiles}
 
 매니페스트에 기록된 최솟값과 최댓값 범위에 JOIN 런타임 필터의 키가 포함될 수 없어 건너뛴 Iceberg 데이터 파일 수
+
+### IcebergTopKPrunedFiles {#icebergtopkprunedfiles}
+
+ORDER BY ... LIMIT 읽기 시 정렬 컬럼의 매니페스트 경계가 top-K 임계값을 벗어나 열지 않고 건너뛴 Iceberg 데이터 파일 수입니다.
 
 ### IcebergTrivialCountOptimizationApplied {#icebergtrivialcountoptimizationapplied}
 
@@ -4781,6 +4809,10 @@ mutation을 실행하는 대신 빈 파트로 대체된 파트의 총수
 
 다른 레플리카가 로그를 동시에 업데이트하여 ReplicatedMergeTree에서 파트에 mutation을 적용하기 위한 로그 항목이 생성되지 않습니다.
 
+### NullableNullMapMaterializations {#nullablenullmapmaterializations}
+
+널 맵(null map)이 필요한 코드가 컬럼을 수정하여, 널 맵이 없는 `Nullable` 컬럼에 대해 0으로 채워진 널 맵을 생성한 횟수입니다.
+
 ### ObjectStorageExclusiveLeasesAcquired {#objectstorageexclusiveleasesacquired}
 
 이 서버가 객체 스토리지에서 획득한 키에 대한 배타적 임대 횟수입니다. Iceberg 테이블(Iceberg table)의 컴팩션 등이 이에 해당합니다.
@@ -5625,6 +5657,10 @@ QueryProfiler가 실행된 횟수입니다.
 
 모든 쿼리에 소요된 총 시간입니다.
 
+### QueryTreeHashedNodes {#querytreehashednodes}
+
+쿼리 분석 및 실행 계획 수립(planning) 과정에서 쿼리 트리(query tree)의 해시를 계산하기 위해 방문한 쿼리 트리 노드 수입니다. 분석기와 플래너는 동일한 표현식을 찾기 위해 표현식(Expressions)을 해시합니다. 이 값이 쿼리 트리의 크기보다 훨씬 크다면 동일한 하위 트리(subtree)가 여러 번 해시되고 있다는 의미입니다.
+
 ### QuorumFailedInserts {#quorumfailedinserts}
 
 쿼럼에 도달하지 못해 실패한 삽입 수입니다.
@@ -5972,6 +6008,10 @@ seek으로 인해 취소된 프리페치 수
 ### ReplicaPartialShutdown {#replicapartialshutdown}
 
 ZooKeeper에서 세션이 만료되어 Replicated table이 상태를 해제해야 하는 횟수입니다. ZooKeeper를 다시 사용할 수 있게 될 때마다 상태가 다시 초기화됩니다.
+
+### ReplicatedColumnsRepeatedRowsSkipped {#replicatedcolumnsrepeatedrowsskipped}
+
+집계 함수(aggregate functions)가 없는 `GROUP BY`, `DISTINCT`, `LIMIT BY`, 그리고 반복되는 값을 무시하는 집계 함수가 처리하지 않고 건너뛴 행의 수입니다. 이러한 행은 블록 내 다른 행과 동일한 복제된 컬럼 값을 참조하므로 처리되지 않았습니다.
 
 ### ReplicatedCoveredPartsInZooKeeperOnStart {#replicatedcoveredpartsinzookeeperonstart}
 

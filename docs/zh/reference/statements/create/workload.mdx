@@ -26,7 +26,7 @@ CREATE [OR REPLACE] WORKLOAD [IF NOT EXISTS] name [ON CLUSTER cluster] [IN paren
 工作负载和资源使用各自独立的命名空间，因此工作负载和资源可以同名。查询会在其 [`workload`](/zh/reference/settings/session-settings/other#workload) 设置所指定的工作负载中运行，参见[工作负载标记](/zh/concepts/features/configuration/server-config/workload-scheduling#workload-markup)。
 
 <Note>
-  内存预留调度目前为实验性功能，包括 `MEMORY RESERVATION` 资源以及工作负载设置 `max_memory`、`max_memory_ratio`、`max_memory_before_spill` 和 `max_memory_to_spill_ratio`。参见[内存预留](/zh/concepts/features/configuration/server-config/workload-scheduling#memory-reservations)。
+  内存预留调度目前处于 Beta 阶段，包括 `MEMORY RESERVATION` 资源以及工作负载设置 `max_memory`、`max_memory_ratio`、`max_memory_before_spill` 和 `max_memory_to_spill_ratio`。参见[内存预留](/zh/concepts/features/configuration/server-config/workload-scheduling#memory-reservations)。
 </Note>
 
 ## 存储 {#storage}

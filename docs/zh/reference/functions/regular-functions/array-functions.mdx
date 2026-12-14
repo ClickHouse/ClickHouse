@@ -16,25 +16,24 @@ doc_type: 'reference'
 
 ## array {#array}
 
-Introduced in: v1.1.0
+引入版本： v1.1.0
 
 根据函数参数创建数组。
 
-这些参数应为常量，且其类型应具有相同的共同超类型。
-必须至少传入一个参数，否则无法确定要创建哪种类型的数组。
-这意味着你不能使用此函数创建空数组。若要创建空数组，请使用 `emptyArray*` 函数。
+参数可以是常量或列。如果它们的类型没有共同超类型，则在 `use_variant_as_common_type` 已启用时 (默认情况) ，结果为 `Variant` 类型的数组，否则会抛出异常。
+不带参数时，返回类型为 `Array(Nothing)` 的空数组。若要创建其他类型的空数组，请使用 `emptyArray*` 函数。
 
 `[ ]` 运算符可实现相同功能。
 
-**Syntax**
+**语法**
 
 ```sql
-array(x1 [, x2, ..., xN])
+array([x1, x2, ..., xN])
 ```
 
 **参数**
 
-* `x1` — 任意类型 T 的常量值。如果只提供这一个参数，数组的类型将为 T。- `[, x2, ..., xN]` — 另外 N 个与 `x1` 具有相同共同超类型的常量值
+* `x1` — 任意类型 T 的值。如果只提供这一个参数，数组的类型将为 `Array(T)`。- `[, x2, ..., xN]` — 另外 N 个与 `x1` 具有相同共同超类型的值
 
 **返回值**
 
@@ -54,7 +53,7 @@ SELECT array(toInt32(1), toUInt16(2), toInt8(3)) AS a, toTypeName(a)
 └─────────┴───────────────┘
 ```
 
-**错误用法**
+**没有共同超类型的参数**
 
 ```sql title=Query
 SELECT array(toInt32(5), toDateTime('1998-06-16'), toInt8(5)) AS a, toTypeName(a)
@@ -2517,9 +2516,11 @@ SELECT arrayMinIndex(x, y -> x/y, [4, 8, 12, 16], [1, 2, 1, 2]);
 
 ## arrayNormalizedGini {#arrayNormalizedGini}
 
-自 v25.1.0 起引入
+引入版本： v25.1.0
 
 计算归一化 Gini 系数。
+
+如果某个预测值为 `NaN`，则结果的第一个和第三个元素为 `NaN`；如果某个标签为 `NaN`，则三个元素均为 `NaN`。
 
 **语法**
 
@@ -2534,7 +2535,7 @@ arrayNormalizedGini(predicted, label)
 
 **返回值**
 
-一个 Tuple，其中包含预测值的 Gini 系数、归一化值的 Gini 系数，以及归一化 Gini 系数 (= 前两个 Gini 系数的比值) [`Tuple(Float64, Float64, Float64)`](/zh/reference/data-types/tuple)
+一个元组，其中包含预测值的 Gini 系数、归一化值的 Gini 系数，以及归一化 Gini 系数 (= 前两个 Gini 系数的比值) [`Tuple(Float64, Float64, Float64)`](/zh/reference/data-types/tuple)
 
 **示例**
 

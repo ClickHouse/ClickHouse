@@ -949,6 +949,10 @@ As propriedades do log podem ser omitidas comentando a propriedade correspondent
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />O caminho do arquivo de log.
 
+## logger.max_message_size {#logger.max_message_size}
+
+<SettingsInfoBlock type="UInt64" default_value="1048576" changeable_without_restart="No" />O tamanho máximo, em bytes, de uma mensagem de log e de cada argumento de sua string de formato. O que exceder esse tamanho é truncado: o início e o final são mantidos, e o trecho do meio é substituído por um marcador com o número de bytes removidos. Dados sensíveis são mascarados antes do truncamento. A configuração se aplica a todas as saídas de log, à `system.text_log` e aos logs enviados aos clientes. `0` significa sem limite.
+
 ## logger.rotation {#logger.rotation}
 
 <SettingsInfoBlock type="String" default_value="100M" changeable_without_restart="No" />Política de rotação: controla quando os arquivos de log são rotacionados. A rotação pode ser baseada em tamanho, tempo ou em uma combinação de ambos. Exemplos: 100M, daily, 100M,daily. Quando o arquivo de log excede o tamanho especificado ou o intervalo de tempo definido é atingido, ele é renomeado e arquivado, e um novo arquivo de log é criado.

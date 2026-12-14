@@ -230,6 +230,19 @@ import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge
 
 اسم عنقود stateless-worker (أو الاسم البديل المُهيّأ له) الذي ستُنفَّذ عليه خطة التنفيذ الموزعة لهذا الاستعلام. عند ترك القيمة الافتراضية فارغةً، يُختار العنقود الافتراضي المُهيّأ مسبقًا؛ أما العناقيد الأخرى فتُهيّأ ضمن `stateless_worker_client.clusters`.
 
+## distributed_plan_worker_query_lease_ms {#distributed_plan_worker_query_lease_ms}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="UInt64" default_value="10000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "10000"},{"label": "إعداد تجريبي جديد."}]}]} />
+
+المدة، بالمللي ثانية، التي يحتفظ خلالها الـ stateless worker باستعلام موزّع دون أن يتلقى طلبًا من المنسّق التابع له. يُلغي العامل
+مهام أي استعلام لم يُجدَّد طوال هذه المدة ثم يحذفه؛ ويتولى المنسّق تجديده عبر استطلاعات الحالة التي يرسلها
+كل ثانية تقريبًا، ويُفشل الاستعلام إذا لم يردّ عليها العامل طوال هذه المدة. تتراوح القيمة بين 1000 (1 ثانية) و86400000 (يوم
+واحد).
+
 ## distributed_plan_workers_num {#distributed_plan_workers_num}
 
 <PrivatePreviewBadge />

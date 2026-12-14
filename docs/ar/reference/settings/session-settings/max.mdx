@@ -145,7 +145,7 @@ import { ExperimentalBadge } from "/snippets/ar/components/ExperimentalBadge/Exp
 
 القيم الممكنة:
 
-* 0 أو `auto` - عدد أنوية CPU (القيمة الافتراضية). بالنسبة إلى `INTO OUTFILE`، الذي يتولى `clickhouse-client` و`clickhouse-local` ضغطه بنفسيهما، تكون القيمة هي عدد أنوية CPU في جهاز العميل.
+* 0 أو `auto` - عدد أنوية CPU (القيمة الافتراضية). بالنسبة إلى `INTO OUTFILE`، الذي يتولى `clickhouse-client` و`clickhouse-local` ضغطه بنفسيهما، تكون القيمة هي عدد أنوية CPU في جهاز العميل. أما عبر HTTP، فيتولى الخادم ضغط ملف `INTO OUTFILE`.
 * 1 - ضغط أحادي الخيط.
 * عدد صحيح موجب أكبر من 1 - الضغط باستخدام عدد من خيوط التنفيذ لا يتجاوز هذه القيمة.
 

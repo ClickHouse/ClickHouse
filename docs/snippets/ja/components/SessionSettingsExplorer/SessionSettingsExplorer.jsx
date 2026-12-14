@@ -730,7 +730,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "distributed_plan_*",
-      count: 20,
+      count: 21,
       settings: [
         { name: "distributed_plan_default_reader_bucket_count", path: "/distributed-plan#distributed_plan_default_reader_bucket_count", default: "0" },
         { name: "distributed_plan_default_shuffle_join_bucket_count", path: "/distributed-plan#distributed_plan_default_shuffle_join_bucket_count", default: "8" },
@@ -750,6 +750,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "distributed_plan_prefer_replicas_over_workers", path: "/distributed-plan#distributed_plan_prefer_replicas_over_workers", default: "0" },
         { name: "distributed_plan_read_in_order", path: "/distributed-plan#distributed_plan_read_in_order", default: "0" },
         { name: "distributed_plan_worker_cluster", path: "/distributed-plan#distributed_plan_worker_cluster", default: '""' },
+        { name: "distributed_plan_worker_query_lease_ms", path: "/distributed-plan#distributed_plan_worker_query_lease_ms", default: "10000" },
         { name: "distributed_plan_workers_num", path: "/distributed-plan#distributed_plan_workers_num", default: "0" },
         { name: "distributed_plan_workers_provisioning_timeout_ms", path: "/distributed-plan#distributed_plan_workers_provisioning_timeout_ms", default: "10000" }
       ],
@@ -3028,12 +3029,13 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "use_iceberg_*",
-      count: 4,
+      count: 5,
       settings: [
         { name: "use_iceberg_manifest_list_partition_pruning", path: "/use-iceberg#use_iceberg_manifest_list_partition_pruning", default: "1" },
         { name: "use_iceberg_metadata_files_cache", path: "/use-iceberg#use_iceberg_metadata_files_cache", default: "1" },
         { name: "use_iceberg_partition_pruning", path: "/use-iceberg#use_iceberg_partition_pruning", default: "1" },
-        { name: "use_iceberg_table_statistics_ndv", path: "/use-iceberg#use_iceberg_table_statistics_ndv", default: "1" }
+        { name: "use_iceberg_table_statistics_ndv", path: "/use-iceberg#use_iceberg_table_statistics_ndv", default: "1" },
+        { name: "use_iceberg_top_k_file_pruning", path: "/use-iceberg#use_iceberg_top_k_file_pruning", default: "1" }
       ],
       children: []
     },
@@ -3630,7 +3632,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
       {isSearching && (
         <div className="mt-2 text-right text-xs text-gray-500 dark:text-gray-400">
           <span>
-            {matchingCount} 件の{matchingCount === 1 ? "設定" : "設定"}が一致
+            一致する設定: {matchingCount} 件
           </span>
         </div>
       )}
@@ -3639,7 +3641,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
           <div className="min-w-max font-semibold">/session-settings</div>
           <button
             type="button"
-            aria-label={allGroupsExpanded ? "すべて折りたたむ" : "すべて展開する"}
+            aria-label={allGroupsExpanded ? "すべて折りたたむ" : "すべて展開"}
             aria-pressed={allGroupsExpanded}
             disabled={isSearching}
             onClick={toggleAllGroups}
@@ -3648,7 +3650,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-3 w-3">
               {allGroupsExpanded ? <path d="m6 9 6 6 6-6" /> : <path d="m9 18 6-6-6-6" />}
             </svg>
-            <span>{allGroupsExpanded ? "すべて折りたたむ" : "すべて展開する"}</span>
+            <span>{allGroupsExpanded ? "すべて折りたたむ" : "すべて展開"}</span>
           </button>
         </div>
         {filteredEntries.length > 0 ? (

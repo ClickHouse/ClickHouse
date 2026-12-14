@@ -1,7 +1,7 @@
 const SessionSettingsExplorer = ({ href: baseRoute }) => {
-  // Mintlify의 프로덕션 렌더러는 모듈 스코프 바인딩을 유지하지 않고
-  // 내보낸 컴포넌트를 평가합니다. 지연 상태(lazy state)를 사용하면 생성된 데이터를
-  // 해당 평가 스코프에 유지하면서 마운트당 한 번만 생성합니다.
+  // Mintlify의 프로덕션 렌더러는 모듈 범위 바인딩을 유지하지 않고
+  // 내보낸 컴포넌트를 평가합니다. 지연 상태(lazy state)는 생성된 데이터를
+  // 해당 평가 범위에 유지하면서 마운트당 한 번만 구성합니다.
   const [entries] = useState(() => [
     {
       label: "additional_*",
@@ -730,7 +730,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "distributed_plan_*",
-      count: 20,
+      count: 21,
       settings: [
         { name: "distributed_plan_default_reader_bucket_count", path: "/distributed-plan#distributed_plan_default_reader_bucket_count", default: "0" },
         { name: "distributed_plan_default_shuffle_join_bucket_count", path: "/distributed-plan#distributed_plan_default_shuffle_join_bucket_count", default: "8" },
@@ -750,6 +750,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "distributed_plan_prefer_replicas_over_workers", path: "/distributed-plan#distributed_plan_prefer_replicas_over_workers", default: "0" },
         { name: "distributed_plan_read_in_order", path: "/distributed-plan#distributed_plan_read_in_order", default: "0" },
         { name: "distributed_plan_worker_cluster", path: "/distributed-plan#distributed_plan_worker_cluster", default: '""' },
+        { name: "distributed_plan_worker_query_lease_ms", path: "/distributed-plan#distributed_plan_worker_query_lease_ms", default: "10000" },
         { name: "distributed_plan_workers_num", path: "/distributed-plan#distributed_plan_workers_num", default: "0" },
         { name: "distributed_plan_workers_provisioning_timeout_ms", path: "/distributed-plan#distributed_plan_workers_provisioning_timeout_ms", default: "10000" }
       ],
@@ -3028,12 +3029,13 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "use_iceberg_*",
-      count: 4,
+      count: 5,
       settings: [
         { name: "use_iceberg_manifest_list_partition_pruning", path: "/use-iceberg#use_iceberg_manifest_list_partition_pruning", default: "1" },
         { name: "use_iceberg_metadata_files_cache", path: "/use-iceberg#use_iceberg_metadata_files_cache", default: "1" },
         { name: "use_iceberg_partition_pruning", path: "/use-iceberg#use_iceberg_partition_pruning", default: "1" },
-        { name: "use_iceberg_table_statistics_ndv", path: "/use-iceberg#use_iceberg_table_statistics_ndv", default: "1" }
+        { name: "use_iceberg_table_statistics_ndv", path: "/use-iceberg#use_iceberg_table_statistics_ndv", default: "1" },
+        { name: "use_iceberg_top_k_file_pruning", path: "/use-iceberg#use_iceberg_top_k_file_pruning", default: "1" }
       ],
       children: []
     },
@@ -3630,7 +3632,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
       {isSearching && (
         <div className="mt-2 text-right text-xs text-gray-500 dark:text-gray-400">
           <span>
-            일치하는 {matchingCount === 1 ? "설정" : "설정"} {matchingCount}개
+            일치하는 설정 {matchingCount}{matchingCount === 1 ? "개" : "개"}
           </span>
         </div>
       )}

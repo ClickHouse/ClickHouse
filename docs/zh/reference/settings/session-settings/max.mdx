@@ -147,7 +147,7 @@ import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/Exp
 
 可选值：
 
-* 0 或 `auto` - CPU 核心数 (默认) 。对于由 `clickhouse-client` 和 `clickhouse-local` 自行压缩的 `INTO OUTFILE`，该值为客户端机器的 CPU 核心数。
+* 0 或 `auto` - CPU 核心数 (默认) 。对于由 `clickhouse-client` 和 `clickhouse-local` 自行压缩的 `INTO OUTFILE`，该值为客户端机器的 CPU 核心数。通过 HTTP 访问时，`INTO OUTFILE` 文件由服务器压缩。
 * 1 - 单线程压缩。
 * 大于 1 的正整数 - 最多使用该数量的线程进行压缩。
 

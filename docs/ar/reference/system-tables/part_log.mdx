@@ -59,7 +59,6 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 * `mutation_ids` ([Array(String)](/ar/reference/data-types/array)) — مصفوفة من معرّفات عمليات التعديل المطبّقة على الجزء المصدر (merged&#95;from) للحدث من النوع MUTATE&#95;PART&#95;START و MUTATE&#95;PART.
 * `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/ar/reference/data-types/map)) — جميع أحداث القياس التفصيلي التي تم التقاطها أثناء هذه العملية.
 * `projections_duration_ms` ([Map(LowCardinality(String), UInt64)](/ar/reference/data-types/map)) — مدة دمج/إعادة بناء كل إسقاط، بالميلي ثانية.
-* `data_skipping_indices_stats` ([Map(LowCardinality(String), Tuple(mode Enum8(&#39;Calculated&#39; = 1, &#39;Merged&#39; = 2, &#39;Copied&#39; = 3), rows UInt64, bytes UInt64, temporary&#95;bytes UInt64, build&#95;us UInt64, merge&#95;us UInt64))](/ar/reference/data-types/map)) — تكلفة كتابة كل فهرس تخطي بيانات في الجزء الجديد، موزّعةً حسب اسم الفهرس. تكون قيمة `mode` هي `Calculated` إذا حُسب الفهرس من صفوف الجزء، و`Merged` إذا دُمج من فهارس الأجزاء المصدر، و`Copied` إذا نسخته عملية تعديل دون تغيير إلى أرشيف محزَّم جديد (`skp_idx.packed`) لأنها حسبت فهرسًا آخر من فهارس الأرشيف. يمثّل `rows` عدد الصفوف التي حُسب منها الفهرس، و`bytes` حجم ملفات الفهرس في الجزء، و`temporary_bytes` حجم الملفات المؤقتة التي كتبتها العملية ثم أزالتها، مثل المقاطع المؤقتة لفهرس نصي، بينما يمثّل `build_us` و`merge_us` زمن حساب الفهرس وزمن دمج بياناته بالميكرو ثانية.
 
 **الأسماء البديلة:**
 

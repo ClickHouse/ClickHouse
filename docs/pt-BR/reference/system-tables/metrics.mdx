@@ -715,6 +715,18 @@ Número de threads usadas para INSERT no Distributed que estão executando uma t
 
 Número de jobs enfileirados ou ativos usados para INSERT em Distributed.
 
+### DistributedPlanTaskDispatchThreads {#distributedplantaskdispatchthreads}
+
+Número de threads que enviam os lotes `start_tasks` de consultas distribuídas aos workers sem estado.
+
+### DistributedPlanTaskDispatchThreadsActive {#distributedplantaskdispatchthreadsactive}
+
+Número de threads que estão enviando um lote `start_tasks` de uma consulta distribuída para um worker sem estado.
+
+### DistributedPlanTaskDispatchThreadsScheduled {#distributedplantaskdispatchthreadsscheduled}
+
+Número de jobs em fila ou ativos que enviam os lotes `start_tasks` de consultas distribuídas aos workers sem estado.
+
 ### DistributedQueryTemporaryFilesPendingRemoval {#distributedquerytemporaryfilespendingremoval}
 
 Número de arquivos temporários de consultas distribuídas aguardando remoção por threads em segundo plano
@@ -1297,7 +1309,7 @@ O valor que o rastreador de memória global teria se nenhuma correção baseada 
 
 ### Mesclagem {#merge}
 
-Número de mesclagens em segundo plano sendo executadas
+Número de mesclagens e mutações em segundo plano listadas em `system.merges`: as que estão em execução e as que aguardam um slot livre no pool de threads em segundo plano
 
 ### MergeJoinBlocksCacheBytes {#mergejoinblockscachebytes}
 

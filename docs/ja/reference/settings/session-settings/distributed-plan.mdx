@@ -227,6 +227,19 @@ Shuffle 戦略が正しい結果を生成できない場合、たとえば `GROU
 
 このクエリの分散実行計画を実行するステートレスワーカークラスターの名前 (または設定済みの別名) です。デフォルト値 (空文字列) の場合は、設定済みのデフォルトクラスターが選択されます。その他のクラスターは `stateless_worker_client.clusters` で設定します。
 
+## distributed_plan_worker_query_lease_ms {#distributed_plan_worker_query_lease_ms}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="UInt64" default_value="10000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "10000"},{"label": "新しい実験的な設定"}]}]} />
+
+ステートレスworkerが、コーディネーターからのリクエストを受けずに分散クエリを保持し続ける時間(ミリ秒)です。workerは、
+この時間内に更新されなかったクエリのタスクをキャンセルし、そのクエリを破棄します。コーディネーターは約1秒ごとのステータスのポーリングでクエリを更新し、
+workerがこの時間応答しなかった場合はクエリを失敗させます。設定可能な範囲は 1000(1 秒)から 86400000(1
+日)です。
+
 ## distributed_plan_workers_num {#distributed_plan_workers_num}
 
 <PrivatePreviewBadge />

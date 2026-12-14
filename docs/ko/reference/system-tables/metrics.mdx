@@ -714,6 +714,18 @@ Distributed Cache에 실행된 쓰기 요청 수
 
 분산 테이블에 INSERT할 때 사용되는 작업 중 큐에서 대기 중이거나 활성 상태인 작업 수입니다.
 
+### DistributedPlanTaskDispatchThreads {#distributedplantaskdispatchthreads}
+
+분산 쿼리의 `start_tasks` 배치를 상태 비저장 워커로 전송하는 스레드 수입니다.
+
+### DistributedPlanTaskDispatchThreadsActive {#distributedplantaskdispatchthreadsactive}
+
+분산 쿼리(Distributed Query)의 `start_tasks` 배치를 상태 비저장 워커로 전송 중인 스레드 수입니다.
+
+### DistributedPlanTaskDispatchThreadsScheduled {#distributedplantaskdispatchthreadsscheduled}
+
+분산 쿼리의 `start_tasks` 배치를 상태 비저장 워커로 전송하는 작업 중 큐에서 대기 중이거나 활성 상태인 작업의 수입니다.
+
 ### DistributedQueryTemporaryFilesPendingRemoval {#distributedquerytemporaryfilespendingremoval}
 
 백그라운드 스레드에서 삭제 대기 중인 분산 쿼리의 임시 파일 수
@@ -1296,7 +1308,7 @@ DDLWorker가 ZooKeeper에 푸시한 최대 DDL 엔트리 ID입니다.
 
 ### 머지 {#merge}
 
-현재 실행 중인 백그라운드 머지 수
+`system.merges`에 나열된 백그라운드 병합 및 뮤테이션(background merges and mutations)의 수입니다. 현재 실행 중인 작업과 백그라운드 풀의 빈 슬롯을 기다리는 작업이 모두 포함됩니다.
 
 ### MergeJoinBlocksCacheBytes {#mergejoinblockscachebytes}
 

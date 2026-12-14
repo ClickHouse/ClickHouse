@@ -230,6 +230,19 @@ el orden. Por ahora, solo son seguras las formas en las que no queda ningún int
 
 Nombre (o alias configurado) del cluster de stateless-worker en el que se ejecutará el plan distribuido de esta consulta. Si se deja vacío (valor predeterminado), se usa el cluster predeterminado preconfigurado; los demás clústeres se configuran en `stateless_worker_client.clusters`.
 
+## distributed_plan_worker_query_lease_ms {#distributed_plan_worker_query_lease_ms}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="UInt64" default_value="10000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "10000"},{"label": "Nuevo ajuste experimental."}]}]} />
+
+Tiempo, en milisegundos, durante el cual un stateless worker conserva una consulta distribuida sin recibir ninguna solicitud de su coordinador. Un trabajador
+cancela las tareas de una consulta que no se haya renovado en ese tiempo y la descarta; el coordinador la renueva mediante sus sondeos de estado,
+aproximadamente cada segundo, y da la consulta por fallida cuando un trabajador no los ha respondido en ese tiempo. Desde 1000 (1 s) hasta 86400000 (un
+día).
+
 ## distributed_plan_workers_num {#distributed_plan_workers_num}
 
 <PrivatePreviewBadge />

@@ -262,6 +262,7 @@ ClickHouse 的特权层级如下所示：
     * `CREATE HANDLER`
     * `DROP HANDLER`
     * `SHOW HANDLERS`
+  * [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   * [`INSERT`](#insert)
   * [`INTROSPECTION`](#introspection)
     * `addressToLine`
@@ -832,6 +833,24 @@ REVOKE READ ON S3 FROM john
 和
 [`format_display_secrets_in_show_and_select` 格式设置](/zh/reference/settings/formats/format#format_display_secrets_in_show_and_select)，
 则允许用户在 `SHOW` 和 `SELECT` 查询中查看 secrets。
+
+### INHERIT TABLE SECRETS {#inherit-table-secrets}
+
+当 `source_table` 的定义中包含 Secrets (例如其引擎参数或设置中的密码，或表达式中的私钥) 时，允许用户执行 `CREATE TABLE ... AS source_table`。
+`SHOW CREATE TABLE` 会将此类 Secrets 显示为 `[HIDDEN]`。新表会使用这些 Secrets，但用户无法看到它们。
+无论用户在 `source_table` 上拥有何种特权、受哪些行策略约束，新表都能读写这些 Secrets 所能访问的全部内容。
+
+该特权在源表上授予。能够查看 Secrets 的用户无需此特权：
+这类用户拥有 [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect) 特权，且该查询同时启用了
+[`display_secrets_in_show_and_select` 服务器设置](/zh/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select)
+和
+[`format_display_secrets_in_show_and_select` 格式设置](/zh/reference/settings/formats/format#format_display_secrets_in_show_and_select)。
+
+仅当启用了
+[`inherit_table_secrets_requires_grant`](/zh/reference/settings/server-settings/settings/access-control#access_control_improvements)
+服务器设置时，才会检查该特权。否则，此类查询要求用户拥有源表的 `SELECT` 特权，且源表上未设置任何行策略。
+
+* `GRANT INHERIT TABLE SECRETS ON db.source_table TO john`
 
 ### NAMED COLLECTION ADMIN {#named-collection-admin}
 

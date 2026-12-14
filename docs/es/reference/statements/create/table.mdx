@@ -77,7 +77,7 @@ Esto crea una tabla con el mismo esquema y los mismos datos que una tabla existe
 Para ambas funcionalidades, puede especificar un motor diferente para la tabla.
 Si no se especifica el motor, se usará el mismo motor que para la tabla original (`db.table`).
 
-Para copiar el esquema se necesita el privilegio `SHOW COLUMNS` sobre `db.table`. Si la definición heredada contiene credenciales, que `SHOW CREATE TABLE` enmascara, la copia también requiere el privilegio `SELECT`, ya que la nueva tabla puede leer los datos con esas credenciales. A partir de la versión 26.12, dicha copia también se rechaza cuando al usuario se le aplica una política de filas sobre `db.table`. De lo contrario, la nueva tabla leería las filas que oculta la política.
+Para copiar el esquema se necesita el privilegio `SHOW COLUMNS` sobre `db.table`. Si la definición heredada contiene credenciales, que `SHOW CREATE TABLE` enmascara, la copia también requiere el privilegio `SELECT`, ya que la nueva tabla puede leer los datos con esas credenciales. A partir de la versión 26.12, dicha copia también se rechaza cuando al usuario se le aplica una política de filas sobre `db.table`. De lo contrario, la nueva tabla leería las filas que oculta la política. Si el ajuste del servidor [`inherit_table_secrets_requires_grant`](/es/reference/settings/server-settings/settings/access-control#access_control_improvements) está activado, dicha copia requiere el privilegio [`INHERIT TABLE SECRETS`](/es/reference/statements/grant#inherit-table-secrets) sobre `db.table`, en lugar del privilegio `SELECT` y de la ausencia de políticas de filas.
 
 ### Crear una tabla con una función de tabla {#from-a-table-function}
 

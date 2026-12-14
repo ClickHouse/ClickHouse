@@ -262,6 +262,7 @@ A hierarquia de privilégios no ClickHouse é mostrada abaixo:
     * `CREATE HANDLER`
     * `DROP HANDLER`
     * `SHOW HANDLERS`
+  * [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   * [`INSERT`](#insert)
   * [`INTROSPECTION`](#introspection)
     * `addressToLine`
@@ -831,6 +832,27 @@ Permite que um usuário visualize segredos em consultas `SHOW` e `SELECT` se tan
 quanto a
 [`configuração de formato` `format_display_secrets_in_show_and_select`](/pt-BR/reference/settings/formats/format#format_display_secrets_in_show_and_select)
 estiverem ativadas.
+
+### INHERIT TABLE SECRETS {#inherit-table-secrets}
+
+Permite que um usuário execute `CREATE TABLE ... AS source_table` quando a definição de `source_table` contém Secrets,
+por exemplo, uma senha nos argumentos ou nas configurações do seu motor, ou uma chave em uma expressão.
+`SHOW CREATE TABLE` exibe esses Secrets como `[HIDDEN]`. A nova tabela os utiliza, embora o usuário não consiga vê-los.
+A nova tabela lê e grava tudo aquilo a que esses Secrets dão acesso,
+independentemente dos privilégios e das row policies que o usuário tenha sobre `source_table`.
+
+O privilégio é concedido na tabela de origem. Um usuário que consegue ver os Secrets não precisa dele:
+esse usuário tem o privilégio [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect), e tanto a
+[configuração do servidor `display_secrets_in_show_and_select`](/pt-BR/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select)
+quanto a
+[configuração de formato `format_display_secrets_in_show_and_select`](/pt-BR/reference/settings/formats/format#format_display_secrets_in_show_and_select)
+estão ativadas para a consulta.
+
+O privilégio só é verificado se a configuração do servidor
+[`inherit_table_secrets_requires_grant`](/pt-BR/reference/settings/server-settings/settings/access-control#access_control_improvements)
+estiver ativada. Caso contrário, essa consulta exige `SELECT` na tabela de origem e que não haja row policies sobre ela.
+
+* `GRANT INHERIT TABLE SECRETS ON db.source_table TO john`
 
 ### NAMED COLLECTION ADMIN {#named-collection-admin}
 

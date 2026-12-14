@@ -949,6 +949,10 @@ ClickHouse 在关闭连接前，针对 HTTP 协议等待传入请求的秒数。
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />日志文件路径。
 
+## logger.max_message_size {#logger.max_message_size}
+
+<SettingsInfoBlock type="UInt64" default_value="1048576" changeable_without_restart="No" />单条日志消息及其格式字符串中每个参数的最大大小 (以字节为单位) 。超出此长度的内容会被截断：保留头部和尾部，中间部分替换为一个标记，注明被移除的字节数。敏感数据会在截断前完成脱敏。此设置适用于所有日志输出、`system.text_log` 以及发送给客户端的日志。`0` 表示不限制。
+
 ## logger.rotation {#logger.rotation}
 
 <SettingsInfoBlock type="String" default_value="100M" changeable_without_restart="No" />轮转策略：用于控制日志文件何时进行轮转。轮转可基于大小、时间，或两者结合。示例：100M、daily、100M,daily。日志文件一旦超过指定大小，或达到指定时间间隔时，就会被重命名并归档，同时创建新的日志文件。

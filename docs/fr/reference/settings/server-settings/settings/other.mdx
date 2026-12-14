@@ -949,6 +949,10 @@ Les propriétés des logs peuvent être omises en commentant la propriété corr
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />Chemin d&#39;accès au fichier de log.
 
+## logger.max_message_size {#logger.max_message_size}
+
+<SettingsInfoBlock type="UInt64" default_value="1048576" changeable_without_restart="No" />Taille maximale, en octets, d&#39;un message de journalisation et de chaque argument de sa chaîne de format. Au-delà, le message ou l&#39;argument est tronqué : son début et sa fin sont conservés, et la partie centrale est remplacée par un marqueur indiquant le nombre d&#39;octets supprimés. Les données sensibles sont masquées avant la troncature. Ce paramètre s&#39;applique à toutes les sorties des journaux, à `system.text_log` et aux logs envoyés aux clients. La valeur `0` signifie qu&#39;aucune limite n&#39;est appliquée.
+
 ## logger.rotation {#logger.rotation}
 
 <SettingsInfoBlock type="String" default_value="100M" changeable_without_restart="No" />Politique de rotation : contrôle quand les fichiers de log sont soumis à une rotation. La rotation peut être basée sur la taille, le temps ou une combinaison des deux. Exemples : 100M, daily, 100M,daily. Une fois que le fichier de log dépasse la taille spécifiée ou que l’intervalle de temps indiqué est atteint, il est renommé puis archivé, et un nouveau fichier de log est créé.

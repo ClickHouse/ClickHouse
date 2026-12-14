@@ -949,6 +949,10 @@ import { CloudNotSupportedBadge } from "/snippets/ar/components/CloudNotSupporte
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />مسار ملف السجل.
 
+## logger.max_message_size {#logger.max_message_size}
+
+<SettingsInfoBlock type="UInt64" default_value="1048576" changeable_without_restart="No" />الحجم الأقصى بالبايتات لرسالة السجل الواحدة، ولكل وسيطة من وسيطات سلسلة التنسيق الخاصة بها. يُقتطَع ما يتجاوز هذا الحجم، إذ يُحتفظ ببدايته ونهايته، ويُستبدَل الجزء الأوسط بوسم يتضمن عدد البايتات المحذوفة. تُحجب البيانات الحساسة قبل الاقتطاع. يُطبَّق هذا الإعداد على جميع مخرجات السجل، وعلى `system.text_log`، وعلى السجلات المُرسَلة إلى العملاء. تعني القيمة `0` عدم وجود حد.
+
 ## logger.rotation {#logger.rotation}
 
 <SettingsInfoBlock type="String" default_value="100M" changeable_without_restart="No" />سياسة التدوير: تحدد متى يتم تدوير ملفات السجل. يمكن أن يستند التدوير إلى الحجم أو الوقت أو مزيج منهما. أمثلة: 100M، يوميًا، 100M,يوميًا. بمجرد أن يتجاوز ملف السجل الحجم المحدد أو عند انقضاء الفترة الزمنية المحددة، يُعاد تسميته ويُؤرشف، ثم يُنشأ ملف سجل جديد.

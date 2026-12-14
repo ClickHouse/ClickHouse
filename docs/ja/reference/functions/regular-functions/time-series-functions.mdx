@@ -60,6 +60,8 @@ SELECT seriesDecomposeSTL([10.1, 20.45, 40.34, 10.1, 20.45, 40.34, 10.1, 20.45, 
 
 [Tukey Fences](https://en.wikipedia.org/wiki/Outlier#Tukey%27s_fences) を用いて時系列データの外れ値を検出します。
 
+`NaN` 値は四分位数の計算時に無視され、そのスコアは `NaN` になります。系列には少なくとも 4 つの要素が必要です。`NaN` 以外の値が 4 つ未満の場合は、すべてのスコアが `NaN` になります。
+
 **構文**
 
 ```sql

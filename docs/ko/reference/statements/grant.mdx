@@ -262,6 +262,7 @@ ClickHouse의 권한 계층 구조는 아래와 같습니다.
     * `CREATE HANDLER`
     * `DROP HANDLER`
     * `SHOW HANDLERS`
+  * [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   * [`INSERT`](#insert)
   * [`INTROSPECTION`](#introspection)
     * `addressToLine`
@@ -833,6 +834,27 @@ REVOKE READ ON S3 FROM john
 및
 [`format_display_secrets_in_show_and_select` 포맷 설정](/ko/reference/settings/formats/format#format_display_secrets_in_show_and_select)
 이 모두 활성화되어 있으면, `SHOW` 및 `SELECT` 쿼리에서 시크릿을 볼 수 있습니다.
+
+### INHERIT TABLE SECRETS {#inherit-table-secrets}
+
+`source_table`의 정의에 시크릿이 포함되어 있을 때 사용자가 `CREATE TABLE ... AS source_table`을 실행할 수 있도록 허용합니다.
+엔진의 인수나 설정에 포함된 비밀번호, 표현식에 포함된 개인 키 등이 시크릿에 해당합니다.
+`SHOW CREATE TABLE`은 이러한 시크릿을 `[HIDDEN]`으로 표시합니다. 사용자는 시크릿을 볼 수 없지만 새 테이블은 이를 그대로 사용합니다.
+새 테이블은 사용자가 `source_table`에 대해 가진 권한 및 row policy와 관계없이
+이러한 시크릿으로 액세스할 수 있는 모든 데이터를 읽고 쓸 수 있습니다.
+
+이 권한(privilege)은 원본 테이블에 대해 부여됩니다. 시크릿을 볼 수 있는 사용자에게는 이 권한이 필요하지 않습니다.
+이러한 사용자는 [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect) 권한을 가지고 있으며, 해당 쿼리에 대해
+[`display_secrets_in_show_and_select` 서버 설정](/ko/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select)
+과
+[`format_display_secrets_in_show_and_select` 포맷 설정](/ko/reference/settings/formats/format#format_display_secrets_in_show_and_select)
+이 모두 활성화되어 있습니다.
+
+이 권한은
+[`inherit_table_secrets_requires_grant`](/ko/reference/settings/server-settings/settings/access-control#access_control_improvements)
+서버 설정이 활성화된 경우에만 검사됩니다. 이 설정이 비활성화되어 있으면 해당 쿼리를 실행하려면 원본 테이블에 대한 `SELECT` 권한이 필요하며, 원본 테이블에 row policy가 없어야 합니다.
+
+* `GRANT INHERIT TABLE SECRETS ON db.source_table TO john`
 
 ### NAMED COLLECTION ADMIN {#named-collection-admin}
 

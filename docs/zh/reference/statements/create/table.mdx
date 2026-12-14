@@ -77,7 +77,7 @@ CREATE TABLE [IF NOT EXISTS] [db2.]table_clone CLONE AS [db.]table [ENGINE = eng
 对于这两项功能，你都可以为该表指定不同的引擎。
 如果未指定引擎，则默认使用与原始表 (`db.table`) 相同的引擎。
 
-复制 schema 需要拥有 `db.table` 的 `SHOW COLUMNS` 特权。如果继承的定义中包含凭证 (`SHOW CREATE TABLE` 会将其隐去) ，则复制时还需要 `SELECT` 特权，因为新表能够利用这些凭证读取数据。自 26.12 版本起，如果 `db.table` 上存在适用于该用户的行策略，此类复制也会被拒绝，因为新表会读取到该策略所隐藏的行。
+复制 schema 需要拥有 `db.table` 的 `SHOW COLUMNS` 特权。如果继承的定义中包含凭证 (`SHOW CREATE TABLE` 会将其隐去) ，则复制时还需要 `SELECT` 特权，因为新表能够利用这些凭证读取数据。自 26.12 版本起，如果 `db.table` 上存在适用于该用户的行策略，此类复制也会被拒绝，因为新表会读取到该策略所隐藏的行。如果启用了 [`inherit_table_secrets_requires_grant`](/zh/reference/settings/server-settings/settings/access-control#access_control_improvements) 服务端设置，则此类复制需要拥有 `db.table` 的 [`INHERIT TABLE SECRETS`](/zh/reference/statements/grant#inherit-table-secrets) 特权，而不再要求具备 `SELECT` 特权且不存在行策略。
 
 ### 使用表函数创建表 {#from-a-table-function}
 

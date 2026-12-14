@@ -715,6 +715,18 @@ Nombre de threads utilisés pour les INSERT dans Distributed et exécutant une t
 
 Nombre de jobs en file d’attente ou actifs utilisés pour les INSERT dans Distributed.
 
+### DistributedPlanTaskDispatchThreads {#distributedplantaskdispatchthreads}
+
+Nombre de fils d’exécution qui envoient les batchs `start_tasks` des requêtes distribuées aux workers sans état.
+
+### DistributedPlanTaskDispatchThreadsActive {#distributedplantaskdispatchthreadsactive}
+
+Nombre de fils d’exécution qui envoient un batch `start_tasks` d’une requête distribuée à un worker sans état.
+
+### DistributedPlanTaskDispatchThreadsScheduled {#distributedplantaskdispatchthreadsscheduled}
+
+Nombre de jobs en file d’attente ou actifs qui envoient les batchs `start_tasks` de requêtes distribuées aux workers sans état.
+
 ### DistributedQueryTemporaryFilesPendingRemoval {#distributedquerytemporaryfilespendingremoval}
 
 Nombre de fichiers temporaires de requêtes distribuées en attente de suppression par les threads d’arrière-plan
@@ -1297,7 +1309,7 @@ La valeur qu’aurait affichée le dispositif global de suivi de la mémoire si 
 
 ### Fusion {#merge}
 
-Nombre de fusions en arrière-plan en cours
+Nombre de fusions et mutations en arrière-plan répertoriées dans `system.merges` : celles en cours d&#39;exécution et celles en attente d&#39;un créneau libre dans le pool de threads en arrière-plan
 
 ### MergeJoinBlocksCacheBytes {#mergejoinblockscachebytes}
 

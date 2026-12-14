@@ -147,7 +147,7 @@ ClickHouse では、データはブロック単位で処理されます。ブロ
 
 設定可能な値:
 
-* 0 または `auto` - CPU コア数 (デフォルト) 。`clickhouse-client` および `clickhouse-local` が自身で圧縮を行う `INTO OUTFILE` の場合は、クライアントマシンの CPU コア数になります。
+* 0 または `auto` - CPU コア数 (デフォルト) 。`clickhouse-client` および `clickhouse-local` が自身で圧縮を行う `INTO OUTFILE` の場合は、クライアントマシンの CPU コア数になります。HTTP 経由の場合は、サーバーが `INTO OUTFILE` のファイルを圧縮します。
 * 1 - シングルスレッドで圧縮します。
 * 1 より大きい正の整数 - 最大でこの数のスレッドを使用して圧縮します。
 

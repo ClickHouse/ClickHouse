@@ -715,6 +715,18 @@ Número de hilos utilizados para INSERT en Distributed que están ejecutando una
 
 Número de trabajos en cola o activos utilizados para INSERT en Distributed.
 
+### DistributedPlanTaskDispatchThreads {#distributedplantaskdispatchthreads}
+
+Número de threads que envían los lotes `start_tasks` de consultas distribuidas a los trabajadores sin estado.
+
+### DistributedPlanTaskDispatchThreadsActive {#distributedplantaskdispatchthreadsactive}
+
+Número de threads que envían un batch `start_tasks` de una consulta distribuida a un stateless worker.
+
+### DistributedPlanTaskDispatchThreadsScheduled {#distributedplantaskdispatchthreadsscheduled}
+
+Número de trabajos en cola o activos que envían los lotes `start_tasks` de las consultas distribuidas a los trabajadores sin estado.
+
 ### DistributedQueryTemporaryFilesPendingRemoval {#distributedquerytemporaryfilespendingremoval}
 
 Número de archivos temporales de consultas distribuidas que están pendientes de eliminación por parte de hilos en segundo plano
@@ -1297,7 +1309,7 @@ El valor que habría tenido el rastreador de memoria global si no se hubieran ap
 
 ### Fusión {#merge}
 
-Número de fusiones en segundo plano en curso
+Número de fusiones y mutaciones en segundo plano que figuran en `system.merges`: las que se están ejecutando y las que esperan a que quede libre un cupo en el grupo de hilos en segundo plano
 
 ### MergeJoinBlocksCacheBytes {#mergejoinblockscachebytes}
 

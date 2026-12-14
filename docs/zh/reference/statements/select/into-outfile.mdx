@@ -26,12 +26,22 @@ SELECT <expr_list> INTO OUTFILE file_name [AND STDOUT] [APPEND | TRUNCATE] [COMP
 
 ## 实现细节 {#implementation-details}
 
-* 此功能可在[命令行客户端](/zh/concepts/features/interfaces/client)和[clickhouse-local](/zh/concepts/features/tools-and-utilities/clickhouse-local)中使用。因此，通过[HTTP interface](/zh/concepts/features/interfaces/http)发送的查询会失败。
+* 此功能可在[命令行客户端](/zh/concepts/features/interfaces/client)和[clickhouse-local](/zh/concepts/features/tools-and-utilities/clickhouse-local)中使用。通过[HTTP 接口](/zh/concepts/features/interfaces/http)使用时，响应即为该文件 (见下文) 。
 * 如果已存在同名文件，查询会失败。
 * 默认[输出格式](/zh/reference/formats/index)为 `TabSeparated` (与命令行客户端的批次模式相同) 。可使用 [FORMAT](/zh/reference/statements/select/format) 子句进行更改。
 * 如果查询中指定了 `AND STDOUT`，写入文件的输出也会显示在标准输出中。如果使用压缩，标准输出中显示的是明文。
 * 如果查询中指定了 `APPEND`，输出会追加到现有文件中。如果使用压缩，则不能使用 `APPEND`。对于不支持追加的格式 (例如 `JSON`、`Parquet`、`Arrow`、`ORC` 和 `Avro`) ，无法向非空文件追加写入，查询会失败并报错 `CANNOT_APPEND_TO_FILE`。向非空文件追加时，`CSVWithNames` 等格式的表头不会重复写入。
 * 向已存在的文件写入时，必须使用 `APPEND` 或 `TRUNCATE`。
+
+## HTTP 接口 {#http-interface}
+
+通过 [HTTP 接口](/zh/concepts/features/interfaces/http)执行时，服务器不会写入文件，而是直接将文件作为响应返回。因此，为命令行客户端编写的查询可以直接粘贴到浏览器 UI 中使用：
+
+* 响应包含 `Content-Disposition: attachment` 请求头，其中带有文件名 (不含目录) 。浏览器会将其作为下载文件保存。
+* 格式和压缩方式由文件名决定，与命令行客户端相同。`FORMAT` 子句或 `format`、`output_format` 设置的优先级高于文件扩展名。
+* 即使设置了 [framing&#95;output&#95;format](/zh/reference/settings/session-settings/other#framing_output_format)，响应也不会分帧。
+* `AND STDOUT`、`APPEND` 和 `TRUNCATE` 不起作用。
+* 如果查询在响应开始后失败，传输会中断。请丢弃不完整的文件。
 
 **示例**
 

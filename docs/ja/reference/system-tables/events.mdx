@@ -2277,9 +2277,33 @@ make&#95;distributed&#95;plan を使用したクエリの実行時に、少な�
 
 `make_distributed_plan` クエリが、リモートワーカーに送出されるのではなく、ローカル executor (`distributed_plan_execute_locally`) によってインプロセスで実行された場合は 1 に設定されます。
 
+### DistributedPlanQueryCancelRequests {#distributedplanquerycancelrequests}
+
+ステートレスワーカー上のタスクが未完了のまま分散クエリが終了された際に、そのクエリがステートレスワーカーへ送信した `cancel_query` リクエストの数。
+
+### DistributedPlanQueryCleanupRequests {#distributedplanquerycleanuprequests}
+
+分散クエリが、そのクエリをオープンしていたステートレスワーカーに送信した `cleanup_query` リクエストの数。
+
+### DistributedPlanQueryOpenRequests {#distributedplanqueryopenrequests}
+
+分散クエリが (`open_query` で) オープンされたステートレスworkerの数。各workerで最初の `start_tasks` が実行される前の時点で計上されます。
+
 ### DistributedPlanRemoteTasks {#distributedplanremotetasks}
 
-make&#95;distributed&#95;plan を使用してクエリを実行する際に、リモートワーカーに送出されるタスク数。0 以外の値は、そのクエリが実際に分散実行されたことを意味します。
+make&#95;distributed&#95;plan を使用してクエリを実行する際に、リモートworker向けにキューに投入され、`start_tasks` バッチで送信されるタスク数。0 以外の値は、そのクエリが実際に分散実行されたことを意味します。
+
+### DistributedPlanRemoteTasksSent {#distributedplanremotetaskssent}
+
+`start_tasks` バッチに含まれるクエリのタスクのうち、ステートレスワーカーが受け付けたタスクの数です。すべてのバッチが送信される前にクエリが終了した場合、この値は `DistributedPlanRemoteTasks` を下回ります。
+
+### DistributedPlanTaskBatches {#distributedplantaskbatches}
+
+ステートレスワーカーが受け付けた、クエリの `start_tasks` バッチの数。各バッチには 1 つの worker のタスクが含まれます。
+
+### DistributedPlanTaskStatusRequests {#distributedplantaskstatusrequests}
+
+分散クエリがステートレスワーカーに送信した `get_statuses` リクエストの数です。各リクエストは、1 つの worker 上で実行されているそのクエリのタスクをポーリングします。
 
 ### DistributedPlanWorkerPartsPruned {#distributedplanworkerpartspruned}
 
@@ -3288,6 +3312,10 @@ Iceberg のパーティションプルーニングでスキップされたファ
 ### IcebergRuntimeFilterPrunedFiles {#icebergruntimefilterprunedfiles}
 
 マニフェストに記録された上限と下限から、JOIN実行時フィルターのキーを含み得ないと判断されたためにスキップされた Iceberg データファイルの数
+
+### IcebergTopKPrunedFiles {#icebergtopkprunedfiles}
+
+ORDER BY ... LIMIT の読み取りにおいて、マニフェストに記録されたソートカラムの境界値が top-K のしきい値の範囲外であったため、開かずにスキップされた Iceberg データファイルの数
 
 ### IcebergTrivialCountOptimizationApplied {#icebergtrivialcountoptimizationapplied}
 
@@ -4781,6 +4809,10 @@ ReplicatedMergeTree でパーツをマージするためのログエントリは
 
 別のレプリカによってログが同時に更新されたため、ReplicatedMergeTree でパーツにミューテーションを適用するためのログエントリは作成されません。
 
+### NullableNullMapMaterializations {#nullablenullmapmaterializations}
+
+null マップを持たない `Nullable` カラムが、null マップを必要とするコードによって変更されたために、ゼロで埋められた null マップが作成された回数。
+
 ### ObjectStorageExclusiveLeasesAcquired {#objectstorageexclusiveleasesacquired}
 
 このサーバーがオブジェクトストレージ上で取得した、キーに対する排他的リース (Icebergテーブルのコンパクション用など) の数。
@@ -5625,6 +5657,10 @@ Prometheus remote-write プロトコル経由で受信したネイティブヒ�
 
 すべてのクエリの総実行時間。
 
+### QueryTreeHashedNodes {#querytreehashednodes}
+
+クエリの解析および実行計画の作成中に、クエリツリーのハッシュ値を計算するために走査されたクエリツリーノードの数です。アナライザとプランナーは、等価な式を見つけるために式のハッシュ値を計算します。この値がクエリツリーのサイズを大幅に上回る場合、同じ部分木のハッシュ値が何度も計算されていることを意味します。
+
 ### QuorumFailedInserts {#quorumfailedinserts}
 
 クォーラムに達しなかったために失敗した挿入数。
@@ -5972,6 +6008,10 @@ patches 内の非圧縮バイト数が多すぎるため、論理更新が拒否
 ### ReplicaPartialShutdown {#replicapartialshutdown}
 
 ZooKeeper でセッションの有効期限が切れたために、レプリケートテーブルが状態を破棄しなければならなかった回数。ZooKeeper が再び利用可能になるたびに、状態は再初期化されます。
+
+### ReplicatedColumnsRepeatedRowsSkipped {#replicatedcolumnsrepeatedrowsskipped}
+
+集約関数を伴わない `GROUP BY`、`DISTINCT`、`LIMIT BY`、および重複値を無視する集約関数で処理されなかった行の数です。これらの行は、レプリケーションされたカラムにおいて、ブロック内の他の行と同じ値を参照していたため、処理がスキップされました。
 
 ### ReplicatedCoveredPartsInZooKeeperOnStart {#replicatedcoveredpartsinzookeeperonstart}
 

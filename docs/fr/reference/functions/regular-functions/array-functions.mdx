@@ -16,25 +16,24 @@ doc_type: 'reference'
 
 ## array {#array}
 
-Introduit dans : v1.1.0
+Introduit dans : v1.1.0
 
 Crée un tableau à partir des arguments de la fonction.
 
-Les arguments doivent être des constantes et avoir des types partageant un supertype commun.
-Au moins un argument doit être fourni, sinon le type de tableau à créer n’est pas clair.
-Cela signifie que vous ne pouvez pas utiliser cette fonction pour créer un tableau vide. Pour cela, utilisez la fonction `emptyArray*`.
+Les arguments peuvent être des constantes ou des colonnes. Si leurs types n’ont pas de supertype commun, le résultat est un tableau de `Variant` lorsque `use_variant_as_common_type` est activé (comportement par défaut) ; dans le cas contraire, une exception est levée.
+Sans argument, la fonction renvoie un tableau vide de type `Array(Nothing)`. Pour créer un tableau vide d’un autre type, utilisez les fonctions `emptyArray*`.
 
 Utilisez l’opérateur `[ ]` pour obtenir le même résultat.
 
 **Syntaxe**
 
 ```sql
-array(x1 [, x2, ..., xN])
+array([x1, x2, ..., xN])
 ```
 
 **Arguments**
 
-* `x1` — Valeur constante de n’importe quel type T. Si seul cet argument est fourni, le tableau sera de type T. - `[, x2, ..., xN]` — N valeurs constantes supplémentaires ayant un supertype commun avec `x1`
+* `x1` — Valeur de n’importe quel type T. Si seul cet argument est fourni, le tableau sera de type `Array(T)`. - `[, x2, ..., xN]` — N valeurs supplémentaires ayant un supertype commun avec `x1`
 
 **Valeur renvoyée**
 
@@ -54,7 +53,7 @@ SELECT array(toInt32(1), toUInt16(2), toInt8(3)) AS a, toTypeName(a)
 └─────────┴───────────────┘
 ```
 
-**Utilisation incorrecte**
+**Arguments sans supertype commun**
 
 ```sql title=Query
 SELECT array(toInt32(5), toDateTime('1998-06-16'), toInt8(5)) AS a, toTypeName(a)
@@ -2525,9 +2524,11 @@ SELECT arrayMinIndex(x, y -> x/y, [4, 8, 12, 16], [1, 2, 1, 2]);
 
 ## arrayNormalizedGini {#arrayNormalizedGini}
 
-Introduit dans : v25.1.0
+Introduit dans : v25.1.0
 
 Calcule le coefficient de Gini normalisé.
+
+Si une valeur prédite est `NaN`, le premier et le troisième élément du résultat valent `NaN`. Si une étiquette est `NaN`, les trois éléments valent `NaN`.
 
 **Syntaxe**
 

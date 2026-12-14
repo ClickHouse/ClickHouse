@@ -262,6 +262,7 @@ La hiérarchie des privilèges dans ClickHouse est présentée ci-dessous :
     * `CREATE HANDLER`
     * `DROP HANDLER`
     * `SHOW HANDLERS`
+  * [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   * [`INSERT`](#insert)
   * [`INTROSPECTION`](#introspection)
     * `addressToLine`
@@ -830,6 +831,27 @@ Permet à un utilisateur de voir les secrets dans les requêtes `SHOW` et `SELEC
 [`paramètre du serveur display_secrets_in_show_and_select`](/fr/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select)
 et
 [`paramètre de format format_display_secrets_in_show_and_select`](/fr/reference/settings/formats/format#format_display_secrets_in_show_and_select).
+
+### INHERIT TABLE SECRETS {#inherit-table-secrets}
+
+Permet à un utilisateur d’exécuter `CREATE TABLE ... AS source_table` lorsque la définition de `source_table` contient des secrets,
+par exemple un mot de passe dans les arguments ou dans les paramètres de son moteur, ou une clé dans une expression.
+`SHOW CREATE TABLE` affiche ces secrets sous la forme `[HIDDEN]`. La nouvelle table les utilise, même si l’utilisateur ne peut pas les voir.
+La nouvelle table peut lire et écrire tout ce à quoi ces secrets donnent accès,
+quels que soient les privilèges et les politiques de ligne dont dispose l’utilisateur sur `source_table`.
+
+Le privilège est accordé sur la table source. Un utilisateur qui peut voir les secrets n’en a pas besoin :
+un tel utilisateur dispose du privilège [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect), et le
+[paramètre du serveur `display_secrets_in_show_and_select`](/fr/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select)
+ainsi que le
+[paramètre de format `format_display_secrets_in_show_and_select`](/fr/reference/settings/formats/format#format_display_secrets_in_show_and_select)
+sont activés pour la requête.
+
+Le privilège n’est vérifié que si le paramètre du serveur
+[`inherit_table_secrets_requires_grant`](/fr/reference/settings/server-settings/settings/access-control#access_control_improvements)
+est activé. Dans le cas contraire, une telle requête nécessite le privilège `SELECT` sur la table source, et aucune politique de ligne ne doit s’y appliquer.
+
+* `GRANT INHERIT TABLE SECRETS ON db.source_table TO john`
 
 ### NAMED COLLECTION ADMIN {#named-collection-admin}
 

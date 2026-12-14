@@ -1468,7 +1468,7 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "Otros",
-      count: 133,
+      count: 134,
       settings: [
         { name: "abort_on_logical_error", path: "/other#abort_on_logical_error", default: "0" },
         { name: "ai_function_allow_sql_named_collections", path: "/other#ai_function_allow_sql_named_collections", default: "1" },
@@ -1522,6 +1522,7 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
         { name: "logger.formatting.type", path: "/other#logger.formatting.type", default: "json" },
         { name: "logger.level", path: "/other#logger.level", default: "trace" },
         { name: "logger.log", path: "/other#logger.log", default: '""' },
+        { name: "logger.max_message_size", path: "/other#logger.max_message_size", default: "1048576" },
         { name: "logger.rotation", path: "/other#logger.rotation", default: "100M" },
         { name: "logger.shutdown_level", path: "/other#logger.shutdown_level", default: '""' },
         { name: "logger.size", path: "/other#logger.size", default: "100M" },

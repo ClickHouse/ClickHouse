@@ -60,6 +60,8 @@ SELECT seriesDecomposeSTL([10.1, 20.45, 40.34, 10.1, 20.45, 40.34, 10.1, 20.45, 
 
 使用 [Tukey Fences](https://en.wikipedia.org/wiki/Outlier#Tukey%27s_fences) 检测时间序列数据中的离群值。
 
+计算四分位数时会忽略 `NaN` 值，这些值的评分为 `NaN`。该序列至少需要包含四个元素。如果非 `NaN` 值少于四个，则所有评分均为 `NaN`。
+
 **语法**
 
 ```sql

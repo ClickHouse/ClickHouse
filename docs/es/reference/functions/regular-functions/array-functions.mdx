@@ -20,21 +20,20 @@ Introducido en: v1.1.0
 
 Crea un array a partir de los argumentos de la función.
 
-Los argumentos deben ser constantes y tener tipos que compartan un supertipo común.
-Debe pasarse al menos un argumento, porque de lo contrario no queda claro qué tipo de array se debe crear.
-Esto significa que no se puede usar esta función para crear un array vacío. Para ello, use la función `emptyArray*`.
+Los argumentos pueden ser constantes o columnas. Si sus tipos no tienen un supertipo común, el resultado es un array de `Variant` cuando `use_variant_as_common_type` está habilitado (valor predeterminado); en caso contrario, se lanza una excepción.
+Sin argumentos, devuelve un array vacío de tipo `Array(Nothing)`. Para crear un array vacío de otro tipo, use las funciones `emptyArray*`.
 
 Use el operador `[ ]` para obtener la misma funcionalidad.
 
 **Sintaxis**
 
 ```sql
-array(x1 [, x2, ..., xN])
+array([x1, x2, ..., xN])
 ```
 
 **Argumentos**
 
-* `x1` — Valor constante de cualquier tipo T. Si solo se proporciona este argumento, el array será de tipo T. - `[, x2, ..., xN]` — N valores constantes adicionales que comparten un supertipo común con `x1`
+* `x1` — Valor de cualquier tipo T. Si solo se proporciona este argumento, el array será de tipo `Array(T)`. - `[, x2, ..., xN]` — N valores adicionales que comparten un supertipo común con `x1`
 
 **Valor devuelto**
 
@@ -54,7 +53,7 @@ SELECT array(toInt32(1), toUInt16(2), toInt8(3)) AS a, toTypeName(a)
 └─────────┴───────────────┘
 ```
 
-**Uso incorrecto**
+**Argumentos sin un supertipo común**
 
 ```sql title=Query
 SELECT array(toInt32(5), toDateTime('1998-06-16'), toInt8(5)) AS a, toTypeName(a)
@@ -2528,6 +2527,8 @@ SELECT arrayMinIndex(x, y -> x/y, [4, 8, 12, 16], [1, 2, 1, 2]);
 Introducido en: v25.1.0
 
 Calcula el coeficiente de Gini normalizado.
+
+Si un valor predicho es `NaN`, el primer y el tercer elemento del resultado son `NaN`. Si una etiqueta es `NaN`, los tres son `NaN`.
 
 **Sintaxis**
 

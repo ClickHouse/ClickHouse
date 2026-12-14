@@ -60,6 +60,8 @@ Introduzido em: v24.2.0
 
 Detecta valores atípicos em dados de série temporal usando [Tukey Fences](https://en.wikipedia.org/wiki/Outlier#Tukey%27s_fences).
 
+Valores `NaN` são ignorados no cálculo dos quartis, e sua pontuação é `NaN`. A série precisa ter pelo menos quatro elementos. Se tiver menos de quatro valores diferentes de `NaN`, todas as pontuações serão `NaN`.
+
 **Sintaxe**
 
 ```sql

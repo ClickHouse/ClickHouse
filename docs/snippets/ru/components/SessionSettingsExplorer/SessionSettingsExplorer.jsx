@@ -1,7 +1,7 @@
 const SessionSettingsExplorer = ({ href: baseRoute }) => {
-  // Продакшен-рендерер Mintlify вычисляет экспортируемый компонент, не
-  // сохраняя привязки области видимости модуля. Ленивое состояние удерживает сгенерированные данные в
-  // этой области вычисления и создаёт их только один раз при монтировании.
+  // Production-рендерер Mintlify вычисляет экспортируемый компонент, не
+  // сохраняя привязки области видимости модуля. Ленивое состояние хранит сгенерированные данные
+  // в этой области вычисления, создавая их только один раз при монтировании.
   const [entries] = useState(() => [
     {
       label: "additional_*",
@@ -730,7 +730,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "distributed_plan_*",
-      count: 20,
+      count: 21,
       settings: [
         { name: "distributed_plan_default_reader_bucket_count", path: "/distributed-plan#distributed_plan_default_reader_bucket_count", default: "0" },
         { name: "distributed_plan_default_shuffle_join_bucket_count", path: "/distributed-plan#distributed_plan_default_shuffle_join_bucket_count", default: "8" },
@@ -750,6 +750,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "distributed_plan_prefer_replicas_over_workers", path: "/distributed-plan#distributed_plan_prefer_replicas_over_workers", default: "0" },
         { name: "distributed_plan_read_in_order", path: "/distributed-plan#distributed_plan_read_in_order", default: "0" },
         { name: "distributed_plan_worker_cluster", path: "/distributed-plan#distributed_plan_worker_cluster", default: '""' },
+        { name: "distributed_plan_worker_query_lease_ms", path: "/distributed-plan#distributed_plan_worker_query_lease_ms", default: "10000" },
         { name: "distributed_plan_workers_num", path: "/distributed-plan#distributed_plan_workers_num", default: "0" },
         { name: "distributed_plan_workers_provisioning_timeout_ms", path: "/distributed-plan#distributed_plan_workers_provisioning_timeout_ms", default: "10000" }
       ],
@@ -3028,12 +3029,13 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "use_iceberg_*",
-      count: 4,
+      count: 5,
       settings: [
         { name: "use_iceberg_manifest_list_partition_pruning", path: "/use-iceberg#use_iceberg_manifest_list_partition_pruning", default: "1" },
         { name: "use_iceberg_metadata_files_cache", path: "/use-iceberg#use_iceberg_metadata_files_cache", default: "1" },
         { name: "use_iceberg_partition_pruning", path: "/use-iceberg#use_iceberg_partition_pruning", default: "1" },
-        { name: "use_iceberg_table_statistics_ndv", path: "/use-iceberg#use_iceberg_table_statistics_ndv", default: "1" }
+        { name: "use_iceberg_table_statistics_ndv", path: "/use-iceberg#use_iceberg_table_statistics_ndv", default: "1" },
+        { name: "use_iceberg_top_k_file_pruning", path: "/use-iceberg#use_iceberg_top_k_file_pruning", default: "1" }
       ],
       children: []
     },
@@ -3539,7 +3541,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     const key = [...path, entry.label].join("/")
     const isOpen = isSearching || expandedGroups.has(key)
     const items = [...entry.settings.map((setting) => ({ type: "setting", value: setting })), ...entry.children.map((child) => ({ type: "group", value: child }))]
-    const countLabel = `настроек: ${entry.count}`
+    const countLabel = `${entry.count} ${entry.count === 1 ? "настройка" : "настроек"}`
 
     return (
       <div key={key} className="min-w-max">

@@ -262,6 +262,7 @@ ClickHouse における権限の階層は以下のとおりです。
     * `CREATE HANDLER`
     * `DROP HANDLER`
     * `SHOW HANDLERS`
+  * [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   * [`INSERT`](#insert)
   * [`INTROSPECTION`](#introspection)
     * `addressToLine`
@@ -831,6 +832,26 @@ REVOKE READ ON S3 FROM john
 と
 [`format_display_secrets_in_show_and_select` フォーマット設定](/ja/reference/settings/formats/format#format_display_secrets_in_show_and_select)
 の両方が有効になっている場合、ユーザーは `SHOW` クエリおよび `SELECT` クエリでシークレットを表示できます。
+
+### INHERIT TABLE SECRETS {#inherit-table-secrets}
+
+`source_table` の定義にシークレット(たとえばエンジンの引数や設定に含まれるパスワード、または式に含まれる秘密鍵)が含まれている場合でも、ユーザーが `CREATE TABLE ... AS source_table` を実行できるようにします。
+`SHOW CREATE TABLE` では、このようなシークレットは `[HIDDEN]` と表示されます。ユーザーはそれらを参照できませんが、新しいテーブルはそれらを使用します。
+新しいテーブルは、ユーザーが `source_table` に対して持つ権限や行ポリシーにかかわらず、
+これらのシークレットによってアクセスできるすべてのデータの読み取りと書き込みを行います。
+
+この権限はソーステーブルに対して付与します。シークレットを参照できるユーザーにはこの権限は不要です。
+そのようなユーザーは [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect) 権限を持っており、かつ
+[`display_secrets_in_show_and_select` サーバー設定](/ja/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select)
+と
+[`format_display_secrets_in_show_and_select` フォーマット設定](/ja/reference/settings/formats/format#format_display_secrets_in_show_and_select)
+の両方がそのクエリで有効になっているためです。
+
+この権限は、
+[`inherit_table_secrets_requires_grant`](/ja/reference/settings/server-settings/settings/access-control#access_control_improvements)
+サーバー設定が有効な場合にのみチェックされます。無効な場合、このようなクエリを実行するには、ソーステーブルに対する `SELECT` 権限があり、かつそのテーブルに行ポリシーが設定されていないことが必要です。
+
+* `GRANT INHERIT TABLE SECRETS ON db.source_table TO john`
 
 ### NAMED COLLECTION ADMIN {#named-collection-admin}
 

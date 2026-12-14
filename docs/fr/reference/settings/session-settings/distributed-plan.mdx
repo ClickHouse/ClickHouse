@@ -230,6 +230,19 @@ l&#39;ordre. À ce jour, seules les formes où aucun exchange ne subsiste entre 
 
 Nom (ou alias configuré) du cluster stateless-worker sur lequel exécuter le plan distribué de cette requête. Par défaut, la valeur vide sélectionne le cluster par défaut préconfiguré ; les autres clusters se configurent dans `stateless_worker_client.clusters`.
 
+## distributed_plan_worker_query_lease_ms {#distributed_plan_worker_query_lease_ms}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="UInt64" default_value="10000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "10000"},{"label": "Nouveau paramètre expérimental."}]}]} />
+
+Durée, en millisecondes, pendant laquelle un worker sans état conserve une requête distribuée sans recevoir de requête de son coordinateur. Un processus de travail
+annule les tâches d&#39;une requête qui n&#39;a pas été renouvelée pendant cette durée, puis la supprime ; le coordinateur la renouvelle par ses interrogations de statut,
+environ toutes les secondes, et fait échouer la requête lorsqu&#39;un processus de travail n&#39;y a pas répondu pendant cette durée. De 1000 (1 s) à 86400000 (un
+jour).
+
 ## distributed_plan_workers_num {#distributed_plan_workers_num}
 
 <PrivatePreviewBadge />

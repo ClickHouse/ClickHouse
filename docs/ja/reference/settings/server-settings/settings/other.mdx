@@ -951,6 +951,10 @@ JSONログを有効にするには、次のスニペットを使用します。
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />ログファイルのパス。
 
+## logger.max_message_size {#logger.max_message_size}
+
+<SettingsInfoBlock type="UInt64" default_value="1048576" changeable_without_restart="No" />1つのログメッセージ、およびその書式文字列の各引数の最大サイズ (バイト単位) です。これを超えるものは切り詰められ、先頭と末尾が保持されたうえで、中間部分は削除されたバイト数を示すマーカーに置換されます。機密データは切り詰めの前にマスキングされます。この設定は、すべてのログ出力、`system.text_log`、およびクライアントに送信されるログに適用されます。`0` の場合は無制限です。
+
 ## logger.rotation {#logger.rotation}
 
 <SettingsInfoBlock type="String" default_value="100M" changeable_without_restart="No" />ローテーションポリシー: ログファイルをローテーションするタイミングを制御します。ローテーションは、サイズ、時間、またはその両方の組み合わせに基づいて実行できます。例: 100M, daily, 100M,daily。ログファイルが指定したサイズを超えるか、指定した時間間隔に達すると、ファイルはリネームされてアーカイブされ、新しいログファイルが作成されます。

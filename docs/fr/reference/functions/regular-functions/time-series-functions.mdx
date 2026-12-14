@@ -55,9 +55,11 @@ SELECT seriesDecomposeSTL([10.1, 20.45, 40.34, 10.1, 20.45, 40.34, 10.1, 20.45, 
 
 ## seriesOutliersDetectTukey {#seriesOutliersDetectTukey}
 
-Introduite dans : v24.2.0
+Introduite dans : v24.2.0
 
 Détecte les valeurs aberrantes dans des données de série temporelle à l’aide des [bornes de Tukey](https://en.wikipedia.org/wiki/Outlier#Tukey%27s_fences).
+
+Les valeurs `NaN` sont ignorées lors du calcul des quartiles, et leur score vaut `NaN`. La série doit contenir au moins quatre éléments. Si elle compte moins de quatre valeurs autres que `NaN`, tous les scores valent `NaN`.
 
 **Syntaxe**
 

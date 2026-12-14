@@ -2278,9 +2278,33 @@ Nombre d’hôtes distincts auxquels au moins une tâche a été assignée lors 
 
 Vaut 1 lorsqu&#39;une requête `make_distributed_plan` a été exécutée dans le processus via l&#39;exécuteur local (`distributed_plan_execute_locally`), au lieu d&#39;être envoyée à des workers distants.
 
+### DistributedPlanQueryCancelRequests {#distributedplanquerycancelrequests}
+
+Nombre de requêtes `cancel_query` envoyées par une requête distribuée aux workers sans état lorsqu&#39;elle a été interrompue alors que des tâches y étaient encore en cours.
+
+### DistributedPlanQueryCleanupRequests {#distributedplanquerycleanuprequests}
+
+Nombre de requêtes `cleanup_query` envoyées par une requête distribuée aux workers sans état sur lesquels elle a été ouverte.
+
+### DistributedPlanQueryOpenRequests {#distributedplanqueryopenrequests}
+
+Nombre de workers sans état sur lesquels une requête distribuée a été ouverte (`open_query`), avant le premier `start_tasks` qu&#39;elle y exécute.
+
 ### DistributedPlanRemoteTasks {#distributedplanremotetasks}
 
-Nombre de tâches envoyées à des workers distants lors de l&#39;exécution d&#39;une requête avec make&#95;distributed&#95;plan. Une valeur non nulle signifie que la requête a bien été exécutée de manière distribuée.
+Nombre de tâches mises en file d’attente pour des processus de travail distants, envoyées par batchs `start_tasks`, lors de l&#39;exécution d&#39;une requête avec make&#95;distributed&#95;plan. Une valeur non nulle signifie que la requête a bien été exécutée de manière distribuée.
+
+### DistributedPlanRemoteTasksSent {#distributedplanremotetaskssent}
+
+Nombre de tâches d&#39;une requête, incluses dans les batchs `start_tasks`, que les workers sans état ont acceptées. Inférieur à `DistributedPlanRemoteTasks` lorsque la requête se termine avant l&#39;envoi de tous ses batchs.
+
+### DistributedPlanTaskBatches {#distributedplantaskbatches}
+
+Nombre de batchs `start_tasks` d&#39;une requête acceptés par les workers sans état, chacun regroupant les tâches d&#39;un seul processus de travail.
+
+### DistributedPlanTaskStatusRequests {#distributedplantaskstatusrequests}
+
+Nombre de requêtes `get_statuses` envoyées par une requête distribuée aux processus de travail sans état, chacune interrogeant les tâches de la requête sur un seul processus de travail.
 
 ### DistributedPlanWorkerPartsPruned {#distributedplanworkerpartspruned}
 
@@ -3289,6 +3313,10 @@ Nombre de fichiers manifest Iceberg ignorés sans avoir été lus, grâce aux r�
 ### IcebergRuntimeFilterPrunedFiles {#icebergruntimefilterprunedfiles}
 
 Nombre de fichiers de données Iceberg ignorés, car les bornes de leur manifest ne peuvent contenir aucune clé d’un filtre d’exécution de JOIN
+
+### IcebergTopKPrunedFiles {#icebergtopkprunedfiles}
+
+Nombre de fichiers de données Iceberg ignorés sans être ouverts lors d&#39;une lecture ORDER BY ... LIMIT, car la borne de la colonne de tri indiquée dans leur manifest dépassait le seuil top-K
 
 ### IcebergTrivialCountOptimizationApplied {#icebergtrivialcountoptimizationapplied}
 
@@ -4782,6 +4810,10 @@ L’entrée de journal de fusion de parts dans ReplicatedMergeTree n’est pas c
 
 L’entrée de journal destinée à appliquer une mutation aux parts dans ReplicatedMergeTree n’est pas créée en raison d’une mise à jour concurrente du journal par une autre réplique.
 
+### NullableNullMapMaterializations {#nullablenullmapmaterializations}
+
+Nombre de fois où une carte des valeurs nulles remplie de zéros a été créée pour une colonne `Nullable` qui n&#39;en avait pas, car la colonne a été modifiée par du code qui a besoin de cette carte des valeurs nulles.
+
 ### ObjectStorageExclusiveLeasesAcquired {#objectstorageexclusiveleasesacquired}
 
 Nombre de leases exclusifs sur des clés, par exemple pour le compactage d’une table Iceberg, acquis dans le stockage d’objet par ce serveur.
@@ -5626,6 +5658,10 @@ Temps total pendant lequel une requête a été mise en veille pour respecter la
 
 Temps total de l’ensemble des requêtes.
 
+### QueryTreeHashedNodes {#querytreehashednodes}
+
+Nombre de nœuds de l&#39;arbre de requête parcourus pour calculer les valeurs de hachage des arbres de requête lors de l&#39;analyse et de la planification d&#39;une requête. L&#39;analyseur et le planificateur calculent le hachage des expressions afin d&#39;identifier celles qui sont identiques. Si cette valeur est nettement supérieure à la taille de l&#39;arbre de requête, cela signifie que le hachage des mêmes sous-arbres est calculé à de nombreuses reprises.
+
 ### QuorumFailedInserts {#quorumfailedinserts}
 
 Nombre d&#39;insertions ayant échoué car le quorum n&#39;a pas été atteint.
@@ -5973,6 +6009,10 @@ Temps total consacré au remplacement des colonnes triées
 ### ReplicaPartialShutdown {#replicapartialshutdown}
 
 Nombre de fois qu&#39;une table Replicated doit réinitialiser son état en raison de l&#39;expiration de la session dans ZooKeeper. L&#39;état est réinitialisé chaque fois que ZooKeeper est de nouveau disponible.
+
+### ReplicatedColumnsRepeatedRowsSkipped {#replicatedcolumnsrepeatedrowsskipped}
+
+Nombre de lignes non traitées par `GROUP BY` sans fonctions d’agrégation, `DISTINCT`, `LIMIT BY` et les fonctions d’agrégation qui ignorent les valeurs répétées, car ces lignes faisaient référence aux mêmes valeurs de colonnes répliquées que d’autres lignes du bloc.
 
 ### ReplicatedCoveredPartsInZooKeeperOnStart {#replicatedcoveredpartsinzookeeperonstart}
 

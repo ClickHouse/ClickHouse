@@ -77,7 +77,7 @@ Isso cria uma tabela com o mesmo esquema e os mesmos dados que uma tabela existe
 Para ambas as funcionalidades, você pode especificar um motor diferente para a tabela.
 Se o motor não for especificado, será usado o mesmo motor da tabela original (`db.table`).
 
-Copiar o esquema requer o privilégio `SHOW COLUMNS` em `db.table`. Se a definição herdada contiver credenciais, mascaradas pelo `SHOW CREATE TABLE`, a cópia também exigirá o privilégio `SELECT`, pois a nova tabela poderá ler os dados com essas credenciais. A partir da versão 26.12, essa cópia também é recusada quando uma política de linha se aplica ao usuário em `db.table`. Caso contrário, a nova tabela leria as linhas que a política oculta.
+Copiar o esquema requer o privilégio `SHOW COLUMNS` em `db.table`. Se a definição herdada contiver credenciais, mascaradas pelo `SHOW CREATE TABLE`, a cópia também exigirá o privilégio `SELECT`, pois a nova tabela poderá ler os dados com essas credenciais. A partir da versão 26.12, essa cópia também é recusada quando uma política de linha se aplica ao usuário em `db.table`. Caso contrário, a nova tabela leria as linhas que a política oculta. Se a configuração do servidor [`inherit_table_secrets_requires_grant`](/pt-BR/reference/settings/server-settings/settings/access-control#access_control_improvements) estiver ativada, essa cópia exigirá o privilégio [`INHERIT TABLE SECRETS`](/pt-BR/reference/statements/grant#inherit-table-secrets) em `db.table`, em vez do privilégio `SELECT` e da ausência de políticas de linha.
 
 ### Criar uma tabela com uma função de tabela {#from-a-table-function}
 

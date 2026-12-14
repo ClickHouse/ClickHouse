@@ -60,15 +60,17 @@ SELECT seriesDecomposeSTL([10.1, 20.45, 40.34, 10.1, 20.45, 40.34, 10.1, 20.45, 
 
 تكتشف القيم الشاذة في بيانات السلاسل الزمنية باستخدام [Tukey Fences](https://en.wikipedia.org/wiki/Outlier#Tukey%27s_fences).
 
+تُتجاهَل قيم `NaN` عند حساب الربيعات، وتكون درجتها `NaN`. يجب أن تحتوي السلسلة على أربعة عناصر على الأقل، وإذا احتوت على أقل من أربع قيم غير `NaN`، فستكون جميع الدرجات `NaN`.
+
 **الصيغة**
 
 ```sql
 seriesOutliersDetectTukey(series[, min_percentile, max_percentile, K])
 ```
 
-**المعاملات**
+**الوسيطات**
 
-* `series` — مصفوفة من القيم الرقمية. [`Array((UInt8/16/32/64))`](/ar/reference/data-types/array) أو [`Array(Float*)`](/ar/reference/data-types/array)
+* `series` — مصفوفة من القيم العددية. [`Array((UInt8/16/32/64))`](/ar/reference/data-types/array) أو [`Array(Float*)`](/ar/reference/data-types/array)
 * `min_percentile` — اختياري. الحد الأدنى للمئين المُستخدَم لحساب المدى بين الربيعين [(IQR)](https://en.wikipedia.org/wiki/Interquartile_range). يجب أن تكون القيمة ضمن النطاق [0.02,0.98]. القيمة الافتراضية هي 0.25. [`Float*`](/ar/reference/data-types/float)
 * `max_percentile` — اختياري. الحد الأقصى للمئين المُستخدَم لحساب المدى بين الربيعين (IQR). يجب أن تكون القيمة ضمن النطاق [0.02,0.98]. القيمة الافتراضية هي 0.75. [`Float*`](/ar/reference/data-types/float)
 * `K` — اختياري. قيمة ثابتة غير سالبة لاكتشاف القيم الشاذة الطفيفة أو الأشد. القيمة الافتراضية هي 1.5. [`Float*`](/ar/reference/data-types/float)

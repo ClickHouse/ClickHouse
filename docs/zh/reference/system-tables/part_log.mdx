@@ -58,7 +58,6 @@ import SystemTableCloud from '/snippets/zh/_system_table_cloud.mdx';
 * `mutation_ids` ([Array(String)](/zh/reference/data-types/array)) — 对于类型为 MUTATE&#95;PART&#95;START 和 MUTATE&#95;PART 的事件，这是应用到源分片 (merged&#95;from) 上的变更 ID 数组。
 * `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/zh/reference/data-types/map)) — 此操作期间记录的所有 profile events。
 * `projections_duration_ms` ([Map(LowCardinality(String), UInt64)](/zh/reference/data-types/map)) — 各投影合并/重建的耗时 (毫秒) 。
-* `data_skipping_indices_stats` ([Map(LowCardinality(String), Tuple(mode Enum8(&#39;Calculated&#39; = 1, &#39;Merged&#39; = 2, &#39;Copied&#39; = 3), rows UInt64, bytes UInt64, temporary&#95;bytes UInt64, build&#95;us UInt64, merge&#95;us UInt64))](/zh/reference/data-types/map)) — 将各数据跳过索引写入新分片的开销，以索引名称为键。若索引是根据该分片的行计算得出的，则 `mode` 为 `Calculated`；若索引由源数据片段的索引合并而来，则为 `Merged`；若某个变更因重新计算了打包归档中的另一个索引，而将该索引原样复制到新的打包归档 (`skp_idx.packed`) 中，则为 `Copied`。`rows` 是计算该索引所依据的行数，`bytes` 是该分片中索引文件的大小，`temporary_bytes` 是该操作写入后又删除的临时文件大小 (例如文本索引的临时分段) ，`build_us` 和 `merge_us` 分别是计算索引和合并索引数据所用的时间 (微秒) 。
 
 **别名：**
 

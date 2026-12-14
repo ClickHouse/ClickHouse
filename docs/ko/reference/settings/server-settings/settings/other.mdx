@@ -949,6 +949,10 @@ JSON 로깅을 사용하려면 다음 스니펫을 사용하세요:
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />로그 파일의 경로입니다.
 
+## logger.max_message_size {#logger.max_message_size}
+
+<SettingsInfoBlock type="UInt64" default_value="1048576" changeable_without_restart="No" />로그 메시지 1개, 그리고 해당 메시지의 포맷 문자열에 전달되는 각 인수의 최대 크기(바이트)입니다. 이보다 길면 잘라냅니다. 이때 앞부분(head)과 뒷부분(tail)은 유지되고, 가운데 부분은 제거된 바이트 수를 나타내는 마커로 대체됩니다. 민감한 데이터는 잘라내기 전에 마스킹됩니다. 이 설정은 모든 로그 출력, `system.text_log` 및 클라이언트로 전송되는 로그에 적용됩니다. `0`은 제한이 없음을 의미합니다.
+
 ## logger.rotation {#logger.rotation}
 
 <SettingsInfoBlock type="String" default_value="100M" changeable_without_restart="No" />로그 파일 교체 정책: 로그 파일을 언제 교체할지 제어합니다. 교체는 크기, 시간 또는 둘의 조합을 기준으로 수행할 수 있습니다. 예시: 100M, daily, 100M,daily. 로그 파일이 지정된 크기를 초과하거나 지정된 시간 인터벌에 도달하면 파일 이름이 변경되어 보관되고, 새 로그 파일이 생성됩니다.

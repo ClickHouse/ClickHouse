@@ -77,7 +77,7 @@ Cette instruction crée une table avec le même schéma et les mêmes données q
 Pour ces deux fonctionnalités, vous pouvez spécifier un moteur différent pour la table.
 Si le moteur n&#39;est pas spécifié, le même moteur que pour la table d&#39;origine (`db.table`) sera utilisé.
 
-Copier le schéma nécessite le privilège `SHOW COLUMNS` sur `db.table`. Si la définition héritée contient des identifiants, masqués par `SHOW CREATE TABLE`, la copie nécessite également le privilège `SELECT`, car la nouvelle table peut lire les données à l’aide de ces identifiants. Depuis la version 26.12, une telle copie est également refusée lorsqu’une politique de ligne s’applique à l’utilisateur sur `db.table`, car la nouvelle table lirait les lignes que cette politique masque.
+Copier le schéma nécessite le privilège `SHOW COLUMNS` sur `db.table`. Si la définition héritée contient des identifiants, masqués par `SHOW CREATE TABLE`, la copie nécessite également le privilège `SELECT`, car la nouvelle table peut lire les données à l’aide de ces identifiants. Depuis la version 26.12, une telle copie est également refusée lorsqu’une politique de ligne s’applique à l’utilisateur sur `db.table`, car la nouvelle table lirait les lignes que cette politique masque. Si le paramètre du serveur [`inherit_table_secrets_requires_grant`](/fr/reference/settings/server-settings/settings/access-control#access_control_improvements) est activé, une telle copie nécessite le privilège [`INHERIT TABLE SECRETS`](/fr/reference/statements/grant#inherit-table-secrets) sur `db.table`, plutôt que le privilège `SELECT` et l’absence de politique de ligne.
 
 ### Créer une table avec une fonction de table {#from-a-table-function}
 

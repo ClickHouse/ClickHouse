@@ -262,6 +262,7 @@ A continuación se muestra la jerarquía de privilegios en ClickHouse:
     * `CREATE HANDLER`
     * `DROP HANDLER`
     * `SHOW HANDLERS`
+  * [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   * [`INSERT`](#insert)
   * [`INTROSPECTION`](#introspection)
     * `addressToLine`
@@ -831,6 +832,27 @@ Permite que un usuario vea secretos en consultas `SHOW` y `SELECT` si tanto la
 como la
 [`format_display_secrets_in_show_and_select` configuración de formato](/es/reference/settings/formats/format#format_display_secrets_in_show_and_select)
 están activadas.
+
+### INHERIT TABLE SECRETS {#inherit-table-secrets}
+
+Permite a un usuario ejecutar `CREATE TABLE ... AS source_table` cuando la definición de `source_table` contiene secretos,
+por ejemplo, una contraseña en los argumentos o en los ajustes de su motor, o una clave en una expresión.
+`SHOW CREATE TABLE` muestra dichos secretos como `[HIDDEN]`. La nueva tabla los utiliza, aunque el usuario no pueda verlos.
+La nueva tabla puede leer y escribir en todo aquello a lo que estos secretos dan acceso,
+independientemente de los privilegios y las políticas de filas que el usuario tenga sobre `source_table`.
+
+El privilegio se concede sobre la tabla de origen. Un usuario que puede ver los secretos no lo necesita:
+dicho usuario tiene el privilegio [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect), y tanto el
+[ajuste del servidor `display_secrets_in_show_and_select`](/es/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select)
+como la
+[configuración de formato `format_display_secrets_in_show_and_select`](/es/reference/settings/formats/format#format_display_secrets_in_show_and_select)
+están activados para la consulta.
+
+El privilegio solo se comprueba si el ajuste del servidor
+[`inherit_table_secrets_requires_grant`](/es/reference/settings/server-settings/settings/access-control#access_control_improvements)
+está activado. En caso contrario, dicha consulta requiere el privilegio `SELECT` sobre la tabla de origen y que esta no tenga políticas de filas.
+
+* `GRANT INHERIT TABLE SECRETS ON db.source_table TO john`
 
 ### NAMED COLLECTION ADMIN {#named-collection-admin}
 

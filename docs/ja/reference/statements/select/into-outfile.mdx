@@ -26,12 +26,22 @@ SELECT <expr_list> INTO OUTFILE file_name [AND STDOUT] [APPEND | TRUNCATE] [COMP
 
 ## 実装の詳細 {#implementation-details}
 
-* この機能は、[コマンドラインクライアント](/ja/concepts/features/interfaces/client) と [clickhouse-local](/ja/concepts/features/tools-and-utilities/clickhouse-local) で利用できます。そのため、[HTTPインターフェイス](/ja/concepts/features/interfaces/http) 経由で送信したクエリは失敗します。
+* この機能は、[コマンドラインクライアント](/ja/concepts/features/interfaces/client) と [clickhouse-local](/ja/concepts/features/tools-and-utilities/clickhouse-local) で利用できます。[HTTPインターフェイス](/ja/concepts/features/interfaces/http) 経由の場合は、そのファイルが応答として返されます (以下を参照) 。
 * 同じファイル名のファイルがすでに存在する場合、そのクエリは失敗します。
 * デフォルトの[出力フォーマット](/ja/reference/formats/index) は `TabSeparated` です (コマンドラインクライアントのバッチモードと同様) 。変更するには [FORMAT](/ja/reference/statements/select/format) 句を使用します。
 * クエリに `AND STDOUT` が指定されている場合、ファイルに書き込まれる出力は標準出力にも表示されます。圧縮と併用する場合、標準出力には平文が表示されます。
 * クエリに `APPEND` が指定されている場合、出力は既存のファイルに追記されます。圧縮を使用する場合は、`APPEND` は使用できません。`JSON`、`Parquet`、`Arrow`、`ORC`、`Avro` など、追記に対応していないフォーマットでは空でないファイルに追記できず、クエリは `CANNOT_APPEND_TO_FILE` エラーで失敗します。空でないファイルに追記する場合、`CSVWithNames` などのフォーマットのヘッダーは再度書き込まれません。
 * すでに存在するファイルに書き込む場合は、`APPEND` または `TRUNCATE` を使用する必要があります。
+
+## HTTPインターフェイス {#http-interface}
+
+[HTTPインターフェイス](/ja/concepts/features/interfaces/http) 経由では、サーバーはファイルを書き込みません。代わりに応答そのものがファイルとなるため、コマンドラインクライアント向けに書いたクエリをそのままブラウザの UI に貼り付けて実行できます。
+
+* 応答には、ディレクトリを含まないファイル名を指定した `Content-Disposition: attachment` ヘッダーが付与されます。ブラウザはこれをダウンロードとして保存します。
+* フォーマットと圧縮方式は、コマンドラインクライアントと同様にファイル名から決定されます。`FORMAT` 句、または `format` 設定や `output_format` 設定が指定されている場合は、ファイル拡張子よりもそちらが優先されます。
+* [framing&#95;output&#95;format](/ja/reference/settings/session-settings/other#framing_output_format) が設定されている場合でも、応答がフレーム化されることはありません。
+* `AND STDOUT`、`APPEND`、`TRUNCATE` は無視されます。
+* 応答の送信開始後にクエリが失敗した場合、転送は途中で中断されます。不完全なファイルは破棄してください。
 
 **例**
 

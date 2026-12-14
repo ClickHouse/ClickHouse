@@ -815,6 +815,8 @@ A mesma ressalva quanto à descoberta tardia se aplica a `send_logs_source_regex
 
 Atualmente, a configuração se aplica ao protocolo HTTP e é ignorada por outras interfaces.
 
+Uma consulta com `INTO OUTFILE` nunca é enquadrada: sua resposta é o próprio arquivo.
+
 Valores possíveis:
 
 * `None` - encaminha de forma transparente tudo o que se aplica (dados, totais, extremos, progresso) ao formato de saída e ignora o que não se aplica (métricas, logs), mantendo o comportamento padrão.
@@ -1554,7 +1556,7 @@ Valores possíveis:
 
 ## reserve_memory {#reserve_memory}
 
-<ExperimentalBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 

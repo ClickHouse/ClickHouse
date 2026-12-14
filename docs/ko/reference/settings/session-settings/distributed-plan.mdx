@@ -229,6 +229,18 @@ Shuffle 전략이 올바른 결과를 생성할 수 없는 경우, 예를 들어
 
 이 쿼리의 분산 실행 계획(distributed plan)을 실행할 상태 비저장 워커 클러스터의 이름(또는 구성된 별칭)입니다. 기본값인 빈 값을 사용하면 미리 구성된 기본 클러스터가 선택됩니다. 다른 클러스터는 `stateless_worker_client.clusters`에서 구성합니다.
 
+## distributed_plan_worker_query_lease_ms {#distributed_plan_worker_query_lease_ms}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="UInt64" default_value="10000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "10000"},{"label": "새로운 실험적 설정."}]}]} />
+
+상태 비저장 워커가 코디네이터의 요청 없이 분산 쿼리(Distributed Query)를 유지하는 시간(밀리초)입니다. worker는
+이 시간 동안 갱신되지 않은 쿼리의 작업을 취소하고 해당 쿼리를 폐기합니다. 코디네이터는 약 1초마다 수행하는 상태 폴링으로 쿼리를 갱신하며,
+worker가 이 시간 동안 폴링에 응답하지 않으면 해당 쿼리를 실패 처리합니다. 허용 범위는 1000(1초)부터 86400000(1일)까지입니다.
+
 ## distributed_plan_workers_num {#distributed_plan_workers_num}
 
 <PrivatePreviewBadge />

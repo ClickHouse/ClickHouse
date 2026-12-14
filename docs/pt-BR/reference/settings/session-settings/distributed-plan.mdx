@@ -230,6 +230,19 @@ a ordem. Hoje, apenas as formas em que nenhum exchange permanece entre a leitura
 
 Nome (ou alias configurado) do cluster worker sem estado em que o plano distribuído desta consulta será executado. O valor padrão vazio seleciona o cluster padrão pré-configurado; os demais clusters são configurados em `stateless_worker_client.clusters`.
 
+## distributed_plan_worker_query_lease_ms {#distributed_plan_worker_query_lease_ms}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="UInt64" default_value="10000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "10000"},{"label": "Nova configuração experimental."}]}]} />
+
+Por quanto tempo, em milissegundos, um worker sem estado mantém uma consulta distribuída sem receber nenhuma requisição de seu coordenador. Um worker
+cancela as tarefas de uma consulta que não foi renovada nesse intervalo e a descarta; o coordenador a renova por meio de suas consultas de status,
+aproximadamente a cada segundo, e marca a consulta como falha quando um worker deixa de respondê-las durante esse intervalo. De 1000 (1 s) a 86400000 (um
+dia).
+
 ## distributed_plan_workers_num {#distributed_plan_workers_num}
 
 <PrivatePreviewBadge />

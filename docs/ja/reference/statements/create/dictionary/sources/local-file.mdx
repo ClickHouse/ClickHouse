@@ -42,6 +42,8 @@ doc_type: 'reference'
 
 ソース `FILE` を持つ辞書を DDL コマンド (`CREATE DICTIONARY ...`) で作成する場合、DB ユーザーが ClickHouse ノード上の任意のファイルにアクセスできないようにするため、ソースファイルは `user_files` ディレクトリに配置する必要があります。
 
+バージョン 26.12 以降では、このような辞書を作成するには、[`file`](/ja/reference/functions/table-functions/file) テーブル関数と同様に、ユーザーに `READ ON FILE` 権限も必要です。
+
 **関連項目**
 
 * [Dictionary function](/ja/reference/functions/table-functions/dictionary)

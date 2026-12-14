@@ -147,7 +147,7 @@ A saída permanece no formato `gzip` padrão e pode ser lida por qualquer descom
 
 Valores possíveis:
 
-* 0 ou `auto` - o número de núcleos de CPU (padrão). Para `INTO OUTFILE`, cuja compressão é feita pelo próprio `clickhouse-client` ou `clickhouse-local`, é o número de núcleos de CPU da máquina cliente.
+* 0 ou `auto` - o número de núcleos de CPU (padrão). Para `INTO OUTFILE`, cuja compressão é feita pelo próprio `clickhouse-client` ou `clickhouse-local`, é o número de núcleos de CPU da máquina cliente. Via HTTP, é o servidor que comprime o arquivo de `INTO OUTFILE`.
 * 1 - compressão de thread única.
 * Inteiro positivo maior que 1 - compressão em até essa quantidade de threads.
 

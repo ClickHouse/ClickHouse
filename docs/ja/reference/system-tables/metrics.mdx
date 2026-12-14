@@ -714,6 +714,18 @@ Distributed への INSERT に使用されるスレッドの数。
 
 Distributed への INSERT に使用される、キュー内または実行中のジョブ数。
 
+### DistributedPlanTaskDispatchThreads {#distributedplantaskdispatchthreads}
+
+分散クエリの `start_tasks` バッチをステートレスワーカーに送信するスレッドの数。
+
+### DistributedPlanTaskDispatchThreadsActive {#distributedplantaskdispatchthreadsactive}
+
+分散クエリの `start_tasks` バッチをステートレスワーカーに送信中のスレッド数。
+
+### DistributedPlanTaskDispatchThreadsScheduled {#distributedplantaskdispatchthreadsscheduled}
+
+分散クエリの `start_tasks` バッチをステートレスワーカーに送信する、キューに入っているジョブまたは実行中のジョブの数。
+
 ### DistributedQueryTemporaryFilesPendingRemoval {#distributedquerytemporaryfilespendingremoval}
 
 バックグラウンドスレッドによる削除を待機している分散クエリの一時ファイル数
@@ -1296,7 +1308,7 @@ DDLWorker が ZooKeeper にプッシュした DDL エントリの最大 ID。
 
 ### Merge {#merge}
 
-実行中のバックグラウンドマージ数
+`system.merges` に表示されるバックグラウンドマージおよびミューテーションの数です。実行中のものと、バックグラウンドプールの空きスロットを待機しているものが含まれます。
 
 ### MergeJoinBlocksCacheBytes {#mergejoinblockscachebytes}
 

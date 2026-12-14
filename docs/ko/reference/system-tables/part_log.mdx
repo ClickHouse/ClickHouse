@@ -59,7 +59,6 @@ import SystemTableCloud from '/snippets/ko/_system_table_cloud.mdx';
 * `mutation_ids` ([Array(String)](/ko/reference/data-types/array)) — 유형이 MUTATE&#95;PART&#95;START 및 MUTATE&#95;PART인 이벤트에서 원본 파트(merged&#95;from)에 적용된 mutation ID의 배열입니다.
 * `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/ko/reference/data-types/map)) — 이 작업 중에 수집된 모든 프로파일 이벤트입니다.
 * `projections_duration_ms` ([Map(LowCardinality(String), UInt64)](/ko/reference/data-types/map)) — 프로젝션별 머지/재구축에 걸린 시간(밀리초)입니다.
-* `data_skipping_indices_stats` ([Map(LowCardinality(String), Tuple(mode Enum8(&#39;Calculated&#39; = 1, &#39;Merged&#39; = 2, &#39;Copied&#39; = 3), rows UInt64, bytes UInt64, temporary&#95;bytes UInt64, build&#95;us UInt64, merge&#95;us UInt64))](/ko/reference/data-types/map)) — 각 데이터 건너뛰기 인덱스(data skipping index)를 새 파트에 쓰는 데 든 비용으로, 인덱스 이름별로 기록됩니다. `mode`는 인덱스가 파트의 행으로부터 계산된 경우 `Calculated`, 원본 파트들의 인덱스를 머지하여 생성된 경우 `Merged`, 뮤테이션이 아카이브 내 다른 인덱스를 계산하면서 해당 인덱스를 변경 없이 새 패킹 아카이브(`skp_idx.packed`)로 복사한 경우 `Copied`입니다. `rows`는 인덱스 계산에 사용된 행 수, `bytes`는 파트 내 인덱스 파일의 크기, `temporary_bytes`는 텍스트 인덱스의 임시 세그먼트처럼 작업 중에 기록되었다가 제거된 임시 파일의 크기이며, `build_us`와 `merge_us`는 각각 인덱스를 계산하는 데 걸린 시간과 인덱스 데이터를 머지하는 데 걸린 시간(마이크로초)입니다.
 
 **별칭:**
 

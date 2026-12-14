@@ -2278,9 +2278,33 @@ Número de hosts distintos a los que se asignó al menos una tarea al ejecutar u
 
 Se establece en 1 cuando una consulta `make_distributed_plan` se ejecuta en el mismo proceso mediante el ejecutor local (`distributed_plan_execute_locally`), en lugar de enviarse a workers remotos.
 
+### DistributedPlanQueryCancelRequests {#distributedplanquerycancelrequests}
+
+Número de solicitudes `cancel_query` que una consulta distribuida envió a los trabajadores sin estado al interrumpirse mientras aún quedaban tareas sin completar en ellos.
+
+### DistributedPlanQueryCleanupRequests {#distributedplanquerycleanuprequests}
+
+Número de solicitudes `cleanup_query` que una consulta distribuida envió a los trabajadores sin estado en los que se abrió.
+
+### DistributedPlanQueryOpenRequests {#distributedplanqueryopenrequests}
+
+Número de trabajadores sin estado en los que se abrió una consulta distribuida (`open_query`) antes de su primer `start_tasks` en cada uno de ellos.
+
 ### DistributedPlanRemoteTasks {#distributedplanremotetasks}
 
-Número de tareas enviadas a workers remotos al ejecutar una consulta con make&#95;distributed&#95;plan. Un valor distinto de cero indica que la consulta se ejecutó realmente de forma distribuida.
+Número de tareas puestas en cola para trabajadores remotos, que se envían en lotes de `start_tasks`, al ejecutar una consulta con make&#95;distributed&#95;plan. Un valor distinto de cero indica que la consulta se ejecutó realmente de forma distribuida.
+
+### DistributedPlanRemoteTasksSent {#distributedplanremotetaskssent}
+
+Número de tareas de una consulta incluidas en los lotes `start_tasks` que los trabajadores sin estado aceptaron. Es inferior a `DistributedPlanRemoteTasks` cuando la consulta finaliza antes de que se envíen todos sus lotes.
+
+### DistributedPlanTaskBatches {#distributedplantaskbatches}
+
+Número de lotes de `start_tasks` de una consulta aceptados por los trabajadores sin estado, cada uno con las tareas de un único trabajador.
+
+### DistributedPlanTaskStatusRequests {#distributedplantaskstatusrequests}
+
+Número de solicitudes `get_statuses` que una consulta distribuida envió a trabajadores sin estado; cada una sondea las tareas de la consulta en un trabajador.
 
 ### DistributedPlanWorkerPartsPruned {#distributedplanworkerpartspruned}
 
@@ -3289,6 +3313,10 @@ Número de manifest files de Iceberg omitidos sin llegar a leerse, a partir de l
 ### IcebergRuntimeFilterPrunedFiles {#icebergruntimefilterprunedfiles}
 
 Número de archivos de datos de Iceberg omitidos porque los límites de su manifiesto no pueden contener ninguna clave de un filtro en tiempo de ejecución de JOIN
+
+### IcebergTopKPrunedFiles {#icebergtopkprunedfiles}
+
+Número de archivos de datos de Iceberg de una lectura ORDER BY ... LIMIT que se omitieron sin abrirse porque el límite de la columna de ordenación indicado en su manifiesto quedaba fuera del umbral top-K
 
 ### IcebergTrivialCountOptimizationApplied {#icebergtrivialcountoptimizationapplied}
 
@@ -4782,6 +4810,10 @@ La entrada del log para fusionar partes en ReplicatedMergeTree no se crea debido
 
 No se crea la entrada de registro para aplicar una mutación a las partes en ReplicatedMergeTree debido a una actualización concurrente del registro por otra réplica.
 
+### NullableNullMapMaterializations {#nullablenullmapmaterializations}
+
+Número de veces que se creó un mapa de valores nulos rellenado con ceros para una columna `Nullable` que no tenía mapa de valores nulos, porque la columna fue modificada por código que necesita dicho mapa.
+
 ### ObjectStorageExclusiveLeasesAcquired {#objectstorageexclusiveleasesacquired}
 
 Número de arrendamientos exclusivos de claves (por ejemplo, para la compactación de una tabla Iceberg) que este servidor ha adquirido en el almacenamiento de objetos.
@@ -5626,6 +5658,10 @@ Tiempo total que una consulta permaneció en espera para cumplir con la limitaci
 
 Tiempo total de todas las consultas.
 
+### QueryTreeHashedNodes {#querytreehashednodes}
+
+Número de nodos del árbol de consulta visitados para calcular los hash de los árboles de consulta durante el análisis y la planificación de una consulta. El analizador y el planificador calculan el hash de las expresiones para identificar las que son iguales. Si el valor es mucho mayor que el tamaño del árbol de consulta, el hash de los mismos subárboles se calcula muchas veces.
+
 ### QuorumFailedInserts {#quorumfailedinserts}
 
 Número de inserciones fallidas porque no se alcanzó el quórum.
@@ -5973,6 +6009,10 @@ Tiempo total dedicado al reemplazo de columnas ordenadas
 ### ReplicaPartialShutdown {#replicapartialshutdown}
 
 Cuántas veces la tabla Replicated debe desinicializar su estado debido al vencimiento de la sesión en ZooKeeper. El estado se reinicializa cada vez que ZooKeeper vuelve a estar disponible.
+
+### ReplicatedColumnsRepeatedRowsSkipped {#replicatedcolumnsrepeatedrowsskipped}
+
+Número de filas que no procesaron `GROUP BY` sin funciones de agregación, `DISTINCT`, `LIMIT BY` ni las funciones de agregación que ignoran valores repetidos, porque dichas filas hacían referencia a los mismos valores de columnas replicadas que otras filas del bloque.
 
 ### ReplicatedCoveredPartsInZooKeeperOnStart {#replicatedcoveredpartsinzookeeperonstart}
 

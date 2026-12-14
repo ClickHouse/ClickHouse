@@ -804,6 +804,8 @@ SETTINGS index_granularity = 8192 │
 
 이 설정은 현재 HTTP 프로토콜에 적용되며 다른 인터페이스에서는 무시됩니다.
 
+`INTO OUTFILE`을 사용하는 쿼리는 프레이밍되지 않습니다. 이 경우 응답은 파일 자체입니다.
+
 가능한 값:
 
 * `None` - 적용 가능한 모든 항목(데이터, 합계, 극값, 진행)은 출력 형식으로 그대로 전달하고, 적용되지 않는 항목(메트릭, 로그)은 무시하므로 기본 동작이 그대로 유지됩니다.
@@ -1543,7 +1545,7 @@ remerge 후 메모리 사용량이 이 비율만큼 감소하지 않으면 remer
 
 ## reserve_memory {#reserve_memory}
 
-<ExperimentalBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 

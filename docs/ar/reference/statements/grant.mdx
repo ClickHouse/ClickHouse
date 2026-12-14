@@ -262,6 +262,7 @@ GRANT SELECT(foo) ON db.table* TO john -- wrong
     * `CREATE HANDLER`
     * `DROP HANDLER`
     * `SHOW HANDLERS`
+  * [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   * [`INSERT`](#insert)
   * [`INTROSPECTION`](#introspection)
     * `addressToLine`
@@ -831,6 +832,27 @@ REVOKE READ ON S3 FROM john
 و
 [`format_display_secrets_in_show_and_select` إعداد التنسيق](/ar/reference/settings/formats/format#format_display_secrets_in_show_and_select)
 مفعّلَين.
+
+### INHERIT TABLE SECRETS {#inherit-table-secrets}
+
+يتيح للمستخدم تنفيذ `CREATE TABLE ... AS source_table` عندما يحتوي تعريف `source_table` على أسرار،
+مثل كلمة مرور في وسيطات محركه أو في إعداداته، أو مفتاح في تعبير.
+يعرض `SHOW CREATE TABLE` هذه الأسرار بالشكل `[HIDDEN]`. ومع ذلك يستخدمها الجدول الجديد، رغم أن المستخدم لا يستطيع رؤيتها.
+ويُجري الجدول الجديد عمليات القراءة والكتابة على كل ما تتيح هذه الأسرار الوصول إليه،
+بصرف النظر عن الامتيازات وسياسات الصفوف التي يملكها المستخدم على `source_table`.
+
+يُمنح هذا الامتياز على الجدول المصدر. ولا يحتاج إليه المستخدم الذي يستطيع رؤية الأسرار:
+إذ يملك هذا المستخدم الامتياز [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect)، ويكون كلٌّ من
+[إعداد الخادم `display_secrets_in_show_and_select`](/ar/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select)
+و
+[إعداد الصيغة `format_display_secrets_in_show_and_select`](/ar/reference/settings/formats/format#format_display_secrets_in_show_and_select)
+مفعّلَين للاستعلام.
+
+لا يُفحص هذا الامتياز إلا إذا كان إعداد الخادم
+[`inherit_table_secrets_requires_grant`](/ar/reference/settings/server-settings/settings/access-control#access_control_improvements)
+مفعّلًا. وإلا فإن هذا الاستعلام يتطلب امتياز `SELECT` على الجدول المصدر وعدم وجود سياسات صفوف عليه.
+
+* `GRANT INHERIT TABLE SECRETS ON db.source_table TO john`
 
 ### NAMED COLLECTION ADMIN {#named-collection-admin}
 

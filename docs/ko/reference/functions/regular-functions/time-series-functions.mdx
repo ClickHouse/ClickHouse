@@ -59,6 +59,8 @@ SELECT seriesDecomposeSTL([10.1, 20.45, 40.34, 10.1, 20.45, 40.34, 10.1, 20.45, 
 
 [Tukey Fences](https://en.wikipedia.org/wiki/Outlier#Tukey%27s_fences)를 사용해 시계열 데이터의 이상치를 감지합니다.
 
+`NaN` 값은 사분위수 계산 시 무시되며, 해당 값의 점수는 `NaN`입니다. 시계열에는 최소 4개의 원소가 있어야 합니다. `NaN`이 아닌 값이 4개 미만이면 모든 점수가 `NaN`이 됩니다.
+
 **구문**
 
 ```sql
@@ -74,7 +76,7 @@ seriesOutliersDetectTukey(series[, min_percentile, max_percentile, K])
 
 **반환 값**
 
-입력 배열과 길이가 같은 배열을 반환합니다. 이 배열의 각 값은 `series`에서 해당 요소의 잠재적인 이상치 점수를 나타냅니다. 점수가 0이 아니면 이상치일 가능성이 있음을 의미합니다. [`Array(Float32)`](/ko/reference/data-types/array)
+입력 배열과 길이가 같은 배열을 반환합니다. 이 배열의 각 값은 `series`에서 해당 원소의 잠재적인 이상치 점수를 나타냅니다. 점수가 0이 아니면 이상치일 가능성이 있음을 의미합니다. [`Array(Float32)`](/ko/reference/data-types/array)
 
 **예시**
 

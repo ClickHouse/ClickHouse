@@ -147,7 +147,7 @@ La sortie reste au format `gzip` standard et peut être lue par n’importe quel
 
 Valeurs possibles :
 
-* 0 ou `auto` - le nombre de cœurs CPU (par défaut). Pour `INTO OUTFILE`, dont la compression est effectuée par `clickhouse-client` et `clickhouse-local` eux-mêmes, il s’agit du nombre de cœurs CPU de la machine cliente.
+* 0 ou `auto` - le nombre de cœurs CPU (par défaut). Pour `INTO OUTFILE`, dont la compression est effectuée par `clickhouse-client` et `clickhouse-local` eux-mêmes, il s’agit du nombre de cœurs CPU de la machine cliente. Via HTTP, c’est le serveur qui compresse le fichier `INTO OUTFILE`.
 * 1 - compression sur un seul fil d’exécution.
 * Entier positif supérieur à 1 - compression sur ce nombre maximal de fils d’exécution.
 
