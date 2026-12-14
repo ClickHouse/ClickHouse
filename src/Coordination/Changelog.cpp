@@ -54,6 +54,8 @@ namespace ProfileEvents
     extern const Event KeeperLogsEntryReadFromCommitReadAhead;
     extern const Event KeeperChangelogWrittenBytes;
     extern const Event KeeperChangelogFileSyncMicroseconds;
+    extern const Event KeeperChangelogCompactions;
+    extern const Event KeeperChangelogCompactMicroseconds;
     extern const Event KeeperChangelogStartupReadMicroseconds;
     extern const Event KeeperChangelogStartupStitchMicroseconds;
     extern const Event KeeperChangelogStartupReadEntries;
@@ -4568,6 +4570,8 @@ void Changelog::compact(uint64_t up_to_log_index)
     if (!initialized)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Changelog must be initialized before compacting records");
 
+    Stopwatch watch;
+
     /// wait for all appends to finish before removing the active changelog file
     flush();
 
@@ -4615,6 +4619,8 @@ void Changelog::compact(uint64_t up_to_log_index)
     if (need_rotate)
         current_writer->rotate(up_to_log_index + 1);
 
+    ProfileEvents::increment(ProfileEvents::KeeperChangelogCompactions);
+    ProfileEvents::increment(ProfileEvents::KeeperChangelogCompactMicroseconds, watch.elapsedMicroseconds());
     LOG_INFO(log, "Compaction up to {} finished new min index {}, new max index {}", up_to_log_index, getStartIndex(), max_log_id.load(std::memory_order_relaxed));
 }
 

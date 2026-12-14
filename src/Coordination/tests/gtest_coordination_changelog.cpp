@@ -62,6 +62,7 @@ namespace ProfileEvents
     extern const Event KeeperLogsEntryReadFromCommitReadAhead;
     extern const Event KeeperLogsEntryReadFromLatestCache;
     extern const Event KeeperChangelogStartupReadEntries;
+    extern const Event KeeperChangelogCompactions;
 }
 
 
@@ -3040,6 +3041,29 @@ TEST(LogEntryStorageLocations, CompactionPastFoldedLocationsStartsFreshRange)
     EXPECT_EQ(storage.getFirstIndex(), 34u);
     EXPECT_EQ(storage.size(), 12u);
     storage.checkValidRunsConsistency();
+}
+
+TYPED_TEST(CoordinationChangelogTest, CompactionCountsProfileEvents)
+{
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+
+    DB::Changelog changelog(
+        this->log,
+        DB::LogFileSettings{.force_sync = false, .compress_logs = this->enable_compression, .rotate_interval = 5},
+        DB::FlushSettings(),
+        DB::ReadAheadSettings{},
+        this->keeper_context);
+    changelog.readChangelogAndInitWriter(0, 0);
+    for (uint64_t i = 1; i <= 12; ++i)
+        changelog.appendEntry(i, getLogEntry("c_" + std::to_string(i), i));
+    changelog.flush();
+
+    const UInt64 before = ProfileEvents::global_counters[ProfileEvents::KeeperChangelogCompactions];
+    this->keeper_context->setLastCommitIndex(6);
+    changelog.compact(6);
+    EXPECT_EQ(ProfileEvents::global_counters[ProfileEvents::KeeperChangelogCompactions] - before, 1u);
+    EXPECT_EQ(changelog.getStartIndex(), 7u);
 }
 
 /// A truncation inside an older file drops the locations of the later files and clears their valid runs;
