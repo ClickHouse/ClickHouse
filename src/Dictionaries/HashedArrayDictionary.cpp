@@ -190,6 +190,7 @@ size_t HashedArrayDictionary<dictionary_key_type, sharded>::findValues(
         case 8: return findValuesImpl<8>(keys_extractor, data_of_shards, is_null_of_shards, values, states, null_keys);
         case 16: return findValuesImpl<16>(keys_extractor, data_of_shards, is_null_of_shards, values, states, null_keys);
         case 32: return findValuesImpl<32>(keys_extractor, data_of_shards, is_null_of_shards, values, states, null_keys);
+        case 64: return findValuesImpl<64>(keys_extractor, data_of_shards, is_null_of_shards, values, states, null_keys);
         default:
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Unexpected size of a value of a dictionary attribute: {}", attribute_values.value_size);
@@ -1063,7 +1064,7 @@ Pipe HashedArrayDictionary<dictionary_key_type, sharded>::read(const Names & col
 
         coordinator->setKeysPerBlock(
             num_blocks,
-            [this, container_blocks, key_type = std::make_shared<DataTypeUInt64>()](size_t block)
+            [this, container_blocks, key_type = make_intrusive<DataTypeUInt64>()](size_t block)
             {
                 size_t container_index = 0;
                 while (block >= container_blocks[container_index])
