@@ -1,2 +1,6 @@
 Requested cluster '{test}' not found
 Requested cluster '{test}' not found
+Requested cluster '{test}' not found
+No macro 'database' in config while processing substitutions in the value of a macro, or macro is not supported here
+0
+ACCESS_DENIED

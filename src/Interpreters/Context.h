@@ -2044,7 +2044,7 @@ public:
     std::shared_ptr<Cluster> getCluster(const std::string & cluster_name) const;
     /// Expands the macros in a cluster name written by a user, in place, and returns the cluster. The error for a missing
     /// cluster shows the name as written, because the expanded one can contain a macro that the user cannot read.
-    std::shared_ptr<Cluster> getClusterExpandingMacros(std::string & cluster_name) const;
+    std::shared_ptr<Cluster> getClusterExpandingMacros(std::string & cluster_name, bool treat_local_port_as_remote = false) const;
     std::shared_ptr<Cluster> getCluster(const std::string & cluster_name, bool treat_local_port_as_remote) const;
     std::shared_ptr<Cluster> tryGetCluster(const std::string & cluster_name) const;
     void setClustersConfig(const ConfigurationPtr & config, bool enable_discovery = false, const String & config_name = "remote_servers");

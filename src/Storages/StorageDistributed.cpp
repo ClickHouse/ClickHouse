@@ -216,6 +216,7 @@ namespace DistributedSetting
 
 namespace ErrorCodes
 {
+    extern const int CLUSTER_DOESNT_EXIST;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
     extern const int STORAGE_REQUIRES_PARAMETER;
@@ -618,6 +619,7 @@ StorageDistributed::StorageDistributed(
     , log(getLogger("StorageDistributed (" + id_.table_name + ")"))
     , owned_cluster(std::move(owned_cluster_))
     , cluster_name(getContext()->getMacros()->expand(cluster_name_))
+    , cluster_name_with_macros(cluster_name_)
     , has_sharding_key(sharding_key_)
     , sharding_key(sharding_key_)
     , relative_data_path(relative_data_path_)
@@ -2215,7 +2217,11 @@ size_t StorageDistributed::getShardCount() const
 
 ClusterPtr StorageDistributed::getCluster() const
 {
-    return owned_cluster ? owned_cluster : getContext()->getCluster(cluster_name);
+    if (owned_cluster)
+        return owned_cluster;
+    if (auto cluster = getContext()->tryGetCluster(cluster_name))
+        return cluster;
+    throw Exception(ErrorCodes::CLUSTER_DOESNT_EXIST, "Requested cluster '{}' not found", cluster_name_with_macros);
 }
 
 ClusterPtr StorageDistributed::tryGetCluster() const

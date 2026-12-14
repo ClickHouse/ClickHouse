@@ -90,6 +90,8 @@ check_values "grant, no row policy" "$user_name"
 set_policies "0" "0" "0"
 check_denied "grant, row policy USING 0" "$user_name"
 run_as "$user_name" "SELECT count() FROM system.macros"
+# `system.completions` cannot apply the row policy either, so it suggests no macros while one applies.
+run_as "$user_name" "SELECT count() FROM system.completions WHERE context = 'macro'"
 
 set_policies "macro = 'test'" "name = 'max_connections'" "name = 'index_granularity'"
 check_denied "grant, selective row policy" "$user_name"
@@ -97,6 +99,7 @@ check_denied "grant, selective row policy" "$user_name"
 # A row policy that is always true does not hide anything.
 set_policies "1" "1" "1"
 check_values "grant, row policy USING 1" "$user_name"
+run_as "$user_name" "SELECT count() > 0 FROM system.completions WHERE context = 'macro' AND word = 'test'"
 
 # Every user can read the tables, so a row policy rejects the functions also for a user without grants.
 set_policies "0" "0" "0"

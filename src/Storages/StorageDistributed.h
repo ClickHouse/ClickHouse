@@ -281,6 +281,8 @@ private:
 
     /// Is empty if this storage implements TableFunctionRemote.
     const String cluster_name;
+    /// As in the table definition, for errors: the expanded `cluster_name` can contain a macro that the user cannot read.
+    const String cluster_name_with_macros;
 
     bool has_sharding_key;
     ASTPtr sharding_key;

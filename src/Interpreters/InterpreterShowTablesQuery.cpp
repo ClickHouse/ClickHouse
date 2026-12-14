@@ -91,7 +91,13 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
         rewritten_query
             << "SELECT cluster, shard_num, replica_num, host_name, host_address, port FROM system.clusters";
 
-        auto cluster_name_expanded = getContext()->getMacros()->expand(query.cluster_str);
+        /// The logs show the query below. So that it does not reveal the values of macros to a user who cannot read them,
+        /// the grant for it is checked before the macros are expanded, and a name with macros must be a cluster.
+        getContext()->checkAccess(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "clusters",
+            Strings{"cluster", "shard_num", "replica_num", "host_name", "host_address", "port"});
+        String cluster_name_expanded = query.cluster_str;
+        if (cluster_name_expanded.contains('{'))
+            getContext()->getClusterExpandingMacros(cluster_name_expanded);
 
         rewritten_query << " WHERE cluster = " << DB::quote << cluster_name_expanded;
 

@@ -10,6 +10,7 @@ ACCESS_DENIED: row policy
 ACCESS_DENIED: row policy
 ACCESS_DENIED: row policy
 0
+0
 --- grant, selective row policy
 ACCESS_DENIED: row policy
 ACCESS_DENIED: row policy
@@ -18,6 +19,7 @@ ACCESS_DENIED: row policy
 ACCESS_DENIED: row policy
 ACCESS_DENIED: row policy
 --- grant, row policy USING 1
+1
 1
 1
 1

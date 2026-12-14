@@ -63,8 +63,9 @@ String Macros::expand(const String & s,
     if (info.level && s.size() > 65536)
         throw Exception(ErrorCodes::SYNTAX_ERROR, "Too long string while expanding macros");
 
+    /// From the first level on, `s` contains the values of macros, which the user who wrote the string may not be able to read.
     if (info.level >= 10)
-        throw Exception(ErrorCodes::SYNTAX_ERROR, "Too deep recursion while expanding macros: '{}'", s);
+        throw Exception(ErrorCodes::SYNTAX_ERROR, "Too deep recursion while expanding macros");
 
     /// If config file contains explicit special macro, then we do not expand it in this mode.
     if (!enable_special_macros && info.expand_special_macros_only)
@@ -88,7 +89,11 @@ String Macros::expand(const String & s,
         ++begin;
         size_t end = s.find('}', begin);
         if (end == String::npos)
+        {
+            if (info.level)
+                throw Exception(ErrorCodes::SYNTAX_ERROR, "Unbalanced {{ and }} in the value of a macro");
             throw Exception(ErrorCodes::SYNTAX_ERROR, "Unbalanced {{ and }} in string with macros: '{}'", s);
+        }
 
         String macro_name = s.substr(begin, end - begin);
         auto it = macros.find(macro_name);
@@ -155,6 +160,9 @@ String Macros::expand(const String & s,
                 res += '}';
             info.has_unknown = true;
         }
+        else if (info.level)
+            throw Exception(ErrorCodes::NO_ELEMENTS_IN_CONFIG, "No macro '{}' in config while processing substitutions "
+                            "in the value of a macro, or macro is not supported here", macro_name);
         else
             throw Exception(ErrorCodes::NO_ELEMENTS_IN_CONFIG, "No macro '{}' in config while processing substitutions in "
                             "'{}' at '{}' or macro is not supported here", macro_name, s, toString(begin));

@@ -1,4 +1,5 @@
 #include <Access/ContextAccess.h>
+#include <Access/EnabledRowPolicies.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <WindowFunctions/WindowFunctionFactory.h>
@@ -316,6 +317,12 @@ static void fillDataWithClusters(MutableColumns & res_columns, const ContextPtr 
 
 static void fillDataWithMacros(MutableColumns & res_columns, const ContextPtr & context)
 {
+    /// Like `getMacro`, the names are not filtered by a row policy on `system.macros`, so none is suggested while one applies.
+    auto row_policy_filter = context->getAccess()->getRowPolicyFilter(
+        DatabaseCatalog::SYSTEM_DATABASE, "macros", RowPolicyFilterType::SELECT_FILTER);
+    if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+        return;
+
     const auto & macros = context->getMacros();
     const bool can_read_all = StorageSystemMacros::canReadAllMacros(context);
     for (const auto & [macro_name, _] : macros->getMacroMap())
