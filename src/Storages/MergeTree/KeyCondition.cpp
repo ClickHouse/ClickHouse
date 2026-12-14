@@ -95,6 +95,8 @@ namespace Setting
     extern const SettingsDateTimeOverflowBehavior date_time_overflow_behavior;
     extern const SettingsUInt64 max_threads_for_indexes;
     extern const SettingsTimezone session_timezone;
+    extern const SettingsBool use_concurrency_control;
+    extern const SettingsBool use_concurrency_control_for_indexes;
     extern const SettingsBool validate_enum_literals_in_operators;
 }
 
@@ -1889,6 +1891,8 @@ KeyCondition::KeyCondition(
           context->getSettingsRef()[Setting::date_time_overflow_behavior] == FormatSettings::DateTimeOverflowBehavior::Ignore)
     , validate_enum_literals_in_operators(context->getSettingsRef()[Setting::validate_enum_literals_in_operators])
     , max_threads_for_set_index(getMaxThreadsForIndexAnalysis(*context))
+    , use_concurrency_control_for_set_index(
+          context->getSettingsRef()[Setting::use_concurrency_control] && context->getSettingsRef()[Setting::use_concurrency_control_for_indexes])
     , multiple_key_columns_per_condition(context->getSettingsRef()[Setting::analyze_index_with_multiple_key_columns_per_condition])
 {
     size_t key_index = 0;
@@ -4398,7 +4402,8 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryPrepareSetAtom(
     SetAtomCandidate candidate,
     const DataTypePtr & has_element_type,
     const Set * source_set,
-    size_t max_threads)
+    size_t max_threads,
+    bool use_concurrency_control)
 {
     chassert(set_types.size() == set_columns.size());
     if (candidate.column_mappings.empty())
@@ -4454,7 +4459,8 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryPrepareSetAtom(
     indexes_mapping.reserve(candidate.column_mappings.size());
     for (auto & mapping : candidate.column_mappings)
         indexes_mapping.push_back(std::move(mapping.index_mapping));
-    element.set_index = std::make_shared<MergeTreeSetIndex>(atom_set_columns, std::move(indexes_mapping), source_set, max_threads);
+    element.set_index = std::make_shared<MergeTreeSetIndex>(
+        atom_set_columns, std::move(indexes_mapping), source_set, max_threads, use_concurrency_control);
 
     /// MergeTreeSetIndex constructor can sort and deduplicate the indexes mapping.
     const auto & adjusted_indexes_mapping = element.set_index->getIndexesMapping();
@@ -4493,13 +4499,13 @@ void KeyCondition::appendSetAtoms(
     /// Key coverage only limits the additional wrapped-set candidates below.
     if (auto atom = tryPrepareSetAtom(
             set_columns, set_types, std::move(analysis.componentwise_candidate), has_element_type, source_set,
-            max_threads_for_set_index))
+            max_threads_for_set_index, use_concurrency_control_for_set_index))
         group.atoms.emplace_back(std::move(*atom));
 
     if (analysis.packed_tuple_candidate)
         if (auto atom = tryPrepareSetAtom(
                 set_columns, set_types, std::move(*analysis.packed_tuple_candidate), has_element_type, source_set,
-                max_threads_for_set_index))
+                max_threads_for_set_index, use_concurrency_control_for_set_index))
             group.atoms.emplace_back(std::move(*atom));
 
     /// Atoms for the predicate's components and whole tuple take priority over additional
@@ -4547,7 +4553,8 @@ void KeyCondition::appendSetAtoms(
             set_candidate.is_relaxed = !is_injective;
 
             auto candidate_atom = tryPrepareSetAtom(
-                set_columns, set_types, std::move(set_candidate), has_element_type, source_set, max_threads_for_set_index);
+                set_columns, set_types, std::move(set_candidate), has_element_type, source_set, max_threads_for_set_index,
+                use_concurrency_control_for_set_index);
 
             /// Additional atoms for complement predicates must be exact. `tryPrepareSetAtom` can relax
             /// even an injective transform when its mapping covers only some tuple components.

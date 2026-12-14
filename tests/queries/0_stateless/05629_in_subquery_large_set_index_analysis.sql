@@ -73,6 +73,8 @@ SELECT 'Constant folding';
 CREATE TABLE t_partitioned (p UInt8, k UInt64) ENGINE = MergeTree PARTITION BY p ORDER BY k SETTINGS index_granularity = 1024;
 INSERT INTO t_partitioned SELECT intDiv(number, 100000), number FROM numbers(600000);
 SET log_queries = 1, log_query_threads = 1, log_queries_min_query_duration_ms = 0;
+-- Neither free memory nor CPU slots may lower the threads of the pool, so its use does not depend on the load of the server.
+SET max_threads_min_free_memory_per_thread = 0, use_concurrency_control_for_indexes = 0;
 SELECT count() FROM t_partitioned WHERE k IN (SELECT x FROM set_numbers)
 SETTINGS max_threads = 4, max_threads_for_indexes = 4, use_query_condition_cache = 0, use_constant_folding_in_index_analysis = 0, log_comment = '05629_no_folding';
 SELECT count() FROM t_partitioned WHERE (k, p) IN (SELECT x, intDiv(x, 100000) FROM set_numbers)

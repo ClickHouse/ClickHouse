@@ -72,6 +72,7 @@
 #include <Common/FailPoint.h>
 #include <Common/ThreadPool.h>
 #include <Interpreters/allocateCPUSlots.h>
+#include <Interpreters/processInParallelOnCPUSlots.h>
 #include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/scope_guard_safe.h>
 #include <base/sleep.h>
@@ -171,143 +172,18 @@ namespace ErrorCodes
 namespace
 {
 
-/// The CPU slot that the current thread runs on. It is created and destroyed on that thread:
-/// a CPU lease charges the workload with the CPU time that the thread has spent in between.
-/// While the thread waits for a read (e.g. from object storage), `CPULeaseParkGuard` gives the slot to other threads.
-struct CPUSlotHolder : boost::noncopyable
-{
-    CPUSlotHolder(AcquiredSlotPtr slot_, bool preemptible)
-        : slot(std::move(slot_))
-        , previous_lease(getCurrentCPUSlot())
-    {
-        if (auto * lease = dynamic_cast<ISlotLease *>(slot.get()))
-        {
-            lease->startConsumption();
-            setCurrentCPUSlot(lease);
-            if (preemptible)
-                renewable_lease = lease;
-        }
-    }
-
-    ~CPUSlotHolder() { setCurrentCPUSlot(previous_lease); }
-
-    /// Reports the CPU time spent to the workload scheduler, which can preempt the thread in return.
-    /// Returns false if it did: the slot is lost, and the thread has to stop.
-    bool renew()
-    {
-        if (!renewable_lease)
-            return true;
-
-        /// Once a millisecond at most, like `PipelineExecutor`: `ISlotLease::renew` makes a system call.
-        const UInt64 now_ns = clock_gettime_ns();
-        if (now_ns - last_renew_ns < 1'000'000)
-            return true;
-        last_renew_ns = now_ns;
-        return renewable_lease->renew();
-    }
-
-    AcquiredSlotPtr slot;
-    ISlotLease * previous_lease;
-    ISlotLease * renewable_lease = nullptr;
-    UInt64 last_renew_ns = 0;
-};
-
-/// Calls `process_part(part_index)` for the parts [0, num_parts), until one of the calls returns false or throws.
-/// The parts are taken in order by the calling thread and by up to `num_threads - 1` threads of a pool.
-///
-/// With `use_concurrency_control` every thread runs on a CPU slot (see `allocateCPUSlots`), but none waits for one:
-/// - The calling thread always runs: it gets a slot at once and never renews it. Otherwise it could wait forever for
-///   the slot that it holds itself as a thread of `PipelineExecutor` (`mergeTreeAnalyzeIndexes`), and `KILL QUERY`
-///   does not interrupt such a wait. In return, the workload is not charged with its CPU time.
-/// - A pool thread is started for each slot granted along the way, and stops once it is preempted.
 template <typename ProcessPart>
 void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concurrency_control, const ProcessPart & process_part)
 {
-    if (num_threads <= 1)
-    {
-        for (size_t part_index = 0; part_index < num_parts; ++part_index)
-        {
-            if (!process_part(part_index))
-                return;
-        }
-        return;
-    }
-
-    SlotAllocationPtr cpu_slots = use_concurrency_control
-        ? allocateCPUSlots(num_threads, /*lazy_allocation=*/ false, /*blocking=*/ false)
-        : std::make_shared<GrantedAllocation>(num_threads);
-
-    std::atomic<size_t> next_part_index = 0;
-    std::atomic<bool> stopped = false;
-
-    /// Returns false if no part is left or the processing is stopped.
-    auto process_next_part = [&]
-    {
-        if (stopped.load(std::memory_order_relaxed))
-            return false;
-
-        const size_t part_index = next_part_index.fetch_add(1, std::memory_order_relaxed);
-        if (part_index >= num_parts)
-            return false;
-
-        try
-        {
-            if (!process_part(part_index))
-                stopped.store(true, std::memory_order_relaxed);
-        }
-        catch (...)
-        {
-            stopped.store(true, std::memory_order_relaxed);
-            throw;
-        }
-        return true;
-    };
-
-    /// Declared after everything its jobs use: its destructor joins them.
-    ThreadPool pool(
+    processInParallelOnCPUSlots(
+        num_parts,
+        num_threads,
+        use_concurrency_control,
+        ThreadName::MERGETREE_INDEX,
         CurrentMetrics::MergeTreeDataSelectExecutorThreads,
         CurrentMetrics::MergeTreeDataSelectExecutorThreadsActive,
         CurrentMetrics::MergeTreeDataSelectExecutorThreadsScheduled,
-        num_threads - 1);
-
-    /// If the calling thread throws, stop the jobs before the pool joins them.
-    SCOPE_EXIT({ stopped.store(true, std::memory_order_relaxed); });
-
-    /// Starts a thread for each granted slot, but only while parts are left: a thread that finds no part
-    /// releases its slot, which is granted here again, and so on without an end.
-    auto start_threads = [&]
-    {
-        while (next_part_index.load(std::memory_order_relaxed) < num_parts && !stopped.load(std::memory_order_relaxed))
-        {
-            auto granted_slot = cpu_slots->tryAcquire();
-            if (!granted_slot)
-                break;
-
-            pool.scheduleOrThrowOnError(
-                attachedJob(ThreadName::MERGETREE_INDEX, [&process_next_part, slot = std::move(granted_slot),
-                 component_name = Coordination::getCurrentComponent()] mutable
-                {
-                    /// ThreadGroupSwitcher does not carry the Keeper component, so propagate it
-                    /// explicitly: index analysis may read from a Keeper-backed disk.
-                    auto local_component_guard = Coordination::setCurrentComponent(component_name);
-                    CPUSlotHolder slot_holder(std::move(slot), /*preemptible=*/ true);
-                    while (process_next_part() && slot_holder.renew())
-                        ;
-                }));
-        }
-    };
-
-    {
-        /// Main thread cannot be preemptible, since we need at least one thread which will do the job and check for cancellation
-        CPUSlotHolder slot_holder(cpu_slots->acquire(), /*preemptible=*/ false);
-        /// Slots are granted at any time, also after a pool thread has been preempted, so check for them before every part.
-        do
-        {
-            start_threads();
-        } while (process_next_part());
-    }
-
-    pool.wait();
+        process_part);
 }
 
 }

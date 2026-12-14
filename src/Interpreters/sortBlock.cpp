@@ -10,13 +10,11 @@
 #include <Core/Block.h>
 #include <Core/SortDescription.h>
 #include <Functions/FunctionHelpers.h>
+#include <Interpreters/processInParallelOnCPUSlots.h>
 #include <base/sort.h>
 #include <Common/BitHelpers.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/CurrentThread.h>
 #include <Common/PODArray.h>
-#include <Common/ThreadGroupSwitcher.h>
-#include <Common/ThreadPool.h>
 #include <Common/iota.h>
 #include <base/arithmeticOverflow.h>
 
@@ -445,7 +443,7 @@ void sortBlock(Block & block, const SortDescription & description, UInt64 limit,
     applySortPermutation(block, permutation, limit);
 }
 
-void sortBlockInParallel(Block & block, const SortDescription & description, size_t max_threads)
+void sortBlockInParallel(Block & block, const SortDescription & description, size_t max_threads, bool use_concurrency_control)
 {
     static constexpr size_t min_rows_per_range = 65536;
     static constexpr size_t min_rows_to_sort_in_parallel = 4 * min_rows_per_range;
@@ -523,25 +521,21 @@ void sortBlockInParallel(Block & block, const SortDescription & description, siz
         updatePermutationByColumns(columns, IColumn::PermutationSortStability::Unstable, /*limit=*/ 0, permutation, equal_ranges);
     };
 
-    /// Declared after everything its jobs use: its destructor joins the jobs that are still running when scheduling throws.
-    ThreadPool pool(
-        CurrentMetrics::SortBlockInParallelThreads,
-        CurrentMetrics::SortBlockInParallelThreadsActive,
-        CurrentMetrics::SortBlockInParallelThreadsScheduled,
-        num_ranges);
-
     auto run_in_parallel = [&](const auto & job)
     {
-        for (size_t i = 0; i < num_ranges; ++i)
-        {
-            pool.scheduleOrThrowOnError(
-                [&job, i, thread_group = CurrentThread::getGroup()]
-                {
-                    ThreadGroupSwitcher switcher(thread_group, ThreadName::SORT_BLOCK);
-                    job(i);
-                });
-        }
-        pool.wait();
+        processInParallelOnCPUSlots(
+            num_ranges,
+            num_ranges,
+            use_concurrency_control,
+            ThreadName::SORT_BLOCK,
+            CurrentMetrics::SortBlockInParallelThreads,
+            CurrentMetrics::SortBlockInParallelThreadsActive,
+            CurrentMetrics::SortBlockInParallelThreadsScheduled,
+            [&](size_t i)
+            {
+                job(i);
+                return true;
+            });
     };
 
     run_in_parallel(classify_chunk);
