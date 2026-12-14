@@ -416,11 +416,11 @@ PostingListCursorPtr MergeTreeReaderTextIndex::makeLazyCursor(std::string_view t
         granule->getIndexIdForCaches());
 }
 
-void MergeTreeReaderTextIndex::initializePositionsStream()
+void MergeTreeReaderTextIndex::initializePositionsFile()
 {
     const auto & index = *index_read_task.index.index;
     auto index_format = index.getDeserializedFormat(*getDataPart(), index.getFileName());
-    positions_stream = makeTextIndexPositionsStream(index, index_format, *data_part_info_for_read, settings);
+    positions_file = TextIndexPositionsFile::find(index, index_format, *data_part_info_for_read, settings);
 }
 
 size_t MergeTreeReaderTextIndex::readRows(
@@ -481,7 +481,7 @@ size_t MergeTreeReaderTextIndex::readRows(
 
         is_initialized = true;
         classifyVirtualColumns();
-        initializePositionsStream();
+        initializePositionsFile();
     }
 
     const bool any_use_fallback = !use_fallback.empty() && std::ranges::any_of(use_fallback, [](bool b) { return b; });
@@ -954,7 +954,7 @@ TextIndexPhraseStream & MergeTreeReaderTextIndex::getPhraseStream(size_t column_
             .make_postings_stream = [this](const TokenPostingsInfo & token_info) { return makePostingsStream(token_info); },
             .postings_serialization = *postings_serialization,
             .postings_cache = condition_text->postingsCache().get(),
-            .positions_stream = *positions_stream,
+            .positions_file = *positions_file,
         };
         stream = TextIndexPhraseStream::create(*search_queries[column_idx], sources);
     }
@@ -968,7 +968,7 @@ void MergeTreeReaderTextIndex::applyPostingsPhrase(IColumn & column, size_t colu
     column_data.resize_fill(column_offset + num_rows, 0);
 
     const auto & search_query = *search_queries[column_idx];
-    if (!positions_stream || search_query.getPhraseTokens().empty())
+    if (!positions_file || search_query.getPhraseTokens().empty())
         return;
 
     if (granule->getAnalyzer().getQueryBuilder(search_query).is_failed)
