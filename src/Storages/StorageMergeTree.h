@@ -70,6 +70,9 @@ public:
 
     bool supportsTransactions() const override { return support_transaction; }
 
+    /// A table with `leader_election` keeps using the policy it started with, see `LeaderElectionState::storage_policy`.
+    StoragePolicyPtr getStoragePolicy() const override;
+
     void read(
         QueryPlan & query_plan,
         const Names & column_names,
@@ -195,6 +198,10 @@ private:
 
     MergeTreeDataWriter writer;
     MergeTreeDataMergerMutator merger_mutator;
+
+    /// For block numbers. It is declared here to take the place of the padding before `cleanup_thread`.
+    SimpleIncrement increment;
+
     MergeTreeCleanupThread cleanup_thread;
 
     /// Without `leader_election` the pointer is set once, by the constructor. Under `leader_election` every
@@ -202,9 +209,6 @@ private:
     /// `LeaderElectionState::deduplication_log_mutex`. It is accessed only by `loadDeduplicationLog` and
     /// `getDeduplicationLogAndEpoch`.
     std::shared_ptr<MergeTreeDeduplicationLog> deduplication_log;
-
-    /// For block numbers.
-    SimpleIncrement increment;
 
     /// For clearOldBrokenDetachedParts
     AtomicStopwatch time_after_previous_cleanup_broken_detached_parts;
@@ -274,15 +278,24 @@ private:
     std::map<Int64, PreparedSetsCachePtr::weak_type> mutation_prepared_sets_cache;
     PlainLightweightUpdatesSync lightweight_updates_sync;
 
-    const bool support_transaction;
-
+    /// The two pointers below are declared before the one-byte members that follow (`support_transaction` and the
+    /// flags after it), so that those share one word.
     std::shared_ptr<MergeTreeLeaderElection> leader_election_ptr;
 
-    /// The state that only a table with `leader_election` has. It is allocated together with `leader_election_ptr`,
-    /// so a table without `leader_election` pays one pointer for it: there is a `StorageMergeTree` for every
-    /// `MergeTree` table of the server.
+    /// The state that only a table with `leader_election` has. The constructor of such a table allocates it, before
+    /// `leader_election_ptr`, so a table without `leader_election` pays one pointer for it: there is a
+    /// `StorageMergeTree` for every `MergeTree` table of the server.
     struct LeaderElectionState
     {
+        /// The storage policy of the table: `getStoragePolicy` returns it instead of looking up the current one in
+        /// the context. Set once in the constructor of the table, before anything runs concurrently, and never
+        /// changed afterwards: such a table requires every disk of its policy to be shared, and that is validated
+        /// only for the policy it starts with. A configuration reload may add volumes and disks to a policy
+        /// (`StoragePolicy::checkCompatibleWith`), e.g. a local one, and parts reserved or moved there would be
+        /// invisible to the next leader. A changed policy takes effect, and is validated, when the table is
+        /// attached again.
+        StoragePolicyPtr storage_policy;
+
         /// The disk of the storage policy that keeps the lease and what else is one for the table (the deduplication
         /// log). It is the same on every node of the table, unlike the first disk of the policy. Set once, in the
         /// constructor of the table.
@@ -314,6 +327,8 @@ private:
         VectorWithMemoryTracking<SourceOfMovedPart> sources_of_moved_parts TSA_GUARDED_BY(sources_of_moved_parts_mutex);
     };
     std::unique_ptr<LeaderElectionState> leader_election_state;
+
+    const bool support_transaction;
 
     /// The deduplication log and the leadership epoch it was loaded in (0 without `leader_election`), read together.
     std::pair<std::shared_ptr<MergeTreeDeduplicationLog>, UInt64> getDeduplicationLogAndEpoch() const;

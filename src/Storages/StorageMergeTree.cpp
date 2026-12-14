@@ -390,6 +390,14 @@ private:
 
 }
 
+StoragePolicyPtr StorageMergeTree::getStoragePolicy() const
+{
+    if (leader_election_state)
+        return leader_election_state->storage_policy;
+
+    return MergeTreeData::getStoragePolicy();
+}
+
 StorageMergeTree::StorageMergeTree(
     const StorageID & table_id_,
     const String & relative_data_path_,
@@ -427,7 +435,10 @@ StorageMergeTree::StorageMergeTree(
     /// Every disk of the policy is validated to be shared below, before the parts are loaded; keep using
     /// exactly that policy, so that a configuration reload cannot add a non-shared disk to it.
     if ((*getSettings())[MergeTreeSetting::leader_election])
-        pinned_storage_policy = getStoragePolicy();
+    {
+        leader_election_state = std::make_unique<LeaderElectionState>();
+        leader_election_state->storage_policy = MergeTreeData::getStoragePolicy();
+    }
 
     if (isFreshDefinition(mode) && metadata_.hasUniqueKey() && !support_transaction)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
@@ -469,7 +480,7 @@ StorageMergeTree::StorageMergeTree(
         /// multi-volume policy could place parts on a non-shared disk via `TTL`-driven moves
         /// or a default-volume fallback, and the new leader after a failover would not see
         /// those parts on a different node — silently breaking correctness. The policy is pinned
-        /// (`pinned_storage_policy`), so a configuration reload cannot add a disk to it later.
+        /// (`LeaderElectionState::storage_policy`), so a configuration reload cannot add a disk to it later.
         for (const auto & disk : getDisks())
         {
             /// An `encrypted` disk has the description of the disk under it, so it is accepted on top of a disk that
@@ -574,7 +585,6 @@ StorageMergeTree::StorageMergeTree(
             getContext(),
             heartbeat_ms,
             session_timeout_ms);
-        leader_election_state = std::make_unique<LeaderElectionState>();
         leader_election_state->lease_disk = std::move(lease_location.disk);
 
         /// See the comment above. Nothing was written to the directory of the table so far.
