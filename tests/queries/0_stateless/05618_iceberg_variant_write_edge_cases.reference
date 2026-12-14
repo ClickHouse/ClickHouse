@@ -5,8 +5,8 @@
 --- Nanosecond range
 1	DateTime64(9, \'UTC\')	2262-04-11 00:00:00.000000000
 2	DateTime64(9, \'UTC\')	2262-04-11 00:00:00.000000000
-it is out of the range of a variant timestamp with 9 digits of fractional seconds
-it is out of the range of a variant timestamp with 9 digits of fractional seconds
+the value is out of the range of a variant timestamp with 9 digits of fractional seconds
+the value is out of the range of a variant timestamp with 9 digits of fractional seconds
 --- Bytes that are not UTF-8
 1	String	FF
 2	String	78787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878FF

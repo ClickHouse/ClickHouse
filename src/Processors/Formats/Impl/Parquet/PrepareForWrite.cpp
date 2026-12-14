@@ -390,6 +390,9 @@ parq::CompressionCodec::type compressionMethodToParquet(CompressionMethod c)
     }
 }
 
+std::optional<Int64> lookupLeafFieldId(
+    const std::optional<ColumnNameToFieldId> & column_field_ids, const String & name);
+
 /// Depth-first traversal of the schema tree for this column.
 /// `column_path` is the dotted Iceberg field path of this node (t.x / arr.element / m.value), built
 /// with the same convention as ColumnMapper's producer; only the ColumnMapper lookups use it.
@@ -711,8 +714,15 @@ void prepareColumnVariant(
     ColumnPtr column, DataTypePtr type, const std::string & name, const WriteOptions & options, const FormatSettings & format_settings,
     ColumnChunkWriteStates & states, SchemaElements & schemas, std::optional<Int64> field_id,
     const VariantWriteTypeHints * variant_type_hints, VariantWriteTypeHints * out_variant_type_hints, const String & path, const String & schema_path,
-    VariantWrapperPaths * out_variant_wrapper_paths)
+    VariantWrapperPaths * out_variant_wrapper_paths, bool allow_shredding = true)
 {
+    /// A `VARIANT` that cannot be shredded (a map key, which must be required) has a required `value`.
+    if (!allow_shredding)
+    {
+        variant_type_hints = nullptr;
+        out_variant_type_hints = nullptr;
+    }
+
     DataTypePtr shredded_type;
     if (variant_type_hints)
     {
@@ -721,7 +731,7 @@ void prepareColumnVariant(
             shredded_type = it->second;
     }
 
-    if (!shredded_type)
+    if (!shredded_type && allow_shredding)
     {
         DataTypePtr declared_shredded_type = getDeclaredVariantShreddedTypeForParquetWrite(type, format_settings);
         if (declared_shredded_type
@@ -1246,24 +1256,52 @@ void prepareColumnMap(
     /// always required per the Iceberg spec, and the producer forces that, so the lookup declines it.
     IcebergOptionality child_optionality = iceberg_optionality;
     child_optionality.owned_by_enclosing_nullable = false;
-    prepareColumnRecursive(
-        column_tuple_typed->getColumnPtr(0),
-        map_type->getKeyType(),
-        "key",
-        options,
-        format_settings,
-        states,
-        schemas,
-        child_field_ids,
-        variant_type_hints,
-        out_variant_type_hints,
-        appendParquetPath(appendParquetPath(path, "key_value"), "key"),
-        appendParquetPath(appendParquetPath(schema_path, "key_value"), "key"),
-        out_variant_wrapper_paths,
-        Nested::concatenateName(column_path, "key"),
-        child_optionality,
-        inside_variant,
-        variant_binary_payload);
+    /// A map key must be required, so a `VARIANT` key is not shredded: a shredded `VARIANT` has an optional `value`.
+    const auto & key_type = map_type->getKeyType();
+    const auto * key_object_type = typeid_cast<const DataTypeObject *>(key_type.get());
+    const bool key_is_variant = isDynamic(key_type) || (isVariant(key_type) && !key_type->getCustomName())
+        || (options.output_json_as_variant && key_object_type && key_object_type->getSchemaFormat() == DataTypeObject::SchemaFormat::JSON);
+    if (key_is_variant)
+    {
+        if (isVariant(key_type))
+            checkVariantMembersCanBeReadBack(assert_cast<const DataTypeVariant &>(*key_type), "key");
+        prepareColumnVariant(
+            column_tuple_typed->getColumnPtr(0),
+            key_type,
+            "key",
+            options,
+            format_settings,
+            states,
+            schemas,
+            lookupLeafFieldId(child_field_ids, "key"),
+            nullptr,
+            nullptr,
+            appendParquetPath(appendParquetPath(path, "key_value"), "key"),
+            appendParquetPath(appendParquetPath(schema_path, "key_value"), "key"),
+            out_variant_wrapper_paths,
+            /*allow_shredding=*/ false);
+    }
+    else
+    {
+        prepareColumnRecursive(
+            column_tuple_typed->getColumnPtr(0),
+            map_type->getKeyType(),
+            "key",
+            options,
+            format_settings,
+            states,
+            schemas,
+            child_field_ids,
+            variant_type_hints,
+            out_variant_type_hints,
+            appendParquetPath(appendParquetPath(path, "key_value"), "key"),
+            appendParquetPath(appendParquetPath(schema_path, "key_value"), "key"),
+            out_variant_wrapper_paths,
+            Nested::concatenateName(column_path, "key"),
+            child_optionality,
+            inside_variant,
+            variant_binary_payload);
+    }
     prepareColumnRecursive(
         column_tuple_typed->getColumnPtr(1),
         map_type->getValueType(),

@@ -40,7 +40,7 @@ print(f"object_ts_value_is_null={row['typed_value']['ts']['value'] is None}")
 print(f"object_ts_typed_value={row['typed_value']['ts']['typed_value'].isoformat()}")
 PY
 
-$CLICKHOUSE_LOCAL -q "
+json_out=$($CLICKHOUSE_LOCAL -q "
     SET output_format_parquet_use_custom_encoder = 1;
     SET input_format_parquet_use_native_reader_v3 = 1;
 
@@ -51,17 +51,15 @@ $CLICKHOUSE_LOCAL -q "
     FROM src
     INTO OUTFILE '$JSON_FILE'
     FORMAT Parquet
-    SETTINGS output_format_parquet_json_as_variant = 1;"
+    SETTINGS output_format_parquet_json_as_variant = 1;" 2>&1) && json_status=0 || json_status=$?
 
-python3 - <<PY
-import pyarrow.parquet as pq
-
-row = pq.read_table("$JSON_FILE").to_pylist()[0]["j"]
-column = pq.ParquetFile("$JSON_FILE").schema.column(3)
-print(f"json_root_value_is_null={row['value'] is None}")
-print(f"json_typed_value={row['typed_value']['a']['typed_value']}")
-print(f"json_typed_column={column.physical_type} {column.logical_type}")
-PY
+# The widest variant integer is `INT64`: a `UInt64` above its range is rejected, not written as another type.
+if [[ $json_status -ne 0 ]] && grep -q 'the widest variant integer is a signed 64-bit integer' <<< "$json_out"; then
+    echo "json_uint64_out_of_range_rejected=1"
+else
+    echo "json_uint64_out_of_range_rejected=0"
+    echo "$json_out"
+fi
 
 unsupported_out=$($CLICKHOUSE_LOCAL -q "
     SET allow_experimental_dynamic_type = 1;

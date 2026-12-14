@@ -30,17 +30,9 @@ SELECT u8, dynamicType(u8), u16, dynamicType(u16), u32, dynamicType(u32), u64, d
 FROM file(currentDatabase() || '_writer_1_dynamic.parquet', Parquet, 'u8 Dynamic, u16 Dynamic, u32 Dynamic, u64 Dynamic')
 ORDER BY toString(u8);
 
-SELECT '-- A UInt64 above the Int64 range stays in the residual value';
+SELECT '-- A UInt64 above the Int64 range is rejected: the widest variant integer is Int64';
 INSERT INTO FUNCTION file(currentDatabase() || '_writer_1_uint64.parquet', Parquet)
-SELECT CAST(arrayJoin([1, 2, 18446744073709551615])::UInt64 AS Dynamic) AS d;
-
-SELECT tupleElement(c, 'path'), tupleElement(c, 'physical_type'), position(tupleElement(c, 'logical_type'), 'isSigned=false') = 0
-FROM file(currentDatabase() || '_writer_1_uint64.parquet', ParquetMetadata)
-ARRAY JOIN columns AS c
-WHERE tupleElement(c, 'path') LIKE '%typed_value%'
-ORDER BY 1;
-
-SELECT d, dynamicType(d) FROM file(currentDatabase() || '_writer_1_uint64.parquet', Parquet, 'd Dynamic') ORDER BY toString(d);
+SELECT CAST(arrayJoin([1, 2, 18446744073709551615])::UInt64 AS Dynamic) AS d; -- { serverError BAD_ARGUMENTS }
 
 SELECT '-- Declared unsigned typed paths of JSON';
 INSERT INTO FUNCTION file(currentDatabase() || '_writer_1_json.parquet', Parquet)

@@ -21,6 +21,7 @@
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnVector.h>
 #include <Common/Exception.h>
+#include <Common/isValidUTF8.h>
 #include <Common/checkStackSize.h>
 #include <Core/DecimalFunctions.h>
 #include <Core/Field.h>
@@ -990,7 +991,7 @@ std::optional<Field> tryConvertVariantScalarToShreddedField(const Field & field,
 /// have no unsigned integers, and readers such as Apache Iceberg reject an unsigned `INTEGER` annotation on a
 /// `typed_value` leaf. So an unsigned leaf is shredded as the narrowest signed type holding its whole range, the same
 /// primitive the residual `value` encoding uses for it. A `UInt64` has none: it is shredded as `Int64`, and a value
-/// above the `Int64` range stays in the residual `value` (as a `DECIMAL16`), see `tryConvertVariantScalarToShreddedField`.
+/// above the `Int64` range goes to the residual `value`, which rejects it, see `encodeVariantScalarFromColumn`.
 DataTypePtr makeVariantShreddedLeafTypeSigned(const DataTypePtr & type)
 {
     if (isBool(type))
@@ -1508,15 +1509,15 @@ bool tryReadColumnIntegralValue(const IColumn & column, size_t row, const IDataT
 /// Type-hint stage of the columnar scalar encoder: reads the value from `(column, row)` and, when the
 /// type hint pins a concrete temporal/integral/float `VARIANT` primitive, encodes it directly through
 /// `sink`. Returns false when no hint applies, leaving the fallback dispatch to encode the value.
-/// Writes an integer that does not fit the `INT64` primitive as a `DECIMAL16` with scale 0.
-/// `DECIMAL16` holds a 16-byte two's-complement value with up to 38 decimal digits, so it covers
-/// the whole `UInt64` range and wide integers up to 10^38 - 1 in magnitude.
-template <typename Sink>
-void writeVariantDecimal16Integer(Int128 value, Sink & sink)
+/// The widest `VARIANT` integer is `INT64`. An integer out of its range is not written as another type
+/// (e.g. a `DECIMAL16`), because it would be read back as a value of that type.
+[[noreturn]] void throwVariantIntegerOutOfRange(const IDataType & value_type)
 {
-    sink.writePrimitiveHeader(VariantPrimitiveType::Decimal16);
-    sink.writePOD(static_cast<UInt8>(0));
-    sink.writePOD(value);
+    throw Exception(
+        ErrorCodes::BAD_ARGUMENTS,
+        "Cannot write a value of type {} into a `Parquet` `VARIANT`: the value is out of the range of `Int64`, "
+        "and the widest variant integer is a signed 64-bit integer",
+        value_type.getName());
 }
 
 template <typename T, typename Sink>
@@ -1599,7 +1600,11 @@ bool tryEncodeVariantScalarFromColumnUsingTypeHint(
 
             Int64 scaled = 0;
             if (!tryRescaleVariantTemporalValue(raw.value, date_time_type.getScale(), target_scale, scaled))
-                throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Cannot encode `DateTime64` value as `Parquet` `VARIANT` timestamp");
+                throw Exception(
+                    ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
+                    "Cannot write a value of type {} into a `Parquet` `VARIANT`: it is out of the range of a variant timestamp "
+                    "with {} digits of fractional seconds",
+                    value_type.getName(), target_scale);
 
             /// An instant regardless of the time zone of the type, see `DateTime` above.
             const VariantPrimitiveType primitive_type = target_scale == 6 ? VariantPrimitiveType::TimestampMicros : VariantPrimitiveType::TimestampNanos;
@@ -1614,7 +1619,11 @@ bool tryEncodeVariantScalarFromColumnUsingTypeHint(
 
             Int64 micros = 0;
             if (!tryRescaleVariantTemporalValue(converted, 0, 6, micros))
-                throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Cannot encode `Time` value as `Parquet` `VARIANT` time");
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Cannot write a value of type {} as a `Parquet` `VARIANT` time: a variant time is a time of day, "
+                    "but the value is out of the range of `Int64` microseconds",
+                    value_type.getName());
             checkVariantTimeOfDay(micros, value_type);
 
             writeVariantSignedIntegralPrimitive(VariantPrimitiveType::TimeNtzMicros, micros, sink);
@@ -1640,7 +1649,11 @@ bool tryEncodeVariantScalarFromColumnUsingTypeHint(
 
             Int64 micros = 0;
             if (!tryRescaleVariantTemporalValue(raw.value, scale, 6, micros))
-                throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Cannot encode `Time64` value as `Parquet` `VARIANT` time");
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Cannot write a value of type {} as a `Parquet` `VARIANT` time: a variant time is a time of day, "
+                    "but the value is out of the range of `Int64` microseconds",
+                    value_type.getName());
             checkVariantTimeOfDay(micros, value_type);
 
             writeVariantSignedIntegralPrimitive(VariantPrimitiveType::TimeNtzMicros, micros, sink);
@@ -1779,16 +1792,11 @@ void encodeVariantScalarFromColumn(
         case TypeIndex::Date:
         case TypeIndex::DateTime:
         {
-            /// All of these produce a `UInt64` `Field`; encode as `Int64`, falling back to a
-            /// scale-0 `DECIMAL16` for values above the signed `Int64` range so that the residual
-            /// encoding stays non-lossy for the whole `UInt64` domain.
+            /// All of these produce a `UInt64` `Field`; encode as `Int64`.
             UInt64 source = 0;
             tryReadColumnIntegralValue(column, row, value_type, source);
             if (source > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
-            {
-                writeVariantDecimal16Integer(static_cast<Int128>(source), sink);
-                return;
-            }
+                throwVariantIntegerOutOfRange(value_type);
 
             writeVariantSignedIntegralPrimitive(VariantPrimitiveType::Int64, static_cast<Int64>(source), sink);
             return;
@@ -1799,27 +1807,10 @@ void encodeVariantScalarFromColumn(
         case TypeIndex::UInt256:
         {
             Int64 converted = 0;
-            if (tryReadColumnIntegralValue(column, row, value_type, converted))
-            {
-                writeVariantSignedIntegralPrimitive(VariantPrimitiveType::Int64, converted, sink);
-                return;
-            }
-
-            /// Values outside the `Int64` range are preserved through a scale-0 `DECIMAL16`, which
-            /// holds up to 38 decimal digits. Anything larger has no non-lossy `VARIANT` primitive.
-            static const Int128 max_decimal16_integer = DecimalUtils::scaleMultiplier<Int128>(DecimalUtils::max_precision<Decimal128>) - 1;
-            Int128 wide = 0;
-            if (tryReadColumnIntegralValue(column, row, value_type, wide) && wide >= -max_decimal16_integer && wide <= max_decimal16_integer)
-            {
-                writeVariantDecimal16Integer(wide, sink);
-                return;
-            }
-
-            throw Exception(
-                ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
-                "Cannot encode integer value of type {} as `Parquet` `VARIANT`: "
-                "the value does not fit the `DECIMAL16` primitive (38 decimal digits)",
-                value_type.getName());
+            if (!tryReadColumnIntegralValue(column, row, value_type, converted))
+                throwVariantIntegerOutOfRange(value_type);
+            writeVariantSignedIntegralPrimitive(VariantPrimitiveType::Int64, converted, sink);
+            return;
         }
         case TypeIndex::Enum8:
         case TypeIndex::Enum16:
@@ -1891,16 +1882,9 @@ void encodeVariantScalarFromColumn(
             return;
         case TypeIndex::IPv4:
         case TypeIndex::IPv6:
-        {
-            WriteBufferFromOwnString wb;
-            if (value_type.getTypeId() == TypeIndex::IPv4)
-                writeText(assert_cast<const ColumnVector<IPv4> &>(column).getData()[row], wb);
-            else
-                writeText(assert_cast<const ColumnVector<IPv6> &>(column).getData()[row], wb);
-            String text = wb.str();
-            sink.writeString(text);
-            return;
-        }
+            /// `VARIANT` has no type for an IP address. A string would be read back as a `String`.
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS, "Cannot write a value of type {} into a `Parquet` `VARIANT`", value_type.getName());
         case TypeIndex::Decimal256:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot encode `Decimal256` as `Parquet` `VARIANT`");
         default:
@@ -2124,8 +2108,13 @@ void collectVariantColumnarObjectLeaves(
     static const DataTypePtr dynamic_type = make_intrusive<DataTypeDynamic>();
     const auto & declared_typed_paths = object_data_type.getTypedPaths();
 
+    /// Like `ColumnObject::SortedPathsIterator`: with `type_json_skip_null_typed_paths`, a typed path with a NULL
+    /// value is absent from the object, so it is not written as a member with a `null` value.
+    const bool skip_null_typed_paths = context.format_settings.json.type_json_skip_null_typed_paths;
     for (const auto & [path, column] : object_column.getTypedPaths())
     {
+        if (skip_null_typed_paths && column->isNullAt(row))
+            continue;
         auto it = declared_typed_paths.find(path);
         VariantColumnarObjectLeaf leaf;
         leaf.segments = splitVariantObjectLeafPath(path);
@@ -2688,7 +2677,10 @@ bool emitVariantColumnarMapChildren(
     {
         std::string_view key_view = keys_string->getDataAt(i);
         if (!seen_keys.emplace(key_view).second)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate key {} while preparing `Parquet` `VARIANT` object", String(key_view));
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Cannot write an object with the duplicate key '{}' into a `Parquet` `VARIANT`: the keys of a variant object must be unique",
+                String(key_view));
 
         String key(key_view);
         if (!add_child(key, values_column, value_type, i, value_type, from_dynamic))
@@ -3070,7 +3062,10 @@ bool collectVariantShreddedSourceLeaves(
         {
             std::string_view key_view = keys_string->getDataAt(i);
             if (!seen.emplace(key_view).second)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate key {} while preparing `Parquet` `VARIANT` object", String(key_view));
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Cannot write an object with the duplicate key '{}' into a `Parquet` `VARIANT`: the keys of a variant object must be unique",
+                    String(key_view));
             VariantColumnarObjectLeaf leaf;
             leaf.segments = {String(key_view)};
             leaf.column = values_column.get();
@@ -3153,7 +3148,7 @@ std::optional<String> encodeVariantColumnarObjectResidualForRow(
     }
 
     sortVariantColumnarObjectLeaves(residual_leaves);
-    return encodeVariantShreddedResidualObjectFromLeaves(residual_leaves, excluded_fields, context, prefix.size() + 1);
+    return encodeVariantShreddedResidualObjectFromLeaves(residual_leaves, excluded_fields, context, prefix.size());
 }
 
 Field buildVariantShreddedObjectChildFromLeaves(
@@ -3408,7 +3403,15 @@ VariantEncodingContext buildVariantEncodingContext(const UnorderedSetWithMemoryT
 
     UInt64 dictionary_bytes = 0;
     for (const auto & key : keys)
+    {
+        /// Every object key of the written values is in the dictionary.
+        if (!UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(key.data()), key.size()))
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Cannot write the object key '{}' into a `Parquet` `VARIANT`: the keys of a variant object must be valid UTF-8",
+                key);
         addVariantEncodingUInt64OrThrow(dictionary_bytes, static_cast<UInt64>(key.size()), "`metadata` dictionary");
+    }
 
     if (keys.size() > std::numeric_limits<UInt32>::max())
         throw Exception(ErrorCodes::LIMIT_EXCEEDED, "The `Parquet` `VARIANT` dictionary has more than {} entries", std::numeric_limits<UInt32>::max());
@@ -3792,7 +3795,7 @@ void collectVariantObjectKeysForWrite(
         /// A fresh arena for each value, so that the materialized shared-variant values do not pile up.
         VariantColumnarTransientArena arena;
         const VariantColumnarCursorContext context{.dictionary = empty_dictionary, .format_settings = format_settings, .arena = &arena};
-        analyzeVariantColumnarValue(column, type, row, false, context, 1, nullptr, &unique_keys);
+        analyzeVariantColumnarValue(column, type, row, false, context, 0, nullptr, &unique_keys);
     };
 
     for (const auto & [path, column] : object_column.getTypedPaths())
@@ -3835,7 +3838,7 @@ void collectVariantObjectKeysForWrite(
                 VariantColumnarTransientArena arena;
                 const VariantColumnarCursorContext context{.dictionary = empty_dictionary, .format_settings = format_settings, .arena = &arena};
                 auto [blob_column, blob_type] = materializeVariantSharedBlob(*shared_data_values, i, arena);
-                analyzeVariantColumnarValue(*blob_column, blob_type, 0, true, context, 1, nullptr, &unique_keys);
+                analyzeVariantColumnarValue(*blob_column, blob_type, 0, true, context, 0, nullptr, &unique_keys);
             }
         }
     }
@@ -3878,7 +3881,7 @@ PreparedVariantColumns prepareVariantColumnsForWrite(
         const VariantColumnarCursorContext analyze_context{.dictionary = empty_dictionary, .format_settings = format_settings, .arena = &analyze_arena};
         for (size_t row = 0; row < num_rows; ++row)
             analyzeVariantColumnarValue(
-                full_column, type, row, false, analyze_context, 1, need_inference ? &analysis : nullptr, &unique_keys);
+                full_column, type, row, false, analyze_context, 0, need_inference ? &analysis : nullptr, &unique_keys);
     }
 
     if (need_inference)
@@ -3955,7 +3958,7 @@ PreparedVariantColumns prepareVariantColumnsForWrite(
         if (!shredded_type)
         {
             String encoded_value;
-            bool ok = tryEncodeVariantColumnarValue(full_column, type, row, /* from_dynamic */ false, columnar_context, 1, encoded_value);
+            bool ok = tryEncodeVariantColumnarValue(full_column, type, row, /* from_dynamic */ false, columnar_context, /* depth */ 0, encoded_value);
             if (!ok)
                 throwCannotEncodeVariantColumnarValue(type);
             assert_cast<ColumnString &>(*value).insertData(encoded_value.data(), encoded_value.size());
@@ -3963,7 +3966,7 @@ PreparedVariantColumns prepareVariantColumnsForWrite(
         }
 
         VariantShreddedColumnarResult transformed;
-        encodeVariantShreddedTypedValueColumnar(full_column, type, row, /* from_dynamic */ false, shredded_type, columnar_context, 1, transformed);
+        encodeVariantShreddedTypedValueColumnar(full_column, type, row, /* from_dynamic */ false, shredded_type, columnar_context, /* depth */ 0, transformed);
 
         auto & nullable_value = assert_cast<ColumnNullable &>(*value);
         auto & nested_value = assert_cast<ColumnString &>(nullable_value.getNestedColumn());
@@ -4005,7 +4008,7 @@ void analyzeVariantColumnForWrite(
     const VariantColumnarCursorContext context{.dictionary = empty_dictionary, .format_settings = format_settings, .arena = &arena};
     const size_t num_rows = full_column_ptr->size();
     for (size_t row = 0; row < num_rows; ++row)
-        analyzeVariantColumnarValue(*full_column_ptr, type, row, false, context, 1, &out_analysis.analysis, nullptr);
+        analyzeVariantColumnarValue(*full_column_ptr, type, row, false, context, 0, &out_analysis.analysis, nullptr);
 }
 
 bool isSupportedVariantShreddedScalarLeafType(const IDataType & type)
