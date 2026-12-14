@@ -902,6 +902,9 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         {
             if (error.GetExceptionName() != "ExpiredToken")
             {
+                if (effective_redirect_attempt == max_redirects)
+                    return result;
+
                 LOG_INFO(log, "Credentials changed, attempting again");
                 credentials_provider->SetNeedRefresh();
                 continue;
