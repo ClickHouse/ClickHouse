@@ -5,6 +5,7 @@
 #include <Interpreters/Cluster.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
+#include <Common/Config/ConfigHelper.h>
 #include <Common/tests/gtest_global_context.h>
 
 #include <Poco/AutoPtr.h>
@@ -145,8 +146,7 @@ ClusterPtr makeConfigCluster(
     }
     xml << "</" << name << "></remote_servers></clickhouse>";
 
-    std::istringstream stream(xml.str());
-    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(stream);
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = ConfigHelper::createFromXMLString(xml.str());
     return std::make_shared<Cluster>(*config, settings, "remote_servers", name);
 }
 

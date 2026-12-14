@@ -48,6 +48,7 @@
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapCache.h>
 #include <Storages/MergeTree/PrimaryIndexCache.h>
 #include <Storages/MergeTree/StatisticsCache.h>
+#include <Storages/MergeTree/StatisticsSerialization.h>
 #include <Storages/MergeTree/UniqueKey/SSTIndexWriter.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyIndexCache.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeySSTProbe.h>
@@ -1691,6 +1692,35 @@ bool IMergeTreeDataPart::areStatisticsCached(const NameSet & required_columns, c
     return std::ranges::none_of(checksums.files, [](const auto & file)
     {
         return file.first.starts_with(STATS_FILE_PREFIX) && file.first.ends_with(STATS_FILE_SUFFIX);
+    });
+}
+
+bool IMergeTreeDataPart::mayHaveStatistics(const NameSet & columns) const
+{
+    if (columns.empty())
+        return false;
+
+    /// The statistics of all columns are cached together, so the cached statistics tell exactly which columns have them.
+    if (auto cell = tryGetStatisticsFromCache(storage.getContext()->getStatisticsCache().get()))
+        return !filterStatistics(cell, columns).empty();
+
+    /// The index of the packed archive is not read here, so the part is assumed to have them.
+    if (checksums.has(String(ColumnsStatistics::FILENAME)))
+        return true;
+
+    const auto & all_columns = getColumnsDescription();
+    auto has_statistics_file = [&](const String & column_name)
+    {
+        return all_columns.tryGet(column_name) && checksums.has(getStatisticsFilename(column_name));
+    };
+
+    static constexpr std::string_view null_suffix = ".null";
+    return std::ranges::any_of(columns, [&](const String & column_name)
+    {
+        /// `loadStatistics` also returns the statistics of the parent column of a `.null` subcolumn.
+        return has_statistics_file(column_name)
+            || (column_name.ends_with(null_suffix)
+                && has_statistics_file(column_name.substr(0, column_name.size() - null_suffix.size())));
     });
 }
 

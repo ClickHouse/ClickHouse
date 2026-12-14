@@ -293,6 +293,9 @@ public:
     /// Whether `loadStatistics(required_columns, cache)` would not read anything from disk,
     /// because the statistics of the part are cached or the part has no statistics at all.
     bool areStatisticsCached(const NameSet & required_columns, const StatisticsCache * cache) const;
+    /// Whether the part may have statistics of one of `columns`. Nothing is read from disk: if the statistics of a part
+    /// with the packed archive are not cached, the part is assumed to have them.
+    bool mayHaveStatistics(const NameSet & columns) const;
     /// The result of `loadStatistics(required_columns, cache)` if the statistics of the part are in the cache,
     /// otherwise `std::nullopt`. It never reads from disk.
     std::optional<ColumnsStatistics> tryLoadStatisticsFromCache(const NameSet & required_columns, StatisticsCache * cache) const;
