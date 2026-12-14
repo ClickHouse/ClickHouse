@@ -25,9 +25,15 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
     ContextPtr context,
     LoggerPtr log,
     Int32 current_schema_id,
-    Int32 table_format_version)
+    Int32 table_format_version,
+    const std::function<void()> & on_progress)
 {
     SnapshotReferencedFiles files;
+    auto report_progress = [&]
+    {
+        if (on_progress)
+            on_progress();
+    };
 
     for (UInt32 i = 0; i < snapshots->size(); ++i)
     {
@@ -38,6 +44,7 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
             auto manifest_list_path = IcebergPathFromMetadata::deserialize(snapshot->getValue<String>(Iceberg::f_manifest_list));
             files.manifest_list_paths.insert(manifest_list_path);
             manifest_keys = getManifestList(object_storage, persistent_table_components, context, manifest_list_path, log);
+            report_progress();
         }
         else if (snapshot->has(Iceberg::f_manifests))
             manifest_keys = getEmbeddedManifests(snapshot);
@@ -52,6 +59,7 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
 
             auto entries_handle = getManifestFileEntriesHandle(
                 object_storage, persistent_table_components, context, log, manifest_entry, current_schema_id, table_format_version);
+            report_progress();
 
             for (const auto & entry : entries_handle.getFilesWithoutDeleted(FileContentType::DATA))
                 files.data_file_paths.insert(entry->parsed_entry->file_path_key);
@@ -135,7 +143,8 @@ ReachableFilesResult collectReachableFiles(
     ContextPtr context,
     LoggerPtr log,
     const std::shared_ptr<DataLake::ICatalog> & catalog,
-    const String & table_identifier)
+    const String & table_identifier,
+    const std::function<void()> & on_progress)
 {
     auto [version, metadata_path, compression_method, _] = getLatestMetadataFileAndVersionWithCatalog(
         object_storage,
@@ -190,7 +199,8 @@ ReachableFilesResult collectReachableFiles(
         context,
         log,
         current_schema_id,
-        metadata->getValue<Int32>(f_format_version));
+        metadata->getValue<Int32>(f_format_version),
+        on_progress);
 
     for (const auto & path : snapshot_files.manifest_list_paths)
         reachable.insert(resolver.resolve(path));

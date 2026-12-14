@@ -24,6 +24,6 @@ $CH --query "ALTER TABLE ${TABLE} EXECUTE add_files('import/f.parquet')" 2>&1 \
 $CH --query "SELECT count() FROM ${TABLE}"
 
 $CH --query "ALTER TABLE ${TABLE} EXECUTE add_files('import/f.parquet', allow_missing_columns = 1)" | grep files_registered
-$CH --query "SELECT id, s FROM ${TABLE}"
+$CH --query "SELECT count(), sum(id) FROM ${TABLE}"
 
 $CH --query "DROP TABLE ${TABLE} SYNC"

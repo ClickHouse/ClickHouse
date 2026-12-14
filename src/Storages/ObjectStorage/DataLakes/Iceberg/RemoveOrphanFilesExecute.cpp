@@ -4,6 +4,7 @@
 #include <chrono>
 #include <optional>
 #include <filesystem>
+#include <functional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -22,6 +23,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageIterator.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
@@ -293,7 +295,8 @@ OrphanScanResult findOrphanFiles(
     const std::unordered_set<String> & reachable,
     time_t older_than_threshold,
     ObjectStoragePtr object_storage,
-    LoggerPtr log)
+    LoggerPtr log,
+    const std::function<void()> & on_progress)
 {
     OrphanScanResult scan;
 
@@ -323,6 +326,7 @@ OrphanScanResult findOrphanFiles(
 
     for (const auto & file_ptr : actual_files)
     {
+        on_progress();
         const String & path = file_ptr->relative_path;
 
         if (path.contains(lease_directory) || is_reachable(path))
@@ -485,19 +489,31 @@ RemoveOrphanFilesResult removeOrphanFiles(
         cleanup_lock = acquireOrphanCleanupLock(persistent_table_components.table_path, /* exclusive */ true, context);
         cleanup_lease.emplace(object_storage, persistent_table_components.table_path, OrphanCleanupLease::Kind::CLEANUP, context);
     }
+    /// The lease must be renewed during the scan too: on a large table or a slow storage, the scan alone can take longer
+    /// than the lease is valid.
+    auto renew_lease = [&]
+    {
+        if (cleanup_lease)
+            cleanup_lease->renew();
+    };
 
     auto [reachable, metadata_version, metadata_path] = collectReachableFiles(
-        object_storage, persistent_table_components, data_lake_settings, context, log, catalog, table_name);
+        object_storage, persistent_table_components, data_lake_settings, context, log, catalog, table_name, renew_lease);
 
     String scan_path = resolveScanPath(persistent_table_components.table_path, params);
     if (!object_storage->existsOrHasAnyChild(scan_path))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Scan path '{}' does not exist", scan_path);
     RelativePathsWithMetadata actual_files;
-    object_storage->listObjects(scan_path, actual_files, /* max_keys = */ 0);
+    for (auto it = object_storage->iterate(scan_path, /* max_keys = */ 0, /* with_tags = */ false, /* start_after = */ std::nullopt);
+         it->isValid(); it->next())
+    {
+        actual_files.push_back(it->current());
+        renew_lease();
+    }
     LOG_INFO(log, "Found {} actual files under scan path '{}'", actual_files.size(), scan_path);
 
     chassert(params.older_than.has_value());
-    auto scan = findOrphanFiles(actual_files, reachable, *params.older_than, object_storage, log);
+    auto scan = findOrphanFiles(actual_files, reachable, *params.older_than, object_storage, log, renew_lease);
     LOG_INFO(log, "Found {} orphan files (dry_run={})", scan.orphan_paths.size(), params.dry_run);
 
     if (params.dry_run || scan.orphan_paths.empty())
@@ -506,7 +522,7 @@ RemoveOrphanFilesResult removeOrphanFiles(
     chassert(cleanup_lease.has_value());
     cleanup_lease->renew();
     auto [_recheck_files, recheck_version, recheck_path] = collectReachableFiles(
-        object_storage, persistent_table_components, data_lake_settings, context, log, catalog, table_name);
+        object_storage, persistent_table_components, data_lake_settings, context, log, catalog, table_name, renew_lease);
     if (recheck_path != metadata_path)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Current metadata file changed during orphan scan ('{}' v{} -> '{}' v{}); "
