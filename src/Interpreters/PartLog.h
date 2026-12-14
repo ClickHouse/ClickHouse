@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Core/NamesAndAliases.h>
-#include <Core/NamesAndTypes.h>
 #include <Core/UUID.h>
 #include <Interpreters/SystemLog.h>
 #include <Storages/ColumnsDescription.h>
@@ -10,11 +9,6 @@
 #include <Storages/MergeTree/MergeTreeDataPartType.h>
 #include <Storages/MergeTree/MergeType.h>
 
-
-namespace ProfileEvents
-{
-    class Counters;
-}
 
 namespace DB
 {
@@ -53,6 +47,9 @@ struct PartLogElement
         TTL_RECOMPRESS_MERGE = 4,
         /// Merge assigned to delete parts completely
         TTL_DROP_MERGE = 5,
+        /// 6 is reserved for a feature implemented in the private repository (Iceberg compaction).
+        /// Merge assigned to aggregate rows by a `GROUP BY` TTL
+        TTL_GROUP_BY_MERGE = 7,
     };
 
     String query_id;
@@ -97,7 +94,7 @@ struct PartLogElement
     /// Mutation IDs for MUTATE_PART events (array of all mutation IDs applied)
     Strings mutation_ids;
 
-    std::shared_ptr<ProfileEvents::Counters::Snapshot> profile_counters;
+    std::optional<ProfileEvents::Counters::Snapshot> profile_counters;
 
     std::map<String, UInt64> projections_duration_ms;
 

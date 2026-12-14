@@ -1,14 +1,14 @@
 #pragma once
 
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <DataTypes/Serializations/ISerialization.h>
 
 namespace DB
 {
 
 class IDataType;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 
-class SerializationLowCardinality : public ISerialization
+class SerializationLowCardinality final : public ISerialization
 {
 private:
     DataTypePtr dictionary_type;
@@ -53,8 +53,7 @@ public:
             SerializeBinaryBulkStatePtr & state) const override;
 
     void deserializeBinaryBulkWithMultipleStreams(
-            ColumnPtr & column,
-            size_t rows_offset,
+            IColumn & column,
             size_t limit,
             DeserializeBinaryBulkSettings & settings,
             DeserializeBinaryBulkStatePtr & state,

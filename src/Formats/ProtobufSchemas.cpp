@@ -5,6 +5,10 @@
 #    include <Formats/ProtobufSchemas.h>
 #    include <google/protobuf/compiler/importer.h>
 #    include <Common/Exception.h>
+#    include <Common/checkStackSize.h>
+
+#    include <exception>
+#    include <utility>
 
 
 namespace DB
@@ -27,11 +31,12 @@ void ProtobufSchemas::clear()
     importers.clear();
 }
 
-class ProtobufSchemas::ImporterWithSourceTree : public google::protobuf::compiler::MultiFileErrorCollector
+class ProtobufSchemas::ImporterWithSourceTree : public google::protobuf::compiler::MultiFileErrorCollector,
+                                                public google::protobuf::compiler::SourceTree
 {
 public:
     explicit ImporterWithSourceTree(const String & schema_directory, const String & google_protos_path, WithEnvelope with_envelope_)
-        : importer(&disk_source_tree, this), with_envelope(with_envelope_)
+        : importer(this, this), with_envelope(with_envelope_)
     {
         disk_source_tree.MapPath("", schema_directory);
         disk_source_tree.MapPath("", google_protos_path);
@@ -41,12 +46,14 @@ public:
 
     const google::protobuf::Descriptor * import(const String & schema_path, const String & message_name)
     {
-        // Search the message type among already imported ones.
-        const auto * descriptor = importer.pool()->FindMessageTypeByName(message_name);
-        if (descriptor)
-            return descriptor;
-
+        open_exception = nullptr;
         const auto * file_descriptor = importer.Import(schema_path);
+        if (open_exception)
+        {
+            error.reset();
+            std::rethrow_exception(std::exchange(open_exception, nullptr));
+        }
+
         if (error)
         {
             auto info = error.value();
@@ -60,27 +67,27 @@ public:
                 info.message);
         }
 
-        assert(file_descriptor);
+        if (!file_descriptor)
+            throw Exception(
+                ErrorCodes::CANNOT_PARSE_PROTOBUF_SCHEMA,
+                "Cannot parse '{}' file",
+                schema_path);
 
-        if (with_envelope == WithEnvelope::No)
+        if (with_envelope == WithEnvelope::Yes)
         {
-            const auto * message_descriptor = file_descriptor->FindMessageTypeByName(message_name);
-            if (!message_descriptor)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Could not find a message named '{}' in the schema file '{}'",
-                    message_name, schema_path);
-
-            return message_descriptor;
+            const auto * envelope_descriptor = file_descriptor->FindMessageTypeByName("Envelope");
+            if (envelope_descriptor)
+            {
+                const auto * message_descriptor = envelope_descriptor->FindNestedTypeByName(message_name);
+                if (message_descriptor)
+                    return message_descriptor;
+            }
         }
 
-        const auto * envelope_descriptor = file_descriptor->FindMessageTypeByName("Envelope");
-        if (!envelope_descriptor)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Could not find a message named 'Envelope' in the schema file '{}'", schema_path);
-
-        const auto * message_descriptor = envelope_descriptor->FindNestedTypeByName(
-            message_name); // silly protobuf API disallows a restricting the field type to messages
+        const auto * message_descriptor = file_descriptor->FindMessageTypeByName(message_name);
         if (!message_descriptor)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS, "Could not find a message named '{}' in the schema file '{}'", message_name, schema_path);
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Could not find a message named '{}' in the schema file '{}'",
+                message_name, schema_path);
 
         return message_descriptor;
     }
@@ -99,6 +106,25 @@ private:
         };
     }
 
+    // Overrides google::protobuf::compiler::SourceTree:
+    /// The importer recurses once per file of a chain of imports and opens each of them here.
+    google::protobuf::io::ZeroCopyInputStream * Open(absl::string_view filename) override
+    {
+        try
+        {
+            checkStackSize();
+        }
+        catch (...)
+        {
+            /// Rethrown by `import`, protobuf library code is not exception safe.
+            open_exception = std::current_exception();
+            return nullptr;
+        }
+        return disk_source_tree.Open(filename);
+    }
+
+    std::string GetLastErrorMessage() override { return disk_source_tree.GetLastErrorMessage(); }
+
     google::protobuf::compiler::DiskSourceTree disk_source_tree;
     google::protobuf::compiler::Importer importer;
     const WithEnvelope with_envelope;
@@ -112,6 +138,7 @@ private:
     };
 
     std::optional<ErrorInfo> error;
+    std::exception_ptr open_exception;
 };
 
 
@@ -129,11 +156,12 @@ ProtobufSchemas::getMessageTypeForFormatSchema(const FormatSchemaInfo & info, Wi
     }
 
     std::lock_guard lock(mutex);
-    auto it = importers.find(info.schemaDirectory());
+    auto key = ImporterKey{info.schemaDirectory(), info.schemaPath(), with_envelope};
+    auto it = importers.find(key);
     if (it == importers.end())
         it = importers
                  .emplace(
-                     info.schemaDirectory(),
+                     key,
                      std::make_shared<ImporterWithSourceTree>(info.schemaDirectory(), google_protos_path, with_envelope))
                  .first;
     auto * importer = it->second.get();

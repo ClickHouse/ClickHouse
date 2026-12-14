@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 
-import time
 from multiprocessing.dummy import Pool
 
 import pytest
 
 from helpers.cluster import ClickHouseCluster
-from helpers.network import PartitionManager
-from helpers.test_tools import assert_eq_with_retry
+from helpers.test_tools import wait_condition
 
 cluster = ClickHouseCluster(__file__)
 
@@ -37,14 +35,12 @@ def start_cluster():
 
 
 def test_shutdown_and_wait(start_cluster):
+    # No merges are assigned on either replica: node2 has to fetch every inserted part from node1,
+    # and only fetches can be left in its replication queue.
     for i, node in enumerate([node1, node2]):
         node.query(
-            f"CREATE TABLE test_table (value UInt64) ENGINE=ReplicatedMergeTree('/test/table', 'r{i}') ORDER BY tuple()"
+            f"CREATE TABLE test_table (value UInt64) ENGINE=ReplicatedMergeTree('/test/table', 'r{i}') ORDER BY tuple() SETTINGS max_replicated_merges_in_queue = 0"
         )
-
-    # we stop merges on node1 to make node2 fetch all 51 origin parts from node1
-    # and not to fetch a smaller set of merged covering parts
-    node1.query("SYSTEM STOP MERGES test_table")
 
     node1.query("INSERT INTO test_table VALUES (0)")
     node2.query("SYSTEM SYNC REPLICA test_table")
@@ -60,20 +56,26 @@ def test_shutdown_and_wait(start_cluster):
     def insert(value):
         node1.query(f"INSERT INTO test_table VALUES ({value})")
 
-    with PartitionManager() as pm:
-        pm.partition_instances(node1, node2)
-        p.map(insert, range(1, 50))
+    # Until node2 fetches, only queries and host-side log reads: a `docker exec` can be delayed
+    # by more than the 30 s node1 waits on shutdown.
+    node2.query("SYSTEM STOP FETCHES test_table")
+    p.map(insert, range(1, 50))
 
-        # Start shutdown async
-        waiter = p.apply_async(soft_shutdown, (node1,))
-        # to be sure that shutdown started
-        time.sleep(5)
+    # Start shutdown async and wait until node1 waits for its unique parts
+    waiter = p.apply_async(soft_shutdown, (node1,))
+    wait_condition(
+        lambda: node1.contains_in_log(
+            "Will wait for [0-9]* unique parts to be fetched", from_host=True
+        ),
+        lambda found: found,
+        max_attempts=240,
+        delay=0.5,
+    )
 
-        # node 2 partitioned and don't see any data
-        assert node2.query("SELECT * FROM test_table") == "0\n"
+    # node2 does not fetch and doesn't see any data
+    assert node2.query("SELECT * FROM test_table") == "0\n"
 
-        # Restore network
-        pm.heal_all()
+    node2.query("SYSTEM START FETCHES test_table")
 
     # wait for shutdown to finish
     waiter.get()
@@ -85,7 +87,4 @@ def test_shutdown_and_wait(start_cluster):
     # and nothing in queue
     assert node2.query("SELECT count() FROM system.replication_queue") == "0\n"
 
-    # It can happend that the second replica is superfast
-    assert node1.contains_in_log(
-        "Successfully waited all the parts"
-    ) or node1.contains_in_log("All parts found on replica")
+    assert node1.contains_in_log("Successfully waited all the parts", from_host=True)

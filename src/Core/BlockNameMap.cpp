@@ -8,8 +8,8 @@ BlockNameMap getNamesToIndexesMap(const Block & block)
 {
     auto const & index_by_name = block.getIndexByName();
 
-    BlockNameMap res(index_by_name.size());
-    res.set_empty_key(std::string_view{});
+    BlockNameMap res;
+    res.reserve(index_by_name.size());
     for (const auto & [name, index] : index_by_name)
         res[name] = index;
     return res;

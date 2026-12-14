@@ -2,6 +2,8 @@
 
 #if USE_SIMDJSON || USE_RAPIDJSON
 
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeString.h>
 #include <optional>
 #include <random>
 #include <string_view>
@@ -19,6 +21,9 @@
 #include <Common/escapeString.h>
 #include <Processors/ISource.h>
 #include <QueryPipeline/Pipe.h>
+#if USE_RAPIDJSON
+#include <Common/JSONParsers/RapidJSONParser.h>
+#endif
 
 namespace DB
 {
@@ -63,20 +68,20 @@ JSONValue::Type JSONValue::getType(const JSONValue & v)
 {
     if (v.fixed)
     {
-        assert(!v.array);
-        assert(!v.object);
+        chassert(!v.array);
+        chassert(!v.object);
         return JSONValue::Type::Fixed;
     }
     if (v.array)
     {
-        assert(!v.fixed);
-        assert(!v.object);
+        chassert(!v.fixed);
+        chassert(!v.object);
         return JSONValue::Type::Array;
     }
     if (v.object)
     {
-        assert(!v.fixed);
-        assert(!v.array);
+        chassert(!v.fixed);
+        chassert(!v.array);
         return JSONValue::Type::Object;
     }
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Failed to determine JSON node type.");
@@ -111,7 +116,7 @@ void traverse(const ParserImpl::Element & e, std::shared_ptr<JSONNode> node)
 {
     checkStackSize();
 
-    assert(node);
+    chassert(node);
 
     auto & val = node->value;
     if (e.isObject())
@@ -173,7 +178,7 @@ std::shared_ptr<JSONNode> parseJSON(const String & json)
 
 char generateRandomCharacter(pcg64 & rnd, const std::string_view & charset)
 {
-    assert(!charset.empty());
+    chassert(!charset.empty());
     auto idx = uniform(0, charset.size() - 1)(rnd);
     return charset[idx];
 }
@@ -463,7 +468,7 @@ void fuzzJSONObject(std::shared_ptr<JSONNode> n, WriteBuffer & out, const Storag
     fuzzJSONObject(n, out, config, rnd, /*depth*/ 0, node_count);
 }
 
-class FuzzJSONSource : public ISource
+class FuzzJSONSource final : public ISource
 {
 public:
     FuzzJSONSource(
@@ -477,6 +482,9 @@ public:
     {
     }
     String getName() const override { return "FuzzJSON"; }
+
+    /// Every call generates a block: only a consumer that stops reading ends the source.
+    bool isUnboundedSource() const override { return true; }
 
 protected:
     Chunk generate() override
@@ -537,12 +545,21 @@ ColumnPtr FuzzJSONSource::createColumn()
 
 StorageFuzzJSON::StorageFuzzJSON(
     const StorageID & table_id_, const ColumnsDescription & columns_, const String & comment_, const Configuration & config_)
-    : IStorage(table_id_), config(config_)
+    : StorageWithCommonVirtualColumns(table_id_), config(config_)
 {
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(columns_);
     storage_metadata.setComment(comment_);
+    storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
+}
+
+VirtualColumnsDescription StorageFuzzJSON::createVirtuals()
+{
+    VirtualColumnsDescription desc;
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    return desc;
 }
 
 Pipe StorageFuzzJSON::read(
@@ -602,10 +619,10 @@ void StorageFuzzJSON::processNamedCollectionResult(Configuration & configuration
         configuration.random_seed = collection.get<UInt64>("random_seed");
 
     if (collection.has("reuse_output"))
-        configuration.should_reuse_output = static_cast<bool>(collection.get<UInt64>("reuse_output"));
+        configuration.should_reuse_output = collection.get<bool>("reuse_output");
 
     if (collection.has("malform_output"))
-        configuration.should_malform_output = static_cast<bool>(collection.get<UInt64>("malform_output"));
+        configuration.should_malform_output = collection.get<bool>("malform_output");
 
     if (collection.has("probability"))
     {
@@ -680,7 +697,7 @@ StorageFuzzJSON::Configuration StorageFuzzJSON::getConfiguration(ASTs & engine_a
 {
     StorageFuzzJSON::Configuration configuration{};
 
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, local_context, true, nullptr, table_id))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, local_context, /* spec= */ {}, true, nullptr, table_id))
     {
         /// Perform strict validation of ASTs in addition to name collection extraction.
         for (auto args_it = std::next(engine_args.begin()); args_it != engine_args.end(); ++args_it)
@@ -715,6 +732,7 @@ StorageFuzzJSON::Configuration StorageFuzzJSON::getConfiguration(ASTs & engine_a
     return configuration;
 }
 
+void registerStorageFuzzJSON(StorageFactory & factory);
 void registerStorageFuzzJSON(StorageFactory & factory)
 {
     factory.registerStorage(
@@ -733,7 +751,13 @@ void registerStorageFuzzJSON(StorageFactory & factory)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "'StorageFuzzJSON' supports only columns of String type, got {}.", col.type->getName());
 
             return std::make_shared<StorageFuzzJSON>(args.table_id, args.columns, args.comment, configuration);
-        });
+        },
+        SecretArgumentsSpec{},
+        {.named_collection_argument = true},
+        Documentation{
+            .description = "Generates random JSON strings by mutating a supplied JSON template. Useful for producing fuzzed JSON input for testing. The table must consist solely of columns of type `String`.",
+            .syntax = "ENGINE = FuzzJSON(json_template[, random_seed])",
+            .related = {"FuzzQuery", "GenerateRandom"}});
 }
 
 }

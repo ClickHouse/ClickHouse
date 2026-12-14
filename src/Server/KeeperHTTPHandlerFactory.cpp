@@ -10,7 +10,6 @@
 #include <IO/Operators.h>
 #include <Server/HTTP/WriteBufferFromHTTPServerResponse.h>
 #include <Server/HTTPHandlerFactory.h>
-#include <Server/HTTPHandlerRequestFilter.h>
 #include <Server/IServer.h>
 #include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
@@ -18,14 +17,18 @@
 #include <Poco/Net/HTTPRequestHandlerFactory.h>
 #include <Poco/Net/HTTPServerRequest.h>
 #include <Poco/Net/HTTPServerResponse.h>
+#include <Poco/Util/LayeredConfiguration.h>
 
 #include <Server/KeeperDashboardRequestHandler.h>
 #include <Server/KeeperHTTPStorageHandler.h>
+#include <Server/KeeperJemallocHandler.h>
 #include <Server/KeeperNotFoundHandler.h>
 #include <Common/ZooKeeper/ZooKeeperConstants.h>
 #include <Common/ZooKeeper/KeeperClientCLI/KeeperClient.h>
 #include <Common/ZooKeeper/KeeperOverDispatcher.h>
-#include <Coordination/CoordinationSettings.h>
+#include <Common/FailPoint.h>
+#include <base/scope_guard.h>
+#include <base/sleep.h>
 
 namespace DB
 {
@@ -36,9 +39,9 @@ namespace ErrorCodes
     extern const int UNKNOWN_ELEMENT_IN_CONFIG;
 }
 
-namespace CoordinationSetting
+namespace FailPoints
 {
-    extern const CoordinationSettingsUInt64 max_request_size;
+    extern const char keeper_http_four_letter_command_delay[];
 }
 
 KeeperHTTPRequestHandlerFactory::KeeperHTTPRequestHandlerFactory(const std::string & name_) : log(getLogger(name_)), name(name_)
@@ -64,14 +67,24 @@ std::unique_ptr<HTTPRequestHandler> KeeperHTTPRequestHandlerFactory::createReque
     return nullptr;
 }
 
-void addDashboardHandlersToFactory(
+static void addDashboardHandlersToFactory(
     KeeperHTTPRequestHandlerFactory & factory, std::shared_ptr<KeeperDispatcher> keeper_dispatcher)
 {
     auto dashboard_ui_creator = []() -> std::unique_ptr<KeeperDashboardWebUIRequestHandler>
     { return std::make_unique<KeeperDashboardWebUIRequestHandler>(); };
 
+    auto dashboard_path_filter = [](const String & path)
+    {
+        return [path](const auto & request)
+        {
+            const auto & uri = request.getURI();
+            return uri == path
+                || (uri.size() > path.size() && uri.starts_with(path) && uri[path.size()] == '?');
+        };
+    };
+
     auto dashboard_handler = std::make_shared<HandlingRuleHTTPHandlerFactory<KeeperDashboardWebUIRequestHandler>>(dashboard_ui_creator);
-    dashboard_handler->attachStrictPath("/dashboard");
+    dashboard_handler->addFilter(dashboard_path_filter("/dashboard"));
     dashboard_handler->allowGetAndHeadRequest();
     factory.addPathToHints("/dashboard");
     factory.addHandler(dashboard_handler);
@@ -81,12 +94,12 @@ void addDashboardHandlersToFactory(
 
     auto dashboard_content_handler
         = std::make_shared<HandlingRuleHTTPHandlerFactory<KeeperDashboardContentRequestHandler>>(dashboard_content_creator);
-    dashboard_content_handler->attachStrictPath("/dashboard/content");
+    dashboard_content_handler->addFilter(dashboard_path_filter("/dashboard/content"));
     dashboard_content_handler->allowGetAndHeadRequest();
     factory.addHandler(dashboard_content_handler);
 }
 
-void addReadinessHandlerToFactory(
+static void addReadinessHandlerToFactory(
     KeeperHTTPRequestHandlerFactory & factory,
     std::shared_ptr<KeeperDispatcher> keeper_dispatcher,
     const Poco::Util::AbstractConfiguration & config)
@@ -100,7 +113,7 @@ void addReadinessHandlerToFactory(
     factory.addHandler(readiness_handler);
 }
 
-void addCommandsHandlersToFactory(
+static void addCommandsHandlersToFactory(
     KeeperHTTPRequestHandlerFactory & factory,
     std::shared_ptr<KeeperDispatcher> keeper_dispatcher,
     std::shared_ptr<KeeperHTTPClient> keeper_client)
@@ -116,15 +129,46 @@ void addCommandsHandlersToFactory(
     factory.addHandler(commands_handler);
 }
 
-void addStorageHandlersToFactory(
+template <typename H>
+static void addStrictHandler(KeeperHTTPRequestHandlerFactory & factory, const std::string & path)
+{
+    auto handler = std::make_shared<HandlingRuleHTTPHandlerFactory<H>>(
+        [] { return std::make_unique<H>(); });
+    handler->addFilter([path](const auto & request)
+    {
+        const auto & uri = request.getURI();
+        return uri == path
+            || (uri.size() > path.size() && uri.starts_with(path) && uri[path.size()] == '?');
+    });
+    handler->allowGetAndHeadRequest();
+    factory.addHandler(handler);
+}
+
+static void addJemallocHandlersToFactory(KeeperHTTPRequestHandlerFactory & factory)
+{
+    addStrictHandler<KeeperJemallocWebUIHandler>(factory, "/jemalloc");
+    factory.addPathToHints("/jemalloc");
+
+    addStrictHandler<KeeperJemallocRedirectHandler>(factory, "/jemalloc/");
+
+#if USE_JEMALLOC
+    addStrictHandler<KeeperJemallocProfileHandler>(factory, "/jemalloc/profile");
+    addStrictHandler<KeeperJemallocStatsHandler>(factory, "/jemalloc/stats");
+    addStrictHandler<KeeperJemallocStatusHandler>(factory, "/jemalloc/status");
+#else
+    addStrictHandler<KeeperJemallocNotAvailableHandler>(factory, "/jemalloc/profile");
+    addStrictHandler<KeeperJemallocNotAvailableHandler>(factory, "/jemalloc/stats");
+    addStrictHandler<KeeperJemallocNotAvailableHandler>(factory, "/jemalloc/status");
+#endif
+}
+
+static void addStorageHandlersToFactory(
     KeeperHTTPRequestHandlerFactory & factory,
     std::shared_ptr<KeeperDispatcher> keeper_dispatcher,
     std::shared_ptr<KeeperHTTPClient> keeper_client)
 {
-    auto max_request_size = keeper_dispatcher->getKeeperContext()->getCoordinationSettings()[CoordinationSetting::max_request_size];
-
-    auto creator = [keeper_client, max_request_size]() -> std::unique_ptr<KeeperHTTPStorageHandler>
-    { return std::make_unique<KeeperHTTPStorageHandler>(keeper_client, max_request_size); };
+    auto creator = [keeper_client, keeper_context = keeper_dispatcher->getKeeperContext()]() -> std::unique_ptr<KeeperHTTPStorageHandler>
+    { return std::make_unique<KeeperHTTPStorageHandler>(keeper_client, keeper_context); };
 
     auto storage_handler = std::make_shared<HandlingRuleHTTPHandlerFactory<KeeperHTTPStorageHandler>>(std::move(creator));
     storage_handler->attachNonStrictPath("/api/v1/storage");
@@ -134,7 +178,7 @@ void addStorageHandlersToFactory(
     factory.addHandler(storage_handler);
 }
 
-std::shared_ptr<KeeperHTTPClient> createKeeperClient(
+static std::shared_ptr<KeeperHTTPClient> createKeeperClient(
     const IServer & server,
     std::shared_ptr<KeeperDispatcher> keeper_dispatcher)
 {
@@ -157,7 +201,7 @@ std::shared_ptr<KeeperHTTPClient> createKeeperClient(
     return std::make_shared<KeeperHTTPClient>(std::move(client_factory));
 }
 
-void addDefaultHandlersToFactory(
+static void addDefaultHandlersToFactory(
     KeeperHTTPRequestHandlerFactory & factory,
     const IServer & server,
     std::shared_ptr<KeeperDispatcher> keeper_dispatcher,
@@ -169,6 +213,7 @@ void addDefaultHandlersToFactory(
     addDashboardHandlersToFactory(factory, keeper_dispatcher);
     addCommandsHandlersToFactory(factory, keeper_dispatcher, keeper_client);
     addStorageHandlersToFactory(factory, keeper_dispatcher, keeper_client);
+    addJemallocHandlersToFactory(factory);
 }
 
 static auto createHandlersFactoryFromConfig(
@@ -211,6 +256,8 @@ static auto createHandlersFactoryFromConfig(
                 addCommandsHandlersToFactory(*main_handler_factory, keeper_dispatcher, keeper_client);
             else if (handler_type == "storage")
                 addStorageHandlersToFactory(*main_handler_factory, keeper_dispatcher, keeper_client);
+            else if (handler_type == "jemalloc")
+                addJemallocHandlersToFactory(*main_handler_factory);
             else
                 throw Exception(
                     ErrorCodes::INVALID_CONFIG_PARAMETER,
@@ -241,6 +288,14 @@ void KeeperHTTPReadinessHandler::handleRequest(
 {
     try
     {
+        if (!keeper_dispatcher->tryBeginFourLetterCommand())
+        {
+            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_SERVICE_UNAVAILABLE);
+            *response.send() << R"({"status":"fail"})";
+            return;
+        }
+        scope_guard finish_four_letter_command([this] { keeper_dispatcher->finishFourLetterCommand(); });
+
         auto is_leader = keeper_dispatcher->isLeader();
         auto is_follower = keeper_dispatcher->isFollower() && keeper_dispatcher->hasLeader();
         auto is_observer = keeper_dispatcher->isObserver() && keeper_dispatcher->hasLeader();
@@ -256,6 +311,7 @@ void KeeperHTTPReadinessHandler::handleRequest(
         details.set("hasLeader", keeper_dispatcher->hasLeader());
         json.set("details", details);
         json.set("status", status ? "ok" : "fail");
+        finish_four_letter_command.reset();
 
         std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
         oss.exceptions(std::ios::failbit);
@@ -338,30 +394,58 @@ try
     Poco::JSON::Object response_json;
     response.setContentType("application/json");
 
-    if (FourLetterCommandFactory::instance().isKnown(DB::IFourLetterCommand::toCode(command)))
+    const auto four_letter_code = IFourLetterCommand::tryToCode(command);
+    const bool is_four_letter_word = four_letter_code && FourLetterCommandFactory::instance().isKnown(*four_letter_code);
+
+    if (is_four_letter_word && !FourLetterCommandFactory::instance().isEnabled(*four_letter_code))
     {
-        auto command_ptr = FourLetterCommandFactory::instance().get(DB::IFourLetterCommand::toCode(command));
+        const auto name = IFourLetterCommand::toName(*four_letter_code);
+        LOG_WARNING(log, "Not enabled four letter command {}", name);
+        response_json.set("message", fmt::format("Four letter word command {} is not in four_letter_word_allow_list", name));
+        response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_FORBIDDEN, "Four letter word command is not enabled");
+    }
+    else if (is_four_letter_word)
+    {
+        auto command_ptr = FourLetterCommandFactory::instance().get(*four_letter_code);
         LOG_DEBUG(log, "Received four letter command {}", command_ptr->name());
 
-        try
+        if (!keeper_dispatcher->tryBeginFourLetterCommand())
         {
-            String res = command_ptr->run();
-            response_json.set("result", res);
-            response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
+            response_json.set("message", "Keeper is shutting down.");
+            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_SERVICE_UNAVAILABLE);
         }
-        catch (...)
+        else
         {
-            tryLogCurrentException(log, "Error when executing four letter command " + command_ptr->name());
-            response_json.set("message", "Internal server error.");
-            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
+            try
+            {
+                String res;
+                {
+                    SCOPE_EXIT({ keeper_dispatcher->finishFourLetterCommand(); });
+                    fiu_do_on(FailPoints::keeper_http_four_letter_command_delay, { sleepForMilliseconds(20000); });
+                    res = command_ptr->run();
+                }
+                response_json.set("result", res);
+                response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, "Error when executing four letter command " + command_ptr->name());
+                response_json.set("message", "Internal server error.");
+                response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
+            }
         }
+    }
+    else if (!cwd.empty() && !cwd.starts_with('/'))
+    {
+        response_json.set("message", "Invalid cwd: must be an absolute path starting with '/'.");
+        response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_BAD_REQUEST, "Invalid cwd");
     }
     else
     {
         std::ostringstream stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
         KeeperClientBase client(stream, stream);
         client.zookeeper = keeper_client->get();
-        client.cwd = cwd;
+        client.cwd = client.getAbsolutePath(cwd);
         client.ask_confirmation = false;  // Confirmations are not supported in UI
 
         client.processQueryText(command);

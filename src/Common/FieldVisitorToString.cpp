@@ -1,4 +1,5 @@
 #include <Common/FieldVisitorToString.h>
+#include <Common/checkStackSize.h>
 #include <Common/FieldVisitorToJSONElement.h>
 
 #include <IO/WriteHelpers.h>
@@ -94,23 +95,49 @@ String FieldVisitorToString::operator() (const DecimalField<Decimal32> & x) cons
 String FieldVisitorToString::operator() (const DecimalField<Decimal64> & x) const { return formatQuoted(x); }
 String FieldVisitorToString::operator() (const DecimalField<Decimal128> & x) const { return formatQuoted(x); }
 String FieldVisitorToString::operator() (const DecimalField<Decimal256> & x) const { return formatQuoted(x); }
+String FieldVisitorToString::operator() (const DecimalField<Decimal512> & x) const { return formatQuoted(x); }
 String FieldVisitorToString::operator() (const Decimal32 & x, UInt32 scale) const { return formatQuoted(x, scale); }
 String FieldVisitorToString::operator() (const Decimal64 & x, UInt32 scale) const { return formatQuoted(x, scale); }
 String FieldVisitorToString::operator() (const Decimal128 & x, UInt32 scale) const { return formatQuoted(x, scale); }
 String FieldVisitorToString::operator() (const Decimal256 & x, UInt32 scale) const { return formatQuoted(x, scale); }
+String FieldVisitorToString::operator() (const Decimal512 & x, UInt32 scale) const { return formatQuoted(x, scale); }
 String FieldVisitorToString::operator() (const Int128 & x) const { return formatQuoted(x); }
 String FieldVisitorToString::operator() (const UInt128 & x) const { return formatQuoted(x); }
 String FieldVisitorToString::operator() (const UInt256 & x) const { return formatQuoted(x); }
+String FieldVisitorToString::operator() (const UInt512 & x) const { return formatQuoted(x); }
 String FieldVisitorToString::operator() (const Int256 & x) const { return formatQuoted(x); }
+String FieldVisitorToString::operator() (const Int512 & x) const { return formatQuoted(x); }
 String FieldVisitorToString::operator() (const UUID & x) const { return formatQuoted(x); }
 String FieldVisitorToString::operator() (const IPv4 & x) const { return formatQuoted(x); }
 String FieldVisitorToString::operator() (const IPv6 & x) const { return formatQuoted(x); }
 String FieldVisitorToString::operator() (const AggregateFunctionStateData & x) const { return formatQuoted(x.data); }
 String FieldVisitorToString::operator() (const bool & x) const { return x ? "true" : "false"; }
 String FieldVisitorToString::operator() (const CustomType & x) const { return x.toString(); }
+String FieldVisitorToString::operator() (const NumberLiteral & x) const { return x.value; }
+
+/// Writes the same text as `applyVisitor(visitor, element)`.
+static void writeElement(const Field & element, WriteBuffer & wb, const FieldVisitorToString & visitor)
+{
+    switch (element.getType())
+    {
+        case Field::Types::UInt64:
+            writeQuoted(element.safeGet<UInt64>(), wb);
+            return;
+        case Field::Types::Int64:
+            writeQuoted(element.safeGet<Int64>(), wb);
+            return;
+        case Field::Types::String:
+            writeQuoted(element.safeGet<String>(), wb);
+            return;
+        default:
+            wb << applyVisitor(visitor, element);
+            return;
+    }
+}
 
 String FieldVisitorToString::operator() (const Array & x) const
 {
+    checkStackSize();
     WriteBufferFromOwnString wb;
 
     wb << '[';
@@ -118,7 +145,7 @@ String FieldVisitorToString::operator() (const Array & x) const
     {
         if (it != x.begin())
             wb.write(", ", 2);
-        wb << applyVisitor(*this, *it);
+        writeElement(*it, wb, *this);
     }
     wb << ']';
 
@@ -127,6 +154,7 @@ String FieldVisitorToString::operator() (const Array & x) const
 
 String FieldVisitorToString::operator() (const Tuple & x) const
 {
+    checkStackSize();
     WriteBufferFromOwnString wb;
 
     // For single-element tuples we must use the explicit tuple() function,
@@ -144,7 +172,7 @@ String FieldVisitorToString::operator() (const Tuple & x) const
     {
         if (it != x.begin())
             wb << ", ";
-        wb << applyVisitor(*this, *it);
+        writeElement(*it, wb, *this);
     }
     wb << ')';
 
@@ -153,6 +181,7 @@ String FieldVisitorToString::operator() (const Tuple & x) const
 
 String FieldVisitorToString::operator() (const Map & x) const
 {
+    checkStackSize();
     WriteBufferFromOwnString wb;
 
     wb << '[';
@@ -160,7 +189,7 @@ String FieldVisitorToString::operator() (const Map & x) const
     {
         if (it != x.begin())
             wb << ", ";
-        wb << applyVisitor(*this, *it);
+        writeElement(*it, wb, *this);
     }
     wb << ']';
 
@@ -169,6 +198,7 @@ String FieldVisitorToString::operator() (const Map & x) const
 
 String FieldVisitorToString::operator() (const Object & x) const
 {
+    checkStackSize();
     /// We don't support Object literals in a form of {"a" : ...}.
     /// So we write Object as a String containing valid JSON.
     return formatQuoted(convertObjectToString(x));
@@ -190,13 +220,6 @@ String convertObjectToString(const Object & object)
     wb << '}';
 
     return wb.str();
-}
-
-String convertFieldToString(const Field & field)
-{
-    if (field.getType() == Field::Types::Which::String)
-        return field.safeGet<String>();
-    return applyVisitor(FieldVisitorToString(), field);
 }
 
 }

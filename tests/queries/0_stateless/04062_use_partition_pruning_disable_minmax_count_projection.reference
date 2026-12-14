@@ -1,7 +1,8 @@
 -- { echo }
 
 DROP TABLE IF EXISTS t;
-CREATE TABLE t (x Int32) ENGINE = MergeTree PARTITION BY x ORDER BY tuple();
+CREATE TABLE t (x Int32) ENGINE = MergeTree PARTITION BY x ORDER BY tuple()
+SETTINGS add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t VALUES (1), (2), (3);
 -- With partition pruning enabled (default): MinMax and Partition should prune
 EXPLAIN indexes = 1 SELECT * FROM t WHERE x = 1
@@ -10,7 +11,7 @@ Expression ((Project names + Projection))
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.t)
     Indexes:
-      Partition Min-Max
+      Min-Max
         Keys:
           x
         Condition: (x in [1, 1])
@@ -25,12 +26,12 @@ Expression ((Project names + Projection))
       Ranges: 1
 -- With partition pruning disabled: both MinMax and Partition should show always true
 EXPLAIN indexes = 1 SELECT * FROM t WHERE x = 1
-SETTINGS use_partition_pruning = 0;
+SETTINGS use_partition_pruning = 0, use_skip_indexes = 0;
 Expression ((Project names + Projection))
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.t)
     Indexes:
-      Partition Min-Max
+      Min-Max
         Condition: true
         Parts: 3/3
         Granules: 3/3

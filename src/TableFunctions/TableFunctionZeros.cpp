@@ -42,6 +42,10 @@ private:
     UInt64 evaluateArgument(ContextPtr context, ASTPtr & argument) const;
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
+    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+
+    /// Empty for `zeros()`, which is unbounded.
+    std::optional<UInt64> length;
 };
 
 
@@ -49,34 +53,31 @@ template <bool multithreaded>
 ColumnsDescription TableFunctionZeros<multithreaded>::getActualTableStructure(ContextPtr /*context*/, bool /*is_insert_query*/) const
 {
     /// NOTE: https://bugs.llvm.org/show_bug.cgi?id=47418
-    return ColumnsDescription{{{"zero", std::make_shared<DataTypeUInt8>()}}};
+    return ColumnsDescription{{{"zero", make_intrusive<DataTypeUInt8>()}}};
 }
 
 template <bool multithreaded>
-StoragePtr TableFunctionZeros<multithreaded>::executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription /*cached_columns*/, bool /*is_insert_query*/) const
+void TableFunctionZeros<multithreaded>::parseArguments(const ASTPtr & ast_function, ContextPtr context)
 {
-    if (const auto * function = ast_function->as<ASTFunction>())
-    {
-        auto arguments = function->arguments->children;
+    const auto * function = ast_function->as<ASTFunction>();
+    if (!function)
+        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' requires 'limit'.", getName());
 
-        if (arguments.size() > 1)
-            throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' cannot have more than one params", getName());
+    auto arguments = function->arguments->children;
 
-        if (!arguments.empty())
-        {
-            UInt64 length = evaluateArgument(context, arguments[0]);
+    if (arguments.size() > 1)
+        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' cannot have more than one params", getName());
 
-            auto res = std::make_shared<StorageSystemZeros>(StorageID(getDatabaseName(), table_name), multithreaded, length);
-            res->startup();
-            return res;
-        }
+    if (!arguments.empty())
+        length = evaluateArgument(context, arguments[0]);
+}
 
-        /// zero-argument, the same as system.zeros
-        auto res = std::make_shared<StorageSystemZeros>(StorageID(getDatabaseName(), table_name), multithreaded);
-        res->startup();
-        return res;
-    }
-    throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' requires 'limit'.", getName());
+template <bool multithreaded>
+StoragePtr TableFunctionZeros<multithreaded>::executeImpl(const ASTPtr & /*ast_function*/, ContextPtr /*context*/, const std::string & table_name, ColumnsDescription /*cached_columns*/, bool /*is_insert_query*/) const
+{
+    auto res = std::make_shared<StorageSystemZeros>(StorageID(getDatabaseName(), table_name), multithreaded, length);
+    res->startup();
+    return res;
 }
 
 template <bool multithreaded>
@@ -99,23 +100,48 @@ void registerTableFunctionZeros(TableFunctionFactory & factory)
                 [example:1]
                 This query will test the speed of `randomPrintableASCII` function using multiple threads.
                 See also the `system.zeros` table.)",
-            .examples={{"1", "SELECT count() FROM zeros(100000000) WHERE NOT ignore(randomPrintableASCII(10))", ""}},
+            .examples={
+                {"1",
+                 "SELECT count() FROM zeros(100000000) WHERE NOT ignore(randomPrintableASCII(10))",
+                 R"(
+┌───count()─┐
+│ 100000000 │
+└───────────┘
+)"}},
             .category = FunctionDocumentation::Category::TableFunction
-    });
+    }, SecretArgumentsSpec{});
 
     factory.registerFunction<TableFunctionZeros<false>>(
-        {
-            .description=R"(
-                Generates a stream of zeros (a table with one column 'zero' of type 'UInt8') of specified size.
-                This table function is used in performance tests, where you want to spend as little time as possible to data generation while testing some other parts of queries.
-                In contrast to the `zeros_mt`, this table function is using single thread for data generation.
-                Example:
-                [example:1]
-                This query will test the speed of `randomPrintableASCII` function using single thread.
-                See also the `system.zeros_mt` table.)",
-            .examples={{"1", "SELECT count() FROM zeros_mt(1000000000) WHERE NOT ignore(randomPrintableASCII(10))", ""}},
-            .category = FunctionDocumentation::Category::TableFunction
-    });
+        {.description = R"DOCS_MD(
+* `zeros(N)` – Returns a table with the single 'zero' column (UInt8) that contains the integer 0 `N` times
+* `zeros_mt(N)` – The same as `zeros`, but uses multiple threads.
+
+This function is used for test purposes as the fastest method to generate many rows. Similar to the `system.zeros` and `system.zeros_mt` system tables.
+
+The following queries are equivalent:
+
+```sql
+SELECT * FROM zeros(10);
+SELECT * FROM system.zeros LIMIT 10;
+SELECT * FROM zeros_mt(10);
+SELECT * FROM system.zeros_mt LIMIT 10;
+```
+
+```response
+┌─zero─┐
+│    0 │
+│    0 │
+│    0 │
+│    0 │
+│    0 │
+│    0 │
+│    0 │
+│    0 │
+│    0 │
+│    0 │
+└──────┘
+```
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{});
 }
 
 }

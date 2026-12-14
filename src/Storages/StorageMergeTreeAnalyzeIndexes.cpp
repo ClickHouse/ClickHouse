@@ -1,9 +1,13 @@
 #include <unordered_set>
+#include <Analyzer/Passes/DisableParallelReplicasPass.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Core/Field.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeString.h>
 #include <Planner/CollectSets.h>
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/Planner.h>
@@ -14,6 +18,8 @@
 #include <Storages/StorageDummy.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageMergeTreeAnalyzeIndexes.h>
+#include <Storages/StorageProxy.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/System/getQueriedColumnsMaskAndHeader.h>
@@ -29,13 +35,14 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
 }
 
 ///
 /// MergeTreeAnalyzeIndexSource
 ///
-class MergeTreeAnalyzeIndexSource : public ISource, WithContext
+class MergeTreeAnalyzeIndexSource final : public ISource, WithContext
 {
 public:
     MergeTreeAnalyzeIndexSource(
@@ -73,6 +80,8 @@ protected:
 
         if (data_parts.empty())
             return {};
+
+        auto component_guard = Coordination::setCurrentComponent("MergeTreeAnalyzeIndexSource::generate");
 
         auto ranges = getIndexAnalysis();
         MutableColumns res_columns = header->cloneEmptyColumns();
@@ -122,8 +131,8 @@ protected:
 
         auto reader_settings = MergeTreeReaderSettings::createForQuery(context, *table_settings, query_info);
 
-        StorageMetadataPtr metadata_snapshot = storage->getInMemoryMetadataPtr();
-        const auto * merge_tree_data = dynamic_cast<const MergeTreeData *>(storage.get());
+        const auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
+        const auto * merge_tree_data = castStorage<MergeTreeData>(storage, DeferredTable::Load).get();
         if (!merge_tree_data)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Storage MergeTreeAnalyzeIndexes expected MergeTree table, got: {}", storage->getName());
 
@@ -136,18 +145,22 @@ protected:
             auto expression = buildQueryTree(predicate, execution_context);
 
             auto dummy_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, metadata_snapshot->getColumns());
-            QueryTreeNodePtr fake_table_expression = std::make_shared<TableNode>(dummy_storage, execution_context);
+            auto fake_table_expression = std::make_shared<TableNode>(dummy_storage, execution_context);
 
             QueryAnalyzer analyzer(false);
             analyzer.resolveConstantExpression(expression, fake_table_expression, execution_context);
 
-            GlobalPlannerContextPtr global_planner_context = std::make_shared<GlobalPlannerContext>(nullptr, nullptr, FiltersForTableExpressionMap{});
+            /// addQueryTreePasses does not run on this tree, so this pass has to be invoked
+            /// here: a correlated subquery must not be read with parallel replicas.
+            DisableParallelReplicasPass{}.run(expression, execution_context);
+
+            GlobalPlannerContextPtr global_planner_context = std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{});
             auto planner_context = std::make_shared<PlannerContext>(execution_context, global_planner_context, SelectQueryOptions{});
 
             collectSourceColumns(expression, planner_context, /*keep_alias_columns=*/ false);
             collectSets(expression, *planner_context);
 
-            ColumnNodePtrWithHashSet empty_correlated_columns_set;
+            ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
             auto [actions, correlated_subtrees] = buildActionsDAGFromExpressionNode(
                 expression,
                 /*input_columns=*/ {},
@@ -162,10 +175,13 @@ protected:
             {
                 auto query_tree = subquery->detachQueryTree();
                 createUniqueAliasesIfNecessary(query_tree, execution_context);
+                /// The `Planner` mutates the options it is given (see `Planner::markDistributedPlanContext`),
+                /// so each subquery gets its own copy and cannot affect the planning of its siblings.
+                SelectQueryOptions current_subquery_options = subquery_options;
                 Planner subquery_planner(
                     query_tree,
-                    subquery_options,
-                    std::make_shared<GlobalPlannerContext>(nullptr, nullptr, FiltersForTableExpressionMap{}));
+                    current_subquery_options,
+                    std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{}));
                 subquery_planner.buildQueryPlanIfNeeded();
 
                 auto subquery_plan = std::move(subquery_planner).extractQueryPlan();
@@ -204,6 +220,7 @@ protected:
             .query_info = query_info,
             .context = context,
             .indexes = *indexes,
+            .index_read_tasks = {},
             .top_k_filter_info = std::nullopt,
             .reader_settings = reader_settings,
             .log = getLogger("MergeTreeAnalyzeIndexSource"),
@@ -211,6 +228,7 @@ protected:
             .find_exact_ranges = false,
             .is_parallel_reading_from_replicas = false,
             .has_projections = false,
+            .check_row_limits = true,
             .result = analysis_result,
         };
         return MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipIndexes(filter_context, parts_ranges, analysis_result.index_stats);
@@ -236,7 +254,7 @@ private:
 class ReadFromMergeTreeAnalyzeIndexes : public SourceStepWithFilter
 {
 public:
-    std::string getName() const override { return "ReadFromMergeTreeAnalyzeIndexes"; }
+    [[nodiscard]] std::string getName() const override { return "ReadFromMergeTreeAnalyzeIndexes"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
     ReadFromMergeTreeAnalyzeIndexes(
@@ -298,12 +316,12 @@ StorageMergeTreeAnalyzeIndexes::StorageMergeTreeAnalyzeIndexes(
     std::vector<String> parts_,
     const ASTPtr & predicate_,
     const OptionalVectorSearchParameters & vector_search_parameters_)
-    : IStorage(table_id_)
-    , source_table(source_table_)
+    : StorageWithCommonVirtualColumns(table_id_)
+    , source_table(resolveStorageProxyLoading(source_table_))
     , predicate(predicate_)
     , vector_search_parameters(vector_search_parameters_)
 {
-    const auto * merge_tree_data = dynamic_cast<const MergeTreeData *>(source_table.get());
+    const auto * merge_tree_data = castStorage<MergeTreeData>(source_table, DeferredTable::Load).get();
     if (!merge_tree_data)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Storage MergeTreeAnalyzeIndexes expected MergeTree table, got: {}", source_table->getName());
 
@@ -319,10 +337,19 @@ StorageMergeTreeAnalyzeIndexes::StorageMergeTreeAnalyzeIndexes(
 
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(columns);
+    storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
 }
 
-void StorageMergeTreeAnalyzeIndexes::read(
+VirtualColumnsDescription StorageMergeTreeAnalyzeIndexes::createVirtuals()
+{
+    VirtualColumnsDescription desc;
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    return desc;
+}
+
+void StorageMergeTreeAnalyzeIndexes::readImpl(
     QueryPlan & query_plan,
     const Names & column_names,
     const StorageSnapshotPtr & storage_snapshot,
@@ -333,6 +360,15 @@ void StorageMergeTreeAnalyzeIndexes::read(
     size_t num_streams)
 {
     context->checkAccess(AccessType::SELECT, source_table->getStorageID());
+
+    /// The indexes are analyzed for all the rows of the table, and a row policy cannot be applied to granules.
+    /// The ranges that are left for a predicate tell whether the table has rows that match it,
+    /// so a user could find out about the rows that a row policy hides, one predicate after another.
+    if (getEffectiveRowPolicyFilter(*source_table, context))
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "Cannot read from `mergeTreeAnalyzeIndexes` because a row policy is applied on table {}. "
+            "Analyzing the indexes could violate the row policy",
+            source_table->getStorageID().getNameForLogs());
 
     auto sample = storage_snapshot->metadata->getSampleBlock();
     auto [columns_mask, header] = getQueriedColumnsMaskAndHeader(sample, column_names);

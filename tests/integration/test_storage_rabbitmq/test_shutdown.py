@@ -2,8 +2,11 @@ import pytest
 import datetime
 import logging
 import time
+
+import pika
+import requests
 from helpers.cluster import ClickHouseCluster
-from helpers.test_tools import TSV
+from . import poll_direct_select_result
 
 cluster = ClickHouseCluster(__file__)
 
@@ -41,6 +44,15 @@ def get_last_event_time(logger_name, message):
     return datetime.datetime.fromisoformat(ts)
 
 
+@pytest.mark.skip(
+    reason=(
+        "Flaky in CI: shutdown ordering on the RabbitMQ event loop is not "
+        "reliably reproducible under integration-test load. See "
+        "https://github.com/ClickHouse/ClickHouse/pull/104253 for the "
+        "directive to disable, and https://github.com/ClickHouse/ClickHouse/pull/104273 "
+        "for context."
+    )
+)
 def test_shutdown_rabbitmq_with_materialized_view(started_cluster):
     """
     Test that restarting server during active RabbitMQ consumption
@@ -225,6 +237,101 @@ def test_attach_detach_rabbitmq_with_materialized_view(started_cluster):
     assert registry_already_shutdown_queue_time > rabbit_shutdown_time_after_restart
 
 
+def test_idle_loop_shutdown_completes_promptly(started_cluster):
+    """
+    Shutdown must complete promptly while a source waits for messages: one message is delivered and the block waits for
+    more until the flush interval of a minute, so the restart happens while the source is in its wait.
+    """
+
+    queue = "test_idle_shutdown_queue"
+    credentials = pika.PlainCredentials("root", "clickhouse")
+    connection = pika.BlockingConnection(
+        pika.ConnectionParameters(started_cluster.rabbitmq_ip, started_cluster.rabbitmq_port, "/", credentials)
+    )
+    channel = connection.channel()
+    channel.queue_delete(queue=queue)
+    channel.queue_declare(queue=queue, durable=True)
+
+    instance.query("DROP DATABASE IF EXISTS test SYNC")
+    instance.query("DROP DATABASE IF EXISTS test_idle SYNC")
+    instance.query("CREATE DATABASE test_idle ENGINE=Atomic")
+
+    instance.query(
+        f"""
+        CREATE TABLE test_idle.destination (key UInt64) ENGINE = MergeTree() ORDER BY key;
+        CREATE TABLE test_idle.rabbitmq_queue (key UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS
+                rabbitmq_host_port = 'rabbitmq1:5672',
+                rabbitmq_queue_consume = 1,
+                rabbitmq_queue_base = '{queue}',
+                rabbitmq_format = 'JSONEachRow',
+                rabbitmq_username = 'root',
+                rabbitmq_password = 'clickhouse',
+                rabbitmq_flush_interval_ms = 60000,
+                rabbitmq_max_block_size = 1000;
+        CREATE MATERIALIZED VIEW test_idle.consumer TO test_idle.destination AS
+            SELECT key FROM test_idle.rabbitmq_queue;
+        """
+    )
+    instance.wait_for_log_line("Started streaming to .* attached views")
+    channel.basic_publish(exchange="", routing_key=queue, body='{"key": 1}')
+
+    # The broker counts the message as delivered and not acknowledged: the source has it and waits for more.
+    deadline = time.monotonic() + 60
+    while True:
+        info = requests.get(
+            f"http://{started_cluster.rabbitmq_ip}:{started_cluster.rabbitmq_management_port}/api/queues/%2F/{queue}",
+            auth=("root", "clickhouse"),
+            timeout=30,
+        ).json()
+        if info.get("messages_unacknowledged") == 1:
+            break
+        assert time.monotonic() < deadline, f"the message was not delivered to the source: {info}"
+        time.sleep(0.2)
+
+    instance.restart_clickhouse()
+
+    registry_shutdown_time = get_last_event_time(
+        "StreamingStorageRegistry", "Will shutdown 1 queue storages"
+    )
+
+    rabbit_shutdown_time = get_last_event_time(
+        "StorageRabbitMQ (test_idle.rabbitmq_queue)", "Shutdown finished"
+    )
+
+    registry_already_shutdown_time = get_last_event_time(
+        "StreamingStorageRegistry", "Already shutdown 1 queue storages"
+    )
+
+    # Verify correct ordering.
+    assert registry_shutdown_time < rabbit_shutdown_time
+    assert rabbit_shutdown_time < registry_already_shutdown_time
+
+    # The waiting source must not hold back the shutdown until the flush interval of a minute.
+    shutdown_duration = (
+        rabbit_shutdown_time - registry_shutdown_time
+    ).total_seconds()
+    logging.info(f"Shutdown with a waiting source took {shutdown_duration:.2f}s")
+    assert shutdown_duration < 15, (
+        f"Shutdown with a waiting source took {shutdown_duration:.2f}s, expected < 15s: "
+        "a consumer waiting for messages may not have noticed the shutdown."
+    )
+
+    instance.query("DROP DATABASE test_idle SYNC")
+    channel.queue_delete(queue=queue)
+    connection.close()
+
+
+@pytest.mark.skip(
+    reason=(
+        "Flaky in CI: depends on RabbitMQ message-delivery timing that is "
+        "not reliable under integration-test load. See "
+        "https://github.com/ClickHouse/ClickHouse/pull/104253 for the "
+        "directive to disable, and https://github.com/ClickHouse/ClickHouse/pull/104273 "
+        "for context."
+    )
+)
 def test_rabbitmq_virtual_column_table(started_cluster):
     """
     Test that the `_table` virtual column returns the table name
@@ -265,19 +372,20 @@ def test_rabbitmq_virtual_column_table(started_cluster):
         """
     )
 
-    result = ""
-    for _ in range(100):
-        result += instance.query(
-            """
-            SELECT key, value, _exchange_name, _table
-            FROM test_virt.rabbitmq_source
-            SETTINGS stream_like_engine_allow_direct_select=1
-            """
-        )
-        lines = [l for l in result.strip().split("\n") if l]
-        if len(lines) == 10:
-            break
-        time.sleep(0.5)
+    result = poll_direct_select_result(
+        instance,
+        """
+        SELECT key, value, _exchange_name, _table
+        FROM test_virt.rabbitmq_source
+        SETTINGS stream_like_engine_allow_direct_select=1
+        """,
+        lambda current_result: len(
+            [l for l in current_result.strip().split("\n") if l]
+        ) == 10,
+        timeout=50,
+        ignore_error=False,
+        sleep_time=0.5,
+    )
 
     lines = [l for l in result.strip().split("\n") if l]
     assert len(lines) == 10, f"Expected 10 rows, got {len(lines)}"

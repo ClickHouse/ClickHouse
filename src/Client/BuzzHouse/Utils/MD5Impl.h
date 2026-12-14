@@ -1,7 +1,7 @@
 #pragma once
 
 #include <base/types.h>
-#include <Poco/MD5Engine.h>
+#include <Common/MD5.h>
 
 #include <cstdint>
 
@@ -14,11 +14,10 @@ private:
     /// 8 KB buffer
     static const constexpr size_t inputBufferSize = 8192;
 
-    Poco::MD5Engine ctx;
-    uint8_t inputBuffer[inputBufferSize];
+    uint8_t inputBuffer[inputBufferSize]{};
 
 public:
-    void hashFile(const String & filePath, Poco::DigestEngine::Digest & res);
+    void hashFile(const String & filePath, DB::MD5Hasher::Digest & res);
 };
 
 }
