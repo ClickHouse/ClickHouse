@@ -26,8 +26,8 @@ struct Settings;
 
 /// Predictive autocomplete for the interactive client: seeds a Markov model from the user's recent
 /// query history (loaded in the background) and updates it with every query that finishes in this
-/// session, then predicts the next tokens for the line being typed. It is a separate, opt-in source
-/// layered on top of the static `Suggest` dictionary that drives Tab completion and inline hints.
+/// session, then predicts the next tokens for the line being typed. It is a separate source, on by
+/// default, layered on top of the static `Suggest` dictionary that drives Tab completion and inline hints.
 class Autocomplete : boost::noncopyable
 {
 public:
@@ -35,6 +35,8 @@ public:
 
     ~Autocomplete()
     {
+        /// The client is leaving, and it does not wait for a history that it will not use.
+        stop_requested = true;
         if (loading_thread.joinable())
             loading_thread.join();
     }
@@ -88,8 +90,10 @@ public:
     static std::string_view withoutInsertData(std::string_view query, const IAST & parsed_query);
 
 private:
-    /// Reads the history through `connection` into `history`, oldest query first.
-    void fetch(
+    /// Reads the history through `connection` into `history`, oldest query first. Returns false if
+    /// it was stopped because the client is leaving (see `stop_requested`): the query is cancelled
+    /// then, and `history` is not complete.
+    [[nodiscard]] bool fetch(
         IServerConnection & connection,
         const ConnectionTimeouts & timeouts,
         const ClientInfo & client_info,
@@ -126,6 +130,12 @@ private:
     using LoadingThread = std::thread;
 #endif
     LoadingThread loading_thread;
+
+    /// Set when the client is leaving. The model is on by default, so every interactive session
+    /// reads the history, and on a server with a large query log this takes a while: the background
+    /// loader checks this flag while it waits for the server and cancels the query, so that the exit
+    /// of the client is not delayed by a history that nobody needs anymore.
+    std::atomic<bool> stop_requested{false};
 
     std::atomic<int> last_error{-1};
 
