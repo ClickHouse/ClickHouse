@@ -381,7 +381,7 @@ StoragePulsar::StoragePulsar(
             /// A failure to subscribe must fail CREATE TABLE, but must not prevent the server
             /// from loading an already existing table when the broker is temporarily unreachable.
             /// The missing consumers are then recreated by `init_task` once the broker is back.
-            if (mode <= LoadingStrictnessLevel::CREATE)
+            if (mode == LoadingStrictnessLevel::CREATE)
                 throw;
             tryLogCurrentException(log, "Failed to subscribe to Pulsar topics on startup; will keep retrying in the background");
         }
@@ -708,16 +708,16 @@ VirtualColumnsDescription StoragePulsar::createVirtuals()
 {
     VirtualColumnsDescription desc;
 
-    desc.addEphemeral("_topic", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_ordering_key", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_partition_key", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_timestamp", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime>()), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_timestamp_ms", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime64>(3)), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_topic", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_ordering_key", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_partition_key", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_timestamp", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime>()), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_timestamp_ms", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime64>(3)), "", VirtualsMaterializationPlace::Reader);
 
     if ((*pulsar_settings)[PulsarSetting::pulsar_handle_error_mode] == StreamingHandleErrorMode::STREAM)
     {
-        desc.addEphemeral("_raw_message", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
-        desc.addEphemeral("_error", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+        desc.addEphemeral("_raw_message", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+        desc.addEphemeral("_error", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
     }
 
     return desc;
@@ -997,13 +997,22 @@ bool StoragePulsar::streamToViews(UInt64 cycle_epoch)
     return some_stream_is_stalled;
 }
 
+namespace
+{
+
+SecretArgumentsSpec pulsarSecretArguments()
+{
+    return {.destination_keys = {"pulsar_service_url"}};
+}
+
+}
+
 void registerStoragePulsar(StorageFactory & factory);
 void registerStoragePulsar(StorageFactory & factory)
 {
     auto creator_fn = [](const StorageFactory::Arguments & args)
     {
-        const bool is_fresh_definition = args.mode <= LoadingStrictnessLevel::CREATE
-            || (args.mode == LoadingStrictnessLevel::ATTACH && !args.query.attach_short_syntax);
+        const bool is_fresh_definition = isFreshDefinition(args.mode);
 
         /// Existing tables must load on server startup and short ATTACH must keep working
         /// regardless of the current value of the setting. A full ATTACH supplies a new
@@ -1064,7 +1073,7 @@ void registerStoragePulsar(StorageFactory & factory)
             }
         }
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(args.engine_args, args.getLocalContext(), true, nullptr, &args.table_id))
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(args.engine_args, args.getLocalContext(), pulsarSecretArguments(), true, nullptr, &args.table_id))
         {
             /// `SETTINGS` of the table are applied on top of the collection, so they are overrides of its keys:
             /// a key that is `NOT OVERRIDABLE` can not be replaced, and replacing a stored key requires
@@ -1099,7 +1108,7 @@ void registerStoragePulsar(StorageFactory & factory)
                                 continue;
                         }
                     }
-                    checkNamedCollectionOverride(*named_collection, change.name, args.getLocalContext());
+                    checkNamedCollectionOverride(*named_collection, change.name, args.getLocalContext(), pulsarSecretArguments());
                 }
             }
             pulsar_settings->loadFromNamedCollection(named_collection);
@@ -1268,10 +1277,11 @@ void registerStoragePulsar(StorageFactory & factory)
     factory.registerStorage(
         "Pulsar",
         creator_fn,
-        SecretArgumentsSpec{},
+        pulsarSecretArguments(),
         StorageFactory::StorageFeatures{
             .supports_settings = true,
             .source_access_type = AccessTypeObjects::Source::PULSAR,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = PulsarSettings::hasBuiltin,
         },
         Documentation{

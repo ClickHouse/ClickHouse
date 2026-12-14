@@ -109,6 +109,12 @@ public:
     /// Check if conversion to AST requires wrapping with _CAST function.
     static bool requiresCastCall(const DataTypePtr & field_type, const DataTypePtr & data_type);
 
+    /// The type of the literal of `value` in a query that is formatted and parsed again: the argument of `requiresCastCall`.
+    /// It is the type of `value`, with one exception. The parser reads a non-negative integer as `UInt64`,
+    /// while a literal that the parser of another dialect built, or a constant of a signed type,
+    /// holds a non-negative `Int64`: the type of such a value is signed, and its literal comes back unsigned.
+    static DataTypePtr getTypeOfFormattedLiteral(const Field & value);
+
     /// Check if constant is a result of _CAST function constant folding.
     bool receivedFromInitiatorServer() const;
 
