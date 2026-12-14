@@ -101,17 +101,21 @@ SELECT count(), sum(length(x)) FROM t_parquet_rg_dictionary_merge;
 -- The full values of the rows of a row group are in memory while it is written. Here all the rows have the same
 -- value of 256 KiB from a shared dictionary, and a row group takes as many of them as fit into the limit for bytes,
 -- not all the 512 rows, whose 128 MiB of the full values do not fit into the memory limit of the query.
+-- The written part itself takes about 17 MB (with the bounds of the strings in the statistics of every row group),
+-- and it can be buffered in memory while it is written (a packed part, or the buffers of a write to object storage),
+-- so the limit leaves room for it.
 CREATE TABLE t_parquet_rg_dictionary_src (id UInt64, v LowCardinality(String)) ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
 INSERT INTO t_parquet_rg_dictionary_src SELECT number, toLowCardinality(materialize(repeat('x', 262144))) FROM numbers(512);
 
 CREATE TABLE t_parquet_rg_dictionary_dst (id UInt64, v LowCardinality(String)) ENGINE = MergeTree ORDER BY id
-SETTINGS min_rows_for_parquet_part = 1, parquet_row_group_granularity_rows = 1000000, parquet_row_group_granularity_bytes = 524288;
+SETTINGS min_rows_for_parquet_part = 1, parquet_row_group_granularity_rows = 1000000, parquet_row_group_granularity_bytes = 524288,
+    min_bytes_for_full_part_storage = 0;
 
 -- The statistics of a column of strings are calculated from the full values of all the rows of a block, in any part format.
 INSERT INTO t_parquet_rg_dictionary_dst SELECT * FROM t_parquet_rg_dictionary_src
-SETTINGS max_threads = 1, max_insert_threads = 1, max_memory_usage = 30000000, materialize_statistics_on_insert = 0;
+SETTINGS max_threads = 1, max_insert_threads = 1, max_memory_usage = 60000000, materialize_statistics_on_insert = 0;
 
 SELECT part_type, rows FROM system.parts WHERE database = currentDatabase() AND table = 't_parquet_rg_dictionary_dst' AND active;
 SELECT max(rows_in_granule) FROM mergeTreeIndex(currentDatabase(), t_parquet_rg_dictionary_dst);
