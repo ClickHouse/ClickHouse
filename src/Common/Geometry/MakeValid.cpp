@@ -2,6 +2,7 @@
 
 #include <Common/Exception.h>
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/MakeValidRing.h>
 #include <Common/Geometry/MessageExcerpt.h>
 #include <Common/Geometry/Polygonize.h>
@@ -309,11 +310,10 @@ void MakeValidWorkspace::Impl::writeCollapsedPointsOfLinework(bool is_multi, Geo
     if (collapsed_points.empty())
         return;
     const Point first = collapsed_points[0];
-    std::sort(
+    interruptibleSort(
         collapsed_points.begin(),
         collapsed_points.end(),
         [](const Point & a, const Point & b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
-    checkInterruptAfterPass(collapsed_points.size());
     result.add(first);
     for (size_t i = 0; i < collapsed_points.size(); ++i)
     {
@@ -684,11 +684,10 @@ void MakeValidWorkspace::Impl::structureAreal(const GeometryView & input, bool k
     }
     else if (!collapsed_points.empty())
     {
-        std::sort(
+        interruptibleSort(
             collapsed_points.begin(),
             collapsed_points.end(),
             [](const Point & a, const Point & b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
-        checkInterruptAfterPass(collapsed_points.size());
         result.clear(GeometryType::MultiPoint);
         for (size_t i = 0; i < collapsed_points.size(); ++i)
         {

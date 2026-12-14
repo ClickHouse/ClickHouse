@@ -1215,11 +1215,10 @@ void TopologySplitter::Impl::addLinework(PointsView line, UInt32 tag)
             }
             /// Different points can be at the same place of the segment, and their order is the one of this sort.
             const auto inside = inside_points.begin() + static_cast<std::ptrdiff_t>(inside_begin);
-            std::sort(inside, inside_points.end(), [&](const Point & a, const Point & b)
+            interruptibleSort(inside, inside_points.end(), [&](const Point & a, const Point & b)
             {
                 return project(a, previous, point).t < project(b, previous, point).t;
             });
-            checkInterruptAfterPass(inside_points.size() - inside_begin);
             for (size_t j = inside_begin; j < inside_points.size(); ++j)
             {
                 checkInterruptAtStep(j - inside_begin);
