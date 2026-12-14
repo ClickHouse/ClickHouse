@@ -2210,7 +2210,7 @@ void StorageURL::overrideURLInEngineArgs(ASTs & args, const String & resolved_ur
     /// Read the `url` key directly instead of going through `processNamedCollectionResult`:
     /// this function is also called for collections of other engines (e.g. `S3`), whose keys
     /// would not pass the `URL` engine validation.
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context, /*throw_unknown_collection=*/false))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context, {"url", "headers"}, /*throw_unknown_collection=*/false))
     {
         if (named_collection->getOrDefault<String>("url", "") == resolved_url)
             return;
@@ -2243,14 +2243,14 @@ StorageURL::Configuration StorageURL::getConfiguration(ASTs & args, const Contex
     StorageURL::Configuration configuration;
     const auto & url_base = local_context->getSettingsRef()[Setting::url_base].value;
 
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, local_context, true, nullptr, table_id))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, local_context, {"url", "headers"}, true, nullptr, table_id))
     {
         StorageURL::processNamedCollectionResult(configuration, *named_collection);
         evalArgsAndCollectHeaders(args, configuration.headers, local_context, false);
 
         /// Resolving the stored `url` against `url_base` replaces it, which could send the stored credentials to another host.
         if (resolveURLBase(configuration.url, url_base) != configuration.url)
-            checkNamedCollectionOverride(*named_collection, "url", local_context);
+            checkNamedCollectionOverride(*named_collection, "url", local_context, {"url", "headers"});
     }
     else
     {
