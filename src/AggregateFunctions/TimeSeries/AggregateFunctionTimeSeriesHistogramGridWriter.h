@@ -11,9 +11,9 @@
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramRecord.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumnsView.h>
+#include <Core/TimeSeries/TimeSeriesHistogramRecord.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumns.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumnsView.h>
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeSeriesResultWriter.h>
 

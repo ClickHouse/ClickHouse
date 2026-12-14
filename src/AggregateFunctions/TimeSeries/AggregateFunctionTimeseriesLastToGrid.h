@@ -16,10 +16,10 @@
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeSeriesHistogramGridWriter.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesHistogramSource.h>
-#include <DataTypes/TimeSeries/PrometheusStaleMarker.h>
-#include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramRecord.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumnsView.h>
+#include <Core/TimeSeries/PrometheusStaleMarker.h>
+#include <Core/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
+#include <Core/TimeSeries/TimeSeriesHistogramRecord.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumnsView.h>
 
 
 namespace DB

@@ -4,7 +4,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
+#include <Core/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnTuple.h>
 #include <Common/Arena.h>

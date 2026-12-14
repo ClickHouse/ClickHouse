@@ -3,7 +3,7 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumns.h>
 
 #include <array>
 #include <optional>

@@ -12,7 +12,7 @@
 #include <IO/WriteHelpers.h>
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
-#include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
+#include <Core/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
 
 
 namespace DB

@@ -1,8 +1,8 @@
-#include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
+#include <Core/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
 
-#include <DataTypes/TimeSeries/PrometheusStaleMarker.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumnsView.h>
+#include <Core/TimeSeries/PrometheusStaleMarker.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumns.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumnsView.h>
 #include <base/DecomposedFloat.h>
 
 #include <algorithm>

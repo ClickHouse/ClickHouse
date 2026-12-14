@@ -1,7 +1,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyNativeHistogramFunction.h>
 
 #include <Common/Exception.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumns.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>

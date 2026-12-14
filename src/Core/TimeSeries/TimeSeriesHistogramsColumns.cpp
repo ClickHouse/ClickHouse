@@ -1,4 +1,4 @@
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumns.h>
 
 #include <Columns/IColumn.h>
 

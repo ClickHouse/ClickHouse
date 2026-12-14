@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Common/PODArray_fwd.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumnsView.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumnsView.h>
 #include <base/defines.h>
 #include <base/types.h>
 

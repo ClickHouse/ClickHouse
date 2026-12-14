@@ -1,6 +1,6 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fromSelector.h>
 
-#include <DataTypes/TimeSeries/PrometheusStaleMarker.h>
+#include <Core/TimeSeries/PrometheusStaleMarker.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>

@@ -1,4 +1,4 @@
-#include <DataTypes/TimeSeries/TimeSeriesHistogramRecord.h>
+#include <Core/TimeSeries/TimeSeriesHistogramRecord.h>
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnTuple.h>
@@ -7,7 +7,7 @@
 #include <Common/PODArray.h>
 #include <Common/assert_cast.h>
 #include <Common/transformEndianness.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumns.h>
 #include <IO/ReadBuffer.h>
 #include <IO/VarInt.h>
 #include <IO/WriteBuffer.h>

@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Common/NaNUtils.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumnsView.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumnsView.h>
 #include <base/bit_cast.h>
 #include <base/types.h>
 

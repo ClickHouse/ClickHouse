@@ -6,7 +6,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumnsView.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumnsView.h>
 #include <Storages/TimeSeries/timeSeriesTimestampToMilliseconds.h>
 
 #include <type_traits>
