@@ -262,21 +262,16 @@ private:
             and_arguments.emplace_back(std::move(folding_result), equals_function->getResultType(), "");
         }
 
-        auto result_function = std::make_shared<FunctionNode>("and");
-        result_function->markAsOperator();
-        result_function->getArguments().getNodes() = std::move(tuple_arguments_equals_functions);
-        resolveOrdinaryFunctionNodeByName(*result_function, result_function->getFunctionName(), getContext());
+        auto result_function = FunctionNode::make_shared_function("and", tuple_arguments_equals_functions, getContext(),
+                                                                  true);
 
         if (tryFoldFunction(result_function, and_arguments))
             return {};
 
         if (comparison_function_name == "notEquals")
         {
-            auto not_function = std::make_shared<FunctionNode>("not");
-            not_function->markAsOperator();
-            not_function->getArguments().getNodes().push_back(std::move(result_function));
-            resolveOrdinaryFunctionNodeByName(*not_function, not_function->getFunctionName(), getContext());
-            result_function = std::move(not_function);
+            result_function = FunctionNode::make_shared_function("not", QueryTreeNodes{std::move(result_function)}, getContext(),
+                                                                 true);
         }
 
         return result_function;
@@ -288,17 +283,13 @@ private:
     }
 
     [[nodiscard]] QueryTreeNodePtr makeComparisonFunction(QueryTreeNodePtr lhs_argument,
-        QueryTreeNodePtr rhs_argument,
-        const std::string & comparison_function_name) const
+                                                          QueryTreeNodePtr rhs_argument,
+                                                          const std::string &comparison_function_name) const
     {
-        auto comparison_function = std::make_shared<FunctionNode>(comparison_function_name);
-        comparison_function->getArguments().getNodes().push_back(std::move(lhs_argument));
-        comparison_function->getArguments().getNodes().push_back(std::move(rhs_argument));
-        comparison_function->markAsOperator();
-
-        resolveOrdinaryFunctionNodeByName(*comparison_function, comparison_function->getFunctionName(), getContext());
-
-        return comparison_function;
+        return FunctionNode::make_shared_function(comparison_function_name,
+                                                  QueryTreeNodes{std::move(lhs_argument), std::move(rhs_argument)},
+                                                  getContext(),
+                                                  true);
     }
 
     [[nodiscard]] QueryTreeNodePtr makeNonFoldingComparisonFunction(QueryTreeNodePtr lhs_argument, QueryTreeNodePtr rhs_argument,

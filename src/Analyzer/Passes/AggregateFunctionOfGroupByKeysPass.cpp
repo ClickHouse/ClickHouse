@@ -241,7 +241,7 @@ private:
         }
 
         auto result_type = function_node.getResultType();
-        resolveOrdinaryFunctionNodeByName(function_node, function_node.getFunctionName(), getContext());
+        function_node.resolveAsFunction(getContext());
         if (!function_node.getResultType()->equals(*result_type))
             retyped_nodes.insert(node);
     }

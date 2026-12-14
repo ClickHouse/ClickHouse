@@ -10,8 +10,6 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Functions/FunctionFactory.h>
-#include <Parsers/ASTLiteral.h>
-#include <Common/FieldVisitors.h>
 
 namespace DB
 {
@@ -90,13 +88,7 @@ public:
             return;
 
         const String replacement_func = (func_name == "equals") ? "empty" : "notEmpty";
-
-        auto replacement_node = std::make_shared<FunctionNode>(replacement_func);
-        replacement_node->getArguments().getNodes().push_back(expr_node);
-
-        resolveOrdinaryFunctionNodeByName(*replacement_node, replacement_func, getContext());
-
-        node = std::move(replacement_node);
+        node = FunctionNode::make_shared_function(replacement_func, QueryTreeNodes{expr_node}, getContext());
     }
 };
 

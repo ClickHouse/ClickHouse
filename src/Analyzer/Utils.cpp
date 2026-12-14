@@ -477,22 +477,17 @@ DataTypePtr getExpressionNodeResultTypeOrNull(const QueryTreeNodePtr & query_tre
 QueryTreeNodePtr buildCastFunction(const QueryTreeNodePtr & expression,
     const DataTypePtr & type,
     const ContextPtr & context,
-    bool resolve)
+    const bool resolve)
 {
-    std::string cast_type = type->getName();
-    auto cast_type_constant_node = std::make_shared<ConstantNode>(std::move(cast_type), make_intrusive<DataTypeString>());
+    auto cast_type_constant_node = std::make_shared<ConstantNode>(type->getName(), make_intrusive<DataTypeString>());
 
     std::string cast_function_name = "_CAST";
+    if (resolve)
+        return FunctionNode::from_args(cast_function_name, context, expression, cast_type_constant_node);
+
     auto cast_function_node = std::make_shared<FunctionNode>(cast_function_name);
     cast_function_node->getArguments().getNodes().push_back(expression);
     cast_function_node->getArguments().getNodes().push_back(std::move(cast_type_constant_node));
-
-    if (resolve)
-    {
-        auto cast_function = FunctionFactory::instance().get(cast_function_name, context);
-        cast_function_node->resolveAsFunction(cast_function->build(cast_function_node->getArgumentColumns()));
-    }
-
     return cast_function_node;
 }
 
@@ -1206,23 +1201,16 @@ NameSet collectIdentifiersFullNames(const QueryTreeNodePtr & node)
     return out;
 }
 
-QueryTreeNodePtr createResolvedFunction(const ContextPtr & context, const String & name, QueryTreeNodes arguments)
-{
-    auto function_node = std::make_shared<FunctionNode>(name);
-    function_node->getArguments().getNodes() = std::move(arguments);
-    resolveOrdinaryFunctionNodeByName(*function_node, name, context);
-    return function_node;
-}
-
 QueryTreeNodePtr createTupleElementFunction(const ContextPtr & context, QueryTreeNodePtr argument, UInt64 index)
 {
-    return createResolvedFunction(context, "tupleElement", {std::move(argument), std::make_shared<ConstantNode>(index)});
+    return FunctionNode::from_args("tupleElement", context, std::move(argument), std::make_shared<ConstantNode>(index));
 }
 
 QueryTreeNodePtr createCastFunction(QueryTreeNodePtr node, DataTypePtr result_type, ContextPtr context)
 {
-    auto type_name_node = std::make_shared<ConstantNode>(result_type->getName(), make_intrusive<DataTypeString>());
-    return createResolvedFunction(context, "_CAST", {std::move(node), std::move(type_name_node)});
+    return FunctionNode::from_args("_CAST", context, std::move(node),
+                                   std::make_shared<ConstantNode>(result_type->getName(),
+                                                                  make_intrusive<DataTypeString>()));
 }
 
 QueryTreeNodePtr foldConstantCast(const QueryTreeNodePtr & cast_node)
@@ -1296,12 +1284,6 @@ ColumnPtr tryGetScalarConstantColumn(const QueryTreeNodePtr & node, const Contex
         return nullptr;
 
     return ColumnConst::create(scalar_column, 1);
-}
-
-void resolveOrdinaryFunctionNodeByName(FunctionNode & function_node, const String & function_name, const ContextPtr & context)
-{
-    auto function = FunctionFactory::instance().get(function_name, context);
-    function_node.resolveAsFunction(function->build(function_node.getArgumentColumns()));
 }
 
 void resolveAggregateFunctionNodeByName(FunctionNode & function_node, const String & function_name)

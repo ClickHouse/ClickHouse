@@ -309,7 +309,7 @@ static std::shared_ptr<FunctionNode> getFlattenedLogicalExpression(const Functio
 
     flattened->getArguments().getNodes() = std::move(new_arguments);
 
-    resolveOrdinaryFunctionNodeByName(*flattened, function_name, context);
+    flattened->resolveAsFunction(context);
 
     return flattened;
 }
@@ -931,19 +931,14 @@ static void rebuildComparisonNode(ComparisonFilterInfo & filter, const ContextPt
     auto output_func = constant_on_left ? flipComparisonFunction(filter.function) : filter.function;
     auto func_name = comparisonFunctionToName(output_func);
 
-    QueryTreeNodes new_args = std::move(orig_args);
     if (filter.constant_rewritten)
     {
         chassert(filter.converted_value.has_value());
         const size_t constant_idx = constant_on_left ? 0 : 1;
-        new_args[constant_idx] = std::make_shared<ConstantNode>(*filter.converted_value);
+        orig_args[constant_idx] = std::make_shared<ConstantNode>(*filter.converted_value);
     }
 
-    auto new_node = std::make_shared<FunctionNode>(func_name);
-    new_node->markAsOperator();
-    new_node->getArguments().getNodes() = std::move(new_args);
-    resolveOrdinaryFunctionNodeByName(*new_node, func_name, context);
-    filter.original_node = std::move(new_node);
+    filter.original_node = FunctionNode::make_shared_function(func_name, orig_args, context, true);
 }
 
 /// NOLINTNEXTLINE(bugprone-return-const-ref-from-parameter)
@@ -1227,18 +1222,14 @@ static void convertNotEqualsChainToNotIn(
         /// Carry the resolved constant types over: deriving them from the `Field` values instead
         /// would collapse `DateTime` to `UInt32`, an Enum to its underlying integer and so on, and
         /// the resulting `notIn` would compare different values than the notEquals it replaces.
-        auto rhs_node = std::make_shared<ConstantNode>(std::move(args), make_intrusive<DataTypeTuple>(std::move(tuple_element_types)));
 
-        auto not_in_function = std::make_shared<FunctionNode>(*not_in_function_name);
-        not_in_function->markAsOperator();
-
-        QueryTreeNodes not_in_arguments;
-        not_in_arguments.reserve(2);
-        not_in_arguments.push_back(expression.node);
-        not_in_arguments.push_back(std::move(rhs_node));
-
-        not_in_function->getArguments().getNodes() = std::move(not_in_arguments);
-        not_in_function->resolveAsFunction(FunctionFactory::instance().get(*not_in_function_name, context));
+        auto not_in_function = FunctionNode::make_shared_function(*not_in_function_name, QueryTreeNodes{
+                                                                      expression.node,
+                                                                      std::make_shared<ConstantNode>(
+                                                                          std::move(args),
+                                                                          make_intrusive<DataTypeTuple>(
+                                                                              std::move(tuple_element_types)))
+                                                                  }, context, true);
 
         /// `notIn` may be nullable where the notEquals it replaces was not (a Variant expression
         /// resolves through the variant adaptor to Nullable(UInt8)). Ancestors already captured the
@@ -1365,7 +1356,7 @@ static std::optional<CommonExpressionExtractionResult> tryExtractCommonExpressio
     new_or_node->markAsOperator();
     new_or_node->getArguments().getNodes() = std::move(new_disjuncts);
 
-    resolveOrdinaryFunctionNodeByName(*new_or_node, "or", context);
+    new_or_node->resolveAsFunction(context);
     return CommonExpressionExtractionResult{ .new_node = new_or_node, .common_expressions = {} };
 }
 
@@ -1482,7 +1473,7 @@ static std::optional<CommonExpressionExtractionResult> tryExtractCommonExpressio
             auto new_and_node = std::make_shared<FunctionNode>("and");
             new_and_node->markAsOperator();
             new_and_node->getArguments().getNodes() = std::move(filtered_and_arguments);
-            resolveOrdinaryFunctionNodeByName(*new_and_node, "and", context);
+            new_and_node->resolveAsFunction(context);
 
             insertIfNotPresentInSet(new_or_arguments_set, new_or_arguments, keys(new_and_node));
         }
@@ -1540,7 +1531,7 @@ static std::optional<CommonExpressionExtractionResult> tryExtractCommonExpressio
     new_or_node->markAsOperator();
     new_or_node->getArguments().getNodes() = std::move(new_or_arguments);
 
-    resolveOrdinaryFunctionNodeByName(*new_or_node, "or", context);
+    new_or_node->resolveAsFunction(context);
 
     return CommonExpressionExtractionResult{new_or_node, common_exprs, leading_common_expressions};
 }
@@ -1898,7 +1889,7 @@ private:
         auto function_node = std::make_shared<FunctionNode>("or");
         function_node->markAsOperator();
         function_node->getArguments().getNodes() = std::move(new_or_operands);
-        resolveOrdinaryFunctionNodeByName(*function_node, "or", context);
+        function_node->resolveAsFunction(context);
         return function_node;
     }
 };
@@ -2460,7 +2451,7 @@ private:
                     not_equals_node->markAsOperator();
                     not_equals_node->getArguments().getNodes().push_back(std::move(and_operands[0]));
                     not_equals_node->getArguments().getNodes().push_back(std::make_shared<ConstantNode>(0u));
-                    resolveOrdinaryFunctionNodeByName(*not_equals_node, "notEquals", getContext());
+                    not_equals_node->resolveAsFunction(getContext());
 
                     QueryTreeNodePtr new_node = std::move(not_equals_node);
                     if (!function_type->equals(*new_node->getResultType()))

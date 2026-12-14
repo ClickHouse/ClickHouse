@@ -83,8 +83,7 @@ public:
         if (function_node->getArguments().getNodes().size() != 3)
             return;
 
-        auto & first_argument = function_node->getArguments().getNodes()[0];
-        const auto * first_argument_constant_node = first_argument->as<ConstantNode>();
+        const auto * first_argument_constant_node = function_node->getArguments().getNodes()[0]->as<ConstantNode>();
         if (!first_argument_constant_node)
             return;
 
@@ -100,13 +99,13 @@ public:
             return;
 
         const auto & arguments = function_node->getArguments().getNodes();
-        QueryTreeNodePtr argument_node = arguments[condition_boolean_value ? 1 : 2];
         const auto & dropped_node = arguments[condition_boolean_value ? 2 : 1];
 
         /// Aggregate functions and `arrayJoin` decide the number of rows, so a branch with them must not be dropped.
         if (!isQueryOrUnionNode(dropped_node) && (hasAggregateFunctionNodes(dropped_node) || hasFunctionNode(dropped_node, "arrayJoin")))
             return;
 
+        QueryTreeNodePtr argument_node = arguments[condition_boolean_value ? 1 : 2];
         if (node->getResultType()->equals(*argument_node->getResultType()))
         {
             node = argument_node;
@@ -121,7 +120,7 @@ public:
         {
             auto nullable_argument_node = argument_node->clone();
             nullable_argument_node->convertToNullable();
-            node = std::move(nullable_argument_node);
+            node = nullable_argument_node;
         }
     }
 

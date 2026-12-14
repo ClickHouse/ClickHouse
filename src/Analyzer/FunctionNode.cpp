@@ -3,7 +3,6 @@
 #include <Columns/ColumnConst.h>
 
 #include <Common/SipHash.h>
-#include <Common/FieldVisitorToString.h>
 
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
@@ -14,6 +13,7 @@
 #include <Parsers/ASTFunction.h>
 
 #include <Functions/IFunction.h>
+#include <Functions/FunctionFactory.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <WindowFunctions/IGeneralWindowFunction.h>
@@ -22,6 +22,7 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/Resolve/FunctionCompositionRewrite.h>
+
 
 namespace DB
 {
@@ -97,6 +98,16 @@ GeneralWindowFunctionPtr FunctionNode::getWindowFunction() const
     if (kind != FunctionKind::WINDOW)
         return {};
     return std::static_pointer_cast<const IGeneralWindowFunction>(function);
+}
+
+void FunctionNode::resolveAsFunction(const String &name, const ContextPtr &context)
+{
+    resolveAsFunction(FunctionFactory::instance().get(name, context)->build(getArgumentColumns()));
+}
+
+void FunctionNode::resolveAsFunction(const ContextPtr &context)
+{
+    resolveAsFunction(function_name, context);
 }
 
 void FunctionNode::resolveAsFunction(FunctionBasePtr function_value)

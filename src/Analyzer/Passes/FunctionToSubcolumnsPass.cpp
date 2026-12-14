@@ -331,8 +331,7 @@ void optimizeFunctionStringEmpty(QueryTreeNodePtr &, FunctionNode & function_nod
     function_arguments_nodes.push_back(std::make_shared<ColumnNode>(column, ctx.column_source));
     function_arguments_nodes.push_back(std::make_shared<ConstantNode>(static_cast<UInt64>(0)));
 
-    const auto * function_name = positive ? "equals" : "notEquals";
-    resolveOrdinaryFunctionNodeByName(function_node, function_name, ctx.context);
+    function_node.resolveAsFunction(positive ? "equals" : "notEquals", ctx.context);
 }
 
 void optimizeFunctionLength(QueryTreeNodePtr & node, FunctionNode &, ColumnContext & ctx)
@@ -366,9 +365,8 @@ void optimizeFunctionEmpty(QueryTreeNodePtr &, FunctionNode & function_node, Col
     function_arguments_nodes.push_back(std::make_shared<ColumnNode>(column, ctx.column_source));
     function_arguments_nodes.push_back(std::make_shared<ConstantNode>(static_cast<UInt64>(0)));
 
-    const auto * function_name = positive ? "equals" : "notEquals";
     function_node.markAsOperator();
-    resolveOrdinaryFunctionNodeByName(function_node, function_name, ctx.context);
+    function_node.resolveAsFunction(positive ? "equals" : "notEquals", ctx.context);
 }
 
 void optimizeFunctionArrayElementForMap(QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
@@ -599,7 +597,7 @@ void optimizeDistinctJSONPaths(QueryTreeNodePtr & node, FunctionNode &, ColumnCo
 
     auto function_array_sort_node = std::make_shared<FunctionNode>("arraySort");
     function_array_sort_node->getArguments().getNodes().push_back(std::move(function_group_uniq_array_node));
-    resolveOrdinaryFunctionNodeByName(*function_array_sort_node, "arraySort", ctx.context);
+    function_array_sort_node->resolveAsFunction(ctx.context);
 
     node = std::move(function_array_sort_node);
 }
@@ -627,7 +625,7 @@ void optimizeFunctionMapContainsKey(QueryTreeNodePtr &, FunctionNode & function_
 {
     /// Replace `mapContainsKey(map_argument, argument)` with `has(map_argument.keys, argument)`.
     if (optimizeMapFunctionToKeys(function_node, ctx))
-        resolveOrdinaryFunctionNodeByName(function_node, "has", ctx.context);
+        function_node.resolveAsFunction("has", ctx.context);
 }
 
 void optimizeFunctionHasForMap(QueryTreeNodePtr &, FunctionNode & function_node, ColumnContext & ctx)
@@ -643,10 +641,7 @@ void optimizeFunctionHasForMap(QueryTreeNodePtr &, FunctionNode & function_node,
         return;
 
     if (optimizeMapFunctionToKeys(function_node, ctx))
-    {
-        const auto function_name = function_node.getFunctionName();
-        resolveOrdinaryFunctionNodeByName(function_node, function_name, ctx.context);
-    }
+        function_node.resolveAsFunction(ctx.context);
 }
 
 template <size_t map_element>
@@ -710,14 +705,14 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
     /// The resolved Map LIKE node may be shared by multiple alias references. Keep its pattern
     /// argument intact while attaching the same node to the synthesized lambda.
     like_function->getArguments().getNodes() = {std::move(lambda_element), function_arguments_nodes[1]};
-    resolveOrdinaryFunctionNodeByName(*like_function, "like", ctx.context);
+    like_function->resolveAsFunction(ctx.context);
 
     auto lambda_type = make_intrusive<DataTypeFunction>(DataTypes{map_element_type}, like_function->getResultType());
     auto lambda = std::make_shared<LambdaNode>(std::move(lambda_arguments), std::move(like_function), true, std::move(lambda_type));
 
     auto array_exists = std::make_shared<FunctionNode>("arrayExists");
     array_exists->getArguments().getNodes() = {std::move(lambda), std::make_shared<ColumnNode>(subcolumn, ctx.column_source)};
-    resolveOrdinaryFunctionNodeByName(*array_exists, "arrayExists", ctx.context);
+    array_exists->resolveAsFunction(ctx.context);
 
     node = std::move(array_exists);
 }
@@ -807,7 +802,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
             auto has_function_argument = std::make_shared<ColumnNode>(column, ctx.column_source);
             function_arguments_nodes[0] = std::move(has_function_argument);
 
-            resolveOrdinaryFunctionNodeByName(function_node, "has", ctx.context);
+            function_node.resolveAsFunction("has", ctx.context);
         },
     },
     {
@@ -833,7 +828,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
             function_node_not->markAsOperator();
 
             function_node_not->getArguments().getNodes().push_back(std::move(new_column_node));
-            resolveOrdinaryFunctionNodeByName(*function_node_not, "not", ctx.context);
+            function_node_not->resolveAsFunction(ctx.context);
 
             function_arguments_nodes = {std::move(function_node_not)};
             resolveAggregateFunctionNodeByName(function_node, "sum");
@@ -856,7 +851,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
             function_arguments_nodes = {
                 std::make_shared<ColumnNode>(column, ctx.column_source),
                 std::make_shared<ConstantNode>(static_cast<UInt64>(0))};
-            resolveOrdinaryFunctionNodeByName(function_node, "notEquals", ctx.context);
+            function_node.resolveAsFunction("notEquals", ctx.context);
         },
     },
     {
@@ -872,7 +867,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
             auto & function_arguments_nodes = function_node.getArguments().getNodes();
 
             function_arguments_nodes = {std::make_shared<ColumnNode>(column, ctx.column_source)};
-            resolveOrdinaryFunctionNodeByName(function_node, "not", ctx.context);
+            function_node.resolveAsFunction("not", ctx.context);
         },
     },
     {
@@ -1087,7 +1082,7 @@ void optimizeJSONArrayElement(
     auto array_element_node = std::make_shared<FunctionNode>("arrayElement");
     array_element_node->markAsOperator(function_node.isOperator());
     array_element_node->getArguments().getNodes() = {std::make_shared<ColumnNode>(*new_column, column_source), std::move(array_index_node)};
-    resolveOrdinaryFunctionNodeByName(*array_element_node, "arrayElement", ctx.context);
+    array_element_node->resolveAsFunction(ctx.context);
 
     /// Cast back to the original type if it changed, e.g. Dynamic(max_types=16) -> Dynamic. The node can be shared by
     /// several references, so it is replaced in place, the cast included.

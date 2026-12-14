@@ -320,8 +320,9 @@ bool convertSimpleKeyProbe(QueryTreeNodePtr & key_expr_node, const ContextPtr & 
     if (isNullableOrLowCardinalityNullable(probe_type))
         lookup_type = makeNullable(lookup_type);
 
-    auto lookup_type_node = std::make_shared<ConstantNode>(lookup_type->getName(), make_intrusive<DataTypeString>());
-    key_expr_node = createResolvedFunction(context, "accurateCast", {key_expr_node, std::move(lookup_type_node)});
+    key_expr_node = FunctionNode::from_args("accurateCast", context, key_expr_node,
+                                            std::make_shared<ConstantNode>(
+                                                lookup_type->getName(), make_intrusive<DataTypeString>()));
     return true;
 }
 
@@ -668,7 +669,7 @@ public:
                     auto equals_node = std::make_shared<FunctionNode>("equals");
                     equals_node->markAsOperator();
                     equals_node->getArguments().getNodes() = {dictget_function_info.key_expr_node, single_key_const};
-                    resolveOrdinaryFunctionNodeByName(*equals_node, "equals", getContext());
+                    equals_node->resolveAsFunction(getContext());
 
                     /// Final, also when the key is a `dictGet`: the node is visited again inside the cast or via a shared parent.
                     rewritten_nodes.emplace(equals_node, equals_node);
@@ -689,7 +690,7 @@ public:
                 auto in_function_node = std::make_shared<FunctionNode>(*in_function_name);
                 in_function_node->markAsOperator();
                 in_function_node->getArguments().getNodes() = {dictget_function_info.key_expr_node, keys_const_node};
-                resolveOrdinaryFunctionNodeByName(*in_function_node, *in_function_name, getContext());
+                in_function_node->resolveAsFunction(getContext());
 
                 /// Final for the same reason as `equals` above: `rewriteIn` would rewrite it again.
                 rewritten_nodes.emplace(in_function_node, in_function_node);
@@ -717,7 +718,7 @@ public:
                     attr_comparison_function_node->getArguments().getNodes() = {attr_col_node, arguments[1]};
                 else
                     attr_comparison_function_node->getArguments().getNodes() = {arguments[0], attr_col_node};
-                resolveOrdinaryFunctionNodeByName(*attr_comparison_function_node, attr_comparison_function_name, getContext());
+                attr_comparison_function_node->resolveAsFunction(attr_comparison_function_name, getContext());
                 return attr_comparison_function_node;
             });
 
@@ -919,7 +920,7 @@ private:
                 auto attr_in_function_node = std::make_shared<FunctionNode>(*name);
                 attr_in_function_node->markAsOperator();
                 attr_in_function_node->getArguments().getNodes() = {attr_col_node, arguments[1]};
-                resolveOrdinaryFunctionNodeByName(*attr_in_function_node, *name, getContext());
+                attr_in_function_node->resolveAsFunction(getContext());
                 return attr_in_function_node;
             });
 
@@ -1007,7 +1008,7 @@ private:
         in_function_node->markAsOperator();
         QueryTreeNodePtr querytree_subquery_node = subquery_node;
         in_function_node->getArguments().getNodes() = {key_expr_node, querytree_subquery_node};
-        resolveOrdinaryFunctionNodeByName(*in_function_node, *in_function_name, getContext());
+        in_function_node->resolveAsFunction(getContext());
 
         return in_function_node;
     }

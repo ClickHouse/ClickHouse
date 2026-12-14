@@ -475,7 +475,7 @@ private:
         if (!result.alternatives.empty())
             return false;
 
-        resolveOrdinaryFunctionNodeByName(function_node, "replaceRegexpOne", getContext());
+        function_node.resolveAsFunction("replaceRegexpOne", getContext());
         return true;
     }
 

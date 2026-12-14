@@ -196,9 +196,6 @@ void rerunFunctionResolve(FunctionNode * function_node, ContextPtr context);
 /// Just collect all identifiers from query tree
 NameSet collectIdentifiersFullNames(const QueryTreeNodePtr & node);
 
-/// Create and resolve an ordinary function node from already-resolved argument expressions.
-QueryTreeNodePtr createResolvedFunction(const ContextPtr & context, const String & name, QueryTreeNodes arguments);
-
 /// Create a resolved `tupleElement` expression using a one-based element index.
 QueryTreeNodePtr createTupleElementFunction(const ContextPtr & context, QueryTreeNodePtr argument, UInt64 index);
 
@@ -235,10 +232,6 @@ std::string_view getNullInFunctionName(std::string_view function_name);
 /// agree in value and in type exactly when the left argument cannot itself be NULL.
 std::optional<String> getInFunctionNameForPassCreatedNode(
     const String & in_function_name, const DataTypePtr & left_argument_type, const ContextPtr & context);
-
-/// Resolves function node as ordinary function with given name.
-/// Arguments and parameters are taken from the node.
-void resolveOrdinaryFunctionNodeByName(FunctionNode & function_node, const String & function_name, const ContextPtr & context);
 
 /// Resolves function node as aggregate function with given name.
 /// Arguments and parameters are taken from the node.

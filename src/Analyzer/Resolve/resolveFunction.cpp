@@ -1074,7 +1074,7 @@ static void flattenArraySubqueryOnRightOfIn(
 
     auto array_join_function = std::make_shared<FunctionNode>("arrayJoin");
     array_join_function->getArguments().getNodes().push_back(std::move(array_column_node));
-    resolveOrdinaryFunctionNodeByName(*array_join_function, "arrayJoin", context);
+    array_join_function->resolveAsFunction(context);
 
     auto element_type = array_join_function->getResultType();
     auto element_name = "arrayJoin(" + subquery_projection_columns.front().name + ")";

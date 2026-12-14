@@ -58,7 +58,7 @@ static QueryTreeNodePtr resolveColumn(
         new_args.push_back(arg);
     }
     function_node->getArguments().getNodes() = std::move(new_args);
-    resolveOrdinaryFunctionNodeByName(*function_node, function_node->getFunctionName(), context);
+    function_node->resolveAsFunction(context);
     return node;
 };
 
