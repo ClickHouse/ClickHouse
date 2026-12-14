@@ -425,6 +425,7 @@ void KeeperOverDispatcher::exists(
 {
     const auto request = std::make_shared<ZooKeeperExistsRequest>();
     request->path = path;
+
     pushWatchedRead(request, path, std::move(watch), /*is_list=*/false, /*watch_missing_node=*/true, [callback](const ZooKeeperResponsePtr & response)
     {
         callback(dynamic_cast<const ExistsResponse &>(*response));
@@ -438,6 +439,7 @@ void KeeperOverDispatcher::get(
 {
     const auto request = std::make_shared<ZooKeeperGetRequest>();
     request->path = path;
+
     pushWatchedRead(request, path, std::move(watch), /*is_list=*/false, /*watch_missing_node=*/false, [callback](const ZooKeeperResponsePtr & response)
     {
         callback(dynamic_cast<const GetResponse &>(*response));
@@ -513,6 +515,7 @@ void KeeperOverDispatcher::list(
     const auto request = std::make_shared<ZooKeeperListRequest>();
     request->path = path;
     request->list_request_type = list_request_type;
+
     pushWatchedRead(request, path, std::move(watch), /*is_list=*/true, /*watch_missing_node=*/false, [callback](const ZooKeeperResponsePtr & response)
     {
         callback(dynamic_cast<const ListResponse &>(*response));
