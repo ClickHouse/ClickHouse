@@ -68,5 +68,16 @@ SELECT regexpExtract(materialize('abc'), '(b)', if(number = 0, NULL, toUInt64(1)
 SELECT geoToMGRS(55.0, 37.0, if(number = 0, NULL, toInt128(2)) + if(number = 0, toInt128('-18446744073709551616'), 0)) FROM numbers(2);
 SELECT isNull(geoToUTM(55.0, 37.0, if(number = 0, NULL, toInt128(40)) + if(number = 0, toInt128('-18446744073709551616'), 0))) FROM numbers(2);
 
+-- An unused entry of a `LowCardinality` dictionary is not checked; a referenced one is.
+SET allow_suspicious_low_cardinality_types = 1;
+DROP TABLE IF EXISTS t_lc_06186;
+CREATE TABLE t_lc_06186 (x LowCardinality(Int128)) ENGINE = Memory;
+INSERT INTO t_lc_06186 VALUES (1), ('-18446744073709551616');
+SELECT regexpExtract('abc', '(b)', x) FROM t_lc_06186 WHERE x < 100 AND x >= 0;
+SELECT geoToMGRS(55.0, 37.0, x) FROM t_lc_06186 WHERE x < 100 AND x >= 0;
+SELECT regexpExtract('abc', '(b)', x) FROM t_lc_06186; -- { serverError INDEX_OF_POSITIONAL_ARGUMENT_IS_OUT_OF_RANGE }
+SELECT geoToMGRS(55.0, 37.0, x) FROM t_lc_06186; -- { serverError ARGUMENT_OUT_OF_BOUND }
+DROP TABLE t_lc_06186;
+
 SELECT generateRandomStructure(toUInt128('18446744073709551621')); -- { serverError BAD_ARGUMENTS }
 SELECT generateRandomStructure(toUInt128(2), 42) = generateRandomStructure(2, 42);
