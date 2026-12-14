@@ -45,6 +45,14 @@ void ITableFunction::checkSourceAccess(ContextPtr context, bool is_insert_query)
     }
 }
 
+bool ITableFunction::isSourceAccessGranted(ContextPtr context, bool is_insert_query) const
+{
+    const auto access_object = getSourceAccessObject();
+    return !access_object
+        || context->getAccess()->isGrantedWithFilter(
+            is_insert_query ? AccessType::WRITE : AccessType::READ, toStringSource(*access_object), getFunctionURINormalized());
+}
+
 void ITableFunction::checkEngineAccess(ContextPtr context) const
 {
     if (!requiresTableEngineGrant())
