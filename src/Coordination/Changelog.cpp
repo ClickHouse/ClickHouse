@@ -39,6 +39,7 @@
 #include <Common/ThreadPool.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <libnuraft/log_val_type.hxx>
 #include <libnuraft/log_entry.hxx>
 #include <libnuraft/raft_server.hxx>
@@ -305,55 +306,53 @@ public:
         , log(getLogger("Changelog"))
         , move_changelog_cb(std::move(move_changelog_cb_))
     {
-        /// The gates of the prefill of the next file (see `ChangelogPrefiller`), all of them in one place. If one fails, there is
-        /// no thread and no spare file. An error of the construction propagates: it is a startup error.
-        ///
-        /// `force_sync` is not a gate. What the prefiller needs is a local latest log disk (a local path, `rename`, `fallocate`), and
-        /// that is what is checked. Without `force_sync` nothing is promised to be durable: there is no `fsync` of the records, and the
-        /// directory entry of the renamed spare is not synced. After a crash a spare can then be missing, or be left under its `tmp_`
-        /// name, which the next start removes. The rules of the reader are the same (a file with zeros after its last record is read as
-        /// clean and cut), so the prefill does not make a start less safe than the same files without it. It only helps if there is
-        /// an `fsync` on the commit path, that is, with `force_sync`.
-        if (log_file_settings.prefill_next_file)
-        {
-#ifdef OS_LINUX
-            const auto * local_disk = dynamic_cast<const DiskLocal *>(getLatestLogDisk().get());
-            if (!local_disk)
-            {
-                LOG_INFO(log, "Prefill of the next changelog file is disabled: the latest log disk is not a local disk");
-            }
-            else if (log_file_settings.max_size == 0)
-            {
-                LOG_INFO(log, "Prefill of the next changelog file is disabled: max_log_file_size is 0, the files are not preallocated");
-            }
-            else if (log_file_settings.compress_logs)
-            {
-                /// A new file has the encoding of the setting. Zeros before the first record of a compressed file are not
-                /// read as nothing: after an unclosed zstd frame they decode as empty blocks and misalign the next append.
-                LOG_INFO(log, "Prefill of the next changelog file is disabled: compress_logs is on");
-            }
-            else
-            {
-                /// The sizes of the last files that are on the disk give the size of the first spare. The newest file alone is not a
-                /// good measure: after a crash it can have the zeros of its spare, and after a close without records it has 0 bytes. The
-                /// thread starts to prepare the spare at once, while the startup read goes on.
-                std::optional<size_t> last_file_size;
-                constexpr size_t files_to_measure = 4;
-                size_t measured = 0;
-                for (auto it = existing_changelogs.rbegin(); it != existing_changelogs.rend() && measured < files_to_measure; ++it, ++measured)
-                {
-                    const auto & file = *it->second;
-                    if (file.disk->existsFile(file.path))
-                        last_file_size = std::max<size_t>(last_file_size.value_or(0), file.disk->getFileSize(file.path));
-                }
+        /// All gates of the prefill (see `ChangelogPrefiller`). If one is closed, there is no thread and no spare file.
+        /// `force_sync` is not a gate: without it the prefill is safe, but it does not help, as there is no `fsync` to make faster.
+        if (!log_file_settings.prefill_next_file)
+            return;
 
-                prefiller = std::make_unique<ChangelogPrefiller>(
-                    local_disk->getPath(), log_file_settings.max_size, log_file_settings.overallocate_size, last_file_size);
-            }
+#ifndef OS_LINUX
+        LOG_INFO(log, "Prefill of the next changelog file is disabled: it is supported on Linux only");
 #else
-            LOG_INFO(log, "Prefill of the next changelog file is disabled: it is supported on Linux only");
-#endif
+        const auto * local_disk = dynamic_cast<const DiskLocal *>(getLatestLogDisk().get());
+        if (!local_disk)
+        {
+            LOG_INFO(log, "Prefill of the next changelog file is disabled: the latest log disk is not a local disk");
+            return;
         }
+
+        if (log_file_settings.max_size == 0)
+        {
+            LOG_INFO(log, "Prefill of the next changelog file is disabled: max_log_file_size is 0, the files are not preallocated");
+            return;
+        }
+
+        if (log_file_settings.compress_logs)
+        {
+            /// A new file has the encoding of the setting. Zeros before the first record of a compressed file are not
+            /// read as nothing: after an unclosed zstd frame they decode as empty blocks and misalign the next append.
+            LOG_INFO(log, "Prefill of the next changelog file is disabled: compress_logs is on");
+            return;
+        }
+
+        /// The sizes of the finished files give the size of the first spare. The newest file is skipped when there is an older
+        /// one: after a crash it still has the zeros of its spare, and after a close without records it has 0 bytes. The thread
+        /// starts to prepare the spare at once, while the startup read goes on.
+        std::optional<size_t> last_file_size;
+        constexpr size_t files_to_measure = 4;
+        auto it = existing_changelogs.rbegin();
+        if (existing_changelogs.size() > 1)
+            ++it;
+        for (size_t measured = 0; it != existing_changelogs.rend() && measured < files_to_measure; ++it, ++measured)
+        {
+            const auto & file = *it->second;
+            if (file.disk->existsFile(file.path))
+                last_file_size = std::max<size_t>(last_file_size.value_or(0), file.disk->getFileSize(file.path));
+        }
+
+        prefiller = std::make_unique<ChangelogPrefiller>(
+            local_disk->getPath(), log_file_settings.max_size, log_file_settings.overallocate_size, last_file_size);
+#endif
     }
 
     /// The next files are prefilled, see `ChangelogPrefiller`.
@@ -458,34 +457,25 @@ public:
 
             current_file_prefilled = false;
 #ifdef OS_LINUX
-            /// A new segment, and its file does not exist (a file that exists is not replaced by the spare: readers may have it
-            /// open, and it is `Rewrite` as before). The spare is renamed to the name of the segment. The directory entry is made
-            /// durable by the `fsync` of the directory in `flush`, which is called (`directory_sync_pending` is set below) before
-            /// the first records of the file are reported durable. If the process dies before that, the file can be left under
-            /// the `tmp_` name, which the next start removes, and no acknowledged record is in it.
-            ///
-            /// A rotation never waits for the spare: if it is not ready, the rotation is the usual one. The start of the changelog
-            /// waits once, before it decides what to do with the last file (`waitForPrefilledFile`).
-            std::string prefilled_path;
+            /// A new segment takes the spare, if one is ready: no rotation waits for it. A file that exists is opened as before.
+            /// `flush` syncs the directory (`directory_sync_pending`) before the first records are durable, so a crash before that
+            /// leaves at most a `tmp_` spare with no acknowledged record, which the next start removes.
+            std::optional<std::string> prefilled_path;
             if (prefiller && mode == WriteMode::Rewrite && !latest_log_disk->existsFile(file_description->path))
-            {
-                if (auto path = prefiller->take(file_description->path))
-                {
-                    prefilled_path = std::move(*path);
-                    current_file_prefilled = true;
-                }
-            }
+                prefilled_path = prefiller->take(file_description->path);
+            current_file_prefilled = prefilled_path.has_value();
 
-            if (current_file_prefilled)
+            if (prefilled_path)
                 /// Not `O_TRUNC`, and not `O_APPEND`: the file has zeros from the spare, and the records are written over them from 0
-                file_buf = std::make_unique<WriteBufferFromFile>(prefilled_path, DBMS_DEFAULT_BUFFER_SIZE, O_WRONLY | O_CLOEXEC);
+                file_buf = std::make_unique<WriteBufferFromFile>(*prefilled_path, DBMS_DEFAULT_BUFFER_SIZE, O_WRONLY | O_CLOEXEC);
             else
 #endif
                 file_buf = latest_log_disk->writeFile(file_description->path, DBMS_DEFAULT_BUFFER_SIZE, mode);
             chassert(file_buf);
 
-            /// A file that is opened for rewrite is empty now. The description can be an old one that `rotate` found for the
-            /// same start index, and that was `broken_at_end`: its garbage is gone.
+            /// A file that is opened for rewrite has no records now: it is truncated, or it is a prefilled spare with zeros only.
+            /// The description can be an old one that `rotate` found for the same start index, and that was `broken_at_end`:
+            /// its garbage is gone.
             if (mode == WriteMode::Rewrite)
                 file_description->broken_at_end = false;
             last_index_written.reset();
@@ -711,10 +701,9 @@ private:
             {
                 LOG_WARNING(log, "Could not ftruncate file. Error: {}, errno: {}", errnoToString(), errno);
 
-                /// A prefilled file may keep the zeros of its spare after its last record. Nothing may append after them:
-                /// `Changelog::writeAt` opens an existing file for append, and the records would land behind the zeros,
-                /// where the next start stops reading. A broken file is rotated instead.
-                current_file_description->broken_at_end = true;
+                /// The zeros of a prefilled file stay: nothing may append after them, as the next start stops reading there.
+                if (current_file_prefilled)
+                    current_file_description->broken_at_end = true;
             }
         }
 
@@ -851,8 +840,7 @@ private:
 
             int res = preallocate();
 
-            /// The spare of the prefill reserves the same amount of space, and it was not used for this file (it was not ready, or the
-            /// path exists): free it, and try once more. The spare is made again at the next rotation.
+            /// The spare file reserves the same space: free it and try once more. The next rotation makes a new spare.
             if (res != 0 && errno == ENOSPC && prefiller && prefiller->dropSpare())
             {
                 LOG_WARNING(log, "No space to preallocate the changelog file: the prefilled file is removed, and the preallocation is tried again");
@@ -946,13 +934,9 @@ struct ChangelogReadResult
     bool compressed_log;
     bool error;
 
-    /// Index of the last valid record, including records skipped for retention.
-    uint64_t last_record_index{0};
-
-    /// The file ends with zero bytes after its last valid record (see `readChangelogRecordOrZeroTail`).
-    /// This is the clean end of the file, not an error. `zero_tail_bytes` is the number of those bytes.
+    /// The file ends with zeros after its last valid record (see `readChangelogRecordOrZeroTail`). This is the clean end
+    /// of the file, not an error.
     bool zero_tail{false};
-    uint64_t zero_tail_bytes{0};
 };
 
 /// Reads the rest of a record whose checksum is already read. The header fields come from `header_buf` and the blob
@@ -1009,36 +993,33 @@ ChangelogRecord readChangelogRecord(ReadBuffer & read_buf, const std::string & f
     return readChangelogRecordAfterChecksum(record_checksum, read_buf, read_buf, filepath);
 }
 
+/// Whether all bytes of [begin, end) are zero. `memcmp` of the range with itself shifted by one byte is vectorized by libc.
+bool isAllZero(const char * begin, const char * end)
+{
+    return begin == end || (*begin == 0 && memcmp(begin, begin + 1, end - begin - 1) == 0);
+}
+
 /// Consumes the rest of `buf`. Returns whether every byte of it is zero.
 bool restOfBufferIsZero(ReadBuffer & buf)
 {
     while (!buf.eof())
     {
-        if (!std::all_of(buf.position(), buf.buffer().end(), [](char c) { return c == 0; }))
+        if (!isAllZero(buf.position(), buf.buffer().end()))
             return false;
         buf.position() = buf.buffer().end();
     }
     return true;
 }
 
-/// Reads the next record of a sequential scan. Returns `nullopt` at a zero tail: an all-zero record header followed by
-/// zero bytes up to the end of the file, or 1-36 bytes before the end of the file that are all zero.
-///
-/// A zero tail is what a crash leaves in a file that was prefilled with zeros (`changelog_prefill_next_file`). A real record never has an all-zero header, because a Raft log index is never 0 (and the checksum of an all-zero
-/// header is not 0, so the zeros could not pass the checksum check either). The rule does not depend on the setting, so a
-/// file that was prefilled is read in the same way after the setting is switched off.
-///
-/// An all-zero header followed by a non-zero byte is not the end of the file but a hole in it: zeros where a record was
-/// written. This is corruption, and it must raise an error, never be taken for the end of the file.
-///
-/// The zero check is the first thing done with the header bytes, before any validation of the fields.
+/// Reads the next record. Returns `nullopt` if the rest of the file is zeros: the end of a prefilled file after a crash.
+/// A real record never starts with zeros (its index is never 0), so zeros followed by other data are corruption and throw.
 std::optional<ChangelogRecord> readChangelogRecordOrZeroTail(ReadBuffer & read_buf, const std::string & filepath)
 {
     char header_bytes[CHANGELOG_RECORD_HEADER_BYTES];
     const size_t bytes_read = read_buf.read(header_bytes, sizeof(header_bytes));
     const size_t header_position = read_buf.count() - bytes_read;
 
-    if (bytes_read != 0 && std::all_of(header_bytes, header_bytes + bytes_read, [](char c) { return c == 0; }))
+    if (bytes_read != 0 && isAllZero(header_bytes, header_bytes + bytes_read))
     {
         if (restOfBufferIsZero(read_buf))
             return std::nullopt;
@@ -1142,7 +1123,6 @@ public:
                 if (!maybe_record)
                 {
                     result.zero_tail = true;
-                    result.zero_tail_bytes = read_buf->count() - result.last_position;
                     break;
                 }
                 auto & record = *maybe_record;
@@ -1153,7 +1133,6 @@ public:
 
                 result.total_entries_read_from_log += 1;
                 result.total_bytes_read_from_log = read_buf->count();
-                result.last_record_index = record.header.index;
 
                 /// Read but skip this entry because our state is already more fresh
                 if (record.header.index < start_log_index)
@@ -1267,14 +1246,12 @@ ChangelogFileStartupReadResult readChangelogFile(
             if (!maybe_record)
             {
                 result.read_result.zero_tail = true;
-                result.read_result.zero_tail_bytes = read_buf->count() - last_position;
                 break;
             }
             auto & record = *maybe_record;
 
             result.read_result.total_entries_read_from_log += 1;
             result.read_result.total_bytes_read_from_log = read_buf->count();
-            result.read_result.last_record_index = record.header.index;
 
             if (record.header.index >= start_log_index)
             {
@@ -1320,27 +1297,17 @@ ChangelogFileStartupReadResult readChangelogFile(
     return result;
 }
 
-/// A file whose read stopped at an error has garbage after its last valid record. It must not be appended to, whether
-/// or not it is the last file: on a later start it is not the last file any more, and a `Changelog::writeAt` into it
-/// would put the rewritten records after the garbage, where the next start does not read them.
-/// Both startup readers call this for every file they read.
-void markBrokenIfReadFailed(ChangelogFileDescription & file_description, const ChangelogReadResult & read_result)
+/// Keeps on the description what the startup read found at the end of the file. Both startup readers call it for every file
+/// that they read.
+/// - A read error: the file has garbage after its last record. Never append to it, also when it is not the last file: the
+///   appended records would be after the garbage, where the next start does not read them.
+/// - A zero tail: `finalizeChangelogsAfterRead` cuts the zeros off.
+void applyReadResult(ChangelogFileDescription & file_description, const ChangelogReadResult & read_result)
 {
     if (read_result.error)
         file_description.broken_at_end = true;
-}
-
-/// What `Changelog::finalizeChangelogsAfterRead` needs to cut the zero tail off a file that was read. `ZeroTailFileType` is
-/// `Changelog::ZeroTailFile`: it is private, and so it cannot be named here.
-template <typename ZeroTailFileType>
-ZeroTailFileType makeZeroTailFile(const ChangelogFileDescriptionPtr & description, const ChangelogReadResult & read_result)
-{
-    return ZeroTailFileType{
-        .description = description,
-        .valid_end = read_result.total_bytes_read_from_log,
-        .zero_bytes = read_result.zero_tail_bytes,
-        .last_index = read_result.last_record_index,
-        .compressed_log = read_result.compressed_log};
+    if (read_result.zero_tail)
+        file_description.zero_tail_valid_end = read_result.total_bytes_read_from_log;
 }
 
 /// Shared between the serial and parallel startup readers: validates the very first in-scope
@@ -1486,6 +1453,14 @@ StitchState replayStartupMetadata(
                         stitch_state.last_read_index,
                         file_description->from_log_index);
 
+                LOG_WARNING(
+                    log,
+                    "The log ends at index {}: the next changelog starts at index {}, and the changelog before the gap ended with {}. "
+                    "The changelogs after the gap are removed",
+                    stitch_state.last_read_index,
+                    file_description->from_log_index,
+                    stitch_state.last_log_read_result->error ? "a read error" : "zeros");
+
                 /// A read error or a zero tail before the gap ends the log here: the files after the gap are removed
                 /// (see `finalizeChangelogsAfterRead`), as for a read error.
                 stitch_state.last_log_read_result->error = true;
@@ -1616,6 +1591,7 @@ LogEntryStorage::LogEntryStorage(const LogFileSettings & log_settings, ReadAhead
     , keeper_context(std::move(keeper_context_))
     , log(getLogger("Changelog"))
     , readahead_settings(std::move(readahead_settings_))
+    , prefill_next_file(log_settings.prefill_next_file)
 {
 }
 
@@ -3179,6 +3155,14 @@ try
             case CursorOutcome::Terminal: return;
             case CursorOutcome::Restart: continue;
             case CursorOutcome::Eof: {
+                /// A prefilled file has zeros after its last record, and later records overwrite them in place. The held buffer
+                /// (also an async prefetch chunk) can keep these stale zeros, and a next cursor at the same position would decode them,
+                /// as `ensureOpenAt` does not seek then. Only the active file on a local latest log disk is prefilled. Files on other
+                /// disks do not change, so keep the buffer there: a reopen can be an expensive GET.
+                if (prefill_next_file && reader->opened_disk && reader->opened_disk == keeper_context->getLatestLogDisk()
+                    && dynamic_cast<const DiskLocal *>(reader->opened_disk.get()))
+                    reader->closeHeld();
+
                 std::lock_guard fill_serve_lock(reader->fill_serve_mutex);
                 reader->resume_cursor.reset();
                 if (reader->state != ReaderState::Running)
@@ -4185,10 +4169,6 @@ void Changelog::readChangelogAndInitWriterSerialLocked(uint64_t last_commited_lo
     uint64_t last_read_index = 0;
 
     uint64_t remove_logs_before_index = 0;
-
-    /// Files that end with zero bytes after their last record; they are truncated in `finalizeChangelogsAfterRead`
-    VectorWithMemoryTracking<ZeroTailFile> zero_tail_files;
-
     /// Got through changelog files in order of start_index
     for (const auto & [changelog_start_index, changelog_description_ptr] : existing_changelogs)
     {
@@ -4235,6 +4215,14 @@ void Changelog::readChangelogAndInitWriterSerialLocked(uint64_t last_commited_lo
                             changelog_description.from_log_index);
                     }
 
+                    LOG_WARNING(
+                        log,
+                        "The log ends at index {}: the next changelog starts at index {}, and the changelog before the gap ended with {}. "
+                        "The changelogs after the gap are removed",
+                        last_read_index,
+                        changelog_description.from_log_index,
+                        last_log_read_result->error ? "a read error" : "zeros");
+
                     /// A read error or a zero tail before the gap ends the log here: the files after the gap are removed
                     /// (see `finalizeChangelogsAfterRead`), as for a read error.
                     last_log_read_result->error = true;
@@ -4246,10 +4234,7 @@ void Changelog::readChangelogAndInitWriterSerialLocked(uint64_t last_commited_lo
             ChangelogReader reader(changelog_description_ptr);
             auto log_read_result = reader.readChangelog(entry_storage, start_to_read_from, log);
 
-            markBrokenIfReadFailed(*changelog_description_ptr, log_read_result);
-
-            if (log_read_result.zero_tail)
-                zero_tail_files.push_back(makeZeroTailFile<ZeroTailFile>(changelog_description_ptr, log_read_result));
+            applyReadResult(*changelog_description_ptr, log_read_result);
 
             /// We didn't find the first required log in this changelog so we move to the next changelog
             /// This can happen in case we failed to rename changelog to a name with correct first and last log index
@@ -4285,20 +4270,19 @@ void Changelog::readChangelogAndInitWriterSerialLocked(uint64_t last_commited_lo
             .error = last_log_read_result->error,
             .compressed_log = last_log_read_result->compressed_log};
 
-    finalizeChangelogsAfterRead(
-        last_commited_log_index, remove_logs_before_index, last_log_read_outcome, last_log_is_not_complete, zero_tail_files);
+    finalizeChangelogsAfterRead(last_commited_log_index, remove_logs_before_index, last_log_read_outcome, last_log_is_not_complete);
 }
 
-bool Changelog::truncateZeroTail(const ZeroTailFile & file)
+bool Changelog::truncateZeroTail(ChangelogFileDescription & description, uint64_t valid_end)
 {
-    const auto & description = file.description;
     DiskPtr disk;
     std::string path;
-    description->withReadLock(
+    uint64_t size = 0;
+    description.withReadLock(
         [&]
         {
-            disk = description->disk;
-            path = description->path;
+            disk = description.disk;
+            path = description.path;
         });
 
     try
@@ -4308,22 +4292,21 @@ bool Changelog::truncateZeroTail(const ZeroTailFile & file)
             throw Exception(ErrorCodes::FAULT_INJECTED, "keeper_changelog_zero_tail_truncate_error");
         });
 
-        /// Positions in a compressed file are offsets in the decompressed stream, and `DiskEncrypted` has its own sizes. A
-        /// compressed file never gives a zero tail (zeros that are appended to it decompress to nothing, or fail to decode),
-        /// and the latest log disk is local when `force_sync` is on, so this is a guard that fails closed, not a path that is
-        /// taken today.
-        if (file.compressed_log || !dynamic_cast<const DiskLocal *>(disk.get()))
+        /// A compressed file or a file on a non-local disk cannot be cut: its positions or sizes are not those of the file
+        /// on disk. This is rare (a torn zstd header that starts with zeros, or a failed cut at the finish before a move to
+        /// the log disk). The caller then marks the file, and nothing appends after the zeros.
+        if (description.is_compressed || !dynamic_cast<const DiskLocal *>(disk.get()))
         {
             LOG_WARNING(
                 log,
-                "Cannot truncate the {} zero bytes after the last record of changelog {}: it is {}",
-                file.zero_bytes,
+                "Cannot truncate the zeros after the last record of changelog {}: it is {}",
                 path,
-                file.compressed_log ? "compressed" : "not on a local disk");
+                description.is_compressed ? "compressed" : "not on a local disk");
             return false;
         }
 
-        disk->truncateFile(path, file.valid_end);
+        size = disk->getFileSize(path);
+        disk->truncateFile(path, valid_end);
 
         /// The new size must be durable before anything appends to the file or moves it.
         auto buffer = disk->writeFile(path, DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Append);
@@ -4337,13 +4320,7 @@ bool Changelog::truncateZeroTail(const ZeroTailFile & file)
     }
 
     ProfileEvents::increment(ProfileEvents::KeeperChangelogZeroTailTruncations);
-    LOG_INFO(
-        log,
-        "Changelog {} ends with {} zero bytes after its last record (index {}), truncated to {} bytes",
-        path,
-        file.zero_bytes,
-        file.last_index,
-        file.valid_end);
+    LOG_INFO(log, "Changelog {} ends with zeros after its last record, truncated from {} to {} bytes", path, size, valid_end);
     return true;
 }
 
@@ -4351,8 +4328,7 @@ void Changelog::finalizeChangelogsAfterRead(
     uint64_t last_commited_log_index,
     uint64_t remove_logs_before_index,
     std::optional<LastChangelogReadOutcome> last_log_read_outcome,
-    bool last_log_is_not_complete,
-    const VectorWithMemoryTracking<ZeroTailFile> & zero_tail_files)
+    bool last_log_is_not_complete)
 {
     if (remove_logs_before_index)
         removeAllLogFilesBefore(remove_logs_before_index);
@@ -4360,16 +4336,14 @@ void Changelog::finalizeChangelogsAfterRead(
     /// Zero bytes after the last record are the clean end of a file, but nothing may be written after them: the writer
     /// opens an existing file with `O_APPEND`, and the records would land behind the zeros, where the next read stops.
     /// So cut the zeros off, and make that durable, before the writer is initialized or any file is moved.
-    for (const auto & zero_tail_file : zero_tail_files)
+    for (const auto & [start_index, description] : existing_changelogs)
     {
-        const auto & description = zero_tail_file.description;
-
-        /// The files before a gap were removed above
-        const auto it = existing_changelogs.find(description->from_log_index);
-        if (it == existing_changelogs.end() || it->second != description)
+        if (!description->zero_tail_valid_end.has_value())
             continue;
 
-        if (truncateZeroTail(zero_tail_file))
+        const bool truncated = truncateZeroTail(*description, *description->zero_tail_valid_end);
+        description->zero_tail_valid_end.reset();
+        if (truncated)
             continue;
 
         /// Fail closed: nothing ever appends after the zeros of this file (`Changelog::writeAt` rotates instead)
@@ -4393,7 +4367,7 @@ void Changelog::finalizeChangelogsAfterRead(
     /// With prefill, the start waits once, for a bounded time, for the first spare, before it decides what to do with the last file:
     /// a file that is reopened for append is never prefilled, so the unfinished last file is not continued if a spare is ready (see
     /// below). Without prefill this is false at once.
-    const bool prefilled_start = current_writer->waitForPrefilledFile();
+    const bool prefilled_file_ready = current_writer->waitForPrefilledFile();
 
     /// we can have empty log (with zero entries) and last_log_read_outcome will be initialized
     if (!last_log_read_outcome || entry_storage.empty()) /// We just may have no logs (only snapshot or nothing)
@@ -4455,13 +4429,10 @@ void Changelog::finalizeChangelogsAfterRead(
         /// don't mix compressed and uncompressed writes
         else if (compress_logs == last_log_read_outcome->compressed_log)
         {
-            if (prefilled_start)
+            if (prefilled_file_ready)
             {
-                /// A new file is prefilled, and a file that is reopened for append never is. So the file that was not finished is not
-                /// continued: it is finished here the way the writer finishes a file at a rotation (its name gets the last index that
-                /// is in it, and it is moved to the log disk), and the writer rotates into a new file below, which is the prefilled
-                /// one. Not done if there is no spare (it is not ready by the end of the wait, or there is no prefill): the file is
-                /// continued, as before.
+                /// A file that is reopened for append is never prefilled. So when a spare is ready, finish the last file as a
+                /// rotation does (name it by its last index, move it to the log disk), and the writer starts in the prefilled file.
                 LOG_INFO(log, "Changelog {} is not continued because the next file is prefilled, a new changelog starts after it", description->path);
 
                 std::string new_path = description->path;
@@ -4561,15 +4532,8 @@ void Changelog::readChangelogAndInitWriterParallelLocked(
     /// (2) metadata replay, decisions only. (3) build entry_storage state from the result.
     Stopwatch stitch_watch;
     StitchState stitch_state = replayStartupMetadata(results, start_to_read_from, last_commited_log_index, log);
-    VectorWithMemoryTracking<ZeroTailFile> zero_tail_files;
     for (const size_t i : stitch_state.read_result_indices)
-    {
-        const auto & read_result = results[i].read_result;
-        markBrokenIfReadFailed(*results[i].file_description, read_result);
-
-        if (read_result.zero_tail)
-            zero_tail_files.push_back(makeZeroTailFile<ZeroTailFile>(results[i].file_description, read_result));
-    }
+        applyReadResult(*results[i].file_description, results[i].read_result);
     materializeEntryStorage(entry_storage, results, stitch_state, unlimited_cache_mode);
     max_log_id.store(stitch_state.last_read_index, std::memory_order_relaxed);
     ProfileEvents::increment(ProfileEvents::KeeperChangelogStartupStitchMicroseconds, stitch_watch.elapsedMicroseconds());
@@ -4584,11 +4548,7 @@ void Changelog::readChangelogAndInitWriterParallelLocked(
             .compressed_log = stitch_state.last_log_read_result->compressed_log};
 
     finalizeChangelogsAfterRead(
-        last_commited_log_index,
-        stitch_state.remove_logs_before_index,
-        last_log_read_outcome,
-        stitch_state.last_log_is_not_complete,
-        zero_tail_files);
+        last_commited_log_index, stitch_state.remove_logs_before_index, last_log_read_outcome, stitch_state.last_log_is_not_complete);
 
     /// (5) seed the cache with the last live entry (skipped in unlimited mode). Reads max_log_id,
     /// not stitch_state.last_read_index, since finalizeChangelogsAfterRead may have trimmed it.
@@ -4954,11 +4914,42 @@ void Changelog::writeAt(uint64_t index, const LogEntryPtr & log_entry)
                 description = std::prev(index_changelog)->second;
 
             description->waitAllAsyncOperations();
-            /// if the changelog is broken at end, we cannot append it with new logs
-            /// we create a new file starting with the required index
-            if (description->broken_at_end)
+            /// Append only to a file that is not broken at end (the records would land after its garbage, where the next start
+            /// does not read them) and that has the encoding of `compress_logs` (the writer encodes by the setting). Otherwise
+            /// write a new file that starts at `index`.
+            if (description->broken_at_end || description->is_compressed != compress_logs)
             {
-                LOG_INFO(log, "Cannot write into {} because it has broken changelog at end, rotating", description->path);
+                LOG_INFO(
+                    log,
+                    "Cannot write into {} because {}, rotating",
+                    description->path,
+                    description->broken_at_end ? "it has broken changelog at end" : "its compression is not the one of compress_logs");
+
+                /// The file starts at `index`, so the rewrite replaces all of it. Remove it, durably, before `rotate` makes a file
+                /// with the same start index: then `rotate` makes a new description (on the latest log disk, with the encoding of
+                /// the setting), an async removal cannot delete the new file of the same path, and a start after a crash does not
+                /// find two files with the same start index (it keeps only one of them).
+                if (index_changelog->first == index)
+                {
+                    const auto remove_operation = removeChangelogAsync(description);
+                    existing_changelogs.erase(index_changelog);
+                    remove_operation->done.wait(false);
+                    if (auto error = remove_operation->getError())
+                    {
+                        tryLogException(
+                            std::move(error),
+                            log,
+                            fmt::format(
+                                "Failed to remove changelog {} that is rewritten from index {}. Terminating to avoid an inconsistent "
+                                "changelog state",
+                                description->path,
+                                index),
+                            LogsLevel::fatal);
+                        std::terminate();
+                    }
+                    syncParentDirectory(description->disk, description->path);
+                }
+
                 current_writer->rotate(index);
             }
             else

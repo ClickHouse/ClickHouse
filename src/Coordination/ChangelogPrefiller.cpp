@@ -5,14 +5,17 @@
 #include <algorithm>
 #include <cerrno>
 #include <filesystem>
+#include <utility>
 
 #include <fcntl.h>
 #include <unistd.h>
 
 #include <IO/PlatformFileIO.h>
 #include <base/errnoToString.h>
+#include <base/unit.h>
 #include <Common/Exception.h>
 #include <Common/atomicRename.h>
+#include <Common/formatReadable.h>
 #include <Common/FailPoint.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ProfileEvents.h>
@@ -40,19 +43,12 @@ namespace FailPoints
 
 namespace fs = std::filesystem;
 
-namespace
-{
-
-constexpr size_t MIB = 1024 * 1024;
-
-}
-
 size_t ChangelogPrefiller::nextPrefillSize(size_t last_file_size, size_t preallocate_size)
 {
-    const size_t wanted = (last_file_size / 8 * 9 + MIB - 1) / MIB * MIB;
+    const size_t wanted = (last_file_size / 8 * 9 + 1_MiB - 1) / 1_MiB * 1_MiB;
 
     /// Never more zeros than the reservation: the limit is the last step
-    return std::min(std::max(wanted, MIB), preallocate_size);
+    return std::min(std::max(wanted, 1_MiB), preallocate_size);
 }
 
 ChangelogPrefiller::ChangelogPrefiller(std::string directory_, size_t max_size_, size_t overallocate_size_, std::optional<size_t> last_file_size_)
@@ -60,8 +56,7 @@ ChangelogPrefiller::ChangelogPrefiller(std::string directory_, size_t max_size_,
     , spare_path((fs::path(directory) / SPARE_FILE_NAME).string())
     , preallocate_size(max_size_ + overallocate_size_)
     , log(getLogger("ChangelogPrefiller"))
-    , zeros(MIB, '\0')
-    , wanted(true)
+    , zeros(1_MiB, '\0')
     , next_prefill_size(last_file_size_ ? nextPrefillSize(*last_file_size_, max_size_ + overallocate_size_) : max_size_)
 {
     thread = std::make_unique<ThreadFromGlobalPool>([this] { run(); });
@@ -87,13 +82,14 @@ bool ChangelogPrefiller::waitForSpare(std::chrono::milliseconds wait_for)
 {
     std::unique_lock lock(mutex);
 
-    if (!ready && wait_for.count() > 0 && !disabled)
+    if (state != State::Ready && wait_for.count() > 0 && !disabled)
     {
         /// Gives up early if the thread has nothing to do: its last try failed
-        ready_cv.wait_for(lock, wait_for, [&] { return ready || disabled || shutdown || (!preparing && !wanted); });
+        ready_cv.wait_for(
+            lock, wait_for, [&] { return state == State::Ready || state == State::Idle || disabled || shutdown; });
     }
 
-    return ready;
+    return state == State::Ready;
 }
 
 void ChangelogPrefiller::noteNotReady()
@@ -107,9 +103,9 @@ void ChangelogPrefiller::noteNotReadyLocked()
     ProfileEvents::increment(ProfileEvents::KeeperChangelogPrefilledFileNotReady);
 
     /// The thread tries again, also after an error
-    if (!ready && !preparing && !disabled)
+    if (state == State::Idle && !disabled)
     {
-        wanted = true;
+        state = State::Requested;
         cv.notify_one();
     }
 }
@@ -118,7 +114,7 @@ std::optional<std::string> ChangelogPrefiller::take(const std::string & file_nam
 {
     std::unique_lock lock(mutex);
 
-    if (!ready)
+    if (state != State::Ready)
     {
         noteNotReadyLocked();
         return std::nullopt;
@@ -135,19 +131,14 @@ std::optional<std::string> ChangelogPrefiller::take(const std::string & file_nam
     {
         tryLogCurrentException(log, fmt::format("Cannot rename the prefilled changelog file {} to {}", spare_path, target_path));
 
-        /// If the spare is still there, the target exists: the spare is fine, and the file is not replaced. Otherwise the spare is gone,
-        /// and a new one is needed, or the feature would stay off until the restart.
-        std::error_code ec;
-        if (!fs::exists(spare_path, ec))
-        {
-            ready = false;
-            noteNotReadyLocked();
-        }
+        /// Prepare a new spare: this one may be gone. `prepare` opens the file with `O_TRUNC`, so a spare that is still there is
+        /// written again.
+        state = State::Idle;
+        noteNotReadyLocked();
         return std::nullopt;
     }
 
-    ready = false;
-    wanted = true;
+    state = State::Requested;
     cv.notify_one();
 
     ProfileEvents::increment(ProfileEvents::KeeperChangelogPrefilledFiles);
@@ -164,21 +155,23 @@ bool ChangelogPrefiller::dropSpare()
     std::unique_lock lock(mutex);
 
     bool dropped = false;
-    wanted = false;
+    if (state == State::Requested)
+        state = State::Idle;
 
-    if (preparing)
+    if (state == State::Preparing)
     {
         /// The thread stops at the next chunk, and removes the file
         drop_requested = true;
-        ready_cv.wait(lock, [&] { return !preparing; });
+        ready_cv.wait(lock, [&] { return state != State::Preparing; });
         drop_requested = false;
         dropped = true;
     }
 
-    if (ready)
+    /// Also when the thread finished the spare before it saw the request
+    if (state == State::Ready)
     {
         removeSpare();
-        ready = false;
+        state = State::Idle;
         dropped = true;
     }
 
@@ -188,10 +181,10 @@ bool ChangelogPrefiller::dropSpare()
 bool ChangelogPrefiller::isReady() const
 {
     std::lock_guard lock(mutex);
-    return ready;
+    return state == State::Ready;
 }
 
-void ChangelogPrefiller::disable(const char * what)
+void ChangelogPrefiller::disable(std::string_view what)
 {
     if (!disabled.exchange(true))
         LOG_INFO(log, "Prefill of the next changelog file is disabled for the rest of the run: {} is not supported here", what);
@@ -219,66 +212,60 @@ void ChangelogPrefiller::run()
     std::unique_lock lock(mutex);
     while (true)
     {
-        cv.wait(lock, [&] { return shutdown || (wanted && !disabled); });
+        cv.wait(lock, [&] { return shutdown || (state == State::Requested && !disabled); });
         if (shutdown)
             return;
 
-        wanted = false;
-        preparing = true;
+        state = State::Preparing;
         const size_t prefill_size = next_prefill_size.load();
 
         lock.unlock();
-        bool ok = false;
-        try
-        {
-            ok = prepare(prefill_size);
-        }
-        catch (...)
-        {
-            tryLogCurrentException(log, "Cannot prepare a prefilled changelog file");
-        }
-        if (!ok)
-            removeSpare();
+        const bool ok = prepare(prefill_size);
         lock.lock();
 
-        preparing = false;
-        ready = ok;
+        state = ok ? State::Ready : State::Idle;
         ready_cv.notify_all();
     }
 }
 
 bool ChangelogPrefiller::prepare(size_t prefill_size)
 {
-    FailPointInjection::pauseFailPoint(FailPoints::keeper_changelog_prefill_before_write);
-
-    Stopwatch watch;
-
-    const int fd = ::open(spare_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
-    if (fd == -1)
-    {
-        LOG_WARNING(log, "Cannot create the prefilled changelog file {}: {}", spare_path, errnoToString());
-        return false;
-    }
-
-    bool ok = false;
+    int fd = -1;
     try
     {
-        ok = fillFile(fd, prefill_size);
+        FailPointInjection::pauseFailPoint(FailPoints::keeper_changelog_prefill_before_write);
+
+        Stopwatch watch;
+
+        fd = ::open(spare_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+        if (fd == -1)
+        {
+            LOG_WARNING(log, "Cannot create the prefilled changelog file {}: {}", spare_path, errnoToString());
+            return false;
+        }
+
+        bool ok = fillFile(fd, prefill_size);
+        if (::close(std::exchange(fd, -1)) != 0)
+        {
+            LOG_WARNING(log, "Cannot close the prefilled changelog file {}: {}", spare_path, errnoToString());
+            ok = false;
+        }
+
+        ProfileEvents::increment(ProfileEvents::KeeperChangelogZeroFillMicroseconds, watch.elapsedMicroseconds());
+        if (!ok)
+            removeSpare();
+        return ok;
     }
     catch (...)
     {
-        [[maybe_unused]] int res = ::close(fd);
-        throw;
+        if (fd != -1)
+        {
+            [[maybe_unused]] int res = ::close(fd);
+        }
+        tryLogCurrentException(log, "Cannot prepare a prefilled changelog file");
+        removeSpare();
+        return false;
     }
-
-    if (::close(fd) != 0)
-    {
-        LOG_WARNING(log, "Cannot close the prefilled changelog file {}: {}", spare_path, errnoToString());
-        ok = false;
-    }
-
-    ProfileEvents::increment(ProfileEvents::KeeperChangelogZeroFillMicroseconds, watch.elapsedMicroseconds());
-    return ok;
 }
 
 bool ChangelogPrefiller::fillFile(int fd, size_t prefill_size)
@@ -296,7 +283,11 @@ bool ChangelogPrefiller::fillFile(int fd, size_t prefill_size)
             disable("fallocate");
         else
             LOG_WARNING(
-                log, "Cannot preallocate {} bytes for the prefilled changelog file {}: {}", preallocate_size, spare_path, errnoToString());
+                log,
+                "Cannot preallocate {} for the prefilled changelog file {}: {}",
+                ReadableSize(preallocate_size),
+                spare_path,
+                errnoToString());
         return false;
     }
 

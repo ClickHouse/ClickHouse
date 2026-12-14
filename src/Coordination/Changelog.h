@@ -4,7 +4,6 @@
 #include <Common/ThreadPool_fwd.h>
 #include <Common/ConcurrentBoundedQueue.h>
 #include <Common/SharedMutex.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 #include <atomic>
 #include <chrono>
@@ -106,6 +105,10 @@ struct ChangelogFileDescription
 
     bool broken_at_end = false;
 
+    /// Set by the startup read if the file ends with zeros after its last record (a prefilled file after a crash): the end of
+    /// that record. `Changelog::finalizeChangelogsAfterRead` cuts the zeros off and resets it.
+    std::optional<uint64_t> zero_tail_valid_end;
+
     /// Guards disk/path/removed_from_disk. Readers take the shared lock and run concurrently;
     /// removal/move take the exclusive lock and wait for in-flight reads before mutating/deleting.
     DB::SharedMutex file_mutex;
@@ -206,11 +209,9 @@ struct LogFileSettings
     /// 0 = automatically use the number of CPU cores (resolved by Changelog's constructor).
     uint64_t startup_read_max_streams = 0;
     uint64_t startup_read_buffer_size = 8 * 1024 * 1024;
-    /// See `ChangelogPrefiller`. False for a `Changelog` that is made by a test or a tool, unless it is asked to prefill. (The setting
-    /// `changelog_prefill_next_file` is false by default as well.)
+    /// Prefill the next changelog file, see `ChangelogPrefiller` (the setting `changelog_prefill_next_file`).
     bool prefill_next_file = false;
-    /// The rotation at the start of the changelog waits for the first prefilled file for up to this time. It is bounded because a startup
-    /// waits, and the usual way of a rotation is always possible. Not a coordination setting.
+    /// How long the start waits for the first prefilled file. Not a coordination setting: only tests change it.
     uint64_t prefill_startup_wait_ms = 10000;
 };
 
@@ -547,6 +548,8 @@ private:
     std::atomic<uint64_t> truncation_epoch{0};
 
     ReadAheadSettings readahead_settings;
+    /// `LogFileSettings::prefill_next_file`: the active file on a local latest log disk can be prefilled with zeros.
+    const bool prefill_next_file;
     mutable std::mutex readers_mutex;
     std::unordered_map<int32_t, std::shared_ptr<ReadAheadReader>> peer_readers TSA_GUARDED_BY(readers_mutex);
     std::unique_ptr<ThreadPool> readahead_pool TSA_GUARDED_BY(readers_mutex);
@@ -712,9 +715,8 @@ private:
     void removeAllLogFilesBefore(uint64_t remove_before_log_start_index);
     /// Remove all logs from disk
     void removeAllLogs();
-    /// Remove the empty changelog files with start index bigger than `start_index`: a file that a run without appends left (it is
-    /// made at the start, and a clean close with no record leaves it empty). The writer is going to continue the file that is before
-    /// them, or to rotate into a file of the same name, and an empty file would be taken for a gap, or reused with the wrong encoding.
+    /// Remove the empty changelog files after `start_index`: a run without appends leaves one. A later `rotate` at its start
+    /// index would reuse its description, with the encoding of its name and not of `compress_logs`.
     void removeEmptyLogsAfter(uint64_t start_index);
     /// Init writer for existing log with some entries already written
     void initWriter(ChangelogFileDescriptionPtr description);
@@ -739,22 +741,9 @@ private:
         bool compressed_log = false;
     };
 
-    /// A changelog file that the startup read found to end with zero bytes after its last valid record, the way a crash
-    /// leaves a file that was written with zeros beyond its records (a prefilled file, see `changelog_prefill_next_file`).
-    struct ZeroTailFile
-    {
-        ChangelogFileDescriptionPtr description;
-        /// Physical size of the file without the zeros: the end of the last valid record
-        uint64_t valid_end = 0;
-        uint64_t zero_bytes = 0;
-        /// Index of the last valid record
-        uint64_t last_index = 0;
-        bool compressed_log = false;
-    };
-
-    /// Cuts the zero tail off the file and makes the new size durable. Returns false, and leaves the file as it is,
+    /// Cuts the file to `valid_end` bytes and makes the new size durable. Returns false, and leaves the file as it is,
     /// if the file is compressed or not on a local disk, or if anything fails.
-    bool truncateZeroTail(const ZeroTailFile & file);
+    bool truncateZeroTail(ChangelogFileDescription & description, uint64_t valid_end);
 
     /// Shared tail of the serial and parallel startup reads: truncates the zero tails of the files, decides what to do
     /// with the on-disk log set based on what the read produced -- remove everything, continue writing into an
@@ -764,8 +753,7 @@ private:
         uint64_t last_commited_log_index,
         uint64_t remove_logs_before_index,
         std::optional<LastChangelogReadOutcome> last_log_read_outcome,
-        bool last_log_is_not_complete,
-        const VectorWithMemoryTracking<ZeroTailFile> & zero_tail_files) TSA_REQUIRES(writer_mutex);
+        bool last_log_is_not_complete) TSA_REQUIRES(writer_mutex);
 
     /// Thread for operations on changelog file, e.g. removing the file
     void backgroundChangelogOperationsThread();

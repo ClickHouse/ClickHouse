@@ -2378,6 +2378,130 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestBrokenWriteAtFileStart)
     EXPECT_EQ(changelog.entry_at(3)->get_term(), 1003);
 }
 
+/// A `write_at` at the first index of a broken file that was moved to the log disk, when the latest log disk is another
+/// one: the old file is removed, and the rewrite goes into a new file on the latest log disk.
+TEST_P(CoordinationTestWithCompression, ChangelogTestBrokenWriteAtFileStartOnOtherDisk)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "Body always writes with compress_logs=false";
+
+    ChangelogDirTest test("./logs");
+    ChangelogDirTest test_latest("./logs_latest");
+    this->setLogDirectory("./logs");
+    this->keeper_context->setLatestLogDisk(std::make_shared<DB::DiskLocal>("LatestLogDisk", "./logs_latest"));
+
+    const DB::LogFileSettings settings{.force_sync = true, .compress_logs = false, .rotate_interval = 5};
+
+    const auto append_entries = [&](DB::KeeperLogStore & changelog, size_t first, size_t last, size_t term_base)
+    {
+        for (size_t i = first; i <= last; ++i)
+        {
+            auto entry = getLogEntry(std::to_string(i) + "_hello_world", term_base + i);
+            changelog.append(entry);
+        }
+        changelog.end_of_append_batch(0, 0);
+        waitDurableLogs(changelog);
+    };
+
+    /// Entries 1-3 and a torn tail in changelog_1_5.bin. The next start moves it to the log disk, and entries 4-6 go to
+    /// changelog_4_8.bin on the latest log disk.
+    {
+        DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.init(0, 0);
+        append_entries(changelog, 1, 3, 0);
+    }
+    {
+        DB::WriteBufferFromFile plain_buf("./logs_latest/changelog_1_5.bin", DB::DBMS_DEFAULT_BUFFER_SIZE, O_APPEND | O_CREAT | O_WRONLY);
+        std::string garbage = std::string(8, '\x11') + std::string(1, '\0') + std::string(11, '\x22');
+        plain_buf.write(garbage.data(), garbage.size());
+        plain_buf.finalize();
+    }
+    {
+        DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.init(0, 0);
+        append_entries(changelog, 4, 6, 0);
+    }
+    ASSERT_TRUE(fs::exists("./logs/changelog_1_5.bin"));
+    ASSERT_TRUE(fs::exists("./logs_latest/changelog_4_8.bin"));
+
+    {
+        DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.init(0, 0);
+        EXPECT_EQ(changelog.size(), 6);
+
+        auto rewritten_entry = getLogEntry("1_rewritten", 1001);
+        changelog.write_at(1, rewritten_entry);
+        changelog.end_of_append_batch(0, 0);
+        waitDurableLogs(changelog);
+        append_entries(changelog, 2, 3, 1000);
+        EXPECT_EQ(changelog.size(), 3);
+
+        EXPECT_FALSE(fs::exists("./logs/changelog_1_5.bin"));
+        EXPECT_TRUE(fs::exists("./logs_latest/changelog_1_5.bin"));
+    }
+
+    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    changelog.init(0, 0);
+    EXPECT_EQ(changelog.size(), 3);
+    EXPECT_EQ(changelog.entry_at(1)->get_term(), 1001);
+    EXPECT_EQ(changelog.entry_at(3)->get_term(), 1003);
+}
+
+/// A `write_at` into an older file that has another encoding than `compress_logs`: nothing is appended to it (the writer
+/// would append zstd data to a `.bin` file, which the next start cannot read), and the rewrite goes into a new file.
+TEST_P(CoordinationTestWithCompression, ChangelogTestWriteAtFileWithOtherCompression)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "Body sets compress_logs itself";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+
+    const DB::LogFileSettings plain_settings{.force_sync = true, .compress_logs = false, .rotate_interval = 5};
+    const DB::LogFileSettings compressed_settings{.force_sync = true, .compress_logs = true, .rotate_interval = 5};
+
+    /// Entries 1-7: changelog_1_5.bin is complete, and changelog_6_10.bin has 6 and 7.
+    {
+        DB::KeeperLogStore changelog(plain_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.init(0, 0);
+        for (size_t i = 1; i <= 7; ++i)
+        {
+            auto entry = getLogEntry(std::to_string(i) + "_hello_world", i);
+            changelog.append(entry);
+        }
+        changelog.end_of_append_batch(0, 0);
+        waitDurableLogs(changelog);
+    }
+    ASSERT_TRUE(fs::exists("./logs/changelog_1_5.bin"));
+    const auto plain_file_size = fs::file_size("./logs/changelog_1_5.bin");
+
+    /// A start with `compress_logs` on, and a Raft log conflict from index 3, in changelog_1_5.bin
+    {
+        DB::KeeperLogStore changelog(compressed_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.init(0, 0);
+        EXPECT_EQ(changelog.size(), 7);
+
+        auto rewritten_entry = getLogEntry("3_rewritten", 1003);
+        changelog.write_at(3, rewritten_entry);
+        changelog.end_of_append_batch(0, 0);
+        waitDurableLogs(changelog);
+        auto next_entry = getLogEntry("4_rewritten", 1004);
+        changelog.append(next_entry);
+        changelog.end_of_append_batch(0, 0);
+        waitDurableLogs(changelog);
+        EXPECT_EQ(changelog.size(), 4);
+    }
+    EXPECT_EQ(fs::file_size("./logs/changelog_1_5.bin"), plain_file_size);
+    EXPECT_TRUE(fs::exists("./logs/changelog_3_7.bin.zstd"));
+
+    DB::KeeperLogStore changelog(compressed_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    changelog.init(0, 0);
+    EXPECT_EQ(changelog.size(), 4);
+    EXPECT_EQ(changelog.entry_at(2)->get_term(), 2);
+    EXPECT_EQ(changelog.entry_at(3)->get_term(), 1003);
+    EXPECT_EQ(changelog.entry_at(4)->get_term(), 1004);
+}
+
 TEST_P(CoordinationTestWithCompression, ChangelogLoadingFromInvalidName)
 {
     if (this->enable_compression)
@@ -6064,9 +6188,9 @@ TYPED_TEST(CoordinationChangelogTest, PrefillNextFileOffForCompressedLogs)
     expectPrefillEntries(*changelog, 20);
 }
 
-/// A rotation for a path that exists already (a `write_at` at the first index of a broken file rewrites that file) does not take the
-/// spare: the file is not replaced, and it is `Rewrite` as before.
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileTargetExists)
+/// A `write_at` at the first index of a broken file removes that file first, so the rotation makes a new file of the same name,
+/// and it takes the spare.
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileWriteAtBrokenFileStart)
 {
     if (this->enable_compression)
         GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
@@ -6100,10 +6224,9 @@ TYPED_TEST(CoordinationChangelogTest, PrefillNextFileTargetExists)
             changelog->appendEntry(i, rewrittenEntry(i));
         ASSERT_TRUE(changelog->flush());
 
-        /// The spare was not asked for, and it is still there
-        EXPECT_EQ(prefilledFiles(), prefilled_before);
+        /// The new file is the spare
+        EXPECT_EQ(prefilledFiles(), prefilled_before + 1);
         EXPECT_EQ(prefilledFilesNotReady(), not_ready_before);
-        EXPECT_TRUE(changelog->isPrefilledFileReadyForTests());
 
         const auto status = changelogStatus(*changelog, "changelog_1_5.bin");
         ASSERT_TRUE(status.has_value());
@@ -6204,6 +6327,101 @@ TYPED_TEST(CoordinationChangelogTest, PrefillFinalizeTruncateFails)
     ASSERT_EQ(changelog->size(), 9);
     for (uint64_t i = 1; i <= 9; ++i)
         EXPECT_TRUE(sameEntry(changelog->entryAt(i), i <= 7 ? prefillEntry(i) : rewrittenEntry(i))) << "index " << i;
+}
+
+/// Without prefill, a failed `ftruncate` of a finished file leaves no zeros after its last record, so the file is not broken at end,
+/// and a later `write_at` into it appends to it.
+TYPED_TEST(CoordinationChangelogTest, FinalizeTruncateFailsWithoutPrefill)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    const auto settings = prefillSettings(/*rotate_interval=*/5, /*prefill_next_file=*/false);
+
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+        appendPrefillEntries(*changelog, 1, 5);
+
+        /// The rotation finishes changelog_1_5.bin, and its `ftruncate` fails
+        DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_finalize_truncate_error);
+        SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_finalize_truncate_error));
+        appendPrefillEntries(*changelog, 6, 6);
+        DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_finalize_truncate_error);
+
+        const auto status = changelogStatus(*changelog, "changelog_1_5.bin");
+        ASSERT_TRUE(status.has_value());
+        EXPECT_FALSE(status->is_broken);
+
+        changelog->writeAt(4, rewrittenEntry(4));
+        ASSERT_TRUE(changelog->flush());
+        EXPECT_EQ(changelog->size(), 4);
+        EXPECT_TRUE(fs::exists("./logs/changelog_1_5.bin"));
+        EXPECT_FALSE(fs::exists("./logs/changelog_4_8.bin"));
+    }
+
+    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+    ASSERT_EQ(changelog->size(), 4);
+    for (uint64_t i = 1; i <= 4; ++i)
+        EXPECT_TRUE(sameEntry(changelog->entryAt(i), i <= 3 ? prefillEntry(i) : rewrittenEntry(i))) << "index " << i;
+}
+
+/// The commit read-ahead parks at the end of the active prefilled file. Its read buffer must not keep the zeros that it read after
+/// the last record: the next cursor starts at the same position, and the new records must be decoded, not the old zeros.
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileCommitReadAheadAfterPark)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    auto settings = prefillSettings(/*rotate_interval=*/1000);
+    settings.latest_logs_cache_size_threshold = 1;
+
+    const auto prefilled_before = prefilledFiles();
+    DB::KeeperLogStore changelog(
+        settings,
+        DB::FlushSettings(),
+        DB::ReadAheadSettings{.enabled = false, .serve_wait_timeout_ms = 5000, .commit_window_bytes = 64 * 1024 * 1024},
+        this->keeper_context);
+    changelog.init(0, 0);
+    ASSERT_EQ(prefilledFiles(), prefilled_before + 1);
+
+    const auto append = [&](uint64_t first, uint64_t last)
+    {
+        for (uint64_t i = first; i <= last; ++i)
+        {
+            auto entry = prefillEntry(i);
+            changelog.append(entry);
+        }
+        changelog.end_of_append_batch(0, 0);
+        waitDurableLogs(changelog);
+        /// The next flush moves the durable entries out of the latest logs cache, so that they are read from the file
+        changelog.end_of_append_batch(0, 0);
+        waitDurableLogs(changelog);
+    };
+    const auto read_for_commit = [&](uint64_t first, uint64_t last)
+    {
+        for (uint64_t i = first; i <= last; ++i)
+            EXPECT_TRUE(sameEntry(changelog.entry_at_ext(i, /*for_commit=*/true), prefillEntry(i))) << "index " << i;
+    };
+
+    const auto readers_before = profileEventValue(ProfileEvents::KeeperLogsReadAheadReadersCreated);
+    const auto from_read_ahead_before = profileEventValue(ProfileEvents::KeeperLogsEntryReadFromCommitReadAhead);
+
+    append(1, 20);
+    ASSERT_TRUE(endsWithZeroHeader("./logs/changelog_1_1000.bin"));
+    /// The fill decodes up to the last record and parks
+    read_for_commit(1, 20);
+
+    append(21, 40);
+    read_for_commit(21, 40);
+
+    /// One reader for both reads: a decode error would retire it, and the next miss would make a new one
+    EXPECT_EQ(profileEventValue(ProfileEvents::KeeperLogsReadAheadReadersCreated), readers_before + 1);
+    /// Almost all entries come from the read-ahead
+    EXPECT_GE(profileEventValue(ProfileEvents::KeeperLogsEntryReadFromCommitReadAhead), from_read_ahead_before + 30);
 }
 
 /// The rotation at the start of the changelog waits for the first spare: the first file of a new changelog is prefilled, and the
@@ -6508,9 +6726,11 @@ TEST(ChangelogPrefiller, PrefillSpareSizes)
     EXPECT_EQ(fs::file_size(*taken), mib);
 
     EXPECT_EQ(spare_size(prefiller), 4 * mib);
+
+    /// A rename over a file that exists fails and does not replace the file. The prefiller then prepares a new spare.
     EXPECT_FALSE(prefiller.take("taken.bin").has_value());
-    EXPECT_TRUE(fs::exists(PREFILL_SPARE_FILE));
     EXPECT_EQ(fs::file_size(*taken), mib);
+    EXPECT_EQ(spare_size(prefiller), 4 * mib);
 
     /// A small file: the next spare is small again
     prefiller.setLastFileSize(10 * 1024);
@@ -6665,7 +6885,8 @@ TYPED_TEST(CoordinationChangelogTest, PrefillNextFileStartsWithoutAppend)
     expectPrefillEntries(*changelog, 5);
 }
 
-/// The size of the first spare comes from the largest of the last files, not from the newest one.
+/// The size of the first spare comes from the largest of the last files, not from the newest one: it can be small (a run with few
+/// records), or it can still have the zeros of its spare (a crash).
 TYPED_TEST(CoordinationChangelogTest, PrefillNextFileFirstSpareSize)
 {
     if (this->enable_compression)
@@ -6685,8 +6906,10 @@ TYPED_TEST(CoordinationChangelogTest, PrefillNextFileFirstSpareSize)
         changelog->appendEntry(16, prefillEntry(16));
         ASSERT_TRUE(changelog->flush());
     }
+    /// The zeros that a crash leaves in a prefilled file: with them the newest file is the largest one
+    appendBytes("./logs/changelog_16_20.bin", std::string(6 * mib, '\0'));
 
-    /// 1.5 MiB * 9 / 8 is 1.69 MiB, which is rounded up to 2 MiB. The newest file alone would give 1 MiB.
+    /// 1.5 MiB * 9 / 8 is 1.69 MiB, which is rounded up to 2 MiB. The newest file would give 7 MiB with its zeros.
     auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
     ASSERT_TRUE(fs::exists("./logs/changelog_17_21.bin"));
     EXPECT_EQ(fs::file_size("./logs/changelog_17_21.bin"), 2 * mib);
