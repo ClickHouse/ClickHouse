@@ -244,6 +244,25 @@ TEST(AWSHTTP, DNSLabel)
     EXPECT_FALSE(AWS::isValidDNSLabel("us-east-1#"));
 }
 
+TEST(AWSHTTP, Host)
+{
+    EXPECT_TRUE(AWS::isValidHost("s3.us-east-1.amazonaws.com"));
+    EXPECT_TRUE(AWS::isValidHost("localhost"));
+    EXPECT_TRUE(AWS::isValidHost("127.0.0.1"));
+    EXPECT_TRUE(AWS::isValidHost("[::1]"));
+    /// The dot of the root at the end.
+    EXPECT_TRUE(AWS::isValidHost("creds.internal."));
+
+    EXPECT_FALSE(AWS::isValidHost(""));
+    EXPECT_FALSE(AWS::isValidHost("."));
+    EXPECT_FALSE(AWS::isValidHost("a..b"));
+    EXPECT_FALSE(AWS::isValidHost("[]"));
+    EXPECT_FALSE(AWS::isValidHost("[::1"));
+    EXPECT_FALSE(AWS::isValidHost("eu-west-1@example.org"));
+    EXPECT_FALSE(AWS::isValidHost("eu-west-1/"));
+    EXPECT_FALSE(AWS::isValidHost("example.org:80"));
+}
+
 TEST(AWSHTTP, FIPSRegion)
 {
     using Result = std::pair<std::string_view, bool>;

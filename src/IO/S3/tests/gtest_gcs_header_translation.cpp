@@ -420,7 +420,7 @@ std::unique_ptr<DB::S3::Client> makeClientTalkingToMockGCS(
 
 /// The boundary the helpers exist for: a request built by the real client and sent over the real
 /// HTTP path has to leave in the `x-goog-` spelling. Dropping the `translateHeadersToGCS` call in
-/// `Client::buildHTTPRequest` fails here while every helper test above still passes.
+/// `Client::prepareHTTPRequest` fails here while every helper test above still passes.
 TEST(GCSHeaderTranslation, RequestLeavesInTheGoogleSpelling)
 {
     MockGCSServer mock_gcs;

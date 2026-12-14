@@ -10,6 +10,8 @@
 #include <Poco/String.h>
 #include <Poco/URI.h>
 
+#include <algorithm>
+
 
 namespace DB::ErrorCodes
 {
@@ -133,6 +135,29 @@ bool isValidDNSLabel(std::string_view label)
     return true;
 }
 
+bool isValidHost(std::string_view host)
+{
+    if (host.starts_with('['))
+        return host.ends_with(']') && host.size() > 2
+            && std::ranges::all_of(host.substr(1, host.size() - 2), [](char c) { return isHexDigit(c) || c == ':' || c == '.'; });
+
+    /// A name with the dot of the root at its end is a valid name.
+    if (host.ends_with('.'))
+        host.remove_suffix(1);
+
+    if (host.empty() || host.size() > 255)
+        return false;
+    while (true)
+    {
+        size_t dot = host.find('.');
+        if (!isValidDNSLabel(host.substr(0, dot)))
+            return false;
+        if (dot == std::string_view::npos)
+            return true;
+        host.remove_prefix(dot + 1);
+    }
+}
+
 std::pair<std::string_view, bool> splitFIPSRegion(std::string_view region)
 {
     static constexpr std::string_view prefix = "fips-";
@@ -143,6 +168,50 @@ std::pair<std::string_view, bool> splitFIPSRegion(std::string_view region)
     if (region.ends_with(suffix))
         return {region.substr(0, region.size() - suffix.size()), true};
     return {region, false};
+}
+
+std::string_view getDNSSuffixOfRegion(std::string_view region)
+{
+    struct Partition
+    {
+        std::string_view region_prefix;
+        std::string_view dns_suffix;
+    };
+
+    /// The partitions of AWS other than the commercial one (which includes AWS GovCloud).
+    static constexpr Partition partitions[] =
+    {
+        {"cn-", "amazonaws.com.cn"},
+        {"eusc-", "amazonaws.eu"},
+        {"us-iso-", "c2s.ic.gov"},
+        {"us-isob-", "sc2s.sgov.gov"},
+        {"us-isof-", "csp.hci.ic.gov"},
+        {"eu-isoe-", "cloud.adc-e.uk"},
+    };
+
+    for (const auto & partition : partitions)
+        if (region.starts_with(partition.region_prefix))
+            return partition.dns_suffix;
+    return "amazonaws.com";
+}
+
+String getRegionalEndpoint(std::string_view service, std::string_view region_or_fips_variant)
+{
+    const auto [region, is_fips_region] = splitFIPSRegion(region_or_fips_variant);
+
+    /// The region becomes a label of the host of the endpoint.
+    if (!isValidDNSLabel(region))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid name of an AWS region: '{}'", region_or_fips_variant);
+
+    return fmt::format("https://{}{}.{}.{}", service, is_fips_region ? "-fips" : "", region, getDNSSuffixOfRegion(region));
+}
+
+void checkCustomEndpoint(std::string_view service_title, std::string_view endpoint, std::string_view region_or_fips_variant)
+{
+    if (splitFIPSRegion(region_or_fips_variant).second)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "A custom endpoint of {} ({}) cannot be used with the FIPS endpoints, which are asked for by the FIPS region ({})",
+            service_title, endpoint, region_or_fips_variant);
 }
 
 void HTTPRequest::setEndpoint(const String & endpoint)

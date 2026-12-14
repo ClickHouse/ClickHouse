@@ -213,11 +213,6 @@ public:
     void enableRequestProcessing() const;
     void disableRequestProcessing() const;
 
-    /// Makes the HTTP request of a request of S3: the method, the URL for the endpoint, the bucket and the key,
-    /// the headers and the body, everything but the signature. The headers are in the spelling of the API mode.
-    template <typename RequestType>
-    AWS::HTTPRequest buildHTTPRequest(const RequestType & request) const;
-
     bool supportsMultiPartCopy() const;
 
     bool isS3ExpressBucket() const { return client_settings.is_s3express_bucket; }

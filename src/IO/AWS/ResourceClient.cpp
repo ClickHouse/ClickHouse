@@ -16,37 +16,6 @@ namespace DB::AWS
 namespace
 {
 
-/// The host of an endpoint is often built from a setting, such as the name of a region. What is not a host name
-/// (`eu-west-1@example.org`, `eu-west-1/`) must not get into a URL, where it could change the place the request goes to.
-bool isValidHost(std::string_view host)
-{
-    if (host.empty())
-        return false;
-
-    /// An IPv6 address.
-    if (host.front() == '[')
-    {
-        if (host.size() < 4 || host.back() != ']')
-            return false;
-        for (char c : host.substr(1, host.size() - 2))
-            if (!isHexDigit(c) && c != ':' && c != '.')
-                return false;
-        return true;
-    }
-
-    while (!host.empty())
-    {
-        size_t dot = host.find('.');
-        if (!isValidDNSLabel(host.substr(0, dot)))
-            return false;
-        host.remove_prefix(dot == std::string_view::npos ? host.size() : dot + 1);
-        /// A trailing dot.
-        if (host.empty() && dot != std::string_view::npos)
-            return false;
-    }
-    return true;
-}
-
 /// Keeps a path as it is, and only encodes the bytes that cannot be in a path of a URL at all.
 String encodeInvalidPathCharacters(std::string_view path)
 {

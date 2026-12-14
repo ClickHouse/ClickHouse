@@ -67,10 +67,30 @@ String getHostOfURL(std::string_view url);
 /// change the place that the request goes to (`eu-west-1@example.org`, `eu-west-1/`).
 bool isValidDNSLabel(std::string_view label);
 
+/// A host name that can be sent a request to: labels as above, maybe with the dot of the root at the end,
+/// or an IPv6 address in brackets. The host of an endpoint is often built from a setting, and a host can also
+/// come from a response of a server: what is not a host name must not get into a URL.
+bool isValidHost(std::string_view host);
+
 /// A region can be named as its FIPS variant, `fips-us-gov-west-1` or `us-gov-west-1-fips`, which is not a region
 /// of its own: the AWS SDKs take the FIPS endpoint of the region for it, and sign the requests for the region.
 /// Returns the region, and whether the name asks for the FIPS endpoint.
 std::pair<std::string_view, bool> splitFIPSRegion(std::string_view region);
+
+/// The DNS suffix of the partition of AWS that a region belongs to: `amazonaws.com`, `amazonaws.com.cn`, ...
+/// The partitions are told apart by the beginning of the name of the region; a region that is not known
+/// is in the commercial partition. A new partition is added here only.
+std::string_view getDNSSuffixOfRegion(std::string_view region);
+
+/// The endpoint of a service of AWS in a region by the endpoint rules of the AWS SDKs: `https://glue.us-east-1.amazonaws.com`.
+/// The FIPS variant of a region asks for the FIPS endpoint of the region: `https://glue-fips.us-east-1.amazonaws.com`.
+/// A region that cannot be a label of a host name is refused with `BAD_ARGUMENTS`.
+String getRegionalEndpoint(std::string_view service, std::string_view region_or_fips_variant);
+
+/// The endpoint rules of AWS do not combine a custom endpoint with the FIPS endpoints: the request is not sent
+/// to a custom host that may be not one of them. Throws `BAD_ARGUMENTS` if the region is a FIPS variant.
+/// `service_title` is for the message, such as `Glue`.
+void checkCustomEndpoint(std::string_view service_title, std::string_view endpoint, std::string_view region_or_fips_variant);
 
 struct HTTPRequest
 {

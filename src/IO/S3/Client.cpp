@@ -337,32 +337,6 @@ std::optional<String> getS3ExpressZone(std::string_view bucket)
     return String(bucket.substr(zone + 2, suffix - zone - 2));
 }
 
-/// A host name that can be sent a request to: labels of letters, digits and hyphens, or an IPv6 address in brackets.
-/// A host that is taken from a response of a server is checked with it as well.
-bool isValidHost(std::string_view host)
-{
-    if (host.starts_with('['))
-        return host.ends_with(']') && host.size() > 2
-            && std::ranges::all_of(host.substr(1, host.size() - 2), [](char c) { return isHexDigit(c) || c == ':' || c == '.'; });
-
-    /// A name with the dot of the root at its end is a valid name.
-    if (host.ends_with('.'))
-        host.remove_suffix(1);
-
-    if (host.empty() || host.size() > 255)
-        return false;
-    while (true)
-    {
-        size_t dot = host.find('.');
-        std::string_view label = host.substr(0, dot);
-        if (!isValidHostLabel(label) || !isAlphaNumericASCII(label.back()))
-            return false;
-        if (dot == std::string_view::npos)
-            return true;
-        host.remove_prefix(dot + 1);
-    }
-}
-
 void appendPathSegments(VectorWithMemoryTracking<String> & segments, std::string_view path)
 {
     while (!path.empty())
@@ -938,7 +912,7 @@ Outcome<AWS::HTTPResponse> Client::sendHTTPRequest(AWS::HTTPRequest & http_reque
     /// that names another region every time cannot keep the request going forever.
     static constexpr size_t max_region_switches = 2;
 
-    if (!isValidHost(http_request.host))
+    if (!AWS::isValidHost(http_request.host))
         return std::unexpected(Error(ErrorType::VALIDATION, "", "Invalid DNS Label found in URI host", /*retryable*/ false));
 
     /// The same for all the attempts of the request.
@@ -1083,7 +1057,7 @@ Outcome<AWS::HTTPResponse> Client::sendHTTPRequest(AWS::HTTPRequest & http_reque
             next_request.scheme = http_request.scheme;
             next_request.host = next_host;
             next_request.port = http_request.port;
-            if (!isValidHost(next_host)
+            if (!AWS::isValidHost(next_host)
                 || !client_configuration.remote_host_filter.checkURL(Poco::URI(next_request.getURL()), /*throw_on_error*/ false))
             {
                 LOG_INFO(log, "Not following a redirect to host {}: it is not allowed by remote_url_allow_hosts", next_host);
@@ -1146,45 +1120,6 @@ Outcome<ResultType> Client::makeRequest(const RequestType & request) const
 
     return parseResult<ResultType>(*response);
 }
-
-template <typename RequestType>
-AWS::HTTPRequest Client::buildHTTPRequest(const RequestType & request) const
-{
-    const auto & uri_override = request.getURIOverride();
-    auto target = resolveRequestTarget(
-        request.bucket,
-        request.getRegionOverride(),
-        uri_override ? &*uri_override : nullptr,
-        /*without_s3express_session*/ is_signed_without_s3express_session<RequestType>);
-    if (!target)
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS, "Cannot resolve the endpoint for bucket {}: {}", request.bucket, target.error().message);
-
-    AWS::HTTPRequest http_request;
-    request.toHTTPRequest(http_request);
-    prepareHTTPRequest(
-        http_request, request, *target, getKeyOfRequest(request), is_body_checksum_required<RequestType>, api_mode == ApiMode::GCS);
-    return http_request;
-}
-
-template AWS::HTTPRequest Client::buildHTTPRequest<HeadObjectRequest>(const HeadObjectRequest & request) const;
-template AWS::HTTPRequest Client::buildHTTPRequest<GetObjectRequest>(const GetObjectRequest & request) const;
-template AWS::HTTPRequest Client::buildHTTPRequest<ListObjectsV2Request>(const ListObjectsV2Request & request) const;
-template AWS::HTTPRequest Client::buildHTTPRequest<ListObjectsRequest>(const ListObjectsRequest & request) const;
-template AWS::HTTPRequest Client::buildHTTPRequest<GetObjectTaggingRequest>(const GetObjectTaggingRequest & request) const;
-template AWS::HTTPRequest Client::buildHTTPRequest<PutObjectTaggingRequest>(const PutObjectTaggingRequest & request) const;
-template AWS::HTTPRequest Client::buildHTTPRequest<PutObjectRequest>(const PutObjectRequest & request) const;
-template AWS::HTTPRequest Client::buildHTTPRequest<CreateMultipartUploadRequest>(const CreateMultipartUploadRequest & request) const;
-template AWS::HTTPRequest Client::buildHTTPRequest<UploadPartRequest>(const UploadPartRequest & request) const;
-template AWS::HTTPRequest Client::buildHTTPRequest<UploadPartCopyRequest>(const UploadPartCopyRequest & request) const;
-template AWS::HTTPRequest Client::buildHTTPRequest<CompleteMultipartUploadRequest>(const CompleteMultipartUploadRequest & request) const;
-template AWS::HTTPRequest Client::buildHTTPRequest<AbortMultipartUploadRequest>(const AbortMultipartUploadRequest & request) const;
-template AWS::HTTPRequest Client::buildHTTPRequest<CopyObjectRequest>(const CopyObjectRequest & request) const;
-template AWS::HTTPRequest Client::buildHTTPRequest<DeleteObjectRequest>(const DeleteObjectRequest & request) const;
-template AWS::HTTPRequest Client::buildHTTPRequest<DeleteObjectsRequest>(const DeleteObjectsRequest & request) const;
-template AWS::HTTPRequest Client::buildHTTPRequest<HeadBucketRequest>(const HeadBucketRequest & request) const;
-template AWS::HTTPRequest Client::buildHTTPRequest<ComposeObjectRequest>(const ComposeObjectRequest & request) const;
-template AWS::HTTPRequest Client::buildHTTPRequest<CreateSessionRequest>(const CreateSessionRequest & request) const;
 
 /// One request to the service each. The public functions below add the choice of the endpoint and of the region,
 /// the retries of the network errors, and the checks of the idempotency id on top of these.
