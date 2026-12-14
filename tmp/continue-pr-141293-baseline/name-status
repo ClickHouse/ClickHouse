@@ -1,0 +1,13 @@
+M	docs/reference/settings/server-settings/_server_settings_outside_source.mdx
+M	programs/server/config.xml
+M	src/Access/AccessControl.cpp
+M	src/Access/AccessControl.h
+M	src/Access/Common/AccessType.h
+M	src/Interpreters/InterpreterCreateQuery.cpp
+M	src/Interpreters/InterpreterCreateQuery.h
+M	src/Parsers/Access/ParserGrantQuery.cpp
+M	src/Parsers/ParserCreateQuery.cpp
+M	src/Storages/TimeSeries/normalizeTimeSeriesDefinition.cpp
+M	tests/integration/test_grant_and_revoke/configs/config_with_table_engine_grant.xml
+M	tests/integration/test_grant_and_revoke/test_with_table_engine_grant.py
+M	tests/queries/0_stateless/01271_show_privileges.reference

@@ -1,0 +1,14 @@
+ .../_server_settings_outside_source.mdx            |  2 +
+ programs/server/config.xml                         |  9 +++++
+ src/Access/AccessControl.cpp                       |  1 +
+ src/Access/AccessControl.h                         |  6 +++
+ src/Access/Common/AccessType.h                     |  1 +
+ src/Interpreters/InterpreterCreateQuery.cpp        | 42 ++++++++++++++++++---
+ src/Interpreters/InterpreterCreateQuery.h          |  2 +
+ src/Parsers/Access/ParserGrantQuery.cpp            | 22 +++++++++++
+ src/Parsers/ParserCreateQuery.cpp                  |  2 +-
+ .../TimeSeries/normalizeTimeSeriesDefinition.cpp   |  4 +-
+ .../configs/config_with_table_engine_grant.xml     |  1 +
+ .../test_with_table_engine_grant.py                | 44 +++++++++++++++++++++-
+ .../0_stateless/01271_show_privileges.reference    |  1 +
+ 13 files changed, 127 insertions(+), 10 deletions(-)
