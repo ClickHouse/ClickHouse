@@ -2610,6 +2610,25 @@ TEST(KeeperOverDispatcherSubmit, ExpiredSessionAnswersPendingAndLaterRequests)
     EXPECT_TRUE(state.pending.empty());
 }
 
+TEST(KeeperOverDispatcherWatches, ThrowingWatchDoesNotSkipOtherWatchesOfTheEvent)
+{
+    using namespace Coordination;
+
+    auto state = std::make_shared<KeeperOverDispatcher::CallbackState>();
+    auto thrower = std::make_shared<WatchCallback>(
+        [](const WatchResponse &) { throw DB::Exception(DB::ErrorCodes::TIMEOUT_EXCEEDED, "watch failed"); });
+    auto event = std::make_shared<Poco::Event>();
+    state->addWatch("/node1", thrower, /*is_list=*/false);
+    state->addWatch("/node1", event, /*is_list=*/false);
+
+    WatchResponse changed;
+    changed.type = CHANGED;
+    changed.path = "/node1";
+
+    EXPECT_NO_THROW(state->triggerWatches(changed));
+    EXPECT_TRUE(event->tryWait(0));
+}
+
 TEST(KeeperOverDispatcherWatches, EventTypeSelectsWatchKind)
 {
     using namespace Coordination;

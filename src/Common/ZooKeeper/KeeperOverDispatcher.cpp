@@ -163,7 +163,16 @@ void KeeperOverDispatcher::CallbackState::triggerWatches(const WatchResponse & r
         }
     }
     for (const auto & watch : fired)
-        watch.invoke(response);
+    {
+        try
+        {
+            watch.invoke(response);
+        }
+        catch (...)
+        {
+            tryLogCurrentException("KeeperOverDispatcher", "Exception in a watch callback");
+        }
+    }
 }
 
 void KeeperOverDispatcher::CallbackState::expireWatches()
@@ -614,6 +623,13 @@ void KeeperOverDispatcher::multi(
     std::span<const RequestPtr> requests,
     MultiCallback callback)
 {
+    for (const auto & subrequest : requests)
+    {
+        const auto * zk_subrequest = dynamic_cast<const ZooKeeperRequest *>(subrequest.get());
+        if (zk_subrequest && zk_subrequest->watch_callback)
+            throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "Watches in multi requests are not implemented");
+    }
+
     const auto request = std::shared_ptr<ZooKeeperMultiRequest>(new ZooKeeperMultiRequest(requests, {}));  // NOLINT(modernize-make-shared)
 
     pushRequest(request, promotingMultiCallback(std::move(callback)));
