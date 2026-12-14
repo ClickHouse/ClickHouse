@@ -5224,7 +5224,7 @@ void executeQuery(
     }
     catch (...)
     {
-        /// The headers are for a successful result only.
+        /// No custom headers on an error before execution: clear them before they are sent below.
         result_details.additional_headers.clear();
 
         if (handle_exception_in_output_format)
