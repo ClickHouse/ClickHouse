@@ -17,6 +17,7 @@
 #include <Parsers/IAST_fwd.h>
 
 #include <Parsers/Mongo/MongoConstants.h>
+#include <Parsers/Mongo/ParserMongoAggregateExpression.h>
 #include <Parsers/Mongo/ParserMongoFilter.h>
 #include <Parsers/Mongo/ParserMongoQuery.h>
 #include <Parsers/Mongo/Utils.h>
@@ -345,8 +346,10 @@ void parseUpdateOperator(std::string_view name, const rapidjson::Value & argumen
                 /// element, so the comparison is the null-safe one: `notEquals` would be `NULL`
                 /// - false for `arrayFilter` - for every element as soon as either side is `NULL`.
                 /// A boolean never matches a number, nor the other way around, see `withTypeBracket`.
+                /// The elements of an `Array(Dynamic)` field are compared with the value as numbers
+                /// by value, see `makeMongoValuesNotDistinct`.
                 predicate = makeASTFunction(
-                    "not", withTypeBracket(column, constantCategory(it->value), makeASTFunction("isNotDistinctFrom", element, constant)));
+                    "not", withTypeBracket(column, constantCategory(it->value), makeMongoValuesNotDistinct(element, constant)));
             }
             else
             {
@@ -367,7 +370,7 @@ void parseUpdateOperator(std::string_view name, const rapidjson::Value & argumen
                 }
                 auto matches = makeASTFunction("or");
                 for (auto & [category, array] : arrays)
-                    matches->arguments->children.push_back(withTypeBracket(column, category, makeASTFunction("has", std::move(array), element->clone())));
+                    matches->arguments->children.push_back(withTypeBracket(column, category, makeMongoArrayHas(array, element)));
                 if (matches->arguments->children.empty())
                     predicate = make_intrusive<ASTLiteral>(Field(true));
                 else if (matches->arguments->children.size() == 1)

@@ -1,0 +1,13 @@
+1
+2
+1
+2
+3
+decimal	1
+decimal	2
+mixed	1	[true,2]	['Bool','Int64']
+mixed	2	[NULL,true,2,'s']	['None','Bool','Int64','String']
+pull	1	[true]
+6
+boolean	2
+mutations	0

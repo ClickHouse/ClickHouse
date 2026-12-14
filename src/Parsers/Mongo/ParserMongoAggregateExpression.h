@@ -56,6 +56,17 @@ ASTPtr makeMongoDynamicFieldElements(const std::string & field);
   */
 ASTPtr makeMongoDynamicFieldMembership(const std::string & field, const ASTs & candidates, bool numbers, ASTPtr static_condition);
 
+/** Whether `lhs` and `rhs` are the same value, a `NULL` being the same as a `NULL`. When either is a
+  * `Dynamic`, numbers are compared by value whatever their types, as Mongo does, see
+  * `makeCanonicalDynamicNumber`: the `Int64` `7` an element of an `Array(Dynamic)` holds is the
+  * `UInt8` `7` of a literal.
+  */
+ASTPtr makeMongoValuesNotDistinct(const ASTPtr & lhs, const ASTPtr & rhs);
+
+/// Whether `array` holds `element`, comparing numbers by value when either holds a `Dynamic`, the
+/// same way as `makeMongoValuesNotDistinct`.
+ASTPtr makeMongoArrayHas(const ASTPtr & array, const ASTPtr & element);
+
 /** The order of the documents a `$group` stage consumes, when a preceding `$sort` established one.
   *
   * Mongo defines the value of the accumulators `$first`, `$last`, `$push`, `$firstN` and `$lastN`

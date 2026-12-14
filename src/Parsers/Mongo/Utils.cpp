@@ -760,9 +760,17 @@ ASTPtr withoutFractionalElements(const ASTPtr & ast)
   * not find equal to the existing one, and `$addToSet` would add it again. For a column of any
   * other type the conversion is to the type of the literal itself and changes nothing. An integer
   * beyond the range of `Int64` is kept as it is.
+  *
+  * The elements of an array of values of different kinds are converted to `Dynamic` as well, so
+  * that the array does not convert them to their common type: `[true, 2]` would otherwise become
+  * `[1, 2]`, which an `Array(Dynamic)` column holds as two integers.
   */
 ASTPtr withIntegersAsInt64ForDynamic(const ASTPtr & ast, const ASTPtr & type)
 {
+    const auto make_has_dynamic_elements = [&]
+    {
+        return makeASTFunction("match", type->clone(), make_intrusive<ASTLiteral>(Field(String(R"(^(Array\()*Dynamic)"))));
+    };
     if (const auto * literal = ast->as<ASTLiteral>())
     {
         const auto & value = literal->value;
@@ -770,23 +778,60 @@ ASTPtr withIntegersAsInt64ForDynamic(const ASTPtr & ast, const ASTPtr & type)
             || (value.getType() == Field::Types::UInt64 && value.safeGet<UInt64>() <= static_cast<UInt64>(std::numeric_limits<Int64>::max()));
         if (!fits_int64)
             return ast->clone();
-        auto has_dynamic_elements = makeASTFunction(
-            "match", type->clone(), make_intrusive<ASTLiteral>(Field(String(R"(^(Array\()*Dynamic)"))));
         return makeASTFunction(
             "CAST",
             ast->clone(),
             makeASTFunction(
                 "if",
-                std::move(has_dynamic_elements),
+                make_has_dynamic_elements(),
                 make_intrusive<ASTLiteral>(Field(String("Int64"))),
                 makeASTFunction("toTypeName", ast->clone())));
     }
     const auto * function = ast->as<ASTFunction>();
     if (!function || !function->arguments || function->name != "array")
         return ast->clone();
+    /// The kinds of the elements that are not arrays: the type of a literal, an integer being one kind
+    /// whatever its sign, and the name of the function of any other element.
+    std::optional<std::string_view> first_kind;
+    bool mixed = false;
+    for (const auto & argument : function->arguments->children)
+    {
+        std::string_view kind;
+        if (const auto * literal = argument->as<ASTLiteral>())
+        {
+            const auto field_type = literal->value.getType();
+            kind = fieldTypeToString(field_type == Field::Types::UInt64 ? Field::Types::Int64 : field_type);
+        }
+        else if (const auto * element_function = argument->as<ASTFunction>())
+        {
+            if (element_function->name == "array")
+                continue;
+            kind = element_function->name;
+        }
+        else
+            kind = "?";
+        if (!first_kind)
+            first_kind = kind;
+        else if (*first_kind != kind)
+            mixed = true;
+    }
+
     auto result = makeASTFunction("array");
     for (const auto & argument : function->arguments->children)
-        result->arguments->children.push_back(withIntegersAsInt64ForDynamic(argument, type));
+    {
+        auto element = withIntegersAsInt64ForDynamic(argument, type);
+        const auto * element_function = argument->as<ASTFunction>();
+        if (mixed && !(element_function && element_function->name == "array"))
+            element = makeASTFunction(
+                "CAST",
+                element,
+                makeASTFunction(
+                    "if",
+                    make_has_dynamic_elements(),
+                    make_intrusive<ASTLiteral>(Field(String("Dynamic"))),
+                    makeASTFunction("toTypeName", element->clone())));
+        result->arguments->children.push_back(std::move(element));
+    }
     return result;
 }
 

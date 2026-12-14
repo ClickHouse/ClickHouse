@@ -1336,6 +1336,40 @@ ASTPtr withRowGuard(ASTPtr value, ASTPtr condition, const std::string & message)
     return makeASTFunction("tupleElement", makeASTFunction("tuple", std::move(value), std::move(guard)), makeLiteral(Field(UInt64(1))));
 }
 
+/** `operand` of the arithmetic operator `name`, which throws when it is a boolean. Mongo accepts only
+  * numbers - and dates for `$add` and `$subtract` - in arithmetic, while ClickHouse takes a `Bool`
+  * for the `UInt8` `0` or `1`. A boolean literal is rejected right away. A field is rejected when
+  * the query is analyzed when its type is `Bool`, and in each row where it is a `Dynamic` holding
+  * a `Bool`. A field is cheap to refer to several times; any other operand is kept as it is, so as
+  * not to copy it.
+  */
+ASTPtr withNumericOperand(ASTPtr operand, std::string_view name)
+{
+    const auto message = fmt::format("'{}' only supports numeric types, not a boolean", name);
+    if (const auto * literal = operand->as<ASTLiteral>())
+    {
+        if (literal->value.getType() == Field::Types::Bool)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", message);
+        return operand;
+    }
+    if (!operand->as<ASTIdentifier>())
+        return operand;
+    auto is_boolean = makeASTFunction(
+        "match", makeASTFunction("toTypeName", operand->clone()), makeLiteral(Field(String(R"(^(Nullable\(|LowCardinality\()*Bool\)*$)"))));
+    auto holds_boolean = makeASTFunction(
+        "and", makeIsDynamic(operand), makeASTFunction("equals", makeRuntimeTypeName(operand), makeLiteral(Field(String("Bool")))));
+    return withRowGuard(withFoldedCheck(operand, std::move(is_boolean), message), std::move(holds_boolean), message);
+}
+
+/// The arguments of the arithmetic operator `name`, see `withNumericOperand`.
+ASTs parseNumericArguments(const rapidjson::Value & value, std::string_view name)
+{
+    auto arguments = parseArguments(value);
+    for (auto & argument : arguments)
+        argument = withNumericOperand(std::move(argument), name);
+    return arguments;
+}
+
 /// `base` raised to the power `exponent`, multiplied out exactly, see `makePower`.
 ASTPtr makeExactIntegerPower(const ASTPtr & base, UInt64 exponent)
 {
@@ -1486,11 +1520,17 @@ ASTPtr makePower(const ASTPtr & base_argument, const ASTPtr & exponent_argument)
 ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
 {
     if (auto it = direct_functions.find(name); it != direct_functions.end())
+    {
+        static const UnorderedSetWithMemoryTracking<std::string_view> numeric_functions
+            = {"$abs", "$ceil", "$floor", "$round", "$trunc", "$exp", "$mod"};
+        if (numeric_functions.contains(name))
+            return makeFunction(it->second, parseNumericArguments(argument, name));
         return makeFunction(it->second, parseArguments(argument));
+    }
 
     if (name == "$pow")
     {
-        auto arguments = parseArguments(argument);
+        auto arguments = parseNumericArguments(argument, name);
         requireArgumentCount(name, arguments, 2);
         return makePower(arguments[0], arguments[1]);
     }
@@ -1509,7 +1549,7 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
     /// `withValue`).
     if (name == "$divide")
     {
-        auto arguments = parseArguments(argument);
+        auto arguments = parseNumericArguments(argument, name);
         requireArgumentCount(name, arguments, 2);
         return withValues(arguments, [&](const ASTs & values)
         {
@@ -1553,7 +1593,7 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
 
     if (name == "$sqrt")
     {
-        auto arguments = parseArguments(argument);
+        auto arguments = parseNumericArguments(argument, name);
         requireArgumentCount(name, arguments, 1);
         return withValue(arguments[0], [](const ASTPtr & value)
         {
@@ -1568,7 +1608,7 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
     /// return an infinity or `NaN`. `NaN` fails no comparison and stays `NaN`, a `NULL` stays `NULL`.
     if (name == "$ln" || name == "$log10")
     {
-        auto arguments = parseArguments(argument);
+        auto arguments = parseNumericArguments(argument, name);
         requireArgumentCount(name, arguments, 1);
         return withValue(arguments[0], [&](const ASTPtr & value)
         {
@@ -1640,7 +1680,7 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
 
     if (auto it = folded_functions.find(name); it != folded_functions.end())
     {
-        auto arguments = parseArguments(argument);
+        auto arguments = parseNumericArguments(argument, name);
         if (arguments.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "'{}' takes at least one argument", name);
         if (arguments.size() > max_folded_operands)
@@ -1714,7 +1754,7 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
 
     if (name == "$subtract")
     {
-        auto arguments = parseArguments(argument);
+        auto arguments = parseNumericArguments(argument, name);
         requireArgumentCount(name, arguments, 2);
         return withValue(arguments[0], [&](const ASTPtr & minuend)
         {
@@ -2004,7 +2044,7 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
 
     if (name == "$log")
     {
-        auto arguments = parseArguments(argument);
+        auto arguments = parseNumericArguments(argument, name);
         requireArgumentCount(name, arguments, 2);
         /// Mongo rejects a number that is not positive, and a base that is not positive or is `1`,
         /// see `$ln`.
@@ -2478,15 +2518,29 @@ ASTPtr makeMongoDynamicFieldMembership(const std::string & field, const ASTs & c
           * same way `makeCanonicalDynamicNumber` takes a decimal for the `Float64` of the same shortest
           * text. An element that is not a number - a string `7` - has no text to compare. The text of a
           * literal is written here, which keeps the query short for a long list of candidates. The
-          * negative zero of a float is the number zero, so its text `-0` is taken for `0`.
+          * negative zero of a float is the number zero, so its text `-0` is taken for `0`. A decimal
+          * that a `Float64` holds exactly is written as that `Float64`: the decimal
+          * `0.00000095367431640625` is the double `9.5367431640625e-7`. It is so when the text of the
+          * `Float64` read back as a decimal of scale 38 is the text of the decimal, which also keeps
+          * a decimal of a larger scale as it is. The text of an integer or a float is already the
+          * text of its `Float64` when that holds it exactly, and is left as it is otherwise.
           */
         const auto number_text = [](ASTPtr text)
         {
             return withValue(std::move(text), [](const ASTPtr & bound)
             {
-                return makeASTFunction(
-                    "if", makeASTFunction("equals", bound->clone(), makeLiteral(Field(String("-0")))), makeLiteral(Field(String("0"))),
-                    bound->clone());
+                return withValue(makeASTFunction("toString", makeASTFunction("toFloat64OrNull", bound->clone())), [&](const ASTPtr & as_float)
+                {
+                    auto float_as_decimal = makeASTFunction(
+                        "toString", makeASTFunction("toDecimal256OrNull", as_float->clone(), makeLiteral(Field(UInt64(38)))));
+                    return makeASTFunction(
+                        "multiIf",
+                        makeASTFunction("equals", bound->clone(), makeLiteral(Field(String("-0")))),
+                        makeLiteral(Field(String("0"))),
+                        makeASTFunction("equals", std::move(float_as_decimal), bound->clone()),
+                        as_float->clone(),
+                        bound->clone());
+                });
             });
         };
         auto candidate_texts = makeASTFunction("array");
@@ -2520,6 +2574,26 @@ ASTPtr makeMongoDynamicFieldMembership(const std::string & field, const ASTs & c
     auto has_dynamic_elements = makeASTFunction(
         "match", makeASTFunction("toTypeName", identifier->clone()), makeLiteral(Field(String(R"(^(Array\()*Dynamic)"))));
     return makeASTFunction("if", std::move(has_dynamic_elements), std::move(membership), std::move(static_condition));
+}
+
+ASTPtr makeMongoValuesNotDistinct(const ASTPtr & lhs, const ASTPtr & rhs)
+{
+    return withValue(lhs, [&](const ASTPtr & left)
+    {
+        return withValue(rhs, [&](const ASTPtr & right)
+        {
+            return makeASTFunction(
+                "if",
+                makeASTFunction("or", makeIsDynamic(left), makeIsDynamic(right)),
+                makeASTFunction("isNotDistinctFrom", makeCanonicalDynamicNumber(left), makeCanonicalDynamicNumber(right)),
+                makeASTFunction("isNotDistinctFrom", left->clone(), right->clone()));
+        });
+    });
+}
+
+ASTPtr makeMongoArrayHas(const ASTPtr & array, const ASTPtr & element)
+{
+    return makeMongoHas(array, element);
 }
 
 namespace
