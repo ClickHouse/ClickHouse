@@ -125,6 +125,7 @@ namespace Setting
     extern const SettingsString cluster_for_parallel_replicas;
     extern const SettingsBool parallel_replicas_support_projection;
     extern const SettingsUInt64 distributed_group_by_top_k;
+    extern const SettingsString cluster_table_function_pushed_down_filter;
 }
 
 namespace DistributedSetting
@@ -182,6 +183,15 @@ void stripInitiatorOnlySettings(Settings & settings)
     {
         settings[Setting::distributed_group_by_top_k] = 0;
         settings[Setting::distributed_group_by_top_k].changed = false;
+    }
+
+    /// Only the initiator of a cluster table function sets it, for its own replicas, after this strip
+    /// (`ReadFromCluster::updateSettings`).
+    if (settings[Setting::cluster_table_function_pushed_down_filter].changed
+        || !settings[Setting::cluster_table_function_pushed_down_filter].value.empty())
+    {
+        settings[Setting::cluster_table_function_pushed_down_filter] = "";
+        settings[Setting::cluster_table_function_pushed_down_filter].changed = false;
     }
 
     /// All of the settings below are interpreted only at the initiator: they either shape the
@@ -340,6 +350,7 @@ constexpr std::string_view initiator_only_setting_names[] = {
     "parallel_replicas_for_object_storage_tables",
     "database",
     "distributed_group_by_top_k",
+    "cluster_table_function_pushed_down_filter",
 };
 
 bool isInitiatorOnlySettingName(std::string_view name)
