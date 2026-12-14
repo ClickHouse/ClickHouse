@@ -12740,7 +12740,7 @@ std::optional<std::set<String>> MergeTreeData::getPartitionIdsPrunedByPredicate(
         collectSourceColumns(expression, planner_context, /*keep_alias_columns=*/ false);
         collectSets(expression, *planner_context);
 
-        ColumnNodePtrWithHashSet empty_correlated_columns_set;
+        ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
         /// Use plain column names for the DAG inputs (instead of planner column identifiers
         /// like `__table1.x`), so that `PartitionPruner` can match them against the partition
         /// key expression columns.
@@ -15688,11 +15688,6 @@ try
     if (!part_log)
         return;
 
-    const bool log_data_skipping_indices_stats = result_part
-        && (type == PartLogElement::NEW_PART || type == PartLogElement::MERGE_PARTS || type == PartLogElement::MUTATE_PART);
-    const auto data_skipping_indices_stats
-        = log_data_skipping_indices_stats ? result_part->extractSkipIndexWriteStats() : DataSkippingIndexWriteStatsByName{};
-
     part_log->add([&](PartLogElement & element)
     {
         element.event_type = type;
@@ -15762,9 +15757,6 @@ try
         element.mutation_ids = mutation_ids;
 
         element.projections_duration_ms = projections_duration_ms;
-
-        if (log_data_skipping_indices_stats)
-            element.fillDataSkippingIndicesStats(*result_part, data_skipping_indices_stats);
     });
 }
 catch (...)

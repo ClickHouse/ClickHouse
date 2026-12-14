@@ -374,6 +374,9 @@ ReplicatedMergeMutateTaskBase::PrepareResult MergeFromLogEntryTask::prepare()
     auto table_id = storage.getStorageID();
 
     /// Add merge to list
+    /// The merge has been listed in `system.merges` since the task was created; from now on the new element lists it.
+    waiting_merge_list_entry.reset();
+
     merge_mutate_entry = storage.getContext()->getMergeList().insert(
         storage.getStorageID(),
         future_merged_part,
