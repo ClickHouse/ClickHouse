@@ -81,12 +81,6 @@ namespace ErrorCodes
 
 static constexpr std::string_view metadata_key_prefix = "metadata.";
 
-static bool isBlobMetadataKey(const String & key)
-{
-    return key.starts_with(metadata_key_prefix) && key.size() > metadata_key_prefix.size()
-        && key.find('.', metadata_key_prefix.size()) == String::npos;
-}
-
 /// Azure requires metadata names to be valid C# identifiers.
 static void validateBlobMetadataName(const String & name)
 {
@@ -284,7 +278,7 @@ void AzureStorageParsedArguments::fillBlobsFromURLCommon(String & connection_url
 
 void AzureStorageParsedArguments::fromNamedCollection(const NamedCollection & collection, ContextPtr context)
 {
-    validateNamedCollection(collection, required_configuration_keys, optional_configuration_keys, isBlobMetadataKey);
+    validateNamedCollection(collection, required_configuration_keys, optional_configuration_keys, isAzureBlobMetadataKey);
 
     String connection_url;
     String container_name;
@@ -343,7 +337,7 @@ void AzureStorageParsedArguments::fromNamedCollection(const NamedCollection & co
 
     for (const auto & key : collection.getKeys())
     {
-        if (!key.starts_with(metadata_key_prefix))
+        if (!isAzureBlobMetadataKey(key))
             continue;
         String name = key.substr(metadata_key_prefix.size());
         validateBlobMetadataName(name);
@@ -351,8 +345,7 @@ void AzureStorageParsedArguments::fromNamedCollection(const NamedCollection & co
         validateBlobMetadataValue(name, value);
 
         /// Azure metadata names are case-insensitive, and the SDK sends them in lowercase.
-        for (char & c : name)
-            c = toLowerASCII(c);
+        toLowerASCII(name);
         if (!connection_params.blob_metadata.emplace(name, std::move(value)).second)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
