@@ -2960,9 +2960,15 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         }
     }
 
+    /// A host that merely dispatches an `ON CLUSTER` statement does not own the table: its own database
+    /// engine need not match the engines of the hosts that do, so it must neither drop the identities
+    /// (the workers may keep them) nor rely on the local database to decide whether to mint them.
+    const bool is_on_cluster_dispatch = !create.cluster.empty() && !getContext()->isDDLOrOnClusterInternal();
+
     /// A database that cannot keep identities never stores one, including the columns an engine copies
     /// from another table (`ENGINE = Merge`) or infers while it is constructed.
-    const bool reset_column_uuids = !create.isTemporary() && target_database && !database_supports_uuids;
+    const bool reset_column_uuids
+        = !create.isTemporary() && target_database && !database_supports_uuids && !is_on_cluster_dispatch;
 
     /// UUIDs may have been generated on the initiator of an `ON CLUSTER` query), so they are dropped
     /// before the metadata is written.
@@ -2974,7 +2980,8 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// a DDL replay) keeps the UUIDs it already carries, and a definition that carries none keeps none,
     /// which is what makes tables created before this feature stay untouched.
     const bool generate_column_uuids
-        = !create.isTemporary() && is_fresh_create && enable_column_uuids && database_supports_uuids;
+        = !create.isTemporary() && is_fresh_create && enable_column_uuids
+        && (database_supports_uuids || is_on_cluster_dispatch);
 
     /// Set and retrieve list of columns, indices and constraints. Set table engine if needed. Rewrite query in canonical way.
     TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode, generate_column_uuids, reset_column_uuids);

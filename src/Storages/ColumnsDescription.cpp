@@ -642,6 +642,10 @@ void ColumnsDescription::flattenNested()
         }
 
         ColumnDescription column = *it;
+        /// The elements are distinct physical columns and must not share the identity of the `Nested`
+        /// declaration, but the identity the user gave it still identifies them: derive one per element
+        /// with the same mapping `ALTER ... ADD COLUMN` uses, so both paths agree on the same input.
+        const UUID parent_uuid = getUUID(column.name);
         removeSubcolumns(column.name);
         if (column_uuids)
             column_uuids->erase(column.name);
@@ -665,6 +669,9 @@ void ColumnsDescription::flattenNested()
             /// storage validation in `MergeTreeStatisticsFactory::validate`.
             if (!nested_column.statistics.empty())
                 nested_column.statistics.data_type = nested_column.type;
+
+            if (parent_uuid != UUIDHelpers::Nil)
+                setUUID(nested_column.name, UUIDHelpers::makeUUIDv4FromHash(DB::toString(parent_uuid) + "." + nested_column.name));
 
             addSubcolumns(nested_column.name, nested_column.type);
             columns.get<0>().insert(it, std::move(nested_column));
