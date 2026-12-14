@@ -503,12 +503,11 @@ size_t heapBytes(const String & str)
 /// Stores a response the current query received in `cache`. The response becomes the server's: it no longer counts
 /// against the query and its user, and is released as the server's, not by the query that evicts it.
 std::shared_ptr<AICallResult> setInResultCache(
-    AICallResultCache & cache, const UInt128 & key, String text, VectorWithMemoryTracking<Float32> embedding, Float32 score = 0)
+    AICallResultCache & cache, const UInt128 & key, String text, VectorWithMemoryTracking<Float32> embedding)
 {
     auto result = makeServerOwned<AICallResult>();
     result->text = std::move(text);
     result->embedding = std::move(embedding);
-    result->score = score;
 
     /// Outside the blocker, which would flush the memory the thread has not flushed yet to the global tracker only.
     handOverCurrentQueryMemoryToServer(heapBytes(result->text) + result->embedding.capacity() * sizeof(Float32));
@@ -735,20 +734,17 @@ void FunctionBaseAI::embedTexts(
     }
 }
 
-namespace
-{
-
-void rerankBatchesWithoutCache(
+void FunctionBaseAI::rerankBatches(
     const std::shared_ptr<IAIProvider> & provider,
     const String & model,
     const String & function_name,
     const String & query_id,
     const String & initial_query_id,
-    const VectorWithMemoryTracking<FunctionBaseAI::RerankBatch> & batches,
+    const VectorWithMemoryTracking<RerankBatch> & batches,
     size_t max_concurrent_requests,
     const AIRequestPolicy & policy,
     const AIQuotaTrackerPtr & quota,
-    FunctionBaseAI::RerankResult & result)
+    RerankResult & result)
 {
     result.scores.resize(batches.size());
 
@@ -821,134 +817,6 @@ void rerankBatchesWithoutCache(
             }
             result.documents_scored += rerank_batch.documents.size();
         }
-    }
-}
-
-}
-
-void FunctionBaseAI::rerankBatches(
-    const std::shared_ptr<IAIProvider> & provider,
-    const String & model,
-    const String & function_name,
-    const String & query_id,
-    const String & initial_query_id,
-    const VectorWithMemoryTracking<RerankBatch> & batches,
-    size_t max_concurrent_requests,
-    const AIRequestPolicy & policy,
-    const AIQuotaTrackerPtr & quota,
-    RerankResult & result,
-    const AICallResultCachePtr & result_cache,
-    const AINamedCollectionConfig & collection,
-    const std::optional<UUID> & user_id)
-{
-    if (!result_cache)
-    {
-        rerankBatchesWithoutCache(
-            provider, model, function_name, query_id, initial_query_id, batches, max_concurrent_requests, policy, quota, result);
-        return;
-    }
-
-    UInt64 cache_hits = 0;
-    UInt64 cache_misses = 0;
-    SCOPE_EXIT({
-        ProfileEvents::increment(ProfileEvents::AICallResultCacheHits, cache_hits);
-        ProfileEvents::increment(ProfileEvents::AICallResultCacheMisses, cache_misses);
-    });
-
-    /// A document is cached with its query: the reranker scores each (query, document) pair independently of the
-    /// other documents of the request, as `aiRelevance` already relies on to compare scores across requests.
-    const SipHash request_prefix = hashRequestPrefix("rerank", collection, model, user_id);
-
-    result.scores.resize(batches.size());
-
-    /// Each batch keeps its cached scores, and sends only the documents that are not in the cache, in one request:
-    /// `miss_batches[m]` holds the misses of `batches[batch_of_miss[m]]`, the j-th at position `miss_positions[m][j]`.
-    VectorWithMemoryTracking<VectorWithMemoryTracking<Float32>> batch_scores(batches.size());
-    VectorWithMemoryTracking<RerankBatch> miss_batches;
-    VectorWithMemoryTracking<size_t> batch_of_miss;
-    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> miss_positions;
-    VectorWithMemoryTracking<VectorWithMemoryTracking<UInt128>> miss_keys;
-
-    for (size_t b = 0; b < batches.size(); ++b)
-    {
-        const auto & batch = batches[b];
-        SipHash query_prefix = request_prefix;
-        hashString(query_prefix, batch.query);
-
-        auto & scores = batch_scores[b];
-        scores.resize(batch.documents.size());
-        RerankBatch miss_batch{.query = batch.query, .documents = {}};
-        VectorWithMemoryTracking<size_t> positions;
-        VectorWithMemoryTracking<UInt128> keys;
-
-        for (size_t d = 0; d < batch.documents.size(); ++d)
-        {
-            const UInt128 key = resultCacheKey(query_prefix, batch.documents[d]);
-            if (auto cached = result_cache->getIfFresh(key))
-            {
-                scores[d] = cached->score;
-                ++cache_hits;
-                continue;
-            }
-            ++cache_misses;
-            miss_batch.documents.push_back(batch.documents[d]);
-            positions.push_back(d);
-            keys.push_back(key);
-        }
-
-        if (miss_batch.documents.empty())
-        {
-            result.scores[b] = std::move(scores);
-            result.documents_scored += batch.documents.size();
-            continue;
-        }
-
-        miss_batches.push_back(std::move(miss_batch));
-        batch_of_miss.push_back(b);
-        miss_positions.push_back(std::move(positions));
-        miss_keys.push_back(std::move(keys));
-    }
-
-    if (miss_batches.empty())
-        return;
-
-    RerankResult miss_result;
-    /// On a throw, keep the counts of the requests that completed visible to the caller, as without the cache.
-    bool counted = false;
-    SCOPE_EXIT({
-        if (!counted)
-        {
-            result.documents_scored += miss_result.documents_scored;
-            result.documents_skipped += miss_result.documents_skipped;
-        }
-    });
-
-    rerankBatchesWithoutCache(
-        provider, model, function_name, query_id, initial_query_id, miss_batches, max_concurrent_requests, policy, quota,
-        miss_result);
-
-    counted = true;
-    for (size_t m = 0; m < miss_batches.size(); ++m)
-    {
-        const size_t b = batch_of_miss[m];
-        const auto & miss_scores = miss_result.scores[m];
-
-        /// The request of the misses failed or was not sent: the whole batch stays NULL, as without the cache, so
-        /// that an entry of `result.scores` is either empty or complete.
-        if (miss_scores.empty())
-        {
-            result.documents_skipped += batches[b].documents.size();
-            continue;
-        }
-
-        auto & scores = batch_scores[b];
-        for (size_t j = 0; j < miss_scores.size(); ++j)
-        {
-            scores[miss_positions[m][j]] = miss_scores[j];
-            setInResultCache(*result_cache, miss_keys[m][j], {}, {}, miss_scores[j]);
-        }
-        result.scores[b] = std::move(scores);
-        result.documents_scored += batches[b].documents.size();
     }
 }
 

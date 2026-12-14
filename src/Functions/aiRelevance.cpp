@@ -87,12 +87,11 @@ public:
     [[nodiscard]] bool isStateful() const override { return true; }
 
     /// Rerankers are not guaranteed to return the same score for the same input across calls (model
-    /// updates behind the same name, provider-side nondeterminism). Scores are reused only through the AI
-    /// call result cache, which `use_ai_call_result_cache` and `ai_call_result_cache_ttl` control, not by the
-    /// query cache or constant folding. Not being deterministic in scope of query also makes the default
-    /// implementations execute on materialized rows rather than on a representation that stores equal rows
-    /// once (`ColumnReplicated`, a `LowCardinality` dictionary), so every row is counted, and no document
-    /// absent from the block is sent.
+    /// updates behind the same name, provider-side nondeterminism), so results must not be reused across
+    /// queries. Not being deterministic in scope of query also makes the default implementations execute
+    /// on materialized rows rather than on a representation that stores equal rows once (`ColumnReplicated`,
+    /// a `LowCardinality` dictionary), so every row is sent and counted, and no document absent from the
+    /// block is sent.
     [[nodiscard]] bool isDeterministic() const override { return false; }
     [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return false; }
 
@@ -226,8 +225,7 @@ public:
 
         FunctionBaseAI::rerankBatches(
             provider, model, getName(), getContext()->getCurrentQueryId(), getContext()->getClientInfo().initial_query_id,
-            batches, max_concurrent_requests, policy, quota_tracker, rerank_result,
-            FunctionBaseAI::getResultCache(getContext()), params.collection, getContext()->getUserID());
+            batches, max_concurrent_requests, policy, quota_tracker, rerank_result);
 
         auto score_col = ColumnFloat32::create(input_rows_count, 0.0f);
         auto null_map_col = ColumnUInt8::create(input_rows_count, static_cast<UInt8>(1));
@@ -294,10 +292,10 @@ a request. Scores from different requests are compared directly (for example by 
 on the reranker scoring each (query, document) pair independently of the other documents in the request,
 as cross-encoder rerankers do.
 
-Every row that reaches the function is sent to the provider, unless the
-[AI call result cache](#ai-call-result-cache) has its score for the query, so narrow down the candidates first
+Every row that reaches the function is sent to the provider, so narrow down the candidates first
 (for example with a `WHERE` condition, a full-text search or a vector search): `ORDER BY ... LIMIT` does
-not reduce the number of rows scored.
+not reduce the number of rows scored. Scores are not reused through the
+[AI call result cache](#ai-call-result-cache), so a repeated query sends its documents again.
 
 Credentials (a named collection specifying the provider, endpoint, model, and optionally an API key)
 are taken from the `credentials` key of the parameter map, or from the
