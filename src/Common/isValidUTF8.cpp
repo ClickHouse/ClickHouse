@@ -691,6 +691,13 @@ ALWAYS_INLINE bool isASCIIImpl(const UInt8 * data, size_t len)
 /// Rows checked at once: their bytes are contiguous, so one check of all of them answers for each if it passes.
 constexpr size_t ascii_rows_block = 64;
 
+/// On AArch64 one check per 256 bytes, so that the reductions of the checks do not limit the loop more than the loads.
+#if defined(__aarch64__)
+constexpr size_t ascii_rows_unroll = 8;
+#else
+constexpr size_t ascii_rows_unroll = 4;
+#endif
+
 template <size_t N, bool fixed>
 ALWAYS_INLINE void isASCIIRowsImpl(const UInt8 * chars, const UInt64 * offsets, size_t n, size_t count, UInt8 * res)
 {
@@ -700,13 +707,13 @@ ALWAYS_INLINE void isASCIIRowsImpl(const UInt8 * chars, const UInt64 * offsets, 
         const size_t block_end = std::min(count, block + ascii_rows_block);
         const size_t begin = row_start(block);
         const size_t end = row_start(block_end);
-        if (isASCIIImpl<N, 4, Memory::Padded>(chars + begin, end - begin))
+        if (isASCIIImpl<N, ascii_rows_unroll, Memory::Padded>(chars + begin, end - begin))
         {
             memset(res + block, 1, block_end - block);
             continue;
         }
         for (size_t i = block; i < block_end; ++i)
-            res[i] = isASCIIImpl<N, 4, Memory::Padded>(chars + row_start(i), row_start(i + 1) - row_start(i));
+            res[i] = isASCIIImpl<N, ascii_rows_unroll, Memory::Padded>(chars + row_start(i), row_start(i + 1) - row_start(i));
     }
 }
 
