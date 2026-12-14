@@ -856,7 +856,7 @@ bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const Conte
 
     /// The definer (or the profile of a `NONE` view) decides, not the invoker: `getSQLSecurityOverriddenContext` records its
     /// value before applying the invoker's settings. It is `transparent` with a `compatibility` before 26.10.
-    if (getViewIsolation(*view_context) == SQLSecurityViewIsolation::TRANSPARENT)
+    if (getViewIsolation(*view_context) == SQLSecurityViewIsolation::UNSEALED)
         return false;
 
     /// A row policy of the invoker on the view itself hides rows too, even though it is applied above the read.
