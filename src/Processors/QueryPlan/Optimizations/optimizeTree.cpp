@@ -2,6 +2,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <GPU/QueryPlan/GPUOptimizations.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -105,7 +106,6 @@ static Optimization::ExtraSettings makeExtraSettings(const QueryPlanOptimization
         optimization_settings.enable_parallel_replicas,
         optimization_settings.short_circuit_function_evaluation_disabled,
         optimization_settings.lower_array_join_function,
-        optimization_settings.legacy_array_join_function_nondeterministic_evaluation,
         optimization_settings.enable_lazy_columns_replication,
         optimization_settings.filter_push_down_below_limit_by,
     };
@@ -264,6 +264,14 @@ void optimizeTreeFirstPass(
     if (!apply_local_optimizations(/*remove_unused_columns_locally=*/false))
         return;
 
+    /// a pass over the whole plan, so the local optimizations run again after it
+    if (optimization_settings.remove_unused_subcolumns && !limit_reached() && removeUnusedSubcolumns(root))
+    {
+        ++total_applied_optimizations;
+        if (!apply_local_optimizations(/*remove_unused_columns_locally=*/false))
+            return;
+    }
+
     if (!optimization_settings.remove_unused_columns)
         return;
 
@@ -403,6 +411,7 @@ void optimizeTreeSecondPass(
             optimizeJoinLogical(frame_node, nodes, optimization_settings);
             optimizeJoinLegacy(frame_node, nodes, optimization_settings);
             useMemoryBufferForCommonSubplanResult(frame_node, optimization_settings);
+            markJoinInputsSortedByKey(frame_node);
         },
         [&](auto & frame_node)
         {
@@ -497,7 +506,11 @@ void optimizeTreeSecondPass(
         traverseQueryPlan(stack, root,
             [&](auto & frame_node)
             {
-                optimizePrewhere(frame_node, optimization_settings.remove_unused_columns);
+                optimizePrewhere(
+                    frame_node,
+                    optimization_settings.remove_unused_columns,
+                    /*suppress_for_vector_search=*/true,
+                    &optimization_settings.find_single_node_read);
             });
     }
 
@@ -645,6 +658,10 @@ void optimizeTreeSecondPass(
                 if (optimization_settings.query_plan_optimize_count_from_text_index)
                     optimizeTrivialCountFromTextIndex(*frame.node, nodes, optimization_settings);
 
+#if USE_GPU
+                optimizeAggregationOnGPU(*frame.node, nodes, optimization_settings);
+#endif
+
                 /// Exchanges do not preserve the order an in-order aggregation needs, so keep
                 /// hash aggregation whenever a distributed plan is intended.
                 if (optimization_settings.aggregation_in_order && !optimization_settings.make_distributed_plan)
@@ -728,7 +745,7 @@ void optimizeTreeSecondPass(
                 optimizeLimitByInOrder(frame_node, nodes, optimization_settings);
 
             if (optimization_settings.push_limit_by_into_sort)
-                pushLimitByIntoSort(frame_node);
+                pushLimitByIntoSort(stack, optimization_settings.push_down_limit_below_limit_by);
         });
 
     /// After PREWHERE promotion, projection replacement and the read-in-order decision: each changes the
@@ -1066,6 +1083,9 @@ void optimizeTreeSecondPass(
     if (optimization_settings.query_plan_join_shard_by_pk_ranges)
         optimizeJoinByShards(root);
 
+    /// After `optimizeJoinByShards`, which claims its reads first.
+    if (optimization_settings.query_plan_join_shard_by_partitions)
+        optimizeJoinByPartitions(root);
     /// Runs after the filters were pushed down into the reading steps: the mark is detected
     /// from the `__applyFilter` conjunct of the reading step's own filter.
     if (optimization_settings.join_seal_gated_reading)
@@ -1112,7 +1132,7 @@ void optimizeTreeSecondPass(
 
     /// After every optimization that can replace the reading step: the aggregation relies on the layers of the read.
     if (optimization_settings.aggregation_in_order && !optimization_settings.make_distributed_plan)
-        traverseQueryPlan(stack, root, [&](auto & frame_node) { optimizeUniqExactInOrderLayers(frame_node); });
+        traverseQueryPlan(stack, root, [&](auto & frame_node) { optimizeAggregationInOrderLayers(frame_node); });
 
     /// Run after every optimization that works with `SortingStep`, so that it only changes how the sorting is executed.
     /// Keep `SortingStep` while building distributed fragments; replace it only when optimizing a local executable plan.
