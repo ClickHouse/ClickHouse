@@ -72,6 +72,10 @@ FROM
 SELECT topKWeightedIf(6, 1, 'counts')(toUInt8(k), k - 1, k != 0)
 FROM (SELECT number % 7 AS k FROM numbers(4095));
 
+-- A short `FixedString` key must match even when the next row contains different bytes.
+SELECT arrayMap(x -> (hex(x.1), x.2, x.3), topK(1, 3, 'counts')(k))
+FROM (SELECT toFixedString(if(number % 2 = 0, 'x', toString(number % 31)), 4) AS k FROM numbers(4097));
+
 -- Keep the hot key through evictions and across block boundaries. The array can have an empty view.
 SELECT hex(topKWeighted(1)(toFixedString(toString(k), 4), toInt8(w))[1]),
        topKWeighted(1)(if(k = 0, [], [k, 7]), toInt16(w)),

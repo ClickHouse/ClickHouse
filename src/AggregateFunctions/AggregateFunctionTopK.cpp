@@ -18,12 +18,15 @@
 #include <Columns/ColumnString.h>
 
 #include <Common/CacheLine.h>
+#include <Common/PODArray.h>
 #include <Common/SpaceSaving.h>
 #include <Common/assert_cast.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/KeyHolderHelpers.h>
 #include <base/arithmeticOverflow.h>
+
+#include <algorithm>
 
 
 namespace DB
@@ -46,31 +49,57 @@ namespace
 
 inline constexpr UInt64 TOP_K_MAX_SIZE = 0xFFFFFF;
 
-/// Select the weight reader once per batch. Other integer types use the conversion and range checks in `getUInt`.
-template <bool weighted, typename F>
-void withTopKWeights(const IColumn ** columns, F && run)
+using TopKWeightBuffer = PODArrayWithStackMemory<UInt64, 512>;
+
+/// Convert native weights once per batch. Otherwise each weight type duplicates the
+/// aggregation loops for every key type. The common `UInt64` case needs no copy.
+const UInt64 * getTopKWeights(const IColumn * weights, size_t begin, size_t end, TopKWeightBuffer & buffer)
+{
+    if (!weights)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The weight column is missing for `topKWeighted`");
+    if (begin == end)
+        return nullptr;
+    if (const auto * column = typeid_cast<const ColumnUInt64 *>(weights))
+        return column->getData().data() + begin;
+
+    auto convert = [&]<typename T>()
+    {
+        const auto * column = typeid_cast<const ColumnVector<T> *>(weights);
+        if (!column)
+            return false;
+        buffer.resize(end - begin);
+        const auto * data = column->getData().data();
+        std::transform(data + begin, data + end, buffer.data(), [](T value) { return static_cast<UInt64>(value); });
+        return true;
+    };
+    if (convert.template operator()<Int64>()
+        || convert.template operator()<UInt32>() || convert.template operator()<Int32>()
+        || convert.template operator()<UInt16>() || convert.template operator()<Int16>()
+        || convert.template operator()<UInt8>() || convert.template operator()<Int8>())
+        return buffer.data();
+    return nullptr;
+}
+
+template <bool weighted, typename Skip, typename F>
+void withTopKWeights(const IColumn ** columns, size_t begin, size_t end, Skip skip, F && run)
 {
     if constexpr (!weighted)
         run([](size_t) -> UInt64 { return 1; });
     else
     {
-        const IColumn * weights = columns[1];
-        if (!weights)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "The weight column is missing for `topKWeighted`");
-        auto dispatch = [&]<typename T>()
+        TopKWeightBuffer buffer;
+        const auto * weights = columns[1];
+        const auto * data = getTopKWeights(weights, begin, end, buffer);
+        if (!data && begin != end)
         {
-            const auto * column = typeid_cast<const ColumnVector<T> *>(weights);
-            if (!column)
-                return false;
-            run([data = column->getData().data()](size_t i) { return static_cast<UInt64>(data[i]); });
-            return true;
-        };
-        if (dispatch.template operator()<UInt64>() || dispatch.template operator()<Int64>()
-            || dispatch.template operator()<UInt32>() || dispatch.template operator()<Int32>()
-            || dispatch.template operator()<UInt16>() || dispatch.template operator()<Int16>()
-            || dispatch.template operator()<UInt8>() || dispatch.template operator()<Int8>())
-            return;
-        run([weights](size_t i) { return weights->getUInt(i); });
+            /// Only accepted rows can trigger range checks in `getUInt`.
+            buffer.resize(end - begin);
+            for (size_t i = begin; i < end; ++i)
+                if (!skip(i))
+                    buffer[i - begin] = weights->getUInt(i);
+            data = buffer.data();
+        }
+        run([data, begin](size_t i) { return data[i - begin]; });
     }
 }
 
@@ -96,7 +125,7 @@ void addTopKRange(
     if (unlikely(set.capacity() != reserved))
         set.resize(reserved);
 
-    withTopKWeights<weighted>(columns, [&](auto get_weight)
+    withTopKWeights<weighted>(columns, begin, end, skip, [&](auto get_weight)
     {
         if (null_map || flags)
             set.template insertBatch<padded>(begin, end, get_key, get_weight, skip);
@@ -113,7 +142,8 @@ void addTopKBatch(
     /// Use the same two prefetch distances as `argMin` and `argMax`.
     constexpr size_t lookahead = 16;
     auto state = [&](size_t i) { return reinterpret_cast<State *>(places[i] + offset); };
-    withTopKWeights<weighted>(columns, [&](auto get_weight)
+    auto skip = [places](size_t i) { return nullable_places && !places[i]; };
+    withTopKWeights<weighted>(columns, begin, end, skip, [&](auto get_weight)
     {
         for (size_t i = begin; i < end; ++i)
         {
@@ -125,13 +155,12 @@ void addTopKBatch(
             }
             if (i + lookahead < end && (!nullable_places || places[i + lookahead]))
                 state(i + lookahead)->value.prefetch();
-            if constexpr (nullable_places)
-                if (!places[i])
-                    continue;
+            if (skip(i))
+                continue;
             auto & set = state(i)->value;
             if (unlikely(set.capacity() != reserved))
                 set.resize(reserved);
-            set.insert(get_key(i), get_weight(i));
+            set.insertRow(get_key(i), get_weight(i));
         }
     });
 }
@@ -449,9 +478,9 @@ public:
             auto settings = IColumn::SerializationSettings::createForAggregationState();
             auto str_serialized = columns[0]->serializeValueIntoArena(row_num, *arena, begin, &settings);
             if constexpr (is_weighted)
-                set.insert(str_serialized, columns[1]->getUInt(row_num));
+                set.insertRow(str_serialized, columns[1]->getUInt(row_num));
             else
-                set.insert(str_serialized);
+                set.insertRow(str_serialized, 1);
             arena->rollback(str_serialized.size());
         }
     }
@@ -502,7 +531,9 @@ public:
         {
             const auto add_range = [&]<typename Column>(const Column * keys)
             {
-                return addTopKRange<is_weighted, std::is_same_v<Column, ColumnString>>(
+                /// Both string columns store their bytes in a `PaddedPODArray`.
+                constexpr bool padded = std::is_same_v<Column, ColumnString> || std::is_same_v<Column, ColumnFixedString>;
+                return addTopKRange<is_weighted, padded>(
                     this->data(place).value, row_begin, row_end, columns, null_map, if_argument_pos, reserved,
                     [keys](size_t i) { return keys->getDataAt(i); });
             };

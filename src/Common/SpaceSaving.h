@@ -111,7 +111,7 @@ private:
             {
                 if constexpr (padded)
                 {
-                    /// Only `ColumnString` batches guarantee readable padding after the last key.
+                    /// Both `ColumnString` and `ColumnFixedString` provide padding after the last key.
                     if (key.empty())
                         return 0;
                     const size_t bits = (sizeof(size_t) - key.size()) * 8;
@@ -403,7 +403,7 @@ private:
     }
 
     template <bool borrow = false, bool padded = false>
-    NO_SANITIZE_UNSIGNED_OVERFLOW ALWAYS_INLINE bool insertIndexed(const TKey & key, UInt64 increment, UInt64 error)
+    NO_SANITIZE_UNSIGNED_OVERFLOW bool insertIndexed(const TKey & key, UInt64 increment, UInt64 error)
     {
         const size_t hash = fingerprint<padded>(key);
         const auto lookup = large->find(key, hash);
@@ -455,14 +455,14 @@ private:
     /// Evict at the usual rows, then copy the surviving keys once.
     /// On failure, discard the entire state. Eviction can mix borrowed keys with keys from earlier batches.
     template <bool padded, typename GetKey, typename GetWeight, typename Skip>
-    void insertStringBatch(size_t begin, size_t end, GetKey get_key, GetWeight get_weight, Skip skip)
+    NO_INLINE void insertStringBatch(size_t begin, size_t end, GetKey get_key, GetWeight get_weight, Skip skip)
     {
         bool added = false;
         try
         {
             for (size_t i = begin; i < end; ++i)
                 if (!skip(i))
-                    added |= insertIndexed<true, padded>(get_key(i), get_weight(i), 0);
+                    [[clang::always_inline]] added |= insertIndexed<true, padded>(get_key(i), get_weight(i), 0);
             if (added)
                 large->finishStringBatch();
         }
@@ -522,7 +522,7 @@ public:
         }
     }
 
-    ALWAYS_INLINE void insert(const TKey & key, UInt64 increment = 1, UInt64 error = 0)
+    void insert(const TKey & key, UInt64 increment = 1, UInt64 error = 0)
     {
         if (!large)
         {
@@ -531,6 +531,16 @@ public:
             promote(std::min(targetCapacity(), std::max<size_t>(4, 2 * compact_size)));
         }
         insertIndexed(key, increment, error);
+    }
+
+    /// A row can update a group that already has an index.
+    /// Keep that lookup in the row loop without duplicating it in the compact batch loop.
+    ALWAYS_INLINE void insertRow(const TKey & key, UInt64 increment)
+    {
+        if (large)
+            [[clang::always_inline]] insertIndexed(key, increment, 0);
+        else
+            [[clang::always_inline]] insert(key, increment);
     }
 
     /// For string keys, `get_key` must return views that stay valid until `insertBatch` returns.
@@ -555,7 +565,11 @@ public:
                 promote(min_target_capacity);
                 break;
             }
-            insert(get_key(i), get_weight(i));
+            /// Inline the compact lookup in unfiltered batches for short sliding windows.
+            if constexpr (std::is_empty_v<std::remove_cvref_t<Skip>>)
+                [[clang::always_inline]] insert(get_key(i), get_weight(i));
+            else
+                insert(get_key(i), get_weight(i));
         }
         if constexpr (is_string)
             if (end - i >= targetCapacity())
@@ -563,7 +577,7 @@ public:
 
         for (; i < end; ++i)
             if (!skip(i))
-                insertIndexed(get_key(i), get_weight(i), 0);
+                [[clang::always_inline]] insertIndexed(get_key(i), get_weight(i), 0);
     }
 
     void prefetch() const
