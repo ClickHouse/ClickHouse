@@ -127,8 +127,9 @@ struct ProjectionPartData
     /// for a merged wide part under a constant granularity: the fewest and the most bytes that its merged parts can store for a row
     size_t stored_row_bytes_least = 0;
     size_t stored_row_bytes_most = 0;
-    /// the writer can choose the other part format too: the part records neither the parts of a merge nor the settings of an insert
-    bool both_formats = false;
+    /// the formats that the writer can choose besides the one of the whole part: the part records neither the parts of a merge
+    /// nor the settings of an insert
+    std::vector<MergeTreeDataPartType> other_formats;
     /// for a merged wide part under a constant granularity: the most marks of its layouts, if a granule size between them has no layout
     size_t marks_between_layouts = 0;
     /// for a sample of a projection that drops rows: the rows that the projection keeps of each granule read
@@ -638,8 +639,19 @@ String buildProjectionPart(
         if (merged_part)
         {
             /// a merge chooses the format from the rows and bytes of the parts it merges, and keeps a wide one
-            /// a part records neither these parts nor the settings that chose their formats, so each format is possible
-            out.both_formats = read_step->getMergeTreeData().canUsePolymorphicParts();
+            /// a part records neither these parts nor the settings that chose their formats, so each format is possible:
+            /// the one of the fewest bytes and rows, the one of the most (it is `Parquet` if the projection can use it), and `Wide`
+            const auto & merge_tree = read_step->getMergeTreeData();
+            if (merge_tree.canUsePolymorphicParts())
+            {
+                const auto codec = inheritedProjectionCodec(*part);
+                const auto level = part->info.level;
+                out.other_formats = {
+                    merge_tree.choosePartFormat(0, 0, level, &projection, codec).part_type,
+                    merge_tree.choosePartFormat(
+                        std::numeric_limits<size_t>::max(), std::numeric_limits<size_t>::max(), level, &projection, codec).part_type,
+                    MergeTreeDataPartType::Wide};
+            }
             if (constant_granularity)
                 setStoredBytes(out, merged);
         }
@@ -662,8 +674,10 @@ String buildProjectionPart(
             /// the part does not record the settings of its insert, so the format of each block of the insert is possible
             const auto & merge_tree = read_step->getMergeTreeData();
             const auto [shared_bytes, owned_bytes] = calculatedBlockBytes(merged);
-            out.both_formats = merge_tree.choosePartFormat(shared_bytes, merged.rows(), part->info.level, &projection, inheritedProjectionCodec(*part)).part_type
-                != merge_tree.choosePartFormat(owned_bytes, merged.rows(), part->info.level, &projection, inheritedProjectionCodec(*part)).part_type;
+            const auto codec = inheritedProjectionCodec(*part);
+            out.other_formats = {
+                merge_tree.choosePartFormat(shared_bytes, merged.rows(), part->info.level, &projection, codec).part_type,
+                merge_tree.choosePartFormat(owned_bytes, merged.rows(), part->info.level, &projection, codec).part_type};
         }
         add(out, key_columns, std::move(merged), merged_part);
     }
@@ -938,10 +952,15 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
                                    whole_part.formatBytes(), whole_part.rows, parent_part->info.level, &projection, inherited_codec)
                                .part_type;
     auto [layouts, primary] = layouts_of(part_type);
-    if (data.both_formats)
-        std::ranges::move(
-            layouts_of(part_type == MergeTreeDataPartType::Wide ? MergeTreeDataPartType::Compact : MergeTreeDataPartType::Wide).first,
-            std::back_inserter(layouts));
+    /// each other format that the writer can choose adds its layouts, e.g. `Parquet` besides `Compact` and `Wide`
+    std::vector<MergeTreeDataPartType> added_formats{part_type};
+    for (const auto other_format : data.other_formats)
+    {
+        if (std::ranges::find(added_formats, other_format) != added_formats.end())
+            continue;
+        added_formats.push_back(other_format);
+        std::ranges::move(layouts_of(other_format).first, std::back_inserter(layouts));
+    }
     /// `MATERIALIZE PROJECTION` writes a part that it calculates in one batch as one block, in the format that it chose before the merge
     /// the block before the merge has a row for each group of the hash table, as the block of an insert
     const size_t written_layouts = layouts.size();
