@@ -12,3 +12,5 @@ s	SimpleAggregateFunction(sum, UInt64)
 1	(35,20)
 0
 SimpleAggregateFunction(sum, UInt64)
+SimpleAggregateFunction(min, Enum8(\'a\' = 1, \'b\' = 2))
+1	a

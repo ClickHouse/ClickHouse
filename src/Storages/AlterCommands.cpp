@@ -279,11 +279,13 @@ void checkSimpleAggregateFunctionsAreKept(const String & name, const DataTypePtr
         return;
 
     for (size_t i = 0; i < positions->size(); ++i)
+    {
         if (const auto & position = (*positions)[i])
             checkSimpleAggregateFunctionsAreKept(
                 Nested::concatenateName(name, to_tuple->getElementNames()[i]),
                 from_tuple->getElements()[*position],
                 to_tuple->getElements()[i]);
+    }
 }
 
 }
@@ -992,7 +994,14 @@ void AlterCommand::apply(
                 if (data_type)
                 {
                     if (!isSecondaryDDLReplay(context))
+                    {
+                        if (add_enum_values && dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(column.type->getCustomName()))
+                            throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
+                                "Cannot add enum values to column {} of type {}: a SimpleAggregateFunction column keeps the values "
+                                "aggregated by its function, so its argument types cannot change",
+                                backQuote(target_column), column.type->getName());
                         checkSimpleAggregateFunctionsAreKept(target_column, column.type, data_type);
+                    }
                     column.type = data_type;
                     /// Update statistics data type to match the new column type
                     if (!column.statistics.empty())

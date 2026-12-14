@@ -65,3 +65,14 @@ ALTER TABLE t_saf_alias MODIFY COLUMN s SimpleAggregateFunction(max, UInt64); --
 SELECT type FROM system.columns WHERE database = currentDatabase() AND table = 't_saf_replicated' AND name = 's';
 DROP TABLE t_saf_alias;
 DROP TABLE t_saf_replicated;
+
+-- `ADD ENUM VALUES` changes the argument type too.
+DROP TABLE IF EXISTS t_saf_enum;
+CREATE TABLE t_saf_enum (k UInt8, e SimpleAggregateFunction(min, Enum8('a' = 1, 'b' = 2))) ENGINE = AggregatingMergeTree ORDER BY k;
+INSERT INTO t_saf_enum VALUES (1, 'b');
+ALTER TABLE t_saf_enum MODIFY COLUMN e ADD ENUM VALUES ('c' = 3); -- { serverError CANNOT_CONVERT_TYPE }
+INSERT INTO t_saf_enum VALUES (1, 'a');
+OPTIMIZE TABLE t_saf_enum FINAL;
+SELECT type FROM system.columns WHERE database = currentDatabase() AND table = 't_saf_enum' AND name = 'e';
+SELECT k, e FROM t_saf_enum;
+DROP TABLE t_saf_enum;
