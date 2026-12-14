@@ -393,6 +393,7 @@ public:
         /// on its own, as for a child plan of `ReadFromMerge`: the outer plan cannot be distributed, because
         /// this step is not serializable, but the view's plan still can.
         optimization_settings.enable_parallel_replicas = false;
+        optimization_settings.hide_projection_reject_reasons = !show_plan;
         view_plan.applyDistributedPlanFallbackToLocal(optimization_settings);
         view_plan.optimize(optimization_settings);
     }

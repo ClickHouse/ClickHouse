@@ -91,6 +91,11 @@ for view in definer_view none_view; do
     grep -o 'NOT_IMPLEMENTED' <<< "$out" | head -1
     grep -c "$private_names" <<< "$out"
 
+    echo "-- $view: a forced projection that is not used fails without naming the projections"
+    out=$(${CLICKHOUSE_CLIENT} --user "$reader" --query "EXPLAIN SELECT c, count() FROM $db.$view GROUP BY c SETTINGS force_optimize_projection = 1" 2>&1)
+    grep -o 'PROJECTION_NOT_USED' <<< "$out" | head -1
+    grep -c "$private_names" <<< "$out"
+
     echo "-- $view: the reader sees the view sealed, and still queries it"
     has "$reader" "ReadFromSealedView ($db.$view" "EXPLAIN SELECT * FROM $db.$view"
     ${CLICKHOUSE_CLIENT} --user "$reader" --query "SELECT * FROM $db.$view WHERE x = 1"
