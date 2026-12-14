@@ -2228,7 +2228,7 @@ namespace
 /// The index of a command in a stage, from 0 to the number of commands.
 QueryTreeNodePtr makeCommandIndexNode(size_t command_index)
 {
-    return std::make_shared<ConstantNode>(Field(static_cast<UInt64>(command_index)), std::make_shared<DataTypeUInt32>());
+    return std::make_shared<ConstantNode>(Field(static_cast<UInt64>(command_index)), make_intrusive<DataTypeUInt32>());
 }
 
 /// Returns `multiIf(NOT filter_1, 1, NOT filter_2, 2, ..., 0)`: the 1-based index of the first filter that deletes the row,
@@ -2432,7 +2432,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             }
         }
 
-        ColumnNodePtrWithHashSet empty_correlated_columns;
+        ColumnNodePtrWithLocalHashSet empty_correlated_columns;
 
         /// Remember the boundary between filters and other expressions in all_asts.
         const size_t num_filters = stage.filters.size();
