@@ -31,7 +31,7 @@ public:
 
     void checkCanBeUsedToCreateTable(const ContextPtr & context, bool is_restore_with_known_structure) const override;
 
-    /// Checks that the user of `context` may execute `target_function`: a table function that is the target of a table
+    /// Checks that the user of `context` may read from `target_function`: a table function that is the target of a table
     /// defined with the `remote` table function or with the `Remote` table engine, when the table has a local shard.
     /// Throws if not.
     static void checkAccessToTargetFunction(const ASTPtr & target_function, const ContextPtr & context);

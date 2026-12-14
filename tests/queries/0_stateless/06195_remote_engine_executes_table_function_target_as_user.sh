@@ -56,6 +56,8 @@ as_user "CREATE TABLE leak_1 (s String) ENGINE = Remote('127.0.0.1', remote('127
 as_user "CREATE TABLE leak_2 ENGINE = Remote('127.0.0.1', remote('127.0.0.1', ${secret_database}.t))"
 as_user "CREATE TABLE leak_3 (s String) ENGINE = Remote('127.0.0.1', remote('127.0.0.1', remote('127.0.0.1', ${secret_database}.t)))"
 as_user "CREATE TABLE leak_4 (s String) ENGINE = Remote('127.0.0.1', loop(${secret_database}.t))"
+# A nested `remote` that is inside another function, which executes it.
+as_user "CREATE TABLE leak_5 (s String) ENGINE = Remote('127.0.0.1', loop(remote('127.0.0.1', remote('127.0.0.1', ${secret_database}.t))))"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LIKE 'leak%'"
 
 echo "--- a table function that reads a table that the user may read"

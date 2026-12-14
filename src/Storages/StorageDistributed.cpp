@@ -3048,7 +3048,7 @@ void registerStorageRemote(StorageFactory & factory)
         /// access to the function's underlying tables. For a local shard,
         /// `getStructureOfRemoteTableInShard` runs the table function through
         /// `getActualTableStructureWithAccess`, which checks the access to what the structure requires,
-        /// and then the function is executed under the user's context, which checks the rest.
+        /// and then a query to the function is analyzed under the user's context, which checks the rest.
         ///
         /// These access checks validate the user-supplied definition and must run when it is first
         /// introduced: a `CREATE`, a user `ATTACH` query that carries a full definition, or a backup
@@ -3114,8 +3114,8 @@ void registerStorageRemote(StorageFactory & factory)
                     parsed.remote_table_function_ptr);
 
                 /// The structure of the function can require less than a query to it: the structure of a nested
-                /// `remote` or of `loop` over a table requires only `SHOW COLUMNS` of the table. So the function is
-                /// executed as the user, see `TableFunctionRemote::checkAccessToTargetFunction`.
+                /// `remote` or of `loop` over a table requires only `SHOW COLUMNS` of the table. So a query to the function
+                /// is analyzed as the user, see `TableFunctionRemote::checkAccessToTargetFunction`.
                 if (analyze_table_function_target)
                     TableFunctionRemote::checkAccessToTargetFunction(parsed.remote_table_function_ptr, args.getLocalContext());
 

@@ -6,12 +6,16 @@
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
+#include <Interpreters/InterpreterSelectQueryAnalyzer.h>
+#include <Interpreters/SelectQueryOptions.h>
+#include <Parsers/ASTAsterisk.h>
+#include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <TableFunctions/registerTableFunctions.h>
 #include <Access/Common/AccessFlags.h>
-#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
-#include <Common/typeid_cast.h>
 
 #include <algorithm>
 
@@ -124,19 +128,28 @@ bool TableFunctionRemote::hasLocalShard() const
 
 void TableFunctionRemote::checkAccessToTargetFunction(const ASTPtr & target_function, const ContextPtr & context)
 {
-    checkStackSize();
+    /// A query to the table is executed on the local shard as a query to the function, with the credentials of the table.
+    /// So the user has to be allowed to read from the function. The structure of the function does not tell that: e.g.
+    /// the structure of `loop` or of another `remote` over a table requires only SHOW COLUMNS of the table, while a query
+    /// requires SELECT.
+    ///
+    /// A read of the table checks it for the user who reads: `StorageDistributed::read` analyzes the query to the function
+    /// as that user, and this executes the function and what the function is made of, to any depth: a nested `remote`
+    /// analyzes the query to its target in its turn. The user who defines the table is checked in the same way,
+    /// with a query that reads everything from the function.
+    auto select_expression_list = make_intrusive<ASTExpressionList>();
+    select_expression_list->children.push_back(make_intrusive<ASTAsterisk>());
 
-    /// A query to the table executes the function on the local shard with the credentials of the table, so the user
-    /// has to be allowed to execute it. The structure of the function does not tell that: e.g. the structure of `loop`
-    /// or of another `remote` over a table requires only SHOW COLUMNS of the table, while a query requires SELECT.
-    /// So the function is executed here as the user, as a query of the user to it would do.
-    auto function = TableFunctionFactory::instance().get(target_function, context);
-    function->execute(target_function, context, function->getName());
+    auto select_query = make_intrusive<ASTSelectQuery>();
+    select_query->setExpression(ASTSelectQuery::Expression::SELECT, std::move(select_expression_list));
+    select_query->addTableFunction(target_function->clone());
 
-    /// `remote` does not execute a table function that is its target: the local shard does. So it is checked in its turn.
-    if (const auto * nested = typeid_cast<const TableFunctionRemote *>(function.get());
-        nested && nested->remote_table_function_ptr && nested->hasLocalShard())
-        checkAccessToTargetFunction(nested->remote_table_function_ptr, context);
+    auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
+    select_with_union_query->list_of_selects = make_intrusive<ASTExpressionList>();
+    select_with_union_query->list_of_selects->children.push_back(std::move(select_query));
+    select_with_union_query->children.push_back(select_with_union_query->list_of_selects);
+
+    InterpreterSelectQueryAnalyzer::getSampleBlock(select_with_union_query, context, SelectQueryOptions().analyze());
 }
 
 StoragePtr TableFunctionRemote::executeImpl(const ASTPtr & /*ast_function*/, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const

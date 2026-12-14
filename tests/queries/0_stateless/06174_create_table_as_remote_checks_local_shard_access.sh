@@ -76,6 +76,9 @@ as_user "CREATE TABLE leak_10 (s String) AS remote('127.0.0.1', remote('127.0.0.
 as_user "CREATE TABLE leak_11 (s String) AS remote('127.0.0.1', cluster('test_shard_localhost', ${secret_database}.t))"
 as_user "CREATE TABLE leak_12 (s String) AS remote('127.0.0.1', loop(${secret_database}.t))"
 as_user "CREATE TABLE leak_13 (s String) AS remote('127.0.0.1', loop(remote('127.0.0.1', ${secret_database}.t)))"
+# A nested `remote` that is inside another function, which executes it.
+as_user "CREATE TABLE leak_14 (s String) AS remote('127.0.0.1', loop(remote('127.0.0.1', remote('127.0.0.1', ${secret_database}.t))))"
+as_user "CREATE TABLE leak_15 (s String) AS remote('127.0.0.1', view(SELECT * FROM remote('127.0.0.1', remote('127.0.0.1', ${secret_database}.t))))"
 
 echo "--- nothing was created"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LIKE 'leak%'"
