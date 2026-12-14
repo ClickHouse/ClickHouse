@@ -111,6 +111,7 @@ public:
 
     std::string getTypeName() const override { return type_name; }
     std::string getEngineName() const override { return url.storage_name; }
+    std::vector<String> getNamedCollectionDestinationKeys() const override { return {"url", "metadata_service"}; }
     std::string getNamespaceType() const override { return namespace_name; }
 
     bool supportsFullyQualifiedPaths() const override { return isDataLakeConfiguration(); }

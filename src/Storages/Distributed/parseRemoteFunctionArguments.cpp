@@ -95,7 +95,7 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
     const bool throw_unknown_collection = second_arg_function && second_arg_function->name == "equals";
     if (!is_cluster_function
         && (named_collection
-            = tryGetNamedCollectionWithOverrides(args, context, throw_unknown_collection, &complex_args, dependent_table_id)))
+            = tryGetNamedCollectionWithOverrides(args, context, {"host", "port"}, throw_unknown_collection, &complex_args, dependent_table_id)))
     {
         /// Simple literal overrides are already merged into `named_collection` by
         /// tryGetNamedCollectionWithOverrides; only the complex (non-literal) overrides arrive in
