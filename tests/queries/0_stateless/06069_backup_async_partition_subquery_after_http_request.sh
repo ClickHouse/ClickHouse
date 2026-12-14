@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-distributed-plan
+# Tag no-distributed-plan: the distributed plan of the subquery crashes the server, https://github.com/ClickHouse/ClickHouse/issues/141344
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
