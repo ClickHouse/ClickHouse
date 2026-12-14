@@ -1517,14 +1517,27 @@ void IcebergSchemaProcessor::addIcebergTableSchema(
     clickhouse_table_schemas_by_ids[schema_id] = clickhouse_schema;
     iceberg_table_schemas_by_ids[schema_id] = schema_ptr;
 
-    /// Header names come from ClickHouse subcolumn flattening, so they are counted over the ClickHouse type.
+    /// Header names come from ClickHouse subcolumn flattening, so they are counted over the ClickHouse type. Every
+    /// substream that claims a name is counted, not only the one the name resolves to: a name that two fields share
+    /// resolves to one of them, which need not be the field it is looked up for.
     for (const auto & column : *clickhouse_schema)
     {
         Names flat_names{column.name};
-        IDataType::forEachSubcolumn(
-            [&](const auto &, const auto & subname, const auto &)
-            { flat_names.push_back(Nested::concatenateName(column.name, subname)); },
-            ISerialization::SubstreamData(column.type->getDefaultSerialization()).withType(column.type));
+        ISerialization::StreamCallback collect_names = [&](const ISerialization::SubstreamPath & path)
+        {
+            for (size_t i = 0; i < path.size(); ++i)
+            {
+                const size_t prefix_len = i + 1;
+                if (!path[i].visited && ISerialization::hasSubcolumnForPath(path, prefix_len))
+                    flat_names.push_back(Nested::concatenateName(column.name, ISerialization::getSubcolumnNameForStream(path, prefix_len)));
+                path[i].visited = true;
+            }
+        };
+        ISerialization::EnumerateStreamsSettings settings;
+        settings.position_independent_encoding = false;
+        settings.enumerate_dynamic_streams = false;
+        auto serialization = column.type->getDefaultSerialization();
+        serialization->enumerateStreams(settings, collect_names, ISerialization::SubstreamData(serialization).withType(column.type));
         for (const auto & flat_name : flat_names)
             ++flat_name_counts[{schema_id, flat_name}];
     }

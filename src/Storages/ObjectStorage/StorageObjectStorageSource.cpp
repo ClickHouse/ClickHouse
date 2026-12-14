@@ -689,7 +689,7 @@ static const ActionsDAG::Node & addIdentityElementReplacement(
     for (size_t i = 0; i != tuple_type.getElements().size(); ++i)
     {
         const auto & element_name = tuple_type.getElementNames()[i];
-        auto element_name_type = std::make_shared<DataTypeString>();
+        auto element_name_type = make_intrusive<DataTypeString>();
         const auto & element_name_constant
             = dag.addColumn(element_name_type->createColumnConst(1, element_name), element_name_type, "'" + element_name + "'");
         const auto & element = dag.addFunction(tuple_element_builder, {&node, &element_name_constant}, {});
