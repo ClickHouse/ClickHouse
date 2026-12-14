@@ -23,6 +23,7 @@
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/KeeperPathOwner.h>
+#include <Interpreters/TemporaryReplaceTableName.h>
 
 #include <Compression/CompressionFactory.h>
 #include <Compression/CompressedWriteBuffer.h>
@@ -516,6 +517,13 @@ StorageKeeperMap::StorageKeeperMap(
         return;
     }
 
+    /// The table keeps its name in the node that it registers itself with, and the table that creates the path
+    /// also writes it to the root node. It is the name that the users know the table by. See `KeeperPathOwner.h`.
+    const String name_for_keeper = formatKeeperPathOwner(
+        KeeperPathKind::KeeperMapTable,
+        table_id.database_name,
+        keeper_path_claim.table_name.empty() ? table_id.table_name : keeper_path_claim.table_name);
+
     const auto & settings = context_->getSettingsRef();
     ZooKeeperRetriesControl zk_retry{
         getName(),
@@ -561,7 +569,7 @@ StorageKeeperMap::StorageKeeperMap(
 
                     isMetadataStringCompatible(stored_metadata_string, metadata_string, /*throw_on_error=*/ true);
 
-                    auto code = client->tryCreate(zk_table_path, "", zkutil::CreateMode::Persistent);
+                    auto code = client->tryCreate(zk_table_path, name_for_keeper, zkutil::CreateMode::Persistent);
 
                     /// A table on the same Keeper path already exists, we just appended our table id to subscribe as a new replica
                     /// We still don't know if the table matches the expected metadata so table_is_valid is not changed
@@ -675,18 +683,12 @@ StorageKeeperMap::StorageKeeperMap(
                     zkutil::makeCreateRequest(zk_data_path, metadata_string, zkutil::CreateMode::Persistent),
                     zkutil::makeCreateRequest(zk_dropped_lock_version_path, "", zkutil::CreateMode::Persistent),
                     zkutil::makeCreateRequest(zk_tables_path, "", zkutil::CreateMode::Persistent),
-                    zkutil::makeCreateRequest(zk_table_path, "", zkutil::CreateMode::Persistent),
+                    zkutil::makeCreateRequest(zk_table_path, name_for_keeper, zkutil::CreateMode::Persistent),
                 };
 
                 /// The root node keeps the name of the table that creates the path. See `KeeperPathOwner.h`.
                 if (zk_root_path != "/")
-                    create_requests.push_back(zkutil::makeSetRequest(
-                        zk_root_path,
-                        formatKeeperPathOwner(
-                            KeeperPathKind::KeeperMapTable,
-                            table_id.database_name,
-                            keeper_path_claim.table_name.empty() ? table_id.table_name : keeper_path_claim.table_name),
-                        -1));
+                    create_requests.push_back(zkutil::makeSetRequest(zk_root_path, name_for_keeper, -1));
 
                 Coordination::Responses create_responses;
                 auto code = client->tryMulti(create_requests, create_responses);
@@ -1542,7 +1544,11 @@ StorageKeeperMap::TableStatus StorageKeeperMap::getTableStatus(const ContextPtr 
 {
     std::lock_guard lock{init_mutex};
     if (table_status != TableStatus::UNKNOWN)
+    {
+        if (table_status == TableStatus::VALID && name_in_keeper_is_outdated)
+            updateNameInKeeper();
         return table_status;
+    }
 
     [&]
     {
@@ -1607,6 +1613,10 @@ StorageKeeperMap::TableStatus StorageKeeperMap::getTableStatus(const ContextPtr 
 
                 table_status = TableStatus::VALID;
             });
+
+            /// A table created by a version that does not write the name, or renamed while Keeper was not available.
+            if (table_status == TableStatus::VALID)
+                updateNameInKeeper();
         }
         catch (const Coordination::Exception & e)
         {
@@ -1758,6 +1768,41 @@ void StorageKeeperMap::rename(const String & /*new_path_to_table_data*/, const S
 {
     checkTableCanBeRenamed(new_table_id);
     renameInMemory(new_table_id);
+    updateNameInKeeper();
+}
+
+void StorageKeeperMap::updateNameInKeeper() const
+{
+    auto component_guard = Coordination::setCurrentComponent("StorageKeeperMap::updateNameInKeeper");
+
+    /// The name is read and written under the mutex: the last write has the last name.
+    std::lock_guard lock(name_in_keeper_mutex);
+
+    try
+    {
+        const auto table_id = getStorageID();
+
+        /// A table that is being created with a temporary name has written the name that it will be renamed to,
+        /// and it is renamed when it is created.
+        if (TemporaryReplaceTableName::fromString(table_id.table_name))
+            return;
+
+        const String name_for_keeper = formatKeeperPathOwner(KeeperPathKind::KeeperMapTable, table_id.database_name, table_id.table_name);
+
+        /// If the write fails, it is repeated when the table is used the next time.
+        name_in_keeper_is_outdated = true;
+
+        auto client = getClient();
+        String name_in_keeper;
+        if (client->tryGet(zk_table_path, name_in_keeper) && name_in_keeper != name_for_keeper)
+            client->set(zk_table_path, name_for_keeper);
+
+        name_in_keeper_is_outdated = false;
+    }
+    catch (...)
+    {
+        LOG_WARNING(log, "Cannot update the name of the table in Keeper (the node {}): {}", zk_table_path, getCurrentExceptionMessage(false));
+    }
 }
 
 void StorageKeeperMap::checkMutationIsPossible(const MutationCommands & commands, const Settings & /*settings*/) const

@@ -211,6 +211,12 @@ public:
 
     void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
 
+    /// Writes the address of the replica, which has the name of the table, to the `host` node of the replica.
+    /// A rename in a database with UUIDs does not call `rename`, so it is called after such a rename as well:
+    /// the name tells who uses the path of the table in Keeper, see `KeeperPathOwner.h`. Does not throw:
+    /// a write that has failed is repeated, see `host_node_is_outdated`.
+    void updateNameInKeeper();
+
     ActionLock getActionLock(StorageActionBlockType action_type) override;
 
     void onActionLockRemove(StorageActionBlockType action_type) override;
@@ -410,6 +416,14 @@ private:
 
     zkutil::ZooKeeperPtr current_zookeeper;        /// Use only the methods below.
     mutable std::mutex current_zookeeper_mutex;    /// To recreate the session in the background thread.
+
+    /// The address of the replica in its `host` node has the name of the table. It is written when the replica is activated
+    /// in a session of Keeper and when the table is renamed. The address is read and written under this mutex,
+    /// so that the last write has the last name.
+    std::mutex host_node_mutex;
+    /// A rename could not write the address. The write is repeated when the replica is activated in the next session
+    /// of Keeper, or when the session of the replica is checked the next time, see `ReplicatedMergeTreeRestartingThread`.
+    std::atomic<bool> host_node_is_outdated{false};
 
     zkutil::ZooKeeperPtr tryGetZooKeeper() const;
     zkutil::ZooKeeperPtr getZooKeeper() const;

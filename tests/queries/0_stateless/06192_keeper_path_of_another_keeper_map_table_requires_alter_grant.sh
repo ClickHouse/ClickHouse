@@ -70,7 +70,17 @@ run_as_user "DROP TABLE copy SYNC"
 $CLICKHOUSE_CLIENT -q "REVOKE ALTER TABLE ON ${CLICKHOUSE_DATABASE}.victim FROM ${user}"
 run_as_user "CREATE TABLE copy (key String, secret String) ENGINE = KeeperMap('${path}/victim') PRIMARY KEY key"
 
-echo "--- a table with the name that the path has works with the same data"
+echo "--- a table with the name that a table of another host has works with the same data"
+# The table that uses the path has another name after the rename. So the name is free here,
+# and it is not a name of a table that uses the path anymore.
 $CLICKHOUSE_CLIENT -q "RENAME TABLE victim TO renamed"
 run_as_user "CREATE TABLE victim (key String, secret String) ENGINE = KeeperMap('${path}/victim') PRIMARY KEY key"
+
+# The table of another host is the node that it registers itself with, which has the name of the table.
+tables_node="/test_keeper_map${path}/victim/metadata/tables"
+$CLICKHOUSE_CLIENT -q "
+    INSERT INTO system.zookeeper (path, name, value)
+    VALUES ('${tables_node}', 'table_of_another_host', 'KeeperMap\ndatabase: ${CLICKHOUSE_DATABASE}\ntable: victim\n')"
+run_as_user "CREATE TABLE victim (key String, secret String) ENGINE = KeeperMap('${path}/victim') PRIMARY KEY key"
 $CLICKHOUSE_CLIENT --user "${user}" -q "SELECT * FROM victim"
+$CLICKHOUSE_KEEPER_CLIENT -q "rm '${tables_node}/table_of_another_host'"

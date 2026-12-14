@@ -4,6 +4,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterRenameQuery.h>
+#include <Interpreters/KeeperPathOwner.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
@@ -291,6 +292,11 @@ BlockIO InterpreterRenameQuery::executeToDatabase(const ASTRenameQuery &, const 
         StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(*db, old_name, getContext(), /*is_drop_database*/ false);
 
         db->renameDatabase(getContext(), new_name);
+
+        /// The tables that keep their names in Keeper write the new ones. It is a request to Keeper for every such table,
+        /// so it is done here, without the mutex of the database.
+        for (auto iterator = db->getTablesIterator(getContext(), {}, /*skip_not_loaded=*/ true); iterator->isValid(); iterator->next())
+            updateNameOfTableInKeeper(iterator->table());
     }
 
     return {};

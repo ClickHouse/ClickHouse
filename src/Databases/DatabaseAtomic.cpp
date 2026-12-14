@@ -12,6 +12,7 @@
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
+#include <Interpreters/KeeperPathOwner.h>
 #include <Interpreters/Context.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageTimeSeries.h>
@@ -413,6 +414,16 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
     attach(other_db, to_table_name, table_data_path, table);
     if (exchange)
         attach(*this, table_name, other_table_data_path, other_table);
+
+    /// The tables that keep their names in Keeper write the new ones. It is a request to Keeper,
+    /// so it is done without the locks of the databases.
+    if (other_db_lock.owns_lock())
+        other_db_lock.unlock();
+    db_lock.unlock();
+
+    updateNameOfTableInKeeper(table);
+    if (exchange)
+        updateNameOfTableInKeeper(other_table);
 }
 
 void DatabaseAtomic::commitCreateTable(const ASTCreateQuery & query, const StoragePtr & table,

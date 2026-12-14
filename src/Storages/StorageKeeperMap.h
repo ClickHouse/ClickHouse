@@ -70,6 +70,12 @@ public:
     void checkTableCanBeRenamed(const StorageID & new_name) const override;
     void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
 
+    /// Writes the name of the table to the node that the table registers itself with in Keeper, if the node has
+    /// another one. The name tells who uses the path of the table, see `KeeperPathOwner.h`. It is called after a rename,
+    /// when the table is checked in Keeper for the first time, and when the table is used after a write that has failed.
+    /// Does not throw.
+    void updateNameInKeeper() const;
+
     void checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const override;
     void mutate(const MutationCommands & commands, ContextPtr context) override;
 
@@ -179,6 +185,11 @@ private:
     mutable zkutil::ZooKeeperPtr zookeeper_client{nullptr};
 
     mutable std::mutex init_mutex;
+
+    /// The name of the table in its node in Keeper is written under this mutex, so that the last write has the last name.
+    mutable std::mutex name_in_keeper_mutex;
+    /// The last write of the name has failed. It is repeated when the table is used.
+    mutable std::atomic<bool> name_in_keeper_is_outdated{false};
 
     mutable TableStatus table_status{TableStatus::UNKNOWN};
 

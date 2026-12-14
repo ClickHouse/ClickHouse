@@ -21,6 +21,7 @@ table: replaced_map
 k	hidden
 k	hidden
 k	hidden
---- a table with the name that the path has, created with a temporary name
+--- a table with the name that a table of another host has at the path, created with a temporary name
+(ACCESS_DENIED)
 k	hidden
 own	row

@@ -80,8 +80,23 @@ run_as_user "DROP TABLE copy SYNC"
 $CLICKHOUSE_CLIENT -q "REVOKE ALTER TABLE ON ${CLICKHOUSE_DATABASE}.victim FROM ${user}"
 run_as_user "CREATE TABLE copy (id UInt64, secret String) ENGINE = ReplicatedMergeTree('${path}/victim', 'r2_{replica}') ORDER BY id"
 
-echo "--- a table with the name that the path has is one more replica of it"
+echo "--- a table with the name that a replica of another host has is one more replica of the table"
+# The table that uses the path has another name after the rename. So the name is free here,
+# and it is not a name of a table that uses the path anymore.
 $CLICKHOUSE_CLIENT -q "RENAME TABLE victim TO renamed"
+run_as_user "CREATE TABLE victim (id UInt64, secret String) ENGINE = ReplicatedMergeTree('${path}/victim', 'r4_{replica}') ORDER BY id"
+
+# A replica of another host is a replica whose address in Keeper has the name of the table of that host.
+# On one server such a replica can only be created with another name, so its address is rewritten.
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE replica_of_another_host (id UInt64, secret String)
+    ENGINE = ReplicatedMergeTree('${path}/victim', 'r3_{replica}') ORDER BY id"
+replica_node=$($CLICKHOUSE_CLIENT -q "SELECT '${path}/victim/replicas/r3_' || getMacro('replica')")
+address=$($CLICKHOUSE_CLIENT -q "
+    SELECT replaceOne(value, 'table: replica_of_another_host', 'table: victim') FROM system.zookeeper
+    WHERE path = '${replica_node}' AND name = 'host' FORMAT TSVRaw")
+# The shell has removed the line feed at the end of the address.
+$CLICKHOUSE_KEEPER_CLIENT -q "set '${replica_node}/host' '${address}\n'"
 run_as_user "CREATE TABLE victim (id UInt64, secret String) ENGINE = ReplicatedMergeTree('${path}/victim', 'r4_{replica}') ORDER BY id"
 $CLICKHOUSE_CLIENT -q "SYSTEM SYNC REPLICA victim"
 $CLICKHOUSE_CLIENT --user "${user}" -q "SELECT * FROM victim"

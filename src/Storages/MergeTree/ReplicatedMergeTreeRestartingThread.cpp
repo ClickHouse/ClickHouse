@@ -130,7 +130,12 @@ void ReplicatedMergeTreeRestartingThread::run()
 bool ReplicatedMergeTreeRestartingThread::runImpl()
 {
     if (!storage.is_readonly && !storage.getZooKeeper()->expired())
+    {
+        /// A rename of the table could not write the new name to Keeper.
+        if (storage.host_node_is_outdated)
+            storage.updateNameInKeeper();
         return true;
+    }
 
     if (first_time)
     {
@@ -346,7 +351,10 @@ void ReplicatedMergeTreeRestartingThread::activateReplica()
 {
     auto zookeeper = storage.getZooKeeper();
 
-    /// How other replicas can access this one.
+    /// How other replicas can access this one. The address has the name of the table, and a rename of the table
+    /// writes the address too (see `StorageReplicatedMergeTree::updateNameInKeeper`). So the address is read and written
+    /// under the mutex: the last write has the last name.
+    std::lock_guard host_node_lock(storage.host_node_mutex);
     ReplicatedMergeTreeAddress address = storage.getReplicatedMergeTreeAddress();
 
     String is_active_path = zkutil::joinZooKeeperPath(storage.replica_path, "is_active");
@@ -379,6 +387,8 @@ void ReplicatedMergeTreeRestartingThread::activateReplica()
 
         throw;
     }
+
+    storage.host_node_is_outdated = false;
 
     /// `current_zookeeper` lives for the lifetime of `replica_is_active_node`,
     ///  since before changing `current_zookeeper`, `replica_is_active_node` object is destroyed in `partialShutdown` method.

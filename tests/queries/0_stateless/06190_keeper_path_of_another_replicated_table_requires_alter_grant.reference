@@ -19,5 +19,6 @@ an object with another name uses this path
 1
 1	hidden
 (ACCESS_DENIED)
---- a table with the name that the path has is one more replica of it
+--- a table with the name that a replica of another host has is one more replica of the table
+(ACCESS_DENIED)
 1	hidden

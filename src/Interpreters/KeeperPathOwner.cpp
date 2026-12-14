@@ -21,7 +21,11 @@
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
+#include <Interpreters/TemporaryReplaceTableName.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeAddress.h>
+#include <Storages/StorageKeeperMap.h>
+#include <Storages/StorageProxy.h>
+#include <Storages/StorageReplicatedMergeTree.h>
 
 #include <algorithm>
 #include <optional>
@@ -65,7 +69,8 @@ struct RecordedOwner
     QualifiedTableName name;
 };
 
-/// The name of the table from the value of a root node, if the value has it.
+/// The name of the table from the value of a root node, or of the node that a `KeeperMap` table registers itself with,
+/// if the value has it.
 std::optional<RecordedOwner> tryParseOwner(const String & value)
 {
     for (auto kind : {KeeperPathKind::ReplicatedTable, KeeperPathKind::KeeperMapTable})
@@ -114,8 +119,9 @@ struct KeeperPathState
 
     /// The name that a `Replicated` database keeps in its path.
     String database_name;
-    /// The names that the replicas of a replicated table keep in their `host` nodes.
-    VectorWithMemoryTracking<QualifiedTableName> replica_table_names;
+    /// The names that the tables that use the path keep in their own nodes: the replicas of a replicated table
+    /// in their `host` nodes, and the `KeeperMap` tables in the nodes that they register themselves with.
+    VectorWithMemoryTracking<QualifiedTableName> user_table_names;
 };
 
 /// Whether the value of a node tells that the node is the root of the path of an object.
@@ -140,6 +146,13 @@ bool isSameNodeWithSameChildren(
     if (error_before != error_after)
         return false;
     return error_before != Coordination::Error::ZOK || (before.czxid == after.czxid && before.cversion == after.cversion);
+}
+
+/// A table that is created with a temporary name and renamed afterwards has the temporary name in its own node
+/// until it is renamed. It is not a name that the users know the table by: that one is in the root node of the path.
+bool isNameOfTableThatIsBeingCreated(const String & table_name)
+{
+    return TemporaryReplaceTableName::fromString(table_name).has_value();
 }
 
 KeeperPathState readKeeperPathState(const zkutil::ZooKeeperPtr & zookeeper, const String & path, KeeperPathKind kind)
@@ -259,7 +272,34 @@ KeeperPathState readKeeperPathState(const zkutil::ZooKeeperPtr & zookeeper, cons
                 continue;
 
             ReplicatedMergeTreeAddress address(host.data);
-            state.replica_table_names.push_back(QualifiedTableName{.database = address.database, .table = address.table});
+            if (!isNameOfTableThatIsBeingCreated(address.table))
+                state.user_table_names.push_back(QualifiedTableName{.database = address.database, .table = address.table});
+        }
+    }
+    else if (kind == KeeperPathKind::KeeperMapTable && state.has_metadata && !state.has_metadata_dropped)
+    {
+        const String tables_path = zkutil::joinZooKeeperPath(path, "metadata", "tables");
+
+        Strings tables;
+        zookeeper->tryGetChildren(tables_path, tables);
+
+        std::vector<String> table_paths;
+        table_paths.reserve(tables.size());
+        for (const auto & table : tables)
+            table_paths.push_back(zkutil::joinZooKeeperPath(tables_path, table));
+
+        /// The node of a table created by a version that does not write the name there is empty.
+        auto table_values = zookeeper->tryGet(table_paths);
+        for (size_t i = 0; i < table_paths.size(); ++i)
+        {
+            const auto & table_value = table_values[i];
+            throwIfNeitherReadNorAbsent(table_value.error, table_paths[i]);
+            if (table_value.error != Coordination::Error::ZOK)
+                continue;
+
+            const auto table_name = tryParseOwner(table_value.data);
+            if (table_name && table_name->kind == KeeperPathKind::KeeperMapTable && !isNameOfTableThatIsBeingCreated(table_name->name.table))
+                state.user_table_names.push_back(table_name->name);
         }
     }
 
@@ -324,11 +364,17 @@ bool findOwnersOfKeeperPath(
     const auto recorded_owner = tryParseOwner(state.value);
     const bool is_database_root = DatabaseReplicated::isRootNodeValue(state.value);
 
+    /// An object created by a version that does not write anything to the root node is known by the nodes inside it,
+    /// whatever kind of object the path is asked for. A `Replicated` database has `replicas`, `counter` and `max_log_ptr`.
+    /// A replicated table has `replicas` and not the other two. A `KeeperMap` table has no `replicas`.
+    const bool has_nodes_of_database = state.has_replicas && state.has_counter && state.has_max_log_ptr;
+    const bool is_database = is_database_root || (!recorded_owner && has_nodes_of_database);
+
     switch (kind)
     {
         case KeeperPathKind::ReplicatedTable:
         {
-            if (is_database_root || (recorded_owner && recorded_owner->kind != kind))
+            if (is_database || (recorded_owner && recorded_owner->kind != kind))
                 throw_is_another_kind();
 
             /// A table has `replicas`. Without it there is no table: the node is empty,
@@ -340,14 +386,21 @@ bool findOwnersOfKeeperPath(
                 throw_is_not_empty();
             }
 
-            if (recorded_owner)
+            /// The replicas tell the names of their tables themselves, and these are their current names.
+            /// A replica writes its name only when it is activated, and a table that is created with a temporary name
+            /// has that name until it is renamed. Until then the record in the root node tells the name
+            /// of the table that has created the path.
+            if (!state.user_table_names.empty())
+                owners.insert(owners.end(), state.user_table_names.begin(), state.user_table_names.end());
+            else if (recorded_owner)
                 owners.push_back(recorded_owner->name);
-            owners.insert(owners.end(), state.replica_table_names.begin(), state.replica_table_names.end());
             break;
         }
         case KeeperPathKind::KeeperMapTable:
         {
-            if (is_database_root || (recorded_owner && recorded_owner->kind != kind))
+            /// A `KeeperMap` table has no `replicas`: a path with it and without the name of a `KeeperMap` table
+            /// is the path of a replicated table.
+            if (is_database || (recorded_owner && recorded_owner->kind != kind) || (!recorded_owner && state.has_replicas))
                 throw_is_another_kind();
 
             if (!state.has_metadata)
@@ -361,8 +414,10 @@ bool findOwnersOfKeeperPath(
             if (state.has_metadata_dropped)
                 return false;
 
-            if (recorded_owner)
-                owners.push_back(recorded_owner->name);
+            /// Every table writes the name that the users know it by when it registers itself at the path, and keeps it
+            /// current. So the record in the root node is not a name to check: the table that has created the path
+            /// could be renamed or dropped since then, while the tables of a version that does not write the names remain.
+            owners.insert(owners.end(), state.user_table_names.begin(), state.user_table_names.end());
             break;
         }
         case KeeperPathKind::ReplicatedDatabase:
@@ -370,8 +425,7 @@ bool findOwnersOfKeeperPath(
             if (recorded_owner)
                 throw_is_another_kind();
 
-            /// A database created by a version that does not write the mark to the root node is known by its nodes.
-            if (!is_database_root && !(state.has_replicas && state.has_counter && state.has_max_log_ptr))
+            if (!is_database)
             {
                 if (state.num_children == 0)
                     return false;
@@ -387,6 +441,22 @@ bool findOwnersOfKeeperPath(
     return true;
 }
 
+}
+
+void updateNameOfTableInKeeper(const StoragePtr & table)
+{
+    try
+    {
+        /// A table that is not loaded yet writes its name when it is started.
+        if (auto replicated_table = castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Skip))
+            replicated_table->updateNameInKeeper();
+        else if (auto keeper_map_table = castStorage<StorageKeeperMap>(table, DeferredTable::Skip))
+            keeper_map_table->updateNameInKeeper();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(getLogger("KeeperPathOwner"), "Cannot update the name of a table in Keeper after a rename");
+    }
 }
 
 String formatKeeperPathOwner(KeeperPathKind kind, const String & database_name, const String & table_name)

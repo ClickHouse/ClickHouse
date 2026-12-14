@@ -8166,23 +8166,40 @@ void StorageReplicatedMergeTree::rename(const String & new_path_to_table_data, c
     checkTableCanBeRenamed(new_table_id);
     MergeTreeData::rename(new_path_to_table_data, new_table_id);
 
-    /// Update table name in zookeeper
-    if (!is_readonly)
-    {
-        /// We don't do it for readonly tables, because it will be updated on next table startup.
-        /// It is also Ok to skip ZK error for the same reason.
-        try
-        {
-            auto zookeeper = getZooKeeper();
-            zookeeper->set(zkutil::joinZooKeeperPath(replica_path, "host"), getReplicatedMergeTreeAddress().toString());
-        }
-        catch (Coordination::Exception & e)
-        {
-            LOG_WARNING(log, "Cannot update the value of 'host' node (replica address) in ZooKeeper: {}", e.displayText());
-        }
-    }
+    updateNameInKeeper();
 
     /// TODO: You can update names of loggers.
+}
+
+void StorageReplicatedMergeTree::updateNameInKeeper()
+{
+    auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::updateNameInKeeper");
+
+    /// The replica writes its address when it is activated in a session of Keeper as well. The last write has to be
+    /// the one with the last name, see `ReplicatedMergeTreeRestartingThread::activateReplica`.
+    std::lock_guard lock(host_node_mutex);
+
+    /// Until the address is written. The activation of the replica writes it as well.
+    host_node_is_outdated = true;
+
+    /// Without a session there is nothing to write to: the address is written when the replica is activated in the next one.
+    auto zookeeper = tryGetZooKeeper();
+    if (!zookeeper || zookeeper->expired())
+        return;
+
+    try
+    {
+        /// A replica that has lost its nodes in Keeper has nowhere to write the address.
+        auto code = zookeeper->trySet(zkutil::joinZooKeeperPath(replica_path, "host"), getReplicatedMergeTreeAddress().toString());
+        if (code != Coordination::Error::ZOK && code != Coordination::Error::ZNONODE)
+            throw Coordination::Exception::fromPath(code, zkutil::joinZooKeeperPath(replica_path, "host"));
+
+        host_node_is_outdated = false;
+    }
+    catch (...)
+    {
+        LOG_WARNING(log, "Cannot update the value of 'host' node (replica address) in ZooKeeper: {}", getCurrentExceptionMessage(false));
+    }
 }
 
 

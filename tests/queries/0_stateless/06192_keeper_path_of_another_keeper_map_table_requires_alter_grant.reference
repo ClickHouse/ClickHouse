@@ -14,5 +14,6 @@ an object with another name uses this path
 --- with the grant on the table that uses the path
 k	hidden
 (ACCESS_DENIED)
---- a table with the name that the path has works with the same data
+--- a table with the name that a table of another host has works with the same data
+(ACCESS_DENIED)
 k	hidden

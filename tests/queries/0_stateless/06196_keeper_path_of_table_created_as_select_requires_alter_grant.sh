@@ -84,13 +84,22 @@ $CLICKHOUSE_CLIENT --user "${user}" -q "SELECT * FROM copy_replicated"
 run_as_user "CREATE TABLE copy_map (key String, secret String) ENGINE = KeeperMap('${map_path}/replaced_map') PRIMARY KEY key"
 $CLICKHOUSE_CLIENT --user "${user}" -q "SELECT * FROM copy_map"
 
-echo "--- a table with the name that the path has, created with a temporary name"
+echo "--- a table with the name that a table of another host has at the path, created with a temporary name"
 # This is what every other host of an `ON CLUSTER` query does: the name of the table is the same on all hosts,
-# and the temporary names are different.
+# and the temporary names are different. The name `victim_map` is free here after the rename,
+# and the table that uses the path has another name now.
 $CLICKHOUSE_CLIENT -q "
     RENAME TABLE victim_map TO renamed_map;
     REVOKE ALTER TABLE ON ${CLICKHOUSE_DATABASE}.victim_map FROM ${user};
     GRANT CREATE TABLE, SELECT, INSERT ON ${CLICKHOUSE_DATABASE}.victim_map TO ${user};
 "
 run_as_user "CREATE TABLE victim_map (key String, secret String) ENGINE = KeeperMap('${map_path}/victim_map') PRIMARY KEY key AS SELECT 'own' AS key, 'row' AS secret"
+
+# The table of another host is the node that it registers itself with, which has the name of the table.
+tables_node="/test_keeper_map${map_path}/victim_map/metadata/tables"
+$CLICKHOUSE_CLIENT -q "
+    INSERT INTO system.zookeeper (path, name, value)
+    VALUES ('${tables_node}', 'table_of_another_host', 'KeeperMap\ndatabase: ${CLICKHOUSE_DATABASE}\ntable: victim_map\n')"
+run_as_user "CREATE TABLE victim_map (key String, secret String) ENGINE = KeeperMap('${map_path}/victim_map') PRIMARY KEY key AS SELECT 'own' AS key, 'row' AS secret"
 $CLICKHOUSE_CLIENT --user "${user}" -q "SELECT * FROM victim_map ORDER BY key"
+$CLICKHOUSE_KEEPER_CLIENT -q "rm '${tables_node}/table_of_another_host'"
