@@ -1,5 +1,5 @@
--- Tags: no-parallel
--- no-parallel: the index mark cache and its metrics are server-global.
+-- Tags: no-parallel, no-fasttest
+-- no-parallel, no-fasttest: the index mark cache, its metrics and the fail point are server-global.
 
 -- Dropping a table evicts the marks of its text indexes with a `preprocessor` and a `postprocessor` from the index mark cache.
 
