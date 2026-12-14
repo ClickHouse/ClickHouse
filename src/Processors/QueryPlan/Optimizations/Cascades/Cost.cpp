@@ -65,7 +65,6 @@ CostConfig parseCostConfig(const String & json_str)
         read("sequential_weight", config.sequential_weight);
         read("exchange_fixed_overhead", config.exchange_fixed_overhead);
         read("expression_cost_per_row", config.expression_cost_per_row);
-        read("filter_cost_per_row", config.filter_cost_per_row);
         read("hash_table_build_factor", config.hash_table_build_factor);
         read("unknown_leaf_cost", config.unknown_leaf_cost);
         read("funnel_sequential_cost_per_row", config.funnel_sequential_cost_per_row);
@@ -95,7 +94,6 @@ CostConfig parseCostConfig(const String & json_str)
     require(config.sequential_weight, "sequential_weight");
     require(config.exchange_fixed_overhead, "exchange_fixed_overhead");
     require(config.expression_cost_per_row, "expression_cost_per_row");
-    require(config.filter_cost_per_row, "filter_cost_per_row");
     require(config.hash_table_build_factor, "hash_table_build_factor");
     require(config.unknown_leaf_cost, "unknown_leaf_cost");
     require(config.funnel_sequential_cost_per_row, "funnel_sequential_cost_per_row");
@@ -114,7 +112,6 @@ String CostConfig::dump() const
     obj.set("sequential_weight", sequential_weight);
     obj.set("exchange_fixed_overhead", exchange_fixed_overhead);
     obj.set("expression_cost_per_row", expression_cost_per_row);
-    obj.set("filter_cost_per_row", filter_cost_per_row);
     obj.set("hash_table_build_factor", hash_table_build_factor);
     obj.set("unknown_leaf_cost", unknown_leaf_cost);
     obj.set("funnel_sequential_cost_per_row", funnel_sequential_cost_per_row);
@@ -400,10 +397,7 @@ Cost estimateOperatorCost(const CostInputs & inputs, const IImplementationStrate
         return fullReadCost(inputs);
     }
 
-    if (typeid_cast<const FilterStep *>(step))
-        return Cost{.work = inputs.config.filter_cost_per_row * inputStats(inputs, 0).estimated_row_count / inputs.parallelism};
-
-    if (typeid_cast<const ExpressionStep *>(step))
+    if (typeid_cast<const FilterStep *>(step) || typeid_cast<const ExpressionStep *>(step))
         return Cost{.work = inputs.config.expression_cost_per_row * inputStats(inputs, 0).estimated_row_count / inputs.parallelism};
 
     if (typeid_cast<const AggregatingStep *>(step))

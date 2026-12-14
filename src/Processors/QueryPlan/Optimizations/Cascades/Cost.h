@@ -52,10 +52,7 @@ struct CostConfig
     Float64 exchange_fixed_overhead = 3000.0;
 
     /// Per-operator constants of the model. The defaults are the model; overrides are for experiments.
-    Float64 expression_cost_per_row = 0.1;   /// Expressions do little work per row.
-    /// A filter step evaluates its condition and copies the rows that pass, so it can cost more than an
-    /// expression. The default is the cost of an expression.
-    Float64 filter_cost_per_row = 0.1;
+    Float64 expression_cost_per_row = 0.1;   /// Expressions and filters do little work per row.
     Float64 hash_table_build_factor = 2.0;   /// A hash table insert costs about two probes.
     /// Source steps the model knows nothing about. Large enough to dominate typical plans, so
     /// an unknown leaf is avoided when a modeled alternative exists, but finite, so a plan that
