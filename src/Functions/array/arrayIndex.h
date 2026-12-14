@@ -1664,13 +1664,50 @@ private:
             }
         }
 
-        ColumnsWithTypeAndName equals_arguments{bare_elements, bare_needles};
+        /// The positions NULL at this level or an enclosing one are decided by the null maps alone, and
+        /// the values they retain need not be comparable with the other side: a `Decimal` kept under
+        /// NULL overflows when the needle is scaled to it. So only the remaining positions are compared.
+        ColumnPtr hidden_either = elements_hidden_here;
+        foldNullMapInto(hidden_either, needles_hidden_here);
+        std::optional<IColumn::Filter> compared_filter;
+        size_t compared_rows = rows;
+        if (hidden_either)
+        {
+            const auto & hidden_data = assert_cast<const ColumnUInt8 &>(*hidden_either).getData();
+            if (!memoryIsZero(hidden_data.data(), 0, hidden_data.size()))
+            {
+                compared_filter.emplace(rows);
+                compared_rows = 0;
+                for (size_t row = 0; row < rows; ++row)
+                {
+                    (*compared_filter)[row] = !hidden_data[row];
+                    compared_rows += !hidden_data[row];
+                }
+            }
+        }
+
+        if (compared_filter && compared_rows == 0)
+        {
+            auto matches = ColumnUInt8::create(rows, UInt8(0));
+            foldNullMaps(matches->getData(), bare_elements, elements_null_map_column, bare_needles, needles_null_map_column);
+            return matches;
+        }
+
+        ColumnWithTypeAndName compared_elements = bare_elements;
+        ColumnWithTypeAndName compared_needles = bare_needles;
+        if (compared_filter)
+        {
+            compared_elements.column = bare_elements.column->filter(*compared_filter, compared_rows);
+            compared_needles.column = bare_needles.column->filter(*compared_filter, compared_rows);
+        }
+
+        ColumnsWithTypeAndName equals_arguments{compared_elements, compared_needles};
         ColumnPtr equality_result;
         try
         {
             auto equals_function = equals_resolver->build(equals_arguments);
             equality_result
-                = equals_function->execute(equals_arguments, equals_function->getResultType(), rows, /* dry_run = */ false);
+                = equals_function->execute(equals_arguments, equals_function->getResultType(), compared_rows, /* dry_run = */ false);
         }
         catch (const Exception & e)
         {
@@ -1684,7 +1721,18 @@ private:
             return {};
         }
 
-        auto matches = foldEqualityResult(equality_result, *bare_elements.column, *bare_needles.column, rows);
+        auto matches = foldEqualityResult(equality_result, *compared_elements.column, *compared_needles.column, compared_rows);
+        if (compared_filter)
+        {
+            /// Spread the compared positions back; the hidden ones are left for the null maps to decide.
+            auto expanded = ColumnUInt8::create(rows, UInt8(0));
+            auto & expanded_data = expanded->getData();
+            const auto & compared_data = matches->getData();
+            for (size_t row = 0, compared = 0; row < rows; ++row)
+                if ((*compared_filter)[row])
+                    expanded_data[row] = compared_data[compared++];
+            matches = std::move(expanded);
+        }
         foldNullMaps(matches->getData(), bare_elements, elements_null_map_column, bare_needles, needles_null_map_column);
         return matches;
     }
