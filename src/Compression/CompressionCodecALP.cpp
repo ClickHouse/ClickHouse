@@ -893,12 +893,6 @@ template <FLOAT T>
 class ALPRDCodecEncoder
 {
 public:
-    ALPRDCodecEncoder()
-    {
-        dict_params.map.reserve(ALP_RD_MAX_DICT_SIZE);
-        dict_params.values.reserve(ALP_RD_MAX_DICT_SIZE);
-    }
-
     UInt32 encode(const char * source, const UInt32 source_size, char * dest)
     {
         if (source_size % sizeof(T) != 0)
@@ -942,8 +936,8 @@ private:
     struct DictParams
     {
         UInt8 left_bits{};
-        UnorderedMapWithMemoryTracking<UInt16, UInt8> map; /// left part value → dictionary index
-        VectorWithMemoryTracking<UInt16> values; /// left part value for each dictionary index, sorted by frequency desc
+        UInt8 dict_size{};
+        UInt16 left_parts[ALP_RD_MAX_DICT_SIZE]{}; /// left part value for each dictionary index, sorted by frequency desc
     };
 
     struct BlockState
@@ -965,12 +959,12 @@ private:
         *dest++ = dict_params.left_bits;
 
         /// Dictionary Size
-        *dest++ = static_cast<UInt8>(dict_params.values.size());
+        *dest++ = dict_params.dict_size;
 
         /// Write Dictionary Values
-        for (const UInt16 left_part : dict_params.values)
+        for (UInt8 i = 0; i < dict_params.dict_size; ++i)
         {
-            unalignedStoreLittleEndian<UInt16>(dest, left_part);
+            unalignedStoreLittleEndian<UInt16>(dest, dict_params.left_parts[i]);
             dest += sizeof(UInt16);
         }
 
@@ -982,7 +976,7 @@ private:
         encodeBlockToState(source, float_count);
 
         const UInt16 exception_count = static_cast<UInt16>(block.exceptions_count);
-        const UInt8 dict_bits = ALPUtils<T>::calcRdDictBits(static_cast<UInt8>(dict_params.values.size()));
+        const UInt8 dict_bits = ALPUtils<T>::calcRdDictBits(dict_params.dict_size);
         const UInt8 right_bits = ALPUtils<T>::calcRdRightBits(dict_params.left_bits);
         const UInt16 bitpacked_left_bytes = Compression::FFOR::calculateBitpackedBytes(dict_bits);
         const UInt16 bitpacked_right_bytes = Compression::FFOR::calculateBitpackedBytes(right_bits);
@@ -1032,15 +1026,24 @@ private:
         for (UInt16 i = 0; i < float_count; ++i, source += sizeof(T))
         {
             const Unsigned value = unalignedLoadLittleEndian<Unsigned>(source); /// reinterpret float bits as unsigned integer
-
-            /// A left part that is not in the dictionary gets index 0 and becomes an exception
-            const UInt16 left_part = static_cast<UInt16>(value >> right_bits);
-            const auto dict_it = dict_params.map.find(left_part);
-            const bool found = dict_it != dict_params.map.end();
-            block.encoded_left[i] = found ? dict_it->second : 0;
-            block.is_exception[i] = !found;
-
+            block.encoded_left[i] = static_cast<UInt16>(value >> right_bits);
             block.encoded_right[i] = static_cast<Unsigned>(value & right_part_mask); /// right part is what remains after removing the left
+        }
+
+        /// Replace every left part with the lowest matching dictionary index. No match: index 0 and an exception.
+        for (UInt16 i = 0; i < float_count; ++i)
+        {
+            const UInt16 left_part = block.encoded_left[i];
+            UInt16 dict_index = 0;
+            bool found = false;
+            for (Int32 d = ALP_RD_MAX_DICT_SIZE - 1; d >= 0; --d)
+            {
+                const bool matches = left_part == dict_params.left_parts[d];
+                dict_index = matches ? static_cast<UInt16>(d) : dict_index;
+                found |= matches;
+            }
+            block.encoded_left[i] = dict_index;
+            block.is_exception[i] = !found;
         }
 
         /// Fill remaining positions with zeros (if any), FFOR always encodes 1024 values even if block is partial
@@ -1083,15 +1086,11 @@ private:
         }
 
         dict_params.left_bits = best_params.left_bits;
+        dict_params.dict_size = static_cast<UInt8>(best_params.left_part_freq.size());
 
-        dict_params.map.clear();
-        dict_params.values.clear();
-        for (size_t i = 0; i < best_params.left_part_freq.size(); ++i)
-        {
-            const UInt16 left_part = best_params.left_part_freq[i].second;
-            dict_params.values.push_back(left_part);
-            dict_params.map[left_part] = static_cast<UInt8>(i);
-        }
+        /// The lookup compares with all entries, so the unused ones repeat entry 0
+        for (UInt8 i = 0; i < ALP_RD_MAX_DICT_SIZE; ++i)
+            dict_params.left_parts[i] = best_params.left_part_freq[i < dict_params.dict_size ? i : 0].second;
     }
 
     static DictParamsCandidate estimateDictParamsCandidate(const T * const source, const UInt32 float_count, const UInt8 left_bits)
