@@ -3979,10 +3979,6 @@ TEST(KeeperOverDispatcherClient, DestructionAnswersPendingRequestWhenDispatcherD
     client.reset();
 
     EXPECT_EQ(answers, std::vector<Error>{Error::ZSESSIONEXPIRED});
-
-    auto close = harness.waitForRequest(std::chrono::seconds(10));
-    ASSERT_TRUE(close.has_value());
-    EXPECT_EQ(close->request->getOpNum(), OpNum::Close);
 }
 
 TEST(KeeperOverDispatcherClient, DestructionAsksKeeperToCloseTheSession)
