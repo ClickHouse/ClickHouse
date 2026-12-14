@@ -35,3 +35,33 @@ SELECT 'after merge, projection', c, count() FROM t_frozen_projection WHERE a = 
     SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 
 DROP TABLE t_frozen_projection;
+
+-- The `DEFAULT` of a requested column depends on a frozen column that the query does not request.
+
+DROP TABLE IF EXISTS t_frozen_projection_dependent;
+
+CREATE TABLE t_frozen_projection_dependent
+(
+    a UInt64, b UInt64, id UInt64,
+    PROJECTION p (SELECT * ORDER BY (a, b))
+)
+ENGINE = MergeTree ORDER BY (a, id)
+SETTINGS min_bytes_for_wide_part = 0, index_granularity = 128;
+
+INSERT INTO t_frozen_projection_dependent SELECT 1, number % 1000, number FROM numbers(10000);
+ALTER TABLE t_frozen_projection_dependent ADD COLUMN y Int64 DEFAULT -1, ADD COLUMN z Int64 DEFAULT y - 10;
+ALTER TABLE t_frozen_projection_dependent MODIFY COLUMN y DEFAULT -2;
+
+SELECT 'dependent, base', z FROM t_frozen_projection_dependent WHERE a = 1 AND b = 465 GROUP BY z
+    SETTINGS optimize_use_projections = 0;
+SELECT 'dependent, projection', z FROM t_frozen_projection_dependent WHERE a = 1 AND b = 465 GROUP BY z
+    SETTINGS optimize_use_projections = 1;
+
+OPTIMIZE TABLE t_frozen_projection_dependent FINAL;
+
+SELECT 'dependent, after merge, base', z FROM t_frozen_projection_dependent WHERE a = 1 AND b = 465 GROUP BY z
+    SETTINGS optimize_use_projections = 0;
+SELECT 'dependent, after merge, projection', z FROM t_frozen_projection_dependent WHERE a = 1 AND b = 465 GROUP BY z
+    SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
+DROP TABLE t_frozen_projection_dependent;
