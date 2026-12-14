@@ -60,13 +60,14 @@ ERROR=$($CLICKHOUSE_CLIENT --query_id "$QUERY_ID" --query "SELECT v, count() FRO
     distributed_plan_max_rows_to_broadcast = 0" 2>&1 | grep -o -m1 "FUNCTION_THROW_IF_VALUE_IS_NON_ZERO")
 $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT distributed_plan_delay_failed_task_release"
 UNIQUE_ID=$(unique_id_of "$QUERY_ID")
-wait_for "SELECT count() > 0 FROM $TEXT_LOG AND position(message, '$UNIQUE_ID') > 0 AND message LIKE 'Task % is forgotten while running%'"
+wait_for "SELECT count() > 0 FROM $TEXT_LOG AND position(message, '$UNIQUE_ID') > 0 AND message LIKE 'Cleaned up query %'
+    AND message NOT LIKE '%, 0 tasks still running'"
 LEFT=$(query_controllers_left "$CONTROLLERS_BEFORE")
 TASKS_LEFT=$(tasks_left "$QUERY_ID")
 $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS text_log"
 CASES+=("('forget_running_task', '$ERROR', $($CLICKHOUSE_CLIENT --query "
     SELECT countIf(query_id = '$QUERY_ID' AND message LIKE '%did not reach a terminal state after cancellation%') > 0,
-        countIf(position(message, '$UNIQUE_ID') > 0 AND message LIKE 'Task % is forgotten while running%') > 0
+        countIf(position(message, '$UNIQUE_ID') > 0 AND message LIKE 'Cleaned up query %' AND message NOT LIKE '%, 0 tasks still running') > 0
     FROM $TEXT_LOG" | tr '\t' ','), $TASKS_LEFT, $LEFT)")
 
 echo "-- registration_error: the worker fails right after registering a task of a batch: the query fails with the injected error,"

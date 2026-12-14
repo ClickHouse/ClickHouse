@@ -311,9 +311,9 @@ IStorageURLBase::IStorageURLBase(
     {
         virtual_columns_desc.addEphemeral(
             "_headers",
-            std::make_shared<DataTypeMap>(
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())),
+            make_intrusive<DataTypeMap>(
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())),
             "",
             VirtualsMaterializationPlace::Reader);
     }
@@ -669,6 +669,7 @@ StorageURLSource::StorageURLSource(
     const URIParams & params,
     bool glob_url,
     bool need_only_count_,
+    bool count_in_one_chunk_,
     StorageID storage_id_,
     ReadWriteBufferFromHTTP::RedirectCallback redirect_callback_)
     : ISource(std::make_shared<const Block>(info.source_header), false)
@@ -687,6 +688,7 @@ StorageURLSource::StorageURLSource(
     , headers(getHeaders(headers_, context_))
     , request_headers_hash(hashRequestHeaders(headers_))
     , need_only_count(need_only_count_)
+    , count_in_one_chunk(count_in_one_chunk_)
     , check_redirect_access(redirect_callback_ != nullptr)
     , storage_id(std::move(storage_id_))
     , hive_partition_columns_to_read_from_file_path(info.hive_partition_columns_to_read_from_file_path)
@@ -847,7 +849,9 @@ StorageURLSource::StorageURLSource(
             /// (it can cause memory problems even with default values in columns or when virtual columns are requested).
             /// Instead, we use special ConstChunkGenerator that will generate chunks
             /// with max_block_size rows until total number of rows is reached.
-            auto source = std::make_shared<ConstChunkGenerator>(std::make_shared<const Block>(block_for_format), *num_rows_from_cache, max_block_size);
+            /// One chunk is fine when nothing reads the columns, see `readsOnlyRowCount`.
+            auto source = std::make_shared<ConstChunkGenerator>(
+                std::make_shared<const Block>(block_for_format), *num_rows_from_cache, count_in_one_chunk ? *num_rows_from_cache : max_block_size);
             builder.init(Pipe(source));
         }
         else
@@ -2343,6 +2347,8 @@ void ReadFromURL::initializePipeline(QueryPipelineBuilder & pipeline, const Buil
     format_filter_info->need_row_numbers = VirtualColumnUtils::hasRowDependentVirtualColumns(info.requested_virtual_columns);
     format_filter_info->top_k_filter = top_k_filter;
 
+    const bool count_in_one_chunk = need_only_count && readsOnlyRowCount(query_info, info);
+
     for (size_t i = 0; i < num_streams; ++i)
     {
         auto source = std::make_shared<StorageURLSource>(
@@ -2363,6 +2369,7 @@ void ReadFromURL::initializePipeline(QueryPipelineBuilder & pipeline, const Buil
             read_uri_params,
             is_url_with_globs,
             need_only_count,
+            count_in_one_chunk,
             storage->getStorageID(),
             storage->check_redirect_access ? makeRedirectAccessCheck(context) : nullptr);
 
@@ -2693,15 +2700,7 @@ size_t StorageURL::evalArgsAndCollectHeaders(
 
 void StorageURL::processNamedCollectionResult(Configuration & configuration, const NamedCollection & collection)
 {
-    /// Headers in config file will have structure "headers.header.name" and "headers.header.value".
-    /// But Poco::AbstractConfiguration converts them into "header", "header[1]", "header[2]".
-    static const std::vector<std::shared_ptr<re2::RE2>> optional_regex_keys
-    {
-        std::make_shared<re2::RE2>(R"(headers.header\[[0-9]*\].name)"),
-        std::make_shared<re2::RE2>(R"(headers.header\[[0-9]*\].value)"),
-    };
-
-    validateNamedCollection(collection, required_configuration_keys, optional_configuration_keys, optional_regex_keys);
+    validateNamedCollection(collection, required_configuration_keys, optional_configuration_keys, isNamedCollectionHeaderKey);
 
     configuration.url = collection.get<String>("url");
     configuration.headers = getHeadersFromNamedCollection(collection);
@@ -3149,7 +3148,7 @@ void StorageURL::overrideURLInEngineArgs(
     /// this function is also called for collections of other engines (e.g. `S3`), whose keys
     /// would not pass the `URL` engine validation.
     if (auto named_collection = tryGetNamedCollectionWithOverrides(
-            args, context, /*throw_unknown_collection=*/false, nullptr, nullptr, /* settings= */ nullptr, is_replayed_definition))
+            args, context, urlSecretArguments(0), /*throw_unknown_collection=*/false, nullptr, nullptr, /* settings= */ nullptr, is_replayed_definition))
     {
         if (named_collection->getOrDefault<String>("url", "") == resolved_url)
             return;
@@ -3184,14 +3183,14 @@ StorageURL::getConfiguration(ASTs & args, const ContextPtr & local_context, cons
     const auto & url_base = local_context->getSettingsRef()[Setting::url_base].value;
 
     if (auto named_collection = tryGetNamedCollectionWithOverrides(
-            args, local_context, true, nullptr, table_id, /* settings= */ nullptr, is_replayed_definition))
+            args, local_context, urlSecretArguments(0), true, nullptr, table_id, /* settings= */ nullptr, is_replayed_definition))
     {
         StorageURL::processNamedCollectionResult(configuration, *named_collection);
         evalArgsAndCollectHeaders(args, configuration.headers, local_context, false);
 
         /// Resolving the stored `url` against `url_base` replaces it, which could send the stored credentials to another host.
         if (resolveURLBase(configuration.url, url_base) != configuration.url)
-            checkNamedCollectionOverride(*named_collection, "url", local_context);
+            checkNamedCollectionOverride(*named_collection, "url", local_context, urlSecretArguments(0));
     }
     else
     {
@@ -3578,6 +3577,7 @@ static bool maskFailoverURLCredentials(String & url)
     return masked;
 }
 
+/// `headers` is a destination: a `Host` header chooses the virtual host that receives the credentials in the url.
 SecretArgumentsSpec urlSecretArguments(size_t url_offset)
 {
     return {.custom = [url_offset](FunctionSecretArgumentsFinder & finder)
@@ -3614,6 +3614,10 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
                 {
                     finder.markSecretArgument(i, /* argument_is_named= */ true);
                 }
+                else if (isNamedCollectionHeaderValueKey(key))
+                {
+                    finder.markSecretArgument(i, /* argument_is_named= */ true);
+                }
                 else if (key == "url")
                 {
                     String url;
@@ -3647,7 +3651,7 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
             /// evaluate here; hide it whole rather than leak (fail closed).
             finder.markSecretArgument(url_offset);
         }
-    }};
+    }, .destination_keys = {"url", "headers"}};
 }
 
 void registerStorageURL(StorageFactory & factory);
@@ -3757,6 +3761,7 @@ void registerStorageURL(StorageFactory & factory)
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::URL,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = Settings::hasBuiltin,
             .supports_temporary = true,
         },

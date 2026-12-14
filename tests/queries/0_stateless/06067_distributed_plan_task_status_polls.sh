@@ -33,15 +33,6 @@ $CLICKHOUSE_CLIENT --query "INSERT INTO t_status_polls SELECT number % 1000, num
 AGGREGATION="SELECT count(), sum(c) FROM (SELECT k, count() AS c FROM t_status_polls GROUP BY k)"
 COMMON="distributed_plan_default_reader_bucket_count = 8, distributed_plan_force_shuffle_aggregation = 1"
 
-# Runs the query `$2` with the settings `$3` distributed, and `$4` (or the same query) locally, as the case `$1`.
-function run_poll_case()
-{
-    local name=$1 query=$2 settings=$3 local_query=${4:-$2} id="${CASE_RUN}_${#CASES[@]}" expected actual
-    expected=$($CLICKHOUSE_CLIENT --query "$local_query SETTINGS make_distributed_plan = 0")
-    actual=$($CLICKHOUSE_CLIENT --query_id "$id" --query "$query SETTINGS $DISTRIBUTED_PLAN_SETTINGS, $settings" 2>&1)
-    CASES+=("('$name', '$id', '$(unique_id_of "$id")', $([[ $actual == "$expected" ]] && echo 1 || echo 0))")
-}
-
 # Prints the cases of the test run, a row each.
 function print_poll_cases()
 {
@@ -56,7 +47,7 @@ function print_poll_cases()
             cases.result_same AS result_same
         FROM VALUES('name String, query_id String, unique_id String, result_same UInt8', $(IFS=,; echo "${CASES[*]}")) AS cases
         LEFT JOIN (SELECT query_id, ProfileEvents AS events FROM system.query_log
-            WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE AND type != 'QueryStart'
+            WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND type != 'QueryStart'
                 AND current_database = currentDatabase() AND startsWith(query_id, '$CASE_RUN')) AS run ON run.query_id = cases.query_id
         LEFT JOIN (SELECT extract(message, '(?:uery |Task )([0-9a-f-]{36})') AS unique_id,
                 countIf(message LIKE 'Task %::% ended: %') AS ended,
@@ -71,15 +62,15 @@ function print_poll_cases()
         FORMAT PrettyCompactMonoBlock"
 }
 
-run_poll_case "plain" "$AGGREGATION" "$COMMON"
+run_case_with_unique_id "plain" "$AGGREGATION" "$COMMON"
 
 # The readers of the first half of the table are fast, and the slow readers of the other half run for seconds after them.
-run_poll_case "waves" "SELECT count(), sum(v) FROM t_status_polls WHERE v < 50000 OR sleepEachRow(0.0001) = 0" \
+run_case_with_unique_id "waves" "SELECT count(), sum(v) FROM t_status_polls WHERE v < 50000 OR sleepEachRow(0.0001) = 0" \
     "$SLOW_READER_SETTINGS, distributed_plan_default_reader_bucket_count = 2, distributed_plan_force_exchange_kind = 'Persisted'" \
     "SELECT count(), sum(v) FROM t_status_polls"
 
 $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT stateless_worker_status_reply_lost"
-run_poll_case "reply_lost" "$AGGREGATION" "$COMMON"
+run_case_with_unique_id "reply_lost" "$AGGREGATION" "$COMMON"
 $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT stateless_worker_status_reply_lost"
 
 echo "-- The coordinator applies the final status of every task once (ended = tasks), and every task is erased once on its worker,"
@@ -101,8 +92,8 @@ QUERY_FAILED=$?
 $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT stateless_worker_status_poll_fails"
 FAILING_UNIQUE_ID=$(unique_id_of "$FAILING_ID")
 
-echo "-- polls_fail: the polls are retried (retried > 0) until one worker has not answered for its lease (gave_up = 1), which"
-echo "-- fails the query (failed = 1) about 3 s after the polls started to fail, long before its readers of 25 s would end"
+echo "-- polls_fail: the polls are retried (retried > 0) until one worker has not answered for its lease (gave_up = 1). The query"
+echo "-- fails (failed = 1) about 3 s after the polls started to fail, long before its readers of 25 s would end"
 echo "-- (failed_before_readers_end = 1)."
 $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log, text_log"
 $CLICKHOUSE_CLIENT --query "
@@ -112,7 +103,7 @@ $CLICKHOUSE_CLIENT --query "
             FROM $TEXT_LOG) AS gave_up,
         $([[ $QUERY_FAILED != 0 ]] && echo 1 || echo 0) AS failed,
         (SELECT max(query_duration_ms) < 20000 FROM system.query_log
-            WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE AND type != 'QueryStart'
+            WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND type != 'QueryStart'
                 AND query_id = '$FAILING_ID') AS failed_before_readers_end
     SETTINGS output_format_pretty_row_numbers = 0
     FORMAT PrettyCompactMonoBlock"
@@ -143,8 +134,8 @@ $CLICKHOUSE_CLIENT --query "
     SETTINGS output_format_pretty_row_numbers = 0
     FORMAT PrettyCompactMonoBlock"
 
-# The first task a worker schedules cannot start: it stays registered and ends as failed, so its batch is accepted and the
-# status poll reports the task with the cause.
+# The first task a worker schedules cannot start: it stays registered and ends as failed, so the status poll reports the task
+# with the cause.
 SCHEDULE_FAULT_ID="${CASE_RUN}_schedule_fault"
 $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT stateless_worker_task_schedule_fault"
 ERROR=$($CLICKHOUSE_CLIENT --query_id "$SCHEDULE_FAULT_ID" --query "$AGGREGATION SETTINGS $DISTRIBUTED_PLAN_SETTINGS, $COMMON,
@@ -152,12 +143,26 @@ ERROR=$($CLICKHOUSE_CLIENT --query_id "$SCHEDULE_FAULT_ID" --query "$AGGREGATION
 $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT stateless_worker_task_schedule_fault"
 
 echo "-- schedule_fault: a task that cannot start fails the query with its own error, which its status carries, not with the"
-echo "-- error of a refused request, and its worker accepted the whole batch (all_batches_accepted = 1)."
-$CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log, text_log"
+echo "-- error of a refused request."
+$CLICKHOUSE_CLIENT --query "SELECT '$ERROR' AS error SETTINGS output_format_pretty_row_numbers = 0 FORMAT PrettyCompactMonoBlock"
+
+# The teardown cancels the query and polls it for the final statuses, and those polls renew its lease of 1 s: a reader that fails
+# and frees its resources for 5 s is waited for until the teardown gives up after 3 s, long after the lease would have ended.
+SHORT_LEASE_ID="${CASE_RUN}_short_lease"
+$CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT distributed_plan_delay_failed_task_release"
+$CLICKHOUSE_CLIENT --query_id "$SHORT_LEASE_ID" --query "SELECT v, count() FROM t_status_polls
+    WHERE NOT throwIf(v = 777, 'reading task fails') GROUP BY v FORMAT Null
+    SETTINGS $DISTRIBUTED_PLAN_SETTINGS, distributed_plan_force_exchange_kind = 'Streaming', distributed_plan_default_reader_bucket_count = 3,
+        distributed_plan_default_shuffle_join_bucket_count = 3, distributed_plan_max_rows_to_broadcast = 0, send_logs_level = 'none',
+        distributed_plan_worker_query_lease_ms = 1000" > /dev/null 2>&1
+$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT distributed_plan_delay_failed_task_release"
+SHORT_LEASE_UNIQUE_ID=$(unique_id_of "$SHORT_LEASE_ID")
+
+echo "-- short_lease: the teardown's polls keep the cancelled query alive on the worker, so the teardown waits for the held reader"
+echo "-- until it gives up (waited_for_reader = 1)."
+$CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS text_log"
 $CLICKHOUSE_CLIENT --query "
-    SELECT '$ERROR' AS error,
-        (SELECT ProfileEvents['DistributedPlanRemoteTasksSent'] = ProfileEvents['DistributedPlanRemoteTasks'] FROM system.query_log
-            WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE AND type != 'QueryStart'
-                AND query_id = '$SCHEDULE_FAULT_ID') AS all_batches_accepted
+    SELECT countIf(message LIKE 'Task $SHORT_LEASE_UNIQUE_ID::% did not reach a terminal state after cancellation%') > 0 AS waited_for_reader
+    FROM $TEXT_LOG
     SETTINGS output_format_pretty_row_numbers = 0
     FORMAT PrettyCompactMonoBlock"

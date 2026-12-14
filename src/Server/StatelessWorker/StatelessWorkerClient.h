@@ -18,11 +18,11 @@ String openQuery(const String & endpoint_uri, const String & unique_query_id, UI
 
 /// Sends `start_tasks` with the tasks of `batch`, all of the query `unique_query_id` open under `token` on this worker.
 /// `collectors` names what the worker collects for them (the `collect` URL parameter); status replies carry only those payloads.
-String sendTaskBatch(const String & endpoint_uri, const String & unique_query_id, const String & token, const DistributedQueryTaskBatch & batch,
-    const String & unique_temp_file_path, const TaskCollectors & collectors, const ContextPtr & context);
+void sendTaskBatch(const String & endpoint_uri, const String & unique_query_id, const String & token, const DistributedQueryTaskBatch & batch,
+    const TaskCollectors & collectors, const ContextPtr & context);
 
 /// Polls the statuses of the tasks of the query open under `token`, acknowledging the ended tasks `acknowledged`; the worker holds
-/// the request up to `wait_for_ms`. One try. It can belong to the teardown of a killed query, so it skips the query cancellation check.
+/// the request up to `wait_for_ms`. One try. Skips the query cancellation check: the polls go on after a kill, for the final statuses.
 DistributedQueryTaskStatuses getTaskStatuses(const String & endpoint_uri, const String & unique_query_id, const String & token,
     UInt64 wait_for_ms, UInt64 receive_timeout_ms, const Strings & acknowledged, const ContextPtr & context);
 

@@ -1,0 +1,114 @@
+---
+title: '행을 삭제한 후 다시 삽입하면 행이 누락되는 이유는 무엇입니까?'
+sidebarTitle: '삭제 후 재삽입 시 행 누락'
+slug: /resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert
+description: '이전 블록을 그대로 반복하는 INSERT는 그 사이에 행을 삭제했더라도 삽입 중복 제거(insert deduplication)로 인해 건너뜁니다. 이를 확인하는 방법과 데이터를 다시 삽입하는 방법을 설명합니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Data Ingestion', 'Settings']
+keywords: ['insert deduplication', 'deduplicate_insert', 'insert_deduplication_token', 'INSERT_WAS_DEDUPLICATED', 'replicated_deduplication_window', 'DELETE', 'missing rows']
+---
+
+가장 유력한 원인은 삽입 중복 제거(insert deduplication)입니다. ClickHouse는 최근 삽입된 블록의 해시를 보관하며, `INSERT`로 들어온 블록의 데이터가 이전 블록과 정확히 같으면 이를 재시도로 간주하여 건너뜁니다. 행을 삭제해도 해당 해시는 제거되지 않으므로, 두 번째 `INSERT`는 성공으로 보고되지만 실제로는 아무 데이터도 기록되지 않습니다. 데이터를 다시 삽입하려면 해당 `INSERT`에 별도의 [`insert_deduplication_token`](/ko/reference/settings/session-settings/insert#insert_deduplication_token)을 지정하십시오.
+
+## 예시 {#example}
+
+ClickHouse Cloud 서비스의 테이블을 포함한 복제된 테이블(replicated tables)에서는 중복 제거가 기본적으로 활성화되어 있습니다. 일반 `MergeTree` 테이블은 `non_replicated_deduplication_window`를 설정하지 않으면 중복 제거 로그를 유지하지 않습니다. 이 예시에서는 단일 서버에서도 해당 동작을 재현할 수 있도록 이 설정을 지정합니다.
+
+```sql
+CREATE TABLE orders
+(
+    id UInt32,
+    status String
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS non_replicated_deduplication_window = 100;
+
+INSERT INTO orders VALUES (1, 'new'), (2, 'new');
+INSERT INTO orders VALUES (3, 'new');
+
+DELETE FROM orders WHERE id IN (1, 2);
+
+INSERT INTO orders VALUES (1, 'new'), (2, 'new');
+
+SELECT * FROM orders ORDER BY id;
+```
+
+```text
+   ┌─id─┬─status─┐
+1. │  3 │ new    │
+   └────┴────────┘
+```
+
+마지막 `INSERT`는 첫 번째 `INSERT`와 바이트 단위까지 동일하므로 건너뜁니다. 행(rows) `1`과 `2`는 테이블에 없습니다.
+
+## 삽입이 중복 제거되었는지 확인 {#confirm-that-the-insert-was-deduplicated}
+
+건너뛴 블록은 [`system.part_log`](/ko/reference/system-tables/part_log)에 `INSERT_WAS_DEDUPLICATED` 오류가 포함된 `NewPart` 이벤트로 기록됩니다.
+
+```sql
+SYSTEM FLUSH LOGS;
+
+SELECT
+    part_name,
+    rows,
+    errorCodeToName(error) AS error_name,
+    exception
+FROM system.part_log
+WHERE database = currentDatabase() AND table = 'orders' AND event_type = 'NewPart'
+ORDER BY event_time_microseconds;
+```
+
+```text
+   ┌─part_name─┬─rows─┬─error_name──────────────┬─exception─────────────────┐
+1. │ all_1_1_0 │    2 │ OK                      │                           │
+2. │ all_2_2_0 │    1 │ OK                      │                           │
+3. │ all_4_4_0 │    2 │ INSERT_WAS_DEDUPLICATED │ The part was deduplicated │
+   └───────────┴──────┴─────────────────────────┴───────────────────────────┘
+```
+
+`system.query_log`에 기록된 `INSERT` 쿼리의 `DuplicatedInsertedBlocks` 프로파일 이벤트(Profile Event) 값도 0보다 큽니다.
+
+## 데이터 다시 삽입하기 {#insert-the-data-again}
+
+이전에 사용한 적 없는 중복 제거 토큰(deduplication token)을 전달하십시오. 토큰을 지정하면 ClickHouse는 데이터의 해시 대신 토큰을 비교합니다.
+
+```sql
+INSERT INTO orders SETTINGS insert_deduplication_token = 'reload-2026-12-01' VALUES (1, 'new'), (2, 'new');
+
+SELECT * FROM orders ORDER BY id;
+```
+
+```text
+   ┌─id─┬─status─┐
+1. │  1 │ new    │
+2. │  2 │ new    │
+3. │  3 │ new    │
+   └────┴────────┘
+```
+
+토큰을 사용하면 재시도로 인한 중복을 방지하는 기능이 그대로 유지됩니다. 동일한 토큰으로 같은 SQL 문을 두 번 전송하면 두 번째 SQL 문은 건너뜁니다. 같은 이유로, 서로 다른 데이터에 같은 토큰을 재사용하지 마십시오.
+
+또는 해당 SQL 문 하나에 대해서만 중복 제거를 비활성화할 수도 있습니다. 이 경우 해당 `INSERT`를 재시도하면 행(rows)이 두 번 기록됩니다:
+
+```sql
+INSERT INTO orders SETTINGS deduplicate_insert = 'disable' VALUES (1, 'new'), (2, 'new');
+```
+
+<Note>
+  ClickHouse 26.2부터 [`deduplicate_insert`](/ko/reference/settings/session-settings/deduplicate-insert#deduplicate_insert)의 기본값이 `enable`이므로, `SET insert_deduplicate = 0`만으로는 더 이상 중복 제거(deduplication)가 비활성화되지 않습니다. 이전 릴리스에서는 `insert_deduplicate = 0`을 사용하십시오.
+</Note>
+
+## 블록의 중복 여부를 결정하는 기준 {#what-decides-whether-a-block-is-a-duplicate}
+
+* 해시는 삽입된 블록 전체를 대상으로 계산됩니다. 행이 다르거나, 행 수가 다르거나, 값이 하나라도 바뀐 `INSERT`는 중복으로 간주되지 않습니다. 위 예시에서 `(1, 'new')` 행만 삽입했다면 정상적으로 처리되었을 것입니다.
+* `ALTER TABLE ... DELETE`와 `DELETE FROM`은 저장된 해시를 그대로 유지합니다. 반면 `TRUNCATE TABLE`과 `ALTER TABLE ... DROP PARTITION`은 삭제하는 데이터의 해시도 함께 제거하므로, 이 작업 이후에는 동일한 데이터를 다시 삽입할 수 있습니다.
+* 복제된 테이블(Replicated tables)은 가장 최근 [`replicated_deduplication_window`](/ko/reference/settings/merge-tree-settings/replicated-deduplication-window#replicated_deduplication_window)개 블록의 해시를 유지하며(기본값 10000), [`replicated_deduplication_window_seconds`](/ko/reference/settings/merge-tree-settings/replicated-deduplication-window#replicated_deduplication_window_seconds)보다 오래된 해시는 삭제합니다(기본값 1시간). 해시가 윈도우를 벗어난 뒤에 동일한 블록을 삽입하면 정상적으로 수락됩니다.
+* non-replicated `MergeTree` 테이블은 [`non_replicated_deduplication_window`](/ko/reference/settings/merge-tree-settings/other#non_replicated_deduplication_window)가 설정된 경우에만 중복 제거를 수행합니다. 이 설정의 기본값은 `0`입니다.
+
+자세한 내용은 [재시도 시 삽입 중복 제거](/ko/concepts/features/operations/insert/deduplicating-inserts-on-retries)를 참조하십시오.
+
+## 또 다른 원인: 지연된 레플리카에서 읽는 경우 {#another-cause-reading-from-a-replica-that-is-behind}
+
+서비스에 레플리카가 여러 개 있고 `DELETE`, `INSERT`, `SELECT`가 모두 같은 레플리카로 전달되지 않으면, `SELECT`가 아직 새 행(rows)을 받지 못한 레플리카에서 실행될 수 있습니다. 이 경우 별도로 조치하지 않아도 잠시 후 해당 행이 나타납니다. 직접 수행한 쓰기 작업 결과를 바로 읽는 방법은 [ClickHouse에서 데이터 읽기 일관성(read consistency)을 확보하는 방법](/ko/resources/support-center/knowledge-base/data-management/read-consistency)을 참조하십시오.

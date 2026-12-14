@@ -126,8 +126,8 @@ StoragePostgreSQL::StoragePostgreSQL(
 VirtualColumnsDescription StoragePostgreSQL::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -494,6 +494,11 @@ public:
             const auto & type = typeid_cast<const DataTypeDecimal<Decimal256> *>(nested.get());
             nested_column = ColumnDecimal<Decimal256>::create(0, type->getScale());
         }
+        else if (which.isDecimal512())
+        {
+            const auto & type = typeid_cast<const DataTypeDecimal<Decimal512> *>(nested.get());
+            nested_column = ColumnDecimal<Decimal512>::create(0, type->getScale());
+        }
         else
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Type conversion not supported");
 
@@ -827,7 +832,7 @@ StoragePostgreSQL::Configuration StoragePostgreSQL::getConfiguration(
 {
     StoragePostgreSQL::Configuration configuration;
     if (auto named_collection = tryGetNamedCollectionWithOverrides(
-            engine_args, context, /*throw_unknown_collection=*/ true, /*complex_args=*/ nullptr, table_id, settings))
+            engine_args, context, mysqlPostgreSQLSecretArguments(4), /*throw_unknown_collection=*/ true, /*complex_args=*/ nullptr, table_id, settings))
     {
         configuration = StoragePostgreSQL::processNamedCollectionResult(
             *named_collection, storage_settings, context, caller, /*require_table=*/ true);
@@ -946,6 +951,7 @@ void registerStoragePostgreSQL(StorageFactory & factory)
         .supports_settings = true,
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::POSTGRES,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = PostgreSQLSettings::hasBuiltin,
     },
     Documentation{

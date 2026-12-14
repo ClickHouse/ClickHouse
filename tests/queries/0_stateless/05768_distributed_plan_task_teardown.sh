@@ -16,7 +16,7 @@ RECENT="event_date >= yesterday() AND event_time >= now() - INTERVAL 300 SECOND"
 function controller_counts()
 {
     echo "countIf(message LIKE 'Opened query % under token %') AS controllers_created,
-        countIf(message LIKE 'Dropped the query controller of %') AS controllers_dropped
+        countIf(message LIKE 'Dropped query %' OR message LIKE 'Cleaned up query %, 0 tasks still running') AS controllers_dropped
         FROM $TEXT_LOG AND position(message, '$1') > 0"
 }
 

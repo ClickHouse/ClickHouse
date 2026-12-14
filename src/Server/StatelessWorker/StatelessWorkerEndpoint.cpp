@@ -136,19 +136,18 @@ void readExchanges(ExchangeDescriptions & exchanges, ReadBuffer & in)
     }
 }
 
-void writeStreamSources(const ExchangeStreamSources & stream_sources, UInt64 version, WriteBuffer & out)
+void writeStreamSources(const ExchangeStreamSources & stream_sources, WriteBuffer & out)
 {
     writeVarUInt(stream_sources.stream_hosts.size(), out);
     for (const auto & [stream, address] : stream_sources.stream_hosts)
     {
         writeStringBinary(stream, out);
         writeStringBinary(address.host, out);
-        if (version >= 2)
-            writeVarUInt(address.port, out);
+        writeVarUInt(address.port, out);
     }
 }
 
-void readStreamSources(ExchangeStreamSources & stream_sources, UInt64 version, ReadBuffer & in)
+void readStreamSources(ExchangeStreamSources & stream_sources, ReadBuffer & in)
 {
     size_t exchange_stream_sources_size = 0;
     readVarUInt(exchange_stream_sources_size, in);
@@ -158,8 +157,7 @@ void readStreamSources(ExchangeStreamSources & stream_sources, UInt64 version, R
         readStringBinary(stream, in);
         StreamSourceAddress address;
         readStringBinary(address.host, in);
-        if (version >= 2)
-            readVarUInt(address.port, in);
+        readVarUInt(address.port, in);
         stream_sources.stream_hosts[stream] = address;
     }
 }
@@ -188,18 +186,8 @@ void readSettingsChanges(SettingsChanges & settings_changes, ReadBuffer & in)
     }
 }
 
-void writeRuntimeFilterDescriptors(const VectorWithMemoryTracking<RuntimeFilterReceiveDescriptor> & descriptors, UInt64 version, WriteBuffer & out)
+void writeRuntimeFilterDescriptors(const VectorWithMemoryTracking<RuntimeFilterReceiveDescriptor> & descriptors, WriteBuffer & out)
 {
-    if (version < DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_RUNTIME_FILTERS)
-    {
-        if (!descriptors.empty())
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
-                "Distributed task serialization version {} cannot carry runtime filter receive descriptors",
-                version);
-        return;
-    }
-
     writeVarUInt(descriptors.size(), out);
     for (const auto & descriptor : descriptors)
     {
@@ -213,11 +201,8 @@ void writeRuntimeFilterDescriptors(const VectorWithMemoryTracking<RuntimeFilterR
     }
 }
 
-void readRuntimeFilterDescriptors(VectorWithMemoryTracking<RuntimeFilterReceiveDescriptor> & descriptors, UInt64 version, ReadBuffer & in)
+void readRuntimeFilterDescriptors(VectorWithMemoryTracking<RuntimeFilterReceiveDescriptor> & descriptors, ReadBuffer & in)
 {
-    if (version < DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_RUNTIME_FILTERS)
-        return;
-
     size_t descriptors_size = 0;
     readVarUInt(descriptors_size, in);
     /// Limits against a corrupt task; real tasks are far below them.
@@ -274,8 +259,8 @@ void serializeTaskBatch(const DistributedQueryTaskBatch & batch, WriteBuffer & o
             writeParameters(task.parameters, out);
             writeExchangeStreams(task.input_exchange_streams, out);
             writeExchangeStreams(task.output_exchange_streams, out);
-            writeStreamSources(stream_sources, version, out);
-            writeRuntimeFilterDescriptors(task.runtime_filter_descriptors, version, out);
+            writeStreamSources(stream_sources, out);
+            writeRuntimeFilterDescriptors(task.runtime_filter_descriptors, out);
         }
     }
 }
@@ -325,8 +310,8 @@ void deserializeTaskBatch(DistributedQueryTaskBatch & batch, ReadBuffer & in)
             readParameters(task.parameters, in);
             readExchangeStreams(task.input_exchange_streams, in);
             readExchangeStreams(task.output_exchange_streams, in);
-            readStreamSources(stream_sources, version, in);
-            readRuntimeFilterDescriptors(task.runtime_filter_descriptors, version, in);
+            readStreamSources(stream_sources, in);
+            readRuntimeFilterDescriptors(task.runtime_filter_descriptors, in);
         }
     }
 }
@@ -361,7 +346,7 @@ DistributedQueryTaskStatus makeTaskStatusReply(StatelessTaskExecutor::TaskStatus
 
 }
 
-void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPtr body, WriteBuffer & out, HTTPServerResponse & response)
+void StatelessWorkerEndpoint::processQuery(const String &, const HTMLForm & params, ReadBufferPtr body, WriteBuffer & out, HTTPServerResponse & response)
 {
     auto operation = params.get("operation");
     if (operation == "open_query")
@@ -402,7 +387,6 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
     {
         auto unique_query_id = params.get("query_id");
         auto token = params.get("token");
-        auto unique_temp_file_path = params.get("temp_path");
         TaskCollectors collectors;
         if (params.has("collect"))
             collectors = TaskCollectors::parse(params.get("collect"));
@@ -416,7 +400,7 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
         /// Holds a start that is on the wire, so a cancel can overtake it.
         FailPointInjection::pauseFailPoint(FailPoints::stateless_worker_pause_before_start_task);
 
-        if (task_runner->startTasks(unique_query_id, token, std::move(batch), unique_temp_file_path, collectors)
+        if (task_runner->startTasks(unique_query_id, token, std::move(batch), collectors)
             == StatelessTaskExecutor::StartResult::QueryNotOpen)
         {
             response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_CONFLICT);

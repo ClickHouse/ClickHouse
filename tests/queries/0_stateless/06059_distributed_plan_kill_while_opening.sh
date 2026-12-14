@@ -36,8 +36,9 @@ UNIQUE_ID=$(unique_id_of "$QUERY_ID")
 $CLICKHOUSE_CLIENT --query "KILL QUERY WHERE query_id = '$QUERY_ID' ASYNC" > /dev/null
 
 echo "-- The coordinator stops waiting for the opens while the workers still hold them."
-expect_eventually "stopped_waiting_while_held" "SELECT count() > 0 FROM $TEXT_LOG AND query_id = '$QUERY_ID'
-    AND message LIKE 'Stopped waiting for the query to open on its workers: %'"
+STOPPED_WAITING=$(wait_for "SELECT count() > 0 FROM $TEXT_LOG AND query_id = '$QUERY_ID'
+    AND message LIKE 'Stopped waiting for the query to open on its workers: %'" > /dev/null && echo 1 || echo 0)
+echo "stopped_waiting_while_held: $STOPPED_WAITING"
 
 $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT stateless_worker_pause_before_open_query"
 wait $CLIENT_PID

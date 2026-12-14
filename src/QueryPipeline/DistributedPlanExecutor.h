@@ -100,8 +100,9 @@ public:
     DistributedQueryCancellation();
 
     /// Least first. A consequence is caused by another failure: a cancellation, or an exchange peer
-    /// that went away. An unclassified failure has no code of its own: a task the worker does not
-    /// know, or an HTTP error from a worker endpoint. A root cause is any other error.
+    /// that went away. An unclassified failure has no code of its own: a query the worker does not
+    /// know any more, a failed status without a code, or an HTTP error from a worker endpoint. A root
+    /// cause is any other error.
     enum class FailureRank
     {
         Consequence,
@@ -236,7 +237,7 @@ struct DistributedQueryTaskDescription
     /// The initiator's changed settings, applied on the worker so query limits and execution-affecting
     /// settings (e.g. max_memory_usage) are honored remotely.
     SettingsChanges settings_changes;
-    /// Wire-format version of the task. A worker that knows only an older version rejects it.
+    /// Wire-format version of the batch the task was sent in.
     UInt64 serialization_version = DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION;
 };
 
@@ -275,8 +276,13 @@ void doExecuteTask(const DistributedQueryTaskDescription & task, ObjectStoragePt
     bool execute_locally, std::function<bool()> is_cancelled = nullptr, ProgressCallback progress_callback = nullptr,
     std::function<void()> on_failure = nullptr);
 
-/// Returns object storage and path for temporary files
+/// Returns object storage and path for temporary files. The storage is created on the first call and belongs to
+/// the global context: see `Context::getOrCreateDistributedQueryTemporaryFilesStorage`.
 std::pair<ObjectStoragePtr, String> getObjectStorageForTemporaryFiles(const String & unique_temp_file_path, ContextPtr context);
+
+/// The query context of a task of a distributed plan that runs in the process of the query, made from the
+/// context of the query's in-process executor.
+ContextMutablePtr makeLocalTaskContext(const ContextPtr & context);
 
 struct ITemporaryFileLookup;
 using TemporaryFileLookupPtr = std::shared_ptr<ITemporaryFileLookup>;
