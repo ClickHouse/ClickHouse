@@ -346,8 +346,15 @@ HTTPClientSession::BodyInfo HTTPClientSession::receiveResponseHeaders(HTTPRespon
 			/// The parser took all the buffered data, so the buffer has space.
 			const int received = fillBuffer();
 			if (received < 0)
+			{
+				/// The connection ended inside the header. The parser tells if no response has arrived,
+				/// or if the status line or the name of a field is cut off. Otherwise it completes the header,
+				/// as `HTTPResponse::read` does at the end of a stream, but a header without the empty line
+				/// that ends it is a response cut off, not a response.
 				_responseParser.feedEof();
-			else if (received == 0)
+				throw MessageException("Unexpected EOF in the HTTP response header");
+			}
+			if (received == 0)
 				throw IllegalStateException("A blocking read of an HTTP response header returned no data");
 		}
 	}

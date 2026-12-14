@@ -1014,25 +1014,16 @@ bool createClickHouseDatabase(
     return true;
 }
 
-/// Sends a request without a body, and reads the body of the response as far as it arrives: an error after the header
-/// of the response ends the body. The server on the native port closes the connection without reading the whole request,
-/// so the text of its answer can end with an error instead of the end of the connection.
+/// Sends a request without a body, and reads the response with its body to the end.
 std::string exchangeWithServer(Poco::Net::HTTPClientSession & session, Poco::Net::HTTPRequest & request, Poco::Net::HTTPResponse & response)
 {
     session.sendRequestHeaders(request);
     Poco::Net::HTTPResponseBodyReader body(session, session.receiveResponseHeaders(response));
 
     std::string text;
-    try
-    {
-        char buffer[4096];
-        while (size_t size = body.read(buffer, sizeof(buffer)))
-            text.append(buffer, size);
-    }
-    catch (const Poco::Exception &) // NOLINT(bugprone-empty-catch)
-    {
-        /// What has arrived is the answer.
-    }
+    char buffer[4096];
+    while (size_t size = body.read(buffer, sizeof(buffer)))
+        text.append(buffer, size);
     return text;
 }
 

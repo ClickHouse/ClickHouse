@@ -834,6 +834,10 @@ class PocoHttpPayload : public HttpPayload {
 
   StatusOr<std::size_t> Read(absl::Span<char> buffer) override {
     if (finished_ || buffer.empty()) return std::size_t{0};
+    // The body is at an unknown position after an error.
+    if (failed_) {
+      return Status(StatusCode::kUnavailable, "error reading response body");
+    }
     try {
       // The buffer is filled, unless the body ends first: only a short read tells
       // the caller that the body has ended.
@@ -850,7 +854,6 @@ class PocoHttpPayload : public HttpPayload {
       return count;
     } catch (Poco::Exception const& e) {
       // What this call has read before the error is dropped.
-      finished_ = true;
       failed_ = true;
       return Status(StatusCode::kUnavailable,
                     "error reading response body: " + e.displayText());

@@ -282,7 +282,8 @@ namespace Net
         ///
         /// When the header cannot be received or parsed, the connection is closed
         /// and the exception is thrown: the network exception of the session
-        /// if there is one.
+        /// if there is one. A header that the end of the connection cuts off
+        /// is a MessageException, also when only its last empty line is missing.
 
         BodyInfo onResponseHeadersReceived(const HTTPResponse & response);
         /// Performs the keep-alive bookkeeping that follows the parsing of a response

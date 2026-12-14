@@ -435,22 +435,10 @@ private:
         Poco::Net::HTTPResponse response;
         Poco::Net::HTTPResponseBodyReader response_body(http, http.receiveResponseHeaders(response));
         std::string body;
-        bool incomplete = false;
-        try
-        {
-            char buffer[8192];
-            while (size_t size = response_body.read(buffer, sizeof(buffer)))
-                body.append(buffer, size);
-        }
-        catch (const Poco::Exception &)
-        {
-            /// A premature end of a chunked or fixed-length body, or a network error. The part of the body that has arrived
-            /// goes to the message: the server reports an exception that happens after the status `200` in the body.
-            incomplete = true;
-        }
-        if (incomplete)
-            throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER,
-                "The response from the server is incomplete (HTTP {}): {}", static_cast<int>(response.getStatus()), body);
+        /// A premature end of a chunked or fixed-length body is an exception of the reader.
+        char buffer[8192];
+        while (size_t size = response_body.read(buffer, sizeof(buffer)))
+            body.append(buffer, size);
 
         if (response.getStatus() != Poco::Net::HTTPResponse::HTTP_OK)
             throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER,
