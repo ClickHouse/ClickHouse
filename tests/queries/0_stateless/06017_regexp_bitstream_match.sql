@@ -6,6 +6,8 @@
 SET min_count_to_compile_regular_expression = 0;
 SET max_block_size = 1024;
 SET use_query_condition_cache = 0;
+-- `query_log` has only the `ProfileEvents` of the initiator, not those of other parallel replicas.
+SET enable_parallel_replicas = 0;
 
 -- Not sparse, so that `match` gets the empty rows between the others.
 DROP TABLE IF EXISTS t_regexp_bitstream;
