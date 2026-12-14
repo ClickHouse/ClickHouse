@@ -1,13 +1,12 @@
 #include <Dictionaries/readInvalidateQuery.h>
 
+#include <Columns/ColumnSparse.h>
 #include <Columns/IColumn.h>
 #include <Core/Block.h>
 #include <DataTypes/IDataType.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
-#include <QueryPipeline/RemoteQueryExecutor.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <IO/WriteBufferFromString.h>
-#include <DataTypes/Serializations/ISerialization.h>
 #include <Formats/FormatSettings.h>
 
 
@@ -21,15 +20,12 @@ namespace ErrorCodes
     extern const int RECEIVED_EMPTY_DATA;
 }
 
-namespace
+std::string readInvalidateQuery(QueryPipeline & pipeline)
 {
+    PullingPipelineExecutor executor(pipeline);
 
-/// `pull` fills the next block of the result and returns false when there are no more blocks.
-template <typename Pull>
-std::string readInvalidateQueryImpl(Pull && pull)
-{
     Block block;
-    while (pull(block))
+    while (executor.pull(block))
         if (!block.empty())
             break;
 
@@ -48,34 +44,16 @@ std::string readInvalidateQueryImpl(Pull && pull)
 
     WriteBufferFromOwnString out;
     auto & column_type = block.getByPosition(0);
-    column_type.type->getDefaultSerialization()->serializeTextQuoted(*column_type.column->convertToFullColumnIfConst(), 0, out, FormatSettings());
+    /// The column of a block from a pipeline or from a remote server is not always a full column:
+    /// it can be constant, sparse, etc. The default serialization of the type works only with a full one.
+    auto full_column = removeSpecialRepresentations(column_type.column->convertToFullColumnIfConst());
+    column_type.type->getDefaultSerialization()->serializeTextQuoted(*full_column, 0, out, FormatSettings());
 
-    while (pull(block))
+    while (executor.pull(block))
         if (block.rows() > 0)
             throw Exception(ErrorCodes::TOO_MANY_ROWS, "Expected single row in resultset, got at least {}", rows + 1);
 
     return out.str();
-}
-
-}
-
-std::string readInvalidateQuery(QueryPipeline & pipeline)
-{
-    PullingPipelineExecutor executor(pipeline);
-    return readInvalidateQueryImpl([&](Block & block) { return executor.pull(block); });
-}
-
-std::string readInvalidateQuery(RemoteQueryExecutor & executor)
-{
-    executor.sendQuery();
-    auto result = readInvalidateQueryImpl([&](Block & block)
-    {
-        /// An empty block marks the end of the stream.
-        block = executor.readBlock();
-        return !block.empty();
-    });
-    executor.finish();
-    return result;
 }
 
 }

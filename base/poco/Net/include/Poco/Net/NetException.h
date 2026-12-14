@@ -42,6 +42,7 @@ namespace Net
     POCO_DECLARE_EXCEPTION(Net_API, NoMessageException, NetException)
     POCO_DECLARE_EXCEPTION(Net_API, MessageException, NetException)
     POCO_DECLARE_EXCEPTION(Net_API, MultipartException, MessageException)
+    POCO_DECLARE_EXCEPTION(Net_API, MalformedMessageException, MessageException)
     POCO_DECLARE_EXCEPTION(Net_API, HTTPException, NetException)
     POCO_DECLARE_EXCEPTION(Net_API, NotAuthenticatedException, HTTPException)
     POCO_DECLARE_EXCEPTION(Net_API, UnsupportedRedirectException, HTTPException)

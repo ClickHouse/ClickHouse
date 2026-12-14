@@ -41,9 +41,7 @@ public:
     String new_short_name;
 
     std::optional<bool> is_restrictive;
-    /// `nullptr` means set to NONE. The filters are not in `children`: a filter is evaluated later, in the context of
-    /// the query reading the table, so the generic visitors rewriting this query must not see it.
-    std::vector<std::pair<RowPolicyFilterType, ASTPtr>> filters;
+    std::vector<std::pair<RowPolicyFilterType, ASTPtr>> filters; /// `nullptr` means set to NONE.
 
     boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
 
@@ -55,6 +53,9 @@ public:
     void replaceEmptyDatabase(const String & current_database) const;
 
     QueryKind getQueryKind() const override { return QueryKind::Create; }
+
+    /// The conditions are not in `children`, so they are checked here.
+    bool hasSecretParts() const override;
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
