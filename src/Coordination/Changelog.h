@@ -215,7 +215,6 @@ struct LogLocation
 {
     ChangelogFileDescriptionPtr file_description;
     size_t position;
-    size_t entry_size;
     size_t size_in_file;
 };
 
@@ -484,9 +483,7 @@ struct LogEntryStorage
     /// Sets both latest_logs_cache thresholds to 0. Must be called before any entry is added.
     void ignoreLatestLogsCacheLimits();
 
-    void addLocation(uint64_t index, uint64_t term, int32_t value_type, const LogEntryPtr & log_entry, LogLocation log_location);
-
-    void reserveLocations(size_t count);
+    void addLocation(uint64_t index, uint64_t term, int32_t value_type, const LogEntryPtr & log_entry, const LogLocation & log_location);
 
     void addEntryToLatestCache(uint64_t index, const LogEntryPtr & log_entry);
 
@@ -494,6 +491,9 @@ struct LogEntryStorage
 
 private:
     void updateTermInfoWithNewEntry(uint64_t index, uint64_t term);
+
+    /// min_index_with_location and max_index_with_location are the bounds of logs_location while it is not empty.
+    void assertLocationBounds() const;
 
     struct InMemoryCache
     {
@@ -540,7 +540,7 @@ private:
 
     mutable std::mutex logs_location_mutex;
     std::vector<IndexWithLogLocation> unapplied_indices_with_log_locations;
-    std::unordered_map<uint64_t, LogLocation> logs_location;
+    LogLocationIndex logs_location;
     size_t max_index_with_location = 0;
     size_t min_index_with_location = 0;
 
@@ -576,7 +576,7 @@ private:
 
     /// Shared N+1 planning step: extend the window with the next file's cursors past `coverage_end`.
     /// PRECONDITION: `coverage_end` is located and non-zero (caller must guard the zero/unlocated case,
-    /// e.g. the peer site's `if (prev_file)` check), otherwise `logs_location.at` throws std::out_of_range.
+    /// e.g. the peer site's `if (prev_file)` check), otherwise `logs_location.at` throws LOGICAL_ERROR.
     void appendNextFileCursors(LogReadPlan::ReadAheadWindow & window, uint64_t coverage_end) const;
 
     /// Mark a reader closed and remove it from the map. Fill task self-exits asynchronously.

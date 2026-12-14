@@ -188,7 +188,7 @@ namespace
 
 DB::LogLocation makeLocation(const DB::ChangelogFileDescriptionPtr & file, size_t position, size_t size_in_file)
 {
-    return DB::LogLocation{.file_description = file, .position = position, .entry_size = 0, .size_in_file = size_in_file};
+    return DB::LogLocation{.file_description = file, .position = position, .size_in_file = size_in_file};
 }
 
 void assertSameAsReference(const DB::LogLocationIndex & index, const std::map<uint64_t, DB::LogLocation> & reference)
@@ -2999,6 +2999,99 @@ TYPED_TEST(CoordinationChangelogTest, ConcurrentAppendVsActiveFileRead)
 }
 
 // Tests: valid-run metadata maintenance, checked via Changelog::checkValidRunsConsistencyForTests.
+
+/// A compaction past every folded location empties the location index and drops the pending locations below
+/// the new start. The next refreshCache must start a fresh dense range there.
+TEST(LogEntryStorageLocations, CompactionPastFoldedLocationsStartsFreshRange)
+{
+    DB::LogEntryStorage storage(
+        DB::LogFileSettings{.latest_logs_cache_size_threshold = 1}, DB::ReadAheadSettings{}, makeKeeperContext(/*use_lsmt_storage=*/false));
+    auto file = std::make_shared<DB::ChangelogFileDescription>();
+    const auto locations = [&](uint64_t from, uint64_t to)
+    {
+        std::vector<DB::LogEntryStorage::IndexWithLogLocation> result;
+        for (uint64_t i = from; i <= to; ++i)
+            result.emplace_back(i, DB::LogLocation{.file_description = file, .position = i * 100, .size_in_file = 100});
+        return result;
+    };
+
+    storage.addLogLocations(locations(1, 30));
+    storage.refreshCache();
+    storage.cleanUpTo(13);
+    EXPECT_EQ(storage.getFirstIndex(), 13u);
+    EXPECT_EQ(storage.size(), 18u);
+
+    /// Published by the writer, not folded yet.
+    storage.addLogLocations(locations(31, 40));
+    storage.cleanUpTo(34);
+    EXPECT_TRUE(storage.empty());
+    EXPECT_FALSE(storage.contains(30));
+
+    storage.refreshCache();
+    EXPECT_EQ(storage.getFirstIndex(), 34u);
+    EXPECT_EQ(storage.size(), 7u);
+    EXPECT_FALSE(storage.contains(33));
+    for (uint64_t i = 34; i <= 40; ++i)
+        EXPECT_TRUE(storage.contains(i)) << i;
+    storage.checkValidRunsConsistency();
+
+    storage.addLogLocations(locations(41, 45));
+    storage.refreshCache();
+    EXPECT_EQ(storage.getFirstIndex(), 34u);
+    EXPECT_EQ(storage.size(), 12u);
+    storage.checkValidRunsConsistency();
+}
+
+/// A truncation inside an older file drops the locations of the later files and clears their valid runs;
+/// the rewritten entries must then be read back from their new positions.
+TYPED_TEST(CoordinationChangelogTest, TruncateAcrossFilesKeepsLocationsConsistent)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "Log locations are recorded only for uncompressed changelogs.";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+
+    const DB::LogFileSettings settings{
+        .force_sync = false,
+        .compress_logs = false,
+        .rotate_interval = 5,
+        .latest_logs_cache_size_threshold = 1,
+    };
+    DB::Changelog changelog(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    changelog.readChangelogAndInitWriter(0, 0);
+
+    for (uint64_t i = 1; i <= 23; ++i)
+        changelog.appendEntry(i, getLogEntry("old_" + std::to_string(i), i));
+    changelog.flush();
+    changelog.flush(); /// the second flush folds the published locations into the index
+    changelog.checkValidRunsConsistencyForTests();
+
+    /// Truncate inside the second file (changelog_6_10): cleanAfter(7) drops the locations of 8..23 in four files.
+    changelog.writeAt(8, getLogEntry("new_8", 1008));
+    for (uint64_t i = 9; i <= 15; ++i)
+        changelog.appendEntry(i, getLogEntry("new_" + std::to_string(i), 1000 + i));
+    changelog.flush();
+    changelog.flush();
+    changelog.checkValidRunsConsistencyForTests();
+
+    assertFileDeleted("./logs/changelog_16_20.bin" + this->extension);
+    assertFileDeleted("./logs/changelog_21_25.bin" + this->extension);
+    EXPECT_EQ(changelog.getStartIndex(), 1u);
+    EXPECT_EQ(changelog.getNextEntryIndex(), 16u);
+    for (uint64_t i = 1; i <= 7; ++i)
+    {
+        auto entry = changelog.entryAt(i);
+        ASSERT_NE(entry, nullptr) << i;
+        EXPECT_EQ(entry->get_term(), i) << i;
+    }
+    for (uint64_t i = 8; i <= 15; ++i)
+    {
+        auto entry = changelog.entryAt(i);
+        ASSERT_NE(entry, nullptr) << i;
+        EXPECT_EQ(entry->get_term(), 1000 + i) << i;
+    }
+}
 
 // Live writeAt-driven rewrites (including a go-to-previous-file rewrite that removes later files)
 // must keep valid-run metadata consistent at every step, and a fresh instance's init scan must

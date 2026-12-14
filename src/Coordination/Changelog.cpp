@@ -443,7 +443,6 @@ public:
                 LogLocation{
                     .file_description = current_file_description,
                     .position = current_position,
-                    .entry_size = record.header.blob_size,
                     .size_in_file = initial_file_size + write_buffer.count() - current_position});
         }
 
@@ -869,7 +868,6 @@ public:
                     LogLocation{
                         .file_description = changelog_description,
                         .position = static_cast<size_t>(result.last_position),
-                        .entry_size = record.header.blob_size,
                         .size_in_file = read_buf->count() - result.last_position});
                 result.last_read_index = record.header.index;
 
@@ -914,7 +912,6 @@ struct ChangelogEntryMetadata
     int32_t value_type = 0;
     size_t position = 0;
     size_t size_in_file = 0;
-    size_t blob_size = 0;
 
     /// Set only when the record must survive by value: nuraft::conf records >= start (feeds
     /// latest_config), or every record >= start in unlimited-cache mode (feeds the cache install).
@@ -974,7 +971,6 @@ ChangelogFileStartupReadResult readChangelogFile(
                 meta.value_type = record.header.value_type;
                 meta.position = last_position;
                 meta.size_in_file = read_buf->count() - last_position;
-                meta.blob_size = record.header.blob_size;
 
                 if (result.read_result.first_read_index == 0)
                     result.read_result.first_read_index = record.header.index;
@@ -1220,11 +1216,6 @@ void materializeEntryStorage(
         entry_storage.setLatestConfig(index, meta.retained_entry);
     }
 
-    size_t total_locations = 0;
-    for (const auto & segment : stitch_state.segments)
-        total_locations += segment.count;
-    entry_storage.reserveLocations(total_locations);
-
     std::optional<size_t> previous_result_idx;
     for (const auto & segment : stitch_state.segments)
     {
@@ -1241,7 +1232,6 @@ void materializeEntryStorage(
             LogLocation location{
                 .file_description = result.file_description,
                 .position = meta.position,
-                .entry_size = meta.blob_size,
                 .size_in_file = meta.size_in_file};
             entry_storage.addLocation(meta.index, meta.term, meta.value_type, /*log_entry=*/nullptr, location);
 
@@ -1554,15 +1544,16 @@ void LogEntryStorage::addEntryWithLocation(uint64_t index, const LogEntryPtr & l
     addLocation(index, log_entry->get_term(), log_entry->get_val_type(), log_entry, std::move(log_location));
 }
 
-void LogEntryStorage::addLocation(uint64_t index, uint64_t term, int32_t value_type, const LogEntryPtr & log_entry, LogLocation log_location)
+void LogEntryStorage::addLocation(uint64_t index, uint64_t term, int32_t value_type, const LogEntryPtr & log_entry, const LogLocation & log_location)
 {
     log_location.file_description->valid_runs.addLocatedRecord(index, log_location.position, log_location.size_in_file);
-    logs_location.emplace(index, std::move(log_location));
+    logs_location.add(index, log_location);
 
     if (logs_location.size() == 1)
         min_index_with_location = index;
 
     max_index_with_location = index;
+    assertLocationBounds();
 
     if (value_type == nuraft::conf)
     {
@@ -1587,9 +1578,11 @@ void LogEntryStorage::addEntryToLatestCache(uint64_t index, const LogEntryPtr & 
     latest_logs_cache.addEntry(index, log_entry);
 }
 
-void LogEntryStorage::reserveLocations(size_t count)
+void LogEntryStorage::assertLocationBounds() const
 {
-    logs_location.reserve(count);
+    chassert(
+        logs_location.empty()
+        || (min_index_with_location == logs_location.firstIndex() && max_index_with_location == logs_location.lastIndex()));
 }
 
 void LogEntryStorage::setLatestConfig(uint64_t index, LogEntryPtr log_entry)
@@ -1612,19 +1605,12 @@ void LogEntryStorage::cleanUpTo(uint64_t index)
         }
         else
         {
-            for (size_t i = min_index_with_location; i < index; ++i)
-            {
-                auto it = logs_location.find(i);
-                if (it == logs_location.end())
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Log entry with index {} unexpectedly missing from logs location", i);
-
-                logs_location.erase(it);
-            }
-
+            /// Drops whole deque blocks instead of erasing every compacted index one by one.
+            logs_location.eraseBefore(index);
             min_index_with_location = index;
-
         }
     }
+    assertLocationBounds();
 
     {
         std::lock_guard lock(logs_location_mutex);
@@ -1679,34 +1665,33 @@ void LogEntryStorage::cleanAfter(uint64_t index)
         if (index < min_index_with_location)
         {
             /// Everything located lies above index: clear runs for every distinct file first.
-            for (const auto & [located_index, loc] : logs_location)
-                loc.file_description->valid_runs.clear();
+            logs_location.forEachFile(
+                logs_location.firstIndex(), [](const ChangelogFileDescriptionPtr & file) { file->valid_runs.clear(); });
 
             logs_location.clear();
         }
         else
         {
-            /// Truncate the boundary file's runs before the erase loop below removes anything, so a
+            /// Truncate the boundary file's runs before anything is removed below, so a
             /// concurrent planner call never observes stale runs past the truncation point.
-            const auto & boundary_loc = logs_location.at(index);
-            boundary_loc.file_description->valid_runs.truncateAt(index + 1, boundary_loc.position + boundary_loc.size_in_file);
+            const auto boundary_loc = logs_location.at(index);
+            const ChangelogFileDescriptionPtr boundary_file = boundary_loc.file_description;
+            boundary_file->valid_runs.truncateAt(index + 1, boundary_loc.position + boundary_loc.size_in_file);
 
-            for (size_t i = index + 1; i <= max_index_with_location; ++i)
-            {
-                auto it = logs_location.find(i);
-                if (it == logs_location.end())
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Log entry with index {} unexpectedly missing from logs location", i);
+            /// Clear the whole runs of every later file, except the boundary file (already truncated above).
+            logs_location.forEachFile(
+                index + 1,
+                [&](const ChangelogFileDescriptionPtr & file)
+                {
+                    if (file != boundary_file)
+                        file->valid_runs.clear();
+                });
 
-                /// Clear the whole file's runs unless it's the boundary file (already truncated above).
-                if (it->second.file_description != boundary_loc.file_description)
-                    it->second.file_description->valid_runs.clear();
-
-                logs_location.erase(it);
-            }
-
+            logs_location.eraseAfter(index);
             max_index_with_location = index;
         }
     }
+    assertLocationBounds();
 
     {
         std::lock_guard lock(logs_location_mutex);
@@ -1791,22 +1776,22 @@ LogEntryPtr LogEntryStorage::getEntry(uint64_t index) const
 
     LogEntryPtr entry = nullptr;
 
-    if (auto it = logs_location.find(index); it != logs_location.end())
+    if (auto location = logs_location.find(index))
     {
-        assertNotCompressed(it->second.file_description);
-        it->second.file_description->withReadLock(
+        assertNotCompressed(location->file_description);
+        location->file_description->withReadLock(
             [&]
             {
-                const auto & [changelog_description, position, entry_size, size_in_file] = it->second;
+                const auto & [changelog_description, position, size_in_file] = *location;
                 auto file = changelog_description->disk->readFile(changelog_description->path, getReadSettings());
                 file->seek(position, SEEK_SET);
                 LOG_TRACE(
                     log,
-                    "Reading log entry at index {} from path {}, position {}, size {}",
+                    "Reading log entry at index {} from path {}, position {}, size in file {}",
                     index,
                     changelog_description->path,
                     position,
-                    entry_size);
+                    size_in_file);
 
                 auto record = readChangelogRecord(*file, changelog_description->path);
                 entry = logEntryFromRecord(record);
@@ -1829,8 +1814,8 @@ void LogEntryStorage::clear()
 {
     latest_logs_cache.clear();
 
-    for (const auto & [index, loc] : logs_location)
-        loc.file_description->valid_runs.clear();
+    if (!logs_location.empty())
+        logs_location.forEachFile(logs_location.firstIndex(), [](const ChangelogFileDescriptionPtr & file) { file->valid_runs.clear(); });
 
     logs_location.clear();
     max_index_with_location = 0;
@@ -1899,15 +1884,16 @@ void LogEntryStorage::refreshCache()
         new_unapplied_indices_with_log_locations.swap(unapplied_indices_with_log_locations);
     }
 
-    for (auto & [index, log_location] : new_unapplied_indices_with_log_locations)
+    for (const auto & [index, log_location] : new_unapplied_indices_with_log_locations)
     {
         if (logs_location.empty())
             min_index_with_location = index;
 
         log_location.file_description->valid_runs.addLocatedRecord(index, log_location.position, log_location.size_in_file);
-        logs_location.emplace(index, std::move(log_location));
+        logs_location.add(index, log_location);
         max_index_with_location = index;
     }
+    assertLocationBounds();
 
     if (logs_location.empty())
         return;
@@ -1953,7 +1939,7 @@ LogReadPlan LogEntryStorage::getReadPlan(uint64_t start, uint64_t end, int64_t m
     std::optional<LogReadPlan::FileSpan> run;
     size_t next_position = 0;
 
-    const auto set_new_file = [&](uint64_t idx, const LogLocation & loc)
+    const auto set_new_file = [&](uint64_t idx, const LogLocationIndex::View & loc)
     {
         run.emplace(LogReadPlan::FileSpan{
             .file_description = loc.file_description,
@@ -1991,8 +1977,8 @@ LogReadPlan LogEntryStorage::getReadPlan(uint64_t start, uint64_t end, int64_t m
             }
         }
 
-        auto it = logs_location.find(i);
-        if (it == logs_location.end())
+        auto location = logs_location.find(i);
+        if (!location)
         {
             if (i < retained_start)
             {
@@ -2003,7 +1989,7 @@ LogReadPlan LogEntryStorage::getReadPlan(uint64_t start, uint64_t end, int64_t m
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Location of log entry with index {} is missing", i);
         }
 
-        const auto & loc = it->second;
+        const auto & loc = *location;
         assertNotCompressed(loc.file_description);
         if (try_account_entry(static_cast<int64_t>(loc.size_in_file)))
             break;
@@ -2839,8 +2825,8 @@ LogReadPlan LogEntryStorage::getCommitReadPlan(uint64_t index, uint64_t retained
     plan.requested_entry_count = 1;
     plan.epoch = truncation_epoch.load();
 
-    auto base_it = logs_location.find(index);
-    if (base_it == logs_location.end())
+    auto base_location = logs_location.find(index);
+    if (!base_location)
     {
         if (index < retained_start)
         {
@@ -2850,7 +2836,7 @@ LogReadPlan LogEntryStorage::getCommitReadPlan(uint64_t index, uint64_t retained
         }
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Location of log entry with index {} is missing", index);
     }
-    const auto & base_loc = base_it->second;
+    const auto & base_loc = *base_location;
     assertNotCompressed(base_loc.file_description);
     plan.items.emplace_back(
         LogReadPlan::FileSpan{
@@ -3577,30 +3563,37 @@ size_t LogEntryStorage::getFirstIndex() const
 
 void LogEntryStorage::checkValidRunsConsistency() const
 {
-    for (const auto & [index, loc] : logs_location)
-    {
-        const auto & vr = loc.file_description->valid_runs;
-        chassert(index < vr.end_index);
+    assertLocationBounds();
 
-        auto run_it = std::ranges::upper_bound(vr.runs, index, {}, &ChangelogFileDescription::ValidRuns::Run::first_index);
-        chassert(run_it != vr.runs.begin());
-        --run_it;
+    logs_location.forEach(
+        [](uint64_t index, const LogLocationIndex::View & loc)
+        {
+            const auto & vr = loc.file_description->valid_runs;
+            chassert(index < vr.end_index);
 
-        if (index == run_it->first_index)
-            chassert(loc.position == run_it->start_position);
-    }
+            auto run_it = std::ranges::upper_bound(vr.runs, index, {}, &ChangelogFileDescription::ValidRuns::Run::first_index);
+            chassert(run_it != vr.runs.begin());
+            --run_it;
+
+            if (index == run_it->first_index)
+                chassert(loc.position == run_it->start_position);
+        });
+
+    if (logs_location.empty())
+        return;
 
     std::unordered_set<const ChangelogFileDescription *> checked_files;
-    for (const auto & [index, loc] : logs_location)
-    {
-        const auto * file = loc.file_description.get();
-        if (!checked_files.insert(file).second)
-            continue;
+    logs_location.forEachFile(
+        logs_location.firstIndex(),
+        [&](const ChangelogFileDescriptionPtr & file)
+        {
+            if (!checked_files.insert(file.get()).second)
+                return;
 
-        const auto & runs = file->valid_runs.runs;
-        for (size_t i = 1; i < runs.size(); ++i)
-            chassert(runs[i - 1].first_index < runs[i].first_index);
-    }
+            const auto & runs = file->valid_runs.runs;
+            for (size_t i = 1; i < runs.size(); ++i)
+                chassert(runs[i - 1].first_index < runs[i].first_index);
+        });
 }
 
 size_t LogEntryStorage::getReaderDecodedBytesForTests(int32_t reader_id) const
