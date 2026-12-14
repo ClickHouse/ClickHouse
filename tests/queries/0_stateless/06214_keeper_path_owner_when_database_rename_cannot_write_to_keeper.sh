@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel
+# Tags: zookeeper, no-parallel, no-fasttest
 # no-parallel: the failpoints of the test fail the renames of the `Replicated` databases, whatever test they are of.
+# no-fasttest: needs Keeper, and a test that runs alone is kept out of the fast test.
 
 # A `Replicated` database keeps its name in its path in Keeper, and the `ALTER` grant on this name lets a user define
 # a database with this path, as does the right to create a database with the same name. A rename cannot change the name
