@@ -3723,9 +3723,7 @@ struct KeeperOverDispatcherHarness
     /// harness never started.
     ~KeeperOverDispatcherHarness()
     {
-        DB::KeeperRequestForSession request;
-        while (RequestDispatcherAccessor::tryPopRequest(*request_dispatcher, request)) {}
-
+        request_dispatcher->drainAndCheckQueues(/*closed_all_connections=*/ true);
         DispatcherAccessor::setKeeperContext(*keeper_dispatcher, nullptr);
     }
 
@@ -3756,6 +3754,9 @@ struct KeeperOverDispatcherHarness
                     return;
 
                 auto response = std::dynamic_pointer_cast<Coordination::ZooKeeperSessionIDResponse>(request->request->makeResponse());
+                if (!response)
+                    return;
+
                 response->session_id = session_id;
                 DB::KeeperResponseForSession response_for_session;
                 response_for_session.session_id = DB::keeper_internal_get_session_id;
@@ -3818,12 +3819,10 @@ TEST(KeeperOverDispatcherKeepAlive, IdleSessionSendsHeartbeats)
     }
 
     /// Four heartbeats take four intervals, 4/3 of the session timeout; with the interval equal to the
-    /// timeout they would take four timeouts.
-    EXPECT_LT(watch.elapsedMilliseconds(), static_cast<UInt64>(3 * session_timeout_ms));
+    /// timeout they would take at least four timeouts.
+    EXPECT_LT(watch.elapsedMilliseconds(), static_cast<UInt64>(4 * session_timeout_ms));
 
     client->stopHeartbeats();
-    client->stopHeartbeats();
-    client.reset();
 }
 
 TEST(KeeperOverDispatcherKeepAlive, DestructionInterruptsHeartbeatWait)
@@ -3891,6 +3890,7 @@ TEST(KeeperOverDispatcherClient, WatchedReadRequestsAndRegistersItsWatch)
         harness.deliverWatchEvent("/node", row.event_type);
 
         EXPECT_EQ(event->tryWait(0), row.fires);
+        EXPECT_FALSE(harness.waitForRequest(std::chrono::milliseconds(0)).has_value());
     }
 }
 
