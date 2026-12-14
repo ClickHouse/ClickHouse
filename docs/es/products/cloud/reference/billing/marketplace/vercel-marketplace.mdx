@@ -120,14 +120,16 @@ Su botón **Deploy with Vercel** aprovisiona un servicio y despliega un contador
   <Step title="Conectar un proyecto" id="postgres-connect-project">
     Conecte el recurso a un proyecto de Vercel. Vercel añade al proyecto estas variables de entorno, todas ellas para la conexión directa a la base de datos:
 
-    | Variable       | Valor                         |
-    | -------------- | ----------------------------- |
-    | `DATABASE_URL` | La cadena de conexión         |
-    | `PGHOST`       | El host                       |
-    | `PGPORT`       | El puerto                     |
-    | `PGUSER`       | El nombre de usuario          |
-    | `PGPASSWORD`   | La contraseña                 |
-    | `PGDATABASE`   | El nombre de la base de datos |
+    | Variable          | Valor                                                                                                                                  |
+    | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+    | `DATABASE_URL`    | La cadena de conexión                                                                                                                  |
+    | `PGHOST`          | El host                                                                                                                                |
+    | `PGPORT`          | El puerto                                                                                                                              |
+    | `PGUSER`          | El nombre de usuario                                                                                                                   |
+    | `PGPASSWORD`      | La contraseña                                                                                                                          |
+    | `PGDATABASE`      | El nombre de la base de datos                                                                                                          |
+    | `PGUSER_READONLY` | El usuario de solo lectura que inicia sesión con un token; consulte [Conectarse con un token de corta duración](#connect-with-a-token) |
+    | `PGUSER_ADMIN`    | El usuario administrador que inicia sesión con un token; consulte [Conectarse con un token de corta duración](#connect-with-a-token)   |
 
     Las funciones sin servidor pueden abrir muchas conexiones de corta duración. Para agruparlas en un pool, use [PgBouncer](/es/products/managed-postgres/connection#pgbouncer): copie desde la consola la cadena de conexión con **via PgBouncer** activado, guárdela en el proyecto como una variable propia, por ejemplo `DATABASE_POOLED_URL`, y lea esa variable en lugar de `DATABASE_URL` en el fragmento siguiente.
   </Step>
@@ -190,6 +192,80 @@ Para partir de una aplicación funcional, use la
 [plantilla `vercel-postgres`](https://github.com/ClickHouse/examples/tree/main/applications/vercel-postgres).
 Su botón **Deploy with Vercel** aprovisiona una base de datos y despliega una lista de tareas.
 
+## Conexión mediante un token de corta duración {#connect-with-a-token}
+
+En lugar de una contraseña, una función de Vercel puede iniciar sesión con un token de corta duración que Vercel genera para el recurso. Obtenga el token con `getIntegrationToken` de [`@vercel/integrations`](https://www.npmjs.com/package/@vercel/integrations). Este utiliza el [token OIDC de Vercel](https://vercel.com/docs/oidc) de la Implementación, por lo que el recurso debe estar conectado al proyecto en el entorno donde realiza el despliegue. Las variables de contraseña siguen funcionando en paralelo.
+
+```bash
+npm install @vercel/integrations
+```
+
+El primer argumento de `getIntegrationToken` identifica el recurso: su ID de recurso de Vercel (`store_…` o `ir_…`) o el alias del producto con el prefijo de la variable de entorno. Consulte el [README del paquete](https://www.npmjs.com/package/@vercel/integrations).
+
+Cada recurso tiene dos roles. Si se solicita un token sin `role`, se le asigna el de solo lectura:
+
+| Producto   | Rol                                  | Acceso                                                     |
+| ---------- | ------------------------------------ | ---------------------------------------------------------- |
+| ClickHouse | `readonly` (predeterminado)          | Solo lectura                                               |
+| ClickHouse | `readwrite`                          | Lecturas, escrituras y gestión de usuarios y roles         |
+| Postgres   | `chpg_jwt_readonly` (predeterminado) | Solo lectura                                               |
+| Postgres   | `chpg_jwt_admin`                     | Lecturas, escrituras y creación de tablas y bases de datos |
+
+### ClickHouse {#token-clickhouse}
+
+Pase el token al Client como `access_token`. Solicítelo para cada consulta: `getIntegrationToken` almacena el token en caché y lo reemplaza antes de que caduque.
+
+```ts
+import { createClient } from '@clickhouse/client';
+import { getIntegrationToken } from '@vercel/integrations';
+
+const client = createClient({ url: process.env.CLICKHOUSE_HOST });
+
+export async function readVersion(): Promise<string> {
+  const result = await client.query({
+    query: 'SELECT version() AS version',
+    format: 'JSONEachRow',
+    auth: { access_token: await getIntegrationToken('<resource ID>') },
+  });
+  const rows = await result.json<{ version: string }>();
+  return rows[0].version;
+}
+```
+
+Para escribir datos, solicita el rol `readwrite`: `getIntegrationToken('<resource ID>', { role: 'readwrite' })`.
+
+### Postgres {#token-postgres}
+
+Inicie sesión como `PGUSER_READONLY` o `PGUSER_ADMIN`, usando como contraseña un token del mismo rol. `PGPASSWORD` es solo la contraseña de `PGUSER`: con los usuarios de token, la conexión falla con `PAM authentication failed`.
+
+Al igual que en el inicio rápido, la conexión está cifrada, pero el certificado del servidor no se verifica.
+
+```ts
+import { attachDatabasePool } from '@vercel/functions';
+import { getIntegrationToken } from '@vercel/integrations';
+import { Pool } from 'pg';
+
+const pool = new Pool({
+  host: process.env.PGHOST,
+  port: Number(process.env.PGPORT),
+  database: process.env.PGDATABASE,
+  user: process.env.PGUSER_READONLY,
+  password: () => getIntegrationToken('<resource ID>'),
+  ssl: { rejectUnauthorized: false },
+});
+
+// An idle client can be disconnected by the server, for example during a failover.
+// Without this handler, the error would crash the process.
+pool.on('error', (err) => {
+  console.error('Idle client error:', err.message);
+});
+
+// Closes idle connections before Vercel suspends the function, so they don't leak.
+attachDatabasePool(pool);
+```
+
+Para iniciar sesión como usuario administrador, establezca `user` en `process.env.PGUSER_ADMIN` y solicite su rol: `getIntegrationToken('<resource ID>', { role: 'chpg_jwt_admin' })`.
+
 ## Gestión en Vercel y en la consola de ClickHouse Cloud {#managed-in-vercel-and-console}
 
 | Tarea                                                                                | Dónde                       |
@@ -231,7 +307,7 @@ Si una factura queda impagada, ClickHouse puede detener los recursos y Vercel lo
 
 ### La conexión falla justo después de la creación {#connection-after-creation}
 
-Vercel muestra un recurso nuevo como listo de inmediato, aunque el servicio de ClickHouse o la base de datos de Postgres todavía se estén iniciando. Durante unos minutos, las primeras conexiones pueden fallar y una implementación que se conecte en ese intervalo puede devolver errores. Espere unos minutos y vuelva a intentarlo.
+Vercel muestra un recurso nuevo de ClickHouse como listo de inmediato, aunque el servicio todavía se esté iniciando. Un recurso nuevo de Postgres permanece pendiente hasta que la base de datos esté en ejecución. En ambos casos, las primeras conexiones pueden fallar durante unos minutos, por ejemplo, mientras el nuevo nombre del host aún no se resuelve, y una Implementación que se conecte en ese intervalo puede devolver errores. Espere unos minutos y vuelva a intentarlo.
 
 ### No puedo volver a instalar la integración {#reinstall-blocked}
 

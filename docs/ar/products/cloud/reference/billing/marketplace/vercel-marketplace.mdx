@@ -120,14 +120,16 @@ hidden: true
   <Step title="ربط مشروع" id="postgres-connect-project">
     اربط المورد بمشروع Vercel. يضيف Vercel متغيرات البيئة التالية إلى المشروع، وجميعها خاصة بالاتصال المباشر بقاعدة البيانات:
 
-    | المتغير        | القيمة             |
-    | -------------- | ------------------ |
-    | `DATABASE_URL` | سلسلة الاتصال      |
-    | `PGHOST`       | المضيف             |
-    | `PGPORT`       | المنفذ             |
-    | `PGUSER`       | اسم المستخدم       |
-    | `PGPASSWORD`   | كلمة المرور        |
-    | `PGDATABASE`   | اسم قاعدة البيانات |
+    | المتغير           | القيمة                                                                                                                                 |
+    | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+    | `DATABASE_URL`    | سلسلة الاتصال                                                                                                                          |
+    | `PGHOST`          | المضيف                                                                                                                                 |
+    | `PGPORT`          | المنفذ                                                                                                                                 |
+    | `PGUSER`          | اسم المستخدم                                                                                                                           |
+    | `PGPASSWORD`      | كلمة المرور                                                                                                                            |
+    | `PGDATABASE`      | اسم قاعدة البيانات                                                                                                                     |
+    | `PGUSER_READONLY` | المستخدم ذو صلاحية القراءة فقط الذي يسجّل الدخول باستخدام رمز مميز، راجع [الاتصال باستخدام رمز مميز قصير الأجل](#connect-with-a-token) |
+    | `PGUSER_ADMIN`    | المستخدم الإداري الذي يسجّل الدخول باستخدام رمز مميز، راجع [الاتصال باستخدام رمز مميز قصير الأجل](#connect-with-a-token)               |
 
     قد تفتح الدوال بلا خادم عدداً كبيراً من الاتصالات قصيرة العمر. ولتجميعها في مجمّع اتصالات، استخدم [PgBouncer](/ar/products/managed-postgres/connection#pgbouncer): انسخ سلسلة الاتصال من وحدة التحكم بعد تفعيل خيار **via PgBouncer**، واحفظها في المشروع كمتغير خاص بك، مثل `DATABASE_POOLED_URL`، ثم اقرأ هذا المتغير بدلاً من `DATABASE_URL` في المقتطف أدناه.
   </Step>
@@ -190,6 +192,80 @@ hidden: true
 [قالب `vercel-postgres`](https://github.com/ClickHouse/examples/tree/main/applications/vercel-postgres).
 يتولى زر **Deploy with Vercel** في هذا القالب تجهيز قاعدة بيانات ونشر تطبيق لقائمة المهام.
 
+## الاتصال باستخدام رمز مميز قصير الأجل {#connect-with-a-token}
+
+بدلاً من كلمة المرور، يمكن لدالة Vercel Function تسجيل الدخول باستخدام رمز مميز قصير الأجل تُصدره Vercel للمورد. احصل على الرمز المميز عبر `getIntegrationToken` من [`@vercel/integrations`](https://www.npmjs.com/package/@vercel/integrations). تعتمد هذه الدالة على [رمز Vercel OIDC](https://vercel.com/docs/oidc) الخاص بعملية النشر، لذا يجب أن يكون المورد متصلاً بالمشروع في البيئة التي تنشر إليها. وتظل متغيرات كلمة المرور صالحة للاستخدام إلى جانب ذلك.
+
+```bash
+npm install @vercel/integrations
+```
+
+تحدد الوسيطة الأولى للدالة `getIntegrationToken` المورد المقصود، وذلك إما بمعرّف المورد الخاص به في Vercel (`store_…` أو `ir_…`)، أو بالاسم البديل للمنتج مع بادئة متغير البيئة. راجع [ملف README الخاص بالحزمة](https://www.npmjs.com/package/@vercel/integrations).
+
+لكل مورد دوران، ويُمنح الرمز المطلوب دون تحديد `role` دور القراءة فقط:
+
+| المنتج     | الدور                         | الوصول                                                  |
+| ---------- | ----------------------------- | ------------------------------------------------------- |
+| ClickHouse | `readonly` (افتراضي)          | للقراءة فقط                                             |
+| ClickHouse | `readwrite`                   | عمليات القراءة والكتابة، وإدارة المستخدمين والأدوار     |
+| Postgres   | `chpg_jwt_readonly` (افتراضي) | للقراءة فقط                                             |
+| Postgres   | `chpg_jwt_admin`              | عمليات القراءة والكتابة، وإنشاء الجداول وقواعد البيانات |
+
+### ClickHouse {#token-clickhouse}
+
+مرِّر الرمز المميز إلى العميل بوصفه `access_token`. اطلبه مع كل استعلام، إذ تخزّن `getIntegrationToken` الرمز المميز مؤقتًا وتستبدله قبل انتهاء صلاحيته.
+
+```ts
+import { createClient } from '@clickhouse/client';
+import { getIntegrationToken } from '@vercel/integrations';
+
+const client = createClient({ url: process.env.CLICKHOUSE_HOST });
+
+export async function readVersion(): Promise<string> {
+  const result = await client.query({
+    query: 'SELECT version() AS version',
+    format: 'JSONEachRow',
+    auth: { access_token: await getIntegrationToken('<resource ID>') },
+  });
+  const rows = await result.json<{ version: string }>();
+  return rows[0].version;
+}
+```
+
+لإجراء عمليات الكتابة، اطلب الدور `readwrite`: `getIntegrationToken('<resource ID>', { role: 'readwrite' })`.
+
+### Postgres {#token-postgres}
+
+سجّل الدخول باسم `PGUSER_READONLY` أو `PGUSER_ADMIN`، مستخدماً رمزاً مميزاً من الدور نفسه بوصفه كلمة المرور. أما `PGPASSWORD` فهي كلمة مرور `PGUSER` فقط، ولذا تفشل محاولة استخدامها مع مستخدمي الرموز المميزة بالخطأ `PAM authentication failed`.
+
+كما في دليل البدء السريع، يكون الاتصال مشفّراً، دون التحقق من شهادة الخادم.
+
+```ts
+import { attachDatabasePool } from '@vercel/functions';
+import { getIntegrationToken } from '@vercel/integrations';
+import { Pool } from 'pg';
+
+const pool = new Pool({
+  host: process.env.PGHOST,
+  port: Number(process.env.PGPORT),
+  database: process.env.PGDATABASE,
+  user: process.env.PGUSER_READONLY,
+  password: () => getIntegrationToken('<resource ID>'),
+  ssl: { rejectUnauthorized: false },
+});
+
+// An idle client can be disconnected by the server, for example during a failover.
+// Without this handler, the error would crash the process.
+pool.on('error', (err) => {
+  console.error('Idle client error:', err.message);
+});
+
+// Closes idle connections before Vercel suspends the function, so they don't leak.
+attachDatabasePool(pool);
+```
+
+لتسجيل الدخول بصفتك المستخدم الإداري، اضبط `user` على `process.env.PGUSER_ADMIN` واطلب الدور الخاص به: `getIntegrationToken('<resource ID>', { role: 'chpg_jwt_admin' })`.
+
 ## ما تتم إدارته في Vercel وفي وحدة تحكم ClickHouse Cloud {#managed-in-vercel-and-console}
 
 | المهمة                                                      | المكان                     |
@@ -231,7 +307,7 @@ hidden: true
 
 ### يفشل الاتصال مباشرةً بعد الإنشاء {#connection-after-creation}
 
-يعرض Vercel المورد الجديد على أنه جاهز فورًا، في حين لا تزال خدمة ClickHouse أو قاعدة بيانات Postgres في طور البدء. ولذلك قد تفشل الاتصالات الأولى لبضع دقائق، وقد يُرجع أي نشر يتصل خلال هذه الفترة أخطاء. انتظر بضع دقائق ثم أعِد المحاولة.
+يعرض Vercel مورد ClickHouse الجديد على أنه جاهز فورًا، في حين لا تزال الخدمة في طور البدء. أما مورد Postgres الجديد فيبقى في حالة الانتظار إلى أن تبدأ قاعدة البيانات بالعمل. وفي كلتا الحالتين، قد تفشل الاتصالات الأولى لبضع دقائق، كأن يتعذّر تحليل اسم المضيف الجديد بعد، وقد يُرجع أي نشر يتصل خلال هذه الفترة أخطاء. انتظر بضع دقائق ثم أعِد المحاولة.
 
 ### لا يمكنني تثبيت التكامل مرة أخرى {#reinstall-blocked}
 

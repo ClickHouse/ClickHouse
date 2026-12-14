@@ -120,14 +120,16 @@ Son bouton **Deploy with Vercel** provisionne un service et déploie un compteur
   <Step title="Connecter un projet" id="postgres-connect-project">
     Connectez la ressource à un projet Vercel. Vercel ajoute au projet les variables d’environnement suivantes, toutes destinées à la connexion directe à la base de données :
 
-    | Variable       | Valeur                       |
-    | -------------- | ---------------------------- |
-    | `DATABASE_URL` | La chaîne de connexion       |
-    | `PGHOST`       | L&#39;hôte                   |
-    | `PGPORT`       | Le port                      |
-    | `PGUSER`       | Le nom d&#39;utilisateur     |
-    | `PGPASSWORD`   | Le mot de passe              |
-    | `PGDATABASE`   | Le nom de la base de données |
+    | Variable          | Valeur                                                                                                                                       |
+    | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+    | `DATABASE_URL`    | La chaîne de connexion                                                                                                                       |
+    | `PGHOST`          | L&#39;hôte                                                                                                                                   |
+    | `PGPORT`          | Le port                                                                                                                                      |
+    | `PGUSER`          | Le nom d&#39;utilisateur                                                                                                                     |
+    | `PGPASSWORD`      | Le mot de passe                                                                                                                              |
+    | `PGDATABASE`      | Le nom de la base de données                                                                                                                 |
+    | `PGUSER_READONLY` | L&#39;utilisateur en lecture seule, qui se connecte avec un jeton (voir [Se connecter avec un jeton de courte durée](#connect-with-a-token)) |
+    | `PGUSER_ADMIN`    | L&#39;utilisateur administrateur, qui se connecte avec un jeton (voir [Se connecter avec un jeton de courte durée](#connect-with-a-token))   |
 
     Les fonctions sans serveur peuvent ouvrir de nombreuses connexions de courte durée. Pour les mutualiser, utilisez [PgBouncer](/fr/products/managed-postgres/connection#pgbouncer) : copiez depuis la console la chaîne de connexion avec l&#39;option **via PgBouncer** activée, enregistrez-la dans le projet sous une variable personnalisée, par exemple `DATABASE_POOLED_URL`, puis lisez cette variable à la place de `DATABASE_URL` dans l&#39;extrait ci-dessous.
   </Step>
@@ -190,6 +192,80 @@ Pour partir d&#39;une application fonctionnelle, utilisez le
 [modèle `vercel-postgres`](https://github.com/ClickHouse/examples/tree/main/applications/vercel-postgres).
 Son bouton **Deploy with Vercel** provisionne une base de données et déploie une application de liste de tâches.
 
+## Se connecter avec un jeton de courte durée {#connect-with-a-token}
+
+Au lieu d&#39;un mot de passe, une Vercel Function peut s&#39;authentifier à l&#39;aide d&#39;un jeton de courte durée que Vercel émet pour la ressource. Récupérez ce jeton avec `getIntegrationToken` depuis [`@vercel/integrations`](https://www.npmjs.com/package/@vercel/integrations). Celui-ci s&#39;appuie sur le [jeton OIDC Vercel](https://vercel.com/docs/oidc) du déploiement : la ressource doit donc être connectée au projet dans l&#39;environnement cible de votre déploiement. Les variables de mot de passe restent utilisables en parallèle.
+
+```bash
+npm install @vercel/integrations
+```
+
+Le premier argument de `getIntegrationToken` désigne la ressource : son identifiant de ressource Vercel (`store_…` ou `ir_…`), ou l’alias du produit suivi du préfixe de la variable d’environnement. Consultez le [README du paquet](https://www.npmjs.com/package/@vercel/integrations).
+
+Chaque ressource dispose de deux rôles. Un jeton demandé sans `role` reçoit le rôle en lecture seule :
+
+| Produit    | Rôle                             | Accès                                                            |
+| ---------- | -------------------------------- | ---------------------------------------------------------------- |
+| ClickHouse | `readonly` (par défaut)          | Lecture seule                                                    |
+| ClickHouse | `readwrite`                      | Lectures, écritures et gestion des utilisateurs et des rôles     |
+| Postgres   | `chpg_jwt_readonly` (par défaut) | Lecture seule                                                    |
+| Postgres   | `chpg_jwt_admin`                 | Lectures, écritures et création de tables et de bases de données |
+
+### ClickHouse {#token-clickhouse}
+
+Transmettez le jeton au client via `access_token`. Demandez-le à chaque requête : `getIntegrationToken` met le jeton en cache et le renouvelle avant son expiration.
+
+```ts
+import { createClient } from '@clickhouse/client';
+import { getIntegrationToken } from '@vercel/integrations';
+
+const client = createClient({ url: process.env.CLICKHOUSE_HOST });
+
+export async function readVersion(): Promise<string> {
+  const result = await client.query({
+    query: 'SELECT version() AS version',
+    format: 'JSONEachRow',
+    auth: { access_token: await getIntegrationToken('<resource ID>') },
+  });
+  const rows = await result.json<{ version: string }>();
+  return rows[0].version;
+}
+```
+
+Pour l&#39;accès en écriture, demandez le rôle `readwrite` : `getIntegrationToken('<resource ID>', { role: 'readwrite' })`.
+
+### Postgres {#token-postgres}
+
+Connectez-vous en tant que `PGUSER_READONLY` ou `PGUSER_ADMIN`, avec un jeton du même rôle comme mot de passe. `PGPASSWORD` est uniquement le mot de passe de `PGUSER` : avec les utilisateurs à jeton, la connexion échoue avec l&#39;erreur `PAM authentication failed`.
+
+Comme dans le démarrage rapide, la connexion est chiffrée, mais le certificat serveur n&#39;est pas vérifié.
+
+```ts
+import { attachDatabasePool } from '@vercel/functions';
+import { getIntegrationToken } from '@vercel/integrations';
+import { Pool } from 'pg';
+
+const pool = new Pool({
+  host: process.env.PGHOST,
+  port: Number(process.env.PGPORT),
+  database: process.env.PGDATABASE,
+  user: process.env.PGUSER_READONLY,
+  password: () => getIntegrationToken('<resource ID>'),
+  ssl: { rejectUnauthorized: false },
+});
+
+// An idle client can be disconnected by the server, for example during a failover.
+// Without this handler, the error would crash the process.
+pool.on('error', (err) => {
+  console.error('Idle client error:', err.message);
+});
+
+// Closes idle connections before Vercel suspends the function, so they don't leak.
+attachDatabasePool(pool);
+```
+
+Pour vous connecter en tant qu&#39;utilisateur administrateur, définissez `user` sur `process.env.PGUSER_ADMIN` et demandez le rôle correspondant : `getIntegrationToken('<resource ID>', { role: 'chpg_jwt_admin' })`.
+
 ## Gestion dans Vercel et dans la Console ClickHouse Cloud {#managed-in-vercel-and-console}
 
 | Tâche                                                                                    | Emplacement              |
@@ -231,7 +307,7 @@ Si une facture reste impayée, ClickHouse peut arrêter les ressources, que Verc
 
 ### La connexion échoue juste après la création {#connection-after-creation}
 
-Vercel indique immédiatement qu&#39;une nouvelle ressource est prête, alors que le service ClickHouse ou la base de données Postgres est encore en cours de démarrage. Pendant quelques minutes, les premières connexions peuvent échouer, et un déploiement qui tente de se connecter pendant ce laps de temps peut renvoyer des erreurs. Patientez quelques minutes, puis réessayez.
+Vercel indique immédiatement qu&#39;une nouvelle ressource ClickHouse est prête, alors que le service est encore en cours de démarrage. Une nouvelle ressource Postgres reste en attente jusqu&#39;à ce que la base de données soit opérationnelle. Dans les deux cas, les premières connexions peuvent échouer pendant quelques minutes, par exemple tant que le nouveau nom d’hôte n&#39;est pas encore résolu, et un déploiement qui tente de se connecter pendant ce laps de temps peut renvoyer des erreurs. Patientez quelques minutes, puis réessayez.
 
 ### Je ne parviens pas à réinstaller l&#39;intégration {#reinstall-blocked}
 

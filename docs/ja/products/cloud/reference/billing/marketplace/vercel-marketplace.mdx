@@ -120,14 +120,16 @@ Vercel マーケットプレイス を通じて作成された組織には、次
   <Step title="プロジェクトを接続する" id="postgres-connect-project">
     リソースを Vercel プロジェクトに接続します。Vercel はプロジェクトに次の環境変数を追加します。いずれもデータベースへの直接接続用です。
 
-    | 変数             | 値       |
-    | -------------- | ------- |
-    | `DATABASE_URL` | 接続文字列   |
-    | `PGHOST`       | ホスト     |
-    | `PGPORT`       | ポート     |
-    | `PGUSER`       | ユーザー名   |
-    | `PGPASSWORD`   | パスワード   |
-    | `PGDATABASE`   | データベース名 |
+    | 変数                | 値                                                                    |
+    | ----------------- | -------------------------------------------------------------------- |
+    | `DATABASE_URL`    | 接続文字列                                                                |
+    | `PGHOST`          | ホスト                                                                  |
+    | `PGPORT`          | ポート                                                                  |
+    | `PGUSER`          | ユーザー名                                                                |
+    | `PGPASSWORD`      | パスワード                                                                |
+    | `PGDATABASE`      | データベース名                                                              |
+    | `PGUSER_READONLY` | トークンでログインする読み取り専用ユーザー。[有効期間の短いトークンで接続する](#connect-with-a-token) を参照してください |
+    | `PGUSER_ADMIN`    | トークンでログインする管理者ユーザー。[有効期間の短いトークンで接続する](#connect-with-a-token) を参照してください    |
 
     サーバーレス関数は、短時間の接続を大量に開く場合があります。接続をプールするには [PgBouncer](/ja/products/managed-postgres/connection#pgbouncer) を使用します。コンソールで **via PgBouncer** をオンにした状態の接続文字列をコピーし、独自の変数 (例: `DATABASE_POOLED_URL`) としてプロジェクトに保存します。そのうえで、以下のスニペットでは `DATABASE_URL` の代わりにその変数を読み込んでください。
   </Step>
@@ -190,6 +192,80 @@ Vercel マーケットプレイス を通じて作成された組織には、次
 [`vercel-postgres` テンプレート](https://github.com/ClickHouse/examples/tree/main/applications/vercel-postgres)を使用してください。
 テンプレートの **Deploy with Vercel** ボタンを押すと、データベースがプロビジョニングされ、ToDo リストアプリがデプロイされます。
 
+## 有効期間の短いトークンで接続する {#connect-with-a-token}
+
+Vercel Function では、パスワードの代わりに、Vercel がリソース用に発行する有効期間の短いトークンを使ってログインできます。トークンは [`@vercel/integrations`](https://www.npmjs.com/package/@vercel/integrations) の `getIntegrationToken` で取得します。この関数はデプロイメントの [Vercel OIDC トークン](https://vercel.com/docs/oidc) を使用するため、デプロイ先の環境でリソースがプロジェクトに接続されている必要があります。パスワード用の変数も引き続き併用できます。
+
+```bash
+npm install @vercel/integrations
+```
+
+`getIntegrationToken` の第 1 引数ではリソースを指定します。Vercel のリソース ID (`store_…` または `ir_…`) か、環境変数のプレフィックスを付けたプロダクトの別名のいずれかを指定します。詳しくは [パッケージの README](https://www.npmjs.com/package/@vercel/integrations) を参照してください。
+
+各リソースには 2 つのロールがあります。`role` を指定せずにトークンをリクエストした場合は、読み取り専用のロールが使用されます。
+
+| プロダクト      | ロール                          | アクセス                     |
+| ---------- | ---------------------------- | ------------------------ |
+| ClickHouse | `readonly` (デフォルト)           | 読み取り専用                   |
+| ClickHouse | `readwrite`                  | 読み取り、書き込み、ユーザーとロールの管理    |
+| Postgres   | `chpg_jwt_readonly` (デフォルト)  | 読み取り専用                   |
+| Postgres   | `chpg_jwt_admin`             | 読み取り、書き込み、テーブルとデータベースの作成 |
+
+### ClickHouse {#token-clickhouse}
+
+トークンを `access_token` としてクライアントに渡します。トークンはクエリのたびに取得してください。`getIntegrationToken` はトークンをキャッシュし、有効期限が切れる前に新しいトークンに置き換えます。
+
+```ts
+import { createClient } from '@clickhouse/client';
+import { getIntegrationToken } from '@vercel/integrations';
+
+const client = createClient({ url: process.env.CLICKHOUSE_HOST });
+
+export async function readVersion(): Promise<string> {
+  const result = await client.query({
+    query: 'SELECT version() AS version',
+    format: 'JSONEachRow',
+    auth: { access_token: await getIntegrationToken('<resource ID>') },
+  });
+  const rows = await result.json<{ version: string }>();
+  return rows[0].version;
+}
+```
+
+書き込みを行うには、`readwrite` ロールをリクエストします (`getIntegrationToken('<resource ID>', { role: 'readwrite' })`) 。
+
+### Postgres {#token-postgres}
+
+`PGUSER_READONLY` または `PGUSER_ADMIN` としてログインし、パスワードには同じロールのトークンを使用します。`PGPASSWORD` は `PGUSER` 専用のパスワードであるため、トークン用のユーザーで使用すると `PAM authentication failed` で失敗します。
+
+クイックスタートと同様に、接続は暗号化されますが、サーバー証明書は検証されません。
+
+```ts
+import { attachDatabasePool } from '@vercel/functions';
+import { getIntegrationToken } from '@vercel/integrations';
+import { Pool } from 'pg';
+
+const pool = new Pool({
+  host: process.env.PGHOST,
+  port: Number(process.env.PGPORT),
+  database: process.env.PGDATABASE,
+  user: process.env.PGUSER_READONLY,
+  password: () => getIntegrationToken('<resource ID>'),
+  ssl: { rejectUnauthorized: false },
+});
+
+// An idle client can be disconnected by the server, for example during a failover.
+// Without this handler, the error would crash the process.
+pool.on('error', (err) => {
+  console.error('Idle client error:', err.message);
+});
+
+// Closes idle connections before Vercel suspends the function, so they don't leak.
+attachDatabasePool(pool);
+```
+
+管理者ユーザーとしてログインするには、`user` を `process.env.PGUSER_ADMIN` に設定し、管理者ロールを指定してトークンをリクエストします: `getIntegrationToken('<resource ID>', { role: 'chpg_jwt_admin' })`。
+
 ## Vercel と ClickHouse Cloud コンソールで管理する項目 {#managed-in-vercel-and-console}
 
 | タスク                         | 管理場所                   |
@@ -231,7 +307,7 @@ ClickHouse の使用料金は Vercel から請求されます。月次の請求�
 
 ### 作成直後に接続が失敗する {#connection-after-creation}
 
-Vercel では新しいリソースがすぐに準備完了と表示されますが、その時点では ClickHouse サービスや Postgres データベースがまだ起動中です。最初の数分間は接続が失敗することがあり、この間に接続を試みるデプロイメントはエラーを返す場合があります。数分待ってから再試行してください。
+Vercel では新しい ClickHouse リソースがすぐに準備完了と表示されますが、その時点ではサービスがまだ起動中です。新しい Postgres リソースは、データベースが稼働するまで保留中のままになります。いずれの場合も、新しいホスト名がまだ名前解決できないなどの理由で、最初の数分間は接続が失敗することがあり、この間に接続を試みるデプロイメントはエラーを返す場合があります。数分待ってから再試行してください。
 
 ### インテグレーションを再インストールできない {#reinstall-blocked}
 

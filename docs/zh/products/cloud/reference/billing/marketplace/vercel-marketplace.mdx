@@ -117,17 +117,19 @@ hidden: true
     选择 **Postgres** 和区域，然后创建资源。ClickHouse 会在该 AWS 区域中创建一个 Managed Postgres 数据库。区域创建后无法更改。
   </Step>
 
-  <Step title="连接项目" id="postgres-connect-project">
+  <Step title="关联项目" id="postgres-connect-project">
     将资源连接到 Vercel 项目。Vercel 会向项目添加以下环境变量，均用于直接连接数据库：
 
-    | 变量             | 值     |
-    | -------------- | ----- |
-    | `DATABASE_URL` | 连接字符串 |
-    | `PGHOST`       | 主机    |
-    | `PGPORT`       | 端口    |
-    | `PGUSER`       | 用户名   |
-    | `PGPASSWORD`   | 密码    |
-    | `PGDATABASE`   | 数据库名称 |
+    | 变量                | 值                                                 |
+    | ----------------- | ------------------------------------------------- |
+    | `DATABASE_URL`    | 连接字符串                                             |
+    | `PGHOST`          | 主机                                                |
+    | `PGPORT`          | 端口                                                |
+    | `PGUSER`          | 用户名                                               |
+    | `PGPASSWORD`      | 密码                                                |
+    | `PGDATABASE`      | 数据库名称                                             |
+    | `PGUSER_READONLY` | 使用令牌登录的只读用户，请参阅[使用短期令牌连接](#connect-with-a-token)  |
+    | `PGUSER_ADMIN`    | 使用令牌登录的管理员用户，请参阅[使用短期令牌连接](#connect-with-a-token) |
 
     无服务器函数可能会打开大量短时连接。如需对这些连接进行池化，请使用 [PgBouncer](/zh/products/managed-postgres/connection#pgbouncer)：在控制台中开启 **via PgBouncer** 后复制连接字符串，将其作为自定义变量 (例如 `DATABASE_POOLED_URL`) 保存到项目中，并在下面的代码片段中改为读取该变量，而不是 `DATABASE_URL`。
   </Step>
@@ -190,6 +192,80 @@ hidden: true
 [`vercel-postgres` 模板](https://github.com/ClickHouse/examples/tree/main/applications/vercel-postgres)。
 其 **Deploy with Vercel** 按钮会预配一个数据库，并部署一个待办事项列表应用。
 
+## 使用短期令牌连接 {#connect-with-a-token}
+
+Vercel Function 可以不使用密码，而是使用 Vercel 为该资源签发的短期令牌登录。可通过 [`@vercel/integrations`](https://www.npmjs.com/package/@vercel/integrations) 中的 `getIntegrationToken` 获取该令牌。该令牌依赖于部署的 [Vercel OIDC 令牌](https://vercel.com/docs/oidc)，因此该资源必须在您所部署的环境中已连接到项目。原有的密码变量仍可同时使用。
+
+```bash
+npm install @vercel/integrations
+```
+
+`getIntegrationToken` 的第一个参数用于指定资源：可以是其 Vercel 资源 ID (`store_…` 或 `ir_…`) ，也可以是带环境变量前缀的产品别名。详见[软件包 README](https://www.npmjs.com/package/@vercel/integrations)。
+
+每个资源都有两个角色。请求令牌时若未指定 `role`，则默认获得只读角色：
+
+| 产品         | 角色                        | 访问权限            |
+| ---------- | ------------------------- | --------------- |
+| ClickHouse | `readonly` (默认)           | 只读              |
+| ClickHouse | `readwrite`               | 读取、写入，以及管理用户和角色 |
+| Postgres   | `chpg_jwt_readonly` (默认)  | 只读              |
+| Postgres   | `chpg_jwt_admin`          | 读取、写入，以及创建表和数据库 |
+
+### ClickHouse {#token-clickhouse}
+
+将该令牌作为 `access_token` 传给客户端。每次查询前都请求令牌：`getIntegrationToken` 会缓存令牌，并在其过期前自动替换。
+
+```ts
+import { createClient } from '@clickhouse/client';
+import { getIntegrationToken } from '@vercel/integrations';
+
+const client = createClient({ url: process.env.CLICKHOUSE_HOST });
+
+export async function readVersion(): Promise<string> {
+  const result = await client.query({
+    query: 'SELECT version() AS version',
+    format: 'JSONEachRow',
+    auth: { access_token: await getIntegrationToken('<resource ID>') },
+  });
+  const rows = await result.json<{ version: string }>();
+  return rows[0].version;
+}
+```
+
+如需写入，请申请 `readwrite` 角色：`getIntegrationToken('<resource ID>', { role: 'readwrite' })`。
+
+### Postgres {#token-postgres}
+
+以 `PGUSER_READONLY` 或 `PGUSER_ADMIN` 身份登录，并使用相同角色的令牌作为密码。`PGPASSWORD` 仅是 `PGUSER` 的密码：若将其用于这些令牌用户，会报错 `PAM authentication failed`。
+
+与快速入门中一样，连接经过加密，但不会验证服务器证书。
+
+```ts
+import { attachDatabasePool } from '@vercel/functions';
+import { getIntegrationToken } from '@vercel/integrations';
+import { Pool } from 'pg';
+
+const pool = new Pool({
+  host: process.env.PGHOST,
+  port: Number(process.env.PGPORT),
+  database: process.env.PGDATABASE,
+  user: process.env.PGUSER_READONLY,
+  password: () => getIntegrationToken('<resource ID>'),
+  ssl: { rejectUnauthorized: false },
+});
+
+// An idle client can be disconnected by the server, for example during a failover.
+// Without this handler, the error would crash the process.
+pool.on('error', (err) => {
+  console.error('Idle client error:', err.message);
+});
+
+// Closes idle connections before Vercel suspends the function, so they don't leak.
+attachDatabasePool(pool);
+```
+
+如需以管理员用户身份登录，请将 `user` 设置为 `process.env.PGUSER_ADMIN`，并请求该用户对应的角色：`getIntegrationToken('<resource ID>', { role: 'chpg_jwt_admin' })`。
+
 ## 在 Vercel 和 ClickHouse Cloud 控制台中管理 {#managed-in-vercel-and-console}
 
 | 任务                | 位置                   |
@@ -231,7 +307,7 @@ Vercel 会就 ClickHouse 的用量向您开具发票。除每月发票外，如�
 
 ### 创建后立即连接失败 {#connection-after-creation}
 
-Vercel 会立即将新资源显示为就绪，但此时 ClickHouse 服务或 Postgres 数据库可能仍在启动中。在最初几分钟内，最先建立的连接可能会失败，在此期间发起连接的部署也可能返回错误。请等待几分钟后重试。
+Vercel 会立即将新的 ClickHouse 资源显示为就绪，但此时服务可能仍在启动中。新的 Postgres 资源则会保持待处理状态，直到数据库开始运行。在这两种情况下，在最初几分钟内，最先建立的连接都可能会失败 (例如新的主机名尚无法解析时) ，在此期间发起连接的部署也可能返回错误。请等待几分钟后重试。
 
 ### 无法重新安装集成 {#reinstall-blocked}
 

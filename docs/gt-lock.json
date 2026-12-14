@@ -7,42 +7,42 @@
       "versionId": "47823ce1355a73a482671f8ca915fe39d5142d58f6050f94701d6285b989145d",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-14T23:23:17.396Z",
+          "updatedAt": "2026-12-14T23:30:26.632Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-14T23:23:17.125Z",
+          "updatedAt": "2026-12-14T23:30:26.355Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         },
         "zh": {
-          "updatedAt": "2026-12-14T23:23:17.261Z",
+          "updatedAt": "2026-12-14T23:30:26.495Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         },
         "ko": {
-          "updatedAt": "2026-12-14T23:23:17.052Z",
+          "updatedAt": "2026-12-14T23:30:26.284Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         },
         "es": {
-          "updatedAt": "2026-12-14T23:23:16.904Z",
+          "updatedAt": "2026-12-14T23:30:26.125Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         },
         "ja": {
-          "updatedAt": "2026-12-14T23:23:16.983Z",
+          "updatedAt": "2026-12-14T23:30:26.211Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         },
         "ar": {
-          "updatedAt": "2026-12-14T23:23:17.329Z",
+          "updatedAt": "2026-12-14T23:30:26.565Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         },
         "ru": {
-          "updatedAt": "2026-12-14T23:23:17.193Z",
+          "updatedAt": "2026-12-14T23:30:26.424Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         }
@@ -42298,47 +42298,47 @@
     },
     {
       "fileId": "87b0a4465dd2680ba1d5f5a4a5377ee18650b7469faa860e0bd32908e4148f1f",
-      "versionId": "bbca831da487371689cd1cafc9fd3af103b6c3bed754feb0dd602d07719789cb",
+      "versionId": "0ea006a6bcee6d75bf150ec199b6a1a589617f72058b9dcc784e2d430270574c",
       "translations": {
-        "ru": {
-          "updatedAt": "2026-12-07T17:11:33.913Z",
-          "fileName": "ru/products/bring-your-own-cloud/onboarding/standard.mdx",
-          "postProcessHash": "b3c612f3e42b76aa7a620afbe585bb4d1934cf2a0e1ba8ffbdba9757341dcbd5"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-07T17:11:33.913Z",
-          "fileName": "pt-BR/products/bring-your-own-cloud/onboarding/standard.mdx",
-          "postProcessHash": "f0598f328a86e76992d017338571bb0f7968c08dc7a9f0c1a20e78661ec0fde9"
-        },
-        "es": {
-          "updatedAt": "2026-12-07T17:11:33.914Z",
-          "fileName": "es/products/bring-your-own-cloud/onboarding/standard.mdx",
-          "postProcessHash": "de6a47e2bad7c9a9adb4e5dc06cd733e8ce0be18769a398b0cafc787f103d9f9"
-        },
-        "fr": {
-          "updatedAt": "2026-12-07T17:11:33.916Z",
-          "fileName": "fr/products/bring-your-own-cloud/onboarding/standard.mdx",
-          "postProcessHash": "e19ba437961c730270fbb62e10e193b2c17c0ac2d9615a2a351cd3d680bb0f49"
-        },
         "ja": {
-          "updatedAt": "2026-12-07T17:11:33.917Z",
+          "updatedAt": "2026-12-14T23:30:29.694Z",
           "fileName": "ja/products/bring-your-own-cloud/onboarding/standard.mdx",
-          "postProcessHash": "6118ee89008571b4cfda17b3e06a69580c472e52a88d0956e88b19a4fd6b07e0"
+          "postProcessHash": "2f1e4090416b98f6c00963414b04728b08c71788b7dfc4501b43bb939f725d14"
         },
         "ar": {
-          "updatedAt": "2026-12-07T17:11:33.920Z",
+          "updatedAt": "2026-12-14T23:30:29.694Z",
           "fileName": "ar/products/bring-your-own-cloud/onboarding/standard.mdx",
-          "postProcessHash": "274c41080e6f5dbd10a6a101e77c6cc5c08693617b9740ec20b5822addf64471"
+          "postProcessHash": "5543e3ff1e35ea282304535d51fd3be36895df2a73adcb95ac4e25c5dae6cdf7"
         },
         "zh": {
-          "updatedAt": "2026-12-07T17:11:33.922Z",
+          "updatedAt": "2026-12-14T23:30:29.694Z",
           "fileName": "zh/products/bring-your-own-cloud/onboarding/standard.mdx",
-          "postProcessHash": "e2b3a8669933d7d51ff3fad8a4398a9a4f16d517f10bc4d8f5e17b6b58e95718"
+          "postProcessHash": "d48f72f55cb72b4efcc93306428c6d2db242787d4c54d1ef8ff196e42829ea2f"
+        },
+        "ru": {
+          "updatedAt": "2026-12-14T23:30:29.695Z",
+          "fileName": "ru/products/bring-your-own-cloud/onboarding/standard.mdx",
+          "postProcessHash": "32133fd49f47761ee142e1783a4507db8966448d6c018db9ae136f99b76fac1d"
+        },
+        "es": {
+          "updatedAt": "2026-12-14T23:30:29.695Z",
+          "fileName": "es/products/bring-your-own-cloud/onboarding/standard.mdx",
+          "postProcessHash": "46d0164ba6dd5c47bc4d3340027a1745d1ed71d03a19a778e92f306dd779df72"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-14T23:30:29.695Z",
+          "fileName": "pt-BR/products/bring-your-own-cloud/onboarding/standard.mdx",
+          "postProcessHash": "71cd650e4c393e608440d597f9f454671d6fa73a490f129f135b4f12f30caeaf"
+        },
+        "fr": {
+          "updatedAt": "2026-12-14T23:30:29.695Z",
+          "fileName": "fr/products/bring-your-own-cloud/onboarding/standard.mdx",
+          "postProcessHash": "ea954a749c33d23beef329473320c32f0cfd147239d71c491db303c1ab6d3046"
         },
         "ko": {
-          "updatedAt": "2026-12-07T17:11:33.923Z",
+          "updatedAt": "2026-12-14T23:30:29.695Z",
           "fileName": "ko/products/bring-your-own-cloud/onboarding/standard.mdx",
-          "postProcessHash": "727a932c3439b5122da21a6d1e2b7b5aa6501377bebe65c6e18a84138ad77b4e"
+          "postProcessHash": "8bb2be4f7ea6d63cee6f04733c01d5c43267bd933732ea83f95ea6619e6600d1"
         }
       },
       "fileName": "products/bring-your-own-cloud/onboarding/standard.mdx"
@@ -42820,47 +42820,47 @@
     },
     {
       "fileId": "09397bfde0a41b4ac24d802790d2cdff0c2dfefc2de2b57b95f57da2bbda8dea",
-      "versionId": "316252e9316cc3886ec15cc98a74a117a0fd69d23f8e7c3cc191b61bbb1039b8",
+      "versionId": "fc78d9812bf2c001795d0d13e5e0842deec8f9751a7a330e20cff9c42c4ca8d7",
       "translations": {
-        "fr": {
-          "updatedAt": "2026-12-07T17:11:33.915Z",
-          "fileName": "fr/products/bring-your-own-cloud/reference/privilege.mdx",
-          "postProcessHash": "0d777c2f4b9d4733b5a167647ddfe39cac9ad710931a03dd93dbdf9aad355015"
-        },
         "zh": {
-          "updatedAt": "2026-12-07T17:11:33.916Z",
+          "updatedAt": "2026-12-14T23:30:29.696Z",
           "fileName": "zh/products/bring-your-own-cloud/reference/privilege.mdx",
-          "postProcessHash": "a1c912d1bd47b0ba16541b95393aee37118d5cf1df668b1f83866b320cdc1d5f"
+          "postProcessHash": "a4a43af71376130845af447b0b163ed688c06f7c5e17e0c0afe6f1669797a04c"
         },
-        "ko": {
-          "updatedAt": "2026-12-07T17:11:33.916Z",
-          "fileName": "ko/products/bring-your-own-cloud/reference/privilege.mdx",
-          "postProcessHash": "0098ff2b908fd3576b638096a91a6c6955ab089cc5afe06b64e62c1a57f99f76"
-        },
-        "ru": {
-          "updatedAt": "2026-12-07T17:11:33.917Z",
-          "fileName": "ru/products/bring-your-own-cloud/reference/privilege.mdx",
-          "postProcessHash": "8f6a4b14277d8dfbd32cf896fe32a63163d696e53bc0a51d2f502682350b7e0e"
-        },
-        "ar": {
-          "updatedAt": "2026-12-07T17:11:33.917Z",
-          "fileName": "ar/products/bring-your-own-cloud/reference/privilege.mdx",
-          "postProcessHash": "a92180ea6e9a4706309e7df69b4759d138c106fa925a0c8efcc4b649e0e1ca94"
-        },
-        "es": {
-          "updatedAt": "2026-12-07T17:11:33.917Z",
-          "fileName": "es/products/bring-your-own-cloud/reference/privilege.mdx",
-          "postProcessHash": "92f16fe750ba64aa89952c133d4914fc78d0ef1315947b958981199ca1a3f71f"
+        "fr": {
+          "updatedAt": "2026-12-14T23:30:29.696Z",
+          "fileName": "fr/products/bring-your-own-cloud/reference/privilege.mdx",
+          "postProcessHash": "d063a71f7d618ff587162fd5eb87d0504b34bdc0685698fea65dfcd822da4ad2"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-07T17:11:33.918Z",
+          "updatedAt": "2026-12-14T23:30:29.696Z",
           "fileName": "pt-BR/products/bring-your-own-cloud/reference/privilege.mdx",
-          "postProcessHash": "e730fb6de2eb132ddfb4fe3aaff1fe97734dfe4028d7b8553ca3415ad541d34a"
+          "postProcessHash": "02c83e43a89b6cb9cdacc7ff2cfac091e4107395ab686aa0dbc671fd48511260"
+        },
+        "ar": {
+          "updatedAt": "2026-12-14T23:30:29.696Z",
+          "fileName": "ar/products/bring-your-own-cloud/reference/privilege.mdx",
+          "postProcessHash": "e8711e7b973e0f50a30c16e52b2ed23068836decd977561db77625fa4f87a1c5"
         },
         "ja": {
-          "updatedAt": "2026-12-07T17:11:33.925Z",
+          "updatedAt": "2026-12-14T23:30:29.696Z",
           "fileName": "ja/products/bring-your-own-cloud/reference/privilege.mdx",
-          "postProcessHash": "4e3c203b090f2d00f0563762d10dedf48bd1cb73cad62a7cb95037906f22bc8d"
+          "postProcessHash": "748d54f6a0330a4af11560b7cb4ba9d0ed3fc7930271502e2c3ad0fa1765cf6b"
+        },
+        "es": {
+          "updatedAt": "2026-12-14T23:30:29.696Z",
+          "fileName": "es/products/bring-your-own-cloud/reference/privilege.mdx",
+          "postProcessHash": "41ac0a92a84dcc1d35c9c52d900c4a37b1a3a028265d57e489982dfe2edd7434"
+        },
+        "ko": {
+          "updatedAt": "2026-12-14T23:30:29.697Z",
+          "fileName": "ko/products/bring-your-own-cloud/reference/privilege.mdx",
+          "postProcessHash": "3e1e289fb3ec2281614a268b521d721bc879ec0fd3096a6fe2a2218addf73bdb"
+        },
+        "ru": {
+          "updatedAt": "2026-12-14T23:30:29.699Z",
+          "fileName": "ru/products/bring-your-own-cloud/reference/privilege.mdx",
+          "postProcessHash": "764fc0bdaf00910699f7d898457bffa1485a7a64157738518537d9bf4ce73b68"
         }
       },
       "fileName": "products/bring-your-own-cloud/reference/privilege.mdx"
@@ -69251,47 +69251,47 @@
     },
     {
       "fileId": "e8979a71f738bd93536a8e75543357c5b786077e74ba46da77b43728ef5d8c0a",
-      "versionId": "448fa0074b835d0859f67a6dd0aa39f6c481f3f34e4418fa70b2a6dd6fd588bb",
+      "versionId": "3f471b089503dca265eeb27c5e2e096d9acca5a37e4b1cfbdbf62c94c1167ba8",
       "translations": {
         "zh": {
-          "updatedAt": "2026-12-10T09:38:35.496Z",
+          "updatedAt": "2026-12-14T23:30:29.705Z",
           "fileName": "zh/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "325e88d3c3243b8813f64c12449b2510ebb35d280adf555b704b19cd81229929"
-        },
-        "fr": {
-          "updatedAt": "2026-12-10T09:38:35.506Z",
-          "fileName": "fr/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "ec6dac7f1094fed6074a79f5671514f7d97563e3ef7ac70f3da9c4e8dada74d4"
+          "postProcessHash": "b7e9acc60c13dcb30bb43be1aa1f1da608818c206cdd9295e22ac95016c1deda"
         },
         "ru": {
-          "updatedAt": "2026-12-10T09:38:35.520Z",
+          "updatedAt": "2026-12-14T23:30:29.716Z",
           "fileName": "ru/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "f581290f9d6664b277c8aa003359dc0dc0cde2db915c042c58643f757a509546"
+          "postProcessHash": "b9db6743687be83184e5c40de106b72515e09560050666a8a88ee0ef0babc4f8"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-10T09:38:35.528Z",
+          "updatedAt": "2026-12-14T23:30:29.735Z",
           "fileName": "pt-BR/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "81a227b572e4b7c7c88e250f2ccd7ebc7eed2c96f31cc18a045db335e8791e16"
+          "postProcessHash": "f22518151c17b199dba3adce84ea92db838beafe0c47d0f8073ca76f7cc0723a"
         },
         "es": {
-          "updatedAt": "2026-12-10T09:38:35.536Z",
+          "updatedAt": "2026-12-14T23:30:29.740Z",
           "fileName": "es/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "06215988a83f94a6f454563acb67f55a0611ecb4fc7cdd3bcf300f7fac674af0"
-        },
-        "ar": {
-          "updatedAt": "2026-12-10T09:38:35.548Z",
-          "fileName": "ar/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "dbbd43adcad97ffcb887ebd73d3ed2778906a262d5d14fcd49e83d54a082ad7a"
+          "postProcessHash": "0ff99aa0b42f5c25f30728d4e2c54b99d686813b0045535890a4913334eb7fde"
         },
         "ja": {
-          "updatedAt": "2026-12-10T09:38:35.557Z",
+          "updatedAt": "2026-12-14T23:30:29.747Z",
           "fileName": "ja/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "9211b0bd10beb7b85447645f53b1dec823d63e79f59a9549a627e9044066bcf0"
+          "postProcessHash": "fdf6191936171229be8365f8cc72b65c3260f4b0b35be5b762dab954606a9a39"
+        },
+        "fr": {
+          "updatedAt": "2026-12-14T23:30:29.753Z",
+          "fileName": "fr/resources/changelogs/oss/2026.mdx",
+          "postProcessHash": "2369090436def3b7853c45e4a052781fed8db6244c67ceda618164b7c42f652b"
+        },
+        "ar": {
+          "updatedAt": "2026-12-14T23:30:29.763Z",
+          "fileName": "ar/resources/changelogs/oss/2026.mdx",
+          "postProcessHash": "5bcda4f6084ddb14953ad75e7d6865a17caf76725c49fdfb963f9759916c9028"
         },
         "ko": {
-          "updatedAt": "2026-12-10T09:38:35.570Z",
+          "updatedAt": "2026-12-14T23:30:29.770Z",
           "fileName": "ko/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "1de29e203ca63b1cd7408e5ea079a9594144f69b47ee8ea9a7c5abe401d87253"
+          "postProcessHash": "1945b1da7dde2e17b615513745f20445174cbf589f3ee76573200e23dc141193"
         }
       },
       "fileName": "resources/changelogs/oss/2026.mdx"
@@ -156419,47 +156419,47 @@
     },
     {
       "fileId": "ca408f1ba172fab01f125b18d35fbf4011496a48e7efa0b11ced1c1553705831",
-      "versionId": "1451ee9c42418b91dedd20180eb1d359854c54e22c9dd0f0a16ac14a2c7164e7",
+      "versionId": "b4dda4c05966abce0165265921152bffff156ea79093de4ff67ba5bcf4e8bf6b",
       "translations": {
+        "zh": {
+          "updatedAt": "2026-12-14T23:30:29.696Z",
+          "fileName": "zh/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
+          "postProcessHash": "6662ced1329c13ff2bfd8f01ba62f557da33f4d1067761a54ec7592e07460903"
+        },
         "ja": {
-          "updatedAt": "2026-12-03T20:17:27.242Z",
+          "updatedAt": "2026-12-14T23:30:29.697Z",
           "fileName": "ja/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
-          "postProcessHash": "2c3b5d9f8346a94570a1987f267509095a2a414cfd337c016c9c445273fcdb67"
-        },
-        "fr": {
-          "updatedAt": "2026-12-03T20:17:27.243Z",
-          "fileName": "fr/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
-          "postProcessHash": "b865606de170f4723670cbc153a7c5cee2db66c56d6fef20b74429403810468a"
-        },
-        "ar": {
-          "updatedAt": "2026-12-03T20:17:27.243Z",
-          "fileName": "ar/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
-          "postProcessHash": "7c3ce0bd418758b3ef6c5408335aa16d30d232bf256f2d8c8645b6808180f755"
-        },
-        "es": {
-          "updatedAt": "2026-12-03T20:17:27.244Z",
-          "fileName": "es/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
-          "postProcessHash": "d49a39e47d9f91e420d55498fdeb1ff67769fc66536b405e7b4d5d521160748c"
+          "postProcessHash": "84bad91a3176570e2f4ce743d30326c98dd12fd484e5e9d44ab7b629bf58b8f7"
         },
         "ko": {
-          "updatedAt": "2026-12-03T20:17:27.244Z",
+          "updatedAt": "2026-12-14T23:30:29.697Z",
           "fileName": "ko/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
-          "postProcessHash": "6b6754bd9636ccba4d2c3b810e3b0fb93ed0efc4bc2b60d8a8bf9e5f68a1c90e"
+          "postProcessHash": "de4bbfc2a5bc05ad0fba14c53f2bafc2db9866f0f2a3e3fab31dee6d0a90192d"
         },
-        "pt-BR": {
-          "updatedAt": "2026-12-03T20:17:27.244Z",
-          "fileName": "pt-BR/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
-          "postProcessHash": "f2daffec60c6165be9f6821855476dba51ac53a9f990d44ed3749bfcb47b47b9"
+        "ar": {
+          "updatedAt": "2026-12-14T23:30:29.698Z",
+          "fileName": "ar/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
+          "postProcessHash": "e6e95a653e87d8f004f123b901b6f93e8370c0c1439fd993730f86696b94add7"
         },
         "ru": {
-          "updatedAt": "2026-12-03T20:17:27.244Z",
+          "updatedAt": "2026-12-14T23:30:29.698Z",
           "fileName": "ru/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
-          "postProcessHash": "5f6cd8e27783fe977c86e90a9fe830b8d2cee1a08b59dc8cb97fd2e1bc1d5847"
+          "postProcessHash": "43cb6bb1859b7659be088d8019252fb7cc69a3c5c96e813e332dee6792dcc89e"
         },
-        "zh": {
-          "updatedAt": "2026-12-03T20:17:27.245Z",
-          "fileName": "zh/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
-          "postProcessHash": "8d32e275c74330ac1b35c19007e1705fc8cdb808931636c51b47e5a7d73e840f"
+        "pt-BR": {
+          "updatedAt": "2026-12-14T23:30:29.698Z",
+          "fileName": "pt-BR/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
+          "postProcessHash": "47025eeab3f27b49e446f7e06a7054302da3b96d47fabd13051b631de753737a"
+        },
+        "es": {
+          "updatedAt": "2026-12-14T23:30:29.698Z",
+          "fileName": "es/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
+          "postProcessHash": "1c80d0bf2e98dface863d00a0ee4138e8a4bf6b64022f95802f365d3bc540486"
+        },
+        "fr": {
+          "updatedAt": "2026-12-14T23:30:29.699Z",
+          "fileName": "fr/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
+          "postProcessHash": "9314becf4841822368395bfa58f02e1a4614dc25e54530aa4f58b3a385edd6b6"
         }
       },
       "fileName": "products/cloud/reference/billing/marketplace/vercel-marketplace.mdx"
