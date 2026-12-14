@@ -20,9 +20,10 @@ function cleanup()
 trap cleanup EXIT
 
 # Prints the status of the restore, or the name of the error.
+# A restore that forgives the failure of the analysis logs it as a warning, which is not a part of the result.
 function restore()
 {
-    $CLICKHOUSE_CLIENT "${@:2}" -q "RESTORE TABLE $1 FROM ${backup_name} SETTINGS structure_only = 1" 2>&1 \
+    $CLICKHOUSE_CLIENT --server_logs_file=/dev/null "${@:2}" -q "RESTORE TABLE $1 FROM ${backup_name} SETTINGS structure_only = 1" 2>&1 \
         | grep -o -m1 -E "RESTORED|\([A-Z][A-Z_0-9]+\)" | head -n1
 }
 
