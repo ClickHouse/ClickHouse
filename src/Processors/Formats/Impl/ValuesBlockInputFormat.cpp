@@ -285,7 +285,8 @@ bool ValuesBlockInputFormat::tryParseExpressionUsingTemplate(MutableColumnPtr & 
         try
         {
             Exception::SuppressErrorCodesScope suppress_error_codes;
-            parsed = templates[column_idx]->parseExpression(*buf, *token_iterator, format_settings, settings);
+            parsed = templates[column_idx]->parseExpression(
+                *buf, *token_iterator, format_settings, settings, /*match_fresh_deduction=*/ kept_from_previous_input);
         }
         catch (Exception & e)
         {

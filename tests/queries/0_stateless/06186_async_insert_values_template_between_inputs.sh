@@ -12,8 +12,10 @@ url="${CLICKHOUSE_URL}&async_insert=1&wait_for_async_insert=0&async_insert_use_a
 
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS t_values_template"
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS t_values_template_inaccurate"
+${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS t_values_template_types"
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE t_values_template (a UInt64 DEFAULT 42, b UInt64) ENGINE = Memory"
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE t_values_template_inaccurate (x UInt64) ENGINE = Memory"
+${CLICKHOUSE_CLIENT} -q "CREATE TABLE t_values_template_types (n UInt8, x Int128, s String, a String, f UInt64, e String) ENGINE = Memory"
 
 # The template of `a` is deduced, matches the next entry, does not match `DEFAULT`, is deduced again,
 # and is dropped after the entry whose `b` cannot be parsed.
@@ -42,5 +44,15 @@ done
 ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH ASYNC INSERT QUEUE t_values_template_inaccurate"
 ${CLICKHOUSE_CLIENT} -q "SELECT x FROM t_values_template_inaccurate ORDER BY x"
 
+# A kept template is not used for the first row of an entry where a fresh parse would deduce another one:
+# `-0` is an unsigned literal, `NULL` and `[]` are not literals, and `[1, 2]` has no nullable elements.
+for row in "(1, bitNot(-1), toTypeName(1), toTypeName([1, NULL]), ifNull(0.5, 9007199254740993), toTypeName(['x']))" \
+           "(2, bitNot(-0), toTypeName(NULL), toTypeName([1, 2]), ifNull(NULL, 9007199254740993), toTypeName([]))"; do
+    ${CLICKHOUSE_CURL} -sS "${url}&allow_lossy_numeric_supertype=1" --data-binary "INSERT INTO t_values_template_types VALUES ${row}"
+done
+${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH ASYNC INSERT QUEUE t_values_template_types"
+${CLICKHOUSE_CLIENT} -q "SELECT * FROM t_values_template_types ORDER BY n"
+
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE t_values_template"
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE t_values_template_inaccurate"
+${CLICKHOUSE_CLIENT} -q "DROP TABLE t_values_template_types"

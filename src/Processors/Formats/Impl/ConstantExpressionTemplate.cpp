@@ -567,12 +567,13 @@ bool ConstantExpressionTemplate::Cache::contains(const ConstantExpressionTemplat
 }
 
 bool ConstantExpressionTemplate::parseExpression(
-    ReadBuffer & istr, const TokenIterator & token_iterator, const FormatSettings & format_settings, const Settings & settings)
+    ReadBuffer & istr, const TokenIterator & token_iterator, const FormatSettings & format_settings, const Settings & settings,
+    bool match_fresh_deduction)
 {
     size_t cur_column = 0;
     try
     {
-        if (tryParseExpression(istr, token_iterator, format_settings, cur_column, settings))
+        if (tryParseExpression(istr, token_iterator, format_settings, cur_column, settings, match_fresh_deduction))
         {
             ++rows_count;
             return true;
@@ -599,8 +600,19 @@ bool ConstantExpressionTemplate::tryParseExpression(
     const TokenIterator & token_iterator,
     const FormatSettings & format_settings,
     size_t & cur_column,
-    const Settings & settings)
+    const Settings & settings,
+    bool match_fresh_deduction)
 {
+    /// A fresh deduction types a collection by its elements, which are checked only for numeric non-nullable ones.
+    if (match_fresh_deduction
+        && std::ranges::any_of(structure->special_parser, [](const SpecialParserType & parser)
+        {
+            bool is_collection = parser.is_array || parser.is_tuple || parser.is_map;
+            return (is_collection && parser.useDefaultParser())
+                || std::ranges::any_of(parser.nested_types, [](const auto & nested) { return nested.second; });
+        }))
+        return false;
+
     size_t cur_token = 0;
     size_t num_columns = structure->literals.columns();
     while (cur_column < num_columns)
@@ -615,10 +627,14 @@ bool ConstantExpressionTemplate::tryParseExpression(
         }
         skipWhitespaceIfAny(istr);
 
+        /// A fresh deduction keeps `NULL` as a token.
+        if (match_fresh_deduction && istr.available() >= 4 && 0 == strncasecmp(istr.position(), "NULL", 4))
+            return false;
+
         const DataTypePtr & type = structure->literals.getByPosition(cur_column).type;
         if (format_settings.values.accurate_types_of_literals && !structure->special_parser[cur_column].useDefaultParser())
         {
-            if (!parseLiteralAndAssertType(istr, token_iterator, type.get(), cur_column, settings))
+            if (!parseLiteralAndAssertType(istr, token_iterator, type.get(), cur_column, settings, match_fresh_deduction))
                 return false;
         }
         else
@@ -638,7 +654,8 @@ bool ConstantExpressionTemplate::tryParseExpression(
 
 NO_SANITIZE_UNSIGNED_OVERFLOW
 bool ConstantExpressionTemplate::parseLiteralAndAssertType(
-    ReadBuffer & istr, const TokenIterator & token_iterator, const IDataType * complex_type, size_t column_idx, const Settings & settings)
+    ReadBuffer & istr, const TokenIterator & token_iterator, const IDataType * complex_type, size_t column_idx, const Settings & settings,
+    bool match_fresh_deduction)
 {
     using Type = Field::Types::Which;
 
@@ -755,7 +772,8 @@ bool ConstantExpressionTemplate::parseLiteralAndAssertType(
         if (pos_integer == pos_double && errno != ERANGE && (!negative || uint_value <= (1ULL << 63)))
         {
             istr.position() += pos_integer - buf;
-            if (negative && type_info.main_type == Type::Int64)
+            /// `ParserNumber` reads `-0` as UInt64.
+            if (negative && type_info.main_type == Type::Int64 && (uint_value != 0 || !match_fresh_deduction))
                 number = static_cast<Int64>(-uint_value);
             else if (type_info.main_type == Type::UInt64 && (!negative || uint_value == 0))
                 number = uint_value;

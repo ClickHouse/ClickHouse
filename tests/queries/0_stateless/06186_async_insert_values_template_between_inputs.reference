@@ -6,3 +6,5 @@
 5	1	1
 1
 9007199254740993
+1	0	Nullable(UInt64)	Array(Nullable(UInt64))	0	Array(String)
+2	18446744073709551615	Nullable(Nothing)	Array(UInt64)	9007199254740993	Array(Nothing)
