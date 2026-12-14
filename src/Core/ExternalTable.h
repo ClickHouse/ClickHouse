@@ -3,6 +3,7 @@
 #include <Client/Connection.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block.h>
+#include <Core/Names.h>
 #include <Interpreters/Context_fwd.h>
 #include <IO/ReadBuffer.h>
 #include <Server/HTTP/HTMLForm.h>
@@ -89,8 +90,13 @@ public:
 
     void handlePart(const Poco::Net::MessageHeader & header, ReadBuffer & stream) override;
 
+    /// Names of the external tables that the parts of this form upload data to. Unlike
+    /// `Context::getExternalTables`, this does not include the temporary tables of the session.
+    const NameSet & getUploadedTableNames() const { return uploaded_table_names; }
+
 private:
     const Poco::Net::NameValueCollection & params;
+    NameSet uploaded_table_names;
     /// `http_max_multipart_form_data_size` is one budget across the form's external-table parts, not a
     /// fresh limit per part. Other fields have their own bound, `http_max_field_value_size`.
     size_t form_data_bytes_read = 0;
