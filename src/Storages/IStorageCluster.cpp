@@ -374,7 +374,6 @@ ContextPtr ReadFromCluster::updateSettings(const Settings & settings)
 
     /// Cluster table functions should always skip unavailable shards.
     new_settings[Setting::skip_unavailable_shards] = true;
-    new_settings[Setting::cluster_table_function_pushed_down_filter] = pushed_down_filter;
     /// The replicas parse the path argument again, so they must read the archive syntax as the initiator did.
     new_settings[Setting::allow_archive_path_syntax] = settings[Setting::allow_archive_path_syntax].value;
 
@@ -383,6 +382,8 @@ ContextPtr ReadFromCluster::updateSettings(const Settings & settings)
     /// to the remote servers, where they would re-shape the per-shard subquery a second time or
     /// break it (e.g. `format = 'Null'`). This mirrors the `Distributed` fan-out.
     ClusterProxy::stripInitiatorOnlySettings(new_settings);
+    /// Must stay after the strip, which resets this setting.
+    new_settings[Setting::cluster_table_function_pushed_down_filter] = pushed_down_filter;
 
     auto new_context = Context::createCopy(context);
     new_context->setSettings(new_settings);
