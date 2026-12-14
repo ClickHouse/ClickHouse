@@ -11,3 +11,7 @@ patch part after the mutation
 [1]	1
 column name with a dot
 {"b":{"c":7}}	42
+materialized column
+[0]	1
+subcolumn that only the part has
+31
