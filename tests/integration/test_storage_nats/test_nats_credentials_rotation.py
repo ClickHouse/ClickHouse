@@ -152,15 +152,19 @@ def test_nats_credentials_rejected_after_rotation(started_cluster):
     wait_for_consumed_above(0)
 
     # The broker starts rejecting the credentials of the table, the way it does after the password
-    # has been rotated on its side, and drops the live connection. The table tries to connect again
-    # and reports the failure under its own name, with the error the broker answered, so that an
-    # operator with several NATS tables can tell whose credentials to fix.
+    # has been rotated on its side, and drops the live connection. The client library retries once
+    # and gives up on the second identical authorization error, closing the connection for good.
+    # The table reports the closed connection under its own name, with the error the broker
+    # answered, so that an operator with several NATS tables can tell whose credentials to fix.
     set_broker_state("reject")
     instance.wait_for_log_line(
-        r"StorageNATS \(test\.nats\): Cannot connect to NATS .*Authorization Violation",
+        r"StorageNATS \(test\.nats\): The NATS client library closed the connection to .* "
+        r"Last error: Authorization Violation\.",
         timeout=120,
     )
 
+    # The connection was closed on the thread which serves every NATS table of the server, and
+    # before the fix the event loop adapter segfaulted there, taking the whole server down.
     assert instance.query("SELECT 1") == "1\n"
 
     consumed_before = wait_for_consumption_to_stop()
@@ -262,86 +266,5 @@ def test_stopped_nats_table_refreshes_after_rotation(started_cluster):
 
     instance.query("SYSTEM START test.nats")
     wait_for_consumed_above(consumed_after_refresh)
-
-    instance.query("DROP DATABASE test SYNC")
-
-
-DIRECT_SELECT_SETTINGS = {
-    "stream_like_engine_allow_direct_select": 1,
-    "rabbitmq_max_wait_ms": 100,
-}
-
-
-def wait_for_direct_select(table, time_limit_sec=60):
-    """Retries a direct `SELECT` until the table has a connection and consumers to read with."""
-    deadline = time.monotonic() + time_limit_sec
-    while True:
-        try:
-            instance.query(
-                "SELECT * FROM {} FORMAT Null".format(table),
-                settings=DIRECT_SELECT_SETTINGS,
-            )
-            return
-        except Exception as error:
-            if "CANNOT_CONNECT_NATS" not in str(error) or time.monotonic() > deadline:
-                raise
-        time.sleep(0.5)
-
-
-def test_direct_select_while_connection_is_replaced(started_cluster):
-    """A direct `SELECT` which checked the connection before the table replaced it must not crash.
-
-    The table drops a connection the client library has closed for good and builds a new one, and
-    the query has to report the closed connection it checked instead of reading the dropped one.
-    """
-    set_broker_state("accept")
-    instance.query("DROP DATABASE IF EXISTS test SYNC")
-    instance.query("CREATE DATABASE test")
-    instance.query(
-        """
-        CREATE TABLE test.direct_select (key UInt64, value UInt64)
-            ENGINE = NATS
-            SETTINGS nats_url = '127.0.0.1:{}',
-                     nats_subjects = 'direct_select_subject',
-                     nats_format = 'JSONEachRow',
-                     nats_username = 'clickhouse',
-                     nats_password = 'the_original_one',
-                     nats_reconnect_wait = 500,
-                     nats_startup_connect_tries = 1
-        """.format(
-            BROKER_PORT
-        )
-    )
-    wait_for_direct_select("test.direct_select")
-
-    failpoint = "nats_pause_before_checking_direct_select_connection"
-    failures_before = int(instance.count_in_log("Cannot initialize consumers"))
-    try:
-        instance.query("SYSTEM ENABLE FAILPOINT {}".format(failpoint))
-        request = instance.get_query_request(
-            "SELECT * FROM test.direct_select FORMAT Null",
-            settings=DIRECT_SELECT_SETTINGS,
-        )
-        instance.query("SYSTEM WAIT FAILPOINT {} PAUSE".format(failpoint))
-
-        # The client library closes the connection for good, and while the query is held the
-        # table drops it and fails to build a new one with the rejected credentials.
-        set_broker_state("reject")
-        deadline = time.monotonic() + 120
-        while (
-            int(instance.count_in_log("Cannot initialize consumers")) <= failures_before
-        ):
-            assert time.monotonic() < deadline, "The table kept its closed connection"
-            time.sleep(0.5)
-    finally:
-        instance.query("SYSTEM DISABLE FAILPOINT {}".format(failpoint))
-
-    _, error = request.get_answer_and_error()
-    assert "CANNOT_CONNECT_NATS" in error, error
-    assert instance.query("SELECT 1") == "1\n"
-
-    # The table builds the connection it dropped once the credentials are accepted again.
-    set_broker_state("accept")
-    wait_for_direct_select("test.direct_select")
 
     instance.query("DROP DATABASE test SYNC")

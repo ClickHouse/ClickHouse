@@ -42,7 +42,7 @@ SELECT acos(0.5);
 ```
 
 ```response title=Response
-1.0471975511965974
+1.0471975511965979
 ```
 
 ## acosh {#acosh}
@@ -108,7 +108,7 @@ SELECT asin(1.0) = pi() / 2, sin(asin(1)), asin(sin(1))
 ```
 
 ```response title=Response
-1	1	0.9999999999999999
+1 1 1
 ```
 
 **float32**
@@ -128,7 +128,7 @@ SELECT asin(1.1), asin(-2), asin(inf), asin(nan)
 ```
 
 ```response title=Response
-nan	nan	nan	nan
+nan nan nan nan
 ```
 
 ## asinh {#asinh}
@@ -612,7 +612,7 @@ Returns the factorial of the input as UInt64. Returns 1 for input 0 or any negat
 **Usage example**
 
 ```sql title=Query
-SELECT factorial(10)
+factorial(10)
 ```
 
 ```response title=Response
@@ -721,12 +721,12 @@ SELECT intExp2(3);
 
 Introduced in: v26.5.0
 
-Returns `1` if the argument is a prime number, otherwise `0`. Negative numbers are not prime.
+Returns `1` if the argument is a prime number, otherwise `0`.
 
 Uses an exact lookup bitmap for small values and a deterministic [Miller-Rabin test](https://en.wikipedia.org/wiki/Miller-Rabin_primality_test)
 for larger values. The result is exact for every supported input type.
 
-For wider integer types (`Int128`, `UInt128`, `Int256`, `UInt256`), use [`isProbablePrime`](/reference/functions/regular-functions/math-functions#isProbablePrime) instead.
+For wider unsigned integer types (`UInt128`, `UInt256`), use [`isProbablePrime`](/reference/functions/regular-functions/math-functions#isProbablePrime) instead.
     
 
 **Syntax**
@@ -737,7 +737,7 @@ isPrime(n)
 
 **Arguments**
 
-- `n` — Integer to test for primality. [`Int8`](/reference/data-types/int-uint) or [`Int16`](/reference/data-types/int-uint) or [`Int32`](/reference/data-types/int-uint) or [`Int64`](/reference/data-types/int-uint) or [`UInt8`](/reference/data-types/int-uint) or [`UInt16`](/reference/data-types/int-uint) or [`UInt32`](/reference/data-types/int-uint) or [`UInt64`](/reference/data-types/int-uint)
+- `n` — Unsigned integer to test for primality. [`UInt8`](/reference/data-types/int-uint) or [`UInt16`](/reference/data-types/int-uint) or [`UInt32`](/reference/data-types/int-uint) or [`UInt64`](/reference/data-types/int-uint)
 
 **Returned value**
 
@@ -785,36 +785,16 @@ SELECT isPrime(18446744073709551615)
 0
 ```
 
-**Negative number**
-
-```sql title=Query
-SELECT isPrime(-7)
-```
-
-```response title=Response
-0
-```
-
-**Result of a subtraction (`Int64`)**
-
-```sql title=Query
-SELECT isPrime(toUInt64(10) - toUInt64(3))
-```
-
-```response title=Response
-1
-```
-
 ## isProbablePrime {#isProbablePrime}
 
 Introduced in: v26.5.0
 
-Returns `1` if the argument is probably prime, `0` if it is definitely composite. Negative numbers are not prime.
+Returns `1` if the argument is probably prime, `0` if it is definitely composite.
 
-For 8- to 64-bit integers, the result is exact and matches
+For `UInt8`, `UInt16`, `UInt32`, and `UInt64`, the result is exact and matches
 [`isPrime`](/reference/functions/regular-functions/math-functions#isPrime). The `rounds` argument is ignored.
 
-For 128- and 256-bit integers, a return value of `1` is probabilistic. The optional `rounds` argument controls
+For `UInt128` and `UInt256`, a return value of `1` is probabilistic. The optional `rounds` argument controls
 how many [Miller-Rabin](https://en.wikipedia.org/wiki/Miller-Rabin_primality_test) rounds are used:
 more rounds reduce the chance of a false positive and increase the running time. With uniformly random
 witnesses, the false-positive rate for a fixed composite is bounded by `4^(-rounds)`; the default of `25`
@@ -834,8 +814,8 @@ isProbablePrime(n[, rounds])
 
 **Arguments**
 
-- `n` — Integer to test for primality. [`Int8`](/reference/data-types/int-uint) or [`Int16`](/reference/data-types/int-uint) or [`Int32`](/reference/data-types/int-uint) or [`Int64`](/reference/data-types/int-uint) or [`Int128`](/reference/data-types/int-uint) or [`Int256`](/reference/data-types/int-uint) or [`UInt8`](/reference/data-types/int-uint) or [`UInt16`](/reference/data-types/int-uint) or [`UInt32`](/reference/data-types/int-uint) or [`UInt64`](/reference/data-types/int-uint) or [`UInt128`](/reference/data-types/int-uint) or [`UInt256`](/reference/data-types/int-uint)
-- `rounds` — Optional positive integer constant in `[1, 256]`. Number of Miller-Rabin rounds for 128- and 256-bit integers (ignored for narrower types). Default `25`. [`UInt8`](/reference/data-types/int-uint) or [`UInt16`](/reference/data-types/int-uint) or [`UInt32`](/reference/data-types/int-uint) or [`UInt64`](/reference/data-types/int-uint)
+- `n` — Unsigned integer to test for primality. [`UInt8`](/reference/data-types/int-uint) or [`UInt16`](/reference/data-types/int-uint) or [`UInt32`](/reference/data-types/int-uint) or [`UInt64`](/reference/data-types/int-uint) or [`UInt128`](/reference/data-types/int-uint) or [`UInt256`](/reference/data-types/int-uint)
+- `rounds` — Optional positive integer constant in `[1, 256]`. Number of Miller-Rabin rounds for `UInt128`/`UInt256` (ignored for narrower types). Default `25`. [`UInt8`](/reference/data-types/int-uint) or [`UInt16`](/reference/data-types/int-uint) or [`UInt32`](/reference/data-types/int-uint) or [`UInt64`](/reference/data-types/int-uint)
 
 **Returned value**
 
@@ -903,16 +883,6 @@ SELECT isProbablePrime(toUInt256('5789604461865809771178549250434395392663499233
 1
 ```
 
-**Negative number**
-
-```sql title=Query
-SELECT isProbablePrime(-7)
-```
-
-```response title=Response
-0
-```
-
 ## lgamma {#lgamma}
 
 Introduced in: v1.1.0
@@ -976,7 +946,7 @@ SELECT log(10);
 ```
 
 ```response title=Response
-2.3025850938475476
+2.302585092994046
 ```
 
 ## log10 {#log10}
@@ -1181,10 +1151,9 @@ SELECT proportionsZTest(10, 11, 100, 101, 0.95, 'unpooled');
 ```
 
 ```response title=Response
-┌─proportionsZTest(10, 11, 100, 101, 0.95, 'unpooled')───────────────────────────────────────────┐
-├──────────z_statistic─┬────────────p_value─┬─confidence_interval_low─┬─confidence_interval_high─┤
-│ -0.20656724435948853 │ 0.8363478437079654 │    -0.09345975390115283 │      0.07563797172293502 │
-└──────────────────────┴────────────────────┴─────────────────────────┴──────────────────────────┘
+┌─proportionsZTest(10, 11, 100, 101, 0.95, 'unpooled')───────────────────────────────┐
+│ (-0.20656724435948853,0.8363478437079654,-0.09345975390115283,0.07563797172293502) │
+└────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## radians {#radians}
@@ -1527,7 +1496,7 @@ Returns the bucket number as an integer. Returns 0 if operand < low, returns cou
 **Usage example**
 
 ```sql title=Query
-SELECT widthBucket(10.15, -8.6, 23, 18)
+widthBucket(10.15, -8.6, 23, 18)
 ```
 
 ```response title=Response
