@@ -649,7 +649,7 @@ static std::optional<Field> fillValueRequiredToFitColumnType(const FillColumnDes
         if (which.isDate32() || which.isDateTime64())
             return {};
 
-        const Field last_value = walkIntervalFillToStorageTypeBoundary(descr, direction);
+        Field last_value = walkIntervalFillToStorageTypeBoundary(descr, direction);
         Field next_value = last_value;
         descr.step_func(next_value, 1);
         if (less(last_value, next_value, direction) && less(next_value, descr.fill_to, direction))
