@@ -83,7 +83,6 @@ bool nestedColumnHasDefaultsAtNulls(const ColumnNullable & nullable_column, cons
     const auto null_map = nullable_column.tryGetNullMapData();
     if (!null_map || memoryIsZero(null_map->data(), 0, null_map->size()))
         return true;
-    const NullMapView & null_map = *maybe_null_map;
 
     auto default_column = output_type->createColumn();
     default_column->insertDefault();
@@ -1044,7 +1043,6 @@ static MutableColumnPtr tryFormAllNullResidualScalarTypedValue(
         }
         else
         {
-            const NullMapView & null_map = *maybe_null_map;
             /// Compact to the non-null rows in order (the `ColumnVariant`/exact builders expect the
             /// materialized column to contain only the present rows).
             IColumn::Filter non_null_filter(num_rows);
