@@ -314,6 +314,7 @@ private:
         Aliases & aliases,
         bool cast_drifted_columns) const;
 
+public:
     /// An object of this helper class is created
     ///  when processing a Merge table data source (subordinary table)
     ///  that has row policies
@@ -353,6 +354,7 @@ private:
 
     using RowPolicyDataOpt = std::optional<RowPolicyData>;
 
+private:
     struct ChildPlan
     {
         QueryPlan plan;
