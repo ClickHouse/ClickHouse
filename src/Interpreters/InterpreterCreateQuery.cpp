@@ -1573,13 +1573,15 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         {
             for (const auto & column : as_storage_metadata->getColumns())
             {
-                if ((column.codec || !column.subcolumn_codecs.empty()) && !hasEncryptingCodec(column))
-                    properties.columns.modify(column.name, [](ColumnDescription & copied)
+                /// A `Quantized` codec also lives in the serialization of the type, see `attachQuantizeSerializationIfNeeded`,
+                /// and an `ALIAS` or `MATERIALIZED` column without a codec inherits it from its expression.
+                const bool has_quantized_serialization = hasQuantizedCodec(*column.type);
+                if ((column.codec || !column.subcolumn_codecs.empty() || has_quantized_serialization) && !hasEncryptingCodec(column))
+                    properties.columns.modify(column.name, [&](ColumnDescription & copied)
                     {
                         copied.codec.reset();
                         copied.subcolumn_codecs.clear();
-                        /// A `Quantized` codec also lives in the serialization of the type, see `attachQuantizeSerializationIfNeeded`.
-                        if (hasQuantizedCodec(*copied.type))
+                        if (has_quantized_serialization)
                             copied.type = DataTypeFactory::instance().get(copied.type->getName());
                     });
             }
