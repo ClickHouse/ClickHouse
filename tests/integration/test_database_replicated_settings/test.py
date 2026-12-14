@@ -20,12 +20,17 @@ cluster = ClickHouseCluster(__file__)
 
 node1 = cluster.add_instance(
     "node1",
-    main_configs=["configs/config.xml", "configs/database_replicated_settings.xml"],
+    main_configs=[
+        "configs/config.xml",
+        "configs/database_replicated_settings.xml",
+        "configs/backups_disk.xml",
+    ],
     user_configs=["configs/users.xml"],
     keeper_required_feature_flags=["multi_read", "create_if_not_exists"],
     macros={"shard": "shard1", "replica": "1"},
     stay_alive=True,
     with_zookeeper=True,
+    external_dirs=["/backups/"],
 )
 node2 = cluster.add_instance(
     "node2",
@@ -414,3 +419,32 @@ def test_database_replicated_with_internal_replication(started_cluster, async_in
 
     response = node1.query(f"SELECT a FROM {db_name}.distributed ORDER BY a")
     assert response == '1\n2\n'
+
+
+def test_explicit_default_collection_name_needs_grant(started_cluster):
+    # The server default of `node1` is `collection_name = postgres1`.
+    # A user who names this collection in the query needs the `NAMED COLLECTION` grant.
+    db_name = "test_collection_grant_" + get_random_string()
+    user = "worker_" + get_random_string()
+    backup = f"Disk('backups', '{db_name}')"
+    create = (
+        f"CREATE DATABASE {db_name} ENGINE = Replicated('/test/{db_name}', 's1', 'r1') "
+        f"SETTINGS collection_name = 'postgres1'"
+    )
+    restore = f"RESTORE DATABASE {db_name} FROM {backup}"
+
+    node1.query(create)
+    node1.query(f"BACKUP DATABASE {db_name} TO {backup}")
+    node1.query(f"DROP DATABASE {db_name} SYNC")
+
+    node1.query(f"CREATE USER {user}")
+    node1.query(f"GRANT CREATE DATABASE ON {db_name}.* TO {user}")
+    node1.query(f"GRANT TABLE ENGINE ON * TO {user}")
+    node1.query(f"GRANT READ ON DISK TO {user}")
+
+    for query in [create, restore]:
+        error = node1.query_and_get_error(query, user=user)
+        assert "ACCESS_DENIED" in error
+        assert "NAMED COLLECTION ON postgres1" in error
+
+    node1.query(f"DROP USER {user}")
