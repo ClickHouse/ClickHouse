@@ -345,13 +345,16 @@ bool hasAlias(const IAST & ast)
 /// An alias anywhere in the key changes what its names refer to (in `tuple(toString(x) AS k, k AS v)` the second
 /// `k` is `toString(x)`, not the column `k`), which is not known without analyzing the key. So a key with an alias
 /// is left to `hive`, as before this check.
+///
+/// A definition without columns (a full `ATTACH` or a replayed `CREATE` that infers them from the data) is left to
+/// `hive` too: the inferred columns are stored, and the next load would judge the key by them.
 std::optional<String> whyImplicitHiveCanNotTakePartitionKey(
     const ASTPtr & partition_by, const NamesAndTypesList & ordinary_columns, bool path_has_schema_hash)
 {
     if (path_has_schema_hash)
         return "the path has a `{_schema_hash}` placeholder";
 
-    if (hasAlias(*partition_by))
+    if (hasAlias(*partition_by) || ordinary_columns.empty())
         return std::nullopt;
 
     ASTs key_elements;

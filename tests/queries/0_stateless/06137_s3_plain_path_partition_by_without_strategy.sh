@@ -66,6 +66,11 @@ uuid=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
 $CLICKHOUSE_CLIENT -q "ATTACH TABLE t_auto_format UUID '$uuid' (k String, x UInt64)
     ENGINE = S3('$url/t_auto_format', 'NOSIGN', 'auto') PARTITION BY k" 2>&1 | grep -o -m1 'BAD_ARGUMENTS'
 
+echo "-- a full ATTACH without columns: 'hive' refuses the key, as before"
+uuid=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
+$CLICKHOUSE_CLIENT -q "ATTACH TABLE t_no_columns UUID '$uuid'
+    ENGINE = S3('$url/t_no_columns.parquet', 'NOSIGN', 'Parquet') PARTITION BY k" 2>&1 | grep -o -m1 'UNKNOWN_IDENTIFIER'
+
 echo "-- an explicit 'hive' is still checked"
 attach_stored_definition t_explicit_hive 'k Nullable(String), x UInt64' 'k' 't_explicit_hive.parquet' ", partition_strategy = 'hive'" 2>&1 | grep -o -m1 'BAD_ARGUMENTS'
 
