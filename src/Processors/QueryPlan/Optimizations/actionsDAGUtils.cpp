@@ -459,7 +459,8 @@ static MatchedTrees::Matches matchTreesImpl(
                         {
                             auto info = frame.node->function_base->getMonotonicityForRange(*monotonic_child->result_type, {}, {});
                             if (info.is_monotonic
-                                && (info.is_positive || !canOverflowAtMinimum(monotonic_child->result_type, frame.node->result_type)))
+                                && (info.is_positive || info.is_always_monotonic
+                                    || !canOverflowAtMinimum(monotonic_child->result_type, frame.node->result_type)))
                             {
                                 MatchedTrees::Monotonicity monotonicity;
                                 monotonicity.direction *= info.is_positive ? 1 : -1;
