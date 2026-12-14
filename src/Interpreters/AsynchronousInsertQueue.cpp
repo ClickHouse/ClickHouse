@@ -11,6 +11,7 @@
 #include <Access/User.h>
 #include <Columns/IColumn.h>
 #include <Common/MapWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/maskURIPassword.h>
 #include <Common/ServerOwnedMemory.h>
@@ -49,6 +50,7 @@
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageMaterializedView.h>
 #include <Common/CurrentThread.h>
 #include <Common/QueryScope.h>
 #include <Common/DateLUT.h>
@@ -589,6 +591,49 @@ void AsynchronousInsertQueue::scheduleDataProcessingJob(
     }
 }
 
+namespace
+{
+
+/// Whether an insert into `table` writes to a remote storage (e.g. `Distributed` or the `remote` table function):
+/// itself, or by a materialized view that depends on it, directly or through other views.
+bool insertWritesToRemoteStorage(const StoragePtr & table, const ContextPtr & context)
+{
+    if (table->isRemote())
+        return true;
+
+    SetWithMemoryTracking<String> visited{table->getStorageID().getFullTableName()};
+    VectorWithMemoryTracking<StorageID> to_visit{table->getStorageID()};
+    while (!to_visit.empty())
+    {
+        const StorageID storage_id = std::move(to_visit.back());
+        to_visit.pop_back();
+        for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(storage_id))
+        {
+            if (!visited.insert(view_id.getFullTableName()).second)
+                continue;
+            auto view = DatabaseCatalog::instance().tryGetTable(view_id, context);
+            if (!view)
+                continue;
+            if (view->isRemote())
+                return true;
+            to_visit.push_back(view_id);
+            if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(view.get()))
+            {
+                auto target = materialized_view->tryGetTargetTable();
+                if (!target)
+                    continue;
+                if (target->isRemote())
+                    return true;
+                if (visited.insert(target->getStorageID().getFullTableName()).second)
+                    to_visit.push_back(target->getStorageID());
+            }
+        }
+    }
+    return false;
+}
+
+}
+
 bool AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const ContextPtr & query_context)
 {
     auto & insert_query = query->as<ASTInsertQuery &>();
@@ -667,7 +712,7 @@ bool AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const 
     for (const auto & column : sample_block)
         insert_query.columns->children.push_back(make_intrusive<ASTIdentifier>(column.name));
 
-    return table->isRemote();
+    return insertWritesToRemoteStorage(table, query_context);
 }
 
 AsynchronousInsertQueue::PushResult
@@ -1456,9 +1501,10 @@ try
     /// quota, and every entry is charged to the quota of the query that submitted it instead: the rows and bytes
     /// while the entries are processed (see `InsertData::Entry::chargeQuota`), the rest in `chargeFlushToQuotas`.
     insert_context->setQuotaAccountedByCaller();
-    /// The quota key is still sent to the remote servers the flush writes to, which charge their own quotas by it: by
-    /// an insert into a remote storage, whose entries all have the same quota key (see `InsertQuery::forwarded_quota_key`),
-    /// or by a materialized view that writes to one, if the entries happen to have the same quota key.
+    /// The quota key is still sent to the remote servers the flush writes to, which charge their own quotas by it:
+    /// by an insert into a remote storage or into a table with a materialized view that writes to one, whose entries
+    /// all have the same quota key (see `InsertQuery::forwarded_quota_key`), or by any other insert whose entries
+    /// happen to have the same quota key (e.g. a view writing to a remote storage was created after they were queued).
     if (!data->entries.empty()
         && std::ranges::all_of(data->entries, [&](const auto & entry) { return entry->quota_key == data->entries.front()->quota_key; }))
         insert_context->setQuotaClientKey(data->entries.front()->quota_key);
