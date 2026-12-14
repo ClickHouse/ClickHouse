@@ -1464,7 +1464,11 @@ size_t estimatePostingListBufferSize(const TokenPostingsInfo & token_info)
     constexpr size_t min_buffer_size = 16 * 1024;
     size_t largest_segment_bytes = 0;
 
-    if (num_segments == 1)
+    if (num_segments == 1 && token_info.postings_bytes != 0)
+    {
+        largest_segment_bytes = token_info.postings_bytes;
+    }
+    else if (num_segments == 1)
     {
         /// A single segment holds the whole list.
         /// Its row-id deltas are bit-packed to the bit width of the gaps:
@@ -1605,6 +1609,39 @@ std::unique_ptr<MergeTreeReaderStream> makeTextIndexInputStream(
         extension,
         data_part_storage->getFileSize(*actual_stream_name + extension),
         makeTextIndexReaderSettings(reader_settings, substream.type, expected_buffer_size, use_page_cache_lookahead));
+}
+
+std::unique_ptr<MergeTreeReaderStream> makeTextIndexPostingsStream(
+    const IMergeTreeDataPartInfoForReader & data_part_info,
+    const String & index_file_name,
+    const MergeTreeIndexSubstream & substream,
+    const MergeTreeReaderSettings & reader_settings,
+    const TokenPostingsInfo & token_info)
+{
+    /// use_page_cache_lookahead: the seeks can skip segments.
+    auto stream = makeTextIndexInputStream(
+        data_part_info,
+        index_file_name,
+        substream,
+        reader_settings,
+        estimatePostingListBufferSize(token_info),
+        /*use_page_cache_lookahead=*/ false);
+
+    if (token_info.postings_bytes == 0)
+        return stream;
+
+    const UInt64 begin = token_info.offsets.front();
+    const size_t file_size = stream->getFileSize();
+    if (begin > file_size || token_info.postings_bytes > file_size - begin)
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted data in text index: posting list of {} bytes at offset {} is outside the {}-byte file",
+            token_info.postings_bytes, begin, file_size);
+    }
+
+    /// A remote read requests only the posting list, so its connection is reused.
+    stream->getDataBuffer()->setReadUntilPosition(begin + token_info.postings_bytes);
+    return stream;
 }
 
 }

@@ -232,6 +232,14 @@ std::unique_ptr<MergeTreeReaderStream> makeTextIndexInputStream(
     std::optional<size_t> expected_buffer_size,
     bool use_page_cache_lookahead = true);
 
+/// Opens a stream of one token's posting list, which reads no further than its end if the token info stores its length.
+std::unique_ptr<MergeTreeReaderStream> makeTextIndexPostingsStream(
+    const IMergeTreeDataPartInfoForReader & data_part_info,
+    const String & index_file_name,
+    const MergeTreeIndexSubstream & substream,
+    const MergeTreeReaderSettings & reader_settings,
+    const TokenPostingsInfo & token_info);
+
 /// Estimates the read buffer size for the posting list of a token based on max estimated segment size.
 size_t estimatePostingListBufferSize(const TokenPostingsInfo & token_info);
 
