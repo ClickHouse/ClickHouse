@@ -640,6 +640,8 @@ public:
 
     std::shared_ptr<bool> flushAsync();
 
+    void shutdownWriteThreads();
+    void shutdownAppendCompletionThread();
     void shutdown();
 
     uint64_t size() const;
