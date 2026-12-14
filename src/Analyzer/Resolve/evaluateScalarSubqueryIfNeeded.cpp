@@ -4,6 +4,7 @@
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
+#include <Analyzer/FunctionNode.h>
 #include <Analyzer/QueryFoldedConstantsCache.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreePassManager.h>
@@ -79,6 +80,34 @@ bool subtreeHasViewSource(const IQueryTreeNode * node, const Context & context)
         if (subtreeHasViewSource(child.get(), context))
             return true;
 
+    return false;
+}
+
+/// Whether the resolved subquery calls a function that is not deterministic (`now`, `rand`, ...), or reads a constant
+/// folded from one. Only then can its value differ between two executions over the same data.
+bool callsNonDeterministicFunction(const IQueryTreeNode & node, const QueryFoldedConstantsCache & folded_constants)
+{
+    std::vector<const IQueryTreeNode *> stack{&node};
+    while (!stack.empty())
+    {
+        const auto * current = stack.back();
+        stack.pop_back();
+        if (const auto * constant = current->as<ConstantNode>())
+        {
+            /// A long tuple of literals keeps a `Field` until its column is needed, and is never folded.
+            if (!constant->isDeterministic() || (!constant->tryGetDeferredField() && folded_constants.tryGetSource(*constant->getColumn())))
+                return true;
+            continue;
+        }
+        if (const auto * function = current->as<FunctionNode>())
+        {
+            if (const auto function_base = function->getFunction(); function_base && !function_base->isDeterministic())
+                return true;
+        }
+        for (const auto & child : current->getChildren())
+            if (child)
+                stack.push_back(child.get());
+    }
     return false;
 }
 
@@ -443,8 +472,10 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
         ConstantValue constant_value{ ConstantValue::wrapToColumnConst(scalar_column_with_type.column), scalar_type };
         auto constant_node = std::make_shared<ConstantNode>(constant_value, node);
 
-        /// A scalar can be `now()` as much as a folded call can, see `QueryFoldedConstantsCache::recordSource`.
-        if (const auto & folded_constants = context->getQueryFoldedConstantsCache(); folded_constants && node->hasOriginalAST())
+        /// A scalar can be `now()` as much as a folded call can, see `QueryFoldedConstantsCache::recordSource`. Other
+        /// scalars, such as `(SELECT max(v) FROM t)`, are keyed by their value: they change only with the data.
+        if (const auto & folded_constants = context->getQueryFoldedConstantsCache();
+            folded_constants && node->hasOriginalAST() && callsNonDeterministicFunction(*node, *folded_constants))
             folded_constants->recordSource(*constant_value.getColumn(), *node->getOriginalAST(), *node);
 
         if (scalar_column_with_type.column->isNullAt(0))

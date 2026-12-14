@@ -5,12 +5,16 @@
 
 DROP TABLE IF EXISTS t_autopr_now;
 DROP TABLE IF EXISTS t_autopr_now_dim;
+DROP TABLE IF EXISTS t_autopr_now_ctrl;
 
 CREATE TABLE t_autopr_now (k UInt64, ts DateTime64(3)) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_autopr_now SELECT number, now64(3) - toIntervalSecond(number) FROM numbers(100000);
 
 CREATE TABLE t_autopr_now_dim (k UInt64, valid_from DateTime64(3), valid_to DateTime64(3)) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_autopr_now_dim SELECT number, now64(3) - INTERVAL 1 DAY, now64(3) + INTERVAL 1 DAY FROM numbers(1000);
+
+CREATE TABLE t_autopr_now_ctrl (v UInt64) ENGINE = MergeTree ORDER BY v;
+INSERT INTO t_autopr_now_ctrl VALUES (50000);
 
 SET enable_analyzer = 1, enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1,
     parallel_replicas_local_plan = 1, parallel_replicas_for_non_replicated_merge_tree = 1,
@@ -46,6 +50,17 @@ SELECT k % 10, count() FROM t_autopr_now WHERE ts >= (SELECT now64(9)) - INTERVA
 FORMAT Null SETTINGS log_comment = 'now_scalar_outer_1';
 SELECT k % 10, count() FROM t_autopr_now WHERE ts >= (SELECT now64(9)) - INTERVAL 6 DAY GROUP BY k % 10
 FORMAT Null SETTINGS log_comment = 'now_scalar_outer_2';
+
+-- A scalar subquery without such a call is keyed by its value, which changes only with the data: after the data
+-- changes, the filter is another one, with statistics of its own.
+SELECT k % 10, count() FROM t_autopr_now WHERE k > (SELECT max(v) FROM t_autopr_now_ctrl) GROUP BY k % 10
+FORMAT Null SETTINGS log_comment = 'now_scalar_data_1';
+TRUNCATE TABLE t_autopr_now_ctrl;
+INSERT INTO t_autopr_now_ctrl VALUES (90000);
+SELECT k % 10, count() FROM t_autopr_now WHERE k > (SELECT max(v) FROM t_autopr_now_ctrl) GROUP BY k % 10
+FORMAT Null SETTINGS log_comment = 'now_scalar_data_2';
+SELECT k % 10, count() FROM t_autopr_now WHERE k > (SELECT max(v) FROM t_autopr_now_ctrl) GROUP BY k % 10
+FORMAT Null SETTINGS log_comment = 'now_scalar_data_3';
 
 -- The constants the folded expression reads are part of it: an alias defined elsewhere must not make two windows of
 -- different length share statistics.
@@ -109,3 +124,4 @@ ORDER BY log_comment;
 
 DROP TABLE t_autopr_now;
 DROP TABLE t_autopr_now_dim;
+DROP TABLE t_autopr_now_ctrl;
