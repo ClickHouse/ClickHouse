@@ -1,6 +1,7 @@
--- With `empty_result_for_aggregation_by_constant_keys_on_empty_set = 0` a query with constant GROUP BY keys returns
--- one row for an empty input, but only while it has aggregate functions. The aggregate function of a subquery
--- was removed as an unused column, and the subquery returned no rows.
+-- The constant GROUP BY keys are removed only while the query has aggregate functions, and the result depends on it:
+-- with `empty_result_for_aggregation_by_constant_keys_on_empty_set = 0` the query returns one row for an empty input,
+-- and with GROUPING SETS a set that has only constant keys is a set without keys, for every value of the setting.
+-- The aggregate functions of a subquery were removed as unused columns, and the subquery returned other rows.
 
 SET empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
 
@@ -33,7 +34,30 @@ SELECT k FROM (SELECT number AS k, count() AS c FROM numbers(2) GROUP BY k) ORDE
 SELECT 'An input that is not empty';
 SELECT k FROM (SELECT toUInt64(1) AS k, count() AS c FROM numbers(3) GROUP BY k);
 
+-- The second aggregate function throws when it is calculated, so the query works only if this function is removed.
+SELECT 'Only one aggregate function is kept';
+SELECT k FROM (SELECT toUInt64(1) AS k, count() AS c, sum(throwIf(number >= 0)) AS s FROM numbers(3) GROUP BY k);
+
 SELECT 'The default value of the setting';
 SET empty_result_for_aggregation_by_constant_keys_on_empty_set = 1;
 SELECT k FROM (SELECT toUInt64(1) AS k, count() AS c FROM numbers(0) GROUP BY k);
 SELECT count() FROM (SELECT if(1, k, c) FROM (SELECT toUInt64(1) AS k, count() AS c FROM numbers(0) GROUP BY k));
+
+SELECT 'GROUPING SETS with a constant key and an empty set';
+SELECT toUInt64(1) AS k, count() AS c FROM numbers(0) GROUP BY GROUPING SETS ((k), ());
+SELECT count() FROM (SELECT k FROM (SELECT toUInt64(1) AS k, count() AS c FROM numbers(0) GROUP BY GROUPING SETS ((k), ())));
+SELECT count() FROM (SELECT if(1, k, c) FROM (SELECT toUInt64(1) AS k, count() AS c FROM numbers(0) GROUP BY GROUPING SETS ((k), ())));
+
+SELECT 'GROUPING SETS with a constant key and another key';
+SELECT toUInt64(1) AS k, count() AS c FROM numbers(0) GROUP BY GROUPING SETS ((k), (number % 2));
+SELECT k FROM (SELECT toUInt64(1) AS k, count() AS c FROM numbers(0) GROUP BY GROUPING SETS ((k), (number % 2)));
+SELECT if(1, k, c) FROM (SELECT toUInt64(1) AS k, count() AS c FROM numbers(0) GROUP BY GROUPING SETS ((k), (number % 2)));
+
+SELECT 'GROUPING SETS, an input that is not empty';
+SELECT k FROM (SELECT toUInt64(1) AS k, count() AS c FROM numbers(3) GROUP BY GROUPING SETS ((k), ())) ORDER BY k;
+
+SELECT 'GROUPING SETS, only one aggregate function is kept';
+SELECT k FROM (SELECT number % 2 AS k, count() AS c, sum(throwIf(number >= 0)) AS s FROM numbers(3) GROUP BY GROUPING SETS ((k), ())) ORDER BY k;
+
+SELECT 'GROUP BY without GROUPING SETS still loses all the unused aggregate functions';
+SELECT k FROM (SELECT number % 2 AS k, sum(throwIf(number >= 0)) AS s FROM numbers(3) GROUP BY k) ORDER BY k;
