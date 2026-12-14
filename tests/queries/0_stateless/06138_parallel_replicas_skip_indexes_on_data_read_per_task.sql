@@ -7,12 +7,14 @@ SET max_rows_to_read = 0;
 
 DROP TABLE IF EXISTS t_skip_per_task;
 DROP TABLE IF EXISTS t_skip_per_task_coarse;
+DROP TABLE IF EXISTS t_skip_per_task_text;
 
 CREATE TABLE t_skip_per_task
 (
     id UInt64,
     msg String,
-    INDEX msg_idx msg TYPE tokenbf_v1(512, 3, 0) GRANULARITY 1
+    INDEX msg_idx msg TYPE tokenbf_v1(512, 3, 0) GRANULARITY 1,
+    INDEX mod_idx id % 1000 TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree
 ORDER BY id
@@ -37,12 +39,28 @@ ORDER BY id
 SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
 INSERT INTO t_skip_per_task_coarse SELECT * FROM t_skip_per_task;
 
+-- A text index is evaluated per part.
+CREATE TABLE t_skip_per_task_text
+(
+    id UInt64,
+    msg String,
+    INDEX msg_idx msg TYPE text(tokenizer = splitByNonAlpha)
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
+INSERT INTO t_skip_per_task_text SELECT * FROM t_skip_per_task;
+
 SET enable_parallel_replicas = 0, optimize_read_in_order = 1;
 SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle');
 SELECT count(), sum(id) FROM t_skip_per_task_coarse WHERE hasToken(msg, 'needle');
 -- The limit is above the number of rows found, so the read in order reads every mark.
 SELECT arrayStringConcat(groupArray(toString(id)), ',')
 FROM (SELECT id FROM t_skip_per_task WHERE hasToken(msg, 'needle') ORDER BY id LIMIT 100);
+SELECT arrayStringConcat(groupArray(toString(id)), ',')
+FROM (SELECT id FROM t_skip_per_task WHERE hasToken(msg, 'needle') ORDER BY id DESC LIMIT 100);
+SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle') OR id % 1000 BETWEEN 500 AND 509;
+SELECT count(), sum(id) FROM t_skip_per_task_text WHERE hasToken(msg, 'needle');
 
 -- Automatic parallel replicas would run the query in other ways as well, and count their marks too.
 SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 0, max_parallel_replicas = 3,
@@ -53,7 +71,7 @@ SET parallel_replicas_local_plan = 0, parallel_replicas_mark_segment_size = 16;
 SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle')
 SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_tasks';
 SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle')
-SETTINGS use_indexes_refiner_in_read_pools = 0, use_skip_indexes_on_data_read_per_task = 0, log_comment = '06138_parts';
+SETTINGS use_indexes_refiner_in_read_pools = 0, parallel_replicas_evaluate_skip_indexes_per_task = 0, log_comment = '06138_parts';
 SELECT count(), sum(id) FROM t_skip_per_task_coarse WHERE hasToken(msg, 'needle')
 SETTINGS use_indexes_refiner_in_read_pools = 0;
 SELECT count(), sum(id) FROM t_skip_per_task_coarse WHERE hasToken(msg, 'needle')
@@ -62,24 +80,37 @@ SETTINGS use_indexes_refiner_in_read_pools = 0, parallel_replicas_mark_segment_s
 SELECT arrayStringConcat(groupArray(toString(id)), ',')
 FROM (SELECT id FROM t_skip_per_task WHERE hasToken(msg, 'needle') ORDER BY id LIMIT 100)
 SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_in_order';
+-- In reverse order the tasks of a part go from its end to its start.
+SELECT arrayStringConcat(groupArray(toString(id)), ',')
+FROM (SELECT id FROM t_skip_per_task WHERE hasToken(msg, 'needle') ORDER BY id DESC LIMIT 100)
+SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_in_reverse_order';
+-- An `OR` over two indexes keeps a partial result per mark of the task.
+SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle') OR id % 1000 BETWEEN 500 AND 509
+SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_or';
+-- A direct read from the text index keeps the read off the replicas with plan-based parallel replicas.
+SELECT count(), sum(id) FROM t_skip_per_task_text WHERE hasToken(msg, 'needle')
+SETTINGS use_indexes_refiner_in_read_pools = 0, query_plan_direct_read_from_text_index = 0, log_comment = '06138_text';
 
 SET enable_parallel_replicas = 0;
 SYSTEM FLUSH LOGS query_log;
 
 -- Per task, every mark is evaluated once, by the task that reads it; per part, no task evaluates any. The replicas log
--- their own queries.
+-- their own queries. The text index is evaluated per part by the replicas that read it: the table has the same marks.
 WITH (SELECT sum(marks) FROM system.parts WHERE database = currentDatabase() AND table = 't_skip_per_task' AND active) AS marks
 SELECT
     i.log_comment,
-    i.log_comment = '06138_parts' OR sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarks']) = marks,
-    sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarksPerTask']) = if(i.log_comment = '06138_parts', 0, marks)
+    multiIf(
+        i.log_comment = '06138_text', countIf(NOT q.is_initial_query) > 0 AND sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarks']) >= marks,
+        i.log_comment = '06138_parts', 1,
+        sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarks']) = marks),
+    sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarksPerTask']) = if(i.log_comment IN ('06138_parts', '06138_text'), 0, marks)
 FROM system.query_log AS q
 INNER JOIN
 (
     SELECT query_id, log_comment
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
-        AND log_comment IN ('06138_tasks', '06138_parts', '06138_in_order')
+        AND log_comment IN ('06138_tasks', '06138_parts', '06138_in_order', '06138_in_reverse_order', '06138_or', '06138_text')
 ) AS i ON q.initial_query_id = i.query_id
 WHERE q.event_date >= yesterday() AND q.type = 'QueryFinish'
 GROUP BY i.log_comment
@@ -87,3 +118,4 @@ ORDER BY i.log_comment;
 
 DROP TABLE t_skip_per_task;
 DROP TABLE t_skip_per_task_coarse;
+DROP TABLE t_skip_per_task_text;

@@ -144,7 +144,14 @@ size_t MergeTreeSkipIndexReader::getMaxGranularityOfSkipIndexes() const
 {
     size_t max_granularity = 0;
     for (const auto & index : skip_indexes.useful_indices)
+    {
+        /// An evaluation of a text index costs about the same over any ranges: it looks the tokens up in the dictionary
+        /// of the whole part and may scan the dictionary for patterns. It skips that scan when the scan costs more than
+        /// reading the rows of its ranges, which it usually does over the ranges of one task, losing the pruning.
+        if (index.index->isTextIndex())
+            return 0;
         max_granularity = std::max<size_t>(max_granularity, index.index->index.granularity);
+    }
     if (skip_indexes.skip_index_for_top_k_filtering)
         max_granularity = std::max<size_t>(max_granularity, skip_indexes.skip_index_for_top_k_filtering->index.granularity);
     if (dynamic_predicate_builder)

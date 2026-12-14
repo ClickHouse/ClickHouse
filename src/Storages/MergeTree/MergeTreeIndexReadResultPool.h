@@ -112,8 +112,9 @@ public:
     bool hasRuntimeFilters() const;
 
     /// The largest `GRANULARITY` of the skip indexes `read` evaluates: the useful ones, the `minmax` index of top-K pruning
-    /// and those of JOIN runtime filters; 0 without any. `read` decides each mark of its input by the index granules of
-    /// that mark alone, so each task of a part can call it over its own ranges.
+    /// and those of JOIN runtime filters; 0 without any, or if it also prunes by a text index, which is evaluated per
+    /// part. `read` decides each mark of its input by the index granules of that mark alone, so each task of a part can
+    /// call it over its own ranges.
     size_t getMaxGranularityOfSkipIndexes() const;
 
     /// Lets `canSkipMark` skip granules by the primary key against a top-K threshold that becomes known
