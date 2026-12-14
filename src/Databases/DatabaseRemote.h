@@ -138,6 +138,10 @@ protected:
     };
     virtual ProxyClusters getProxyClusters() const { return {cluster, remote_only_cluster}; }
 
+    /// Whether the proxy tables forward the initial user to the cluster, like the `cluster` table function,
+    /// instead of running the remote queries as the user of the connection, like the `remote` table function.
+    virtual bool isClusterProxy() const { return false; }
+
     /// Build a `Distributed` storage that forwards to `remote_database.table_name` on the remote
     /// server, inferring the column structure from it. Returns `nullptr` if the table genuinely
     /// does not exist. When `throw_on_error` is set, a transport/authentication failure is
