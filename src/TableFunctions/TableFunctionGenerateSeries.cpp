@@ -51,6 +51,11 @@ private:
     UInt64 evaluateArgument(ContextPtr context, ASTPtr & argument) const;
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
+    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+
+    UInt64 start = 0;
+    UInt64 stop = 0;
+    UInt64 step = 1;
 };
 
 template <size_t alias_num>
@@ -61,35 +66,40 @@ ColumnsDescription TableFunctionGenerateSeries<alias_num>::getActualTableStructu
 }
 
 template <size_t alias_num>
+void TableFunctionGenerateSeries<alias_num>::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+{
+    const auto * function = ast_function->as<ASTFunction>();
+    if (!function)
+        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' requires 'limit' or 'offset, limit'.", getName());
+
+    auto arguments = function->arguments->children;
+
+    if (arguments.size() != 2 && arguments.size() != 3)
+        throw Exception(
+            ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' requires 'length' or 'offset, length'.", getName());
+
+    start = evaluateArgument(context, arguments[0]);
+    stop = evaluateArgument(context, arguments[1]);
+    step = (arguments.size() == 3) ? evaluateArgument(context, arguments[2]) : UInt64{1};
+    if (step == UInt64{0})
+        throw Exception(ErrorCodes::INVALID_SETTING_VALUE, "Table function '{}' requires step to be a positive number", getName());
+}
+
+template <size_t alias_num>
 StoragePtr TableFunctionGenerateSeries<alias_num>::executeImpl(
-    const ASTPtr & ast_function,
-    ContextPtr context,
+    const ASTPtr & /*ast_function*/,
+    ContextPtr /*context*/,
     const std::string & table_name,
     ColumnsDescription /*cached_columns*/,
     bool /*is_insert_query*/) const
 {
-    if (const auto * function = ast_function->as<ASTFunction>())
-    {
-        auto arguments = function->arguments->children;
-
-        if (arguments.size() != 2 && arguments.size() != 3)
-            throw Exception(
-                ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' requires 'length' or 'offset, length'.", getName());
-
-        UInt64 start = evaluateArgument(context, arguments[0]);
-        UInt64 stop = evaluateArgument(context, arguments[1]);
-        UInt64 step = (arguments.size() == 3) ? evaluateArgument(context, arguments[2]) : UInt64{1};
-        if (step == UInt64{0})
-            throw Exception(ErrorCodes::INVALID_SETTING_VALUE, "Table function '{}' requires step to be a positive number", getName());
-        auto res = (start > stop)
-            ? std::make_shared<StorageSystemNumbers>(
-                StorageID(getDatabaseName(), table_name), false, std::string{"generate_series"}, 0, 0, 1)
-            : std::make_shared<StorageSystemNumbers>(
-                StorageID(getDatabaseName(), table_name), false, std::string{"generate_series"}, (stop - start) + 1, start, step);
-        res->startup();
-        return res;
-    }
-    throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' requires 'limit' or 'offset, limit'.", getName());
+    auto res = (start > stop)
+        ? std::make_shared<StorageSystemNumbers>(
+            StorageID(getDatabaseName(), table_name), false, std::string{"generate_series"}, 0, 0, 1)
+        : std::make_shared<StorageSystemNumbers>(
+            StorageID(getDatabaseName(), table_name), false, std::string{"generate_series"}, (stop - start) + 1, start, step);
+    res->startup();
+    return res;
 }
 
 template <size_t alias_num>
