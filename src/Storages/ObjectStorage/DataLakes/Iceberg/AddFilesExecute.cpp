@@ -1314,8 +1314,9 @@ AnalyzedFile analyzeFile(
     }
 
     /// Check every struct, list and map column as a tree: the leaves of lists and maps are not found by column path above,
-    /// and the requiredness of a group is not seen by the checks of its leaves. A missing optional top-level column is
-    /// checked with the others.
+    /// and the requiredness of a group is not seen by the checks of its leaves. A missing top-level group is checked here
+    /// like a missing nested one: the checks by column path see only primitive leaves outside of lists and maps, so they
+    /// would miss a struct whose descendants are all lists or maps.
     NestedTypeCheckContext nested_check{leaf_columns, registration_path, field_names, allow_missing_columns};
     for (const auto & field_var : *schema_fields)
     {
@@ -1338,6 +1339,11 @@ AnalyzedFile analyzeFile(
             if (required)
                 throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
                     "add_files: file {} lacks column '{}', which is required in the table schema", registration_path, name);
+            if (!allow_missing_columns)
+                throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                    "add_files: file {} lacks column '{}' present in the table schema; "
+                    "pass allow_missing_columns = 1 to register it anyway (its values will read as NULL)",
+                    registration_path, name);
             continue;
         }
         checkNestedParquetType(type_var, field_id, required, *node, name, /* inside_collection */ false, nested_check);
@@ -1953,8 +1959,8 @@ AddFilesResult addFiles(
         }
     }
 
-    /// Lists and maps are not leaf fields of `iceberg_type_by_field_id`, so the loop above does not see them:
-    /// a file must have each of them as a group, or be missing it where the table allows that.
+    /// Lists and maps are not leaf fields of `iceberg_type_by_field_id`, so the loop above does not see them: a file must
+    /// have each of them as a group. A missing one was checked by `analyzeFile`.
     for (const auto & file : analyzed_files)
     {
         for (const auto & field_var : *schema_fields)
@@ -1967,20 +1973,8 @@ AddFilesResult addFiles(
             if (kind == "struct")
                 continue;
             const String name = field->getValue<String>(Iceberg::f_name);
-            const bool required = field->has(Iceberg::f_required) && field->getValue<bool>(Iceberg::f_required);
             auto top_level_it = file.top_level_is_group_by_field_id.find(field->getValue<Int64>(Iceberg::f_id));
-            if (top_level_it == file.top_level_is_group_by_field_id.end())
-            {
-                if (required)
-                    throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-                        "add_files: file {} lacks column '{}', which is required in the table schema", file.registration_path, name);
-                if (!allow_missing_columns)
-                    throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-                        "add_files: file {} lacks column '{}' present in the table schema; "
-                        "pass allow_missing_columns = 1 to register it anyway (its values will read as NULL)",
-                        file.registration_path, name);
-            }
-            else if (!top_level_it->second)
+            if (top_level_it != file.top_level_is_group_by_field_id.end() && !top_level_it->second)
             {
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "add_files: column '{}' of file {} is a scalar in the file, but a {} in the table schema",
