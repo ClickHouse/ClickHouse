@@ -8,6 +8,7 @@
 #include <Common/DNSResolver.h>
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
+#include <Common/assert_cast.h>
 #include <Common/config_version.h>
 #include <Common/Stopwatch.h>
 #include <Common/StringUtils.h>
@@ -301,6 +302,13 @@ Transport::Transport(const ConnectionSettings & settings_, LoggerPtr log_)
 {
 }
 
+Transport::Transport(const ConnectionSettings & settings_, LoggerPtr log_, std::unique_ptr<ReadBuffer> in_, std::unique_ptr<WriteBuffer> out_)
+    : settings(settings_), log(std::move(log_)), in(std::move(in_)), out(std::move(out_)), is_attached(true)
+{
+    if (settings.secure)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A connection to Oracle without a socket cannot use TLS");
+}
+
 Transport::~Transport()
 {
     /// Nothing is buffered between the packets, so there is nothing to flush.
@@ -313,11 +321,12 @@ void Transport::createBuffers()
     if (out)
         out->cancel();
     in = std::make_unique<ReadBufferFromPocoSocket>(*socket);
+    socket_in = assert_cast<ReadBufferFromPocoSocket *>(in.get());
     out = std::make_unique<WriteBufferFromPocoSocket>(*socket);
 
     /// The reads that wait inside the TLS layer are limited by the timeouts of the socket.
     if (deadline)
-        in->setHandshakeTimeout(getMillisecondsUntilDeadline());
+        socket_in->setHandshakeTimeout(getMillisecondsUntilDeadline());
 }
 
 void Transport::setSessionEstablished()
@@ -329,15 +338,15 @@ void Transport::setSessionEstablished()
 void Transport::setDeadline(Poco::Timespan timeout, std::string_view what)
 {
     deadline.emplace(Deadline{.timeout = timeout, .watch = Stopwatch(), .what = what});
-    if (in)
-        in->setHandshakeTimeout(getMillisecondsUntilDeadline());
+    if (socket_in)
+        socket_in->setHandshakeTimeout(getMillisecondsUntilDeadline());
 }
 
 void Transport::clearDeadline()
 {
     deadline.reset();
-    if (in)
-        in->clearHandshakeTimeout();
+    if (socket_in)
+        socket_in->clearHandshakeTimeout();
     setSocketTimeouts();
 }
 
@@ -360,6 +369,9 @@ UInt64 Transport::getMillisecondsUntilDeadline() const
 
 void Transport::setSocketTimeouts()
 {
+    if (!socket)
+        return;
+
     Poco::Timespan timeout = session_established ? settings.read_write_timeout : settings.connect_timeout;
     if (deadline)
         timeout = std::min(timeout, Poco::Timespan(static_cast<Poco::Timespan::TimeDiff>(getMillisecondsUntilDeadline()) * 1000));
@@ -372,9 +384,19 @@ void Transport::connect(const String & host, UInt16 port)
     if (settings.check_address)
         settings.check_address(host, port);
 
+    if (is_attached)
+    {
+        accepted = false;
+        sdu = SDU_INITIAL;
+        current_host = host;
+        peer_description = fmt::format("{}:{}", host, port);
+        return;
+    }
+
     if (out)
         out->cancel();
     out.reset();
+    socket_in = nullptr;
     in.reset();
     socket.reset();
     secure = false;
@@ -494,6 +516,7 @@ void Transport::renegotiateTLS()
     if (out)
         out->cancel();
     out.reset();
+    socket_in = nullptr;
     in.reset();
     socket = std::move(plain_socket);
     secure = false;
@@ -575,6 +598,10 @@ void Transport::requestCancel()
 
 void Transport::waitForData()
 {
+    /// Without a socket, all the data is in the buffer already.
+    if (is_attached)
+        return;
+
     const Poco::Timespan timeout = session_established ? settings.read_write_timeout : settings.connect_timeout;
     Stopwatch watch;
 
@@ -1454,6 +1481,54 @@ Connection::Connection(const ConnectionSettings & settings_)
     , in(transport)
     , out(transport)
 {
+    initialize();
+
+    try
+    {
+        /// Everything until the session is established has to fit into the timeout of the connection: the attempts
+        /// to connect to all the addresses of the host, the TLS handshake, the negotiation and the authentication,
+        /// and the same again after every redirect. A timeout of the socket alone limits only the silence of the server.
+        transport.setDeadline(settings.connect_timeout, "the login");
+        connect();
+        negotiateProtocol();
+        negotiateDataTypes();
+        authenticate();
+        transport.setSessionEstablished();
+        initializeSession();
+        transport.clearDeadline();
+    }
+    catch (...)
+    {
+        out.cancel();
+        throw;
+    }
+}
+
+Connection::Connection(const ConnectionSettings & settings_, std::unique_ptr<ReadBuffer> server_in, std::unique_ptr<WriteBuffer> server_out)
+    : settings(settings_)
+    , log(getLogger("OracleConnection"))
+    , transport(settings, log, std::move(server_in), std::move(server_out))
+    , in(transport)
+    , out(transport)
+{
+    initialize();
+
+    try
+    {
+        connect();
+        negotiateProtocol();
+        negotiateDataTypes();
+        transport.setSessionEstablished();
+    }
+    catch (...)
+    {
+        out.cancel();
+        throw;
+    }
+}
+
+void Connection::initialize()
+{
     checkHostName(settings.host);
     checkDescriptorValue(settings.service_name, "service name");
     if (settings.service_name.empty())
@@ -1486,26 +1561,6 @@ Connection::Connection(const ConnectionSettings & settings_)
 
     runtime_capabilities[RuntimeCap::COMPAT] = RuntimeCap::COMPAT_81;
     runtime_capabilities[RuntimeCap::TTC] = RuntimeCap::TTC_ZERO_COPY | RuntimeCap::TTC_32K;
-
-    try
-    {
-        /// Everything until the session is established has to fit into the timeout of the connection: the attempts
-        /// to connect to all the addresses of the host, the TLS handshake, the negotiation and the authentication,
-        /// and the same again after every redirect. A timeout of the socket alone limits only the silence of the server.
-        transport.setDeadline(settings.connect_timeout, "the login");
-        connect();
-        negotiateProtocol();
-        negotiateDataTypes();
-        authenticate();
-        transport.setSessionEstablished();
-        initializeSession();
-        transport.clearDeadline();
-    }
-    catch (...)
-    {
-        out.cancel();
-        throw;
-    }
 }
 
 Connection::~Connection()
