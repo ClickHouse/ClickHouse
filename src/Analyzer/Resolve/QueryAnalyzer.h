@@ -145,6 +145,14 @@ public:
 
     void resolveConstantExpression(QueryTreeNodePtr & node, const TableExpressionNodePtr & table_expression, ContextPtr context);
 
+    /// the aggregate function name the analyzer uses for a written name
+    static std::string rewriteAggregateFunctionNameIfNeeded(
+        const std::string & aggregate_function_name,
+        NullsAction action,
+        const DataTypes & argument_types,
+        const Array & parameters,
+        const ContextPtr & context);
+
 private:
     /// Utility functions
 
@@ -193,13 +201,6 @@ private:
     void expandOrderByAll(QueryNode & query_tree_node_typed, const Settings & settings);
 
     static void expandLimitByAll(QueryNode & query_tree_node_typed);
-
-    static std::string rewriteAggregateFunctionNameIfNeeded(
-        const std::string & aggregate_function_name,
-        NullsAction action,
-        const DataTypes & argument_types,
-        const Array & parameters,
-        const ContextPtr & context);
 
     static std::optional<JoinTableSide> getColumnSideFromJoinTree(const QueryTreeNodePtr & resolved_identifier, const JoinNode & join_node);
 
@@ -464,13 +465,6 @@ private:
     /// True while a parameterized view argument value is resolved: a scalar subquery there must
     /// fold to a literal, not a `__getScalar` reference. See `evaluateScalarSubqueryIfNeeded`.
     bool parameterized_view_arguments_in_resolve_process = false;
-
-    /// The working table and the `<cte_name>_settled` table of each `USING KEY` recursive CTE whose
-    /// recursive members are being resolved, with the name of the table. A scalar subquery or `EXISTS`
-    /// is evaluated once during analysis, while these tables are still empty, so reading them there
-    /// would silently fold a wrong constant instead of reading the state of each iteration.
-    /// See `evaluateScalarSubqueryIfNeeded`.
-    std::vector<std::pair<StoragePtr, String>> keyed_recursive_cte_tables_in_resolve_process;
 };
 
 }
