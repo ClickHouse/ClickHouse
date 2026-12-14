@@ -195,24 +195,9 @@ SELECT * FROM mv;
 └───┘
 ```
 
-## Privilegios necesarios {#required-privileges}
-
-`ALTER TABLE ... MODIFY QUERY` requiere el privilegio `ALTER VIEW MODIFY QUERY` sobre la vista. La nueva consulta se ejecuta con la [seguridad SQL](/es/reference/statements/create/view#sql_security) de la vista, por lo que la sentencia también requiere los permisos necesarios para crear una vista con esa seguridad SQL:
-
-* `SQL SECURITY DEFINER` con un definer distinto del usuario actual: `SET DEFINER` sobre ese definer.
-* `SQL SECURITY NONE`: `ALLOW SQL SECURITY NONE`.
-
-Si la misma sentencia cambia la seguridad SQL con `MODIFY SQL SECURITY`, estos permisos se exigen para la nueva seguridad SQL en lugar de para la anterior.
-
-Con `ON CLUSTER`, la sentencia se autoriza en el host donde se ejecuta, por lo que la vista debe existir en ese host. De lo contrario, la sentencia falla con `UNKNOWN_TABLE`.
-
-```sql
-GRANT ALTER VIEW MODIFY QUERY ON db.mv TO alice;
--- Only if `db.mv` runs as another user, for example `bob`:
-GRANT SET DEFINER ON bob TO alice;
-```
-
-## Sentencia ALTER TABLE ... MODIFY REFRESH {#alter-table--modify-refresh-statement}
+<div id="alter-table--modify-refresh-statement">
+  ## Sentencia ALTER TABLE ... MODIFY REFRESH
+</div>
 
 `ALTER TABLE ... MODIFY REFRESH` cambia los parámetros de actualización de una [vista materializada actualizable](/es/reference/statements/create/view#refreshable-materialized-view), incluidos la programación, las dependencias, la aleatorización y la [configuración de actualización](/es/reference/statements/create/view#refresh-settings).
 
@@ -241,16 +226,11 @@ ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR DEPENDS ON other_rmv;
 
 -- Drop the dependency by omitting `DEPENDS ON`.
 ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR;
-
--- Do not refresh the view on any replica.
-ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR SETTINGS allow_refresh = 0;
 ```
-
-Un `MODIFY REFRESH` posterior sin `SETTINGS allow_refresh = 0` restablece el parámetro de configuración a su valor predeterminado, por lo que todas las réplicas vuelven a actualizar la vista.
 
 Limitaciones:
 
-* `ALTER TABLE ... MODIFY SETTING` no se admite en las vistas materializadas, excepto [`MODIFY SETTING ... ON LOCAL GROUP`](/es/reference/statements/alter/setting#on-local-group) en ClickHouse Cloud. En los demás casos, la configuración de actualización solo puede modificarse mediante `MODIFY REFRESH`.
+* `ALTER TABLE ... MODIFY SETTING` no se admite en las vistas materializadas; la configuración de actualización solo puede modificarse mediante `MODIFY REFRESH`.
 * No se admite agregar ni quitar `APPEND`.
 * La configuración de actualización `all_replicas` no puede cambiarse después de crear la vista.
 
