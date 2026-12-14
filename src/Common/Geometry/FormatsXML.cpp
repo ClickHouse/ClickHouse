@@ -329,27 +329,34 @@ private:
         const Element & element = stack.back();
         const char * p = element.attributes_begin;
         const char * const tag_end = element.attributes_end;
+        /// The runs of characters can be long: see `scanTokenWithInterrupt`.
+        const auto skip_while = [&](auto && predicate)
+        {
+            scanTokenWithInterrupt(p, tag_end, [&]
+            {
+                if (!predicate(*p))
+                    return false;
+                ++p;
+                return true;
+            });
+        };
         while (true)
         {
-            while (p < tag_end && isSpace(*p))
-                ++p;
+            skip_while(isSpace);
             if (p == tag_end || !isNameStart(*p))
                 return false;
 
             const char * const name_begin = p;
-            while (p < tag_end && isNameChar(*p))
-                ++p;
+            skip_while(isNameChar);
             const std::string_view current_name(name_begin, static_cast<size_t>(p - name_begin));
 
-            while (p < tag_end && (isSpace(*p) || *p == '='))
-                ++p;
+            skip_while([](char c) { return isSpace(c) || c == '='; });
             if (p == tag_end)
                 return false;
             const char quote = *p;
             ++p;
             const char * const value_begin = p;
-            while (p < tag_end && *p != quote)
-                ++p;
+            skip_while([quote](char c) { return c != quote; });
             if (p == tag_end)
                 return false;
 
@@ -364,7 +371,7 @@ private:
     {
         value.clear();
         const char * p = value_begin;
-        while (p < value_end)
+        scanTokenWithInterrupt(p, value_end, [&]
         {
             if (*p == '&')
             {
@@ -375,7 +382,8 @@ private:
                 value += isSpace(*p) ? ' ' : *p;
                 ++p;
             }
-        }
+            return true;
+        });
     }
 
     [[nodiscard]] bool startsWith(std::string_view prefix) const
@@ -386,8 +394,13 @@ private:
     size_t skipSpaces()
     {
         const char * const from = pos;
-        while (pos < end && isSpace(*pos))
+        scanTokenWithInterrupt(pos, end, [&]
+        {
+            if (!isSpace(*pos))
+                return false;
             ++pos;
+            return true;
+        });
         return static_cast<size_t>(pos - from);
     }
 
@@ -403,17 +416,26 @@ private:
         if (pos == end || !isNameStart(*pos))
             fail("a name is expected");
         const char * const from = pos;
-        while (pos < end && isNameChar(*pos))
+        scanTokenWithInterrupt(pos, end, [&]
+        {
+            if (!isNameChar(*pos))
+                return false;
             ++pos;
+            return true;
+        });
         return std::string_view(from, static_cast<size_t>(pos - from));
     }
 
     void checkCharacters(const char * from, const char * to) const
     {
-        for (const char * p = from; p < to; ++p)
-            if (isForbidden(*p))
+        /// A comment or a section of character data can be gigabytes.
+        scanTokenWithInterrupt(from, to, [&]
+        {
+            if (isForbidden(*from))
                 fail("a control character");
-        checkInterruptAfterToken(static_cast<size_t>(to - from));
+            ++from;
+            return true;
+        });
     }
 
     /// A reference at `p`: to a character, `&#49;` or `&#x31;`, or to one of the five predefined entities.
@@ -613,7 +635,7 @@ private:
     {
         pos += 4;
         const std::string_view rest(pos, static_cast<size_t>(end - pos));
-        const size_t length = rest.find("--");
+        const size_t length = findInTextWithInterrupt(rest, "--");
         if (length == std::string_view::npos)
             fail("a comment is not closed");
         checkCharacters(pos, pos + length);
@@ -632,7 +654,7 @@ private:
         if (!startsWith("?>") && skipSpaces() == 0)
             fail("a processing instruction is not valid");
         const std::string_view rest(pos, static_cast<size_t>(end - pos));
-        const size_t length = rest.find("?>");
+        const size_t length = findInTextWithInterrupt(rest, "?>");
         if (length == std::string_view::npos)
             fail("a processing instruction is not closed");
         checkCharacters(pos, pos + length);
@@ -682,12 +704,12 @@ private:
     {
         pos += 9;
         const std::string_view rest(pos, static_cast<size_t>(end - pos));
-        const size_t length = rest.find("]]>");
+        const size_t length = findInTextWithInterrupt(rest, "]]>");
         if (length == std::string_view::npos)
             fail("a CDATA section is not closed");
         checkCharacters(pos, pos + length);
         if (sink)
-            sink->append(pos, pos + length);
+            appendWithInterrupt(*sink, pos, pos + length);
         pos += length + 3;
     }
 
@@ -729,9 +751,10 @@ private:
                 fail("the value of an attribute is not quoted");
             const char quote = *pos;
             ++pos;
-            const char * const value_begin = pos;
-            while (pos < end && *pos != quote)
+            scanTokenWithInterrupt(pos, end, [&]
             {
+                if (*pos == quote)
+                    return false;
                 if (*pos == '<')
                     fail("'<' in the value of an attribute");
                 if (isForbidden(*pos))
@@ -743,10 +766,10 @@ private:
                 }
                 else
                     ++pos;
-            }
+                return true;
+            });
             if (pos == end)
                 fail("the value of an attribute is not closed");
-            checkInterruptAfterToken(static_cast<size_t>(pos - value_begin));
             ++pos;
         }
 

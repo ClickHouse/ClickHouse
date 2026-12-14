@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -103,6 +104,53 @@ inline void checkInterruptAfterToken(size_t characters)
     constexpr size_t characters_of_step = 64;
     if (characters >= characters_of_step) [[unlikely]]
         checkInterruptOutOfLine(characters / characters_of_step);
+}
+
+/// A loop of a reader over the characters of one token of a text: a string, a number, a run of whitespace,
+/// a comment, a section of character data. A token is a few characters as a rule, but one token can be all of
+/// a text of gigabytes, and a look at the query only after it would come seconds late. The characters from `pos`
+/// are gone through in blocks of a megabyte, with a look at the query after a block (a short token is
+/// one block, and the look after it counts nothing, as `checkInterruptAfterToken` does).
+///
+/// `step` is called while `pos` is before `end`: it reads the character at `pos` (the variable that is passed here,
+/// which it captures by reference), moves `pos` past it, and returns true, or returns false at the character
+/// that ends the token. It can move `pos` by more than one character (an escape sequence), but not past `end`.
+/// It returns when `step` returns false, or when `pos` is at `end`.
+template <typename Step>
+ALWAYS_INLINE void scanTokenWithInterrupt(const char *& pos, const char * const end, Step && step)
+{
+    constexpr size_t token_block_size = 1 << 20;
+    while (pos < end)
+    {
+        const char * const block_begin = pos;
+        const char * const block_end = pos + std::min<size_t>(static_cast<size_t>(end - pos), token_block_size);
+        while (pos < block_end)
+        {
+            if (!step())
+            {
+                checkInterruptAfterToken(static_cast<size_t>(pos - block_begin));
+                return;
+            }
+        }
+        checkInterruptAfterToken(static_cast<size_t>(pos - block_begin));
+    }
+}
+
+/// The first occurrence of `pattern` (that is not empty) in `text`, or `npos`, as `text.find(pattern)`:
+/// the end of a comment or of a section of character data, which can be gigabytes. The text is searched
+/// in blocks of a megabyte, with a look at the query between them.
+inline size_t findInTextWithInterrupt(std::string_view text, std::string_view pattern)
+{
+    constexpr size_t text_block_size = 1 << 20;
+    for (size_t block_begin = 0;; block_begin += text_block_size)
+    {
+        /// An occurrence that begins in the block can end after it.
+        const size_t block_end = std::min(text.size(), block_begin + text_block_size + pattern.size() - 1);
+        const size_t found = text.substr(0, block_end).find(pattern, block_begin);
+        if (found != std::string_view::npos || block_end == text.size())
+            return found;
+        checkInterruptAfterPass(text_block_size);
+    }
 }
 
 /// A pass over the elements of an array whose step is a few instructions: over the points of a geometry, which can be

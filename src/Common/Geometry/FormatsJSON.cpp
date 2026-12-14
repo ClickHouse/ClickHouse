@@ -552,12 +552,25 @@ private:
             return;
 
         /// The text is gone through three times, and a run of whitespace can be nearly all of it.
-        const char * const whitespace_begin = pos;
-        do
+        scanTokenWithInterrupt(pos, end, [&]
         {
+            if (!isWhitespace(*pos))
+                return false;
             ++pos;
-        } while (pos != end && isWhitespace(*pos));
-        checkInterruptAfterToken(static_cast<size_t>(pos - whitespace_begin));
+            return true;
+        });
+    }
+
+    /// A run of digits, which can be all of the text.
+    void skipDigits()
+    {
+        scanTokenWithInterrupt(pos, end, [&]
+        {
+            if (!isDigit(*pos))
+                return false;
+            ++pos;
+            return true;
+        });
     }
 
     bool tryChar(char c)
@@ -654,25 +667,17 @@ private:
 
     void validateString()
     {
-        const char * const string_begin = pos;
         ++pos;
-        while (true)
+        scanTokenWithInterrupt(pos, end, [&]
         {
-            if (pos == end)
-                fail("unexpected end of the text inside of a string");
-
             const char c = *pos;
             if (c == '"')
-            {
-                ++pos;
-                checkInterruptAfterToken(static_cast<size_t>(pos - string_begin));
-                return;
-            }
+                return false;
             if (static_cast<unsigned char>(c) < 0x20)
                 fail("a control character inside of a string");
             ++pos;
             if (c != '\\')
-                continue;
+                return true;
 
             if (pos == end)
                 fail("unexpected end of the text inside of a string");
@@ -701,7 +706,11 @@ private:
                 default:
                     fail("unknown escape sequence inside of a string");
             }
-        }
+            return true;
+        });
+        if (pos == end)
+            fail("unexpected end of the text inside of a string");
+        ++pos;
     }
 
     void validateLiteral(std::string_view literal)
@@ -722,15 +731,13 @@ private:
         if (*pos == '0')
             ++pos;
         else
-            while (pos != end && isDigit(*pos))
-                ++pos;
+            skipDigits();
 
         if (tryChar('.'))
         {
             if (pos == end || !isDigit(*pos))
                 fail("expected a digit after the decimal point");
-            while (pos != end && isDigit(*pos))
-                ++pos;
+            skipDigits();
         }
 
         if (tryChar('e') || tryChar('E'))
@@ -739,8 +746,7 @@ private:
                 tryChar('+');
             if (pos == end || !isDigit(*pos))
                 fail("expected a digit in the exponent");
-            while (pos != end && isDigit(*pos))
-                ++pos;
+            skipDigits();
         }
     }
 
@@ -751,26 +757,30 @@ private:
     /// A string without its content.
     void skipString()
     {
-        const char * const string_begin = pos;
         ++pos;
-        while (pos != end && *pos != '"')
+        scanTokenWithInterrupt(pos, end, [&]
         {
+            if (*pos == '"')
+                return false;
             if (*pos == '\\' && end - pos > 1)
                 ++pos;
             ++pos;
-        }
+            return true;
+        });
         if (pos != end)
             ++pos;
-        checkInterruptAfterToken(static_cast<size_t>(pos - string_begin));
     }
 
     /// A number, `true`, `false` or `null`.
     void skipScalar()
     {
-        const char * const scalar_begin = pos;
-        while (pos != end && !isWhitespace(*pos) && *pos != ',' && *pos != ']' && *pos != '}')
+        scanTokenWithInterrupt(pos, end, [&]
+        {
+            if (isWhitespace(*pos) || *pos == ',' || *pos == ']' || *pos == '}')
+                return false;
             ++pos;
-        checkInterruptAfterToken(static_cast<size_t>(pos - scalar_begin));
+            return true;
+        });
     }
 
     /// A value of any kind. Only the strings and the brackets are looked at: no function is called for a nested value.
@@ -818,16 +828,17 @@ private:
     template <typename Sink>
     void decodeString(Sink && sink)
     {
-        const char * const string_begin = pos;
         ++pos;
-        while (pos != end && *pos != '"')
+        scanTokenWithInterrupt(pos, end, [&]
         {
             const char c = *pos;
+            if (c == '"')
+                return false;
             ++pos;
             if (c != '\\' || pos == end)
             {
                 sink(c);
-                continue;
+                return true;
             }
 
             const char escape = *pos;
@@ -872,10 +883,10 @@ private:
                     sink(escape);
                     break;
             }
-        }
+            return true;
+        });
         if (pos != end)
             ++pos;
-        checkInterruptAfterToken(static_cast<size_t>(pos - string_begin));
     }
 
     /// The four hexadecimal digits after `\u`.
