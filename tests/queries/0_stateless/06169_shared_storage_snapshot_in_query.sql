@@ -21,7 +21,7 @@ SYSTEM FLUSH LOGS query_log;
 
 SELECT log_comment, ProfileEvents['SharedStorageSnapshotReused']
 FROM system.query_log
-WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish'
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase() AND type = 'QueryFinish'
     AND log_comment IN ('single_read', 'two_reads_shared', 'two_reads_not_shared')
 ORDER BY log_comment;
 
