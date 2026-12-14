@@ -139,7 +139,7 @@ public:
     using Traits = AggregateFunctionUniqCombinedTraits<T, Key, ColumnType>;
 
     AggregateFunctionUniqCombined(const DataTypes & argument_types_, const Array & params_)
-        : IAggregateFunctionDataHelper<AggregateFunctionUniqCombinedData<T, K, HashValueType>, AggregateFunctionUniqCombined<T, ColumnType, K, HashValueType>>(argument_types_, params_, std::make_shared<DataTypeUInt64>())
+        : IAggregateFunctionDataHelper<AggregateFunctionUniqCombinedData<T, K, HashValueType>, AggregateFunctionUniqCombined<T, ColumnType, K, HashValueType>>(argument_types_, params_, make_intrusive<DataTypeUInt64>())
     {}
 
     [[nodiscard]] String getName() const override
@@ -324,7 +324,7 @@ private:
 public:
     explicit AggregateFunctionUniqCombinedVariadic(const DataTypes & arguments, const Array & params)
         : IAggregateFunctionDataHelper<AggregateFunctionUniqCombinedData<UInt64, K, HashValueType>,
-            AggregateFunctionUniqCombinedVariadic<is_exact, argument_is_tuple, K, HashValueType>>(arguments, params, std::make_shared<DataTypeUInt64>())
+            AggregateFunctionUniqCombinedVariadic<is_exact, argument_is_tuple, K, HashValueType>>(arguments, params, make_intrusive<DataTypeUInt64>())
     {
         if (argument_is_tuple)
             num_args = typeid_cast<const DataTypeTuple &>(*arguments[0]).getElements().size();

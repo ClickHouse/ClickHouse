@@ -37,6 +37,7 @@ cluster.add_instance(
     main_configs=[
         "configs/postgresql.xml",
         "configs/postgresql_alt_protocol.xml",
+        "configs/postgresql_own_cert_protocol.xml",
         "configs/log.xml",
         "configs/ssl_conf.xml",
         "configs/dhparam.pem",
@@ -73,6 +74,8 @@ cluster.add_instance(
 server_port = 5433
 # The second PostgreSQL endpoint from `configs/postgresql_alt_protocol.xml`, served by its own listener.
 alt_server_port = 5435
+# The PostgreSQL endpoint with its own certificate from `configs/postgresql_own_cert_protocol.xml`.
+own_cert_server_port = 5436
 
 
 def _read_exact(sock, size):
@@ -140,6 +143,33 @@ def test_malformed_startup_messages_do_not_consume_following_bytes(started_clust
             + b"following message bytes"
         )
         _read_startup_error(sock)
+
+
+def test_tls_session_resumption_with_own_certificate(started_cluster):
+    """https://github.com/ClickHouse/ClickHouse/issues/139519"""
+    node = cluster.instances["node"]
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+
+    def connect(session):
+        with socket.create_connection(
+            (node.ip_address, own_cert_server_port), timeout=5
+        ) as sock:
+            sock.sendall(struct.pack("!II", 8, 80877103))
+            assert _read_exact(sock, 1) == b"S"
+            with context.wrap_socket(
+                sock, server_hostname=node.ip_address, session=session
+            ) as tls_sock:
+                tls_sock.sendall(struct.pack("!II", 8, 196608))
+                # Reading the reply also receives the TLS 1.3 session ticket.
+                _read_startup_error(tls_sock)
+                return tls_sock.session, tls_sock.session_reused
+
+    session, reused = connect(None)
+    assert not reused
+    _, reused = connect(session)
+    assert reused
 
 
 def test_psql_client(started_cluster):
