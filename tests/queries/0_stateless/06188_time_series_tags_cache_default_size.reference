@@ -1,0 +1,20 @@
+--- 1 GiB working memory: default lowered, explicit 5 GiB override, reset ---
+unset_in_show	0
+override_in_show	1
+reset_in_show	0
+max_size_bytes=107374182
+max_size_bytes=5368709120
+max_size_bytes=107374182
+--- 8 GiB working memory: default lowered to 10% ---
+max_size_bytes=858993459
+--- 64 GiB working memory: default capped at 5 GiB ---
+max_size_bytes=5368709120
+--- behavioral deduplication, disable, eviction, explicit 5 GiB, and reset ---
+default_dedup	1
+disabled_dedup	2
+eviction	e1	1
+eviction	e2	2
+eviction	e3	1
+eviction	e4	1
+explicit_5g	4
+after_reset	5

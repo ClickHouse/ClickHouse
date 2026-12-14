@@ -1,4 +1,5 @@
 #include <Storages/TimeSeries/TimeSeriesDeduplicationCache.h>
+#include <Storages/TimeSeries/TimeSeriesSettings.h>
 
 #include <Columns/ColumnString.h>
 #include <Common/CurrentMetrics.h>
@@ -163,4 +164,18 @@ TEST(TimeSeriesDeduplicationCache, OneSecondPeriodExpiresWithinASecond)
 
     f.now += std::chrono::seconds(1);
     EXPECT_EQ(f.toWrite({"a"}), std::vector<String>{"a"});
+}
+
+TEST(TimeSeriesDeduplicationCache, DefaultTagsCacheSizeScalesWithWorkingMemory)
+{
+    EXPECT_EQ(getDefaultTagsDeduplicationCacheSizeBytes(0), DEFAULT_TAGS_DEDUPLICATION_CACHE_MAX_SIZE_BYTES);
+    EXPECT_EQ(getDefaultTagsDeduplicationCacheSizeBytes(1), 1uz);
+    EXPECT_EQ(getDefaultTagsDeduplicationCacheSizeBytes(1_GiB), static_cast<size_t>(static_cast<double>(1_GiB) * 0.1));
+    EXPECT_EQ(getDefaultTagsDeduplicationCacheSizeBytes(16_GiB), static_cast<size_t>(static_cast<double>(16_GiB) * 0.1));
+    EXPECT_EQ(getDefaultTagsDeduplicationCacheSizeBytes(50_GiB), DEFAULT_TAGS_DEDUPLICATION_CACHE_MAX_SIZE_BYTES);
+    EXPECT_EQ(getDefaultTagsDeduplicationCacheSizeBytes(64_GiB), DEFAULT_TAGS_DEDUPLICATION_CACHE_MAX_SIZE_BYTES);
+    EXPECT_EQ(getDefaultTagsDeduplicationCacheSizeBytes(256_GiB), DEFAULT_TAGS_DEDUPLICATION_CACHE_MAX_SIZE_BYTES);
+    EXPECT_EQ(
+        getDefaultTagsDeduplicationCacheSizeBytes(std::numeric_limits<size_t>::max()),
+        DEFAULT_TAGS_DEDUPLICATION_CACHE_MAX_SIZE_BYTES);
 }
