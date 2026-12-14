@@ -44,13 +44,8 @@ struct SecretArgumentsSpec
     /// Keys of a named collection that choose where its stored credentials are sent. Supplying one requires
     /// `SHOW NAMED COLLECTIONS SECRETS` on the collection, even if the collection does not store it.
     std::vector<String> destination_keys = {};
-    /// Keys of a named collection that choose the data that a dictionary source reads, such as `table`. SQL that a dictionary
-    /// adds to the queries of its source (`where`, `query`, `update_field`, `invalidate_query`, an `EXPRESSION` of its structure,
-    /// or, with `applies_dictionary_settings`, a setting of its `SETTINGS` clause) is sent with the stored credentials and can
-    /// read other data, so it requires `SHOW NAMED COLLECTIONS SECRETS` on a collection that stores one of these keys, unless
-    /// the key is explicitly marked `OVERRIDABLE`.
+    /// SQL added to a dictionary source over a collection that stores one of these keys requires `SHOW NAMED COLLECTIONS SECRETS`.
     std::vector<String> data_keys = {};
-    /// The dictionary source applies the settings of the dictionary to the queries that it sends.
     bool applies_dictionary_settings = false;
 
     bool hasArgumentSecrets() const

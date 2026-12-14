@@ -163,7 +163,6 @@ void collectStorage(const ASTStorage & storage, bool is_database, bool external_
     }
 }
 
-/// Whether an `EXPRESSION` or a setting of a dictionary adds SQL to the queries of its source, see `SecretArgumentsSpec::data_keys`.
 bool addsSQLOutsideDictionarySource(const ASTCreateQuery & create)
 {
     const auto & specs = DictionarySourceFactory::instance().getSecretArgumentsSpecs();
@@ -187,8 +186,7 @@ bool addsSQLOutsideDictionarySource(const ASTCreateQuery & create)
             create.dictionary->dict_settings->changes, [](const SettingChange & change) { return change.name != "dictionary_lazy_load"; });
 }
 
-/// The source of a dictionary: `NAME` names the collection, the other keys may replace its stored keys, and an `EXPRESSION`
-/// or a setting may add SQL to the queries of the source.
+/// The source of a dictionary: `NAME` names the collection, the other keys may replace its stored keys.
 void collectDictionarySource(const ASTCreateQuery & create, NamedCollectionsOfQuery & result)
 {
     const auto name = InterpreterCreateQuery::getNamedCollectionOfDictionarySource(create);
