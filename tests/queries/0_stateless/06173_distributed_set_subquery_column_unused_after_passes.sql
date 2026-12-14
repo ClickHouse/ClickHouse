@@ -2,7 +2,7 @@
 -- a distributed query finds the result of an aggregate function over `IN` in the block of a shard by this name.
 -- A pass that runs after `RemoveUnusedProjectionColumnsPass` can remove the only expression that uses a column
 -- of a nested subquery: here it is the argument of `if` that is not chosen. The shard removes this column
--- from the subquery in the query that it receives, and the initiator did not remove it, so the names differed
+-- from the subquery in the query that it receives, and the initiator still has it, so the names differed
 -- and the query failed with THERE_IS_NO_COLUMN or NOT_FOUND_COLUMN_IN_BLOCK.
 
 DROP TABLE IF EXISTS t_unused_column;
@@ -27,5 +27,29 @@ SELECT g, countIf(k IN (SELECT a FROM (SELECT a, a + 1 AS b FROM t_unused_column
 FROM t_unused_column GROUP BY g ORDER BY g
 SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
     parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_plan_based = 0, parallel_replicas_local_plan = 0;
+
+SELECT 'NOT IN';
+SELECT g, countIf(k NOT IN (SELECT a FROM (SELECT a, a + 1 AS b FROM t_unused_column WHERE k < 3) WHERE if(1, a > 0, b > 0))) AS c
+FROM remote('127.0.0.{1,2}', currentDatabase(), t_unused_column) GROUP BY g ORDER BY g;
+
+SELECT 'a tuple';
+SELECT g, countIf((k, k) IN (SELECT a, a FROM (SELECT a, a + 1 AS b FROM t_unused_column WHERE k < 3) WHERE if(1, a > 0, b > 0))) AS c
+FROM remote('127.0.0.{1,2}', currentDatabase(), t_unused_column) GROUP BY g ORDER BY g;
+
+SELECT 'a union';
+SELECT g, countIf(k IN (SELECT a FROM (SELECT a, a + 1 AS b FROM t_unused_column WHERE k < 3) WHERE if(1, a > 0, b > 0) UNION ALL SELECT 5)) AS c
+FROM remote('127.0.0.{1,2}', currentDatabase(), t_unused_column) GROUP BY g ORDER BY g;
+
+SELECT 'the subquery is inside another IN';
+SELECT g, countIf(k IN (SELECT a FROM t_unused_column WHERE a IN (SELECT a FROM (SELECT a, a + 1 AS b FROM t_unused_column WHERE k < 3) WHERE if(1, a > 0, b > 0)))) AS c
+FROM remote('127.0.0.{1,2}', currentDatabase(), t_unused_column) GROUP BY g ORDER BY g;
+
+SELECT 'two levels of subqueries';
+SELECT g, countIf(k IN (SELECT a FROM (SELECT a, b FROM (SELECT a, a + 1 AS b, a + 2 AS c FROM t_unused_column WHERE k < 3) WHERE if(1, a > 0, c > 0)) WHERE if(1, a > 0, b > 0))) AS c
+FROM remote('127.0.0.{1,2}', currentDatabase(), t_unused_column) GROUP BY g ORDER BY g;
+
+SELECT 'IN is a key';
+SELECT k IN (SELECT a FROM (SELECT a, a + 1 AS b FROM t_unused_column WHERE k < 3) WHERE if(1, a > 0, b > 0)) AS x, count()
+FROM remote('127.0.0.{1,2}', currentDatabase(), t_unused_column) GROUP BY x ORDER BY x;
 
 DROP TABLE t_unused_column;

@@ -12,19 +12,8 @@
 
 #include <Analyzer/traverseQueryTree.h>
 
-#include <Core/Settings.h>
-
-#include <Interpreters/Context.h>
-
-#include <optional>
-
 namespace DB
 {
-
-namespace Setting
-{
-    extern const SettingsBool empty_result_for_aggregation_by_constant_keys_on_empty_set;
-}
 
 namespace
 {
@@ -49,22 +38,17 @@ std::unordered_set<size_t> convertUsedColumnNamesToUsedProjectionIndexes(const Q
     return result;
 }
 
-/// We cannot remove from the projection of a subquery: the aggregate functions, if they decide whether the query
-/// returns a row for an empty input; `arrayJoin`; any column of a query or of a union that needs all its columns.
+/// We cannot remove aggregate functions, if query does not contain GROUP BY or arrayJoin from subquery projection
 void updateUsedProjectionIndexes(const QueryTreeNodePtr & query_or_union_node, std::unordered_set<size_t> & used_projection_columns_indexes)
 {
     if (auto * union_node = query_or_union_node->as<UnionNode>())
     {
-        /// Only a `UNION ALL` can lose a column. In the other unions a column that is not read still decides
-        /// which rows the union returns, and a recursive CTE reads its own columns,
-        /// see `UnionNode::removeUnusedProjectionColumns`.
-        ///
-        /// Such a union can be one of the queries of a `UNION ALL`, and then the other queries of this `UNION ALL`
-        /// have to keep all the columns as well, because all the queries of a union have the same number of columns.
-        /// So all the columns are marked as used, instead of only skipping the union.
-        bool keeps_all_columns = union_node->getUnionMode() != SelectUnionMode::UNION_ALL || union_node->hasRecursiveCTETable();
+        auto union_node_mode = union_node->getUnionMode();
+        bool is_distinct = union_node_mode == SelectUnionMode::UNION_DISTINCT ||
+            union_node_mode == SelectUnionMode::INTERSECT_DISTINCT ||
+            union_node_mode == SelectUnionMode::EXCEPT_DISTINCT;
 
-        if (keeps_all_columns)
+        if (is_distinct)
         {
             auto union_projection_columns = union_node->computeProjectionColumns();
             size_t union_projection_columns_size = union_projection_columns.size();
@@ -98,42 +82,12 @@ void updateUsedProjectionIndexes(const QueryTreeNodePtr & query_or_union_node, s
         return;
     }
 
-    /// A query without `GROUP BY` returns a row for an empty input only while it has aggregate functions,
-    /// so all its aggregate functions are kept.
-    bool has_group_by = query_node.hasGroupBy();
-
-    /// With `GROUP BY` the planner removes the constant keys only while the query has aggregate functions
-    /// (see `analyzeAggregation`), and the result can depend on it in two cases. A grouping set that has only
-    /// constant keys becomes a set without keys, which returns a row for an empty input. And if
-    /// `empty_result_for_aggregation_by_constant_keys_on_empty_set` is disabled, a query whose keys are all constant
-    /// returns a row for an empty input. Another pass can make a key constant later, so the keys are not looked at:
-    /// in these two cases the query does not lose its last aggregate function.
-    bool needs_aggregate_function = has_group_by
-        && (query_node.isGroupByWithGroupingSets()
-            || !query_node.getContext()->getSettingsRef()[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set]);
-
-    std::optional<size_t> first_column_with_aggregate_function;
-    bool uses_aggregate_function = false;
-
     for (size_t i = 0; i < projection_nodes_size; ++i)
     {
         const auto & projection_node = projection_nodes[i];
-        bool has_aggregate_function = hasAggregateFunctionNodes(projection_node);
-
-        if ((!has_group_by && has_aggregate_function) || hasFunctionNode(projection_node, "arrayJoin"))
+        if ((!query_node.hasGroupBy() && hasAggregateFunctionNodes(projection_node)) || hasFunctionNode(projection_node, "arrayJoin"))
             used_projection_columns_indexes.insert(i);
-
-        if (has_aggregate_function)
-        {
-            if (!first_column_with_aggregate_function)
-                first_column_with_aggregate_function = i;
-
-            uses_aggregate_function |= used_projection_columns_indexes.contains(i);
-        }
     }
-
-    if (needs_aggregate_function && first_column_with_aggregate_function && !uses_aggregate_function)
-        used_projection_columns_indexes.insert(*first_column_with_aggregate_function);
 }
 
 }

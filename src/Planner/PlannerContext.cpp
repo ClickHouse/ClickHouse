@@ -2,9 +2,12 @@
 
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
+#include <Analyzer/Passes/RemoveUnusedProjectionColumnsPass.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
+#include <Analyzer/Utils.h>
+#include <Analyzer/traverseQueryTree.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
@@ -230,10 +233,50 @@ const ColumnIdentifier * PlannerContext::getColumnNodeIdentifierOrNull(const Que
     return table_expression_data->getColumnIdentifierOrNull(column_name);
 }
 
-PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node)
+/// The name of a set that is built from a subquery has the hash of the subquery, and it is a part of the name of every
+/// expression that uses the set. In a distributed query the initiator finds the columns of a shard by these names,
+/// so the initiator and the shard have to calculate the same hash.
+///
+/// A shard runs `RemoveUnusedProjectionColumnsPass` on the query that it receives (see `QueryTreePassManager::runOnlyResolve`).
+/// The initiator runs this pass too, but before the passes that remove expressions, such as an argument of `if` with
+/// a constant condition. So the query of the initiator can have a column of a nested subquery that nothing uses anymore.
+/// The shard removes this column, and the two subqueries differ.
+///
+/// Therefore the hash is calculated for a copy of the subquery that has no such columns. The subquery itself stays as it is.
+static IQueryTreeNode::Hash getSetSourceHash(const QueryTreeNodePtr & set_source_node)
 {
     /// Here and in other places, ignore the CTE name to make the distributed header compatible (we substitute CTE with a subquery).
-    const auto set_source_hash = set_source_node->getTreeHash({ .compare_aliases = false, .ignore_cte = true });
+    const IQueryTreeNode::CompareOptions compare_options{ .compare_aliases = false, .ignore_cte = true };
+
+    const auto * query_node = set_source_node->as<QueryNode>();
+    const auto * union_node = set_source_node->as<UnionNode>();
+    if (!query_node && !union_node)
+        return set_source_node->getTreeHash(compare_options);
+
+    /// The pass removes columns only from the subqueries inside, so there is nothing to copy if there are none.
+    bool has_nested_subquery = false;
+    traverseQueryTree(
+        set_source_node,
+        [&has_nested_subquery](const QueryTreeNodePtr & /*parent*/, const QueryTreeNodePtr & child)
+        {
+            if (isQueryOrUnionNode(child))
+                has_nested_subquery = true;
+
+            return !has_nested_subquery;
+        },
+        [](const QueryTreeNodePtr & /*node*/) {});
+
+    if (!has_nested_subquery)
+        return set_source_node->getTreeHash(compare_options);
+
+    auto set_source_copy = set_source_node->clone();
+    RemoveUnusedProjectionColumnsPass().run(set_source_copy, query_node ? query_node->getContext() : union_node->getContext());
+    return set_source_copy->getTreeHash(compare_options);
+}
+
+PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node)
+{
+    const auto set_source_hash = getSetSourceHash(set_source_node);
     if (set_source_node->as<ConstantNode>())
     {
         /* We need to hash the type of the left operand because we can build different sets for different types.
