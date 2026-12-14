@@ -32,10 +32,12 @@ public:
     DeltaLakePartitionedSink(
         DeltaLake::WriteTransactionPtr delta_transaction_,
         const Names & partition_columns_,
+        const NameSet & utc_adjusted_timestamp_columns_,
         ObjectStoragePtr object_storage_,
         ContextPtr context_,
         SharedHeader sample_block_,
         const std::optional<FormatSettings> & format_settings_,
+        FormatFilterInfoPtr format_filter_info_,
         const String & write_format_,
         const String & write_compression_method_);
 
@@ -51,7 +53,7 @@ public:
 
     /// A single partition column's logical value for one partition.
     /// `is_null` covers the Delta null-equivalent forms (SQL NULL and empty string);
-    /// `value` is the `toString`-serialized value and is meaningless when `is_null`.
+    /// `value` is the serialized value and is meaningless when `is_null`.
     struct PartitionValue
     {
         String name;
@@ -89,6 +91,7 @@ private:
     const Names partition_columns;
     const ObjectStoragePtr object_storage;
     const std::optional<FormatSettings> format_settings;
+    const FormatFilterInfoPtr format_filter_info;
     const size_t data_file_max_rows;
     const size_t data_file_max_bytes;
     const bool accurate_write_cast;
@@ -104,7 +107,7 @@ private:
     IColumn::Selector chunk_row_index_to_partition_index;
     Arena partition_keys_arena;
 
-    /// Per-partition-column expressions that serialize each value with `toString`,
+    /// Per-partition-column expressions that serialize each value to text,
     /// preserving nulls (result columns are `Nullable(String)`). Built once, in order.
     std::vector<IPartitionStrategy::PartitionExpressionActionsAndColumnName> partition_value_actions;
 

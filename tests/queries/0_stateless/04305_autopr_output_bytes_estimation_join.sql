@@ -1,5 +1,4 @@
 -- For runs with the old analyzer
-SET enable_analyzer=1;
 
 SET enable_parallel_replicas=1, automatic_parallel_replicas_mode=2, parallel_replicas_local_plan=1, parallel_replicas_index_analysis_only_on_coordinator=1,
     parallel_replicas_for_non_replicated_merge_tree=1, max_parallel_replicas=3, cluster_for_parallel_replicas='parallel_replicas';
@@ -69,7 +68,7 @@ SELECT format('{} {} {}', log_comment, output_bytes, expected[log_comment])
 FROM (
     SELECT log_comment, ProfileEvents['RuntimeDataflowStatisticsOutputBytes'] AS output_bytes
     FROM system.query_log
-    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES')
+    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES')
       AND (current_database = currentDatabase()) AND (log_comment LIKE '04305_join_%') AND (type = 'QueryFinish')
     ORDER BY event_time_microseconds
 )

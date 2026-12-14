@@ -79,24 +79,15 @@ def setup():
             "CREATE TABLE prometheus ENGINE=TimeSeries "
             "SETTINGS tags_to_columns = {'host': 'host_column'}"
         )
-        node.query(
-            "CREATE TABLE prometheus_no_bounds ENGINE=TimeSeries "
-            "SETTINGS store_min_time_and_max_time = 0"
-        )
-        node.query(
-            "INSERT INTO prometheus_no_bounds (metric_name, tags, samples) VALUES "
-            "('cpu_usage', {'host': 'server1'}, [(toDateTime64(1000, 3), 0.5)])"
-        )
         # Timestamps are whole seconds: each series has one sample, at the second given by its `sample_time` label.
+        # The second 86399 is the last one of a time bucket of the tags table, 86400 is the first one of the next bucket.
         node.query(
             "CREATE TABLE prometheus_datetime (samples Array(Tuple(DateTime, Float64))) ENGINE=TimeSeries"
         )
         node.query(
             "INSERT INTO prometheus_datetime (metric_name, tags, samples) VALUES "
-            "('cpu_usage', {'sample_time': '1000'}, [(toDateTime(1000), 0.5)]), "
-            "('cpu_usage', {'sample_time': '1001'}, [(toDateTime(1001), 0.5)]), "
-            "('cpu_usage', {'sample_time': '1002'}, [(toDateTime(1002), 0.5)]), "
-            "('cpu_usage', {'sample_time': '1003'}, [(toDateTime(1003), 0.5)])"
+            "('cpu_usage', {'sample_time': '86399'}, [(toDateTime(86399), 0.5)]), "
+            "('cpu_usage', {'sample_time': '86400'}, [(toDateTime(86400), 0.5)])"
         )
         send_test_data()
         assert_eq_with_retry(node, "SELECT count() > 0 FROM timeSeriesData(prometheus)", "1")
@@ -211,14 +202,17 @@ def test_label_values_empty_decoded_name_is_rejected():
 
 
 def test_label_values_time_range():
-    # All test samples are within [1000, 1030]; only the cpu_usage series extend to 1030.
-    assert get_json_from_api("/api/v1/label/host/values?start=990&end=1040")["data"] == [
-        "server1",
-        "server2",
-    ]
-    assert get_json_from_api("/api/v1/label/host/values?start=2000&end=3000")["data"] == []
-    assert get_json_from_api("/api/v1/label/region/values?start=1030")["data"] == []
-    assert get_json_from_api("/api/v1/label/region/values?end=1000")["data"] == ["eu"]
+    # All test samples are within [1000, 1030], so every time series belongs to the time bucket [0, 86400) of the tags table.
+    # The time range selects time series by their buckets (a superset is allowed by Prometheus).
+    path = "/api/v1/label/host/values"
+    assert get_json_from_api(f"{path}?start=990&end=1040")["data"] == ["server1", "server2"]
+    assert get_json_from_api(f"{path}?start=2000&end=3000")["data"] == ["server1", "server2"]
+    assert get_json_from_api(f"{path}?start=86400&end=90000")["data"] == []
+    # The range [end of the bucket, ...) and (..., start of the bucket] both overlap the bucket of the series.
+    assert get_json_from_api(f"{path}?start=86399")["data"] == ["server1", "server2"]
+    assert get_json_from_api(f"{path}?end=0")["data"] == ["server1", "server2"]
+    assert get_json_from_api(f"{path}?start=86400")["data"] == []
+    assert get_json_from_api(f"{path}?end=-1")["data"] == []
 
 
 def test_label_values_rejects_inverted_time_range():
@@ -230,21 +224,16 @@ def test_label_values_empty_optional_parameters_are_ignored():
     assert data == ["server1", "server2"]
 
 
-def test_label_values_time_range_is_ignored_without_stored_time_bounds():
-    # Without stored min_time/max_time the time range is ignored (a superset is allowed by Prometheus).
-    data = get_json_from_api("/no_bounds/api/v1/label/host/values?start=2000&end=3000")["data"]
-    assert data == ["server1"]
-
-
 def test_label_values_fractional_time_range_with_datetime_timestamps():
     # The table stores whole seconds while `start` and `end` have millisecond precision: the bounds are rounded
-    # towards the inside of the range, so [1000.5, 1002.5] means the seconds 1001 and 1002.
+    # towards the inside of the range, so [86399.5, 86400.5] means the second 86400 only. The two series are in
+    # different time buckets of the tags table, so the rounded bounds select them one by one.
     path = "/datetime/api/v1/label/sample_time/values"
-    assert get_json_from_api(f"{path}?start=1000.5&end=1002.5")["data"] == ["1001", "1002"]
-    assert get_json_from_api(f"{path}?start=1002.5")["data"] == ["1003"]
-    assert get_json_from_api(f"{path}?end=1000.5")["data"] == ["1000"]
-    # No whole second is in [1000.2, 1000.8].
-    assert get_json_from_api(f"{path}?start=1000.2&end=1000.8")["data"] == []
+    assert get_json_from_api(f"{path}?start=86399.5&end=86400.5")["data"] == ["86400"]
+    assert get_json_from_api(f"{path}?start=86399.5")["data"] == ["86400"]
+    assert get_json_from_api(f"{path}?end=86399.5")["data"] == ["86399"]
+    # No whole second is in [86399.2, 86399.8].
+    assert get_json_from_api(f"{path}?start=86399.2&end=86399.8")["data"] == []
 
 
 def test_label_values_limit_reports_truncation():

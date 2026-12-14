@@ -1,6 +1,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/AccessType.h>
 #include <Functions/IFunction.h>
+#include <Functions/FunctionAccessCheck.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <DataTypes/FieldToDataType.h>
@@ -27,38 +28,55 @@ class FunctionGetServerSetting final : public IFunction
 public:
     static constexpr auto name = "getServerSetting";
 
-    /// The function is `SELECT value FROM system.server_settings WHERE name = ...`, so it requires the
-    /// grant that query needs, down to the columns it reads.
     static FunctionPtr create(ContextPtr context)
     {
-        context->checkAccess(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "server_settings", Strings{"name", "value"});
-        return std::make_shared<FunctionGetServerSetting>();
+        return std::make_shared<FunctionGetServerSetting>(context);
     }
 
-    String getName() const override { return name; }
+    explicit FunctionGetServerSetting(const ContextPtr & context) : access_check(context) {}
 
-    bool isDeterministic() const override { return false; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    /// The function is `SELECT value FROM system.server_settings WHERE name = ...`, so it requires the
+    /// grant that query needs, down to the columns it reads. It reads the settings directly and cannot apply
+    /// row policies on `system.server_settings`, so it is rejected if one applies.
+    void checkAccessOnBuild() const override
+    {
+        access_check.check(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "server_settings", Strings{"name", "value"});
+        access_check.checkNoRowPolicy(name, DatabaseCatalog::SYSTEM_DATABASE, "server_settings");
+    }
 
-    size_t getNumberOfArguments() const override { return 1 ; }
+    [[nodiscard]] bool isDeterministic() const override { return false; }
 
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0}; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1 ; }
+
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0}; }
+
+    /// Documentation-only — the result type is the dynamic type of the
+    /// server-setting value resolved at query time from its const-string name.
+    [[nodiscard]] String getSignatureString() const override
+    {
+        return "(const String) -> Any";
+    }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         auto value = getValue(arguments);
         return applyVisitor(FieldToDataType{}, value);
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         auto value = getValue(arguments);
         return result_type->createColumnConst(input_rows_count, convertFieldToType(value, *result_type));
     }
 
 private:
-    Field getValue(const ColumnsWithTypeAndName & arguments) const
+    FunctionAccessCheck access_check;
+
+    [[nodiscard]] Field getValue(const ColumnsWithTypeAndName & arguments) const
     {
         if (arguments.size() != 1)
             throw Exception(
@@ -105,6 +123,7 @@ REGISTER_FUNCTION(GetServerSetting)
 Returns the currently set value, given a server setting name.
 
 Requires the `SELECT` privilege on `system.server_settings`, just like reading that table.
+Requires either no row policy on `system.server_settings` or one whose condition is the constant `1` (`true`), otherwise an `ACCESS_DENIED` error is returned.
     )";
     FunctionDocumentation::Syntax syntax = "getServerSetting(setting_name')";
     FunctionDocumentation::Arguments arguments = {

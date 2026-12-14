@@ -77,14 +77,6 @@ def setup():
             "CREATE TABLE prometheus ENGINE=TimeSeries "
             "SETTINGS tags_to_columns = {'host': 'host_column'}"
         )
-        node.query(
-            "CREATE TABLE prometheus_no_bounds ENGINE=TimeSeries "
-            "SETTINGS store_min_time_and_max_time = 0"
-        )
-        node.query(
-            "INSERT INTO prometheus_no_bounds (metric_name, tags, samples) VALUES "
-            "('cpu_usage', {'host': 'server1'}, [(toDateTime64(1000, 3), 0.5)])"
-        )
         send_test_data()
         assert_eq_with_retry(node, "SELECT count() > 0 FROM timeSeriesData(prometheus)", "1")
         yield cluster
@@ -146,22 +138,19 @@ def test_labels_rejects_invalid_selectors(selector):
 
 
 def test_labels_time_range():
-    # All test samples are within [1000, 1030].
+    # All test samples are within [1000, 1030], so every time series belongs to the time bucket [0, 86400) of the tags table.
+    # The time range selects time series by their buckets (a superset is allowed by Prometheus).
     assert get_json_from_api("/api/v1/labels?start=990&end=1040")["data"] == ALL_LABELS
-    assert get_json_from_api("/api/v1/labels?start=2000&end=3000")["data"] == []
-    assert get_json_from_api("/api/v1/labels?start=0&end=500")["data"] == []
+    assert get_json_from_api("/api/v1/labels?start=2000&end=3000")["data"] == ALL_LABELS
+    assert get_json_from_api("/api/v1/labels?start=86400&end=90000")["data"] == []
 
 
 def test_labels_time_range_is_inclusive_and_supports_one_sided_bounds():
-    # Only the cpu_usage series extend to 1030; the other series end at 1000.
-    assert get_json_from_api("/api/v1/labels?start=1030")["data"] == [
-        "__name__",
-        "datacenter",
-        "host",
-    ]
-    assert get_json_from_api("/api/v1/labels?end=1000")["data"] == ALL_LABELS
-    assert get_json_from_api("/api/v1/labels?start=1031")["data"] == []
-    assert get_json_from_api("/api/v1/labels?end=999")["data"] == []
+    # The range [end of the bucket, ...) and (..., start of the bucket] both overlap the bucket of the series.
+    assert get_json_from_api("/api/v1/labels?start=86399")["data"] == ALL_LABELS
+    assert get_json_from_api("/api/v1/labels?end=0")["data"] == ALL_LABELS
+    assert get_json_from_api("/api/v1/labels?start=86400")["data"] == []
+    assert get_json_from_api("/api/v1/labels?end=-1")["data"] == []
 
 
 def test_labels_rejects_inverted_time_range():
@@ -171,12 +160,6 @@ def test_labels_rejects_inverted_time_range():
 def test_labels_empty_optional_parameters_are_ignored():
     data = get_json_from_api("/api/v1/labels?start=&end=&limit=")["data"]
     assert data == ALL_LABELS
-
-
-def test_labels_time_range_is_ignored_without_stored_time_bounds():
-    # Without stored min_time/max_time the time range is ignored (a superset is allowed by Prometheus).
-    data = get_json_from_api("/no_bounds/api/v1/labels?start=2000&end=3000")["data"]
-    assert data == ["__name__", "host"]
 
 
 def test_labels_limit_reports_truncation():

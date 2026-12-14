@@ -68,11 +68,11 @@ struct TemporaryTableHolder : boost::noncopyable, WithContext
 
     ~TemporaryTableHolder();
 
-    StorageID getGlobalTableID() const;
+    [[nodiscard]] StorageID getGlobalTableID() const;
 
-    StoragePtr getTable() const;
+    [[nodiscard]] StoragePtr getTable() const;
 
-    std::shared_ptr<IDatabase> getDatabase() const;
+    [[nodiscard]] std::shared_ptr<IDatabase> getDatabase() const;
 
     operator bool () const { return id != UUIDHelpers::Nil; } /// NOLINT
 
@@ -224,6 +224,11 @@ public:
     void removeUUIDMappingFinally(const UUID & uuid);
     /// For moving table between databases
     void updateUUIDMapping(const UUID & uuid, DatabasePtr database, StoragePtr table);
+    /// Replaces `old_table` with `new_table` in the mapping of `uuid`, but only if the mapping holds
+    /// `old_table` and nobody holds it apart from the mapping and the caller, who holds one reference.
+    /// Returns whether the mapping was replaced. For a lazily loaded table, see
+    /// `DatabaseWithOwnTablesBase::replaceLoadedLazyTableUnlocked`.
+    bool replaceUnusedTableInUUIDMapping(const UUID & uuid, const StoragePtr & old_table, StoragePtr new_table);
     /// This method adds empty mapping (with database and storage equal to nullptr).
     /// It's required to "lock" some UUIDs and protect us from collision.
     /// Collisions of random 122-bit integers are very unlikely to happen,
@@ -267,6 +272,7 @@ public:
     void checkTableCanBeAddedWithNoCyclicDependencies(const QualifiedTableName & table_name, const TableNamesSet & new_referential_dependencies, const TableNamesSet & new_loading_dependencies);
     void checkTableCanBeRenamedWithNoCyclicDependencies(const StorageID & from_table_id, const StorageID & to_table_id);
     void checkTablesCanBeExchangedWithNoCyclicDependencies(const StorageID & table_id_1, const StorageID & table_id_2);
+    void checkDatabaseCanBeRenamedWithNoCyclicDependencies(const String & old_database_name, const String & new_database_name, const Strings & tables_in_database);
 
     struct TableMarkedAsDropped
     {
@@ -303,7 +309,11 @@ private:
     static std::unique_ptr<DatabaseCatalog> database_catalog;
 
     explicit DatabaseCatalog(ContextMutablePtr global_context_);
+    /// Attaches even during shutdown, so `detachDatabase` can put back a database it failed to detach.
+    void attachDatabaseUnlocked(const String & database_name, const DatabasePtr & database) TSA_REQUIRES(databases_mutex);
     void assertDatabaseDoesntExistUnlocked(const String & database_name) const TSA_REQUIRES(databases_mutex);
+    void checkDatabaseCanBeRenamedWithNoCyclicDependenciesUnlocked(
+        const String & old_database_name, const String & new_database_name, const Strings & tables_in_database) const TSA_REQUIRES(databases_mutex);
 
     /// Waits on the table lock at most `table_lock_timeout`, single attempt on the database lock.
     /// Always returns a guard, check `ownsTableLock` for the outcome.
@@ -337,9 +347,6 @@ private:
     void dropTablesParallel(TablesMarkedAsDropped tables);
     void rescheduleDropTableTask();
 
-    void cleanupStoreDirectoryTask();
-    bool maybeRemoveDirectory(const String & disk_name, const DiskPtr & disk, const String & unused_dir);
-
     void reloadDisksTask();
 
     static constexpr size_t reschedule_time_ms = 100;
@@ -359,7 +366,21 @@ private:
     TablesDependencyGraph loading_dependencies TSA_GUARDED_BY(databases_mutex);
 
     /// View dependencies between a source table and its view.
+    ///
+    /// Both tables of an edge are identified by name only, never by UUID. The edges come from the names in the
+    /// definitions of the views (they are added while the metadata is loaded, before the tables exist), and they
+    /// follow the names on `RENAME` and `EXCHANGE`.
+    ///
+    /// `getDependentViews` returns the id of a view as it is stored here, and the insert pipeline uses this id as
+    /// the identity of the view: it is a part of the insert deduplication token, see `DeduplicationInfo::setViewID`.
+    /// So the id of a view must not depend on which query has added the edge: a node of `TablesDependencyGraph`
+    /// remembers a UUID once any query mentions it, and then the same view would be `db.view` after `CREATE` or
+    /// a server restart, but a UUID after `ALTER`, and a retried `INSERT` would not be deduplicated in the view.
+    ///
+    /// Add edges only with `addViewDependencyUnlocked`, which maintains this.
     TablesDependencyGraph view_dependencies TSA_GUARDED_BY(databases_mutex);
+
+    void addViewDependencyUnlocked(const StorageID & source_table_id, const StorageID & view_id) TSA_REQUIRES(databases_mutex);
 
     LoggerPtr log;
 
@@ -394,7 +415,6 @@ private:
 
     std::unique_ptr<BackgroundSchedulePoolTaskHolder> drop_task;
     std::condition_variable wait_table_finally_dropped;
-    std::unique_ptr<BackgroundSchedulePoolTaskHolder> cleanup_task;
 
     std::unique_ptr<BackgroundSchedulePoolTaskHolder> reload_disks_task;
     std::mutex reload_disks_mutex;
@@ -408,7 +428,8 @@ private:
 /// This class is useful when creating a table or database.
 /// Usually we create IStorage/IDatabase object first and then add it to IDatabase/DatabaseCatalog.
 /// But such object may start using a directory in store/ since its creation.
-/// To avoid race with cleanupStoreDirectoryTask() we have to mark UUID as used first.
+/// To prevent another table or database from using the same UUID (and so the same directory)
+/// concurrently, we have to mark UUID as used first.
 /// Then we can either add DatabasePtr/StoragePtr to the created UUID mapping
 /// or remove the lock if creation failed.
 /// See also addUUIDMapping(...)
