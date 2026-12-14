@@ -4801,6 +4801,8 @@ void checkPopulateAccessForHostsWithoutUser(
     auto insert_context = Context::createCopy(context);
     insert_context->setCurrentDatabaseUnchecked(context->getGlobalContext()->getCurrentDatabase());
     insert_context->setInsertionTable(table_id, std::nullopt, columns);
+    /// Keeps every scalar subquery in the tree, as the source expression of its constant, instead of `__getScalar`.
+    insert_context->setSetting("enable_scalar_subquery_optimization", false);
     if (create.is_materialized_view)
         insert_context->setAllowCompoundTableIdentifierQualification(false);
 
