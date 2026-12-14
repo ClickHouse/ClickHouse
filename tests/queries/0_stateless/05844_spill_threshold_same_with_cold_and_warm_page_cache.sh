@@ -20,11 +20,11 @@ server_opts=(
     --memory_worker_dynamic_hard_limit=false
 )
 
-# A DISTINCT whose trace line is found by its ratio.
+# A GROUP BY whose trace line is found by its ratio.
 function probe()
 {
-    echo "SELECT DISTINCT number FROM numbers(100) SETTINGS max_bytes_ratio_before_external_distinct = $1,
-        max_bytes_before_external_distinct = 0, send_logs_level = 'trace' $2 FORMAT Null;"
+    echo "SELECT number FROM numbers(100) GROUP BY number SETTINGS max_bytes_ratio_before_external_group_by = $1,
+        max_bytes_before_external_group_by = 0, send_logs_level = 'trace' $2 FORMAT Null;"
 }
 
 # Without merges nothing reads the table before the SELECT, so the first probe sees a cold page cache and the
@@ -71,7 +71,7 @@ function check()
             return value * (unit == "TiB" ? 1048576 : unit == "GiB" ? 1024 : unit == "MiB" ? 1 : unit == "KiB" ? 1 / 1024 : 1 / 1048576);
         }
         {
-            if (!match($0, /max_bytes_ratio_before_external_distinct: [0-9.]+, available (system )?memory: [0-9.]+ [KMGT]?i?B/))
+            if (!match($0, /max_bytes_ratio_before_external_group_by: [0-9.]+, available (system )?memory: [0-9.]+ [KMGT]?i?B/))
                 next;
             n = split(substr($0, RSTART, RLENGTH), f, " ");
             ratio = f[2]; sub(/,$/, "", ratio);

@@ -63,12 +63,6 @@ public:
     Strings getUnfinishedHosts() const;
     Strings getUnfinishedOtherHosts() const;
 
-    /// Whether the initiating host takes the named collections access decisions before dispatching
-    /// the query, which its coordination version shows: authorizing the export for BACKUP (see
-    /// `backupNamedCollections`) and requiring the restore right for RESTORE (see
-    /// `restoreNamedCollections`).
-    bool doesInitiatorTakeNamedCollectionsAccessDecisions() const;
-
     /// Returns a printable name of a specific host. For empty host the function returns "initiator".
     static String getHostDesc(const String & host);
     static String getHostsDesc(const Strings & hosts);
@@ -134,7 +128,6 @@ private:
     bool checkIfHostsReachStage(const Strings & hosts, const String & stage_to_wait, Strings & results) const TSA_REQUIRES(mutex);
 
     /// Creates the 'finish' node.
-    void finishImpl(bool throw_if_error, WithRetries::Kind retries_kind);
     void createFinishNodeAndRemoveAliveNode(Coordination::ZooKeeperWithFaultInjection::Ptr zookeeper, bool throw_if_error);
 
     /// Returns the version used by the initiator.

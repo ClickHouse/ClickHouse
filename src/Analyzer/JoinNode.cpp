@@ -11,6 +11,7 @@
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <Common/SipHash.h>
 
 namespace DB
@@ -121,7 +122,6 @@ ASTPtr JoinNode::toASTTableJoin() const
     join_ast->strictness = strictness;
     join_ast->kind = kind;
     join_ast->is_natural = is_natural && !hasJoinExpression();
-    join_ast->lateral = lateral;
 
     if (children[join_expression_child_index])
     {
@@ -142,6 +142,8 @@ ASTPtr JoinNode::toASTTableJoin() const
 
 void JoinNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const
 {
+    checkStackSize();
+
     buffer << std::string(indent, ' ') << "JOIN id: " << format_state.getNodeId(this);
 
     if (locality != JoinLocality::Unspecified)
@@ -151,9 +153,6 @@ void JoinNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, si
         buffer << ", strictness: " << toString(strictness);
 
     buffer << ", kind: " << toString(kind);
-
-    if (lateral)
-        buffer << ", lateral: true";
 
     /// Use the raw node accessors: in an unresolved tree (e.g. EXPLAIN QUERY TREE
     /// with run_passes = 0) the children are still identifiers, not table expressions.
@@ -175,7 +174,7 @@ bool JoinNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const
     const auto & rhs_typed = assert_cast<const JoinNode &>(rhs);
     return locality == rhs_typed.locality && strictness == rhs_typed.strictness && kind == rhs_typed.kind &&
         is_using_join_expression == rhs_typed.is_using_join_expression &&
-        is_natural == rhs_typed.is_natural && lateral == rhs_typed.lateral;
+        is_natural == rhs_typed.is_natural;
 }
 
 void JoinNode::updateTreeHashImpl(HashState & state, CompareOptions) const
@@ -185,7 +184,6 @@ void JoinNode::updateTreeHashImpl(HashState & state, CompareOptions) const
     state.update(kind);
     state.update(is_using_join_expression);
     state.update(is_natural);
-    state.update(lateral);
 }
 
 QueryTreeNodePtr JoinNode::cloneImpl() const
@@ -196,7 +194,6 @@ QueryTreeNodePtr JoinNode::cloneImpl() const
         getJoinExpression(),
         locality, strictness, kind, is_using_join_expression);
     clone->is_natural = is_natural;
-    clone->lateral = lateral;
     return clone;
 }
 
