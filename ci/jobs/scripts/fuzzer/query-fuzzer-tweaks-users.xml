@@ -38,7 +38,6 @@
             <ast_fuzzer_runs>5</ast_fuzzer_runs>
             <ast_fuzzer_any_query>true</ast_fuzzer_any_query>
 
-            <ai_function_allow_insecure_endpoint>1</ai_function_allow_insecure_endpoint>
             <allow_block_nested_loop_join>1</allow_block_nested_loop_join>
             <allow_correlated_subqueries>1</allow_correlated_subqueries>
             <allow_create_index_without_type>1</allow_create_index_without_type>
@@ -85,8 +84,10 @@
             <allow_suspicious_variant_types>1</allow_suspicious_variant_types>
             <allow_url_wildcard_from_index_pages>1</allow_url_wildcard_from_index_pages>
             <enable_cleanup_old_data_files_compaction>1</enable_cleanup_old_data_files_compaction>
+            <enable_database_cluster>1</enable_database_cluster>
             <enable_database_hms_catalog>1</enable_database_hms_catalog>
             <enable_database_materialized_postgresql>1</enable_database_materialized_postgresql>
+            <enable_database_overlay>1</enable_database_overlay>
             <enable_database_paimon_rest_catalog>1</enable_database_paimon_rest_catalog>
             <enable_elasticsearch>1</enable_elasticsearch>
             <enable_eval_table_function>1</enable_eval_table_function>
@@ -104,6 +105,7 @@
             <enable_materialized_cte>1</enable_materialized_cte>
             <enable_materialized_postgresql_table>1</enable_materialized_postgresql_table>
             <enable_minlz_codec>1</enable_minlz_codec>
+            <enable_misa77_codec>1</enable_misa77_codec>
             <enable_object_storage_queue_hive_partitioning>1</enable_object_storage_queue_hive_partitioning>
             <enable_order_by_all>1</enable_order_by_all>
             <enable_paimon_storage_engine>1</enable_paimon_storage_engine>

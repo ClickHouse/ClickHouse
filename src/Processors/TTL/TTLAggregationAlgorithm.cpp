@@ -1,3 +1,4 @@
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/TTL/TTLAggregationAlgorithm.h>
 
@@ -11,11 +12,9 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/NestedUtils.h>
 
-#include <Storages/MergeTree/MergeTreeSettings.h>
-
 #include <Core/Settings.h>
 
-#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 
 namespace DB
 {
@@ -43,7 +42,6 @@ namespace Setting
     extern const SettingsBool enable_packed_string_keys_in_aggregation;
     extern const SettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
     extern const SettingsBool enable_producing_buckets_out_of_order_in_aggregation;
-    extern const SettingsBool serialize_string_in_memory_with_zero_byte;
 }
 
 namespace MergeTreeSetting
@@ -101,6 +99,7 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
     time_t current_time_,
     bool force_,
     const Block & header_,
+    const NamesAndTypesList & part_columns_,
     const MergeTreeData & storage_,
     const StorageMetadataPtr & metadata_snapshot_)
     : ITTLAlgorithm(ttl_expressions_, addImplicitlyAggregatedColumns(description_, header_, storage_.getContext()), old_ttl_info_, current_time_, force_)
@@ -112,6 +111,14 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
     for (const auto & column : header)
         if (storage_columns.hasPhysical(column.name))
             header_of_stored_columns.insert(column);
+
+    if ((*storage_.getSettings())[MergeTreeSetting::share_nested_offsets])
+    {
+        const NameSet stored_columns = part_columns_.getNameSet();
+        for (const auto & column : header)
+            if (stored_columns.contains(column.name) && isArray(column.type) && !Nested::splitName(column.name).second.empty())
+                nested_array_columns.push_back(column.name);
+    }
 
     const auto & sorting_key = metadata_snapshot_->getSortingKey();
     if (!sorting_key.column_names.empty())
@@ -135,20 +142,23 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
                     "Column {} is required to calculate the sorting key but is absent in the header of TTL GROUP BY", name);
 
         columns_to_replace = sorting_key_required_columns;
-        if ((*storage_.getSettings())[MergeTreeSetting::share_nested_offsets])
+        if (!nested_array_columns.empty())
         {
-            auto shares_sizes = [](const ColumnWithTypeAndName & column)
-            { return isArray(column.type) && Nested::extractTableName(column.name) != column.name; };
-
-            NameSet nested_tables;
+            /// Replacing a sorting key column also replaces the sizes shared by its stored `Nested` siblings.
+            UnorderedSetWithMemoryTracking<String> nested_tables;
             for (const auto & name : sorting_key_required_columns)
-                if (shares_sizes(header.getByName(name)))
-                    nested_tables.insert(Nested::extractTableName(name));
+            {
+                if (!isArray(header.getByName(name).type))
+                    continue;
 
-            for (const auto & column : header_of_stored_columns)
-                if (shares_sizes(column) && nested_tables.contains(Nested::extractTableName(column.name))
-                    && !std::ranges::contains(columns_to_replace, column.name))
-                    columns_to_replace.push_back(column.name);
+                auto [table, member] = Nested::splitName(name);
+                if (!member.empty())
+                    nested_tables.insert(std::move(table));
+            }
+
+            for (const auto & name : nested_array_columns)
+                if (nested_tables.contains(Nested::extractTableName(name)) && !std::ranges::contains(sorting_key_required_columns, name))
+                    columns_to_replace.push_back(name);
         }
 
         for (size_t i = 0; i < sorting_key.column_names.size(); ++i)
@@ -192,7 +202,6 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
         settings[Setting::min_hit_rate_to_use_consecutive_keys_optimization],
         /*stats_collecting_params_=*/{},
         settings[Setting::enable_producing_buckets_out_of_order_in_aggregation],
-        settings[Setting::serialize_string_in_memory_with_zero_byte],
         /*enable_parallel_single_level_merge_=*/false,
         /*enable_parallel_single_level_merge_by_index_=*/true,
         settings[Setting::enable_packed_string_keys_in_aggregation],
@@ -414,6 +423,11 @@ void TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
                 /// wrappers `header` declares, at any depth. Restore them before appending it.
                 const auto & result_column_type = header.getByName(it.column_name).type;
                 auto & column_with_type = agg_block.getByName(it.expression_result_column_name);
+
+                /// The expression can be a constant although it has an aggregate function,
+                /// e.g. `max(x) + NULL` or `toTypeName(count())`, while the rows are appended to a full column.
+                column_with_type.column = column_with_type.column->convertToFullColumnIfConst();
+
                 if (!column_with_type.type->equals(*result_column_type)
                     && recursiveRemoveLowCardinality(result_column_type)->equals(*column_with_type.type))
                 {
@@ -426,24 +440,24 @@ void TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
             /// Since there might be intersecting columns between GROUP BY and SET, we prioritize
             /// the SET values over the GROUP BY because doing it the other way causes unexpected
             /// results.
-            UnorderedSetWithMemoryTracking<String> columns_added;
+            Block aggregated_rows;
             for (const auto & it : description.set_parts)
+                aggregated_rows.insert({agg_block.getByName(it.expression_result_column_name).column->convertToFullColumnIfConst(),
+                                        header.getByName(it.column_name).type, it.column_name});
+            for (const auto & name : description.group_by_keys)
+                if (!aggregated_rows.has(name))
+                    aggregated_rows.insert({agg_block.getByName(name).column, header.getByName(name).type, name});
+
+            if (!nested_array_columns.empty())
             {
-                const IColumn * values_column = agg_block.getByName(it.expression_result_column_name).column.get();
-                auto & result_column = result_columns[header.getPositionByName(it.column_name)];
-                result_column->insertRangeFrom(*values_column, 0, agg_block.rows());
-                columns_added.emplace(it.column_name);
+                Block nested_arrays;
+                for (const auto & name : nested_array_columns)
+                    nested_arrays.insert(aggregated_rows.getByName(name));
+                Nested::validateArraySizes(nested_arrays);
             }
 
-            for (const auto & name : description.group_by_keys)
-            {
-                if (!columns_added.contains(name))
-                {
-                    const IColumn * values_column = agg_block.getByName(name).column.get();
-                    auto & result_column = result_columns[header.getPositionByName(name)];
-                    result_column->insertRangeFrom(*values_column, 0, agg_block.rows());
-                }
-            }
+            for (const auto & column : aggregated_rows)
+                result_columns[header.getPositionByName(column.name)]->insertRangeFrom(*column.column, 0, agg_block.rows());
         }
     }
 

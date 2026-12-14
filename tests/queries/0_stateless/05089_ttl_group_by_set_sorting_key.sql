@@ -103,7 +103,7 @@ DROP TABLE t_ttl_group_by_set_sorting_key;
 
 CREATE TABLE t_ttl_group_by_set_sorting_key (k UInt32, `n.a` Array(UInt64), `n.b` Array(UInt64), `x.c` Array(UInt64), d UInt64)
 ENGINE = MergeTree ORDER BY (k, `n.a`)
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, merge_max_block_size = 1, index_granularity = 1;
+SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, merge_max_block_size = 1, index_granularity = 1;
 
 INSERT INTO t_ttl_group_by_set_sorting_key VALUES (1, [1], [11], [21], 5), (1, [2], [12], [22], 6), (1, [3], [13], [23], 7), (1, [4], [14], [24], 8);
 ALTER TABLE t_ttl_group_by_set_sorting_key MODIFY TTL if(d < 7, toDateTime('2000-01-01 00:00:00', 'UTC'), toDateTime('2100-01-01 00:00:00', 'UTC'))
@@ -117,7 +117,7 @@ DROP TABLE t_ttl_group_by_set_sorting_key;
 
 CREATE TABLE t_ttl_group_by_set_sorting_key (k UInt32, `n.a` Array(UInt64), `n.b` Array(UInt64), d UInt64)
 ENGINE = MergeTree ORDER BY (k, `n.a`)
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
 INSERT INTO t_ttl_group_by_set_sorting_key VALUES (1, [1, 1], [11, 11], 5), (2, [2], [22], 6);
 ALTER TABLE t_ttl_group_by_set_sorting_key MODIFY TTL if(k = 1, toDateTime('2000-01-01 00:00:00', 'UTC'), toDateTime('2100-01-01 00:00:00', 'UTC'))
@@ -131,7 +131,7 @@ DROP TABLE t_ttl_group_by_set_sorting_key;
 
 CREATE TABLE t_ttl_group_by_set_sorting_key (k UInt32, `n.a` Array(UInt64), `n.b` Array(UInt64), d UInt64)
 ENGINE = MergeTree ORDER BY (k, `n.a`)
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
 SYSTEM STOP TTL MERGES t_ttl_group_by_set_sorting_key;
 
@@ -146,7 +146,7 @@ DROP TABLE t_ttl_group_by_set_sorting_key;
 
 CREATE TABLE t_ttl_group_by_set_sorting_key (k UInt32, `n.a` Array(UInt64), `n.b` Array(UInt64), d UInt64)
 ENGINE = MergeTree ORDER BY (k, `n.a`)
-SETTINGS min_bytes_for_wide_part = '1G', min_rows_for_wide_part = 1000000000;
+SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = '1G', min_rows_for_wide_part = 1000000000;
 
 INSERT INTO t_ttl_group_by_set_sorting_key VALUES (1, [1], [11], 5), (1, [2], [12], 6), (1, [3], [13], 7);
 ALTER TABLE t_ttl_group_by_set_sorting_key MODIFY TTL if(d < 7, toDateTime('2000-01-01 00:00:00', 'UTC'), toDateTime('2100-01-01 00:00:00', 'UTC'))

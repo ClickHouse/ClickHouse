@@ -1,0 +1,5 @@
+<clickhouse>
+    <iceberg_biglake_metadata_service_hosts>
+        <host>metadata.google.internal</host>
+    </iceberg_biglake_metadata_service_hosts>
+</clickhouse>
