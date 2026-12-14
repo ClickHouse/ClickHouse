@@ -7644,7 +7644,7 @@ Possible values:
 
 - 0 - Disabled
 - 1 - Enabled
-)", EXPERIMENTAL, \
+)", EXPERIMENTAL | FEATURE_GATE, \
         {"26.12", false, false, "New experimental setting for the query plan cache"}) \
     DECLARE(Bool, enable_query_plan_cache, false, R"(
 If turned on together with `allow_experimental_query_plan_cache`, `SELECT` queries (including queries over views, joins and subqueries) may cache their query plan to skip repeated query analysis and planning on subsequent identical queries. Unlike the query result cache, a plan cache hit still executes the query against current data. The only exception is scalar subqueries cached under `query_plan_cache_allow_scalar_subqueries`: their values are computed during planning and baked into the cached plan as constants, so a hit reuses them without re-reading the underlying tables.
