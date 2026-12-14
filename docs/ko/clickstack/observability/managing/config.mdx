@@ -82,6 +82,8 @@ collector에 대한 프라이빗 연결을 구성하려면 **프라이빗 엔드
 
 **Terraform으로 내보내기**는 **실험적** 기능입니다. 포함할 리소스 유형을 선택한 다음 **Download import file**을 사용하여 Terraform 프로젝트에 추가하십시오. UI에서는 ClickHouse provider로 리소스 구성을 생성하는 명령을 제공합니다. 플랫폼에서 관리하는 연결은 참조 전용 locals로 내보내집니다.
 
+저장된 검색과 대시보드 타일에 설정된 알림도 함께 내보내집니다. 타일 알림이 포함된 파일을 사용하려면 ClickHouse Terraform 프로바이더 버전 3.28.0 이상이 필요합니다. 차트 탐색기 알림은 내보내지지 않으며, 대시보드 내에서 중복 없고 비어 있지 않은 이름을 가지지 않은 타일의 알림도 내보내지지 않습니다. 타일 알림용으로 생성된 구성은 `dashboard_id`와 `tile_id`를 리터럴(Literal) 값으로 설정합니다. 적용하기 전에 이 값들을 `clickhouse_clickstack_dashboard` 리소스에 대한 참조로 대체하십시오.
+
 ### 생성형 AI 구성 {#generative-ai}
 
 **생성형 AI 구성**에서 서비스의 생성형 AI 기능을 활성화하거나 비활성화할 수 있습니다. 이 기능에는 차트 탐색기의 차트 AI 어시스턴트와 [AI 노트북](/ko/clickstack/observability/notebooks)이 포함됩니다.
@@ -92,14 +94,14 @@ collector에 대한 프라이빗 연결을 구성하려면 **프라이빗 엔드
 
 ## 쿼리 설정(query settings) {#query-settings}
 
-애플리케이션이 ClickHouse에 쿼리하는 방식을 조정하려면 **팀 설정 → 쿼리 설정(query settings)**을 여십시오. 설정을 변경하려면 해당 설정 옆의 **편집**을 선택하십시오. 이 탭은 UI에서 **실험적**으로 표시됩니다.
+애플리케이션이 ClickHouse에 쿼리하는 방식을 조정하려면 **팀 설정 → 쿼리 설정(query settings)**&#xC744; 여십시오. 설정을 변경하려면 해당 설정 옆의 **편집**을 선택하십시오. 이 탭은 UI에서 **실험적**으로 표시됩니다.
 
 | 설정                                    | 용도                                                                       |
 | ------------------------------------- | ------------------------------------------------------------------------ |
 | **Search Row Limit**                  | **검색** 페이지와 검색 대시보드 타일에서 쿼리당 반환되는 행 수를 제한합니다.                            |
 | **Query Timeout (seconds)**           | 쿼리의 최대 실행 시간을 설정합니다.                                                     |
 | **Max Rows to Read (METADATA ONLY)**  | 메타데이터 쿼리가 스캔하는 테이블 행 수를 제한합니다.                                           |
-| **Filter Keys Fetch Limit**           | **검색** 페이지에서 **More filters**를 선택할 때 가져오는 필터 키의 개수를 지정합니다.               |
+| **Filter Keys Fetch Limit**           | **검색** 페이지의 필터 사이드바가 각 `Map` 컬럼에 대해 가져오는 키의 개수를 설정합니다. 기본값은 100입니다.      |
 | **Field Metadata Queries**            | 애플리케이션이 ClickHouse에서 필드 메타데이터를 가져올지 여부를 지정합니다.                           |
 | **Parallelize Queries When Possible** | 조건을 충족하는 윈도우 쿼리를 병렬로 실행할 수 있도록 합니다. 이로 인해 ClickHouse의 최대 부하가 증가할 수 있습니다. |
 

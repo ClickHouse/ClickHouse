@@ -685,7 +685,7 @@ void executeQuery(
     {
         Scalars scalars = context->hasQueryContext() ? context->getQueryContext()->getScalars() : Scalars{};
         scalars.emplace(
-            "_shard_count", Block{{DataTypeUInt32().createColumnConst(1, shards), std::make_shared<DataTypeUInt32>(), "_shard_count"}});
+            "_shard_count", Block{{DataTypeUInt32().createColumnConst(1, shards), make_intrusive<DataTypeUInt32>(), "_shard_count"}});
         auto external_tables = context->getExternalTables();
 
         auto plan = std::make_unique<QueryPlan>();
@@ -736,8 +736,8 @@ static constexpr auto SHARD_NUM_CLUSTER_COLUMN = "_cluster_for_parallel_replicas
 Block makeShardNumScalar(UInt32 shard_num, const String & shard_scope_identity)
 {
     return Block{
-        {DataTypeUInt32().createColumnConst(1, shard_num), std::make_shared<DataTypeUInt32>(), "_shard_num"},
-        {DataTypeString().createColumnConst(1, shard_scope_identity), std::make_shared<DataTypeString>(), SHARD_NUM_CLUSTER_COLUMN}};
+        {DataTypeUInt32().createColumnConst(1, shard_num), make_intrusive<DataTypeUInt32>(), "_shard_num"},
+        {DataTypeString().createColumnConst(1, shard_scope_identity), make_intrusive<DataTypeString>(), SHARD_NUM_CLUSTER_COLUMN}};
 }
 
 /// The `_shard_num` scalar shipped by the initiator of a distributed query, or `nullopt` when this query is
@@ -1510,9 +1510,17 @@ bool leafTimeoutRequiresRemoteOnlyLeafReading(const Settings & settings)
             && settings[Setting::timeout_overflow_mode] != settings[Setting::timeout_overflow_mode_leaf]);
 }
 
+bool queryUsesTimeSeriesTags(const ContextPtr & context)
+{
+    return context->hasQueryContext() && context->getQueryContext()->hasTimeSeriesTagsCollector();
+}
+
 bool canUseParallelReplicasOnInitiator(const ContextPtr & context)
 {
     if (!context->canUseParallelReplicasOnInitiator())
+        return false;
+
+    if (queryUsesTimeSeriesTags(context))
         return false;
 
     auto cluster = context->getClusterForParallelReplicas();
@@ -1846,9 +1854,11 @@ std::optional<QueryPipeline> executeInsertSelectWithParallelReplicas(
             Scalars{},
             Tables{},
             QueryProcessingStage::Complete,
-            RemoteQueryExecutor::Extension{.parallel_reading_coordinator = *coordinator, .replica_info = replica_info});
+            /// A replica without the source or the target table fails analyzing the `INSERT`, before it is given ranges to
+            /// read: it is excluded, and the other replicas insert its share.
+            RemoteQueryExecutor::Extension{
+                .parallel_reading_coordinator = *coordinator, .replica_info = replica_info, .skip_replica_that_cannot_read_table = true});
         remote_query_executor->setLogger(logger);
-        // TODO: check if source table is present on remote, similar to reading with PR
 
         QueryPipeline remote_pipeline(std::make_shared<RemoteSource>(
             remote_query_executor, false, settings[Setting::async_socket_for_remote], settings[Setting::async_query_sending_for_remote]));
