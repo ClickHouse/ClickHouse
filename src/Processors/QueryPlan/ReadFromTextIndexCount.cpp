@@ -363,20 +363,24 @@ void loadGranule(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index {} produced a granule of unexpected type", index.index.name);
 }
 
-/// Whether the count of a part of several tokens decodes compressed postings of its rows, the work that slices share.
-/// Otherwise the dictionary and the postings folded by the analysis give the count of the whole part, or the postings
-/// are uncompressed and only copied, so slices would add the cost of a wider pipeline and of the blocks they share.
+/// Whether the count of a part of several tokens or of a phrase decodes compressed postings of more than one block,
+/// the work that slices share. The postings of one block are small: the analysis folds them for the whole part
+/// for a search of tokens, and a phrase matches few rows with them. Uncompressed postings are only copied. Otherwise
+/// slices would add the cost of a wider pipeline and of the blocks they share.
 bool countDecodesPostings(const MergeTreeIndexGranuleText & granule, const TextSearchQuery & query)
 {
     const auto & analyzer = granule.getAnalyzer();
-    const auto & query_builder = analyzer.getQueryBuilder(query);
-    if (query_builder.is_failed)
+    if (analyzer.getQueryBuilder(query).is_failed)
         return false;
 
-    return std::ranges::any_of(query_builder.tokens, [&](const auto & token_and_info)
+    const auto & token_infos = analyzer.getAllTokenInfos();
+    const auto & tokens = query.getSearchMode() == TextSearchMode::Phrase ? query.getPhraseTokens() : query.getTokens();
+
+    return std::ranges::any_of(tokens, [&](const auto & token)
     {
-        const auto & [token, token_info] = token_and_info;
-        return !analyzer.hasReadPostings(token) && (token_info->header & PostingsSerialization::Flags::IsCompressed);
+        auto it = token_infos.find(token);
+        return it != token_infos.end() && it->second->offsets.size() > 1
+            && (it->second->header & PostingsSerialization::Flags::IsCompressed);
     });
 }
 
@@ -731,9 +735,9 @@ void ReadFromTextIndexCount::initializePipeline(QueryPipelineBuilder & pipeline,
         bool split_part = split_parts;
 
         /// The slices of a single part widen the pipeline from one stream, which runs in the calling thread. That pays
-        /// only if the count of several tokens decodes postings of the rows, which the dictionary of the part tells,
-        /// so the granule is read here, and the slices reuse it. The streams read the dictionaries of several parts.
-        if (split_part && !is_phrase && parts_with_rows == 1 && max_streams > 1)
+        /// only if the count decodes large postings, which the dictionary of the part tells, so the granule is read here,
+        /// and the slices reuse it. The streams read the dictionaries of several parts.
+        if (split_part && parts_with_rows == 1 && max_streams > 1)
         {
             Stopwatch watch;
             PartIndexReadState read_state(part.data_part, *resolved, reader_settings);

@@ -2,8 +2,9 @@
 -- `ReadFromTextIndexCount` counts the parts in slices of rows claimed by all streams, so a large part is not counted by
 -- a single stream. A part gets a multiple of its share of the streams in slices of whole windows of the cursors
 -- (65536 rows). The counts of one token and of a phrase of one token are given by the dictionary of each part, so their
--- parts are not split. A single part is split by a count of several tokens only if the count decodes compressed postings
--- of its rows, which its dictionary, read at plan time, tells. The counts and the read rows must match the normal read path.
+-- parts are not split. A single part is split by a count of several tokens or of a phrase only if the count decodes
+-- compressed postings of more than one block, which its dictionary, read at plan time, tells. The counts and the read rows
+-- must match the normal read path.
 
 SET enable_analyzer = 1;
 SET use_skip_indexes = 1;
@@ -180,26 +181,36 @@ SELECT 'all', count() FROM tab_none WHERE hasAllTokens(text, ['half', 'third']) 
 SELECT 'any rare', count() FROM tab_none WHERE hasAnyTokens(text, ['rare', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
 
 -- A phrase is matched in whole chunks of phrase results of the slices, and a phrase of one token is counted from the
--- dictionary, so its part is not split.
+-- dictionary, so its part is not split. `alpha` and `beta` have many blocks of postings, `gamma` and `delta` one.
 CREATE TABLE tab_phrase
 (
     id UInt64,
     text String,
-    INDEX idx text TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 1) GRANULARITY 1
+    INDEX idx text TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 1, posting_list_codec = 'pfor', posting_list_block_size = 1000) GRANULARITY 1
 )
 ENGINE = MergeTree ORDER BY id
 SETTINGS allow_experimental_text_index_phrase_search = 1, index_granularity = 8192, index_granularity_bytes = '10Mi';
 
-INSERT INTO tab_phrase SELECT number, if(number % 3 = 0, 'alpha beta', 'beta alpha') FROM numbers(600000);
+INSERT INTO tab_phrase SELECT number, concat(if(number % 3 = 0, 'alpha beta', 'beta alpha'), if(number % 1000 = 0, ' gamma delta', ''))
+FROM numbers(600000);
 
 OPTIMIZE TABLE tab_phrase FINAL;
 
 SELECT 'phrase';
 SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab_phrase WHERE hasPhrase(text, 'alpha') SETTINGS max_threads = 4)
 WHERE explain LIKE '%TextIndexCount%';
+-- The phrase decodes the postings of many blocks of `alpha` and `beta`, so the single part is split.
+SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab_phrase WHERE hasPhrase(text, 'alpha beta') SETTINGS max_threads = 4)
+WHERE explain LIKE '%TextIndexCount%';
+-- The postings of `gamma` and `delta` have one block each, so the single part is not split.
+SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab_phrase WHERE hasPhrase(text, 'gamma delta') SETTINGS max_threads = 4)
+WHERE explain LIKE '%TextIndexCount%';
 SELECT 'two tokens', count() FROM tab_phrase WHERE hasPhrase(text, 'alpha beta') SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
 SELECT 'one token', count() FROM tab_phrase WHERE hasPhrase(text, 'alpha') SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+SELECT 'rare tokens', count() FROM tab_phrase WHERE hasPhrase(text, 'gamma delta') SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+SELECT 'rare tokens reversed', count() FROM tab_phrase WHERE hasPhrase(text, 'delta gamma') SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
 SELECT 'normal read', count() FROM tab_phrase WHERE hasPhrase(text, 'alpha beta') SETTINGS query_plan_optimize_count_from_text_index = 0;
+SELECT 'normal read rare tokens', count() FROM tab_phrase WHERE hasPhrase(text, 'gamma delta') SETTINGS query_plan_optimize_count_from_text_index = 0;
 
 DROP TABLE tab;
 DROP TABLE tab_none;

@@ -68,6 +68,13 @@ any rare	200076
 phrase
 (ReadFromTextIndexCount)
 TextIndexCount 0 → 1
+(ReadFromTextIndexCount)
+TextIndexCount × 4 0 → 1
+(ReadFromTextIndexCount)
+TextIndexCount 0 → 1
 two tokens	200000
 one token	600000
+rare tokens	600
+rare tokens reversed	0
 normal read	200000
+normal read rare tokens	600
