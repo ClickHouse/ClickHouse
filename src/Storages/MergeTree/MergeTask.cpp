@@ -22,7 +22,11 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
+#include <Functions/FunctionFactory.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSubquery.h>
 #include <Processors/Merges/AggregatingSortedTransform.h>
 #include <Processors/Merges/CoalescingSortedTransform.h>
 #include <Processors/Merges/CollapsingSortedTransform.h>
@@ -1627,13 +1631,38 @@ MergeTask::RowsReduction MergeTask::getRowsReduction(const GlobalRuntimeContext 
     return RowsReduction::OnlyDrops;
 }
 
-/// such a filter keeps its value for the rows that a merge keeps
-static bool readsOnlyStoredColumns(const IAST & ast, const ColumnsDescription & columns)
+/// such an expression keeps its value for the rows that a merge keeps
+static bool readsOnlyStoredColumns(const IAST & ast, const ColumnsDescription & columns, const ContextPtr & context)
 {
     if (const auto * identifier = ast.as<ASTIdentifier>())
         return columns.hasPhysical(identifier->name());
 
-    return std::ranges::all_of(ast.children, [&](const auto & child) { return readsOnlyStoredColumns(*child, columns); });
+    if (ast.as<ASTSubquery>())
+        return false;
+
+    if (const auto * function = ast.as<ASTFunction>())
+    {
+        auto resolver = FunctionFactory::instance().tryGet(function->name, context);
+        if (!resolver || !resolver->isDeterministic())
+            return false;
+    }
+
+    return std::ranges::all_of(ast.children, [&](const auto & child) { return readsOnlyStoredColumns(*child, columns, context); });
+}
+
+/// a filtered projection stores expression results, so all of them must keep their values
+static bool keepsValuesOfKeptRows(const ProjectionDescription & projection, const ColumnsDescription & columns, const ContextPtr & context)
+{
+    const auto & query = projection.query_ast->as<ASTSelectQuery &>();
+    auto keeps_value = [&](const ASTPtr & ast) { return !ast || readsOnlyStoredColumns(*ast, columns, context); };
+    auto is_part_offset = [](const ASTPtr & ast)
+    {
+        const auto * identifier = ast->as<ASTIdentifier>();
+        return identifier && identifier->name() == "_part_offset";
+    };
+
+    return keeps_value(query.where()) && keeps_value(query.orderBy())
+        && std::ranges::all_of(query.select()->children, [&](const auto & expression) { return is_part_offset(expression) || keeps_value(expression); });
 }
 
 static bool readsAliasColumn(const IAST & ast, const ColumnsDescription & columns)
@@ -1816,7 +1845,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             && !projection.with_block_offset
             /// A projection `WHERE` may depend on `_part_offset`, which the merge changes.
             && (!projection.where_clause_ast
-                || readsOnlyStoredColumns(*projection.where_clause_ast, global_ctx->metadata_snapshot->getColumns()))
+                || keepsValuesOfKeptRows(projection, global_ctx->metadata_snapshot->getColumns(), global_ctx->context))
             && !some_source_column_expired;
 
         /// The IGNORE mode is checked here purely for backward compatibility.

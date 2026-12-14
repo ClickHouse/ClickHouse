@@ -4,6 +4,7 @@ SET lightweight_deletes_sync = 2;
 
 DROP TABLE IF EXISTS t_proj_filter_stored;
 DROP TABLE IF EXISTS t_proj_no_key;
+DROP TABLE IF EXISTS t_proj_filter_rebuilt;
 
 CREATE TABLE t_proj_filter_stored
 (
@@ -45,13 +46,37 @@ SELECT count() FROM t_proj_no_key;
 SELECT count() FROM mergeTreeProjection(currentDatabase(), t_proj_no_key, p);
 SELECT count() FROM (SELECT id, v, _part_offset FROM t_proj_no_key EXCEPT SELECT id, v, _parent_part_offset FROM mergeTreeProjection(currentDatabase(), t_proj_no_key, p));
 
+-- these read more than stored columns, so the merge still builds them again
+CREATE TABLE t_proj_filter_rebuilt
+(
+    id UInt64,
+    version UInt64,
+    a UInt64 ALIAS id % 2,
+    PROJECTION p_alias (SELECT id, _part_offset WHERE a = 0 ORDER BY id),
+    PROJECTION p_offset (SELECT id, _part_offset, _part_offset + 1 AS next WHERE id >= 0 ORDER BY id),
+    PROJECTION p_row_number (SELECT id, _part_offset WHERE rowNumberInBlock() >= 0 ORDER BY id)
+)
+ENGINE = ReplacingMergeTree(version) ORDER BY id
+SETTINGS index_granularity = 128, max_bytes_to_merge_at_max_space_in_pool = 1, merge_text_indexes_and_projections_on_delete_only_merges = 1, deduplicate_merge_projection_mode = 'rebuild';
+
+INSERT INTO t_proj_filter_rebuilt SELECT number, 1 FROM numbers(10000);
+INSERT INTO t_proj_filter_rebuilt SELECT number, 2 FROM numbers(0, 10000, 3);
+
+OPTIMIZE TABLE t_proj_filter_rebuilt FINAL;
+
+SELECT 'filters that are built again';
+SELECT count() FROM mergeTreeProjection(currentDatabase(), t_proj_filter_rebuilt, p_alias);
+SELECT count(), countIf(`plus(_part_offset, 1)` != _parent_part_offset + 1) FROM mergeTreeProjection(currentDatabase(), t_proj_filter_rebuilt, p_offset);
+SELECT count() FROM mergeTreeProjection(currentDatabase(), t_proj_filter_rebuilt, p_row_number);
+
 SYSTEM FLUSH LOGS part_log;
 
 SELECT 'merged, rebuilt';
 SELECT table, ProfileEvents['MergedProjections'], ProfileEvents['RebuiltProjections'] FROM system.part_log
-WHERE database = currentDatabase() AND table IN ('t_proj_filter_stored', 't_proj_no_key') AND event_type = 'MergeParts' AND error = 0
+WHERE database = currentDatabase() AND table LIKE 't_proj_%' AND event_type = 'MergeParts' AND error = 0
     AND part_name NOT LIKE '%.proj' AND length(merged_from) > 1
 ORDER BY table, event_time_microseconds DESC LIMIT 1 BY table;
 
 DROP TABLE t_proj_filter_stored;
 DROP TABLE t_proj_no_key;
+DROP TABLE t_proj_filter_rebuilt;
