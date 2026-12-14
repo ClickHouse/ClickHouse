@@ -31,10 +31,12 @@ SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_set_thr
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_set_throwing_atom WHERE -(a * a) AND (gcd(a, a) = 3 OR a = 1) SETTINGS secondary_indices_enable_bulk_filtering = 0) WHERE explain LIKE '%Name:%' OR explain LIKE '%Granules:%';
 SELECT count() FROM t_set_throwing_atom WHERE -(a * a) AND (gcd(a, a) = 3 OR a = 1);
 
--- The failing condition under NOT.
+-- The failing condition under NOT: in WHERE the NOT is pushed down onto the comparisons, inside `indexHint` it reaches the index as written.
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_set_throwing_atom WHERE -(a * a) AND NOT (a = 1 OR gcd(a, a) = 3) SETTINGS secondary_indices_enable_bulk_filtering = 1) WHERE explain LIKE '%Name:%' OR explain LIKE '%Granules:%';
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_set_throwing_atom WHERE -(a * a) AND NOT (a = 1 OR gcd(a, a) = 3) SETTINGS secondary_indices_enable_bulk_filtering = 0) WHERE explain LIKE '%Name:%' OR explain LIKE '%Granules:%';
 SELECT count() FROM t_set_throwing_atom WHERE -(a * a) AND NOT (a = 1 OR gcd(a, a) = 3);
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_set_throwing_atom WHERE -(a * a) AND indexHint(NOT (a = 1 OR gcd(a, a) = 3)) SETTINGS secondary_indices_enable_bulk_filtering = 1) WHERE explain LIKE '%Name:%' OR explain LIKE '%Granules:%';
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_set_throwing_atom WHERE -(a * a) AND indexHint(NOT (a = 1 OR gcd(a, a) = 3)) SETTINGS secondary_indices_enable_bulk_filtering = 0) WHERE explain LIKE '%Name:%' OR explain LIKE '%Granules:%';
 
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_set_throwing_atom WHERE -(b * b) AND gcd(b, b) SETTINGS secondary_indices_enable_bulk_filtering = 1) WHERE explain LIKE '%Name:%' OR explain LIKE '%Granules:%';
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_set_throwing_atom WHERE -(b * b) AND gcd(b, b) SETTINGS secondary_indices_enable_bulk_filtering = 0) WHERE explain LIKE '%Name:%' OR explain LIKE '%Granules:%';
