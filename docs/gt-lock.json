@@ -7,42 +7,42 @@
       "versionId": "c33c082ec2260c6f4f3b7a67780dabde513078879bf6c10f878a75a00b604e2d",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-14T16:31:28.634Z",
+          "updatedAt": "2026-12-14T16:48:06.637Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "ar": {
-          "updatedAt": "2026-12-14T16:31:29.495Z",
+          "updatedAt": "2026-12-14T16:48:07.329Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "zh": {
-          "updatedAt": "2026-12-14T16:31:29.359Z",
+          "updatedAt": "2026-12-14T16:48:07.221Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-14T16:31:29.081Z",
+          "updatedAt": "2026-12-14T16:48:06.992Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "ru": {
-          "updatedAt": "2026-12-14T16:31:29.222Z",
+          "updatedAt": "2026-12-14T16:48:07.110Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "fr": {
-          "updatedAt": "2026-12-14T16:31:29.632Z",
+          "updatedAt": "2026-12-14T16:48:07.442Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "ja": {
-          "updatedAt": "2026-12-14T16:31:28.791Z",
+          "updatedAt": "2026-12-14T16:48:06.762Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "ko": {
-          "updatedAt": "2026-12-14T16:31:28.936Z",
+          "updatedAt": "2026-12-14T16:48:06.874Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         }
@@ -71247,47 +71247,47 @@
     },
     {
       "fileId": "2dec9f0273a6f96dab0638673281086f112fa201b99aebebda20d4f755a6206f",
-      "versionId": "c606193736e474df46f1fc0dd955e7e81915603ca9c635d6f15661b27e8ad259",
+      "versionId": "dbf3248dabe5945966b81747c9e078fa0dac4359d855ea5b896ad81e3e17f8d2",
       "translations": {
-        "ru": {
-          "updatedAt": "2026-12-11T17:13:26.936Z",
-          "fileName": "ru/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "0c0c590b6941f9bd288f1acb366ebb27af23ad5b56e227114bb1537e0dd1e304"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-11T17:13:27.336Z",
-          "fileName": "pt-BR/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "fdd70b602f8316603553020e0d7b46fd57c16bf1ff429938c1da69818d08d814"
-        },
-        "zh": {
-          "updatedAt": "2026-12-11T17:13:27.339Z",
-          "fileName": "zh/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "9b31984d61fc4b6000a5b9db7d949e941fdba19f38898c1ba8dcc936bcf9a643"
-        },
-        "ko": {
-          "updatedAt": "2026-12-11T17:13:27.342Z",
-          "fileName": "ko/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "5a3c4967dc142e0949bd69ed1e57ef39c7010bbe3c3417c27d040b0496d2b8a3"
-        },
         "es": {
-          "updatedAt": "2026-12-11T17:13:27.343Z",
+          "updatedAt": "2026-12-14T16:46:17.792Z",
           "fileName": "es/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "b24481630f43fd07c8c65090bf4e2505032abac4280c6e9ef73f1caa99216671"
-        },
-        "ja": {
-          "updatedAt": "2026-12-11T17:13:27.356Z",
-          "fileName": "ja/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "843fa0f42f3d5339c0c6b9a763912bab18b99dc844ce79e772a2c569ad8e87ca"
-        },
-        "fr": {
-          "updatedAt": "2026-12-11T17:13:27.685Z",
-          "fileName": "fr/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "23982667323cb4c1619ffc6289200ce6efb7b6ab48e9c7d6075dccb71d56f467"
+          "postProcessHash": "213c8f826991359453dd5d7b6242df63df4898b55cbde2cb248e6ccc7ccf543a"
         },
         "ar": {
-          "updatedAt": "2026-12-11T17:13:27.995Z",
+          "updatedAt": "2026-12-14T16:46:17.793Z",
           "fileName": "ar/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "cbc1b9eed2422261e9b47c8a8b61c274bacaa09b0ec9b924c7a785192a943561"
+          "postProcessHash": "fc73e74f501862d0f2e5d29f8d7d439b831f360582e4bb4ac3543d835824037f"
+        },
+        "ja": {
+          "updatedAt": "2026-12-14T16:46:17.794Z",
+          "fileName": "ja/concepts/features/configuration/server-config/storing-data.mdx",
+          "postProcessHash": "9ee64599114635f64a9557647e81567462014cbafb4f72e669239fedb0b6b68e"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-14T16:46:17.794Z",
+          "fileName": "pt-BR/concepts/features/configuration/server-config/storing-data.mdx",
+          "postProcessHash": "81b8fdb856d82d0ed02e665f9c053df38abd28d62ee0f03edb15ce8abae8dbd1"
+        },
+        "ru": {
+          "updatedAt": "2026-12-14T16:46:17.795Z",
+          "fileName": "ru/concepts/features/configuration/server-config/storing-data.mdx",
+          "postProcessHash": "41ab4adb983b6b7b905038ac0d6c7b94fe6a7e9c149e1544d035ea9f4de97c29"
+        },
+        "fr": {
+          "updatedAt": "2026-12-14T16:46:17.795Z",
+          "fileName": "fr/concepts/features/configuration/server-config/storing-data.mdx",
+          "postProcessHash": "e4f13ac2194139e71e34cb42c950dd077fdaaa1d0794f9a33f97eb2cfe6b45ea"
+        },
+        "zh": {
+          "updatedAt": "2026-12-14T16:46:17.796Z",
+          "fileName": "zh/concepts/features/configuration/server-config/storing-data.mdx",
+          "postProcessHash": "2614c6a37e9071415a60979816a9d92e76ccaf427013ce6bda927eab2507c5f4"
+        },
+        "ko": {
+          "updatedAt": "2026-12-14T16:46:17.796Z",
+          "fileName": "ko/concepts/features/configuration/server-config/storing-data.mdx",
+          "postProcessHash": "de0cbb00b466acccd3fa9da3169f233d5893e14b2e49df5a82fef3e0917aa00c"
         }
       },
       "fileName": "concepts/features/configuration/server-config/storing-data.mdx"

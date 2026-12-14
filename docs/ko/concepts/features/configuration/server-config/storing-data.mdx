@@ -362,6 +362,8 @@ S3 기본값은 릴리스마다 변경되어 왔습니다. `23.4`에서는 `use_
 | `s3_max_single_read_retries`                    | 재시도 가능한 오류로 읽기에 실패했을 때 최초 시도를 포함한 최대 읽기 시도 횟수입니다.                                                                                                                                                                   | `4`                                                         |
 | `min_bytes_for_seek`                            | 디스크 구성 리더에서는 허용되지만 현재 S3 읽기 버퍼(read buffer)에서는 사용되지 않습니다. 해당 버퍼를 설정하려면 [`remote_read_min_bytes_for_seek`](/ko/reference/settings/session-settings/other#remote_read_min_bytes_for_seek)를 사용하십시오.                       | `1048576` (1 MiB)                                           |
 | `metadata_path`                                 | `metadata_type=local`일 때 사용하는 로컬 메타데이터 디렉터리입니다.                                                                                                                                                                     | `<path>/disks/<disk_name>/`이며, 여기서 `<path>`는 서버 데이터 디렉터리입니다 |
+| `persistent_removal_log`                        | `true`이면 백그라운드 삭제 대기 중인 블롭 큐를 메타데이터 디스크의 `.metadata/blobs_to_remove.log`에 영구 저장하여, 재시작 후에도 제거된 파일의 블롭이 삭제되도록 합니다. `metadata_type=local`과 함께 사용합니다.                                                                  | `true`                                                      |
+| `metadata_removal_log_compaction_threshold`     | 로그 압축이 수행되는 기준이 되는 `.metadata/blobs_to_remove.log` 내 제거된 엔트리 수입니다.                                                                                                                                                  | `1000`                                                      |
 | `skip_access_check`                             | `true`이면 시작 시 디스크 접근 검사를 건너뜁니다.                                                                                                                                                                                     | `false`                                                     |
 | `header`                                        | 지정된 HTTP 헤더를 요청에 추가합니다. 여러 번 지정할 수 있습니다.                                                                                                                                                                            | *                                                           |
 | `request_payer`                                 | 요청자 지불 버킷에 액세스하려면 `requester`로 설정하십시오. 요청에 `x-amz-request-payer: requester` 헤더를 추가합니다.                                                                                                                              | -                                                           |
@@ -633,18 +635,20 @@ writer만 스냅샷을 지원하지 않는 버전으로 다운그레이드하는
 
 #### 기타 매개변수 {#azure-blob-storage-other-parameters}
 
-| 매개변수                             | 설명                                                       | 기본값                                                |
-| -------------------------------- | -------------------------------------------------------- | -------------------------------------------------- |
-| `metadata_path`                  | 로컬 메타데이터 디렉터리이며, `metadata_type=local`인 경우에만 사용됩니다.      | `<path>/disks/<disk_name>/`(`<path>`는 서버 데이터 디렉터리) |
-| `skip_access_check`              | 시작 시 수행되는 디스크 액세스 검사를 건너뜁니다. 인증이나 컨테이너 초기화는 비활성화하지 않습니다. | `false`                                            |
-| `metadata_keep_free_space_bytes` | 로컬 메타데이터 디스크에 여유 공간으로 남겨 둘 바이트 수입니다.                     | `0`                                                |
+| 매개변수                                        | 설명                                                                                                                   | 기본값                                                |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `metadata_path`                             | 로컬 메타데이터 디렉터리이며, `metadata_type=local`인 경우에만 사용됩니다.                                                                  | `<path>/disks/<disk_name>/`(`<path>`는 서버 데이터 디렉터리) |
+| `persistent_removal_log`                    | `true`이면 백그라운드 삭제 대기 중인 블롭 큐를 메타데이터 디스크의 `.metadata/blobs_to_remove.log`에 영구 저장하여, 재시작 후에도 삭제된 파일의 블롭이 계속 삭제되도록 합니다. | `true`                                             |
+| `metadata_removal_log_compaction_threshold` | `.metadata/blobs_to_remove.log`에서 삭제된 엔트리 수가 이 값에 도달하면 로그를 컴팩션합니다.                                                   | `1000`                                             |
+| `skip_access_check`                         | 시작 시 수행되는 디스크 액세스 검사를 건너뜁니다. 인증이나 컨테이너 초기화는 비활성화하지 않습니다.                                                             | `false`                                            |
+| `metadata_keep_free_space_bytes`            | 로컬 메타데이터 디스크에 여유 공간으로 남겨 둘 바이트 수입니다.                                                                                 | `0`                                                |
 
 작동하는 구성 예시는 integration tests 디렉터리에서 확인할 수 있습니다(예: [test&#95;merge&#95;tree&#95;azure&#95;blob&#95;storage](https://github.com/ClickHouse/ClickHouse/blob/master/tests/integration/test_merge_tree_azure_blob_storage/configs/config.d/storage_conf.xml) 또는 [test&#95;azure&#95;blob&#95;storage&#95;zero&#95;copy&#95;replication](https://github.com/ClickHouse/ClickHouse/blob/master/tests/integration/test_azure_blob_storage_zero_copy_replication/configs/config.d/storage_conf.xml)).
 
 <Info>
-  **Zero-copy 복제는 프로덕션용으로는 아직 준비되지 않았습니다**
+  **Zero-copy 복제는 운영 환경용으로는 아직 준비되지 않았습니다**
 
-  ClickHouse 버전 22.8 이상에서는 zero-copy 복제가 기본적으로 비활성화되어 있습니다. 이 기능은 프로덕션 환경에서 사용하도록 권장되지 않습니다.
+  ClickHouse 버전 22.8 이상에서는 zero-copy 복제가 기본적으로 비활성화되어 있습니다. 이 기능은 운영 환경에서 사용하도록 권장되지 않습니다.
 </Info>
 
 ### 네이티브 Google Cloud Storage 사용 (실험적) {#native-gcs-storage}

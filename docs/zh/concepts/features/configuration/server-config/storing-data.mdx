@@ -356,6 +356,8 @@ S3 默认值在不同发行版中有所变化：`use_environment_credentials` �
 | `s3_max_single_read_retries`                    | 读取因可重试错误而失败时，允许尝试读取的最大次数 (包括首次尝试) 。                                                                                                                                            | `4`                                                 |
 | `min_bytes_for_seek`                            | 磁盘配置读取器可识别此参数，但当前的 S3 读取缓冲区并不使用它。要配置该缓冲区，请使用 [`remote_read_min_bytes_for_seek`](/zh/reference/settings/session-settings/other#remote_read_min_bytes_for_seek)。                    | `1048576` (1 MiB)                                   |
 | `metadata_path`                                 | 本地元数据目录，在 `metadata_type=local` 时使用。                                                                                                                                           | `<path>/disks/<disk_name>/`，其中 `<path>` 为服务器的数据目录   |
+| `persistent_removal_log`                        | 若为 `true`，则将待后台移除的二进制大对象队列持久化到元数据磁盘上的 `.metadata/blobs_to_remove.log` 中，确保重启后已移除文件的二进制大对象仍会被删除。需配合 `metadata_type=local` 使用。                                                   | `true`                                              |
+| `metadata_removal_log_compaction_threshold`     | `.metadata/blobs_to_remove.log` 中已删除条目数达到该阈值后，将对该日志执行压缩。                                                                                                                       | `1000`                                              |
 | `skip_access_check`                             | 如果为 `true`，则在启动时跳过磁盘访问检查。                                                                                                                                                      | `false`                                             |
 | `header`                                        | 向请求添加指定的 HTTP 请求头。可多次指定。                                                                                                                                                       | *                                                   |
 | `request_payer`                                 | 设置为 `requester` 可访问请求者付费的桶：在请求中添加 `x-amz-request-payer: requester`。                                                                                                            | -                                                   |
@@ -623,11 +625,13 @@ Gen2 端点 (如 OneLake) 上，快照既不会被写入也不会被读取，
 
 #### 其他参数 {#azure-blob-storage-other-parameters}
 
-| 参数                               | 描述                                      | 默认值                                              |
-| -------------------------------- | --------------------------------------- | ------------------------------------------------ |
-| `metadata_path`                  | 本地元数据目录，仅在使用 `metadata_type=local` 时生效。 | `<path>/disks/<disk_name>/`，其中 `<path>` 为服务端数据目录 |
-| `skip_access_check`              | 跳过磁盘启动时的访问检查。不会禁用身份验证或容器初始化。            | `false`                                          |
-| `metadata_keep_free_space_bytes` | 本地元数据磁盘上需预留的可用空间，以字节为单位。                | `0`                                              |
+| 参数                                          | 描述                                                                                                   | 默认值                                              |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `metadata_path`                             | 本地元数据目录，仅在使用 `metadata_type=local` 时生效。                                                              | `<path>/disks/<disk_name>/`，其中 `<path>` 为服务端数据目录 |
+| `persistent_removal_log`                    | 若为 `true`，则将等待后台移除的二进制大对象队列持久化到元数据磁盘上的 `.metadata/blobs_to_remove.log` 中，以确保已删除文件对应的二进制大对象在重启后仍会被删除。 | `true`                                           |
+| `metadata_removal_log_compaction_threshold` | 当 `.metadata/blobs_to_remove.log` 中已移除的条目数达到该阈值时，对日志进行合并整理。                                          | `1000`                                           |
+| `skip_access_check`                         | 跳过磁盘启动时的访问检查。不会禁用身份验证或容器初始化。                                                                         | `false`                                          |
+| `metadata_keep_free_space_bytes`            | 本地元数据磁盘上需预留的可用空间，以字节为单位。                                                                             | `0`                                              |
 
 可在集成测试目录中找到可用的配置示例 (例如，[test&#95;merge&#95;tree&#95;azure&#95;blob&#95;storage](https://github.com/ClickHouse/ClickHouse/blob/master/tests/integration/test_merge_tree_azure_blob_storage/configs/config.d/storage_conf.xml) 或 [test&#95;azure&#95;blob&#95;storage&#95;zero&#95;copy&#95;replication](https://github.com/ClickHouse/ClickHouse/blob/master/tests/integration/test_azure_blob_storage_zero_copy_replication/configs/config.d/storage_conf.xml)) 。
 
