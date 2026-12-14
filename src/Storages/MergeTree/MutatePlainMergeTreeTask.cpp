@@ -31,9 +31,41 @@ namespace FailPoints
 }
 
 
+MutatePlainMergeTreeTask::MutatePlainMergeTreeTask(
+    StorageMergeTree & storage_,
+    StorageMetadataPtr metadata_snapshot_,
+    MergeMutateSelectedEntryPtr merge_mutate_entry_,
+    TableLockHolder table_lock_holder_,
+    IExecutableTask::TaskResultCallback & task_result_callback_)
+    : storage(storage_)
+    , metadata_snapshot(std::move(metadata_snapshot_))
+    , merge_mutate_entry(std::move(merge_mutate_entry_))
+    , table_lock_holder(std::move(table_lock_holder_))
+    , future_part(merge_mutate_entry->future_part)
+    , task_result_callback(task_result_callback_)
+{
+    for (auto & part : future_part->parts)
+        priority.value += part->getBytesOnDisk();
+
+    task_context = createTaskContext();
+    thread_group = ThreadGroup::createForMergeMutate(task_context);
+
+    merge_list_entry = storage.getContext()->getMergeList().insert(
+        storage.getStorageID(),
+        future_part,
+        task_context,
+        thread_group);
+    (*merge_list_entry)->setAssigned();
+}
+
 StorageID MutatePlainMergeTreeTask::getStorageID() const
 {
     return storage.getStorageID();
+}
+
+void MutatePlainMergeTreeTask::setWaitingForPoolSlot(bool waiting) noexcept
+{
+    (*merge_list_entry)->setWaitingForPoolSlot(waiting);
 }
 
 void MutatePlainMergeTreeTask::onCompleted()
@@ -44,13 +76,8 @@ void MutatePlainMergeTreeTask::onCompleted()
 
 void MutatePlainMergeTreeTask::prepare()
 {
-    future_part = merge_mutate_entry->future_part;
-
-    merge_list_entry = storage.getContext()->getMergeList().insert(
-        storage.getStorageID(),
-        future_part,
-        task_context,
-        thread_group);
+    /// The mutation has been listed in `system.merges` since it was assigned; its execution starts now.
+    (*merge_list_entry)->onExecutionStart();
 
     stopwatch = std::make_unique<Stopwatch>();
 
@@ -99,12 +126,6 @@ void MutatePlainMergeTreeTask::finish()
 bool MutatePlainMergeTreeTask::executeStep()
 {
     auto component_guard = Coordination::setCurrentComponent("MutatePlainMergeTreeTask::executeStep");
-
-    if (!thread_group)
-    {
-        task_context = createTaskContext();
-        thread_group = ThreadGroup::createForMergeMutate(task_context);
-    }
 
     /// Make out memory tracker a parent of current thread memory tracker
     ThreadGroupSwitcher switcher(thread_group, ThreadName::MERGE_MUTATE, /*allow_existing_group*/ true);
@@ -236,7 +257,8 @@ ContextMutablePtr MutatePlainMergeTreeTask::createTaskContext() const
 {
     auto context = Context::createCopy(storage.getContext()->getBackgroundContext());
     context->makeQueryContextForMutate(*storage.getSettings());
-    auto queryId = getQueryId();
+    /// Called from the constructor, hence the qualified name.
+    auto queryId = MutatePlainMergeTreeTask::getQueryId();
     context->setCurrentQueryId(queryId);
     return context;
 }
