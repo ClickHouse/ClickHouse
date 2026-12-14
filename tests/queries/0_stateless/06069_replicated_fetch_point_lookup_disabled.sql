@@ -30,6 +30,9 @@ SYSTEM STOP FETCHES point_fetch_disabled_replica;
 
 -- One part per partition, all of them queued as `GET_PART` on the replica.
 INSERT INTO point_fetch_disabled_source SELECT number, number FROM numbers(4);
+-- Both replicas share `system.zookeeper_log`. Wait for the source to check its own
+-- `GET_PART` entries so its `Exists` requests stay outside the fetch window.
+SYSTEM SYNC REPLICA point_fetch_disabled_source LIGHTWEIGHT;
 SYSTEM SYNC REPLICA point_fetch_disabled_replica PULL;
 
 INSERT INTO point_fetch_disabled_marker SELECT now64(6);

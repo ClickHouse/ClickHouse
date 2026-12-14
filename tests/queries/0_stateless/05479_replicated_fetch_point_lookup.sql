@@ -27,6 +27,9 @@ SYSTEM STOP FETCHES point_fetch_replica;
 
 -- Leave the insert entries queued until the source has many parts.
 INSERT INTO point_fetch_source SELECT number, number FROM numbers(32);
+-- Both replicas share `system.zookeeper_log`. Wait for the source to check its own
+-- `GET_PART` entries so its `Exists` requests cannot satisfy the fetch assertion.
+SYSTEM SYNC REPLICA point_fetch_source LIGHTWEIGHT;
 SYSTEM SYNC REPLICA point_fetch_replica PULL;
 
 -- Check that `List` requests are observable for this path. The marker below
@@ -62,6 +65,7 @@ SYSTEM STOP FETCHES point_fetch_replica;
 -- Keep one `GET_PART` in this range. Concurrent covering fetches can be postponed
 -- by `future_parts` and trigger independent listing by the part checker.
 INSERT INTO point_fetch_source VALUES (0, 100), (0, 101), (0, 102);
+SYSTEM SYNC REPLICA point_fetch_source LIGHTWEIGHT;
 SYSTEM START MERGES point_fetch_source;
 OPTIMIZE TABLE point_fetch_source PARTITION 0 FINAL;
 SYSTEM STOP MERGES point_fetch_source;
