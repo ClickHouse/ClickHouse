@@ -17,7 +17,9 @@ DROP TABLE IF EXISTS t_cascades_bucket_order;
 CREATE TABLE t_cascades_bucket_order (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY tuple()
     SETTINGS index_granularity = 256, auto_statistics_types = 'uniq';
 -- The statistics of the inserted part give the planner the group count (see `use_statistics` below).
-INSERT INTO t_cascades_bucket_order SELECT number % 2000, number FROM numbers(200000)
+-- The shards plan with the default cost model. The split of the aggregation starts to win between 500000
+-- and 600000 rows, so 2000000 rows give it a large margin.
+INSERT INTO t_cascades_bucket_order SELECT number % 2000, number FROM numbers(2000000)
     SETTINGS materialize_statistics_on_insert = 1;
 
 SET make_distributed_plan = 1;
@@ -25,7 +27,7 @@ SET enable_cascades_optimizer = 1;
 SET distributed_plan_execute_locally = 1;
 -- Two planning nodes, so the shard has a multi-node partial aggregation to choose from.
 SET distributed_plan_workers_num = 2;
--- The column statistics give the real group count, 2000 for 200000 rows, so splitting the shard's
+-- The column statistics give the real group count, 2000 for 2000000 rows, so splitting the shard's
 -- aggregation over the nodes is clearly cheaper than keeping it on one node. Without statistics the
 -- optimizer estimates a tenth of the rows as groups and keeps the aggregation on one node.
 SET use_statistics = 1;
@@ -97,7 +99,7 @@ SELECT k, sum(v) FROM remote('127.0.0.{2,3}', currentDatabase(), t_cascades_buck
 
 -- The result must match the plain plan, not merely avoid the rejection: every group once, and the
 -- sums complete. Both shards read the same table, hence twice the sum of the inserted values.
-SELECT count(), sum(s) = 2 * (SELECT sum(number) FROM numbers(200000))
+SELECT count(), sum(s) = 2 * (SELECT sum(number) FROM numbers(2000000))
     FROM (SELECT k, sum(v) AS s FROM remote('127.0.0.{2,3}', currentDatabase(), t_cascades_bucket_order) GROUP BY k);
 SELECT k, sum(v) FROM remote('127.0.0.{2,3}', currentDatabase(), t_cascades_bucket_order) GROUP BY k HAVING k = 7;
 SELECT k, sum(v) FROM remote('127.0.0.{2,3}', currentDatabase(), t_cascades_bucket_order) GROUP BY k HAVING k = 7

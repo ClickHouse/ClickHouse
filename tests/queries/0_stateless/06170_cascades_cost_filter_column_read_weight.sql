@@ -2,6 +2,8 @@
 -- The query reads the wide column `s` only for its filter, so `s` is not in the output of the read.
 -- With weight 0 the read looks small, and the fixed cost of the exchange keeps the plan in one task.
 -- With weight 1 the bytes of `s` count, and the distributed plan wins. The costs differ by a factor of 5 or more.
+-- Each config sets `row_cost` 1 and `task_start_overhead` 0: the fixed cost of the exchange is then 30000 * 32 units,
+-- about 1 MB of read.
 
 SET explain_query_plan_default = 'legacy';
 SET make_distributed_plan = 1;
@@ -27,11 +29,11 @@ CREATE TABLE t_cost_filter_column (k UInt64, s String) ENGINE = MergeTree ORDER 
 INSERT INTO t_cost_filter_column SELECT number, repeat('a', 1000) FROM numbers(20000);
 
 SELECT 'weight 0: the bytes of the filter column do not count';
-SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "filter_column_read_weight": 0}';
+SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "row_cost": 1, "task_start_overhead": 0, "filter_column_read_weight": 0}';
 EXPLAIN SELECT count() FROM t_cost_filter_column WHERE s LIKE '%b%';
 
 SELECT 'weight 1: the bytes of the filter column count';
-SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "filter_column_read_weight": 1}';
+SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "row_cost": 1, "task_start_overhead": 0, "filter_column_read_weight": 1}';
 EXPLAIN SELECT count() FROM t_cost_filter_column WHERE s LIKE '%b%';
 
 -- The same choice for a table with column statistics. The read then gets its statistics when the plan goes into
@@ -46,11 +48,11 @@ CREATE TABLE t_cost_filter_column_stats (k UInt64, s String) ENGINE = MergeTree 
 INSERT INTO t_cost_filter_column_stats SELECT number, repeat('a', 1000) FROM numbers(20000);
 
 SELECT 'column statistics, weight 0';
-SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "filter_column_read_weight": 0}';
+SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "row_cost": 1, "task_start_overhead": 0, "filter_column_read_weight": 0}';
 EXPLAIN SELECT count() FROM t_cost_filter_column_stats WHERE s LIKE '%b%';
 
 SELECT 'column statistics, weight 1';
-SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "filter_column_read_weight": 1}';
+SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "row_cost": 1, "task_start_overhead": 0, "filter_column_read_weight": 1}';
 EXPLAIN SELECT count() FROM t_cost_filter_column_stats WHERE s LIKE '%b%';
 
 -- The same choice for a compact part. It has no size for each column, so the width of the filter column comes
@@ -62,11 +64,11 @@ CREATE TABLE t_cost_filter_column_compact (k UInt64, s String) ENGINE = MergeTre
 INSERT INTO t_cost_filter_column_compact SELECT number, repeat('a', 1000) FROM numbers(20000);
 
 SELECT 'compact part, weight 0';
-SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "filter_column_read_weight": 0}';
+SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "row_cost": 1, "task_start_overhead": 0, "filter_column_read_weight": 0}';
 EXPLAIN SELECT count() FROM t_cost_filter_column_compact WHERE s LIKE '%b%';
 
 SELECT 'compact part, weight 1';
-SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "filter_column_read_weight": 1}';
+SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "row_cost": 1, "task_start_overhead": 0, "filter_column_read_weight": 1}';
 EXPLAIN SELECT count() FROM t_cost_filter_column_compact WHERE s LIKE '%b%';
 
 SELECT 'a negative value is not accepted';
