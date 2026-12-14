@@ -1160,6 +1160,32 @@ std::optional<String> InterpreterCreateQuery::getNamedCollectionOfDictionarySour
     return {};
 }
 
+Strings InterpreterCreateQuery::getNamedCollectionsOfReplicatedDatabase(const ASTCreateQuery & create)
+{
+    if (create.table || !create.storage || !create.storage->settings)
+        return {};
+
+    /// Without an engine in the query, the server can choose `Replicated`.
+    /// `RESTORE` can change `Shared` to `Replicated` and keep the settings.
+    if (create.storage->engine && create.storage->engine->name != "Replicated" && create.storage->engine->name != "Shared")
+        return {};
+
+    Strings names;
+    for (const auto & change : create.storage->settings->changes)
+    {
+        if (change.name != "collection_name")
+            continue;
+
+        if (change.value.getType() != Field::Types::String)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The database setting `collection_name` must be a string");
+
+        const auto & name = change.value.safeGet<String>();
+        if (!name.empty())
+            names.push_back(name);
+    }
+    return names;
+}
+
 AccessRightsElements InterpreterCreateQuery::getFileAccessOfDictionary(const ASTCreateQuery & create, bool source_replaced_to_null)
 {
     AccessRightsElements access;
@@ -4769,6 +4795,10 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     if (!create.table)
     {
         required_access.emplace_back(AccessType::CREATE_DATABASE, create.getDatabase());
+
+        /// The database sends queries to its cluster with the credentials from the collection.
+        for (const auto & collection_name : getNamedCollectionsOfReplicatedDatabase(create))
+            required_access.emplace_back(AccessType::NAMED_COLLECTION, collection_name);
     }
     else if (create.is_dictionary)
     {

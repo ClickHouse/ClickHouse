@@ -532,15 +532,20 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         DatabaseBackup::parseAndAuthorizeLocator(create.storage->engine->arguments->children, context);
                 }
 
-                /// The database is created by an internal query that checks nothing, so its engine is authorized here,
+                /// The database is created by an internal query that checks nothing, so its engine and its named collection are authorized here,
                 /// as for `CREATE`. Only a value in the query reaches the hosts of `ON CLUSTER`: a host may drop a session value.
                 if (database_info.create_database_query)
                 {
                     const auto & create = database_info.create_database_query->as<const ASTCreateQuery &>();
                     const bool skipped = !getSkippedDatabaseEngine(database_info.create_database_query, context).empty()
                         && replaced_to_null(Setting::restore_replace_external_engines_to_null, REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING);
-                    if (!skipped && create.storage && create.storage->engine)
-                        required_access.emplace_back(AccessType::TABLE_ENGINE, create.storage->engine->name);
+                    if (!skipped)
+                    {
+                        if (create.storage && create.storage->engine)
+                            required_access.emplace_back(AccessType::TABLE_ENGINE, create.storage->engine->name);
+                        for (const auto & collection_name : InterpreterCreateQuery::getNamedCollectionsOfReplicatedDatabase(create))
+                            required_access.emplace_back(AccessType::NAMED_COLLECTION, collection_name);
+                    }
                 }
                 /// The hosts of `RESTORE ... ON CLUSTER` build the disks without the user, as for `CREATE ... ON CLUSTER`.
                 if (mode == Mode::CHECK_ACCESS_ONLY && DiskFromAST::usesCustomDisk(database_info.create_database_query, context))

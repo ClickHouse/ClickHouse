@@ -1,0 +1,8 @@
+create without grant: ACCESS_DENIED
+database exists	0
+restore without grant: ACCESS_DENIED
+database exists	0
+create with grant: ok
+database exists	1
+restore with grant: ok
+database exists	1
