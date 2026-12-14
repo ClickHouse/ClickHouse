@@ -3912,9 +3912,11 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
 
     /// `JoinStepLogicalLookup` is not serializable, so it cannot be used when the query plan
     /// is going to be serialized: either for execution with parallel replicas on the initiator,
-    /// or when `serialize_query_plan` is enabled (e.g. for distributed queries).
+    /// when `serialize_query_plan` is enabled (e.g. for distributed queries), or when the plan
+    /// may be split and shipped to other nodes (`make_distributed_plan`, plan-based parallel replicas).
     bool allow_lookup_join = !query_context->canUseParallelReplicasOnInitiator()
-        && !settings[Setting::serialize_query_plan];
+        && !settings[Setting::serialize_query_plan]
+        && !planner_context->mayBeSerializedForRemoteExecution();
 
     /// A prepared storage replaces the right-side plan, and with it the `FilterStep` applying the
     /// table's row policy, so such a table is joined as a stream. A `Join` table is a prebuilt
