@@ -40,3 +40,7 @@ ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&run_query_in_background=1&${invalid}" 
 ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH ASYNC INSERT QUEUE t_03277"
 ${CLICKHOUSE_CLIENT} -q "SELECT groupArray(x) FROM (SELECT x FROM t_03277 ORDER BY x)"
 ${CLICKHOUSE_CLIENT} -q "EXISTS TABLE t_03277_ddl; EXISTS TABLE t_03277_background"
+
+echo "An error response carries no custom headers:"
+${CLICKHOUSE_CURL} -sS -D - -o /dev/null "${CLICKHOUSE_URL}&http_response_headers=%7B%27X-Y%27%3A%27z%27%7D" -d "SELECT * FROM t_03277_no_such_table" | grep -i '^X-Y:' | wc -l
+${CLICKHOUSE_CURL} -sS -D - -o /dev/null "${CLICKHOUSE_URL}" -d "SELECT 1 SETTINGS http_response_headers = \$\${'X-Dup':'b','X-Dup':'c'}\$\$" | grep -i '^X-Dup:' | wc -l

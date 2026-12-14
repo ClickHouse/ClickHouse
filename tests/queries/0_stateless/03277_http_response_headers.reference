@@ -29,3 +29,6 @@ BAD_ARGUMENTS
 [3]
 0
 0
+An error response carries no custom headers:
+0
+0
