@@ -124,7 +124,7 @@ public:
 
         /// Always Nullable. The score is NULL when the query or document is NULL/empty, or the row was
         /// skipped (quota/error).
-        return makeNullable(std::make_shared<DataTypeFloat32>());
+        return makeNullable(make_intrusive<DataTypeFloat32>());
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
