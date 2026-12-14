@@ -965,8 +965,6 @@ void InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind kind, ContextPtr 
         /// a context without a user, which is allowed everything. This matters when the table forwards the operation
         /// to another table: `TRUNCATE` of an `Alias` table truncates its target and requires the grant on the target.
         auto drop_context = Context::createCopy(current_context);
-        /// The caller has already reported that the query started.
-        drop_context->setQueryExecutionStartedCallback({});
         /// The owned table is dropped outside of the caller's transaction, as it was when the query ran in a context
         /// without a user: e.g. an inner `ReplicatedMergeTree` table, which does not support transactions, of a
         /// materialized view dropped with `implicit_transaction`.
