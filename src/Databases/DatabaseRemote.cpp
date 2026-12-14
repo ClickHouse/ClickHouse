@@ -591,6 +591,7 @@ StoragePtr DatabaseRemote::fetchTable(const String & table_name, ContextPtr loca
         /* relative_data_path_ = */ String{},
         local_context->getDistributedSettings(),
         LoadingStrictnessLevel::ATTACH,
+        /* is_fresh_definition = */ false,
         table_cluster,
         /* remote_table_function_ptr_ = */ nullptr,
         /* is_remote_function_ = */ true,

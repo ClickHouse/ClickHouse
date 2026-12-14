@@ -305,9 +305,7 @@ ContextPtr getContextToAnalyzeShardingKeyOfUser(const ContextPtr & global_contex
     auto context = Context::createCopy(global_context);
     context->setUser(
         *user_id,
-        query_context->getExternalRoles(),
-        query_context->getAuthenticationGrants(),
-        query_context->getAuthenticationValidUntil());
+        query_context->getExternalRoles());
     /// The current roles include the external roles, which are not granted locally, so they are set without the grant check.
     context->setCurrentRoles(query_context->getCurrentRoles(), /* check_grants = */ false);
     /// The limits of the query apply to the subqueries of the key.
@@ -473,6 +471,7 @@ StorageDistributed::StorageDistributed(
     const String & relative_data_path_,
     const DistributedSettings & distributed_settings_,
     LoadingStrictnessLevel mode,
+    bool is_fresh_definition,
     ClusterPtr owned_cluster_,
     ASTPtr remote_table_function_ptr_,
     bool is_remote_function_,
@@ -2389,7 +2388,8 @@ void registerStorageDistributed(StorageFactory & factory)
             storage_policy,
             args.relative_data_path,
             distributed_settings,
-            args.mode);
+            args.mode,
+            isFreshTableDefinition(args.mode, args.query.attach_short_syntax));
     },
     {
         .supports_settings = true,
@@ -2825,6 +2825,7 @@ void registerStorageRemote(StorageFactory & factory)
             args.relative_data_path,
             distributed_settings,
             args.mode,
+            isFreshTableDefinition(args.mode, args.query.attach_short_syntax),
             std::move(parsed.cluster),
             std::move(parsed.remote_table_function_ptr),
             /* is_remote_function_ = */ true);
