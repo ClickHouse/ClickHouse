@@ -27,12 +27,14 @@ namespace ProfileEvents
 namespace DB
 {
 
-/// A provider response to one request: `text` for chat functions, `embedding` for embedding functions.
+/// A provider response to one request: `text` for chat functions, `embedding` for embedding functions, `score` for
+/// one document of a reranking request.
 /// It belongs to the server, so it is released without charging the query that drops it.
 struct AICallResult
 {
     String text;
     VectorWithMemoryTracking<Float32> embedding;
+    Float32 score = 0;
     std::chrono::steady_clock::time_point created = std::chrono::steady_clock::now();
 
     ~AICallResult()

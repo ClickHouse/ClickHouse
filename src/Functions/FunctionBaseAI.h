@@ -219,7 +219,8 @@ public:
 
     /// Score each batch with one reranking request, with up to `max_concurrent_requests` requests in
     /// flight at once. Accumulates into `result`, so the waves completed before a throw stay visible to
-    /// the caller.
+    /// the caller. With `result_cache`, a document whose score is cached for the query is not sent, and a
+    /// batch whose documents are all cached sends no request.
     static void rerankBatches(
         const std::shared_ptr<IAIProvider> & provider,
         const String & model,
@@ -230,7 +231,10 @@ public:
         size_t max_concurrent_requests,
         const AIRequestPolicy & policy,
         const AIQuotaTrackerPtr & quota,
-        RerankResult & result);
+        RerankResult & result,
+        const AICallResultCachePtr & result_cache,
+        const AINamedCollectionConfig & collection,
+        const std::optional<UUID> & user_id);
 
 protected:
     ContextPtr context;

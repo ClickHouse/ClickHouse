@@ -3736,6 +3736,46 @@ def test_result_cache_key_covers_the_request(started_cluster):
         assert int(events["cache_hits"]) == 0
 
 
+def relevance_with_model(model, where=""):
+    return (
+        f"SELECT id, aiRelevance('capital of France', text, map('credentials', 'ai_rerank', 'model', '{model}')) "
+        f"FROM relevance_docs {where} ORDER BY id"
+    )
+
+
+def test_result_cache_relevance(started_cluster):
+    """A repeated query sends no reranking request, and a request sends only the documents that are not cached."""
+    fill_relevance_docs()
+    model = unique_model()
+
+    qid_first = unique_query_id("result_cache_relevance_first")
+    first = instance.query(relevance_with_model(model, "WHERE id <= 3"), settings=CACHE_ON, query_id=qid_first)
+    events = get_profile_events(qid_first)
+    assert int(events["api_calls"]) == 1
+    assert int(events["cache_misses"]) == 3
+
+    qid_repeat = unique_query_id("result_cache_relevance_repeat")
+    repeat = instance.query(relevance_with_model(model, "WHERE id <= 3"), settings=CACHE_ON, query_id=qid_repeat)
+    assert repeat == first
+    events = get_profile_events(qid_repeat)
+    assert int(events["api_calls"]) == 0
+    assert int(events["cache_hits"]) == 3
+    assert int(events["rows_processed"]) == 3
+
+    qid_all = unique_query_id("result_cache_relevance_all")
+    result = instance.query(relevance_with_model(model), settings=CACHE_ON, query_id=qid_all)
+    events = get_profile_events(qid_all)
+    assert int(events["api_calls"]) == 1
+    assert int(events["cache_hits"]) == 3
+    assert int(events["cache_misses"]) == 2
+    assert json.loads(last_request()["body"])["documents"] == RELEVANCE_DOCUMENTS[3:]
+    for line in result.strip().splitlines():
+        id_, score = line.split("\t")
+        assert parse_nullable_float(score) == pytest.approx(
+            expected_rerank_score("capital of France", RELEVANCE_DOCUMENTS[int(id_) - 1]), abs=1e-4
+        )
+
+
 def test_result_cache_does_not_use_api_call_quota(started_cluster):
     """A cached response does not spend an API call, so a cap of one call accepts the query.
     The same rows without the cache hit the cap."""
