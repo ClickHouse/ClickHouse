@@ -1,5 +1,6 @@
 #include <Server/Kafka/KafkaTopics.h>
 #include <Server/Kafka/KafkaError.h>
+#include <Server/Kafka/KafkaGroupCoordinator.h>
 
 #include <Access/Common/AccessType.h>
 #include <Access/ContextAccess.h>
@@ -439,7 +440,7 @@ StorageID topicTableId(const String & name, const BrokerSettings & settings, con
         String database = name.substr(0, dot);
         if (context->getAccess()->isGranted(AccessType::SHOW_DATABASES, database)
             && DatabaseCatalog::instance().isDatabaseExist(database))
-            return StorageID(std::move(database), name.substr(dot + 1));
+            return StorageID(database, name.substr(dot + 1));
     }
     return StorageID(settings.database, name);
 }
@@ -922,6 +923,11 @@ void produce(
 
         if (batch.isTransactional() || batch.isControl())
             throw Error(ErrorCode::INVALID_RECORD, ErrorCodes::NOT_IMPLEMENTED, "Transactions are not supported");
+
+        /// A delayed request of an idempotent producer from before its epoch bump must not insert the records again:
+        /// the producer retries them in the new epoch with other sequence numbers, so the deduplication tokens differ.
+        if (batch.producer_id >= 0)
+            ProducerEpochs::instance().check(batch.producer_id, batch.producer_epoch);
 
         if (batch.records.empty())
             continue;

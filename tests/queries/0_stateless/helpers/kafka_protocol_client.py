@@ -121,9 +121,10 @@ def gzip_compress(data):
     return compressor.compress(data) + compressor.flush()
 
 
-def record_batch(values, compress=False, keys=None, headers=None):
+def record_batch(values, compress=False, keys=None, headers=None, producer=(-1, -1, -1)):
     """A record batch of the message format v2 with the values of the records, optionally compressed with gzip.
-    The keys of the records are `None` by default, and the headers of a record are a list of (name, value)."""
+    The keys of the records are `None` by default, and the headers of a record are a list of (name, value).
+    The producer is (producer id, producer epoch, base sequence) of an idempotent producer."""
     records = b""
     for i, value in enumerate(values):
         key = keys[i] if keys else None
@@ -142,9 +143,9 @@ def record_batch(values, compress=False, keys=None, headers=None):
         len(values) - 1,  # last offset delta
         0,  # base timestamp
         0,  # max timestamp
-        -1,  # producer id
-        -1,  # producer epoch
-        -1,  # base sequence
+        producer[0],  # producer id
+        producer[1],  # producer epoch
+        producer[2],  # base sequence
         len(values),
     )
     body += records
@@ -277,6 +278,18 @@ class Client:
         assert response.int32() == 1
         response.int32()  # partition
         return response.int16()
+
+    def init_producer_id(self, producer_id=-1, producer_epoch=-1):
+        """Returns (error, producer id, producer epoch). Uses the version 3 (a flexible version) to bump the epoch of a producer."""
+        # The request header v2 has tagged fields after the client id; the transactional id is a null compact string.
+        message = self.header(22, 3) + b"\x00" + b"\x00" + struct.pack(">iqh", 60000, producer_id, producer_epoch) + b"\x00"
+        self.send_message(message)
+        response = self.recv_exactly(struct.unpack(">i", self.recv_exactly(4))[0])
+        assert struct.unpack_from(">i", response, 0)[0] == self.correlation_id
+        # The response header v1 has tagged fields after the correlation id.
+        response = Parser(response[5:])
+        response.int32()  # throttle time
+        return response.int16(), response.int64(), response.int16()
 
     def create_topic(self, topic, num_partitions=1, configs=None, validate_only=False, replication_factor=-1, assignments=None):
         """Returns (error, error message). The assignments are a list of (partition, list of broker ids)."""

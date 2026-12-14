@@ -1,4 +1,5 @@
 #include <Server/Kafka/KafkaGroupCoordinator.h>
+#include <Server/Kafka/KafkaError.h>
 
 #include <Columns/IColumn.h>
 #include <Common/quoteString.h>
@@ -14,6 +15,11 @@
 #include <atomic>
 #include <chrono>
 
+
+namespace DB::ErrorCodes
+{
+extern const int BAD_ARGUMENTS;
+}
 
 namespace DB::KafkaBroker
 {
@@ -59,6 +65,59 @@ Int64 GroupCoordinator::allocateProducerId()
     /// 63 random bits: the probability that two of a million producers get the same id is about 5e-8.
     /// The producer ids are not negative in the Kafka protocol.
     return static_cast<Int64>(thread_local_rng() >> 1);
+}
+
+ProducerEpochs & ProducerEpochs::instance()
+{
+    static ProducerEpochs producer_epochs;
+    return producer_epochs;
+}
+
+std::optional<Int16> ProducerEpochs::bump(Int64 producer_id, Int16 epoch)
+{
+    std::lock_guard lock(mutex);
+    auto it = epochs.find(producer_id);
+    if (it != epochs.end())
+    {
+        if (it->second == epoch + 1)
+            return it->second;
+        if (it->second > epoch + 1)
+            return std::nullopt;
+        it->second = static_cast<Int16>(epoch + 1);
+        return it->second;
+    }
+
+    /// Allocate before inserting, so that an exception does not leave the containers inconsistent.
+    order.push_back(producer_id);
+    try
+    {
+        epochs.emplace(producer_id, static_cast<Int16>(epoch + 1));
+    }
+    catch (...)
+    {
+        order.pop_back();
+        throw;
+    }
+
+    if (order.size() > max_producers)
+    {
+        epochs.erase(order.front());
+        order.pop_front();
+    }
+    return static_cast<Int16>(epoch + 1);
+}
+
+void ProducerEpochs::check(Int64 producer_id, Int16 epoch)
+{
+    std::lock_guard lock(mutex);
+    auto it = epochs.find(producer_id);
+    if (it == epochs.end())
+        return;
+    if (epoch < it->second)
+        throw Error(ErrorCode::INVALID_PRODUCER_EPOCH, ErrorCodes::BAD_ARGUMENTS,
+            "The epoch {} of the producer {} is fenced by its newer epoch {}", epoch, producer_id, it->second);
+    /// A batch of a newer epoch, e.g. bumped through another server, fences the older ones too.
+    it->second = epoch;
 }
 
 const char * GroupCoordinator::stateName(State state)

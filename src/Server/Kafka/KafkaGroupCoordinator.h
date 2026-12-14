@@ -2,12 +2,16 @@
 
 #include <Server/Kafka/KafkaProtocol.h>
 #include <Server/Kafka/KafkaTopics.h>
+#include <Common/DequeWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <base/defines.h>
 
 #include <chrono>
 #include <condition_variable>
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 
 
 namespace DB::KafkaBroker
@@ -201,6 +205,35 @@ private:
     std::mutex mutex;
     std::condition_variable cv;
     Groups groups;
+};
+
+/** The current epochs of idempotent producers, to fence the requests of an older epoch.
+  * A producer bumps its epoch with `InitProducerId` after an error and resets its sequence numbers, so a delayed request
+  * of the previous epoch and the retry of the same records in the new epoch have different deduplication tokens:
+  * the requests of the previous epoch are rejected with `INVALID_PRODUCER_EPOCH` instead.
+  * The epochs are kept in memory of this server, so a producer must send its requests to the same server, as for consumer groups.
+  * Only the producers that have bumped their epoch are tracked, and at most `max_producers` of them: the oldest are forgotten.
+  */
+class ProducerEpochs
+{
+public:
+    static ProducerEpochs & instance();
+
+    static constexpr size_t max_producers = 100000;
+
+    /// Bumps the epoch of a producer that has the epoch `epoch`. Returns the new epoch,
+    /// or `std::nullopt` if the producer is fenced: another `InitProducerId` has already bumped the epoch past `epoch + 1`.
+    /// A retry of the same `InitProducerId` gets the same new epoch.
+    std::optional<Int16> bump(Int64 producer_id, Int16 epoch);
+
+    /// Throws `INVALID_PRODUCER_EPOCH` if the epoch of a batch is older than the current epoch of the producer.
+    void check(Int64 producer_id, Int16 epoch);
+
+private:
+    std::mutex mutex;
+    UnorderedMapWithMemoryTracking<Int64, Int16> epochs TSA_GUARDED_BY(mutex);
+    /// The producers in the order of their first bump, to forget the oldest.
+    DequeWithMemoryTracking<Int64> order TSA_GUARDED_BY(mutex);
 };
 
 struct CommittedOffset
