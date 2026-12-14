@@ -1069,6 +1069,11 @@ public:
     /// Get callback for reading data for input()
     InputBlocksReader getInputBlocksReaderCallback() const;
     void resetInputCallbacks();
+
+    /// Clears the callbacks that a protocol handler sets for one request: they can refer to the stack of the handler.
+    /// Call it for a context copy that works after the request has ended, for example for `BACKUP ... ASYNC`.
+    void resetClientRequestCallbacks();
+
     /// Clear cached table function results (e.g. StorageInput) to avoid stale state across queries.
     void clearTableFunctionResults();
 
@@ -1266,7 +1271,8 @@ public:
     void setCurrentDatabase(const String & name);
     /// Set current_database without validating that database exists.
     /// Use during bootstrap/restore scenarios where database may not be loaded yet.
-    void setCurrentDatabaseUnchecked(const String & name);
+    /// With `allow_empty`, an empty name leaves the context without a current database.
+    void setCurrentDatabaseUnchecked(const String & name, bool allow_empty = false);
     /// Set current_database for global context. We don't validate that database
     /// exists because it should be set before databases loading.
     void setCurrentDatabaseNameInGlobalContext(const String & name);
@@ -1520,6 +1526,7 @@ public:
     {
         return is_background_operation;
     }
+    void setBackgroundOperation() { is_background_operation = true; }
     ContextMutablePtr getBackgroundContext() const;
 
     ContextMutablePtr getBufferContext() const;

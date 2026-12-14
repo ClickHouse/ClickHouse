@@ -97,6 +97,8 @@ public:
     virtual std::string getTypeName() const = 0;
     /// Engine name: S3, HDFS, Azure.
     virtual std::string getEngineName() const = 0;
+    /// Keys of a named collection that choose where its stored credentials are sent, see `checkNamedCollectionOverride`.
+    virtual std::vector<String> getNamedCollectionDestinationKeys() const = 0;
     /// Sometimes object storages have something similar to chroot or namespace, for example
     /// buckets in S3. If object storage doesn't have any namepaces return empty string.
     virtual std::string getNamespaceType() const { return "namespace"; }
