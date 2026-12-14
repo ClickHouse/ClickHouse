@@ -625,7 +625,6 @@ QueryStatus::QueryStatus(
     , num_queries_increment(CurrentMetrics::Query)
     , is_internal(is_internal_)
     , is_ddl_or_on_cluster_internal(context_->isDDLOrOnClusterInternal())
-    , quota_accounted_by_caller(context_->isQuotaAccountedByCaller())
 {
     if (!is_internal)
         num_non_internal_queries_increment.emplace(CurrentMetrics::QueryNonInternal);

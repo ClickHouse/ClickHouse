@@ -256,8 +256,6 @@ protected:
     std::atomic<UInt64> written_rows_accounted_by_caller{0};
     std::atomic<UInt64> written_bytes_accounted_by_caller{0};
 
-    /// Whether the quota of the context of this query is accounted by the caller (see `Context::setQuotaAccountedByCaller`).
-    const bool quota_accounted_by_caller;
     /// Rows and bytes read in this query while its quota is accounted by the caller, which takes them from here to charge them.
     std::atomic<UInt64> read_rows_accounted_by_caller{0};
     std::atomic<UInt64> read_bytes_accounted_by_caller{0};
@@ -342,7 +340,6 @@ public:
     [[nodiscard]] UInt64 getWrittenRowsAccountedByCaller() const { return written_rows_accounted_by_caller.load(std::memory_order_relaxed); }
     [[nodiscard]] UInt64 getWrittenBytesAccountedByCaller() const { return written_bytes_accounted_by_caller.load(std::memory_order_relaxed); }
 
-    [[nodiscard]] bool isQuotaAccountedByCaller() const { return quota_accounted_by_caller; }
     /// Must be called before the query starts executing. See `charge_read_of_caller`.
     void setChargeReadOfCaller(std::function<void(UInt64 rows, UInt64 bytes)> charge) { charge_read_of_caller = std::move(charge); }
     /// Adds what is read to the counters for the caller, and charges it with `charge_read_of_caller` if it is set.
