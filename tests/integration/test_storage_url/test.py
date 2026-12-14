@@ -1352,3 +1352,38 @@ def test_stored_s3_table_headers_with_forbidden_authorization(table_name, create
             ) == "1\n2\n"
     finally:
         node1.query(f"DROP TABLE IF EXISTS {table_name}")
+
+
+class forbidden_header:
+    """Forbids `header` in `http_forbid_headers` for the duration of the block."""
+
+    def __init__(self, header):
+        self.header = f"<header>{header}</header>"
+
+    def __enter__(self):
+        node1.replace_in_config(CONF_PATH, FORBIDDEN_HEADER, FORBIDDEN_HEADER + self.header)
+        node1.query("SYSTEM RELOAD CONFIG")
+
+    def __exit__(self, *args):
+        node1.replace_in_config(CONF_PATH, self.header, "")
+        node1.query("SYSTEM RELOAD CONFIG")
+
+
+def test_stored_s3_disk_headers_with_forbidden_header():
+    # A disk created in SQL keeps its `header` in its S3 client, which checks it against the current configuration per request.
+    endpoint = f"http://{cluster.minio_host}:{cluster.minio_port}/{cluster.minio_bucket}/s3_headers_disk_{uuid.uuid4().hex}/"
+    node1.query("DROP TABLE IF EXISTS s3_headers_disk SYNC")
+    node1.query(
+        "CREATE TABLE s3_headers_disk (x UInt64) ENGINE = MergeTree ORDER BY x "
+        f"SETTINGS disk = disk(type = s3, endpoint = '{endpoint}', access_key_id = '{cluster.minio_access_key}', "
+        f"secret_access_key = '{cluster.minio_secret_key}', header = 'X-Disk-Probe: 1')"
+    )
+    try:
+        node1.query("INSERT INTO s3_headers_disk VALUES (1)")
+        with forbidden_header("X-Disk-Probe"):
+            error = node1.query_and_get_error("INSERT INTO s3_headers_disk VALUES (2)")
+            assert 'HTTP header "x-disk-probe" is forbidden' in error, error
+        node1.query("INSERT INTO s3_headers_disk VALUES (3)")
+        assert node1.query("SELECT x FROM s3_headers_disk ORDER BY x") == "1\n3\n"
+    finally:
+        node1.query("DROP TABLE IF EXISTS s3_headers_disk SYNC")
