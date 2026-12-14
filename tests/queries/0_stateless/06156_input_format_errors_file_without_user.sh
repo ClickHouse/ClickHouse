@@ -54,7 +54,8 @@ ${CLICKHOUSE_CLIENT} -q "
 echo "--- The source of a dictionary does not, even for a user who may not write files"
 ${CLICKHOUSE_CLIENT} -m -q "
     CREATE USER $user;
-    GRANT CREATE DICTIONARY, dictGet ON ${CLICKHOUSE_DATABASE}.* TO $user;"
+    GRANT CREATE DICTIONARY, dictGet ON ${CLICKHOUSE_DATABASE}.* TO $user;
+    GRANT READ ON FILE TO $user;"
 
 for name in no_errors_file errors_file; do
     settings="input_format_allow_errors_num = 4"
