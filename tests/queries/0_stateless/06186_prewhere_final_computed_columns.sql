@@ -14,7 +14,7 @@ SELECT k * 10 > 5 AS c, v FROM t_summing FINAL WHERE c AND v > 0;
 SELECT (k * 10 > 5 AND toUInt8(1)) AS c, v FROM t_summing FINAL WHERE c;
 SELECT keep, v FROM (SELECT *, (k * 10 > 5 AND v > 0) AS keep FROM t_summing FINAL) WHERE keep;
 
--- the conditions still move, where does not compute them again, and the read gives only table columns
+-- the read gives only table columns, and where keeps only its own condition
 SELECT replaceRegexpOne(explain, '^[^A-Za-z]+', '')
 FROM (EXPLAIN actions = 1 SELECT k * 10 AS x, v FROM t_summing FINAL WHERE x > 5 AND v > 0)
 WHERE explain LIKE '%ilter column:%' OR explain LIKE ' %Output:%';

@@ -504,7 +504,7 @@ bool optimizePrewhere(
         remaining_expr = std::move(filter_step->getExpression());
         fully_moved_to_prewhere = pushed->is_filter_const_after_push_down || !remaining_expr.tryFindInOutputs(filter_column_name);
 
-        /// the steps above have a kept filter column as a full one, and the conditions left can be constants
+        /// a kept filter column stays a full column for the steps above
         if (!fully_moved_to_prewhere && !removes_filter
             && !isColumnConst(*filter_step->getOutputHeader()->getByName(filter_column_name).column)
             && isColumnConst(*remaining_expr.updateHeader(*filter_step->getInputHeaders().front()).getByName(filter_column_name).column))
