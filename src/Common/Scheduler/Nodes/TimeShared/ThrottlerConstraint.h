@@ -81,12 +81,12 @@ public:
         // Deactivate if necessary
         child_active = child_now_active;
         if (!active())
-            incrementCounter(busy_periods);
+            busy_periods++;
 
         if (request)
         {
             // We don't do `request->addConstraint(this)` because `finishRequest()` is no-op
-            ResourceCost cost = request->cost;
+            ResourceCost cost = request->ignore_throttling ? 0 : request->cost;
             updateBucket(cost);
             SCHED_DBG("{} -- dequeue(cost={}, tokens={:.2f}, max_speed={:.2f})",
                 getPath(), cost, tokens, max_speed);

@@ -100,13 +100,7 @@ struct ColumnReplicated::InsertionCache
 ColumnReplicated::ColumnReplicated(MutableColumnPtr && nested_column_)
     : nested_column(std::move(nested_column_)), id(global_id_counter.fetch_add(1))
 {
-    /// Use `std::as_const` for the read-only `size()` call: a non-const
-    /// `WrappedPtr::operator->` goes through `assumeMutableRef`, which
-    /// `chassert(use_count() == 1)`. This constructor is reached from
-    /// `ColumnReplicated::create(const ColumnPtr &)` where the caller still
-    /// keeps a reference to `nested_column_`, so `use_count()` is `> 1` and
-    /// the assertion would fire.
-    indexes.insertIndexesRange(0, std::as_const(nested_column)->size());
+    indexes.insertIndexesRange(0, nested_column->size());
 }
 
 ColumnReplicated::ColumnReplicated(MutableColumnPtr && nested_column_, MutableColumnPtr && indexes_)
@@ -266,7 +260,7 @@ constexpr uint8_t ELEMENTS_PER_ROW_THRESHOLD = 8;
 /// Materializes Replicated(Array) into a full ColumnArray: Each array row is appended as one contiguous element range
 /// via a single insertRangeFrom, instead of gathering the nested data element by element as the generic path
 template <typename T>
-ColumnPtr convertToFullColumnArrayImpl(const ColumnArray & src, PaddedSpan<const T> row_indexes)
+ColumnPtr convertToFullColumnArrayImpl(const ColumnArray & src, const PaddedPODArray<T> & row_indexes)
 {
     const auto & src_offsets = src.getOffsets();
     const IColumn & src_data = src.getData();
@@ -279,7 +273,7 @@ ColumnPtr convertToFullColumnArrayImpl(const ColumnArray & src, PaddedSpan<const
     for (size_t i = 0; i < num_rows; ++i)
     {
         ssize_t row = row_indexes[i];
-        /// src_offsets[row] == ColumnArray::sizeAt(row) and src_offsets[row - 1] == ColumnArray::OffsetAt(row)
+        /// src_offsets[row] == ColumnArray::sizeAt(row) and src_offsets[row -1] == ColumnArray::OffsetAt(row)
         total_elements += src_offsets[row] - src_offsets[row - 1];
         res_offsets[i] = total_elements;
     }
@@ -369,48 +363,33 @@ void ColumnReplicated::doInsertRangeFrom(const IColumn & src, size_t start, size
 
     if (const auto * src_replicated = typeid_cast<const ColumnReplicated *>(&src))
     {
-        const bool whole_column = start == 0 && length == src_replicated->size();
-
-        /// The insertion reallocates the array of indexes of this column, and it replaces the column of indexes
-        /// when their type has to be widened. So if the column is inserted into itself,
-        /// the rows are read from a copy of its indexes.
-        MutableColumnPtr src_indexes_copy;
-        const IColumn * src_indexes = src_replicated->getIndexesColumn().get();
-        size_t src_start = start;
-        if (src_replicated == this)
-        {
-            src_indexes_copy = src_indexes->cloneEmpty();
-            src_indexes_copy->insertRangeFrom(*src_indexes, start, length);
-            src_indexes = src_indexes_copy.get();
-            src_start = 0;
-        }
-
         /// Optimization for case when we insert the whole column (may happen in squashing).
-        if (whole_column)
+        if (start == 0 && length == src_replicated->size())
         {
-            indexes.insertIndexesRangeWithShift(*src_indexes, src_start, length, nested_column->size(), nested_column->size() + src_replicated->getNestedColumn()->size());
+            indexes.insertIndexesRangeWithShift(*src_replicated->getIndexesColumn(), start, length, nested_column->size(), nested_column->size() + src_replicated->getNestedColumn()->size());
             nested_column->insertRangeFrom(*src_replicated->getNestedColumn(), 0, src_replicated->getNestedColumn()->size());
         }
         else
         {
             /// Use insertion_cache to avoid copying of values from source nested column if
             /// we already inserted them earlier and can use indexes of already inserted values.
-            auto insert_rows = [&]<typename IndexType>(PaddedSpan<const IndexType> src_indexes_data)
+            auto insert_rows = [&]<typename IndexType>(const PaddedPODArray<IndexType> & src_indexes)
             {
-                for (size_t i = src_start; i != src_start + length; ++i)
-                    indexes.insertIndex(getOrInsertSourceRow(*src_replicated, src_indexes_data[i]));
+                for (size_t i = start; i != start + length; ++i)
+                    indexes.insertIndex(getOrInsertSourceRow(*src_replicated, src_indexes[i]));
             };
 
-            if (const auto * indexes_uint8 = typeid_cast<const ColumnUInt8 *>(src_indexes))
+            const IColumn & src_indexes = *src_replicated->getIndexesColumn();
+            if (const auto * indexes_uint8 = typeid_cast<const ColumnUInt8 *>(&src_indexes))
                 insert_rows(indexes_uint8->getData());
-            else if (const auto * indexes_uint16 = typeid_cast<const ColumnUInt16 *>(src_indexes))
+            else if (const auto * indexes_uint16 = typeid_cast<const ColumnUInt16 *>(&src_indexes))
                 insert_rows(indexes_uint16->getData());
-            else if (const auto * indexes_uint32 = typeid_cast<const ColumnUInt32 *>(src_indexes))
+            else if (const auto * indexes_uint32 = typeid_cast<const ColumnUInt32 *>(&src_indexes))
                 insert_rows(indexes_uint32->getData());
-            else if (const auto * indexes_uint64 = typeid_cast<const ColumnUInt64 *>(src_indexes))
+            else if (const auto * indexes_uint64 = typeid_cast<const ColumnUInt64 *>(&src_indexes))
                 insert_rows(indexes_uint64->getData());
             else
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected indexes column type {} in ColumnReplicated", src_indexes->getName());
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected indexes column type {} in ColumnReplicated", src_indexes.getName());
         }
     }
     else
@@ -493,7 +472,7 @@ void ColumnReplicated::popBack(size_t n)
     indexes.popBack(n);
 }
 
-ColumnPtr ColumnReplicated::filter(FilterView filt, ssize_t result_size_hint) const
+ColumnPtr ColumnReplicated::filter(const Filter & filt, ssize_t result_size_hint) const
 {
     if (size() != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), size());
@@ -502,7 +481,7 @@ ColumnPtr ColumnReplicated::filter(FilterView filt, ssize_t result_size_hint) co
     return create(nested_column, std::move(filtered_indexes));
 }
 
-void ColumnReplicated::filter(FilterView filt)
+void ColumnReplicated::filter(const Filter & filt)
 {
     if (size() != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), size());
@@ -511,12 +490,12 @@ void ColumnReplicated::filter(FilterView filt)
     dropInsertionCache();
 }
 
-void ColumnReplicated::expand(FilterView mask, bool inverted)
+void ColumnReplicated::expand(const Filter & mask, bool inverted)
 {
     indexes.expand(mask, inverted);
 }
 
-ColumnPtr ColumnReplicated::permute(PermutationView perm, size_t limit) const
+ColumnPtr ColumnReplicated::permute(const Permutation & perm, size_t limit) const
 {
     /// Do not require perm.size() == size(): the general IColumn::permute contract
     /// (see getLimitForPermutation) allows a shorter permutation when limit is set.
@@ -568,7 +547,7 @@ struct ColumnReplicated::ComparatorBase
     {
     }
 
-    [[nodiscard]] ALWAYS_INLINE int compare(size_t lhs, size_t rhs) const
+    ALWAYS_INLINE int compare(size_t lhs, size_t rhs) const
     {
         int res = parent.compareAt(lhs, rhs, parent, nan_direction_hint);
 
@@ -587,7 +566,7 @@ struct ColumnReplicated::ComparatorCollationBase
     {
     }
 
-    [[nodiscard]] ALWAYS_INLINE int compare(size_t lhs, size_t rhs) const
+    ALWAYS_INLINE int compare(size_t lhs, size_t rhs) const
     {
         int res = parent.compareAtWithCollation(lhs, rhs, parent, nan_direction_hint, *collator);
 
@@ -700,7 +679,7 @@ void ColumnReplicated::protect()
     nested_column->protect();
 }
 
-ColumnPtr ColumnReplicated::replicate(OffsetsView offsets) const
+ColumnPtr ColumnReplicated::replicate(const Offsets & offsets) const
 {
     auto replicated_indexes = ColumnIndex(indexes.getIndexes()->replicate(offsets));
     return create(nested_column, std::move(replicated_indexes));
@@ -877,19 +856,19 @@ namespace
 {
 
 template <typename T>
-ColumnPtr convertOffsetsToIndexesImpl(IColumn::OffsetsView offsets)
+ColumnPtr convertOffsetsToIndexesImpl(const IColumn::Offsets & offsets)
 {
     auto result = ColumnVector<T>::create();
     auto & data = result->getData();
     data.reserve_exact(offsets.back());
     for (size_t i = 0; i != offsets.size(); ++i)
-        data.resize_fill(data.size() + offsets[i] - offsets[static_cast<ssize_t>(i) - 1], static_cast<T>(i));
+        data.resize_fill(data.size() + offsets[i] - offsets[i - 1], static_cast<T>(i));
     return result;
 }
 
 }
 
-ColumnPtr convertOffsetsToIndexes(IColumn::OffsetsView offsets)
+ColumnPtr convertOffsetsToIndexes(const IColumn::Offsets & offsets)
 {
     size_t max_index = offsets.size();
     if (max_index <= std::numeric_limits<UInt8>::max())
@@ -1047,7 +1026,7 @@ namespace
 
 bool isIdentityIndexes(const IColumn & indexes)
 {
-    auto check = [&]<typename IndexType>(PaddedSpan<const IndexType> data)
+    auto check = [&]<typename IndexType>(const PaddedPODArray<IndexType> & data)
     {
         for (size_t i = 0; i != data.size(); ++i)
         {

@@ -1,5 +1,3 @@
-#include <Common/AsyncTaskExecutor.h>
-#include <base/arithmeticOverflow.h>
 #include <algorithm>
 #include <ranges>
 #include <tuple>
@@ -37,7 +35,6 @@
 #include <Storages/StorageProxy.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterSelectQuery.h>
-#include <Planner/Utils.h>
 #include <Interpreters/InterpreterSelectWithUnionQuery.h>
 #include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/ExpressionActions.h>
@@ -46,7 +43,6 @@
 #include <Interpreters/convertColumnToType.h>
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Interpreters/ExpressionAnalyzer.h>
-#include <Planner/AnalyzeExpression.h>
 #include <Interpreters/getTableExpressions.h>
 #include <Interpreters/JoinToSubqueryTransformVisitor.h>
 #include <Interpreters/CrossToInnerJoinVisitor.h>
@@ -56,6 +52,7 @@
 #include <Interpreters/QueryAliasesVisitor.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/replaceAliasColumnsInQuery.h>
+#include <Interpreters/RewriteCountDistinctVisitor.h>
 #include <Interpreters/RewriteUniqToCountVisitor.h>
 #include <Interpreters/getCustomKeyFilterForParallelReplicas.h>
 #include <Interpreters/Context.h>
@@ -88,7 +85,9 @@
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/RollupStep.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
+#include <Processors/QueryPlan/WindowStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
+#include <Processors/QueryPlan/Optimizations/keyTypeBreaksHashSharding.h>
 #include <Processors/QueryPlan/ObjectFilterStep.h>
 #include <Processors/Sources/NullSource.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
@@ -120,7 +119,6 @@
 #include <Interpreters/getEffectiveMaxThreads.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <base/types.h>
-#include <base/sanitizer_defs.h>
 #include <Common/Exception.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/FieldAccurateComparison.h>
@@ -130,7 +128,6 @@
 #include <Common/quoteString.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/typeid_cast.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace ProfileEvents
@@ -152,6 +149,7 @@ namespace Setting
     extern const SettingsBool async_socket_for_remote;
     extern const SettingsBool collect_hash_table_stats_during_aggregation;
     extern const SettingsBool compile_sort_description;
+    extern const SettingsBool count_distinct_optimization;
     extern const SettingsUInt64 cross_to_inner_join_rewrite;
     extern const SettingsBool distributed_aggregation_memory_efficient;
     extern const SettingsBool empty_result_for_aggregation_by_constant_keys_on_empty_set;
@@ -170,7 +168,7 @@ namespace Setting
     extern const SettingsUInt64 max_analyze_depth;
     extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsUInt64 max_columns_to_read;
-    extern const SettingsNonZeroUInt64 max_distributed_connections;
+    extern const SettingsUInt64 max_distributed_connections;
     extern const SettingsNonZeroUInt64 max_parallel_replicas;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
@@ -187,8 +185,6 @@ namespace Setting
     extern const SettingsBool enable_adaptive_aggregator;
     extern const SettingsUInt64 adaptive_aggregator_freeze_threshold;
     extern const SettingsUInt64 adaptive_aggregator_freeze_threshold_bytes;
-    extern const SettingsBool adaptive_aggregator_disable_thaw;
-    extern const SettingsBool adaptive_aggregator_combine_arg_min_max;
     extern const SettingsBool use_aggregation_memory_tracker;
     extern const SettingsBool optimize_uniq_to_count;
     extern const SettingsUInt64 parallel_replicas_count;
@@ -199,6 +195,7 @@ namespace Setting
     extern const SettingsBool parallel_replicas_for_non_replicated_merge_tree;
     extern const SettingsUInt64 parallel_replicas_min_number_of_rows_per_replica;
     extern const SettingsUInt64 parallel_replica_offset;
+    extern const SettingsBool query_plan_enable_multithreading_after_window_functions;
     extern const SettingsBool throw_on_unsupported_query_inside_transaction;
     extern const SettingsFloat totals_auto_threshold;
     extern const SettingsTotalsMode totals_mode;
@@ -209,7 +206,6 @@ namespace Setting
     extern const SettingsOverflowModeGroupBy group_by_overflow_mode;
     extern const SettingsUInt64 max_bytes_before_external_group_by;
     extern const SettingsDouble max_bytes_ratio_before_external_group_by;
-    extern const SettingsUInt64 min_bytes_before_external_group_by;
     extern const SettingsUInt64 min_free_disk_space_for_temporary_data;
     extern const SettingsBool compile_aggregate_expressions;
     extern const SettingsUInt64 min_count_to_compile_aggregate_expression;
@@ -220,9 +216,7 @@ namespace Setting
     extern const SettingsOverflowMode transfer_overflow_mode;
     extern const SettingsString implicit_table_at_top_level;
     extern const SettingsBool enable_packed_string_keys_in_aggregation;
-    extern const SettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
     extern const SettingsBool enable_parallel_single_level_merge;
-    extern const SettingsBool enable_parallel_single_level_merge_by_index;
     extern const SettingsBool enable_producing_buckets_out_of_order_in_aggregation;
     extern const SettingsBool enable_lazy_columns_replication;
     extern const SettingsBool serialize_string_in_memory_with_zero_byte;
@@ -449,8 +443,15 @@ void checkAccessRightsForSelect(
         /// In this case just checking access for `required_columns` doesn't work correctly
         /// because `required_columns` will contain the name of a column of minimum size (see TreeRewriterResult::collectUsedColumns())
         /// which is probably not the same column as the column the current user has access to.
-        if (!getColumnsSelectableByTrivialQuery(storage, table_id, table_metadata->getColumns(), context).empty())
-            return;
+        auto access = context->getAccess();
+        const auto * alias = storage ? storage->as<StorageAlias>() : nullptr;
+        for (const auto & column : table_metadata->getColumns())
+        {
+            /// An `Alias` also requires access to the same column of its target table.
+            if (access->isGranted(AccessType::SELECT, table_id.database_name, table_id.table_name, column.name)
+                && (!alias || alias->isTargetTableGranted(context, AccessType::SELECT, column.name)))
+                return;
+        }
         throw Exception(
             ErrorCodes::ACCESS_DENIED,
             "{}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT for at least one column on {}",
@@ -459,21 +460,7 @@ void checkAccessRightsForSelect(
     }
 
     /// General check.
-    /// Map subcolumn names (e.g. `t.a` for a `Tuple` column `t`) back to their parent storage
-    /// column names before the access check. Column-level grants are stored against top-level
-    /// column names only, so `GRANT SELECT(t)` must implicitly cover `t.a`, `t.b`, etc.
-    if (table_metadata)
-    {
-        context->checkAccess(
-            AccessType::SELECT,
-            table_id,
-            table_metadata->getColumns().getColumnNamesForSelectAccessCheck(
-                syntax_analyzer_result.requiredSourceColumnsForAccessCheck(), context, table_id));
-    }
-    else
-    {
-        context->checkAccess(AccessType::SELECT, table_id, syntax_analyzer_result.requiredSourceColumnsForAccessCheck());
-    }
+    context->checkAccess(AccessType::SELECT, table_id, syntax_analyzer_result.requiredSourceColumnsForAccessCheck());
 }
 
 /// Settings-provided filters are user-controlled expressions over table columns and need the same check as the query.
@@ -518,8 +505,8 @@ ASTPtr parseAdditionalFilterConditionForTable(
     return nullptr;
 }
 
-/// Returns true if we should ignore quotas for a specified table in the system database.
-bool shouldIgnoreQuota(const StorageID & table_id)
+/// Returns true if we should ignore quotas and limits for a specified table in the system database.
+bool shouldIgnoreQuotaAndLimits(const StorageID & table_id)
 {
     if (table_id.database_name == DatabaseCatalog::SYSTEM_DATABASE)
     {
@@ -653,6 +640,12 @@ InterpreterSelectQuery::InterpreterSelectQuery(
     }
 
     query_info.query = query_ptr->clone();
+
+    if (settings[Setting::count_distinct_optimization])
+    {
+        RewriteCountDistinctFunctionMatcher::Data data_rewrite_countdistinct;
+        RewriteCountDistinctFunctionVisitor(data_rewrite_countdistinct).visit(query_ptr);
+    }
 
     if (settings[Setting::optimize_uniq_to_count])
     {
@@ -793,7 +786,7 @@ InterpreterSelectQuery::InterpreterSelectQuery(
 
     joined_tables.rewriteDistributedInAndJoins(query_ptr);
 
-    max_streams = getEffectiveMaxThreads(*context);
+    max_streams = getEffectiveMaxThreads(settings);
     ASTSelectQuery & query = getSelectQuery();
     std::shared_ptr<TableJoin> table_join = joined_tables.makeTableJoin(query);
 
@@ -1106,9 +1099,12 @@ InterpreterSelectQuery::InterpreterSelectQuery(
             checkAccessRightsForFilter(
                 context, table_id, storage, storage_snapshot, metadata_snapshot, filter_tables_with_columns, parallel_replicas_custom_key_ast_to_check);
 
-        /// Remove quota for some tables in the `system` database.
-        if (shouldIgnoreQuota(table_id) && (joined_tables.tablesCount() <= 1))
+        /// Remove limits for some tables in the `system` database.
+        if (shouldIgnoreQuotaAndLimits(table_id) && (joined_tables.tablesCount() <= 1))
+        {
             options.ignore_quota = true;
+            options.ignore_limits = true;
+        }
     }
 
     /// Add prewhere actions with alias columns and record needed columns from storage.
@@ -1276,6 +1272,8 @@ Block InterpreterSelectQuery::getSampleBlockImpl()
 
     query_info.query = query_ptr;
 
+    /// NOTE: this is required for getQueryProcessingStage(), so should be initialized before ExpressionAnalysisResult.
+    query_info.has_window = query_analyzer->hasWindow();
     /// NOTE: this is required only for IStorage::read(), and to be precise MergeTreeData::read(), in case of projections.
     query_info.has_order_by = select_query.orderBy() != nullptr;
     query_info.need_aggregate = query_analyzer->hasAggregation();
@@ -1344,6 +1342,18 @@ Block InterpreterSelectQuery::getSampleBlockImpl()
             // SELECT columns given by the `selected_column`. This is why we have
             // to use proper keys given by the result columns of the
             // `before_order_by` expression actions.
+            // Another complication is window functions -- if we have them, they
+            // are calculated on initiator, before ORDER BY columns. In this case,
+            // the shard has to return columns required for window function
+            // calculation and further steps, given by the `before_window`
+            // expression actions.
+            // As of 21.6 this is broken: the actions in `before_window` might
+            // not contain everything required for the ORDER BY step, but this
+            // is a responsibility of ExpressionAnalyzer and is not a problem
+            // with this code. See
+            // https://github.com/ClickHouse/ClickHouse/issues/19857 for details.
+            if (analysis_result.before_window)
+                return analysis_result.before_window->dag.getResultColumns();
 
             // NOTE: should not handle before_limit_by specially since
             // WithMergeableState does not process LIMIT BY
@@ -1356,7 +1366,7 @@ Block InterpreterSelectQuery::getSampleBlockImpl()
         Block res;
 
         if (analysis_result.use_grouping_set_key)
-            res.insert({ nullptr, make_intrusive<DataTypeUInt64>(), "__grouping_set" });
+            res.insert({ nullptr, std::make_shared<DataTypeUInt64>(), "__grouping_set" });
 
         if (context->getSettingsRef()[Setting::group_by_use_nulls] && analysis_result.use_grouping_set_key)
         {
@@ -1376,7 +1386,7 @@ Block InterpreterSelectQuery::getSampleBlockImpl()
             for (size_t j = 0; j < arguments_size; ++j)
                 argument_types[j] = header.getByName(aggregate.argument_names[j]).type;
 
-            DataTypePtr type = make_intrusive<DataTypeAggregateFunction>(aggregate.function, argument_types, aggregate.parameters);
+            DataTypePtr type = std::make_shared<DataTypeAggregateFunction>(aggregate.function, argument_types, aggregate.parameters);
 
             res.insert({nullptr, type, aggregate.column_name});
         }
@@ -1386,6 +1396,11 @@ Block InterpreterSelectQuery::getSampleBlockImpl()
 
     if (options.to_stage >= QueryProcessingStage::Enum::WithMergeableStateAfterAggregation)
     {
+        // It's different from selected_columns, see the comment above for
+        // WithMergeableState stage.
+        if (analysis_result.before_window)
+            return analysis_result.before_window->dag.getResultColumns();
+
         // In case of query on remote shards executed up to
         // WithMergeableStateAfterAggregation*, they can process LIMIT BY,
         // since the initiator will not apply LIMIT BY again.
@@ -1548,7 +1563,9 @@ static InterpolateDescriptionPtr getInterpolateDescription(
                     source_columns.emplace_back(column.name, column.type);
         }
 
-        ActionsDAG actions = analyzeExpressionToActionsDAG(exprs, source_columns, context, true);
+        auto syntax_result = TreeRewriter(context).analyze(exprs, source_columns);
+        ExpressionAnalyzer analyzer(exprs, syntax_result, context);
+        ActionsDAG actions = analyzer.getActionsDAG(true);
         ActionsDAG conv_dag = ActionsDAG::makeConvertingActions(actions.getResultColumns(),
             result_columns, ActionsDAG::MatchColumnsMode::Position, context, true);
         ActionsDAG merge_dag = ActionsDAG::merge(std::move(actions), std::move(conv_dag));
@@ -1577,7 +1594,6 @@ static SortDescription getSortDescriptionFromGroupBy(const ASTSelectQuery & quer
 }
 
 /// The LIMIT/OFFSET expression value can be either UInt64 or Float64, negative or positive.
-NO_SANITIZE_UNSIGNED_OVERFLOW
 static std::tuple<UInt64, Float64, bool> getLimitOffsetValue(const ASTPtr & node, const ContextPtr & context, const std::string & expr)
 {
     const auto constant = evaluateConstantExpressionAsColumn(node, context);
@@ -1589,19 +1605,19 @@ static std::tuple<UInt64, Float64, bool> getLimitOffsetValue(const ASTPtr & node
             ErrorCodes::INVALID_LIMIT_EXPRESSION, "Illegal type {} of {} expression, must be numeric type", type->getName(), expr);
 
     // First check if it is nonnegative limit since they are more common
-    if (ColumnPtr converted = convertColumnToTypeOrNull(*column, type, make_intrusive<DataTypeUInt64>()))
+    if (ColumnPtr converted = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeUInt64>()))
         return {converted->getUInt(0), 0, false};
 
-    if (ColumnPtr converted = convertColumnToTypeOrNull(*column, type, make_intrusive<DataTypeInt64>()))
+    if (ColumnPtr converted = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeInt64>()))
     {
         Int64 int_value = converted->getInt(0);
         chassert(int_value < 0 && "nonnegative limit/offset values should be handled with UInt64");
 
-        const UInt64 magnitude = common::negateIgnoreOverflow(static_cast<UInt64>(int_value));
+        const UInt64 magnitude = -static_cast<UInt64>(int_value);
         return {magnitude, 0, true};
     }
 
-    if (ColumnPtr converted = convertColumnToTypeOrNull(*column, type, make_intrusive<DataTypeFloat64>()))
+    if (ColumnPtr converted = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeFloat64>()))
     {
         auto value = converted->getFloat64(0);
         if (value < 1 && value > 0)
@@ -1830,7 +1846,8 @@ void InterpreterSelectQuery::executeImpl(QueryPlan & query_plan, std::optional<P
               */
             if (!expressions.second_stage
                 && !expressions.need_aggregate
-                && !expressions.hasHaving())
+                && !expressions.hasHaving()
+                && !expressions.has_window)
             {
                 if (expressions.has_order_by)
                     executeOrder(query_plan);
@@ -2036,7 +2053,7 @@ void InterpreterSelectQuery::executeImpl(QueryPlan & query_plan, std::optional<P
                         add_sorting(*joined_plan, join_clause.key_names_right, JoinTableSide::Right);
                     }
 
-                    auto join_step = std::make_unique<JoinStep>(
+                    QueryPlanStepPtr join_step = std::make_unique<JoinStep>(
                         query_plan.getCurrentHeader(),
                         joined_plan->getCurrentHeader(),
                         expressions.join,
@@ -2045,10 +2062,11 @@ void InterpreterSelectQuery::executeImpl(QueryPlan & query_plan, std::optional<P
                         /* min_block_size_bytes_ */ 0,
                         max_streams,
                         /* required_output_ = */ NameSet{},
+                        /* keep_left_read_in_order_ = */ false,
                         /* use_new_analyzer_ = */ false);
 
                     join_step->setStepDescription(fmt::format("JOIN {}", expressions.join->pipelineType()), options.max_step_description_length);
-                    QueryPlanPtrs plans;
+                    std::vector<QueryPlanPtr> plans;
                     plans.emplace_back(std::make_unique<QueryPlan>(std::move(query_plan)));
                     plans.emplace_back(std::move(joined_plan));
 
@@ -2063,13 +2081,40 @@ void InterpreterSelectQuery::executeImpl(QueryPlan & query_plan, std::optional<P
             if (expressions.need_aggregate)
                 executeAggregation(query_plan, expressions.before_aggregation, aggregate_overflow_row, aggregate_final);
 
-            // Without aggregation, the expressions before ORDER BY and the preliminary
-            // DISTINCT run now, on the shards (first_stage). With aggregation they run
-            // on the initiator (second_stage), see the counterpart code there.
-            if (!expressions.need_aggregate)
+            // Now we must execute:
+            // 1) expressions before window functions,
+            // 2) window functions,
+            // 3) expressions after window functions,
+            // 4) preliminary distinct.
+            // This code decides which part we execute on shard (first_stage)
+            // and which part on initiator (second_stage). See also the counterpart
+            // code for "second_stage" that has to execute the rest.
+            if (expressions.need_aggregate)
             {
-                executeExpression(query_plan, expressions.before_order_by, "Before ORDER BY");
-                executeDistinct(query_plan, true, expressions.selected_columns, true);
+                // We have aggregation, so we can't execute any later-stage
+                // expressions on shards, neither "before window functions" nor
+                // "before ORDER BY".
+            }
+            else
+            {
+                // We don't have aggregation.
+                // Window functions must be executed on initiator (second_stage).
+                // ORDER BY and DISTINCT might depend on them, so if we have
+                // window functions, we can't execute ORDER BY and DISTINCT
+                // now, on shard (first_stage).
+                if (query_analyzer->hasWindow())
+                {
+                    executeExpression(query_plan, expressions.before_window, "Before window functions");
+                }
+                else
+                {
+                    // We don't have window functions, so we can execute the
+                    // expressions before ORDER BY and the preliminary DISTINCT
+                    // now, on shards (first_stage).
+                    chassert(!expressions.before_window);
+                    executeExpression(query_plan, expressions.before_order_by, "Before ORDER BY");
+                    executeDistinct(query_plan, true, expressions.selected_columns, true);
+                }
             }
 
             preliminary_sort();
@@ -2126,13 +2171,39 @@ void InterpreterSelectQuery::executeImpl(QueryPlan & query_plan, std::optional<P
             else if (query.group_by_with_totals || query.group_by_with_rollup || query.group_by_with_cube || query.group_by_with_grouping_sets)
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WITH TOTALS, ROLLUP, CUBE or GROUPING SETS are not supported without aggregation");
 
-            // With aggregation, the expressions before ORDER BY and the preliminary
-            // DISTINCT run here, on the initiator. Without it they already ran on
-            // the shards (first_stage), see the counterpart code there.
-            if (!from_aggregation_stage && expressions.need_aggregate)
+            // Now we must execute:
+            // 1) expressions before window functions,
+            // 2) window functions,
+            // 3) expressions after window functions,
+            // 4) preliminary distinct.
+            // Some of these were already executed at the shards (first_stage),
+            // see the counterpart code and comments there.
+            if (from_aggregation_stage)
             {
+                if (query_analyzer->hasWindow())
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Window functions does not support processing from WithMergeableStateAfterAggregation");
+            }
+            else if (expressions.need_aggregate)
+            {
+                executeExpression(query_plan, expressions.before_window,
+                    "Before window functions");
+                executeWindow(query_plan);
                 executeExpression(query_plan, expressions.before_order_by, "Before ORDER BY");
                 executeDistinct(query_plan, true, expressions.selected_columns, true);
+            }
+            else
+            {
+                if (query_analyzer->hasWindow())
+                {
+                    executeWindow(query_plan);
+                    executeExpression(query_plan, expressions.before_order_by, "Before ORDER BY");
+                    executeDistinct(query_plan, true, expressions.selected_columns, true);
+                }
+                else
+                {
+                    // Neither aggregation nor windows, all expressions before
+                    // ORDER BY executed on shards.
+                }
             }
 
             if (expressions.has_order_by)
@@ -2150,6 +2221,7 @@ void InterpreterSelectQuery::executeImpl(QueryPlan & query_plan, std::optional<P
                     executeMergeSorted(query_plan, "after aggregation stage for ORDER BY");
                 else if (!expressions.first_stage
                     && !expressions.need_aggregate
+                    && !expressions.has_window
                     && !(query.group_by_with_totals && !aggregate_final))
                     executeMergeSorted(query_plan, "for ORDER BY, without aggregation");
                 else    /// Otherwise, just sort.
@@ -2275,13 +2347,12 @@ static void executeMergeAggregatedImpl(
     bool final,
     bool is_remote_storage,
     bool has_grouping_sets,
-    const Context & context,
+    const Settings & settings,
     const NamesAndTypesList & aggregation_keys,
     const NamesAndTypesLists & aggregation_keys_list,
     const AggregateDescriptions & aggregates,
     bool should_produce_results_in_order_of_bucket_number)
 {
-    const Settings & settings = context.getSettingsRef();
     auto keys = aggregation_keys.getNames();
 
     /** There are two modes of distributed aggregation.
@@ -2303,12 +2374,11 @@ static void executeMergeAggregatedImpl(
         keys,
         aggregates,
         overflow_row,
-        getEffectiveMaxThreads(context),
+        getEffectiveMaxThreads(settings),
         settings[Setting::max_block_size],
         settings[Setting::min_hit_rate_to_use_consecutive_keys_optimization],
         settings[Setting::serialize_string_in_memory_with_zero_byte],
-        settings[Setting::enable_packed_string_keys_in_aggregation],
-        settings[Setting::enable_fixed_and_packed_string_keys_in_aggregation]);
+        settings[Setting::enable_packed_string_keys_in_aggregation]);
 
     auto grouping_sets_params = getAggregatorGroupingSetsParams(aggregation_keys_list, keys);
 
@@ -2574,7 +2644,7 @@ std::optional<UInt64> InterpreterSelectQuery::getTrivialCount(UInt64 allow_exper
         /// require reading some data (but much faster than reading columns).
         /// Set a special flag in query info so the storage will see it and optimize count in read() method.
         query_info.optimize_trivial_count = optimize_trivial_count;
-        return storage->totalRowsInSnapshot(storage_snapshot, context);
+        return storage->totalRows(context);
     }
 
     // It's possible to optimize count() given only partition predicates
@@ -2633,6 +2703,7 @@ UInt64 InterpreterSelectQuery::maxBlockSizeByLimit() const
        && !query.limitBy()
        && !query.join()
        && !query_analyzer->hasAggregation()
+       && !query_analyzer->hasWindow()
        && lim_info.fractional_limit == 0
        && lim_info.fractional_offset == 0
        && query.limitLength()
@@ -2677,7 +2748,7 @@ void InterpreterSelectQuery::executeFetchColumns(QueryProcessingStage::Enum proc
             argument_types[j] = header.getByName(desc.argument_names[j]).type;
 
         auto block_with_count = std::make_shared<const Block>(Block{
-            {std::move(column), make_intrusive<DataTypeAggregateFunction>(func, argument_types, desc.parameters), desc.column_name}});
+            {std::move(column), std::make_shared<DataTypeAggregateFunction>(func, argument_types, desc.parameters), desc.column_name}});
 
         auto source = std::make_shared<SourceFromSingleChunk>(block_with_count);
         auto prepared_count = std::make_unique<ReadFromPreparedSource>(Pipe(std::move(source)));
@@ -2698,7 +2769,7 @@ void InterpreterSelectQuery::executeFetchColumns(QueryProcessingStage::Enum proc
             settings[Setting::max_columns_to_read].value);
 
     /// General limit for the number of threads.
-    size_t max_threads_execute_query = getEffectiveMaxThreads(*context);
+    size_t max_threads_execute_query = getEffectiveMaxThreads(settings);
 
     /**
      * To simultaneously query more remote servers when async_socket_for_remote is off
@@ -2713,7 +2784,7 @@ void InterpreterSelectQuery::executeFetchColumns(QueryProcessingStage::Enum proc
      *
      */
     bool is_sync_remote = false;
-    if (storage && storage->isRemote() && !(can_resume_async_tasks_on_another_thread && settings[Setting::async_socket_for_remote]))
+    if (storage && storage->isRemote() && !settings[Setting::async_socket_for_remote])
     {
         is_sync_remote = true;
         max_threads_execute_query = max_streams = settings[Setting::max_distributed_connections];
@@ -2883,12 +2954,11 @@ static Aggregator::Params getAggregatorParams(
         group_by_two_level_threshold_bytes,
         Aggregator::Params::getMaxBytesBeforeExternalGroupBy(
             settings[Setting::max_bytes_before_external_group_by], settings[Setting::max_bytes_ratio_before_external_group_by]),
-        settings[Setting::min_bytes_before_external_group_by],
         settings[Setting::empty_result_for_aggregation_by_empty_set]
             || (settings[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set] && keys.empty()
                 && query_analyzer.hasConstAggregationKeys()),
         context.getTempDataOnDisk(),
-        getEffectiveMaxThreads(context),
+        getEffectiveMaxThreads(settings),
         settings[Setting::min_free_disk_space_for_temporary_data],
         settings[Setting::compile_aggregate_expressions],
         settings[Setting::min_count_to_compile_aggregate_expression],
@@ -2901,14 +2971,10 @@ static Aggregator::Params getAggregatorParams(
         settings[Setting::enable_producing_buckets_out_of_order_in_aggregation],
         settings[Setting::serialize_string_in_memory_with_zero_byte],
         settings[Setting::enable_parallel_single_level_merge],
-        settings[Setting::enable_parallel_single_level_merge_by_index],
         settings[Setting::enable_packed_string_keys_in_aggregation],
-        settings[Setting::enable_fixed_and_packed_string_keys_in_aggregation],
         settings[Setting::enable_adaptive_aggregator],
         settings[Setting::adaptive_aggregator_freeze_threshold],
         settings[Setting::adaptive_aggregator_freeze_threshold_bytes],
-        settings[Setting::adaptive_aggregator_disable_thaw],
-        settings[Setting::adaptive_aggregator_combine_arg_min_max],
         settings[Setting::use_aggregation_memory_tracker]};
 }
 
@@ -2949,7 +3015,7 @@ void InterpreterSelectQuery::executeAggregation(
     auto merge_threads = max_streams;
     auto temporary_data_merge_threads = settings[Setting::aggregation_memory_efficient_merge_threads]
         ? static_cast<size_t>(settings[Setting::aggregation_memory_efficient_merge_threads])
-        : getEffectiveMaxThreads(*context);
+        : getEffectiveMaxThreads(settings);
 
     bool storage_has_evenly_distributed_read = storage && storage->hasEvenlyDistributedRead();
 
@@ -2989,7 +3055,7 @@ void InterpreterSelectQuery::executeMergeAggregated(QueryPlan & query_plan, bool
         final,
         storage && (storage->isRemote() || parallel_replicas_from_merge_tree),
         has_grouping_sets,
-        *context,
+        context->getSettingsRef(),
         query_analyzer->aggregationKeys(),
         query_analyzer->aggregationKeysList(),
         query_analyzer->aggregates(),
@@ -3065,6 +3131,127 @@ void InterpreterSelectQuery::executeRollupOrCube(QueryPlan & query_plan, Modific
 
     query_plan.addStep(std::move(step));
 }
+
+static bool windowDescriptionComparator(const WindowDescription * _left, const WindowDescription * _right)
+{
+    const auto & left = _left->full_sort_description;
+    const auto & right = _right->full_sort_description;
+
+    for (size_t i = 0; i < std::min(left.size(), right.size()); ++i)
+    {
+        if (left[i].column_name < right[i].column_name)
+            return true;
+        if (left[i].column_name > right[i].column_name)
+            return false;
+        if (left[i].direction < right[i].direction)
+            return true;
+        if (left[i].direction > right[i].direction)
+            return false;
+        if (left[i].nulls_direction < right[i].nulls_direction)
+            return true;
+        if (left[i].nulls_direction > right[i].nulls_direction)
+            return false;
+
+        chassert(left[i] == right[i]);
+    }
+
+    // Note that we check the length last, because we want to put together the
+    // sort orders that have common prefix but different length.
+    return left.size() > right.size();
+}
+
+static bool sortIsPrefix(const WindowDescription & _prefix,
+    const WindowDescription & _full)
+{
+    const auto & prefix = _prefix.full_sort_description;
+    const auto & full = _full.full_sort_description;
+
+    if (prefix.size() > full.size())
+        return false;
+
+    for (size_t i = 0; i < prefix.size(); ++i)
+    {
+        if (full[i] != prefix[i])
+            return false;
+    }
+
+    return true;
+}
+
+void InterpreterSelectQuery::executeWindow(QueryPlan & query_plan)
+{
+    // Try to sort windows in such an order that the window with the longest
+    // sort description goes first, and all window that use its prefixes follow.
+    std::vector<const WindowDescription *> windows_sorted;
+    for (const auto & [_, window] : query_analyzer->windowDescriptions())
+        windows_sorted.push_back(&window);
+
+    ::sort(windows_sorted.begin(), windows_sorted.end(), windowDescriptionComparator);
+
+    const Settings & settings = context->getSettingsRef();
+    for (size_t i = 0; i < windows_sorted.size(); ++i)
+    {
+        const auto & window = *windows_sorted[i];
+
+        // We don't need to sort again if the input from previous window already
+        // has suitable sorting. Also don't create sort steps when there are no
+        // columns to sort by, because the sort nodes are confused by this. It
+        // happens in case of `over ()`.
+        // Even if full_sort_description of both windows match, in case of different
+        // partitioning we need to add a SortingStep to reshuffle data in the streams.
+        bool need_sort = !window.full_sort_description.empty();
+        if (need_sort && i != 0)
+        {
+            const size_t effective_max_threads = getEffectiveMaxThreads(settings);
+            need_sort = !sortIsPrefix(window, *windows_sorted[i - 1])
+                || (effective_max_threads != 1 && window.partition_by.size() != windows_sorted[i - 1]->partition_by.size());
+        }
+        SortingStep::Settings sort_settings(context->getSettingsRef());
+
+        /// Window functions require fully sorted input. Applying sort_overflow_mode = 'break'
+        /// would produce incomplete data and cause the pipeline to get stuck.
+        sort_settings.size_limits.overflow_mode = OverflowMode::THROW;
+
+        if (need_sort)
+        {
+            /// The sort scatters rows across threads by the hash of the partition columns it is given,
+            /// but `WindowTransform` finds partition boundaries with `compareAt`. For key types where
+            /// the two disagree the scatter would split one logical partition across threads, so such
+            /// windows sort in a single merged stream instead.
+            SortDescription scatter_partition_by = window.partition_by;
+            const auto & sort_input_header = query_plan.getCurrentHeader();
+            for (const auto & partition_column : window.partition_by)
+            {
+                if (QueryPlanOptimizations::keyTypeBreaksHashSharding(
+                        *sort_input_header->getByName(partition_column.column_name).type))
+                {
+                    scatter_partition_by.clear();
+                    break;
+                }
+            }
+
+            auto sorting_step = std::make_unique<SortingStep>(
+                query_plan.getCurrentHeader(),
+                window.full_sort_description,
+                scatter_partition_by,
+                0 /* LIMIT */,
+                sort_settings);
+            sorting_step->setStepDescription(fmt::format("Sorting for window '{}'", window.window_name), options.max_step_description_length);
+            query_plan.addStep(std::move(sorting_step));
+        }
+
+        // Fan out streams only for the last window to preserve the ordering between windows,
+        // and WindowTransform works on single stream anyway.
+        const bool streams_fan_out
+            = settings[Setting::query_plan_enable_multithreading_after_window_functions] && ((i + 1) == windows_sorted.size());
+
+        auto window_step = std::make_unique<WindowStep>(query_plan.getCurrentHeader(), window, window.window_functions, streams_fan_out, sort_settings);
+        window_step->setStepDescription(fmt::format("Window step for window '{}'", window.window_name), options.max_step_description_length);
+
+        query_plan.addStep(std::move(window_step));
+    }
+}
+
 
 void InterpreterSelectQuery::executeOrder(QueryPlan & query_plan)
 {
@@ -3269,24 +3456,12 @@ void InterpreterSelectQuery::executeLimitBy(QueryPlan & query_plan)
 
     const bool always_read_till_end = limitByAlwaysReadsTillEnd(query, context->getSettingsRef());
 
-    auto make_limit_by_step = [&](UInt64 length, UInt64 offset)
-    {
-        auto step = std::make_unique<LimitByStep>(
-            query_plan.getCurrentHeader(), LimitByStep::Settings(context->getSettingsRef()), length, offset, columns,
-            always_read_till_end);
-        /// `LIMIT BY` sits above the `ORDER BY` sorting in the plan: the sorted order has to survive it up to the result.
-        if (query.orderBy())
-            step->preserveInputOrder(getSortDescription(query, context));
-        return step;
-    };
-
-    /// Only `LimitByStep` can spill to disk. `NegativeLimitByStep` keeps its rows in memory, so a negative
-    /// limit or offset never spills; a form that also has a positive limit or offset spills only in its
-    /// `LimitByStep`.
     if (!is_limit_length_negative && !is_limit_offset_negative) [[likely]]
     {
         /// LIMIT N [OFFSET M] BY cols - standard positive case
-        query_plan.addStep(make_limit_by_step(limit_length, limit_offset));
+        auto limit_by = std::make_unique<LimitByStep>(
+            query_plan.getCurrentHeader(), limit_length, limit_offset, columns, always_read_till_end);
+        query_plan.addStep(std::move(limit_by));
     }
     else if (is_limit_length_negative && is_limit_offset_negative)
     {
@@ -3300,7 +3475,11 @@ void InterpreterSelectQuery::executeLimitBy(QueryPlan & query_plan)
         ///   1. LimitByStep(limit=MAX, offset=M) - skip first M per group (only if M > 0)
         ///   2. NegativeLimitByStep(limit=N, offset=0) - take last N from remainder
         if (limit_offset > 0)
-            query_plan.addStep(make_limit_by_step(std::numeric_limits<UInt64>::max(), limit_offset));
+        {
+            auto step1 = std::make_unique<LimitByStep>(
+                query_plan.getCurrentHeader(), std::numeric_limits<UInt64>::max(), limit_offset, columns, always_read_till_end);
+            query_plan.addStep(std::move(step1));
+        }
         auto step2 = std::make_unique<NegativeLimitByStep>(query_plan.getCurrentHeader(), limit_length, 0, columns);
         query_plan.addStep(std::move(step2));
     }
@@ -3313,7 +3492,9 @@ void InterpreterSelectQuery::executeLimitBy(QueryPlan & query_plan)
         auto step1 = std::make_unique<NegativeLimitByStep>(
             query_plan.getCurrentHeader(), std::numeric_limits<UInt64>::max(), limit_offset, columns);
         query_plan.addStep(std::move(step1));
-        query_plan.addStep(make_limit_by_step(limit_length, 0));
+        auto step2 = std::make_unique<LimitByStep>(
+            query_plan.getCurrentHeader(), limit_length, 0, columns, always_read_till_end);
+        query_plan.addStep(std::move(step2));
     }
 }
 

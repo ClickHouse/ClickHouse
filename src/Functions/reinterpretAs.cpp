@@ -46,41 +46,31 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionReinterpret>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
+    size_t getNumberOfArguments() const override { return 2; }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
+    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
 
-    /// The result type is the type named by the const second argument (`typeFromString`). The
-    /// override below is authoritative-but-examined: it delegates the type computation to the
-    /// declarative signature and only adds the source/destination memory-compatibility validation.
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        return "(Any, const t String) -> typeFromString(t)";
-    }
+        const auto & column = arguments.back().column;
 
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
-    {
-        const auto * type_col = checkAndGetColumnConst<ColumnString>(arguments[1].column.get());
+        DataTypePtr from_type = arguments[0].type;
+
+        const auto * type_col = checkAndGetColumnConst<ColumnString>(column.get());
         if (!type_col)
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                 "Second argument to {} must be a constant string describing type."
                 " Instead there is non-constant column of type {}",
                 getName(),
-                arguments[1].type->getName());
+                arguments.back().type->getName());
 
-        DataTypePtr from_type = arguments[0].type;
-
-        /// Resolve the query-provided type name outside the signature's factory-info suppression so
-        /// `query_log.used_data_type_families` records it. The signature validates the same type
-        /// expression, while the lookup below preserves the legacy query-log attribution.
         DataTypePtr to_type = DataTypeFactory::instance().get(type_col->getValue<String>());
-        (void)IFunction::getReturnTypeImpl(arguments);
 
         WhichDataType result_reinterpret_type(to_type);
 
@@ -138,7 +128,7 @@ public:
         return to_type;
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         auto from_type = arguments[0].type;
 
@@ -186,8 +176,7 @@ public:
                     else
                     {
                         auto col_to = numericColumnCreateHelper<ToType>(to_data_type);
-                        const auto & from = col_from.getData();
-                        col_to->getData().assign(from.begin(), from.end());
+                        col_to->getData().assign(col_from.getData());
                         result = std::move(col_to);
                     }
                 }
@@ -260,6 +249,7 @@ public:
 
                     size_t offset = 0;
                     size_t copy_size = std::min(step, sizeof(ToFieldType));
+                    size_t index = data_from.size() - copy_size;
 
                     if (sizeof(ToFieldType) <= step)
                         vec_res.resize(input_rows_count);
@@ -273,7 +263,6 @@ public:
                         else
                         {
                             size_t offset_to = sizeof(ToFieldType) > copy_size ? sizeof(ToFieldType) - copy_size : 0;
-                            size_t index = data_from.size() - copy_size;
                             reverseMemcpy(reinterpret_cast<char*>(&vec_res[i]) + offset_to, &data_from[index - offset], copy_size);
                         }
                         offset += step;
@@ -294,7 +283,7 @@ public:
 
                     auto column_to = numericColumnCreateHelper<ToType>(static_cast<const ToType&>(*result_type.get()));
 
-                    const auto & from = column_from->getData();
+                    auto & from = column_from->getData();
                     auto & to = column_to->getData();
 
                     to.resize_fill(input_rows_count);
@@ -517,37 +506,13 @@ public:
     static constexpr auto name = Name::name;
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionReinterpretAs>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    size_t getNumberOfArguments() const override { return 1; }
 
-    /// `reinterpretAs<T>` accepts any type whose value fits unambiguously in a fixed-size
-    /// contiguous memory region — i.e. `canBeReinterpretedAsNumeric`-typed inputs plus
-    /// `String`/`FixedString`. Returns the requested target type. We can advertise a
-    /// signature when `ToDataType` is default-constructible (all the numeric/date/UUID
-    /// variants); `reinterpretAsFixedString` derives its `N` from the input's value size
-    /// so its signature is documentation-only.
-    [[nodiscard]] String getSignatureString() const override
-    {
-        if constexpr (std::is_same_v<ToDataType, DataTypeFixedString>)
-            /// The FixedString length N is the source value's in-memory size.
-            return "(T : UnambiguouslyRepresentedInFixedSizeContiguousMemoryRegion) -> FixedString(sizeOfValueInMemory(T))";
-        else if constexpr (std::is_same_v<ToDataType, DataTypeString>)
-            /// reinterpretAsString accepts any value laid out contiguously in memory.
-            return "(UnambiguouslyRepresentedInContiguousMemoryRegion) -> String";
-        else
-        {
-            /// The input matcher is exactly `canBeReinterpretedAsNumeric` plus String/FixedString.
-            static const String sig
-                = String("(Number | Date | DateTime | DateTime64 | UUID | StringOrFixedString) -> ")
-                + ToDataType{}.getName();
-            return sig;
-        }
-    }
+    bool useDefaultImplementationForConstants() const override { return impl.useDefaultImplementationForConstants(); }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return impl.useDefaultImplementationForConstants(); }
-
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
         return impl.isSuitableForShortCircuitArgumentsExecution(arguments);
     }
@@ -568,13 +533,13 @@ public:
                     type->getName());
 
             size_t type_value_size_in_memory = type->getSizeOfValueInMemory();
-            data_type = make_intrusive<DataTypeFixedString>(type_value_size_in_memory);
+            data_type = std::make_shared<DataTypeFixedString>(type_value_size_in_memory);
         }
         else
-            data_type = make_intrusive<ToDataType>();
+            data_type = std::make_shared<ToDataType>();
 
         ColumnPtr type_name_column = DataTypeString().createColumnConst(1, data_type->getName());
-        ColumnWithTypeAndName type_column(type_name_column, make_intrusive<DataTypeString>(), "");
+        ColumnWithTypeAndName type_column(type_name_column, std::make_shared<DataTypeString>(), "");
 
         ColumnsWithTypeAndName arguments_with_type
         {
@@ -585,11 +550,13 @@ public:
         return arguments_with_type;
     }
 
-    /// getReturnTypeImpl is intentionally not overridden: the declarative signature is
-    /// authoritative for every target (including FixedString, whose N is `sizeOfValueInMemory`).
-    /// The input matcher encodes exactly which source types can be reinterpreted.
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    {
+        auto arguments_with_type = addTypeColumnToArguments(arguments);
+        return impl.getReturnTypeImpl(arguments_with_type);
+    }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type, size_t input_rows_count) const override
     {
         auto arguments_with_type = addTypeColumnToArguments(arguments);
         return impl.executeImpl(arguments_with_type, return_type, input_rows_count);
@@ -604,14 +571,12 @@ struct NameReinterpretAsUInt32      { static constexpr auto name = "reinterpretA
 struct NameReinterpretAsUInt64      { static constexpr auto name = "reinterpretAsUInt64"; };
 struct NameReinterpretAsUInt128     { static constexpr auto name = "reinterpretAsUInt128"; };
 struct NameReinterpretAsUInt256     { static constexpr auto name = "reinterpretAsUInt256"; };
-struct NameReinterpretAsUInt512     { static constexpr auto name = "reinterpretAsUInt512"; };
 struct NameReinterpretAsInt8        { static constexpr auto name = "reinterpretAsInt8"; };
 struct NameReinterpretAsInt16       { static constexpr auto name = "reinterpretAsInt16"; };
 struct NameReinterpretAsInt32       { static constexpr auto name = "reinterpretAsInt32"; };
 struct NameReinterpretAsInt64       { static constexpr auto name = "reinterpretAsInt64"; };
 struct NameReinterpretAsInt128      { static constexpr auto name = "reinterpretAsInt128"; };
 struct NameReinterpretAsInt256      { static constexpr auto name = "reinterpretAsInt256"; };
-struct NameReinterpretAsInt512      { static constexpr auto name = "reinterpretAsInt512"; };
 struct NameReinterpretAsBFloat16    { static constexpr auto name = "reinterpretAsBFloat16"; };
 struct NameReinterpretAsFloat32     { static constexpr auto name = "reinterpretAsFloat32"; };
 struct NameReinterpretAsFloat64     { static constexpr auto name = "reinterpretAsFloat64"; };
@@ -627,14 +592,12 @@ using FunctionReinterpretAsUInt32 = FunctionReinterpretAs<DataTypeUInt32, NameRe
 using FunctionReinterpretAsUInt64 = FunctionReinterpretAs<DataTypeUInt64, NameReinterpretAsUInt64>;
 using FunctionReinterpretAsUInt128 = FunctionReinterpretAs<DataTypeUInt128, NameReinterpretAsUInt128>;
 using FunctionReinterpretAsUInt256 = FunctionReinterpretAs<DataTypeUInt256, NameReinterpretAsUInt256>;
-using FunctionReinterpretAsUInt512 = FunctionReinterpretAs<DataTypeUInt512, NameReinterpretAsUInt512>;
 using FunctionReinterpretAsInt8 = FunctionReinterpretAs<DataTypeInt8, NameReinterpretAsInt8>;
 using FunctionReinterpretAsInt16 = FunctionReinterpretAs<DataTypeInt16, NameReinterpretAsInt16>;
 using FunctionReinterpretAsInt32 = FunctionReinterpretAs<DataTypeInt32, NameReinterpretAsInt32>;
 using FunctionReinterpretAsInt64 = FunctionReinterpretAs<DataTypeInt64, NameReinterpretAsInt64>;
 using FunctionReinterpretAsInt128 = FunctionReinterpretAs<DataTypeInt128, NameReinterpretAsInt128>;
 using FunctionReinterpretAsInt256 = FunctionReinterpretAs<DataTypeInt256, NameReinterpretAsInt256>;
-using FunctionReinterpretAsInt512 = FunctionReinterpretAs<DataTypeInt512, NameReinterpretAsInt512>;
 using FunctionReinterpretAsBFloat16 = FunctionReinterpretAs<DataTypeBFloat16, NameReinterpretAsBFloat16>;
 using FunctionReinterpretAsFloat32 = FunctionReinterpretAs<DataTypeFloat32, NameReinterpretAsFloat32>;
 using FunctionReinterpretAsFloat64 = FunctionReinterpretAs<DataTypeFloat64, NameReinterpretAsFloat64>;
@@ -842,38 +805,6 @@ SELECT
 
     factory.registerFunction<FunctionReinterpretAsUInt256>(documentation_reinterpretAsUInt256);
 
-    FunctionDocumentation::Description description_reinterpretAsUInt512 = R"(
-Reinterprets the input value as a value of type UInt512.
-Unlike [`CAST`](#CAST), the function does not attempt to preserve the original value - if the target type is not able to represent the input type, the output is undefined.
-    )";
-    FunctionDocumentation::Syntax syntax_reinterpretAsUInt512 = "reinterpretAsUInt512(x)";
-    FunctionDocumentation::Arguments arguments_reinterpretAsUInt512 = {
-        {"x", "Value to reinterpret as UInt512.", {"(U)Int*", "Float*", "Date", "DateTime", "UUID", "String", "FixedString"}}
-    };
-    FunctionDocumentation::ReturnedValue returned_value_reinterpretAsUInt512 = {"Returns the reinterpreted value `x`.", {"UInt512"}};
-    FunctionDocumentation::Examples examples_reinterpretAsUInt512 = {
-    {
-        "Usage example",
-        R"(
-SELECT
-    toUInt128(257) AS x,
-    toTypeName(x),
-    reinterpretAsUInt512(x) AS res,
-    toTypeName(res)
-        )",
-        R"(
-┌───x─┬─toTypeName(x)─┬─res─┬─toTypeName(res)─┐
-│ 257 │ UInt128       │ 257 │ UInt512         │
-└─────┴───────────────┴─────┴─────────────────┘
-        )"
-    }
-    };
-    FunctionDocumentation::IntroducedIn introduced_in_reinterpretAsUInt512 = {26, 12};
-    FunctionDocumentation::Category category_reinterpretAsUInt512 = FunctionDocumentation::Category::TypeConversion;
-    FunctionDocumentation documentation_reinterpretAsUInt512 = {description_reinterpretAsUInt512, syntax_reinterpretAsUInt512, arguments_reinterpretAsUInt512, {}, returned_value_reinterpretAsUInt512, examples_reinterpretAsUInt512, introduced_in_reinterpretAsUInt512, category_reinterpretAsUInt512};
-
-    factory.registerFunction<FunctionReinterpretAsUInt512>(documentation_reinterpretAsUInt512);
-
     FunctionDocumentation::Description description_reinterpretAsInt8 = R"(
 Reinterprets the input value as a value of type Int8.
 Unlike [`CAST`](#CAST), the function does not attempt to preserve the original value - if the target type is not able to represent the input type, the output is undefined.
@@ -1065,38 +996,6 @@ SELECT
     FunctionDocumentation documentation_reinterpretAsInt256 = {description_reinterpretAsInt256, syntax_reinterpretAsInt256, arguments_reinterpretAsInt256, {}, returned_value_reinterpretAsInt256, examples_reinterpretAsInt256, introduced_in_reinterpretAsInt256, category_reinterpretAsInt256};
 
     factory.registerFunction<FunctionReinterpretAsInt256>(documentation_reinterpretAsInt256);
-
-    FunctionDocumentation::Description description_reinterpretAsInt512 = R"(
-Reinterprets the input value as a value of type Int512.
-Unlike [`CAST`](#CAST), the function does not attempt to preserve the original value - if the target type is not able to represent the input type, the output is undefined.
-    )";
-    FunctionDocumentation::Syntax syntax_reinterpretAsInt512 = "reinterpretAsInt512(x)";
-    FunctionDocumentation::Arguments arguments_reinterpretAsInt512 = {
-        {"x", "Value to reinterpret as Int512.", {"(U)Int*", "Float*", "Date", "DateTime", "UUID", "String", "FixedString"}}
-    };
-    FunctionDocumentation::ReturnedValue returned_value_reinterpretAsInt512 = {"Returns the reinterpreted value `x`.", {"Int512"}};
-    FunctionDocumentation::Examples examples_reinterpretAsInt512 = {
-    {
-        "Usage example",
-        R"(
-SELECT
-    toInt128(257) AS x,
-    toTypeName(x),
-    reinterpretAsInt512(x) AS res,
-    toTypeName(res)
-        )",
-        R"(
-┌───x─┬─toTypeName(x)─┬─res─┬─toTypeName(res)─┐
-│ 257 │ Int128        │ 257 │ Int512          │
-└─────┴───────────────┴─────┴─────────────────┘
-        )"
-    }
-    };
-    FunctionDocumentation::IntroducedIn introduced_in_reinterpretAsInt512 = {26, 12};
-    FunctionDocumentation::Category category_reinterpretAsInt512 = FunctionDocumentation::Category::TypeConversion;
-    FunctionDocumentation documentation_reinterpretAsInt512 = {description_reinterpretAsInt512, syntax_reinterpretAsInt512, arguments_reinterpretAsInt512, {}, returned_value_reinterpretAsInt512, examples_reinterpretAsInt512, introduced_in_reinterpretAsInt512, category_reinterpretAsInt512};
-
-    factory.registerFunction<FunctionReinterpretAsInt512>(documentation_reinterpretAsInt512);
 
     FunctionDocumentation::Description description_reinterpretAsFloat32 = R"(
 Reinterprets the input value as a value of type Float32.

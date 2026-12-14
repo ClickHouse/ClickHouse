@@ -53,9 +53,6 @@ public:
     /// Raw Delta `StructType.fields` JSON of this snapshot, preserving exact Delta types (`binary`,
     /// `timestamp_ntz`, ...) that `getTableSchema` collapses. Used for catalog registration.
     Poco::JSON::Array::Ptr getRawDeltaSchemaFields() const;
-    /// Which of `columns` are Delta `timestamp` (adjusted to UTC) rather than `timestamp_ntz` (no time
-    /// zone), a distinction `getTableSchema` collapses.
-    DB::NameSet getUtcAdjustedTimestampColumns(const DB::Names & columns) const;
     /// Get read schema derived from data files.
     /// (In most cases it would be the same as table schema).
     const DB::NamesAndTypesList & getReadSchema() const;
@@ -71,12 +68,12 @@ public:
 private:
     class Iterator;
 
-    using KernelExternEngine = KernelPointerWrapper<::SharedExternEngine, ::free_engine>;
-    using KernelSnapshot = KernelPointerWrapper<::SharedSnapshot, ::free_snapshot>;
-    using KernelScan = KernelPointerWrapper<::SharedScan, ::free_scan>;
-    using KernelScanMetadataIterator = KernelPointerWrapper<::SharedScanMetadataIterator, ::free_scan_metadata_iter>;
-    using KernelDvInfo = KernelPointerWrapper<::SharedDvInfo, ::free_kernel_dv_info>;
-    using KernelExpression = KernelPointerWrapper<::SharedExpression, ::free_kernel_expression>;
+    using KernelExternEngine = KernelPointerWrapper<ffi::SharedExternEngine, ffi::free_engine>;
+    using KernelSnapshot = KernelPointerWrapper<ffi::SharedSnapshot, ffi::free_snapshot>;
+    using KernelScan = KernelPointerWrapper<ffi::SharedScan, ffi::free_scan>;
+    using KernelScanMetadataIterator = KernelPointerWrapper<ffi::SharedScanMetadataIterator, ffi::free_scan_metadata_iter>;
+    using KernelDvInfo = KernelPointerWrapper<ffi::SharedDvInfo, ffi::free_kernel_dv_info>;
+    using KernelExpression = KernelPointerWrapper<ffi::SharedExpression, ffi::free_kernel_expression>;
 
     using TableSchema = DB::NamesAndTypesList;
     using ReadSchema = DB::NamesAndTypesList;

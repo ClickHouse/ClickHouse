@@ -199,9 +199,6 @@ def run_fuzzer(fuzzer: str, timeout: int):
         active_corpus_present = False
         active_corpus_path.mkdir(parents=True, exist_ok=True)
     mini_corpus_dir = f"corpus/{fuzzer}_mini"
-    # Imported seeds, merged into the corpus by the minimization (`deploy_seeds` in `libfuzzer_test_check.py`).
-    seeds_dir = f"seeds/{fuzzer}"
-    seeds_present = os.path.isdir(seeds_dir) and len(os.listdir(seeds_dir)) > 0
     if not os.path.exists(mini_corpus_dir):
         os.makedirs(mini_corpus_dir)
     merge_control_file = f"{fuzzer}_merge_control.txt"
@@ -226,7 +223,6 @@ def run_fuzzer(fuzzer: str, timeout: int):
         "only_ascii",           # If 1, generate only ASCII (isprint``+``isspace) inputs. Defaults to 0.
         "use_value_profile",    # If 1, use value profile to guide corpus expansion (adds coverage features for comparison operands). Defaults to 0.
         "dict",                 # Provide a dictionary of input keywords, if absent fuzzer specific dictionary with name <fuzzer>.dict is used when present.
-        "detect_leaks",         # If 1 (default) and LeakSanitizer is enabled, try to detect memory leaks during fuzzing (i.e. not only at shut down).
     ]
 
     allowed_merge_libfuzzer_options = [
@@ -254,27 +250,20 @@ def run_fuzzer(fuzzer: str, timeout: int):
         parser = configparser.ConfigParser()
         parser.read(path)
 
-        # Environment variables of the target, e.g. `FORMAT_NAME` of a `format_fuzzer` instance. `configparser` lowercases keys.
-        if parser.has_section("env"):
-            env_common.update({key.upper(): value for key, value in parser["env"].items()})
-
         if parser.has_section("asan"):
-            env_common["ASAN_OPTIONS"] = ":".join(
-                [os.environ.get("ASAN_OPTIONS", "")]
-                + [f"{key}={value}" for key, value in parser["asan"].items()]
-            ).lstrip(":")
+            env_common["ASAN_OPTIONS"] = (
+                f"{os.environ['ASAN_OPTIONS']}:{':'.join(f'{key}={value}' for key, value in parser['asan'].items())}"
+            )
 
         if parser.has_section("msan"):
-            env_common["MSAN_OPTIONS"] = ":".join(
-                [os.environ.get("MSAN_OPTIONS", "")]
-                + [f"{key}={value}" for key, value in parser["msan"].items()]
-            ).lstrip(":")
+            env_common["MSAN_OPTIONS"] = (
+                f"{os.environ['MSAN_OPTIONS']}:{':'.join(f'{key}={value}' for key, value in parser['msan'].items())}"
+            )
 
         if parser.has_section("ubsan"):
-            env_common["UBSAN_OPTIONS"] = ":".join(
-                [os.environ.get("UBSAN_OPTIONS", "")]
-                + [f"{key}={value}" for key, value in parser["ubsan"].items()]
-            ).lstrip(":")
+            env_common["UBSAN_OPTIONS"] = (
+                f"{os.environ['UBSAN_OPTIONS']}:{':'.join(f'{key}={value}' for key, value in parser['ubsan'].items())}"
+            )
 
         if parser.has_section("fuzzer_arguments"):
             fuzzer_arguments = " ".join(
@@ -313,14 +302,14 @@ def run_fuzzer(fuzzer: str, timeout: int):
     artifact_prefix = f"{results_path}"
 
     # Corpus minimization
-    if (active_corpus_present or seeds_present) and not SKIP_MERGE:
+    if active_corpus_present and not SKIP_MERGE:
         logging.info(
             "Running corpus minimization for fuzzer %s for %d seconds...",
             fuzzer,
             timeout,
         )
 
-        merge_libfuzzer_options = f" {libfuzzer_merge_options} -artifact_prefix={artifact_prefix}mini- -merge=1 -max_total_time={timeout} -merge_control_file={merge_control_file} {mini_corpus_dir} {active_corpus_dir}{' ' + seeds_dir if seeds_present else ''}"
+        merge_libfuzzer_options = f" {libfuzzer_merge_options} -artifact_prefix={artifact_prefix}mini- -merge=1 -max_total_time={timeout} -merge_control_file={merge_control_file} {mini_corpus_dir} {active_corpus_dir}"
         cmd_line = f"{DEBUGGER} ./{fuzzer}"
 
         env_fuzzer = {}
@@ -573,17 +562,10 @@ def main():
 
     timeout = 30 if TIMEOUT == 0 else TIMEOUT
 
-    # The targets of this shard (`libfuzzer_test_check.py --shard`), comma-separated;
-    # every executable in the directory if not set.
-    targets = os.getenv("FUZZER_TARGETS")
-    targets = None if targets is None else set(filter(None, targets.split(",")))
-
     current = Path(".")
     with ThreadPoolExecutor(max_workers=RUNNERS) as executor:
         futures = {}
         for fuzzer in current.iterdir():
-            if targets is not None and fuzzer.name not in targets:
-                continue
             if fuzzer.is_file() and os.access(fuzzer, os.X_OK):
                 futures[executor.submit(run_fuzzer, fuzzer.name, timeout)] = fuzzer.name
 

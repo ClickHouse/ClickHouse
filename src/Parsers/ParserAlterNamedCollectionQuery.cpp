@@ -5,8 +5,6 @@
 #include <Parsers/ParserSetQuery.h>
 #include <Parsers/ASTAlterNamedCollectionQuery.h>
 #include <Parsers/ASTSetQuery.h>
-#include <Common/MapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -30,7 +28,7 @@ bool ParserAlterNamedCollectionQuery::parseImpl(IParser::Pos & pos, ASTPtr & nod
 
     ASTPtr collection_name;
 
-    VectorWithMemoryTracking<std::string> delete_keys;
+    std::vector<std::string> delete_keys;
 
     if (!s_alter.ignore(pos, expected))
         return false;
@@ -51,7 +49,7 @@ bool ParserAlterNamedCollectionQuery::parseImpl(IParser::Pos & pos, ASTPtr & nod
     }
 
     SettingsChanges changes;
-    UnorderedMapWithMemoryTracking<String, bool> overridability;
+    std::unordered_map<String, bool> overridability;
     if (s_set.ignore(pos, expected))
     {
         while (true)
@@ -98,9 +96,9 @@ bool ParserAlterNamedCollectionQuery::parseImpl(IParser::Pos & pos, ASTPtr & nod
     return true;
 }
 
-MapWithMemoryTracking<String, Documentation> ParserAlterNamedCollectionQuery::getDocumentation() const
+std::map<String, Documentation> ParserAlterNamedCollectionQuery::getDocumentation() const
 {
-    MapWithMemoryTracking<String, Documentation> documentation;
+    std::map<String, Documentation> documentation;
 
     documentation["ALTER NAMED COLLECTION"] =
     {
@@ -108,7 +106,7 @@ MapWithMemoryTracking<String, Documentation> ParserAlterNamedCollectionQuery::ge
 This query intends to modify already existing named collections.
 
 <Note>
-DDL-created named collections are in private preview in ClickHouse Cloud. Contact Support to enable them for your service.
+DDL-created named collections can be enabled on select ClickHouse Cloud services. Contact Support to confirm availability.
 </Note>
 
 **Syntax**
