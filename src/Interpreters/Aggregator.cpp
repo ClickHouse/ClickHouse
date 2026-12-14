@@ -3114,7 +3114,8 @@ bool Aggregator::tryExecuteByRuns(
     /// The rows of a run are added to a state at once. Not every function allows it, and it is not done for a sparse
     /// argument: `addBatchSparseSinglePlace` adds the values that are not defaults first and the defaults after them,
     /// so a function that depends on the order of the rows (e.g. `groupArray`) would get them in another order than
-    /// row by row, as they are added without the runs (see the issue #123817).
+    /// row by row, as they are added without the runs (see the issue #123817). A block with a sparse argument is
+    /// left to the table of the chosen method as a whole (see `executeOnBlock`).
     if (!is_simple_count)
         for (const AggregateFunctionInstruction * inst = aggregate_instructions; inst->that; ++inst)
             if (!inst->can_optimize_equal_keys_ranges || inst->has_sparse_arguments)
@@ -3736,6 +3737,8 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
     replaceNegativeZeros(key_columns, materialized_columns);
 
+    prepareAggregateInstructions(columns, aggregate_columns, materialized_columns, aggregate_functions_instructions, nested_columns_holder);
+
     if (try_narrow_keys)
     {
         /// The lookup table of packed keys, and the table that takes its place, are parts of the table of the thread
@@ -3744,12 +3747,23 @@ bool Aggregator::executeOnBlock(Columns columns,
         if (block_columns_scope)
             table_scope.emplace(result.memory_tracker.get());
 
-        if (!prepareNarrowKeys(result, key_columns, packed_keys_column, row_begin, row_end, all_keys_are_const, key_hints, adaptive)
+        /// A block with a sparse argument of an aggregate function is aggregated in the table of the chosen method,
+        /// which has its own way with a block of one key: by the cache of the last key, all the rows of the block
+        /// are added to the state at once, and the values of a sparse column that are not defaults are added
+        /// without the defaults. A lookup table has no such cache, and the runs of equal keys that it uses instead
+        /// are not for sparse arguments (see `tryExecuteByRuns`).
+        if (hasSparseArguments(aggregate_functions_instructions.data()))
+        {
+            if (result.empty())
+                init_chosen_method();
+            else
+                finishNarrowKeys(result, adaptive ? adaptive->distinct_key_counter.get() : nullptr);
+        }
+        else if (!prepareNarrowKeys(result, key_columns, packed_keys_column, row_begin, row_end, all_keys_are_const, key_hints, adaptive)
             && result.empty())
             init_chosen_method();
     }
 
-    prepareAggregateInstructions(columns, aggregate_columns, materialized_columns, aggregate_functions_instructions, nested_columns_holder);
     block_columns_scope.reset();
 
     if ((params.overflow_row || result.type == AggregatedDataVariants::Type::without_key) && !result.without_key)
