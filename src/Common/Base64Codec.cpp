@@ -408,6 +408,8 @@ ALWAYS_INLINE size_t encodeImpl(const char * src, size_t size, char * dst)
         return encodeTail<variant>(reinterpret_cast<const UInt8 *>(in), size, out);
     for (; size >= 48; size -= 48, in += 48, out += 64)
         encodeBlock48<variant>(in, out);
+    if (size < 9)
+        return out - dst + encodeTail<variant>(reinterpret_cast<const UInt8 *>(in), size, out);
 #endif
     if constexpr (memory == Memory::Padded)
     {
@@ -754,9 +756,9 @@ ALWAYS_INLINE void interleave3(const U8<16> & a, const U8<16> & b, const U8<16> 
 }
 
 /// Decodes 64 characters into 48 bytes if all are in the alphabet, reading and writing only them. LLVM turns the
-/// strided shuffles after the load and before the store into `ld4` and `st3`. The values come from one `tbl` and one
-/// `tbx` over the table of the first 128 characters in 8 registers: intrinsics, because LLVM emits `tbl` only for a
-/// table of one register (see `lookup16`).
+/// strided shuffles after the load and before the store into `ld4` and `st3`. The values come from two `tbl` over the
+/// halves of the table of the first 128 characters in 8 registers, of which at most one gives a value that is not 0:
+/// intrinsics, because LLVM emits `tbl` only for a table of one register (see `lookup16`).
 template <Variant variant>
 ALWAYS_INLINE bool decodeBlock64(const char * src, char * dst)
 {
@@ -773,7 +775,7 @@ ALWAYS_INLINE bool decodeBlock64(const char * src, char * dst)
     auto value = [&](const U8<16> & c) ALWAYS_INLINE
     {
         const auto x = __builtin_bit_cast(uint8x16_t, c);
-        return __builtin_bit_cast(U8<16>, vqtbx4q_u8(vqtbl4q_u8(low, x), high, veorq_u8(x, vdupq_n_u8(0x40))));
+        return __builtin_bit_cast(U8<16>, vqtbl4q_u8(low, x)) | __builtin_bit_cast(U8<16>, vqtbl4q_u8(high, veorq_u8(x, vdupq_n_u8(0x40))));
     };
     const U8<16> v0 = value(c0);
     const U8<16> v1 = value(c1);
@@ -1030,6 +1032,10 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
                 bool decoded = chars != 0;
                 if constexpr (masked)
                     decoded = decoded && decodeBlockMasked<N, variant>(in, chars, out);
+#if defined(__aarch64__)
+                else if constexpr (N > 16)
+                    decoded = decoded && (chars <= 16 ? decodeBlockPadded<16, variant>(in, chars, out) : decodeBlockPadded<N, variant>(in, chars, out));
+#endif
                 else
                     decoded = decoded && decodeBlockPadded<N, variant>(in, chars, out);
                 if (decoded)

@@ -627,18 +627,33 @@ ALWAYS_INLINE bool isASCIIImpl(const UInt8 * data, size_t len)
     constexpr size_t block = N * unroll;
     U8<N> any{};
     size_t pos = 0;
-    for (; pos + block <= len; pos += block)
+    if (len >= block)
     {
+        /// A long row that is not ASCII is usually so from its start, which one vector, in fewer cache lines, tells.
+        load<N>(any, data);
+        if (anyHighBit<N>(any))
+            return false;
+        for (pos = N; pos + block <= len; pos += block)
+        {
+#pragma clang loop unroll(full)
+            for (size_t i = 0; i < unroll; ++i)
+            {
+                U8<N> v;
+                load<N>(v, data + pos + i * N);
+                any |= v;
+            }
+            if (anyHighBit<N>(any))
+                return false;
+        }
+        /// The last block, which overlaps the bytes checked before.
 #pragma clang loop unroll(full)
         for (size_t i = 0; i < unroll; ++i)
         {
             U8<N> v;
-            load<N>(v, data + pos + i * N);
+            load<N>(v, data + len - block + i * N);
             any |= v;
         }
-        /// A long row that is not ASCII is usually so from its start.
-        if (anyHighBit<N>(any))
-            return false;
+        return !anyHighBit<N>(any);
     }
     for (; pos + N <= len; pos += N)
     {
