@@ -29,8 +29,8 @@ namespace
 
 struct RankCorrelationData : public StatisticalSample<Float64, Float64>
 {
-    /// add() stores both coordinates of a row or neither, so unequal sample sizes mean a state
-    /// written without row pairing, whose surviving pairs are unrecoverable. merge() concatenates
+    /// add stores both coordinates of a row or neither, so unequal sample sizes mean a state
+    /// written without row pairing, whose surviving pairs are unrecoverable. merge concatenates
     /// the vectors and can cancel the skew, so the verdict is taken where the skew is visible.
     bool pairing_lost = false;
 
