@@ -13,6 +13,7 @@
 #include <Coordination/KeeperContext.h>
 
 #include <algorithm>
+#include <vector>
 
 namespace DB::ErrorCodes
 {
@@ -64,9 +65,7 @@ void KeeperOverDispatcher::CallbackState::addWatch(const String & path, WatchCal
         std::lock_guard lock(callbacks_mutex);
         if (!expired)
         {
-            auto & path_watches = is_list ? list_watches[path] : watches[path];
-            if (std::find(path_watches.begin(), path_watches.end(), watch) == path_watches.end())
-                path_watches.push_back(std::move(watch));
+            (is_list ? list_watches : watches)[path].insert(std::move(watch));
             return;
         }
     }

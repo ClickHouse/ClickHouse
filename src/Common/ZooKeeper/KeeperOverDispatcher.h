@@ -10,7 +10,6 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
-#include <vector>
 
 #include <Poco/Timespan.h>
 
@@ -79,8 +78,8 @@ public:
         std::unordered_map<XID, PendingRequest> pending;
         /// One-shot watches by path, as in the network client: data watches (`exists`, `get`)
         /// and child watches (`list`, `listWithOptions`). Guarded by `callbacks_mutex`.
-        std::unordered_map<String, std::vector<WatchCallbackPtrOrEventPtr>> watches;
-        std::unordered_map<String, std::vector<WatchCallbackPtrOrEventPtr>> list_watches;
+        Watches watches;
+        Watches list_watches;
 
         /// Registers `watch` for `path`; a watch already registered there is not added again.
         /// After `expire`, fires `watch` with a session-expired event instead.
