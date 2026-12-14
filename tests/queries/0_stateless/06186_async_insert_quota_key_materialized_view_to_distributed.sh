@@ -24,9 +24,19 @@ ${CLICKHOUSE_CURL} -sS "${URL}&quota_key=b&query_id=${Q_ID}_b&query=INSERT+INTO+
 
 ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH ASYNC INSERT QUEUE src"
 ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH DISTRIBUTED dst_dist"
-${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS asynchronous_insert_log"
-
 ${CLICKHOUSE_CLIENT} -q "SELECT 'rows:', count(), sum(x) FROM dst"
+
+# Wait until both inserts are in the log.
+for _ in $(seq 1 60)
+do
+    ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS asynchronous_insert_log"
+    logged=$(${CLICKHOUSE_CLIENT} -q "
+        SELECT count() FROM system.asynchronous_insert_log
+        WHERE event_date >= yesterday() AND query_id IN ('${Q_ID}_a', '${Q_ID}_b') AND status = 'Ok'")
+    [ "${logged}" -ge 2 ] && break
+    sleep 0.5
+done
+
 ${CLICKHOUSE_CLIENT} -q "
     SELECT 'flushed separately:', uniqExact(flush_query_id), count()
     FROM system.asynchronous_insert_log
