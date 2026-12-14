@@ -381,6 +381,7 @@ static const Strings & dataFormats()
         "JSONCompactStrings",
         "LineAsStringWithNames",
         "LineAsStringWithNamesAndTypes",
+        "LaTeX",
         "Markdown",
         "Pretty",
         "PrettyCompact",
@@ -817,7 +818,7 @@ Field QueryFuzzer::fuzzField(Field field)
     }
     else if (
         type == Field::Types::Decimal32 || type == Field::Types::Decimal64 || type == Field::Types::Decimal128
-        || type == Field::Types::Decimal256)
+        || type == Field::Types::Decimal256 || type == Field::Types::Decimal512)
     {
         type_index = 2;
     }
@@ -2993,6 +2994,7 @@ void QueryFuzzer::fuzzCodecFunction(ASTFunction & codec_fn, bool always)
            "ZXC",
            "GDeflate",
            "MinLZ",
+           "MISA77",
            "AES_128_GCM_SIV",
            "AES_256_GCM_SIV",
            "Delta",
@@ -3054,6 +3056,12 @@ void QueryFuzzer::fuzzCodecFunction(ASTFunction & codec_fn, bool always)
             /// Optional compression level: -1, 1 or 2; default is 1.
             const UInt64 level = fuzz_rand() % 3;
             return makeASTFunction("MinLZ", level == 0 ? make_intrusive<ASTLiteral>(Int64(-1)) : make_intrusive<ASTLiteral>(level));
+        }
+        else if (chosen == "MISA77" && fuzz_rand() % 2 == 0)
+        {
+            /// Optional compression level: 1 to 6 (pure LZ) or 11 to 13 (with entropy coding); default is 3.
+            const UInt64 level = fuzz_rand() % 9;
+            return makeASTFunction("MISA77", make_intrusive<ASTLiteral>(level < 6 ? level + 1 : level + 5));
         }
         else if ((chosen == "Delta" || chosen == "DoubleDelta" || chosen == "Gorilla") && fuzz_rand() % 2 == 0)
         {
@@ -3580,7 +3588,7 @@ void QueryFuzzer::fuzzIndexDeclaration(ASTIndexDeclaration & index)
         add_missing_param("dictionary_block_frontcoding_compression", UInt64(fuzz_rand() % 2));
         add_missing_param("posting_list_block_size", UInt64(fuzz_rand() % 2048 + 1));
         add_missing_param("posting_list_codec", String(pickRandomly(fuzz_rand, posting_list_codecs)));
-        /// `support_phrase_search = 1` requires the `allow_experimental_text_index_phrase_search` MergeTree setting.
+        /// `support_phrase_search = 1` requires the `enable_text_index_phrase_search` MergeTree setting.
         add_missing_param("support_phrase_search", UInt64(fuzz_rand() % 2));
 
         /// `preprocessor` transforms the column before tokenization, `postprocessor` each token.
@@ -5267,15 +5275,19 @@ ASTPtr QueryFuzzer::fuzzLiteralUnderExpressionList(ASTPtr child)
     }
     else if (type == Field::Types::Which::UInt64 && fuzz_rand() % 7 == 0)
     {
-        child = makeASTFunction(fuzz_rand() % 2 == 0 ? "toUInt128" : "toUInt256", make_intrusive<ASTLiteral>(l->value.safeGet<UInt64>()));
+        const int choice = fuzz_rand() % 3;
+        const char * func = (choice == 0) ? "toUInt128" : (choice == 1) ? "toUInt256" : "toUInt512";
+        child = makeASTFunction(func, make_intrusive<ASTLiteral>(l->value.safeGet<UInt64>()));
     }
     else if (type == Field::Types::Which::Int64 && fuzz_rand() % 7 == 0)
     {
-        child = makeASTFunction(fuzz_rand() % 2 == 0 ? "toInt128" : "toInt256", make_intrusive<ASTLiteral>(l->value.safeGet<Int64>()));
+        const int choice = fuzz_rand() % 3;
+        const char * func = (choice == 0) ? "toInt128" : (choice == 1) ? "toInt256" : "toInt512";
+        child = makeASTFunction(func, make_intrusive<ASTLiteral>(l->value.safeGet<Int64>()));
     }
     else if (type == Field::Types::Which::Float64 && fuzz_rand() % 7 == 0)
     {
-        const int decimal = fuzz_rand() % 4;
+        const int decimal = fuzz_rand() % 5;
         if (decimal == 0)
             child = makeASTFunction(
                 "toDecimal32",
@@ -5291,11 +5303,16 @@ ASTPtr QueryFuzzer::fuzzLiteralUnderExpressionList(ASTPtr child)
                 "toDecimal128",
                 make_intrusive<ASTLiteral>(l->value.safeGet<Float64>()),
                 make_intrusive<ASTLiteral>(static_cast<UInt64>(fuzz_rand() % 38)));
-        else
+        else if (decimal == 3)
             child = makeASTFunction(
                 "toDecimal256",
                 make_intrusive<ASTLiteral>(l->value.safeGet<Float64>()),
                 make_intrusive<ASTLiteral>(static_cast<UInt64>(fuzz_rand() % 76)));
+        else
+            child = makeASTFunction(
+                "toDecimal512",
+                make_intrusive<ASTLiteral>(l->value.safeGet<Float64>()),
+                make_intrusive<ASTLiteral>(static_cast<UInt64>(fuzz_rand() % 154)));
     }
 
     if (fuzz_rand() % 7 == 0)
@@ -5382,14 +5399,17 @@ ASTPtr QueryFuzzer::reverseLiteralFuzzing(ASTPtr child)
             "toDecimal64",
             "toDecimal128",
             "toDecimal256",
+            "toDecimal512",
             "toFixedString", /// Same as toDecimal
             "toInt128",
             "toInt256",
+            "toInt512",
             "toLowCardinality",
             "toNullable",
             "toTypeName",
             "toUInt128",
             "toUInt256",
+            "toUInt512",
             "visibleWidth"};
         if (can_be_reverted.contains(function->name) && function->arguments && function->arguments->children.size() == 1)
         {
@@ -10075,6 +10095,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 Type::CLEAR_TEXT_INDEX_CACHES,
                 Type::CLEAR_MMAP_CACHE,
                 Type::CLEAR_QUERY_CONDITION_CACHE,
+                Type::CLEAR_AI_CALL_RESULT_CACHE,
                 Type::CLEAR_COMPILED_EXPRESSION_CACHE,
                 Type::CLEAR_ICEBERG_METADATA_CACHE,
                 Type::CLEAR_PAGE_CACHE,

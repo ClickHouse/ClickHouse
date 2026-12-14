@@ -865,6 +865,88 @@ SELECT * FROM s3_table1;
   </Frame>
 </div>
 
+## S3ディスクのベストプラクティス {#s3-disk-best-practices}
+
+`s3` ディスク上の `MergeTree` テーブルは、データをバケットに保持し、各オブジェクトをデータパートのファイルに対応付けるメタデータをサーバーのローカルディスクに保持します。
+どのオブジェクトが使用されているかを把握しているのは、そのサーバーだけです。
+以下のバケット設定を使用すると、この対応関係が壊れるか、どこからも使用されないデータがバケットに残ることになります。
+
+### 未完了のマルチパートアップロードを中止する {#s3-abort-incomplete-multipart-uploads}
+
+ClickHouse は大きなファイルをマルチパートアップロードで書き込みます。
+失敗したアップロードは中止されますが、アップロード中にサーバーがクラッシュしたり強制終了されたりすると、アップロード済みのパーツがバケットに残ります。サーバーは再起動時にこれらをクリーンアップしません。
+未完了のアップロードはオブジェクトではないため、オブジェクトの一覧表示には現れませんが、それらが使用するストレージは課金対象となります。
+未完了のマルチパートアップロードを数日後に中止するライフサイクルルールを追加してください。
+Amazon S3 の場合は、[未完了のマルチパートアップロードを削除するためのバケットライフサイクル設定の構成](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpu-abort-incomplete-mpu-lifecycle-config.html)を参照してください。
+
+### ClickHouse の外部でオブジェクトを期限切れにしたり削除したりしない {#s3-do-not-delete-objects}
+
+ClickHouse は、マージやミューテーション、`DROP TABLE` の後など、パーツが不要になった時点で、そのパーツのオブジェクトを自動的に削除します。
+ディスクのパス配下にあるオブジェクトを期限切れにするライフサイクルルールを追加したり、オブジェクトを手動で削除したりしないでください。
+欠損したオブジェクトを読み取るクエリは `The specified key does not exist` というエラーで失敗し、[`DiskS3NoSuchKeyErrors`](/ja/reference/system-tables/metrics#disks3nosuchkeyerrors) メトリクスが増加します。
+`ReplicatedMergeTree` テーブルであれば別のレプリカからパーツを再度フェッチできますが、`MergeTree` テーブルには他のコピーが存在しません。
+データを一定期間だけ保持したい場合は、代わりに[テーブルTTL](/ja/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl)を使用してください。
+
+### バージョン管理を有効にしない {#s3-do-not-enable-versioning}
+
+ClickHouse はバージョン ID を指定せずにオブジェクトを削除します。
+バージョン管理が有効なバケットでは、削除しても削除マーカーが追加されるだけです。そのため、マージ、ミューテーション、または `DROP TABLE` によって削除されたパーツのデータはすべて、非最新バージョンとしてバケット内に残り続けます。
+マージは常にデータを書き換えるため、これらのバージョンはテーブルのサイズではなく、書き込まれたデータ量に応じて増加します。
+バージョン管理を有効のままにする必要がある場合は、非最新バージョンを失効させるライフサイクルルールを追加してください。
+
+### バケットのレプリケーションは使用しない {#s3-do-not-use-bucket-replication}
+
+`s3` ディスクのオブジェクトは、それ単体ではテーブルに戻すことができません。どのオブジェクトがどのファイルに対応するかは、サーバーのローカルメタデータにしか記録されていないためです。
+したがって、バケットをレプリケーションしてもストレージコストが2倍になるだけで、復元に使えるコピーは得られません。
+別のバケットやリージョンにデータのコピーを保持するには、[`BACKUP`](/ja/concepts/features/backup-restore/overview) を使用するか、専用のディスクを持つ `ReplicatedMergeTree` テーブルのレプリカを使用してください。
+
+### S3 上の FUSE をローカルディスクとして使用しない {#s3-do-not-use-fuse}
+
+s3fs や Mountpoint for Amazon S3 などのツールはバケットをファイルシステムとしてマウントできますが、ハードリンクやディレクトリのアトミックなリネームには対応していません。
+ローカルディスク上の `MergeTree` テーブルはこの両方に依存しており、ミューテーション、`ALTER TABLE ... FREEZE`、バックアップにはハードリンクを、パーツのコミットにはディレクトリのリネームを使用します。
+代わりに `s3` ディスクを設定してください。
+
+### 各サーバーに専用のパスを割り当てる {#s3-one-path-per-server}
+
+オブジェクトキーはランダムに生成され、各サーバーは自身が書き込んだオブジェクトしか記録しません。そのため、同じパスに別のサーバーが書き込んだオブジェクトを追跡したり、クリーンアップしたりすることはできません。
+[`plain_rewritable` メタデータ](/ja/concepts/features/configuration/server-config/storing-data#s3-plain-rewritable-storage)を使用するディスクは、メタデータをバケット内に保持し、起動時に自身のパスを一覧表示してメタデータを構築します。
+このようなパスを共有するサーバー同士は互いのファイルが見えてしまうため、別のサーバーがまだ読み取っているデータを、あるサーバーが削除してしまうおそれがあります。
+
+書き込みを行うサーバーには、それぞれ専用のパスを割り当ててください。
+[メタデータのスナップショット](/ja/concepts/features/configuration/server-config/storing-data#plain-rewritable-metadata-snapshot)で説明しているとおり、書き込みを行うディスクのパスを指定できるのは、`readonly` が `true` に設定されたディスクだけです。
+`endpoint` および `endpoint_subpath` パラメータでは[マクロ](/ja/reference/settings/server-settings/settings/other#macros)が展開されるため、1つの設定ファイルをすべてのサーバーで共用できます。
+
+```xml
+<endpoint>https://my-bucket.s3.amazonaws.com/clickhouse/{shard}/{replica}/</endpoint>
+```
+
+### ClickHouse 専用のバケットを使用する {#s3-separate-bucket}
+
+ライフサイクルルール、バージョン管理、レプリケーション、アクセスポリシーは、バケット単位で設定されます。
+他のワークロードと共有しているバケットでは、有効期限ルールなど、そのワークロード向けの設定が ClickHouse のオブジェクトにも適用されてしまう可能性があります。
+
+### 孤立したオブジェクトを確認する {#s3-check-orphaned-objects}
+
+どのサーバーからも参照されていないオブジェクトはバケット内に残り続け、課金の対象となります。こうした状況は、たとえばサーバーがローカルのメタデータを失った場合などに発生します。
+このようなオブジェクトを見つけるには、バケット内にあるディスクのパスのサイズと、[`system.remote_data_paths`](/ja/reference/system-tables/remote_data_paths) から取得した、ClickHouse が参照しているファイルのサイズを比較します。
+
+```sql
+SELECT formatReadableSize(sum(size)) AS referenced
+FROM
+(
+    SELECT DISTINCT remote_path, size
+    FROM system.remote_data_paths
+    WHERE disk_name = 's3_disk'
+)
+SETTINGS traverse_shadow_remote_data_paths = 1
+```
+
+設定 [`traverse_shadow_remote_data_paths`](/ja/reference/settings/session-settings/other#traverse_shadow_remote_data_paths) を有効にすると、[`ALTER TABLE ... FREEZE`](/ja/reference/statements/alter/partition#freeze-partition) で凍結されたパーツも集計対象に含まれます。これらのパーツは、テーブルが削除された後も、凍結が解除されるまでバケット内に残ります。
+このクエリは、`BACKUP ... TO Disk('s3_disk', ...)` で書き込まれたバックアップを集計対象に含めません。これらのバックアップはパーツのコピーであり、同じパス配下に独自のオブジェクトを持つためです。
+[BACKUP / RESTORE to disk](/ja/concepts/features/backup-restore/local-disk#backuprestore-using-an-s3-disk) で推奨されているとおり、バックアップは専用のディスクに保存してください。
+`referenced` よりも大幅に大きいパスには、孤立したオブジェクトや、同じディスクに書き込まれたバックアップが含まれている可能性があります。
+`referenced` よりも小さいパスでは、ClickHouse の外部で削除されたオブジェクトが欠落しています。
+
 <div id="s3-multi-region">
   ## S3オブジェクトストレージを使用して、1つの分片を2つのAWSリージョンにまたがってレプリケートする {#s3-multi-region}
 </div>

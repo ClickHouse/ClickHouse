@@ -35,6 +35,7 @@
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
+#include <Disks/DiskFromAST.h>
 #include <Disks/DiskType.h>
 #include <Disks/IDisk.h>
 #include <Disks/StoragePolicy.h>
@@ -46,6 +47,7 @@
 #include <Interpreters/DDLTask.h>
 #include <Databases/IDatabase.h>
 #if CLICKHOUSE_CLOUD
+#include <Interpreters/SharedCatalogIntentions.h>
 #include <Interpreters/SharedDatabaseCatalog.h>
 #endif
 
@@ -172,7 +174,7 @@ static ColumnsDescription getColumnsDescriptionFromZookeeper(const TableZnodeInf
         throw Exception{ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE, "Cannot get replica structure, because there no other replicas in zookeeper. You must specify the structure manually"};
 
     Coordination::Stat columns_stat;
-    return ColumnsDescription::parse(zookeeper->get(fs::path(zookeeper_info.path) / "columns", &columns_stat));
+    return ColumnsDescription::parse(zookeeper->get(zkutil::joinZooKeeperPath(zookeeper_info.path, "columns"), &columns_stat));
 }
 
 /// Returns whether a new syntax is used to define a table engine, i.e. MergeTree() PRIMARY KEY ... PARTITION BY ... SETTINGS ...
@@ -740,6 +742,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     const auto & initial_storage_settings = replicated ? context->getReplicatedMergeTreeSettings() : context->getMergeTreeSettings();
     std::unique_ptr<MergeTreeSettings> storage_settings = std::make_unique<MergeTreeSettings>(initial_storage_settings);
 
+#if CLICKHOUSE_CLOUD
+    /// Runtime-only per-replica-group settings overrides (`SharedMergeTree` in Shared Catalog).
+    SettingsChanges local_group_settings_overrides;
+#endif
+
     const bool check_aliases = !isReplayedTableDefinition(args.mode, args.query, args.getLocalContext());
 
     if (is_extended_storage_def)
@@ -960,11 +967,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         }
 
         /// We use the local (query) context here so that user-level settings profiles can control
-        /// access to dynamic disk features such as `from_env`, `include`, and `from_zk`
-        /// (settings `dynamic_disk_allow_from_env`, `dynamic_disk_allow_include`, `dynamic_disk_allow_from_zk`).
+        /// what a dynamic disk may do, such as using the server's own credentials
+        /// (setting `s3_allow_server_credentials_in_user_queries`).
         /// When loading from existing metadata (`FORCE_ATTACH` / `FORCE_RESTORE`, e.g. server
         /// restart or `UNDROP TABLE`), security checks inside `getDiskConfigurationFromAST` are
-        /// intentionally skipped because the disk configuration was already validated when the
+        /// intentionally relaxed because the disk configuration was already validated when the
         /// table was originally created.
         /// User-initiated `ATTACH TABLE` queries, with a definition or in the short form, use
         /// an `ATTACH` level and must still be subject to these checks.
@@ -983,10 +990,28 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         /// After the constraints, so a forbidden `storage_policy` is reported as such and not as an unknown policy.
         if ((*storage_settings)[MergeTreeSetting::storage_policy].changed)
             (void)args.getStoragePolicy((*storage_settings)[MergeTreeSetting::storage_policy]);
+        /// The disk itself was checked when the `disk` setting was resolved, with the exemptions of the `system` database.
+        if ((*storage_settings)[MergeTreeSetting::disk].changed && !isLoadingFromExistingMetadata(args.mode)
+            && !args.query.attach_short_syntax)
+            DiskFromAST::checkDiskSourceAccess(
+                args.getContext()->getDisk((*storage_settings)[MergeTreeSetting::disk]), args.getLocalContext());
 
         /// Updates the default storage_settings with settings specified via SETTINGS arg in a query
         if (args.storage_def->settings)
             metadata.setSettingsChanges(args.storage_def->settings->ptr());
+
+#if CLICKHOUSE_CLOUD
+        /// The settings overrides of this replica's group. The definition in the metadata is set above,
+        /// so they change only the runtime `storage_settings`.
+        if (const auto & intentions = args.getLocalContext()->getIntentionsSharedCatalog())
+        {
+            if (const auto * group_overrides = intentions->getReplicaGroupSettings(args.query.uuid))
+            {
+                local_group_settings_overrides = *group_overrides;
+                storage_settings->applyChanges(local_group_settings_overrides, args.getLocalContext(), /*is_loading_from_existing_metadata=*/true);
+            }
+        }
+#endif
 
         /// The codec-valued MergeTree settings accept an arbitrary codec expression and are applied without
         /// going through the codec gate that column codecs and `TTL ... RECOMPRESS` use, so a gated codec
@@ -1033,7 +1058,9 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         metadata.add_minmax_index_for_block_number_column = (*storage_settings)[MergeTreeSetting::add_minmax_index_for_block_number_column] && (*storage_settings)[MergeTreeSetting::enable_block_number_column];
         metadata.add_minmax_index_for_block_offset_column = (*storage_settings)[MergeTreeSetting::add_minmax_index_for_block_offset_column] && (*storage_settings)[MergeTreeSetting::enable_block_offset_column];
         metadata.escape_index_filenames = (*storage_settings)[MergeTreeSetting::escape_index_filenames];
-        metadata.lookup_indices = getLookupIndicesFromAST(args.query.columns_list ? args.query.columns_list->lookup_indices : nullptr, columns, context);
+        metadata.lookup_indices = getLookupIndicesFromAST(
+            args.query.columns_list ? args.query.columns_list->lookup_indices : nullptr, columns, context,
+            /* validate_expressions = */ check_aliases);
         if (args.query.columns_list && args.query.columns_list->indices)
         {
             for (const auto & index : args.query.columns_list->indices->children)
@@ -1070,7 +1097,9 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                         continue;
                 }
 
-                metadata.secondary_indices.push_back(IndexDescription::getIndexFromAST(index, columns, /* is_implicitly_created */ false, metadata.escape_index_filenames, context));
+                metadata.secondary_indices.push_back(IndexDescription::getIndexFromAST(
+                    index, columns, /* is_implicitly_created */ false, metadata.escape_index_filenames, context,
+                    /* validate_expressions = */ check_aliases));
             }
         }
 
@@ -1128,6 +1157,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         for (const auto & [name, ast] : column_ttl_asts)
         {
             auto new_ttl_entry = TTLDescription::getTTLFromAST(ast, columns, context, metadata.primary_key, ttl_validation_mode);
+            /// The analysis above is in the global context, where the aggregates are not checked against the settings of the
+            /// query (`IAggregateFunction::checkAllowedBySettings`), so a fresh definition is analyzed again with the query
+            /// context, as the table TTL is.
+            if (ttl_validation_mode == TTLValidationMode::Validate)
+                TTLDescription::getTTLFromAST(ast, columns, args.getLocalContext(), metadata.primary_key, ttl_validation_mode);
             metadata.column_ttls_by_name[name] = new_ttl_entry;
         }
 
@@ -1217,6 +1251,9 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     if (is_fresh_definition && args.mode != LoadingStrictnessLevel::RESTORE && !is_ddl_replay && !is_stored_definition && !args.columns.empty()
         && !(*storage_settings)[MergeTreeSetting::allow_suspicious_indices])
         MergeTreeData::checkKeyExpressionNamesForCollision(metadata, nullptr);
+    if (is_fresh_definition && args.mode != LoadingStrictnessLevel::RESTORE && !is_ddl_replay && !is_stored_definition && !args.columns.empty()
+        && !local_settings[Setting::allow_suspicious_ttl_expressions])
+        MergeTreeData::checkTTLExpressionNamesForCollision(metadata, nullptr);
 
     if (is_fresh_definition && !is_ddl_replay && !is_stored_definition)
         MergeTreeData::checkStoredExpressions(
@@ -1339,6 +1376,7 @@ void registerStorageMergeTree(StorageFactory & factory)
         .has_builtin_setting_fn = MergeTreeSettings::hasBuiltin,
         .stores_data_on_disk = true,
         .supports_temporary = true,
+        .supports_quantized_codec = true,
     };
 
     factory.registerStorage("MergeTree", create, SecretArgumentsSpec{}, features, Documentation{
@@ -2203,6 +2241,8 @@ TTL d + INTERVAL 1 MONTH GROUP BY k1, k2 SET x = max(x), y = min(y);
 Data with an expired `TTL` is removed when ClickHouse merges data parts.
 
 When ClickHouse detects that data is expired, it performs an off-schedule merge. To control the frequency of such merges, you can set `merge_with_ttl_timeout`. If the value is too low, it will perform many off-schedule merges that may consume a lot of resources.
+
+A part whose rows expire one after another is rewritten every `merge_with_ttl_timeout` while it has both expired and unexpired rows. To avoid that, `ttl_only_drop_parts` drops a part once all its rows have expired, and `ttl_group_by_only_fully_expired_parts` applies a `GROUP BY` rule to a part once all its rows have expired for the rule.
 
 If you perform the `SELECT` query between merges, you may get expired data. To avoid it, use the [OPTIMIZE](/reference/statements/optimize) query before `SELECT`.
 

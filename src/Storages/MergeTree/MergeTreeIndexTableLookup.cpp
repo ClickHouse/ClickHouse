@@ -68,7 +68,8 @@ void validateTableLookupKeys(const IndexDescription & index, std::string_view in
     }
 }
 
-IndicesDescription buildLookupIndices(const ASTs & lookup_index_asts, const ColumnsDescription & columns, ContextPtr context)
+IndicesDescription buildLookupIndices(
+    const ASTs & lookup_index_asts, const ColumnsDescription & columns, ContextPtr context, bool validate_expressions)
 {
     IndicesDescription result;
 
@@ -91,7 +92,8 @@ IndicesDescription buildLookupIndices(const ASTs & lookup_index_asts, const Colu
             columns,
             /* is_implicitly_created */ false,
             /* escape_filenames */ true,
-            context);
+            context,
+            validate_expressions);
 
         if (result.has(index.name))
             throw Exception(ErrorCodes::ILLEGAL_INDEX, "Duplicated lookup index name {} is not allowed. Please use a different index name", backQuoteIfNeed(index.name));
@@ -140,12 +142,13 @@ void validateLookupIndex(const IndexDescription & index)
         index.type);
 }
 
-IndicesDescription getLookupIndicesFromAST(const ASTExpressionList * lookup_indices_ast, const ColumnsDescription & columns, ContextPtr context)
+IndicesDescription getLookupIndicesFromAST(
+    const ASTExpressionList * lookup_indices_ast, const ColumnsDescription & columns, ContextPtr context, bool validate_expressions)
 {
     if (!lookup_indices_ast)
         return {};
 
-    return buildLookupIndices(lookup_indices_ast->children, columns, context);
+    return buildLookupIndices(lookup_indices_ast->children, columns, context, validate_expressions);
 }
 
 IndicesDescription parseLookupIndices(const String & str, const ColumnsDescription & columns, ContextPtr context)
@@ -158,7 +161,7 @@ IndicesDescription parseLookupIndices(const String & str, const ColumnsDescripti
         std::make_unique<ParserToken>(TokenType::Comma),
         false);
     ASTPtr list = parseQuery(parser, str, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
-    return buildLookupIndices(list->children, columns, context);
+    return buildLookupIndices(list->children, columns, context, /* validate_expressions = */ false);
 }
 
 }

@@ -257,6 +257,12 @@ private:
                 case Field::Types::UInt256:
                     in_range = accurate::convertNumeric(value.safeGet<UInt256>(), result);
                     break;
+                case Field::Types::Int512:
+                    in_range = accurate::convertNumeric(value.safeGet<Int512>(), result);
+                    break;
+                case Field::Types::UInt512:
+                    in_range = accurate::convertNumeric(value.safeGet<UInt512>(), result);
+                    break;
                 default:
                     throw Exception(ErrorCodes::LOGICAL_ERROR,
                                     "Unexpected value of type {} for argument {} ({}) of function {}.",
@@ -339,8 +345,8 @@ private:
         /// any other slice is repacked into a non-strided QBit.
         const size_t stride = qbit_type.getStride();
         if (qbit_type.getNumStrides() > 1 && bounds.start % stride == 0 && bounds.length % stride == 0)
-            return std::make_shared<DataTypeQBit>(qbit_type.getElementType(), bounds.length, stride);
-        return std::make_shared<DataTypeQBit>(qbit_type.getElementType(), bounds.length, bounds.length);
+            return make_intrusive<DataTypeQBit>(qbit_type.getElementType(), bounds.length, stride);
+        return make_intrusive<DataTypeQBit>(qbit_type.getElementType(), bounds.length, bounds.length);
     }
 
     [[nodiscard]] ColumnPtr executeQBitSlice(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
@@ -368,10 +374,12 @@ private:
 
         /// Peel a Nullable wrapper off; NULL rows hold default (all-zero) QBit data whose slice is again all zeros,
         /// so the nested data can be sliced as-is and the null map reattached.
+        bool is_nullable = false;
         ColumnPtr null_map;
         if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(column.get()))
         {
-            null_map = nullable_column->getNullMapColumnPtr();
+            is_nullable = true;
+            null_map = nullable_column->tryGetNullMapColumnPtr();
             column = nullable_column->getNestedColumnPtr();
         }
 
@@ -394,7 +402,7 @@ private:
             sliced = repackQBitSlice(qbit_column, qbit_type, bounds);
         }
 
-        if (null_map)
+        if (is_nullable)
             sliced = ColumnNullable::create(sliced, null_map);
         if (is_const)
             sliced = ColumnConst::create(sliced, input_rows_count);

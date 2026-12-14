@@ -9,10 +9,6 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/ko/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 ClickHouse는 여러 카탈로그(Unity, Glue, Polaris 등)와의 통합을 지원합니다. 이 가이드에서는 ClickHouse와 [Unity catalog](https://www.databricks.com/product/unity-catalog)를 사용해 Databricks에서 관리하는 데이터에 쿼리하는 방법을 안내합니다.
 
 Databricks lakehouse는 여러 데이터 포맷을 지원합니다. ClickHouse를 사용하면 외부 스토리지 위치를 사용하는 Unity catalog Delta 및 Iceberg 테이블을 쿼리할 수 있습니다.
@@ -22,7 +18,7 @@ Databricks lakehouse는 여러 데이터 포맷을 지원합니다. ClickHouse�
 </Note>
 
 <Note>
-  이 기능은 베타 단계입니다. 다음 명령으로 활성화하십시오:
+  Unity catalog는 26.12 버전부터 기본적으로 활성화되어 있습니다. 이전 버전을 사용하거나 `compatibility` 설정이 26.12보다 이전 버전으로 지정된 경우 다음 명령으로 활성화하십시오:
   `SET allow_database_unity_catalog = 1;`
 
   [Iceberg 읽기](#read-iceberg) 예시는 `catalog_type = 'rest'`를 사용하므로 대신 `SET allow_database_iceberg = 1;`이 필요합니다.
