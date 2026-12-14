@@ -25,5 +25,8 @@ SELECT 'empty', value FROM system.metrics WHERE metric = 'IndexMarkCacheFiles';
 SYSTEM PREWARM MARK CACHE tab;
 SELECT 'prewarmed', value > 0 FROM system.metrics WHERE metric = 'IndexMarkCacheFiles';
 
+-- Eviction must not build the indexes: analysis of the `preprocessor` fails, as it does after the global context shutdown.
+SYSTEM ENABLE FAILPOINT text_index_preprocessor_analysis_throw;
 DROP TABLE tab SYNC;
+SYSTEM DISABLE FAILPOINT text_index_preprocessor_analysis_throw;
 SELECT 'dropped', value FROM system.metrics WHERE metric = 'IndexMarkCacheFiles';
