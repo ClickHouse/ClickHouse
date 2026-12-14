@@ -36,29 +36,22 @@ struct ToValidUTF8Impl
         const auto * chars = reinterpret_cast<const char *>(data.data());
         auto row_begin = [&](size_t i) { return offsets[static_cast<ssize_t>(i) - 1]; };
         /// Whether each row of a block is valid, from one pass over its bytes. A run of valid rows is copied at once,
-        /// and only the other rows are converted one by one.
-        static constexpr size_t block_rows = 4096;
-        /// The rows of an invalid row are scanned twice, so after a block with many of them a few blocks are converted
-        /// one row at a time, which scans each row once.
-        static constexpr size_t blocks_by_row_after_invalid = 4;
-        size_t blocks_by_row = 0;
-        UInt8 valid[block_rows];
-        for (size_t block = 0; block < input_rows_count; block += block_rows)
+        /// and only the other rows are converted one by one. The first block is small, in case most rows are invalid,
+        /// and each block with few invalid rows doubles the next one.
+        static constexpr size_t min_block_rows = 256;
+        static constexpr size_t max_block_rows = 4096;
+        /// The bytes of an invalid row are scanned twice, so after a block with many of them this many rows are
+        /// converted one at a time, which scans each row once.
+        static constexpr size_t rows_by_row_after_invalid = 16384;
+        size_t block_rows = min_block_rows;
+        UInt8 valid[max_block_rows];
+        size_t row = 0;
+        while (row < input_rows_count)
         {
+            const size_t block = row;
             const size_t block_end = std::min(input_rows_count, block + block_rows);
-            if (blocks_by_row)
-            {
-                --blocks_by_row;
-                for (size_t row = block; row < block_end; ++row)
-                {
-                    writeValidUTF8(chars + row_begin(row), chars + offsets[row], write_buffer);
-                    res_offsets[row] = write_buffer.count();
-                }
-                continue;
-            }
             UTF8::isValidUTF8Rows(data.data(), offsets.data() + block, 0, block_end - block, valid);
             size_t invalid_rows = 0;
-            size_t row = block;
             while (row < block_end)
             {
                 const auto * invalid = static_cast<const UInt8 *>(memchr(valid + (row - block), 0, block_end - row));
@@ -81,7 +74,19 @@ struct ToValidUTF8Impl
                 }
             }
             if (invalid_rows > (block_end - block) / 4)
-                blocks_by_row = blocks_by_row_after_invalid;
+            {
+                block_rows = min_block_rows;
+                const size_t by_row_end = std::min(input_rows_count, row + rows_by_row_after_invalid);
+                for (; row < by_row_end; ++row)
+                {
+                    writeValidUTF8(chars + row_begin(row), chars + offsets[row], write_buffer);
+                    res_offsets[row] = write_buffer.count();
+                }
+            }
+            else
+            {
+                block_rows = std::min(block_rows * 2, max_block_rows);
+            }
         }
         write_buffer.finalize();
     }

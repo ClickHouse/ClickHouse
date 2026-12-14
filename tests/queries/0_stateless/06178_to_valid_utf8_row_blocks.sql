@@ -1,5 +1,6 @@
--- Rows of `toValidUTF8` across its blocks of 4096 rows: runs of valid rows, invalid rows at the edges of the blocks, and a
--- block with many invalid rows, after which blocks are converted row by row. Both block sizes must give the same result.
+-- Rows of `toValidUTF8` across its blocks of up to 4096 rows: runs of valid rows, invalid rows at the edges of the blocks,
+-- and a block with many invalid rows, after which rows are converted one by one. Both block sizes must give the same
+-- result.
 
 SELECT count(), countIf(isValidUTF8(t)), countIf(t = s), sum(cityHash64(t))
 FROM
