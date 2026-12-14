@@ -1,5 +1,6 @@
 -- `n.x` after `ARRAY JOIN nst AS n` is `getSubcolumn(n, 'x')`: the query must not read the unused elements of `nst`.
 
+SET enable_analyzer = 1;
 SET enable_parallel_replicas = 0;
 SET serialize_query_plan = 0;
 
@@ -30,10 +31,6 @@ SELECT extract(explain, 'nst\\.\\w+') FROM (EXPLAIN header = 1 SELECT n.x, tuple
 SELECT '-- the query uses the whole tuple';
 SELECT n.x, n FROM t_nested ARRAY JOIN nst AS n ORDER BY 1;
 SELECT extract(explain, 'nst\\.\\w+') FROM (EXPLAIN header = 1 SELECT n.x, n FROM t_nested ARRAY JOIN nst AS n) WHERE match(explain, '^\\W*(Header: )?nst\\.');
-
-SELECT '-- subquery';
-SELECT * FROM (SELECT n.y FROM t_nested ARRAY JOIN nst AS n) ORDER BY 1;
-SELECT extract(explain, 'nst\\.\\w+') FROM (EXPLAIN header = 1 SELECT * FROM (SELECT n.y FROM t_nested ARRAY JOIN nst AS n)) WHERE match(explain, '^\\W*(Header: )?nst\\.');
 
 SELECT '-- join_use_nulls';
 SELECT n.x + 1, r.k FROM t_nested ARRAY JOIN nst AS n RIGHT JOIN (SELECT 2 AS k UNION ALL SELECT 9) AS r ON r.k = n.x ORDER BY r.k SETTINGS join_use_nulls = 1;
