@@ -2012,6 +2012,9 @@ public:
     void initCurrentTransaction(MergeTreeTransactionPtr txn);
     void setCurrentTransaction(MergeTreeTransactionPtr txn);
     MergeTreeTransactionPtr getCurrentTransaction() const;
+    /// Detaches a copy of a query context from the transaction of that query: a nested query runs outside of it.
+    /// The transaction itself is owned by the session or query context and is not affected.
+    void resetCurrentTransactionOfCopy();
 
     bool isServerCompletelyStarted() const;
     void setServerCompletelyStarted();
