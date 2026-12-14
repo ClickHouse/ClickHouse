@@ -93,9 +93,9 @@ struct MemoryWorkerConfig
     double dynamic_hard_limit_ratio = 0.0;
 };
 
-/// Correct MemoryTracker based on external information (e.g. Cgroups or stats.resident from jemalloc)
-/// The worker spawns a background thread which periodically reads current resident memory from the source,
-/// whose value is sent to global MemoryTracker.
+/// Correct `MemoryTracker` based on external information (e.g. cgroups and jemalloc statistics).
+/// The worker periodically samples resident memory and, with jemalloc, keeps the correction
+/// at least as high as `stats.allocated` to account for allocated-but-untouched memory.
 /// It can do additional things like purging jemalloc dirty pages if the current memory usage is higher than global hard limit.
 class MemoryWorker
 {
@@ -132,7 +132,13 @@ public:
 
     ~MemoryWorker();
 private:
-    uint64_t getMemoryUsage(bool log_error);
+    struct MemoryUsage
+    {
+        Int64 resident = 0;
+        Int64 allocated = 0;
+    };
+
+    MemoryUsage getMemoryUsage(bool log_error);
 
     void updateResidentMemoryThread();
 
@@ -265,6 +271,7 @@ private:
 
     Jemalloc::MibCache<uint64_t> epoch_mib{"epoch"};
     Jemalloc::MibCache<size_t> resident_mib{"stats.resident"};
+    Jemalloc::MibCache<size_t> allocated_mib{"stats.allocated"};
     Jemalloc::MibCache<size_t> pagesize_mib{"arenas.page"};
     Jemalloc::MibCache<size_t> dirty_decay_ms_mib{"arenas.dirty_decay_ms"};
 

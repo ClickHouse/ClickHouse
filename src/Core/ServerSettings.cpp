@@ -1207,7 +1207,7 @@ The policy on how to perform a scheduling of CPU slots specified by `concurrent_
     Duration in milliseconds that memory pressure must persist before dynamically adjusting jemalloc's `dirty_decay_ms`. When memory usage remains above the purge threshold for this period, automatic dirty page decay is disabled (`dirty_decay_ms=0`) to aggressively reclaim memory. When usage stays below the threshold for this period, the default decay behavior is restored. Set to 0 to disable dynamic adjustment and use jemalloc's default decay settings.
     )", 0) \
     DECLARE(Bool, memory_worker_correct_memory_tracker, 0, R"(
-    Whether background memory worker should correct internal memory tracker based on the information from external sources like jemalloc and cgroups
+    Whether the background memory worker should correct the global memory tracker from cgroup memory usage (see `memory_worker_use_cgroup`), otherwise jemalloc's `stats.resident`. With jemalloc, the correction uses the maximum of this measurement and `stats.allocated`, so memory that is allocated but not touched yet stays accounted against `max_server_memory_usage`.
     )", 0) \
     DECLARE(Bool, memory_worker_use_cgroup, true, "Use current cgroup memory usage information to correct memory tracking.", 0) \
     DECLARE(Bool, memory_worker_dynamic_hard_limit, true, R"(
