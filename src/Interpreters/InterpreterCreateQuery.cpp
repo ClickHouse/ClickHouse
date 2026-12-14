@@ -4204,6 +4204,27 @@ BlockIO InterpreterCreateQuery::execute()
 }
 
 
+AccessRightsElements InterpreterCreateQuery::getFileAccessOfDictionary(const ASTCreateQuery & create, bool source_replaced_to_null)
+{
+    AccessRightsElements access;
+    if (!create.dictionary)
+        return access;
+    const auto file = toStringSource(AccessTypeObjects::Source::FILE);
+    if (!source_replaced_to_null && create.dictionary->source)
+    {
+        const String source = Poco::toLower(create.dictionary->source->name);
+        if (source == "file" || source == "yamlregexptree")
+            access.emplace_back(AccessType::READ, file);
+    }
+    if (create.dictionary->layout)
+    {
+        const String layout = Poco::toLower(create.dictionary->layout->layout_type);
+        if (layout == "ssd_cache" || layout == "complex_key_ssd_cache")
+            access.emplace_back(AccessType::WRITE, file);
+    }
+    return access;
+}
+
 AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
 {
     /// Internal queries (initiated by the server itself) always have access to everything.
@@ -4230,6 +4251,8 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
         /// So the privilege to use the collection of its source, required by table engines and table functions, is required here.
         if (auto collection_name = getNamedCollectionOfDictionarySource(create))
             required_access.emplace_back(AccessType::NAMED_COLLECTION, *collection_name);
+        /// So are the grants on the files that it reads and writes.
+        required_access.append_range(getFileAccessOfDictionary(create));
     }
     else if (create.isView())
     {
