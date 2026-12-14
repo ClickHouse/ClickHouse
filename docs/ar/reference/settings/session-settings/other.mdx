@@ -1072,7 +1072,7 @@ curl "http://localhost:8123/?framing_output_format=JSONEachPacketString" -d "SEL
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "أصبحت الدوال غير الحتمية والدوال المعتمدة على الكتلة المستخدمة إلى جانب الدالة `arrayJoin` تُقيَّم كما هو الحال مع عبارة `ARRAY JOIN`."}]}]} />
 
-يحدد هذا الإعداد كيفية تقييم الدوال غير الحتمية والدوال المعتمدة على الكتلة المستخدمة إلى جانب الدالة `arrayJoin`. افتراضيًا، تُعيد `rand()` قيمة مختلفة في كل صف إخراج، وتتعامل `runningDifference` أو `neighbor` مع كتل التوسيع، كما هو الحال مع عبارة `ARRAY JOIN`. فعّل هذا الإعداد للحصول على سلوك الإصدارات الأقدم.
+يحدد هذا الإعداد كيفية تقييم الدوال غير الحتمية والدوال المعتمدة على الكتلة المستخدمة إلى جانب الدالة `arrayJoin`. افتراضيًا، تُعيد `rand()` قيمة مختلفة في كل صف إخراج، وتتعامل `runningDifference` أو `neighbor` مع كتل التوسيع، كما هو الحال مع عبارة `ARRAY JOIN`. فعّل هذا الإعداد للحصول على سلوك الإصدارات الأقدم: وفي هذه الحالة لا تُخطَّط الدالة `arrayJoin` على أنها خطوة `ARRAY JOIN`، تمامًا كما هو الحال عند ضبط `query_plan_lower_array_join_function = 0`.
 
 ## legacy_column_name_of_tuple_literal {#legacy_column_name_of_tuple_literal}
 
@@ -1461,6 +1461,21 @@ priority الاستعلام. 1 هي الأعلى، وكلما زادت القي�
 0 - لا توجد أي قيود على وضع القراءة فقط. 1 - يُسمح فقط بطلبات القراءة، وكذلك بتغيير الإعدادات المسموح بها صراحةً. 2 - يُسمح فقط بطلبات القراءة، وكذلك بتغيير الإعدادات، باستثناء الإعداد &#39;readonly&#39;.
 
 لا تجعل الإعداد `readonly` نفسه قابلاً للتغيير عند `readonly = 1`، إذ يمكن للـ session عندئذٍ إلغاؤه باستخدام `SET readonly = 0`، ما لم يمنع القيد نفسه القيمة `0` أيضاً. راجع [القيود على الإعدادات](/ar/concepts/features/configuration/settings/constraints-on-settings#readonly-changeable-in-readonly).
+
+## reattach_tables_before_query_execution_probability {#reattach_tables_before_query_execution_probability}
+
+<SettingsInfoBlock type="Float" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد مخصص للاختبار فقط."}]}]} />
+
+لأغراض الاختبار. قبل كل استعلام، يُنفَّذ `DETACH` ثم `ATTACH` لكل جدول في قاعدة البيانات الحالية بهذا الاحتمال، بغض النظر عن الجداول التي يستخدمها الاستعلام وعن نوعه.
+
+لا يُعاد إرفاق إلا جداول قواعد البيانات من نوع `Atomic` و`Ordinary`، باستثناء قاعدة البيانات `system`. وتُتجاهَل الجداول التي تحتفظ ببياناتها في الذاكرة فقط (`Memory` و`Buffer` و`Set` و`Join` مع `persistent = 0`)، والقواميس، والجداول التي عليها أقفال إجراءات (مثلًا بعد `SYSTEM STOP MERGES`)، والجداول التي يستخدمها حاليًا استعلام آخر أو عملية DDL، والجداول التي لا يستطيع المستخدم تنفيذ `DETACH` و`ATTACH` عليها بنفسه. وتُتجاهَل كذلك جداول العرض المُجسَّد أو الاسم البديل التي عليها أقفال إجراءات. ولا يُعاد إرفاق أي شيء داخل معاملة. ويقتصر التأثير على الاستعلامات الأولية فقط، دون الاستعلامات الداخلية والثانوية.
+
+القيم الممكنة:
+
+* 0 — معطّل.
+* عدد موجب ذو فاصلة عائمة ضمن النطاق [0..1].
 
 ## recursive_cte_max_steps_in_type_inference {#recursive_cte_max_steps_in_type_inference}
 

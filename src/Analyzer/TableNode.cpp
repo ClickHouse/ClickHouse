@@ -119,7 +119,7 @@ TableNode::TableNode(
     : TableNode(
         std::make_shared<StorageDummy>(
             StorageID{"_dummy", "_materialized_cte_" + cte_name_},
-            ColumnsDescription{NamesAndTypesList{{"_dummy", std::make_shared<DataTypeUInt8>()}}}),
+            ColumnsDescription{NamesAndTypesList{{"_dummy", make_intrusive<DataTypeUInt8>()}}}),
         context_)
 {
     materialized_cte = std::make_shared<MaterializedCTE>(cte_name_);
