@@ -37,7 +37,7 @@ public:
     Status prepare() override;
 
     /// Reports the progress of the tasks as the progress of this source, so the pipeline of the query applies it as it
-    /// applies the progress of `RemoteSource`: to the quota, the read limits, the query's own counters and the client.
+    /// applies the progress of `RemoteSource`: to the quota, the query's own counters and the client.
     std::optional<ReadProgress> getReadProgress() override;
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
