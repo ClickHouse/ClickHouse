@@ -99,7 +99,7 @@ CastShape buildEqualsWithCast(
     auto type_name = target_type->getName();
     const auto & type_literal_node = dag.addColumn(
         DataTypeString().createColumnConst(0, type_name),
-        make_intrusive<DataTypeString>(),
+        std::make_shared<DataTypeString>(),
         "'" + type_name + "'_String");
 
     /// Build the cast `FunctionBase` and add it as a `FUNCTION` node. We use
@@ -185,7 +185,7 @@ CastShape buildCastOverEquals(ContextPtr context, const DataTypePtr & argument_t
     auto type_name = target_type->getName();
     const auto & type_literal_node = dag.addColumn(
         DataTypeString().createColumnConst(0, type_name),
-        make_intrusive<DataTypeString>(),
+        std::make_shared<DataTypeString>(),
         "'" + type_name + "'_String");
 
     auto cast_function = createInternalCast(
@@ -214,7 +214,7 @@ CastShape buildIsNullableOverCast(ContextPtr context)
     CastShape shape;
     auto & dag = shape.dag;
 
-    auto uint32 = make_intrusive<DataTypeUInt32>();
+    auto uint32 = std::make_shared<DataTypeUInt32>();
     auto nullable_uint32 = makeNullable(uint32);
 
     const auto & key_node = dag.addInput("key", uint32);
@@ -222,7 +222,7 @@ CastShape buildIsNullableOverCast(ContextPtr context)
     auto type_name = nullable_uint32->getName();
     const auto & type_literal_node = dag.addColumn(
         DataTypeString().createColumnConst(0, type_name),
-        make_intrusive<DataTypeString>(),
+        std::make_shared<DataTypeString>(),
         "'" + type_name + "'_String");
 
     auto cast_function = createInternalCast(
@@ -243,7 +243,7 @@ CastShape buildIsNullableOverCast(ContextPtr context)
         {&cast_node},
         "isNullable(" + cast_node.result_name + ")");
 
-    auto uint8 = make_intrusive<DataTypeUInt8>();
+    auto uint8 = std::make_shared<DataTypeUInt8>();
     const auto & one_node = dag.addColumn(uint8->createColumnConst(0, UInt64(1)), uint8, "1_UInt8");
 
     auto equals_resolver = FunctionFactory::instance().get("equals", context);
@@ -277,7 +277,7 @@ ContextMutablePtr getRegisteredContext()
 TEST(KeyConditionIsTrivialCast, InternalCastWithMatchingTypeIsStripped)
 {
     auto context = getRegisteredContext();
-    auto nullable_int32 = makeNullable(make_intrusive<DataTypeInt32>());
+    auto nullable_int32 = makeNullable(std::make_shared<DataTypeInt32>());
 
     auto shape = buildEqualsWithCast(context, nullable_int32, nullable_int32, nullable_int32, CastType::nonAccurate);
 
@@ -299,7 +299,7 @@ TEST(KeyConditionIsTrivialCast, InternalCastWithMatchingTypeIsStripped)
 TEST(KeyConditionIsTrivialCast, PublicCastWithMatchingTypeIsStillStripped)
 {
     auto context = getRegisteredContext();
-    auto nullable_int32 = makeNullable(make_intrusive<DataTypeInt32>());
+    auto nullable_int32 = makeNullable(std::make_shared<DataTypeInt32>());
 
     /// `CastType::accurate` here selects the helper's non-internal branch,
     /// which builds via `FunctionFactory::get("CAST", context)`. The
@@ -321,8 +321,8 @@ TEST(KeyConditionIsTrivialCast, PublicCastWithMatchingTypeIsStillStripped)
 TEST(KeyConditionIsTrivialCast, InternalCastWideningToNullableIsStrippedInBooleanContext)
 {
     auto context = getRegisteredContext();
-    auto uint32 = make_intrusive<DataTypeUInt32>();
-    auto nullable_uint8 = makeNullable(make_intrusive<DataTypeUInt8>());
+    auto uint32 = std::make_shared<DataTypeUInt32>();
+    auto nullable_uint8 = makeNullable(std::make_shared<DataTypeUInt8>());
 
     auto shape = buildCastOverEquals(context, uint32, nullable_uint8);
 
@@ -338,8 +338,8 @@ TEST(KeyConditionIsTrivialCast, InternalCastWideningToNullableIsStrippedInBoolea
 TEST(KeyConditionIsTrivialCast, InternalCastWideningToNullableIsKeptOutsideBooleanContext)
 {
     auto context = getRegisteredContext();
-    auto uint32 = make_intrusive<DataTypeUInt32>();
-    auto nullable_uint8 = makeNullable(make_intrusive<DataTypeUInt8>());
+    auto uint32 = std::make_shared<DataTypeUInt32>();
+    auto nullable_uint8 = makeNullable(std::make_shared<DataTypeUInt8>());
 
     auto shape = buildCastOverEquals(context, uint32, nullable_uint8);
 
@@ -379,8 +379,8 @@ TEST(KeyConditionIsTrivialCast, InternalCastWideningIsKeptUnderTypeObservingFunc
 TEST(KeyConditionIsTrivialCast, InternalCastWithMismatchedUnderlyingTypeIsNotStripped)
 {
     auto context = getRegisteredContext();
-    auto uint32 = make_intrusive<DataTypeUInt32>();
-    auto nullable_int64 = makeNullable(make_intrusive<DataTypeInt64>());
+    auto uint32 = std::make_shared<DataTypeUInt32>();
+    auto nullable_int64 = makeNullable(std::make_shared<DataTypeInt64>());
 
     /// `_CAST(UInt8, 'Nullable(Int64)')` changes the underlying type, so the cast must survive.
     auto shape = buildCastOverEquals(context, uint32, nullable_int64);

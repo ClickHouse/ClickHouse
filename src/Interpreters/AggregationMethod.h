@@ -76,10 +76,7 @@ struct AggregationMethodOneNumber
     std::optional<Sizes> shuffleKeyColumns(std::vector<IColumn *> &, const Sizes &) { return {}; }
 
     // Insert the key from the hash table into columns.
-    static void insertKeyIntoColumns(const Key & key, std::vector<IColumn *> & key_columns, const Sizes & /*key_sizes*/);
-
-    /// The hash table key can be wider than FieldType; returns the FieldType bytes of it.
-    static std::string_view getKeyFieldData(const Key & key);
+    static void insertKeyIntoColumns(const Key & key, std::vector<IColumn *> & key_columns, const Sizes & /*key_sizes*/, const IColumn::SerializationSettings * settings);
 };
 
 /// For the case where there is one string key.
@@ -113,7 +110,7 @@ struct AggregationMethodString
 
     std::optional<Sizes> shuffleKeyColumns(std::vector<IColumn *> &, const Sizes &) { return {}; }
 
-    static void insertKeyIntoColumns(std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &)
+    static void insertKeyIntoColumns(std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &, const IColumn::SerializationSettings *)
     {
         static_cast<ColumnString *>(key_columns[0])->insertData(key.data(), key.size());
     }
@@ -150,7 +147,7 @@ struct AggregationMethodStringNoCache
 
     std::optional<Sizes> shuffleKeyColumns(std::vector<IColumn *> &, const Sizes &) { return {}; }
 
-    static void insertKeyIntoColumns(std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &);
+    static void insertKeyIntoColumns(std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &, const IColumn::SerializationSettings * settings);
 };
 
 /// For the case where there is one string key, stored as `PackedStringRef`.
@@ -184,49 +181,11 @@ struct AggregationMethodPackedString
 
     std::optional<Sizes> shuffleKeyColumns(std::vector<IColumn *> &, const Sizes &) { return {}; }
 
-    static void insertKeyIntoColumns(std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &)
+    static void
+    insertKeyIntoColumns(std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &, const IColumn::SerializationSettings *)
     {
         static_cast<ColumnString *>(key_columns[0])->insertData(key.data(), key.size());
     }
-};
-
-/// For the case of fixed-width keys and one non-nullable `String` key, stored as `KeysAndPackedString`.
-template <typename TData>
-struct AggregationMethodKeysAndPackedString
-{
-    using Data = TData;
-    using Key = typename Data::key_type;
-    using Mapped = AggregationMethodMapped<Data>;
-
-    Data data;
-    TopKAggregationHeap<Key> top_k_heap;
-
-    AggregationMethodKeysAndPackedString() = default;
-
-    /// Preallocates the table for `size_hint` keys, `size_hint_with_empty_string` of them with an empty string.
-    AggregationMethodKeysAndPackedString(size_t size_hint, size_t size_hint_with_empty_string) : data(size_hint, size_hint_with_empty_string) { }
-
-    template <typename Other>
-    explicit AggregationMethodKeysAndPackedString(const Other & other) : data(other.data)
-    {
-    }
-
-    /// The state keeps no consecutive-keys cache, so both states are the same.
-    template <bool>
-    using StateImpl = ColumnsHashing::HashMethodKeysAndPackedString<typename Data::value_type, Mapped, decltype(Key::keys)>;
-
-    using State = StateImpl<true>;
-    using StateNoCache = StateImpl<false>;
-
-    static const bool low_cardinality_optimization = false;
-    static const bool one_key_nullable_optimization = false;
-
-    std::optional<Sizes> shuffleKeyColumns(std::vector<IColumn *> & key_columns, const Sizes & key_sizes)
-    {
-        return State::shuffleKeyColumns(key_columns, key_sizes);
-    }
-
-    static void insertKeyIntoColumns(const Key & key, std::vector<IColumn *> & key_columns, const Sizes & key_sizes);
 };
 
 /// For the case where there is one fixed-length string key.
@@ -260,7 +219,7 @@ struct AggregationMethodFixedString
 
     std::optional<Sizes> shuffleKeyColumns(std::vector<IColumn *> &, const Sizes &) { return {}; }
 
-    static void insertKeyIntoColumns(std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &);
+    static void insertKeyIntoColumns(std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &, const IColumn::SerializationSettings * settings);
 };
 
 /// Same as above but without cache
@@ -294,7 +253,8 @@ struct AggregationMethodFixedStringNoCache
 
     std::optional<Sizes> shuffleKeyColumns(std::vector<IColumn *> &, const Sizes &) { return {}; }
 
-    static void insertKeyIntoColumns(std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &);
+    static void insertKeyIntoColumns(
+        std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &, const IColumn::SerializationSettings * settings);
 };
 
 /// Single low cardinality column.
@@ -329,7 +289,8 @@ struct AggregationMethodSingleLowCardinalityColumn : public SingleColumnMethod
     static void insertKeyIntoColumns(
         const Key & key,
         std::vector<IColumn *> & key_columns_low_cardinality,
-        const Sizes & /*key_sizes*/);
+        const Sizes & /*key_sizes*/,
+        const IColumn::SerializationSettings * settings);
 };
 
 /// For the case where all keys are of fixed length, and they fit in N (for example, 128) bits.
@@ -374,7 +335,8 @@ struct AggregationMethodKeysFixed
         return State::shuffleKeyColumns(key_columns, key_sizes);
     }
 
-    static void insertKeyIntoColumns(const Key & key, std::vector<IColumn *> & key_columns, const Sizes & key_sizes);
+    static void insertKeyIntoColumns(
+        const Key & key, std::vector<IColumn *> & key_columns, const Sizes & key_sizes, const IColumn::SerializationSettings * settings);
 };
 
 /** Aggregates by concatenating serialized key values.
@@ -414,7 +376,7 @@ struct AggregationMethodSerialized
 
     std::optional<Sizes> shuffleKeyColumns(std::vector<IColumn *> &, const Sizes &) { return {}; }
 
-    static void insertKeyIntoColumns(std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &);
+    static void insertKeyIntoColumns(std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &, const IColumn::SerializationSettings * settings);
 };
 
 template <typename TData>
