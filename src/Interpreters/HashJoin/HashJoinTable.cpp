@@ -3,13 +3,13 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
+#include <Common/iota.h>
 #include <base/sanitizer_defs.h>
 #include <Functions/castTypeToEither.h>
 #include <Interpreters/joinDispatch.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 
 #include <limits>
-#include <numeric>
 
 namespace DB
 {
@@ -105,7 +105,7 @@ std::vector<size_t> packedKeyOrder(const Sizes & clause_sizes, const std::option
     std::vector<size_t> order(clause_sizes.size());
     if (!packed_sizes)
     {
-        std::iota(order.begin(), order.end(), 0);
+        iota(order.data(), order.size(), size_t{0});
         return order;
     }
 
@@ -325,7 +325,8 @@ ColumnPtr probeFixedHashMap(
     if (const auto * nullable = checkAndGetColumn<ColumnNullable>(col))
     {
         col = &nullable->getNestedColumn();
-        nm_col = &nullable->getNullMapColumn();
+        /// nullptr if the column has no null map, which means it has no NULLs.
+        nm_col = nullable->tryGetNullMapColumn();
     }
 
     const size_t n = col->size();

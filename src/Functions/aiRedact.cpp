@@ -35,11 +35,10 @@ class FunctionAiRedact final : public FunctionBaseAI
 public:
     static constexpr auto name = "aiRedact";
 
-    explicit FunctionAiRedact(ContextPtr context_) : FunctionBaseAI(context_) {}
+    explicit FunctionAiRedact(ContextPtr context_) : FunctionBaseAI(context_, AccessType::aiRedact) {}
 
     static FunctionPtr create(ContextPtr context_)
     {
-        context_->checkAccess(AccessType::aiRedact);
         return std::make_shared<FunctionAiRedact>(context_);
     }
 
@@ -58,7 +57,7 @@ public:
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 
-        return wrapReturnTypeForNullablePrompt(arguments, 0, std::make_shared<DataTypeString>());
+        return wrapReturnTypeForNullablePrompt(arguments, 0, make_intrusive<DataTypeString>());
     }
 
 private:

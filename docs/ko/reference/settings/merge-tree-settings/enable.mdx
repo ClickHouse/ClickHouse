@@ -17,11 +17,9 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 
 ## enable_adaptive_codec_selection {#enable_adaptive_codec_selection}
 
-<BetaBadge />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "새 설정입니다."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "적응형 코덱 선택이 베타로 전환되었습니다."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "새 설정입니다."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "적응형 코덱 선택이 운영 환경에서 사용 가능한 수준이 되었으며 기본적으로 활성화됩니다."}]}, {"id": "row-3","items": [{"label": "26.11"},{"label": "0"},{"label": "적응형 코덱 선택이 베타로 전환되었습니다."}]}]} />
 
 활성화하면 머지와 뮤테이션 시 기본 코덱(`CODEC` 절이 없거나 `CODEC(Default)`)을 사용하는 컬럼의 블록별로 코덱을 선택합니다.
 후보는 테이블의 기본 코덱(`default_compression_codec` 설정 참조), `NONE`, 그리고 컬럼 타입에 적합한 특수 코덱입니다. 각 특수 코덱은 단독으로 사용되며, 기본 코덱이 `LZ4` 또는 `ZSTD`와 같은 범용 압축인 경우에는 특수 코덱 뒤에 기본 코덱을 이어서 적용한 조합도 후보에 포함됩니다.
@@ -101,6 +99,19 @@ Full 스토리지 형식을 사용하는 Wide 파트를 뮤테이션할 때 인�
 하나로 병합합니다. 영구 저장된 뮤테이션 명령과 해당
 버전은 변경되지 않습니다.
 각 명령을 개별적으로 실행하려면 false로 설정하십시오.
+
+## enable_text_index_phrase_search {#enable_text_index_phrase_search}
+
+**별칭(Aliases)**: `allow_experimental_text_index_phrase_search`
+
+<BetaBadge />
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.7"},{"label": "0"},{"label": "새로운 설정"}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "구문 검색을 베타로 전환하고 기본적으로 활성화했습니다. 설정 별칭 `allow_experimental_text_index_phrase_search`를 추가했습니다."}]}]} />
+
+`support_phrase_search` 인수를 지정하여 텍스트 인덱스를 생성할 수 있도록 허용합니다.
+이 인수를 사용하면 토큰 위치가 저장되어 정확한 구문 일치 검색이 가능합니다.
 
 ## enable_the_endpoint_id_with_zookeeper_name_prefix {#enable_the_endpoint_id_with_zookeeper_name_prefix}
 

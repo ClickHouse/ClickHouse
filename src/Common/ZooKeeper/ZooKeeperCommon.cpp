@@ -1172,6 +1172,7 @@ std::optional<ZooKeeperMultiRequest::OperationType> ZooKeeperMultiRequest::getOp
         case OpNum::SetWatch:
         case OpNum::SetWatch2:
         case OpNum::AddWatch:
+        case OpNum::EnablePipelinedRequests:
         case OpNum::SessionID:
             return std::nullopt;
     }
@@ -1553,6 +1554,7 @@ ZooKeeperResponsePtr ZooKeeperMultiRequest::makeResponse() const
 }
 
 ZooKeeperResponsePtr ZooKeeperCloseRequest::makeResponse() const { return std::make_shared<ZooKeeperCloseResponse>(); }
+ZooKeeperResponsePtr ZooKeeperEnablePipelinedRequestsRequest::makeResponse() const { return std::make_shared<ZooKeeperEnablePipelinedRequestsResponse>(); }
 ZooKeeperResponsePtr ZooKeeperSetACLRequest::makeResponse() const { return std::make_shared<ZooKeeperSetACLResponse>(); }
 ZooKeeperResponsePtr ZooKeeperGetACLRequest::makeResponse() const { return std::make_shared<ZooKeeperGetACLResponse>(); }
 
@@ -2026,6 +2028,7 @@ ZooKeeperRequestFactory::ZooKeeperRequestFactory()
     registerZooKeeperRequest<OpNum::RemoveRecursive, ZooKeeperRemoveRecursiveRequest>(*this);
     registerZooKeeperRequest<OpNum::ListRecursive, ZooKeeperListRecursiveRequest>(*this);
     registerZooKeeperRequest<OpNum::ListWithOptions, ZooKeeperListWithOptionsRequest>(*this);
+    registerZooKeeperRequest<OpNum::EnablePipelinedRequests, ZooKeeperEnablePipelinedRequestsRequest>(*this);
     registerZooKeeperRequest<OpNum::AddWatch, ZooKeeperAddWatchRequest>(*this);
     registerZooKeeperRequest<OpNum::CheckWatch, ZooKeeperCheckWatchRequest>(*this);
     registerZooKeeperRequest<OpNum::RemoveWatch, ZooKeeperRemoveWatchRequest>(*this);
