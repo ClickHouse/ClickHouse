@@ -19,7 +19,8 @@ std::string calculateInterserverQueryHash(
     std::string_view query_id,
     std::string_view initial_user,
     std::string_view external_roles,
-    const std::optional<std::vector<String>> & current_roles)
+    const std::optional<std::vector<String>> & current_roles,
+    std::string_view initial_address)
 {
     const bool framed = peer_revision >= DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V3;
 
@@ -54,7 +55,11 @@ std::string calculateInterserverQueryHash(
     /// An absent list adds nothing to the legacy hash and an empty field to the framed one.
     add(current_roles_str);
 
-    /// TODO: add source/target host/ip-address
+    /// The shard checks the `HOST` restriction of the initial user against this address.
+    if (peer_revision >= DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V4)
+        add(initial_address);
+
+    /// TODO: add the addresses of the initiator and of the target server
     return digest.finalize();
 }
 
