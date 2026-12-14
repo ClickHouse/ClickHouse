@@ -26,21 +26,29 @@ ${CLICKHOUSE_CLIENT} --query "
     SETTINGS make_distributed_plan = 1, enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, enable_cascades_optimizer = 0,
         distributed_plan_fallback_to_local_execution = 0, distributed_plan_default_reader_bucket_count = 2, max_rows_to_group_by = 0,
         ast_fuzzer_runs = 0, distributed_plan_formats_version = 1, log_comment = '${CLICKHOUSE_DATABASE}_version_1'"
-${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log, text_log"
-# The worker logs the URI of every request; its `query_id` is the distributed query id of the worker tasks.
-${CLICKHOUSE_CLIENT} --query "
-    WITH (
-        SELECT any(splitByString('::', query_id)[1]) FROM system.query_log
-        WHERE event_date >= yesterday() AND type = 'QueryFinish' AND query_id != initial_query_id
-            AND initial_query_id IN (
-                SELECT query_id FROM system.query_log
-                WHERE event_date >= yesterday() AND type = 'QueryFinish' AND is_initial_query AND current_database = currentDatabase()
-                    AND log_comment = '${CLICKHOUSE_DATABASE}_version_1')
-    ) AS distributed_query_id
-    SELECT extract(message, 'operation=([a-z_]+)') AS operation, count() > 0 AS sent, countIf(message NOT LIKE '%formats_version=1&%') AS without_version_1
-    FROM system.text_log
-    WHERE event_date >= yesterday() AND message LIKE 'Request URI:%' AND position(message, distributed_query_id) > 0
-    GROUP BY operation
-    ORDER BY operation
-    SETTINGS make_distributed_plan = 0, enable_parallel_replicas = 0
-    FORMAT TSVWithNames"
+# The worker logs the URI of every request; its `query_id` is the distributed query id of the worker tasks. The cleanup of the query
+# on the worker can still be on its way when the query returns, so the check is repeated until every request is logged.
+for _ in {1..60}
+do
+    ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log, text_log"
+    result=$(${CLICKHOUSE_CLIENT} --query "
+        WITH (
+            SELECT any(splitByString('::', query_id)[1]) FROM system.query_log
+            WHERE event_date >= yesterday() AND type = 'QueryFinish' AND query_id != initial_query_id
+                AND initial_query_id IN (
+                    SELECT query_id FROM system.query_log
+                    WHERE event_date >= yesterday() AND type = 'QueryFinish' AND is_initial_query AND current_database = currentDatabase()
+                        AND log_comment = '${CLICKHOUSE_DATABASE}_version_1')
+        ) AS distributed_query_id
+        SELECT extract(message, 'operation=([a-z_]+)') AS operation, count() > 0 AS sent, countIf(message NOT LIKE '%formats_version=1&%') AS without_version_1
+        FROM system.text_log
+        WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 1 HOUR AND message LIKE 'Request URI:%'
+            AND position(message, distributed_query_id) > 0
+        GROUP BY operation
+        ORDER BY operation
+        SETTINGS make_distributed_plan = 0, enable_parallel_replicas = 0
+        FORMAT TSVWithNames")
+    [ "$(echo "$result" | grep -c -E '^(cleanup_query|get_statuses|open_query|start_tasks)\s')" -eq 4 ] && break
+    sleep 0.5
+done
+echo "$result"
