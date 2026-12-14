@@ -119,7 +119,8 @@ public:
         if (!storage->supportsOptimizationToSubcolumns() || storage_snapshot->metadata->isVirtualColumn(column_name_type.name))
             return;
 
-        auto column_in_table = storage_snapshot->tryGetColumn(GetColumnsOptions::All, column_name_type.name);
+        /// An ALIAS column has no stored bit-plane subcolumns to read.
+        auto column_in_table = storage_snapshot->tryGetColumn(GetColumnsOptions::AllPhysical, column_name_type.name);
         if (!column_in_table || !column_in_table->type->equals(*column_name_type.type))
             return;
 
@@ -174,17 +175,12 @@ public:
                 return;
         }
 
-        std::vector<QueryTreeNodePtr> new_args;
+        Names plane_names;
 
         auto add_plane = [&](size_t tuple_idx)
         {
-            /// Tuple element indices are 1-based in the subcolumn syntax. When the QBit column is Nullable, the bit-plane
-            /// subcolumn is Nullable(FixedString) too, which lets the per-row null map reach the distance function.
-            auto plane_type = qbit->getNestedTupleElementType();
-            if (is_nullable)
-                plane_type = makeNullable(plane_type);
-            NameAndTypePair column{qbit_node->getColumnName() + "." + std::to_string(tuple_idx + 1), plane_type};
-            new_args.push_back(std::make_shared<ColumnNode>(column, qbit_node->getColumnSource()));
+            /// Tuple element indices are 1-based in the subcolumn syntax.
+            plane_names.push_back(qbit_node->getColumnName() + "." + std::to_string(tuple_idx + 1));
         };
 
         if (is_strided)
@@ -200,6 +196,24 @@ public:
             for (size_t bit = 0; bit < precision; ++bit)
                 add_plane(bit);
         }
+
+        /// A column, or another column's subcolumn, named like a bit plane would be read instead of the plane.
+        for (const auto & plane_name : plane_names)
+        {
+            auto resolved = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), plane_name);
+            if (!resolved || resolved->getNameInStorage() != column_name_type.name)
+                return;
+        }
+
+        /// When the QBit column is Nullable, the bit-plane subcolumn is Nullable(FixedString) too, which lets the per-row
+        /// null map reach the distance function.
+        auto plane_type = qbit->getNestedTupleElementType();
+        if (is_nullable)
+            plane_type = makeNullable(plane_type);
+
+        std::vector<QueryTreeNodePtr> new_args;
+        for (const auto & plane_name : plane_names)
+            new_args.push_back(std::make_shared<ColumnNode>(NameAndTypePair{plane_name, plane_type}, qbit_node->getColumnSource()));
 
         /// Add the trailing constant(s) describing the layout, then the reference vector as the last argument.
         /// Non-strided: a single `dimension` constant. Strided: `stride` followed by `used_dims`.

@@ -1,0 +1,27 @@
+A: a column named like a bit plane
+1	0
+1	0
+0	1	0
+1	1	0
+B: strided QBit, the shadowed plane q.33 is in the second stride group
+1	4
+1	4
+1	2.8284
+1	2.8284
+planes read, all dimensions	0
+planes read, first 8 dimensions	32
+C: L2DistanceTransposedQuantized over QBit(Int8)
+1	1.2756
+1	1.2756
+D: ALIAS QBit column
+1	0
+1	0
+0	1	0
+1	1	0
+1	0
+1	0
+planes read, ALIAS	0
+planes read, MATERIALIZED	32
+E: a subcolumn of another column named like a bit plane
+1	0
+1	0
