@@ -920,7 +920,10 @@ def test_create_table_as_inherits_table_secrets():
             "CREATE TABLE test.key_src (s String, e String DEFAULT encrypt('aes-128-ecb', s, '0123456789abcdef')) "
             "ENGINE = MergeTree ORDER BY s"
         )
-        instance.query("CREATE TABLE test.key_alias ENGINE = Alias('test', 'key_src')")
+        instance.query(
+            "CREATE TABLE test.key_alias ENGINE = Alias('test', 'key_src')",
+            settings={"allow_experimental_alias_table_engine": 1},
+        )
         instance.query("CREATE USER A")
         instance.query("GRANT CREATE TABLE, SHOW COLUMNS ON test.* TO A")
         instance.query("GRANT URL ON *.* TO A")
