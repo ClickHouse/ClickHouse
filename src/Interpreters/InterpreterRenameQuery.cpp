@@ -72,6 +72,38 @@ VectorWithMemoryTracking<StorageID> getInnerTables(const IStorage & table, const
     return inner_tables;
 }
 
+/// The inner tables that the server renames along with a table: those whose names are made of the name of the table
+/// and not of its UUID. That is if the table has no UUID (a database without UUIDs), or if it moves to another database
+/// (see `StorageMaterializedView::renameInMemory`, `StorageTimeSeries::renameInMemory`).
+///
+/// An inner table is renamed by the same code, so its own inner tables are renamed in turn: the inner table of
+/// a materialized view with `ENGINE = TimeSeries` is a `TimeSeries` table, which keeps its rows in inner tables as well.
+/// So the inner tables of every level are collected.
+VectorWithMemoryTracking<StorageID> getInnerTablesRenamedAlong(const StoragePtr & table, bool stays_in_database, const ContextPtr & context)
+{
+    VectorWithMemoryTracking<StorageID> inner_tables;
+    VectorWithMemoryTracking<StoragePtr> tables_to_visit{table};
+
+    while (!tables_to_visit.empty())
+    {
+        const auto current_table = std::move(tables_to_visit.back());
+        tables_to_visit.pop_back();
+
+        /// The names of the inner tables are made of the UUID of the table, which it keeps.
+        if (stays_in_database && current_table->getStorageID().hasUUID())
+            continue;
+
+        for (auto & inner_table_id : getInnerTables(*current_table, context))
+        {
+            if (auto inner_table = DatabaseCatalog::instance().tryGetTable(inner_table_id, context))
+                tables_to_visit.push_back(std::move(inner_table));
+            inner_tables.push_back(std::move(inner_table_id));
+        }
+    }
+
+    return inner_tables;
+}
+
 /// A row policy belongs to the name of a table. A table that gets another name is left without the row policies of
 /// the old name, so a user for whom a row policy restricts the rows of a table would read all of them after renaming
 /// the table. So such a user is not allowed to rename the table.
@@ -82,10 +114,8 @@ VectorWithMemoryTracking<StorageID> getInnerTables(const IStorage & table, const
 /// that no row policy of the table is for.
 ///
 /// The inner tables of a materialized view and of a `TimeSeries` table are renamed along with it, by the server itself,
-/// if their names are made of its name and not of its UUID: if the table has no UUID (a database without UUIDs),
-/// or if it moves to another database (see `StorageMaterializedView::renameInMemory`,
-/// `StorageTimeSeries::renameInMemory`). The row policies of the inner tables stay with the old names too,
-/// so they are checked along with the table.
+/// if their names are made of its name and not of its UUID (see `getInnerTablesRenamedAlong`). The row policies of
+/// the inner tables stay with the old names too, so they are checked along with the table.
 void checkNoRowPolicyForRenamedTables(const ASTRenameQuery & rename, const String & default_database, const ContextPtr & context)
 {
     /// Row policies are for the rows of tables. `RENAME DICTIONARY` and `EXCHANGE DICTIONARIES` rename only
@@ -143,11 +173,7 @@ void checkNoRowPolicyForRenamedTables(const ASTRenameQuery & rename, const Strin
             return;
         }
 
-        /// The names of the inner tables are made of the UUID of the table, which it keeps.
-        if (stays_in_database && table->getStorageID().hasUUID())
-            return;
-
-        for (const auto & inner_table_id : getInnerTables(*table, context))
+        for (const auto & inner_table_id : getInnerTablesRenamedAlong(table, stays_in_database, context))
             check(inner_table_id.database_name, inner_table_id.table_name);
     };
 
