@@ -204,7 +204,7 @@ private:
                 const AddColumns add(block);
                 const RemoveColumns remove(block);
                 const CDCColumns cdc(block);
-                const ProtocolColumns protocol_columns(block);
+                const ProtocolColumns protocol_columns(block, reader);
                 const MetadataColumns metadata_columns(block);
                 const CommitInfoColumns commit_info(block);
 

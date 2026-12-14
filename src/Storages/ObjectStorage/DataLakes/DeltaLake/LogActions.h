@@ -85,7 +85,15 @@ public:
     /// Returns false when there are no more actions. The actions of a commit are read in their order in the file.
     bool pull(DB::Block & block);
 
+    /// Whether the file has the column of the list `readerFeatures` / `writerFeatures` of the `protocol` action.
+    /// A checkpoint in Parquet is read with `allow_missing_columns`, so a missing list is read as an empty one, but
+    /// a table with the reader version 3 or the writer version 7 must have it (see `Protocol::validate`).
+    [[nodiscard]] bool hasProtocolReaderFeatures() const { return has_protocol_reader_features; }
+    [[nodiscard]] bool hasProtocolWriterFeatures() const { return has_protocol_writer_features; }
+
 private:
+    bool has_protocol_reader_features = true;
+    bool has_protocol_writer_features = true;
     std::unique_ptr<DB::ReadBufferFromFileBase> buf;
     std::unique_ptr<DB::QueryPipeline> pipeline;
     std::unique_ptr<DB::PullingPipelineExecutor> executor;
@@ -155,9 +163,10 @@ class StringArrayColumn
 public:
     StringArrayColumn() = default;
     /// `action` and `field` are the names of the list for the messages of the exceptions.
-    StringArrayColumn(DB::ColumnPtr column_, std::string_view action_, std::string_view field_);
+    /// `in_file_` is false when the file has no column of the list: then no action has it.
+    StringArrayColumn(DB::ColumnPtr column_, std::string_view action_, std::string_view field_, bool in_file_ = true);
 
-    /// Whether the action has the list. Always true for a column which is not a `Variant`.
+    /// Whether the action has the list. Always true for a column which is not a `Variant` and is in the file.
     [[nodiscard]] bool has(size_t row) const;
     /// Throws if the list has a NULL element: none of the lists of the log may have them.
     [[nodiscard]] std::vector<std::string> get(size_t row) const;
@@ -167,6 +176,7 @@ private:
     DB::ColumnPtr column;
     std::string_view action;
     std::string_view field;
+    bool in_file = true;
     const DB::ColumnVariant * variant = nullptr;
     const DB::IColumn * offsets = nullptr;
     const DB::IColumn * values = nullptr;
@@ -258,7 +268,7 @@ struct MetadataColumns
 
 struct ProtocolColumns
 {
-    explicit ProtocolColumns(const DB::Block & block);
+    ProtocolColumns(const DB::Block & block, const ActionsReader & reader);
 
     [[nodiscard]] bool has(size_t row) const;
 

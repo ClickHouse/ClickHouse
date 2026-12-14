@@ -107,7 +107,7 @@ void readProtocolAndMetadata(
         DB::Block block;
         while (!(has_protocol && has_metadata) && reader.pull(block))
         {
-            const ProtocolColumns protocol_columns(block);
+            const ProtocolColumns protocol_columns(block, reader);
             const MetadataColumns metadata_columns(block);
             for (size_t row = 0; row < block.rows() && !(has_protocol && has_metadata); ++row)
             {

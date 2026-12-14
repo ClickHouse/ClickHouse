@@ -91,16 +91,26 @@ DB::FormatSettings getLogFormatSettings(const DB::ContextPtr & context)
     return settings;
 }
 
-/// A checkpoint in Parquet is read with `allow_missing_columns`, so a missing list or map of the `metaData` action would
-/// be read as an empty one (see `ActionsHeader`). They are mandatory: check that the schema of the file has them.
+/// The lists of the `protocol` action that the checkpoint in Parquet has (see `checkParquetSchema`).
+struct ProtocolListsInParquet
+{
+    bool reader_features = true;
+    bool writer_features = true;
+};
+
+/// A checkpoint in Parquet is read with `allow_missing_columns`, so a missing list or map of the `metaData` or the `protocol`
+/// action would be read as an empty one (see `ActionsHeader`). The lists and the map of `metaData` are mandatory: check
+/// that the schema of the file has them. The lists of `protocol` are mandatory only for the reader version 3 and
+/// the writer version 7, so it is returned whether the file has them, and `Protocol::validate` checks it.
 /// Only the footer is read: the inference of the schema of the whole file would fail on the fields that are not read,
 /// e.g. on the names of the fields of `stats_parsed`, which are the names of the columns of the table.
-void checkParquetSchemaOfMetadata(
+ProtocolListsInParquet checkParquetSchema(
     DB::RelativePathWithMetadata & object,
     const DB::ObjectStoragePtr & object_storage,
     const DB::ContextPtr & context,
     const LoggerPtr & log,
-    const DB::FormatSettings & format_settings)
+    const DB::FormatSettings & format_settings,
+    bool check_metadata)
 {
     auto read_settings = context->getReadSettings();
     read_settings.remote_fs_settings.random_access = true;
@@ -111,16 +121,19 @@ void checkParquetSchemaOfMetadata(
     bool has_metadata = false;
     bool has_partition_columns = false;
     bool has_configuration = false;
+    ProtocolListsInParquet protocol_lists{.reader_features = false, .writer_features = false};
     for (const auto & column : footer.columns())
     {
         has_metadata |= column.path.starts_with("metaData.");
         has_partition_columns |= column.path.starts_with("metaData.partitionColumns.");
         has_configuration |= column.path.starts_with("metaData.configuration.");
+        protocol_lists.reader_features |= column.path.starts_with("protocol.readerFeatures.");
+        protocol_lists.writer_features |= column.path.starts_with("protocol.writerFeatures.");
     }
 
     /// A file without the field `metaData` has no `metaData` action: the absence of the action is checked by the reader.
-    if (!has_metadata)
-        return;
+    if (!check_metadata || !has_metadata)
+        return protocol_lists;
 
     for (const auto & [has, field] : {std::pair{has_partition_columns, "partitionColumns"}, std::pair{has_configuration, "configuration"}})
         if (!has)
@@ -129,6 +142,7 @@ void checkParquetSchemaOfMetadata(
                 "The checkpoint `{}` of the Delta Lake table has the field `metaData` without `{}`",
                 object.relative_path,
                 field);
+    return protocol_lists;
 }
 
 /// A column of the type `Tuple` with named elements.
@@ -237,8 +251,13 @@ ActionsReader::ActionsReader(
     read_settings.remote_fs_settings.random_access = DB::FormatFactory::instance().checkIfFormatIsRandomAccessInput(format_name, context);
     const auto & file_header = header.get(file);
     auto format_settings = getLogFormatSettings(context);
-    if (!file.is_json && file_header.has("metaData"))
-        checkParquetSchemaOfMetadata(object, object_storage, context, log, format_settings);
+    if (!file.is_json && (file_header.has("metaData") || file_header.has("protocol")))
+    {
+        const auto protocol_lists
+            = checkParquetSchema(object, object_storage, context, log, format_settings, /* check_metadata */ file_header.has("metaData"));
+        has_protocol_reader_features = protocol_lists.reader_features;
+        has_protocol_writer_features = protocol_lists.writer_features;
+    }
 
     buf = DB::createReadBuffer(object, object_storage, context, log, read_settings);
 
@@ -366,10 +385,11 @@ bool StringMapColumn::isEmpty(size_t row) const
     return begin == end;
 }
 
-StringArrayColumn::StringArrayColumn(DB::ColumnPtr column_, std::string_view action_, std::string_view field_)
+StringArrayColumn::StringArrayColumn(DB::ColumnPtr column_, std::string_view action_, std::string_view field_, bool in_file_)
     : column(column_->convertToFullColumnIfConst())
     , action(action_)
     , field(field_)
+    , in_file(in_file_)
 {
     const auto & array = assert_cast<const DB::ColumnArray &>(*getNestedOfVariant(column.get(), variant));
     offsets = &array.getOffsetsColumn();
@@ -378,7 +398,7 @@ StringArrayColumn::StringArrayColumn(DB::ColumnPtr column_, std::string_view act
 
 bool StringArrayColumn::has(size_t row) const
 {
-    return !variant || !variant->isNullAt(row);
+    return in_file && (!variant || !variant->isNullAt(row));
 }
 
 std::vector<std::string> StringArrayColumn::get(size_t row) const
@@ -561,13 +581,13 @@ bool MetadataColumns::has(size_t row) const
     return true;
 }
 
-ProtocolColumns::ProtocolColumns(const DB::Block & block)
+ProtocolColumns::ProtocolColumns(const DB::Block & block, const ActionsReader & reader)
 {
     const TupleView view(block, "protocol");
     min_reader_version = OptionalIntColumn(view.getElement("minReaderVersion"));
     min_writer_version = OptionalIntColumn(view.getElement("minWriterVersion"));
-    reader_features = StringArrayColumn(view.getElement("readerFeatures"), "protocol", "readerFeatures");
-    writer_features = StringArrayColumn(view.getElement("writerFeatures"), "protocol", "writerFeatures");
+    reader_features = StringArrayColumn(view.getElement("readerFeatures"), "protocol", "readerFeatures", reader.hasProtocolReaderFeatures());
+    writer_features = StringArrayColumn(view.getElement("writerFeatures"), "protocol", "writerFeatures", reader.hasProtocolWriterFeatures());
 }
 
 bool ProtocolColumns::has(size_t row) const
