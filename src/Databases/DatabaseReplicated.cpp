@@ -2783,23 +2783,6 @@ void DatabaseReplicated::renameDatabase(ContextPtr query_context, const String &
 {
     auto component_guard = Coordination::setCurrentComponent("DatabaseReplicated::renameDatabase");
 
-    /// The name of the database in Keeper tells who may use its path. A rename cannot change the name of the database
-    /// and the name in Keeper at once, and a request to Keeper can fail. So when the names are checked, the name is taken
-    /// out of Keeper before the rename, and the name that the database has is written after it: a name that the database
-    /// does not have anymore is not there at any moment. See the comment of `name_in_keeper_mutex`.
-    if (!query_context->getAccessControl().doesKeeperPathOfAnotherObjectRequireAlterGrant())
-    {
-        DatabaseAtomic::renameDatabase(query_context, new_name);
-
-        std::lock_guard lock(name_in_keeper_mutex);
-        writeNameToKeeper(getZooKeeper());
-        return;
-    }
-
-    /// A database that cannot start is not renamed, see `DatabaseAtomic::renameDatabase`.
-    /// It is found out before the name is taken out.
-    waitDatabaseStarted();
-
     const auto & settings = query_context->getSettingsRef();
     const ZooKeeperRetriesInfo retries_info{
         settings[Setting::keeper_max_retries],
@@ -2807,14 +2790,11 @@ void DatabaseReplicated::renameDatabase(ContextPtr query_context, const String &
         settings[Setting::keeper_retry_max_backoff_ms],
         query_context->getProcessListElement()};
 
-    /// If the name cannot be taken out, the database is not renamed.
-    ZooKeeperRetriesControl withdraw_retries{"DatabaseReplicated::withdrawNameInKeeper", log, retries_info};
-    withdraw_retries.retryLoop([&] { withdrawNameInKeeper(); });
-
-    /// The name that the database has after that: the new one, or the one that it had if it is not renamed.
-    /// The rename is done by then, or it has failed with its own exception, so a failure of this write is not thrown:
-    /// the database has no name in Keeper until the write is repeated.
-    SCOPE_EXIT({
+    /// Writes the name that the database has. By then the rename is done, or it has failed with its own exception,
+    /// and a failure of this write does not undo it. So the failure is not thrown: the write is repeated,
+    /// see `repeatWriteOfNameToKeeper`.
+    auto publish_name = [&]
+    {
         try
         {
             ZooKeeperRetriesControl publish_retries{"DatabaseReplicated::publishNameInKeeper", log, retries_info};
@@ -2824,7 +2804,31 @@ void DatabaseReplicated::renameDatabase(ContextPtr query_context, const String &
         {
             tryLogCurrentException(log, "Cannot write the name of the database to Keeper after a rename, the write will be repeated");
         }
-    });
+    };
+
+    /// The name of the database in Keeper tells who may use its path. A rename cannot change the name of the database
+    /// and the name in Keeper at once, and a request to Keeper can fail. So when the names are checked, the name is taken
+    /// out of Keeper before the rename, and the name that the database has is written after it: a name that the database
+    /// does not have anymore is not there at any moment. See the comment of `name_in_keeper_mutex`.
+    if (!query_context->getAccessControl().doesKeeperPathOfAnotherObjectRequireAlterGrant())
+    {
+        /// The names are not checked: the database only writes its name after the rename.
+        DatabaseAtomic::renameDatabase(query_context, new_name);
+        publish_name();
+        return;
+    }
+
+    /// A database that cannot start is not renamed, see `DatabaseAtomic::renameDatabase`.
+    /// It is found out before the name is taken out.
+    waitDatabaseStarted();
+
+    /// If the name cannot be taken out, the database is not renamed.
+    ZooKeeperRetriesControl withdraw_retries{"DatabaseReplicated::withdrawNameInKeeper", log, retries_info};
+    withdraw_retries.retryLoop([&] { withdrawNameInKeeper(); });
+
+    /// The name that the database has after that: the new one, or the one that it had if it is not renamed.
+    /// Until it is written, the database has no name in Keeper.
+    SCOPE_EXIT({ publish_name(); });
 
     DatabaseAtomic::renameDatabase(query_context, new_name);
 }

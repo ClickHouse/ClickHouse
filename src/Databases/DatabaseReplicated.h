@@ -374,6 +374,8 @@ private:
     /// that it has, and a write that has failed is repeated when the database looks at its log the next time
     /// (see `DatabaseReplicatedDDLWorker::scheduleTasks`), and when the server starts. In between the database
     /// has no name in Keeper, and its path requires the grant on everything.
+    /// Without the setting the names are not checked, and the database only writes its name after the rename.
+    /// A failure of this write does not fail the rename, which is done by then, and the write is repeated the same way.
     ///
     /// The name is written under this mutex: the last write has the last name.
     mutable std::mutex name_in_keeper_mutex;
