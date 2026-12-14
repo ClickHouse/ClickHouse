@@ -3696,6 +3696,44 @@ bool Aggregator::executeOnBlock(Columns columns,
     if (params.keys_size != 0 && row_begin == row_end)
         return true;
 
+    /// Chooses the method of the table for the first rows. A single `LowCardinality` key may be aggregated by the
+    /// indexes of its dictionary, which depends on the materialized key column, so the choice waits for it then.
+    /// Otherwise the method is chosen before the keys are materialized, because the lookup of the keys of the groups
+    /// of rows of replicated keys depends on it (see `looksKeysUpByGroups`): without it, the first block of every
+    /// producer would materialize every row of the replicated keys.
+    const auto init_method = [&]
+    {
+        auto initial_method = method_chosen;
+        if (canUseSingleLowCardinalityDictionary(initial_method) && key_columns.size() == 1)
+        {
+            const auto * low_cardinality_column = typeid_cast<const ColumnLowCardinality *>(key_columns[0]);
+            /// A dictionary shard was selected for this dictionary by `getSingleLowCardinalityDictionaryForBlock`.
+            if (low_cardinality_column && canAggregateByDictionaryIndex(*low_cardinality_column)
+                && (is_dictionary_shard || !shouldAggregateDictionaryByValue(*low_cardinality_column)))
+            {
+                /// Dictionary indexes are local to one verified `MergeTree` part: keep this producer
+                /// on the baseline path, without staged adaptive records keyed by index.
+                initial_method = AggregatedDataVariants::Type::low_cardinality_single_dictionary;
+                if (adaptive)
+                {
+                    if (!adaptive->isBaseline())
+                        adaptive->standDown();
+                    /// The distinct key counter takes the hashes of the keys of the table, which are dictionary
+                    /// indexes here: the same value has different indexes in different dictionaries, so it would
+                    /// count more keys than there are. The exact checks of the table and of the merge apply instead.
+                    adaptive->distinct_key_counter.reset();
+                }
+            }
+        }
+
+        initDataVariantsWithSizeHint(result, initial_method, params, /*use_hash_table_size_hint=*/!is_dictionary_shard);
+        result.keys_size = params.keys_size;
+        result.key_sizes = key_sizes;
+        LOG_TRACE(log, "Aggregation method: {}", result.getMethodName());
+    };
+    if (result.empty() && !(params.keys_size == 1 && canUseSingleLowCardinalityDictionary(method_chosen)))
+        init_method();
+
     /** Constant columns are not supported directly during aggregation.
       * To make them work anyway, we materialize them.
       */
@@ -3797,35 +3835,7 @@ bool Aggregator::executeOnBlock(Columns columns,
     block_columns_scope.reset();
 
     if (result.empty())
-    {
-        auto initial_method = method_chosen;
-        if (canUseSingleLowCardinalityDictionary(initial_method) && key_columns.size() == 1)
-        {
-            const auto * low_cardinality_column = typeid_cast<const ColumnLowCardinality *>(key_columns[0]);
-            /// A dictionary shard was selected for this dictionary by `getSingleLowCardinalityDictionaryForBlock`.
-            if (low_cardinality_column && canAggregateByDictionaryIndex(*low_cardinality_column)
-                && (is_dictionary_shard || !shouldAggregateDictionaryByValue(*low_cardinality_column)))
-            {
-                /// Dictionary indexes are local to one verified `MergeTree` part: keep this producer
-                /// on the baseline path, without staged adaptive records keyed by index.
-                initial_method = AggregatedDataVariants::Type::low_cardinality_single_dictionary;
-                if (adaptive)
-                {
-                    if (!adaptive->isBaseline())
-                        adaptive->standDown();
-                    /// The distinct key counter takes the hashes of the keys of the table, which are dictionary
-                    /// indexes here: the same value has different indexes in different dictionaries, so it would
-                    /// count more keys than there are. The exact checks of the table and of the merge apply instead.
-                    adaptive->distinct_key_counter.reset();
-                }
-            }
-        }
-
-        initDataVariantsWithSizeHint(result, initial_method, params, /*use_hash_table_size_hint=*/!is_dictionary_shard);
-        result.keys_size = params.keys_size;
-        result.key_sizes = key_sizes;
-        LOG_TRACE(log, "Aggregation method: {}", result.getMethodName());
-    }
+        init_method();
 
     if (result.isSingleLowCardinalityDictionary() && !bindSingleLowCardinalityDictionary(result, key_columns))
     {
