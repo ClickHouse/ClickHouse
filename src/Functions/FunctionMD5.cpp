@@ -116,7 +116,7 @@ public:
         if (!isStringOrFixedString(arguments[0]) && !isIPv6(arguments[0])) [[unlikely]]
             throw Exception(
                 ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument of function {}", arguments[0]->getName(), getName());
-        return std::make_shared<DataTypeFixedString>(MD5_DIGEST_LEN);
+        return make_intrusive<DataTypeFixedString>(MD5_DIGEST_LEN);
     }
 };
 

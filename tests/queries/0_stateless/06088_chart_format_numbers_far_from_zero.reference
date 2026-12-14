@@ -1,0 +1,170 @@
+-- large numbers close to each other: every label was 1.7e+12
+y
+10 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⡀
+ 0 ┤⠤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠁
+   └┬─────────────────┬─────────────────┬──────────────────
+1700000000000   1700000000020     1700000000040
+                               x
+-- the same on the vertical axis
+y
+1700000000100 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⡀
+1700000000000 ┤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠁
+              └┬─────────────┬─────────────┬─────────────┬
+               0             2             4             6
+                                    x
+-- the same on both axes of an image
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="150" viewBox="0 0 400 150" role="img">
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<rect class="bg" width="100%" height="100%"/>
+<path class="grid" d="M109 100H388M109 40H388"/>
+<path class="axis" d="M109 100H388M109 100v4M295 100v4"/>
+<circle class="dot s0" cx="109" cy="100" r="5"><title>1700000000000: 1700000000000</title></circle>
+<circle class="dot s0" cx="155.5" cy="94" r="5"><title>1700000000010: 1700000000001</title></circle>
+<circle class="dot s0" cx="202" cy="88" r="5"><title>1700000000020: 1700000000002</title></circle>
+<circle class="dot s0" cx="248.5" cy="82" r="5"><title>1700000000030: 1700000000003</title></circle>
+<circle class="dot s0" cx="295" cy="76" r="5"><title>1700000000040: 1700000000004</title></circle>
+<circle class="dot s0" cx="341.5" cy="70" r="5"><title>1700000000050: 1700000000005</title></circle>
+<circle class="dot s0" cx="388" cy="64" r="5"><title>1700000000060: 1700000000006</title></circle>
+<text x="12" y="23.6">y</text>
+<text x="103" y="103.6" text-anchor="end">1700000000000</text>
+<text x="103" y="43.6" text-anchor="end">1700000000010</text>
+<text x="109" y="117.6" text-anchor="middle">1700000000000</text>
+<text x="295" y="117.6" text-anchor="middle">1700000000040</text>
+<text x="248.5" y="133.6" text-anchor="middle">x</text>
+</svg>
+-- around 1e15 and around 1.7e18
+y
+10 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⡀
+ 0 ┤⠤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠁
+   └┬──────────────────────────┬─────────────────┬─────────
+1000000000000000       1000000000000300  1000000000000500
+                               x
+y
+10 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⡀
+ 0 ┤⠤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠁
+   └┬─────────────────┬──────────────────────────┬─────────
+ 1.7e+18     1.7000000000002e+18        1.7000000000005e+18
+                               x
+-- a wide range of large numbers has the unit as before
+y
+10 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⡀
+ 0 ┤⠤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠁
+   └┬────────┬────────┬────────┬────────┬────────┬────────┬
+  1.7T     1.8T     1.9T      2T      2.1T     2.2T     2.3T
+                               x
+-- fractions of numbers around 1.7e9
+y
+10 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⡠⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠄
+ 0 ┤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠁
+   └┬─────────────────────┬─────────────────────┬───────────
+1711756800          1711756800.4          1711756800.8
+                                x
+-- small numbers close to each other
+y
+10 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⡀
+ 0 ┤⠤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠁
+   └┬────────┬─────────────────┬─────────────────┬─────────
+   0.5 0.50000000001     0.50000000003     0.50000000005
+                               x
+-- a heatmap of 150 numbers with a step of a thousandth around 1.7e9: every tile has two of them
+count 0 ░▒▓█ 2
+███████████████████████████████████████████████████████████████████████████
+███████████████████████████████████████████████████████████████████████████
+┬───────────────────┬───────────────────┬───────────────────┬──────────────
+1711756800    1711756800.04       1711756800.08       1711756800.12
+                                     t
+-- a heatmap of 150 milliseconds
+count 0 ░▒▓█ 2
+███████████████████████████████████████████████████████████████████████████
+███████████████████████████████████████████████████████████████████████████
+┬────────────────────────┬────────────────────────┬────────────────────────
+00:00:00.00         00:00:00.05              00:00:00.10
+2024-03-30
+-- a heatmap of 24 milliseconds as an image: the descriptions of the tiles
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="122" viewBox="0 0 200 122" role="img">
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.tiles,.ramp{shape-rendering:crispEdges}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.tiles :hover{stroke:#191919}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.tiles :hover{stroke:#efefef}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<rect class="bg" width="100%" height="100%"/>
+<g class="tiles">
+<path class="s0" d="M12 40h27v32h-27z"><title>t: 2024-03-30 00:00:00.000 – 2024-03-30 00:00:00.003
+count: 4</title></path>
+<path class="s0" d="M41 40h27v32h-27z"><title>t: 2024-03-30 00:00:00.004 – 2024-03-30 00:00:00.007
+count: 4</title></path>
+<path class="s0" d="M70 40h27v32h-27z"><title>t: 2024-03-30 00:00:00.008 – 2024-03-30 00:00:00.011
+count: 4</title></path>
+<path class="s0" d="M99 40h27v32h-27z"><title>t: 2024-03-30 00:00:00.012 – 2024-03-30 00:00:00.015
+count: 4</title></path>
+<path class="s0" d="M128 40h27v32h-27z"><title>t: 2024-03-30 00:00:00.016 – 2024-03-30 00:00:00.019
+count: 4</title></path>
+<path class="s0" d="M157 40h27v32h-27z"><title>t: 2024-03-30 00:00:00.020 – 2024-03-30 00:00:00.023
+count: 4</title></path>
+</g>
+<path class="axis" d="M12 72H186M12 72v4M157 72v4"/>
+<g class="ramp">
+<path class="s0" d="M67 15h5v10h-5z" fill-opacity="0.2"/>
+<path class="s0" d="M72 15h5v10h-5z" fill-opacity="0.26"/>
+<path class="s0" d="M77 15h5v10h-5z" fill-opacity="0.31"/>
+<path class="s0" d="M82 15h5v10h-5z" fill-opacity="0.36"/>
+<path class="s0" d="M87 15h5v10h-5z" fill-opacity="0.42"/>
+<path class="s0" d="M92 15h5v10h-5z" fill-opacity="0.47"/>
+<path class="s0" d="M97 15h5v10h-5z" fill-opacity="0.52"/>
+<path class="s0" d="M102 15h5v10h-5z" fill-opacity="0.57"/>
+<path class="s0" d="M107 15h5v10h-5z" fill-opacity="0.63"/>
+<path class="s0" d="M112 15h5v10h-5z" fill-opacity="0.68"/>
+<path class="s0" d="M117 15h5v10h-5z" fill-opacity="0.73"/>
+<path class="s0" d="M122 15h5v10h-5z" fill-opacity="0.79"/>
+<path class="s0" d="M127 15h5v10h-5z" fill-opacity="0.84"/>
+<path class="s0" d="M132 15h5v10h-5z" fill-opacity="0.89"/>
+<path class="s0" d="M137 15h5v10h-5z" fill-opacity="0.95"/>
+<path class="s0" d="M142 15h5v10h-5z"/>
+</g>
+<text x="12" y="23.6">count</text>
+<text x="54" y="23.6">0</text>
+<text x="153" y="23.6">4</text>
+<text x="12" y="89.6">00:00:00.00</text>
+<text x="12" y="105.6">2024-03-30</text>
+<text x="188" y="89.6" text-anchor="end">00:00:00.02</text>
+</svg>
+-- a heatmap of two coordinates with a step of 0.15 around 1.7e9
+count 0 ░▒▓█ 2
+y
+             │████████████████████
+  1711756801 ┤████████████████████
+             │████████████████████
+1711756800.5 ┤████████████████████
+  1711756800 ┤████████████████████
+             └┬────────────┬──────
+          1711756800   1711756802
+                        x
+-- the numbers from 1.5 to 8.5 in 30 characters: there was a single tick, 5
+y
+10 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⣀
+ 0 ┤⠤⠤⠒⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠁
+   └─────────┬─────────────┬─
+             4             8
+                x
+-- the same as bars and as a heatmap
+y
+10 ┤                   ▂▂ ▃▃
+   │    ▂▂ ▃▃ ▅▅ ▆▆ ██ ██ ██
+ 0 └─────────┬───────────┬──
+             4           8
+                x
+count 0 ░▒▓█ 1
+████████████████████████
+████████████████████████
+─────────┬───────────┬──
+         4           8
+            x
+-- the numbers from 2.5 to 5.5 and from 15 to 34
+y
+5 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⣀⡀
+0 ┤⠤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉⠉
+  └────┬───────┬───────┬────
+       3       4       5
+               x
+y
+20 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⣀⣀⣀⡠⠤⠤⠤⠤
+ 0 ┤⠤⠒⠒⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠉
+   └──────┬────────────┬─────
+          20           30
+                x
