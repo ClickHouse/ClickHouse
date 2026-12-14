@@ -348,6 +348,7 @@ void Autocomplete::fetch(
         {} /* query_parameters */,
         "" /* query_id */,
         QueryProcessingStage::Complete,
+        Protocol::DataEncoding::Native,
         &helper_query_settings,
         &client_info,
         false,
