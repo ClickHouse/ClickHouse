@@ -8,6 +8,7 @@
 #include <Common/ProfileEvents.h>
 #include <base/types.h>
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -20,6 +21,44 @@
 namespace DB
 {
 class Block;
+
+/// The latest row written for a key and the time when its entry expires.
+struct TimeSeriesDeduplicationWrittenRow
+{
+    UInt128 row_hash{};
+    std::chrono::steady_clock::time_point expiration_time{};
+};
+
+struct TimeSeriesDeduplicationWrittenRowWeight
+{
+    /// The approximate heap footprint of one entry: the node of the hash map with the key and the cell of the cache policy,
+    /// the node of the recency list with the key, and the shared value with its control block.
+    static constexpr size_t APPROXIMATE_ENTRY_SIZE
+        = (sizeof(UInt128) + 6 * sizeof(void *))
+        + (sizeof(UInt128) + 2 * sizeof(void *))
+        + (sizeof(TimeSeriesDeduplicationWrittenRow) + 3 * sizeof(void *));
+
+    size_t operator()(const TimeSeriesDeduplicationWrittenRow &) const { return APPROXIMATE_ENTRY_SIZE; }
+};
+
+/// Server-owned SLRU backing cache shared by `TimeSeriesDeduplicationCache` handles (or owned privately for explicit per-table limits).
+class TimeSeriesTagsDeduplicationCache
+    : public CacheBase<UInt128, TimeSeriesDeduplicationWrittenRow, UInt128TrivialHash, TimeSeriesDeduplicationWrittenRowWeight>
+{
+public:
+    using Base = CacheBase<UInt128, TimeSeriesDeduplicationWrittenRow, UInt128TrivialHash, TimeSeriesDeduplicationWrittenRowWeight>;
+
+    TimeSeriesTagsDeduplicationCache(
+        CurrentMetrics::Metric bytes_metric,
+        CurrentMetrics::Metric entries_metric,
+        size_t max_size_bytes)
+        : Base(bytes_metric, entries_metric, max_size_bytes)
+    {
+        markServerOwned();
+    }
+};
+
+using TimeSeriesTagsDeduplicationCachePtr = std::shared_ptr<TimeSeriesTagsDeduplicationCache>;
 
 /// Remembers the rows recently written to a target table of a TimeSeries table, so that the same rows
 /// aren't written with every insert (the description of a metric family and the tags of a time series arrive with every scrape).
@@ -63,6 +102,13 @@ public:
         ProfileEvents::Event misses_event_,
         Clock clock_ = {});
 
+    TimeSeriesDeduplicationCache(
+        TimeSeriesTagsDeduplicationCachePtr shared_cache_,
+        UInt64 expiration_seconds_,
+        ProfileEvents::Event hits_event_,
+        ProfileEvents::Event misses_event_,
+        Clock clock_ = {});
+
     /// Returns `block` without the rows already written by earlier inserts (found in the cache) and without the rows pending
     /// in the same insert (found in `pending_rows`). A row is identified by the column `key_column_index` and counts as the same
     /// only if all its values are equal. The other rows are added to `pending_rows`, pass them to `markRowsAsWritten`
@@ -79,24 +125,9 @@ public:
     void markRowsAsWritten(PendingRows && pending_rows);
 
 private:
-    /// The latest row written for a key and the time when its entry expires.
-    struct WrittenRow
-    {
-        RowHash row_hash{};
-        TimePoint expiration_time{};
-    };
-
-    struct WrittenRowWeight
-    {
-        size_t operator()(const WrittenRow &) const { return APPROXIMATE_ENTRY_SIZE; }
-    };
-
-    using Cache = CacheBase<KeyHash, WrittenRow, UInt128TrivialHash, WrittenRowWeight>;
-
-    /// The approximate heap footprint of one entry: the node of the hash map with the key and the cell of the cache policy,
-    /// the node of the recency list with the key, and the shared value with its control block.
-    static constexpr size_t APPROXIMATE_ENTRY_SIZE
-        = (sizeof(KeyHash) + 6 * sizeof(void *)) + (sizeof(KeyHash) + 2 * sizeof(void *)) + (sizeof(WrittenRow) + 3 * sizeof(void *));
+    using WrittenRow = TimeSeriesDeduplicationWrittenRow;
+    using Cache = TimeSeriesTagsDeduplicationCache;
+    static constexpr size_t APPROXIMATE_ENTRY_SIZE = TimeSeriesDeduplicationWrittenRowWeight::APPROXIMATE_ENTRY_SIZE;
 
     /// A row of a block passing the filter, with the hash of its key and the hash of all its values.
     struct HashedRow
@@ -120,7 +151,7 @@ private:
         const Block & block, std::span<const size_t> key_column_indices, PaddedPODArray<UInt8> & filter, PendingRows & pending_rows);
 
     /// Calculates the hashes of the rows of `block` passing `filter`.
-    static HashedRows hashRows(const Block & block, std::span<const size_t> key_column_indices, PaddedSpan<const UInt8> filter);
+    HashedRows hashRows(const Block & block, std::span<const size_t> key_column_indices, PaddedSpan<const UInt8> filter) const;
 
     /// Resets `filter` for the duplicate rows and returns the number of such duplicate rows.
     /// A row is considered a duplicate in one of the following cases:
@@ -150,7 +181,8 @@ private:
 
     TimePoint currentTime() const;
 
-    Cache cache;
+    TimeSeriesTagsDeduplicationCachePtr cache;
+    const UInt64 scope_id;
     const UInt64 expiration_seconds;
     const size_t max_pending_rows;
     const ProfileEvents::Event hits_event;

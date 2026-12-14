@@ -89,10 +89,6 @@ struct TimeSeriesSettings
     /// they are stored in that table but not aggregated.
     [[nodiscard]] bool hasMinTimeAndMaxTimeInTagsSortingKey() const;
 
-    /// Effective maximum size in bytes of the tags deduplication cache: the explicit setting value when set,
-    /// otherwise `DEFAULT_TAGS_DEDUPLICATION_CACHE_MAX_SIZE_BYTES` lowered to 10% of server working memory.
-    [[nodiscard]] size_t getEffectiveTagsDeduplicationCacheSizeBytes() const;
-
 private:
     std::unique_ptr<TimeSeriesSettingsImpl> impl;
 };

@@ -26,11 +26,11 @@ function run_local()
         --memory_worker_dynamic_hard_limit=0 \
         2> "$err" || { cat "$err" >&2; return 1; }
 
-    grep -o 'Created tags deduplication cache for table .* with max_size_bytes = [0-9]*' "$err" \
-        | sed -E 's/.*max_size_bytes = ([0-9]+)/max_size_bytes=\1/'
+    grep -oE '(Created shared TimeSeries tags deduplication cache|Attached table .* to shared tags deduplication cache|Created per-table tags deduplication cache for table .*) with max_size_bytes = [0-9]+' "$err" \
+        | sed -E 's/^Created shared TimeSeries tags deduplication cache with max_size_bytes = ([0-9]+)/shared_init=\1/; s/^Attached table .* to shared tags deduplication cache with max_size_bytes = ([0-9]+)/shared_attach=\1/; s/^Created per-table tags deduplication cache for table .* with max_size_bytes = ([0-9]+)/per_table=\1/'
 }
 
-echo "--- 1 GiB working memory: default lowered, explicit 5 GiB override, reset ---"
+echo "--- 1 GiB working memory: shared default lowered, explicit 5 GiB per-table override, reset ---"
 run_local mem_1g 1073741824 "
     SET enable_time_series_table = 1;
     CREATE TABLE ts ENGINE = TimeSeries TAGS INNER ENGINE = MergeTree ORDER BY (bucket, metric_name, id);
@@ -44,16 +44,51 @@ run_local mem_1g 1073741824 "
         FROM system.tables WHERE database = currentDatabase() AND name = 'ts';
 "
 
-echo "--- 8 GiB working memory: default lowered to 10% ---"
+echo "--- 8 GiB working memory: shared default lowered to 10% ---"
 run_local mem_8g 8589934592 "
     SET enable_time_series_table = 1;
     CREATE TABLE ts ENGINE = TimeSeries TAGS INNER ENGINE = MergeTree ORDER BY (bucket, metric_name, id);
 "
 
-echo "--- 64 GiB working memory: default capped at 5 GiB ---"
+echo "--- 64 GiB working memory: shared default capped at 5 GiB ---"
 run_local mem_64g 68719476736 "
     SET enable_time_series_table = 1;
     CREATE TABLE ts ENGINE = TimeSeries TAGS INNER ENGINE = MergeTree ORDER BY (bucket, metric_name, id);
+"
+
+echo "--- multiple tables share one server-wide default cache with per-table isolation and invalidation ---"
+run_local multi_table 1073741824 "
+    SET enable_time_series_table = 1;
+    CREATE TABLE t1 ENGINE = TimeSeries TAGS INNER ENGINE = MergeTree ORDER BY (bucket, metric_name, id);
+    CREATE TABLE t2 ENGINE = TimeSeries TAGS INNER ENGINE = MergeTree ORDER BY (bucket, metric_name, id);
+
+    INSERT INTO t1 (metric_name, tags, samples) VALUES ('m_shared', {'k': '1'}, [(toDateTime64('2026-01-01 00:00:00', 3), 1.)]);
+    INSERT INTO t2 (metric_name, tags, samples) VALUES ('m_shared', {'k': '1'}, [(toDateTime64('2026-01-01 00:00:00', 3), 1.)]);
+    INSERT INTO t1 (metric_name, tags, samples) VALUES ('m_shared', {'k': '1'}, [(toDateTime64('2026-01-01 00:00:01', 3), 2.)]);
+    INSERT INTO t2 (metric_name, tags, samples) VALUES ('m_shared', {'k': '1'}, [(toDateTime64('2026-01-01 00:00:01', 3), 2.)]);
+    SELECT 'isolated_insert', (SELECT count() FROM timeSeriesTags(t1)), (SELECT count() FROM timeSeriesTags(t2));
+    SELECT 'shared_metrics', metric, value FROM system.metrics
+        WHERE metric IN ('TimeSeriesTagsDeduplicationCacheEntries', 'TimeSeriesTagsDeduplicationCacheBytes')
+        ORDER BY metric;
+
+    SYSTEM CLEAR TIME SERIES CACHES t1;
+    INSERT INTO t1 (metric_name, tags, samples) VALUES ('m_shared', {'k': '1'}, [(toDateTime64('2026-01-01 00:00:02', 3), 3.)]);
+    INSERT INTO t2 (metric_name, tags, samples) VALUES ('m_shared', {'k': '1'}, [(toDateTime64('2026-01-01 00:00:02', 3), 3.)]);
+    SELECT 'after_clear_t1', (SELECT count() FROM timeSeriesTags(t1)), (SELECT count() FROM timeSeriesTags(t2));
+
+    TRUNCATE TABLE t1;
+    INSERT INTO t1 (metric_name, tags, samples) VALUES ('m_shared', {'k': '1'}, [(toDateTime64('2026-01-01 00:00:03', 3), 4.)]);
+    INSERT INTO t2 (metric_name, tags, samples) VALUES ('m_shared', {'k': '1'}, [(toDateTime64('2026-01-01 00:00:03', 3), 4.)]);
+    SELECT 'after_truncate_t1', (SELECT count() FROM timeSeriesTags(t1)), (SELECT count() FROM timeSeriesTags(t2));
+
+    ALTER TABLE t1 MODIFY SETTING tags_deduplication_cache_expiration_seconds = 7200;
+    INSERT INTO t1 (metric_name, tags, samples) VALUES ('m_shared', {'k': '1'}, [(toDateTime64('2026-01-01 00:00:04', 3), 5.)]);
+    INSERT INTO t2 (metric_name, tags, samples) VALUES ('m_shared', {'k': '1'}, [(toDateTime64('2026-01-01 00:00:04', 3), 5.)]);
+    SELECT 'after_alter_t1', (SELECT count() FROM timeSeriesTags(t1)), (SELECT count() FROM timeSeriesTags(t2));
+
+    DROP TABLE t1;
+    INSERT INTO t2 (metric_name, tags, samples) VALUES ('m_shared', {'k': '1'}, [(toDateTime64('2026-01-01 00:00:05', 3), 6.)]);
+    SELECT 'after_drop_t1', count() FROM timeSeriesTags(t2);
 "
 
 echo "--- behavioral deduplication, disable, eviction, explicit 5 GiB, and reset ---"

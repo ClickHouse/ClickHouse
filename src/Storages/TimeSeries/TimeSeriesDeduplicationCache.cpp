@@ -3,10 +3,12 @@
 #include <Columns/ColumnsCommon.h>
 #include <Columns/IColumn.h>
 #include <Common/PODArray.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/SipHash.h>
 #include <Common/thread_local_rng.h>
 #include <Core/Block.h>
 
+#include <atomic>
 #include <random>
 
 
@@ -18,6 +20,12 @@ namespace
     /// An entry lives at least this part of the expiration period: the rest is cut off by a random amount,
     /// so the rows written together don't expire together.
     constexpr Float64 MIN_LIFETIME_RATIO = 0.8;
+
+    UInt64 allocateScopeId()
+    {
+        static std::atomic<UInt64> next_scope_id{1};
+        return next_scope_id.fetch_add(1, std::memory_order_relaxed);
+    }
 
     /// Returns `block` without the rows filtered out, `num_passed_rows` is the number of rows passing the filter.
     Block applyFilter(const Block & block, PaddedSpan<const UInt8> filter, size_t num_passed_rows)
@@ -43,9 +51,26 @@ TimeSeriesDeduplicationCache::TimeSeriesDeduplicationCache(
     ProfileEvents::Event hits_event_,
     ProfileEvents::Event misses_event_,
     Clock clock_)
-    : cache(bytes_metric, entries_metric, max_size_bytes_)
+    : cache(std::make_shared<TimeSeriesTagsDeduplicationCache>(bytes_metric, entries_metric, max_size_bytes_))
+    , scope_id(0)
     , expiration_seconds(expiration_seconds_)
     , max_pending_rows(max_size_bytes_ / APPROXIMATE_ENTRY_SIZE)
+    , hits_event(hits_event_)
+    , misses_event(misses_event_)
+    , clock(std::move(clock_))
+{
+}
+
+TimeSeriesDeduplicationCache::TimeSeriesDeduplicationCache(
+    TimeSeriesTagsDeduplicationCachePtr shared_cache_,
+    UInt64 expiration_seconds_,
+    ProfileEvents::Event hits_event_,
+    ProfileEvents::Event misses_event_,
+    Clock clock_)
+    : cache(std::move(shared_cache_))
+    , scope_id(allocateScopeId())
+    , expiration_seconds(expiration_seconds_)
+    , max_pending_rows(cache->maxSizeInBytes() / APPROXIMATE_ENTRY_SIZE)
     , hits_event(hits_event_)
     , misses_event(misses_event_)
     , clock(std::move(clock_))
@@ -98,7 +123,7 @@ size_t TimeSeriesDeduplicationCache::excludeWrittenRowsFromFilter(
     key_hashes.reserve(hashed_rows.size());
     for (const auto & hashed_row : hashed_rows)
         key_hashes.push_back(hashed_row.key_hash);
-    auto written_rows = cache.getMany(key_hashes);
+    auto written_rows = cache->getMany(key_hashes);
 
     size_t num_hits = excludeDuplicateRowsFromFilter(hashed_rows, written_rows, filter, pending_rows);
     trimPendingRows(hashed_rows, written_rows, pending_rows, filter);
@@ -110,7 +135,7 @@ size_t TimeSeriesDeduplicationCache::excludeWrittenRowsFromFilter(
 }
 
 TimeSeriesDeduplicationCache::HashedRows TimeSeriesDeduplicationCache::hashRows(
-    const Block & block, std::span<const size_t> key_column_indices, PaddedSpan<const UInt8> filter)
+    const Block & block, std::span<const size_t> key_column_indices, PaddedSpan<const UInt8> filter) const
 {
     size_t num_rows = block.rows();
     HashedRows hashed_rows;
@@ -122,6 +147,8 @@ TimeSeriesDeduplicationCache::HashedRows TimeSeriesDeduplicationCache::hashRows(
             continue;
 
         SipHash key_hash_calculator;
+        if (scope_id)
+            key_hash_calculator.update(scope_id);
         for (size_t key_column_index : key_column_indices)
             block.getByPosition(key_column_index).column->updateHashWithValue(row, key_hash_calculator);
 
@@ -192,7 +219,7 @@ void TimeSeriesDeduplicationCache::trimPendingRows(
             continue;
 
         if (pending_rows.erase(hashed_row.key_hash) && written_rows[i - 1])
-            cache.remove(hashed_row.key_hash);
+            cache->remove(hashed_row.key_hash);
     }
 }
 
@@ -229,11 +256,11 @@ void TimeSeriesDeduplicationCache::markRowsAsWritten(PendingRows && pending_rows
     {
         Float64 lifetime_ratio = lifetime_ratio_distribution(thread_local_rng);
         key_hashes.push_back(key_hash);
-        written_rows.push_back(std::make_shared<WrittenRow>(
+        written_rows.push_back(makeServerOwned<WrittenRow>(
             WrittenRow{.row_hash = row_hash, .expiration_time = getExpirationTime(now, lifetime_ratio)}));
     }
 
-    cache.setMany(key_hashes, written_rows);
+    cache->setMany(key_hashes, written_rows);
 }
 
 }
