@@ -8,11 +8,6 @@ PartsRanges AllMergeSelector::select(
     const MergeConstraints & merge_constraints,
     const RangeFilter & range_filter) const
 {
-    /// `All` selects a single merge (the smallest partition), applying the first requested constraint's byte
-    /// and row limits, and returns at most one range. The `IMergeSelector` contract allows returning fewer
-    /// ranges than requested constraints, so a batched multi-constraint request is served at the interface
-    /// level rather than aborting assertion-enabled builds (as the direct unit test exercises; `All` is not
-    /// reached through the `merge_selector_algorithm` setting).
     chassert(!merge_constraints.empty());
     const size_t max_total_size_to_merge = merge_constraints[0].max_size_bytes;
     const size_t max_rows_in_part = merge_constraints[0].max_size_rows;

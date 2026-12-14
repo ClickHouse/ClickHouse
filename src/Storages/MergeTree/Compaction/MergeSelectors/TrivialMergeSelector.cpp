@@ -12,10 +12,6 @@ PartsRanges TrivialMergeSelector::select(
     const MergeConstraints & merge_constraints,
     const RangeFilter & range_filter) const
 {
-    /// `Trivial` selects a single merge: it honors the first requested constraint and returns at most one
-    /// range. The `IMergeSelector` contract allows returning fewer ranges than requested constraints, so a
-    /// multi-constraint request (the `SharedMergeTree` merge coordinator batches several requests into one
-    /// call) is served rather than aborting assertion-enabled builds.
     chassert(!merge_constraints.empty());
     const size_t max_total_size_to_merge = merge_constraints[0].max_size_bytes;
     const size_t max_rows_in_part = merge_constraints[0].max_size_rows;
