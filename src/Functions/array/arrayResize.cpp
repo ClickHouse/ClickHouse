@@ -63,7 +63,7 @@ DataTypePtr FunctionArrayResize::getReturnTypeImpl(const ColumnsWithTypeAndName 
     {
         const auto * array_type = typeid_cast<const DataTypeArray *>(arguments[0].type.get());
         auto data_types = {array_type->getNestedType(), arguments[2].type};
-        return std::make_shared<DataTypeArray>(getLeastSupertype(data_types));
+        return make_intrusive<DataTypeArray>(getLeastSupertype(data_types));
     }
 }
 
@@ -79,7 +79,7 @@ ColumnPtr FunctionArrayResize::executeImpl(const ColumnsWithTypeAndName & argume
     /// `arrayResize([1, 2, 3], 1.5::Decimal(2, 1))` would resize to 15 elements. Convert the size to a
     /// plain integer to use its real value (rounded towards zero), consistent with Float and integer sizes.
     if (isDecimal(arguments[1].type))
-        size_column = castColumn(arguments[1], std::make_shared<DataTypeInt64>());
+        size_column = castColumn(arguments[1], make_intrusive<DataTypeInt64>());
     else
         checkIntegerArgumentFitsInt64(*size_column, getName(), "size");
 

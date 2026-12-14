@@ -558,6 +558,77 @@ def test_mongodb_discovered_member_host_filter(start_cluster):
         stop("mongodb_not_allowed")
 
 
+def test_hdfs_datanode_host_filter(start_cluster):
+    """The datanodes that the namenode returns are checked with the host filter before the client connects to them."""
+    # A fake namenode on 127.0.0.1:3306 returns one block on a fake datanode. The node allows only 127.0.0.1:3306 and 127.0.0.1:3308.
+    script = "/tmp/fake_hdfs.py"
+    node8.copy_file_to_container(
+        os.path.join(os.path.dirname(__file__), "fake_hdfs.py"), script
+    )
+
+    def start(name, datanode_port, options=""):
+        prefix = f"/tmp/{name}"
+        node8.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f"rm -f {prefix}.ready {prefix}.log; touch {prefix}.log; "
+                f"python3 {script} --namenode-port 3306 --datanode-port {datanode_port} {options}"
+                f" --log {prefix}.log --ready-file {prefix}.ready"
+                f" > /var/log/clickhouse-server/{name}.out 2>&1 & echo $! > {prefix}.pid",
+            ],
+            detach=True,
+        )
+        wait_condition(
+            lambda: node8.exec_in_container(
+                ["bash", "-c", f"cat {prefix}.ready 2>/dev/null"], nothrow=True
+            ),
+            lambda ready: ready.strip() == "ready",
+            max_attempts=40,
+            delay=0.5,
+        )
+
+    def stop(name):
+        node8.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f"kill $(cat /tmp/{name}.pid) && tail --pid=$(cat /tmp/{name}.pid) -f /dev/null",
+            ],
+            nothrow=True,
+        )
+
+    def log(name):
+        return node8.exec_in_container(["bash", "-c", f"cat /tmp/{name}.log"])
+
+    select = "SELECT * FROM hdfs('hdfs://127.0.0.1:3306/file.tsv', 'TSV', 's String')"
+
+    try:
+        start("hdfs_allowed", 3308)
+        assert node8.query(select) == "hello\n"
+        assert "datanode connection" in log("hdfs_allowed")
+    finally:
+        stop("hdfs_allowed")
+
+    # Also for a block group of an erasure-coded file, and for the length of the last block of a file that is being
+    # written, which the client asks from the datanode. The refusal is the error of the query: it is not retried
+    # with new locations until the attempts end with `ALL_CONNECTION_TRIES_FAILED`, as the namenode would name
+    # the same datanodes again.
+    for name, options in [
+        ("hdfs_not_allowed", ""),
+        ("hdfs_not_allowed_erasure_coded", "--erasure-coded"),
+        ("hdfs_not_allowed_being_written", "--last-block-being-written"),
+    ]:
+        try:
+            start(name, 3307, options)
+            error = node8.query_and_get_error(select)
+            assert "UNACCEPTABLE_URL" in error, error
+            assert "ALL_CONNECTION_TRIES_FAILED" not in error, error
+            assert "datanode connection" not in log(name)
+        finally:
+            stop(name)
+
+
 def test_table_function_remote(start_cluster):
     assert "not allowed in configuration file" not in node6.query_and_get_error(
         "SELECT * FROM remoteSecure('example01-01-{1|2}', system, events)",
