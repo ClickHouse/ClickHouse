@@ -413,7 +413,7 @@ namespace Setting
     extern const SettingsBool read_in_order_use_virtual_row_per_block;
     extern const SettingsBool use_skip_indexes_if_final_exact_mode;
     extern const SettingsBool use_skip_indexes_on_data_read;
-    extern const SettingsUInt64 use_skip_indexes_on_data_read_per_task;
+    extern const SettingsBool parallel_replicas_evaluate_skip_indexes_per_task;
     extern const SettingsBool use_index_for_in_with_subqueries;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
     extern const SettingsBool use_indexes_refiner_in_read_pools;
@@ -448,7 +448,6 @@ namespace MergeTreeSetting
 
 namespace ErrorCodes
 {
-    extern const int BAD_ARGUMENTS;
     extern const int ILLEGAL_COLUMN;
     extern const int INCOMPATIBLE_COLUMNS;
     extern const int INCORRECT_DATA;
@@ -979,19 +978,13 @@ void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildC
     const auto & settings = context->getSettingsRef();
     /// The refiner cuts ranges of one mark after a cut it rejects, and an evaluation per cut costs more than the one per
     /// part. A read with `FINAL` reads some parts by the pool, but merges others in order.
-    if (!index_build_context || !settings[Setting::use_skip_indexes_on_data_read_per_task]
+    if (!index_build_context || !settings[Setting::parallel_replicas_evaluate_skip_indexes_per_task]
         || settings[Setting::use_indexes_refiner_in_read_pools] || isQueryWithFinal() || output_each_partition_through_separate_port)
         return;
 
     const size_t max_granularity = index_build_context->index_reader_pool->getMaxGranularityOfPlainSkipIndexes();
     if (!max_granularity)
         return;
-
-    /// Checked here, so that only a read that would evaluate the indexes per task fails.
-    if (settings[Setting::use_skip_indexes_on_data_read_per_task] > 1)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Value {} of setting `use_skip_indexes_on_data_read_per_task` is not supported yet, only 0 and 1 are",
-            settings[Setting::use_skip_indexes_on_data_read_per_task].value);
 
     index_build_context->evaluate_skip_indexes_per_task = true;
     /// A granule of an index of `GRANULARITY 1` is one mark, read by one task whatever its size. A coarser granule spans

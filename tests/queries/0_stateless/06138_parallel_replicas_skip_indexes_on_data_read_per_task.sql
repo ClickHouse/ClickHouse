@@ -71,7 +71,7 @@ SET parallel_replicas_local_plan = 0, parallel_replicas_mark_segment_size = 16;
 SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle')
 SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_tasks';
 SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle')
-SETTINGS use_indexes_refiner_in_read_pools = 0, use_skip_indexes_on_data_read_per_task = 0, log_comment = '06138_parts';
+SETTINGS use_indexes_refiner_in_read_pools = 0, parallel_replicas_evaluate_skip_indexes_per_task = 0, log_comment = '06138_parts';
 SELECT count(), sum(id) FROM t_skip_per_task_coarse WHERE hasToken(msg, 'needle')
 SETTINGS use_indexes_refiner_in_read_pools = 0;
 SELECT count(), sum(id) FROM t_skip_per_task_coarse WHERE hasToken(msg, 'needle')

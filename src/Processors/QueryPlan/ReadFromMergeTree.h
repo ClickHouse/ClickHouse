@@ -961,7 +961,7 @@ private:
         PoolSettings pool_settings);
 
     /// Sets `MergeTreeIndexBuildContext::evaluate_skip_indexes_per_task` for a pool of parallel replicas, if
-    /// `use_skip_indexes_on_data_read_per_task` allows it for this read.
+    /// `parallel_replicas_evaluate_skip_indexes_per_task` allows it for this read.
     void setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildContextPtr & index_build_context, const MergeTreeReadPoolBase & pool) const;
 
     Pipe readInOrder(
