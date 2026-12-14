@@ -57841,11 +57841,11 @@
   },
   {
     "source": "/products/cloud/api-reference/notifications/member-notification-settings-get-list",
-    "destination": "/products/cloud/api-reference/notifications/list-a-member-s-notification-settings"
+    "destination": "/products/cloud/api-reference/notifications/list-a-members-notification-settings"
   },
   {
     "source": "/products/cloud/api-reference/notifications/member-notification-settings-update",
-    "destination": "/products/cloud/api-reference/notifications/update-a-member-s-notification-settings"
+    "destination": "/products/cloud/api-reference/notifications/update-a-members-notification-settings"
   },
   {
     "source": "/products/cloud/api-reference/notifications/notification-get-list",
