@@ -441,8 +441,8 @@ void Autocomplete::load(ContextPtr context, const ConnectionParameters & connect
                         continue;
                     if (!isQuietSeedingFailure(e.code()))
                     {
-                        /// We should not use std::cerr here, because this method works concurrently with the main thread.
-                        /// WriteBufferFromFileDescriptor will write directly to the file descriptor, avoiding data race on std::cerr.
+                        /// This method works concurrently with the main thread, so it does not share a buffer with it:
+                        /// `WriteBufferFromFileDescriptor` writes directly to the file descriptor.
                         WriteBufferFromFileDescriptor out(STDERR_FILENO, 4096);
                         out << "Cannot load data for command line autocomplete: " << getCurrentExceptionMessage(false, true) << "\n";
                         out.finalize();
@@ -471,7 +471,7 @@ void Autocomplete::load(
     const ConnectionTimeouts & timeouts,
     const ClientInfo & client_info,
     const Settings & settings,
-    std::ostream & error_stream)
+    WriteBuffer & error_stream)
 {
     /// The background thread, if there was one, has ended: its error is what brought the client here.
     if (loading_thread.joinable())
@@ -488,7 +488,7 @@ void Autocomplete::load(
         history.clear();
         last_error = getCurrentExceptionCode();
         if (!isQuietSeedingFailure(last_error))
-            error_stream << "Cannot load data for command line autocomplete: " << getCurrentExceptionMessage(false, true) << std::endl;
+            error_stream << "Cannot load data for command line autocomplete: " << getCurrentExceptionMessage(false, true) << "\n" << flush;
     }
 
     seed(history, /*final=*/ true);

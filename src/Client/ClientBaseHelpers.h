@@ -8,6 +8,11 @@
 #include <Core/Types.h>
 
 
+namespace boost::program_options
+{
+class options_description;
+}
+
 namespace DB
 {
 
@@ -58,5 +63,8 @@ void skipSpacesAndComments(const char*& pos, const char* end, std::function<void
 /// and Poco prints the usage of a program. This gives `print` a stream and returns what was printed to it,
 /// to be written to a `WriteBuffer`. It is the only place where the client uses a standard stream for its output.
 String printToString(const std::function<void(std::ostream &)> & print);
+
+/// The description of the options as `boost::program_options` prints it, for the help message.
+String formatOptionsDescription(const boost::program_options::options_description & description);
 
 }

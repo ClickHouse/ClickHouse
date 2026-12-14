@@ -1,4 +1,5 @@
 #include <Server/ClientEmbedded/ClientEmbedded.h>
+#include <Client/ClientBaseHelpers.h>
 
 #include <base/getFQDNOrHostName.h>
 #include <Interpreters/Session.h>
@@ -8,7 +9,6 @@
 #include <Common/Exception.h>
 #include <Core/Settings.h>
 
-#include <iomanip>
 
 
 namespace DB
@@ -30,11 +30,8 @@ ClientEmbedded::ClientEmbedded(
     std::unique_ptr<Session> && session_,
     int in_fd_,
     int out_fd_,
-    int err_fd_,
-    std::istream & input_stream_,
-    std::ostream & output_stream_,
-    std::ostream & error_stream_)
-    : ClientBase(in_fd_, out_fd_, err_fd_, input_stream_, output_stream_, error_stream_), session(std::move(session_))
+    int err_fd_)
+    : ClientBase(in_fd_, out_fd_, err_fd_), session(std::move(session_))
 {
     /// The caller may have already created the session context, e.g. to check the session limits
     /// and to read the user's settings before starting the client.
@@ -48,18 +45,18 @@ ClientEmbedded::ClientEmbedded(
 
 void ClientEmbedded::printHelpMessage(const OptionsDescription & options_description)
 {
-    output_stream << "Welcome to the ClickHouse embedded client!" << "\n";
-    output_stream << "This client runs on the server side inside the ClickHouse's main process." << "\n";
+    output_stream << "Welcome to the ClickHouse embedded client!\n";
+    output_stream << "This client runs on the server side inside the ClickHouse's main process.\n";
 
     if (options_description.main_description.has_value())
-        output_stream << options_description.main_description.value() << "\n";
+        output_stream << formatOptionsDescription(options_description.main_description.value()) << "\n";
     if (options_description.external_description.has_value())
-        output_stream << options_description.external_description.value() << "\n";
+        output_stream << formatOptionsDescription(options_description.external_description.value()) << "\n";
     if (options_description.hosts_and_ports_description.has_value())
-        output_stream << options_description.hosts_and_ports_description.value() << "\n";
+        output_stream << formatOptionsDescription(options_description.hosts_and_ports_description.value()) << "\n";
 
     output_stream << "All settings are documented at https://clickhouse.com/docs/reference/settings/session-settings.\n\n";
-    output_stream << "See also: https://clickhouse.com/docs/concepts/features/interfaces/client\n";
+    output_stream << "See also: https://clickhouse.com/docs/concepts/features/interfaces/client\n" << flush;
 }
 
 
@@ -80,9 +77,9 @@ void ClientEmbedded::processError(std::string_view query) const
         }
 
         if (is_interactive)
-            error_stream << fmt::format("Received exception\n{}\n\n", message);
+            error_stream << fmt::format("Received exception\n{}\n\n", message) << flush;
         else
-            error_stream << fmt::format("Received exception\n{}\n(query: {})\n", message, query);
+            error_stream << fmt::format("Received exception\n{}\n(query: {})\n", message, query) << flush;
     }
     else
     {
@@ -139,9 +136,6 @@ int ClientEmbedded::run(const NameToNameMap & envVars, const String & first_quer
 try
 {
     DB::setThreadName(ThreadName::LOCAL_SERVER_PTY);
-
-    output_stream << std::fixed << std::setprecision(3);
-    error_stream << std::fixed << std::setprecision(3);
 
     /**
     * To pass the environment variables through the SSH protocol you need to follow
@@ -231,7 +225,7 @@ try
     {
         clearTerminal();
         showClientVersion();
-        error_stream << std::endl;
+        error_stream << "\n" << flush;
     }
 
     connect();
@@ -256,7 +250,7 @@ catch (const DB::Exception & e)
 {
     cleanup();
 
-    error_stream << getExceptionMessage(e, print_stack_trace, true) << std::endl;
+    error_stream << getExceptionMessage(e, print_stack_trace, true) << "\n" << flush;
     auto code = DB::getCurrentExceptionCode();
     return static_cast<UInt8>(code) ? code : 1;
 }
@@ -264,7 +258,7 @@ catch (...)
 {
     cleanup();
 
-    error_stream << getCurrentExceptionMessage(false) << std::endl;
+    error_stream << getCurrentExceptionMessage(false) << "\n" << flush;
     auto code = DB::getCurrentExceptionCode();
     return static_cast<UInt8>(code) ? code : 1;
 }
