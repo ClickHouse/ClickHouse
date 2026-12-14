@@ -8312,7 +8312,7 @@ void StorageReplicatedMergeTree::waitForAllReplicasToProcessLogEntry(
     auto zookeeper = getZooKeeper();
     bool all_unfinished_replicas_are_inactive = std::ranges::all_of(unfinished_replicas, [&](const String & replica)
     {
-        return !zookeeper->exists(fs::path(table_zookeeper_path) / "replicas" / replica / "is_active");
+        return !zookeeper->exists(zkutil::joinZooKeeperPath(table_zookeeper_path, "replicas", replica, "is_active"));
     });
 
     if (!is_dropped && all_unfinished_replicas_are_inactive)
