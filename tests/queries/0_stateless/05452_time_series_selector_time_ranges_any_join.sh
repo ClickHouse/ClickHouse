@@ -11,7 +11,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 CLIENT="$CLICKHOUSE_CLIENT --allow_experimental_time_series_table 1 --session_timezone UTC"
 
-$CLIENT -q "CREATE TABLE ts ENGINE = TimeSeries"
+$CLIENT -q "CREATE TABLE ts ENGINE = TimeSeries SETTINGS version = 12"
 time_ranges_table=$($CLIENT -q "SELECT name FROM system.tables WHERE database = currentDatabase() AND name LIKE '.inner_id.timeranges.%'")
 $CLIENT -q "SYSTEM STOP MERGES \`$time_ranges_table\`"
 

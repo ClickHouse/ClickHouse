@@ -1,0 +1,98 @@
+---
+title: 'S3Queue завершается с ошибкой «There is no Zookeeper configuration in server config» на сервере с одним узлом'
+sidebarTitle: 'S3Queue: нет конфигурации Zookeeper'
+slug: /resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration
+description: 'Таблице S3Queue нужен ClickHouse Keeper даже на одном самоуправляемом сервере. Чтобы устранить ошибку NO_ELEMENTS_IN_CONFIG, включите встроенный ClickHouse Keeper в clickhouse-server.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Errors and Exceptions', 'Data Ingestion']
+keywords: ['S3Queue', 'ClickHouse Keeper', 'NO_ELEMENTS_IN_CONFIG', 'There is no Zookeeper configuration in server config', 'keeper_server', 'single node']
+---
+
+Движок таблицы [`S3Queue`](/ru/reference/engines/table-engines/integrations/s3queue) хранит своё состояние в ClickHouse Keeper (или ZooKeeper), даже если сервер всего один. В конфигурации самоуправляемого сервера по умолчанию соединение с ClickHouse Keeper не настроено, поэтому создание таблицы `S3Queue` завершается ошибкой `NO_ELEMENTS_IN_CONFIG`. Если сервер один, включите ClickHouse Keeper, встроенный в `clickhouse-server`, и перезапустите сервер.
+
+## Ошибка {#the-error}
+
+```sql
+CREATE TABLE s3_queue
+(
+    id UInt64,
+    message String
+)
+ENGINE = S3Queue('https://my-bucket.s3.amazonaws.com/incoming/*.csv', NOSIGN, 'CSV')
+SETTINGS mode = 'ordered';
+```
+
+```text
+Code: 139. DB::Exception: There is no Zookeeper configuration in server config. (NO_ELEMENTS_IN_CONFIG)
+```
+
+## Зачем `S3Queue` нужен ClickHouse Keeper {#why-s3queue-needs-clickhouse-keeper}
+
+Таблица `S3Queue` регистрируется в ClickHouse Keeper и сохраняет там список уже обработанных файлов, чтобы каждый файл загружался только один раз — в том числе после перезапуска или когда несколько реплик читают один и тот же бакет. Местоположение задаётся настройкой таблицы [`keeper_path`](/ru/reference/engines/table-engines/integrations/s3queue#keeper_path); по умолчанию это путь внутри `/clickhouse/s3queue/`.
+
+Сервер получает адрес ClickHouse Keeper из своей конфигурации. Если адрес не задан, выполнение оператора завершается приведённой выше ошибкой.
+
+Это справедливо для любого значения обязательной настройки `mode`. Таблица с `mode = 'exclusive'` не отслеживает обработанные файлы, однако попытка создать её на сервере без ClickHouse Keeper завершается той же ошибкой.
+
+## Включение встроенного ClickHouse Keeper {#enable-the-embedded-clickhouse-keeper}
+
+Создайте файл, например `/etc/clickhouse-server/config.d/keeper.xml`:
+
+```xml
+<clickhouse>
+    <keeper_server>
+        <tcp_port>9181</tcp_port>
+        <server_id>1</server_id>
+        <log_storage_path>/var/lib/clickhouse/coordination/log</log_storage_path>
+        <snapshot_storage_path>/var/lib/clickhouse/coordination/snapshots</snapshot_storage_path>
+        <raft_configuration>
+            <server>
+                <id>1</id>
+                <hostname>localhost</hostname>
+                <port>9234</port>
+            </server>
+        </raft_configuration>
+    </keeper_server>
+
+    <zookeeper>
+        <node>
+            <host>localhost</host>
+            <port>9181</port>
+        </node>
+    </zookeeper>
+</clickhouse>
+```
+
+* Раздел `keeper_server` запускает одноузловой ClickHouse Keeper внутри процесса сервера. Keeper принимает подключения клиентов на порту `tcp_port`.
+* Раздел `zookeeper` указывает серверу, куда подключаться. Если его не указать, сервер подключится к хостам из `raft_configuration` на порту `tcp_port`, что в данном случае даёт тот же результат.
+
+Перезапустите сервер и снова выполните оператор `CREATE TABLE`. Теперь он выполняется успешно:
+
+```sql
+SELECT name, engine
+FROM system.tables
+WHERE name = 's3_queue';
+```
+
+```text
+   ┌─name─────┬─engine──┐
+1. │ s3_queue │ S3Queue │
+   └──────────┴─────────┘
+```
+
+<Note>
+  Для одного сервера или тестовой среды достаточно встроенного в сервер ClickHouse Keeper из одного узла. Для кластера настройте его, как описано в [руководстве по ClickHouse Keeper](/ru/guides/oss/deployment-and-scaling/keeper).
+</Note>
+
+## Примечания {#notes}
+
+* Таблица начинает читать файлы только после того, как вы подключите к ней materialized view, как описано в [справочнике по `S3Queue`](/ru/reference/engines/table-engines/integrations/s3queue#description).
+* Успешно обработанные файлы и файлы, обработка которых завершилась ошибкой, записываются в `system.s3queue_log`, если в конфигурации сервера присутствует раздел `s3queue_log`, а настройка таблицы `enable_logging_to_queue_log` включена (по умолчанию так и есть). Таблица логов создаётся при первом сбросе на диск: см. [Почему системная таблица логов отсутствует после того, как я её включил?](/ru/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling).
+* Из-за отсутствия той же конфигурации запрос `CREATE TABLE ... ENGINE = ReplicatedMergeTree` завершается ошибкой, но с другим сообщением: `Can't create replicated table without ZooKeeper. (NO_ZOOKEEPER)`.
+
+## Связанные страницы {#related-pages}
+
+* [Движок таблицы `S3Queue`](/ru/reference/engines/table-engines/integrations/s3queue)
+* [ClickHouse Keeper](/ru/guides/oss/deployment-and-scaling/keeper)
+* [Настройка сервера `zookeeper`](/ru/reference/settings/server-settings/settings/zookeeper#zookeeper)

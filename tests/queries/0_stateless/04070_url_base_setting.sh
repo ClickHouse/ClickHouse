@@ -70,7 +70,7 @@ run_and_check "SELECT * FROM url('#frag', CSV, 'c String') SETTINGS url_base = '
 
 # Fragment-only reference with base that has a query string: query must be preserved.
 # The fragment is stripped before logging, so we expect the URL with query but without fragment.
-run_and_check "SELECT * FROM url('#frag', CSV, 'c String') SETTINGS url_base = 'http://base.invalid/dir/file.csv?token=abc', $FAST" 'http://base.invalid/dir/file.csv?token=abc'
+run_and_check "SELECT * FROM url('#frag', CSV, 'c String') SETTINGS url_base = 'http://base.invalid/dir/file.csv?id=abc', $FAST" 'http://base.invalid/dir/file.csv?id=abc'
 
 # Path-relative URL with embedded absolute URL in query parameter (should not be treated as absolute)
 run_and_check "SELECT * FROM url('data.csv?next=http://other.invalid/a', CSV, 'c String') SETTINGS url_base = 'http://base.invalid/dir/', $FAST" 'http://base.invalid/dir/data.csv?next=http://other.invalid/a'
@@ -96,7 +96,7 @@ SELECT * FROM ${CLICKHOUSE_TEST_UNIQUE_NAME}_url;
 $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ${CLICKHOUSE_TEST_UNIQUE_NAME}_url" 2>/dev/null
 
 # Empty relative reference: should return base without fragment
-run_and_check "SELECT * FROM url('', CSV, 'c String') SETTINGS url_base = 'http://base.invalid/dir/file.csv?token=abc#frag', $FAST" 'http://base.invalid/dir/file.csv?token=abc'
+run_and_check "SELECT * FROM url('', CSV, 'c String') SETTINGS url_base = 'http://base.invalid/dir/file.csv?id=abc#frag', $FAST" 'http://base.invalid/dir/file.csv?id=abc'
 
 # URL engine: resolved URL must be materialized into engine args so the table survives
 # DETACH/ATTACH (and server restart) after url_base is unset or changed.
