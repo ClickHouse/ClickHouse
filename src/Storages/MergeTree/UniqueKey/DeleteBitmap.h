@@ -169,6 +169,22 @@ private:
     void upgradeTo64();
 };
 
+/// Counts a `DeleteBitmap`'s set rows before a given row below `rows_count`, from per-container counts taken once.
+/// Borrows the bitmap.
+class DeleteBitmapPrefixCounts
+{
+public:
+    DeleteBitmapPrefixCounts(const DeleteBitmap & bitmap_, UInt64 rows_count);
+
+    /// |bitmap ∩ [0, `row`)|, for `row` < `rows_count`.
+    [[nodiscard]] UInt64 countBefore(UInt64 row) const;
+
+private:
+    const DeleteBitmap & bitmap;
+    /// Set rows before each container, so a lookup reads only the container holding `row`; empty for an empty bitmap.
+    std::vector<UInt64> before_container;
+};
+
 /// Result of a tolerant, non-throwing `.rbm` parse for inspection tooling
 /// (`clickhouse-disk read-bitmap`): a malformed magic / version / CRC / body is
 /// reported via the flags below rather than thrown. A failed stage leaves later

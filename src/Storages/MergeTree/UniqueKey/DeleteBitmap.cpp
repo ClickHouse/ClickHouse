@@ -517,6 +517,29 @@ std::unique_ptr<DeleteBitmap> DeleteBitmap::deserialize(ReadBuffer & in)
     return result;
 }
 
+DeleteBitmapPrefixCounts::DeleteBitmapPrefixCounts(const DeleteBitmap & bitmap_, UInt64 rows_count)
+    : bitmap(bitmap_)
+{
+    if (bitmap.empty())
+        return;
+    before_container.reserve(rows_count / DeleteBitmap::CONTAINER_ROWS + 1);
+    UInt64 count = 0;
+    for (UInt64 container_start = 0; container_start < rows_count; container_start += DeleteBitmap::CONTAINER_ROWS)
+    {
+        before_container.push_back(count);
+        count += bitmap.rangeCardinality(container_start, container_start + DeleteBitmap::CONTAINER_ROWS);
+    }
+}
+
+UInt64 DeleteBitmapPrefixCounts::countBefore(UInt64 row) const
+{
+    if (before_container.empty())
+        return 0;
+    const UInt64 container = row / DeleteBitmap::CONTAINER_ROWS;
+    chassert(container < before_container.size(), fmt::format("row {} is past the bitmap's {} container(s)", row, before_container.size()));
+    return before_container[container] + bitmap.rangeCardinality(container * DeleteBitmap::CONTAINER_ROWS, row);
+}
+
 DeleteBitmapInspection inspectDeleteBitmap(ReadBuffer & in, bool collect_values)
 {
     DeleteBitmapInspection result;

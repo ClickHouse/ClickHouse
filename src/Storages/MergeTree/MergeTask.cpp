@@ -3752,7 +3752,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
     /// A unique-key merge maps the rows killed after its snapshot onto the merged part through it.
     if (projection_needs_part_offsets || global_ctx->is_unique_key_merge)
     {
-        if (global_ctx->metadata_snapshot->hasSortingKey())
+        if (global_ctx->metadata_snapshot->hasSortingKey() || global_ctx->is_unique_key_merge)
         {
             chassert(global_ctx->merged_part_offsets == nullptr);
             chassert(std::find(merging_column_names.begin(), merging_column_names.end(), "_part_index") == merging_column_names.end());

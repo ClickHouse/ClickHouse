@@ -679,4 +679,13 @@ void setMergeCachePolicy(ReadSettings & read_settings, const MergeTreeSettings &
 #endif
 }
 
+ReadSettings getMergeReadSettings(const ContextPtr & context, const MergeTreeSettings & storage_settings)
+{
+    ReadSettings read_settings = context->getReadSettings();
+    setMergeCachePolicy(read_settings, storage_settings);
+    addThrottler(read_settings.remote_throttler, context->getMergesThrottler());
+    addThrottler(read_settings.local_throttler, context->getMergesThrottler());
+    return read_settings;
+}
+
 }

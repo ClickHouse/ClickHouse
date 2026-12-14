@@ -325,6 +325,38 @@ TEST(DeleteBitmapTest, ForEachVisitsSetRowsInOrder)
     EXPECT_THROW(bm.forEach([](UInt64) { throw Exception(ErrorCodes::CORRUPTED_DATA, "stop"); }), Exception);
 }
 
+/// Red if the set rows counted before a row differ from a direct range count at a container edge, inside a
+/// container, past the last set row, on an empty bitmap, or above `UInt32` max.
+TEST(DeleteBitmapTest, PrefixCountsMatchRangeCardinality)
+{
+    constexpr UInt64 span = DeleteBitmap::CONTAINER_ROWS;
+    constexpr UInt64 kAboveU32 = static_cast<UInt64>(std::numeric_limits<UInt32>::max()) + 1;
+    DeleteBitmap bm;
+    EXPECT_EQ(DeleteBitmapPrefixCounts(bm, 4 * span).countBefore(3 * span + 7), 0u);
+
+    for (UInt64 row = 0; row < span; row += 1000)
+        bm.add(row);
+    for (UInt64 row = span - 2; row < 2 * span + 2; row += 2)
+        bm.add(row);
+    bm.add(3 * span + 5);
+
+    const auto expect_counts = [&](UInt64 rows_count, const std::vector<UInt64> & probes)
+    {
+        const DeleteBitmapPrefixCounts counts(bm, rows_count);
+        for (const UInt64 row : probes)
+            EXPECT_EQ(counts.countBefore(row), bm.rangeCardinality(0, row)) << "row " << row;
+    };
+
+    const std::vector<UInt64> narrow_probes
+        = {0, 1, 999, 1000, 1001, span - 1, span, span + 1, span + 777, 2 * span - 1, 2 * span, 2 * span + 1, 2 * span + 3, 3 * span + 5, 3 * span + 6, 4 * span - 1};
+    expect_counts(4 * span, narrow_probes);
+
+    bm.add(kAboveU32 + 3);
+    std::vector<UInt64> wide_probes = narrow_probes;
+    wide_probes.insert(wide_probes.end(), {kAboveU32 - 1, kAboveU32, kAboveU32 + 3, kAboveU32 + 4, kAboveU32 + span - 1});
+    expect_counts(kAboveU32 + span, wide_probes);
+}
+
 /// ---------- serialization ----------
 
 TEST(DeleteBitmapTest, RoundtripEmpty)
