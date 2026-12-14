@@ -1914,6 +1914,10 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
         const auto & parent_table_columns = global_ctx->metadata_snapshot->getColumns();
         const bool share_nested_offsets = (*global_ctx->data_settings)[MergeTreeSetting::share_nested_offsets];
         bool projection_part_misses_column = false;
+        /// Unlike a missing column, this is rebuilt also with `deduplicate_merge_projection_mode = 'ignore'`:
+        /// the setting concerns the rows that a merge removes, and here a merge that removes nothing
+        /// would make the projection disagree with the parent part.
+        bool projection_part_misses_frozen_default = false;
 
         MergeTreeData::DataPartsVector projection_parts;
         size_t parts_with_unloaded_projection = 0;
@@ -1943,7 +1947,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
 
                     if (parent_frozen && !(projection_frozen && *projection_frozen == *parent_frozen))
                     {
-                        projection_part_misses_column = true;
+                        projection_part_misses_frozen_default = true;
                         break;
                     }
                 }
@@ -1954,7 +1958,8 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
                 ++parts_with_unloaded_projection;
         }
 
-        if (projection_part_misses_column && (mode != DeduplicateMergeProjectionMode::IGNORE || can_merge_with_drops))
+        if ((projection_part_misses_column && (mode != DeduplicateMergeProjectionMode::IGNORE || can_merge_with_drops))
+            || projection_part_misses_frozen_default)
         {
             LOG_DEBUG(
                 ctx->log,
