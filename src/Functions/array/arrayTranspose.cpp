@@ -76,24 +76,24 @@ public:
                 outer_col->getData().getName(), getName());
 
         const IColumn & src_data = inner_col->getData();
-        ColumnArray::OffsetsView outer_offsets = outer_col->getOffsets();
-        ColumnArray::OffsetsView inner_offsets = inner_col->getOffsets();
+        const ColumnArray::Offsets & outer_offsets = outer_col->getOffsets();
+        const ColumnArray::Offsets & inner_offsets = inner_col->getOffsets();
 
         /// Validate that all inner arrays in each row have equal size, and compute the total
         /// number of result inner arrays (sum of inner_size across rows) for exact reservation.
         size_t total_inner_size = 0;
         for (size_t i = 0; i != input_rows_count; ++i)
         {
-            ColumnArray::Offset outer_start = outer_offsets[static_cast<ssize_t>(i) - 1];
+            ColumnArray::Offset outer_start = outer_offsets[i - 1];
             ColumnArray::Offset outer_end = outer_offsets[i];
 
             if (outer_start == outer_end)
                 continue;
 
-            size_t inner_size = inner_offsets[outer_start] - inner_offsets[static_cast<ssize_t>(outer_start) - 1];
+            size_t inner_size = inner_offsets[outer_start] - inner_offsets[outer_start - 1];
             for (ColumnArray::Offset j = outer_start + 1; j < outer_end; ++j)
             {
-                size_t current_inner_size = inner_offsets[j] - inner_offsets[static_cast<ssize_t>(j) - 1];
+                size_t current_inner_size = inner_offsets[j] - inner_offsets[j - 1];
                 if (current_inner_size != inner_size)
                     throw Exception(
                         ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
@@ -121,10 +121,10 @@ public:
         /// Fill result offsets (same for all types: result has inner_size outer arrays of outer_size each).
         for (size_t i = 0; i != input_rows_count; ++i)
         {
-            ColumnArray::Offset outer_start = outer_offsets[static_cast<ssize_t>(i) - 1];
+            ColumnArray::Offset outer_start = outer_offsets[i - 1];
             ColumnArray::Offset outer_end = outer_offsets[i];
             size_t outer_size = outer_end - outer_start;
-            size_t inner_size = outer_size > 0 ? inner_offsets[outer_start] - inner_offsets[static_cast<ssize_t>(outer_start) - 1] : 0;
+            size_t inner_size = outer_size > 0 ? inner_offsets[outer_start] - inner_offsets[outer_start - 1] : 0;
 
             for (size_t j = 0; j < inner_size; ++j)
             {
@@ -145,8 +145,8 @@ public:
 private:
     static bool execute(
         const IColumn & src_data,
-        ColumnArray::OffsetsView outer_offsets,
-        ColumnArray::OffsetsView inner_offsets,
+        const ColumnArray::Offsets & outer_offsets,
+        const ColumnArray::Offsets & inner_offsets,
         IColumn & res_data,
         size_t input_rows_count)
     {
@@ -181,8 +181,8 @@ private:
     /// For Nullable we transpose the nested values and the null map independently.
     static bool executeNullable(
         const IColumn & src_data,
-        ColumnArray::OffsetsView outer_offsets,
-        ColumnArray::OffsetsView inner_offsets,
+        const ColumnArray::Offsets & outer_offsets,
+        const ColumnArray::Offsets & inner_offsets,
         IColumn & res_data,
         size_t input_rows_count)
     {
@@ -201,8 +201,8 @@ private:
     /// For Tuple we transpose each tuple component independently.
     static bool executeTuple(
         const IColumn & src_data,
-        ColumnArray::OffsetsView outer_offsets,
-        ColumnArray::OffsetsView inner_offsets,
+        const ColumnArray::Offsets & outer_offsets,
+        const ColumnArray::Offsets & inner_offsets,
         IColumn & res_data,
         size_t input_rows_count)
     {
@@ -211,10 +211,6 @@ private:
             return false;
 
         auto * res_tuple = typeid_cast<ColumnTuple *>(&res_data);
-
-        /// An empty tuple has no components to carry its size; a transpose keeps the number of elements.
-        if (src_tuple->tupleSize() == 0)
-            res_tuple->addSize(src_tuple->size());
 
         for (size_t i = 0; i < src_tuple->tupleSize(); ++i)
             execute(src_tuple->getColumn(i), outer_offsets, inner_offsets, res_tuple->getColumn(i), input_rows_count);
@@ -300,8 +296,8 @@ private:
     template <typename T>
     static bool executeNumber(
         const IColumn & src_data,
-        ColumnArray::OffsetsView outer_offsets,
-        ColumnArray::OffsetsView inner_offsets,
+        const ColumnArray::Offsets & outer_offsets,
+        const ColumnArray::Offsets & inner_offsets,
         IColumn & res_data,
         size_t input_rows_count)
     {
@@ -311,7 +307,7 @@ private:
         if (!src_col)
             return false;
 
-        PaddedSpan<const T> src_vec = src_col->getData();
+        const PaddedPODArray<T> & src_vec = src_col->getData();
         PaddedPODArray<T> & res_vec = typeid_cast<ColumnType &>(res_data).getData();
         res_vec.resize(src_vec.size());
 
@@ -319,19 +315,19 @@ private:
 
         for (size_t i = 0; i != input_rows_count; ++i)
         {
-            ColumnArray::Offset outer_start = outer_offsets[static_cast<ssize_t>(i) - 1];
+            ColumnArray::Offset outer_start = outer_offsets[i - 1];
             ColumnArray::Offset outer_end = outer_offsets[i];
             size_t outer_size = outer_end - outer_start;
 
             if (outer_size == 0)
                 continue;
 
-            size_t inner_size = inner_offsets[outer_start] - inner_offsets[static_cast<ssize_t>(outer_start) - 1];
+            size_t inner_size = inner_offsets[outer_start] - inner_offsets[outer_start - 1];
 
             if (inner_size == 0)
                 continue;
 
-            size_t src_offset = inner_offsets[static_cast<ssize_t>(outer_start) - 1];
+            size_t src_offset = inner_offsets[outer_start - 1];
 
             transposeBlock<T>(
                 src_vec.data() + src_offset,
@@ -348,8 +344,8 @@ private:
     /// Fast path for FixedString: uses cache-oblivious block transpose with memcpy per element.
     static bool executeFixedString(
         const IColumn & src_data,
-        ColumnArray::OffsetsView outer_offsets,
-        ColumnArray::OffsetsView inner_offsets,
+        const ColumnArray::Offsets & outer_offsets,
+        const ColumnArray::Offsets & inner_offsets,
         IColumn & res_data,
         size_t input_rows_count)
     {
@@ -358,7 +354,7 @@ private:
             return false;
 
         const size_t n = src_col->getN();
-        ColumnFixedString::CharsView src_chars = src_col->getChars();
+        const ColumnFixedString::Chars & src_chars = src_col->getChars();
         ColumnFixedString::Chars & res_chars = typeid_cast<ColumnFixedString &>(res_data).getChars();
         res_chars.resize(src_chars.size());
 
@@ -366,19 +362,19 @@ private:
 
         for (size_t i = 0; i != input_rows_count; ++i)
         {
-            ColumnArray::Offset outer_start = outer_offsets[static_cast<ssize_t>(i) - 1];
+            ColumnArray::Offset outer_start = outer_offsets[i - 1];
             ColumnArray::Offset outer_end = outer_offsets[i];
             size_t outer_size = outer_end - outer_start;
 
             if (outer_size == 0)
                 continue;
 
-            size_t inner_size = inner_offsets[outer_start] - inner_offsets[static_cast<ssize_t>(outer_start) - 1];
+            size_t inner_size = inner_offsets[outer_start] - inner_offsets[outer_start - 1];
 
             if (inner_size == 0)
                 continue;
 
-            size_t src_offset = inner_offsets[static_cast<ssize_t>(outer_start) - 1];
+            size_t src_offset = inner_offsets[outer_start - 1];
 
             transposeBlockFixedString(
                 src_chars.data() + src_offset * n,
@@ -398,8 +394,8 @@ private:
     /// but without using virtual function insertFrom().
     static bool executeString(
         const IColumn & src_data,
-        ColumnArray::OffsetsView outer_offsets,
-        ColumnArray::OffsetsView inner_offsets,
+        const ColumnArray::Offsets & outer_offsets,
+        const ColumnArray::Offsets & inner_offsets,
         IColumn & res_data,
         size_t input_rows_count)
     {
@@ -407,8 +403,8 @@ private:
         if (!src_col)
             return false;
 
-        ColumnString::CharsView src_chars = src_col->getChars();
-        ColumnString::OffsetsView src_string_offsets = src_col->getOffsets();
+        const ColumnString::Chars & src_chars = src_col->getChars();
+        const ColumnString::Offsets & src_string_offsets = src_col->getOffsets();
 
         ColumnString & res_col = typeid_cast<ColumnString &>(res_data);
         ColumnString::Chars & res_chars = res_col.getChars();
@@ -422,14 +418,14 @@ private:
 
         for (size_t i = 0; i != input_rows_count; ++i)
         {
-            ColumnArray::Offset outer_start = outer_offsets[static_cast<ssize_t>(i) - 1];
+            ColumnArray::Offset outer_start = outer_offsets[i - 1];
             ColumnArray::Offset outer_end = outer_offsets[i];
             size_t outer_size = outer_end - outer_start;
 
             if (outer_size == 0)
                 continue;
 
-            size_t inner_size = inner_offsets[outer_start] - inner_offsets[static_cast<ssize_t>(outer_start) - 1];
+            size_t inner_size = inner_offsets[outer_start] - inner_offsets[outer_start - 1];
 
             if (inner_size == 0)
                 continue;
@@ -438,8 +434,8 @@ private:
             {
                 for (ColumnArray::Offset k = outer_start; k < outer_end; ++k)
                 {
-                    size_t string_idx = inner_offsets[static_cast<ssize_t>(k) - 1] + j;
-                    size_t src_start = src_string_offsets[static_cast<ssize_t>(string_idx) - 1];
+                    size_t string_idx = inner_offsets[k - 1] + j;
+                    size_t src_start = src_string_offsets[string_idx - 1];
                     size_t string_size = src_string_offsets[string_idx] - src_start;
 
                     memcpySmallAllowReadWriteOverflow15(&res_chars[result_chars_offset], &src_chars[src_start], string_size);
@@ -456,25 +452,25 @@ private:
     /// with using virtual function insertFrom().
     static bool executeGeneric(
         const IColumn & src_data,
-        ColumnArray::OffsetsView outer_offsets,
-        ColumnArray::OffsetsView inner_offsets,
+        const ColumnArray::Offsets & outer_offsets,
+        const ColumnArray::Offsets & inner_offsets,
         IColumn & res_data,
         size_t input_rows_count)
     {
         for (size_t i = 0; i != input_rows_count; ++i)
         {
-            ColumnArray::Offset outer_start = outer_offsets[static_cast<ssize_t>(i) - 1];
+            ColumnArray::Offset outer_start = outer_offsets[i - 1];
             ColumnArray::Offset outer_end = outer_offsets[i];
             size_t outer_size = outer_end - outer_start;
 
             if (outer_size == 0)
                 continue;
 
-            size_t inner_size = inner_offsets[outer_start] - inner_offsets[static_cast<ssize_t>(outer_start) - 1];
+            size_t inner_size = inner_offsets[outer_start] - inner_offsets[outer_start - 1];
 
             for (size_t j = 0; j < inner_size; ++j)
                 for (ColumnArray::Offset k = outer_start; k < outer_end; ++k)
-                    res_data.insertFrom(src_data, inner_offsets[static_cast<ssize_t>(k) - 1] + j);
+                    res_data.insertFrom(src_data, inner_offsets[k - 1] + j);
         }
 
         return true;

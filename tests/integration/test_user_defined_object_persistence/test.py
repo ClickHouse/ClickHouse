@@ -58,6 +58,6 @@ def test_persistence():
     error_message = instance.query_and_get_error("SELECT MyUnion()")
     assert (
         "Unknown function MyUnion" in error_message
-        # The message may contain a hint like "Maybe you meant: ['ST_Union']" before "In scope".
-        or "Function with name `MyUnion` does not exist." in error_message
+        or "Function with name `MyUnion` does not exist. In scope SELECT MyUnion"
+        in error_message
     )

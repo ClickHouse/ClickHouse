@@ -43,7 +43,6 @@
 #include <Common/checkStackSize.h>
 #include <Common/isValidUTF8.h>
 #include <Common/re2.h>
-#include <Common/iota.h>
 #include <base/arithmeticOverflow.h>
 #include <base/scope_guard.h>
 #include <base/unaligned.h>
@@ -52,6 +51,7 @@
 #include <bit>
 #include <cstring>
 #include <memory>
+#include <numeric>
 #include <optional>
 
 #include <fmt/format.h>
@@ -227,7 +227,6 @@ struct DecodeContext
     const Metadata & metadata;
     size_t max_depth;
     bool escape_dots_in_json_keys;
-    TypedPathCasts * typed_path_casts;
 };
 
 void checkDepth(const DecodeContext & context, size_t depth)
@@ -699,26 +698,19 @@ void decodeValueIntoTypedPath(
     std::string_view data, size_t pos, const DecodeContext & context, size_t depth, const DataTypePtr & typed_type, IColumn & target)
 {
     const String type_name = getValueTypeName(data, pos);
-    const String typed_type_name = typed_type->getName();
-    if (type_name == typed_type_name)
+    if (type_name == typed_type->getName())
     {
         decodeValueIntoColumn(data, pos, context, depth, target);
         return;
     }
 
+    /// TODO: Add a fast path for simple conversions (number -> number, string -> number,
+    /// number -> string, etc.) that doesn't create a column and call castColumn: that is too
+    /// expensive to do per single value.
     const DataTypePtr type = getDataTypesCache().getType(type_name);
-    /// Types can be equal under different names, e.g. `Decimal(9, 2)` and `Decimal(5, 2)`.
-    if (type->equals(*typed_type))
-    {
-        decodeValueIntoColumn(data, pos, context, depth, target);
-        return;
-    }
-
-    /// TODO: A fast path for simple conversions (number -> number, string -> number, number -> string, etc.) without a column per value.
     auto value_column = type->createColumn();
     decodeValueIntoColumn(data, pos, context, depth, *value_column);
-    auto & cast = context.typed_path_casts->try_emplace(typed_type_name, typed_type).first->second;
-    const ColumnPtr casted = cast({std::move(value_column), type, ""});
+    const ColumnPtr casted = castColumn({std::move(value_column), type, ""}, typed_type);
     target.insertFrom(*casted, 0);
 }
 
@@ -1072,8 +1064,8 @@ WrittenTypesOfVariantMembers getWrittenTypesOfVariantMembers(const DataTypeVaria
 ColumnPtr convertDynamicToVariant(const ColumnPtr & dynamic, const DataTypeVariant & type, std::string_view column_name)
 {
     const auto [written_types, member_of_written_type] = getWrittenTypesOfVariantMembers(type, column_name);
-    const auto written_variant_type = make_intrusive<DataTypeVariant>(written_types);
-    const ColumnPtr written = castColumn({dynamic, make_intrusive<DataTypeDynamic>(), ""}, written_variant_type);
+    const auto written_variant_type = std::make_shared<DataTypeVariant>(written_types);
+    const ColumnPtr written = castColumn({dynamic, std::make_shared<DataTypeDynamic>(), ""}, written_variant_type);
     const auto & written_variant = assert_cast<const ColumnVariant &>(*written);
 
     const auto & members = type.getVariants();
@@ -1101,12 +1093,12 @@ ColumnPtr convertDynamicToVariant(const ColumnPtr & dynamic, const DataTypeVaria
     return ColumnVariant::create(written_variant.getLocalDiscriminatorsPtr(), written_variant.getOffsetsPtr(), variants, local_to_global);
 }
 
-const ColumnString & unwrapLeaf(const IColumn & column, std::optional<NullMapView> & out_null_map)
+const ColumnString & unwrapLeaf(const IColumn & column, const NullMap *& out_null_map)
 {
     const IColumn * inner = &column;
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
     {
-        out_null_map = nullable->getNullMapData();
+        out_null_map = &nullable->getNullMapData();
         inner = &nullable->getNestedColumn();
     }
     const auto * string = typeid_cast<const ColumnString *>(inner);
@@ -1302,7 +1294,7 @@ public:
             {
                 const auto & array = assert_cast<const ColumnArray &>(column);
                 const auto & nested_type = *assert_cast<const DataTypeArray &>(type).getNestedType();
-                const size_t begin = array.getOffsets()[static_cast<ssize_t>(row) - 1];
+                const size_t begin = array.getOffsets()[row - 1];
                 ArrayLayout::serialize(
                     array.getOffsets()[row] - begin,
                     [&](size_t i, String & values) { encodeNested(array.getData(), nested_type, begin + i, 1, values); },
@@ -1335,7 +1327,7 @@ public:
                 const auto & nested = assert_cast<const ColumnMap &>(column).getNestedColumn();
                 const auto & map_keys = assert_cast<const ColumnTuple &>(nested.getData()).getColumn(0);
                 const auto & map_values = assert_cast<const ColumnTuple &>(nested.getData()).getColumn(1);
-                const size_t begin = nested.getOffsets()[static_cast<ssize_t>(row) - 1];
+                const size_t begin = nested.getOffsets()[row - 1];
 
                 VectorWithMemoryTracking<std::string_view> row_keys(nested.getOffsets()[row] - begin);
                 for (size_t i = 0; i < row_keys.size(); ++i)
@@ -1461,7 +1453,7 @@ private:
             ReadBufferFromMemory buf(dynamic.getSharedVariant().getDataAt(variant.offsetAt(row)));
             const DataTypePtr value_type = decodeDataType(buf);
             auto value_column = value_type->createColumn();
-            value_type->getDefaultSerialization()->deserializeBinary(*value_column, buf, getDefaultFormatSettings());
+            value_type->getDefaultSerialization()->deserializeBinary(*value_column, buf, FormatSettings{});
             encode(*value_column, *value_type, 0, out);
             return;
         }
@@ -1544,7 +1536,7 @@ private:
     void encodeObject(const VectorWithMemoryTracking<std::string_view> & names, WriteValue && write_value, String & out)
     {
         VectorWithMemoryTracking<size_t> order(names.size());
-        iota(order.data(), order.size(), size_t{0});
+        std::iota(order.begin(), order.end(), 0);
         std::sort(order.begin(), order.end(), [&](size_t left, size_t right) { return names[left] < names[right]; });
 
         VectorWithMemoryTracking<UInt32> ids(order.size());
@@ -1611,14 +1603,11 @@ VariantValueDecoder::VariantValueDecoder(DataTypePtr output_type_, String column
         chassert(isDynamic(inner_type));
 }
 
-void VariantValueDecoder::decode(std::string_view metadata_blob, std::string_view value_blob, IColumn & output)
+void VariantValueDecoder::decode(std::string_view metadata_blob, std::string_view value_blob, IColumn & output) const
 {
     const Metadata parsed_metadata = parseMetadata(metadata_blob);
     const DecodeContext context{
-        .metadata = parsed_metadata,
-        .max_depth = settings.max_depth,
-        .escape_dots_in_json_keys = settings.escape_dots_in_json_keys,
-        .typed_path_casts = &typed_path_casts};
+        .metadata = parsed_metadata, .max_depth = settings.max_depth, .escape_dots_in_json_keys = settings.escape_dots_in_json_keys};
 
     /// `Nullable(JSON)`: values are decoded into the nested column, nulls (of the whole group or a variant
     /// null) get the default of `output_type`, NULL for a nullable column.
@@ -1665,7 +1654,7 @@ void decodeVariantColumn(
 {
     if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(output_type.get()); variant_type && !output_type->getCustomName())
     {
-        const DataTypePtr dynamic_type = make_intrusive<DataTypeDynamic>();
+        const DataTypePtr dynamic_type = std::make_shared<DataTypeDynamic>();
         auto dynamic = dynamic_type->createColumn();
         decodeVariantColumn(metadata, value, *dynamic, dynamic_type, column_name, num_rows, settings);
         const ColumnPtr converted = convertDynamicToVariant(std::move(dynamic), *variant_type, column_name);
@@ -1673,13 +1662,13 @@ void decodeVariantColumn(
         return;
     }
 
-    std::optional<NullMapView> metadata_nulls;
+    const NullMap * metadata_nulls = nullptr;
     const ColumnString & metadata_strings = unwrapLeaf(metadata, metadata_nulls);
 
-    std::optional<NullMapView> value_nulls;
+    const NullMap * value_nulls = nullptr;
     const ColumnString & value_strings = unwrapLeaf(value, value_nulls);
 
-    VariantValueDecoder decoder(output_type, column_name, settings);
+    const VariantValueDecoder decoder(output_type, column_name, settings);
 
     for (size_t row = 0; row < num_rows; ++row)
     {

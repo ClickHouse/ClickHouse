@@ -5,7 +5,6 @@
 #include <Interpreters/AggregateDescription.h>
 #include <Parsers/IAST_fwd.h>
 #include <Storages/ColumnsDescription.h>
-#include <Storages/IStorage_fwd.h>
 #include <Storages/MergeTree/ProjectionIndex/IProjectionIndex.h>
 #include <Storages/VirtualColumnsDescription.h>
 #include <Common/PODArray_fwd.h>
@@ -102,7 +101,9 @@ struct ProjectionDescription
         const ColumnsDescription & columns,
         const KeyDescription * partition_key,
         const ContextPtr & query_context,
-        LoadingStrictnessLevel mode = LoadingStrictnessLevel::ATTACH);
+        LoadingStrictnessLevel mode = LoadingStrictnessLevel::ATTACH,
+        /// Of the `ATTACH` carrying this projection; leave the default when the definition is not attached
+        bool attach_short_syntax = true);
 
     static void fillProjectionDescriptionByQuery(
         ProjectionDescription & result,
@@ -110,15 +111,13 @@ struct ProjectionDescription
         const ColumnsDescription & columns,
         const KeyDescription * partition_key,
         const ContextPtr & query_context,
-        const MergeTreeSettings & projection_settings,
-        bool check_settings_of_query = false);
+        const MergeTreeSettings & projection_settings);
 
     static ProjectionDescription getMinMaxCountProjection(
         const ColumnsDescription & columns,
         const ASTPtr & partition_columns,
         const Names & minmax_columns,
         const KeyDescription & primary_key,
-        const KeyDescription & sorting_key,
         const KeyDescription * partition_key,
         const ContextPtr & query_context);
 
@@ -147,7 +146,6 @@ struct ProjectionDescription
      *        column (i.e., `_part_offset = starting_offset + row_index`). This column is
      *        essential for mapping projection rows back to their original positions in the
      *        parent part during merge or mutation.
-     * @param table_metadata The metadata of the table. The projection query is resolved against its columns.
      * @param context The query context. A copy will be made internally with adjusted settings.
      * @param perm_ptr Optional pointer to a permutation vector. If provided, it is used to map
      *        the output rows back to their original order in the parent block. This is necessary
@@ -156,25 +154,11 @@ struct ProjectionDescription
      *
      * @return The resulting block after executing the projection query.
      */
-    Block calculate(
-        const Block & block,
-        UInt64 starting_offset,
-        const StorageInMemoryMetadata & table_metadata,
-        ContextPtr context,
-        const IColumnPermutation * perm_ptr = nullptr) const;
+    Block calculate(const Block & block, UInt64 starting_offset, ContextPtr context, const IColumnPermutation * perm_ptr = nullptr) const;
 
     /// Same as but ignores additional index-specific metadata or structures.
     /// Only the query AST is used to compute the output block.
-    Block calculateByQuery(
-        const Block & block,
-        UInt64 starting_offset,
-        const StorageInMemoryMetadata & table_metadata,
-        ContextPtr context,
-        const IColumnPermutation * perm_ptr = nullptr) const;
-
-    /// the table that `query_ast` is resolved against after the description: all the columns of the table, because a matcher can name any of them
-    /// it is not kept in the description, because each table has at least one projection
-    [[nodiscard]] StoragePtr createQuerySource(const StorageInMemoryMetadata & table_metadata) const;
+    Block calculateByQuery(const Block & block, UInt64 starting_offset, ContextPtr context, const IColumnPermutation * perm_ptr = nullptr) const;
 
     [[nodiscard]] String getDirectoryName() const { return name + ".proj"; }
 };
@@ -198,6 +182,9 @@ struct ProjectionsDescription : public IHints<>
         const ColumnsDescription & columns,
         const KeyDescription * parent_partition_key,
         const ContextPtr & query_context);
+
+    /// Return common expression for all stored projections
+    [[nodiscard]] ExpressionActionsPtr getSingleExpressionForProjections(const ColumnsDescription & columns, ContextPtr query_context) const;
 
     bool operator==(const ProjectionsDescription & other) const { return projections == other.projections; }
     bool operator!=(const ProjectionsDescription & other) const { return !(*this == other); }
