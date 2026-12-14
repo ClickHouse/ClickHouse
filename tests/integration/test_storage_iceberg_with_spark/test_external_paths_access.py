@@ -604,7 +604,7 @@ def test_azure_userinfo_not_in_container_name_error(started_cluster_iceberg_with
     error = instance.query_and_get_error(
         f"SELECT * FROM icebergS3({get_query_args('s3', started_cluster_iceberg_with_spark, base_path)})",
         settings={"s3_allow_server_credentials_in_user_queries": 1})
-    assert "has a password in its authority" in error, error
+    assert "has credentials in its authority" in error, error
     assert secret not in error, error
 
 

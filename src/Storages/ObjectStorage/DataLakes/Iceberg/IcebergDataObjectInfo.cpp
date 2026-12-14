@@ -15,6 +15,7 @@
 #include <Storages/ObjectStorage/Utils.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ExternalPathResolver.h>
 #include <Common/Exception.h>
+#include <Common/maskSensitiveQueryParameters.h>
 
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
@@ -222,7 +223,7 @@ void IcebergObjectSerializableInfo::serializeForClusterFunctionProtocol(WriteBuf
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
                 "Iceberg delete file '{}' has no resolved key for cluster processing protocol version {}",
-                path,
+                maskCredentialsInURI(path),
                 protocol_version);
         return it->second;
     };

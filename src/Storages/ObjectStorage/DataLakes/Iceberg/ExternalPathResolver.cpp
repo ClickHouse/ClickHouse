@@ -564,7 +564,10 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
             if (access_check)
                 return;
             throw DB::Exception(
-                DB::ErrorCodes::BAD_ARGUMENTS, "Unsupported storage scheme '{}' in path '{}'", target_scheme_normalized, path);
+                DB::ErrorCodes::BAD_ARGUMENTS,
+                "Unsupported storage scheme '{}' in path '{}'",
+                target_scheme_normalized,
+                maskCredentialsInURI(path));
         }
 
         if (target_scheme_normalized == "file")
@@ -1054,18 +1057,25 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
     {
         if (access_check || for_storage_identity)
             return std::nullopt;
-        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Unsupported storage scheme '{}' in path '{}'", target_scheme_normalized, path);
+        throw DB::Exception(
+            DB::ErrorCodes::BAD_ARGUMENTS,
+            "Unsupported storage scheme '{}' in path '{}'",
+            target_scheme_normalized,
+            maskCredentialsInURI(path));
     }
 
     /// The container of an Azure path is the user information of its authority, so `user:password@` there names no container,
-    /// and would be reported in the errors about the container name.
-    if (target_scheme_normalized == "abfs" && splitAbfsAuthority(target_decomposed.authority).first.contains(':'))
+    /// and would be reported in the errors about the container name. A second `@` puts user information into the account,
+    /// which would be reported in the errors about the account and the endpoint.
+    if (target_scheme_normalized == "abfs"
+        && (splitAbfsAuthority(target_decomposed.authority).first.contains(':')
+            || std::ranges::count(target_decomposed.authority, '@') > 1))
     {
         if (access_check || for_storage_identity)
             return std::nullopt;
         throw DB::Exception(
             DB::ErrorCodes::BAD_ARGUMENTS,
-            "Azure path '{}' has a password in its authority, which names no container",
+            "Azure path '{}' has credentials in its authority, which names only a container and an account",
             maskCredentialsInURI(path));
     }
 
