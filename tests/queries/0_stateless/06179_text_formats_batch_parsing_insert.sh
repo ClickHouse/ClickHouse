@@ -7,6 +7,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # The rows of `CSV` and `TabSeparated` are parsed in batches (the setting `input_format_text_batch_parsing`):
 # the data inserted with and without it is the same, and the batches are in fact used.
 # The inserts are synchronous, so that the rows parsed in batches are counted for the query.
+# The size of a chunk of the parallel parsing is set, so that the data of every insert is about 18 chunks.
+# With the least of its randomized values (1024 bytes) the data is 4400 chunks, and one insert takes more than
+# half a minute on a server with `ThreadFuzzer` (the flaky check), whether the rows are parsed in batches or not.
 
 DATA_FILE="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
@@ -47,7 +50,7 @@ do
     for batch in 0 1
     do
         ${CLICKHOUSE_CLIENT} --query "CREATE TABLE t_${batch} (${STRUCTURE}) ENGINE = Memory"
-        ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&query_id=${CLICKHOUSE_TEST_UNIQUE_NAME}_${case}_${batch}&input_format_text_batch_parsing=${batch}&async_insert=0&query=INSERT+INTO+t_${batch}+FORMAT+${format}" --data-binary "@${DATA_FILE}"
+        ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&query_id=${CLICKHOUSE_TEST_UNIQUE_NAME}_${case}_${batch}&input_format_text_batch_parsing=${batch}&async_insert=0&min_chunk_bytes_for_parallel_parsing=262144&query=INSERT+INTO+t_${batch}+FORMAT+${format}" --data-binary "@${DATA_FILE}"
     done
 
     echo "${case}"
