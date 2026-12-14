@@ -2,7 +2,6 @@
 
 #include "config.h"
 
-#include <Common/parseRemoteDescription.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Web/WebObjectStorage.h>
 #include <Storages/ObjectStorage/Common.h>
 #include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
@@ -54,14 +53,12 @@ public:
     static constexpr auto type_name = "web";
     static constexpr auto engine_name = "URL";
 
-    /// The defaults reproduce the `url` table function; the `URL` engine passes its own caller
-    /// descriptor so an over-limit wildcard expansion names the surface the user actually invoked.
-    StorageWebConfiguration();
-    explicit StorageWebConfiguration(RemoteDescriptionCaller glob_caller_);
+    StorageWebConfiguration() = default;
 
     [[nodiscard]] ObjectStorageType getType() const override { return type; }
     [[nodiscard]] std::string getTypeName() const override { return type_name; }
     [[nodiscard]] std::string getEngineName() const override { return engine_name; }
+    [[nodiscard]] SecretArgumentsSpec getSecretArgumentsSpec() const override;
     [[nodiscard]] std::string getNamespaceType() const override { return "host"; }
 
     [[nodiscard]] Path getRawPath() const override { return path; }
@@ -106,7 +103,6 @@ private:
     void initializeFromParsedArguments(WebStorageParsedArguments && parsed_arguments, ContextPtr context);
     void setNamespaceFromURL(ContextPtr context);
 
-    RemoteDescriptionCaller glob_caller;
     String raw_url;
     WebObjectStorage::URLShards url_shards;
     String namespace_prefix;

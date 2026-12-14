@@ -86,7 +86,7 @@ public:
         for (auto & argument : nested_arguments)
         {
             if (argument.type && argument.type->onlyNull())
-                return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNothing>());
+                return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNothing>());
             if (argument.type && argument.type->isNullable())
             {
                 has_nullable = true;
@@ -103,8 +103,8 @@ public:
                 "(U)Int* (0 or 1) or String/FixedString (MGRS band letter)"}};
         validateFunctionArguments(*this, nested_arguments, mandatory_args);
 
-        DataTypePtr result = make_intrusive<DataTypeTuple>(
-            DataTypes{make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>()},
+        DataTypePtr result = std::make_shared<DataTypeTuple>(
+            DataTypes{std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeFloat64>()},
             Strings{"longitude", "latitude"});
         return has_nullable ? makeNullable(result) : result;
     }

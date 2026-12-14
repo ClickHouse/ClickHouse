@@ -9,12 +9,12 @@
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <azure/storage/common/storage_credential.hpp>
 #include <Storages/NamedCollectionsHelpers.h>
+#include <Storages/ObjectStorage/Azure/AzureSecretArguments.h>
 #include <Disks/IO/ReadBufferFromAzureBlobStorage.h>
 #include <Disks/IO/WriteBufferFromAzureBlobStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureObjectStorage.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Formats/FormatFactory.h>
-#include <IO/parseURI.h>
 #include <azure/storage/blobs.hpp>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/Context.h>
@@ -77,9 +77,14 @@ namespace ErrorCodes
     "tenant_id",
 };
 
+SecretArgumentsSpec StorageAzureConfiguration::getSecretArgumentsSpec() const
+{
+    return azureTableEngineSecretArguments();
+}
+
 void StorageAzureConfiguration::check(ContextPtr context)
 {
-    auto url = parseURI(connection_params.getConnectionURLWithoutQuery());
+    auto url = Poco::URI(connection_params.getConnectionURLWithoutQuery());
     context->getGlobalContext()->getRemoteHostFilter().checkURL(url);
     StorageObjectStorageConfiguration::check(context);
 }
@@ -148,12 +153,6 @@ AzureBlobStorage::ConnectionParams getAzureConnectionParams(
     {
         if (!client_id || !tenant_id)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Both 'client_id' and 'tenant_id' need to be provided, but '{}' is missing", client_id ? "tenant_id" : "client_id");
-
-        /// Same heuristic as AzureBlobStorage::isConnectionString: a URL starts with http.
-        if (!connection_url.empty() && !connection_url.starts_with("http") && !connection_url.starts_with("abfss"))
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "Azure workload identity cannot be used with a connection_string; pass storage_account_url instead");
 
         connection_params.endpoint.storage_account_url = connection_url;
         connection_params.endpoint.container_name = container_name;
@@ -794,7 +793,7 @@ static void addStructureAndFormatToArgsIfNeededAzure(
     bool with_structure,
     bool is_replayed_definition)
 {
-    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, true, nullptr, nullptr, nullptr, is_replayed_definition))
+    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, azureTableEngineSecretArguments(), true, nullptr, nullptr, nullptr, is_replayed_definition))
     {
         /// In case of named collection, just add key-value pairs "format='...', structure='...'"
         /// at the end of arguments to override existed format and structure with "auto" values.

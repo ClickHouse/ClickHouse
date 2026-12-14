@@ -204,12 +204,11 @@ IProcessor::Status LazyReadFromMergeTreeSource::prepare(const UpdatedInputPorts 
     return Status::Finished;
 }
 
-void LazyReadFromMergeTreeSource::updatePipeline(PipelineUpdate & update)
+IProcessor::PipelineUpdate LazyReadFromMergeTreeSource::updatePipeline()
 {
     if (!lazy_materializing_rows)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "LazyReadFromMergeTreeSource: No lazy materializing rows");
-    auto & processors = update.to_add;
-    processors = buildReaders();
+    auto processors = buildReaders();
     lazy_materializing_rows.reset();
     for (auto & processor : processors)
     {
@@ -222,6 +221,7 @@ void LazyReadFromMergeTreeSource::updatePipeline(PipelineUpdate & update)
 
     next_input_to_process = inputs.begin();
     chunks.resize(processors.size());
+    return PipelineUpdate{.to_add = std::move(processors), .to_remove = {}};
 }
 
 Processors LazyReadFromMergeTreeSource::buildReaders()

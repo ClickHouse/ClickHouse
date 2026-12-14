@@ -1,5 +1,4 @@
 #include <Common/RegexpJIT/RegexpProgram.h>
-#include <Common/UTF8Helpers.h>
 
 #include <limits>
 
@@ -291,7 +290,11 @@ private:
     }
 
     /// Apply the quantifier (if any) that follows a `CharQuant` op whose `set` is already filled.
-    /// A set with bytes >= 0x80 matches code points (see `Op::set`): only `*` and `+` apply, not fixed counts.
+    /// Fixed counts (`?`, `{n,m}`, or an implicit count of 1) are span-safe only for an ASCII-only set,
+    /// where every member is a single byte. A set that contains any byte >= 0x80 (`.`, a negated class,
+    /// `\D`/`\W`/`\S`, or any class that happens to include a non-ASCII byte) can match a UTF-8
+    /// continuation byte or a fragment of a multi-byte code point, so only the maximal runs `*` and `+`
+    /// stay equivalent to RE2's code-point matching (UTF-8 is self-synchronizing).
     bool applyQuantifier(Op & op)
     {
         const bool allow_fixed = op.set.isAsciiOnly();
@@ -639,9 +642,8 @@ static CharSet analyzeFirst(std::vector<Op> & ops, const CharSet & follow, int &
     std::vector<CharSet> rest_first(n + 1);
     rest_first[n] = follow;
 
-    for (size_t i = n; i > 0;)
+    for (size_t i = n; i-- > 0;)
     {
-        --i;
         Op & op = ops[i];
         const CharSet & after = rest_first[i + 1];
         switch (op.kind)
@@ -746,32 +748,6 @@ static size_t programSize(const std::vector<Op> & ops)
     return size;
 }
 
-static bool matchesCodePoints(const std::vector<Op> & ops)
-{
-    for (const Op & op : ops)
-    {
-        if (op.kind == OpKind::CharQuant && !op.set.isAsciiOnly())
-            return true;
-        if (op.kind == OpKind::Optional && matchesCodePoints(op.body))
-            return true;
-    }
-    return false;
-}
-
-static bool isValidUTF8(std::string_view s)
-{
-    const auto * pos = reinterpret_cast<const UInt8 *>(s.data());
-    const auto * end = pos + s.size();
-    while (pos < end)
-    {
-        const size_t length = UTF8::seqLength(*pos);
-        if (length > static_cast<size_t>(end - pos) || !UTF8::isLegalSequence(pos, length))
-            return false;
-        pos += length;
-    }
-    return true;
-}
-
 std::optional<RegexpProgram> tryCompileToProgram(std::string_view pattern, const ParseFlags & flags)
 {
     if (pattern.empty())
@@ -798,11 +774,6 @@ std::optional<RegexpProgram> tryCompileToProgram(std::string_view pattern, const
     /// See `caseInsensitiveTouchesNonAsciiFold`: a case-insensitive `k`/`s` folds across the ASCII
     /// boundary in RE2's UTF-8 mode, which our ASCII-only folding cannot reproduce.
     if (program->case_insensitive && caseInsensitiveTouchesNonAsciiFold(program->ops))
-        return std::nullopt;
-
-    /// `OptimizedRegularExpression` runs RE2 in Latin-1 for a pattern that is not valid UTF-8: there, sets match bytes.
-    program->matches_code_points = matchesCodePoints(program->ops);
-    if (program->matches_code_points && !isValidUTF8(pattern))
         return std::nullopt;
 
     /// A pure unanchored literal (e.g. `abc`, `\.com`) is already handled optimally by the

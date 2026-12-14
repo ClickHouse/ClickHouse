@@ -39,13 +39,13 @@ SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT sum(if(number = 0, 0, number 
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT sum(if(number = 0, 0, intDiv(42, number))) FROM numbers(5)) WHERE explain LIKE '%sumIf%';
 
 SELECT 'force_enable';
--- toModifiedJulianDay reports no short-circuit suitability, so only forced laziness protects it.
-SELECT count(if(s = 'bad', NULL, toModifiedJulianDay(s)))
+-- addDate reports no short-circuit suitability, so only forced laziness protects it.
+SELECT count(if(s = 'bad', NULL, addDate(s, INTERVAL 1 DAY)))
 FROM (SELECT arrayJoin(['2020-01-01', 'bad']) AS s)
 SETTINGS short_circuit_function_evaluation = 'force_enable';
 -- The same query throws at 'enable': nothing was protected there, so the rewrite changes nothing.
-SELECT count(if(s = 'bad', NULL, toModifiedJulianDay(s)))
-FROM (SELECT arrayJoin(['2020-01-01', 'bad']) AS s); -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+SELECT count(if(s = 'bad', NULL, addDate(s, INTERVAL 1 DAY)))
+FROM (SELECT arrayJoin(['2020-01-01', 'bad']) AS s); -- { serverError CANNOT_PARSE_DATETIME }
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT sum(if(number = 0, 0, number * 2)) FROM numbers(5))
 WHERE explain LIKE '%sumIf%'
 SETTINGS short_circuit_function_evaluation = 'force_enable';

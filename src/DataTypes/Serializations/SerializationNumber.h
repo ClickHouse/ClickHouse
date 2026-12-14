@@ -2,7 +2,6 @@
 
 #include <Core/Types.h>
 #include <Common/PODArray_fwd.h>
-#include <Common/PaddedSpan.h>
 #include <DataTypes/Serializations/SimpleTextSerialization.h>
 #include <base/TypeName.h>
 
@@ -49,7 +48,7 @@ public:
     /// Bulk (de)serialization straight from/into a raw value container. Reused by the IColumn
     /// overloads above and by callers that keep the values outside a ColumnVector - for example the
     /// offsets of a String column, which are sent as-is over the native protocol.
-    static void serializeBinaryBulk(PaddedSpan<const T> x, WriteBuffer & ostr, size_t offset, size_t limit);
+    static void serializeBinaryBulk(const PaddedPODArray<T> & x, WriteBuffer & ostr, size_t offset, size_t limit);
     static void deserializeBinaryBulk(PaddedPODArray<T> & x, ReadBuffer & istr, size_t limit);
 };
 

@@ -307,8 +307,8 @@ inf
 
 Introduced in: v22.12.0
 
-Performs division on two decimals. Result value will be of type [Decimal256](/reference/data-types/decimal), or of type [Decimal512](/reference/data-types/decimal) if one of the arguments is a `Decimal512`.
-Result scale can be explicitly specified by `result_scale` argument (const Integer in range `[0, 76]`, or `[0, 153]` for a `Decimal512` result). If not specified, the result scale is the max scale of given arguments.
+Performs division on two decimals. Result value will be of type [Decimal256](/reference/data-types/decimal).
+Result scale can be explicitly specified by `result_scale` argument (const Integer in range `[0, 76]`). If not specified, the result scale is the max scale of given arguments.
 
 <Note>
 These function work significantly slower than usual `divide`.
@@ -328,7 +328,7 @@ divideDecimal(x, y[, result_scale])
 
 **Returned value**
 
-The result of division with given scale. [`Decimal256`](/reference/data-types/decimal) or [`Decimal512`](/reference/data-types/decimal)
+The result of division with given scale. [`Decimal256`](/reference/data-types/decimal)
 
 **Examples**
 
@@ -1519,8 +1519,8 @@ SELECT multiply(5,5)
 
 Introduced in: v22.12.0
 
-Performs multiplication on two decimals. Result value will be of type [Decimal256](/reference/data-types/decimal), or of type [Decimal512](/reference/data-types/decimal) if one of the arguments is a `Decimal512`.
-Result scale can be explicitly specified by `result_scale` argument (const Integer in range `[0, 76]`, or `[0, 153]` for a `Decimal512` result). If not specified, the result scale is the max scale of given arguments.
+Performs multiplication on two decimals. Result value will be of type [Decimal256](/reference/data-types/decimal).
+Result scale can be explicitly specified by `result_scale` argument (const Integer in range `[0, 76]`). If not specified, the result scale is the max scale of given arguments.
 
 <Note>
 These functions work significantly slower than usual `multiply`.
@@ -1542,7 +1542,7 @@ multiplyDecimal(a, b[, result_scale])
 
 **Returned value**
 
-The result of multiplication with the given scale. Type: [`Decimal256`](/reference/data-types/decimal) or [`Decimal512`](/reference/data-types/decimal)
+The result of multiplication with the given scale. Type: [`Decimal256`](/reference/data-types/decimal)
 
 **Examples**
 

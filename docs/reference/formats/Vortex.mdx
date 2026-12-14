@@ -42,15 +42,11 @@ in `INSERT` and `SELECT` queries.
 | `vortex.time`                       | [Time64](/reference/data-types/time64)                        | `vortex.time`               |
 | `List`                              | [Array](/reference/data-types/array)                          | `List`                      |
 | `Struct`                            | [Tuple](/reference/data-types/tuple)                          | `Struct`                    |
-| `Map`                               | [Map](/reference/data-types/map)                              | `Map`                       |
 | `Null`                              | [Nullable(Nothing)](/reference/data-types/special-data-types/nothing) | `Null`             |
 
-Other types are not supported. In particular, [Int128/UInt128/Int256/UInt256](/reference/data-types/int-uint),
-[IPv6](/reference/data-types/ipv6) and [Interval](/reference/data-types/special-data-types/interval) columns
-cannot be written to Vortex files. Writing a [Map](/reference/data-types/map) nested in an
-[Array](/reference/data-types/array) or in the value of another `Map`, directly or through a
-[Tuple](/reference/data-types/tuple), can throw an exception depending on the data, because Vortex cannot compare
-`Map` values.
+Other types are not supported. In particular, [Map](/reference/data-types/map),
+[Int128/UInt128/Int256/UInt256](/reference/data-types/int-uint), [IPv6](/reference/data-types/ipv6)
+and [Interval](/reference/data-types/special-data-types/interval) columns cannot be written to Vortex files.
 [String](/reference/data-types/string) columns are written as `Utf8`, which Vortex compresses better
 than `Binary`. Vortex requires `Utf8` values to be valid UTF-8 while ClickHouse strings are arbitrary
 byte sequences, so writing a value that is not valid UTF-8 throws an exception; with
@@ -98,10 +94,7 @@ SELECT * FROM numbers(3) INTO OUTFILE 'numbers.vortex' FORMAT Vortex;
 |------------------------------------------|----------------------------------------------------------------------|---------|
 | `input_format_vortex_filter_push_down`   | Push translatable parts of the `WHERE` condition down into the scan, so that a selective query reads and decodes less data. Only the translated part of the condition is enforced inside the scan: a condition that is only partly translatable is widened to one that keeps at least every matching row, so rows that do not match can still be read and decoded, and ClickHouse reapplies the full filter afterwards. Pushdown currently supports top-level integer, floating-point, string/binary, `Bool`, `Date`, `Date32` and `DateTime64` columns. | `1` |
 | `input_format_vortex_preserve_order`     | Return the rows in file order. By default the row splits of a file are decoded in parallel and returned as soon as they are ready, so the row order is not guaranteed; with the setting a slow split holds back the ones after it. | `0` |
-| `input_format_vortex_max_block_size`     | The maximum number of rows in a block that the reader returns. | `65409` |
 | `output_format_vortex_string_as_string`  | Write [String](/reference/data-types/string) columns as `Utf8` instead of `Binary`. A value that is not valid UTF-8 throws an exception; disable the setting to write such data as `Binary`. | `1` |
-| `output_format_vortex_compression`       | The preset of the compressor: `default` uses lightweight encodings only; `compact` also tries Zstd for strings and binary data and Pco for numbers, which makes the files smaller, but slower to write and to decode. A filter or a point read on such a column decompresses the block first. | `default` |
-| `output_format_vortex_compression_by_column` | Map from exact top-level output column names to `default` or `compact`. Other columns use `output_format_vortex_compression`. | `{}` |
 | `max_parsing_threads`                    | The number of threads that decode Vortex files (shared by the files read in parallel by one query). `1` disables the thread pool: the file is then read inside `read`, on the thread of the query pipeline. | number of cores |
 | `max_download_threads`                   | The number of threads that read the file. `0` makes the reads share the decoding threads. | `4` |
 
