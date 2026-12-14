@@ -25,7 +25,11 @@ keywords: ['ClickStack', '데모 데이']
 
 건너뛴 버킷을 통해 그로 인해 쌓인 백로그를 확인할 수 있습니다. 값이 7이면 예약된 평가 윈도우 7개를 놓쳤다가 나중에 처리했다는 의미입니다.
 
-**관련 PR:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) 알림 평가 읽기 모델 및 GET /alerts/:id/evaluations, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) AlertHistory에 알림 평가 오류 및 분석 데이터 영구 저장, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) 평가 이력이 포함된 알림 상세 페이지
+<Note>
+  평가 이력은 알림 상세 페이지에서 확인할 수 있습니다. `GET /alerts/:id/evaluations` 엔드포인트는 UI 내부용으로, 퍼블릭 ClickStack API(`/api/v2`)에 포함되지 않으며 ClickHouse Cloud API를 통해서도 제공되지 않습니다. 이 엔드포인트에서는 API Key를 사용하여 평가 이력을 조회할 수 없습니다.
+</Note>
+
+**관련 PR:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) 알림 평가 읽기 모델 및 내부 UI 엔드포인트, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) AlertHistory에 알림 평가 오류 및 분석 데이터 영구 저장, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) 평가 이력이 포함된 알림 상세 페이지
 
 ## 평가로 MCP의 메트릭 도구 활용도 측정하기 {#measuring-metric-tool-adoption-in-the-mcp-with-evals}
 

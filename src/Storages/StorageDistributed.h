@@ -153,7 +153,7 @@ public:
     /// Returns nullptr instead of throwing if the cluster is not known, e.g. before cluster discovery has started.
     ClusterPtr tryGetCluster() const;
 
-    /// Used by InterpreterSystemQuery
+    /// Used by `SYSTEM FLUSH DISTRIBUTED`
     void flushClusterNodesAllData(ContextPtr context, const SettingsChanges & settings_changes);
 
     size_t getShardCount() const;

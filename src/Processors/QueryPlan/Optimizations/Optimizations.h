@@ -370,9 +370,15 @@ void optimizeReadInOrder(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const
 void disableSpreadingSmallReadUnderFullSorting(QueryPlan::Node & node);
 /// Compiling the expressions of a step cannot pay off when its input has at most one row.
 void disableCompilationOverAtMostOneRow(QueryPlan::Node & root);
+/// `find_single_node_read` is set only while the probe plan of automatic parallel replicas is optimized: its reads have no
+/// index analysis of their own and take the one of the single-node read they stand for.
 /// Returns true if it left a `FilterStep` above a FINAL read that may compute nodes shared with the moved conditions;
 /// the caller splits it with `trySplitFilter`.
-bool optimizePrewhere(QueryPlan::Node & parent_node, bool remove_unused_columns, bool suppress_for_vector_search = true);
+bool optimizePrewhere(
+    QueryPlan::Node & parent_node,
+    bool remove_unused_columns,
+    bool suppress_for_vector_search = true,
+    const FindSingleNodeRead * find_single_node_read = nullptr);
 
 /// Makes the filter of the node the `PREWHERE` of the table read below it, merging it with the expressions and filters in between.
 /// Returns false if the read cannot execute the whole filter as `PREWHERE`, and the plan is not usable then.

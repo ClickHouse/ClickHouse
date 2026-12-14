@@ -2,6 +2,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <GPU/QueryPlan/GPUOptimizations.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -507,7 +508,11 @@ void optimizeTreeSecondPass(
         traverseQueryPlan(stack, root,
             [&](auto & frame_node)
             {
-                if (optimizePrewhere(frame_node, optimization_settings.remove_unused_columns))
+                if (optimizePrewhere(
+                        frame_node,
+                        optimization_settings.remove_unused_columns,
+                        /*suppress_for_vector_search=*/true,
+                        &optimization_settings.find_single_node_read))
                     filters_to_split.push_back(&frame_node);
             });
 
@@ -660,6 +665,10 @@ void optimizeTreeSecondPass(
 
                 if (optimization_settings.query_plan_optimize_count_from_text_index)
                     optimizeTrivialCountFromTextIndex(*frame.node, nodes, optimization_settings);
+
+#if USE_GPU
+                optimizeAggregationOnGPU(*frame.node, nodes, optimization_settings);
+#endif
 
                 /// Exchanges do not preserve the order an in-order aggregation needs, so keep
                 /// hash aggregation whenever a distributed plan is intended.

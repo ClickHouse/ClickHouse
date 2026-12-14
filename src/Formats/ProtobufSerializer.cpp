@@ -143,7 +143,9 @@ namespace
         {
             const auto & const_nullable = std::as_const(*column_nullable);
             popBackBorrowed(borrowColumnRef(const_nullable.getNestedColumnPtr()), n);
-            borrowColumnRef(const_nullable.getNullMapColumnPtr()).popBack(n);
+            /// A column without a null map has no NULLs, and its size is the size of the nested column.
+            if (const auto * null_map = const_nullable.tryGetNullMapColumn())
+                const_cast<ColumnUInt8 &>(*null_map).popBack(n);
         }
         else
         {
@@ -214,12 +216,16 @@ namespace
         }
         else if (auto * column_nullable = typeid_cast<ColumnNullable *>(&column))
         {
+            /// The default row is NULL, so the null map is needed. It is created before the nested column grows,
+            /// and `materializeNullMap` only reads the size of the nested column, so it is safe while
+            /// the nested column is also held by the serializer of the nested field.
+            column_nullable->materializeNullMap();
             const auto & const_nullable = std::as_const(*column_nullable);
             auto & nested_column = borrowColumnRef(const_nullable.getNestedColumnPtr());
             insertDefaultBorrowed(nested_column);
             try
             {
-                assert_cast<ColumnUInt8 &>(borrowColumnRef(const_nullable.getNullMapColumnPtr())).getData().push_back(true);
+                const_cast<ColumnUInt8 &>(*const_nullable.tryGetNullMapColumn()).getData().push_back(true);
             }
             catch (...)
             {
@@ -780,7 +786,7 @@ namespace
 
         ProtobufSerializerString(
             std::string_view column_name_,
-            const std::shared_ptr<const DataTypeFixedString> & fixed_string_data_type_,
+            const boost::intrusive_ptr<const DataTypeFixedString> & fixed_string_data_type_,
             const google::protobuf::FieldDescriptor & field_descriptor_,
             const ProtobufReaderOrWriter & reader_or_writer_)
             : ProtobufSerializerSingleValue(column_name_, field_descriptor_, reader_or_writer_)
@@ -1119,7 +1125,7 @@ namespace
             str.insert(name.data(), name.data() + name.length());
         }
 
-        const std::shared_ptr<const DataTypeFixedString> fixed_string_data_type;
+        const boost::intrusive_ptr<const DataTypeFixedString> fixed_string_data_type;
         const size_t n = 0;
         std::function<void(std::string_view)> write_function;
         std::function<void(PaddedPODArray<UInt8> &)> read_function;
@@ -1143,7 +1149,7 @@ namespace
 
         ProtobufSerializerEnum(
             std::string_view column_name_,
-            const std::shared_ptr<const EnumDataType> & enum_data_type_,
+            const boost::intrusive_ptr<const EnumDataType> & enum_data_type_,
             const FieldDescriptor & field_descriptor_,
             const ProtobufReaderOrWriter & reader_or_writer_)
             : BaseClass(column_name_, field_descriptor_, reader_or_writer_), enum_data_type(enum_data_type_)
@@ -1325,7 +1331,7 @@ namespace
         void readStr(String & str) { ProtobufSerializerSingleValue::readStr(str); }
         [[noreturn]] void cannotConvertValue(std::string_view src_value, std::string_view src_type_name, std::string_view dest_type_name) const { ProtobufSerializerSingleValue::cannotConvertValue(src_value, src_type_name, dest_type_name); }
 
-        const std::shared_ptr<const EnumDataType> enum_data_type;
+        const boost::intrusive_ptr<const EnumDataType> enum_data_type;
         UnorderedMapWithMemoryTracking<NumberType, int> enum_data_type_value_to_protobuf_enum_value_map;
         UnorderedMapWithMemoryTracking<int, NumberType> protobuf_enum_value_to_enum_data_type_value_map;
     };
@@ -2071,7 +2077,7 @@ namespace
     public:
         ProtobufSerializerAggregateFunction(
             std::string_view column_name_,
-            const std::shared_ptr<const DataTypeAggregateFunction> & aggregate_function_data_type_,
+            const boost::intrusive_ptr<const DataTypeAggregateFunction> & aggregate_function_data_type_,
             const google::protobuf::FieldDescriptor & field_descriptor_,
             const ProtobufReaderOrWriter & reader_or_writer_)
             : ProtobufSerializerSingleValue(column_name_, field_descriptor_, reader_or_writer_)
@@ -2163,7 +2169,7 @@ namespace
             }
         }
 
-        const std::shared_ptr<const DataTypeAggregateFunction> aggregate_function_data_type;
+        const boost::intrusive_ptr<const DataTypeAggregateFunction> aggregate_function_data_type;
         AggregateFunctionPtr aggregate_function;
         String text_buffer;
     };
@@ -2320,8 +2326,7 @@ namespace
         void writeRow(size_t row_num) override
         {
             const auto & column_nullable = assert_cast<const ColumnNullable &>(*column);
-            const auto & null_map = column_nullable.getNullMapData();
-            if (!null_map[row_num])
+            if (!column_nullable.isNullAt(row_num))
                 nested_serializer->writeRow(row_num);
         }
 
@@ -2697,7 +2702,7 @@ namespace
     public:
         ProtobufSerializerTupleAsArray(
             std::string_view column_name_,
-            const std::shared_ptr<const DataTypeTuple> & tuple_data_type_,
+            const boost::intrusive_ptr<const DataTypeTuple> & tuple_data_type_,
             const FieldDescriptor & field_descriptor_,
             VectorWithMemoryTracking<std::unique_ptr<ProtobufSerializer>> element_serializers_)
             : column_name(column_name_)
@@ -2804,7 +2809,7 @@ namespace
 
     private:
         const String column_name;
-        const std::shared_ptr<const DataTypeTuple> tuple_data_type;
+        const boost::intrusive_ptr<const DataTypeTuple> tuple_data_type;
         const size_t tuple_size;
         const FieldDescriptor & field_descriptor;
         const VectorWithMemoryTracking<std::unique_ptr<ProtobufSerializer>> element_serializers;
@@ -4268,9 +4273,9 @@ namespace
                 case TypeIndex::DateTime: return std::make_unique<ProtobufSerializerDateTime>(column_name, assert_cast<const DataTypeDateTime &>(*data_type), field_descriptor, reader_or_writer);
                 case TypeIndex::DateTime64: return std::make_unique<ProtobufSerializerDateTime64>(column_name, assert_cast<const DataTypeDateTime64 &>(*data_type), field_descriptor, reader_or_writer);
                 case TypeIndex::String: return std::make_unique<ProtobufSerializerString<false>>(column_name, field_descriptor, reader_or_writer);
-                case TypeIndex::FixedString: return std::make_unique<ProtobufSerializerString<true>>(column_name, typeid_cast<std::shared_ptr<const DataTypeFixedString>>(data_type), field_descriptor, reader_or_writer);
-                case TypeIndex::Enum8: return std::make_unique<ProtobufSerializerEnum<Int8>>(column_name, typeid_cast<std::shared_ptr<const DataTypeEnum8>>(data_type), field_descriptor, reader_or_writer);
-                case TypeIndex::Enum16: return std::make_unique<ProtobufSerializerEnum<Int16>>(column_name, typeid_cast<std::shared_ptr<const DataTypeEnum16>>(data_type), field_descriptor, reader_or_writer);
+                case TypeIndex::FixedString: return std::make_unique<ProtobufSerializerString<true>>(column_name, typeid_cast<boost::intrusive_ptr<const DataTypeFixedString>>(data_type), field_descriptor, reader_or_writer);
+                case TypeIndex::Enum8: return std::make_unique<ProtobufSerializerEnum<Int8>>(column_name, typeid_cast<boost::intrusive_ptr<const DataTypeEnum8>>(data_type), field_descriptor, reader_or_writer);
+                case TypeIndex::Enum16: return std::make_unique<ProtobufSerializerEnum<Int16>>(column_name, typeid_cast<boost::intrusive_ptr<const DataTypeEnum16>>(data_type), field_descriptor, reader_or_writer);
                 case TypeIndex::Decimal32: return std::make_unique<ProtobufSerializerDecimal<Decimal32>>(column_name, assert_cast<const DataTypeDecimal<Decimal32> &>(*data_type), field_descriptor, reader_or_writer);
                 case TypeIndex::Decimal64: return std::make_unique<ProtobufSerializerDecimal<Decimal64>>(column_name, assert_cast<const DataTypeDecimal<Decimal64> &>(*data_type), field_descriptor, reader_or_writer);
                 case TypeIndex::Decimal128: return std::make_unique<ProtobufSerializerDecimal<Decimal128>>(column_name, assert_cast<const DataTypeDecimal<Decimal128> &>(*data_type), field_descriptor, reader_or_writer);
@@ -4280,7 +4285,7 @@ namespace
                 case TypeIndex::IPv4: return std::make_unique<ProtobufSerializerIPv4>(column_name, field_descriptor, reader_or_writer);
                 case TypeIndex::IPv6: return std::make_unique<ProtobufSerializerIPv6>(column_name, field_descriptor, reader_or_writer);
                 case TypeIndex::Interval: return std::make_unique<ProtobufSerializerInterval>(column_name, field_descriptor, reader_or_writer);
-                case TypeIndex::AggregateFunction: return std::make_unique<ProtobufSerializerAggregateFunction>(column_name, typeid_cast<std::shared_ptr<const DataTypeAggregateFunction>>(data_type), field_descriptor, reader_or_writer);
+                case TypeIndex::AggregateFunction: return std::make_unique<ProtobufSerializerAggregateFunction>(column_name, typeid_cast<boost::intrusive_ptr<const DataTypeAggregateFunction>>(data_type), field_descriptor, reader_or_writer);
 
                 case TypeIndex::Nullable:
                 {
@@ -4465,7 +4470,7 @@ namespace
 
                     return std::make_unique<ProtobufSerializerTupleAsArray>(
                         column_name,
-                        typeid_cast<std::shared_ptr<const DataTypeTuple>>(data_type),
+                        typeid_cast<boost::intrusive_ptr<const DataTypeTuple>>(data_type),
                         field_descriptor,
                         std::move(nested_serializers));
                 }
@@ -4506,7 +4511,7 @@ namespace
             const auto * enum_value_descriptor = enum_descriptor->value(i);
             values.emplace_back(enum_value_descriptor->name(), enum_value_descriptor->number());
         }
-        return std::make_shared<DataTypeEnum<Type>>(std::move(values));
+        return make_intrusive<DataTypeEnum<Type>>(std::move(values));
     }
 
     std::optional<NameAndTypePair> getNameAndDataTypeFromField(
@@ -4541,7 +4546,7 @@ namespace
             /// The key or the value of the map entry was skipped as unsupported, so the map is skipped as a whole.
             if (tuple_type->getElements().size() != 2)
                 return std::nullopt;
-            return NameAndTypePair{name_and_type->name, std::make_shared<DataTypeMap>(tuple_type->getElements())};
+            return NameAndTypePair{name_and_type->name, make_intrusive<DataTypeMap>(tuple_type->getElements())};
         }
 
         if (allow_repeat && field_descriptor->is_repeated())
@@ -4551,7 +4556,7 @@ namespace
                 = getNameAndDataTypeFromFieldRecursive(field_descriptor, skip_unsupported_fields, false, unresolved_descriptors);
             if (!name_and_type)
                 return std::nullopt;
-            return NameAndTypePair{name_and_type->name, std::make_shared<DataTypeArray>(name_and_type->type)};
+            return NameAndTypePair{name_and_type->name, make_intrusive<DataTypeArray>(name_and_type->type)};
         }
 
         switch (field_descriptor->type())
@@ -4559,26 +4564,26 @@ namespace
             case FieldTypeId::TYPE_SFIXED32:
             case FieldTypeId::TYPE_SINT32:
             case FieldTypeId::TYPE_INT32:
-                return NameAndTypePair{std::string(field_descriptor->name()), std::make_shared<DataTypeInt32>()};
+                return NameAndTypePair{std::string(field_descriptor->name()), make_intrusive<DataTypeInt32>()};
             case FieldTypeId::TYPE_SFIXED64:
             case FieldTypeId::TYPE_SINT64:
             case FieldTypeId::TYPE_INT64:
-                return NameAndTypePair{std::string(field_descriptor->name()), std::make_shared<DataTypeInt64>()};
+                return NameAndTypePair{std::string(field_descriptor->name()), make_intrusive<DataTypeInt64>()};
             case FieldTypeId::TYPE_BOOL:
-                return NameAndTypePair{std::string(field_descriptor->name()), std::make_shared<DataTypeUInt8>()};
+                return NameAndTypePair{std::string(field_descriptor->name()), make_intrusive<DataTypeUInt8>()};
             case FieldTypeId::TYPE_FLOAT:
-                return NameAndTypePair{std::string(field_descriptor->name()), std::make_shared<DataTypeFloat32>()};
+                return NameAndTypePair{std::string(field_descriptor->name()), make_intrusive<DataTypeFloat32>()};
             case FieldTypeId::TYPE_DOUBLE:
-                return NameAndTypePair{std::string(field_descriptor->name()), std::make_shared<DataTypeFloat64>()};
+                return NameAndTypePair{std::string(field_descriptor->name()), make_intrusive<DataTypeFloat64>()};
             case FieldTypeId::TYPE_UINT32:
             case FieldTypeId::TYPE_FIXED32:
-                return NameAndTypePair{std::string(field_descriptor->name()), std::make_shared<DataTypeUInt32>()};
+                return NameAndTypePair{std::string(field_descriptor->name()), make_intrusive<DataTypeUInt32>()};
             case FieldTypeId::TYPE_UINT64:
             case FieldTypeId::TYPE_FIXED64:
-                return NameAndTypePair{std::string(field_descriptor->name()), std::make_shared<DataTypeUInt64>()};
+                return NameAndTypePair{std::string(field_descriptor->name()), make_intrusive<DataTypeUInt64>()};
             case FieldTypeId::TYPE_BYTES:
             case FieldTypeId::TYPE_STRING:
-                return NameAndTypePair{std::string(field_descriptor->name()), std::make_shared<DataTypeString>()};
+                return NameAndTypePair{std::string(field_descriptor->name()), make_intrusive<DataTypeString>()};
             case FieldTypeId::TYPE_ENUM:
             {
                 const auto * enum_descriptor = field_descriptor->enum_type();
@@ -4662,7 +4667,7 @@ namespace
 
                 return NameAndTypePair{
                     std::string(field_descriptor->name()),
-                    std::make_shared<DataTypeTuple>(std::move(nested_types), std::move(nested_names))
+                    make_intrusive<DataTypeTuple>(std::move(nested_types), std::move(nested_names))
                 };
             }
         }
@@ -4739,7 +4744,7 @@ NamesAndTypesList protobufSchemaToCHSchema(const google::protobuf::Descriptor * 
             const FieldDescriptor * field_descriptor = oneof_descriptor->field(fnum);
             values.emplace_back(field_descriptor->name(), field_descriptor->number());
         }
-        oneofs.push_back({String(oneof_descriptor->name()), std::make_shared<DataTypeEnum<Int8>>(std::move(values))});
+        oneofs.push_back({String(oneof_descriptor->name()), make_intrusive<DataTypeEnum<Int8>>(std::move(values))});
         known_oneofs.insert(oneof_descriptor->name());
     };
 
