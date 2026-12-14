@@ -1,5 +1,6 @@
--- Tags: no-fasttest
+-- Tags: no-fasttest, no-random-detach
 -- Tag no-fasttest: needs S3
+-- Tag no-random-detach: the reattach before an `INSERT` with invalid part size settings fails, which leaves `t_engine` detached
 
 -- S3 writes reject part size settings the upload buffers cannot work with, even with s3_validate_request_settings = 0.
 
