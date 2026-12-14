@@ -73,10 +73,9 @@ public:
           AggregateFunctionGroupUniqArray<T, LimitNumElems>>({argument_type}, parameters_, result_type_),
           max_elems(max_elems_) {}
 
-    [[nodiscard]] String getName() const override { return "groupUniqArray"; }
+    String getName() const override { return "groupUniqArray"; }
 
-    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
-    [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
+    bool allocatesMemoryInArena() const override { return false; }
 
     /// `final` devirtualizes the per-row call in addBatchSinglePlace (this class has subclasses).
     void ALWAYS_INLINE add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const final
@@ -101,31 +100,6 @@ public:
                     return;
                 cur_set.insert(rhs_elem.getValue());
             }
-        }
-    }
-
-    /// With a limit, a full state may have dropped any element of the intersection.
-    [[nodiscard]] bool canIntersect() const override { return !limit_num_elems; }
-
-    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
-    {
-        if constexpr (limit_num_elems)
-        {
-            return IAggregateFunction::intersect(place, rhs, arena);
-        }
-        else
-        {
-            auto & cur_set = this->data(place).value;
-            const auto & rhs_set = this->data(rhs).value;
-
-            typename State::Set result;
-            for (const auto & elem : cur_set)
-                if (rhs_set.has(elem.getValue()))
-                    result.insert(elem.getValue());
-
-            /// Copy-assigned, because moving a set with stack memory is not possible.
-            cur_set = result;
-            return !cur_set.empty();
         }
     }
 
@@ -170,12 +144,12 @@ struct AggregateFunctionGroupUniqArrayBitmapData
 {
     UInt64 bits[4] = {};
 
-    [[nodiscard]] size_t size() const
+    size_t size() const
     {
         return std::popcount(bits[0]) + std::popcount(bits[1]) + std::popcount(bits[2]) + std::popcount(bits[3]);
     }
 
-    [[nodiscard]] bool contains(UInt8 idx) const { return bits[idx / 64] & (1ULL << (idx % 64)); }
+    bool contains(UInt8 idx) const { return bits[idx / 64] & (1ULL << (idx % 64)); }
     void set(UInt8 idx) { bits[idx / 64] |= 1ULL << (idx % 64); }
 
     template <typename F>
@@ -211,10 +185,9 @@ public:
         : IAggregateFunctionDataHelper<Data, AggregateFunctionGroupUniqArrayBitmap<T, LimitNumElems>>({argument_type}, parameters_, std::make_shared<DataTypeArray>(argument_type))
         , max_elems(max_elems_) {}
 
-    [[nodiscard]] String getName() const override { return "groupUniqArray"; }
+    String getName() const override { return "groupUniqArray"; }
 
-    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
-    [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
+    bool allocatesMemoryInArena() const override { return false; }
 
     void ALWAYS_INLINE add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
@@ -253,25 +226,6 @@ public:
                     w &= w - 1;
                 }
             }
-        }
-    }
-
-    /// With a limit, a full state may have dropped any element of the intersection.
-    [[nodiscard]] bool canIntersect() const override { return !limit_num_elems; }
-
-    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
-    {
-        if constexpr (limit_num_elems)
-        {
-            return IAggregateFunction::intersect(place, rhs, arena);
-        }
-        else
-        {
-            auto & cur = this->data(place);
-            const auto & other = this->data(rhs);
-            for (size_t word = 0; word < 4; ++word)
-                cur.bits[word] &= other.bits[word];
-            return cur.size() > 0;
         }
     }
 
@@ -352,13 +306,12 @@ public:
         , input_data_type(this->argument_types[0])
         , max_elems(max_elems_) {}
 
-    [[nodiscard]] String getName() const override { return "groupUniqArray"; }
+    String getName() const override { return "groupUniqArray"; }
 
-    [[nodiscard]] bool allocatesMemoryInArena() const override
+    bool allocatesMemoryInArena() const override
     {
         return true;
     }
-    [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> /* version */) const override
     {
@@ -408,32 +361,6 @@ public:
             // We have to copy the keys to our arena.
             chassert(arena != nullptr);
             cur_set.emplace(ArenaKeyHolder{rhs_elem.getValue(), *arena}, it, inserted);
-        }
-    }
-
-    /// With a limit, a full state may have dropped any element of the intersection.
-    [[nodiscard]] bool canIntersect() const override { return !limit_num_elems; }
-
-    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
-    {
-        if constexpr (limit_num_elems)
-        {
-            return IAggregateFunction::intersect(place, rhs, arena);
-        }
-        else
-        {
-            auto & cur_set = this->data(place).value;
-            const auto & rhs_set = this->data(rhs).value;
-
-            /// The kept keys point to the memory that `place` already owns, so they are not copied.
-            State::Set result;
-            for (const auto & elem : cur_set)
-                if (rhs_set.has(elem.getValue()))
-                    result.insert(elem.getValue());
-
-            /// Copy-assigned, because moving a set with stack memory is not possible.
-            cur_set = result;
-            return !cur_set.empty();
         }
     }
 
@@ -604,7 +531,7 @@ SELECT groupUniqArray(2)(x) FROM t;
     FunctionDocumentation::Category category = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation = {description, syntax, arguments, parameters, returned_value, examples, introduced_in, category};
 
-    AggregateFunctionProperties properties = { .returns_default_when_only_null = false, .is_order_dependent = true, .ignores_identical_values = true };
+    AggregateFunctionProperties properties = { .returns_default_when_only_null = false, .is_order_dependent = true };
 
     factory.registerFunction("groupUniqArray", { createAggregateFunctionGroupUniqArray, documentation, properties });
 }

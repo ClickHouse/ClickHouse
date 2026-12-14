@@ -16,7 +16,7 @@ SET mutations_sync = 2;
 -- `_` and alphanumerics, so this collides at default settings.
 CREATE TABLE t_plain (k UInt64, `skp_idx_a` UInt64, s String, INDEX a(s) TYPE set(100) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, packed_skip_index_max_bytes = 0;
 INSERT INTO t_plain SELECT number, number, toString(number) FROM numbers(10); -- { serverError INCORRECT_FILE_NAME }
 SELECT 'plain', count() FROM t_plain;
 DROP TABLE t_plain;
@@ -25,7 +25,7 @@ DROP TABLE t_plain;
 CREATE TABLE t_esc (k UInt64, `skp_idx_a` UInt64, s String, INDEX a(s) TYPE set(100) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, escape_index_filenames = 0,
-         packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
+         packed_skip_index_max_bytes = 0;
 INSERT INTO t_esc SELECT number, number, toString(number) FROM numbers(10); -- { serverError INCORRECT_FILE_NAME }
 DROP TABLE t_esc;
 
@@ -35,7 +35,7 @@ CREATE TABLE t_sparse (k UInt64, `skp_idx_a` UInt64 CODEC(NONE), s String,
     INDEX `a.sparse.idx`(s) TYPE set(100) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, escape_index_filenames = 0,
-         ratio_of_defaults_for_sparse_serialization = 0.0, packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
+         ratio_of_defaults_for_sparse_serialization = 0.0, packed_skip_index_max_bytes = 0;
 INSERT INTO t_sparse SELECT number, 0, toString(number) FROM numbers(10); -- { serverError INCORRECT_FILE_NAME }
 DROP TABLE t_sparse;
 
@@ -44,16 +44,17 @@ CREATE TABLE t_tuple (k UInt64, `skp_idx_t` Tuple(a UInt64, b String) CODEC(NONE
     INDEX `t%2Ea.sparse.idx`(s) TYPE set(100) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, escape_index_filenames = 0,
-         ratio_of_defaults_for_sparse_serialization = 0.0, packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
+         ratio_of_defaults_for_sparse_serialization = 0.0, packed_skip_index_max_bytes = 0;
 INSERT INTO t_tuple SELECT number, (0, ''), toString(number) FROM numbers(10); -- { serverError INCORRECT_FILE_NAME }
 DROP TABLE t_tuple;
 
 -- `Dynamic` emits `.variant_discr` only for variants actually present in the data.
+SET allow_experimental_dynamic_type = 1;
 CREATE TABLE t_dyn (k UInt64, `skp_idx_a` Dynamic, s String,
     INDEX `a.variant_discr`(s) TYPE set(100) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, escape_index_filenames = 0,
-         packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
+         packed_skip_index_max_bytes = 0;
 INSERT INTO t_dyn SELECT number, number, toString(number) FROM numbers(10); -- { serverError INCORRECT_FILE_NAME }
 DROP TABLE t_dyn;
 
@@ -64,14 +65,14 @@ CREATE TABLE t_hash (k UInt64, `skp_idx_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` UInt64
     INDEX `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`(s) TYPE set(100) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, packed_skip_index_max_bytes = 0,
-         replace_long_file_name_to_hash = 1, max_file_name_length = 20, min_bytes_for_full_part_storage = 0;
+         replace_long_file_name_to_hash = 1, max_file_name_length = 20;
 INSERT INTO t_hash SELECT number, number, toString(number) FROM numbers(10); -- { serverError INCORRECT_FILE_NAME }
 DROP TABLE t_hash;
 
 -- A substream that spills out of `skp_idx.packed` takes the directory entry.
 CREATE TABLE t_spill (k UInt64, `skp_idx_a` UInt64, s String, INDEX a(s) TYPE set(100) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, packed_skip_index_max_bytes = 1, min_bytes_for_full_part_storage = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, packed_skip_index_max_bytes = 1;
 INSERT INTO t_spill SELECT number, number, toString(number) FROM numbers(10); -- { serverError INCORRECT_FILE_NAME }
 DROP TABLE t_spill;
 
@@ -80,7 +81,7 @@ CREATE TABLE t_spill_hash (k UInt64, `skp_idx_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` 
     INDEX `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`(s) TYPE set(100) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, packed_skip_index_max_bytes = 1,
-         replace_long_file_name_to_hash = 1, max_file_name_length = 20, min_bytes_for_full_part_storage = 0;
+         replace_long_file_name_to_hash = 1, max_file_name_length = 20;
 INSERT INTO t_spill_hash SELECT number, number, toString(number) FROM numbers(10); -- { serverError INCORRECT_FILE_NAME }
 DROP TABLE t_spill_hash;
 
@@ -94,7 +95,7 @@ CREATE TABLE t_packed_hash (k UInt64, `skp_idx_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`
 ENGINE = MergeTree ORDER BY k
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
          packed_skip_index_max_bytes = 1000000,
-         replace_long_file_name_to_hash = 1, max_file_name_length = 20, min_bytes_for_full_part_storage = 0;
+         replace_long_file_name_to_hash = 1, max_file_name_length = 20;
 INSERT INTO t_packed_hash SELECT number, number, toString(number) FROM numbers(10);
 SELECT 'packed-hashed-legal', count(), sum(`skp_idx_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`) FROM t_packed_hash;
 DROP TABLE t_packed_hash;
@@ -103,14 +104,14 @@ DROP TABLE t_packed_hash;
 -- so this pair is legal and must keep working.
 CREATE TABLE t_min (k UInt64, `skp_idx_a` UInt64, s String, INDEX `a.sparse`(s) TYPE set(100) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, escape_index_filenames = 0, min_bytes_for_full_part_storage = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, escape_index_filenames = 0;
 INSERT INTO t_min SELECT number, number, toString(number) FROM numbers(10);
 SELECT 'minimality-pin', count(), sum(`skp_idx_a`) FROM t_min;
 DROP TABLE t_min;
 
 -- All Compact columns share one `data.bin`, so no Compact column base can equal a skip-index base.
 CREATE TABLE t_compact (k UInt64, `skp_idx_a` UInt64, s String, INDEX a(s) TYPE set(100) GRANULARITY 1)
-ENGINE = MergeTree ORDER BY k SETTINGS min_bytes_for_full_part_storage = 0;
+ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_compact SELECT number, number, toString(number) FROM numbers(10);
 SELECT 'compact-legal', count(), sum(`skp_idx_a`) FROM t_compact;
 DROP TABLE t_compact;
@@ -122,7 +123,7 @@ ENGINE = MergeTree ORDER BY k
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
          vertical_merge_algorithm_min_rows_to_activate = 1,
          vertical_merge_algorithm_min_columns_to_activate = 1,
-         packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
+         packed_skip_index_max_bytes = 0;
 INSERT INTO t_vert SELECT number, number, toString(number) FROM numbers(10); -- { serverError INCORRECT_FILE_NAME }
 DROP TABLE t_vert;
 
@@ -137,7 +138,7 @@ ENGINE = MergeTree ORDER BY k
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
          vertical_merge_algorithm_min_rows_to_activate = 1,
          vertical_merge_algorithm_min_columns_to_activate = 1,
-         packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
+         packed_skip_index_max_bytes = 0;
 SYSTEM STOP MERGES t_vert_merge;
 INSERT INTO t_vert_merge SELECT number, number, toString(number) FROM numbers(10);
 INSERT INTO t_vert_merge SELECT number + 10, number, toString(number + 10) FROM numbers(10);
@@ -156,7 +157,7 @@ DROP TABLE t_vert_merge;
 -- out and must work with the failing merge still pending.
 CREATE TABLE t_escape (k UInt64, `skp_idx_a` UInt64, s String)
 ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, packed_skip_index_max_bytes = 0;
 SYSTEM STOP MERGES t_escape;
 INSERT INTO t_escape SELECT number, number, toString(number) FROM numbers(10);
 INSERT INTO t_escape SELECT number + 10, number, toString(number + 10) FROM numbers(10);
@@ -178,7 +179,7 @@ SET allow_experimental_full_text_index = 1;
 CREATE TABLE t_text (k UInt64, `skp_idx_a` UInt64, s String,
     INDEX a(s) TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 INSERT INTO t_text SELECT number, number, toString(number) FROM numbers(10); -- { serverError INCORRECT_FILE_NAME }
 DROP TABLE t_text;
 
@@ -190,7 +191,7 @@ DROP TABLE t_text;
 CREATE TABLE t_text_ok (k UInt64, v UInt64, s String,
     INDEX a(s) TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 INSERT INTO t_text_ok SELECT number, number, toString(number) FROM numbers(10);
 INSERT INTO t_text_ok SELECT number + 10, number, toString(number + 10) FROM numbers(10);
 OPTIMIZE TABLE t_text_ok FINAL;
@@ -203,7 +204,7 @@ DROP TABLE t_text_ok;
 CREATE TABLE t_proj (k UInt64, x UInt64, s String, INDEX a(s) TYPE set(100) GRANULARITY 1,
     PROJECTION p (SELECT x AS `skp_idx_a`, sum(k) GROUP BY x))
 ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 INSERT INTO t_proj SELECT number, number, toString(number) FROM numbers(10);
 SELECT 'projection-cross-directory-legal', count() FROM t_proj;
 CHECK TABLE t_proj SETTINGS check_query_single_value_result = 1;
@@ -216,7 +217,7 @@ CREATE TABLE t_proj_collide (k UInt64, v UInt64, `skp_idx_auto_minmax_index_v` U
         WITH SETTINGS (add_minmax_index_for_numeric_columns = 1))
 ENGINE = MergeTree ORDER BY k
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
-         add_minmax_index_for_numeric_columns = 0, packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
+         add_minmax_index_for_numeric_columns = 0, packed_skip_index_max_bytes = 0;
 INSERT INTO t_proj_collide SELECT number, number, number FROM numbers(10); -- { serverError INCORRECT_FILE_NAME }
 DROP TABLE t_proj_collide;
 
@@ -225,7 +226,7 @@ DROP TABLE t_proj_collide;
 -- and only reading the column revealed the corruption.
 CREATE TABLE t_carry (k UInt64, s String, INDEX a(s) TYPE set(100) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, packed_skip_index_max_bytes = 0;
 INSERT INTO t_carry SELECT number, toString(number) FROM numbers(10);
 ALTER TABLE t_carry ADD COLUMN `skp_idx_a` UInt64 DEFAULT 7;
 ALTER TABLE t_carry UPDATE `skp_idx_a` = 5 WHERE 1; -- { serverError UNFINISHED }
@@ -243,7 +244,7 @@ DROP TABLE t_carry;
 -- arm pins packing off to keep asserting what it is about.
 CREATE TABLE t_empty_ok (k UInt64, s String, INDEX a(s) TYPE set(100) GRANULARITY 1)
 ENGINE = MergeTree PARTITION BY (k < 5) ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, packed_skip_index_max_bytes = 0;
 INSERT INTO t_empty_ok SELECT number, toString(number) FROM numbers(10);
 ALTER TABLE t_empty_ok ADD COLUMN `skp_idx_a` UInt64 DEFAULT 7;
 ALTER TABLE t_empty_ok DROP PARTITION 0;
@@ -256,7 +257,7 @@ DROP TABLE t_empty_ok;
 CREATE TABLE t_ttl_ok (k UInt64, d DateTime, s String, INDEX a(s) TYPE set(100) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k TTL d + INTERVAL 1 SECOND
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, merge_with_ttl_timeout = 0,
-         packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
+         packed_skip_index_max_bytes = 0;
 SYSTEM STOP MERGES t_ttl_ok;
 INSERT INTO t_ttl_ok SELECT number, toDateTime('2000-01-01'), toString(number) FROM numbers(10);
 ALTER TABLE t_ttl_ok ADD COLUMN `skp_idx_a` UInt64 DEFAULT 7;
@@ -272,7 +273,7 @@ CREATE TABLE t_ttl_vert_ok (k UInt64, d DateTime, s String, c1 UInt64, c2 UInt64
 ENGINE = MergeTree ORDER BY k TTL d + INTERVAL 1 SECOND
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, merge_with_ttl_timeout = 0,
          enable_vertical_merge_algorithm = 1, vertical_merge_algorithm_min_rows_to_activate = 1,
-         vertical_merge_algorithm_min_columns_to_activate = 1, packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
+         vertical_merge_algorithm_min_columns_to_activate = 1, packed_skip_index_max_bytes = 0;
 SYSTEM STOP MERGES t_ttl_vert_ok;
 INSERT INTO t_ttl_vert_ok
     SELECT number, toDateTime('2000-01-01'), toString(number), number, number, number FROM numbers(10);
@@ -288,7 +289,7 @@ DROP TABLE t_ttl_vert_ok;
 CREATE TABLE t_empty_mut_ok (k UInt64, d DateTime, s String, INDEX a(s) TYPE set(100) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k TTL d + INTERVAL 1 SECOND
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, merge_with_ttl_timeout = 0,
-         packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
+         packed_skip_index_max_bytes = 0;
 SYSTEM STOP MERGES t_empty_mut_ok;
 INSERT INTO t_empty_mut_ok SELECT number, toDateTime('2000-01-01'), toString(number) FROM numbers(10);
 ALTER TABLE t_empty_mut_ok ADD COLUMN `skp_idx_a` UInt64 DEFAULT 7;
@@ -307,7 +308,7 @@ CREATE TABLE t_carry_copy (k UInt64, s String, INDEX a(s) TYPE set(100) GRANULAR
 ENGINE = MergeTree ORDER BY k
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
          always_use_copy_instead_of_hardlinks = 1, storage_policy = 'default',
-         packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
+         packed_skip_index_max_bytes = 0;
 INSERT INTO t_carry_copy SELECT number, toString(number) FROM numbers(10);
 ALTER TABLE t_carry_copy ADD COLUMN `skp_idx_a` UInt64 DEFAULT 7;
 ALTER TABLE t_carry_copy UPDATE `skp_idx_a` = 5 WHERE 1; -- { serverError UNFINISHED }
@@ -322,7 +323,7 @@ DROP TABLE t_carry_copy;
 -- A mutation that rewrites every column carries indices through its own loops, at a different site.
 CREATE TABLE t_carry_full (k UInt64, s String, INDEX a(s) TYPE set(100) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, packed_skip_index_max_bytes = 0;
 INSERT INTO t_carry_full SELECT number, toString(number) FROM numbers(10);
 ALTER TABLE t_carry_full ADD COLUMN `skp_idx_a` UInt64 DEFAULT 7;
 ALTER TABLE t_carry_full DELETE WHERE k = 3; -- { serverError UNFINISHED }
@@ -336,7 +337,7 @@ DROP TABLE t_carry_full;
 -- `from -> to` filename map, which also carries drops.
 CREATE TABLE t_rename (k UInt64, s String, other UInt64, INDEX a(s) TYPE set(100) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, packed_skip_index_max_bytes = 0;
 INSERT INTO t_rename SELECT number, toString(number), number FROM numbers(10);
 ALTER TABLE t_rename RENAME COLUMN other TO `skp_idx_a`; -- { serverError UNFINISHED }
 SELECT 't_rename', countIf(latest_fail_reason LIKE '%INCORRECT_FILE_NAME%'
@@ -347,7 +348,7 @@ DROP TABLE t_rename;
 
 CREATE TABLE t_rename_ok (k UInt64, s String, other UInt64, INDEX a(s) TYPE set(100) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 INSERT INTO t_rename_ok SELECT number, toString(number), number FROM numbers(10);
 ALTER TABLE t_rename_ok RENAME COLUMN other TO renamed;
 SELECT 'rename-legal', count(), sum(renamed) FROM t_rename_ok;
@@ -357,7 +358,7 @@ DROP TABLE t_rename_ok;
 -- mutation in the product.
 CREATE TABLE t_mut_ok (k UInt64, s String, v UInt64, INDEX a(s) TYPE set(100) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 INSERT INTO t_mut_ok SELECT number, toString(number), number FROM numbers(10);
 ALTER TABLE t_mut_ok UPDATE v = 5 WHERE 1;
 SELECT 'mutation-legal', count(), sum(v) FROM t_mut_ok;
@@ -368,7 +369,7 @@ DROP TABLE t_mut_ok;
 CREATE TABLE t_mut_ok_copy (k UInt64, s String, v UInt64, INDEX a(s) TYPE set(100) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
-         always_use_copy_instead_of_hardlinks = 1, storage_policy = 'default', min_bytes_for_full_part_storage = 0;
+         always_use_copy_instead_of_hardlinks = 1, storage_policy = 'default';
 INSERT INTO t_mut_ok_copy SELECT number, toString(number), number FROM numbers(10);
 ALTER TABLE t_mut_ok_copy UPDATE v = 5 WHERE 1;
 SELECT 'mutation-legal-copy', count(), sum(v) FROM t_mut_ok_copy;
@@ -380,7 +381,7 @@ CREATE TABLE t_proj_carry (k UInt64, x UInt64, s String, v UInt64,
     INDEX a(s) TYPE set(100) GRANULARITY 1,
     PROJECTION p (SELECT x AS `skp_idx_a`, sum(k) GROUP BY x))
 ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 INSERT INTO t_proj_carry SELECT number, number, toString(number), number FROM numbers(10);
 ALTER TABLE t_proj_carry UPDATE v = 5 WHERE 1;
 SELECT 'projection-carry-legal', count(), sum(v) FROM t_proj_carry;
@@ -392,7 +393,7 @@ SET allow_experimental_statistics = 1;
 CREATE TABLE t_stats (k UInt64, s String, v UInt64 STATISTICS(tdigest),
     INDEX a(s) TYPE set(100) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 INSERT INTO t_stats SELECT number, toString(number), number FROM numbers(10);
 ALTER TABLE t_stats MODIFY COLUMN v UInt64;
 SELECT 'statistics-drop-legal', count(), sum(v) FROM t_stats;
@@ -403,7 +404,7 @@ DROP TABLE t_stats;
 -- owned by the Wide writer's own columns-vs-columns check.
 CREATE TABLE t_nested_ok (k UInt64, nested Nested(a UInt32, b UInt32))
 ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 INSERT INTO t_nested_ok SELECT number, [1, 2], [3, 4] FROM numbers(10);
 ALTER TABLE t_nested_ok RENAME COLUMN nested.a TO nested.aa, RENAME COLUMN nested.b TO nested.bb;
 SELECT 'nested-multi-rename-legal', count(), sum(nested.aa[1]), sum(nested.bb[1]) FROM t_nested_ok;
@@ -414,7 +415,7 @@ CREATE TABLE t_nested_collide (k UInt64, `skp_idx_nested` Nested(a UInt32, b UIn
     INDEX `nested.size0`(s) TYPE set(100) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, escape_index_filenames = 0,
-         packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
+         packed_skip_index_max_bytes = 0;
 INSERT INTO t_nested_collide SELECT number, [1, 2], [3, 4], toString(number) FROM numbers(10); -- { serverError INCORRECT_FILE_NAME }
 DROP TABLE t_nested_collide;
 
@@ -422,7 +423,7 @@ DROP TABLE t_nested_collide;
 -- the carried column must be claimed too or the two silently share one marks file.
 CREATE TABLE t_carry_col (k UInt64, `skp_idx_a` UInt64, s String)
 ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, packed_skip_index_max_bytes = 0;
 INSERT INTO t_carry_col SELECT number, number, toString(number) FROM numbers(10);
 ALTER TABLE t_carry_col ADD INDEX a(s) TYPE set(100) GRANULARITY 1;
 ALTER TABLE t_carry_col MATERIALIZE INDEX a; -- { serverError UNFINISHED }
@@ -440,13 +441,12 @@ DROP TABLE t_carry_col;
 CREATE TABLE t_carry_col_spill (k UInt64, `skp_idx_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` UInt64, s String)
 ENGINE = MergeTree ORDER BY k
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, packed_skip_index_max_bytes = 1,
-         replace_long_file_name_to_hash = 1, max_file_name_length = 1024, min_bytes_for_full_part_storage = 0;
+         replace_long_file_name_to_hash = 1, max_file_name_length = 1024;
 INSERT INTO t_carry_col_spill SELECT number, number, toString(number) FROM numbers(10);
 ALTER TABLE t_carry_col_spill MODIFY SETTING max_file_name_length = 20;
 ALTER TABLE t_carry_col_spill ADD INDEX `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`(s) TYPE set(100) GRANULARITY 1;
 ALTER TABLE t_carry_col_spill MATERIALIZE INDEX `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`;
 SELECT 'carry-col-spill-legal', count(), sum(`skp_idx_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`) FROM t_carry_col_spill;
 SELECT 'carry-col-spill-index', data_compressed_bytes > 0 FROM system.data_skipping_indices
-WHERE database = currentDatabase() AND table = 't_carry_col_spill'
-    AND name = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+WHERE database = currentDatabase() AND table = 't_carry_col_spill';
 DROP TABLE t_carry_col_spill;
