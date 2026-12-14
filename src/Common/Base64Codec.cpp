@@ -1,0 +1,1103 @@
+#include <Common/Base64Codec.h>
+
+#include <Common/ByteVectors.h>
+#include <Common/TargetSpecific.h>
+#include <base/defines.h>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstring>
+#include <utility>
+
+#if defined(__x86_64__)
+#include <immintrin.h>
+#endif
+
+
+namespace DB::Base64
+{
+
+namespace
+{
+
+using namespace DB::ByteVectors;
+
+/// How the kernels access memory around the input and the output.
+enum class Memory : UInt8
+{
+    /// Only the bytes of the input and of the output.
+    Exact,
+    /// Only those too, with masked loads and stores for the parts of a vector (AVX-512).
+    Masked,
+    /// A whole vector from any position in the input or the output, as in the padded arrays of columns.
+    Padded,
+};
+
+constexpr char alphabet(UInt8 value, Variant variant)
+{
+    if (value < 26)
+        return static_cast<char>('A' + value);
+    if (value < 52)
+        return static_cast<char>('a' + value - 26);
+    if (value < 62)
+        return static_cast<char>('0' + value - 52);
+    if (value == 62)
+        return variant == Variant::URL ? '-' : '+';
+    return variant == Variant::URL ? '_' : '/';
+}
+
+constexpr std::array<char, 64> makeEncodeTable(Variant variant)
+{
+    std::array<char, 64> table{};
+    for (UInt8 i = 0; i < 64; ++i)
+        table[i] = alphabet(i, variant);
+    return table;
+}
+
+constexpr auto encode_table_normal = makeEncodeTable(Variant::Normal);
+constexpr auto encode_table_url = makeEncodeTable(Variant::URL);
+
+constexpr UInt8 whitespace = 64;
+constexpr UInt8 invalid = 255;
+
+/// Maps a character to its value, `whitespace` or `invalid`. The URL table accepts both alphabets.
+constexpr std::array<UInt8, 256> makeDecodeTable(Variant variant)
+{
+    std::array<UInt8, 256> table{};
+    for (auto & value : table)
+        value = invalid;
+    for (UInt8 i = 0; i < 64; ++i)
+        table[static_cast<UInt8>(alphabet(i, Variant::Normal))] = i;
+    if (variant == Variant::URL)
+    {
+        table['-'] = 62;
+        table['_'] = 63;
+    }
+    for (char c : {' ', '\t', '\n', '\f', '\r'})
+        table[static_cast<UInt8>(c)] = whitespace;
+    return table;
+}
+
+constexpr auto decode_table_normal = makeDecodeTable(Variant::Normal);
+constexpr auto decode_table_url = makeDecodeTable(Variant::URL);
+
+template <Variant variant>
+constexpr const std::array<UInt8, 256> & decodeTable()
+{
+    return variant == Variant::URL ? decode_table_url : decode_table_normal;
+}
+
+template <size_t N>
+constexpr U8<N> toVector(const std::array<UInt8, N> & a)
+{
+    return __builtin_bit_cast(U8<N>, a);
+}
+
+constexpr U8<16> encodeOffsets(Variant variant)
+{
+    std::array<UInt8, 16> offsets{};
+    offsets[0] = 'a' - 26;
+    for (size_t i = 1; i <= 10; ++i)
+        offsets[i] = UInt8('0' - 52);
+    offsets[11] = UInt8(alphabet(62, variant) - 62);
+    offsets[12] = UInt8(alphabet(63, variant) - 63);
+    offsets[13] = 'A';
+    return toVector(offsets);
+}
+
+/// Slots of the offsets from a character to its value: the high nibble of the character, or one of these.
+constexpr UInt8 roll_slash = 1;
+constexpr UInt8 roll_dash = 8;
+constexpr UInt8 roll_underscore = 9;
+
+struct NibbleTables
+{
+    /// A character is valid iff the classes of its low and high nibbles share a bit.
+    U8<16> low;
+    U8<16> high;
+    /// The offset from a valid character to its value, by slot.
+    U8<16> roll;
+};
+
+/// Each high nibble with valid characters gets a class for its set of valid low nibbles. Distinct sets need distinct
+/// bits, of which there are enough: the set is the same for all high nibbles of a run of letters.
+constexpr NibbleTables makeNibbleTables(Variant variant)
+{
+    const auto & table = variant == Variant::URL ? decode_table_url : decode_table_normal;
+    std::array<UInt16, 16> rows{};
+    for (size_t c = 0; c < 256; ++c)
+        if (table[c] < 64)
+            rows[c >> 4] |= UInt16(1u << (c & 15));
+
+    std::array<UInt16, 8> classes{};
+    size_t num_classes = 0;
+    std::array<UInt8, 16> low{};
+    std::array<UInt8, 16> high{};
+    for (size_t h = 0; h < 16; ++h)
+    {
+        if (!rows[h])
+            continue;
+        size_t k = 0;
+        while (k < num_classes && classes[k] != rows[h])
+            ++k;
+        if (k == num_classes)
+            classes[num_classes++] = rows[h];
+        high[h] = UInt8(1u << k);
+        for (size_t l = 0; l < 16; ++l)
+            if (rows[h] & (1u << l))
+                low[l] |= UInt8(1u << k);
+    }
+
+    std::array<UInt8, 16> roll{};
+    for (size_t c = 0; c < 256; ++c)
+    {
+        if (table[c] >= 64)
+            continue;
+        size_t slot = c >> 4;
+        if (c == '/')
+            slot = roll_slash;
+        else if (variant == Variant::URL && c == '-')
+            slot = roll_dash;
+        else if (variant == Variant::URL && c == '_')
+            slot = roll_underscore;
+        roll[slot] = UInt8(table[c] - c);
+    }
+    return {toVector(low), toVector(high), toVector(roll)};
+}
+
+/// Each 32-bit lane takes one 3-byte group as `b2 | b1 << 8 | b0 << 16`.
+template <size_t N, size_t... I>
+ALWAYS_INLINE void spreadGroups(const U8<N> & in, U8<N> & out, std::index_sequence<I...>)
+{
+    out = __builtin_shufflevector(in, in, ((I % 4 == 3) ? (I / 4 * 3) : (I / 4 * 3 + 2 - I % 4))...);
+}
+
+template <size_t N, size_t... I>
+ALWAYS_INLINE void reverseLaneBytes(U8<N> & v, std::index_sequence<I...>)
+{
+    v = __builtin_shufflevector(v, v, (I / 4 * 4 + 3 - I % 4)...);
+}
+
+/// The kernels read groups of 4 bytes as 32-bit lanes in little-endian order: on big-endian targets, reverses each.
+template <size_t N>
+ALWAYS_INLINE void littleEndianLanes(U8<N> & v)
+{
+    if constexpr (std::endian::native == std::endian::big)
+        reverseLaneBytes<N>(v, std::make_index_sequence<N>{});
+}
+
+#if defined(__x86_64__)
+/// The characters of the groups that `spreadGroups` makes: their 6-bit values with one `vpmultishiftqb` of AVX-512 VBMI,
+/// as indices of `vpermb`, which reads only their low 6 bits. Intrinsics, because the same shifts per byte written as
+/// vector code become about 130 instructions, and `__builtin_shufflevector` masks the indices first. Not `ALWAYS_INLINE`:
+/// it is inlined once it is in a function for the same target.
+X86_64_ICELAKE_FUNCTION_SPECIFIC_ATTRIBUTE inline void encodeGroups(const U8<64> & spread, const U8<64> & characters, U8<64> & out)
+{
+    static constexpr U8<64> shifts = {18, 12, 6, 0, 50, 44, 38, 32, 18, 12, 6, 0, 50, 44, 38, 32, 18, 12, 6, 0, 50, 44, 38, 32,
+        18, 12, 6, 0, 50, 44, 38, 32, 18, 12, 6, 0, 50, 44, 38, 32, 18, 12, 6, 0, 50, 44, 38, 32, 18, 12, 6, 0, 50, 44, 38, 32,
+        18, 12, 6, 0, 50, 44, 38, 32};
+    const __m512i values = _mm512_multishift_epi64_epi8(__builtin_bit_cast(__m512i, shifts), __builtin_bit_cast(__m512i, spread));
+    out = __builtin_bit_cast(U8<64>, _mm512_permutexvar_epi8(values, __builtin_bit_cast(__m512i, characters)));
+}
+#endif
+
+/// Encodes the first `N / 4 * 3` bytes of `in` into `N` characters.
+template <size_t N, Variant variant>
+ALWAYS_INLINE void encodeVector(const U8<N> & in, U8<N> & out)
+{
+    U8<N> spread;
+    spreadGroups<N>(in, spread, std::make_index_sequence<N>{});
+    littleEndianLanes<N>(spread);
+#if defined(__x86_64__)
+    if constexpr (N == 64)
+    {
+        static constexpr auto characters = __builtin_bit_cast(U8<64>, variant == Variant::URL ? encode_table_url : encode_table_normal);
+        encodeGroups(spread, characters, out);
+        return;
+    }
+#endif
+    const auto groups = __builtin_bit_cast(U32<N>, spread);
+    const U32<N> indices = ((groups >> 18) & 63) | (((groups >> 12) & 63) << 8) | (((groups >> 6) & 63) << 16) | ((groups & 63) << 24);
+    auto i = __builtin_bit_cast(U8<N>, indices);
+    littleEndianLanes<N>(i);
+
+    /// The offset from a value to its character depends on its range, which is numbered 0 for 26..51, 1..10 for
+    /// the digits, 11 and 12 for the two symbols and 13 for 0..25 (Wojciech Muła, "Base64 encoding with SIMD instructions").
+    static constexpr U8<16> offsets = encodeOffsets(variant);
+    U8<N> range;
+    subSaturated<N>(i, U8<N>(51), range);
+    range |= __builtin_bit_cast(U8<N>, i < 26) & 13;
+    U8<N> offset;
+    lookup16<N>(offsets, range, offset);
+    out = i + offset;
+}
+
+/// Encodes `N / 4 * 3` bytes from `src` into `N` characters, reading `N` bytes.
+template <size_t N, Variant variant>
+ALWAYS_INLINE void encodeBlock(const char * src, char * dst)
+{
+    U8<N> in;
+    load<N>(in, src);
+    U8<N> out;
+    encodeVector<N, variant>(in, out);
+    store<N>(dst, out);
+}
+
+/// Encodes `groups <= N / 4` groups of 3 bytes, reading and writing only them.
+template <size_t N, Variant variant>
+ALWAYS_INLINE void encodeBlockMasked(const char * src, size_t groups, char * dst)
+{
+    static_assert(N == 64);
+    const U8<N> in = __builtin_masked_load(lowLanes64(groups * 3), reinterpret_cast<const UInt8 *>(src));
+    U8<N> out;
+    encodeVector<N, variant>(in, out);
+    __builtin_masked_store(lowLanes64(groups * 4), out, reinterpret_cast<UInt8 *>(dst));
+}
+
+template <Variant variant>
+ALWAYS_INLINE size_t encodeTail(const UInt8 * src, size_t size, char * dst)
+{
+    const auto & table = variant == Variant::URL ? encode_table_url : encode_table_normal;
+    char * out = dst;
+    for (; size >= 3; size -= 3, src += 3)
+    {
+        const UInt32 group = (UInt32(src[0]) << 16) | (UInt32(src[1]) << 8) | src[2];
+        out[0] = table[group >> 18];
+        out[1] = table[(group >> 12) & 63];
+        out[2] = table[(group >> 6) & 63];
+        out[3] = table[group & 63];
+        out += 4;
+    }
+    if (size)
+    {
+        const UInt32 group = (UInt32(src[0]) << 16) | (size == 2 ? UInt32(src[1]) << 8 : 0);
+        out[0] = table[group >> 18];
+        out[1] = table[(group >> 12) & 63];
+        out += 2;
+        if (size == 2)
+            *out++ = table[(group >> 6) & 63];
+        else if constexpr (variant == Variant::Normal)
+            *out++ = '=';
+        if constexpr (variant == Variant::Normal)
+            *out++ = '=';
+    }
+    return out - dst;
+}
+
+/// Encodes the last `size <= N / 4 * 3` bytes with one load of `N` bytes and one store of `N` characters.
+template <size_t N, Variant variant, bool after_blocks>
+ALWAYS_INLINE size_t encodeLastBlockPadded(const char * src, size_t size, char * dst)
+{
+    U8<N> in;
+    load<N>(in, src);
+    U8<N> mask;
+    lanesBelow<N>(size, mask);
+    in &= mask;
+    U8<N> out;
+    encodeVector<N, variant>(in, out);
+#if defined(__x86_64__)
+    if constexpr (N == 64 && after_blocks)
+    {
+        /// One masked store of the characters and the padding: after full blocks, a full store would make the next row
+        /// store to these cache lines again, which fills the store buffer. For a row of one block it costs more.
+        const size_t characters = (size * 4 + 2) / 3;
+        const size_t encoded = variant == Variant::Normal ? (size + 2) / 3 * 4 : characters;
+        U8<N> padding;
+        lanesBelow<N>(characters, padding);
+        out = (out & padding) | (U8<N>('=') & ~padding);
+        /// `encoded` is 1 to 64.
+        __builtin_masked_store(__builtin_bit_cast(Mask<64>, ~0ULL >> (64 - encoded)), out, reinterpret_cast<UInt8 *>(dst));
+        return encoded;
+    }
+#endif
+    store<N>(dst, out);
+
+    /// The bytes after the end were zeros, which gives the characters of a final partial group but not its padding.
+    const size_t partial = size % 3;
+    size_t encoded = size / 3 * 4;
+    if (partial)
+    {
+        if constexpr (variant == Variant::Normal)
+        {
+            if (partial == 1)
+                dst[encoded + 2] = '=';
+            dst[encoded + 3] = '=';
+            encoded += 4;
+        }
+        else
+        {
+            encoded += partial + 1;
+        }
+    }
+    return encoded;
+}
+
+template <size_t N, Variant variant, Memory memory>
+ALWAYS_INLINE size_t encodeImpl(const char * src, size_t size, char * dst)
+{
+    constexpr size_t consumed = N / 4 * 3;
+    const char * in = src;
+    char * out = dst;
+    if constexpr (memory == Memory::Padded)
+    {
+        if (size <= consumed)
+            return size == 0 ? 0 : encodeLastBlockPadded<N, variant, false>(in, size, out);
+        for (; size > consumed; size -= consumed, in += consumed, out += N)
+            encodeBlock<N, variant>(in, out);
+        return out - dst + encodeLastBlockPadded<N, variant, true>(in, size, out);
+    }
+    for (; size >= N; size -= consumed, in += consumed, out += N)
+        encodeBlock<N, variant>(in, out);
+    if constexpr (memory == Memory::Masked)
+    {
+        while (size >= 3)
+        {
+            const size_t groups = std::min(size / 3, N / 4);
+            encodeBlockMasked<N, variant>(in, groups, out);
+            size -= groups * 3;
+            in += groups * 3;
+            out += groups * 4;
+        }
+    }
+    else if constexpr (N > 16)
+    {
+        for (; size >= 16; size -= 12, in += 12, out += 16)
+            encodeBlock<16, variant>(in, out);
+    }
+    return out - dst + encodeTail<variant>(reinterpret_cast<const UInt8 *>(in), size, out);
+}
+
+/// The 4 values of each 32-bit lane, first character lowest, become 3 bytes in the first `N / 4 * 3` bytes. Done
+/// within 16-byte lanes first and then on 32-bit lanes, which maps to `pshufb` and `vpermd` without AVX-512 VBMI.
+template <size_t N, size_t... I>
+ALWAYS_INLINE void packGroupsInLanes(const U8<N> & in, U8<N> & out, std::index_sequence<I...>)
+{
+    out = __builtin_shufflevector(in, in, ((I % 16 < 12) ? int(I / 16 * 16 + I % 16 / 3 * 4 + 2 - I % 16 % 3) : -1)...);
+}
+
+template <size_t N, size_t... I>
+ALWAYS_INLINE void compactLanes(const U32<N> & in, U32<N> & out, std::index_sequence<I...>)
+{
+    out = __builtin_shufflevector(in, in, ((I < N / 16 * 3) ? int(I / 3 * 4 + I % 3) : -1)...);
+}
+
+template <size_t N>
+ALWAYS_INLINE void packGroups(const U8<N> & in, U8<N> & out)
+{
+    U8<N> in_lanes;
+    packGroupsInLanes<N>(in, in_lanes, std::make_index_sequence<N>{});
+    U32<N> compact;
+    compactLanes<N>(__builtin_bit_cast(U32<N>, in_lanes), compact, std::make_index_sequence<N / 4>{});
+    out = __builtin_bit_cast(U8<N>, compact);
+}
+
+#if defined(__x86_64__)
+/// The values of the first 128 characters, with the high bit set for whitespace and invalid ones.
+constexpr std::array<UInt8, 128> makeDecodeValues(Variant variant)
+{
+    std::array<UInt8, 128> values{};
+    const auto & table = variant == Variant::URL ? decode_table_url : decode_table_normal;
+    for (size_t c = 0; c < 128; ++c)
+        values[c] = table[c] < 64 ? table[c] : 0x80;
+    return values;
+}
+
+/// The bytes of 3-byte groups, from 32-bit lanes that hold each as `b2 | b1 << 8 | b0 << 16`.
+constexpr std::array<UInt8, 64> makeDecodedBytes()
+{
+    std::array<UInt8, 64> indices{};
+    for (size_t i = 0; i < 48; ++i)
+        indices[i] = static_cast<UInt8>(i / 3 * 4 + 2 - i % 3);
+    return indices;
+}
+
+/// Decodes 64 characters into the first 48 bytes of `out` if all are in the alphabet, with AVX-512 VBMI and BW: one
+/// `vpermi2b` gives the values of the characters, two multiply-adds put each 4 of them together, and one `vpermb` packs
+/// the groups. Intrinsics, because vector code does not become them: a lookup in a table of 128 is about 280
+/// instructions, and each multiply-add is a shift, a mask, a shift and an add. Not `ALWAYS_INLINE`: it is inlined once
+/// it is in a function for the same target.
+X86_64_ICELAKE_FUNCTION_SPECIFIC_ATTRIBUTE inline bool decodeGroups(const U8<64> & c, const std::array<UInt8, 128> & table, U8<64> & out)
+{
+    const __m512i chars = __builtin_bit_cast(__m512i, c);
+    __m512i low;
+    __m512i high;
+    memcpy(&low, table.data(), 64);
+    memcpy(&high, table.data() + 64, 64);
+    /// The index is the low 7 bits, and a character of 0x80 or more is not in the alphabet.
+    const __m512i values = _mm512_permutex2var_epi8(low, chars, high);
+    if (_mm512_movepi8_mask(_mm512_or_si512(values, chars)))
+        return false;
+    const __m512i pairs = _mm512_maddubs_epi16(values, _mm512_set1_epi32(0x01400140));
+    const __m512i groups = _mm512_madd_epi16(pairs, _mm512_set1_epi32(0x00011000));
+    static constexpr auto bytes = makeDecodedBytes();
+    __m512i indices;
+    memcpy(&indices, bytes.data(), 64);
+    out = __builtin_bit_cast(U8<64>, _mm512_permutexvar_epi8(indices, groups));
+    return true;
+}
+#endif
+
+/// Decodes `N` characters into the first `N / 4 * 3` bytes of `out` if none of them is whitespace or invalid.
+template <size_t N, Variant variant>
+ALWAYS_INLINE bool decodeVector(const U8<N> & c, U8<N> & out)
+{
+#if defined(__x86_64__)
+    if constexpr (N == 64)
+    {
+        static constexpr auto table = makeDecodeValues(variant);
+        return decodeGroups(c, table, out);
+    }
+#endif
+    static constexpr NibbleTables tables = makeNibbleTables(variant);
+    const U8<N> high = c >> 4;
+    U8<N> low_classes;
+    U8<N> high_classes;
+    lookup16<N>(tables.low, c & 15, low_classes);
+    lookup16<N>(tables.high, high, high_classes);
+    if (anyZero<N>(low_classes & high_classes))
+        return false;
+
+    /// The offset from a character to its value depends on its high nibble, except for the symbols, which get slots
+    /// of their own.
+    U8<N> slot = high + (__builtin_bit_cast(U8<N>, c == '/') & U8<N>(roll_slash - 2));
+    if constexpr (variant == Variant::URL)
+    {
+        slot += __builtin_bit_cast(U8<N>, c == '-') & UInt8(roll_dash - 2);
+        slot += __builtin_bit_cast(U8<N>, c == '_') & UInt8(roll_underscore - 5);
+    }
+    U8<N> roll;
+    lookup16<N>(tables.roll, slot, roll);
+    U8<N> values = c + roll;
+
+    littleEndianLanes<N>(values);
+    const auto lanes = __builtin_bit_cast(U32<N>, values);
+    const U32<N> groups = ((lanes & 63) << 18) | (((lanes >> 8) & 63) << 12) | (((lanes >> 16) & 63) << 6) | (lanes >> 24);
+    auto bytes = __builtin_bit_cast(U8<N>, groups);
+    littleEndianLanes<N>(bytes);
+    packGroups<N>(bytes, out);
+    return true;
+}
+
+/// The first lane of `c` that is not in the alphabet, of which there must be one.
+template <size_t N, Variant variant>
+ALWAYS_INLINE size_t firstInvalidLane(const U8<N> & c)
+{
+    static constexpr NibbleTables tables = makeNibbleTables(variant);
+    static constexpr U8<N> indices = Impl::laneIndices<N>(std::make_index_sequence<N>{});
+    U8<N> low_classes;
+    U8<N> high_classes;
+    lookup16<N>(tables.low, c & 15, low_classes);
+    lookup16<N>(tables.high, c >> 4, high_classes);
+    return __builtin_reduce_min(indices | __builtin_bit_cast(U8<N>, (low_classes & high_classes) != 0));
+}
+
+/// For each set of 8 lanes, given as bits, the indices of its lanes in order, for a shuffle that moves them together.
+constexpr std::array<std::array<UInt8, 8>, 256> makeCompactIndices()
+{
+    std::array<std::array<UInt8, 8>, 256> indices{};
+    for (size_t bits = 0; bits < 256; ++bits)
+    {
+        size_t count = 0;
+        for (UInt8 lane = 0; lane < 8; ++lane)
+        {
+            if (bits & (1U << lane))
+                indices[bits][count++] = lane;
+        }
+    }
+    return indices;
+}
+
+constexpr auto compact_indices = makeCompactIndices();
+
+template <size_t N, size_t... I>
+constexpr U8<N> makeBitWeights(std::index_sequence<I...>)
+{
+    return U8<N>{UInt8(1U << (I % 8))...};
+}
+
+template <size_t N, size_t... I>
+ALWAYS_INLINE U8<N / 2> pairSums(const U8<N> & v, std::index_sequence<I...>)
+{
+    return __builtin_shufflevector(v, v, int(2 * I)...) + __builtin_shufflevector(v, v, int(2 * I + 1)...);
+}
+
+template <size_t N>
+ALWAYS_INLINE U8<8> sumsTo8(const U8<N> & v)
+{
+    if constexpr (N == 8)
+        return v;
+    else
+        return sumsTo8<N / 2>(pairSums<N>(v, std::make_index_sequence<N / 2>{}));
+}
+
+/// For each 8 lanes of `keep`, which are 0xFF or 0, the bits of the kept ones, and the number kept up to their end.
+/// Without an instruction that gathers a bit per lane or a scalar popcount, as on AArch64: sums of bit weights down to
+/// 8 bytes, which are a scalar, then counts per byte and their prefix sums as one multiplication.
+template <size_t N>
+struct LaneSets
+{
+    static_assert(N >= 16 && N <= 64);
+    static constexpr size_t bytes_per_set = 64 / N;
+
+    UInt64 bits;
+    UInt64 ends;
+
+    ALWAYS_INLINE explicit LaneSets(const U8<N> & keep)
+    {
+        static constexpr U8<N> weights = makeBitWeights<N>(std::make_index_sequence<N>{});
+        const U8<8> sums = sumsTo8<N>(keep & weights);
+        bits = __builtin_bit_cast(UInt64, sums);
+        ends = __builtin_bit_cast(UInt64, __builtin_elementwise_popcount(sums)) * 0x0101010101010101ULL;
+        /// The bytes of a set have different bits.
+        if constexpr (bytes_per_set >= 2)
+            bits |= bits >> 8;
+        if constexpr (bytes_per_set >= 4)
+            bits |= bits >> 16;
+    }
+
+    ALWAYS_INLINE size_t setBits(size_t set) const { return (bits >> (set * bytes_per_set * 8)) & 0xFF; }
+    ALWAYS_INLINE size_t end(size_t set) const { return (ends >> ((set * bytes_per_set + bytes_per_set - 1) * 8)) & 0xFF; }
+};
+
+#if defined(__x86_64__)
+/// The lanes of `c` that `bits` has, moved to the start of a vector that is stored at `dst`, with `vpcompressb` of
+/// AVX-512 VBMI2 into a register. An intrinsic, because `__builtin_masked_compress_store` is `vpcompressb` into memory,
+/// which is many more micro-operations. Not `ALWAYS_INLINE`: it is inlined once it is in a function for the same target.
+X86_64_ICELAKE_FUNCTION_SPECIFIC_ATTRIBUTE inline void compressLanes(const U8<64> & c, UInt64 bits, char * dst)
+{
+    const __m512i compressed = _mm512_maskz_compress_epi8(bits, __builtin_bit_cast(__m512i, c));
+    memcpy(dst, &compressed, 64);
+}
+#endif
+
+/// Writes the characters `c` of `src` that `keep` has as 0xFF to `dst` in order, and returns how many. Writes up to `N`
+/// bytes more. Reads `N` bytes at `src`, unless it uses `vpcompressb`.
+template <size_t N>
+ALWAYS_INLINE size_t compactLanes(const char * src, [[maybe_unused]] const U8<N> & c, const U8<N> & keep, char * dst)
+{
+#if defined(__aarch64__)
+    const LaneSets<N> sets(keep);
+#pragma clang loop unroll(full)
+    for (size_t set = 0; set < N / 8; ++set)
+    {
+        U8<8> lanes;
+        U8<8> indices;
+        memcpy(&lanes, src + set * 8, 8);
+        memcpy(&indices, compact_indices[sets.setBits(set)].data(), 8);
+        const U8<8> compacted = __builtin_shufflevector(lanes, indices);
+        memcpy(dst + (set == 0 ? 0 : sets.end(set - 1)), &compacted, 8);
+    }
+    return sets.end(N / 8 - 1);
+#else
+    const auto bits = __builtin_bit_cast(LaneBits<N>, __builtin_convertvector(keep != 0, Mask<N>));
+#if defined(__x86_64__)
+    if constexpr (N == 64)
+    {
+        compressLanes(c, bits, dst);
+        return std::popcount(bits);
+    }
+#endif
+    size_t count = 0;
+#pragma clang loop unroll(full)
+    for (size_t part = 0; part < N / 8; ++part)
+    {
+        const auto part_bits = static_cast<UInt32>((bits >> (part * 8)) & 0xFF);
+        U8<8> lanes;
+        U8<8> indices;
+        memcpy(&lanes, src + part * 8, 8);
+        memcpy(&indices, compact_indices[part_bits].data(), 8);
+        const U8<8> compacted = __builtin_shufflevector(lanes, indices);
+        memcpy(dst + count, &compacted, 8);
+        count += std::popcount(part_bits);
+    }
+    return count;
+#endif
+}
+
+/// Loads the `size`, at most `N`, characters at `src` as `c`, with whitespace after them, and whether each is in the
+/// alphabet as 0xFF or 0 to `valid`. Returns whether each is that or whitespace.
+template <size_t N, Variant variant, Memory memory>
+ALWAYS_INLINE bool classifyBlock(const char * src, size_t size, U8<N> & c, U8<N> & valid)
+{
+    static constexpr NibbleTables tables = makeNibbleTables(variant);
+    if constexpr (memory == Memory::Masked)
+    {
+        c = __builtin_masked_load(lowLanes64(size), reinterpret_cast<const UInt8 *>(src), U8<N>(' '));
+    }
+    else
+    {
+        load<N>(c, src);
+        if (size < N)
+        {
+            U8<N> mask;
+            lanesBelow<N>(size, mask);
+            c = (c & mask) | (U8<N>(' ') & ~mask);
+        }
+    }
+    U8<N> low_classes;
+    U8<N> high_classes;
+    lookup16<N>(tables.low, c & 15, low_classes);
+    lookup16<N>(tables.high, c >> 4, high_classes);
+    valid = __builtin_bit_cast(U8<N>, (low_classes & high_classes) != 0);
+    const auto space = __builtin_bit_cast(U8<N>, (c == ' ') | (c == '\t') | (c == '\n') | (c == '\f') | (c == '\r'));
+    return !anyZero<N>(valid | space);
+}
+
+/// Characters that must follow a block for a store of the whole vector to stay within `maxDecodedSize` of the input.
+template <size_t N>
+constexpr ptrdiff_t full_store_slack = (N + 2) / 3 * 4;
+
+/// With `full_store` all `N` bytes are stored, of which the last `N / 4` are overwritten later or are spare room.
+template <size_t N, Variant variant, bool masked, bool full_store = false>
+ALWAYS_INLINE bool decodeBlock(const char * src, char * dst)
+{
+    U8<N> in;
+    load<N>(in, src);
+    U8<N> out;
+    if (!decodeVector<N, variant>(in, out))
+        return false;
+    if constexpr (full_store)
+        store<N>(dst, out);
+    /// One masked store instead of the pieces `memcpy` splits a size that is not a power of two into.
+    else if constexpr (masked)
+        __builtin_masked_store(lowLanes64(N / 4 * 3), out, reinterpret_cast<UInt8 *>(dst));
+    else
+        memcpy(dst, &out, N / 4 * 3);
+    return true;
+}
+
+/// Decodes `chars`, a multiple of 4 below `N`, characters, reading and writing only them.
+template <size_t N, Variant variant>
+ALWAYS_INLINE bool decodeBlockMasked(const char * src, size_t chars, char * dst)
+{
+    static_assert(N == 64);
+    const U8<N> in = __builtin_masked_load(lowLanes64(chars), reinterpret_cast<const UInt8 *>(src), U8<N>('A'));
+    U8<N> out;
+    if (!decodeVector<N, variant>(in, out))
+        return false;
+    __builtin_masked_store(lowLanes64(chars / 4 * 3), out, reinterpret_cast<UInt8 *>(dst));
+    return true;
+}
+
+/// Decodes `chars`, a multiple of 4 below `N`, characters with one load of `N` characters and one store of `N` bytes.
+template <size_t N, Variant variant>
+ALWAYS_INLINE bool decodeBlockPadded(const char * src, size_t chars, char * dst)
+{
+    U8<N> in;
+    load<N>(in, src);
+    U8<N> mask;
+    lanesBelow<N>(chars, mask);
+    in = (in & mask) | (U8<N>('A') & ~mask);
+    U8<N> out;
+    if (!decodeVector<N, variant>(in, out))
+        return false;
+    store<N>(dst, out);
+    return true;
+}
+
+template <size_t N, Variant variant, Memory memory>
+ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, char * dst)
+{
+    const auto & table = decodeTable<variant>();
+    auto is_whitespace = [&](char c) { return table[static_cast<UInt8>(c)] == whitespace; };
+
+    /// Trailing whitespace, then up to two `=`, which may be separated by whitespace, end the input.
+    size_t end = size;
+    while (end > 0 && is_whitespace(src[end - 1]))
+        --end;
+    size_t padding = 0;
+    if (end > 0 && src[end - 1] == '=')
+    {
+        --end;
+        padding = 1;
+        while (end > 0 && is_whitespace(src[end - 1]))
+            --end;
+        if (end > 0 && src[end - 1] == '=')
+        {
+            --end;
+            padding = 2;
+        }
+    }
+
+    const char * in = src;
+    const char * const in_end = src + end;
+    char * out = dst;
+    UInt32 group = 0;
+    size_t pending = 0;
+    /// After a block fell back to the scalar loop, the scalar loop runs at least until `scalar_until`.
+    const char * scalar_until = in;
+
+    auto push = [&](UInt8 value) ALWAYS_INLINE
+    {
+        group = (group << 6) | value;
+        if (++pending == 4)
+        {
+            out[0] = static_cast<char>(group >> 16);
+            out[1] = static_cast<char>(group >> 8);
+            out[2] = static_cast<char>(group);
+            out += 3;
+            group = 0;
+            pending = 0;
+        }
+    };
+
+    /// For whitespace too dense for whole blocks: gathers the other characters of the blocks in `buffer` and decodes
+    /// them from there, while the blocks have only those and whitespace. It decodes several blocks at a time, since a
+    /// load right after the stores of `vpcompressb` waits for them.
+    auto decode_compacted = [&]() ALWAYS_INLINE
+    {
+        constexpr size_t blocks = 4;
+        char buffer[(blocks + 1) * N + 8];
+        size_t buffered = 0;
+        U8<N> c;
+        U8<N> valid;
+        while (in < in_end)
+        {
+            const size_t block_size = std::min(size_t(in_end - in), N);
+            /// The loop waits for the loads of the input otherwise: the stores of the compaction keep it from running ahead.
+            __builtin_prefetch(in + 512);
+            if (!classifyBlock<N, variant, memory>(in, block_size, c, valid))
+                break;
+            buffered += compactLanes<N>(in, c, valid, buffer + buffered);
+            in += block_size;
+            if (buffered >= blocks * N)
+            {
+#pragma clang loop unroll(full)
+                for (size_t i = 0; i < blocks; ++i)
+                {
+                    decodeBlock<N, variant, false>(buffer + i * N, out);
+                    out += N / 4 * 3;
+                }
+                buffered -= blocks * N;
+                memcpy(buffer, buffer + blocks * N, N);
+            }
+        }
+        const char * pos = buffer;
+        for (; buffered >= N; buffered -= N, pos += N, out += N / 4 * 3)
+            decodeBlock<N, variant, false>(pos, out);
+        if (const size_t chars = buffered / 4 * 4)
+        {
+            if constexpr (memory == Memory::Masked)
+                decodeBlockMasked<N, variant>(pos, chars, out);
+            else
+                decodeBlockPadded<N, variant>(pos, chars, out);
+            pos += chars;
+            out += chars / 4 * 3;
+            buffered -= chars;
+        }
+        for (size_t i = 0; i < buffered; ++i)
+            push(table[static_cast<UInt8>(pos[i])]);
+    };
+
+    /// Decodes the characters before the first one that is not in the alphabet, of the `left` at `in`, then the blocks
+    /// after it with whitespace compacted away, and lets the scalar loop continue after them.
+    auto stop_at_invalid = [&](size_t left) ALWAYS_INLINE
+    {
+        U8<N> c;
+        if constexpr (memory == Memory::Masked)
+        {
+            c = __builtin_masked_load(lowLanes64(left), reinterpret_cast<const UInt8 *>(in), U8<N>('A'));
+        }
+        else
+        {
+            load<N>(c, in);
+            if (left < N)
+            {
+                U8<N> mask;
+                lanesBelow<N>(left, mask);
+                c = (c & mask) | (U8<N>('A') & ~mask);
+            }
+        }
+        const size_t first_invalid = firstInvalidLane<N, variant>(c);
+        const size_t chars = first_invalid / 4 * 4;
+        if (chars)
+        {
+            if constexpr (memory == Memory::Masked)
+                decodeBlockMasked<N, variant>(in, chars, out);
+            else
+                decodeBlockPadded<N, variant>(in, chars, out);
+            in += chars;
+            out += chars / 4 * 3;
+        }
+        if constexpr (memory != Memory::Exact)
+            decode_compacted();
+        scalar_until = in + std::min(in_end - in, ptrdiff_t(N));
+    };
+
+    while (true)
+    {
+        if (pending == 0 && in >= scalar_until && memory != Memory::Exact)
+        {
+            constexpr bool masked = memory == Memory::Masked;
+            if constexpr (masked)
+            {
+                while (in_end - in >= ptrdiff_t(N) + full_store_slack<N> && decodeBlock<N, variant, true, true>(in, out))
+                {
+                    in += N;
+                    out += N / 4 * 3;
+                }
+            }
+            while (in_end - in >= ptrdiff_t(N) && decodeBlock<N, variant, masked, !masked>(in, out))
+            {
+                in += N;
+                out += N / 4 * 3;
+            }
+            const size_t left = size_t(in_end - in);
+            if (left >= N)
+            {
+                stop_at_invalid(left);
+            }
+            else
+            {
+                const size_t chars = left / 4 * 4;
+                bool decoded = chars != 0;
+                if constexpr (masked)
+                    decoded = decoded && decodeBlockMasked<N, variant>(in, chars, out);
+                else
+                    decoded = decoded && decodeBlockPadded<N, variant>(in, chars, out);
+                if (decoded)
+                {
+                    in += chars;
+                    out += chars / 4 * 3;
+                    scalar_until = in_end;
+                }
+                else if (chars)
+                {
+                    stop_at_invalid(left);
+                }
+                else
+                {
+                    scalar_until = in_end;
+                }
+            }
+        }
+        else if (pending == 0 && in >= scalar_until)
+        {
+            while (in_end - in >= ptrdiff_t(N) + full_store_slack<N> && decodeBlock<N, variant, false, true>(in, out))
+            {
+                in += N;
+                out += N / 4 * 3;
+            }
+            while (in_end - in >= ptrdiff_t(N) && decodeBlock<N, variant, false>(in, out))
+            {
+                in += N;
+                out += N / 4 * 3;
+            }
+            if constexpr (N > 16)
+            {
+                while (in_end - in >= 16 && decodeBlock<16, variant, false>(in, out))
+                {
+                    in += 16;
+                    out += 12;
+                }
+            }
+            scalar_until = in + std::min(in_end - in, ptrdiff_t(N));
+        }
+
+        if (in == in_end)
+            break;
+
+        const UInt8 value = table[static_cast<UInt8>(*in++)];
+        if (value < 64)
+        {
+            push(value);
+        }
+        else if (value != whitespace)
+        {
+            return std::nullopt;
+        }
+        else
+        {
+            /// So that a line break does not end the scalar loop on its second character.
+            while (in != in_end && is_whitespace(*in))
+                ++in;
+        }
+    }
+
+    if (pending == 1)
+        return std::nullopt;
+    if (padding)
+    {
+        const bool complete = pending >= 2 && pending + padding == 4;
+        /// The URL variant also accepts a final chunk of two characters with one `=`.
+        const bool underpadded = variant == Variant::URL && pending == 2 && padding == 1;
+        if (!complete && !underpadded)
+            return std::nullopt;
+    }
+    else if (variant == Variant::Normal && pending != 0)
+    {
+        return std::nullopt;
+    }
+
+    if (pending)
+    {
+        group <<= 6 * (4 - pending);
+        *out++ = static_cast<char>(group >> 16);
+        if (pending == 3)
+            *out++ = static_cast<char>(group >> 8);
+    }
+    return out - dst;
+}
+
+/// The rows of a `String` column, or of a `FixedString(n)` column if `offsets` is null.
+struct Rows
+{
+    const char * chars;
+    const UInt64 * offsets;
+    size_t n;
+
+    template <bool fixed>
+    ALWAYS_INLINE std::pair<size_t, size_t> row(size_t i) const
+    {
+        if constexpr (fixed)
+            return {i * n, n};
+        else
+        {
+            /// `offsets[-1]` is the 0 before the first row.
+            const UInt64 begin = offsets[static_cast<ptrdiff_t>(i) - 1];
+            return {begin, offsets[i] - begin};
+        }
+    }
+};
+
+template <size_t N, Variant variant, bool fixed>
+ALWAYS_INLINE void encodeRowsImpl(const Rows & rows, size_t count, char * dst, UInt64 * dst_offsets)
+{
+    UInt64 out = 0;
+    for (size_t i = 0; i < count; ++i)
+    {
+        const auto [begin, size] = rows.row<fixed>(i);
+        /// The output is often not in the cache, and its stores would fill the store buffer while they wait for it.
+        /// A few rows ahead.
+        __builtin_prefetch(dst + out + 512, 1);
+        out += encodeImpl<N, variant, Memory::Padded>(rows.chars + begin, size, dst + out);
+        dst_offsets[i] = out;
+    }
+}
+
+template <size_t N, Variant variant, bool fixed>
+ALWAYS_INLINE size_t decodeRowsImpl(const Rows & rows, size_t count, char * dst, UInt64 * dst_offsets, bool empty_on_invalid)
+{
+    UInt64 out = 0;
+    for (size_t i = 0; i < count; ++i)
+    {
+        const auto [begin, size] = rows.row<fixed>(i);
+        const auto decoded = decodeImpl<N, variant, Memory::Padded>(rows.chars + begin, size, dst + out);
+        if (decoded)
+            out += *decoded;
+        else if (!empty_on_invalid)
+            return i;
+        dst_offsets[i] = out;
+    }
+    return count;
+}
+
+template <size_t N>
+ALWAYS_INLINE void encodeRowsDispatch(const Rows & rows, size_t count, char * dst, UInt64 * dst_offsets, Variant variant)
+{
+    const bool fixed = rows.offsets == nullptr;
+    if (variant == Variant::URL)
+        fixed ? encodeRowsImpl<N, Variant::URL, true>(rows, count, dst, dst_offsets) : encodeRowsImpl<N, Variant::URL, false>(rows, count, dst, dst_offsets);
+    else
+        fixed ? encodeRowsImpl<N, Variant::Normal, true>(rows, count, dst, dst_offsets) : encodeRowsImpl<N, Variant::Normal, false>(rows, count, dst, dst_offsets);
+}
+
+template <size_t N>
+ALWAYS_INLINE size_t decodeRowsDispatch(const Rows & rows, size_t count, char * dst, UInt64 * dst_offsets, Variant variant, bool empty_on_invalid)
+{
+    const bool fixed = rows.offsets == nullptr;
+    if (variant == Variant::URL)
+        return fixed ? decodeRowsImpl<N, Variant::URL, true>(rows, count, dst, dst_offsets, empty_on_invalid)
+                     : decodeRowsImpl<N, Variant::URL, false>(rows, count, dst, dst_offsets, empty_on_invalid);
+    return fixed ? decodeRowsImpl<N, Variant::Normal, true>(rows, count, dst, dst_offsets, empty_on_invalid)
+                 : decodeRowsImpl<N, Variant::Normal, false>(rows, count, dst, dst_offsets, empty_on_invalid);
+}
+
+}
+
+}
+
+namespace DB
+{
+
+#if USE_X86_64_MULTITARGET_CODE
+/// Ice Lake rather than x86-64-v4: the code relies on VBMI (`vpermb` for 64-byte table lookups), VBMI2 (`vpcompressb`
+/// to drop whitespace) and GFNI (`vgf2p8affineqb` for byte shifts). AVX-512 CPUs without them use the AVX2 code.
+DECLARE_X86_ICELAKE_SPECIFIC_CODE(
+    inline size_t encodeNormal(const char * src, size_t size, char * dst) { return Base64::encodeImpl<64, Base64::Variant::Normal, Base64::Memory::Masked>(src, size, dst); }
+    inline size_t encodeURL(const char * src, size_t size, char * dst) { return Base64::encodeImpl<64, Base64::Variant::URL, Base64::Memory::Masked>(src, size, dst); }
+    inline std::optional<size_t> decodeNormal(const char * src, size_t size, char * dst) { return Base64::decodeImpl<64, Base64::Variant::Normal, Base64::Memory::Masked>(src, size, dst); }
+    inline std::optional<size_t> decodeURL(const char * src, size_t size, char * dst) { return Base64::decodeImpl<64, Base64::Variant::URL, Base64::Memory::Masked>(src, size, dst); }
+    inline void encodeRows(const Base64::Rows & rows, size_t count, char * dst, UInt64 * dst_offsets, Base64::Variant variant)
+    {
+        Base64::encodeRowsDispatch<64>(rows, count, dst, dst_offsets, variant);
+    }
+    inline size_t decodeRows(const Base64::Rows & rows, size_t count, char * dst, UInt64 * dst_offsets, Base64::Variant variant, bool empty_on_invalid)
+    {
+        return Base64::decodeRowsDispatch<64>(rows, count, dst, dst_offsets, variant, empty_on_invalid);
+    }
+)
+#endif
+
+DECLARE_DEFAULT_CODE(
+    inline size_t encodeNormal(const char * src, size_t size, char * dst) { return Base64::encodeImpl<32, Base64::Variant::Normal, Base64::Memory::Exact>(src, size, dst); }
+    inline size_t encodeURL(const char * src, size_t size, char * dst) { return Base64::encodeImpl<32, Base64::Variant::URL, Base64::Memory::Exact>(src, size, dst); }
+    inline std::optional<size_t> decodeNormal(const char * src, size_t size, char * dst) { return Base64::decodeImpl<32, Base64::Variant::Normal, Base64::Memory::Exact>(src, size, dst); }
+    inline std::optional<size_t> decodeURL(const char * src, size_t size, char * dst) { return Base64::decodeImpl<32, Base64::Variant::URL, Base64::Memory::Exact>(src, size, dst); }
+    inline void encodeRows(const Base64::Rows & rows, size_t count, char * dst, UInt64 * dst_offsets, Base64::Variant variant)
+    {
+        Base64::encodeRowsDispatch<32>(rows, count, dst, dst_offsets, variant);
+    }
+    inline size_t decodeRows(const Base64::Rows & rows, size_t count, char * dst, UInt64 * dst_offsets, Base64::Variant variant, bool empty_on_invalid)
+    {
+        return Base64::decodeRowsDispatch<32>(rows, count, dst, dst_offsets, variant, empty_on_invalid);
+    }
+)
+
+}
+
+namespace DB::Base64
+{
+
+size_t encode(const char * src, size_t size, char * dst, Variant variant)
+{
+    const bool url = variant == Variant::URL;
+#if USE_X86_64_MULTITARGET_CODE
+    if (isArchSupported(TargetArch::x86_64_icelake))
+        return url ? TargetSpecific::x86_64_icelake::encodeURL(src, size, dst) : TargetSpecific::x86_64_icelake::encodeNormal(src, size, dst);
+#endif
+    return url ? TargetSpecific::Default::encodeURL(src, size, dst) : TargetSpecific::Default::encodeNormal(src, size, dst);
+}
+
+std::optional<size_t> decode(const char * src, size_t size, char * dst, Variant variant)
+{
+    const bool url = variant == Variant::URL;
+#if USE_X86_64_MULTITARGET_CODE
+    if (isArchSupported(TargetArch::x86_64_icelake))
+        return url ? TargetSpecific::x86_64_icelake::decodeURL(src, size, dst) : TargetSpecific::x86_64_icelake::decodeNormal(src, size, dst);
+#endif
+    return url ? TargetSpecific::Default::decodeURL(src, size, dst) : TargetSpecific::Default::decodeNormal(src, size, dst);
+}
+
+void encodeRows(const char * chars, const UInt64 * offsets, size_t n, size_t count, char * dst, UInt64 * dst_offsets, Variant variant)
+{
+    const Rows rows{chars, offsets, n};
+#if USE_X86_64_MULTITARGET_CODE
+    if (isArchSupported(TargetArch::x86_64_icelake))
+        return TargetSpecific::x86_64_icelake::encodeRows(rows, count, dst, dst_offsets, variant);
+#endif
+    TargetSpecific::Default::encodeRows(rows, count, dst, dst_offsets, variant);
+}
+
+size_t decodeRows(const char * chars, const UInt64 * offsets, size_t n, size_t count, char * dst, UInt64 * dst_offsets, Variant variant, bool empty_on_invalid)
+{
+    const Rows rows{chars, offsets, n};
+#if USE_X86_64_MULTITARGET_CODE
+    if (isArchSupported(TargetArch::x86_64_icelake))
+        return TargetSpecific::x86_64_icelake::decodeRows(rows, count, dst, dst_offsets, variant, empty_on_invalid);
+#endif
+    return TargetSpecific::Default::decodeRows(rows, count, dst, dst_offsets, variant, empty_on_invalid);
+}
+
+}
