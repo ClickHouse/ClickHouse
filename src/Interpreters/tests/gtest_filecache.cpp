@@ -40,6 +40,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Common/Hex.h>
+#include <base/clickhouseGetEnv.h>
 #include <base/sleep.h>
 #include <Poco/DOM/DOMParser.h>
 #include <Poco/Util/XMLConfiguration.h>
@@ -432,13 +433,13 @@ public:
 
     void SetUp() override
     {
-        if(const char * test_log_level = std::getenv("TEST_LOG_LEVEL")) // NOLINT(concurrency-mt-unsafe)
+        if(const char * test_log_level = clickhouseGetEnv("TEST_LOG_LEVEL"))
             setupLogs(test_log_level);
         else
             setupLogs(TEST_LOG_LEVEL);
 
         UInt64 seed = randomSeed();
-        if (const char * random_seed = std::getenv("TEST_RANDOM_SEED")) // NOLINT(concurrency-mt-unsafe)
+        if (const char * random_seed = clickhouseGetEnv("TEST_RANDOM_SEED"))
             seed = std::stoull(random_seed);
         std::cout << "TEST_RANDOM_SEED=" << seed << std::endl;
         rng = pcg64(seed);
@@ -1038,7 +1039,7 @@ static Block generateBlock(size_t size = 0)
     Block block;
     ColumnWithTypeAndName column;
     column.name = "x";
-    column.type = std::make_shared<DataTypeUInt64>();
+    column.type = make_intrusive<DataTypeUInt64>();
 
     {
         MutableColumnPtr mut_col = column.type->createColumn();
@@ -1817,6 +1818,51 @@ TEST_F(FileCacheTest, CachedReadBufferReadDuringExceptionUnwinding)
     EXPECT_EQ(remote_read_result, data);
     EXPECT_EQ(cached_read_result, data);
     EXPECT_EQ(read_big_at_result, data);
+}
+
+/// `readBigAt` stops at the end of the file: a read running past it returns the bytes up to the end,
+/// a read starting at or after it returns nothing.
+TEST_F(FileCacheTest, CachedReadBufferReadBigAtPastEndOfFile)
+{
+    for (bool bypass : {false, true})
+    {
+        SCOPED_TRACE(fmt::format("read_if_exists_otherwise_bypass = {}", bypass));
+        TestQueryScope query_scope;
+
+        ReadSettings read_settings;
+        read_settings.enable_filesystem_cache = true;
+        read_settings.local_fs_settings.method = LocalFSReadMethod::pread;
+        read_settings.filesystem_cache_settings.read_if_exists_otherwise_bypass = bypass;
+
+        const std::string data = makeSourceData(10);
+        std::string file_path = fs::current_path() / fmt::format("test_read_big_at_past_end_of_file_{}", bypass);
+        writeSourceFile(file_path, data);
+
+        auto read_buffer_creator = [&]() -> std::unique_ptr<ReadBufferFromFileBase>
+        {
+            return std::make_unique<FakeRemoteReadBuffer>(createReadBufferFromFileBase(file_path, read_settings, std::nullopt, std::nullopt));
+        };
+
+        DB::FileCacheSettings settings;
+        setupCacheSettings(settings, /* max_file_segment_size */ 5);
+        auto cache = std::make_shared<DB::FileCache>(fmt::format("read_big_at_past_end_of_file_{}", bypass), settings);
+        cache->initialize();
+
+        auto key = DB::FileCacheKey::fromPath(file_path);
+        const auto & user = FileCache::getCommonOrigin();
+
+        auto cached_buffer = std::make_shared<CachedOnDiskReadBufferFromFile>(
+            file_path, key, cache, user, read_buffer_creator,
+            read_settings.filesystem_cache_settings, DBMS_DEFAULT_BUFFER_SIZE, DBMS_DEFAULT_BUFFER_SIZE,
+            "test", data.size(), false, false, std::nullopt, nullptr);
+
+        std::vector<char> to(20, 0);
+        ASSERT_EQ(cached_buffer->readBigAt(to.data(), to.size(), 3, {}), data.size() - 3);
+        EXPECT_EQ(std::string(to.data(), data.size() - 3), data.substr(3));
+
+        EXPECT_EQ(cached_buffer->readBigAt(to.data(), to.size(), data.size(), {}), 0);
+        EXPECT_EQ(cached_buffer->readBigAt(to.data(), to.size(), data.size() + 5, {}), 0);
+    }
 }
 
 TEST_F(FileCacheTest, TemporaryDataReadBufferSize)

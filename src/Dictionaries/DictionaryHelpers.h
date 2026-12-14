@@ -766,6 +766,46 @@ public:
         }
     }
 
+    /// Like `forEachKey`, but if `prefetch_distance` is not zero, it also calls `prefetch(key)` for every simple key,
+    /// `prefetch_distance` keys before `callback` gets it. A lookup in a hash table that does not fit in the CPU caches
+    /// is a cache miss per key, and `prefetch` starts it in advance, so that the misses of several keys are in flight
+    /// at once whatever the callback does with a key. Complex keys are serialized one at a time, so they are not prefetched.
+    template <typename Callback, typename Prefetch>
+    ALWAYS_INLINE void forEachKeyWithPrefetch(size_t prefetch_distance, Callback && callback, Prefetch && prefetch)
+    {
+        if constexpr (key_type == DictionaryKeyType::Simple)
+        {
+            const UInt64 * __restrict keys = simple_keys;
+            size_t key_index = current_key_index;
+
+            /// A single key has nothing to overlap its cache miss with: the prefetch would be followed by the lookup at once.
+            if (keys_size - key_index < 2)
+                prefetch_distance = 0;
+
+            /// The first keys have no keys before them to be prefetched along with.
+            size_t prefetched_end = prefetch_distance ? std::min(key_index + prefetch_distance, keys_size) : key_index;
+            for (size_t i = key_index; i < prefetched_end; ++i)
+                prefetch(keys[i]);
+
+            /// The keys before this one have a key `prefetch_distance` keys after them. Without the prefetch it is zero.
+            /// It is one loop with a branch, which is predicted, and not a loop with the prefetch and a loop without it:
+            /// the callback is inlined, and two loops would be two copies of it for every hash table type.
+            size_t with_prefetch_end = prefetch_distance && keys_size > prefetch_distance ? keys_size - prefetch_distance : 0;
+            for (; key_index < keys_size; ++key_index)
+            {
+                if (key_index < with_prefetch_end)
+                    prefetch(keys[key_index + prefetch_distance]);
+                callback(key_index, keys[key_index]);
+            }
+
+            current_key_index = keys_size;
+        }
+        else
+        {
+            forEachKey(callback);
+        }
+    }
+
     PaddedPODArray<KeyType> extractAllKeys()
     {
         PaddedPODArray<KeyType> result;
@@ -932,14 +972,14 @@ Block mergeBlockWithPipe(
 }
 
 /**
- * Returns ColumnVector data as PaddedPodArray.
+ * Returns ColumnVector data as a span.
 
  * If the column has to be converted to a full one, parameter backup_storage is used to store values,
  * because the converted column may not be owned by anything that outlives this call.
  */
 /// TODO: Remove
 template <typename T>
-static const PaddedPODArray<T> & getColumnVectorData(
+static PaddedSpan<const T> getColumnVectorData(
     const IDictionary * dictionary,
     const ColumnPtr column,
     PaddedPODArray<T> & backup_storage)
@@ -961,7 +1001,8 @@ static const PaddedPODArray<T> & getColumnVectorData(
     /// kept alive by `column` itself.
     if (full_column.get() != column.get())
     {
-        backup_storage.assign(vector_col->getData());
+        const auto & data = vector_col->getData();
+        backup_storage.assign(data.begin(), data.end());
         return backup_storage;
     }
 

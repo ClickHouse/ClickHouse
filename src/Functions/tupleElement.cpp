@@ -351,7 +351,7 @@ private:
     [[nodiscard]] DataTypePtr wrapInArrays(DataTypePtr nested_type, size_t count_arrays) const
     {
         for (; count_arrays; --count_arrays)
-            nested_type = std::make_shared<DataTypeArray>(nested_type);
+            nested_type = make_intrusive<DataTypeArray>(nested_type);
 
         return nested_type;
     }

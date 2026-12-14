@@ -20,6 +20,7 @@ enum class EntryType : UInt8
 #include <Interpreters/Context_fwd.h>
 #include <Common/callOnce.h>
 #include <Common/SharedMutex.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <boost/multi_index_container.hpp>
 #include <boost/multi_index/composite_key.hpp>
@@ -70,7 +71,7 @@ public:
         String handler_name;
         Instrumentation::EntryType entry_type;
         String symbol;
-        std::vector<InstrumentedArgument> arguments;
+        VectorWithMemoryTracking<InstrumentedArgument> arguments;
 
         [[nodiscard]] String toString() const;
         bool operator<(const InstrumentedPointInfo & other) const { return id < other.id; }
@@ -106,7 +107,7 @@ public:
 
     [[clang::xray_never_instrument]] void unpatchFunction(std::variant<UInt64, Instrumentation::All, String> id);
     [[clang::xray_never_instrument]] static bool shouldPatchFunction(String function_to_patch, String full_qualified_function);
-    [[clang::xray_never_instrument]] void patchFunction(ContextPtr context, const String & function_name, const String & handler_name, Instrumentation::EntryType entry_type, const std::vector<InstrumentedArgument> & arguments);
+    [[clang::xray_never_instrument]] void patchFunction(ContextPtr context, const String & function_name, const String & handler_name, Instrumentation::EntryType entry_type, const VectorWithMemoryTracking<InstrumentedArgument> & arguments);
 
     using InstrumentedPoints = std::vector<InstrumentedPointInfo>;
     InstrumentedPoints getInstrumentedPoints() const;

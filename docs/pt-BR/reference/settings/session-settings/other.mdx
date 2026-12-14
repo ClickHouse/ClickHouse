@@ -1073,7 +1073,7 @@ Quando ativada, as funções &#39;least&#39; e &#39;greatest&#39; retornam NULL 
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "Funções não determinísticas e dependentes de bloco usadas junto com a função `arrayJoin` são avaliadas como ocorre com a cláusula `ARRAY JOIN`."}]}]} />
 
-Define como funções não determinísticas e dependentes de bloco usadas junto com a função `arrayJoin` são avaliadas. Por padrão, `rand()` gera um valor diferente em cada linha de saída e `runningDifference` ou `neighbor` enxergam os blocos da expansão, como ocorre com a cláusula `ARRAY JOIN`. Habilite para obter o comportamento das versões anteriores.
+Define como funções não determinísticas e dependentes de bloco usadas junto com a função `arrayJoin` são avaliadas. Por padrão, `rand()` gera um valor diferente em cada linha de saída e `runningDifference` ou `neighbor` enxergam os blocos da expansão, como ocorre com a cláusula `ARRAY JOIN`. Habilite para obter o comportamento das versões anteriores: nesse caso, a função `arrayJoin` não é planejada como um passo `ARRAY JOIN`, como ocorre com `query_plan_lower_array_join_function = 0`.
 
 ## legacy_column_name_of_tuple_literal {#legacy_column_name_of_tuple_literal}
 
@@ -1462,6 +1462,21 @@ O tempo de espera para leitura do RabbitMQ antes de tentar novamente.
 0 - sem restrições de somente leitura. 1 - apenas requisições de leitura, bem como a alteração de configurações explicitamente permitidas. 2 - apenas requisições de leitura, bem como a alteração de configurações, exceto da configuração &#39;readonly&#39;.
 
 Não permita alterar a própria configuração `readonly` quando `readonly = 1`: uma sessão poderia desativá-la com `SET readonly = 0`, a menos que a mesma restrição também proíba `0`. Consulte [restrições nas configurações](/pt-BR/concepts/features/configuration/settings/constraints-on-settings#readonly-changeable-in-readonly).
+
+## reattach_tables_before_query_execution_probability {#reattach_tables_before_query_execution_probability}
+
+<SettingsInfoBlock type="Float" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nova configuração exclusiva para testes."}]}]} />
+
+Para fins de teste. Antes de cada consulta, executa `DETACH` e, em seguida, `ATTACH` em cada tabela do banco de dados atual com esta probabilidade, independentemente das tabelas usadas pela consulta e do tipo dela.
+
+Somente tabelas de bancos de dados `Atomic` e `Ordinary` são reanexadas, com exceção do banco de dados `system`. São ignorados: tabelas que mantêm seus dados apenas em memória (`Memory`, `Buffer`, `Set` e `Join` com `persistent = 0`), dicionários, tabelas com bloqueios de ação (por exemplo, após `SYSTEM STOP MERGES`), tabelas em uso no momento por outra consulta ou DDL e tabelas nas quais o próprio usuário não tem permissão para executar `DETACH` e `ATTACH`. As tabelas de uma visão materializada ou de um alias com bloqueios de ação também são ignoradas. Nenhuma tabela é reanexada dentro de uma transação. Apenas as consultas iniciais são afetadas; as internas e as secundárias, não.
+
+Valores possíveis:
+
+* 0 — Desabilitado.
+* Número de ponto flutuante positivo no intervalo [0..1].
 
 ## recursive_cte_max_steps_in_type_inference {#recursive_cte_max_steps_in_type_inference}
 

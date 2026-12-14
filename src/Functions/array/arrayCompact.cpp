@@ -34,7 +34,7 @@ struct ArrayCompactImpl
 
     static DataTypePtr getReturnType(const DataTypePtr & , const DataTypePtr & array_element)
     {
-        return std::make_shared<DataTypeArray>(array_element);
+        return make_intrusive<DataTypeArray>(array_element);
     }
 
     template <typename T>
@@ -48,7 +48,7 @@ struct ArrayCompactImpl
         if (!src_values_column || !check_values_column)
             return false;
 
-        const IColumn::Offsets & src_offsets = array.getOffsets();
+        IColumn::OffsetsView src_offsets = array.getOffsets();
 
         const auto & src_values = src_values_column->getData();
         const auto & check_values = check_values_column->getData();
@@ -104,7 +104,7 @@ struct ArrayCompactImpl
     {
         const auto & null_map = check_nullable_column.getNullMapData();
         const char * check_values = check_nullable_column.getNestedColumn().getRawData().data();
-        const IColumn::Offsets & src_offsets = array.getOffsets();
+        IColumn::OffsetsView src_offsets = array.getOffsets();
 
         IColumn::Filter keep(null_map.size());
 
@@ -165,7 +165,7 @@ struct ArrayCompactImpl
 
     static void executeGeneric(const ColumnPtr & mapped, const ColumnArray & array, ColumnPtr & res_ptr)
     {
-        const IColumn::Offsets & src_offsets = array.getOffsets();
+        IColumn::OffsetsView src_offsets = array.getOffsets();
 
         const auto & src_values = array.getData();
         auto res_values_column = src_values.cloneEmpty();

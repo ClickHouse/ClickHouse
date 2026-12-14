@@ -1292,7 +1292,7 @@ String addDummyColumnWithRowCount(Block & block, size_t num_rows)
 
     ColumnWithTypeAndName dummy_column;
     dummy_column.column = DataTypeUInt8().createColumnConst(num_rows, Field(1));
-    dummy_column.type = std::make_shared<DataTypeUInt8>();
+    dummy_column.type = make_intrusive<DataTypeUInt8>();
     /// Generate a random name to avoid collisions with real columns.
     dummy_column.name = "....dummy...." + toString(UUIDHelpers::generateV4());
     block.insert(dummy_column);

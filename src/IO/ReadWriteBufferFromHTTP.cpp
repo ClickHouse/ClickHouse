@@ -124,10 +124,7 @@ size_t ReadWriteBufferFromHTTP::getOffset() const
 
 void ReadWriteBufferFromHTTP::prepareRequest(Poco::Net::HTTPRequest & request, std::optional<HTTPRange> range, bool with_request_body) const
 {
-    if (current_uri.getPort())
-        request.setHost(current_uri.getHost(), current_uri.getPort());
-    else
-        request.setHost(current_uri.getHost());
+    request.setHost(current_uri);
 
     if (out_stream_callback && with_request_body)
     {
