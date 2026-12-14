@@ -22,6 +22,8 @@
 #include <atomic>
 #include <cstring>
 #include <future>
+#include <map>
+#include <random>
 #include <thread>
 
 
@@ -180,6 +182,187 @@ TEST(ChangelogValidRuns, ForwardGapAfterCompactionStartsNewRun)
     EXPECT_EQ(runs.end_index, 1601u);
     EXPECT_EQ(runs.end_position, 40u);
 }
+
+namespace
+{
+
+DB::LogLocation makeLocation(const DB::ChangelogFileDescriptionPtr & file, size_t position, size_t size_in_file)
+{
+    return DB::LogLocation{.file_description = file, .position = position, .entry_size = 0, .size_in_file = size_in_file};
+}
+
+void assertSameAsReference(const DB::LogLocationIndex & index, const std::map<uint64_t, DB::LogLocation> & reference)
+{
+    ASSERT_EQ(index.size(), reference.size());
+    ASSERT_EQ(index.empty(), reference.empty());
+    if (reference.empty())
+        return;
+    ASSERT_EQ(index.firstIndex(), reference.begin()->first);
+    ASSERT_EQ(index.lastIndex(), reference.rbegin()->first);
+    ASSERT_FALSE(index.contains(index.firstIndex() - 1));
+    ASSERT_FALSE(index.contains(index.lastIndex() + 1));
+
+    std::vector<const DB::ChangelogFileDescription *> expected_files;
+    for (const auto & [i, loc] : reference)
+    {
+        auto view = index.find(i);
+        ASSERT_TRUE(view.has_value()) << i;
+        ASSERT_EQ(view->file_description.get(), loc.file_description.get()) << i;
+        ASSERT_EQ(view->position, loc.position) << i;
+        ASSERT_EQ(view->size_in_file, loc.size_in_file) << i;
+        if (expected_files.empty() || expected_files.back() != loc.file_description.get())
+            expected_files.push_back(loc.file_description.get());
+    }
+
+    std::vector<const DB::ChangelogFileDescription *> files;
+    index.forEachFile(index.firstIndex(), [&](const DB::ChangelogFileDescriptionPtr & file) { files.push_back(file.get()); });
+    ASSERT_EQ(files, expected_files);
+
+    /// From the middle: the run of the middle entry and every later run.
+    const uint64_t middle = std::next(reference.begin(), static_cast<std::ptrdiff_t>(reference.size() / 2))->first;
+    std::vector<const DB::ChangelogFileDescription *> expected_tail;
+    for (auto it = reference.find(middle); it != reference.end(); ++it)
+        if (expected_tail.empty() || expected_tail.back() != it->second.file_description.get())
+            expected_tail.push_back(it->second.file_description.get());
+    files.clear();
+    index.forEachFile(middle, [&](const DB::ChangelogFileDescriptionPtr & file) { files.push_back(file.get()); });
+    ASSERT_EQ(files, expected_tail);
+
+    size_t visited = 0;
+    index.forEach(
+        [&](uint64_t i, const DB::LogLocationIndex::View & view)
+        {
+            ++visited;
+            const auto & loc = reference.at(i);
+            ASSERT_EQ(view.file_description.get(), loc.file_description.get()) << i;
+            ASSERT_EQ(view.position, loc.position) << i;
+        });
+    ASSERT_EQ(visited, reference.size());
+}
+
+}
+
+TEST(LogLocationIndex, AddFindAndErase)
+{
+    DB::LogLocationIndex index;
+    auto a = std::make_shared<DB::ChangelogFileDescription>();
+    auto b = std::make_shared<DB::ChangelogFileDescription>();
+    for (uint64_t i = 1; i <= 10; ++i)
+        index.add(i, makeLocation(a, i * 100, 10));
+    for (uint64_t i = 11; i <= 20; ++i)
+        index.add(i, makeLocation(b, i * 100, 10));
+
+    EXPECT_EQ(index.size(), 20u);
+    EXPECT_EQ(index.firstIndex(), 1u);
+    EXPECT_EQ(index.lastIndex(), 20u);
+    EXPECT_EQ(index.at(5).file_description, a);
+    EXPECT_EQ(index.at(11).file_description, b);
+    EXPECT_EQ(index.at(7).position, 700u);
+    EXPECT_FALSE(index.find(21).has_value());
+    EXPECT_FALSE(index.find(0).has_value());
+
+    index.eraseBefore(11);
+    EXPECT_EQ(index.firstIndex(), 11u);
+    std::vector<DB::ChangelogFileDescriptionPtr> files;
+    index.forEachFile(0, [&](const DB::ChangelogFileDescriptionPtr & f) { files.push_back(f); });
+    ASSERT_EQ(files.size(), 1u);
+    EXPECT_EQ(files[0], b);
+    /// The index keeps one reference to a file per run, so the compacted file is released.
+    EXPECT_EQ(a.use_count(), 1);
+
+    index.eraseAfter(15);
+    EXPECT_EQ(index.lastIndex(), 15u);
+    index.add(16, makeLocation(a, 0, 10)); /// a rewrite after a truncation can go to another file
+    EXPECT_EQ(index.at(15).file_description, b);
+    EXPECT_EQ(index.at(16).file_description, a);
+
+    index.eraseBefore(100);
+    EXPECT_TRUE(index.empty());
+    index.add(200, makeLocation(a, 0, 10)); /// a fresh range after the index was emptied
+    EXPECT_EQ(index.firstIndex(), 200u);
+    EXPECT_EQ(index.lastIndex(), 200u);
+}
+
+TEST(LogLocationIndex, DifferentialAgainstMap)
+{
+    for (uint64_t seed = 1; seed <= 50; ++seed)
+    {
+        std::mt19937_64 rng(seed);
+        auto uniform = [&](uint64_t lo, uint64_t hi) { return std::uniform_int_distribution<uint64_t>(lo, hi)(rng); };
+
+        DB::LogLocationIndex index;
+        std::map<uint64_t, DB::LogLocation> reference;
+        std::vector<DB::ChangelogFileDescriptionPtr> files{std::make_shared<DB::ChangelogFileDescription>()};
+        uint64_t next = uniform(1, 1000);
+        size_t position = 0;
+
+        for (size_t op = 0; op < 1000; ++op)
+        {
+            const uint64_t dice = uniform(0, 99);
+            const uint64_t lo = reference.empty() ? 0 : (reference.begin()->first > 3 ? reference.begin()->first - 3 : 0);
+            const uint64_t hi = reference.empty() ? 0 : reference.rbegin()->first + 3;
+            if (dice < 60)
+            {
+                if (uniform(0, 99) < 5)
+                {
+                    files.push_back(std::make_shared<DB::ChangelogFileDescription>());
+                    position = 0;
+                }
+                auto loc = makeLocation(files.back(), position, uniform(1, 100));
+                position += loc.size_in_file;
+                reference.emplace(next, loc);
+                index.add(next, loc);
+                ++next;
+            }
+            else if (dice < 75)
+            {
+                const uint64_t i = uniform(lo, hi);
+                index.eraseBefore(i);
+                reference.erase(reference.begin(), reference.lower_bound(i));
+            }
+            else if (dice < 90)
+            {
+                const uint64_t i = uniform(lo, hi);
+                index.eraseAfter(i);
+                reference.erase(reference.upper_bound(i), reference.end());
+                if (!reference.empty())
+                    next = reference.rbegin()->first + 1;
+            }
+            else if (dice < 95)
+            {
+                index.clear();
+                reference.clear();
+                next += uniform(0, 1000);
+            }
+            else if (!reference.empty())
+            {
+                /// A rewrite after a truncation: the next entries go to an older file again.
+                files.push_back(files[uniform(0, files.size() - 1)]);
+                position = uniform(0, 4096);
+            }
+            ASSERT_NO_FATAL_FAILURE(assertSameAsReference(index, reference)) << "seed " << seed << " op " << op;
+        }
+    }
+}
+
+/// In debug and sanitizer builds a LOGICAL_ERROR exception aborts the process, so this runs in release builds only.
+#if !defined(DEBUG_OR_SANITIZER_BUILD)
+TEST(LogLocationIndex, RejectsGapsAndRepeats)
+{
+    DB::LogLocationIndex index;
+    auto file = std::make_shared<DB::ChangelogFileDescription>();
+    for (uint64_t i = 10; i <= 20; ++i)
+        index.add(i, makeLocation(file, i * 100, 10));
+    EXPECT_THROW(index.add(22, makeLocation(file, 0, 10)), DB::Exception); /// gap
+    EXPECT_THROW(index.add(20, makeLocation(file, 0, 10)), DB::Exception); /// repeat
+    EXPECT_THROW(index.add(15, makeLocation(file, 0, 10)), DB::Exception); /// repeat
+    EXPECT_THROW(index.add(9, makeLocation(file, 0, 10)), DB::Exception);  /// below the range
+    EXPECT_THROW(index.at(21), DB::Exception);
+    EXPECT_EQ(index.firstIndex(), 10u);
+    EXPECT_EQ(index.lastIndex(), 20u);
+    EXPECT_EQ(index.at(20).position, 2000u);
+}
+#endif
 
 /// Not built under ASan, TSan or MSan: their runtimes replace `operator new`, so
 /// `Memory::trackMemory` never runs and the tracker has nothing to report.

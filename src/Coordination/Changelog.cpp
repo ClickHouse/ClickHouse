@@ -1267,6 +1267,88 @@ void validateReadAheadSettings(const ReadAheadSettings & settings)
             settings.max_peer_readers);
 }
 
+void LogLocationIndex::add(uint64_t index, const LogLocation & location)
+{
+    static_assert(std::is_trivially_destructible_v<Slot> && sizeof(Slot) == 16);
+    if (slots.empty())
+    {
+        first_index = index;
+        runs.clear();
+    }
+    else if (index != lastIndex() + 1)
+    {
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Location of log entry with index {} is not next to the located range [{}, {}]",
+            index,
+            first_index,
+            lastIndex());
+    }
+
+    if (runs.empty() || runs.back().file != location.file_description)
+        runs.push_back(FileRun{.first_index = index, .file = location.file_description});
+    slots.push_back(Slot{.position = location.position, .size_in_file = location.size_in_file});
+}
+
+size_t LogLocationIndex::runOf(uint64_t index) const
+{
+    auto it = std::upper_bound(runs.begin(), runs.end(), index, [](uint64_t i, const FileRun & run) { return i < run.first_index; });
+    chassert(it != runs.begin());
+    return static_cast<size_t>(it - runs.begin()) - 1;
+}
+
+std::optional<LogLocationIndex::View> LogLocationIndex::find(uint64_t index) const
+{
+    if (!contains(index))
+        return std::nullopt;
+    const auto & slot = slots[index - first_index];
+    return View{runs[runOf(index)].file, slot.position, slot.size_in_file};
+}
+
+LogLocationIndex::View LogLocationIndex::at(uint64_t index) const
+{
+    if (auto view = find(index))
+        return *view;
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Location of log entry with index {} is missing", index);
+}
+
+void LogLocationIndex::eraseBefore(uint64_t index)
+{
+    if (slots.empty() || index <= first_index)
+        return;
+    if (index > lastIndex())
+    {
+        clear();
+        return;
+    }
+    /// Slot is trivially destructible: erasing the head only frees whole deque blocks.
+    slots.erase(slots.begin(), slots.begin() + static_cast<std::ptrdiff_t>(index - first_index));
+    first_index = index;
+    while (runs.size() > 1 && runs[1].first_index <= index)
+        runs.pop_front();
+}
+
+void LogLocationIndex::eraseAfter(uint64_t index)
+{
+    if (slots.empty() || index >= lastIndex())
+        return;
+    if (index < first_index)
+    {
+        clear();
+        return;
+    }
+    slots.erase(slots.begin() + static_cast<std::ptrdiff_t>(index - first_index + 1), slots.end());
+    while (runs.back().first_index > index)
+        runs.pop_back();
+}
+
+void LogLocationIndex::clear()
+{
+    slots.clear();
+    runs.clear();
+    first_index = 0;
+}
+
 LogEntryStorage::LogEntryStorage(const LogFileSettings & log_settings, ReadAheadSettings readahead_settings_, KeeperContextPtr keeper_context_)
     : latest_logs_cache(log_settings.latest_logs_cache_size_threshold, log_settings.latest_logs_cache_entry_count_threshold)
     , keeper_context(std::move(keeper_context_))

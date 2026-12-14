@@ -5,6 +5,7 @@
 #include <Common/ConcurrentBoundedQueue.h>
 #include <Common/SharedMutex.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -216,6 +217,90 @@ struct LogLocation
     size_t position;
     size_t entry_size;
     size_t size_in_file;
+};
+
+/// Locations of the persisted log entries [firstIndex(), lastIndex()]. The range is dense: locations are added in
+/// index order, without gaps and without repeats (LogEntryStorage::cleanUpTo and cleanAfter treat a missing index as a
+/// logical error). One 16-byte slot per entry in a deque, plus one file reference per run of consecutive entries in
+/// the same file, instead of one hash-map node with its own shared_ptr per entry. Dropping the compacted head frees
+/// whole deque blocks, so the compaction under the global lock of NuRaft does not erase the indices one by one.
+/// Not thread-safe: every access holds the changelog_lock of KeeperLogStore, every mutation exclusively.
+class LogLocationIndex
+{
+public:
+    /// Valid until the next mutation of the index.
+    struct View
+    {
+        const ChangelogFileDescriptionPtr & file_description;
+        size_t position;
+        size_t size_in_file;
+    };
+
+    bool empty() const { return slots.empty(); }
+    size_t size() const { return slots.size(); }
+    /// Precondition: !empty().
+    uint64_t firstIndex() const { return first_index; }
+    uint64_t lastIndex() const { return first_index + slots.size() - 1; }
+
+    bool contains(uint64_t index) const { return !slots.empty() && index >= first_index && index - first_index < slots.size(); }
+
+    /// `index` must be lastIndex() + 1, or any index when the index is empty. Anything else throws LOGICAL_ERROR.
+    void add(uint64_t index, const LogLocation & location);
+
+    std::optional<View> find(uint64_t index) const;
+    /// Throws LOGICAL_ERROR if `index` is not located.
+    View at(uint64_t index) const;
+
+    /// Drops [firstIndex(), index). Everything if index > lastIndex().
+    void eraseBefore(uint64_t index);
+    /// Drops (index, lastIndex()]. Everything if index < firstIndex().
+    void eraseAfter(uint64_t index);
+    void clear();
+
+    /// Calls f(file) for every run that holds a located entry with index >= from, in index order.
+    template <typename F>
+    void forEachFile(uint64_t from, F && f) const
+    {
+        if (slots.empty() || from > lastIndex())
+            return;
+        for (size_t r = runOf(std::max(from, first_index)); r < runs.size(); ++r)
+            f(runs[r].file);
+    }
+
+    /// Calls f(index, View) for every located entry, in index order.
+    template <typename F>
+    void forEach(F && f) const
+    {
+        size_t r = 0;
+        for (size_t i = 0; i < slots.size(); ++i)
+        {
+            const uint64_t index = first_index + i;
+            while (r + 1 < runs.size() && runs[r + 1].first_index <= index)
+                ++r;
+            f(index, View{runs[r].file, slots[i].position, slots[i].size_in_file});
+        }
+    }
+
+private:
+    struct Slot
+    {
+        size_t position;
+        size_t size_in_file;
+    };
+
+    struct FileRun
+    {
+        /// Of the front run, it can be below first_index after eraseBefore.
+        uint64_t first_index;
+        ChangelogFileDescriptionPtr file;
+    };
+
+    /// Position in `runs` of the run that holds `index`. Precondition: contains(index).
+    size_t runOf(uint64_t index) const;
+
+    uint64_t first_index = 0;
+    std::deque<Slot> slots;
+    std::deque<FileRun> runs;
 };
 
 /// Read plan built under changelog_lock and executed without it.
