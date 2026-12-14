@@ -91,6 +91,14 @@
 1
 -- a subscript analysis may not evaluate declines the carrier
 1
+-- a set that can change during the query declines the carrier
+1
+1
+-- use_index_for_in_with_subqueries = 0 keeps a subquery set out of the default evaluation
+1
+1
+05186_subquery_set_0	0
+05186_subquery_set_1	1
 -- the mapValues carrier over a non-String domain, arrayElement spelling
 1
 1

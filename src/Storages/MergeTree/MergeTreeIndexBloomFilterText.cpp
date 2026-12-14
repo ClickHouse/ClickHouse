@@ -1,7 +1,6 @@
 #include <Storages/MergeTree/MergeTreeIndexBloomFilterText.h>
 
 #include <Columns/ColumnArray.h>
-#include <Columns/ColumnSet.h>
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/RegexpUtils.h>
 #include <Common/likePatternToRegexp.h>
@@ -31,6 +30,7 @@
 #include <Interpreters/misc.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/MergeTreeIndexConditionText.h>
 #include <Storages/MergeTree/MergeTreeIndexJSONSubcolumnHelper.h>
 #include <Storages/MergeTree/RPNBuilder.h>
 
@@ -607,36 +607,19 @@ bool mapElementDefaultBreaksIndex(const String & function_name, const ActionsDAG
 
     /// The evaluation below runs the predicate's own functions, so a predicate holding one that analysis
     /// may not run is declined instead; `sleep` refuses constant folding for exactly that reason.
-    /// A Set the predicate reads is built later during execution, so it must be prepared before the evaluation below.
-    /// Readiness is all the evaluation needs; the elements the build stores are for range analysis and may be dropped.
     for (const auto & node : subdag.getNodes())
     {
         /// It would turn the one default row into several, and only the first is read.
         if (node.type == ActionsDAG::ActionType::ARRAY_JOIN)
             return true;
 
-        if (node.type == ActionsDAG::ActionType::FUNCTION)
-        {
-            if (!node.function_base->isDeterministic() || !node.function_base->isSuitableForConstantFolding())
-                return true;
-            continue;
-        }
-
-        if (node.type != ActionsDAG::ActionType::COLUMN)
-            continue;
-
-        const auto * column_set = checkAndGetColumn<const ColumnSet>(&node.column->getDataColumn());
-        if (!column_set)
-            continue;
-
-        auto future_set = column_set->getData();
-        if (!future_set)
-            return true;
-
-        future_set->buildOrderedSetInplace(context);
-        if (!future_set->get())
+        if (node.type == ActionsDAG::ActionType::FUNCTION
+            && (!node.function_base->isDeterministic() || !node.function_base->isSuitableForConstantFolding()))
             return true;
     }
+
+    if (!prepareSetsForDefaultValueEvaluation(subdag, context))
+        return true;
 
     Block block{{required_column.type->createColumnConstWithDefaultValue(1), required_column.type, required_column.name}};
 

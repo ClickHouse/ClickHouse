@@ -237,7 +237,42 @@ SELECT '-- a subscript analysis may not evaluate declines the carrier';
 SELECT count() FROM tab_values WHERE m[if(sleep(0) = 0, 'abc', 'zzz')] = 'hello';
 SELECT count() FROM tab_values WHERE m[if(sleep(0) = 0, 'abc', 'zzz')] = 'hello' SETTINGS force_data_skipping_indices = 'idx'; -- { serverError INDEX_NOT_USED }
 
+DROP TABLE IF EXISTS tab_values_set;
+CREATE TABLE tab_values_set (v String) ENGINE = Set;
+INSERT INTO tab_values_set VALUES ('');
+
+SELECT '-- a set that can change during the query declines the carrier';
+SELECT count() FROM tab_values WHERE m[if(m['q'] IN tab_values_set, 'abc', 'zzz')] = 'hello';
+SELECT count() FROM tab_values WHERE m[if(m['q'] IN tab_values_set, 'abc', 'zzz')] = 'hello' SETTINGS use_skip_indexes = 0;
+SELECT count() FROM tab_values WHERE m[if(m['q'] IN tab_values_set, 'abc', 'zzz')] = 'hello' SETTINGS force_data_skipping_indices = 'idx'; -- { serverError INDEX_NOT_USED }
+
+DROP TABLE tab_values_set;
 DROP TABLE tab_values;
+
+-- Lazy FINAL analyzes a clone of the read step after PREWHERE built the subquery set, so the set is ready there.
+-- `basic` keeps `m['q']` an `arrayElement` of `m`, not a second input column that the probe declines.
+DROP TABLE IF EXISTS tab_values_final;
+CREATE TABLE tab_values_final (id UInt64, m Map(String, String), version UInt64, INDEX idx mapValues(m) TYPE ngrambf_v1(3, 512, 3, 0))
+ENGINE = ReplacingMergeTree(version) ORDER BY id
+SETTINGS index_granularity = 8, min_bytes_for_wide_part = 1, min_rows_for_wide_part = 1,
+    map_serialization_version = 'basic', map_serialization_version_for_zero_level_parts = 'basic';
+SYSTEM STOP MERGES tab_values_final;
+INSERT INTO tab_values_final SELECT number, if(number % 2 = 0, map('abc', 'val' || toString(number), 'q', 'x'), map('zzz', 'z')), 1 FROM numbers(400);
+INSERT INTO tab_values_final SELECT number, if(number % 2 = 0, map('abc', 'val' || toString(number), 'q', 'x'), map('zzz', 'z')), 2 FROM numbers(400);
+
+SELECT '-- use_index_for_in_with_subqueries = 0 keeps a subquery set out of the default evaluation';
+SELECT count() FROM tab_values_final FINAL PREWHERE m[if(m['q'] IN (SELECT 'x'), 'abc', 'zzz')] = 'val0'
+SETTINGS use_index_for_in_with_subqueries = 1, query_plan_optimize_lazy_final = 1, min_filtered_ratio_for_lazy_final = 0,
+    use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, log_comment = '05186_subquery_set_1';
+SELECT count() FROM tab_values_final FINAL PREWHERE m[if(m['q'] IN (SELECT 'x'), 'abc', 'zzz')] = 'val0'
+SETTINGS use_index_for_in_with_subqueries = 0, query_plan_optimize_lazy_final = 1, min_filtered_ratio_for_lazy_final = 0,
+    use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, log_comment = '05186_subquery_set_0';
+SYSTEM FLUSH LOGS query_log;
+SELECT log_comment, ProfileEvents['GranulesDroppedBySkipIndexes'] > 0 FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '05186_subquery_set_%'
+ORDER BY log_comment;
+
+DROP TABLE tab_values_final;
 
 DROP TABLE IF EXISTS tab_values_ip;
 CREATE TABLE tab_values_ip (m Map(String, IPv6), INDEX idx mapValues(m) TYPE ngrambf_v1(3, 512, 3, 0))
