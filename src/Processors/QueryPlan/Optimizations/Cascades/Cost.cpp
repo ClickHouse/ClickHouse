@@ -73,8 +73,6 @@ CostConfig parseCostConfig(const String & json_str)
         read("row_cost", config.row_cost);
         read("task_start_overhead", config.task_start_overhead);
         read("filter_column_read_weight", config.filter_column_read_weight);
-        read("aggregation_input_byte_cost", config.aggregation_input_byte_cost);
-        read("aggregation_output_byte_cost", config.aggregation_output_byte_cost);
     }
     catch (const Poco::Exception & e)
     {
@@ -105,8 +103,6 @@ CostConfig parseCostConfig(const String & json_str)
     require(config.row_cost, "row_cost");
     require(config.task_start_overhead, "task_start_overhead");
     require(config.filter_column_read_weight, "filter_column_read_weight");
-    require(config.aggregation_input_byte_cost, "aggregation_input_byte_cost");
-    require(config.aggregation_output_byte_cost, "aggregation_output_byte_cost");
     return config;
 }
 
@@ -126,8 +122,6 @@ String CostConfig::dump() const
     obj.set("row_cost", row_cost);
     obj.set("task_start_overhead", task_start_overhead);
     obj.set("filter_column_read_weight", filter_column_read_weight);
-    obj.set("aggregation_input_byte_cost", aggregation_input_byte_cost);
-    obj.set("aggregation_output_byte_cost", aggregation_output_byte_cost);
     std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
     obj.stringify(oss);
     return oss.str();
@@ -186,23 +180,10 @@ static Cost fullReadCost(const CostInputs & inputs)
 /// Hash table build + probe + output materialization, divided when each node handles 1/N.
 static Cost aggregationCost(const CostInputs & inputs, Float64 divide_by)
 {
-    const auto & input_stats = inputStats(inputs, 0);
-    const Float64 output_bytes = inputs.config.aggregation_output_byte_cost
-        * (inputs.output_stats.estimated_row_count * inputs.output_stats.estimated_bytes_per_row);
-
     Cost cost;
-    /// The work of an aggregation follows the bytes of its input (the keys it hashes and the values it adds)
-    /// more closely than its row counts.
-    if (inputs.config.aggregation_input_byte_cost > 0)
-    {
-        cost.work = (inputs.config.aggregation_input_byte_cost * input_stats.estimated_row_count * input_stats.estimated_bytes_per_row
-                     + output_bytes) / divide_by;
-        return cost;
-    }
-
     cost.work = (inputs.config.row_cost * inputs.output_stats.estimated_row_count
-                 + output_bytes
-                 + inputs.config.row_cost * input_stats.estimated_row_count) / divide_by;
+                 + inputs.output_stats.estimated_row_count * inputs.output_stats.estimated_bytes_per_row
+                 + inputs.config.row_cost * inputStats(inputs, 0).estimated_row_count) / divide_by;
     return cost;
 }
 

@@ -74,11 +74,6 @@ struct CostConfig
     /// The weight of the bytes of the columns that a read scans only for its filter (`PREWHERE`), relative to
     /// the bytes of its output columns. With 0, the cost of a read has only the output columns.
     Float64 filter_column_read_weight = 0.0;
-    /// The cost of an aggregation for each byte of its input rows, in the units of one scanned byte. With 0, an
-    /// aggregation is priced by rows: `row_cost` for each input row and for each group.
-    Float64 aggregation_input_byte_cost = 0.0;
-    /// The cost of each byte of the groups that an aggregation emits.
-    Float64 aggregation_output_byte_cost = 1.0;
 
     [[nodiscard]] String dump() const;
 };
