@@ -40,7 +40,9 @@ inline bool isCRAtEndOfRow(ReadBuffer & in)
   * - A loop for a type handles only the fields whose text is obviously a value: digits for an integer,
   *   text without escape sequences for a string, and so on.
   * - Every other field is read by the reader of the format itself, the same one that reads the rows one by one,
-  *   from the same place in the text. It is accepted only if that reader stops exactly where the field ends in the index.
+  *   from the same place in the text. It is accepted only if that reader stops exactly where the field ends in the index
+  *   (or one character later, if it has taken the `\r` of the `\r\n` that ends the row, as the reader of an unquoted
+  *   CSV string does).
   * - Otherwise, and also if that reader throws an exception, the batch ends before the row of that field,
   *   and the caller reads the row in the usual way. This is not a way to hide an error: the usual way then throws
   *   the exception of the row, if there is one, as if the batch had never been tried. The values are converted
