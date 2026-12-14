@@ -120,6 +120,7 @@ public:
 
     /// Whether the buffer has enough rows after its position for the batches to pay for the creation of a reader:
     /// a batch never has the last row of the buffer, so two rows in batches need three line feeds.
+    /// Reads the next data into the buffer if all its data is read.
     [[nodiscard]] static bool hasRowsForBatches(ReadBuffer & in);
 
     /** Reads up to `max_rows` rows from the buffer, starting from its position, which is at the start of a row.

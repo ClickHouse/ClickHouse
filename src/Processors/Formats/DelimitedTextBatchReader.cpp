@@ -436,6 +436,12 @@ DelimitedTextBatchReader::DelimitedTextBatchReader(
 
 bool DelimitedTextBatchReader::hasRowsForBatches(ReadBuffer & in)
 {
+    /// The next data is read if the buffer has none, as `read` does: the rows are looked for in the data they are read from.
+    /// A buffer has no data before the first read, and its position can be a null pointer then (the buffer of a file
+    /// in an object storage), which is not a range to look for a line feed in.
+    if (in.eof())
+        return false;
+
     const char * pos = in.position();
     const char * end = in.buffer().end();
     for (size_t i = 0; i < MIN_LINE_FEEDS_FOR_READER; ++i)
