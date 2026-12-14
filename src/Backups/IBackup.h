@@ -160,6 +160,10 @@ public:
     virtual std::unique_ptr<ReadBufferFromFileBase> readRemoteFile(const String & object_key) const;
 #endif
 
+    /// Whether any part of this backup is carried as its `blobs.list` rather than as the files held
+    /// inside it. A backup that cannot carry one answers `false`.
+    [[nodiscard]] virtual bool carriesBlobsListContainers() const { return false; }
+
     /// Copies a file from the backup to a specified destination disk. Returns the number of bytes written.
     /// When `sync` is true the destination file's contents are fsynced before this call returns, so a
     /// restored part can be made as durable as an inserted one (see MergeTreeData::restorePartFromBackup).
