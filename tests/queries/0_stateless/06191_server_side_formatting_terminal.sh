@@ -4,4 +4,4 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-python3 "$CUR_DIR"/06141_server_side_formatting_protocol.python
+CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT" python3 "$CUR_DIR"/06191_server_side_formatting_terminal.python
