@@ -1276,10 +1276,11 @@ void HTTPHandler::processQuery(
         auto client_connected = [&request] { return request.checkPeerConnected(); };
         context->setClientConnectedCallback(client_connected);
         /// Called for every block read: check the socket (a syscall) at most once per `interactive_delay`, like `TCPHandler`.
+        /// Read the setting at call time, so that the `SETTINGS` clause of the query (applied later in `executeQuery`) takes effect.
         auto last_peer_check = std::make_shared<AtomicStopwatch>();
-        const double peer_check_interval_seconds = static_cast<double>(settings[Setting::interactive_delay]) / 1'000'000;
-        append_callback([&context, client_connected, last_peer_check, peer_check_interval_seconds](const Progress &)
+        append_callback([&context, client_connected, last_peer_check](const Progress &)
         {
+            const double peer_check_interval_seconds = static_cast<double>(context->getSettingsRef()[Setting::interactive_delay]) / 1'000'000;
             if (!last_peer_check->compareAndRestart(peer_check_interval_seconds))
                 return;
             if (!client_connected())
