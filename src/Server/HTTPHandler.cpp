@@ -1932,8 +1932,9 @@ void HTTPHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse 
         response.setContentType("text/plain; charset=UTF-8");
         response.add(
             "Access-Control-Expose-Headers",
-            "X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,"
-            "X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag,X-ClickHouse-Exception-Format,Content-Disposition");
+            "X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Progress,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,"
+            "X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag,"
+            "X-ClickHouse-Exception-Format,Content-Disposition");
         if (used_output.structured_exception)
             response.set("X-ClickHouse-Exception-Format", "JSON");
         response.set("X-ClickHouse-Server-Display-Name", server_display_name);
