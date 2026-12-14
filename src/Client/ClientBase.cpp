@@ -8329,7 +8329,6 @@ void ClientBase::runInteractive()
         .delimiters = query_delimiters,
         .word_break_characters = word_break_characters,
         .highlighter = highlight_callback,
-        .input_stream = input_stream,
         .in_fd = stdin_fd,
         .out_fd = stdout_fd,
         .err_fd = stderr_fd,
