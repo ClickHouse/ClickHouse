@@ -123,14 +123,17 @@ PaneGrid PaneGrid::create(const WindowSettings & window, const IDataType & time_
 
 Int64 paneStart(const PaneGrid & grid, Int64 value)
 {
-    const Int64 offset_in_pane = (value % grid.pane + grid.pane) % grid.pane;
-    return addTimeUnits(value, -offset_in_pane);
+    const Int64 rounded_to_zero = value / grid.pane * grid.pane;
+    if (rounded_to_zero > value)
+        return addTimeUnits(rounded_to_zero, -grid.pane);
+    else
+        return rounded_to_zero;
 }
 
 Int64 addTimeUnits(Int64 value, Int64 delta)
 {
     Int64 sum = 0;
-    if (common::addOverflow(value, delta, sum))
+    if (unlikely(common::addOverflow(value, delta, sum)))
         throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
             "A time of a stream is out of range: {} + {} does not fit Int64",
             value,
