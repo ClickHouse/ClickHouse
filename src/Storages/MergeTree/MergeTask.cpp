@@ -3048,6 +3048,9 @@ bool MergeTask::MergeProjectionsStage::executeProjections() const
 
     /// Release the finished projection task: a compact projection writer keeps its compressors after the
     /// part is finalized, and the merge memory reservation prices only the largest single projection.
+    /// Reserve the slot first: if the allocation throws, the child task still owns the part and its `cancel`
+    /// rolls back the uploaded objects; after `takeResultPart` nothing may throw before the part is stored.
+    ctx->merged_projection_parts.reserve(ctx->merged_projection_parts.size() + 1);
     ctx->merged_projection_parts.push_back((*ctx->projections_iterator)->takeResultPart());
     ctx->projections_iterator->reset();
 
