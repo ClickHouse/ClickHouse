@@ -208,7 +208,7 @@ private:
         for (size_t member = 0; member != group.size(); ++member)
         {
             const Range & range = group[member];
-            views.emplace_back(*range.source);
+            views.push_back(makeTimeSeriesHistogramPayloadColumnsViewFromStoredTuple(*range.source));
             const auto & timestamps = getTimestamps(*range.source);
             for (size_t row = range.offset; row != range.offset + range.size; ++row)
                 samples.push_back(Sample{timestamps[row], member, row});

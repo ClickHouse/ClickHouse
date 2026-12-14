@@ -259,9 +259,10 @@ public:
     /// The other functions reach the base constructor via `using Base::Base` above,
     /// it takes the same arguments except predict_offset_.
     explicit AggregateFunctionTimeseriesLinearRegression(const DataTypes & argument_types_, const Array & parameters_,
+        const DataTypePtr & result_type_, const ResolvedTimeseriesArguments & arguments_,
         GridScaleTimestampType grid_start_, GridScaleTimestampType grid_end_, GridScaleIntervalType grid_step_, GridScaleIntervalType window_, UInt32 grid_scale_,
         UInt32 column_timestamp_scale_, Float64 predict_offset_)
-        : Base(argument_types_, parameters_, grid_start_, grid_end_, grid_step_, window_, grid_scale_, column_timestamp_scale_)
+        : Base(argument_types_, parameters_, result_type_, arguments_, grid_start_, grid_end_, grid_step_, window_, grid_scale_, column_timestamp_scale_)
         , predict_offset(predict_offset_)
     {
     }

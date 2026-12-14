@@ -224,7 +224,7 @@ const DataTypePtr & getPayloadTupleType()
 
 const DataTypePtr & getHistogramGridType()
 {
-    static const DataTypePtr type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeNullable>(getPayloadTupleType()));
+    static const DataTypePtr type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeNullable>(getPayloadTupleType()));
     return type;
 }
 

@@ -50,14 +50,14 @@ timeSeriesQuantileToGrid(start_timestamp, end_timestamp, grid_step, staleness)(s
             /// The quantile level `phi` is one more argument after the samples, kept in the state.
             constexpr size_t num_extra_arguments = 1;
 
-            auto make_function = [&]<typename TimestampType, typename ValueType>(DateTime64 start, DateTime64 end, Decimal64 step, Decimal64 window, UInt32 grid_scale, UInt32 column_timestamp_scale) -> AggregateFunctionPtr
+            auto make_function = [&]<typename TimestampType, typename ValueType>(const ResolvedTimeseriesArguments & resolved_arguments, DateTime64 start, DateTime64 end, Decimal64 step, Decimal64 window, UInt32 grid_scale, UInt32 column_timestamp_scale) -> AggregateFunctionPtr
             {
                 /// The quantile level follows the samples: a number for the whole grid, or an array with a number for each grid point.
                 using Function = AggregateFunctionTimeseriesQuantileToGrid<TimestampType, ValueType>;
                 AggregateFunctionTimeseriesConstantArgument::checkType(Function::phi_name, argument_types.back());
 
                 return std::make_shared<Function>(argument_types, parameters, Function::ResultWriter::createResultType(),
-                    num_extra_arguments, start, end, step, window, grid_scale, column_timestamp_scale);
+                    resolved_arguments, start, end, step, window, grid_scale, column_timestamp_scale);
             };
             return createAggregateFunctionTimeseries(name, argument_types, parameters, settings, make_function, num_extra_arguments);
         },

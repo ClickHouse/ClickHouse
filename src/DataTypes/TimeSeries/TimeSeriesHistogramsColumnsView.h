@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Columns/ColumnArray.h>
-#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
@@ -51,9 +50,6 @@ public:
     using Columns = std::array<MutableColumnPtr, NUM_PAYLOAD_COLUMNS>;
 
     static Columns createPayloadColumns() requires (!is_const);
-
-    /// Over a tuple of the stored shape (see `TimeSeriesHistogramsColumns::getTuplePosition`), e.g. the data of a `histograms` column.
-    explicit TimeSeriesHistogramPayloadColumnsViewImpl(Ref<ColumnTuple> tuple);
 
     /// Over the payload columns being built, all of them non-null.
     explicit TimeSeriesHistogramPayloadColumnsViewImpl(const Columns & payload) requires (!is_const);
@@ -124,6 +120,12 @@ protected:
     /// `Source` gives the columns: `element(TimeSeriesHistogramsColumn)`.
     template <typename Source>
     TimeSeriesHistogramPayloadColumnsViewImpl(FromSource, const Source & source);
+
+    /// The views over a tuple are made by functions: both shapes of the tuple have the same type, so a constructor can't tell them apart.
+    friend TimeSeriesHistogramPayloadColumnsViewImpl<true> makeTimeSeriesHistogramPayloadColumnsViewFromStoredTuple(
+        const ColumnTuple & tuple);
+    friend TimeSeriesHistogramPayloadColumnsViewImpl<false> makeTimeSeriesHistogramPayloadColumnsViewFromPayloadTuple(
+        ColumnTuple & tuple);
 };
 
 
@@ -169,32 +171,18 @@ private:
 };
 
 
-/// The payload view of the elements of a histogram grid (see `TimeSeriesHistogramsColumns::getHistogramGridType`), one row per grid
-/// point: over `Nullable(Tuple(<payload>))`, NULL where no histogram is at the point. A grid element has no timestamp: its grid point
-/// implies it. The constructor throws ILLEGAL_COLUMN unless the nested column is a tuple of the payload elements.
-template <bool is_const>
-class TimeSeriesHistogramGridColumnsViewImpl : public TimeSeriesHistogramPayloadColumnsViewImpl<is_const>
-{
-public:
-    using Base = TimeSeriesHistogramPayloadColumnsViewImpl<is_const>;
-
-    template <typename T>
-    using Ref = typename Base::template Ref<T>;
-
-    explicit TimeSeriesHistogramGridColumnsViewImpl(Ref<ColumnNullable> elements);
-
-    /// 1 where the grid point has no histogram; the payload of such a row is a default one.
-    Ref<ColumnUInt8> null_map;
-
-    [[nodiscard]] bool isNullAt(size_t row) const { return null_map.getData()[row] != 0; }
-};
-
-
 using TimeSeriesHistogramPayloadColumnsView = TimeSeriesHistogramPayloadColumnsViewImpl<true>;
 using TimeSeriesHistogramPayloadColumnsMutableView = TimeSeriesHistogramPayloadColumnsViewImpl<false>;
 using TimeSeriesHistogramsColumnsView = TimeSeriesHistogramsColumnsViewImpl<true>;
 using TimeSeriesHistogramsColumnsMutableView = TimeSeriesHistogramsColumnsViewImpl<false>;
-using TimeSeriesHistogramGridColumnsView = TimeSeriesHistogramGridColumnsViewImpl<true>;
-using TimeSeriesHistogramGridColumnsMutableView = TimeSeriesHistogramGridColumnsViewImpl<false>;
+
+
+/// The payload view over a tuple of the stored shape (see `TimeSeriesHistogramsColumns::getTuplePosition`), e.g. the data of
+/// a `histograms` column. Throws ILLEGAL_COLUMN on a tuple of another type.
+TimeSeriesHistogramPayloadColumnsView makeTimeSeriesHistogramPayloadColumnsViewFromStoredTuple(const ColumnTuple & tuple);
+
+/// The payload view over a tuple of the payload elements only (see `TimeSeriesHistogramsColumns::getPayloadTupleType`), e.g. the nested
+/// column of the elements of a histogram grid. Throws ILLEGAL_COLUMN on a tuple of another type.
+TimeSeriesHistogramPayloadColumnsMutableView makeTimeSeriesHistogramPayloadColumnsViewFromPayloadTuple(ColumnTuple & tuple);
 
 }

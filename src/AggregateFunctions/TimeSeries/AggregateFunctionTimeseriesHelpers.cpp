@@ -197,7 +197,7 @@ ResolvedTimeseriesArguments resolveTimeseriesArguments(const std::string & name,
     if (!with_histograms)
     {
         const auto [timestamp_type, value_type] = getTimeseriesTimestampAndValueTypes(name, argument_types, /* num_extra_arguments = */ 0);
-        return {timestamp_type, value_type, false};
+        return {.timestamp_type = timestamp_type, .value_type = value_type, .num_extra_arguments = 0, .with_histograms = false};
     }
 
     /// The samples are the single array of tuples; the histograms are the one extra argument after them.
@@ -213,7 +213,11 @@ ResolvedTimeseriesArguments resolveTimeseriesArguments(const std::string & name,
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Aggregate function {} expected histograms with timestamp type {}, got {}",
             name, timestamp_type->getName(), histograms_timestamp_type->getName());
 
-    return {timestamp_type, value_type, true};
+    return {
+        .timestamp_type = timestamp_type,
+        .value_type = value_type,
+        .num_extra_arguments = ResolvedTimeseriesArguments::NUM_HISTOGRAMS_ARGUMENTS,
+        .with_histograms = true};
 }
 
 }

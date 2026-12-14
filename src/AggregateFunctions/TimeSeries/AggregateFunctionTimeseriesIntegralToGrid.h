@@ -256,6 +256,8 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
 
     using Bucket = Samples;
 
+    using GridBucketHistograms = void;
+
     static constexpr UInt16 FORMAT_VERSION = 1;
 
     /// When the window is kept in a two-stacks queue instead of being added up again at every grid point.
@@ -281,8 +283,6 @@ public:
     using Base = AggregateFunctionTimeseriesBase<AggregateFunctionTimeseriesIntegralToGrid, Traits>;
     using Base::Base;
 
-    /// The strategy is one more argument after the samples, kept in the state.
-    static constexpr size_t num_extra_arguments = 1;
     struct State : Base::State
     {
         /// The strategy of each grid point, as the query gives it: any number.

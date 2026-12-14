@@ -90,18 +90,6 @@ namespace
     template <typename Tuple>
     PayloadTupleSource(Tuple &) -> PayloadTupleSource<Tuple>;
 
-    /// The nested tuple of the elements of a histogram grid; `Nullable` is `const ColumnNullable` or `ColumnNullable`.
-    template <typename Nullable>
-    auto & getGridTuple(Nullable & elements)
-    {
-        using Tuple = std::conditional_t<std::is_const_v<Nullable>, const ColumnTuple, ColumnTuple>;
-        auto * tuple = typeid_cast<Tuple *>(&elements.getNestedColumn());
-        if (!tuple)
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "The elements of a histogram grid must have type Nullable(Tuple(...)), got {}",
-                elements.getName());
-        return *tuple;
-    }
-
     /// The tuples of an array of tuples of the stored shape.
     struct ArraySource
     {
@@ -181,12 +169,6 @@ TimeSeriesHistogramPayloadColumnsViewImpl<is_const>::TimeSeriesHistogramPayloadC
     , positive_float(checkedElement<Ref<ColumnArray>>(source, Element::PositiveFloat))
     , negative_float(checkedElement<Ref<ColumnArray>>(source, Element::NegativeFloat))
     , custom_values(checkedElement<Ref<ColumnArray>>(source, Element::CustomValues))
-{
-}
-
-template <bool is_const>
-TimeSeriesHistogramPayloadColumnsViewImpl<is_const>::TimeSeriesHistogramPayloadColumnsViewImpl(Ref<ColumnTuple> tuple)
-    : TimeSeriesHistogramPayloadColumnsViewImpl(FromSource{}, TupleSource{tuple})
 {
 }
 
@@ -323,19 +305,21 @@ TimeSeriesHistogramsColumnsViewImpl<is_const>::getColumnsInStoredOrder() const
 }
 
 
-template <bool is_const>
-TimeSeriesHistogramGridColumnsViewImpl<is_const>::TimeSeriesHistogramGridColumnsViewImpl(Ref<ColumnNullable> elements)
-    : Base(typename Base::FromSource{}, PayloadTupleSource{getGridTuple(elements)})
-    , null_map(elements.getNullMapColumn())
-{
-}
-
-
 template class TimeSeriesHistogramPayloadColumnsViewImpl<true>;
 template class TimeSeriesHistogramPayloadColumnsViewImpl<false>;
 template class TimeSeriesHistogramsColumnsViewImpl<true>;
 template class TimeSeriesHistogramsColumnsViewImpl<false>;
-template class TimeSeriesHistogramGridColumnsViewImpl<true>;
-template class TimeSeriesHistogramGridColumnsViewImpl<false>;
+
+
+TimeSeriesHistogramPayloadColumnsView makeTimeSeriesHistogramPayloadColumnsViewFromStoredTuple(const ColumnTuple & tuple)
+{
+    return TimeSeriesHistogramPayloadColumnsView{TimeSeriesHistogramPayloadColumnsView::FromSource{}, TupleSource{tuple}};
+}
+
+TimeSeriesHistogramPayloadColumnsMutableView makeTimeSeriesHistogramPayloadColumnsViewFromPayloadTuple(ColumnTuple & tuple)
+{
+    return TimeSeriesHistogramPayloadColumnsMutableView{
+        TimeSeriesHistogramPayloadColumnsMutableView::FromSource{}, PayloadTupleSource{tuple}};
+}
 
 }

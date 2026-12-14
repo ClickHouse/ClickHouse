@@ -163,44 +163,23 @@ public:
         return Traits::getName();
     }
 
-    /// A function with a result of `ResultType` per grid point (see `ResultWriter`) and no arguments after the samples.
-    explicit AggregateFunctionTimeseriesBase(const DataTypes & argument_types_, const Array & parameters_,
-        GridScaleTimestampType grid_start_, GridScaleTimestampType grid_end_, GridScaleIntervalType grid_step_, GridScaleIntervalType window_, UInt32 grid_scale_,
-        UInt32 column_timestamp_scale_)
-        : AggregateFunctionTimeseriesBase(argument_types_, parameters_, ResultWriter::createResultType(), /* num_extra_arguments_ = */ 0,
-            grid_start_, grid_end_, grid_step_, window_, grid_scale_, column_timestamp_scale_)
+    /// The type of the result column of a function taking histograms, by the form of its arguments.
+    static DataTypePtr createResultType(bool with_histograms_argument)
     {
+        if constexpr (returns_histograms)
+            return with_histograms_argument ? ResultWriter::createResultType() : ResultWriter::FloatFormWriter::createResultType();
+        else
+            return ResultWriter::createResultType();
     }
 
-    /// `result_type_` is the type of the column `ResultWriter` writes, `num_extra_arguments_` the number of arguments
-    /// after the samples (e.g. the quantile level of `timeSeriesQuantileToGrid`), whose columns go to `addExtraArguments`.
+    /// `result_type_` is the type of the column `ResultWriter` writes. `arguments_` is the form of `argument_types_` as it was validated
+    /// (see `ResolvedTimeseriesArguments`): the columns of the arguments after the samples go to `addExtraArguments`, except
+    /// `histograms`, which goes to the histogram grid buckets.
     explicit AggregateFunctionTimeseriesBase(const DataTypes & argument_types_, const Array & parameters_, const DataTypePtr & result_type_,
-        size_t num_extra_arguments_, GridScaleTimestampType grid_start_, GridScaleTimestampType grid_end_, GridScaleIntervalType grid_step_,
-        GridScaleIntervalType window_, UInt32 grid_scale_, UInt32 column_timestamp_scale_)
-        : AggregateFunctionTimeseriesBase(argument_types_, parameters_, result_type_, num_extra_arguments_,
-            /* with_histograms_argument_ = */ false, grid_start_, grid_end_, grid_step_, window_, grid_scale_, column_timestamp_scale_)
-    {
-    }
-
-    /// A function taking histograms: `resolved_arguments_` is the form of `argument_types_` (see `resolveTimeseriesArguments`), either
-    /// a float form or `(samples, histograms)`, whose `histograms` argument goes to the histogram grid buckets.
-    explicit AggregateFunctionTimeseriesBase(const DataTypes & argument_types_, const Array & parameters_,
-        const ResolvedTimeseriesArguments & resolved_arguments_, GridScaleTimestampType grid_start_, GridScaleTimestampType grid_end_,
-        GridScaleIntervalType grid_step_, GridScaleIntervalType window_, UInt32 grid_scale_, UInt32 column_timestamp_scale_)
-        : AggregateFunctionTimeseriesBase(argument_types_, parameters_, createResultType(resolved_arguments_.with_histograms),
-            resolved_arguments_.with_histograms ? ResolvedTimeseriesArguments::NUM_HISTOGRAMS_ARGUMENTS : 0,
-            resolved_arguments_.with_histograms, grid_start_, grid_end_, grid_step_, window_, grid_scale_, column_timestamp_scale_)
-    {
-        static_assert(takes_histograms, "Only a function declaring `Traits::GridBucketHistograms` takes the form `(samples, histograms)`");
-    }
-
-private:
-    /// `with_histograms_argument_`: the first of the `num_extra_arguments_` arguments after the samples is `histograms`.
-    AggregateFunctionTimeseriesBase(const DataTypes & argument_types_, const Array & parameters_, const DataTypePtr & result_type_,
-        size_t num_extra_arguments_, bool with_histograms_argument_, GridScaleTimestampType grid_start_, GridScaleTimestampType grid_end_,
+        const ResolvedTimeseriesArguments & arguments_, GridScaleTimestampType grid_start_, GridScaleTimestampType grid_end_,
         GridScaleIntervalType grid_step_, GridScaleIntervalType window_, UInt32 grid_scale_, UInt32 column_timestamp_scale_)
         : Base(argument_types_, parameters_, result_type_)
-        , array_of_pairs_argument(argument_types_.size() == 1 + num_extra_arguments_)
+        , array_of_pairs_argument(argument_types_.size() == 1 + arguments_.num_extra_arguments)
         , array_arguments(!array_of_pairs_argument && (argument_types_[1]->getTypeId() == TypeIndex::Array))
         , grid_step(checkStep(grid_start_, grid_end_, grid_step_))
         , window(checkWindow(window_))
@@ -224,11 +203,12 @@ private:
         , all_buckets_time_range(allBucketsTimeRange(window, first_bucket_end, first_bucket_width, grid_end, column_to_grid_multiplier))
         , bucket_count(bucketCount(grid_size, buckets_per_first_window, buckets_per_step, all_buckets_time_range))
         , grid_step_divider(grid_step > 0 ? static_cast<UInt64>(grid_step) : 1)
-        , has_histograms_argument(with_histograms_argument_)
+        , has_histograms_argument(arguments_.with_histograms)
     {
+        /// Only a function declaring `Traits::GridBucketHistograms` has histogram grid buckets to put the `histograms` argument into.
+        chassert(takes_histograms || !arguments_.with_histograms);
     }
 
-public:
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     /// The state is `FunctionImpl::State`: this `State` or a derived class's extension of it.
@@ -810,15 +790,6 @@ protected:
         const UInt64 result_bits = start_bits + static_cast<UInt64>(grid_index) * step_bits;
         const GridScaleTimestampType grid_point = static_cast<GridScaleTimestampType>(static_cast<Int64>(result_bits));
         return grid_point;
-    }
-
-    /// The type of the result column of a function taking histograms.
-    static DataTypePtr createResultType(bool with_histograms_argument)
-    {
-        if constexpr (returns_histograms)
-            return with_histograms_argument ? ResultWriter::createResultType() : ResultWriter::FloatFormWriter::createResultType();
-        else
-            return ResultWriter::createResultType();
     }
 
     /// The result of the sliding `aggregator` at grid point `grid_index`; a derived class passes its extra state to the aggregator here.
@@ -1452,7 +1423,7 @@ private:
                 if (sample_class.bucket_index != NO_BUCKET)
                 {
                     if (!payloads)
-                        payloads.emplace(tuple);
+                        payloads.emplace(makeTimeSeriesHistogramPayloadColumnsViewFromStoredTuple(tuple));
                     const HistogramsSource source{.payloads = *payloads, .timestamps = timestamps};
                     getOrCreateHistograms(state)[sample_class.bucket_index].addMany(source, pos, count);
                 }

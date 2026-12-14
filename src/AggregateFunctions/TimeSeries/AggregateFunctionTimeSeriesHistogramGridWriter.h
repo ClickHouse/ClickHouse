@@ -54,7 +54,8 @@ public:
     explicit AggregateFunctionTimeSeriesHistogramGridWriter(IColumn & column)
         : array(typeid_cast<ColumnArray &>(column))
         , elements(typeid_cast<ColumnNullable &>(array.getData()))
-        , payloads(elements)
+        , null_map(elements.getNullMapColumn())
+        , payloads(makeTimeSeriesHistogramPayloadColumnsViewFromPayloadTuple(typeid_cast<ColumnTuple &>(elements.getNestedColumn())))
     {
     }
 
@@ -64,7 +65,7 @@ public:
         array.getOffsets().reserve(array.getOffsets().size() + rows_count);
 
         const size_t size = elements.size() + elements_count;
-        payloads.null_map.getData().reserve_exact(size);
+        null_map.getData().reserve_exact(size);
         for (IColumn * const column : payloads.getPayloadColumnsInStoredOrder())
         {
             /// Only the offsets of the buckets and of the custom values: how many of them the histograms have is not known
@@ -94,7 +95,7 @@ public:
 
         if (!row_opened)
             openRow(grid_index);
-        payloads.null_map.insertValue(0);
+        null_map.insertValue(0);
         histogram->insertInto(payloads);
     }
 
@@ -121,7 +122,8 @@ private:
 
     ColumnArray & array;
     ColumnNullable & elements;
-    const TimeSeriesHistogramGridColumnsMutableView payloads;    /// Over `elements`.
+    ColumnUInt8 & null_map;                                         /// Of `elements`.
+    const TimeSeriesHistogramPayloadColumnsMutableView payloads;    /// Over the nested tuple of `elements`.
     bool row_opened = false;
 };
 
@@ -175,7 +177,7 @@ public:
     {
         DataTypes element_types{FloatFormWriter::createResultType(), HistogramsWriter::createResultType()};
         Strings element_names{"values", "histograms"};
-        return std::make_shared<DataTypeTuple>(std::move(element_types), std::move(element_names));
+        return make_intrusive<DataTypeTuple>(std::move(element_types), std::move(element_names));
     }
 
     AggregateFunctionTimeSeriesResultWriter(IColumn & column, size_t grid_size_)
