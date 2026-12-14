@@ -5140,13 +5140,13 @@ Used in workload scheduling. The minimum amount of RAM reserved to be used for r
 If not enough memory is available to the workload, a query is prevented from starting and waits in pending state until the reservation can be fulfilled.
 A value of `0` means no reservation.
 This setting takes effect only if MEMORY RESERVATION resource is created.
-)", EXPERIMENTAL, \
+)", BETA, \
         {"26.7", 0, 0, "New setting to reserve memory for specific workload before starting a query."}) \
     DECLARE(UInt64, min_bytes_to_spill, 64_MiB, R"(
 Used in workload scheduling.
 The minimum amount of bytes to spill.
 This setting takes effect only if MEMORY RESERVATION resource is created.
-)", EXPERIMENTAL, \
+)", BETA, \
         {"26.10", 0, 64_MiB, "New setting for dynamic spilling via workloads."}) \
     DECLARE(UInt64, max_network_bandwidth, 0, R"(
 Limits the speed of the data exchange over the network in bytes per second. This setting applies to every query.
@@ -11984,6 +11984,16 @@ On server startup, prevent scheduling of refreshable materialized views, as if w
 Allow to create databases with `Engine = MaterializedPostgreSQL(...)`.
 )", EXPERIMENTAL | FEATURE_GATE, allow_experimental_database_materialized_postgresql, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_database_materialized_postgresql`."}) \
+    \
+    DECLARE(Bool, enable_database_overlay, false, R"(
+Allow to create databases with `Engine = Overlay(...)`.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting. The `Overlay` database engine was available without a setting in 26.10 and 26.11, and it is experimental now."}) \
+    \
+    DECLARE(Bool, enable_database_cluster, false, R"(
+Allow to create databases with `Engine = Cluster(...)`.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting. The `Cluster` database engine was available without a setting in 26.10 and 26.11, and it is experimental now."}) \
     \
     DECLARE(Bool, allow_nullable_tuple_in_extracted_subcolumns, true, R"(
 Controls whether extracted subcolumns of type `Tuple(...)` can be typed as `Nullable(Tuple(...))`.
