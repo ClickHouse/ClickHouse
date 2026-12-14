@@ -57,7 +57,7 @@ public:
         for (const auto & info : infos)
         {
             const DataTypePtr type = as_strings
-                ? makeNullable(std::make_shared<DataTypeString>())
+                ? makeNullable(make_intrusive<DataTypeString>())
                 : Oracle::getDefaultDataType(info, /* use_nulls= */ true);
             nullable.push_back(type->isNullable());
             readers.push_back(Oracle::createValueReader(info, removeNullable(type), national_charset));
