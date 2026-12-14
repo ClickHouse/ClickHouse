@@ -1,0 +1,13 @@
+0
+query: SELECT "c_smalldatetime" FROM "types" WHERE "c_smalldatetime" = '2078-12-31T23:59:00'
+0
+query: SELECT "c_smalldatetime" FROM "types" WHERE "c_smalldatetime" = '2079-01-01T00:00:00'
+0
+query: SELECT "c_smalldatetime" FROM "types" WHERE "c_smalldatetime" = '2079-06-06T23:59:00'
+0
+query: SELECT "c_smalldatetime" FROM "types"
+0
+query: SELECT "c_smalldatetime" FROM "types"
+--- With external_table_strict_query, a constant out of the range is an error
+0
+INCORRECT_QUERY

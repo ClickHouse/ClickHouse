@@ -33,6 +33,8 @@ const DB::Strings codecs
        "ZSTD",
        "ZXC",
        "GDeflate",
+       "MinLZ",
+       "MISA77",
        "Delta",
        "DoubleDelta",
        "Gorilla",

@@ -76,7 +76,10 @@ void ExternalQueryBuilder::writeQuoted(const std::string & s, WriteBuffer & out)
             writeDoubleQuotedStringPostgreSQL(s, out);
             break;
 
-        case IdentifierQuotingStyle::BackticksSQLite: writeBackQuotedStringSQLite(s, out); break;
+        case IdentifierQuotingStyle::BackticksSQLite:
+        case IdentifierQuotingStyle::BackticksMySQLRemote:
+            writeBackQuotedStringSQLite(s, out);
+            break;
     }
 }
 

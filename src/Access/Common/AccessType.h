@@ -41,11 +41,14 @@ enum class Source : uint8_t
     M(KAFKA, "Kafka") \
     M(NATS, "") \
     M(RABBITMQ, "RabbitMQ") \
+    M(PULSAR, "Pulsar") \
     M(YTSAURUS, "YTsaurus") \
     M(ARROW_FLIGHT, "ArrowFlight") \
     M(BIGQUERY, "BigQuery") \
     M(ELASTICSEARCH, "Elasticsearch") \
     M(DISK, "Disk") \
+    M(MSSQL, "") \
+    M(ORACLE, "Oracle") \
 
 #define DECLARE_ACCESS_TYPE_OBJECTS_ENUM_CONST(name, aliases) name,
 
@@ -348,6 +351,7 @@ enum class AccessType : uint16_t
     M(SYSTEM_DROP_TEXT_INDEX_CACHES, "SYSTEM CLEAR TEXT INDEX CACHES, SYSTEM DROP TEXT INDEX CACHES, DROP TEXT INDEX CACHES", GLOBAL, SYSTEM_DROP_CACHE) \
     M(SYSTEM_DROP_MMAP_CACHE, "SYSTEM CLEAR MMAP CACHE, SYSTEM DROP MMAP, DROP MMAP CACHE, DROP MMAP", GLOBAL, SYSTEM_DROP_CACHE) \
     M(SYSTEM_DROP_QUERY_CONDITION_CACHE, "SYSTEM CLEAR QUERY CONDITION CACHE, SYSTEM DROP QUERY CONDITION, DROP QUERY CONDITION CACHE, DROP QUERY CONDITION", GLOBAL, SYSTEM_DROP_CACHE) \
+    M(SYSTEM_DROP_AI_CALL_RESULT_CACHE, "SYSTEM CLEAR AI CALL RESULT CACHE, SYSTEM DROP AI CALL RESULT, DROP AI CALL RESULT CACHE, DROP AI CALL RESULT", GLOBAL, SYSTEM_DROP_CACHE) \
     M(SYSTEM_DROP_ENCRYPTION_HEADERS_CACHE, "SYSTEM CLEAR ENCRYPTION HEADERS CACHE, SYSTEM DROP ENCRYPTION HEADERS, DROP ENCRYPTION HEADERS CACHE, DROP ENCRYPTION HEADERS", GLOBAL, SYSTEM_DROP_CACHE) \
     M(SYSTEM_DROP_QUERY_CACHE, "SYSTEM CLEAR QUERY CACHE, SYSTEM DROP QUERY, DROP QUERY CACHE, DROP QUERY", GLOBAL, SYSTEM_DROP_CACHE) \
     M(SYSTEM_DROP_COMPILED_EXPRESSION_CACHE, "SYSTEM CLEAR COMPILED EXPRESSION CACHE, SYSTEM DROP COMPILED EXPRESSION, DROP COMPILED EXPRESSION CACHE, DROP COMPILED EXPRESSIONS", GLOBAL, SYSTEM_DROP_CACHE) \
@@ -424,6 +428,7 @@ enum class AccessType : uint16_t
     \
     M(dictGet, "dictHas, dictGetHierarchy, dictGetRoot, dictGetChildren, dictGetDescendants, dictIsIn", DICTIONARY, ALL) /* allows to execute functions dictGet(), dictHas(), dictGetHierarchy(), dictGetRoot(), dictGetChildren(), dictGetDescendants(), dictIsIn() */\
     M(displaySecretsInShowAndSelect, "", GLOBAL, ALL) /* allows to show plaintext secrets in SELECT and SHOW queries. display_secrets_in_show_and_select format and server settings must be turned on */\
+    M(INHERIT_TABLE_SECRETS, "", TABLE, ALL) /* allows to execute CREATE TABLE ... AS a table which has secrets in its definition; the new table uses the secrets, though SHOW CREATE TABLE does not show them. It is checked if access_control_improvements.inherit_table_secrets_requires_grant is turned on */\
     \
     M(addressToLine, "", GLOBAL, INTROSPECTION) /* allows to execute function addressToLine() */\
     M(addressToLineWithInlines, "", GLOBAL, INTROSPECTION) /* allows to execute function addressToLineWithInlines() */\
@@ -454,11 +459,14 @@ enum class AccessType : uint16_t
     M(KAFKA, "", GLOBAL, ALL) \
     M(NATS, "", GLOBAL, ALL) \
     M(RABBITMQ, "", GLOBAL, ALL) \
+    M(PULSAR, "", GLOBAL, ALL) \
     M(YTSAURUS, "", GLOBAL, ALL) \
     M(ARROW_FLIGHT, "", GLOBAL, ALL) \
     M(BIGQUERY, "", GLOBAL, ALL) \
     M(ELASTICSEARCH, "", GLOBAL, ALL) \
     M(DISK, "", GLOBAL, ALL) \
+    M(MSSQL, "", GLOBAL, ALL) \
+    M(ORACLE, "", GLOBAL, ALL) \
     M(SOURCES, "", GLOBAL, ALL) \
     \
     /* AI functions */ \

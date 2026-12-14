@@ -15,7 +15,6 @@
 
 #include <array>
 #include <condition_variable>
-#include <Common/DequeWithMemoryTracking.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -28,7 +27,8 @@ struct FFI_VortexReader;
 struct FFI_VortexScan;
 enum class FFI_VortexTaskQueue : int32_t;
 
-struct ArrowArray;
+struct FFI_VortexSplit;
+struct FFI_VortexColumnView;
 
 namespace DB::Vortex
 {
@@ -46,14 +46,38 @@ namespace DB
 
 class ShutdownHelper;
 
+/// Buckets of a Vortex file: bucket `i` has the rows `[i * rows_per_bucket, (i + 1) * rows_per_bucket)`,
+/// the last one can be shorter. The number of buckets depends only on the number of rows of the file,
+/// so the query condition cache can keep one mark for each bucket of a file version, whatever the
+/// columns of the query.
+struct VortexFileBucketInfo : public FileBucketInfo
+{
+    /// Eight zones of the writer, whose blocks are of 8192 rows. The scan does not cut its splits at the
+    /// bucket boundaries, so a split can count for two buckets, but the splits of the columns of 8-byte
+    /// values mostly end at the bucket boundaries.
+    static constexpr UInt64 rows_per_bucket = 65536;
+
+    /// Sorted and unique.
+    RowGroupIndices bucket_ids;
+
+    VortexFileBucketInfo() = default;
+    explicit VortexFileBucketInfo(RowGroupIndices bucket_ids_) : bucket_ids(std::move(bucket_ids_)) {}
+
+    void serialize(WriteBuffer & buffer, size_t protocol_version) const override;
+    void deserialize(ReadBuffer & buffer, size_t protocol_version) override;
+    [[nodiscard]] String getIdentifier() const override;
+    [[nodiscard]] String getFormatName() const override { return "Vortex"; }
+    [[nodiscard]] std::shared_ptr<FileBucketInfo> filterByMatchingRowGroups(const RowGroupIndices & matching_row_groups) const override;
+};
+
 /// Reads Vortex files (https://docs.vortex.dev/) through the Rust bindings in
 /// `contrib/vortex-cmake`. The bindings own no threads: a scan is split into tasks that wait in
 /// two queues, one for decoding and one for reads, and ClickHouse decides when and on which thread
 /// each of them runs. The library calls `onNotify` when it queues a task, driver tasks on the
-/// parsing and download pools run them in batches, and a decoded chunk arrives at `onChunk` on the
-/// thread that decoded it, so the conversion to ClickHouse columns is parallel too. `read` takes
-/// finished chunks from `delivered`; returning one lets the scan start another split, which is what
-/// keeps it from running far ahead of the query.
+/// parsing and download pools run them in batches, and a decoded split arrives at `onChunk` on the
+/// thread that decoded it, so the conversion to ClickHouse columns is parallel too. `onChunk`
+/// converts the split into blocks of at most `input_format_vortex_max_block_size` rows. `read` takes the converted splits from `delivered`; returning the last piece of a split lets
+/// the scan start another, which is what keeps it from running far ahead of the query.
 class VortexBlockInputFormat final : public IInputFormat
 {
 public:
@@ -67,6 +91,17 @@ public:
     ~VortexBlockInputFormat() override;
 
     String getName() const override { return "VortexBlockInputFormat"; }
+
+    bool isMinMaxFromStatisticsApplied() const override { return min_max_from_statistics; }
+
+    void setBucketsToRead(const FileBucketInfoPtr & buckets_to_read_) override;
+
+    /// The buckets (see `VortexFileBucketInfo`) the scan returned at least one row of. The scan drops
+    /// only the rows that the pushed filter rules out, and that filter keeps every row of the
+    /// condition, so a bucket without a returned row has no row of the condition.
+    std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> getMatchedBuckets() const override;
+    VectorWithMemoryTracking<std::pair<size_t, Field>> getTopKBestValuesOfBuckets() const override;
+    bool isTopKFilterApplied() const override;
 
     void resetParser() override;
 
@@ -82,11 +117,12 @@ public:
     /// this reader.
     void onNotify(FFI_VortexTaskQueue queue) noexcept;
 
-    /// Converts the Arrow array a split task decoded into a `Chunk` and puts it in the delivery
-    /// queue under `split_index`, where `read` picks it up. Runs on the thread that decoded the
-    /// split. A null `array` means the split matched no rows, so there is nothing to convert.
+    /// Converts all blocks of a decoded split, which is borrowed for the call, and queues them
+    /// for `read`.
+    /// A null `split` records an empty split for ordered delivery. If the scan has buckets, the rows
+    /// of the split are in the rows `[row_begin, row_end)` of the file.
     /// Returns 0, or non-zero to make the library stop the scan.
-    int32_t onChunk(::ArrowArray * array, UInt64 split_index) noexcept;
+    int32_t onChunk(FFI_VortexSplit * split, UInt64 split_index, UInt64 row_begin, UInt64 row_end) noexcept;
 
     /// Records the outcome of the scan and wakes `read` so that it stops waiting for more chunks.
     /// `error` is null when the scan read the file to the end.
@@ -105,14 +141,23 @@ private:
         ColumnPtr row_numbers;
     };
 
-    struct DeliveredChunk
+    /// The converted pieces of a split. A split that matched no rows has none.
+    struct DeliveredSplit
     {
         VectorWithMemoryTracking<DeliveredPiece> pieces;
-        /// There is nothing to return, but the index still has to be consumed to keep file order.
-        bool empty = false;
-        /// The scan counts this chunk against its in-flight limit until `read` releases it.
-        bool holds_permit = false;
+        size_t next_piece = 0;
     };
+
+    /// Converts one block of a split into pieces and appends them to `split`.
+    void exportBlock(const FFI_VortexColumnView & view, DeliveredSplit & split);
+
+    /// Records that the buckets of the rows `[row_begin, row_end)` returned the rows of `split`, see `getMatchedBuckets`.
+    void recordRowsOfBuckets(UInt64 row_begin, UInt64 row_end, const DeliveredSplit & split);
+
+    /// The rows of `vortex_ffi_reader_min_max` for `columns`, the columns of the header in the file, converted like the rows of
+    /// a scan (see `FormatFilterInfo::min_max_from_statistics`). Nullopt if they may not give the `min` and `max` of reading the
+    /// file; then it is read.
+    std::optional<DeliveredPiece> readMinMaxFromStatistics(const VectorWithMemoryTracking<const char *> & columns);
 
     static constexpr size_t NUM_QUEUES = 2;
 
@@ -129,11 +174,7 @@ private:
     /// their number of rows matters.
     Chunk readWithoutColumns();
 
-    /// The row numbers of `num_rows` rows of a scanless read, starting at the `first_delivered`-th
-    /// row that read produces.
-    std::shared_ptr<ChunkInfoRowNumbers> rowNumbersWithoutColumns(UInt64 first_delivered, size_t num_rows) const;
-
-    /// Returns the first of `pending_pieces`.
+    /// Returns the next piece of `pending_split`.
     Chunk takePendingPiece();
 
     /// Runs the queued tasks of `queue`, and of the other queue too when both share a thread pool,
@@ -186,16 +227,16 @@ private:
 
     std::mutex delivery_mutex;
     std::condition_variable delivery_cv;
-    /// Finished chunks waiting for `read`, keyed by the position of their split in the file.
-    MapWithMemoryTracking<UInt64, DeliveredChunk> delivered TSA_GUARDED_BY(delivery_mutex);
+    /// Converted splits waiting for `read`, keyed by their position in the file.
+    MapWithMemoryTracking<UInt64, DeliveredSplit> delivered TSA_GUARDED_BY(delivery_mutex);
     /// Which split `read` hands out next while "preserve_order" is true.
     UInt64 next_split_index TSA_GUARDED_BY(delivery_mutex) = 0;
     /// The scan reported that it reached the end. Stays false when it was cancelled instead.
     bool scan_finished TSA_GUARDED_BY(delivery_mutex) = false;
     /// Only the first failure is kept; `read` rethrows it.
     std::exception_ptr background_exception TSA_GUARDED_BY(delivery_mutex);
-    /// The pieces of the chunk `read` took last that it has not returned yet. Only `read` uses it.
-    DequeWithMemoryTracking<DeliveredPiece> pending_pieces;
+    /// Only `read` uses this split. It counts against the in-flight limit until its last piece.
+    std::optional<DeliveredSplit> pending_split;
 
     /// Atomic rather than guarded by `delivery_mutex`: the library reports new tasks from inside a
     /// running task, and that thread may already be holding the mutex.
@@ -209,13 +250,33 @@ private:
 
     /// For queries that touch no column of the file at all and need only its number of rows.
     UInt64 pending_rows_without_columns = 0;
-    /// How many of those rows have been handed out already, which is what their row numbers are
-    /// counted from.
-    UInt64 rows_without_columns_delivered = 0;
     /// The row selection such a read follows, when there is one: the row numbers then come from it
     /// instead of being the consecutive rows of the file. Owned by `format_filter_info`.
     const PaddedPODArray<UInt64, 4096> * rows_without_columns_selection = nullptr;
+    /// How many rows of the selection have been handed out already.
+    UInt64 rows_without_columns_delivered = 0;
+    /// Without a selection, the ranges `[begin, end)` of rows left to hand out, from the last one: the
+    /// whole file or its buckets to read.
+    VectorWithMemoryTracking<std::pair<UInt64, UInt64>> rows_without_columns_ranges;
     bool count_returned = false;
+
+    /// The buckets to read, all of them if null.
+    std::shared_ptr<const VortexFileBucketInfo> buckets_to_read;
+    /// Whether the reader records which buckets returned rows, see `getMatchedBuckets`. Set before the
+    /// scan starts.
+    bool tracks_buckets = false;
+    /// The scan tells the rows of each split (`FFI_VortexScanOptions::bucket_rows`).
+    bool scan_has_buckets = false;
+    size_t num_buckets = 0;
+    /// The position in the header of the sort column of `FormatTopKFilterInfo::track_row_group_best_values`.
+    std::optional<size_t> top_k_best_value_column;
+    /// The filter of the scan compares the rows with the threshold of `ORDER BY ... LIMIT`.
+    bool top_k_threshold_pushed = false;
+    /// Kept after the reader is closed, because the storage asks for them when the file is read.
+    mutable std::mutex buckets_mutex;
+    VectorWithMemoryTracking<UInt8> matched_buckets TSA_GUARDED_BY(buckets_mutex);
+    /// The row of the sort column that sorts first among the rows returned from each bucket, or null.
+    VectorWithMemoryTracking<ColumnPtr> top_k_best_values TSA_GUARDED_BY(buckets_mutex);
 
     BlockMissingValues block_missing_values;
     size_t approx_bytes_read_for_chunk = 0;
@@ -230,6 +291,10 @@ private:
     std::atomic<int> is_stopped{0};
     bool preserve_order = false;
     bool row_index_column = false;
+    /// See `prepareReader`.
+    bool one_block_per_split = false;
+    /// The rows come from the statistics of the file, not from its data.
+    bool min_max_from_statistics = false;
 };
 
 class VortexSchemaReader final : public ISchemaReader

@@ -16,6 +16,7 @@
 
 #include <boost/core/noncopyable.hpp>
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <future>
@@ -130,7 +131,8 @@ namespace DB
 class WorkloadResourceManager : public IResourceManager
 {
 public:
-    explicit WorkloadResourceManager(std::shared_ptr<IWorkloadEntityStorage> storage_);
+    /// `query_slot_admission_uses_priority_`: whether the `QUERY` resource orders sibling workloads by `priority` (compatibility) or by `precedence`.
+    explicit WorkloadResourceManager(std::shared_ptr<IWorkloadEntityStorage> storage_, bool query_slot_admission_uses_priority_ = true);
     ~WorkloadResourceManager() override;
     bool hasResource(const String & resource_name) const override;
     ClassifierPtr acquire(const String & workload_name, const ClassifierSettings & settings) override;
@@ -158,7 +160,7 @@ private:
         CostUnit unit; // Cost unit of the resource
         WorkloadSettings settings; // Settings specific for a given resource
 
-        NodeInfo(CostUnit unit_, const ASTPtr & ast, const String & resource_name);
+        NodeInfo(CostUnit unit_, const ASTPtr & ast, const String & resource_name, bool admission_uses_priority);
     };
 
     /// Ownership control for scheduler nodes, which could be referenced by raw pointers
@@ -177,6 +179,10 @@ private:
 
         const String & getName() const { return resource_name; }
         CostUnit getUnit() const { return unit; }
+
+        /// A dropped resource stays alive while classifiers reference it, but is not handed out to new requests
+        void markDropped() { dropped.store(true); }
+        [[nodiscard]] bool isDropped() const { return dropped.load(); }
 
         /// Hierarchy management
         void createNode(const NodeInfo & info);
@@ -284,6 +290,7 @@ private:
         ASTPtr resource_entity;
         const String resource_name;
         const CostUnit unit;
+        std::atomic<bool> dropped{false};
         SchedulerNodePtr scheduler;
 
         // TODO(serxa): consider using resource_manager->mutex + scheduler thread for updates and mutex only for reading to avoid slow acquire/release of classifier
@@ -345,6 +352,9 @@ private:
             WorkloadSettings settings;
         };
         std::unordered_map<String, Attachment> attachments; // TSA_GUARDED_BY(mutex);
+
+        /// Returns nullptr if the resource is not attached or was dropped. Requires `mutex`.
+        [[nodiscard]] const Attachment * findAttachment(const String & resource_name) const;
     };
 
     void createOrUpdateWorkload(const String & workload_name, const ASTPtr & ast);
@@ -359,6 +369,7 @@ private:
     /// Hold shared ownership of the storage so it cannot be destroyed during lazy initialization,
     /// which may run concurrently with server shutdown. The storage is only accessed in the constructor.
     std::shared_ptr<IWorkloadEntityStorage> storage;
+    const bool query_slot_admission_uses_priority;
     scope_guard subscription;
 
     mutable std::mutex mutex;
