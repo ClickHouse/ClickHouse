@@ -232,90 +232,13 @@ Poco::JSON::Array::Ptr toJSON(const Columns & columns)
     return res;
 }
 
-bool isEnabledInEnvironmentOrProfile(const char * variable, std::string_view profile_setting)
-{
-    String value = DB::AWS::getEnvironmentVariable(variable);
-    if (value.empty())
-        value = DB::AWS::loadProfile(DB::AWS::getProfileName()).getValue(profile_setting);
-    return Poco::toLower(value) == "true";
-}
-
-struct Partition
-{
-    /// The regions of the partition begin with it.
-    std::string_view region_prefix;
-    std::string_view dns_suffix;
-    std::string_view dual_stack_dns_suffix;
-};
-
-/// The partitions of AWS other than the main one. The longer prefixes go first.
-constexpr Partition partitions[] =
-{
-    {"us-isob-", "sc2s.sgov.gov", "api.aws.scloud"},
-    {"us-isof-", "csp.hci.ic.gov", "api.aws.hci.ic.gov"},
-    {"us-iso-", "c2s.ic.gov", "api.aws.ic.gov"},
-    {"eu-isoe-", "cloud.adc-e.uk", "api.cloud-aws.adc-e.uk"},
-    {"us-gov-", "amazonaws.com", "api.aws"},
-    {"eusc-", "amazonaws.eu", "api.amazonwebservices.eu"},
-    {"cn-", "amazonaws.com.cn", "api.amazonwebservices.com.cn"},
-};
-
-constexpr Partition main_partition{"", "amazonaws.com", "api.aws"};
-
 }
 
 String Client::getEndpointForRegion(const String & region_or_fips_variant)
 {
-    /// The name of the FIPS variant of a region asks for the FIPS endpoint of the region.
-    const auto [region, is_fips_region] = DB::AWS::splitFIPSRegion(region_or_fips_variant);
-
-    /// The region becomes a label of the host of the endpoint.
-    if (!DB::AWS::isValidDNSLabel(region))
-        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Invalid name of an AWS region: '{}'", region_or_fips_variant);
-
-    const Partition * partition = &main_partition;
-    for (const auto & candidate : partitions)
-    {
-        if (region.starts_with(candidate.region_prefix))
-        {
-            partition = &candidate;
-            break;
-        }
-    }
-
-    const bool use_fips = is_fips_region || isEnabledInEnvironmentOrProfile("AWS_USE_FIPS_ENDPOINT", "use_fips_endpoint");
-    const bool use_dual_stack = isEnabledInEnvironmentOrProfile("AWS_USE_DUALSTACK_ENDPOINT", "use_dualstack_endpoint");
-
-    String res = "https://glue";
-    if (use_fips)
-        res += "-fips";
-    res += '.';
-    res += region;
-    res += '.';
-    res += use_dual_stack ? partition->dual_stack_dns_suffix : partition->dns_suffix;
-    return res;
-}
-
-namespace
-{
-
-/// The endpoint rules of AWS do not combine a custom endpoint with the FIPS or the dual-stack endpoints:
-/// the request is not sent to a custom host that may be neither of them. The AWS SDK refused this as well.
-void checkCustomEndpoint(const String & endpoint, const String & region_or_fips_variant)
-{
-    const bool is_fips_region = DB::AWS::splitFIPSRegion(region_or_fips_variant).second;
-    if (is_fips_region || isEnabledInEnvironmentOrProfile("AWS_USE_FIPS_ENDPOINT", "use_fips_endpoint"))
-        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS,
-            "A custom endpoint of Glue ({}) cannot be used with the FIPS endpoints, "
-            "which are enabled by `AWS_USE_FIPS_ENDPOINT`, `use_fips_endpoint` of the AWS profile, or a FIPS region ({})",
-            endpoint, region_or_fips_variant);
-    if (isEnabledInEnvironmentOrProfile("AWS_USE_DUALSTACK_ENDPOINT", "use_dualstack_endpoint"))
-        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS,
-            "A custom endpoint of Glue ({}) cannot be used with the dual-stack endpoints, "
-            "which are enabled by `AWS_USE_DUALSTACK_ENDPOINT` or `use_dualstack_endpoint` of the AWS profile",
-            endpoint);
-}
-
+    /// Only the name of the region asks for the FIPS endpoint, as with the AWS SDK before: `AWS_USE_FIPS_ENDPOINT`
+    /// and `AWS_USE_DUALSTACK_ENDPOINT` were never read for Glue.
+    return DB::AWS::getRegionalEndpoint("glue", region_or_fips_variant);
 }
 
 String Client::getDefaultEndpoint(const String & region)
@@ -324,7 +247,7 @@ String Client::getDefaultEndpoint(const String & region)
     if (endpoint.empty())
         return getEndpointForRegion(region);
 
-    checkCustomEndpoint(endpoint, region);
+    DB::AWS::checkCustomEndpoint("Glue", endpoint, region);
 
     /// An endpoint that is given without a scheme is an `https` one, as for the AWS SDKs.
     if (!endpoint.starts_with("http://") && !endpoint.starts_with("https://"))
@@ -337,7 +260,7 @@ String Client::getEndpoint(const String & region, const String & endpoint_overri
     if (endpoint_override.empty())
         return getDefaultEndpoint(region);
 
-    checkCustomEndpoint(endpoint_override, region);
+    DB::AWS::checkCustomEndpoint("Glue", endpoint_override, region);
     return endpoint_override;
 }
 

@@ -259,53 +259,6 @@ private:
     const SecretString api_key;
 };
 
-/// A setting of the AWS SDKs that is `true` or `false`: of the environment, or else of the profile.
-bool getFlag(const char * environment_variable, const AWS::Profile & profile, std::string_view profile_setting)
-{
-    String value = AWS::getEnvironmentVariable(environment_variable);
-    if (value.empty())
-        value = profile.getValue(profile_setting);
-    return Poco::toLower(value) == "true";
-}
-
-struct Partition
-{
-    std::string_view region_prefix;
-    std::string_view dns_suffix;
-    std::string_view dual_stack_dns_suffix;
-};
-
-/// The partitions of AWS: a partition is known by how the names of its Regions begin,
-/// and the endpoints of its services are under its own domain names.
-const Partition & getPartition(std::string_view region)
-{
-    static constexpr Partition partitions[]
-    {
-        {"cn-", "amazonaws.com.cn", "api.amazonwebservices.com.cn"},
-        {"eusc-", "amazonaws.eu", "api.amazonwebservices.eu"},
-        {"us-iso-", "c2s.ic.gov", "api.aws.ic.gov"},
-        {"us-isob-", "sc2s.sgov.gov", "api.aws.scloud"},
-        {"eu-isoe-", "cloud.adc-e.uk", "api.cloud-aws.adc-e.uk"},
-        {"us-isof-", "csp.hci.ic.gov", "api.aws.hci.ic.gov"},
-    };
-    /// The commercial Regions, and the ones of AWS GovCloud.
-    static constexpr Partition default_partition{"", "amazonaws.com", "api.aws"};
-
-    for (const auto & partition : partitions)
-        if (region.starts_with(partition.region_prefix))
-            return partition;
-    return default_partition;
-}
-
-/// The endpoint of a service of Bedrock in a Region, by the endpoint rules that the AWS SDKs have for it:
-/// `service` is `bedrock-runtime` or `bedrock`.
-String getRegionalEndpoint(std::string_view service, std::string_view region, bool use_fips, bool use_dual_stack)
-{
-    const auto & partition = getPartition(region);
-    return fmt::format("https://{}{}.{}.{}",
-        service, use_fips ? "-fips" : "", region, use_dual_stack ? partition.dual_stack_dns_suffix : partition.dns_suffix);
-}
-
 /// An endpoint that is given without a scheme is an `https` one, as for the AWS SDKs.
 String withScheme(const String & endpoint)
 {
@@ -360,13 +313,9 @@ ai::bedrock::BedrockTransports makeBedrockTransports(const BedrockTransportSetti
 
     auto http_client = std::make_shared<S3::PocoHTTPClient>(http_configuration);
 
-    AWS::Profile profile = AWS::getCachedConfigProfile(AWS::getProfileName());
-    bool use_fips = getFlag("AWS_USE_FIPS_ENDPOINT", profile, "use_fips_endpoint");
-    const bool use_dual_stack = getFlag("AWS_USE_DUALSTACK_ENDPOINT", profile, "use_dualstack_endpoint");
-
-    /// A Region can be named as its FIPS variant, which is not a Region of its own.
-    const auto [region, is_fips_region] = AWS::splitFIPSRegion(settings.region);
-    use_fips |= is_fips_region;
+    /// A Region can be named as its FIPS variant, which is not a Region of its own: it asks for the FIPS endpoints.
+    /// `AWS_USE_FIPS_ENDPOINT` and `AWS_USE_DUALSTACK_ENDPOINT` are not read, as they were not with the AWS SDK.
+    const auto region = AWS::splitFIPSRegion(settings.region).first;
 
     /// The AWS SDK for C++, which made these requests before, had this strategy for a client that is given none.
     /// A request to a model is long and is paid for, so it is not repeated as many times as a request to S3.
@@ -380,22 +329,11 @@ ai::bedrock::BedrockTransports makeBedrockTransports(const BedrockTransportSetti
         const String & custom_endpoint = !endpoint_of_settings.empty() ? endpoint_of_settings : configured_endpoint;
         if (!custom_endpoint.empty())
         {
-            /// The endpoint rules of AWS do not combine a custom endpoint with the FIPS or the dual-stack endpoints:
-            /// the request is not sent to a custom host that may be neither of them.
-            if (use_fips)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "A custom endpoint of Amazon Bedrock ({}) cannot be used with the FIPS endpoints, "
-                    "which are enabled by `AWS_USE_FIPS_ENDPOINT`, `use_fips_endpoint` of the AWS profile, or a FIPS Region ({})",
-                    custom_endpoint, settings.region);
-            if (use_dual_stack)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "A custom endpoint of Amazon Bedrock ({}) cannot be used with the dual-stack endpoints, "
-                    "which are enabled by `AWS_USE_DUALSTACK_ENDPOINT` or `use_dualstack_endpoint` of the AWS profile",
-                    custom_endpoint);
+            AWS::checkCustomEndpoint("Amazon Bedrock", custom_endpoint, settings.region);
             configuration.endpoint = withScheme(custom_endpoint);
         }
         else
-            configuration.endpoint = getRegionalEndpoint(service, region, use_fips, use_dual_stack);
+            configuration.endpoint = AWS::getRegionalEndpoint(service, settings.region);
 
         configuration.signing.region = String(region);
         configuration.signing.service = SIGNING_NAME;

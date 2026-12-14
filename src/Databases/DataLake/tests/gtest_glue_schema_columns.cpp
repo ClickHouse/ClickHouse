@@ -303,15 +303,13 @@ TEST(GlueClient, DefaultEndpoint)
     ScopedEnvironmentVariable without_scheme("AWS_ENDPOINT_URL_GLUE", "glue.internal.test:8443");
     EXPECT_EQ(Glue::Client::getDefaultEndpoint("us-east-1"), "https://glue.internal.test:8443");
 
-    /// A custom endpoint is neither the FIPS nor the dual-stack endpoint of the region: asking for them is an error.
+    /// A custom endpoint is not the FIPS endpoint of the region: asking for it with a FIPS region is an error.
     EXPECT_THROW(Glue::Client::getDefaultEndpoint("us-east-1-fips"), DB::Exception);
     {
+        /// These variables were never read for Glue, and a custom endpoint is still used with them.
         ScopedEnvironmentVariable fips("AWS_USE_FIPS_ENDPOINT", "true");
-        EXPECT_THROW(Glue::Client::getDefaultEndpoint("us-east-1"), DB::Exception);
-    }
-    {
         ScopedEnvironmentVariable dual_stack("AWS_USE_DUALSTACK_ENDPOINT", "true");
-        EXPECT_THROW(Glue::Client::getDefaultEndpoint("us-east-1"), DB::Exception);
+        EXPECT_EQ(Glue::Client::getDefaultEndpoint("us-east-1"), "https://glue.internal.test:8443");
     }
 
     ScopedEnvironmentVariable ignore("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "1");
@@ -319,7 +317,7 @@ TEST(GlueClient, DefaultEndpoint)
     EXPECT_EQ(Glue::Client::getDefaultEndpoint("us-east-1-fips"), "https://glue-fips.us-east-1.amazonaws.com");
 }
 
-/// The endpoint that is given to a client is used as it is, unless the FIPS or the dual-stack endpoints are asked for.
+/// The endpoint that is given to a client is used as it is, unless the region is a FIPS variant.
 TEST(GlueClient, EndpointOverride)
 {
     ScopedEnvironmentVariable no_fips("AWS_USE_FIPS_ENDPOINT", "false");
@@ -330,11 +328,8 @@ TEST(GlueClient, EndpointOverride)
     EXPECT_THROW(Glue::Client::getEndpoint("fips-us-east-1", "http://127.0.0.1:4567"), DB::Exception);
     {
         ScopedEnvironmentVariable fips("AWS_USE_FIPS_ENDPOINT", "true");
-        EXPECT_THROW(Glue::Client::getEndpoint("us-east-1", "http://127.0.0.1:4567"), DB::Exception);
-    }
-    {
         ScopedEnvironmentVariable dual_stack("AWS_USE_DUALSTACK_ENDPOINT", "true");
-        EXPECT_THROW(Glue::Client::getEndpoint("us-east-1", "http://127.0.0.1:4567"), DB::Exception);
+        EXPECT_EQ(Glue::Client::getEndpoint("us-east-1", "http://127.0.0.1:4567"), "http://127.0.0.1:4567");
     }
 }
 
@@ -350,9 +345,14 @@ TEST(GlueClient, EndpointOfRegion)
     EXPECT_EQ(Glue::Client::getEndpointForRegion("fips-us-gov-west-1"), "https://glue-fips.us-gov-west-1.amazonaws.com");
     EXPECT_EQ(Glue::Client::getEndpointForRegion("us-gov-west-1-fips"), "https://glue-fips.us-gov-west-1.amazonaws.com");
 
+    EXPECT_EQ(Glue::Client::getEndpointForRegion("eusc-de-east-1"), "https://glue.eusc-de-east-1.amazonaws.eu");
+    EXPECT_EQ(Glue::Client::getEndpointForRegion("us-isob-east-1"), "https://glue.us-isob-east-1.sc2s.sgov.gov");
+
     {
+        /// Only the name of the region asks for the FIPS endpoint, as with the AWS SDK before.
         ScopedEnvironmentVariable fips("AWS_USE_FIPS_ENDPOINT", "true");
-        EXPECT_EQ(Glue::Client::getEndpointForRegion("us-east-1"), "https://glue-fips.us-east-1.amazonaws.com");
+        ScopedEnvironmentVariable dual_stack("AWS_USE_DUALSTACK_ENDPOINT", "true");
+        EXPECT_EQ(Glue::Client::getEndpointForRegion("us-east-1"), "https://glue.us-east-1.amazonaws.com");
         EXPECT_EQ(Glue::Client::getEndpointForRegion("us-east-1-fips"), "https://glue-fips.us-east-1.amazonaws.com");
     }
 

@@ -158,21 +158,19 @@ public:
     static Table tableFromJSON(const Poco::JSON::Object::Ptr & object);
 
     /// The endpoint of Glue in a region: `https` and a host such as `glue.us-east-1.amazonaws.com`.
-    /// The variants of the endpoint, with FIPS or with both IPv4 and IPv6, are chosen as all the clients of AWS do:
-    /// by `AWS_USE_FIPS_ENDPOINT` and `AWS_USE_DUALSTACK_ENDPOINT`, or by `use_fips_endpoint` and `use_dualstack_endpoint` of the profile.
     /// A region that is named as its FIPS variant (`fips-us-gov-west-1`, `us-gov-west-1-fips`) gives the FIPS endpoint of the region.
+    /// `AWS_USE_FIPS_ENDPOINT` and `AWS_USE_DUALSTACK_ENDPOINT` are not read, as they were not with the AWS SDK.
     /// Throws if the name cannot be a region: it is a part of the name of the host.
     static String getEndpointForRegion(const String & region_or_fips_variant);
 
     /// The endpoint of a client that is not given one: the endpoint that the environment or the profile sets
     /// for Glue (`AWS_ENDPOINT_URL_GLUE`, `AWS_ENDPOINT_URL`, `endpoint_url`: see `DB::AWS::getConfiguredEndpoint`),
     /// or else the endpoint of the region.
-    /// Throws if that endpoint is a custom one and the FIPS or the dual-stack endpoints are asked for.
+    /// Throws if that endpoint is a custom one and the region is a FIPS variant.
     static String getDefaultEndpoint(const String & region);
 
     /// The endpoint of a client: the given one, or else the default one.
-    /// Throws if the endpoint is a custom one and the FIPS or the dual-stack endpoints are asked for
-    /// (by the environment, the profile, or a region that is named as its FIPS variant), as the AWS SDKs do.
+    /// Throws if the endpoint is a custom one and the region is named as its FIPS variant, as the AWS SDK did.
     static String getEndpoint(const String & region, const String & endpoint_override);
 
 private:
