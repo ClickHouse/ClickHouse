@@ -125,6 +125,7 @@ namespace Setting
     extern const SettingsString cluster_for_parallel_replicas;
     extern const SettingsBool parallel_replicas_support_projection;
     extern const SettingsUInt64 distributed_group_by_top_k;
+    extern const SettingsString cluster_table_function_pushed_down_filter;
 }
 
 namespace DistributedSetting
@@ -182,6 +183,15 @@ void stripInitiatorOnlySettings(Settings & settings)
     {
         settings[Setting::distributed_group_by_top_k] = 0;
         settings[Setting::distributed_group_by_top_k].changed = false;
+    }
+
+    /// Only the initiator of a cluster table function sets it, for its own replicas, after this strip
+    /// (`ReadFromCluster::updateSettings`).
+    if (settings[Setting::cluster_table_function_pushed_down_filter].changed
+        || !settings[Setting::cluster_table_function_pushed_down_filter].value.empty())
+    {
+        settings[Setting::cluster_table_function_pushed_down_filter] = "";
+        settings[Setting::cluster_table_function_pushed_down_filter].changed = false;
     }
 
     /// All of the settings below are interpreted only at the initiator: they either shape the
@@ -340,6 +350,7 @@ constexpr std::string_view initiator_only_setting_names[] = {
     "parallel_replicas_for_object_storage_tables",
     "database",
     "distributed_group_by_top_k",
+    "cluster_table_function_pushed_down_filter",
 };
 
 bool isInitiatorOnlySettingName(std::string_view name)
@@ -685,7 +696,7 @@ void executeQuery(
     {
         Scalars scalars = context->hasQueryContext() ? context->getQueryContext()->getScalars() : Scalars{};
         scalars.emplace(
-            "_shard_count", Block{{DataTypeUInt32().createColumnConst(1, shards), std::make_shared<DataTypeUInt32>(), "_shard_count"}});
+            "_shard_count", Block{{DataTypeUInt32().createColumnConst(1, shards), make_intrusive<DataTypeUInt32>(), "_shard_count"}});
         auto external_tables = context->getExternalTables();
 
         auto plan = std::make_unique<QueryPlan>();
@@ -736,8 +747,8 @@ static constexpr auto SHARD_NUM_CLUSTER_COLUMN = "_cluster_for_parallel_replicas
 Block makeShardNumScalar(UInt32 shard_num, const String & shard_scope_identity)
 {
     return Block{
-        {DataTypeUInt32().createColumnConst(1, shard_num), std::make_shared<DataTypeUInt32>(), "_shard_num"},
-        {DataTypeString().createColumnConst(1, shard_scope_identity), std::make_shared<DataTypeString>(), SHARD_NUM_CLUSTER_COLUMN}};
+        {DataTypeUInt32().createColumnConst(1, shard_num), make_intrusive<DataTypeUInt32>(), "_shard_num"},
+        {DataTypeString().createColumnConst(1, shard_scope_identity), make_intrusive<DataTypeString>(), SHARD_NUM_CLUSTER_COLUMN}};
 }
 
 /// The `_shard_num` scalar shipped by the initiator of a distributed query, or `nullopt` when this query is
@@ -1510,9 +1521,17 @@ bool leafTimeoutRequiresRemoteOnlyLeafReading(const Settings & settings)
             && settings[Setting::timeout_overflow_mode] != settings[Setting::timeout_overflow_mode_leaf]);
 }
 
+bool queryUsesTimeSeriesTags(const ContextPtr & context)
+{
+    return context->hasQueryContext() && context->getQueryContext()->hasTimeSeriesTagsCollector();
+}
+
 bool canUseParallelReplicasOnInitiator(const ContextPtr & context)
 {
     if (!context->canUseParallelReplicasOnInitiator())
+        return false;
+
+    if (queryUsesTimeSeriesTags(context))
         return false;
 
     auto cluster = context->getClusterForParallelReplicas();

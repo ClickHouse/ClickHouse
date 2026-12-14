@@ -77,12 +77,13 @@ Operator 会产生一组固定的原因，并按其所描述的内容分组。`N
 
 ### 集群就绪情况 {#cluster-readiness}
 
-当集群跨过就绪状态边界时，这两类资源都会发出事件。
+当集群跨过就绪状态边界时，这两类资源都会发出事件。通过将集群缩容到零来停止
+集群时，不会发出 `ClusterNotReady`。
 
-| Reason            | Type    | 含义                                                                                                |
-| ----------------- | ------- | ------------------------------------------------------------------------------------------------- |
-| `ClusterReady`    | Normal  | 集群变为就绪：每个 ClickHouse 分片至少有一个就绪副本，或者 Keeper quorum 拥有一个 leader 和足够多的跟随者 (或者其单个 standalone 副本已启动) 。 |
-| `ClusterNotReady` | Warning | 集群退出就绪状态——某个 ClickHouse 分片已没有任何就绪副本，或者 Keeper quorum 丢失了 leader，或跟随者数量不足。                         |
+| Reason            | Type    | 含义                                                                                                                  |
+| ----------------- | ------- | ------------------------------------------------------------------------------------------------------------------- |
+| `ClusterReady`    | Normal  | 集群变为就绪：每个 ClickHouse 分片至少有一个就绪副本，或者 Keeper quorum 拥有一个 leader 和足够多的跟随者 (或者其单个 standalone 副本已启动) ，或者集群已缩容到零且不再有任何副本。 |
+| `ClusterNotReady` | Warning | 集群退出就绪状态——某个 ClickHouse 分片已没有任何就绪副本，或者 Keeper quorum 丢失了 leader，或跟随者数量不足。                                           |
 
 ### 扩缩容 {#scaling}
 
@@ -112,6 +113,16 @@ Operator 会产生一组固定的原因，并按其所描述的内容分组。`N
 | ------------------------ | ------- | ------------------------------------------ |
 | `ExternalSecretNotFound` | Warning | 被引用的 Secret 在集群所在的命名空间中不存在。                |
 | `ExternalSecretInvalid`  | Warning | 该 Secret 存在，但缺少必需的键 (仅在 `Observe` 策略下报告) 。 |
+
+### Keeper 可用性 {#keeper-availability}
+
+当集群中存在副本，但其 Keeper 没有任何节点时，`ClickHouseCluster` 上会反复发出此事件。例如，先于 `ClickHouseCluster` 将 `KeeperCluster`
+[缩容到零](/zh/products/kubernetes-operator/guides/scaling#scaling-to-zero)
+时，就会出现这种情况。
+
+| 原因              | 类型      | 含义                                        |
+| --------------- | ------- | ----------------------------------------- |
+| `NoKeeperNodes` | Warning | Keeper 没有任何节点，因此在 Keeper 扩容之前，复制表将处于只读状态。 |
 
 ### 版本检查 {#version-checks}
 
@@ -167,10 +178,10 @@ operator 提供了三类可观测性信息；请按各自最擅长的场景使�
 以下是一些常见信号及其所指向的问题：
 
 * **`FailedCreate` / `FailedUpdate` 重复出现** — operator 无法应用某个
-  resource。事件消息中会包含 API 错误 (admission 拒绝、quota
+  资源。事件消息中会包含 API 错误 (admission 拒绝、quota
   限制、spec 无效) 。协调会持续重试，因此如果是暂时性原因，通常会自行恢复；如果是持续性问题，则需要修复 spec 或 集群。
 * **`ClusterNotReady` 且没有对应的 `ClusterReady`** — 集群 未能
-  恢复。事件消息会指出哪些 shards 尚未就绪，或说明存在 quorum
+  恢复。事件消息会指出哪些 分片 尚未就绪，或说明存在 quorum
   问题；请检查其对应的 Pod (容器组) 。
 * **`HorizontalScaleBlocked`** — 出于安全考虑，预期的扩缩容被暂时阻止。执行任何强制操作前，
   请先查看消息中说明的具体约束。
@@ -178,6 +189,8 @@ operator 提供了三类可观测性信息；请按各自最擅长的场景使�
   其 keys；一旦 operator 可以使用该 Secret，对应的 `ExternalSecretValid` condition 就会切换为 `True`。
 * **`ClickHouseWarning`** — 问题出在 ClickHouse 内部，而不在 operator。
   请像处理 `system.warnings` 中的一行那样对待这条消息。
+* **`NoKeeperNodes`** — ClickHouse 正在运行，但其 `KeeperCluster` 已缩容至
+  零。请将 Keeper 重新扩容，或先停止 `ClickHouseCluster`。
 
 ## 相关指南 {#related-guides}
 

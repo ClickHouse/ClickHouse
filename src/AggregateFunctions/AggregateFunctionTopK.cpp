@@ -109,8 +109,8 @@ public:
             DataTypes types
             {
                 argument_types_[0],
-                std::make_shared<DataTypeUInt64>(),
-                std::make_shared<DataTypeUInt64>(),
+                make_intrusive<DataTypeUInt64>(),
+                make_intrusive<DataTypeUInt64>(),
             };
 
             Strings names
@@ -120,12 +120,12 @@ public:
                 "error",
             };
 
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(
                 std::move(types),
                 std::move(names)
             ));
         }
-        return std::make_shared<DataTypeArray>(argument_types_[0]);
+        return make_intrusive<DataTypeArray>(argument_types_[0]);
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
@@ -357,8 +357,8 @@ public:
             DataTypes types
             {
                 argument_types_[0],
-                std::make_shared<DataTypeUInt64>(),
-                std::make_shared<DataTypeUInt64>(),
+                make_intrusive<DataTypeUInt64>(),
+                make_intrusive<DataTypeUInt64>(),
             };
 
             Strings names
@@ -368,13 +368,13 @@ public:
                 "error",
             };
 
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(
                 std::move(types),
                 std::move(names)
             ));
 
         }
-        return std::make_shared<DataTypeArray>(argument_types_[0]);
+        return make_intrusive<DataTypeArray>(argument_types_[0]);
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override
@@ -651,7 +651,7 @@ topK(N, load_factor)(column)
 topK(N, load_factor, 'counts')(column)
     )";
     FunctionDocumentation::Parameters parameters_topK = {
-        {"N", "The number of elements to return. Default value: 10. Maximum value of `N = 65536`.", {"UInt64"}},
+        {"N", "The number of elements to return. Default value: 10. Maximum value: 16777215. `N * load_factor` must not be greater than 16777215 either, so with the default `load_factor` the maximum `N` is 5592405.", {"UInt64"}},
         {"load_factor", "Optional. Defines, how many cells reserved for values. If `uniq(column) > N * load_factor`, result of topK function will be approximate. Default value: 3.", {"UInt64"}},
         {"counts", "Optional. Defines whether the result should contain an approximate count and error value.", {"Bool"}}
     };
@@ -696,7 +696,7 @@ topKWeighted(N, load_factor)(column, weight)
 topKWeighted(N, load_factor, 'counts')(column, weight)
     )";
     FunctionDocumentation::Parameters parameters_topKWeighted = {
-        {"N", "The number of elements to return. Default value: 10.", {"UInt64"}},
+        {"N", "The number of elements to return. Default value: 10. Maximum value: 16777215. `N * load_factor` must not be greater than 16777215 either, so with the default `load_factor` the maximum `N` is 5592405.", {"UInt64"}},
         {"load_factor", "Optional. Defines, how many cells reserved for values. If `uniq(column) > N * load_factor`, result of topK function will be approximate. Default value: 3.", {"UInt64"}},
         {"counts", "Optional. Defines whether the result should contain an approximate count and error value.", {"Bool"}}
     };
@@ -751,8 +751,8 @@ approx_top_k(N[, reserved])(column)
         {"column", "The name of the column for which to find the most frequent values.", {"String"}}
     };
     FunctionDocumentation::Parameters parameters_approx_top_k = {
-        {"N", "The number of elements to return. Default value: `10`. Maximum value of `N = 65536`.", {"UInt64"}},
-        {"reserved", "Optional. Defines how many cells reserved for values. If `uniq(column) > reserved`, the result will be approximate. Default value: `N * 3`.", {"UInt64"}},
+        {"N", "The number of elements to return. Default value: `10`. Maximum value: `16777215`. Without `reserved`, `N * 3` must not be greater than `16777215` either, so the maximum `N` is `5592405`.", {"UInt64"}},
+        {"reserved", "Optional. Defines how many cells reserved for values. If `uniq(column) > reserved`, the result will be approximate. Default value: `N * 3`. Maximum value: `16777215`.", {"UInt64"}},
     };
     FunctionDocumentation::ReturnedValue returned_value_approx_top_k = {"Returns an array of the approximately most frequent values and their counts, sorted in descending order of approximate frequency.", {"Array"}};
     FunctionDocumentation::Examples examples_approx_top_k = {
@@ -793,8 +793,8 @@ In certain situations, errors might occur and it might return frequent values th
 approx_top_sum(N[, reserved])(column, weight)
     )";
     FunctionDocumentation::Parameters parameters_approx_top_sum = {
-        {"N", "The number of elements to return. Optional. Default value: 10.", {"UInt64"}},
-        {"reserved", "Optional. Defines, how many cells reserved for values. If `uniq(column) > reserved`, result of topK function will be approximate. Default value: `N * 3`. Maximum value of `N = 65536`.", {"UInt64"}}
+        {"N", "The number of elements to return. Optional. Default value: 10. Maximum value: 16777215. Without `reserved`, `N * 3` must not be greater than 16777215 either, so the maximum `N` is 5592405.", {"UInt64"}},
+        {"reserved", "Optional. Defines, how many cells reserved for values. If `uniq(column) > reserved`, result of topK function will be approximate. Default value: `N * 3`. Maximum value: `16777215`.", {"UInt64"}}
     };
     FunctionDocumentation::Arguments arguments_approx_top_sum = {
         {"column", "The name of the column for which to find the most frequent values.", {"String"}},

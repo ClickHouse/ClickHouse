@@ -30,6 +30,7 @@
 #include <DataTypes/DataTypeString.h>
 
 #include <Interpreters/Context.h>
+#include <Interpreters/castColumn.h>
 
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageStripeLog.h>
@@ -191,8 +192,11 @@ private:
             return;
         }
 
+        /// The types of the columns of a block are written in the data file, and they are not always the types of the table:
+        /// the files can be restored from a backup of a table with another definition (`allow_different_table_def`).
+        /// The header of this source has the types of the table, so convert the columns to them.
         for (const auto & col : physical_columns)
-            result_columns.emplace_back(res.getByName(col.name).column);
+            result_columns.emplace_back(castColumn(res.getByName(col.name), col.type));
     }
 
     void fillVirtualColumns([[maybe_unused]] Columns & result_columns, [[maybe_unused]] UInt64 num_rows) const
@@ -405,8 +409,8 @@ size_t StorageStripeLog::getMaxReadStreams(size_t num_streams, ContextPtr local_
 VirtualColumnsDescription StorageStripeLog::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
