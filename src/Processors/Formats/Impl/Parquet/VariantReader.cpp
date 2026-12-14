@@ -79,17 +79,18 @@ private:
 
 bool nestedColumnHasDefaultsAtNulls(const ColumnNullable & nullable_column, const DataTypePtr & output_type)
 {
-    const auto & null_map = nullable_column.getNullMapData();
-    if (memoryIsZero(null_map.data(), 0, null_map.size()))
+    /// A column without a null map has no NULLs.
+    const auto null_map = nullable_column.tryGetNullMapData();
+    if (!null_map || memoryIsZero(null_map->data(), 0, null_map->size()))
         return true;
 
     auto default_column = output_type->createColumn();
     default_column->insertDefault();
 
     const auto & nested = nullable_column.getNestedColumn();
-    for (size_t row = 0; row < null_map.size(); ++row)
+    for (size_t row = 0; row < null_map->size(); ++row)
     {
-        if (null_map[row] && nested.compareAt(row, 0, *default_column, 1) != 0)
+        if ((*null_map)[row] && nested.compareAt(row, 0, *default_column, 1) != 0)
             return false;
     }
 
@@ -541,16 +542,22 @@ ColumnPtr castColumnOfPresentRows(const ColumnPtr & column, const DataTypePtr & 
     if (!nullable_column || !nullable_from_type || !nullable_to_type)
         return castColumn({column, from_type, name}, to_type);
 
-    const auto & null_map = nullable_column->getNullMapData();
-    IColumn::Filter present_rows(null_map.size());
-    for (size_t row = 0; row < null_map.size(); ++row)
-        present_rows[row] = !null_map[row];
+    /// A column without a null map has no NULLs: all its rows are present.
+    const auto null_map = nullable_column->tryGetNullMapData();
+    if (!null_map)
+        return ColumnNullable::create(
+            castColumn({nullable_column->getNestedColumnPtr(), nullable_from_type->getNestedType(), name}, nullable_to_type->getNestedType())
+                ->convertToFullColumnIfConst());
+
+    IColumn::Filter present_rows(null_map->size());
+    for (size_t row = 0; row < null_map->size(); ++row)
+        present_rows[row] = !(*null_map)[row];
 
     auto present_values = nullable_column->getNestedColumn().filter(present_rows, -1);
     auto casted = IColumn::mutate(castColumn(
         {present_values, nullable_from_type->getNestedType(), name}, nullable_to_type->getNestedType())->convertToFullColumnIfConst());
-    casted->expand(null_map, /* inverted = */ true);
-    return ColumnNullable::create(std::move(casted), nullable_column->getNullMapColumnPtr());
+    casted->expand(*null_map, /* inverted = */ true);
+    return ColumnNullable::create(std::move(casted), nullable_column->tryGetNullMapColumnPtr());
 }
 
 MutableColumnPtr tryFormTypedValueFastPath(
@@ -1027,8 +1034,9 @@ static MutableColumnPtr tryFormAllNullResidualScalarTypedValue(
     MutableColumnPtr materialized_column;
     if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(typed_value_column.get()))
     {
-        const auto & null_map = nullable_column->getNullMapData();
-        const bool has_nulls = !memoryIsZero(null_map.data(), 0, null_map.size());
+        /// A column without a null map has no NULLs.
+        const auto null_map = nullable_column->tryGetNullMapData();
+        const bool has_nulls = null_map && !memoryIsZero(null_map->data(), 0, null_map->size());
         if (!has_nulls)
         {
             materialized_column = IColumn::mutate(nullable_column->getNestedColumnPtr());
@@ -1040,8 +1048,8 @@ static MutableColumnPtr tryFormAllNullResidualScalarTypedValue(
             IColumn::Filter non_null_filter(num_rows);
             for (size_t row = 0; row < num_rows; ++row)
             {
-                null_rows[row] = null_map[row];
-                non_null_filter[row] = null_map[row] ? UInt8(0) : UInt8(1);
+                null_rows[row] = (*null_map)[row];
+                non_null_filter[row] = (*null_map)[row] ? UInt8(0) : UInt8(1);
             }
             materialized_column = IColumn::mutate(nullable_column->getNestedColumn().filter(non_null_filter, -1));
         }
