@@ -519,7 +519,7 @@ void registerDatabaseMaterializedMySQL(DatabaseFactory & factory)
         ASTs & arguments = engine->arguments->children;
         StorageMySQL::Configuration configuration;
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(arguments, args.context))
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(arguments, args.context, mysqlPostgreSQLSecretArguments(3)))
         {
             /// The settings of the connection pool of the `MySQL` engine are not used: there is no pool.
             MySQLSettings unused_settings;
