@@ -43,7 +43,6 @@ run_query "'EXPLAIN QUERY TREE run_passes = 0 SELECT 1 FROM t' + ' JOIN t ON 1' 
 folded="', '.join(['0 AS a0'] + [f'a{i - 1} + 1 AS a{i}' for i in range(1, 6000)])"
 run_query "'SELECT a5999 FROM (SELECT ' + ${folded} + ') FORMAT Null'" --max_expanded_ast_elements 1000000000
 run_query "'EXPLAIN QUERY TREE SELECT a5999 FROM (SELECT ' + ${folded} + ') FORMAT Null'" --max_expanded_ast_elements 1000000000
-run_query "'SELECT ' + ${folded} + ', grouping(a5999), count() FROM numbers(1) GROUP BY GROUPING SETS ((a5999), ()) FORMAT Null'" --max_expanded_ast_elements 1000000000
 
 # A folded `GROUP BY` key of a secondary query.
 run_query "'SELECT ' + ', '.join(['0 AS a0'] + [f'a{i - 1}' + '+1' * 17 + f' AS a{i}' for i in range(1, 1200)]) + ', count() FROM numbers(1) GROUP BY a1199 FORMAT Null'" --query_kind secondary_query --max_expanded_ast_elements 20000000000

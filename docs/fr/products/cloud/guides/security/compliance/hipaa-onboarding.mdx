@@ -10,6 +10,8 @@ keywords: ['hipaa', 'conformité', 'santé', 'sécurité', 'protection des donn�
 import { BetaBadge } from "/snippets/fr/components/BetaBadge/BetaBadge.jsx";
 import { EnterprisePlanFeatureBadge } from "/snippets/fr/components/EnterprisePlanFeatureBadge/EnterprisePlanFeatureBadge.jsx";
 
+import { Image } from "/snippets/fr/components/Image.jsx";
+
 <EnterprisePlanFeatureBadge feature="HIPAA" />
 
 ClickHouse propose des services conformes à la règle de sécurité du Health Information Portability and Accountability Act (HIPAA) de 1996. Les clients peuvent traiter des informations de santé protégées (PHI) dans ces services après avoir signé un Business Associate Agreement (BAA) et déployé des services dans une région conforme.
@@ -18,7 +20,9 @@ Pour plus d’informations sur le programme de conformité de ClickHouse et la d
 
 Cette page explique comment activer le déploiement de services conformes à la HIPAA dans ClickHouse Cloud.
 
-## Activer et déployer des services conformes à la HIPAA {#enable-hipaa-compliant-services}
+<div id="enable-hipaa-compliant-services">
+  ## Activer et déployer des services conformes à la HIPAA
+</div>
 
 <Steps>
   <Step title="Souscrire aux services Enterprise" id="sign-up-for-enterprise">
@@ -36,13 +40,7 @@ Cette page explique comment activer le déploiement de services conformes à la 
 
     <br />
 
-    <div className="ch-image-md">
-      <Frame>
-        <img className="block dark:hidden" src="/images/cloud/security/compliance/hipaa_1-light.webp" alt="Demander l'activation de HIPAA (mode clair)" />
-
-        <img className="hidden dark:block" src="/images/cloud/security/compliance/hipaa_1.webp" alt="Demander l'activation de HIPAA (mode sombre)" />
-      </Frame>
-    </div>
+    <Image img="/images/cloud/security/compliance/hipaa_1.webp" size="md" alt="Demander l'activation de HIPAA" background="black" />
 
     <br />
 
@@ -50,13 +48,7 @@ Cette page explique comment activer le déploiement de services conformes à la 
 
     <br />
 
-    <div className="ch-image-md">
-      <Frame>
-        <img className="block dark:hidden" src="/images/cloud/security/compliance/hipaa_2-light.webp" alt="Soumettre une demande de BAA (mode clair)" />
-
-        <img className="hidden dark:block" src="/images/cloud/security/compliance/hipaa_2.webp" alt="Soumettre une demande de BAA (mode sombre)" />
-      </Frame>
-    </div>
+    <Image img="/images/cloud/security/compliance/hipaa_2.webp" size="md" alt="Soumettre une demande de BAA" background="black" />
 
     <br />
 
@@ -64,67 +56,44 @@ Cette page explique comment activer le déploiement de services conformes à la 
 
     <br />
 
-    <div className="ch-image-md">
-      <Frame>
-        <img className="block dark:hidden" src="/images/cloud/security/compliance/hipaa_3-light.webp" alt="HIPAA activé (mode clair)" />
-
-        <img className="hidden dark:block" src="/images/cloud/security/compliance/hipaa_3.webp" alt="HIPAA activé (mode sombre)" />
-      </Frame>
-    </div>
+    <Image img="/images/cloud/security/compliance/hipaa_3.webp" size="md" alt="HIPAA activé" background="black" />
 
     <br />
   </Step>
 
   <Step title="Déployer des services dans des régions conformes à la HIPAA" id="deploy-hipaa-services">
-    1. Sélectionnez **Nouveau service** dans le coin supérieur gauche de l&#39;écran d&#39;accueil de la console.
-    2. Sélectionnez un fournisseur de services cloud et une région prenant en charge HIPAA. Pour chaque région, la liste indique sous **Disponibilité de la conformité** les types de conformité pris en charge.
-    3. Sous **Conformité**, sélectionnez **HIPAA**.
+    1. Sélectionnez **Nouveau service** dans le coin supérieur gauche de l&#39;écran d&#39;accueil de la console
+    2. Remplacez le **Type de région** par **Conforme à la HIPAA**
 
     <br />
 
-    <div className="ch-image-md">
-      <Frame>
-        <img className="block dark:hidden" src="/images/cloud/security/compliance/hipaa_4-light.webp" alt="Déployer dans une région HIPAA (mode clair)" />
-
-        <img className="hidden dark:block" src="/images/cloud/security/compliance/hipaa_4.webp" alt="Déployer dans une région HIPAA (mode sombre)" />
-      </Frame>
-    </div>
+    <Image img="/images/cloud/security/compliance/hipaa_4.webp" size="md" alt="Déployer dans une région HIPAA" background="black" />
 
     <br />
 
-    4. Saisissez un nom pour le service et renseignez les autres informations.
+    3. Saisissez un nom pour le service et renseignez les autres informations
 
-    Pour obtenir la liste complète des fournisseurs de services cloud et des services conformes à la HIPAA, consultez notre page [Supported cloud regions](/fr/products/cloud/reference/supported-regions).
+    Pour obtenir la liste complète des fournisseurs cloud et des services conformes à la HIPAA, consultez notre page [Supported cloud regions](/fr/products/cloud/reference/supported-regions).
   </Step>
 </Steps>
 
 <div id="migrate-to-hipaa">
-  ## Migrer les services existants {#migrate-to-hipaa}
+  ## Migrer les services existants
 </div>
 
-Nous recommandons vivement aux clients de déployer leurs services dans des environnements conformes lorsque cela est nécessaire. La migration de services depuis une région standard vers une région conforme à la HIPAA nécessite une restauration à partir d’une sauvegarde et peut entraîner un temps d’indisponibilité.
+Nous recommandons vivement aux clients de déployer leurs services dans des environnements conformes lorsque cela est nécessaire. La migration de services depuis une région standard vers une région conforme à la HIPAA nécessite une restauration à partir d’une sauvegarde et peut entraîner une interruption de service.
 
-Si vous devez migrer des régions standard vers des régions conformes à la HIPAA, suivez ces étapes pour effectuer la migration en libre-service :
+Si vous devez migrer des régions standard vers des régions conformes à la HIPAA, suivez ces étapes pour effectuer la migration en libre-service :
 
 1. Sélectionnez le service à migrer.
-2. Cliquez sur **Sauvegardes** dans le panneau de gauche.
-3. Commencez par un test : effectuez une sauvegarde et restaurez-la dans une région conforme à la HIPAA sur un service temporaire, en notant la durée de chaque opération. Vous obtenez ainsi le temps d’indisponibilité à prévoir.
-4. Arrêtez toutes les insertions dans le service : ClickPipes, jobs d’ingestion, processus d’écriture des applications. (début du temps d’indisponibilité)
-5. Lancez une sauvegarde et attendez qu’elle se termine.
-6. Sur la nouvelle sauvegarde, sélectionnez les trois points à gauche.
-7. Sélectionnez le **Type de région** afin de restaurer la sauvegarde dans une région conforme à la HIPAA.
-8. Une fois la restauration terminée, exécutez quelques requêtes pour vérifier que les schémas et le nombre d’enregistrements correspondent aux attentes. Vérifiez également les utilisateurs, les privilèges accordés, les dictionnaires et les ClickPipes.
-9. Redirigez les applications et l’ingestion vers le nouveau service, puis reprenez les insertions. (fin du temps d’indisponibilité)
-10. Supprimez l’ancien service après 1 à 7 jours, et non immédiatement : la suppression est irréversible et entraîne celle de ses sauvegardes.
+2. Cliquez sur **Backups** dans le panneau de gauche.
+3. Sélectionnez les trois points à gauche de la sauvegarde à restaurer.
+4. Sélectionnez le **Type de région** afin de restaurer la sauvegarde vers une région conforme à la HIPAA.
+5. Une fois la restauration terminée, exécutez quelques requêtes pour vérifier que les schémas et le nombre d’enregistrements correspondent aux attentes.
+6. Supprimez l’ancien service.
 
 <Info>
   **Restrictions**
 
-  Les services doivent rester chez le même fournisseur de services cloud et dans la même région géographique. Ce processus migre le service vers l’environnement conforme chez le même fournisseur de services cloud et dans la même région.
+  Les services doivent rester chez le même fournisseur de cloud et dans la même région géographique. Ce processus migre le service vers l’environnement conforme chez le même fournisseur de cloud et dans la même région.
 </Info>
-
-## Sauvegardes pour les services conformes à la HIPAA {#backups}
-
-Les sauvegardes gérées par ClickHouse fonctionnent de la même manière pour les services conformes à la loi HIPAA que pour les autres services. Elles sont stockées chez le même fournisseur de services cloud et dans la même région que le service, et les clients de l&#39;offre Enterprise peuvent configurer leur fréquence et leur durée de rétention. Une sauvegarde peut être restaurée vers un nouveau service situé dans la même région, y compris vers un autre service conforme à la loi HIPAA.
-
-L&#39;exportation des sauvegardes vers votre propre compte cloud n&#39;est pas disponible pour les services conformes à la loi HIPAA. L&#39;environnement réglementé n&#39;autorise aucune écriture vers un stockage situé en dehors de son périmètre : l&#39;option **Set up external backup** est donc désactivée dans la console, et le privilège `BACKUP` n&#39;est pas accordé sur ces services.
