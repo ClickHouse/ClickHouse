@@ -496,8 +496,9 @@ struct HashJoin::DelayedBuild
     /// Shared while a build stream stores a block: taken before its acquire from the spill budget and held until the block is
     /// stored, through the refresh of the estimate and the shrink decision, then released before `maybeRunRepeatedRound`.
     /// Also shared while a build step runs, and for the lookups of `dropRowsOfKnownKeys`. Exclusive while a repeated round runs,
-    /// from the take of the waiting blocks to the end of the round, and to open or close the last round. So the estimate, the
-    /// lookups and the plan of a round read the tables while no round inserts, and a round sees no store.
+    /// from the take of the waiting blocks to the end of the round, to open or close the last round, and for a refused store to
+    /// free the saved keys of every stream. So the estimate, the lookups and the plan of a round read the tables while no round
+    /// inserts, and a round sees no store.
     SharedMutex mutex;
     VectorWithMemoryTracking<Stream> streams;
     std::atomic<Stage> stage = Stage::Storing;
@@ -1682,8 +1683,8 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
                 }
                 /// Then the blocks that wait in every stream free them. Each stream changes its list under the shared lock, so this
                 /// takes the lock exclusively, as a round does.
-                if (acquired != SpillAcquireResult::Acquired && !freed_saved_keys_of_all_streams
-                    && data->tables.front()->buildsKeysAhead())
+                if (acquired != SpillAcquireResult::Acquired && !freed_saved_keys_of_all_streams && delayed->streams.size() > 1
+                    && table_join->oneDisjunct() && data->tables.front()->buildsKeysAhead())
                 {
                     freed_saved_keys_of_all_streams = true;
                     store_lock.unlock();
