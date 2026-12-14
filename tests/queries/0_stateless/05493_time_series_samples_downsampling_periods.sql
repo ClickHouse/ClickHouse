@@ -1,7 +1,6 @@
 -- The levels of `samples_downsampling_periods` become TTL GROUP BY rules of the inner samples table: a row whose samples are all
 -- older than the offset keeps the last float and histogram sample of each interval (k * interval, (k + 1) * interval].
--- A row holds the samples of [bucket, bucket + step), so a sample at exactly `bucket` ends an interval of the previous row
--- and is kept as well. OPTIMIZE reduces every row that has expired.
+-- A row holds the samples of (bucket - step, bucket], so each interval lies in one row. OPTIMIZE reduces every row that has expired.
 
 SET enable_time_series_table = 1;
 SET session_timezone = 'UTC';
@@ -23,12 +22,12 @@ SELECT count(), uniqExact(engine_full) FROM system.tables WHERE database = curre
 DROP TABLE ts_copy;
 
 SELECT '-- a copy pinned to a version without the downsampling setting does not inherit it';
-CREATE TABLE ts_copy AS ts SETTINGS version = 12;
+CREATE TABLE ts_copy AS ts SETTINGS version = 14;
 SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LIKE '.inner\_id.samples.%' AND engine_full LIKE '%GROUP BY%';
 SELECT create_table_query LIKE '%samples_downsampling_periods%', create_table_query LIKE '%ttl_group_by_only_fully_expired_parts%' FROM system.tables WHERE database = currentDatabase() AND name = 'ts_copy';
 DROP TABLE ts_copy;
 
-SELECT '-- the rows past both levels keep the last sample of each 60 second interval, and the sample at the start of the row';
+SELECT '-- the rows past both levels keep the last sample of each 60 second interval';
 
 INSERT INTO ts (metric_name, tags, samples) VALUES
     ('m', map(), [(toDateTime64(0, 3), 1.), (toDateTime64(10, 3), 2.), (toDateTime64(19, 3), 3.), (toDateTime64(20, 3), 4.), (toDateTime64(45, 3), 5.), (toDateTime64(59, 3), 6.)]),
@@ -44,23 +43,23 @@ OPTIMIZE TABLE ts FINAL;
 SELECT bucket, samples FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts) ORDER BY bucket;
 DROP TABLE ts;
 
-SELECT '-- the rows past the first level only keep the last sample of each 20 second interval, and the sample at the start of the row';
+SELECT '-- the rows past the first level only keep the last sample of each 20 second interval';
 
 CREATE TABLE ts ENGINE = TimeSeries
 SETTINGS samples_bucket_step_seconds = 60, recent_samples_ttl_seconds = 0, samples_downsampling_periods = '120:20,36500d:60';
 INSERT INTO ts (metric_name, tags, samples)
-SELECT 'm', map(), arrayMap(i -> (toDateTime64('2000-01-15 00:00:00', 3) + toIntervalSecond(i), toFloat64(i)), [0, 10, 19, 20, 45, 59]);
+SELECT 'm', map(), arrayMap(i -> (toDateTime64('2000-01-15 00:00:00', 3) + toIntervalSecond(i), toFloat64(i)), [1, 10, 19, 20, 45, 59, 60]);
 OPTIMIZE TABLE ts FINAL;
-SELECT arrayMap(x -> (toUnixTimestamp(x.timestamp) - toUnixTimestamp(bucket), x.value), samples) FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts);
+SELECT arrayMap(x -> (toUnixTimestamp(x.timestamp) - toUnixTimestamp(bucket) + 60, x.value), samples) FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts);
 DROP TABLE ts;
 
-SELECT '-- a row expires at the start of its bucket + the bucket step + the offset: a row which is not old enough is kept as is';
+SELECT '-- a row expires at the end of its bucket + the offset: a row which is not old enough is kept as is';
 
 CREATE TABLE ts ENGINE = TimeSeries
 SETTINGS samples_bucket_step_seconds = 60, recent_samples_ttl_seconds = 0, samples_downsampling_periods = '1d:20s';
--- A bucket of 2000 and a bucket which starts in an hour.
+-- A bucket of 2000 and a bucket in an hour.
 INSERT INTO ts (metric_name, tags, samples)
-SELECT 'm', map(), arrayMap(i -> (toDateTime64(t, 3) + toIntervalSecond(i), toFloat64(i)), range(60))
+SELECT 'm', map(), arrayMap(i -> (toDateTime64(t, 3) + toIntervalSecond(i), toFloat64(i)), range(1, 61))
 FROM (SELECT arrayJoin([toDateTime('2000-01-01 00:00:00'), toStartOfMinute(now() + toIntervalHour(1))]) AS t);
 SELECT group_by_ttl_info.max FROM system.parts WHERE database = currentDatabase() AND table LIKE '.inner\_id.samples.%' AND active AND partition = '200001';
 OPTIMIZE TABLE ts FINAL;
@@ -72,14 +71,14 @@ SELECT '-- the intervals count from the Unix epoch for any type and timezone of 
 
 CREATE TABLE ts (samples Array(Tuple(UInt32, Float64))) ENGINE = TimeSeries
 SETTINGS samples_bucket_step_seconds = 70, recent_samples_ttl_seconds = 0, samples_downsampling_periods = '1s:7s';
-INSERT INTO ts (metric_name, tags, samples) SELECT 'm', map(), arrayMap(i -> (toUInt32(i), toFloat64(i)), range(70));
+INSERT INTO ts (metric_name, tags, samples) SELECT 'm', map(), arrayMap(i -> (toUInt32(i), toFloat64(i)), range(1, 71));
 OPTIMIZE TABLE ts FINAL;
 SELECT arrayMap(x -> toUnixTimestamp(x.timestamp), samples) FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts);
 DROP TABLE ts;
 
 CREATE TABLE ts (samples Array(Tuple(DateTime('Asia/Kolkata'), Float64))) ENGINE = TimeSeries
 SETTINGS samples_bucket_step_seconds = 70, recent_samples_ttl_seconds = 0, samples_downsampling_periods = '1s:7s';
-INSERT INTO ts (metric_name, tags, samples) SELECT 'm', map(), arrayMap(i -> (toDateTime(i, 'Asia/Kolkata'), toFloat64(i)), range(70));
+INSERT INTO ts (metric_name, tags, samples) SELECT 'm', map(), arrayMap(i -> (toDateTime(i, 'Asia/Kolkata'), toFloat64(i)), range(1, 71));
 OPTIMIZE TABLE ts FINAL;
 SELECT arrayMap(x -> toUnixTimestamp(x.timestamp), samples) FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts);
 DROP TABLE ts;
@@ -88,7 +87,7 @@ SELECT '-- a bucket after 2106 is not expired';
 
 CREATE TABLE ts (samples Array(Tuple(DateTime64(3, 'UTC'), Float64))) ENGINE = TimeSeries
 SETTINGS samples_bucket_step_seconds = 60, recent_samples_ttl_seconds = 0, samples_downsampling_periods = '30d:20s';
-INSERT INTO ts (metric_name, tags, samples) SELECT 'm', map(), arrayMap(i -> (toDateTime64('2110-01-01 00:00:00', 3, 'UTC') + toIntervalSecond(i), toFloat64(i)), range(60));
+INSERT INTO ts (metric_name, tags, samples) SELECT 'm', map(), arrayMap(i -> (toDateTime64('2110-01-01 00:00:00', 3, 'UTC') + toIntervalSecond(i), toFloat64(i)), range(1, 61));
 OPTIMIZE TABLE ts FINAL;
 SELECT bucket, length(samples) FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts);
 DROP TABLE ts;
@@ -98,8 +97,8 @@ SELECT '-- the histogram samples are reduced the same way, the float samples of 
 CREATE TABLE ts ENGINE = TimeSeries
 SETTINGS samples_bucket_step_seconds = 60, recent_samples_ttl_seconds = 0, samples_downsampling_periods = '1s:20s';
 -- The histogram samples as (seconds, count) and the hints they are stored with:
---     the bucket of 60 seconds:  (101, 90) unknown, (119, 100) not_reset
---     the bucket of 120 seconds: (121, 5) unknown, (139, 7) not_reset, (141, 3) reset, (159, 4) not_reset
+--     the bucket ending at 120 seconds: (101, 90) unknown, (119, 100) not_reset
+--     the bucket ending at 180 seconds: (121, 5) unknown, (139, 7) not_reset, (141, 3) reset, (159, 4) not_reset
 -- After the reduction the sample at 159 seconds follows the one at 139 seconds, so it gets the hint of the reset.
 INSERT INTO ts (metric_name, histograms)
 SELECT 'm', CAST([(toDateTime64(101, 3), 90, 90, 90), (toDateTime64(119, 3), 100, 100, 100),
@@ -132,8 +131,8 @@ SELECT countIf(engine_full LIKE '% TTL toDateTime(bucket, \'UTC\') + toIntervalD
 FROM system.tables WHERE database = currentDatabase() AND name LIKE '.inner\_id.samples.%';
 DROP TABLE ts_copy;
 -- The declared rule deletes the rows of 2000, the rows of the next hour are neither deleted nor reduced.
-INSERT INTO ts (metric_name, tags, samples) SELECT 'm', map(), arrayMap(i -> (toDateTime64('2000-01-01 00:00:00', 3) + toIntervalSecond(i), toFloat64(i)), range(60));
-INSERT INTO ts (metric_name, tags, samples) SELECT 'm', map(), arrayMap(i -> (toDateTime64(toStartOfMinute(now() + toIntervalHour(1)), 3) + toIntervalSecond(i), toFloat64(i)), range(60));
+INSERT INTO ts (metric_name, tags, samples) SELECT 'm', map(), arrayMap(i -> (toDateTime64('2000-01-01 00:00:00', 3) + toIntervalSecond(i), toFloat64(i)), range(1, 61));
+INSERT INTO ts (metric_name, tags, samples) SELECT 'm', map(), arrayMap(i -> (toDateTime64(toStartOfMinute(now() + toIntervalHour(1)), 3) + toIntervalSecond(i), toFloat64(i)), range(1, 61));
 OPTIMIZE TABLE ts FINAL;
 SELECT count(), sum(length(samples)) FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts);
 DROP TABLE ts;
@@ -145,7 +144,7 @@ ALTER TABLE ts MODIFY SETTING samples_downsampling_periods = '60d:5m'; -- { serv
 DROP TABLE ts;
 
 SELECT '-- invalid values';
-CREATE TABLE ts ENGINE = TimeSeries SETTINGS version = 12, samples_downsampling_periods = '30d:5m'; -- { serverError INVALID_SETTING_VALUE }
+CREATE TABLE ts ENGINE = TimeSeries SETTINGS version = 14, samples_downsampling_periods = '30d:5m'; -- { serverError INVALID_SETTING_VALUE }
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d'; -- { serverError INVALID_SETTING_VALUE }
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '{__name__="m"}:30d:5m'; -- { serverError INVALID_SETTING_VALUE }
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d:0s'; -- { serverError INVALID_SETTING_VALUE }

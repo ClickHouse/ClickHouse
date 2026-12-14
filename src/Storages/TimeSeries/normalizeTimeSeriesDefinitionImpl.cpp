@@ -770,15 +770,15 @@ namespace
             make_intrusive<ASTLiteral>(interval_seconds));
     }
 
-    /// The TTL expression of a downsampling rule: a row holds the samples of [bucket, bucket + bucket_step), so it expires
+    /// The TTL expression of a downsampling rule: a row holds the samples of (bucket - bucket_step, bucket], so it expires
     /// when all of them are older than the offset, like a row of the recent samples table.
     /// `toDateTime64` keeps the range of the buckets for any type of the timestamps.
-    ASTPtr makeDownsamplingTTLExpression(UInt64 offset_seconds, UInt64 bucket_step_seconds)
+    ASTPtr makeDownsamplingTTLExpression(UInt64 offset_seconds)
     {
         return makeASTOperator("plus",
             makeASTFunction("toDateTime64", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket),
                 make_intrusive<ASTLiteral>(static_cast<UInt64>(0)), make_intrusive<ASTLiteral>(String{"UTC"})),
-            makeASTFunction("toIntervalSecond", make_intrusive<ASTLiteral>(offset_seconds + bucket_step_seconds)));
+            makeASTFunction("toIntervalSecond", make_intrusive<ASTLiteral>(offset_seconds)));
     }
 
     /// The TTL rules generated for the `samples_downsampling_periods` setting, one `GROUP BY` rule per level, or nothing
@@ -789,7 +789,6 @@ namespace
         if (periods.levels.empty())
             return {};
 
-        const UInt64 bucket_step_seconds = settings[TimeSeriesSetting::samples_bucket_step_seconds];
         auto assignment = [](std::string_view column_name, ASTPtr expression)
         {
             auto result = make_intrusive<ASTAssignment>();
@@ -802,7 +801,7 @@ namespace
         for (const auto & level : periods.levels)
         {
             auto ttl_element = make_intrusive<ASTTTLElement>(TTLMode::GROUP_BY, DataDestinationType::DELETE, "", /*if_exists=*/ false);
-            ttl_element->setTTL(makeDownsamplingTTLExpression(level.offset_seconds, bucket_step_seconds));
+            ttl_element->setTTL(makeDownsamplingTTLExpression(level.offset_seconds));
 
             ASTs keys;
             keys.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
