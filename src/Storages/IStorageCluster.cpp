@@ -268,6 +268,7 @@ void ReadFromCluster::initializePipeline(QueryPipelineBuilder & pipeline, const 
     ProfileEvents::increment(ProfileEvents::Shards, max_replicas_to_use);
 
     const auto table_read_on_replicas = storage->getTableReadOnReplicas();
+    UInt64 min_worker_protocol_version = std::numeric_limits<UInt64>::max();
 
     for (const auto & shard_info : cluster->getShardsInfo())
     {
@@ -309,6 +310,7 @@ void ReadFromCluster::initializePipeline(QueryPipelineBuilder & pipeline, const 
             connection = std::move(try_results.front());
         }
 
+        min_worker_protocol_version = std::min(min_worker_protocol_version, connection->getWorkerClusterFunctionProtocolVersion());
         IConnections::ReplicaInfo replica_info{.number_of_current_replica = replica_index++};
 
         auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
@@ -346,6 +348,9 @@ void ReadFromCluster::initializePipeline(QueryPipelineBuilder & pipeline, const 
 
     if (pipes.empty())
         throw Exception(ErrorCodes::ALL_CONNECTION_TRIES_FAILED, "Cannot connect to any replica for query execution");
+
+    if (extension->min_worker_cluster_function_protocol_version)
+        extension->min_worker_cluster_function_protocol_version->store(min_worker_protocol_version);
 
     auto pipe = Pipe::unitePipes(std::move(pipes));
     for (const auto & processor : pipe.getProcessors())
