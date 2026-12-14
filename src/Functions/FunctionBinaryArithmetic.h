@@ -5136,8 +5136,10 @@ private:
         if (divisor.getType() == Field::Types::Array)
         {
             for (const auto & element : divisor.safeGet<Array>())
+            {
                 if (constantDivisorThrowsForSomeRows(dividend_type, divisor_type, result_type, element))
                     return true;
+            }
             return false;
         }
 

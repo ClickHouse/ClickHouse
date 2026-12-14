@@ -20,10 +20,14 @@ SELECT if(x < 100, intDiv(x, 2.), 0) FROM (SELECT arrayJoin([toUInt64(3), toUInt
 SELECT if(x < 100, intDiv(x, 0.5), 0) FROM (SELECT arrayJoin([toUInt8(3), toUInt8(255)]) AS x);
 SELECT if(x < 100, intDiv(x, toFloat32(4)), 0) FROM (SELECT arrayJoin([toUInt128(3), toUInt128('340282366920938463463374607431768211455')]) AS x);
 SELECT if(y > 1e290, intDivOrZero(1e300, y), 0) FROM (SELECT arrayJoin([1e299, 1e-300]) AS y);
+SELECT if(y > 0.5, intDivOrZero(x, y), 0) FROM (SELECT materialize(toInt64(5)) AS x, arrayJoin([2., 1e-300]) AS y);
+SELECT if(y > 0.5, intDivOrNull(x, y), 0) FROM (SELECT materialize(toInt64(5)) AS x, arrayJoin([2., 1e-300]) AS y);
 
 SELECT 'other consumers';
 SELECT countIf(isFinite(x) AND intDiv(x, 2) >= 0) FROM (SELECT arrayJoin([5., inf, nan, -5.]) AS x);
+SELECT countIf(NOT isFinite(x) OR intDiv(x, 2) >= 0) FROM (SELECT arrayJoin([5., inf, nan, -5.]) AS x);
 SELECT multiIf(NOT isFinite(x), 0, intDiv(x, 2)) FROM (SELECT arrayJoin([5., inf, nan, -5.]) AS x);
+SELECT multiIf(NOT isFinite(x), 0, x < 0, -1, intDiv(x, 2)) FROM (SELECT arrayJoin([5., inf, nan, -5.]) AS x);
 SELECT sum(if(isFinite(x), intDiv(x, 2), 0)) FROM (SELECT arrayJoin([5., inf, nan, -5.]) AS x);
 DROP TABLE IF EXISTS t_int_div_short_circuit;
 CREATE TABLE t_int_div_short_circuit (i Int64, x Float64) ENGINE = MergeTree ORDER BY tuple();
@@ -53,6 +57,7 @@ SELECT if(x > -100, moduloLegacy(x, -1), 0) FROM (SELECT arrayJoin([toInt128(5),
 SELECT if(x > -100, x % -1, 0) FROM (SELECT arrayJoin([toInt128(5), toInt128('-170141183460469231731687303715884105728')]) AS x);
 SELECT if(x >= 0, positiveModulo(x, toInt8(-128)), 0) FROM (SELECT arrayJoin([toInt8(1), toInt8(-1)]) AS x);
 SELECT if(x >= 0, positiveModulo(x, toInt8(-128)), 0) FROM (SELECT arrayJoin([1., -1.]) AS x);
+SELECT if(x >= 0, positiveModulo(x, -1.7976931348623157e308), 0) FROM (SELECT arrayJoin([toInt8(1), toInt8(-1)]) AS x);
 SELECT if(x >= 0, positiveModuloOrNull(x, toInt8(-128)), 0) FROM (SELECT arrayJoin([toInt8(1), toInt8(-1)]) AS x);
 SELECT if(x >= 0, positiveModuloOrNull(x, materialize(toInt8(-128))), 0) FROM (SELECT arrayJoin([toInt8(1), toInt8(-1)]) AS x);
 
