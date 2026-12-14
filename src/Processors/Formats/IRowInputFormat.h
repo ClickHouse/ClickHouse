@@ -62,6 +62,16 @@ protected:
       */
     virtual bool readRow(MutableColumns & columns, RowReadExtension & extra) = 0;
 
+    /** Read several next rows at once and append them to the columns, if the format can do it faster
+      * than `readRow` does it for every row. The result must be the same as with `readRow`.
+      * Reads at most `max_rows` rows; the sum of `byteSizeAt` of the appended values is less than `max_bytes`.
+      * The values that were replaced with defaults are recorded in `missing_values`.
+      * Returns the number of rows; if it is zero, the next row has to be read with `readRow`:
+      * it can be the end of the data, a row that is not entirely in the buffer, or a row with an error.
+      */
+    virtual size_t readRows(MutableColumns & /*columns*/, size_t /*max_rows*/, size_t /*max_bytes*/, BlockMissingValues & /*missing_values*/) { return 0; }
+    virtual bool supportsReadRows() const { return false; }
+
     /// Count some rows. Called in a loop until it returns 0, and the return values are added up.
     /// `max_block_size` is the recommended number of rows after which to stop, if the implementation
     /// involves scanning the data. If the implementation just takes the count from metadata,

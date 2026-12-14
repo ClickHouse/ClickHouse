@@ -1,4 +1,5 @@
 #include <Common/Logger.h>
+#include <Common/ProfileEvents.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <DataTypes/DataTypeFactory.h>
@@ -10,6 +11,7 @@
 #include <IO/PeekableReadBuffer.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
+#include <Processors/Formats/DelimitedTextBatchReader.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <Processors/Formats/Impl/BinaryRowInputFormat.h>
 #include <Processors/Formats/Impl/CSVRowInputFormat.h>
@@ -21,6 +23,11 @@
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>
+
+namespace ProfileEvents
+{
+    extern const Event TextFormatRowsParsedInBatches;
+}
 
 namespace DB
 {
@@ -81,6 +88,9 @@ RowInputFormatWithNamesAndTypes<FormatReaderImpl>::RowInputFormatWithNamesAndTyp
     column_indexes_by_names.initFromBlock(getPort().getHeader());
     format_reader->setDataTypes(data_types);
 }
+
+template <typename FormatReaderImpl>
+RowInputFormatWithNamesAndTypes<FormatReaderImpl>::~RowInputFormatWithNamesAndTypes() = default;
 
 template <typename FormatReaderImpl>
 void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readPrefix()
@@ -330,6 +340,45 @@ bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readRow(MutableColumns &
 }
 
 template <typename FormatReaderImpl>
+bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::supportsReadRows() const
+{
+    return format_settings.text_batch_parsing && !allow_variable_number_of_columns;
+}
+
+template <typename FormatReaderImpl>
+size_t RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readRows(MutableColumns & columns, size_t max_rows, size_t max_bytes, BlockMissingValues & missing_values)
+{
+    if (unlikely(end_of_stream))
+        return 0;
+
+    if (!batch_reader_created)
+    {
+        batch_reader = format_reader->createBatchReader(data_types, serializations, *column_mapping);
+        batch_reader_created = true;
+    }
+
+    if (!batch_reader || !format_reader->canReadNextRowInBatch())
+        return 0;
+
+    /// If defaults_for_omitted_fields is set to 0, we should leave already inserted defaults.
+    const auto result = batch_reader->read(*in, columns, max_rows, max_bytes, format_settings.defaults_for_omitted_fields ? &missing_values : nullptr);
+    if (result.rows)
+    {
+        ProfileEvents::increment(ProfileEvents::TextFormatRowsParsedInBatches, result.rows);
+        updateDiagnosticInfoAfterBatch(result.rows, result.offset_of_previous_row, result.offset_of_last_row);
+    }
+    return result.rows;
+}
+
+template <typename FormatReaderImpl>
+void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::setSerializationHints(const SerializationInfoByName & hints)
+{
+    RowInputFormatWithDiagnosticInfo::setSerializationHints(hints);
+    batch_reader.reset();
+    batch_reader_created = false;
+}
+
+template <typename FormatReaderImpl>
 size_t RowInputFormatWithNamesAndTypes<FormatReaderImpl>::countRows(size_t max_block_size)
 {
     if (unlikely(end_of_stream))
@@ -363,6 +412,8 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::resetParser()
     column_mapping->names_of_columns.clear();
     end_of_stream = false;
     is_header_detected = false;
+    batch_reader.reset();
+    batch_reader_created = false;
 }
 
 template <typename FormatReaderImpl>
@@ -439,6 +490,11 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::setReadBuffer(ReadBuffer
 {
     format_reader->setReadBuffer(in_);
     IInputFormat::setReadBuffer(in_);
+}
+
+std::unique_ptr<DelimitedTextBatchReader> FormatWithNamesAndTypesReader::createBatchReader(const DataTypes &, const Serializations &, const ColumnMapping &)
+{
+    return nullptr;
 }
 
 FormatWithNamesAndTypesSchemaReader::FormatWithNamesAndTypesSchemaReader(
