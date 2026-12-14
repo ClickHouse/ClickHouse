@@ -10,6 +10,7 @@
 
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/AlterConversions.h>
+#include <Storages/MergeTree/AlwaysTrueConditionsAnalyzer.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/MergeTreeIndexReader.h>
@@ -99,6 +100,7 @@ extern const Event FilteringMarksWithPrimaryKeyMicroseconds;
 extern const Event FilteringMarksWithSecondaryKeysMicroseconds;
 extern const Event GranulesDroppedByPrimaryKey;
 extern const Event GranulesDroppedBySkipIndexes;
+extern const Event SkipIndexAnalysisSkippedForAlwaysTrueParts;
 extern const Event IndexBinarySearchAlgorithm;
 extern const Event IndexGenericExclusionSearchAlgorithm;
 extern const Event IndexGenericExclusionSearchStepLimitReached;
@@ -1616,6 +1618,25 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
             partial_eval_results.resize(
                 part.getIndexGranularity().getMarksCountWithoutFinal() * rpn_template_for_part->getRPN().size(), true);
 
+        /// The conjuncts proven true for all rows of the part, computed once for the first index they may skip.
+        std::optional<AlwaysTrueConditionsAnalyzer::Mask> always_true_conjuncts;
+        /// In a disjunction the partial results of an index take part in the merge below, so it is never skipped.
+        auto drops_nothing_in_part = [&](const MergeTreeIndexWithCondition & index_and_condition)
+        {
+            const auto & conjuncts_on_index_columns = index_and_condition.always_true_conjuncts_on_index_columns;
+            if (rpn_template_for_part || !skip_indexes.always_true_conditions || !conjuncts_on_index_columns)
+                return false;
+
+            const auto data_part = part.getDataPart();
+            if (!data_part)
+                return false;
+
+            if (!always_true_conjuncts)
+                always_true_conjuncts = skip_indexes.always_true_conditions->prove(
+                    *data_part, AlwaysTrueConditionsAnalyzer::statisticsDescribeReadValues(*alter_conversions));
+            return (*always_true_conjuncts & *conjuncts_on_index_columns) == *conjuncts_on_index_columns;
+        };
+
         /// in a disjunction the indexes exclude granules together in the merge below
         std::vector<size_t> indexes_without_own_drops;
         /// The indexes whose partial results take part in that merge, for `applied_skip_indexes`, and the bits they changed to false.
@@ -1641,6 +1662,36 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
             if (auto index_result = can_use_index(index_and_condition.index); !index_result)
             {
                 LOG_TRACE(log, index_result.error());
+                continue;
+            }
+
+            if (!is_index_supported_on_data_read(index_and_condition.index) && drops_nothing_in_part(index_and_condition))
+            {
+                ProfileEvents::increment(ProfileEvents::SkipIndexAnalysisSkippedForAlwaysTrueParts);
+                LOG_TRACE(log, "Index {} is not analyzed for part {}: the conditions on its columns are true for all rows of the part: {}",
+                    backQuote(index_and_condition.index->index.name), part.getPartName(),
+                    skip_indexes.always_true_conditions->describe(*index_and_condition.always_true_conjuncts_on_index_columns));
+#ifdef DEBUG_OR_SANITIZER_BUILD
+                PartialDisjunctionResult unused_partial_results;
+                const auto checked_ranges = filterMarksUsingIndex(
+                    index_and_condition.index,
+                    index_and_condition.condition_template->generateForPart(part),
+                    tryGetIndexReadTask(params.index_read_tasks, index_and_condition.index->index.name),
+                    /*key_condition_rpn_template=*/ nullptr,
+                    part_for_skip_indexes,
+                    ranges.ranges,
+                    ranges.read_hints,
+                    reader_settings,
+                    params.mark_cache,
+                    params.uncompressed_cache,
+                    params.vector_similarity_index_cache,
+                    /*use_skip_indexes_for_disjunctions=*/ false,
+                    unused_partial_results,
+                    params.query_status,
+                    log).first;
+                chassert(checked_ranges.getNumberOfMarks() == ranges.ranges.getNumberOfMarks());
+#endif
+                stat.elapsed_us.fetch_add(watch.elapsed(), std::memory_order_relaxed);
                 continue;
             }
 

@@ -1,4 +1,6 @@
 #include <Storages/MergeTree/MergeTreeIndexReadResultPool.h>
+#include <Storages/MergeTree/AlterConversions.h>
+#include <Storages/MergeTree/AlwaysTrueConditionsAnalyzer.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Processors/TopKThresholdTracker.h>
@@ -14,6 +16,7 @@
 #include <Storages/MergeTree/ConditionTemplate.h>
 
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 #include <Common/FailPoint.h>
 #include <Common/Stopwatch.h>
 
@@ -36,6 +39,7 @@ namespace ProfileEvents
     extern const Event RuntimeFilterGranulesConsidered;
     extern const Event RuntimeFilterGranulesDropped;
     extern const Event TopKGranulesSkippedByPrimaryKey;
+    extern const Event SkipIndexAnalysisSkippedForAlwaysTrueParts;
 }
 
 namespace DB
@@ -193,6 +197,27 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     std::vector<size_t> indexes_in_disjunction;
     std::vector<MergeTreeDataSelectExecutor::PartialDisjunctionResult> false_partial_results_in_disjunction;
 
+    /// The conjuncts proven true for all rows of the part, see the same check in `MergeTreeDataSelectExecutor::analyzeSinglePart`.
+    std::optional<AlwaysTrueConditionsAnalyzer::Mask> always_true_conjuncts;
+    auto drops_nothing_in_part = [&](const MergeTreeIndexWithCondition & index_and_condition)
+    {
+        const auto & conjuncts_on_index_columns = index_and_condition.always_true_conjuncts_on_index_columns;
+        if (rpn_template_for_part || !skip_indexes.always_true_conditions || !conjuncts_on_index_columns)
+            return false;
+
+        const auto data_part = part_info->getDataPart();
+        if (!data_part)
+            return false;
+
+        if (!always_true_conjuncts)
+        {
+            const auto alter_conversions = part_info->getAlterConversions();
+            always_true_conjuncts = skip_indexes.always_true_conditions->prove(
+                *data_part, alter_conversions && AlwaysTrueConditionsAnalyzer::statisticsDescribeReadValues(*alter_conversions));
+        }
+        return (*always_true_conjuncts & *conjuncts_on_index_columns) == *conjuncts_on_index_columns;
+    };
+
     for (const auto & index_and_condition : skip_indexes.useful_indices)
     {
         if (is_cancelled)
@@ -206,6 +231,35 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
         if (auto result = MergeTreeDataSelectExecutor::canUseIndex(index_and_condition.index, metadata_snapshot, all_updated_columns, value_updated_columns, context, &part_info->getSecondaryIndexColumnTypes()); !result)
         {
             LOG_TRACE(log, "Cannot use skip index for part {}. Reason: {}", part_info->getPartName(), result.error().text);
+            continue;
+        }
+
+        if (drops_nothing_in_part(index_and_condition))
+        {
+            ProfileEvents::increment(ProfileEvents::SkipIndexAnalysisSkippedForAlwaysTrueParts);
+            LOG_TRACE(log, "Index {} is not analyzed for part {}: the conditions on its columns are true for all rows of the part: {}",
+                backQuote(index_and_condition.index->index.name), part_info->getPartName(),
+                skip_indexes.always_true_conditions->describe(*index_and_condition.always_true_conjuncts_on_index_columns));
+#ifdef DEBUG_OR_SANITIZER_BUILD
+            MergeTreeDataSelectExecutor::PartialDisjunctionResult unused_partial_results;
+            const auto checked_ranges = MergeTreeDataSelectExecutor::filterMarksUsingIndex(
+                index_and_condition.index,
+                index_and_condition.condition_template->generateForPart(*part_info),
+                tryGetIndexReadTask(index_read_tasks, index_and_condition.index->index.name),
+                /*key_condition_rpn_template=*/ nullptr,
+                part_info,
+                ranges,
+                input.read_hints,
+                reader_settings,
+                mark_cache.get(),
+                uncompressed_cache.get(),
+                vector_similarity_index_cache.get(),
+                /*use_skip_indexes_for_disjunctions=*/ false,
+                unused_partial_results,
+                context->getProcessListElementSafe(),
+                log).first;
+            chassert(intersectWithInput(checked_ranges, ranges).getNumberOfMarks() == ranges.getNumberOfMarks());
+#endif
             continue;
         }
 

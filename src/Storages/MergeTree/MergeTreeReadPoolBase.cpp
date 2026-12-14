@@ -4,23 +4,28 @@
 #include <Common/ProfileEvents.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
+#include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/DeserializationPrefixesCache.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
+#include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Access/ContextAccess.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/PatchParts/MergeTreePatchReader.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 
+#include <bit>
+#include <ranges>
 #include <span>
 
 namespace ProfileEvents
 {
     extern const Event ReadPoolRangeRefinerDroppedMarks;
     extern const Event ReadPoolRangeRefinerDroppedCuts;
+    extern const Event PrewhereConditionsSkippedAsAlwaysTrue;
 }
 
 namespace DB
@@ -69,6 +74,33 @@ MarkRanges subtractMarkRanges(const MarkRanges & from, std::span<const MarkRange
 bool beginsBefore(const MarkRange & lhs, const MarkRange & rhs)
 {
     return lhs.begin < rhs.begin;
+}
+
+bool isAndFunction(const ActionsDAG::Node & node)
+{
+    return node.type == ActionsDAG::ActionType::FUNCTION && node.function_base && node.function_base->getName() == "and";
+}
+
+/// Rebuilds the `and` chain at `node` (the one `AlwaysTrueConditionsAnalyzer` flattens) with the conjuncts replaced.
+const ActionsDAG::Node * replaceConjuncts(
+    ActionsDAG & dag, const ActionsDAG::Node & node, const ActionsDAG::NodeMapping & replacements)
+{
+    ActionsDAG::NodeRawConstPtrs children;
+    bool changed = false;
+    for (const auto * child : node.children)
+    {
+        const ActionsDAG::Node * new_child = child;
+        if (auto it = replacements.find(child); it != replacements.end())
+            new_child = it->second;
+        else if (isAndFunction(*child))
+            new_child = replaceConjuncts(dag, *child, replacements);
+        changed |= new_child != child;
+        children.push_back(new_child);
+    }
+
+    if (!changed)
+        return &node;
+    return &dag.addFunction(node.function_base, std::move(children), node.result_name);
 }
 
 }
@@ -215,6 +247,24 @@ MergeTreeReadPoolBase::MergeTreeReadPoolBase(
     , ranges_in_patch_parts(context_->getSettingsRef()[Setting::merge_tree_min_read_task_size])
     , profile_callback([this](ReadBufferFromFileBase::ProfileInfo info_) { profileFeedback(info_); })
 {
+    /// A masking policy changes the values on read, which then are not the values the min-max index and statistics describe.
+    /// The steps of a row-level filter precede the PREWHERE ones and are not rebuilt per part.
+    if (reader_settings.skip_always_true_conditions && prewhere_info && !row_level_filter)
+    {
+        const auto * data = dynamic_cast<const MergeTreeData *>(&storage_snapshot->storage);
+        if (data && !data->hasEnabledMaskingPolicies(context_))
+        {
+            auto analyzer = std::make_shared<const AlwaysTrueConditionsAnalyzer>(
+                prewhere_info->prewhere_actions.findInOutputs(prewhere_info->prewhere_column_name),
+                storage_snapshot->metadata,
+                data->getSettings(),
+                context_,
+                /*use_statistics=*/ true);
+            if (analyzer->hasCandidates())
+                prewhere_always_true_conditions = std::move(analyzer);
+        }
+    }
+
     fillPerPartInfos(context_->getSettingsRef());
 }
 
@@ -412,10 +462,149 @@ calculateMinMarksPerTask(
     return {min_marks_per_task, avg_mark_bytes};
 }
 
-MergeTreeReadTaskInfo
-MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_ranges, const Settings & settings) const
+AlterConversionsPtr MergeTreeReadPoolBase::getAlterConversionsForPart(const DataPartPtr & data_part) const
+{
+    return MergeTreeData::getAlterConversionsForPart(data_part, mutations_snapshot, getContext()
+#if CLICKHOUSE_CLOUD
+        , getContext()->getAccess()->getEnabledMaskingPolicies()
+#endif
+    );
+}
+
+MergeTreeReadPoolBase::PartPrewherePtr MergeTreeReadPoolBase::getPartPrewhere(const IMergeTreeDataPart & part, const AlterConversions & alter_conversions)
+{
+    if (!prewhere_always_true_conditions)
+        return nullptr;
+
+    const auto proven = prewhere_always_true_conditions->prove(part, AlwaysTrueConditionsAnalyzer::statisticsDescribeReadValues(alter_conversions));
+    if (!proven)
+        return nullptr;
+
+    auto it = part_prewheres.find(proven);
+    if (it == part_prewheres.end())
+    {
+        /// Bounds the number of distinct PREWHEREs that the parts of one pool are read with.
+        static constexpr size_t max_part_prewheres = 64;
+        if (part_prewheres.size() >= max_part_prewheres)
+            return nullptr;
+        it = part_prewheres.emplace(proven, buildPartPrewhere(proven)).first;
+    }
+
+    if (!it->second)
+        return nullptr;
+
+    ProfileEvents::increment(ProfileEvents::PrewhereConditionsSkippedAsAlwaysTrue, std::popcount(proven));
+    LOG_TRACE(getLogger("MergeTreeReadPoolBase"), "Conditions of PREWHERE are true for all rows of part {}: {}",
+        part.name, prewhere_always_true_conditions->describe(proven));
+    return it->second;
+}
+
+MergeTreeReadPoolBase::PartPrewherePtr MergeTreeReadPoolBase::buildPartPrewhere(AlwaysTrueConditionsAnalyzer::Mask proven) const
+{
+    using Mask = AlwaysTrueConditionsAnalyzer::Mask;
+    const auto & conjuncts = prewhere_always_true_conditions->getConjuncts();
+    const auto & dag = prewhere_info->prewhere_actions;
+    const auto & root = dag.findInOutputs(prewhere_info->prewhere_column_name);
+
+    auto is_proven = [&](size_t i) { return i < AlwaysTrueConditionsAnalyzer::max_conjuncts && (proven & (Mask{1} << i)); };
+    bool all_proven = true;
+    for (size_t i = 0; i < conjuncts.size(); ++i)
+        all_proven &= is_proven(i);
+
+    auto part_prewhere = std::make_shared<PartPrewhere>();
+    NameSet remaining_inputs;
+
+    if (all_proven)
+    {
+        /// Nothing is left to compute the PREWHERE column or the other outputs of the PREWHERE from.
+        if (!prewhere_info->remove_prewhere_column)
+            return nullptr;
+        for (const auto * output : dag.getOutputs())
+        {
+            if (output == &root)
+                continue;
+            if (output->type != ActionsDAG::ActionType::INPUT)
+                return nullptr;
+            remaining_inputs.insert(output->result_name);
+        }
+    }
+    else
+    {
+        ActionsDAG::NodeMapping mapping;
+        ActionsDAG part_dag = dag.clone(mapping);
+
+        /// The value of an `and` does not change when a conjunct true for all rows is replaced by 1 of the same type.
+        ActionsDAG::NodeMapping replacements;
+        for (size_t i = 0; i < conjuncts.size(); ++i)
+        {
+            if (!is_proven(i))
+                continue;
+            const auto * conjunct = mapping.at(conjuncts[i]);
+            replacements[conjunct] = &part_dag.addColumn(
+                conjunct->result_type->createColumnConst(1, Field(static_cast<UInt64>(1))),
+                conjunct->result_type,
+                fmt::format("__always_true_condition_{}", i));
+        }
+
+        const auto * part_root = mapping.at(&root);
+        ActionsDAG::NodeRawConstPtrs aliases;
+        const auto * conjunction = part_root;
+        while (conjunction->type == ActionsDAG::ActionType::ALIAS)
+        {
+            aliases.push_back(conjunction);
+            conjunction = conjunction->children.front();
+        }
+        chassert(isAndFunction(*conjunction));
+
+        const auto * new_root = replaceConjuncts(part_dag, *conjunction, replacements);
+        for (const auto * alias : aliases | std::views::reverse)
+            new_root = &part_dag.addAlias(*new_root, alias->result_name);
+
+        for (auto & output : part_dag.getOutputs())
+            if (output == part_root)
+                output = new_root;
+        part_dag.removeUnusedActions(/*allow_remove_inputs=*/ true, /*allow_constant_folding=*/ false);
+
+        for (const auto * input : part_dag.getInputs())
+            remaining_inputs.insert(input->result_name);
+
+        auto part_prewhere_info = std::make_shared<PrewhereInfo>(std::move(part_dag), prewhere_info->prewhere_column_name);
+        part_prewhere_info->remove_prewhere_column = prewhere_info->remove_prewhere_column;
+        part_prewhere_info->need_filter = prewhere_info->need_filter;
+        part_prewhere->prewhere_info = std::move(part_prewhere_info);
+    }
+
+    /// The columns that only the removed conjuncts read are not read at all.
+    NameSet removed_inputs;
+    for (const auto * input : dag.getInputs())
+        if (!remaining_inputs.contains(input->result_name))
+            removed_inputs.insert(input->result_name);
+    for (const auto & name : column_names)
+        if (!removed_inputs.contains(name))
+            part_prewhere->column_names.push_back(name);
+
+    part_prewhere->steps = std::make_shared<const PrewhereExprInfo>(MergeTreeSelectProcessor::getPrewhereActions(
+        row_level_filter,
+        part_prewhere->prewhere_info,
+        index_read_tasks,
+        actions_settings,
+        reader_settings.enable_multiple_prewhere_read_steps,
+        reader_settings.force_short_circuit_execution,
+        reader_settings.read_ahead_prewhere_columns));
+    return part_prewhere;
+}
+
+MergeTreeReadTaskInfo MergeTreeReadPoolBase::buildReadTaskInfo(
+    const RangesInDataPart & part_with_ranges,
+    const Settings & settings,
+    AlterConversionsPtr alter_conversions,
+    const PartPrewhere * part_prewhere) const
 {
     MergeTreeReadTaskInfo read_task_info;
+    const auto & read_column_names = part_prewhere ? part_prewhere->column_names : column_names;
+    const auto & read_prewhere_info = part_prewhere ? part_prewhere->prewhere_info : prewhere_info;
+    if (part_prewhere)
+        read_task_info.prewhere_steps = part_prewhere->steps;
 
     const auto & data_part = part_with_ranges.data_part;
     read_task_info.parent_part = part_with_ranges.parent_part;
@@ -434,11 +623,7 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
     /// Only the reader executor uses maps.
     if (reader_settings.read_settings.reader_executor.enabled)
         read_task_info.read_request_map = std::make_shared<const MarkRanges>(part_with_ranges.ranges);
-    read_task_info.alter_conversions = MergeTreeData::getAlterConversionsForPart(data_part, mutations_snapshot, getContext()
-#if CLICKHOUSE_CLOUD
-        , getContext()->getAccess()->getEnabledMaskingPolicies()
-#endif
-    );
+    read_task_info.alter_conversions = alter_conversions ? std::move(alter_conversions) : getAlterConversionsForPart(data_part);
     read_task_info.read_hints = part_with_ranges.read_hints;
     if (const auto * uk_read_snapshot = tryGetDeleteBitmapSnapshot(*storage_snapshot))
     {
@@ -458,7 +643,7 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
 
     if (reader_settings.apply_deleted_mask && has_lightweight_delete)
     {
-        bool remove_filter_column = std::ranges::find(column_names, RowExistsColumn::name) == column_names.end();
+        bool remove_filter_column = std::ranges::find(read_column_names, RowExistsColumn::name) == read_column_names.end();
         read_task_info.mutation_steps.push_back(createLightweightDeleteStep(remove_filter_column));
     }
 
@@ -483,8 +668,8 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
                 columns_produced_by_index_reader.insert(column.name);
 
         Names mutation_column_names;
-        mutation_column_names.reserve(column_names.size());
-        for (const auto & column_name : column_names)
+        mutation_column_names.reserve(read_column_names.size());
+        for (const auto & column_name : read_column_names)
             if (!columns_produced_by_index_reader.contains(column_name))
                 mutation_column_names.push_back(column_name);
 
@@ -498,9 +683,9 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
     read_task_info.task_columns = getReadTaskColumns(
         part_info,
         storage_snapshot,
-        column_names,
+        read_column_names,
         row_level_filter,
-        prewhere_info,
+        read_prewhere_info,
         read_task_info.mutation_steps,
         index_read_tasks,
         actions_settings,
@@ -555,7 +740,7 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
     read_task_info.deserialization_prefixes_cache = std::make_shared<DeserializationPrefixesCache>();
 
     std::tie(read_task_info.min_marks_per_task, read_task_info.approx_size_of_mark)
-        = calculateMinMarksPerTask(part_with_ranges, column_names, read_task_info.task_columns.pre_columns, pool_settings, settings);
+        = calculateMinMarksPerTask(part_with_ranges, read_column_names, read_task_info.task_columns.pre_columns, pool_settings, settings);
     return read_task_info;
 }
 
@@ -714,7 +899,9 @@ void MergeTreeReadPoolBase::fillPerPartInfos(const Settings & settings)
 #ifndef NDEBUG
         assertSortedAndNonIntersecting(part_with_ranges.ranges);
 #endif
-        MergeTreeReadTaskInfo read_task_info = buildReadTaskInfo(part_with_ranges, settings);
+        auto alter_conversions = getAlterConversionsForPart(part_with_ranges.data_part);
+        const auto part_prewhere = getPartPrewhere(*part_with_ranges.data_part, *alter_conversions);
+        MergeTreeReadTaskInfo read_task_info = buildReadTaskInfo(part_with_ranges, settings, std::move(alter_conversions), part_prewhere.get());
         stageColumnsCacheWriteEstimate(part_with_ranges, read_task_info, settings);
         if (!read_task_info.patch_parts.empty())
             ranges_in_patch_parts.addPart(part_with_ranges.data_part, read_task_info.patch_parts, part_with_ranges.ranges);

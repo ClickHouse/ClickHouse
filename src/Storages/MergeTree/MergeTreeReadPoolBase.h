@@ -1,5 +1,7 @@
 #pragma once
 #include <mutex>
+#include <Common/MapWithMemoryTracking.h>
+#include <Storages/MergeTree/AlwaysTrueConditionsAnalyzer.h>
 #include <Storages/MergeTree/MergeTreeReadRangesRefiner.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
@@ -104,7 +106,23 @@ protected:
     const PatchJoinCachePtr patch_join_cache;
     const Block header;
 
-    MergeTreeReadTaskInfo buildReadTaskInfo(const RangesInDataPart & part_with_ranges, const Settings & settings) const;
+    /// The PREWHERE of a part without its conjuncts that are true for all rows (`optimize_skip_always_true_conditions`).
+    struct PartPrewhere
+    {
+        /// Null when nothing is left of the PREWHERE.
+        PrewhereInfoPtr prewhere_info;
+        /// `column_names` without the columns that only the removed conjuncts read.
+        Names column_names;
+        std::shared_ptr<const PrewhereExprInfo> steps;
+    };
+    using PartPrewherePtr = std::shared_ptr<const PartPrewhere>;
+
+    /// `alter_conversions` are computed if null; `part_prewhere` replaces the PREWHERE of the pool if set.
+    MergeTreeReadTaskInfo buildReadTaskInfo(
+        const RangesInDataPart & part_with_ranges,
+        const Settings & settings,
+        AlterConversionsPtr alter_conversions = nullptr,
+        const PartPrewhere * part_prewhere = nullptr) const;
 
     /// Stage the columns cache write estimate of one part - the uncompressed size of the columns
     /// its readers can write to the cache (result, prewhere, mutation and patch-part columns),
@@ -126,6 +144,15 @@ protected:
     void chargeStagedColumnsCacheWriteEstimate() const;
 
     void fillPerPartInfos(const Settings & settings);
+
+    AlterConversionsPtr getAlterConversionsForPart(const DataPartPtr & data_part) const;
+
+    /// The PREWHERE of the part, or null to read it with the PREWHERE of the pool. Memoized by the proven conjuncts.
+    PartPrewherePtr getPartPrewhere(const IMergeTreeDataPart & part, const AlterConversions & alter_conversions);
+    PartPrewherePtr buildPartPrewhere(AlwaysTrueConditionsAnalyzer::Mask proven) const;
+
+    AlwaysTrueConditionsAnalyzerPtr prewhere_always_true_conditions;
+    MapWithMemoryTracking<AlwaysTrueConditionsAnalyzer::Mask, PartPrewherePtr> part_prewheres;
     std::vector<size_t> getPerPartSumMarks() const;
 
     MergeTreeReadTaskPtr createTask(

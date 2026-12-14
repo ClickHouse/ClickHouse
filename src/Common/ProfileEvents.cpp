@@ -640,6 +640,8 @@
     M(FilteringMarksWithPrimaryKeyProcessedMarks, "Total marks processed during PK analysis.", ValueType::Number) \
     M(FilteringMarksWithPrimaryKeyMicroseconds, "Time spent filtering parts by PK.", ValueType::Microseconds) \
     M(FilteringMarksWithSecondaryKeysMicroseconds, "Time spent filtering parts by skip indexes.", ValueType::Microseconds) \
+    M(SkipIndexAnalysisSkippedForAlwaysTrueParts, "Number of times the analysis of a `minmax` data skipping index was skipped for a part because every condition on the columns of the index is true for all rows of the part (see `optimize_skip_always_true_conditions`).", ValueType::Number) \
+    M(PrewhereConditionsSkippedAsAlwaysTrue, "Number of conditions of `PREWHERE` that were not evaluated for a part because they are true for all rows of the part (see `optimize_skip_always_true_conditions`), counted per part and condition.", ValueType::Number) \
     M(GranulesDroppedByPartitionKey, "Number of marks (index granules) excluded from reading a MergeTree table by the partition key and its min-max index during index analysis.", ValueType::Number) \
     M(GranulesDroppedByPrimaryKey, "Number of marks (index granules) excluded from reading a MergeTree table by the primary key during index analysis.", ValueType::Number) \
     M(GranulesDroppedBySkipIndexes, "Number of marks (index granules) excluded from reading a MergeTree table by data skipping indexes during index analysis. Indexes applied at read time (`use_skip_indexes_on_data_read`) are not counted.", ValueType::Number) \

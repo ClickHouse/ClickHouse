@@ -11,6 +11,7 @@
 
 #include <boost/noncopyable.hpp>
 
+#include <functional>
 #include <memory>
 #include <unordered_map>
 
@@ -60,13 +61,17 @@ public:
     /// during the scan to them (see `extractStringValueFilters`).
     /// `top_k_filter_column` is the column of the `__topKFilter` that will be prepended to PREWHERE, empty if none.
     /// `existing_prewhere_actions` is the PREWHERE that the moved conditions are appended to, nullptr if none.
+    /// `is_always_true_in_some_part` tells whether a condition is true for all rows of some part read, which then reads
+    /// it without the condition when it is in PREWHERE (`optimize_skip_always_true_conditions`); empty if unknown.
+    using ConditionPredicate = std::function<bool(const ActionsDAG::Node &)>;
     FilterActionsOptimizeResult optimize(const ActionsDAG & filter_dag,
         const std::string & filter_column_name,
         const ContextPtr & context,
         bool is_final,
         const NameSet & columns_read_before_filter = {},
         const String & top_k_filter_column = {},
-        const ActionsDAG * existing_prewhere_actions = nullptr);
+        const ActionsDAG * existing_prewhere_actions = nullptr,
+        const ConditionPredicate & is_always_true_in_some_part = {});
 
 private:
     struct Condition
@@ -170,6 +175,7 @@ private:
         bool apply_string_filters_during_scan = false;
         const NameSet * columns_read_before_filter = nullptr;
         String top_k_filter_column;
+        const ConditionPredicate * is_always_true_in_some_part = nullptr;
     };
 
     struct OptimizeResult
@@ -211,6 +217,8 @@ private:
       * Also, disallow moving expressions with GLOBAL [NOT] IN.
       */
     [[nodiscard]] bool cannotBeMoved(const RPNBuilderTreeNode & node, const WhereOptimizerContext & where_optimizer_context) const;
+
+    [[nodiscard]] static bool isAlwaysTrueInSomePart(const RPNBuilderTreeNode & node, const WhereOptimizerContext & where_optimizer_context);
 
     /// Whether the expression contains a function that reports `isExpensive`.
     static bool isExpensiveExpression(const RPNBuilderTreeNode & node);

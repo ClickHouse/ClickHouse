@@ -2479,6 +2479,17 @@ Possible values:
 - 1 — Enabled.
 )", 0, \
         {"26.4", false, true, "New setting to use statistics for part pruning during query execution."}) \
+    DECLARE(Bool, optimize_skip_always_true_conditions, false, R"(
+Skip the work for conditions of a query that are true for all rows of a data part, as proven by the part's partition min-max index or its column statistics (min/max and NULL count).
+
+For such a part, the analysis of a `minmax` data skipping index is skipped when every condition on the index's columns is proven, the proven conditions are removed from the `PREWHERE` of the part, and their columns are not read unless the query needs them otherwise. A condition on all the queried columns may then be moved to `PREWHERE` if it is proven for some part.
+
+Possible values:
+
+- 0 — Disabled.
+- 1 — Enabled.
+)", 0, \
+        {"26.12", false, false, "New setting to skip the conditions that are true for all rows of a part."}) \
     DECLARE(UInt64, min_marks_per_part_to_load_statistics, 64, R"(
 The minimum number of marks left to read after the primary key analysis, per data part whose statistics are not in memory yet, for column statistics to be loaded for pruning parts and for ordering the conditions of `PREWHERE`.
 

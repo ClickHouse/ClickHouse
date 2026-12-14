@@ -1,6 +1,7 @@
 #include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/FilterDescription.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Interpreters/ActionsDAGTraversal.h>
@@ -568,6 +569,15 @@ bool tryBuildPrewhereSteps(
         for (const auto * child : conjunction->children)
             splitter.flatten(child, condition_nodes, false);
     }
+
+    /// A constant true condition filters nothing, e.g. a conjunct true for all rows of a part that its PREWHERE replaced by 1
+    /// (`optimize_skip_always_true_conditions`). The last step still computes the PREWHERE column, see 8 below.
+    std::erase_if(condition_nodes, [](const ActionsDAG::Node * node)
+    {
+        return node->column && isColumnConst(*node->column) && ConstantFilterDescription(*node->column).always_true;
+    });
+    if (condition_nodes.empty())
+        return false;
 
     /// 2. Collect the set of columns that are used in the condition
     std::unordered_map<const ActionsDAG::Node *, NodeInfo> nodes_info;

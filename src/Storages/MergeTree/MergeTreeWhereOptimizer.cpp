@@ -162,6 +162,12 @@ bool isReadByTopKFilterOnly(const RPNBuilderTreeNode & conjunct, const NameSet &
 
 }
 
+bool MergeTreeWhereOptimizer::isAlwaysTrueInSomePart(const RPNBuilderTreeNode & node, const WhereOptimizerContext & where_optimizer_context)
+{
+    return where_optimizer_context.is_always_true_in_some_part && node.getDAGNode()
+        && (*where_optimizer_context.is_always_true_in_some_part)(*node.getDAGNode());
+}
+
 MergeTreeWhereOptimizer::MergeTreeWhereOptimizer(
     UnorderedMapWithMemoryTracking<std::string, UInt64> column_sizes_,
     const StorageSnapshotPtr & storage_snapshot,
@@ -225,7 +231,8 @@ MergeTreeWhereOptimizer::FilterActionsOptimizeResult MergeTreeWhereOptimizer::op
     bool is_final,
     const NameSet & columns_read_before_filter,
     const String & top_k_filter_column,
-    const ActionsDAG * existing_prewhere_actions)
+    const ActionsDAG * existing_prewhere_actions,
+    const ConditionPredicate & is_always_true_in_some_part)
 {
     const auto & settings = context->getSettingsRef();
     WhereOptimizerContext where_optimizer_context;
@@ -259,6 +266,8 @@ MergeTreeWhereOptimizer::FilterActionsOptimizeResult MergeTreeWhereOptimizer::op
     }
     where_optimizer_context.columns_read_before_filter = &storage_columns_read_before_filter;
     where_optimizer_context.top_k_filter_column = top_k_filter_column;
+    if (is_always_true_in_some_part)
+        where_optimizer_context.is_always_true_in_some_part = &is_always_true_in_some_part;
 
     const auto & filter_node = filter_dag.findInOutputs(filter_column_name);
     /// PREWHERE evaluated in one step computes the nodes it passes on for all rows. Besides the setting,
@@ -681,10 +690,12 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
             /// Do not move conditions involving all queried columns,
             /// unless the condition can be used as a string filter during the scan:
             /// then it is beneficial on its own, because the reader skips copying the non-matching values,
-            /// or `__topKFilter` reads its only column in PREWHERE anyway, where the query condition cache records each emptied granule.
+            /// or `__topKFilter` reads its only column in PREWHERE anyway, where the query condition cache records each emptied granule,
+            /// or the condition is true for all rows of some part, which reads it then without the condition.
             && (info.columns.size() < queried_columns.size()
                 || isReadByTopKFilterOnly(conjunct, info.columns, where_optimizer_context.top_k_filter_column)
-                || (where_optimizer_context.apply_string_filters_during_scan && isConditionSuitableForStringValueFilter(conjunct, where_optimizer_context)));
+                || (where_optimizer_context.apply_string_filters_during_scan && isConditionSuitableForStringValueFilter(conjunct, where_optimizer_context))
+                || isAlwaysTrueInSomePart(conjunct, where_optimizer_context));
 
         info.expensive = isExpensiveExpression(conjunct);
         info.must_follow_preceding_conditions = mustFollowPrecedingConditions(conjunct, where_optimizer_context.short_circuit_function_evaluation);
@@ -928,7 +939,8 @@ MergeTreeWhereOptimizer::Conditions MergeTreeWhereOptimizer::analyze(const RPNBu
                 && columnsSupportPrewhere(columns)
                 && (columns.size() < queried_columns.size()
                     || isReadByTopKFilterOnly(conjunct, columns, where_optimizer_context.top_k_filter_column)
-                    || (where_optimizer_context.apply_string_filters_during_scan && isConditionSuitableForStringValueFilter(conjunct, where_optimizer_context)));
+                    || (where_optimizer_context.apply_string_filters_during_scan && isConditionSuitableForStringValueFilter(conjunct, where_optimizer_context))
+                    || isAlwaysTrueInSomePart(conjunct, where_optimizer_context));
             res.emplace_back(std::move(cond));
         }
         return res;

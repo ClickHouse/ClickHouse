@@ -489,9 +489,13 @@ ChunkAndProgress
 MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMergeTreeSelectAlgorithm & task_algorithm) const
 {
     if (!current_task.getReadersChain().isInitialized())
+    {
+        /// The counters are per step of the query's PREWHERE, which the part's own steps do not match.
+        const auto & part_prewhere_steps = current_task.getInfo().prewhere_steps;
         current_task.initializeReadersChain(
-            prewhere_actions, merge_tree_index_build_context, lazy_materializing_rows,
-            read_steps_performance_counters, reader_settings.collect_predicate_statistics);
+            part_prewhere_steps ? *part_prewhere_steps : prewhere_actions, merge_tree_index_build_context, lazy_materializing_rows,
+            read_steps_performance_counters, reader_settings.collect_predicate_statistics && !part_prewhere_steps);
+    }
 
     auto res = task_algorithm.readFromTask(current_task);
 

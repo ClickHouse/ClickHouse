@@ -21,7 +21,9 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
+#include <Storages/MergeTree/AlwaysTrueConditionsAnalyzer.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/MergeTreeWhereOptimizer.h>
 #include <Storages/StorageDummy.h>
 #include <Storages/StorageMerge.h>
@@ -39,6 +41,7 @@ namespace Setting
     extern const SettingsBool optimize_move_to_prewhere;
     extern const SettingsBool optimize_move_to_prewhere_if_final;
     extern const SettingsBool optimize_prewhere_after_pushdown;
+    extern const SettingsBool optimize_skip_always_true_conditions;
     extern const SettingsBool vector_search_with_rescoring;
 }
 
@@ -467,13 +470,39 @@ void optimizePrewhere(
             top_k_filter_column = column;
     }
 
+    /// A part where a condition is true for all rows reads its PREWHERE without it, see `MergeTreeReadPoolBase::getPartPrewhere`,
+    /// which is done under the same conditions.
+    MergeTreeWhereOptimizer::ConditionPredicate is_always_true_in_some_part;
+    if (settings[Setting::optimize_skip_always_true_conditions] && read_from_merge_tree_step
+        && !source_step_with_filter->getRowLevelFilter()
+        && !read_from_merge_tree_step->getMergeTreeData().hasEnabledMaskingPolicies(context))
+    {
+        const auto & parts = use_pruned_parts ? prewhere_parts.parts : read_from_merge_tree_step->getParts();
+        const auto mutations_snapshot = read_from_merge_tree_step->getMutationsSnapshot();
+        const bool use_statistics = !mutations_snapshot || (!mutations_snapshot->hasDataMutations() && !mutations_snapshot->hasPatchParts());
+        is_always_true_in_some_part = [&parts, mutations_snapshot, use_statistics, &storage_snapshot, read_from_merge_tree_step, &context](const ActionsDAG::Node & condition)
+        {
+            const AlwaysTrueConditionsAnalyzer analyzer(
+                condition, storage_snapshot->metadata, read_from_merge_tree_step->getMergeTreeData().getSettings(), context, use_statistics);
+            if (!analyzer.hasCandidates())
+                return false;
+            return std::ranges::any_of(parts, [&](const RangesInDataPart & part)
+            {
+                const bool statistics_describe_read_values = use_statistics
+                    && !MergeTreeDataSelectExecutor::partHasPendingAlterOrMetadataMutations(part.data_part, mutations_snapshot);
+                return analyzer.prove(*part.data_part, statistics_describe_read_values) != 0;
+            });
+        };
+    }
+
     auto optimize_result = where_optimizer.optimize(filter_step->getExpression(),
         filter_step->getFilterColumnName(),
         source_step_with_filter->getContext(),
         is_final,
         columns_read_before_filter,
         top_k_filter_column,
-        existing_prewhere_info ? &existing_prewhere_info->prewhere_actions : nullptr);
+        existing_prewhere_info ? &existing_prewhere_info->prewhere_actions : nullptr,
+        is_always_true_in_some_part);
 
     if (optimize_result.prewhere_nodes.empty())
         return;
