@@ -325,6 +325,20 @@ void CertificateReloader::tryLoadCAImpl(const Poco::Util::AbstractConfiguration 
     std::string new_ca_path = config.getString(prefix + Poco::Net::SSLManager::CFG_CA_LOCATION, "");
     std::string new_crl_path = config.getString(prefix + Poco::Net::SSLManager::CFG_CRL_FILE, "");
 
+    /// A `<protocols>` layer with its own key pair and without `caConfig` trusts the CAs of `openSSL.server`,
+    /// and their CRLs unless it has a `crlFile` of its own (see `TLSHandler` and `PostgreSQLHandler`).
+    if (new_ca_path.empty() && prefix.starts_with("protocols."))
+    {
+        const std::string private_key_file = config.getString(prefix + Poco::Net::SSLManager::CFG_PRIV_KEY_FILE, "");
+        if (!private_key_file.empty() && !config.getString(prefix + Poco::Net::SSLManager::CFG_CERTIFICATE_FILE, private_key_file).empty())
+        {
+            const std::string & server_prefix = Poco::Net::SSLManager::CFG_SERVER_PREFIX;
+            new_ca_path = config.getString(server_prefix + Poco::Net::SSLManager::CFG_CA_LOCATION, "");
+            if (new_crl_path.empty())
+                new_crl_path = config.getString(server_prefix + Poco::Net::SSLManager::CFG_CRL_FILE, "");
+        }
+    }
+
     /// Without `caConfig` the trusted certificates come only from the system locations (if at all), there is nothing to reload.
     /// But if `caConfig` was there before, keep following the configuration, like a restart would.
     if (new_ca_path.empty())

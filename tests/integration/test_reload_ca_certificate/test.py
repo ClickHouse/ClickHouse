@@ -244,9 +244,17 @@ def test_crl_revokes_certificates(started_cluster):
 
 
 def test_crl_reload(started_cluster):
-    """Changes of the CRL file are noticed without an explicit reload, and without `crlFile` revoked certificates are accepted."""
+    """Changes of the CRL file are noticed without an explicit reload, also by the TLS layer on 8444, and without `crlFile`
+    revoked certificates are accepted."""
+    # Connect to the TLS layer first: its context is created at the first connection and must see the change later.
+    assert crl_request("crl_good", 8444, tls12=True) == "1\n"
+
     set_crl("crl_more")
     assert_eventually(lambda: "certificate revoked" in crl_request("crl_good", tls12=True), "crl_good is refused after it was revoked")
+    assert_eventually(
+        lambda: "certificate revoked" in crl_request("crl_good", 8444, tls12=True),
+        "crl_good is refused on the TLS layer that uses the CRL of openSSL.server",
+    )
 
     config = f"{CONFIG_DIR}/ssl_with_crl.xml"
     crl_file = f"<crlFile>{CONFIG_DIR}/crl.pem</crlFile>"
