@@ -1,9 +1,9 @@
 #include <Backups/BackupInfo.h>
+#include <Backups/BackupFactory.h>
 
 #include <Access/ContextAccess.h>
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
-#include <Common/maskSensitiveQueryParameters.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTExpressionList.h>
@@ -25,6 +25,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int BACKUP_ENGINE_NOT_FOUND;
 }
 
 String BackupInfo::toString() const
@@ -34,10 +35,10 @@ String BackupInfo::toString() const
 }
 
 
-BackupInfo BackupInfo::fromString(std::string_view str)
+BackupInfo BackupInfo::fromString(const String & str)
 {
     ParserIdentifierWithOptionalParameters parser;
-    ASTPtr ast = parseQuery(parser, str.data(), str.data() + str.size(), "", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+    ASTPtr ast = parseQuery(parser, str, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
     return fromAST(*ast);
 }
 
@@ -244,7 +245,8 @@ namespace
         Poco::URI::QueryParameters kept_params;
         for (const auto & [key, value] : uri.getQueryParameters())
         {
-            if (isPresignedURLParameterName(key))
+            if (key == "AWSAccessKeyId" || key == "Signature" || key == "Expires" || key.starts_with("X-Amz-")
+                || key == "GoogleAccessId" || key.starts_with("X-Goog-"))
                 changed = true;
             else
                 kept_params.push_back({key, value});
@@ -436,8 +438,7 @@ BackupInfo BackupInfo::withoutS3Credentials(ContextPtr context) const
                 return key
                     && (*key == "access_key_id" || *key == "secret_access_key" || *key == "session_token"
                         || *key == "external_id"
-                        || *key == "google_adc_client_secret" || *key == "google_adc_refresh_token"
-                        || *key == "google_service_account_key");
+                        || *key == "google_adc_client_secret" || *key == "google_adc_refresh_token");
             }),
         res.kv_args.end());
 
@@ -495,18 +496,27 @@ NamedCollectionPtr BackupInfo::getNamedCollection(ContextPtr context) const
         return frozen_named_collection;
     }
 
-    auto collection = NamedCollectionFactory::instance().tryGet(id_arg, context);
+    /// Load named collections (both from config and SQL-defined)
+    NamedCollectionFactory::instance().loadIfNot();
+
+    auto collection = NamedCollectionFactory::instance().tryGet(id_arg);
     if (!collection)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "There is no named collection `{}`", id_arg);
+
+    /// Check access rights for the named collection
+    context->checkAccess(AccessType::NAMED_COLLECTION, id_arg);
 
     /// Apply key-value overrides from the query (e.g., url='...', blob_path='...')
     if (!kv_args.empty())
     {
+        const auto * spec = BackupFactory::instance().tryGetSecretArgumentsSpec(backup_engine_name);
+        if (!spec)
+            throw Exception(ErrorCodes::BACKUP_ENGINE_NOT_FOUND, "Not found backup engine '{}'", backup_engine_name);
         auto mutable_collection = collection->duplicate();
         auto params_from_query = getParamsMapFromAST(kv_args, context);
         for (const auto & [key, value] : params_from_query)
         {
-            checkNamedCollectionOverride(*collection, key, context);
+            checkNamedCollectionOverride(*collection, key, context, *spec);
             /// Marked before the value is written so the mark remembers the replaced stored value.
             mutable_collection->markQueryOverridden(key);
             mutable_collection->setOrUpdate<String>(key, fieldToString(value), {});

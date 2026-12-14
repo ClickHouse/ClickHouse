@@ -58,12 +58,12 @@ struct State
         return state;
     }
 
-    [[nodiscard]] const NamesAndTypesList & getColumns(size_t idx = 0) const
+    const NamesAndTypesList & getColumns(size_t idx = 0) const
     {
         return tables[idx].columns;
     }
 
-    [[nodiscard]] std::vector<TableWithColumnNamesAndTypes> getTables(size_t num = 0) const
+    std::vector<TableWithColumnNamesAndTypes> getTables(size_t num = 0) const
     {
         std::vector<TableWithColumnNamesAndTypes> res;
         for (size_t i = 0; i < std::min(num, tables.size()); ++i)
@@ -85,31 +85,31 @@ private:
         TableWithColumnNamesAndTypes(
             createDBAndTable("table"),
             {
-                {"column", DB::make_intrusive<DataTypeUInt8>()},
-                {"apply_id", DB::make_intrusive<DataTypeUInt64>()},
-                {"apply_type", DB::make_intrusive<DataTypeUInt8>()},
-                {"apply_status", DB::make_intrusive<DataTypeUInt8>()},
-                {"create_time", DB::make_intrusive<DataTypeDateTime>()},
-                {"field", DB::make_intrusive<DataTypeString>()},
-                {"value", DB::make_intrusive<DataTypeString>()},
-                {"a", DB::make_intrusive<DataTypeUInt8>()},
-                {"b", DB::make_intrusive<DataTypeDate>()},
-                {"foo", DB::make_intrusive<DataTypeString>()},
+                {"column", std::make_shared<DataTypeUInt8>()},
+                {"apply_id", std::make_shared<DataTypeUInt64>()},
+                {"apply_type", std::make_shared<DataTypeUInt8>()},
+                {"apply_status", std::make_shared<DataTypeUInt8>()},
+                {"create_time", std::make_shared<DataTypeDateTime>()},
+                {"field", std::make_shared<DataTypeString>()},
+                {"value", std::make_shared<DataTypeString>()},
+                {"a", std::make_shared<DataTypeUInt8>()},
+                {"b", std::make_shared<DataTypeDate>()},
+                {"foo", std::make_shared<DataTypeString>()},
                 {"is_value", DataTypeFactory::instance().get("Bool")},
-                {"uuid_col", DB::make_intrusive<DataTypeUUID>()},
-                {"lc_uuid_col", DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeUUID>())},
-                {"arr", DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeUInt8>())},
+                {"uuid_col", std::make_shared<DataTypeUUID>()},
+                {"lc_uuid_col", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeUUID>())},
+                {"arr", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt8>())},
             }),
         TableWithColumnNamesAndTypes(
             createDBAndTable("table2"),
             {
-                {"num", DB::make_intrusive<DataTypeUInt8>()},
-                {"attr", DB::make_intrusive<DataTypeString>()},
+                {"num", std::make_shared<DataTypeUInt8>()},
+                {"attr", std::make_shared<DataTypeString>()},
             }),
         TableWithColumnNamesAndTypes(
             createDBAndTable("external_table"),
             {
-                {"ttt", DB::make_intrusive<DataTypeUInt8>()},
+                {"ttt", std::make_shared<DataTypeUInt8>()},
             }),
     };
 
@@ -288,25 +288,6 @@ static void check(
         checkNewAnalyzer(state, column_names, query, expected_new.empty() ? expected : expected_new, literal_escaping_style,
                          local_only_columns, require_dialect_neutral_literals, additional_filter, limit, allow_limit_push_down);
     }
-}
-
-static void checkNewAnalyzer(
-    const State & state,
-    [[maybe_unused]] size_t table_num,
-    const Names & column_names,
-    const std::string & query,
-    const std::string & expected,
-    const std::string & expected_new = "",
-    LiteralEscapingStyle literal_escaping_style = LiteralEscapingStyle::Regular,
-    const NameSet & local_only_columns = {},
-    bool require_dialect_neutral_literals = false,
-    const std::string & additional_filter = "",
-    std::optional<size_t> limit = {},
-    bool allow_limit_push_down = true)
-{
-    SCOPED_TRACE("Analyzer");
-    checkNewAnalyzer(state, column_names, query, expected_new.empty() ? expected : expected_new, literal_escaping_style,
-                        local_only_columns, require_dialect_neutral_literals, additional_filter, limit, allow_limit_push_down);
 }
 
 /// `StorageXDBC` does not know which database is behind the bridge, so it asks for dialect-neutral
@@ -753,15 +734,6 @@ TEST(TransformQueryForExternalDatabase, Limit)
         "SELECT DISTINCT column FROM table LIMIT 10",
         R"(SELECT "column" FROM "test"."table")");
 
-    /// SHUFFLE must sample before applying LIMIT.
-    checkNewAnalyzer(state, {"column"},
-        "SELECT column FROM table SHUFFLE LIMIT 10 SETTINGS allow_experimental_shuffle_query = 1",
-        R"(SELECT "column" FROM "test"."table")");
-
-    checkNewAnalyzer(state, {"column"},
-        "SELECT column FROM table SHUFFLE LIMIT 10 OFFSET 5 SETTINGS allow_experimental_shuffle_query = 1",
-        R"(SELECT "column" FROM "test"."table")");
-
     check(state, 1, {"column"},
         "SELECT column FROM table ORDER BY column LIMIT 10",
         R"(SELECT "column" FROM "test"."table")");
@@ -788,7 +760,7 @@ TEST(TransformQueryForExternalDatabase, Limit)
         "SELECT sum(column) + 1 FROM table LIMIT 1",
         R"(SELECT "column" FROM "test"."table")");
 
-    checkNewAnalyzer(state, 1, {"column"},
+    check(state, 1, {"column"},
         "SELECT sum(column) OVER () FROM table LIMIT 10",
         R"(SELECT "column" FROM "test"."table")");
 

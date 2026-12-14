@@ -1,6 +1,0 @@
-active parts	1
-tid kept, creation unresolved	1	1
-rows outside a transaction	1
-rows inside a transaction	0
-rows after own insert	1
-rows after commit	2

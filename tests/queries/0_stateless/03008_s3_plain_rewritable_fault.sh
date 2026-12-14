@@ -8,10 +8,6 @@
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
-
-# Disable force_primary_key_reverse_order: creates MergeTree with ORDER BY tuple(a, b), output depends on key direction
-CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
-
 # shellcheck source=./parts.lib
 . "$CUR_DIR"/parts.lib
 
@@ -145,9 +141,16 @@ fi
 ${CLICKHOUSE_CLIENT} --query "SYSTEM ENABLE FAILPOINT plain_object_storage_write_fail_on_directory_move;"
 ${CLICKHOUSE_CLIENT} --query "SYSTEM DISABLE FAILPOINT storage_merge_tree_background_clear_old_parts_pause;"
 
-# Every cleanup pass rewrites `removal_state`, e.g. to 'Part ownership is not unique' while a
-# `system.parts` query holds the part, so it can only be polled for.
 wait_for_part_remove_rolled_back test_s3_mt_fault
+
+inactive_count=$(${CLICKHOUSE_CLIENT} --query "
+select count() from system.parts
+where database = '${CLICKHOUSE_DATABASE}' and table = 'test_s3_mt_fault' and $STATE_CONDITION and $REMOVAL_STATE_CONDITION")
+if [[ $inactive_count -eq 0 ]]
+then
+    echo "At least one inactive part which has been rolled back from remove is expected"
+    exit 2
+fi
 
 ${CLICKHOUSE_CLIENT} --query "SYSTEM DISABLE FAILPOINT plain_object_storage_write_fail_on_directory_move;"
 
