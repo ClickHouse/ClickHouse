@@ -20,6 +20,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterDropQuery.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/TemporaryReplaceTableName.h>
 #include <Interpreters/executeQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTDropQuery.h>
@@ -428,8 +429,14 @@ void reattachRandomTablesInCurrentDatabase(const ContextPtr & context)
     std::bernoulli_distribution distribution(std::min(probability, 1.0));
     std::vector<String> table_names;
     for (auto it = database->getTablesIterator(global_context, {}, /* skip_not_loaded= */ true); it->isValid(); it->next())
+    {
+        /// The temporary table of a running `CREATE ... AS SELECT` or `CREATE OR REPLACE`: the query renames it
+        /// to the final name later and holds no lock on it in between, so it looks idle.
+        if (TemporaryReplaceTableName::fromString(it->name()))
+            continue;
         if (distribution(thread_local_rng))
             table_names.push_back(it->name());
+    }
 
     if (table_names.empty())
         return;
