@@ -57,7 +57,7 @@ private:
     static DataTypes getTypesFromArgument(const ASTPtr & arg, ContextPtr context);
 
     ColumnsDescription structure;
-    bool has_structure_in_arguments;
+    Block data;
 };
 
 void parseAndInsertValues(MutableColumns & res_columns, const ASTs & args, const Block & sample_block, size_t start, ContextPtr context)
@@ -98,6 +98,17 @@ void parseAndInsertValues(MutableColumns & res_columns, const ASTs & args, const
     }
 }
 
+Block evaluateRows(const ColumnsDescription & structure, const ASTs & args, size_t start, ContextPtr context)
+{
+    Block sample_block;
+    for (const auto & name_type : structure.getOrdinary())
+        sample_block.insert({ name_type.type->createColumn(), name_type.type, name_type.name });
+
+    MutableColumns res_columns = sample_block.cloneEmptyColumns();
+    parseAndInsertValues(res_columns, args, sample_block, start, context);
+    return sample_block.cloneWithColumns(std::move(res_columns));
+}
+
 DataTypes TableFunctionValues::getTypesFromArgument(const ASTPtr & arg, ContextPtr context)
 {
     const auto & [value_field, value_type_ptr] = evaluateConstantExpression(arg, context);
@@ -125,11 +136,10 @@ void TableFunctionValues::parseArguments(const ASTPtr & ast_function, ContextPtr
     String error;
     if (args.size() > 1 && literal && literal->value.tryGet(value) && tryParseColumnsListFromString(value, structure, context, error))
     {
-        has_structure_in_arguments = true;
+        data = evaluateRows(structure, args, 1, context);
         return;
     }
 
-    has_structure_in_arguments = false;
     DataTypes data_types = getTypesFromArgument(args[0], context);
     for (size_t i = 1; i < args.size(); ++i)
     {
@@ -147,6 +157,7 @@ void TableFunctionValues::parseArguments(const ASTPtr & ast_function, ContextPtr
     for (size_t i = 0; i != data_types.size(); ++i)
         names_and_types.emplace_back("c" + std::to_string(i + 1), data_types[i]);
     structure = ColumnsDescription(names_and_types);
+    data = evaluateRows(structure, args, 0, context);
 }
 
 ColumnsDescription TableFunctionValues::getActualTableStructure(ContextPtr /*context*/, bool /*is_insert_query*/) const
@@ -154,24 +165,9 @@ ColumnsDescription TableFunctionValues::getActualTableStructure(ContextPtr /*con
     return structure;
 }
 
-StoragePtr TableFunctionValues::executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription /*cached_columns*/, bool is_insert_query) const
+StoragePtr TableFunctionValues::executeImpl(const ASTPtr & /*ast_function*/, ContextPtr /*context*/, const std::string & table_name, ColumnsDescription /*cached_columns*/, bool /*is_insert_query*/) const
 {
-    auto columns = getActualTableStructure(context, is_insert_query);
-
-    Block sample_block;
-    for (const auto & name_type : columns.getOrdinary())
-        sample_block.insert({ name_type.type->createColumn(), name_type.type, name_type.name });
-
-    MutableColumns res_columns = sample_block.cloneEmptyColumns();
-
-    ASTs & args = ast_function->children.at(0)->children;
-
-    /// Parsing other arguments as values and inserting them into columns
-    parseAndInsertValues(res_columns, args, sample_block, has_structure_in_arguments ? 1 : 0, context);
-
-    Block res_block = sample_block.cloneWithColumns(std::move(res_columns));
-
-    auto res = std::make_shared<StorageValues>(StorageID(getDatabaseName(), table_name), columns, res_block);
+    auto res = std::make_shared<StorageValues>(StorageID(getDatabaseName(), table_name), structure, data);
     res->startup();
     return res;
 }
