@@ -67,26 +67,26 @@ const char * kIcebergSchema = R"JSON(
 /// the ORC writer on an INSERT into such a table.
 Block makeHeader()
 {
-    auto nint = makeNullable(std::make_shared<DataTypeInt32>());
-    auto nlong = makeNullable(std::make_shared<DataTypeInt64>());
+    auto nint = makeNullable(DB::make_intrusive<DataTypeInt32>());
+    auto nlong = makeNullable(DB::make_intrusive<DataTypeInt64>());
 
     Block header;
     header.insert(ColumnWithTypeAndName(nlong, "id"));
-    header.insert(ColumnWithTypeAndName(std::make_shared<DataTypeArray>(nint), "arr"));
-    header.insert(ColumnWithTypeAndName(std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt32>()), "arr_req"));
+    header.insert(ColumnWithTypeAndName(DB::make_intrusive<DataTypeArray>(nint), "arr"));
+    header.insert(ColumnWithTypeAndName(DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeInt32>()), "arr_req"));
     header.insert(ColumnWithTypeAndName(
-        std::make_shared<DataTypeTuple>(DataTypes{nint, std::make_shared<DataTypeInt32>()}, Names{"a", "b"}), "st"));
+        DB::make_intrusive<DataTypeTuple>(DataTypes{nint, DB::make_intrusive<DataTypeInt32>()}, Names{"a", "b"}), "st"));
     header.insert(ColumnWithTypeAndName(
-        std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), nint), "m"));
+        DB::make_intrusive<DataTypeMap>(DB::make_intrusive<DataTypeString>(), nint), "m"));
     // nested: Array(Tuple(x Int32, y Nullable(Int32), inner Tuple(p Int32))) — optional list of
     // required structs, where `inner` is an OPTIONAL struct nested inside. `inner` is a complex node
     // whose optionality cannot come from Nullable-ness (Tuple is never Nullable), so it only reads
     // false if the collector descended into the nested struct and applied its own `required` bit.
-    auto inner_tuple = std::make_shared<DataTypeTuple>(DataTypes{std::make_shared<DataTypeInt32>()}, Names{"p"});
+    auto inner_tuple = DB::make_intrusive<DataTypeTuple>(DataTypes{DB::make_intrusive<DataTypeInt32>()}, Names{"p"});
     header.insert(ColumnWithTypeAndName(
-        std::make_shared<DataTypeArray>(
-            std::make_shared<DataTypeTuple>(
-                DataTypes{std::make_shared<DataTypeInt32>(), nint, inner_tuple}, Names{"x", "y", "inner"})),
+        DB::make_intrusive<DataTypeArray>(
+            DB::make_intrusive<DataTypeTuple>(
+                DataTypes{DB::make_intrusive<DataTypeInt32>(), nint, inner_tuple}, Names{"x", "y", "inner"})),
         "nested"));
     return header;
 }
@@ -212,9 +212,9 @@ TEST(ORCIcebergRequired, NoInfoFallsBackToNullable)
     ASSERT_FALSE(mapper->hasIcebergRequiredInfo());
 
     Block header;
-    header.insert(ColumnWithTypeAndName(makeNullable(std::make_shared<DataTypeInt64>()), "id"));
+    header.insert(ColumnWithTypeAndName(makeNullable(DB::make_intrusive<DataTypeInt64>()), "id"));
     header.insert(ColumnWithTypeAndName(
-        std::make_shared<DataTypeArray>(makeNullable(std::make_shared<DataTypeInt32>())), "arr"));
+        DB::make_intrusive<DataTypeArray>(makeNullable(DB::make_intrusive<DataTypeInt32>())), "arr"));
 
     const String path = "/tmp/test_orc_iceberg_required_fallback.orc";
     writeOneEmptyBlock(header, mapper, path);

@@ -12,8 +12,8 @@ namespace Setting
     extern const SettingsMilliseconds connection_pool_max_wait_ms;
 }
 
-IConnectionPool::IConnectionPool(String host_, UInt16 port_, Priority config_priority_)
-    : host(host_), port(port_), address(host + ":" + toString(port_)), config_priority(config_priority_)
+IConnectionPool::IConnectionPool(String host_, UInt16 port_, String default_database_, Priority config_priority_)
+    : host(host_), port(port_), address(host + ":" + toString(port_)), default_database(std::move(default_database_)), config_priority(config_priority_)
 {
 }
 
@@ -35,9 +35,8 @@ ConnectionPool::ConnectionPool(
     const String & bind_host_,
     Priority config_priority_,
     Connection::SocketFactory socket_factory_)
-    : IConnectionPool(host_, port_, config_priority_)
+    : IConnectionPool(host_, port_, default_database_, config_priority_)
     , Base(max_connections_, getLogger("ConnectionPool (" + host_ + ":" + toString(port_) + ")"), /* pool_outlives_query_ = */ true)
-    , default_database(default_database_)
     , user(user_)
     , password(password_)
     , proto_send_chunked(proto_send_chunked_)

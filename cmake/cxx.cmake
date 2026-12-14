@@ -29,6 +29,13 @@ if (ENABLE_SILK)
     set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -D_LIBCPP_HAS_THREAD_API_EXTERNAL=1 -D_LIBCPP_HAS_THREAD_API_PTHREAD=0 -isystem ${ClickHouse_SOURCE_DIR}/base/libcxx-external-threading")
 endif ()
 
+# The ClickHouse libc++ can stop <vector>, <ostream>, <thread> and <chrono> from including the std::format machinery.
+# A file that uses std::format, std::print or operator<< of a std::chrono type then includes <format>.
+option (LIBCXX_NO_TRANSITIVE_FORMAT_INCLUDE "Do not include std::format machinery from <vector>, <ostream>, <thread> and <chrono>" ON)
+if (LIBCXX_NO_TRANSITIVE_FORMAT_INCLUDE)
+    set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -D_LIBCPP_NO_TRANSITIVE_FORMAT_INCLUDE")
+endif ()
+
 disable_dummy_launchers_if_needed()
 add_subdirectory(contrib/libcxxabi-cmake)
 add_subdirectory(contrib/libcxx-cmake)

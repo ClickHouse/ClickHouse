@@ -29,7 +29,7 @@ public:
     using Entry = PoolBase<Connection>::Entry;
 
     IConnectionPool() = default;
-    IConnectionPool(String host_, UInt16 port_, Priority config_priority_);
+    IConnectionPool(String host_, UInt16 port_, String default_database_, Priority config_priority_);
 
     virtual ~IConnectionPool() = default;
 
@@ -54,12 +54,14 @@ public:
     [[nodiscard]] const std::string & getHost() const { return host; }
     [[nodiscard]] UInt16 getPort() const { return port; }
     [[nodiscard]] const String & getAddress() const { return address; }
+    [[nodiscard]] const String & getDefaultDatabase() const { return default_database; }
     [[nodiscard]] Priority getConfigPriority() const { return config_priority; }
 
 protected:
     const String host;
     const UInt16 port = 0;
     const String address;
+    const String default_database;
     const Priority config_priority;
 };
 
@@ -128,7 +130,6 @@ protected:
     }
 
 private:
-    String default_database;
     String user;
     SecretString password;
     String proto_send_chunked;
