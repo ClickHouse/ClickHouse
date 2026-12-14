@@ -39,7 +39,7 @@ public:
 
     static void updateStructureAndFormatArgumentsIfNeeded(ASTs & args, const String & structure_, const String & format_, const ContextPtr & context, bool with_structure)
     {
-        if (auto collection = tryGetNamedCollectionWithOverrides(args, context))
+        if (auto collection = tryGetNamedCollectionWithOverrides(args, context, urlDestinationKeys()))
         {
             /// In case of named collection, just add key-value pairs "format='...', structure='...'"
             /// at the end of arguments to override existed format and structure with "auto" values.

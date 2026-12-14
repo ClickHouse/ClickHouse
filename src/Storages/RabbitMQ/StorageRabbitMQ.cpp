@@ -1463,6 +1463,7 @@ void registerStorageRabbitMQ(StorageFactory & factory)
         if (auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
             args.getLocalContext(),
+            /* destination_keys= */ {"rabbitmq_host_port", "rabbitmq_address"},
             /*throw_unknown_collection=*/ true,
             /*complex_args=*/ nullptr,
             &args.table_id,
