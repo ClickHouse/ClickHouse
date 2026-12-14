@@ -2093,7 +2093,7 @@ static void correctColumnExpressionType(ColumnNode & column_node, const ContextP
     /// timezone must still be cast to the declared type.
     if (column_node.getColumnType()->getName() == column_expression->getResultType()->getName())
         return;
-    column_expression = buildCastFunction(column_expression, column_node.getColumnType(), context, true);
+    column_expression = buildCastFunction(column_expression, column_node.getColumnType(), context);
 }
 
 /** Resolve identifier in scope.
@@ -6596,7 +6596,7 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
                 false /*allow_table_expression*/);
             auto & resolved_expression = alias_column_to_resolve->getExpression();
             if (resolved_expression->getResultType()->getName() != alias_column_to_resolve->getResultType()->getName())
-                resolved_expression = buildCastFunction(resolved_expression, alias_column_to_resolve->getResultType(), scope.context, true);
+                resolved_expression = buildCastFunction(resolved_expression, alias_column_to_resolve->getResultType(), scope.context);
             alias_column_resolved = true;
         };
 

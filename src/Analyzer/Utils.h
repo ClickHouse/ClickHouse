@@ -98,13 +98,11 @@ bool checkCorrelatedColumn(
 DataTypePtr getExpressionNodeResultTypeOrNull(const QueryTreeNodePtr & query_tree_node);
 
 /** Build cast function that cast expression into type.
-  * If resolve = true, then result cast function is resolved during build, otherwise
-  * result cast function is not resolved during build.
+  * Then result cast function is resolved during build.
   */
-QueryTreeNodePtr buildCastFunction(const QueryTreeNodePtr & expression,
-    const DataTypePtr & type,
-    const ContextPtr & context,
-    bool resolve = true);
+QueryTreeNodePtr buildCastFunction(const QueryTreeNodePtr &expression,
+                                   const DataTypePtr &type,
+                                   const ContextPtr &context);
 
 /// Try extract boolean constant from condition node
 std::optional<bool> tryExtractConstantFromConditionNode(const QueryTreeNodePtr & condition_node);

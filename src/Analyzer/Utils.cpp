@@ -450,21 +450,12 @@ DataTypePtr getExpressionNodeResultTypeOrNull(const QueryTreeNodePtr & query_tre
     return nullptr;
 }
 
-QueryTreeNodePtr buildCastFunction(const QueryTreeNodePtr & expression,
-    const DataTypePtr & type,
-    const ContextPtr & context,
-    const bool resolve)
+QueryTreeNodePtr buildCastFunction(const QueryTreeNodePtr &expression,
+                                   const DataTypePtr &type,
+                                   const ContextPtr &context)
 {
-    auto cast_type_constant_node = std::make_shared<ConstantNode>(type->getName(), make_intrusive<DataTypeString>());
-
-    std::string cast_function_name = "_CAST";
-    if (resolve)
-        return FunctionNode::from_args(cast_function_name, context, expression, cast_type_constant_node);
-
-    auto cast_function_node = std::make_shared<FunctionNode>(cast_function_name);
-    cast_function_node->getArguments().getNodes().push_back(expression);
-    cast_function_node->getArguments().getNodes().push_back(std::move(cast_type_constant_node));
-    return cast_function_node;
+    return FunctionNode::from_args("_CAST", context, expression,
+                                   std::make_shared<ConstantNode>(type->getName(), make_intrusive<DataTypeString>()));
 }
 
 std::optional<bool> tryExtractConstantFromConditionNode(const QueryTreeNodePtr & condition_node)
