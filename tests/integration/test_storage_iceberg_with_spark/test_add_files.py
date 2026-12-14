@@ -955,6 +955,33 @@ def test_add_files_resolves_columns_through_name_mapping_aliases(started_cluster
 
 
 @pytest.mark.parametrize("storage_type", ["local"])
+def test_add_files_rejects_mixed_field_ids(started_cluster_iceberg_with_spark, storage_type):
+    """Readers use the name mapping only for a file in which no column has a field id. A column without one, in a file
+    with field ids, is not read by its mapped name, so registering its values and partition would make pruning skip
+    rows that the reader returns as NULL."""
+    env = AddFilesTestEnv(
+        started_cluster_iceberg_with_spark, storage_type, "test_add_mixed_ids",
+        schema="(a Nullable(Int32), b Nullable(Int32))", partition_by="icebergTruncate(10, a)",
+    )
+
+    def add_alias(metadata):
+        metadata.setdefault("properties", {})["schema.name-mapping.default"] = json.dumps(
+            [{"field-id": 1, "names": ["a", "old_a"]}, {"field-id": 2, "names": ["b"]}])
+
+    patch_metadata(env, add_alias)
+    schema = pa.schema([
+        pa.field("old_a", pa.int32()),
+        pa.field("b", pa.int32(), metadata={b"PARQUET:field_id": b"2"}),
+    ])
+    env.write_parquet_arrow(
+        "data/import", "mixed.parquet",
+        pa.table({"old_a": pa.array([7], type=pa.int32()), "b": pa.array([8], type=pa.int32())}, schema=schema))
+    error = env.add_files_error(env.table_path("data/import", "mixed.parquet"))
+    assert "has no field id, but other columns of the file have field ids" in error, f"got {error}"
+    assert env.count() == 0
+
+
+@pytest.mark.parametrize("storage_type", ["local"])
 def test_add_files_required_field_of_optional_struct(started_cluster_iceberg_with_spark, storage_type):
     """A required field of an optional struct must have a value wherever the struct has one. The null counts of its
     column do not tell its nulls from the nulls of the struct, so a file proves it with a `REQUIRED` column, or with no

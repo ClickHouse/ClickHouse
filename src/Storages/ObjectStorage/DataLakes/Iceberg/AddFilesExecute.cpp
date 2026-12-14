@@ -830,9 +830,14 @@ struct ParquetSchemaNode
 /// the names of the field (`field_names`) otherwise: the names that the name mapping of the table lists for its id, which
 /// include the names the column had before a rename. So a column renamed in the table, or written under another name,
 /// is still found by its id or by its mapped name, and a column of the table name with another id is another column.
+///
+/// Readers use the names only for a file in which no column has a field id: in a file with field ids, a column without
+/// one is not found by its name. So such a column, which a reader would not see, is rejected if it has a name of the
+/// field, rather than registered with values and statistics that a reader does not read.
 const ParquetSchemaNode * findFieldNode(
     const ParquetSchemaNode & parent,
     const FieldNamesById & field_names,
+    bool file_has_field_ids,
     Int64 field_id,
     const String & path,
     const String & registration_path)
@@ -847,6 +852,12 @@ const ParquetSchemaNode * findFieldNode(
     {
         if (child.field_id ? static_cast<Int64>(*child.field_id) != field_id : !matches_name(child.name))
             continue;
+        if (!child.field_id && file_has_field_ids)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "add_files: column '{}' of the parquet file {} has no field id, but other columns of the file have field ids, so "
+                "readers do not find it by its name for the table column '{}' (field id {}). Write all columns of the file with "
+                "field ids, or none",
+                child.name, registration_path, path, field_id);
         if (found)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "add_files: the parquet file {} has more than one column for the table column '{}' (field id {}), which is ambiguous",
@@ -863,6 +874,8 @@ struct ParquetSchemaInfo
     std::vector<std::optional<Int32>> leaf_field_ids;
     /// The top-level columns of the file.
     ParquetSchemaNode root;
+    /// Whether any element of the schema has a field id: then readers ignore the name mapping for the whole file.
+    bool has_field_ids = false;
 };
 
 ParquetSchemaInfo inspectParquetSchema(const Parquet::parq::FileMetaData & metadata, const String & registration_path)
@@ -889,7 +902,10 @@ ParquetSchemaInfo inspectParquetSchema(const Parquet::parq::FileMetaData & metad
             node.optional = element.repetition_type == FieldRepetitionType::OPTIONAL;
         }
         if (element.__isset.field_id)
+        {
             node.field_id = element.field_id;
+            info.has_field_ids = true;
+        }
         node.annotated_list = (element.__isset.converted_type && element.converted_type == ConvertedType::LIST)
             || (element.__isset.logicalType && element.logicalType.__isset.LIST);
         node.annotated_map = (element.__isset.converted_type
@@ -1005,6 +1021,7 @@ struct NestedTypeCheckContext
     const VectorWithMemoryTracking<Parquet::FooterMetadata::Column> & leaf_columns;
     const String & registration_path;
     const FieldNamesById & field_names;
+    bool file_has_field_ids = false;
     bool allow_missing_columns = false;
     bool lacks_field_ids = false;
 };
@@ -1074,7 +1091,8 @@ void checkNestedParquetType(
             const auto nested_type = nested->get(Iceberg::f_type);
             const bool nested_required = nested->has(Iceberg::f_required) && nested->getValue<bool>(Iceberg::f_required);
             const auto * child = findFieldNode(
-                node, check.field_names, nested->getValue<Int64>(Iceberg::f_id), nested_path, check.registration_path);
+                node, check.field_names, check.file_has_field_ids, nested->getValue<Int64>(Iceberg::f_id), nested_path,
+                check.registration_path);
             /// Outside of lists and maps, a primitive struct field has a column path and is checked with the other columns.
             /// But a required field that the present struct lacks is null wherever the struct is not, whatever the
             /// requiredness of the struct: the check by column path does not see that the struct is present.
@@ -1277,7 +1295,7 @@ AnalyzedFile analyzeFile(
             const String name = field->getValue<String>(Iceberg::f_name);
             const String path = parent_path.empty() ? name : parent_path + "." + name;
             const Int64 field_id = field->getValue<Int64>(Iceberg::f_id);
-            const auto * node = findFieldNode(parent, field_names, field_id, path, registration_path);
+            const auto * node = findFieldNode(parent, field_names, schema_info.has_field_ids, field_id, path, registration_path);
             if (!node)
                 continue;
             const auto type_var = field->get(Iceberg::f_type);
@@ -1321,14 +1339,14 @@ AnalyzedFile analyzeFile(
     /// and the requiredness of a group is not seen by the checks of its leaves. A missing top-level group is checked here
     /// like a missing nested one: the checks by column path see only primitive leaves outside of lists and maps, so they
     /// would miss a struct whose descendants are all lists or maps.
-    NestedTypeCheckContext nested_check{leaf_columns, registration_path, field_names, allow_missing_columns};
+    NestedTypeCheckContext nested_check{leaf_columns, registration_path, field_names, schema_info.has_field_ids, allow_missing_columns};
     for (const auto & field_var : *schema_fields)
     {
         const auto & field = field_var.extract<Poco::JSON::Object::Ptr>();
         const auto type_var = field->get(Iceberg::f_type);
         const String name = field->getValue<String>(Iceberg::f_name);
         const Int64 field_id = field->getValue<Int64>(Iceberg::f_id);
-        const auto * node = findFieldNode(schema_info.root, field_names, field_id, name, registration_path);
+        const auto * node = findFieldNode(schema_info.root, field_names, schema_info.has_field_ids, field_id, name, registration_path);
         if (node)
             result.top_level_is_group_by_field_id[field_id] = node->isGroup();
         if (type_var.isString())
