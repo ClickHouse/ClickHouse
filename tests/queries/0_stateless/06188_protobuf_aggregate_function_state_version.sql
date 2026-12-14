@@ -18,6 +18,10 @@ SELECT uniqMerge(s) FROM format(ProtobufSingle, 's AggregateFunction(0, uniq, UI
 INSERT INTO FUNCTION file(currentDatabase() || '_pb_state_version_uniq.pb', ProtobufSingle, 's AggregateFunction(1, uniq, UInt64)')
     SELECT uniqState(number + 1) FROM numbers(2) SETTINGS engine_file_truncate_on_insert = 1;
 SELECT hex(raw_blob) FROM file(currentDatabase() || '_pb_state_version_uniq.pb', RawBLOB);
+-- With version 0 in the type, the state is written in the version 0 layout.
+INSERT INTO FUNCTION file(currentDatabase() || '_pb_state_version_uniq_v0.pb', ProtobufSingle, 's AggregateFunction(0, uniq, UInt64)')
+    SELECT uniqState(number + 1) FROM numbers(2) SETTINGS engine_file_truncate_on_insert = 1;
+SELECT hex(raw_blob) FROM file(currentDatabase() || '_pb_state_version_uniq_v0.pb', RawBLOB);
 
 SELECT 'quantileDeterministic';
 CREATE TABLE states (s AggregateFunction(1, quantileDeterministic(0.5), UInt64, UInt64)) ENGINE = Memory;
