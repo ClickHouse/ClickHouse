@@ -48,6 +48,7 @@
 #include <Common/Exception.h>
 #include <base/errnoToString.h>
 #include <Common/Macros.h>
+#include <Common/Config/ConfigHelper.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/ThreadStatus.h>
 #include <Common/ThreadFuzzer.h>
@@ -152,6 +153,7 @@ namespace Setting
 namespace ServerSetting
 {
     extern const ServerSettingsUInt32 allow_feature_tier;
+    extern const ServerSettingsUInt64 backups_io_thread_pool_queue_size;
     extern const ServerSettingsDouble cache_size_to_ram_max_ratio;
     extern const ServerSettingsString columns_cache_policy;
     extern const ServerSettingsDouble columns_cache_free_memory_ratio;
@@ -219,6 +221,8 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 parquet_metadata_cache_max_entries;
     extern const ServerSettingsDouble parquet_metadata_cache_size_ratio;
     extern const ServerSettingsUInt64 max_active_parts_loading_thread_pool_size;
+    extern const ServerSettingsUInt64 max_backups_io_thread_pool_free_size;
+    extern const ServerSettingsUInt64 max_backups_io_thread_pool_size;
     extern const ServerSettingsUInt64 max_io_thread_pool_free_size;
     extern const ServerSettingsUInt64 max_io_thread_pool_size;
     extern const ServerSettingsUInt64 max_outdated_parts_loading_thread_pool_size;
@@ -484,6 +488,11 @@ void LocalServer::initialize(Poco::Util::Application & self)
         server_settings[ServerSetting::max_io_thread_pool_size],
         server_settings[ServerSetting::max_io_thread_pool_free_size],
         server_settings[ServerSetting::io_thread_pool_queue_size]);
+
+    getBackupsIOThreadPool().initialize(
+        server_settings[ServerSetting::max_backups_io_thread_pool_size],
+        server_settings[ServerSetting::max_backups_io_thread_pool_free_size],
+        server_settings[ServerSetting::backups_io_thread_pool_queue_size]);
 
     const size_t active_parts_loading_threads = server_settings[ServerSetting::max_active_parts_loading_thread_pool_size];
     getActivePartsLoadingThreadPool().initialize(
@@ -1273,19 +1282,6 @@ std::pair<std::string, std::string> LocalServer::getInitialCreateTableQuery()
 }
 
 
-namespace
-{
-
-ConfigurationPtr getConfigurationFromXMLString(const char * xml_data)
-{
-    std::stringstream ss{std::string{xml_data}};    // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    Poco::XML::InputSource input_source{ss};
-    return {new Poco::Util::XMLConfiguration{&input_source}};
-}
-
-}
-
-
 void LocalServer::setupUsers()
 {
     static const char * minimal_default_user_xml =
@@ -1354,7 +1350,7 @@ void LocalServer::setupUsers()
         users_config_path = pathToGenericString(config_dir / pathFromString(users_config_path));
 
     if (users_config_path.empty())
-        users_config = getConfigurationFromXMLString(minimal_default_user_xml);
+        users_config = ConfigHelper::createFromXMLString(minimal_default_user_xml);
     else
     {
         ConfigProcessor config_processor(users_config_path);
