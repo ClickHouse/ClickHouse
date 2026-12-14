@@ -1,6 +1,16 @@
--- Under `uuid_type_version = 2`, a bare `UUID` means `UUID2` also in the occurrence of a repeated setting or a repeated
--- `structure` override that takes effect: the last one.
+#!/usr/bin/env bash
 
+# Under `uuid_type_version = 2`, a bare `UUID` means `UUID2` also in the occurrence of a repeated setting or a repeated
+# `structure` override that takes effect: the last one.
+
+CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CURDIR"/../shell_config.sh
+
+# Named collections are server-wide, so the name is unique for each run of the test.
+NC="nc_uuid2_${CLICKHOUSE_DATABASE}"
+
+$CLICKHOUSE_CLIENT --multiquery <<EOF
 SET enable_time_series_table = 1;
 SET uuid_type_version = 2;
 
@@ -23,13 +33,14 @@ DROP TABLE ts_id_single;
 DROP TABLE ts_id_repeated;
 
 SELECT 'repeated structure override of a named collection';
-DROP NAMED COLLECTION IF EXISTS nc_uuid2_06186;
-CREATE NAMED COLLECTION nc_uuid2_06186 AS url = 'http://127.0.0.1:1/nothing', format = 'CSV';
-CREATE VIEW v_single AS SELECT * FROM url(nc_uuid2_06186, structure = 'u UUID');
-CREATE VIEW v_duplicate AS SELECT * FROM url(nc_uuid2_06186, structure = 'u String', structure = 'u UUID');
+DROP NAMED COLLECTION IF EXISTS ${NC};
+CREATE NAMED COLLECTION ${NC} AS url = 'http://127.0.0.1:1/nothing', format = 'CSV';
+CREATE VIEW v_single AS SELECT * FROM url(${NC}, structure = 'u UUID');
+CREATE VIEW v_duplicate AS SELECT * FROM url(${NC}, structure = 'u String', structure = 'u UUID');
 SELECT table, type FROM system.columns
 WHERE database = currentDatabase() AND table IN ('v_single', 'v_duplicate')
 ORDER BY table;
 DROP VIEW v_single;
 DROP VIEW v_duplicate;
-DROP NAMED COLLECTION nc_uuid2_06186;
+DROP NAMED COLLECTION ${NC};
+EOF
