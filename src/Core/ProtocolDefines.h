@@ -178,6 +178,8 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 22 also adds the `max_external_merge_fan_in` plan setting to the steps that merge temporary files: `Sorting`,
 /// `Window`, `Distinct`, `LimitBy` and `Join`. A peer below it receives no such setting and merges all its temporary
 /// files at once, as before.
+/// Version 22 also adds `aggregation_stop_all_streams_at_max_rows_to_group_by` to the aggregation step settings.
+/// A peer below it receives no such setting, and only its streams over `max_rows_to_group_by` stop.
 ///
 /// Rules for this version:
 /// - Bump it once in every release, on master right after the previous release is cut: 26.12 is 22, the next release 23.
@@ -238,6 +240,8 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_BLOCK_NESTE
 /// written, because the reader of an older peer throws on an unknown name; that peer then runs the
 /// aggregation with its own two-level decision.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_MEMORY_TRACKER = 20;
+/// First query-plan serialization version that knows `aggregation_stop_all_streams_at_max_rows_to_group_by`.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_STOP_ALL_STREAMS = 22;
 /// First query-plan serialization version that registers a "Window" step. Used to gate serializing a
 /// `WindowStep` for `make_distributed_plan`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_WINDOW_STEP = 4;

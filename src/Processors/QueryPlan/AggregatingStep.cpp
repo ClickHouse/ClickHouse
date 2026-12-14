@@ -38,6 +38,7 @@
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/MemoryBoundMerging.h>
 #include <Processors/Transforms/MergingAggregatedMemoryEfficientTransform.h>
+#include <Processors/Transforms/StopAllStreamsTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/JSONBuilder.h>
 #include <Common/typeid_cast.h>
@@ -83,6 +84,7 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsBool enable_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsBool use_aggregation_memory_tracker;
+    extern const QueryPlanSerializationSettingsBool aggregation_stop_all_streams_at_max_rows_to_group_by;
 }
 
 namespace Setting
@@ -936,6 +938,15 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
 
     if (!sort_description_for_merging.empty())
     {
+        /// Any `max_rows_to_group_by` groups are enough for the `LIMIT` that follows.
+        size_t in_order_limit_hint = limit_hint;
+        size_t in_order_limit_prefix_columns = limit_hint_prefix_columns;
+        if (transform_params->params.stop_all_streams_at_max_rows_to_group_by)
+        {
+            in_order_limit_hint = transform_params->params.max_rows_to_group_by;
+            in_order_limit_prefix_columns = 0;
+        }
+
         /// We don't rely here on input_stream.sort_description because it is not correctly propagated for now in all cases
         /// see https://github.com/ClickHouse/ClickHouse/pull/45892#discussion_r1094503048
         if (explicit_sorting_required_for_aggregation_in_order)
@@ -954,6 +965,9 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
              * --> AggregatingInOrder                                                  --> MergingAggregatedBucket
              */
 
+            if (transform_params->params.stop_all_streams_at_max_rows_to_group_by)
+                addStopAllStreamsTransforms({&pipeline});
+
             auto many_data = std::make_shared<ManyAggregatedData>(pipeline.getNumStreams());
             size_t counter = 0;
             pipeline.addSimpleTransform([&](const SharedHeader & header)
@@ -970,8 +984,8 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
                     aggregation_in_order_max_block_bytes / new_merge_threads,
                     many_data,
                     counter++,
-                    limit_hint,
-                    limit_hint_prefix_columns,
+                    in_order_limit_hint,
+                    in_order_limit_prefix_columns,
                     /// With `skip_merging` the `MergingAggregatedBucketTransform` below is never created,
                     /// so these transforms are the last producers of this step's output and have to record
                     /// it themselves. Otherwise the merging transform records it, and recording here too
@@ -997,7 +1011,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
                 group_by_sort_description,
                 max_block_size,
                 aggregation_in_order_max_block_bytes,
-                limit_hint);
+                in_order_limit_hint);
 
             pipeline.addTransform(std::move(transform));
 
@@ -1028,8 +1042,8 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
                     header, transform_params,
                     sort_description_for_merging, group_by_sort_description,
                     max_block_size, aggregation_in_order_max_block_bytes,
-                    limit_hint,
-                    limit_hint_prefix_columns,
+                    in_order_limit_hint,
+                    in_order_limit_prefix_columns,
                     dataflow_cache_updater);
             });
 
@@ -1073,6 +1087,9 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
                 && !transform_params->params.overflow_row);
             many_data->enableSharedKeptKeys();
         }
+
+        if (transform_params->params.stop_all_streams_at_max_rows_to_group_by)
+            addStopAllStreamsTransforms({&pipeline});
 
         size_t counter = 0;
         pipeline.addSimpleTransform(
@@ -1387,14 +1404,19 @@ QueryPipelineBuilderPtr AggregatingProjectionStep::updatePipeline(
         AggregatingTransformParamsPtr transform_params = std::make_shared<AggregatingTransformParams>(
             pipeline.getHeader(), std::move(params_copy), aggregator_list_ptr, final);
 
-        pipeline.resize(pipeline.getNumStreams(), true);
-
         pipeline.addSimpleTransform([&](const SharedHeader & header)
         {
             return std::make_shared<AggregatingTransform>(
                 header, transform_params, many_data, counter++, new_merge_threads, new_temporary_data_merge_threads);
         });
     };
+
+    normal_parts_pipeline->resize(normal_parts_pipeline->getNumStreams(), true);
+    projection_parts_pipeline->resize(projection_parts_pipeline->getNumStreams(), true);
+
+    /// Both pipelines feed one aggregation, so a stream that stops has to stop the streams of both.
+    if (params.stop_all_streams_at_max_rows_to_group_by)
+        addStopAllStreamsTransforms({normal_parts_pipeline.get(), projection_parts_pipeline.get()});
 
     build_aggregate_pipeline(*normal_parts_pipeline, false);
     build_aggregate_pipeline(*projection_parts_pipeline, true);
@@ -1486,6 +1508,11 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
 
     if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_GROUP_BY)
         settings[QueryPlanSerializationSetting::min_bytes_before_external_group_by] = params.min_bytes_before_external_group_by;
+
+    /// An older peer would reject the name; without it, only the streams over the cap stop.
+    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_STOP_ALL_STREAMS)
+        settings[QueryPlanSerializationSetting::aggregation_stop_all_streams_at_max_rows_to_group_by]
+            = params.stop_all_streams_at_max_rows_to_group_by;
 
     /// The `String` values inside the keys are serialized in memory without a zero byte at the end. A peer that still
     /// has the `serialize_string_in_memory_with_zero_byte` setting takes the layout from this name, and the plan
@@ -1878,6 +1905,8 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
             : bool(ctx.context->getSettingsRef()[Setting::use_aggregation_memory_tracker])};
 
     params.top_k = std::move(top_k);
+    params.stop_all_streams_at_max_rows_to_group_by
+        = ctx.settings[QueryPlanSerializationSetting::aggregation_stop_all_streams_at_max_rows_to_group_by];
 
     auto aggregating_step = std::make_unique<AggregatingStep>(
         ctx.input_headers.front(),
