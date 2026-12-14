@@ -9,6 +9,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
+#include <base/arithmeticOverflow.h>
 #include <Core/DecimalFunctions.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeDateTime64.h>
@@ -276,8 +277,14 @@ private:
         else
             std::erase_if(removed_deletion_vectors, [&](const auto & removed) { return !added_paths.contains(removed.first); });
 
+        Int64 commit_timestamp_us = 0;
+        if (common::mulOverflow(commit_timestamp_ms, MICROSECONDS_IN_MILLISECOND, commit_timestamp_us))
+            throw DB::Exception(
+                DB::ErrorCodes::INCORRECT_DATA,
+                "The timestamp {} of the commit of version {} is out of range", commit_timestamp_ms, commit.version);
+
         current.emplace();
-        current->info = CommitInfo{.version = commit.version, .timestamp_microseconds = commit_timestamp_ms * MICROSECONDS_IN_MILLISECOND};
+        current->info = CommitInfo{.version = commit.version, .timestamp_microseconds = commit_timestamp_us};
         current->has_cdc = has_cdc;
         current->removed_deletion_vectors = std::move(removed_deletion_vectors);
         current->reader = std::make_unique<ActionsReader>(commit, files_header, object_storage, context, log);
