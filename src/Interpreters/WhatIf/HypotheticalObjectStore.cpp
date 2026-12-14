@@ -110,13 +110,13 @@ void bindNames(const IAST & ast, const ColumnsDescription & columns, const NameS
         bindNames(*child, columns, masked, binding);
 }
 
-/// the analyzer reads a projection with every column as ordinary, so a matcher expands over all of them
+/// as the analysis of a projection: `*` has the ordinary columns, `COLUMNS('regexp')` also the MATERIALIZED and ALIAS ones
 Names expand(const IAST & matcher, const ColumnsDescription & columns)
 {
     const auto * regexp = matcher.as<ASTColumnsRegexpMatcher>();
     MatcherNode node = regexp ? MatcherNode(regexp->getPattern()) : MatcherNode();
     Names names;
-    for (const auto & column : columns.getAll())
+    for (const auto & column : columns.get(regexp ? GetColumnsOptions::AllPhysicalAndAliases : GetColumnsOptions::Ordinary))
         if (node.isMatchingColumn(column.name))
             names.push_back(column.name);
     return names;

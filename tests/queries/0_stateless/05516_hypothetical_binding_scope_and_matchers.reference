@@ -1,7 +1,7 @@
-a MATERIALIZED column under * makes the projection not applicable
+a MATERIALIZED column is not under *, so the projection stays applicable
 status:       applicable
-status:       not_applicable
-reason:       Hypothetical projection no longer matches the table: the columns under `*` were (a, b), now (c, a, b). Run CREATE HYPOTHETICAL PROJECTION again
+status:       applicable
+reason:       1 mark would be read instead of 10 from the base table
 a column with the name of a lambda parameter does not bind the index
 status:       applicable
 status:       applicable
@@ -11,3 +11,15 @@ status:       applicable
 reason:       1 mark would be read instead of 10 from the base table
 status:       not_applicable
 reason:       Hypothetical projection no longer matches the table: the columns under `COLUMNS(\'^a\')` were (a), now (a, a2). Run CREATE HYPOTHETICAL PROJECTION again
+a column that becomes MATERIALIZED leaves *, so EXCEPT STRICT and REPLACE STRICT are not applicable, as in ADD PROJECTION
+With p_except_strict (normal projection, hypothetical):
+reason:       Hypothetical projection no longer matches the table: the columns under `* EXCEPT STRICT b` were (a, b), now (a). Run CREATE HYPOTHETICAL PROJECTION again
+With p_replace_strict (normal projection, hypothetical):
+reason:       Hypothetical projection no longer matches the table: the columns under `* REPLACE STRICT (a + 1 AS b)` were (a, b), now (a). Run CREATE HYPOTHETICAL PROJECTION again
+With p_regexp_strict (normal projection, hypothetical):
+a column that becomes ALIAS leaves *, so EXCEPT STRICT and REPLACE STRICT are not applicable, as in ADD PROJECTION
+With p_except_strict (normal projection, hypothetical):
+reason:       Hypothetical projection no longer matches the table: the columns under `* EXCEPT STRICT b` were (a, b), now (a). Run CREATE HYPOTHETICAL PROJECTION again
+With p_replace_strict (normal projection, hypothetical):
+reason:       Hypothetical projection no longer matches the table: the columns under `* REPLACE STRICT (a + 1 AS b)` were (a, b), now (a). Run CREATE HYPOTHETICAL PROJECTION again
+With p_regexp_strict (normal projection, hypothetical):
