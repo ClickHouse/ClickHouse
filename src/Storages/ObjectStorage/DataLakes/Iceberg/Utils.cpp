@@ -300,8 +300,16 @@ static std::optional<String> resolveMetadataFilenameFromVersionHint(
     const String & table_path,
     const ObjectStoragePtr & object_storage,
     CompressionMethod known_compression_method,
-    const ContextPtr & local_context)
+    const ContextPtr & local_context,
+    const std::function<void(const String & path)> & check_access = {})
 {
+    auto exists = [&](const String & path)
+    {
+        if (check_access)
+            check_access(path);
+        return object_storage->exists(StoredObject(path));
+    };
+
     String metadata_file = version_hint_content;
     if (metadata_file.ends_with(".metadata.json"))
         return metadata_file;
@@ -315,7 +323,7 @@ static std::optional<String> resolveMetadataFilenameFromVersionHint(
     /// First try without compression.
     String candidate = "v" + version_number + ".metadata.json";
     auto candidate_path = std::filesystem::path(table_path) / "metadata" / candidate;
-    if (object_storage->exists(StoredObject(candidate_path)))
+    if (exists(candidate_path))
         return candidate;
 
     /// Try with known compression method.
@@ -333,7 +341,7 @@ static std::optional<String> resolveMetadataFilenameFromVersionHint(
         {
             String compressed_candidate = "v" + version_number + "." + suffix + ".metadata.json";
             auto compressed_path = std::filesystem::path(table_path) / "metadata" / compressed_candidate;
-            if (object_storage->exists(StoredObject(compressed_path)))
+            if (exists(compressed_path))
                 return compressed_candidate;
         }
     }
@@ -2460,6 +2468,21 @@ static MetadataFileWithInfo getOrLoadLatestMetadataFileAndVersion(
     return load_fn();
 }
 
+/// Returns `std::nullopt` if the table has no `version-hint.text`. A hint that exists but cannot be read throws.
+static std::optional<String> readVersionHintIfExists(
+    const ObjectStoragePtr & object_storage, const String & table_path, const std::function<void(const String & path)> & check_access)
+{
+    const String version_hint_path = std::filesystem::path(table_path) / "metadata" / "version-hint.text";
+    if (check_access)
+        check_access(version_hint_path);
+    if (!object_storage->exists(StoredObject(version_hint_path)))
+        return std::nullopt;
+    String content;
+    auto buf = object_storage->readObject(StoredObject(version_hint_path), ReadSettings{});
+    readString(content, *buf);
+    return content;
+}
+
 /**
  * Each version of table metadata is stored in a `metadata` directory and
  * has one of 2 formats:
@@ -2481,10 +2504,13 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
     std::optional<String> table_uuid,
     bool use_table_uuid_for_metadata_file_selection,
     bool force_fetch_latest_metadata,
-    bool ignore_metadata_pointer_overrides)
+    bool ignore_metadata_pointer_overrides,
+    const std::function<void(const String & path)> & check_access)
 {
     auto load_fn = [&]()
     {
+        if (check_access)
+            check_access((std::filesystem::path(table_path) / "metadata" / "").string());
         auto log = getLogger("IcebergMetadataFileResolver");
         MostRecentMetadataFileSelectionWay selection_way
             = data_lake_settings[DataLakeStorageSetting::iceberg_recent_metadata_file_by_last_updated_ms_field].value
@@ -2558,11 +2584,9 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
                 /// widen what a destructive caller may delete, so the read is allowed to throw. A hint
                 /// that is known to be absent declares nothing, as without `iceberg_use_version_hint`:
                 /// a commit takes back a hint it created when the object storage reports no `ETag` for it.
-                StoredObject version_hint(std::filesystem::path(table_path) / "metadata" / "version-hint.text");
-                if (object_storage->exists(version_hint))
+                if (auto hint = readVersionHintIfExists(object_storage, table_path, check_access))
                 {
-                    auto buf = object_storage->readObject(version_hint, ReadSettings{});
-                    readString(pointer_content, *buf);
+                    pointer_content = std::move(*hint);
                     pointer_is_version_hint = true;
                 }
             }
@@ -2667,6 +2691,8 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
 
             if (need_all_metadata_files_parsing)
             {
+                if (check_access)
+                    check_access(metadata_file_path);
                 /// A candidate may be another table's metadata file, so it is checked only once it is chosen.
                 auto metadata_file_object = getMetadataJSONObjectImpl(
                     metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ false);
@@ -2847,7 +2873,8 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
     const std::optional<String> & table_uuid,
     CompressionMethod known_compression_method,
     bool force_fetch_latest_metadata,
-    bool ignore_metadata_pointer_overrides)
+    bool ignore_metadata_pointer_overrides,
+    const std::function<void(const String & path)> & check_access)
 {
     if (data_lake_settings[DataLakeStorageSetting::iceberg_metadata_file_path].changed && !ignore_metadata_pointer_overrides)
     {
@@ -2893,36 +2920,33 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
             normalizeUuid(explicit_table_uuid),
             true,
             force_fetch_latest_metadata,
-            ignore_metadata_pointer_overrides);
+            ignore_metadata_pointer_overrides,
+            check_access);
     }
     else if (data_lake_settings[DataLakeStorageSetting::iceberg_use_version_hint].value && !ignore_metadata_pointer_overrides)
     {
         auto load_fn = [&]
         {
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::IcebergVersionHintReadMicroseconds);
-            auto version_hint_path = std::filesystem::path(table_path) / "metadata" / "version-hint.text";
-            std::string metadata_file;
-            StoredObject version_hint(version_hint_path);
             /// A table without the hint is resolved by listing, as without `iceberg_use_version_hint`: a commit
             /// takes back a hint it created when the object storage reports no `ETag` for it, and a writer
             /// without the setting never creates one. A hint that is there but cannot be read still throws.
-            if (!object_storage->exists(version_hint))
+            const std::optional<String> metadata_file = readVersionHintIfExists(object_storage, table_path, check_access);
+            if (!metadata_file)
             {
-                LOG_DEBUG(log, "Version hint file {} does not exist, falling back to listing", version_hint_path.string());
+                LOG_DEBUG(log, "Version hint file of Iceberg table with path {} does not exist, falling back to listing", table_path);
             }
             else
             {
-                auto buf = object_storage->readObject(version_hint, ReadSettings{});
-                readString(metadata_file, *buf);
                 auto resolved = resolveMetadataFilenameFromVersionHint(
-                    metadata_file, table_path, object_storage, known_compression_method, local_context);
+                    *metadata_file, table_path, object_storage, known_compression_method, local_context, check_access);
                 if (resolved.has_value())
                 {
                     LOG_TEST(log, "Version hint file points to {}, will read from this metadata file", *resolved);
                     ProfileEvents::increment(ProfileEvents::IcebergVersionHintUsed);
                     return getMetadataFileAndVersion(std::filesystem::path(table_path) / "metadata" / fs::path(*resolved).filename());
                 }
-                LOG_WARNING(log, "Version hint content '{}' could not be resolved to a metadata file, falling back to listing", metadata_file);
+                LOG_WARNING(log, "Version hint content '{}' could not be resolved to a metadata file, falling back to listing", *metadata_file);
             }
             return getLatestMetadataFileAndVersion(
                 object_storage,
@@ -2933,7 +2957,8 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
                 table_uuid,
                 false,
                 /* force_fetch_latest_metadata */ true,
-                ignore_metadata_pointer_overrides);
+                ignore_metadata_pointer_overrides,
+                check_access);
         };
         return getOrLoadLatestMetadataFileAndVersion(metadata_cache, table_path, table_uuid, local_context, force_fetch_latest_metadata, load_fn);
     }
@@ -2948,7 +2973,8 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
             table_uuid,
             false,
             force_fetch_latest_metadata,
-            ignore_metadata_pointer_overrides);
+            ignore_metadata_pointer_overrides,
+            check_access);
     }
 }
 
@@ -2982,7 +3008,8 @@ MetadataFileWithInfo getLatestMetadataFileAndVersionWithCatalog(
     Poco::Logger * log,
     const std::optional<String> & table_uuid,
     CompressionMethod known_compression_method,
-    bool ignore_metadata_pointer_overrides)
+    bool ignore_metadata_pointer_overrides,
+    const std::function<void(const String & path)> & check_access)
 {
     if (!catalog)
         return getLatestOrExplicitMetadataFileAndVersion(
@@ -2995,7 +3022,8 @@ MetadataFileWithInfo getLatestMetadataFileAndVersionWithCatalog(
             table_uuid,
             known_compression_method,
             /* force_fetch_latest_metadata */ true,
-            ignore_metadata_pointer_overrides);
+            ignore_metadata_pointer_overrides,
+            check_access);
 
     const auto catalog_metadata_file = getCatalogMetadataFilePath(catalog, table_identifier);
     DataLakeStorageSettings effective_settings = data_lake_settings;
@@ -3012,7 +3040,8 @@ MetadataFileWithInfo getLatestMetadataFileAndVersionWithCatalog(
         table_uuid,
         known_compression_method,
         /* force_fetch_latest_metadata */ true,
-        /* ignore_metadata_pointer_overrides */ false);
+        /* ignore_metadata_pointer_overrides */ false,
+        check_access);
     result.catalog_metadata_location = catalog_metadata_file.location;
     return result;
 }
