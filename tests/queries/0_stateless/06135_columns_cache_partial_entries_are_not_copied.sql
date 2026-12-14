@@ -86,10 +86,13 @@ SYSTEM DROP COLUMNS CACHE;
 
 -- Every query below runs with the cache, on both tables, and without it on the wide one: the tables have the same rows.
 
+-- The first reads fill the cache, on one thread: with several, each stream writes the granules it reads, and the cache
+-- keeps only the larger of two parts of a stripe with a gap between them, so that the stripe may miss the granules
+-- that the range read below needs.
 SELECT 'full scan';
-SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide;
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide SETTINGS max_threads = 1;
 SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide SETTINGS use_columns_cache = 0;
-SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact;
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact SETTINGS max_threads = 1;
 
 SELECT 'blocks smaller than a stripe';
 SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide SETTINGS max_block_size = 1024, log_comment = 'cc_slices_wide_blocks';
