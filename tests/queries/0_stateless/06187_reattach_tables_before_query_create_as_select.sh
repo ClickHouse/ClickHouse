@@ -30,7 +30,9 @@ trap cleanup EXIT
 $CLICKHOUSE_CLIENT -q "CREATE TABLE idle (x UInt64) ENGINE = MergeTree ORDER BY x"
 
 # The failpoint is server-global: another `CREATE OR REPLACE` (e.g. of the union table of a system log at its first
-# flush) can take the pause, and then the `CREATE` below renames its table at once. Repeat until the pause is ours.
+# flush) can take the pause, and then the `CREATE` below renames its table at once. The query that holds the pause
+# keeps its own `_tmp_replace_*` table until it resumes, so the pause is ours if no other database has one.
+paused=0
 for _ in {1..10}
 do
     $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT $CTAS_FP"
@@ -38,12 +40,23 @@ do
     ctas_pid=$!
     # The query has filled its temporary table and waits before renaming it to `t`.
     $CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT $CTAS_FP PAUSE"
+    other_tmp_tables=$($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database != currentDatabase() AND startsWith(name, '_tmp_replace_')")
     tmp_table=$($CLICKHOUSE_CLIENT -q "SELECT name FROM system.tables WHERE database = currentDatabase() AND startsWith(name, '_tmp_replace_')")
-    [ -n "$tmp_table" ] && break
+    if [ "$other_tmp_tables" = 0 ] && [ -n "$tmp_table" ]
+    then
+        paused=1
+        break
+    fi
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT $CTAS_FP"
     wait $ctas_pid
     $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS t SYNC"
 done
+
+if [ "$paused" = 0 ]
+then
+    echo "Another query took the pause of $CTAS_FP in every attempt" >&2
+    exit 1
+fi
 
 $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT $HOOK_FP"
 
