@@ -1387,7 +1387,7 @@ void StorageLog::restoreDataImpl(const BackupPtr & backup, const String & data_p
 {
     auto component_guard = Coordination::setCurrentComponent("StorageLog::restoreDataImpl");
 
-    /// The backup is read through copies on the table's disk because an entry encrypted by its source disk can only be decrypted by an encrypted disk.
+    /// An entry encrypted by its source disk can be decrypted only by copying it to an encrypted disk.
     TemporaryFileOnDisk temp_dir_owner(disk, "tmp/");
     fs::path temp_dir = temp_dir_owner.getRelativePath();
     disk->createDirectories(pathToGenericString(temp_dir));
@@ -1409,12 +1409,10 @@ void StorageLog::restoreDataImpl(const BackupPtr & backup, const String & data_p
     auto physical_columns = Nested::convertToSubcolumns(storage_snapshot->getColumnsByNames(
         GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), metadata_snapshot->getSampleBlock().getNames()));
 
-    /// The copies are read once and removed, so like the restore's reads of the backup they bypass the caches.
     auto read_settings = restore_context->getReadSettings();
     read_settings.enable_filesystem_cache = false;
     read_settings.read_through_distributed_cache = false;
 
-    /// The rows of the backup go through the table's writer, so its marks are always the writer's.
     auto source = std::make_shared<LogSource>(
         physical_columns,
         NamesAndTypesList{},
