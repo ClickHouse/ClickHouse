@@ -163,7 +163,7 @@ ColumnPtr buildAdditionalFilter(
             break;
         }
 
-        auto required_cols = added_columns.additional_filter_expression->getRequiredColumnsWithTypes();
+        const auto & required_cols = added_columns.additional_filter_expression->getRequiredColumnsWithTypes();
         if (required_cols.empty())
         {
             Block block;
@@ -231,7 +231,9 @@ ColumnPtr buildAdditionalFilter(
     if (result_column->isNullable())
     {
         /// Convert `Nullable(UInt8)` to `UInt8` ensuring that `NULL`s are zeros without copying when uniquely owned.
-        ColumnPtr mask_column = assert_cast<const ColumnNullable &>(*result_column).getNullMapColumnPtr();
+        ColumnPtr mask_column = assert_cast<const ColumnNullable &>(*result_column).tryGetNullMapColumnPtr();
+        if (!mask_column)
+            return assert_cast<const ColumnNullable &>(*result_column).getNestedColumnPtr();
 
         MutableColumnPtr mutable_column;
         {
@@ -356,7 +358,7 @@ ColumnPtr evaluateAdditionalFilter(JoinRightColumnsData & data)
     ColumnPtr filter_col = buildAdditionalFilter(data.batch_first_row, selected_rows, row_replicate_offset, added_columns);
     if (added_columns.match_stats) [[unlikely]]
     {
-        const PaddedPODArray<UInt8> & filter_flags = assert_cast<const ColumnUInt8 &>(*filter_col).getData();
+        PaddedSpan<const UInt8> filter_flags = assert_cast<const ColumnUInt8 &>(*filter_col).getData();
         for (size_t row = 0; row < selected_rows.size(); ++row)
             if (filter_flags[row])
                 added_columns.match_stats->markRightMatched(selected_rows[row]);

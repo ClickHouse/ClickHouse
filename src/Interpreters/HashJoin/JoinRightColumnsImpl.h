@@ -621,7 +621,7 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
     }
 
     const ColumnPtr filter_col = evaluateAdditionalFilter(data);
-    const PaddedPODArray<UInt8> & filter_flags = assert_cast<const ColumnUInt8 &>(*filter_col).getData();
+    PaddedSpan<const UInt8> filter_flags = assert_cast<const ColumnUInt8 &>(*filter_col).getData();
     const PODArray<UInt64> & selected_rows = data.left_block_state.selected_rows;
     const IColumn::Offsets & row_replicate_offset = data.left_block_state.row_replicate_offset;
     const size_t left_rows = row_replicate_offset.size();
