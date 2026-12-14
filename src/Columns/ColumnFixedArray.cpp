@@ -681,7 +681,7 @@ ColumnPtr recursiveRemoveFixedArray(const ColumnPtr & column)
         auto nested = recursiveRemoveFixedArray(column_nullable->getNestedColumnPtr());
         if (nested.get() == column_nullable->getNestedColumnPtr().get())
             return column;
-        return ColumnNullable::create(nested, column_nullable->getNullMapColumnPtr());
+        return ColumnNullable::create(nested, column_nullable->tryGetNullMapColumnPtr());
     }
 
     /// A lazy argument of a short-circuit function: its result is converted when it is executed,

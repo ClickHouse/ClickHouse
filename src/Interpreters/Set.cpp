@@ -791,9 +791,16 @@ static bool markFixedArraySizeMismatches(
         PaddedPODArray<UInt8> nested_mismatch(column.size(), 0);
         if (!markFixedArraySizeMismatches(column_nullable.getNestedColumn(), from_nullable->getNestedType(), to_type, nested_mismatch))
             return false;
-        const auto & null_map = column_nullable.getNullMapData();
-        for (size_t row = 0; row < column.size(); ++row)
-            mismatch[row] |= nested_mismatch[row] & !null_map[row];
+        if (const auto null_map = column_nullable.tryGetNullMapData())
+        {
+            for (size_t row = 0; row < column.size(); ++row)
+                mismatch[row] |= nested_mismatch[row] & !(*null_map)[row];
+        }
+        else
+        {
+            for (size_t row = 0; row < column.size(); ++row)
+                mismatch[row] |= nested_mismatch[row];
+        }
         return true;
     }
 
@@ -997,7 +1004,7 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
             values = converted_nullable.getNestedColumnPtr();
             /// The NULLs of the conversion are the values that did not fit. Even when the set can hold a
             /// NULL, a value that merely does not fit is not that NULL.
-            non_member_rows = mergeNullMaps(std::move(non_member_rows), converted_nullable.getNullMapColumnPtr());
+            non_member_rows = mergeNullMaps(std::move(non_member_rows), converted_nullable.tryGetNullMapColumnPtr());
         }
         else
         {
