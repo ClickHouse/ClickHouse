@@ -3952,8 +3952,10 @@ static bool keyToSetConversionMayCollapse(const DataTypePtr & key_type, const Da
     if (key_which.isStringOrFixedString())
         return !set_which.isString();
 
-    /// Integers and floats are cast exactly or not at all, but a number is cast into an `Enum` by `static_cast`.
-    if ((key_which.isInteger() || key_which.isFloat()) && (set_which.isInteger() || set_which.isFloat()))
+    /// Integers and floats are cast exactly or not at all, also a native one without a custom serialization into an `Enum`.
+    if ((key_which.isInteger() || key_which.isFloat())
+        && (set_which.isInteger() || set_which.isFloat()
+            || (set_which.isEnum() && (key_which.isNativeInteger() || key_which.isFloat()) && !key_unwrapped->getCustomSerialization())))
         return false;
 
     /// `IPv4` with `UInt32`, `UInt64` or `IPv6`, and `IPv6` with `UInt128`, are cast into each other exactly or not at all.

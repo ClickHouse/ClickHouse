@@ -161,6 +161,7 @@ SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT a FROM t_arr WHERE a IN (SEL
 CREATE TABLE t_enum (e Enum8('a' = 1, 'b' = 2)) ENGINE = MergeTree ORDER BY e SETTINGS index_granularity = 1;
 INSERT INTO t_enum VALUES ('a'), ('b');
 SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT e FROM t_enum WHERE e IN (SELECT CAST('a', 'Enum8(''a'' = 1, ''b'' = 2, ''c'' = 3)'))) WHERE explain ILIKE '%Granules: 1/2%';
+SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT x FROM t_i64e WHERE x IN (SELECT CAST(1, 'Enum8(''a'' = 1)'))) WHERE explain ILIKE '%Granules: 1/2%';
 CREATE TABLE t_wrap (k Int64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
 INSERT INTO t_wrap VALUES (1), (5);
 SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT k FROM t_wrap WHERE k IN (SELECT CAST(toInt64(1), 'Dynamic'))) WHERE explain ILIKE '%Granules: 1/2%';
