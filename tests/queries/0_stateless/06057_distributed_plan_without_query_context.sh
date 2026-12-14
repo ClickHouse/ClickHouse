@@ -18,4 +18,5 @@ INSERT INTO db.t_ttl VALUES ('2100-01-01 00:00:00', 1);"
 
 $LOCAL -q "SELECT count() FROM db.t_ttl; SELECT getSetting('make_distributed_plan');"
 
-$LOCAL --distributed_plan_fallback_to_local_execution=0 -q "SELECT count() FROM db.t_ttl" 2>&1 | grep -o -m1 'SUPPORT_IS_DISABLED'
+# The plan built at table load runs locally even without the fallback: it is not a part of the user's query.
+$LOCAL --distributed_plan_fallback_to_local_execution=0 -q "SELECT x FROM db.t_ttl"
