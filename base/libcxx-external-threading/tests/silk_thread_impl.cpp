@@ -1,8 +1,8 @@
+#include <base/clickhouseGetEnv.h>
+
 #include <silk/fibers/event.h>
 #include <silk/fibers/fiber.h>
 #include <silk/util/init.h>
-
-#include <base/clickhouseGetEnv.h>
 
 #include <atomic>
 #include <bit>

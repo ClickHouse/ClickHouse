@@ -37,8 +37,9 @@ set(LIBCXX_THREAD_TESTS_FAILING_IN_FIBERS
 
 add_library(libcxx_thread_tests_silk_thread_impl OBJECT silk_thread_impl.cpp "${ClickHouse_SOURCE_DIR}/contrib/silk/src/util/logger.cpp")
 target_compile_options(libcxx_thread_tests_silk_thread_impl PRIVATE -Wno-reserved-identifier)
-target_link_libraries(libcxx_thread_tests_silk_thread_impl PRIVATE ch_contrib::silk_fibers)
+# For <base/clickhouseGetEnv.h>: with our musl, getenv answers that no variable is set.
 target_include_directories(libcxx_thread_tests_silk_thread_impl PRIVATE "${ClickHouse_SOURCE_DIR}/base")
+target_link_libraries(libcxx_thread_tests_silk_thread_impl PRIVATE ch_contrib::silk_fibers)
 
 add_custom_target(libcxx_external_threading_tests)
 
