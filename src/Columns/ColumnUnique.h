@@ -1,7 +1,5 @@
 #pragma once
 
-#include <utility>
-
 #include <Columns/IColumnUnique.h>
 #include <Columns/ReverseIndex.h>
 
@@ -16,7 +14,6 @@
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
 #include <Common/assert_cast.h>
-#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/NaNUtils.h>
 #include <Columns/ColumnsDateTime.h>
 #include <Columns/ColumnsNumber.h>
@@ -128,48 +125,30 @@ public:
 
     void forEachSubcolumn(IColumn::ColumnCallback callback) const override
     {
-        /// When `is_nullable`, `column_holder` is intentionally shared with
-        /// `nested_column_nullable` (see `createNullMask`), so its `use_count` is
-        /// normally `>= 2`. Exposing it here would make `IColumn::mutate`'s deep
-        /// `chassert(sub->use_count() == 1)` fire on an invariant that `ColumnUnique`
-        /// maintains by design. `ColumnUnique` is the sole writer of `column_holder`;
-        /// the shared reference held by `nested_column_nullable` is read-only and
-        /// managed through `updateNullMask`.
-        if (!is_nullable)
-            callback(column_holder);
+        callback(column_holder);
     }
 
     void forEachMutableSubcolumn(IColumn::MutableColumnCallback callback) override
     {
-        mutateWithoutNullableView([&] { callback(column_holder); });
+        callback(column_holder);
+        reverse_index.setColumn(getRawColumnPtr());
+        if (is_nullable)
+            nested_column_nullable = ColumnNullable::create(column_holder, nested_null_mask);
     }
 
     void forEachSubcolumnRecursively(IColumn::RecursiveColumnCallback callback) const override
     {
-        /// Mirror the guard in `forEachSubcolumn`: when `is_nullable`, `column_holder`
-        /// is shared with `nested_column_nullable` by design (see `createNullMask`), so
-        /// its `use_count` is `>= 2`. Exposing it here would make `IColumn::mutate`'s deep
-        /// `chassert(sub.use_count() == 1)` walk fire on an invariant `ColumnUnique`
-        /// maintains internally.
-        if (!is_nullable)
-            callback(*column_holder);
+        callback(*column_holder);
         column_holder->forEachSubcolumnRecursively(callback);
     }
 
     void forEachMutableSubcolumnRecursively(IColumn::RecursiveMutableColumnCallback callback) override
     {
-        /// When `is_nullable`, `nested_column_nullable` keeps a second reference to
-        /// `column_holder` (see `createNullMask`), so `column_holder->use_count() >= 2`.
-        /// Drop that internal reference before exposing `column_holder` for mutation so the
-        /// `assumeMutableRef` ownership check passes; re-create `nested_column_nullable`
-        /// after the in-place mutations are done. Clone `nested_null_mask` because the
-        /// original dictionary's nullable view keeps it shared and `updateNullMask` can
-        /// later resize it. See `mutateWithoutNullableView`.
-        mutateWithoutNullableView([&]
-        {
-            callback(*column_holder);
-            column_holder->forEachMutableSubcolumnRecursively(callback);
-        });
+        callback(*column_holder);
+        column_holder->forEachMutableSubcolumnRecursively(callback);
+        reverse_index.setColumn(getRawColumnPtr());
+        if (is_nullable)
+            nested_column_nullable = ColumnNullable::create(column_holder, nested_null_mask);
     }
 
     bool structureEquals(const IColumn & rhs) const override
@@ -258,56 +237,16 @@ private:
     void updateNullMaskImpl();
 
     static size_t numSpecialValues(bool is_nullable) { return is_nullable ? 2 : 1; }
-
-    /// Re-creates `reverse_index` and the nullable view after `column_holder` was exposed for mutation.
-    void restoreNullableView()
-    {
-        reverse_index.setColumn(getRawColumnPtr());
-        if (is_nullable)
-            nested_column_nullable = ColumnNullable::create(column_holder, nested_null_mask);
-    }
-
-    /// Drops the nullable view (it keeps a second reference to `column_holder`, see `createNullMask`),
-    /// runs `mutate_subcolumns` and re-creates the view. The view is re-created in ordinary control
-    /// flow, so an exception from that allocation (e.g. `MEMORY_LIMIT_EXCEEDED`) propagates to the
-    /// caller. If anything throws, the view is re-created with the memory limit check disabled before
-    /// rethrowing, so the dictionary never stays without its nullable view or with a stale `reverse_index`.
-    template <typename F>
-    void mutateWithoutNullableView(F && mutate_subcolumns)
-    {
-        try
-        {
-            if (is_nullable)
-            {
-                nested_column_nullable = nullptr;
-                nested_null_mask = IColumn::mutate(nested_null_mask);
-            }
-
-            mutate_subcolumns();
-            restoreNullableView();
-        }
-        catch (...)
-        {
-            LockMemoryExceptionInThread lock(VariableContext::Global);
-            restoreNullableView();
-            throw;
-        }
-    }
     size_t numSpecialValues() const { return numSpecialValues(is_nullable); }
 
-    /// `column_holder` is intentionally shared with `nested_column_nullable` for `is_nullable`
-    /// dictionaries (see `createNullMask`), so its `use_count` is normally `>= 2`. The
-    /// non-const overload of `chameleon_ptr::get` would route through `assumeMutableRef`
-    /// and trip `chassert(use_count() == 1)`. Bypass via the const overload + `const_cast`
-    /// — `ColumnUnique` keeps strong ownership of `column_holder` and is the sole writer.
-    ColumnType * getRawColumnPtr() { return const_cast<ColumnType *>(std::as_const(*this).getRawColumnPtr()); }
+    ColumnType * getRawColumnPtr() { return assert_cast<ColumnType *>(column_holder.get()); }
     const ColumnType * getRawColumnPtr() const { return assert_cast<const ColumnType *>(column_holder.get()); }
 
     /// `src` must be `ColumnType` or `Nullable(ColumnType)`.
-    std::pair<const ColumnType *, std::optional<NullMapView>> getValuesAndNullMap(const IColumn & src) const;
+    std::pair<const ColumnType *, const NullMap *> getValuesAndNullMap(const IColumn & src) const;
 
     /// The NULL and default value rules of `uniqueInsertRangeFrom`. Returns nothing for any other value.
-    ALWAYS_INLINE std::optional<size_t> getSpecialValueIndex(const ColumnType & src, std::optional<NullMapView> null_map, size_t row) const;
+    ALWAYS_INLINE std::optional<size_t> getSpecialValueIndex(const ColumnType & src, const NullMap * null_map, size_t row) const;
 
     template <typename IndexType>
     MutableColumnPtr uniqueInsertRangeImpl(
@@ -353,14 +292,10 @@ ColumnUnique<ColumnType>::ColumnUnique(const IDataType & type)
     const auto & holder_type = is_nullable ? *static_cast<const DataTypeNullable &>(type).getNestedType() : type;
     column_holder = holder_type.createColumn()->cloneResized(numSpecialValues());
     reverse_index.setColumn(getRawColumnPtr());
+    createNullMask();
 
-    /// Read fixed-size info before `createNullMask`, which shares `column_holder`
-    /// via `nested_column_nullable` and would trip the `use_count() == 1` assertion
-    /// on the next non-const `column_holder->` access.
     if (column_holder->valuesHaveFixedSize())
         size_of_value_if_fixed = column_holder->sizeOfValueIfFixed();
-
-    createNullMask();
 }
 
 template <typename ColumnType>
@@ -373,12 +308,10 @@ ColumnUnique<ColumnType>::ColumnUnique(MutableColumnPtr && holder, bool is_nulla
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Holder column for ColumnUnique can't be nullable.");
 
     reverse_index.setColumn(getRawColumnPtr());
+    createNullMask();
 
-    /// See the matching note above: read fixed-size info before `createNullMask`.
     if (column_holder->valuesHaveFixedSize())
         size_of_value_if_fixed = column_holder->sizeOfValueIfFixed();
-
-    createNullMask();
 }
 
 template <typename ColumnType>
@@ -407,16 +340,8 @@ void ColumnUnique<ColumnType>::updateNullMaskImpl()
 
     size_t size = getRawColumnPtr()->size();
 
-    /// `nested_null_mask` is intentionally shared with `nested_column_nullable`
-    /// (see `createNullMask`), so its `use_count` is normally `>= 2`. Access via
-    /// the const overload to bypass the `use_count() == 1` assertion in
-    /// `assumeMutableRef`. `ColumnUnique` is the sole writer.
-    const auto & const_null_mask = std::as_const(*this).nested_null_mask;
-    if (const_null_mask->size() != size)
-    {
-        auto & null_mask_data = const_cast<ColumnUInt8 &>(assert_cast<const ColumnUInt8 &>(*const_null_mask)).getData();
-        null_mask_data.resize_fill(size);
-    }
+    if (nested_null_mask->size() != size)
+        assert_cast<ColumnUInt8 &>(*nested_null_mask).getData().resize_fill(size);
 }
 
 template <typename ColumnType>
@@ -478,11 +403,7 @@ size_t ColumnUnique<ColumnType>::uniqueInsert(const Field & x)
         }
     }
 
-    /// `column_holder` is shared with `nested_column_nullable` after `createNullMask`
-    /// (for nullable dictionaries), so the non-const `WrappedPtr::operator->` would
-    /// trip `assumeMutableRef`'s `chassert(use_count() == 1)`. `cloneEmpty` is a
-    /// `const` method, so use the const overload via `std::as_const`.
-    auto single_value_column = std::as_const(column_holder)->cloneEmpty();
+    auto single_value_column = column_holder->cloneEmpty();
     single_value_column->insert(x);
     auto single_value_data = single_value_column->getDataAt(0);
 
@@ -500,8 +421,7 @@ bool ColumnUnique<ColumnType>::tryUniqueInsert(const Field & x, size_t & index)
         return true;
     }
 
-    /// See `uniqueInsert` for why `column_holder` is read via the `const` overload.
-    auto single_value_column = std::as_const(column_holder)->cloneEmpty();
+    auto single_value_column = column_holder->cloneEmpty();
     if (!single_value_column->tryInsert(x))
         return false;
 
@@ -561,15 +481,15 @@ void ColumnUnique<ColumnType>::uniqueInsertRowsFrom(const IColumn & src, std::sp
 }
 
 template <typename ColumnType>
-std::pair<const ColumnType *, std::optional<NullMapView>> ColumnUnique<ColumnType>::getValuesAndNullMap(const IColumn & src) const
+std::pair<const ColumnType *, const NullMap *> ColumnUnique<ColumnType>::getValuesAndNullMap(const IColumn & src) const
 {
     const ColumnType * src_column = nullptr;
-    std::optional<NullMapView> null_map;
+    const NullMap * null_map = nullptr;
 
     if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(&src))
     {
         src_column = typeid_cast<const ColumnType *>(&nullable_column->getNestedColumn());
-        null_map = nullable_column->getNullMapData();
+        null_map = &nullable_column->getNullMapData();
     }
     else
         src_column = typeid_cast<const ColumnType *>(&src);
@@ -582,7 +502,7 @@ std::pair<const ColumnType *, std::optional<NullMapView>> ColumnUnique<ColumnTyp
 }
 
 template <typename ColumnType>
-std::optional<size_t> ColumnUnique<ColumnType>::getSpecialValueIndex(const ColumnType & src, std::optional<NullMapView> null_map, size_t row) const
+std::optional<size_t> ColumnUnique<ColumnType>::getSpecialValueIndex(const ColumnType & src, const NullMap * null_map, size_t row) const
 {
     if (null_map && (*null_map)[row])
         return getNullValueIndex();
@@ -732,9 +652,6 @@ int ColumnUnique<ColumnType>::compareAt(size_t n, size_t m, const IColumn & rhs,
 int ColumnUnique<ColumnType>::doCompareAt(size_t n, size_t m, const IColumn & rhs, int nan_direction_hint) const
 #endif
 {
-    const auto & rhs_unique = assert_cast<const ColumnUnique<ColumnType> &>(rhs);
-    chassert(is_nullable == rhs_unique.is_nullable);
-
     if (is_nullable)
     {
         /// See ColumnNullable::compareAt
@@ -749,8 +666,8 @@ int ColumnUnique<ColumnType>::doCompareAt(size_t n, size_t m, const IColumn & rh
         }
     }
 
-    /// A nullable dictionary keeps NULL only at index 0, so the other indexes compare as the values of `column_holder`.
-    return getRawColumnPtr()->compareAt(n, m, *rhs_unique.getRawColumnPtr(), nan_direction_hint);
+    const auto & column_unique = static_cast<const IColumnUnique &>(rhs);
+    return getNestedColumn()->compareAt(n, m, *column_unique.getNestedColumn(), nan_direction_hint);
 }
 
 template <typename IndexType>
@@ -928,8 +845,7 @@ IColumnUnique::IndexesWithOverflow ColumnUnique<ColumnType>::uniqueInsertRangeWi
     size_t length,
     size_t max_dictionary_size)
 {
-    /// See `uniqueInsert` for why `column_holder` is read via the `const` overload.
-    auto overflowed_keys = std::as_const(column_holder)->cloneEmpty();
+    auto overflowed_keys = column_holder->cloneEmpty();
     auto * overflowed_keys_ptr = typeid_cast<ColumnType *>(overflowed_keys.get());
     if (!overflowed_keys_ptr)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid keys type for ColumnUnique.");
@@ -983,8 +899,6 @@ extern template class ColumnUnique<ColumnInt128>;
 extern template class ColumnUnique<ColumnUInt128>;
 extern template class ColumnUnique<ColumnInt256>;
 extern template class ColumnUnique<ColumnUInt256>;
-extern template class ColumnUnique<ColumnInt512>;
-extern template class ColumnUnique<ColumnUInt512>;
 extern template class ColumnUnique<ColumnBFloat16>;
 extern template class ColumnUnique<ColumnFloat32>;
 extern template class ColumnUnique<ColumnFloat64>;
@@ -999,6 +913,5 @@ extern template class ColumnUnique<ColumnDecimal<Decimal32>>;
 extern template class ColumnUnique<ColumnDecimal<Decimal64>>;
 extern template class ColumnUnique<ColumnDecimal<Decimal128>>;
 extern template class ColumnUnique<ColumnDecimal<Decimal256>>;
-extern template class ColumnUnique<ColumnDecimal<Decimal512>>;
 
 }

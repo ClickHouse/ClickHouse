@@ -14,9 +14,6 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <base/arithmeticOverflow.h>
-#include <base/sanitizer_defs.h>
-
-#include <optional>
 
 namespace DB
 {
@@ -59,44 +56,12 @@ public:
     /// memory limit stops it.
     const size_t max_elements;
 
-    [[nodiscard]] String getName() const override { return name; }
-    [[nodiscard]] size_t getNumberOfArguments() const override { return with_values ? 4 : 3; }
-    [[nodiscard]] bool isDeterministic() const override { return true; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    String getName() const override { return name; }
+    size_t getNumberOfArguments() const override { return with_values ? 4 : 3; }
+    bool isDeterministic() const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    /// Documentation-only — both variants produce a timestamp array tagged
-    /// with the broadest decimal-scale among the inputs (e.g. a `DateTime64(3)`
-    /// argument promotes the result), which isn't expressible in the DSL.
-    /// `timeSeriesFromGrid` wraps each timestamp with the matching value from
-    /// the trailing `Array(Float*)` / `Array(Nullable(Float*))` argument.
-    [[nodiscard]] String getSignatureString() const override
-    {
-        if constexpr (with_values)
-            return "(DateTime | DateTime64 | UInt32,"
-                   " DateTime | DateTime64 | UInt32,"
-                   " Decimal | NativeInteger,"
-                   " Array) -> Array(Tuple(DateTime64, Any))";
-        else
-            return "(DateTime | DateTime64 | UInt32,"
-                   " DateTime | DateTime64 | UInt32,"
-                   " Decimal | NativeInteger) -> Array(DateTime64)";
-    }
-
-    /// The declarative signature above is documentation-only: the exact result type is not
-    /// expressible in the DSL, so the `ColumnsWithTypeAndName` override below is authoritative.
-    /// Route the types-only path to it as well, so the base
-    /// `IFunction::getReturnTypeImpl(DataTypes)` never applies the documentation string (which
-    /// would reject valid calls or evaluate an uncaptured return-type name).
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
-    {
-        ColumnsWithTypeAndName columns;
-        columns.reserve(arguments.size());
-        for (const auto & type : arguments)
-            columns.emplace_back(nullptr, type, String{});
-        return getReturnTypeImpl(columns);
-    }
-
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         checkDataTypes(arguments);
 
@@ -116,9 +81,9 @@ public:
         if (timestamp_scale > 0)
         {
             if (const auto * timezone = dynamic_cast<const TimezoneMixin *>(start_timestamp_type.get()))
-                timestamp_type = make_intrusive<DataTypeDateTime64>(timestamp_scale, *timezone);
+                timestamp_type = std::make_shared<DataTypeDateTime64>(timestamp_scale, *timezone);
             else
-                timestamp_type = make_intrusive<DataTypeDateTime64>(timestamp_scale);
+                timestamp_type = std::make_shared<DataTypeDateTime64>(timestamp_scale);
         }
         else
             timestamp_type = start_timestamp_type;
@@ -127,11 +92,11 @@ public:
         {
             const auto & values_type = arguments[3].type;
             auto value_type = removeNullable(typeid_cast<const DataTypeArray &>(*values_type).getNestedType());
-            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{timestamp_type, value_type}));
+            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{timestamp_type, value_type}));
         }
         else
         {
-            return make_intrusive<DataTypeArray>(timestamp_type);
+            return std::make_shared<DataTypeArray>(timestamp_type);
         }
     }
 
@@ -166,7 +131,7 @@ public:
         }
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         constexpr size_t expected_num_ars = with_values ? 4 : 3;
         chassert(arguments.size() == expected_num_ars);
@@ -244,7 +209,6 @@ public:
     }
 
     template <typename TimestampType>
-    NO_SANITIZE_UNSIGNED_OVERFLOW
     ColumnPtr doExecute(const IColumn & start_timestamp_column, Int64 start_timestamp_multiplier,
                                const IColumn & end_timestamp_column, Int64 end_timestamp_multiplier,
                                const IColumn & step_column, Int64 step_multiplier, bool step_is_uint64,
@@ -253,8 +217,8 @@ public:
                                size_t num_rows) const
     {
         const IColumn * values = nullptr;
-        std::optional<IColumn::OffsetsView> values_offsets;
-        std::optional<NullMapView> null_map;
+        const IColumn::Offsets * values_offsets = nullptr;
+        const NullMap * null_map = nullptr;
 
         if constexpr (with_values)
         {
@@ -274,11 +238,11 @@ public:
                                 "Illegal column {} of argument #{} of function {}, it must be {}",
                                 values_column->getName(), 1, name, "Array(Nullable(Float64)) or Array(Float64)");
             }
-            values_offsets = array_column->getOffsets();
+            values_offsets = &array_column->getOffsets();
             values = &array_column->getData();
             if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(values))
             {
-                null_map = nullable_column->getNullMapData();
+                null_map = &nullable_column->getNullMapData();
                 values = &nullable_column->getNestedColumn();
             }
         }
@@ -366,7 +330,7 @@ public:
             size_t row_points = num_steps;
             if constexpr (with_values)
             {
-                values_base_offset = (*values_offsets)[static_cast<ssize_t>(i) - 1];
+                values_base_offset = (*values_offsets)[i - 1];
                 size_t num_values = (*values_offsets)[i] - values_base_offset;
                 if (num_values != num_steps)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Number of values ({}) doesn't match number of steps ({})", num_values, num_steps);
