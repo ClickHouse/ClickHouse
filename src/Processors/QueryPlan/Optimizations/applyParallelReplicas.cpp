@@ -27,6 +27,7 @@
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/LimitRangeStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
+#include <Processors/QueryPlan/MaterializingCTEStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
@@ -445,6 +446,9 @@ public:
                 auto * delayed = typeid_cast<DelayedCreatingSetsStep *>((*current)->step.get());
                 if (!delayed)
                     break;
+                /// A set of a subquery that returns no rows is not built, see `removeSetsOfAlwaysFalseScope`. Here, as the sets
+                /// will not be below the subquery anymore.
+                removeSetsOfAlwaysFalseScope(**current, nodes);
                 auto sets = delayed->detachSets();
                 std::move(sets.begin(), sets.end(), std::back_inserter(sets_to_build_at_root));
                 *current = (*current)->children.front();
@@ -506,6 +510,11 @@ public:
         const auto broadcast_side = coordinated_side == JoinSide::Left ? JoinSide::Right : JoinSide::Left;
         auto *& broadcast_child = node->children[static_cast<size_t>(broadcast_side)];
         if (subtreeHasUnshippableRead(broadcast_child))
+            return;
+
+        /// A set that cannot be shipped would make the whole fragment local, see `ConvertToDistributedVisitor`, so the join
+        /// stays local and the coordinated read is distributed.
+        if (fragmentHasUnshippableSubquerySet(broadcast_child))
             return;
 
         /// A subquery with `IN` on the broadcast side: its sets go to the root of the plan, as for one the split was lifted
@@ -593,8 +602,12 @@ public:
 
         /// The sets of a subquery go to the root of the plan, so that the split goes on to the aggregation, the join or the
         /// sort above the subquery.
-        if (typeid_cast<const DelayedCreatingSetsStep *>(parent_step) && parent_node->children.size() == 1)
+        /// A fragment with a set that cannot be shipped stays local anyway, see `ConvertToDistributedVisitor`, so the sets are
+        /// left where they are.
+        if (typeid_cast<const DelayedCreatingSetsStep *>(parent_step) && parent_node->children.size() == 1
+            && !fragmentHasUnshippableSubquerySet(current_node->children.front()))
         {
+            removeSetsOfAlwaysFalseScope(*parent_node, nodes);
             auto sets = typeid_cast<DelayedCreatingSetsStep *>(parent_node->step.get())->detachSets();
             std::move(sets.begin(), sets.end(), std::back_inserter(sets_to_build_at_root));
 
@@ -1110,7 +1123,12 @@ void applyParallelReplicas(
     if (sets.empty())
         return;
 
-    auto & root = *query_plan.getRootNode();
+    /// The sets may read the materialized CTEs, which are materialized before the rest of the plan.
+    auto * root_node = query_plan.getRootNode();
+    while (typeid_cast<const DelayedMaterializingCTEsStep *>(root_node->step.get()) && root_node->children.size() == 1)
+        root_node = root_node->children.front();
+
+    auto & root = *root_node;
     if (auto * root_sets = typeid_cast<DelayedCreatingSetsStep *>(root.step.get()))
     {
         auto root_subqueries = root_sets->detachSets();

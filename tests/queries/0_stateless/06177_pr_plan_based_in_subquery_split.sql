@@ -42,6 +42,12 @@ SELECT 'a set that cannot be shipped keeps the read local';
 SELECT countIf(explain LIKE '%ReadFromParallelReplicas%')
 FROM (EXPLAIN SELECT count() FROM (SELECT k FROM t_in WHERE k IN (SELECT toUInt64(x % 100000) FROM generateRandom('x UInt32', 1) LIMIT 100)));
 
+SELECT 'a set that cannot be shipped on the broadcast side keeps the join local, the read is distributed';
+SELECT countIf(explain LIKE '%ReadFromParallelReplicas%') > 0
+FROM (EXPLAIN SELECT count() FROM t_in AS a
+    JOIN (SELECT k FROM t_in2 WHERE k IN (SELECT toUInt64(x % 100000) FROM generateRandom('x UInt32', 1) LIMIT 100)) AS b USING k
+    SETTINGS query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = 'false');
+
 -- The same results as on a single server, with and without the local replica.
 SELECT 'results';
 SELECT * FROM
@@ -66,6 +72,22 @@ ORDER BY 1
 SETTINGS parallel_replicas_local_plan = 0;
 
 SELECT k FROM (SELECT k FROM t_in WHERE k IN (SELECT k FROM t_in2 WHERE k % 7 = 0)) ORDER BY k DESC LIMIT 3 SETTINGS parallel_replicas_local_plan = 0;
+
+-- The unused set of a subquery that returns no rows is not built. Without `use_index_for_in_with_subqueries = 0`, the index
+-- analysis builds it anyway.
+SELECT 'limit 0 on the broadcast side', count(), sum(k) FROM t_in AS a
+ALL LEFT JOIN (SELECT k FROM t_in2 WHERE k IN (SELECT toUInt64(throwIf(number = 0)) FROM numbers(1)) LIMIT 0) AS b USING k
+SETTINGS use_index_for_in_with_subqueries = 0, parallel_replicas_local_plan = 0;
+
+-- The sets of a subquery read a materialized CTE, which is materialized before them.
+WITH c AS MATERIALIZED (SELECT number AS k FROM numbers(10))
+SELECT 'materialized CTE in the sets', count() FROM (SELECT k FROM t_in WHERE k IN (SELECT k FROM c WHERE k < 3) OR k IN (SELECT k FROM c WHERE k > 8))
+SETTINGS enable_materialized_cte = 1, use_index_for_in_with_subqueries = 0, parallel_replicas_local_plan = 0;
+
+WITH c AS MATERIALIZED (SELECT number AS k FROM numbers(1000))
+SELECT 'materialized CTE in the outer query', count(), sum(k) FROM (SELECT k FROM t_in WHERE k IN (SELECT k FROM t_in2 WHERE k % 7 = 0))
+WHERE k IN (SELECT k FROM c)
+SETTINGS enable_materialized_cte = 1, parallel_replicas_local_plan = 0;
 
 SELECT * FROM
 (
