@@ -8,8 +8,8 @@ src
 .inner.mv
 mv
 src_renamed
---- a table that the server does not have: it cannot tell the inner tables of it, so the row policy of an inner table counts
-(ACCESS_DENIED)
+--- a table that the server does not have: the row policy is for the inner table of another view, so it is not about this table
+(UNKNOWN_TABLE)
 --- the grant to alter the row policies of the view is not one for its inner table
 (ACCESS_DENIED)
 .inner.mv_renamed

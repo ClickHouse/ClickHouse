@@ -2,7 +2,11 @@
 (ACCESS_DENIED)
 plain
 restricted
---- no row policy is for the table or for an inner table
+--- no row policy is for the table or for a name that an inner table of it can have
+plain_renamed
+restricted
+--- a move to another database: an inner table with a name made of a UUID is renamed along
+(ACCESS_DENIED)
 plain_renamed
 restricted
 --- a row policy for the name of an inner table: on this server the table is a plain one
@@ -13,5 +17,9 @@ restricted
 plain
 restricted
 --- the grant to alter the row policies of the inner table
+plain_renamed
+restricted
+--- a row policy for the name of an inner table of an inner table
+(ACCESS_DENIED)
 plain_renamed
 restricted

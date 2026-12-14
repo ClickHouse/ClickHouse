@@ -104,6 +104,29 @@ VectorWithMemoryTracking<StorageID> getInnerTablesRenamedAlong(const StoragePtr 
     return inner_tables;
 }
 
+/// Whether a table with the name `name` can be an inner table, of any level, that is renamed along with a table
+/// with the name `table_name`. This is for a table that this server does not see, so it is told by the names alone.
+///
+/// The name of an inner table of a table without a UUID is made of the name of the table: `.inner.<name>` for
+/// a materialized view and `.inner.<kind>.<name>` for a `TimeSeries` table, and the inner tables of an inner table
+/// are named the same way over its name. So every such name starts with `.inner.` and ends with the name of the table
+/// after a dot. (The inner table of a view with the name `x.<name>` matches as well: the names do not tell them apart.)
+///
+/// The name of an inner table of a table with a UUID is made of the UUID, which is not known for a table of another
+/// host. Such an inner table keeps its name while the table stays in its database, and is renamed along only if
+/// the table moves to another database.
+bool canBeInnerTableRenamedAlong(std::string_view name, std::string_view table_name, bool stays_in_database)
+{
+    if (name.starts_with(".inner_id."))
+        return !stays_in_database;
+
+    static constexpr std::string_view prefix = ".inner.";
+    return name.starts_with(prefix)
+        && name.size() >= prefix.size() + table_name.size()
+        && name.ends_with(table_name)
+        && name[name.size() - table_name.size() - 1] == '.';
+}
+
 /// A row policy belongs to the name of a table. A table that gets another name is left without the row policies of
 /// the old name, so a user for whom a row policy restricts the rows of a table would read all of them after renaming
 /// the table. So such a user is not allowed to rename the table.
@@ -169,9 +192,9 @@ void checkNoRowPolicyForRenamedTables(
         {
             /// The hosts of an `ON CLUSTER` query rename what they have under this name, which may be not what
             /// the initiator has: a table of another kind, or a table where the initiator has none. So the initiator
-            /// cannot tell which inner tables are renamed along, and every row policy of the database for a table
-            /// with the name of an inner table counts. The same if this server has no such table for its own query
-            /// (the query fails then).
+            /// cannot tell which inner tables are renamed along, and every row policy of the database for a name
+            /// that an inner table of this table can have counts. The same if this server has no such table for
+            /// its own query (the query fails then).
             const auto & access_control = context->getAccessControl();
             for (const auto & id : access_control.findAll<RowPolicy>())
             {
@@ -179,7 +202,7 @@ void checkNoRowPolicyForRenamedTables(
                 if (!policy || policy->getDatabase() != database_name)
                     continue;
                 const String & policy_table_name = policy->getTableName();
-                if (policy_table_name.starts_with(".inner.") || policy_table_name.starts_with(".inner_id."))
+                if (canBeInnerTableRenamedAlong(policy_table_name, table_name, stays_in_database))
                     check(database_name, policy_table_name);
             }
             return;

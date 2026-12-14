@@ -82,7 +82,7 @@ echo "--- a table that the row policy is not about"
 run_as_user "RENAME TABLE ${ordinary}.src TO ${ordinary}.src_renamed"
 show_tables "${ordinary}"
 
-echo "--- a table that the server does not have: it cannot tell the inner tables of it, so the row policy of an inner table counts"
+echo "--- a table that the server does not have: the row policy is for the inner table of another view, so it is not about this table"
 run_as_user "RENAME TABLE ${ordinary}.no_such_table TO ${ordinary}.no_such_table_renamed"
 
 echo "--- the grant to alter the row policies of the view is not one for its inner table"
