@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Random settings limits: optimize_use_projections=(1, None)
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -36,3 +37,22 @@ $CLICKHOUSE_CLIENT -n -q "
     ALTER TABLE t_order MODIFY COLUMN b UInt64 FIRST;
     SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT b, count() FROM t_order WHERE b = 1 GROUP BY a, b) WHERE explain LIKE '  status:%' OR explain LIKE '  reason:%';
 "
+
+echo "a column that leaves * is denied, not described, to a user who cannot select it"
+user2="u2_05510_${CLICKHOUSE_DATABASE}"
+sess2="sess2_05510_${CLICKHOUSE_DATABASE}"
+$CLICKHOUSE_CLIENT -n -q "
+    CREATE TABLE t_leave (a UInt64, secret UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS add_minmax_index_for_numeric_columns = 0, index_granularity = 10;
+    INSERT INTO t_leave SELECT number, number FROM numbers(100);
+    DROP USER IF EXISTS ${user2};
+    CREATE USER ${user2} NOT IDENTIFIED;
+    GRANT SELECT(a), ALTER ADD PROJECTION ON ${CLICKHOUSE_DATABASE}.t_leave TO ${user2};
+"
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${user2}&session_id=${sess2}&session_timeout=60" \
+    --data-binary "CREATE HYPOTHETICAL PROJECTION p ON ${CLICKHOUSE_DATABASE}.t_leave (SELECT * EXCEPT('^sec') ORDER BY a)"
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${user2}&session_id=${sess2}&session_timeout=60" \
+    --data-binary "EXPLAIN WHATIF SELECT a FROM ${CLICKHOUSE_DATABASE}.t_leave WHERE a = 42" 2>&1 | grep -m1 -E 'ACCESS_DENIED|status:' | grep -o -m1 -E 'ACCESS_DENIED|not_applicable|applicable'
+$CLICKHOUSE_CLIENT -q "ALTER TABLE t_leave MODIFY COLUMN secret UInt64 MATERIALIZED a * 2"
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${user2}&session_id=${sess2}&session_timeout=60" \
+    --data-binary "EXPLAIN WHATIF SELECT a FROM ${CLICKHOUSE_DATABASE}.t_leave WHERE a = 42" 2>&1 | grep -o -m1 -e 'ACCESS_DENIED' -e 'no longer matches'
+$CLICKHOUSE_CLIENT -q "DROP USER ${user2}"

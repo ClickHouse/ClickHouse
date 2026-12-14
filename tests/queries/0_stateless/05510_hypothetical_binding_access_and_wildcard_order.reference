@@ -4,3 +4,6 @@ a new order of the columns under * makes a projection with positional GROUP BY n
 status:       applicable
 status:       not_applicable
 reason:       Hypothetical projection no longer matches the table: the columns under `*` were (a, b), now (b, a). Run CREATE HYPOTHETICAL PROJECTION again
+a column that leaves * is denied, not described, to a user who cannot select it
+applicable
+ACCESS_DENIED

@@ -46,7 +46,7 @@ CREATE HYPOTHETICAL PROJECTION p_replace_strict ON t_materialized (SELECT * REPL
 CREATE HYPOTHETICAL PROJECTION p_regexp_strict ON t_materialized (SELECT COLUMNS('^(a|b)$') EXCEPT STRICT b ORDER BY a);
 ALTER TABLE t_materialized MODIFY COLUMN b UInt64 MATERIALIZED a * 2;
 SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_materialized WHERE a = 42)
-WHERE explain LIKE 'With %' OR explain LIKE '  reason:%no longer matches%';
+WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';
 ALTER TABLE t_materialized ADD PROJECTION p_except_strict (SELECT * EXCEPT STRICT b ORDER BY a); -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_materialized ADD PROJECTION p_replace_strict (SELECT * REPLACE STRICT (a + 1 AS b) ORDER BY a); -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_materialized ADD PROJECTION p_regexp_strict (SELECT COLUMNS('^(a|b)$') EXCEPT STRICT b ORDER BY a);
@@ -62,7 +62,7 @@ CREATE HYPOTHETICAL PROJECTION p_replace_strict ON t_alias (SELECT * REPLACE STR
 CREATE HYPOTHETICAL PROJECTION p_regexp_strict ON t_alias (SELECT COLUMNS('^(a|b)$') EXCEPT STRICT b ORDER BY a);
 ALTER TABLE t_alias MODIFY COLUMN b UInt64 ALIAS a * 2;
 SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_alias WHERE a = 42)
-WHERE explain LIKE 'With %' OR explain LIKE '  reason:%no longer matches%';
+WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';
 ALTER TABLE t_alias ADD PROJECTION p_except_strict (SELECT * EXCEPT STRICT b ORDER BY a); -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_alias ADD PROJECTION p_replace_strict (SELECT * REPLACE STRICT (a + 1 AS b) ORDER BY a); -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_alias ADD PROJECTION p_regexp_strict (SELECT COLUMNS('^(a|b)$') EXCEPT STRICT b ORDER BY a);
