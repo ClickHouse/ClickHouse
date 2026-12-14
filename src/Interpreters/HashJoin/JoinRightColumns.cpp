@@ -289,18 +289,36 @@ ColumnPtr evaluateAdditionalFilter(JoinRightColumnsData & data)
 {
     AddedColumns & added_columns = data.added_columns;
     const size_t num_disjuncts = data.tables.size();
+    const size_t rows = data.batch_rows;
+    const size_t remaining = data.max_joined_rows - std::min<size_t>(data.added_rows, data.max_joined_rows);
 
     PODArray<UInt64> & selected_rows = data.left_block_state.selected_rows;
-    selected_rows.clear();
-    selected_rows.reserve(data.batch_rows);
-
     IColumn::Offsets & row_replicate_offset = data.left_block_state.row_replicate_offset;
-    row_replicate_offset.clear();
-    row_replicate_offset.reserve(data.batch_rows);
+    selected_rows.resize(rows);
+    row_replicate_offset.resize(rows);
+
+    /// Until the first list, each left row contributes at most one candidate. Overwrite misses
+    /// with the next match instead of branching on every hit or miss.
+    size_t i = 0;
+    size_t kept = 0;
+    if (num_disjuncts == 1)
+    {
+        const MatchWord * words = data.matchWordsOf(0);
+        for (; i < rows && kept < remaining; ++i)
+        {
+            const MatchWord word = words[i];
+            if (word && !refWordIsInline(word))
+                break;
+            selected_rows[kept] = word;
+            kept += word != 0;
+            row_replicate_offset[i] = kept;
+        }
+    }
+    selected_rows.resize_assume_reserved(kept);
 
     PODArray<UInt64> & new_known_rows = data.left_block_state.new_known_rows;
     KnownRowsHolder known_rows;
-    for (size_t i = 0; i < data.batch_rows && data.added_rows + selected_rows.size() < data.max_joined_rows; ++i)
+    for (; i < rows && selected_rows.size() < remaining; ++i)
     {
         if (num_disjuncts == 1)
         {
@@ -330,8 +348,9 @@ ColumnPtr evaluateAdditionalFilter(JoinRightColumnsData & data)
                     known_rows.add(new_known_rows.begin(), new_known_rows.end());
             }
         }
-        row_replicate_offset.push_back(selected_rows.size());
+        row_replicate_offset[i] = selected_rows.size();
     }
+    row_replicate_offset.resize_assume_reserved(i);
     data.added_rows += selected_rows.size();
 
     ColumnPtr filter_col = buildAdditionalFilter(data.batch_first_row, selected_rows, row_replicate_offset, added_columns);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Columns/ColumnsCommon.h>
 #include <Columns/IColumn.h>
 #include <Interpreters/HashJoin/AddedColumns.h>
 #include <Interpreters/HashJoin/AmacLookup.h>
@@ -635,8 +636,20 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
         /// Locals, so that the stores of the loop do not make it reload the arrays of the state.
         const IColumn::Offset * const replicate_offsets = row_replicate_offset.data();
         [[maybe_unused]] const size_t * const key_offsets = data.key_offsets;
+
+        /// `INNER ANY` claims keys only after the filter. Prefetch the flags in left-row order if they exceed L2.
+        const UInt8 * flags_to_prefetch = nullptr;
+        if constexpr (Features::inner && Features::is_any_join)
+            /// Skip prefetching if at most one candidate passes per look-ahead window on average.
+            if (key_offsets && added_columns.enable_prefetch && data.tables.front()->bufferSizeInCells() > getMinBytesForPrefetchInJoin()
+                && countBytesInFilter(filter_flags) > left_rows / amac_ring_size)
+                flags_to_prefetch = used_flags.offsetFlags();
+
         for (size_t i = 0; i < left_rows; ++i)
         {
+            if (flags_to_prefetch && i + amac_ring_size < left_rows)
+                __builtin_prefetch(flags_to_prefetch + key_offsets[i + amac_ring_size]);
+
             const size_t row = batch_position + i;
             bool any_matched = false;
             /// right/full join or multiple disjuncts, we need to mark used flags for each row.
