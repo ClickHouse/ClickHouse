@@ -38,7 +38,9 @@ namespace DB
 ///   A `KeeperMap` table writes its name to its own node when it registers itself, so the record is not used
 ///   as the name of such a table.
 /// - The root node of a `Replicated` database holds its mark, so the name of the database is in the node
-///   `first_replica_database_name`.
+///   `first_replica_database_name`. The database writes it by the request that creates its path, and keeps it current
+///   through `RENAME DATABASE` the way the tables do: it takes the name out before the rename and writes the name
+///   that it has after it, see `DatabaseReplicated::renameDatabase`.
 /// A replicated table created by a version that does not write these names is known by the `host` nodes of its replicas,
 /// and a `KeeperMap` table is not known by name until a version that writes the name works with it.
 /// An object of another kind created by such a version is known by the nodes that it has inside its path.
@@ -57,6 +59,13 @@ namespace DB
 ///
 /// The check is done before anything is read from the path or written to it, and once more by the object itself,
 /// if it finds out when it creates its nodes that the object already exists: another query could create it in between.
+///
+/// The names are the ones that the objects have at the moment when the path is checked: they are read by one request,
+/// and a name that is being changed is not in Keeper at that moment. A rename that is done after the check does not
+/// undo it. The query was allowed to add a replica to the object while the object had this name, and a replica that is
+/// added after the rename is what the same query leaves if it finishes before the rename: it is the same as with a query
+/// that is checked before a `REVOKE`. An object with the same name cannot be created on this server while the object
+/// with this name is being renamed: both queries lock the name.
 ///
 /// Another query could also create an object above the path, or nodes inside it, between the check and the creation
 /// of the first object at the path. So the request that creates the object makes sure by itself that it did not happen,

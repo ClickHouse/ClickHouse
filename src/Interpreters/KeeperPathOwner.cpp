@@ -771,7 +771,7 @@ KeeperPathConditions checkAccessToKeeperPath(
 
         throw Exception(ErrorCodes::ACCESS_DENIED,
             "Cannot use the path {} in Keeper for {}: an object uses this path, and its name is not recorded there: "
-            "a version that does not record it has created the path, or the table is being renamed and has not written "
+            "a version that does not record it has created the path, or the object is being renamed and has not written "
             "the name that it has yet. So the grant {} ON *.* is required",
             path, object, is_database ? "ALTER DATABASE" : "ALTER TABLE");
     }

@@ -226,6 +226,8 @@ namespace DB
     PAUSEABLE_ONCE(keeper_path_pause_before_creating_object) \
     REGULAR(keeper_path_fail_to_withdraw_table_name) \
     REGULAR(keeper_path_fail_to_publish_table_name) \
+    REGULAR(keeper_path_fail_to_withdraw_database_name) \
+    REGULAR(keeper_path_fail_to_publish_database_name) \
     PAUSEABLE_ONCE(auto_parallel_replicas_pause_before_building_replicas_plan) \
     PAUSEABLE_ONCE(paimon_incremental_read_pause_before_is_active_remove) \
     PAUSEABLE(smt_create_table_pause_before_replicas_check) \

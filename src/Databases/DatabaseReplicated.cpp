@@ -1,4 +1,5 @@
 #include <Core/UUID.h>
+#include <Access/AccessControl.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Common/CurrentThread.h>
 #include <DataTypes/DataTypeString.h>
@@ -71,6 +72,7 @@
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperPathUtils.h>
+#include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/thread_local_rng.h>
@@ -92,6 +94,9 @@ namespace Setting
     extern const SettingsSetOperationMode except_default_mode;
     extern const SettingsSetOperationMode intersect_default_mode;
     extern const SettingsSetOperationMode union_default_mode;
+    extern const SettingsUInt64 keeper_max_retries;
+    extern const SettingsUInt64 keeper_retry_initial_backoff_ms;
+    extern const SettingsUInt64 keeper_retry_max_backoff_ms;
 }
 
 namespace ServerSetting
@@ -140,6 +145,8 @@ namespace FailPoints
 {
     extern const char database_replicated_startup_pause[];
     extern const char keeper_path_pause_before_creating_object[];
+    extern const char keeper_path_fail_to_withdraw_database_name[];
+    extern const char keeper_path_fail_to_publish_database_name[];
     extern const char database_replicated_drop_before_removing_keeper_failed[];
     extern const char database_replicated_drop_after_removing_keeper_failed[];
     extern const char database_replicated_force_metadata_digest_check[];
@@ -929,10 +936,10 @@ void DatabaseReplicated::initDatabaseReplica(const ZooKeeperPtr & current_zookee
 
     /// If not exist, create a node with the database name for introspection.
     /// Technically, the database may have different names on different replicas, but this is not a usual case and we only save the first one
-    const String db_name_path = zkutil::joinZooKeeperPath(zookeeper_path, FIRST_REPLICA_DATABASE_NAME);
-    auto error_code = current_zookeeper->trySet(db_name_path, getDatabaseName());
-    if (error_code == Coordination::Error::ZNONODE)
-        current_zookeeper->tryCreate(db_name_path, getDatabaseName(), zkutil::CreateMode::Persistent);
+    {
+        std::lock_guard lock(name_in_keeper_mutex);
+        writeNameToKeeper(current_zookeeper);
+    }
 
     is_readonly = false;
 }
@@ -2775,8 +2782,137 @@ void DatabaseReplicated::drop(ContextPtr context_)
 void DatabaseReplicated::renameDatabase(ContextPtr query_context, const String & new_name)
 {
     auto component_guard = Coordination::setCurrentComponent("DatabaseReplicated::renameDatabase");
+
+    /// The name of the database in Keeper tells who may use its path. A rename cannot change the name of the database
+    /// and the name in Keeper at once, and a request to Keeper can fail. So when the names are checked, the name is taken
+    /// out of Keeper before the rename, and the name that the database has is written after it: a name that the database
+    /// does not have anymore is not there at any moment. See the comment of `name_in_keeper_mutex`.
+    if (!query_context->getAccessControl().doesKeeperPathOfAnotherObjectRequireAlterGrant())
+    {
+        DatabaseAtomic::renameDatabase(query_context, new_name);
+
+        std::lock_guard lock(name_in_keeper_mutex);
+        writeNameToKeeper(getZooKeeper());
+        return;
+    }
+
+    /// A database that cannot start is not renamed, see `DatabaseAtomic::renameDatabase`.
+    /// It is found out before the name is taken out.
+    waitDatabaseStarted();
+
+    const auto & settings = query_context->getSettingsRef();
+    const ZooKeeperRetriesInfo retries_info{
+        settings[Setting::keeper_max_retries],
+        settings[Setting::keeper_retry_initial_backoff_ms],
+        settings[Setting::keeper_retry_max_backoff_ms],
+        query_context->getProcessListElement()};
+
+    /// If the name cannot be taken out, the database is not renamed.
+    ZooKeeperRetriesControl withdraw_retries{"DatabaseReplicated::withdrawNameInKeeper", log, retries_info};
+    withdraw_retries.retryLoop([&] { withdrawNameInKeeper(); });
+
+    /// The name that the database has after that: the new one, or the one that it had if it is not renamed.
+    /// The rename is done by then, or it has failed with its own exception, so a failure of this write is not thrown:
+    /// the database has no name in Keeper until the write is repeated.
+    SCOPE_EXIT({
+        try
+        {
+            ZooKeeperRetriesControl publish_retries{"DatabaseReplicated::publishNameInKeeper", log, retries_info};
+            publish_retries.retryLoop([&] { publishNameInKeeper(); });
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, "Cannot write the name of the database to Keeper after a rename, the write will be repeated");
+        }
+    });
+
     DatabaseAtomic::renameDatabase(query_context, new_name);
-    getZooKeeper()->set(zkutil::joinZooKeeperPath(zookeeper_path, FIRST_REPLICA_DATABASE_NAME), getDatabaseName());
+}
+
+void DatabaseReplicated::writeNameToKeeper(const ZooKeeperPtr & current_zookeeper)
+{
+    /// A database that is being renamed has no name in Keeper.
+    const String name = is_name_in_keeper_withdrawn ? String() : getDatabaseName();
+    const String db_name_path = zkutil::joinZooKeeperPath(zookeeper_path, FIRST_REPLICA_DATABASE_NAME);
+
+    /// Until the name is written.
+    name_in_keeper_is_outdated = true;
+
+    auto error_code = current_zookeeper->trySet(db_name_path, name);
+    if (error_code == Coordination::Error::ZNONODE)
+    {
+        /// The path of a database of a version that does not write the name.
+        error_code = current_zookeeper->tryCreate(db_name_path, name, zkutil::CreateMode::Persistent);
+
+        /// Another replica has created the node at the same moment.
+        if (error_code == Coordination::Error::ZNODEEXISTS)
+            error_code = current_zookeeper->trySet(db_name_path, name);
+
+        /// If there is no path at all, there is nothing to write the name to.
+        if (error_code == Coordination::Error::ZNONODE)
+            error_code = Coordination::Error::ZOK;
+    }
+    if (error_code != Coordination::Error::ZOK)
+        throw Coordination::Exception::fromPath(error_code, db_name_path);
+
+    name_in_keeper_is_outdated = false;
+}
+
+void DatabaseReplicated::withdrawNameInKeeper()
+{
+    fiu_do_on(FailPoints::keeper_path_fail_to_withdraw_database_name,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault before the name of the database is taken out of Keeper");
+    });
+
+    std::lock_guard lock(name_in_keeper_mutex);
+
+    /// From now on the node is written without the name, by whoever writes it.
+    is_name_in_keeper_withdrawn = true;
+
+    try
+    {
+        writeNameToKeeper(getZooKeeper());
+    }
+    catch (...)
+    {
+        /// The database is not going to be renamed. A request that has failed could reach Keeper,
+        /// so the name is written once more: `name_in_keeper_is_outdated` is set.
+        is_name_in_keeper_withdrawn = false;
+        throw;
+    }
+}
+
+void DatabaseReplicated::publishNameInKeeper()
+{
+    std::lock_guard lock(name_in_keeper_mutex);
+
+    is_name_in_keeper_withdrawn = false;
+    name_in_keeper_is_outdated = true;
+
+    fiu_do_on(FailPoints::keeper_path_fail_to_publish_database_name,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault before the name of the database is written to Keeper");
+    });
+
+    writeNameToKeeper(getZooKeeper());
+}
+
+void DatabaseReplicated::repeatWriteOfNameToKeeper()
+{
+    if (!name_in_keeper_is_outdated)
+        return;
+
+    try
+    {
+        std::lock_guard lock(name_in_keeper_mutex);
+        if (name_in_keeper_is_outdated)
+            writeNameToKeeper(getZooKeeper());
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Cannot write the name of the database to Keeper, the write will be repeated");
+    }
 }
 
 void DatabaseReplicated::onDatabaseRenamed()

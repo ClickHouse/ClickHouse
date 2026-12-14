@@ -367,6 +367,31 @@ private:
     /// while any restart is in progress to avoid false LOGICAL_ERROR exceptions in debug builds.
     std::atomic<int> tables_being_restarted{0};
 
+    /// The name of the database in Keeper (the node `first_replica_database_name`) tells who may use the path
+    /// of the database, see `KeeperPathOwner.h`. A name that the database does not have anymore must not be there.
+    /// So with `access_control_improvements.keeper_path_of_another_object_requires_alter_grant` the database takes its name
+    /// out of Keeper before it is renamed, and it is not renamed if it cannot. After the rename it writes the name
+    /// that it has, and a write that has failed is repeated when the database looks at its log the next time
+    /// (see `DatabaseReplicatedDDLWorker::scheduleTasks`), and when the server starts. In between the database
+    /// has no name in Keeper, and its path requires the grant on everything.
+    ///
+    /// The name is written under this mutex: the last write has the last name.
+    mutable std::mutex name_in_keeper_mutex;
+    /// The database is being renamed: whoever writes the node writes it without the name.
+    bool is_name_in_keeper_withdrawn TSA_GUARDED_BY(name_in_keeper_mutex) = false;
+    /// Until the name that the database has is written.
+    std::atomic_bool name_in_keeper_is_outdated = false;
+
+    /// Writes the name that the database has to Keeper, or no name if it is taken out. Throws if it cannot.
+    void writeNameToKeeper(const ZooKeeperPtr & current_zookeeper) TSA_REQUIRES(name_in_keeper_mutex);
+    /// Before a rename: takes the name out of Keeper. Throws if it cannot.
+    void withdrawNameInKeeper();
+    /// After a rename, or instead of it if the database is not renamed: writes the name that the database has.
+    /// Throws if it cannot, and then the write is repeated.
+    void publishNameInKeeper();
+    /// Repeats a write of the name that has failed. Does not throw.
+    void repeatWriteOfNameToKeeper();
+
     /// If `cluster_secret` is used, the connection handshake depends on the database name.
     /// Thus cluster object should be protected by `mutex` to synchronize with concurrent `RENAME DATABASE ...` query.
     mutable ClusterPtr cluster TSA_GUARDED_BY(mutex);
