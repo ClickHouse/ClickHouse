@@ -20,6 +20,9 @@ node = cluster.add_instance(
     "node",
     main_configs=["configs/prometheus.xml"],
     user_configs=["configs/allow_experimental_time_series_table.xml"],
+    # A UNIQUE KEY table needs Keeper, with the feature flags its transactions require.
+    with_zookeeper=True,
+    keeper_required_feature_flags=["filtered_list", "multi_read", "list_with_stat_and_data", "check_stat"],
 )
 
 
@@ -358,3 +361,29 @@ def test_async_insert_flush_timeout_is_clamped():
     assert_eq_with_retry(
         node, "SELECT count() FROM timeSeriesSamples(prometheus)", "2", retry_count=60
     )
+
+
+def test_async_insert_into_unique_key_view_target_runs_synchronously():
+    node.query("CREATE TABLE prometheus ENGINE=TimeSeries")
+    node.query(
+        "CREATE TABLE uk_target (id String) ENGINE=MergeTree ORDER BY id UNIQUE KEY id",
+        settings={"enable_unique_key": 1},
+    )
+    node.query(
+        "CREATE MATERIALIZED VIEW uk_view TO uk_target AS SELECT toString(metric_name) AS id FROM prometheus"
+    )
+    try:
+        async_insert_queries_before = get_async_insert_query_count()
+        send_protobuf_to_remote_write(
+            node.ip_address,
+            9093,
+            "/write?async_insert=1&enable_unique_key=1",
+            convert_time_series_to_protobuf([({"__name__": "uk_metric"}, {1724112000: 1.5})]),
+        )
+
+        # Red if queued: the flush would write concurrent requests into the UNIQUE KEY target as one block.
+        assert get_async_insert_query_count() == async_insert_queries_before
+        assert node.query("SELECT id FROM uk_target") == "uk_metric\n"
+    finally:
+        node.query("DROP TABLE IF EXISTS uk_view SYNC")
+        node.query("DROP TABLE IF EXISTS uk_target SYNC")

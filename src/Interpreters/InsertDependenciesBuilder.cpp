@@ -19,6 +19,7 @@
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageProxy.h>
+#include <Storages/StorageTimeSeries.h>
 #include <Storages/StorageValues.h>
 
 #include <DataTypes/DataTypeEnum.h>
@@ -1081,7 +1082,11 @@ bool InsertDependenciesBuilder::forwardedInsertHidesSerialDestination(
     if (const auto * alias = dynamic_cast<const StorageAlias *>(storage.get()))
     {
         auto target = alias->tryGetTargetTable();
-        return !target || insertReachesSerialDestination(target, context, preserve_input_order, depth + 1);
+        return !target || insertReachesDestination(
+            target, context,
+            [preserve_input_order](const StoragePtr & destination)
+            { return !destination->supportsParallelInsert() || (preserve_input_order && destination->isInsertOrderSensitive()); },
+            depth + 1);
     }
 
     /// `MaterializedView` and proxies pass the write through within this pipeline: look through them.
@@ -1096,13 +1101,13 @@ bool InsertDependenciesBuilder::forwardedInsertHidesSerialDestination(
     return false;
 }
 
-bool InsertDependenciesBuilder::insertReachesSerialDestination(
-    const StoragePtr & storage, ContextPtr context, bool preserve_input_order, size_t depth)
+bool InsertDependenciesBuilder::insertReachesDestination(
+    const StoragePtr & storage, ContextPtr context, const std::function<bool(const StoragePtr &)> & predicate, size_t depth)
 {
     if (depth > max_insert_forwarding_depth)
         return true;
 
-    if (!storage->supportsParallelInsert() || (preserve_input_order && storage->isInsertOrderSensitive()))
+    if (predicate(storage))
         return true;
 
     for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(storage->getStorageID()))
@@ -1112,22 +1117,34 @@ bool InsertDependenciesBuilder::insertReachesSerialDestination(
         if (!materialized_view)
             return true;
         auto target = materialized_view->tryGetTargetTable();
-        if (!target || insertReachesSerialDestination(target, context, preserve_input_order, depth + 1))
+        if (!target || insertReachesDestination(target, context, predicate, depth + 1))
             return true;
     }
 
     if (const auto * alias = dynamic_cast<const StorageAlias *>(storage.get()))
     {
         auto target = alias->tryGetTargetTable();
-        return !target || insertReachesSerialDestination(target, context, preserve_input_order, depth + 1);
+        return !target || insertReachesDestination(target, context, predicate, depth + 1);
     }
     if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(storage.get()))
     {
         auto target = materialized_view->tryGetTargetTable();
-        return !target || insertReachesSerialDestination(target, context, preserve_input_order, depth + 1);
+        return !target || insertReachesDestination(target, context, predicate, depth + 1);
     }
     if (const auto * proxy = dynamic_cast<const StorageProxy *>(storage.get()))
-        return insertReachesSerialDestination(proxy->getNested(), context, preserve_input_order, depth + 1);
+        return insertReachesDestination(proxy->getNested(), context, predicate, depth + 1);
+    /// `TimeSeries` writes into its targets through nested `INSERT`s.
+    if (const auto * time_series = dynamic_cast<const StorageTimeSeries *>(storage.get()))
+    {
+        for (const auto kind : StorageTimeSeries::getTargetKinds())
+        {
+            if (!time_series->hasTarget(kind))
+                continue;
+            auto target = time_series->tryGetTargetTable(kind, context);
+            if (!target || insertReachesDestination(target, context, predicate, depth + 1))
+                return true;
+        }
+    }
 
     return false;
 }
