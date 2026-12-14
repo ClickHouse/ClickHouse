@@ -1,13 +1,13 @@
+#include <Server/ClientEmbedded/PtyClientDescriptorSet.h>
+
+#include <Common/Exception.h>
+
 /// A pseudo-terminal pair for the embedded client, from `posix_openpt`. Windows has ConPTY, which
 /// is a different interface - `CreatePseudoConsole`, handles rather than descriptors - and the
 /// embedded client it serves is server-side, so this reports that it was not ported. The class is
 /// still declared and its members still defined, because the web terminal and the SSH handler
 /// reference it and are compiled.
 #if defined(OS_WINDOWS)
-
-#include <Server/ClientEmbedded/PtyClientDescriptorSet.h>
-
-#include <Common/Exception.h>
 
 namespace DB
 {
@@ -41,8 +41,6 @@ PtyClientDescriptorSet::~PtyClientDescriptorSet() = default;
 
 #else
 
-#include <Server/ClientEmbedded/PtyClientDescriptorSet.h>
-#include <Common/Exception.h>
 #include <Common/ErrnoException.h>
 #include <Common/logger_useful.h>
 
