@@ -2,7 +2,7 @@
 title: 'JOIN のメモリ管理とスピル'
 sidebarTitle: 'メモリとスピル'
 description: 'ClickHouse の JOIN で使用される制限、スピル threshold、一時ストレージについて説明します。'
-keywords: ['JOIN メモリ', 'JOIN スピル', 'max_bytes_in_join', 'Grace Hash Join', '一時ストレージ']
+keywords: ['JOIN メモリ', 'JOIN スピル', 'max_bytes_in_join', 'Grace Hash Join', '一時ストレージ', 'Robin Hood ハッシュ法']
 doc_type: 'guide'
 ---
 
@@ -18,21 +18,18 @@ JOIN のメモリは 2 種類の設定によって制御されます。ほとん
 
 ハッシュベースのアルゴリズム (ディスクへスピルするアルゴリズムを含む) では、制限に達するとクエリが停止し、JOIN がスピルすることはありません。そのため、制限がスピル threshold 以下に設定されている場合、通常は JOIN がスピルする前にクエリが停止します。
 
-この動作は、次の 2 つの設定で変更できます。
-
-* [`enable_adaptive_memory_spill_scheduler`](/ja/reference/settings/session-settings/enable#enable_adaptive_memory_spill_scheduler) は、クエリのメモリ逼迫時に、対象となるプロセッサをディスクへスピルします。JOIN の場合、この設定はもともとスピル可能な JOIN にのみ適用されます。具体的には、[スピル threshold](#spill-thresholds) が 0 以外に設定された `hash`、`parallel_hash`、`auto` の JOIN、`grace_hash` の JOIN、および一時ストレージが設定済みの場合のブロックネステッドループのフォールバックです。こうした JOIN は、スピル threshold やハードリミットに達する前にスピルされる場合があります。
-* [`legacy_join_size_limits_trigger_spilling`](/ja/reference/settings/session-settings/other#legacy_join_size_limits_trigger_spilling) は、バージョン 26.10 より前の動作を復元します。この動作では、ハードリミットに達してもクエリは停止せず、JOIN のうちすでにディスク上で実行されている部分がさらにスピルします。この設定を有効にすると、`grace_hash` はスピル threshold を無視し、ハードリミットのみに基づいてスピルします。`hash` と `parallel_hash` は従来どおりスピル threshold でスピルを開始し、インメモリフェーズの間はハードリミットを上限として扱います。
+設定 [`legacy_join_size_limits_trigger_spilling`](/ja/reference/settings/session-settings/other#legacy_join_size_limits_trigger_spilling) は、バージョン 26.10 より前の動作を復元します。この動作では、ハードリミットに達してもクエリは停止せず、JOIN のうちすでにディスク上で実行されている部分がさらにスピルします。この設定を有効にすると、`grace_hash` はスピル threshold を無視し、ハードリミットのみに基づいてスピルします。`hash` と `parallel_hash` は従来どおりスピル threshold でスピルを開始し、インメモリフェーズの間はハードリミットを上限として扱います。
 
 その他のアルゴリズムでは、制限の動作が異なります。
 
-* [`ie_join`](/ja/concepts/features/operations/select/join-algorithms#ie-join) では、制限は両側の入力を合わせた累積量に適用されます。
+* [`inequality`](/ja/concepts/features/operations/select/join-algorithms#inequality) では、制限は両側の入力を合わせた累積量に適用されます。
 * [ブロックネステッドループのフォールバック](/ja/concepts/features/operations/select/join-algorithms#block-nested-loop-fallback) では、制限はディスクに退避されたブロックを含む、マテリアライズされた右側全体に適用されます。
 * [`partial_merge`](/ja/concepts/features/operations/select/join-algorithms#partial-merge) では、制限に達してもクエリは停止せず、代わりに実行戦略が切り替わります。JOIN は、ソート済みの右側のブロックをディスクへ書き込み始めます。
 
 ## スピル threshold {#spill-thresholds}
 
 * [`max_bytes_before_external_join`](/ja/reference/settings/session-settings/max-bytes#max_bytes_before_external_join) は、ハッシュベースの JOIN の右側に対するスピル threshold を、バイト単位の絶対値で設定します。
-* [`max_bytes_ratio_before_external_join`](/ja/reference/settings/session-settings/max-bytes#max_bytes_ratio_before_external_join) は、ユーザーおよびサーバーのメモリ制限に対する残りメモリの比率として、スピル threshold を設定します。メモリ制限が設定されていない場合、この比率は無効です。
+* [`max_bytes_ratio_before_external_join`](/ja/reference/settings/session-settings/max-bytes#max_bytes_ratio_before_external_join) は、クエリの `max_memory_usage`、ならびにユーザーおよびサーバーのメモリ制限に対する残りメモリの比率として、スピル threshold を設定します。メモリ制限が設定されていない場合、この比率は無効です。
 
 両方の設定を指定した場合は、算出されたしきい値のうち小さい方が適用されます。これらのしきい値は、`hash`、`parallel_hash`、`grace_hash`、`auto` 値、およびブロックネステッドループのフォールバックに適用されます。利用するには、一時データパスが設定されている必要があります。
 
@@ -40,17 +37,39 @@ JOIN のメモリは 2 種類の設定によって制御されます。ほとん
 
 スピルに対応する各アルゴリズムは、ステートのうちそれぞれ異なる部分を一時ファイルに書き込みます。
 
-* **`hash` と `parallel_hash`。** JOIN はハッシュテーブルをメモリ上に構築します。右側がスピル threshold を超えると、JOIN は `grace_hash` に切り替わります。右側の行を JOIN キーのハッシュに基づいてバケットに分割し、1 つのバケットをメモリ上に保持して、残りのバケットを一時ファイルに書き込みます。左側の行も同じハッシュ関数で分割されます。メモリ上のバケットに属する行はその場で結合され、それ以外の行は一時ファイルに書き込まれます。左側の読み込みが完了すると、ClickHouse は残りのバケットのペアを 1 つずつ読み込んで結合します。
+* **`hash` と `parallel_hash`。** JOIN はハッシュテーブルをメモリ上に構築します。ハッシュテーブルが複数のパーツに分割されている場合、JOIN はまず [Robin Hood モード](#robin-hood-mode-under-memory-pressure) でメモリ上での処理を継続しようとします。右側がスピル threshold を超えると、JOIN は `grace_hash` に切り替わります。右側の行を JOIN キーのハッシュに基づいてバケットに分割し、1 つのバケットをメモリ上に保持して、残りのバケットを一時ファイルに書き込みます。左側の行も同じハッシュ関数で分割されます。メモリ上のバケットに属する行はその場で結合され、それ以外の行は一時ファイルに書き込まれます。左側の読み込みが完了すると、ClickHouse は残りのバケットのペアを 1 つずつ読み込んで結合します。
 * **`grace_hash`。** JOIN は最初のブロックから同じ手順で処理されます。あるバケットのハッシュテーブルがしきい値を超えると、バケット数は `grace_hash_join_max_buckets` を上限として倍増します。この上限を超えると、クエリはエラーで失敗します。
 * **`full_sorting_merge`。** 各入力のソート処理は、`max_bytes_before_external_sort` または `max_bytes_ratio_before_external_sort` を超えると、ソート済みブロックを一時ファイルに書き込みます。その後、これらのソート済みファイルがマージされます。
 * **`partial_merge`。** 右側がハードリミットに達すると、ソート済みの右側ブロックとその min-max 索引が一時ファイルに書き込まれます。
 * **ブロックネステッドループのフォールバック。** スピル threshold に達すると、右側のブロックはメモリ上で圧縮されたうえで一時ファイルに書き込まれます。
 
-[`direct`](/ja/concepts/features/operations/select/join-algorithms#direct) および [`ie_join`](/ja/concepts/features/operations/select/join-algorithms#ie-join) アルゴリズムはディスクへのスピルを行いません。
+[`direct`](/ja/concepts/features/operations/select/join-algorithms#direct) および [`inequality`](/ja/concepts/features/operations/select/join-algorithms#inequality) アルゴリズムはディスクへのスピルを行いません。
 
 一時ファイルは、[`tmp_path`](/ja/reference/settings/server-settings/settings/tmp#tmp_path)、[`tmp_policy`](/ja/reference/settings/server-settings/settings/tmp#tmp_policy)、または [`temporary_data_in_cache`](/ja/reference/settings/server-settings/settings/temporary-data#temporary_data_in_cache) サーバー設定で指定されたストレージに書き込まれます。一時ファイルの読み書きによってディスク I/O が発生するため、スピルする JOIN は、同じ JOIN をメモリ上だけで実行する場合よりも低速になります。
 
 `ExternalJoinWritePart`、`ExternalJoinCompressedBytes`、`ExternalJoinUncompressedBytes` の各プロファイルイベントは、JOIN が書き込んだ一時ファイルの数と、そこに含まれるデータ量を示します。これらは [`system.query_log`](/ja/reference/system-tables/query_log) の `ProfileEvents` カラムで確認できます。
+
+## メモリ逼迫時の Robin Hood モード {#robin-hood-mode-under-memory-pressure}
+
+バージョン 26.12 以降、分割されたハッシュテーブルを持つハッシュ JOIN は、本来ならディスクへスピルするか `MEMORY_LIMIT_EXCEEDED` で失敗する状況でも、メモリ内で処理を続けられます。これは、ハッシュテーブルのパーツを Robin Hood モードでより高密度に埋めることで実現されます。JOIN の結果は変わりません。この動作は [`enable_robin_hood_hash_under_memory_pressure`](/ja/reference/settings/session-settings/enable#enable_robin_hood_hash_under_memory_pressure) 設定で制御され、デフォルトで有効になっています。
+
+この動作は、[`hash`](/ja/concepts/features/operations/select/join-algorithms#hash) アルゴリズムの説明にあるように、ハッシュテーブルがパーツに分割されている場合にのみ適用されます。通常、パーツは半分まで埋まった時点で拡張されます。Robin Hood モードでは、パーツは 90% まで埋まってから拡張されるため、同じメモリに約 1.8 倍のキーを格納できます。このモードではルックアップが遅くなる場合があるため、パーツがこのモードに切り替わるのはメモリ逼迫時に限られます。
+
+JOIN は次の 2 つの方法で Robin Hood モードを使用します。
+
+1. パーツを拡張する前に、JOIN はその拡張によってディスクへのスピルが発生するか、メモリ制限を超過するかを確認します。メモリ制限は、`max_memory_usage`、ユーザーのメモリ制限、サーバーのメモリ制限のうち最も厳しいものです。いずれかに該当する場合、パーツはメモリを割り当てることなく、その場で Robin Hood モードに切り替わります。以降は、他のパーツも拡張せずに切り替わります。
+2. それでも JOIN がスピルしそうな場合は、まずパーツを Robin Hood モードで半分のメモリに再構築します。これが行われるのは、再構築によってスピルを回避でき、かつ新しいバッファがメモリに収まる場合に限られます。45% を超えて埋まっているパーツは再構築できないため、次の拡張時にその場で切り替わります。ワークロードスケジューラが JOIN に[回収可能なメモリのスピル](/ja/concepts/features/configuration/server-config/workload-scheduling#spilling-reclaimable-memory)を要求した場合、JOIN はこの再構築を行わずにスピルします。
+
+それでも不十分な場合、JOIN は [スピルの仕組み](#how-spilling-works) で説明しているとおりディスクへスピルするか、メモリ制限に達して `MEMORY_LIMIT_EXCEEDED` で失敗します。
+
+この動作は、[`system.query_log`](/ja/reference/system-tables/query_log) の `ProfileEvents` カラムにある次の 2 つのプロファイルイベントで確認できます。
+
+* `JoinRobinHoodSwitchesOnMemoryPressure` は、パーツが拡張せずに Robin Hood モードに切り替わった回数を示します。JOIN がハッシュテーブルを事前に確保した際に、このモードで初期サイズが設定されたパーツも含まれます。
+* `JoinRobinHoodHalvedBuckets` は、スピルを回避するために半分のメモリに再構築されたパーツの数を示します。
+
+[`enable_robin_hood_hash_for_joins`](/ja/reference/settings/session-settings/enable#enable_robin_hood_hash_for_joins) 設定を使用すると、メモリ逼迫の有無にかかわらず、各パーツが大きくなった時点で Robin Hood モードに切り替わります。これにより、キー数が約 800 万を超える右テーブルでは、ハッシュテーブルのメモリ使用量が最大で半分になります。ただし、ルックアップは遅くなる場合があります。この設定はバージョン 26.10.15 および 26.11 以降で利用でき、デフォルトで無効になっています。
+
+`enable_robin_hood_hash_for_joins` が有効な場合、`enable_robin_hood_hash_under_memory_pressure` は効果を持ちません。この場合、メモリ逼迫時には、右テーブルがより小さい JOIN は Robin Hood モードがない場合と同様に、ディスクへスピルするか失敗します。両方の設定が無効な場合、パーツが Robin Hood モードを使用することはありません。
 
 ## 関連ページ {#related-pages}
 

@@ -14,6 +14,7 @@
 #include <Parsers/ParserStringAndSubstitution.h>
 #include <Parsers/parseDatabaseAndTableName.h>
 #include <Common/typeid_cast.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -47,6 +48,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     ParserKeyword s_modify_setting(Keyword::MODIFY_SETTING);
     ParserKeyword s_add_enum_values(Keyword::ADD_ENUM_VALUES);
     ParserKeyword s_reset_setting(Keyword::RESET_SETTING);
+    ParserKeyword s_on_local_group(Keyword::ON_LOCAL_GROUP);
     ParserKeyword s_modify_query(Keyword::MODIFY_QUERY);
     ParserKeyword s_modify_sql_security(Keyword::MODIFY_SQL_SECURITY);
     ParserKeyword s_modify_definer(Keyword::MODIFY_DEFINER);
@@ -1039,12 +1041,16 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
                 if (!parser_settings.parse(pos, command_settings_changes, expected))
                     return false;
                 command->type = ASTAlterCommand::MODIFY_SETTING;
+                if (s_on_local_group.ignore(pos, expected))
+                    command->on_local_group = true;
             }
             else if (s_reset_setting.ignore(pos, expected))
             {
                 if (!parser_reset_setting.parse(pos, command_settings_resets, expected))
                     return false;
                 command->type = ASTAlterCommand::RESET_SETTING;
+                if (s_on_local_group.ignore(pos, expected))
+                    command->on_local_group = true;
             }
             else if (s_modify_query.ignore(pos, expected))
             {
@@ -1285,9 +1291,9 @@ bool ParserAlterQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-std::map<String, Documentation> ParserAlterQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserAlterQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["ALTER"] =
     {
@@ -2614,6 +2620,8 @@ ALTER TABLE [db.]table_name [ON CLUSTER cluster] REMOVE TTL
     documentation["ALTER TABLE ... MODIFY SETTING"] =
     {
         .description = R"DOCS_MD(
+import { CloudOnlyBadge } from "/snippets/components/CloudOnlyBadge/CloudOnlyBadge.jsx";
+
 There is a set of queries to change table settings. You can modify settings or reset them to default values. A single query can change several settings at once.
 If a setting with the specified name does not exist, then the query raises an exception.
 
@@ -2664,6 +2672,35 @@ CREATE TABLE example_table (id UInt32, data String) ENGINE=MergeTree() ORDER BY 
 ALTER TABLE example_table RESET SETTING max_part_loading_threads;
 ```
 
+## ON LOCAL GROUP {#on-local-group}
+
+<CloudOnlyBadge/>
+
+Changes table settings only for the service you run the query on, when several services share data in a [warehouse](/products/cloud/features/infrastructure/warehouses). Other services keep using the table's own settings.
+
+**Syntax**
+
+```sql
+MODIFY SETTING setting_name=value [, ...] ON LOCAL GROUP
+RESET SETTING setting_name [, ...] ON LOCAL GROUP
+```
+
+The service's value takes priority over the table's own value, even after a regular `MODIFY SETTING`. `RESET SETTING ... ON LOCAL GROUP` brings back the table's own value. The values apply to all replicas of the service, including new ones, and stay after restarts. They are removed when the last replica of the service is removed. `SHOW CREATE TABLE` does not show them, use the `local_group_settings` column of `system.tables` instead.
+
+This works for `SharedMergeTree` tables and refreshable materialized views. For materialized views, only refresh settings can be changed. Settings that affect how data is stored, such as `storage_policy`, `disk` and `enable_block_number_column`, cannot be changed this way. A regular `ALTER` fails if its result would not work with the settings of some service.
+
+The values belong to the table. A refresh of a materialized view keeps the values of its target table, but `CREATE OR REPLACE TABLE` creates a new table without them.
+
+It requires the `ALTER SETTINGS` privilege for a table and the `ALTER VIEW MODIFY REFRESH` privilege for a materialized view. Reading `local_group_settings` requires `SHOW COLUMNS`.
+
+**Example**
+
+```sql
+ALTER TABLE example_table MODIFY SETTING parts_to_throw_insert = 1000 ON LOCAL GROUP;
+
+ALTER TABLE example_table RESET SETTING parts_to_throw_insert ON LOCAL GROUP;
+```
+
 **See Also**
 
 - [MergeTree settings](/reference/settings/merge-tree-settings)
@@ -2671,6 +2708,8 @@ ALTER TABLE example_table RESET SETTING max_part_loading_threads;
         .syntax = R"(
 ALTER TABLE [db].name [ON CLUSTER cluster] MODIFY SETTING setting_name = value [, ...]
 ALTER TABLE [db].name [ON CLUSTER cluster] RESET SETTING setting_name [, ...]
+ALTER TABLE [db].name MODIFY SETTING setting_name = value [, ...] ON LOCAL GROUP
+ALTER TABLE [db].name RESET SETTING setting_name [, ...] ON LOCAL GROUP
 )",
         .parent = "ALTER",
         .related = {"ALTER", "CREATE TABLE", "SET"},
@@ -2688,6 +2727,8 @@ ALTER TABLE [db].name [ON CLUSTER cluster] DROP CONSTRAINT [IF EXISTS] constrain
 ```
 
 As with table creation, a constraint can be declared either as `CHECK` (enforced on `INSERT`) or as `ASSUME` (trusted by the optimizer without being checked). See [constraints](/reference/statements/create/table#constraints) for the difference between the two.
+
+A `CHECK` constraint expression must not contain subqueries or table names, except a direct subquery or a `Set` table on the right-hand side of an `IN` operator. In particular, `x IN other_table` is not allowed for any other table engine, and so is any other bare identifier on that side, even when a column of the table has the same name (`x IN arr`); use `has(arr, x)` to test membership in an array column. `ADD CONSTRAINT` and `MODIFY CONSTRAINT` reject other subqueries (including those hidden inside SQL user-defined functions) and table names with a `BAD_ARGUMENTS` exception. See [constraints](/reference/statements/create/table#constraints) for details.
 
 `MODIFY CONSTRAINT` replaces the declaration of an existing constraint, keeping its position in the table definition. It can also change the constraint kind (for example, from `CHECK` to `ASSUME`). It is equivalent to dropping the constraint and adding it again with the new declaration. If the constraint does not exist, the query throws an error, unless `IF EXISTS` is specified.
 
@@ -3715,11 +3756,16 @@ ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR DEPENDS ON other_rmv;
 
 -- Drop the dependency by omitting `DEPENDS ON`.
 ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR;
+
+-- Do not refresh the view on any replica.
+ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR SETTINGS allow_refresh = 0;
 ```
+
+A later `MODIFY REFRESH` without `SETTINGS allow_refresh = 0` resets the setting to its default, so every replica refreshes the view again.
 
 Limitations:
 
-- `ALTER TABLE ... MODIFY SETTING` is not supported on materialized views; refresh settings can only be changed via `MODIFY REFRESH`.
+- `ALTER TABLE ... MODIFY SETTING` is not supported on materialized views, except [`MODIFY SETTING ... ON LOCAL GROUP`](/reference/statements/alter/setting#on-local-group) in ClickHouse Cloud. Otherwise refresh settings can only be changed via `MODIFY REFRESH`.
 - Adding or removing `APPEND` is not supported.
 - The `all_replicas` refresh setting cannot be changed after the view is created.
 

@@ -1,0 +1,121 @@
+---
+title: 'كيف أنشئ مستخدمًا أو دورًا للقراءة فقط؟'
+sidebarTitle: 'إنشاء مستخدم أو دور للقراءة فقط'
+slug: /resources/support-center/knowledge-base/security/create-read-only-user
+description: 'أنشئ دورًا لا يملك سوى امتيازات SELECT وامنحه لمستخدم. ويمكنك اختياريًا إضافة الإعداد readonly لكي تُرفض عمليات الكتابة أيًّا كانت الامتيازات التي تُمنح لاحقًا.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Security and Authentication', 'Settings']
+keywords: ['مستخدم للقراءة فقط', 'readonly', 'GRANT SELECT', 'دور', 'التحكم في الوصول']
+---
+
+لا يستطيع المستخدم تنفيذ إلا ما مُنح له من امتيازات، ولذلك فالمستخدم للقراءة فقط هو مستخدم لا يملك سوى امتياز `SELECT`. أنشئ دورًا يملك امتياز `SELECT` على البيانات المسموح بقراءتها، ثم امنح هذا الدور للمستخدم. وإذا كان لا بد من رفض عمليات الكتابة أيًّا كانت الامتيازات التي قد يحصل عليها المستخدم لاحقًا، فأضف إليه أيضًا الإعداد `readonly`.
+
+## إنشاء دور ومستخدم للقراءة فقط {#create-a-read-only-role-and-user}
+
+يستخدم هذا المثال الجدول التالي:
+
+```sql
+CREATE DATABASE db1;
+
+CREATE TABLE db1.table_a
+(
+    id UInt32,
+    name String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO db1.table_a VALUES (1, 'one'), (2, 'two');
+```
+
+أنشئ الدور، وامنحه أذونات `SELECT`، ثم أسنِد الدور إلى مستخدم جديد:
+
+```sql
+CREATE ROLE read_only;
+GRANT SELECT ON db1.* TO read_only;
+
+CREATE USER reader IDENTIFIED WITH sha256_password BY '<password>';
+GRANT read_only TO reader;
+```
+
+بعد الاتصال بصفتك `reader`، يمكنك الاستعلام عن جداول `db1`:
+
+```sql
+SELECT * FROM db1.table_a ORDER BY id;
+```
+
+```text
+   ┌─id─┬─name─┐
+1. │  1 │ one  │
+2. │  2 │ two  │
+   └────┴──────┘
+```
+
+تُرفض العبارات التي تتطلب أي امتياز آخر، ويشمل ذلك `INSERT` و`ALTER` و`CREATE` و`DROP` و`TRUNCATE`، إضافةً إلى الجداول الموجودة خارج `db1`:
+
+```sql
+INSERT INTO db1.table_a VALUES (3, 'three');
+```
+
+```text
+Code: 497. DB::Exception: reader: Not enough privileges. To execute this query, it's necessary to have the grant INSERT(id, name) ON db1.table_a. (ACCESS_DENIED)
+```
+
+## اختيار نطاق الأذونات {#choose-the-scope-of-the-grant}
+
+| عبارة `ON`       | ما يمكن للدور قراءته                                                             |
+| ---------------- | -------------------------------------------------------------------------------- |
+| `ON db1.table_a` | جدول واحد                                                                        |
+| `ON db1.*`       | جميع جداول قاعدة البيانات `db1`، بما فيها الجداول التي تُنشأ لاحقًا              |
+| `ON *.*`         | جميع الجداول في جميع قواعد البيانات                                              |
+| `ON *`           | جميع جداول قاعدة البيانات الحالية في الـ session التي تُنفَّذ فيها عبارة `GRANT` |
+
+لا تعني `ON *` جميع قواعد البيانات، كما أن `ON default.*` لا تشمل إلا قاعدة البيانات المسماة `default`. ولتمكين الدور من قراءة عدة قواعد بيانات، كرّر منح الأذونات لكل قاعدة بيانات على حدة أو استخدم `*.*`. وتجدر الإشارة إلى أن `*.*` تشمل قاعدة البيانات `system` التي تضم جداول مثل `system.query_log`، وهي تحتوي على استعلامات جميع المستخدمين.
+
+لا يحتاج المستخدم إلى أذونات `SHOW` منفصلة، إذ إن المستخدم الذي يملك صلاحية `SELECT` على جدول ما يرى أيضًا هذا الجدول وقاعدة بياناته في نتائج `SHOW TABLES` و`SHOW DATABASES`.
+
+## إضافة إعداد `readonly` {#add-the-readonly-setting}
+
+يقصر إعداد [`readonly`](/ar/concepts/features/configuration/settings/permissions-for-queries#readonly) الـ session على استعلامات القراءة فقط، بغض النظر عن الامتيازات الممنوحة للمستخدم:
+
+```sql
+ALTER USER reader SETTINGS readonly = 1;
+```
+
+| القيمة | التأثير                                                                      |
+| ------ | ---------------------------------------------------------------------------- |
+| `0`    | بلا قيود (القيمة الافتراضية)                                                 |
+| `1`    | يُسمح باستعلامات القراءة فقط، ولا يمكن تغيير الإعدادات                       |
+| `2`    | يُسمح باستعلامات القراءة فقط، ويمكن تغيير الإعدادات باستثناء `readonly` نفسه |
+
+عند ضبط `readonly` على `1` أو `2`، تُرفض أي عملية كتابة حتى لو كان المستخدم يملك الامتياز اللازم لها:
+
+```text
+Code: 164. DB::Exception: reader: Cannot execute query in readonly mode. (READONLY)
+```
+
+عند ضبط `readonly = 1`، تفشل عبارة مثل `SET max_threads = 2`، أو أي استعلام يتضمن عبارة `SETTINGS`، ويظهر الخطأ `Cannot modify 'max_threads' setting in readonly mode`. لذا، يتطلب العملاء والأدوات التي ترسل الإعدادات مع استعلاماتها ضبط `readonly = 2`، أو ضبط `readonly = 1` مع [قيد](/ar/concepts/features/configuration/settings/constraints-on-settings) يسمح بالإعدادات التي تغيّرها:
+
+```sql
+ALTER USER reader SETTINGS readonly = 1, max_execution_time CHANGEABLE_IN_READONLY;
+```
+
+استخدم هذا الإعداد مع الدور، لا بديلاً عنه. فالإعداد `readonly` لا يمنح أي أذونات بمفرده، ويسرد [المرجع](/ar/concepts/features/configuration/settings/permissions-for-queries#readonly) العبارات التي لا يقيّدها.
+
+يمكنك أيضًا إرفاق الإعداد بالدور (`ALTER ROLE read_only SETTINGS readonly = 1`). تُطبَّق إعدادات الدور عندما يسجّل المستخدم دخوله وهذا الدور أحد أدواره الافتراضية.
+
+<Note>
+  لا يتطلب تغيير إعدادات الجلسة باستخدام `SET` أي امتياز. أما الامتياز `ALTER SETTINGS` فلا صلة له بذلك، إذ يسمح بتنفيذ `ALTER TABLE ... MODIFY SETTING`، ولا مكان له في دور للقراءة فقط.
+</Note>
+
+## ClickHouse Cloud {#clickhouse-cloud}
+
+في ClickHouse Cloud، تُنشئ مستخدمي قاعدة البيانات والأدوار باستخدام العبارات نفسها؛ راجع [إدارة مستخدمي قاعدة البيانات](/ar/products/cloud/guides/security/cloud-access-management/manage-database-users) للاطلاع على متطلبات كلمة المرور. أما الأشخاص الذين يعملون في وحدة تحكم SQL، فعيّن لهم دور [وحدة تحكم SQL للقراءة فقط](/ar/products/cloud/reference/security/console-roles#sql-console-roles) بدلاً من إنشاء مستخدم قاعدة بيانات لهم.
+
+## الوثائق ذات الصلة {#related-documentation}
+
+* [`GRANT`](/ar/reference/statements/grant)
+* [`CREATE USER`](/ar/reference/statements/create/user) و[`CREATE ROLE`](/ar/reference/statements/create/role)
+* [صلاحيات الاستعلامات](/ar/concepts/features/configuration/settings/permissions-for-queries)
+* [التحكم في الوصول وإدارة الحسابات](/ar/concepts/features/security/access-rights)
