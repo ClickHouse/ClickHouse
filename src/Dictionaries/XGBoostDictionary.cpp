@@ -6,9 +6,12 @@
 #include <Dictionaries/DictionaryFactory.h>
 #include <Dictionaries/DictionaryPipelineExecutor.h>
 #include <Dictionaries/XGBoostModel.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ExternalLoader.h>
 #include <QueryPipeline/BlockIO.h>
 #include <QueryPipeline/Pipe.h>
+#include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
 
 #include <Poco/Util/AbstractConfiguration.h>
@@ -54,6 +57,17 @@ void XGBoostDictionary::trainModel()
 
     model->startTraining(header, configuration.target_name);
 
+    /// Without a query that triggered the load, a local source attaches its own query scope, whose limits must not stop the training.
+    const bool started_by_query = CurrentThread::getGroup() != nullptr;
+
+    const auto check_cancellation = [started_by_query]
+    {
+        ExternalLoader::checkLoadingCancelled();
+        if (started_by_query)
+            if (const auto check = makeCancellationCheck("XGBoost training"))
+                check();
+    };
+
     BlockIO io = source_ptr->loadAll();
 
     io.executeWithCallbacks(
@@ -64,10 +78,13 @@ void XGBoostDictionary::trainModel()
 
             Block block;
             while (executor.pull(block))
+            {
+                check_cancellation();
                 model->addTrainingData(block);
+            }
         });
 
-    model->finalizeTraining();
+    model->finalizeTraining(check_cancellation);
 
     LOG_INFO(log, "Loaded XGBoost dictionary trained on {} feature(s)", model->getFeatureNames().size());
 }
