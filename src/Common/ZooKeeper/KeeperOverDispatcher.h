@@ -199,6 +199,13 @@ public:
 
 private:
     void pushRequest(ZooKeeperRequestPtr request, ResponseCallback callback);
+    void pushWatchedRead(
+        ZooKeeperRequestPtr request,
+        const String & path,
+        WatchCallbackPtrOrEventPtr watch,
+        bool is_list,
+        bool watch_missing_node,
+        ResponseCallback callback);
 
     std::shared_ptr<KeeperDispatcher> keeper_dispatcher;
     Poco::Timespan session_timeout;

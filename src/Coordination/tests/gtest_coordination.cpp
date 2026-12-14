@@ -2417,7 +2417,7 @@ TEST(KeeperOverDispatcherWatches, WatchedReadCompletingAfterExpiryFiresExpiredAn
     EXPECT_EQ(countWatches(*state), 0);
 }
 
-TEST(KeeperOverDispatcherWatches, ThrowingWatchOnClosedSessionDoesNotSkipReadCallback)
+TEST(KeeperOverDispatcherWatches, ThrowingWatchOnExpiredSessionDoesNotSkipReadCallback)
 {
     using namespace Coordination;
 

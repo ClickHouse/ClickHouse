@@ -52,7 +52,7 @@ void invokeWatch(const WatchCallbackPtrOrEventPtr & watch, const WatchResponse &
     }
     catch (...)
     {
-        tryLogCurrentException("KeeperOverDispatcher", fmt::format("Exception in a watch callback (event type {}, path `{}`)", response.type, response.path));
+        tryLogCurrentException("KeeperOverDispatcher", "Exception in a watch callback");
     }
 }
 
@@ -91,7 +91,7 @@ void KeeperOverDispatcher::CallbackState::expire()
         }
     }
 
-    for (auto & [xid, entry] : failed)
+    for (auto & [_, entry] : failed)
     {
         try
         {
@@ -157,6 +157,7 @@ void KeeperOverDispatcher::CallbackState::triggerWatches(const WatchResponse & r
             fired.insert(fired.end(), it->second.begin(), it->second.end());
             container.erase(it);
         };
+
         switch (response.type)
         {
             case Event::CREATED:
@@ -174,6 +175,7 @@ void KeeperOverDispatcher::CallbackState::triggerWatches(const WatchResponse & r
                 break;
         }
     }
+
     for (const auto & watch : fired)
         invokeWatch(watch, response);
 }
@@ -258,6 +260,7 @@ void KeeperOverDispatcher::heartbeatThread()
         {
             tryLogCurrentException("KeeperOverDispatcher", "Failed to send a session heartbeat");
         }
+
         lock.lock();
     }
 }
@@ -340,6 +343,23 @@ void KeeperOverDispatcher::submitRequest(CallbackState & state, const ZooKeeperR
         throw DB::Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Session was disconnected");
 }
 
+void KeeperOverDispatcher::pushWatchedRead(
+    ZooKeeperRequestPtr request,
+    const String & path,
+    WatchCallbackPtrOrEventPtr watch,
+    bool is_list,
+    bool watch_missing_node,
+    ResponseCallback callback)
+{
+    if (watch)
+    {
+        request->has_watch = true;
+        callback = watchingCallback(callback_state, path, std::move(watch), is_list, watch_missing_node, std::move(callback));
+    }
+
+    pushRequest(std::move(request), std::move(callback));
+}
+
 void KeeperOverDispatcher::pushRequest(ZooKeeperRequestPtr request, ResponseCallback callback)
 {
     request->xid = next_xid++;
@@ -405,17 +425,10 @@ void KeeperOverDispatcher::exists(
 {
     const auto request = std::make_shared<ZooKeeperExistsRequest>();
     request->path = path;
-    ResponseCallback on_response = [callback](const ZooKeeperResponsePtr & response)
+    pushWatchedRead(request, path, std::move(watch), /*is_list=*/false, /*watch_missing_node=*/true, [callback](const ZooKeeperResponsePtr & response)
     {
         callback(dynamic_cast<const ExistsResponse &>(*response));
-    };
-    if (watch)
-    {
-        request->has_watch = true;
-        on_response = watchingCallback(callback_state, path, std::move(watch), /*is_list=*/false, /*watch_missing_node=*/true, std::move(on_response));
-    }
-
-    pushRequest(request, std::move(on_response));
+    });
 }
 
 void KeeperOverDispatcher::get(
@@ -425,17 +438,10 @@ void KeeperOverDispatcher::get(
 {
     const auto request = std::make_shared<ZooKeeperGetRequest>();
     request->path = path;
-    ResponseCallback on_response = [callback](const ZooKeeperResponsePtr & response)
+    pushWatchedRead(request, path, std::move(watch), /*is_list=*/false, /*watch_missing_node=*/false, [callback](const ZooKeeperResponsePtr & response)
     {
         callback(dynamic_cast<const GetResponse &>(*response));
-    };
-    if (watch)
-    {
-        request->has_watch = true;
-        on_response = watchingCallback(callback_state, path, std::move(watch), /*is_list=*/false, /*watch_missing_node=*/false, std::move(on_response));
-    }
-
-    pushRequest(request, std::move(on_response));
+    });
 }
 
 void KeeperOverDispatcher::listRecursive(
@@ -470,17 +476,10 @@ void KeeperOverDispatcher::listWithOptions(
     request->addRootPath({});
     request->options_version = requiredListOptionsVersion(options);
     request->options = options;
-    ResponseCallback on_response = [callback](const ZooKeeperResponsePtr & response)
+    pushWatchedRead(request, path, std::move(watch), /*is_list=*/true, /*watch_missing_node=*/false, [callback](const ZooKeeperResponsePtr & response)
     {
         callback(dynamic_cast<const ListWithOptionsResponse &>(*response));
-    };
-    if (watch)
-    {
-        request->has_watch = true;
-        on_response = watchingCallback(callback_state, path, std::move(watch), /*is_list=*/true, /*watch_missing_node=*/false, std::move(on_response));
-    }
-
-    pushRequest(request, std::move(on_response));
+    });
 }
 
 void KeeperOverDispatcher::set(
@@ -514,17 +513,10 @@ void KeeperOverDispatcher::list(
     const auto request = std::make_shared<ZooKeeperListRequest>();
     request->path = path;
     request->list_request_type = list_request_type;
-    ResponseCallback on_response = [callback](const ZooKeeperResponsePtr & response)
+    pushWatchedRead(request, path, std::move(watch), /*is_list=*/true, /*watch_missing_node=*/false, [callback](const ZooKeeperResponsePtr & response)
     {
         callback(dynamic_cast<const ListResponse &>(*response));
-    };
-    if (watch)
-    {
-        request->has_watch = true;
-        on_response = watchingCallback(callback_state, path, std::move(watch), /*is_list=*/true, /*watch_missing_node=*/false, std::move(on_response));
-    }
-
-    pushRequest(request, std::move(on_response));
+    });
 }
 
 void KeeperOverDispatcher::check(
