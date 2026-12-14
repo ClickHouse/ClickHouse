@@ -996,7 +996,11 @@ std::optional<StorageID> StorageMaterializedView::exchangeTargetTable(StorageID 
     rename_query->exchange = exchange;
     rename_query->addElement(fresh_table.database_name, fresh_table.table_name, stale_table_id.database_name, stale_table_id.table_name);
 
-    InterpreterRenameQuery(rename_query, refresh_context).execute();
+    InterpreterRenameQuery interpreter(rename_query, refresh_context);
+    /// The fresh table gets the name of the target table, and the row policies belong to the name. So they apply
+    /// to the fresh table as they did to the stale one, and the refresh is not a rename that takes a table away from them.
+    interpreter.setSkipRowPolicyCheck(true);
+    interpreter.execute();
 
     return exchange ? std::make_optional(fresh_table) : std::nullopt;
 }

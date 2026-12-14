@@ -114,7 +114,8 @@ BlockIO InterpreterRenameQuery::execute()
     if (!skip_access_check)
     {
         getContext()->checkAccess(getRequiredAccess(rename.database ? RenameType::RenameDatabase : RenameType::RenameTable));
-        checkNoRowPolicyForRenamedTables(rename, getContext()->getCurrentDatabase(), getContext());
+        if (!skip_row_policy_check)
+            checkNoRowPolicyForRenamedTables(rename, getContext()->getCurrentDatabase(), getContext());
     }
 
     String current_database = getContext()->getCurrentDatabase();
