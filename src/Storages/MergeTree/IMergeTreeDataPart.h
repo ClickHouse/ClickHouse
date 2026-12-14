@@ -295,6 +295,9 @@ public:
     /// Whether `loadStatistics(required_columns, cache)` would not read anything from disk,
     /// because the statistics of these columns are cached or the part has none for them.
     bool areStatisticsCached(const NameSet & required_columns, const StatisticsCache * cache) const;
+    /// Whether the part may have statistics of one of `columns`. Nothing is read from disk: if the index of the packed
+    /// archive is not loaded yet, the part is assumed to have them.
+    bool mayHaveStatistics(const NameSet & columns) const;
     /// The result of `loadStatistics(required_columns, cache)` if every statistics file it would read is in the cache,
     /// otherwise `std::nullopt`. It never reads from disk.
     std::optional<ColumnsStatistics> tryLoadStatisticsFromCache(const NameSet & required_columns, StatisticsCache * cache) const;
@@ -569,7 +572,8 @@ public:
     /// The path that identifies the part in the caches shared between tables.
     String getPathForCacheKey() const;
 
-    void setIndex(Columns index_columns);
+    /// Not `server_owned` for a synthetic part whose index columns are the query's (`EXPLAIN WHATIF`).
+    void setIndex(Columns index_columns, bool server_owned);
     void unloadIndex();
     bool isIndexLoaded() const;
     /// Whether `getIndex` returns the index without reading it from disk: it is loaded, or in the primary index cache.
@@ -718,8 +722,8 @@ public:
 
 #if USE_ROCKSDB
     /// `UNIQUE KEY` SST reader: shared through the reader cache, or a reader of its own when the cache is
-    /// disabled, the part is not cacheable, or the probe exceeds `unique_key_sst_reader_cache_max_probe_rows`.
-    SSTFileReaderPtr getOrOpenSSTReader(size_t rows_to_probe, const Settings & query_settings) const;
+    /// disabled or the part is not cacheable.
+    SSTFileReaderPtr getOrOpenSSTReader() const;
 #endif
 
     /// UNIQUE KEY — cache-key identity for this part. Prefers the part's

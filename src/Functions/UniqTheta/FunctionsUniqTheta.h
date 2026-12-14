@@ -144,8 +144,8 @@ namespace DB
 
             col_to->reserve(input_rows_count);
 
-            const PaddedPODArray<AggregateDataPtr> & container0 = column_ptrs[0]->getData();
-            const PaddedPODArray<AggregateDataPtr> & container1 = column_ptrs[1]->getData();
+            PaddedSpan<const AggregateDataPtr> container0 = column_ptrs[0]->getData();
+            PaddedSpan<const AggregateDataPtr> container1 = column_ptrs[1]->getData();
 
             for (size_t i = 0; i < input_rows_count; ++i)
             {

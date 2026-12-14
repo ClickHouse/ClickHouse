@@ -54,6 +54,10 @@ check "Keys of a thawed table, no aggregates" "SELECT count() FROM (SELECT $keys
 check "Keys of a thawed table, count" "SELECT count(), sum(c) FROM (SELECT $keys AS k, count() AS c FROM numbers(126000) GROUP BY k)" count
 check "Keys of a thawed table, sum" "SELECT count(), sum(s) FROM (SELECT $keys AS k, sum(number) AS s FROM numbers(126000) GROUP BY k)" sum
 
+# A lone `count` inserts the new keys one run at a time when they come in runs of equal keys.
+runs="multiIf(number < 6000, 1000000 + number, number < 106000, 2000000 + number % 2000, 3000000 + intDiv(number, 8))"
+check "Keys of a thawed table in runs, count" "SELECT count(), sum(c) FROM (SELECT $runs AS k, count() AS c FROM numbers(130000) GROUP BY k)" runs
+
 # The counter takes the key of an inserted row from the hashing state again. An array key takes a method
 # that serializes the key into the arena and rolls the copy back. Two keys of more than 128 bytes per row
 # take a method that serializes each row into the scratch of the state on x86, where the serialization of
