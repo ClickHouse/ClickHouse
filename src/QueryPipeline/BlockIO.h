@@ -3,6 +3,7 @@
 #include <functional>
 #include <Common/QueryScope.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Processors/ProcessorsProfileLogInfo.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <IO/Progress.h>
 
@@ -15,8 +16,8 @@ class ProcessListEntry;
 struct QueryPipelineFinalizedInfo
 {
     std::optional<ResultProgress> result_progress;
-    /// See `BlockIO::result_progress_reported`.
-    bool result_progress_reported = false;
+    VectorWithMemoryTracking<ProcessorsProfileLogInfo> processors_profile_infos;
+    String pipeline_dump;
 };
 
 struct BlockIO
@@ -43,21 +44,13 @@ struct BlockIO
     std::function<QueryPipelineFinalizedInfo(QueryPipeline &&)> finalize_query_pipeline;
     VectorWithMemoryTracking<std::function<void(const QueryPipelineFinalizedInfo &, std::chrono::system_clock::time_point)>> finish_callbacks;
 
-    /// Called with `log_as_error` and the pipeline, which is not reset yet, so the callback can log its processors.
-    VectorWithMemoryTracking<std::function<void(bool, const QueryPipeline &)>> exception_callbacks;
-
-    /// Called by `onCancelOrConnectionLoss` after the pipeline has been stopped.
-    VectorWithMemoryTracking<std::function<void()>> cancel_callbacks;
+    VectorWithMemoryTracking<std::function<void(bool)>> exception_callbacks;
 
     /// When it is true, don't bother sending any non-empty blocks to the out stream
     bool null_format = false;
 
     /// When it is true, the query was handed over to a background thread and nothing here belongs to the caller
     bool dispatched = false;
-
-    /// When it is true, the caller already reported the final result counters to the progress callback,
-    /// so the query-finish logging of this response must not report them again.
-    bool result_progress_reported = false;
 
     /// Needed to optionally detach from the thread group on destruction
     QueryScope query_scope;

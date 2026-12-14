@@ -7,9 +7,10 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <zlib.h>
 #include <openssl/md5.h>
 
-#include <IO/DeflateOneShot.h>
+#include <IO/Libdeflate.h>
 
 #include <cstring>
 #include <string>
@@ -149,16 +150,26 @@ std::vector<FilenameTable> parseCovMapFilenames(
                 continue;
 
             uncompressed.resize(uncompressed_len);
+#if USE_LIBDEFLATE
             try
             {
-                DeflateOneShot::decompress(
+                Libdeflate::decompress(
                     CompressionMethod::Zlib, reinterpret_cast<const char *>(fp), compressed_len,
                     uncompressed.data(), uncompressed_len);
             }
-            catch (...) /// Ok: skip coverage records that fail to decompress.
+            catch (...) /// Ok: skip coverage records that fail to decompress, matching the zlib path below.
             {
                 continue;
             }
+#else
+            uLongf dest_len = static_cast<uLongf>(uncompressed_len);
+            if (uncompress(
+                    reinterpret_cast<Bytef *>(uncompressed.data()),
+                    &dest_len,
+                    fp,
+                    static_cast<uLong>(compressed_len)) != Z_OK)
+                continue;
+#endif
 
             fp += compressed_len;
         }
