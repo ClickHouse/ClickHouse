@@ -162,9 +162,9 @@ static Block getPositionDeleteFileSampleBlock()
 {
     ColumnsWithTypeAndName delete_file_columns_desc;
     delete_file_columns_desc.push_back(
-        ColumnWithTypeAndName(std::make_shared<DataTypeString>(), IcebergPositionDeleteTransform::data_file_path_column_name));
+        ColumnWithTypeAndName(make_intrusive<DataTypeString>(), IcebergPositionDeleteTransform::data_file_path_column_name));
     delete_file_columns_desc.push_back(
-        ColumnWithTypeAndName(std::make_shared<DataTypeInt64>(), IcebergPositionDeleteTransform::positions_column_name));
+        ColumnWithTypeAndName(make_intrusive<DataTypeInt64>(), IcebergPositionDeleteTransform::positions_column_name));
 
     return Block(delete_file_columns_desc);
 }
@@ -360,7 +360,7 @@ static Poco::JSON::Object::Ptr addRowLineageFields(const Poco::JSON::Object::Ptr
 
 static void addRowLineageColumns(Block & data_block, const Block & source_block)
 {
-    const auto lineage_type = makeNullable(std::make_shared<DataTypeInt64>());
+    const auto lineage_type = makeNullable(make_intrusive<DataTypeInt64>());
     const auto & source_row_ids = source_block.getByName(row_id_column).column;
     auto row_ids = lineage_type->createColumn();
     row_ids->reserve(source_row_ids->size());
@@ -382,8 +382,8 @@ static void addRowLineageColumns(Block & data_block, const Block & source_block)
 static SharedHeader addRowLineageColumns(const SharedHeader & sample_block)
 {
     Block result = *sample_block;
-    result.insert(ColumnWithTypeAndName(makeNullable(std::make_shared<DataTypeInt64>()), row_id_column));
-    result.insert(ColumnWithTypeAndName(makeNullable(std::make_shared<DataTypeInt64>()), last_updated_sequence_number_column));
+    result.insert(ColumnWithTypeAndName(makeNullable(make_intrusive<DataTypeInt64>()), row_id_column));
+    result.insert(ColumnWithTypeAndName(makeNullable(make_intrusive<DataTypeInt64>()), last_updated_sequence_number_column));
     return std::make_shared<const Block>(std::move(result));
 }
 
@@ -396,7 +396,8 @@ static void addMatchedRowPositions(const Block & block, std::map<String, roaring
     auto positions = block.getByName(block_row_number).column;
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(positions.get()))
     {
-        if (std::ranges::any_of(nullable->getNullMapData(), [](UInt8 is_null) { return is_null != 0; }))
+        auto null_map = nullable->tryGetNullMapData();
+        if (null_map && std::ranges::any_of(*null_map, [](UInt8 is_null) { return is_null != 0; }))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected null _row_number");
         positions = nullable->getNestedColumnPtr();
     }
@@ -622,8 +623,8 @@ static std::optional<DeleteFileWriteResultWithStats> writePositionDeleteFiles(
         ColumnPtr row_numbers = block.getByName(block_row_number).column;
         if (const ColumnNullable * nullable = typeid_cast<const ColumnNullable *>(row_numbers.get()))
         {
-            const auto & null_map = nullable->getNullMapData();
-            if (std::any_of(null_map.begin(), null_map.end(), [](UInt8 x) { return x != 0; }))
+            auto null_map = nullable->tryGetNullMapData();
+            if (null_map && std::any_of(null_map->begin(), null_map->end(), [](UInt8 x) { return x != 0; }))
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected null _row_number");
             row_numbers = nullable->getNestedColumnPtr();
         }
@@ -755,9 +756,8 @@ static std::optional<IcebergPathFromMetadata> getCurrentManifestListPath(const P
     for (size_t i = 0; i < snapshots->size(); ++i)
     {
         auto snapshot = snapshots->getObject(static_cast<UInt32>(i));
-        if (snapshot->has(f_metadata_snapshot_id) && snapshot->getValue<Int64>(f_metadata_snapshot_id) == current_snapshot_id
-            && snapshot->has(f_manifest_list))
-            return IcebergPathFromMetadata::deserialize(snapshot->getValue<String>(f_manifest_list));
+        if (snapshot->has(f_metadata_snapshot_id) && snapshot->getValue<Int64>(f_metadata_snapshot_id) == current_snapshot_id)
+            return IcebergPathFromMetadata::deserialize(getManifestListPathForWrite(snapshot));
     }
     return std::nullopt;
 }
@@ -809,7 +809,9 @@ static DeletionVectorPlan planDeletionVectors(
     for (size_t manifest_index = 0; manifest_index < manifest_list.size(); ++manifest_index)
     {
         const auto & manifest = manifest_list[manifest_index];
-        auto files_handle = getManifestFileEntriesHandle(object_storage, persistent_table_components, context, log, manifest, current_schema_id);
+        auto files_handle = getManifestFileEntriesHandle(
+            object_storage, persistent_table_components, context, log, manifest, current_schema_id,
+            metadata->getValue<Int32>(f_format_version));
 
         for (const auto & data_file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
         {
@@ -1258,7 +1260,7 @@ static bool writeMetadataFiles(
                 Iceberg::ManifestPartitioning{
                     .spec_id = partition_spec_id,
                     .spec = partititon_spec,
-                    .columns = chunk_partitioner ? chunk_partitioner->getColumns() : std::vector<String>{},
+                    .columns = chunk_partitioner ? chunk_partitioner->getPartitionFieldNames() : std::vector<String>{},
                     .types = chunk_partitioner ? chunk_partitioner->getResultTypes() : DataTypes{}},
                 /* schema */ nullptr);
 
@@ -1402,7 +1404,13 @@ void validateSnapshotForMutation(
     for (const auto & manifest_list_entry : manifest_list_entries)
     {
         auto files_handle = getManifestFileEntriesHandle(
-            object_storage, persistent_table_components, context, log, manifest_list_entry, current_schema_id);
+            object_storage,
+            persistent_table_components,
+            context,
+            log,
+            manifest_list_entry,
+            current_schema_id,
+            metadata->getValue<Int32>(f_format_version));
 
         for (const auto & file_entry : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
         {

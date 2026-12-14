@@ -5804,6 +5804,78 @@ SELECT TODAY, CURDATE,CURRENT_DATE
 └────────────┴────────────┴──────────────┘
 ```
 
+## workdaysBetween {#workdaysBetween}
+
+Introduzido em: v26.12.0
+
+Retorna o número de dias úteis entre `start_date` e `end_date`.
+`start_date` é incluído na contagem e `end_date` não, assim como em `dateDiff('day', start_date, end_date)`.
+Para incluir ambos, passe `end_date + INTERVAL 1 DAY`.
+
+Um dia é considerado útil se não cair no fim de semana e não estiver listado em `holidays`.
+Por padrão, o fim de semana corresponde a sábado e domingo.
+
+Se `start_date` for posterior a `end_date`, o resultado será negativo.
+Para argumentos `DateTime` e `DateTime64`, apenas a data no fuso horário do argumento é considerada.
+
+**Sintaxe**
+
+```sql
+workdaysBetween(start_date, end_date[, holidays[, weekend]])
+```
+
+**Argumentos**
+
+* `start_date` — O primeiro dia do intervalo. [`Date`](/pt-BR/reference/data-types/date) ou [`Date32`](/pt-BR/reference/data-types/date32) ou [`DateTime`](/pt-BR/reference/data-types/datetime) ou [`DateTime64`](/pt-BR/reference/data-types/datetime64)
+* `end_date` — O dia seguinte ao último dia do intervalo. [`Date`](/pt-BR/reference/data-types/date) ou [`Date32`](/pt-BR/reference/data-types/date32) ou [`DateTime`](/pt-BR/reference/data-types/datetime) ou [`DateTime64`](/pt-BR/reference/data-types/datetime64)
+* `holidays` — Opcional. Datas que não são dias úteis. Deve ser uma constante. As datas podem estar em qualquer ordem, se repetir e cair em fins de semana. [`Array(Date)`](/pt-BR/reference/data-types/array) ou [`Array(Date32)`](/pt-BR/reference/data-types/array)
+* `weekend` — Opcional. Dias da semana que não são dias úteis, numerados de 1 (segunda-feira) a 7 (domingo), como em `toDayOfWeek`. Deve ser uma constante. Padrão: `[6, 7]`. [`Array(UInt8)`](/pt-BR/reference/data-types/array)
+
+**Valor retornado**
+
+Retorna o número de dias úteis de `start_date` até `end_date`, sem incluir `end_date`. [`Int64`](/pt-BR/reference/data-types/int-uint)
+
+**Exemplos**
+
+**De segunda a sexta-feira**
+
+```sql title=Query
+SELECT workdaysBetween(toDate('2026-12-21'), toDate('2027-01-04')) AS res
+```
+
+```response title=Response
+┌─res─┐
+│  10 │
+└─────┘
+```
+
+**Com feriados**
+
+```sql title=Query
+SELECT workdaysBetween(
+    toDate('2026-12-21'),
+    toDate('2027-01-04'),
+    [toDate('2026-12-24'), toDate('2026-12-25'), toDate('2026-12-26'), toDate('2027-01-01')]) AS res
+```
+
+```response title=Response
+┌─res─┐
+│   7 │
+└─────┘
+```
+
+**Com fim de semana às sextas-feiras e aos sábados**
+
+```sql title=Query
+SELECT workdaysBetween(toDate('2026-12-21'), toDate('2027-01-04'), [], [5, 6]) AS res
+```
+
+```response title=Response
+┌─res─┐
+│  10 │
+└─────┘
+```
+
 ## yesterday {#yesterday}
 
 Introduzido em: v1.1.0

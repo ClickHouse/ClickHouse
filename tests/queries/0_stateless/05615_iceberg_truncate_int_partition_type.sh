@@ -120,9 +120,10 @@ else
     ${CH} --allow_experimental_iceberg_compaction=1 --query "OPTIMIZE TABLE legacy" 2>&1 \
         | grep -o -m1 'ICEBERG_SPECIFICATION_VIOLATION'
 fi
+# The rewrite of manifests checks the partition values before it writes anything.
 ${CH} --allow_experimental_iceberg_compaction=1 \
     --query "OPTIMIZE TABLE legacy MANIFEST SETTINGS iceberg_manifest_min_count_to_compact = 1" 2>&1 \
-    | grep -o -m1 'ICEBERG_SPECIFICATION_VIOLATION'
+    | grep -o -m1 'NOT_IMPLEMENTED'
 ${CH} --query "ALTER TABLE legacy DELETE WHERE x = -2147483648" 2>&1 | grep -o -m1 'NOT_IMPLEMENTED'
 ${CH} --query "ALTER TABLE legacy UPDATE id = 3 WHERE id = 1" 2>&1 | grep -o -m1 'NOT_IMPLEMENTED'
 legacy_state
