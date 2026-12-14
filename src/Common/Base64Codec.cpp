@@ -243,6 +243,7 @@ ALWAYS_INLINE void encodeVector(const U8<N> & in, U8<N> & out)
     spreadGroups<N>(in, spread, std::make_index_sequence<N>{});
     littleEndianLanes<N>(spread);
 #if USE_X86_64_MULTITARGET_CODE
+    /// With VBMI the shifts and the lookup of the characters are two instructions, instead of the arithmetic below.
     if constexpr (N == 64)
     {
         static constexpr auto characters = __builtin_bit_cast(U8<64>, variant == Variant::URL ? encode_table_url : encode_table_normal);
@@ -258,6 +259,8 @@ ALWAYS_INLINE void encodeVector(const U8<N> & in, U8<N> & out)
 }
 
 #if defined(__aarch64__)
+/// AArch64 encodes 48 bytes at a time with its interleaving load and a lookup in 4 registers, which are fewer
+/// instructions than the spreading of groups and the arithmetic of `encodeVector`.
 template <size_t... I>
 ALWAYS_INLINE void deinterleave3(const U8<48> & in, U8<16> & a, U8<16> & b, U8<16> & c, std::index_sequence<I...>)
 {
@@ -278,7 +281,8 @@ ALWAYS_INLINE void zipHigh(const U8<16> & x, const U8<16> & y, U8<16> & out, std
     out = __builtin_shufflevector(x, y, (I % 2 ? 24 + I / 2 : 8 + I / 2)...);
 }
 
-/// Stores `a[0], b[0], c[0], d[0], a[1], ...` with two rounds of `zip1` and `zip2` rather than `st4`.
+/// Stores `a[0], b[0], c[0], d[0], a[1], ...` with two rounds of `zip1` and `zip2` rather than `st4`, which is 17
+/// micro-operations on Neoverse V2 and competes with the `tbl`s for the vector pipes.
 ALWAYS_INLINE inline void storeInterleaved4(char * dst, const U8<16> & a, const U8<16> & b, const U8<16> & c, const U8<16> & d)
 {
     constexpr auto lanes = std::make_index_sequence<16>{};
@@ -400,6 +404,7 @@ ALWAYS_INLINE size_t encodeLastBlockPadded(const char * src, size_t size, char *
     U8<N> out;
     encodeVector<N, variant>(in, out);
 #if USE_X86_64_MULTITARGET_CODE
+    /// Only AVX-512 has masked stores of bytes: AVX2 masks 32-bit lanes, and NEON has no masked stores.
     if constexpr (N == 64 && after_blocks)
     {
         /// One masked store of the characters and the padding: after full blocks, a full store would make the next row
@@ -446,6 +451,7 @@ ALWAYS_INLINE size_t encodeImpl(const char * src, size_t size, char * dst)
     /// Below this the scalar code is faster on Neoverse V2.
     if (size < 9)
         return encodeTail<variant>(reinterpret_cast<const UInt8 *>(in), size, out);
+    /// The table stays in registers for all the blocks of the row; the generic code below does the rest.
     const uint8x16x4_t table = encodeTable48<variant>();
     for (; size >= 48; size -= 48, in += 48, out += 64)
         encodeBlock48(table, in, out);
@@ -630,6 +636,7 @@ ALWAYS_INLINE void characterValues(const U8<N> & c, U8<N> & out)
     }
     U8<N> roll;
 #if defined(__aarch64__)
+    /// The slots are below 16, so the mask of `lookup16` is not needed; leaving it out takes the `tbl` intrinsic.
     lookupBelow16<N>(tables.roll, slot, roll);
 #else
     lookup16<N>(tables.roll, slot, roll);
@@ -642,6 +649,7 @@ template <size_t N, Variant variant>
 ALWAYS_INLINE bool decodeVector(const U8<N> & c, U8<N> & out)
 {
 #if USE_X86_64_MULTITARGET_CODE
+    /// With VBMI one lookup in a table of 128 gives the values and the check, instead of the nibble tables below.
     if constexpr (N == 64)
     {
         static constexpr auto table = makeDecodeValues(variant);
@@ -656,6 +664,7 @@ ALWAYS_INLINE bool decodeVector(const U8<N> & c, U8<N> & out)
     characterValues<N, variant>(c, values);
 
 #if defined(__aarch64__)
+    /// NEON shifts and inserts in one instruction, which takes fewer instructions than the shifts and masks below.
     if constexpr (std::endian::native == std::endian::little)
     {
         U8<N> groups;
@@ -787,6 +796,7 @@ template <size_t N>
 ALWAYS_INLINE size_t compactLanes(const char * src, [[maybe_unused]] const U8<N> & c, const U8<N> & keep, char * dst)
 {
 #if !defined(__x86_64__)
+    /// Without an instruction that gathers a bit per lane, the counts per 8 lanes come from `LaneSets`.
     const LaneSets<N> sets(keep);
 #pragma clang loop unroll(full)
     for (size_t set = 0; set < N / 8; ++set)
@@ -802,6 +812,7 @@ ALWAYS_INLINE size_t compactLanes(const char * src, [[maybe_unused]] const U8<N>
 #else
     const auto bits = __builtin_bit_cast(LaneBits<N>, __builtin_convertvector(keep != 0, Mask<N>));
 #if USE_X86_64_MULTITARGET_CODE
+    /// VBMI2 compresses the whole vector in one instruction.
     if constexpr (N == 64)
     {
         compressLanes(c, bits, dst);
@@ -1068,7 +1079,8 @@ template <size_t N, Variant variant, Memory memory>
 ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, char * dst)
 {
 #if defined(__aarch64__)
-    /// Up to 16 characters, with up to two `=` at the end and no whitespace, in one block.
+    /// Up to 16 characters, with up to two `=` at the end and no whitespace, in one block. On Neoverse V2 the trimming
+    /// and the block loop below cost more than the decode for such rows.
     if constexpr (memory == Memory::Padded)
     {
         if (size != 0 && size <= 16)
@@ -1137,7 +1149,8 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
 
 #if defined(__aarch64__)
     /// For whitespace too dense for whole blocks: gathers the values of the other characters of the blocks in `buffer`
-    /// and decodes them from there, while the blocks have only those and whitespace.
+    /// and decodes them from there, while the blocks have only those and whitespace. Unlike on x86, it gathers
+    /// the values, computed on the whole block, so the buffer decodes with `ld4` and `st3` alone.
     auto decode_compacted = [&]() ALWAYS_INLINE
     {
         static_assert(N == 32);
@@ -1322,7 +1335,8 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
 #if defined(__aarch64__)
         if constexpr (memory == Memory::Padded)
         {
-            /// Whitespace first after the decoded blocks from the start, as at the end of the first line.
+            /// Whitespace first after the decoded blocks from the start, as at the end of the first line. Measured
+            /// on Neoverse V2, where it is faster than `decode_compacted` on such input.
             const size_t line = in - src;
             if (chars == first_invalid && line >= 64 && line % 64 <= N)
                 decode_lines(line);
@@ -1339,6 +1353,7 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
         {
             constexpr bool masked = memory == Memory::Masked;
 #if defined(__aarch64__)
+            /// 64 characters at a time with the interleaving load and store, before the blocks of `N`.
             while (in_end - in >= 64 && decodeBlock64<variant>(in, out))
             {
                 in += 64;
@@ -1366,7 +1381,8 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
 #if defined(__aarch64__)
             else if constexpr (!masked && N > 16)
             {
-                /// The rest, with its last partial group, in one block.
+                /// The rest, with its last partial group, in one block: without masked loads the generic code below
+                /// decodes only whole groups and leaves the last one to the scalar loop.
                 if (left && (left <= 16 ? decodeBlockPadded<16, variant>(in, left, out) : decodeBlockPadded<N, variant>(in, left, out)))
                 {
                     if (!validEnd<variant>(left % 4, padding))
@@ -1406,6 +1422,7 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
         else if (pending == 0 && in >= scalar_until)
         {
 #if defined(__aarch64__)
+            /// 64 characters at a time with the interleaving load and store, before the blocks of `N`.
             while (in_end - in >= 64 && decodeBlock64<variant>(in, out))
             {
                 in += 64;
@@ -1520,6 +1537,7 @@ ALWAYS_INLINE size_t decodeRowsImpl(const Rows & rows, size_t count, char * dst,
     UInt64 out = 0;
 #if defined(__aarch64__)
     /// Copies, which the stores to the output do not make the loop load again, and the end of the previous row.
+    /// Measured on Neoverse V2.
     const char * const chars = rows.chars;
     const UInt64 * const offsets = rows.offsets;
     const size_t n = rows.n;
