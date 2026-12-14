@@ -21,6 +21,7 @@
 #include <Interpreters/inplaceBlockConversions.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/StorageSnapshot.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
 
@@ -100,7 +101,7 @@ bool settingsAllowRewrite(const Settings & settings)
 bool readsSameRows(const TableNode & table_node, const Names & used_columns, const ContextPtr & context)
 {
     const auto & storage = table_node.getStorage();
-    const auto * merge_tree_data = dynamic_cast<const MergeTreeData *>(storage.get());
+    const auto merge_tree_data = castStorage<MergeTreeData>(storage, DeferredTable::Load);
     if (!merge_tree_data)
         return false;
 
