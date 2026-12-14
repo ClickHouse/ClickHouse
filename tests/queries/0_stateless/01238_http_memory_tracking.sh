@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database, no-fasttest, no-msan
+# Tags: no-replicated-database, no-parallel, no-fasttest, no-msan
 # Tag no-fasttest: max_memory_usage_for_user can interfere another queries running concurrently
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -8,7 +8,7 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 set -o pipefail
 
-MISTER_USER="test_01238_http_${CLICKHOUSE_DATABASE}"
+MISTER_USER="test_01238_http_$RANDOM"
 # Create another user to check limit on the amount of memory reliabily
 ${CLICKHOUSE_CLIENT} --format Null -q "CREATE USER $MISTER_USER"
 
