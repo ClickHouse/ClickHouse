@@ -19,6 +19,8 @@
 #include <Access/DefinerDependencies.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/IDatabase.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -656,10 +658,14 @@ void StorageMaterializedView::readImpl(
                 storage_id.getNameForLogs(), getStorageID().getNameForLogs());
         };
 
-        /// `RowPolicyData` analyzes the policy against the target's columns, which do not include its virtual columns.
+        /// `RowPolicyData` expands SQL UDFs and analyzes the policy against the target's columns, which do not
+        /// include its virtual columns.
         const auto & target_columns = target_metadata_snapshot->getColumns();
+        ASTPtr policy_expression = row_policy_filter->expression->clone();
+        if (!UserDefinedSQLFunctionFactory::instance().empty())
+            UserDefinedSQLFunctionVisitor::visit(policy_expression, context);
         RequiredSourceColumnsVisitor::Data policy_columns;
-        RequiredSourceColumnsVisitor(policy_columns).visit(row_policy_filter->expression->clone());
+        RequiredSourceColumnsVisitor(policy_columns).visit(policy_expression);
         for (const auto & name : policy_columns.requiredColumns())
         {
             if (target_metadata_snapshot->virtuals.has(name) && !target_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, name))

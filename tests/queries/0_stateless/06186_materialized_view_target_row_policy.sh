@@ -58,7 +58,8 @@ ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY p_mv ON $db.mv"
 
 echo '-- SQL SECURITY NONE reads the target with no user'
 ${CLICKHOUSE_CLIENT} --query "CREATE MATERIALIZED VIEW $db.mv_none TO $db.target SQL SECURITY NONE AS SELECT * FROM $db.src"
-${CLICKHOUSE_CLIENT} --query "SELECT count() FROM $db.mv_none"
+# With query-based parallel replicas, statistics pruning of the target fails this read with ACCESS_DENIED.
+${CLICKHOUSE_CLIENT} --query "SELECT count() FROM $db.mv_none SETTINGS use_statistics_for_part_pruning = 0"
 
 echo '-- a view without DEFINER and SQL SECURITY, and a policy for all users'
 ${CLICKHOUSE_CLIENT} <<EOF
@@ -187,6 +188,11 @@ GRANT SELECT ON $db.mv10 TO $invoker;
 EOF
 as_definer "SELECT id FROM $db.t10 ORDER BY id"
 error_code as_invoker "SELECT id FROM $db.mv10 ORDER BY id"
+udf="f_06186_${db}"
+${CLICKHOUSE_CLIENT} --query "CREATE FUNCTION $udf AS (x) -> x = _partition_id"
+${CLICKHOUSE_CLIENT} --query "ALTER ROW POLICY p_t10 ON $db.t10 USING $udf('2')"
+as_definer "SELECT id FROM $db.t10 ORDER BY id"
+error_code as_invoker "SELECT id FROM $db.mv10 ORDER BY id"
 
 ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY p_inner ON $db.\`$inner\`"
 ${CLICKHOUSE_CLIENT} <<EOF
@@ -206,3 +212,4 @@ DROP ROW POLICY p_t8 ON $db.t8;
 DROP ROW POLICY p_t10 ON $db.t10;
 DROP USER $definer, $invoker;
 EOF
+${CLICKHOUSE_CLIENT} --query "DROP FUNCTION $udf"
