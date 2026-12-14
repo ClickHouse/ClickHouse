@@ -17,6 +17,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
+#include <Interpreters/ExecuteScalarSubqueriesVisitor.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
@@ -506,21 +507,25 @@ ConstantExpressionTemplate::TemplateStructure::TemplateStructure(LiteralsInfo & 
         ++prev_end;
     }
 
-    if (context->getSettingsRef()[Setting::enable_named_columns_in_function_tuple])
-    {
-        /// A SQL UDF may construct a tuple with aliased arguments in its body, so inline the UDFs first.
-        /// The analysis below would inline them anyway.
-        if (!UserDefinedSQLFunctionFactory::instance().empty())
-            UserDefinedSQLFunctionVisitor::visit(expression, context);
-        wrapAliasedArgumentsOfTupleIntoIdentity(expression, context);
-    }
-
     /// The literals in the bodies of lambdas are not replaced, so a condition of `if` there can be a constant. Replace such an `if`
     /// by its branch, as `TreeRewriter` did before the template was analyzed: the analysis rejects e.g. a condition of type `Int8`.
+    /// As in `TreeRewriter`, the SQL UDFs are inlined and the scalar subqueries are executed before, because the condition may come
+    /// from them. The analysis below would do both anyway.
+    if (!UserDefinedSQLFunctionFactory::instance().empty())
+        UserDefinedSQLFunctionVisitor::visit(expression, context);
     {
-        Aliases aliases;
-        TreeOptimizer::optimizeIf(expression, aliases, /*if_chain_to_multiif=*/ false, /*multiif_to_if=*/ false);
+        Scalars scalars;
+        Scalars local_scalars;
+        ExecuteScalarSubqueriesVisitor::Data scalar_subqueries_data{
+            WithContext{context}, /*subquery_depth=*/ 0, scalars, local_scalars, /*only_analyze=*/ false,
+            /*is_create_parameterized_view=*/ false, /*replace_only_to_literals=*/ true, /*max_literal_size=*/ std::nullopt};
+        ExecuteScalarSubqueriesVisitor(scalar_subqueries_data).visit(expression);
     }
+    TreeOptimizer::foldIfWithConstantCondition(expression);
+
+    /// After the `if` is replaced: the branch with an alias may become an argument of a tuple.
+    if (context->getSettingsRef()[Setting::enable_named_columns_in_function_tuple])
+        wrapAliasedArgumentsOfTupleIntoIdentity(expression, context);
 
     addNodesToCastResult(result_type, expression, null_as_default);
 

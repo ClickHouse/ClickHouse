@@ -630,6 +630,13 @@ void TreeOptimizer::optimizeIf(ASTPtr & query, Aliases & aliases, bool if_chain_
         OptimizeIfChainsVisitor().visit(query);
 }
 
+void TreeOptimizer::foldIfWithConstantCondition(ASTPtr & query)
+{
+    Aliases aliases;
+    OptimizeIfWithConstantConditionVisitorData visitor_data(aliases, /*keep_if_dropping_aliases=*/ true);
+    OptimizeIfWithConstantConditionVisitor(visitor_data).visit(query);
+}
+
 void TreeOptimizer::optimizeCountConstantAndSumOne(ASTPtr & query, ContextPtr context)
 {
     RewriteCountVariantsVisitor(context).visit(query);

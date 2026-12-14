@@ -85,10 +85,7 @@ ActionsDAG buildActionsDAGFromAST(ASTPtr expression_ast, const NamesAndTypesList
     /// always did. An index that is already stored must keep loading: e.g. `if(toInt8(1), lower(s), upper(s))`
     /// is `lower(s)` here, while the analyzer rejects the condition of type `Int8`.
     ASTPtr folded_ast = expression_ast->clone();
-    {
-        Aliases aliases;
-        TreeOptimizer::optimizeIf(folded_ast, aliases, /*if_chain_to_multiif=*/ false, /*multiif_to_if=*/ false);
-    }
+    TreeOptimizer::foldIfWithConstantCondition(folded_ast);
 
     /// The expression is analyzed with the global context, also when a table is loaded, so the sets of `IN (subquery)` are not built here.
     auto actions_dag = analyzeExpressionToActionsDAG(

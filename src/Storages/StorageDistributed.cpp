@@ -440,10 +440,7 @@ ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, Con
     /// while the analyzer rejects the condition of type `Int8`. The name of the result may change, and the
     /// constructor resolves it by structure (`tryFindShardingKeyOutput`).
     ASTPtr folded_query = query->clone();
-    {
-        Aliases aliases;
-        TreeOptimizer::optimizeIf(folded_query, aliases, /*if_chain_to_multiif=*/ false, /*multiif_to_if=*/ false);
-    }
+    TreeOptimizer::foldIfWithConstantCondition(folded_query);
     return analyzeExpressionToActions(folded_query, columns, context, project, CompileExpressions::no, /*build_subquery_sets=*/ false);
 }
 

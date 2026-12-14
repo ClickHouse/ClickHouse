@@ -84,6 +84,16 @@ static bool tryExtractConstValueFromCondition(const ASTPtr & condition, Int64 & 
     return false;
 }
 
+static bool definesAlias(const IAST & ast)
+{
+    if (!ast.tryGetAlias().empty())
+        return true;
+    for (const auto & child : ast.children)
+        if (definesAlias(*child))
+            return true;
+    return false;
+}
+
 void OptimizeIfWithConstantConditionVisitorData::visit(ASTFunction & function_node, ASTPtr & ast)
 {
     checkStackSize();
@@ -109,6 +119,9 @@ void OptimizeIfWithConstantConditionVisitorData::visit(ASTFunction & function_no
     if (tryExtractConstValueFromCondition(condition_expr, condition))
     {
         ASTPtr replace_ast = condition ? then_expr : else_expr;
+        if (keep_if_dropping_aliases && (definesAlias(*condition_expr) || definesAlias(condition ? *else_expr : *then_expr)))
+            return;
+
         bool replacement_supports_alias = dynamic_cast<ASTWithAlias *>(replace_ast.get());
         String if_alias = ast->tryGetAlias();
         /// We cannot set the resulting alias if the replace ast does not support it (e.g. ASTAsterisk), so it's better to do nothing

@@ -1399,10 +1399,7 @@ static ExpressionAndSets analyzeExpressionAndSets(
                 context->getQueryContext()->addScalar(scalar.first, scalar.second);
         }
     }
-    {
-        Aliases aliases;
-        TreeOptimizer::optimizeIf(ast, aliases, /*if_chain_to_multiif=*/ false, /*multiif_to_if=*/ false);
-    }
+    TreeOptimizer::foldIfWithConstantCondition(ast);
 
     if (required_source_columns)
     {
