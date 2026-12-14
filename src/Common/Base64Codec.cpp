@@ -357,7 +357,7 @@ ALWAYS_INLINE void encodeBlockMasked(const char * src, size_t groups, char * dst
 /// Stores 4 characters with one store.
 ALWAYS_INLINE inline void storeCharacters4(char * out, UInt8 c0, UInt8 c1, UInt8 c2, UInt8 c3)
 {
-    UInt32 word;
+    UInt32 word = 0;
     if constexpr (std::endian::native == std::endian::little)
         word = UInt32(c0) | (UInt32(c1) << 8) | (UInt32(c2) << 16) | (UInt32(c3) << 24);
     else
@@ -728,7 +728,7 @@ ALWAYS_INLINE U8<N / 2> pairSums(const U8<N> & v, std::index_sequence<I...>)
 /// The prefix sums of the bytes wrap around on purpose: the low 64 bits of the product.
 ALWAYS_INLINE UInt64 multiplyWithWraparound(UInt64 a, UInt64 b)
 {
-    UInt64 product;
+    UInt64 product = 0;
     __builtin_mul_overflow(a, b, &product);
     return product;
 }
@@ -775,8 +775,8 @@ struct LaneSets
             bits |= bits >> 16;
     }
 
-    ALWAYS_INLINE size_t setBits(size_t set) const { return (bits >> (set * bytes_per_set * 8)) & 0xFF; }
-    ALWAYS_INLINE size_t end(size_t set) const { return (ends >> ((set * bytes_per_set + bytes_per_set - 1) * 8)) & 0xFF; }
+    [[nodiscard]] ALWAYS_INLINE size_t setBits(size_t set) const { return (bits >> (set * bytes_per_set * 8)) & 0xFF; }
+    [[nodiscard]] ALWAYS_INLINE size_t end(size_t set) const { return (ends >> ((set * bytes_per_set + bytes_per_set - 1) * 8)) & 0xFF; }
 };
 
 #if USE_X86_64_MULTITARGET_CODE
@@ -1503,7 +1503,7 @@ struct Rows
     size_t n;
 
     template <bool fixed>
-    ALWAYS_INLINE std::pair<size_t, size_t> row(size_t i) const
+    [[nodiscard]] ALWAYS_INLINE std::pair<size_t, size_t> row(size_t i) const
     {
         if constexpr (fixed)
             return {i * n, n};
@@ -1546,7 +1546,7 @@ ALWAYS_INLINE size_t decodeRowsImpl(const Rows & rows, size_t count, char * dst,
         begin = offsets[-1];
     for (size_t i = 0; i < count; ++i)
     {
-        UInt64 row_end;
+        UInt64 row_end = 0;
         if constexpr (fixed)
             row_end = begin + n;
         else

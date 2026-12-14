@@ -137,7 +137,7 @@ inline size_t findInvalidScalar(const UInt8 * data, size_t len, size_t pos, size
             continue;
         }
 
-        size_t size;
+        size_t size = 0;
         UInt8 second_min = 0x80;
         UInt8 second_max = 0xBF;
         if (lead >= 0xC2 && lead <= 0xDF)
@@ -381,7 +381,7 @@ inline bool isValidUTF8Short(const UInt8 * data, size_t len)
     }
     U8<16> mask;
     lanesBelow<16>(len, mask);
-    Window<16> w;
+    Window<16> w{};
     w.cur = v & mask;
     shiftLanes<1>(w.cur, w.p1, std::make_index_sequence<16>{});
     shiftLanes<2>(w.cur, w.p2, std::make_index_sequence<16>{});
@@ -483,7 +483,7 @@ ALWAYS_INLINE size_t findInvalidImpl(const UInt8 * data, size_t len, UInt8 * dst
     /// the end of the input, after which it reads zeros, so that a sequence running past the end is an error.
     auto window = [&]<bool head, bool tail>(size_t at) ALWAYS_INLINE
     {
-        Window<N> w;
+        Window<N> w{};
         if constexpr (memory == Memory::Masked)
         {
             if constexpr (head || tail)
@@ -587,7 +587,7 @@ ALWAYS_INLINE size_t findInvalidImpl(const UInt8 * data, size_t len, UInt8 * dst
 #pragma clang loop unroll(full)
         for (size_t i = 0; i < unroll; ++i)
         {
-            Window<N> w;
+            Window<N> w{};
             loadWindow<N>(data + pos + i * N, w);
             U8<N> e;
             errors<N>(w, e);
