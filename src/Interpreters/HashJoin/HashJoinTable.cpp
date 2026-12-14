@@ -417,7 +417,7 @@ void HashJoinTable::sketchKeysTyped(const InsertRows & rows, JoinKeySketch & ske
     {
         if (saved_keys)
         {
-            saved_keys->resize(rows.key_columns.at(0)->size());
+            saved_keys->resize_exact(rows.key_columns.at(0)->size());
             keep = saved_keys->data();
         }
         key_getter.prepareRange({selector[0], selector[num_rows - 1] + 1}, key_getter.skipOrAllSelected(keep ? nullptr : skip));

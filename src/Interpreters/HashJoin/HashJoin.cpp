@@ -433,6 +433,13 @@ struct HashJoin::WaitingBlock
     /// An empty array allocates nothing, but its `allocated_bytes` counts the padding.
     [[nodiscard]] size_t savedKeysBytes() const { return saved_keys.capacity() ? saved_keys.allocated_bytes() : 0; }
 
+    /// What `saved_keys` allocates for the keys of `rows` rows, see `HashJoinTable::sketchKeys`.
+    static size_t savedKeysBytesFor(size_t rows)
+    {
+        using Keys = PaddedPODArray<UInt128>;
+        return PODArrayDetails::minimum_memory_for_elements(rows, sizeof(UInt128), Keys::pad_left, Keys::pad_right);
+    }
+
     /// Frees `saved_keys` and takes their bytes out of `bytes`. Returns them.
     size_t freeSavedKeys()
     {
@@ -1605,8 +1612,10 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
                 key_columns.push_back(waiting.key_columns.at(name).get());
             null_map_holder = extractNestedColumnsAndNullMap(key_columns, null_map);
             const auto & table = *data->tables.front();
-            /// The insert reuses the keys that the sketch builds, if the memory limits have room for them.
-            const bool save_keys = table.buildsKeysAhead() && key_columns.front()->size() * sizeof(UInt128) <= getQueryRoom();
+            /// The insert reuses the keys that the sketch builds, if the memory limits have room for them twice: they only spare the
+            /// insert building them again, and the room that `getQueryRoom` sees does not count what the threads have not tracked yet.
+            const size_t saved_keys_bytes = WaitingBlock::savedKeysBytesFor(key_columns.front()->size());
+            const bool save_keys = table.buildsKeysAhead() && JoinSpillBudget::add(saved_keys_bytes, saved_keys_bytes) <= getQueryRoom();
             {
                 ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::HashJoinSaveKeysMicroseconds);
                 table.sketchKeys(
@@ -1627,8 +1636,11 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
 
         waiting.bytes = waiting.bytesBeyondStoredBlock();
 
-        /// A refused block comes again once, after a repeated round.
-        for (size_t attempt = 0;; ++attempt)
+        /// A refused block comes again once after a repeated round, and once after the waiting blocks of every stream freed their
+        /// saved keys.
+        bool retried_after_round = false;
+        bool freed_saved_keys_of_all_streams = false;
+        while (true)
         {
             /// So that every stream inserts while a round runs, a stream helps the round to its end before it stores another block.
             /// Right before the lock: a stream that passed this check and then waits for the lock waits out the round without
@@ -1667,6 +1679,21 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
                         block_bytes = data_allocated_bytes + waiting.bytes;
                         acquired = tryAcquireForSpill(*data->budget, block_bytes, next_round_min, next_round_min);
                     }
+                }
+                /// Then the blocks that wait in every stream free them. Each stream changes its list under the shared lock, so this
+                /// takes the lock exclusively, as a round does.
+                if (acquired != SpillAcquireResult::Acquired && !freed_saved_keys_of_all_streams
+                    && data->tables.front()->buildsKeysAhead())
+                {
+                    freed_saved_keys_of_all_streams = true;
+                    store_lock.unlock();
+                    std::lock_guard lock(delayed->mutex);
+                    size_t freed = 0;
+                    for (auto & other_stream : delayed->streams)
+                        for (auto & other : other_stream.waiting)
+                            freed += other.freeSavedKeys();
+                    data->subBytes(data->waiting_bytes, freed);
+                    continue;
                 }
                 if (acquired != SpillAcquireResult::Acquired)
                 {
@@ -1707,8 +1734,12 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
                     maybeRunRepeatedRound(context.getStream(), spill_check);
                     helpRepeatedRounds(context.getStream());
                     /// A round that did not fit refuses the block again, see the check after the lock.
-                    if (attempt == 0 && canRunRepeatedRounds() && delayed->rounds_closed.load(std::memory_order_acquire) != rounds_closed)
+                    if (!retried_after_round && canRunRepeatedRounds()
+                        && delayed->rounds_closed.load(std::memory_order_acquire) != rounds_closed)
+                    {
+                        retried_after_round = true;
                         continue;
+                    }
                     return AddBlockResult::Refused;
                 }
             }
