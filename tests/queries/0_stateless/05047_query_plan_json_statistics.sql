@@ -8,7 +8,7 @@
 -- source -- so the source step is at a fixed path and the row count is exact. `log_comment`
 -- identifies the row, leaving the query itself free of markers that would add steps to its plan.
 
-SET log_query_plans = 1;
+SET log_query_plans = 1, log_query_plans_stage_time = 1;
 SELECT number FROM numbers(12345) SETTINGS log_comment = '05047_stats' FORMAT Null;
 SET log_query_plans = 0;
 

@@ -2957,14 +2957,14 @@ Collecting them costs memory and CPU in proportion to the number of processor ta
 Has no effect unless `log_query_plans` is enabled and the query is captured.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting to collect per-step wall-clock time and concurrency levels for the query plan written to `system.query_log`."}) \
-    DECLARE(Bool, log_query_plans_stage_time, true, R"(
+    DECLARE(Bool, log_query_plans_stage_time, false, R"(
 When [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans) captures a query, measure the wall-clock time of each stage of its steps: the time during which at least one processor of the stage was working, `WallClockTimeNs` in `system.query_log.query_plan`. Together with the time of each processor, `ProcessorTimeNs`, it gives how parallel the stage ran.
 
 It is updated on every call of a processor, which costs two clock reads and a few atomic operations per call. That is negligible next to the work of a call, except in pipelines whose calls do almost no work, such as those of very small blocks. When disabled, `WallClockTimeNs` is 0; `ProcessorTimeNs` is still measured.
 
 Has no effect unless `log_query_plans` is enabled and the query is captured.
 )", EXPERIMENTAL, \
-        {"26.12", true, true, "New setting to stop measuring the wall-clock time of the stages of a query whose plan is written to `system.query_log`."}) \
+        {"26.12", false, false, "New setting to measure the wall-clock time of the stages of a query whose plan is written to `system.query_log`."}) \
     DECLARE(Bool, log_query_plans_join_matches, false, R"(
 When [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans) captures a query, make its joins do the extra bookkeeping needed for the matched rows metrics in the cases where they cannot be derived from what the join produces anyway, the same as the `matches` setting of [`EXPLAIN ANALYZE`](/reference/statements/explain#explain-analyze-join-steps). Where the metrics can be derived, they are stored without this setting.
 

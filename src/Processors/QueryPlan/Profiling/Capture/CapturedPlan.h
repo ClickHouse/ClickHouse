@@ -72,7 +72,7 @@ struct CollectedStatistics
     /// The extra bookkeeping in joins behind the matched rows metrics that cannot be derived.
     bool join_matches = false;
     /// The wall-clock time of each stage, `WallClockTimeNs`, updated on every processor call.
-    bool stage_time = true;
+    bool stage_time = false;
 };
 
 /// A whole query: its own steps and the totals.

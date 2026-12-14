@@ -13,7 +13,7 @@
 SET log_query_plans = 0;
 SELECT count() FROM numbers(1000) WHERE number > 900 SETTINGS log_comment = '05045_off' FORMAT Null;
 
-SET log_query_plans = 1;
+SET log_query_plans = 1, log_query_plans_stage_time = 1;
 
 -- A plain SELECT is captured. A million rows keeps the per-step timings above the resolution of
 -- the clock, so the statistics assertions are not racing the noise floor.
