@@ -232,8 +232,9 @@ private:
 
     /// The hints of the chunks of a data part: the bounds of the values of its columns from its statistics,
     /// by the positions of the columns in the result (see `ChunkHints`). Calculated once for a part.
-    const ChunkHints::Bounds & getBoundsFromStatistics(const MergeTreeReadTask & read_task) const;
-    mutable UnorderedMapWithMemoryTracking<const IMergeTreeDataPart *, ChunkHints::Bounds> bounds_of_parts;
+    /// Called only from `read`, which is not called concurrently: `readCurrentTask` must not touch the cache.
+    const ChunkHints::Bounds & getBoundsFromStatistics(const MergeTreeReadTask & read_task);
+    UnorderedMapWithMemoryTracking<const IMergeTreeDataPart *, ChunkHints::Bounds> bounds_of_parts;
 
     /// Shared context used for building indexes during query execution.
     MergeTreeIndexBuildContextPtr merge_tree_index_build_context;

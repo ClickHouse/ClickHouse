@@ -7160,6 +7160,8 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         /// The projection parts are not covered by `canReadPrewhereColumnsAhead`.
         auto projection_reader_settings = reader_settings;
         projection_reader_settings.read_ahead_prewhere_columns = false;
+        /// The chunks of a projection index are the offsets of rows for a bitmap, not blocks of the result.
+        projection_reader_settings.attach_block_hints = false;
 
         /// Create a reader for each projection index based on its metadata and prewhere info.
         for (const auto & read_info : projection_index_read_desc.read_infos)

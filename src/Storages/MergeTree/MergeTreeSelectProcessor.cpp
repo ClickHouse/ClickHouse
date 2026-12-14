@@ -488,7 +488,7 @@ PrewhereExprInfo MergeTreeSelectProcessor::getPrewhereActions(
     return prewhere_actions;
 }
 
-const ChunkHints::Bounds & MergeTreeSelectProcessor::getBoundsFromStatistics(const MergeTreeReadTask & read_task) const
+const ChunkHints::Bounds & MergeTreeSelectProcessor::getBoundsFromStatistics(const MergeTreeReadTask & read_task)
 {
     static const ChunkHints::Bounds nothing;
 
@@ -597,15 +597,6 @@ MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMer
 
         if (add_part_level)
             chunk.getChunkInfos().add(std::make_shared<MergeTreeReadInfo>(data_part_info->getPartInfo().level));
-
-        if (reader_settings.attach_block_hints)
-        {
-            if (const auto & bounds = getBoundsFromStatistics(current_task); !bounds.empty())
-            {
-                ChunkHints::attachBounds(chunk, bounds, chunk.getColumns());
-                ProfileEvents::increment(ProfileEvents::BlockHintsFromStatistics);
-            }
-        }
 
         /// QueryConditionCache is keyed by the storage UUID, which is only available from a
         /// concrete part; borrowed parts (stateless worker) skip it.
@@ -789,6 +780,17 @@ ChunkAndProgress MergeTreeSelectProcessor::read()
         }
 
         auto result = readCurrentTask(*task, *algorithm);
+
+        /// The hints are attached here and not in `readCurrentTask`: that one is called concurrently on one
+        /// processor (see `SingleProjectionIndexReader`), while the bounds of the parts are cached in the processor.
+        if (reader_settings.attach_block_hints && result.chunk.hasRows())
+        {
+            if (const auto & bounds = getBoundsFromStatistics(*task); !bounds.empty())
+            {
+                ChunkHints::attachBounds(result.chunk, bounds, result.chunk.getColumns());
+                ProfileEvents::increment(ProfileEvents::BlockHintsFromStatistics);
+            }
+        }
 
         /// Emit a virtual row update after each block, carrying the next mark's PK boundary.
         /// This allows MergingSortedTransform to reprioritize sources when:
