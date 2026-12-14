@@ -4,6 +4,7 @@
 #include <Common/CopyPolicy.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Access/QueryPrivilegesInfo.h>
+#include <Access/Common/SQLSecurityDefs.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Core/Block_fwd.h>
 #include <Core/Joins.h>
@@ -31,7 +32,6 @@
 #include <Parsers/IAST_fwd.h>
 #include <Server/HTTP/HTTPContext.h>
 #include <Storages/IStorage_fwd.h>
-#include <Storages/MergeTree/DataSkippingIndexStats.h>
 #include <Backups/BackupsInMemoryHolder.h>
 #include <Server/StatelessWorker/StatelessWorkerAllocation_fwd.h>
 
@@ -540,7 +540,6 @@ public:
             partitions = rhs.partitions;
             projections = rhs.projections;
             data_skipping_indices = rhs.data_skipping_indices;
-            data_skipping_indices_stats = rhs.data_skipping_indices_stats;
             views = rhs.views;
             row_policies = rhs.row_policies;
         }
@@ -563,7 +562,6 @@ public:
             std::swap(partitions, rhs.partitions);
             std::swap(projections, rhs.projections);
             std::swap(data_skipping_indices, rhs.data_skipping_indices);
-            std::swap(data_skipping_indices_stats, rhs.data_skipping_indices_stats);
             std::swap(views, rhs.views);
             std::swap(row_policies, rhs.row_policies);
             std::swap(sql_security_overridden_bodies, rhs.sql_security_overridden_bodies);
@@ -577,8 +575,6 @@ public:
         std::set<std::string> partitions TSA_GUARDED_BY(mutex){};
         std::set<std::string> projections TSA_GUARDED_BY(mutex){};
         std::set<std::string> data_skipping_indices TSA_GUARDED_BY(mutex){};
-        /// By `database.table.index`, see `Context::addDataSkippingIndexReadStats`.
-        DataSkippingIndexReadStatsByName data_skipping_indices_stats TSA_GUARDED_BY(mutex){};
         std::set<std::string> views TSA_GUARDED_BY(mutex){};
         std::set<std::string> row_policies TSA_GUARDED_BY(mutex){};
         /// Child rows of the query, see `Context::addSQLSecurityOverriddenBody`. Not copied by the copy constructor.
@@ -719,6 +715,11 @@ protected:
     /// replicas (including the replicas of a `Distributed` shard) or a `-Cluster` storage: a replica cannot run them with its
     /// privileges. Plan-based local reads stay allowed.
     bool is_sql_security_overridden_body = false;
+    /// The value of `sql_security_view_isolation` that decides how the body of a `SQL SECURITY DEFINER` / `NONE` view is read:
+    /// the one of its definer (or of the profile of a `NONE` view). It is kept apart from the settings on purpose: the settings
+    /// of the body take the invoker's `compatibility`, which would change the value, and they are sent to other servers,
+    /// which may not know every value.
+    std::optional<SQLSecurityViewIsolation> sql_security_view_isolation_of_body;
     /// Which join statistics EXPLAIN ANALYZE needs. It is a context field rather than a setting on
     /// purpose: only Interpreter may turn it on, but it must reach every join of the
     /// query, including joins in nested plans, which EXPLAIN also prints.
@@ -1309,8 +1310,6 @@ public:
 
     void addQueryAccessInfo(const Names & partition_names);
     void addUsedDataSkippingIndex(const StorageID & storage_id, const String & index_name);
-    /// Adds the work and the result of the data skipping index `index_name` of the table `storage_id` in one index analysis.
-    void addDataSkippingIndexReadStats(const StorageID & storage_id, const String & index_name, const DataSkippingIndexReadStats & stats);
     void addViewAccessInfo(const String & view_name);
     /// The body `body_query` of the view `view_id`, run in `body_context` under the view's identity, is logged as a child row of this query.
     /// No-op unless `body_context` has a query context other than this one.
@@ -2228,6 +2227,8 @@ public:
 
     bool isSQLSecurityOverriddenBody() const { return is_sql_security_overridden_body; }
     void setSQLSecurityOverriddenBody(bool value) { is_sql_security_overridden_body = value; }
+    std::optional<SQLSecurityViewIsolation> getSQLSecurityViewIsolationOfBody() const { return sql_security_view_isolation_of_body; }
+    void setSQLSecurityViewIsolationOfBody(SQLSecurityViewIsolation value) { sql_security_view_isolation_of_body = value; }
     /// Turns off in the body of a `SQL SECURITY DEFINER` / `NONE` view the parallel replicas modes that would hand its reads
     /// to other replicas. Called once the settings of the body are applied, and again after each `SETTINGS` clause inside it.
     void restrictParallelReplicasInSQLSecurityOverriddenBody();
@@ -2318,10 +2319,14 @@ public:
     void initZooKeeperMetadataTransaction(ZooKeeperMetadataTransactionPtr txn, bool attach_existing = false);
     /// Returns context of current distributed DDL query or nullptr.
     ZooKeeperMetadataTransactionPtr getZooKeeperMetadataTransaction() const;
+    /// Detaches a copy of a query context from the transaction of that query.
+    /// The transaction can be committed only once, so a nested query that must not commit it runs without it.
+    void resetZooKeeperMetadataTransaction();
 
     /// Tells DatabaseReplicated to make this query conditional: it'll only succeed if table with the given UUID exists.
     /// Used by refreshable materialized views to prevent creating inner tables after the MV is dropped.
     /// A CREATE with a parent table re-creates the view's inner table from its stored definition.
+    /// A RENAME moves only a table created with the same parent.
     void setParentTable(UUID uuid);
     std::optional<UUID> getParentTable() const;
     /// Allows cancelling DDL query in DatabaseReplicated. Usage:
@@ -2349,6 +2354,9 @@ public:
     void initCurrentTransaction(MergeTreeTransactionPtr txn);
     void setCurrentTransaction(MergeTreeTransactionPtr txn);
     MergeTreeTransactionPtr getCurrentTransaction() const;
+    /// Detaches a copy of a query context from the transaction of that query: a nested query runs outside of it.
+    /// The transaction itself is owned by the session or query context and is not affected.
+    void resetCurrentTransactionOfCopy();
 
     bool isServerCompletelyStarted() const;
     void setServerCompletelyStarted();

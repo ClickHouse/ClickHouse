@@ -196,7 +196,7 @@ StoragePtr StorageMaterializedPostgreSQL::createTemporary() const
     if (tmp_storage)
     {
         LOG_TRACE(getLogger("MaterializedPostgreSQLStorage"), "Temporary table {} already exists, dropping", tmp_table_id.getNameForLogs());
-        InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, getContext(), getContext(), tmp_table_id, /* sync */true);
+        InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, getContext(), tmp_table_id, /* sync */true);
     }
 
     auto new_context = Context::createCopy(context);
@@ -621,7 +621,7 @@ void StorageMaterializedPostgreSQL::dropInnerTableIfAny(bool sync, ContextPtr lo
             /// `database_atomic_delay_before_drop_table_sec` would let a prompt CREATE on the same keeper path
             /// adopt a half-dead shared tree (a ghost replica and stale block deduplication hashes).
             if (tryGetNested())
-                InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, getContext(), local_context, getNestedStorageID(), /* sync */ true, /* ignore_sync_setting */ true);
+                InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, getNestedStorageID(), /* sync */ true, /* ignore_sync_setting */ true);
 
             /// The local copy is gone: finalize the teardown authoritatively (drops this replica's registration
             /// for the non-last case; a no-op for the last case, whose registration was already removed above).
@@ -675,7 +675,7 @@ void StorageMaterializedPostgreSQL::dropInnerTableIfAny(bool sync, ContextPtr lo
         });
 
         if (tryGetNested())
-            InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, getContext(), local_context, getNestedStorageID(), sync, /* ignore_sync_setting */ true);
+            InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, getNestedStorageID(), sync, /* ignore_sync_setting */ true);
     }
     catch (...)
     {
@@ -1233,8 +1233,10 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
 
         /// The `PostgreSQLSettings` are not passed: this engine does not use a connection pool,
         /// so the `postgresql_*` pool settings are rejected instead of being silently ignored.
+        /// The arguments are evaluated and the named collection is authorized with the context of the query,
+        /// as for the `PostgreSQL` engine, and not with the global context, which is allowed everything.
         auto configuration = StoragePostgreSQL::getConfiguration(
-            args.engine_args, args.getContext(), /*storage_settings=*/ nullptr,
+            args.engine_args, args.getLocalContext(), /*storage_settings=*/ nullptr,
             globCaller("Table engine 'MaterializedPostgreSQL'"));
 
         /// A named collection may specify the endpoint as `addresses_expr`, which fills only

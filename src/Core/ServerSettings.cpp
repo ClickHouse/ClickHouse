@@ -1349,10 +1349,7 @@ See also: `system.connections`, `system.processes`.)", 0) \
     DECLARE(Bool, user_profile_events_per_cpu, true, R"(Shard per-user `ProfileEvents` counters per CPU to avoid cross-CPU cache-line contention under high thread counts. Each user pays `getNumCPUs() * num_events * sizeof(atomic)` of memory (hundreds of KiB on machines with many cores). Disable to fall back to a single shared atomic per event per user, trading throughput for memory.)", 0) \
     DECLARE(Bool, validate_tcp_client_information, false, R"(Enabled validation of the client information in a query packet against the one from the connection handshake. The setting is deprecated and has no effect: the validation was removed, because it did not apply to secondary queries, and the query kind is reported by the client.)", SettingsTierType::OBSOLETE) \
     DECLARE(Bool, storage_metadata_write_full_object_key, true, R"(Write disk metadata files with VERSION_FULL_OBJECT_KEY format. This is enabled by default. The setting is deprecated.)", SettingsTierType::OBSOLETE) \
-    DECLARE(Bool, disk_transaction_wait_for_blob_removal, true, R"(
-Default value for the per-disk `wait_for_blob_removal` setting.
-When enabled, the server waits for background blob removal to complete before acknowledging the operation.
-)", 0) \
+    DECLARE(Bool, disk_transaction_wait_for_blob_removal, true, R"(Former default value for the per-disk `wait_for_blob_removal` setting. The setting is deprecated and has no effect: disk transactions do not wait for background blob removal, and the queue of blobs pending removal is persisted by the `persistent_removal_log` disk setting instead.)", SettingsTierType::OBSOLETE) \
     DECLARE(UInt64, max_materialized_views_count_for_table, 0, R"(
 A limit on the number of materialized views attached to a table.
 
@@ -2339,6 +2336,7 @@ Configured as `named_collections_storage.type` (`<named_collections_storage><typ
     DECLARE(String, logger_syslog_level, "trace", R"(Log level for logging to syslog.)", 0, "logger.syslog_level") \
     DECLARE(Bool, logger_async, true, R"(When `<true>` (default) logging will happen asynchronously (one background thread per output channel). Otherwise it will log inside the thread calling LOG.)", 0, "logger.async") \
     DECLARE(UInt64, logger_async_queue_max_size, 65536, R"(When using async logging, the max amount of messages that will be kept in the queue waiting for flushing. Extra messages will be dropped. Rounded up to the next power of two (e.g. `100000` becomes `131072`).)", 0, "logger.async_queue_max_size") \
+    DECLARE(UInt64, logger_max_message_size, 1048576, R"(The maximum size in bytes of one log message, and of each argument of its format string. A longer one is cut: its head and tail are kept and the middle is replaced with a marker with the number of removed bytes. Sensitive data is masked before the cut. It is applied to all log outputs, `system.text_log` and the logs sent to clients. `0` means no limit.)", 0, "logger.max_message_size") \
     DECLARE(String, logger_startup_level, "", R"(Startup level is used to set the root logger level at server startup. After startup log level is reverted to the `<level>` setting.)", 0, "logger.startup_level") \
     DECLARE(String, logger_shutdown_level, "", R"(Shutdown level is used to set the root logger level at server Shutdown.)", 0, "logger.shutdown_level") \
     DECLARE(String, openssl_server_private_key_file, "", R"(Path to the file with the secret key of the PEM certificate. The file may contain a key and certificate at the same time.)", 0, "openSSL.server.privateKeyFile") \
@@ -2403,7 +2401,7 @@ DECLARE_SETTINGS_TRAITS_WITH_PATH(ServerSettingsTraits, LIST_OF_SERVER_SETTINGS_
 struct ServerSettingsImpl : public BaseSettings<ServerSettingsTraits>
 {
     void loadSettingsFromConfig(const Poco::Util::AbstractConfiguration & config);
-    void set(std::string_view name, const Field & value) override;
+    void set(std::string_view name, const Field & value);
 };
 
 void ServerSettingsImpl::set(std::string_view name, const Field & value)

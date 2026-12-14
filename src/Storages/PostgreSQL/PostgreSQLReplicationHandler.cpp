@@ -2133,7 +2133,7 @@ void PostgreSQLReplicationHandler::ensureNestedTablesExist()
             /// non-internal (user) DROP; an internal context bypasses that guard exactly as the DROP DATABASE
             /// nested-drop loop does (`executeDropQuery` propagates the internal-query flag).
             InterpreterDropQuery::executeDropQuery(
-                ASTDropQuery::Kind::Drop, getContext(), materialized_storage->getNestedTableContext(),
+                ASTDropQuery::Kind::Drop, materialized_storage->getNestedTableContext(),
                 materialized_storage->getNestedStorageID(), /* sync */ true, /* ignore_sync_setting */ true);
             /// The synchronous drop above does not necessarily wait: it looks the UUID to wait for up by name, and
             /// a coordinated `DatabaseMaterializedPostgreSQL` hides the table from such lookups until it has caught
