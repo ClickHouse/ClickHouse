@@ -14,7 +14,9 @@ import { PrivatePreviewBadge } from "/snippets/components/PrivatePreviewBadge/Pr
 Cross-region replication keeps a second copy of a ClickHouse Cloud service's data in another AWS region and writes to both copies synchronously, so that the service can fail over to that region within minutes if its primary region becomes unavailable.
 
 <Note>
-Cross-region replication is in private preview on AWS.  To request access, [join the waitlist](https://clickhouse.com/cloud/cross-region-waitlist) and tell us which regions you need.
+Cross-region replication is in private preview on AWS. Transparent Data Encryption (TDE) and PCI DSS compliance are not supported in this private preview. Configure cross-region replication when you create a new service; you can't enable it on an existing service.
+
+To request access, [join the waitlist](https://clickhouse.com/cloud/cross-region-waitlist) and tell us which regions you need.
 </Note>
 
 ## When should you use it? {#when-should-you-use-it}
