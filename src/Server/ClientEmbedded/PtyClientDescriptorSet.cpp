@@ -104,8 +104,6 @@ PtyClientDescriptorSet::PtyClientDescriptorSet(const String & term_name_, int wi
     }
     pty_master.capture(pty_master_raw);
     pty_slave.capture(pty_slave_raw);
-    fd_source.open(pty_slave.get(), boost::iostreams::never_close_handle);
-    fd_sink.open(pty_slave.get(), boost::iostreams::never_close_handle);
 
     // disable signals from tty
     struct termios tios{};
@@ -118,9 +116,6 @@ PtyClientDescriptorSet::PtyClientDescriptorSet(const String & term_name_, int wi
     {
         throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot set termios to tty via tcsetattr");
     }
-    input_stream.open(fd_source);
-    output_stream.open(fd_sink);
-    output_stream << std::unitbuf;
 }
 
 
