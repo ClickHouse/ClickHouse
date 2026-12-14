@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # RENAME COLUMN on tables that an older server stored with an alias in a constraint or a TTL
-# (05331_rename_column_alias_capture covers the column defaults), and of a column named like the
-# table of `IN` in a TTL, which needs a fixed database name.
+# (05331_rename_column_alias_capture covers the column defaults), of a column named like the
+# table of `IN`, `joinGet` or `dictGet` in a TTL, which needs a fixed database name, and of a column on the right of `IN`
+# in a default, which needs a SQL UDF.
 #
 # Such a definition can no longer be written through SQL, so the stored metadata of tables
 # created without the aliases is edited into the form the older server wrote.
@@ -57,6 +58,46 @@ $CLICKHOUSE_LOCAL --path "${WORKING_DIR}" -q "
 INSERT INTO db.t_in_table VALUES ('2000-01-01 00:00:00', 1, 0), ('2000-01-01 00:00:00', 2, 0);
 OPTIMIZE TABLE db.t_in_table FINAL;
 SELECT id FROM db.t_in_table;
+"
+
+# The same for the table of `joinGet`.
+$CLICKHOUSE_LOCAL --path "${WORKING_DIR}" -q "
+CREATE TABLE db.t_join (id UInt64, x UInt8) ENGINE = Join(ANY, LEFT, id);
+INSERT INTO db.t_join VALUES (1, 1);
+CREATE TABLE default.v (id UInt64, x UInt8) ENGINE = Join(ANY, LEFT, id);
+INSERT INTO default.v VALUES (2, 1);
+CREATE TABLE db.t_join_get (d DateTime, id UInt64, \`db.t_join\` UInt64) ENGINE = MergeTree ORDER BY tuple() TTL d WHERE joinGet(db.t_join, 'x', id) = 1 SETTINGS share_nested_offsets = 0;
+"
+$CLICKHOUSE_LOCAL --path "${WORKING_DIR}" -q "ALTER TABLE db.t_join_get RENAME COLUMN \`db.t_join\` TO v" 2>&1 \
+    | grep -c -F 'Cannot rename column `db.t_join` to `v`: in an expression of the table, the name `db.t_join` is in a subquery or is the name of a table'
+$CLICKHOUSE_LOCAL --path "${WORKING_DIR}" -q "
+INSERT INTO db.t_join_get VALUES ('2000-01-01 00:00:00', 1, 0), ('2000-01-01 00:00:00', 2, 0);
+OPTIMIZE TABLE db.t_join_get FINAL;
+SELECT id FROM db.t_join_get;
+"
+
+# And for the dictionary of `dictGet`.
+$CLICKHOUSE_LOCAL --path "${WORKING_DIR}" -q "
+CREATE DICTIONARY db.t_dict (id UInt64, x UInt8) PRIMARY KEY id SOURCE(CLICKHOUSE(QUERY 'SELECT toUInt64(1) AS id, toUInt8(1) AS x')) LAYOUT(FLAT()) LIFETIME(0);
+CREATE DICTIONARY default.w (id UInt64, x UInt8) PRIMARY KEY id SOURCE(CLICKHOUSE(QUERY 'SELECT toUInt64(2) AS id, toUInt8(1) AS x')) LAYOUT(FLAT()) LIFETIME(0);
+CREATE TABLE db.t_dict_get (d DateTime, id UInt64, \`db.t_dict\` UInt64) ENGINE = MergeTree ORDER BY tuple() TTL d WHERE dictGet(db.t_dict, 'x', id) = 1 SETTINGS share_nested_offsets = 0;
+"
+$CLICKHOUSE_LOCAL --path "${WORKING_DIR}" -q "ALTER TABLE db.t_dict_get RENAME COLUMN \`db.t_dict\` TO w" 2>&1 \
+    | grep -c -F 'Cannot rename column `db.t_dict` to `w`: in an expression of the table, the name `db.t_dict` is in a subquery or is the name of a table'
+$CLICKHOUSE_LOCAL --path "${WORKING_DIR}" -q "
+INSERT INTO db.t_dict_get VALUES ('2000-01-01 00:00:00', 1, 0), ('2000-01-01 00:00:00', 2, 0);
+OPTIMIZE TABLE db.t_dict_get FINAL;
+SELECT id FROM db.t_dict_get;
+"
+
+# A SQL UDF writes `a IN arr` into a default unqualified, and there `arr` is the array column, so it is renamed.
+$CLICKHOUSE_LOCAL --path "${WORKING_DIR}" -q "
+CREATE FUNCTION member AS (x, ys) -> x IN ys;
+CREATE TABLE db.t_in_column (a UInt8, arr Array(UInt8), b UInt8 ALIAS member(a, arr), c UInt8 DEFAULT member(a, arr)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO db.t_in_column (a, arr) VALUES (1, [1, 2]), (3, [1, 2]);
+ALTER TABLE db.t_in_column RENAME COLUMN arr TO vals;
+INSERT INTO db.t_in_column (a, vals) VALUES (5, [5]), (6, [5]);
+SELECT a, b, c FROM db.t_in_column ORDER BY a;
 "
 
 rm -rf "${WORKING_DIR}"

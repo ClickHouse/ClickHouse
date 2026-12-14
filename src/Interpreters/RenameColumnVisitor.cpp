@@ -119,9 +119,10 @@ bool canReferToAlias(const String & name, const String & alias)
     return !alias.empty() && name.starts_with(alias) && (name.size() == alias.size() || name[alias.size()] == '.');
 }
 
-/// A subquery resolves its names against its own tables, so a name in it is never the column. Neither is the table name
-/// of `x IN t`, which is `x IN (SELECT * FROM t)`.
-void collectSubqueryHashes(const IAST & ast, VectorWithMemoryTracking<IASTHash> & hashes)
+/// A subquery resolves its names against its own tables, so a name in it is never the column. Neither is, in a TTL, the
+/// table of `x IN t` (`x IN (SELECT * FROM t)`) or the first argument of `joinGet` and `dictGet`:
+/// `MarkTableIdentifiersVisitor` makes them table names even when a column has that name.
+void collectSubqueryHashes(const IAST & ast, bool is_ttl, VectorWithMemoryTracking<IASTHash> & hashes)
 {
     checkStackSize();
     if (ast.as<ASTSubquery>())
@@ -130,18 +131,26 @@ void collectSubqueryHashes(const IAST & ast, VectorWithMemoryTracking<IASTHash> 
         return;
     }
 
-    if (const auto * function = ast.as<ASTFunction>(); function && functionIsInOrGlobalInOperator(function->name)
-        && function->arguments && function->arguments->children.size() == 2 && function->arguments->children[1]->as<ASTIdentifier>())
-        hashes.push_back(function->arguments->children[1]->getTreeHash(/*ignore_aliases=*/ false));
+    if (const auto * function = ast.as<ASTFunction>(); is_ttl && function && function->arguments)
+    {
+        std::optional<size_t> table_argument;
+        if (functionIsInOrGlobalInOperator(function->name))
+            table_argument = 1;
+        else if (functionIsJoinGet(function->name) || functionIsDictGet(function->name))
+            table_argument = 0;
+        const auto & arguments = function->arguments->children;
+        if (table_argument && *table_argument < arguments.size() && arguments[*table_argument]->as<ASTIdentifier>())
+            hashes.push_back(arguments[*table_argument]->getTreeHash(/*ignore_aliases=*/ false));
+    }
 
     for (const auto & child : ast.children)
-        collectSubqueryHashes(*child, hashes);
+        collectSubqueryHashes(*child, is_ttl, hashes);
 }
 
-VectorWithMemoryTracking<IASTHash> getSubqueryHashes(const IAST & ast)
+VectorWithMemoryTracking<IASTHash> getSubqueryHashes(const IAST & ast, bool is_ttl)
 {
     VectorWithMemoryTracking<IASTHash> hashes;
-    collectSubqueryHashes(ast, hashes);
+    collectSubqueryHashes(ast, is_ttl, hashes);
     return hashes;
 }
 
@@ -219,12 +228,12 @@ void RenameColumnMatcher::visit(ASTPtr & ast, Data & data)
         data.visit(*assignment);
 }
 
-void renameColumnInStoredExpression(ASTPtr & ast, RenameColumnData & data)
+void renameColumnInStoredExpression(ASTPtr & ast, RenameColumnData & data, bool is_ttl)
 {
     /// The visitor replaces only identifiers with identifiers, so the names are the same ones, in the same order.
     const auto arguments_before = getLambdaArgumentsOfNames(*ast);
     const auto hash_before = ast->getTreeHash(/*ignore_aliases=*/ false);
-    const auto subqueries_before = getSubqueryHashes(*ast);
+    const auto subqueries_before = getSubqueryHashes(*ast, is_ttl);
     RenameColumnVisitor(data).visit(ast);
     const auto arguments_after = getLambdaArgumentsOfNames(*ast);
 
@@ -234,10 +243,10 @@ void renameColumnInStoredExpression(ASTPtr & ast, RenameColumnData & data)
             "and the rename changes what a name inside the lambda refers to. The expression would become {}",
             backQuote(data.column_name), backQuote(data.rename_to), ast->formatForErrorMessage());
 
-    if (getSubqueryHashes(*ast) != subqueries_before)
+    if (getSubqueryHashes(*ast, is_ttl) != subqueries_before)
         throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
-            "Cannot rename column {} to {}: in an expression of the table, the name {} is in a subquery or is the table name on "
-            "the right of IN, so it does not refer to the column. The expression would become {}",
+            "Cannot rename column {} to {}: in an expression of the table, the name {} is in a subquery or is the name of a "
+            "table or dictionary, so it does not refer to the column. The expression would become {}",
             backQuote(data.column_name), backQuote(data.rename_to), backQuote(data.column_name), ast->formatForErrorMessage());
 
     if (ast->getTreeHash(/*ignore_aliases=*/ false) != hash_before && hasAliasOfRename(*ast, data))
