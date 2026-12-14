@@ -274,8 +274,7 @@ bool ValuesBlockInputFormat::tryParseExpressionUsingTemplate(MutableColumnPtr & 
     readUntilTheEndOfRowAndReTokenize(column_idx);
     IParser::Pos start = *token_iterator;
 
-    /// In the first row of an input the template is the one `resetParser` kept from the previous input. It is used
-    /// only as a fresh input would use it: when deducing the template of the value would find it in `templates_cache`.
+    /// In the first row of an input the template can only be one that `resetParser` kept from the previous input.
     const bool kept_from_previous_input = total_rows == 0;
 
     /// Try to parse expression using template if one was successfully deduced while parsing the first row
@@ -661,9 +660,7 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
                      column_idx, structure->dumpTemplate());
 
             templates[column_idx].emplace(structure);
-            /// Kept for the next input only if a value it matches gets the same template in a fresh input: not for a
-            /// lone literal, which a fresh input reads with the streaming parser, and not when the template reads every
-            /// literal into the type of the first one (`input_format_values_accurate_types_of_literals = 0`).
+            /// Kept only if a fresh input would deduce the same template: not for a lone literal or inaccurate literal types.
             keep_template_for_next_input[column_idx] = !ast->as<ASTLiteral>() && format_settings.values.accurate_types_of_literals;
             if (found_in_cache)
                 ++attempts_to_deduce_template_cached[column_idx];
@@ -828,8 +825,7 @@ void ValuesBlockInputFormat::resetParser()
 {
     for (size_t i = 0; i < num_columns; ++i)
     {
-        /// The next input tries a kept template first (see `tryParseExpressionUsingTemplate`). An exception
-        /// may have left rows in the template that were never evaluated.
+        /// An exception may have left rows in the template that were never evaluated.
         if (got_exception || parser_type_for_column[i] != ParserType::BatchTemplate || !keep_template_for_next_input[i])
         {
             templates[i].reset();

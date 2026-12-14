@@ -78,7 +78,7 @@ public:
                                                      bool * found_in_cache = nullptr,
                                                      const String & salt = {});
 
-        /// Whether deducing the template of an expression that `expression_template` matches finds it here.
+        /// Whether this cache still holds the structure of `expression_template` under its hash.
         bool contains(const ConstantExpressionTemplate & expression_template) const;
     };
 
