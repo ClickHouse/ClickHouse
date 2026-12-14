@@ -4,6 +4,7 @@
 #include <filesystem>
 
 #include <Access/AccessControl.h>
+#include <Access/EnabledRowPolicies.h>
 #include <Access/User.h>
 
 #include <Core/Settings.h>
@@ -97,6 +98,7 @@
 
 #include <Databases/DatabaseBackup.h>
 #include <Databases/DatabaseFactory.h>
+#include <Databases/DatabaseReplicatedSettings.h>
 #include <Databases/DatabaseOnDisk.h>
 #include <Databases/DatabaseOrdinary.h>
 #include <Databases/TablesLoader.h>
@@ -189,6 +191,11 @@ namespace FailPoints
     extern const char atomic_populate_pause_before_source_guard[];
 }
 
+namespace DatabaseReplicatedSetting
+{
+    extern const DatabaseReplicatedSettingsString collection_name;
+}
+
 namespace ErrorCodes
 {
     extern const int TABLE_ALREADY_EXISTS;
@@ -224,6 +231,29 @@ namespace fs = std::filesystem;
 
 namespace
 {
+
+/// Returns the named collections that the query gives to a `Replicated` database (`SETTINGS collection_name = '...'`).
+/// The setting can be written more than once, in which case the last value is used, so every value is returned.
+/// The collection of the server configuration is the choice of the administrator, so it is not returned.
+Strings getNamedCollectionsOfReplicatedDatabase(const ASTCreateQuery & create, const ContextPtr & context)
+{
+    Strings collection_names;
+    if (!create.storage || !create.storage->engine || create.storage->engine->name != "Replicated" || !create.storage->settings)
+        return collection_names;
+
+    for (const auto & change : create.storage->settings->changes)
+    {
+        /// A value of another type is refused by the setting.
+        if (change.name != "collection_name" || change.value.getType() != Field::Types::String)
+            continue;
+
+        const auto & collection_name = change.value.safeGet<String>();
+        if (!collection_name.empty()
+            && collection_name != context->getDatabaseReplicatedSettings()[DatabaseReplicatedSetting::collection_name].value)
+            collection_names.push_back(collection_name);
+    }
+    return collection_names;
+}
 
 /// Returns the named collection that the source of a dictionary refers to with the key `name`, if any.
 /// The constant expressions of the source must be already evaluated.
@@ -962,6 +992,32 @@ std::optional<AccessRightsElement> InterpreterCreateQuery::getRequiredAccessOfTa
     return {};
 }
 
+void InterpreterCreateQuery::checkAccessToCopyMaskedDefinition(
+    const ContextPtr & query_context, const String & database, const String & table,
+    const std::vector<StoragePtr> & storages_read_through_source)
+{
+    query_context->checkAccess(AccessType::SELECT, database, table);
+
+    auto check_no_row_policy = [&](const String & policy_database, const String & policy_table)
+    {
+        auto row_policy_filter = query_context->getRowPolicyFilter(policy_database, policy_table, RowPolicyFilterType::SELECT_FILTER);
+        if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+            throw Exception(
+                ErrorCodes::ACCESS_DENIED,
+                "Cannot copy the credentials in the definition of {}.{} because a row policy applies to it. "
+                "The new table would read the rows that the policy hides",
+                backQuoteIfNeed(database), backQuoteIfNeed(table));
+    };
+
+    check_no_row_policy(database, table);
+    for (const auto & storage : storages_read_through_source)
+    {
+        /// By name only: the planner's walk over the underlying storages would execute a table function proxy.
+        const auto storage_id = resolveStorageProxyLoading(storage)->getStorageID();
+        check_no_row_policy(storage_id.getDatabaseName(), storage_id.getTableName());
+    }
+}
+
 void InterpreterCreateQuery::materializeBlockColumnSettings(ASTCreateQuery & create) const
 {
     /// Lightweight updates identify rows by (`_block_number`, `_block_offset`) and require all parts of the table to be
@@ -1125,6 +1181,20 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         auto as_storage_metadata = as_storage->getInMemoryMetadataPtr(getContext(), false);
         properties.columns = as_storage_metadata->getColumns();
 
+        /// `SHOW COLUMNS` masks credentials, but the copy can evaluate them, so copying them needs the access `setEngine` needs.
+        auto check_access_to_copied_definition = [&](const IAST & definition)
+        {
+            if (!definition.hasSecretParts())
+                return;
+            checkAccessToCopyMaskedDefinition(getContext(), as_database_name, create.as_table, {as_storage});
+            if (const auto * alias = as_storage->as<StorageAlias>();
+                alias && !alias->isTargetTableGranted(getContext(), AccessType::SELECT, {}))
+                throw Exception(
+                    ErrorCodes::ACCESS_DENIED,
+                    "Not enough privileges to copy credentials exposed by {}",
+                    StorageID{as_database_name, create.as_table}.getNameForLogs());
+        };
+
         if (!create.comment && !as_storage_metadata->comment.empty())
             create.set(create.comment, make_intrusive<ASTLiteral>(as_storage_metadata->comment));
 
@@ -1149,16 +1219,28 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 if (merge_tree_data->format_version >= MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
                 {
                     if (!create.storage->primary_key && as_storage_metadata->isPrimaryKeyDefined() && as_storage_metadata->hasPrimaryKey())
+                    {
+                        check_access_to_copied_definition(*as_storage_metadata->getPrimaryKeyAST());
                         create.storage->set(create.storage->primary_key, as_storage_metadata->getPrimaryKeyAST()->clone());
+                    }
 
                     if (!create.storage->partition_by && as_storage_metadata->isPartitionKeyDefined() && as_storage_metadata->hasPartitionKey())
+                    {
+                        check_access_to_copied_definition(*as_storage_metadata->getPartitionKeyAST());
                         create.storage->set(create.storage->partition_by, as_storage_metadata->getPartitionKeyAST()->clone());
+                    }
 
                     if (!create.storage->order_by && as_storage_metadata->isSortingKeyDefined() && as_storage_metadata->hasSortingKey())
+                    {
+                        check_access_to_copied_definition(*as_storage_metadata->getSortingKeyAST());
                         create.storage->set(create.storage->order_by, as_storage_metadata->getSortingKeyAST()->clone());
+                    }
 
                     if (!create.storage->sample_by && as_storage_metadata->isSamplingKeyDefined() && as_storage_metadata->hasSamplingKey())
+                    {
+                        check_access_to_copied_definition(*as_storage_metadata->getSamplingKeyAST());
                         create.storage->set(create.storage->sample_by, as_storage_metadata->getSamplingKeyAST()->clone());
+                    }
                 }
             }
         }
@@ -1169,6 +1251,13 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         }
 
         properties.constraints = as_storage_metadata->getConstraints();
+
+        for (const auto & copied :
+             {formatColumns(properties.columns),
+              formatIndices(properties.indices),
+              formatProjections(properties.projections),
+              formatConstraints(properties.constraints)})
+            check_access_to_copied_definition(*copied);
 
         if (create.is_clone_as)
         {
@@ -1781,11 +1870,22 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
         const String qualified_name = backQuoteIfNeed(as_database_name) + "." + backQuoteIfNeed(as_table_name);
 
         /// SHOW CREATE TABLE masks credentials, so a copy of them gives the source data to a user who
-        /// cannot SELECT it. SHOW COLUMNS already shows the rest
+        /// cannot read all of it. SHOW COLUMNS already shows the rest
         auto check_access_to_inherited_definition = [&](const IAST & definition)
         {
-            if (definition.hasSecretParts())
-                getContext()->checkAccess(AccessType::SELECT, as_database_name, as_table_name);
+            if (!definition.hasSecretParts())
+                return;
+            /// Reads of a TimeSeries source go through its target tables, so their row policies apply to it.
+            std::vector<StoragePtr> targets;
+            if (as_create.is_time_series_table)
+            {
+                auto source = resolveStorageProxyLoading(DatabaseCatalog::instance().getTable({as_database_name, as_table_name}, getContext()));
+                if (const auto * time_series = source->as<StorageTimeSeries>())
+                    for (auto kind : StorageTimeSeries::getTargetKinds())
+                        if (time_series->hasTarget(kind))
+                            targets.push_back(time_series->getTargetTable(kind, getContext()));
+            }
+            checkAccessToCopyMaskedDefinition(getContext(), as_database_name, as_table_name, targets);
         };
 
         if (as_create.is_ordinary_view)
@@ -4116,6 +4216,11 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     if (!create.table)
     {
         required_access.emplace_back(AccessType::CREATE_DATABASE, create.getDatabase());
+
+        /// A `Replicated` database reads the credentials of its cluster from the collection without an access check.
+        /// So the privilege to use the collection, which table engines and table functions require, is required here.
+        for (const auto & collection_name : getNamedCollectionsOfReplicatedDatabase(create, getContext()))
+            required_access.emplace_back(AccessType::NAMED_COLLECTION, collection_name);
     }
     else if (create.is_dictionary)
     {
