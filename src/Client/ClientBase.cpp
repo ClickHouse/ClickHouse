@@ -1085,7 +1085,7 @@ void ClientBase::onData(Block & block, ASTPtr parsed_query)
 }
 
 
-void ClientBase::onPreviewData(Block & block)
+void ClientBase::onPreviewData(Block & block, const ASTPtr & parsed_query)
 {
     /// Real-time previews of the query result (the `query_result_previews` setting) are rendered
     /// below the progress bar and fully replace one another; the region is cleared before any real
@@ -1115,7 +1115,9 @@ void ClientBase::onPreviewData(Block & block)
     {
         try
         {
-            has_new_preview = query_result_preview_display.setPreview(block, client_context);
+            /// A query whose result is going to be drawn as a chart has its previews drawn as charts.
+            const bool as_chart = boost::iequals(getOutputFormatName(parsed_query), "Chart");
+            has_new_preview = query_result_preview_display.setPreview(block, client_context, as_chart);
         }
         catch (const Exception & e)
         {
@@ -1287,6 +1289,72 @@ void ClientBase::onProfileInfo(const ProfileInfo & profile_info)
 }
 
 
+String ClientBase::getOutputFormatName(const ASTPtr & parsed_query) const
+{
+    String format_name = default_output_format;
+    bool has_format_clause = false;
+    /// True when the output format was derived from an `INTO OUTFILE` file extension; like an explicit
+    /// format, it must not be overridden by the `default_format` setting fallback below.
+    bool outfile_format_from_extension = false;
+
+    /// The query can specify output format or output file.
+    if (const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(parsed_query.get()))
+    {
+        // We are writing to file, so default format is the same as in non-interactive mode.
+        if (query_with_output->out_file && is_interactive && is_default_format)
+            format_name = "TabSeparated";
+
+        if (query_with_output->format_ast != nullptr)
+        {
+            has_format_clause = true;
+            const auto & id = query_with_output->format_ast->as<ASTIdentifier &>();
+            format_name = id.name();
+
+            const bool ignore_null_for_explain = client_context->getSettingsRef()[Setting::ignore_format_null_for_explain];
+            if (boost::iequals(format_name, "Null") && parsed_query->as<ASTExplainQuery>() && ignore_null_for_explain)
+                format_name = default_output_format;
+        }
+        else if (query_with_output->out_file)
+        {
+            const auto & out_file = query_with_output->out_file->as<ASTLiteral &>().value.safeGet<std::string>();
+            auto format_from_file_name = FormatFactory::instance().tryGetFormatFromFileName(out_file);
+            if (format_from_file_name)
+            {
+                format_name = *format_from_file_name;
+                outfile_format_from_extension = true;
+            }
+        }
+    }
+
+    /// Mirror the server-side output-format precedence (`resolveOutputFormatName`): an explicit
+    /// `output_format` / `format` setting wins over the query `FORMAT` clause, and a
+    /// `default_format` setting is the fallback when the query has neither a `FORMAT` clause nor
+    /// an override. Without this, these settings (set via an in-query `SETTINGS` clause) were
+    /// ignored by the native client, which formatted from its own `default_output_format`.
+    {
+        const auto & format_settings_ref = client_context->getSettingsRef();
+        if (!format_settings_ref[Setting::output_format].value.empty())
+            format_name = format_settings_ref[Setting::output_format];
+        else if (!format_settings_ref[Setting::format].value.empty())
+            format_name = format_settings_ref[Setting::format];
+        /// ... only when the client itself was not given an explicit output format. `--output-format`,
+        /// `--format` and `--vertical` all set `is_default_format = false` (the last via
+        /// `default_output_format = "Vertical"`), and such an explicit choice must win over the
+        /// `default_format` *setting* — e.g. the display default the local client now seeds as a
+        /// setting. Without this guard, `clickhouse-local --vertical` is silently overridden by that
+        /// setting and prints TSV instead of Vertical.
+        else if (is_default_format && !has_format_clause && !outfile_format_from_extension
+            && !format_settings_ref[Setting::default_format].value.empty())
+            format_name = format_settings_ref[Setting::default_format];
+    }
+
+    if (has_vertical_output_suffix)
+        format_name = "Vertical";
+
+    return format_name;
+}
+
+
 void ClientBase::initOutputFormat(const Block & block, ASTPtr parsed_query)
 try
 {
@@ -1364,11 +1432,6 @@ try
 
         select_into_file = false;
         select_into_file_and_stdout = false;
-        String current_format = default_output_format;
-        bool has_format_clause = false;
-        /// True when the output format was derived from an `INTO OUTFILE` file extension; like an explicit
-        /// format, it must not be overridden by the `default_format` setting fallback below.
-        bool outfile_format_from_extension = false;
         String non_empty_appended_file;
         /// The query can specify output format or output file.
         if (const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(parsed_query.get()))
@@ -1376,13 +1439,12 @@ try
             if (query_with_output->out_file && isEmbeeddedClient())
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Out files are disabled when you are running client embedded into server.");
 
-            String out_file;
             if (query_with_output->out_file)
             {
                 select_into_file = true;
 
                 const auto & out_file_node = query_with_output->out_file->as<ASTLiteral &>();
-                out_file = out_file_node.value.safeGet<std::string>();
+                const String out_file = out_file_node.value.safeGet<std::string>();
 
                 std::string compression_method_string;
 
@@ -1435,58 +1497,12 @@ try
                     out_file_buf = std::make_unique<ForkWriteBuffer>(ForkWriteBuffer::WriteBufferPtrs{std::move(out_file_buf),
                         std::make_shared<WriteBufferToStdout>(stdout_fd, stdout_is_broken)});
                 }
-
-                // We are writing to file, so default format is the same as in non-interactive mode.
-                if (is_interactive && is_default_format)
-                    current_format = "TabSeparated";
             }
-            if (query_with_output->format_ast != nullptr)
-            {
-                has_format_clause = true;
-                if (has_vertical_output_suffix)
-                    throw Exception(ErrorCodes::CLIENT_OUTPUT_FORMAT_SPECIFIED, "Output format already specified");
-                const auto & id = query_with_output->format_ast->as<ASTIdentifier &>();
-                current_format = id.name();
-
-                const bool ignore_null_for_explain = client_context->getSettingsRef()[Setting::ignore_format_null_for_explain];
-                if (boost::iequals(current_format, "Null") && parsed_query->as<ASTExplainQuery>() && ignore_null_for_explain)
-                    current_format = default_output_format;
-            }
-            else if (query_with_output->out_file)
-            {
-                auto format_name = FormatFactory::instance().tryGetFormatFromFileName(out_file);
-                if (format_name)
-                {
-                    current_format = *format_name;
-                    outfile_format_from_extension = true;
-                }
-            }
+            if (query_with_output->format_ast != nullptr && has_vertical_output_suffix)
+                throw Exception(ErrorCodes::CLIENT_OUTPUT_FORMAT_SPECIFIED, "Output format already specified");
         }
 
-        /// Mirror the server-side output-format precedence (`resolveOutputFormatName`): an explicit
-        /// `output_format` / `format` setting wins over the query `FORMAT` clause, and a
-        /// `default_format` setting is the fallback when the query has neither a `FORMAT` clause nor
-        /// an override. Without this, these settings (set via an in-query `SETTINGS` clause) were
-        /// ignored by the native client, which formatted from its own `default_output_format`.
-        {
-            const auto & format_settings_ref = client_context->getSettingsRef();
-            if (!format_settings_ref[Setting::output_format].value.empty())
-                current_format = format_settings_ref[Setting::output_format];
-            else if (!format_settings_ref[Setting::format].value.empty())
-                current_format = format_settings_ref[Setting::format];
-            /// ... only when the client itself was not given an explicit output format. `--output-format`,
-            /// `--format` and `--vertical` all set `is_default_format = false` (the last via
-            /// `default_output_format = "Vertical"`), and such an explicit choice must win over the
-            /// `default_format` *setting* — e.g. the display default the local client now seeds as a
-            /// setting. Without this guard, `clickhouse-local --vertical` is silently overridden by that
-            /// setting and prints TSV instead of Vertical.
-            else if (is_default_format && !has_format_clause && !outfile_format_from_extension
-                && !format_settings_ref[Setting::default_format].value.empty())
-                current_format = format_settings_ref[Setting::default_format];
-        }
-
-        if (has_vertical_output_suffix)
-            current_format = "Vertical";
+        const String current_format = getOutputFormatName(parsed_query);
 
         bool logs_into_stdout = server_logs_file == "-";
         bool extras_into_stdout = need_render_progress || logs_into_stdout;
@@ -2492,7 +2508,7 @@ bool ClientBase::receiveAndProcessPacket(ASTPtr parsed_query, bool cancelled_)
 
         case Protocol::Server::PreviewData:
             if (!cancelled_)
-                onPreviewData(packet.block);
+                onPreviewData(packet.block, parsed_query);
             return true;
 
         case Protocol::Server::Progress:
@@ -3519,7 +3535,7 @@ bool ClientBase::receiveEndOfQueryForInsert(ASTPtr parsed_query)
                 break;
 
             case Protocol::Server::PreviewData:
-                onPreviewData(packet.block);
+                onPreviewData(packet.block, parsed_query);
                 break;
 
             case Protocol::Server::Totals:

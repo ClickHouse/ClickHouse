@@ -3,6 +3,7 @@
 #include <Common/TerminalSize.h>
 #include <Common/UTF8Helpers.h>
 #include <Core/Block.h>
+#include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatSettings.h>
 #include <IO/Operators.h>
@@ -11,11 +12,17 @@
 #include <Interpreters/Context.h>
 #include <Processors/Formats/IOutputFormat.h>
 
+#include <boost/algorithm/string/replace.hpp>
 #include <boost/algorithm/string/split.hpp>
 #include <fmt/format.h>
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsString output_format_pretty_grid_charset;
+}
 
 namespace
 {
@@ -51,34 +58,56 @@ namespace
     }
 }
 
-bool QueryResultPreviewDisplay::setPreview(const Block & block, ContextPtr context)
+bool QueryResultPreviewDisplay::setPreview(const Block & block, ContextPtr context, bool as_chart)
 {
     auto [terminal_width, terminal_height] = getTerminalSize(in_fd, err_fd);
     if (terminal_width == 0 || terminal_height < 8)
         return false;
 
     auto format_settings = getFormatSettings(context);
-    format_settings.is_writing_to_terminal = false;
-    format_settings.pretty.color = 0;
-    format_settings.pretty.glue_chunks = 0;
-    format_settings.pretty.squash_consecutive_ms = 0;
-    format_settings.pretty.fallback_to_vertical = false;
-    format_settings.pretty.multiline_fields = false;
-    format_settings.pretty.display_footer_column_names = 0;
-    /// The control characters of the values and the names are made visible, whatever the setting is:
-    /// a control character or an escape sequence that moves the cursor would break the cursor arithmetic
-    /// of the preview. A complete SGR sequence is kept, as it only sets the colors and takes no width.
-    format_settings.pretty.display_control_characters = true;
-    /// The preview must fit under the progress bar without scrolling the terminal.
-    format_settings.pretty.max_rows = terminal_height - 7;
-    format_settings.pretty.max_value_width = std::min<UInt64>(format_settings.pretty.max_value_width, terminal_width);
+    if (as_chart)
+    {
+        /// The chart of the intermediate result is drawn as the `Chart` format draws the result in
+        /// the terminal: as a text of the width of the terminal, with the same roles of the columns,
+        /// type and colors. The text of the format has no control characters of the values (see
+        /// `sanitizeChartText`), so the only escape sequences in it are the colors of the format.
+        format_settings.is_writing_to_terminal = true;
+        format_settings.chart.output = FormatSettings::ChartOutput::Unicode;
+        /// As for the result (see `ClientBase::initOutputFormat`): a terminal that is not in UTF-8
+        /// gets the chart of ASCII characters, unless the charset is chosen explicitly.
+        if (!context->getSettingsRef()[Setting::output_format_pretty_grid_charset].changed && !terminalSupportsUTF8())
+            format_settings.pretty.charset = FormatSettings::Pretty::Charset::ASCII;
+        /// The preview must fit under the progress bar without wrapping the lines and without scrolling
+        /// the terminal, so a chart of a size that is set explicitly is drawn smaller if it does not fit.
+        if (format_settings.chart.text_width >= terminal_width)
+            format_settings.chart.text_width = terminal_width - 1;
+        format_settings.chart.max_text_height = terminal_height - 3;
+    }
+    else
+    {
+        format_settings.is_writing_to_terminal = false;
+        format_settings.pretty.color = 0;
+        format_settings.pretty.glue_chunks = 0;
+        format_settings.pretty.squash_consecutive_ms = 0;
+        format_settings.pretty.fallback_to_vertical = false;
+        format_settings.pretty.multiline_fields = false;
+        format_settings.pretty.display_footer_column_names = 0;
+        /// The control characters of the values and the names are made visible, whatever the setting is:
+        /// a control character or an escape sequence that moves the cursor would break the cursor arithmetic
+        /// of the preview. A complete SGR sequence is kept, as it only sets the colors and takes no width.
+        format_settings.pretty.display_control_characters = true;
+        /// The preview must fit under the progress bar without scrolling the terminal.
+        format_settings.pretty.max_rows = terminal_height - 7;
+        format_settings.pretty.max_value_width = std::min<UInt64>(format_settings.pretty.max_value_width, terminal_width);
+    }
 
     /// Interactive `clickhouse-local` delivers the preview columns as they are, e.g. `ColumnConst` for a
     /// constant projection, while the output format expects full columns, as for the result in `ClientBase::onData`.
     Block materialized = materializeBlock(block);
 
     WriteBufferFromOwnString out;
-    auto output_format = FormatFactory::instance().getOutputFormat("PrettyCompactNoEscapes", out, materialized.cloneEmpty(), context, format_settings);
+    auto output_format = FormatFactory::instance().getOutputFormat(
+        as_chart ? "Chart" : "PrettyCompactNoEscapes", out, materialized.cloneEmpty(), context, format_settings);
     output_format->write(materialized);
     output_format->finalize();
 
@@ -86,6 +115,12 @@ bool QueryResultPreviewDisplay::setPreview(const Block & block, ContextPtr conte
     boost::split(new_lines, out.str(), [](char c) { return c == '\n'; });
     while (!new_lines.empty() && new_lines.back().empty())
         new_lines.pop_back();
+
+    /// The series of a chart keep their colors, and the rest of it is muted, as a table is (see
+    /// `writePreview`): the muted color is set again wherever the format has reset the colors.
+    if (as_chart)
+        for (auto & line : new_lines)
+            boost::replace_all(line, RESET_COLOR, fmt::format("{}{}", RESET_COLOR, MUTED_COLOR));
 
     if (!fitsTerminal(new_lines, terminal_width, terminal_height))
         return false;

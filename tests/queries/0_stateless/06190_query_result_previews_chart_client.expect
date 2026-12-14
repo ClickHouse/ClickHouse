@@ -1,0 +1,61 @@
+#!/usr/bin/expect -f
+
+# Real-time previews of the query result (the `query_result_previews` setting) in the interactive
+# client: if the format of the result is `Chart`, a preview is drawn below the progress bar as a
+# chart of the intermediate result, and not as a table. The chart is muted as a preview is, but its
+# series keep their colors, and the chart of the result replaces it.
+
+set basedir [file dirname $argv0]
+set basename [file tail $argv0]
+
+if {[info exists env(CLICKHOUSE_TMP)]} {
+    set CLICKHOUSE_TMP $env(CLICKHOUSE_TMP)
+} else {
+    set CLICKHOUSE_TMP "."
+}
+exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
+set history_file $CLICKHOUSE_TMP/$basename.history
+
+log_user 0
+set timeout 60
+match_max -d 100000
+set stty_init "rows 30 cols 100"
+
+expect_after {
+    # Do not ignore eof from expect
+    -i $any_spawn_id eof { exp_continue }
+    # A default timeout action is to do nothing, change it to fail
+    -i $any_spawn_id timeout { exit 1 }
+}
+
+# The previews are painted by the means of the progress bar, and the charts are colored, so, unlike
+# other tests of the client, neither the progress bar nor the colors are switched off.
+# The charset is set explicitly, so that the charts do not depend on the locale of the environment.
+spawn bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT_BINARY \$CLICKHOUSE_CLIENT_OPT --disable_suggestion --no-warnings --progress-table off --highlight 0 --output_format_pretty_grid_charset UTF-8 --history_file=$history_file"
+expect ":) "
+
+# The settings that determine the number of the blocks are pinned, so that the aggregation consumes
+# enough of them to emit previews whatever the randomization of the settings in CI is, as in
+# `05037_query_result_previews_framing`.
+set blocks "max_block_size = 65536, max_threads = 4, group_by_two_level_threshold = 100000000, group_by_two_level_threshold_bytes = 1000000000, max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0, enable_adaptive_aggregator = 0"
+set previews "query_result_previews = 1, query_result_previews_min_interval_ms = 0"
+
+send -- "SELECT intDiv(number, 250000) AS k, count() AS c FROM numbers(1000000) GROUP BY k ORDER BY k SETTINGS $previews, $blocks FORMAT Chart\r"
+
+# A line of a preview: it is muted from its first character, the line of the series has its color,
+# and the muted color is set again after it.
+expect -re "\n\033\\\[90m\[^\r\n\]*\033\\\[38;5;\[0-9\]+m\[^\r\n\033\]+\033\\\[0m\033\\\[90m"
+# The X axis of the preview.
+expect -re "\n\033\\\[90m\[^\r\n\033\]*└"
+# The X axis of the result: the line is not muted.
+expect -re "\n\[^\r\n\033\]*└"
+expect ":) "
+
+# The table of a preview is not affected: a query with another format has its previews as before.
+send -- "SELECT intDiv(number, 250000) AS k, count() AS c FROM numbers(1000000) GROUP BY k ORDER BY k SETTINGS $previews, $blocks FORMAT PrettyCompactNoEscapes\r"
+expect -re "\n\033\\\[90m\[^\r\n\033\]*┌─k─┬"
+expect -re "\n1\\. │ 0 │ 250000 │\r\n"
+expect ":) "
+
+send -- "exit\r"
+expect eof

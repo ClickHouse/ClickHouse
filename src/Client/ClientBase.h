@@ -518,7 +518,7 @@ private:
     void onProgress(const Progress & value);
     void onTimezoneUpdate(const String & tz);
     void onData(Block & block, ASTPtr parsed_query);
-    void onPreviewData(Block & block);
+    void onPreviewData(Block & block, const ASTPtr & parsed_query);
     void onLogData(Block & block);
     void onTotals(Block & block, ASTPtr parsed_query);
     void onExtremes(Block & block, ASTPtr parsed_query);
@@ -534,6 +534,10 @@ private:
     void sendDataFromStdin(Block & sample, const ColumnsDescription & columns_description, ASTPtr parsed_query);
     void sendExternalTables(ASTPtr parsed_query);
 
+    /// The name of the output format of the query: of its `FORMAT` clause, of the extension of its
+    /// output file, of the settings or of the options of the client, as `initOutputFormat` uses it.
+    /// It is known before the first block of the result, so the previews of the result can follow it.
+    String getOutputFormatName(const ASTPtr & parsed_query) const;
     void initOutputFormat(const Block & block, ASTPtr parsed_query);
     void initLogsOutputStream();
 
