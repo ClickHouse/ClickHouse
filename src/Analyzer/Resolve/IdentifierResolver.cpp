@@ -1234,6 +1234,27 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
     /// Whether the parent lookup still searches expression aliases at `outer_scope`, see below.
     bool outer_aliases_are_visible = true;
 
+    /** The lookup may have started below `scope`, e.g. in a subquery of a `WHERE` of the query that owns `scope`, and
+      * `tryResolveIdentifierInParentScopes` stops searching aliases at every query boundary it crosses on the way up
+      * when `enable_global_with_statement` is disabled there. Such a boundary between the scope where the lookup
+      * started and `scope` hides the aliases of all scopes the walk below probes, so none of them gives a reading.
+      */
+    if (identifier_lookup.initial_scope && identifier_lookup.initial_scope != &scope)
+    {
+        bool crossed_query_boundary_without_aliases = false;
+        const IdentifierResolveScope * lookup_scope = identifier_lookup.initial_scope;
+        for (; lookup_scope && lookup_scope != &scope; lookup_scope = lookup_scope->parent_scope)
+        {
+            if (lookup_scope->scope_node->getNodeType() == QueryTreeNodeType::QUERY
+                && !lookup_scope->context->getSettingsRef()[Setting::enable_global_with_statement])
+                crossed_query_boundary_without_aliases = true;
+        }
+
+        /// `initial_scope` is below `scope` in the chain of scopes, otherwise there is no boundary between them.
+        if (lookup_scope == &scope && crossed_query_boundary_without_aliases)
+            outer_aliases_are_visible = false;
+    }
+
     /// The scope directly below `outer_scope` in the chain, to locate the subquery in its join tree.
     const IdentifierResolveScope * inner_scope = &scope;
     for (auto * outer_scope = scope.parent_scope; outer_scope; inner_scope = outer_scope, outer_scope = outer_scope->parent_scope)
