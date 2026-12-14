@@ -1549,7 +1549,7 @@ Since version 26.12, the server refuses it where the data is read without a user
 - the sources of dictionaries;
 - queries replayed by `ON CLUSTER`.
 
-To keep the records a streaming engine cannot parse, set its error handling mode to `stream`:
+To keep the records a streaming engine cannot parse, remove this setting and set the engine's error handling mode to `stream`:
 
 - `kafka_handle_error_mode` for `Kafka`;
 - `rabbitmq_handle_error_mode` for `RabbitMQ`;
