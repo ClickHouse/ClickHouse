@@ -610,9 +610,12 @@ static std::string_view getAsyncInsertSelectIneligibleDestinationReason(const St
     for (const auto & target_table : target_tables)
     {
         /// A typed check, not `isMergeTree`: an `Alias` target delegates `isMergeTree` to its own target and
-        /// would forward the write through yet another nested `INSERT`.
-        if (!dynamic_cast<const MergeTreeData *>(target_table.get()) || target_table->isRemote())
-            return "a target table of the TimeSeries table is not a local MergeTree-family table";
+        /// would forward the write through yet another nested `INSERT`. `castStorage` looks through proxies
+        /// such as a lazily loaded table, not through an `Alias`. `Skip`: deciding the route should not load a
+        /// target the insert may not write (`TimeSeriesSink` opens only the targets of the inserted columns).
+        /// A target that isn't loaded yet keeps the query synchronous, and that route loads it if it writes it.
+        if (!castStorage<MergeTreeData>(target_table, DeferredTable::Skip) || target_table->isRemote())
+            return "a target table of the TimeSeries table is not loaded, or is not a local MergeTree-family table";
         if (!DatabaseCatalog::instance().getDependentViews(target_table->getStorageID()).empty())
             return "a target table of the TimeSeries table has dependent views";
         /// The nested `INSERT` of `TimeSeriesSink` checks the access to a target only in the flush, where a denial
@@ -623,6 +626,14 @@ static std::string_view getAsyncInsertSelectIneligibleDestinationReason(const St
             return "INSERT on a target table of the TimeSeries table is not granted at the table level";
     }
     return {};
+}
+
+/// A lazily loaded table is a `StorageTableProxy` over the storage it loads, and the pipeline can hold
+/// either one, so both identify the table. `resolveStorageProxy` never loads the table.
+static void addStorageIdentities(const StoragePtr & storage, std::unordered_set<const IStorage *> & identities)
+{
+    identities.insert(storage.get());
+    identities.insert(resolveStorageProxy(storage).get());
 }
 
 /// A `StorageAlias` chain is one destination, and so are the target tables of a `TimeSeries` table at its end;
@@ -648,7 +659,7 @@ static bool collectDestinationIdentities(
             if (!tryGetTimeSeriesTargetTables(*time_series, context, target_tables))
                 return false;
             for (const auto & target_table : target_tables)
-                identities.insert(target_table.get());
+                addStorageIdentities(target_table, identities);
             return true;
         }
 
@@ -672,8 +683,10 @@ static bool selectPipelineReadsDestinationTable(
     if (!collectDestinationIdentities(table, context, destination_identities))
         return true;
 
+    /// Checked as held and through a lazily loaded table's proxy, the same way `addStorageIdentities` records them.
     for (const auto & storage : pipeline.getResources().storage_holders)
-        if (destination_identities.contains(storage.get()))
+        if (destination_identities.contains(storage.get())
+            || destination_identities.contains(resolveStorageProxy(storage).get()))
             return true;
 
     return false;

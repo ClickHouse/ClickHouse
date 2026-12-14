@@ -18,7 +18,7 @@ run_case()
     local label=$1
     shift
     $CLIENT "$@" --query_id "${qid_prefix}_${label}" -q "$QUERY"
-    $CLIENT -q "SYSTEM FLUSH ASYNC INSERT QUEUE"
+    $CLIENT -q "SYSTEM FLUSH ASYNC INSERT QUEUE ts"
     # Distinct series only: the tags and samples tables may keep unmerged duplicate rows.
     echo "$label: $($CLIENT -q "SELECT (SELECT arraySort(groupUniqArray((metric_name, tags['job']))) FROM timeSeriesTags(ts)), (SELECT uniqExact(id) FROM timeSeriesSamples(ts))")"
 }
