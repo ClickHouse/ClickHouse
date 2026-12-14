@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-replicated-database
+# In 26.9 a `Replicated` database runs the entry of `TRUNCATE` and `DROP` without the user (`run_as_submitting_user` is not backported).
 # `TRUNCATE` of a `TimeSeries` table truncates its inner tables one by one, with the access rights of the user.
 # The grant on an inner table itself is not required. But when the table under the inner name forwards the operation
 # to another table, as an `Alias` does, the grant on that table is required, and it is checked for all the inner tables
