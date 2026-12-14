@@ -2305,19 +2305,20 @@ TEST(KeeperOverDispatcherMulti, CallbackPromotesFailedMultiAggregateError)
 namespace
 {
 
-size_t countWatches(KeeperOverDispatcher::CallbackState & state)
+size_t countWatches(Coordination::KeeperOverDispatcher::CallbackState & state)
 {
     std::lock_guard lock(state.callbacks_mutex);
     size_t count = 0;
     for (const auto * container : {&state.watches, &state.list_watches})
         for (const auto & [_, path_watches] : *container)
             count += path_watches.size();
+
     return count;
 }
 
 /// Runs the callback a watched read installs, with the response Keeper sends for `error`.
 void completeWatchedRead(
-    const std::shared_ptr<KeeperOverDispatcher::CallbackState> & state,
+    const std::shared_ptr<Coordination::KeeperOverDispatcher::CallbackState> & state,
     const String & path,
     Coordination::Error error,
     bool is_list,
@@ -2327,7 +2328,7 @@ void completeWatchedRead(
     auto response = std::make_shared<Coordination::ZooKeeperGetResponse>();
     response->error = error;
     bool forwarded = false;
-    KeeperOverDispatcher::watchingCallback(state, path, event, is_list, watch_missing_node,
+    Coordination::KeeperOverDispatcher::watchingCallback(state, path, event, is_list, watch_missing_node,
         [&](const Coordination::ZooKeeperResponsePtr &) { forwarded = true; })(response);
     EXPECT_TRUE(forwarded);
 }
