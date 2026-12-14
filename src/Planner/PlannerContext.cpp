@@ -230,10 +230,63 @@ const ColumnIdentifier * PlannerContext::getColumnNodeIdentifierOrNull(const Que
     return table_expression_data->getColumnIdentifierOrNull(column_name);
 }
 
+namespace
+{
+
+void collectTableExpressionNodes(const IQueryTreeNode * node, std::vector<const IQueryTreeNode *> & out)
+{
+    if (!node)
+        return;
+
+    if (node->asTableExpression())
+        out.push_back(node);
+
+    for (const auto & child : node->children)
+    {
+        if (child)
+            collectTableExpressionNodes(child.get(), out);
+    }
+}
+
+/// True when the tree has two table expressions with the same content (e.g. both sides of a self join).
+/// In that case the ordinary tree hash does not distinguish which side a projected column comes from.
+static bool hasDuplicateContentTableExpressions(const QueryTreeNodePtr & root)
+{
+    std::vector<const IQueryTreeNode *> table_expressions;
+    collectTableExpressionNodes(root.get(), table_expressions);
+
+    const IQueryTreeNode::CompareOptions options{ .compare_aliases = false, .ignore_cte = true };
+    for (size_t i = 0; i < table_expressions.size(); ++i)
+    {
+        for (size_t j = i + 1; j < table_expressions.size(); ++j)
+        {
+            if (table_expressions[i]->isEqual(*table_expressions[j], options))
+                return true;
+        }
+    }
+    return false;
+}
+
+}
+
 PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node)
 {
     /// Here and in other places, ignore the CTE name to make the distributed header compatible (we substitute CTE with a subquery).
-    const auto set_source_hash = set_source_node->getTreeHash({ .compare_aliases = false, .ignore_cte = true });
+    ///
+    /// Default hash options keep `__set_<hash>` names compatible with older versions: distributed
+    /// headers embed those names in column names, and changing them unconditionally broke
+    /// mixed-version initiator/shard queries (see the reverted approach in #134835).
+    ///
+    /// When the set source has content-equal table expressions (a self join), that legacy hash
+    /// collides for projections of opposite join sides and two `IN` predicates share one set.
+    /// Those queries already returned wrong results, so for them we enable position-aware hashing
+    /// of table expressions. Ordinary `IN (SELECT ...)` subqueries without duplicate table
+    /// expressions keep the legacy name.
+    IQueryTreeNode::CompareOptions hash_options{ .compare_aliases = false, .ignore_cte = true };
+    if (!set_source_node->as<ConstantNode>() && hasDuplicateContentTableExpressions(set_source_node))
+        hash_options.hash_table_expression_positions = true;
+
+    const auto set_source_hash = set_source_node->getTreeHash(hash_options);
     if (set_source_node->as<ConstantNode>())
     {
         /* We need to hash the type of the left operand because we can build different sets for different types.
