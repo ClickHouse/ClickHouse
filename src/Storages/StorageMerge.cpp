@@ -414,7 +414,9 @@ std::optional<StorageID> StorageMerge::tryGetTableToWrite(ContextPtr query_conte
     traverseTablesUntil([&](const StoragePtr & table)
     {
         auto table_id = table->getStorageID();
-        if (!chosen_table || table_id.getFullTableName() > chosen_table->getFullTableName())
+        /// Compare the raw names: a formatted name is quoted only when needed, and quoting would break the order.
+        if (!chosen_table
+            || std::tie(table_id.database_name, table_id.table_name) > std::tie(chosen_table->database_name, chosen_table->table_name))
             if (access->isGranted(AccessType::SHOW_TABLES, table_id.database_name, table_id.table_name))
                 chosen_table = table_id;
 
