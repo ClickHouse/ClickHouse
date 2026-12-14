@@ -222,7 +222,7 @@ public:
             }
             else if (const auto * nullable = checkAndGetColumn<ColumnNullable>(arg.column.get()))
             {
-                null_map = nullable->getNullMapColumnPtr();
+                null_map = nullable->tryGetNullMapColumnPtr();
                 nested.column = nullable->getNestedColumnPtr();
                 nested.type = removeNullable(arg.type);
             }
@@ -373,7 +373,7 @@ public:
             const IColumn * column = operand.column.get();
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(column))
             {
-                operand.null_map = nullable->getNullMapData();
+                operand.null_map = nullable->tryGetNullMapData();
                 column = &nullable->getNestedColumn();
             }
             operand.tuple = &assert_cast<const ColumnTuple &>(*column);
