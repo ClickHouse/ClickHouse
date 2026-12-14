@@ -1,2 +1,5 @@
 clickhouse_add_executable (lzma_decompress_fuzzer lzma_decompress_fuzzer.cpp)
 target_link_libraries (lzma_decompress_fuzzer PRIVATE dbms)
+
+clickhouse_add_executable (zip_archive_reader_fuzzer zip_archive_reader_fuzzer.cpp)
+target_link_libraries (zip_archive_reader_fuzzer PRIVATE dbms)
