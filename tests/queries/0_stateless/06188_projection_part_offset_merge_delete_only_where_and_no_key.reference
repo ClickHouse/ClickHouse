@@ -10,7 +10,9 @@ filters that are built again
 5000
 10000	0
 10000
+10000
+10000
 merged, rebuilt
-t_proj_filter_rebuilt	0	3
+t_proj_filter_rebuilt	0	5
 t_proj_filter_stored	1	0
 t_proj_no_key	1	0

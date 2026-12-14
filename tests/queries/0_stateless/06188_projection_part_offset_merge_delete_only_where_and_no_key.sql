@@ -54,7 +54,9 @@ CREATE TABLE t_proj_filter_rebuilt
     a UInt64 ALIAS id % 2,
     PROJECTION p_alias (SELECT id, _part_offset WHERE a = 0 ORDER BY id),
     PROJECTION p_offset (SELECT id, _part_offset, _part_offset + 1 AS next WHERE id >= 0 ORDER BY id),
-    PROJECTION p_row_number (SELECT id, _part_offset WHERE rowNumberInBlock() >= 0 ORDER BY id)
+    PROJECTION p_row_number (SELECT id, _part_offset WHERE rowNumberInBlock() >= 0 ORDER BY id),
+    PROJECTION p_with (WITH rowNumberInBlock() AS version SELECT id, _part_offset WHERE version >= 0 ORDER BY id),
+    PROJECTION p_select_alias (SELECT _part_offset AS version, id WHERE version >= 0 ORDER BY id)
 )
 ENGINE = ReplacingMergeTree(version) ORDER BY id
 SETTINGS index_granularity = 128, max_bytes_to_merge_at_max_space_in_pool = 1, merge_text_indexes_and_projections_on_delete_only_merges = 1, deduplicate_merge_projection_mode = 'rebuild';
@@ -68,6 +70,8 @@ SELECT 'filters that are built again';
 SELECT count() FROM mergeTreeProjection(currentDatabase(), t_proj_filter_rebuilt, p_alias);
 SELECT count(), countIf(`plus(_part_offset, 1)` != _parent_part_offset + 1) FROM mergeTreeProjection(currentDatabase(), t_proj_filter_rebuilt, p_offset);
 SELECT count() FROM mergeTreeProjection(currentDatabase(), t_proj_filter_rebuilt, p_row_number);
+SELECT count() FROM mergeTreeProjection(currentDatabase(), t_proj_filter_rebuilt, p_with);
+SELECT count() FROM mergeTreeProjection(currentDatabase(), t_proj_filter_rebuilt, p_select_alias);
 
 SYSTEM FLUSH LOGS part_log;
 

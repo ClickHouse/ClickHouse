@@ -25,8 +25,9 @@
 #include <Functions/FunctionFactory.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTSelectQuery.h>
-#include <Parsers/ASTSubquery.h>
 #include <Processors/Merges/AggregatingSortedTransform.h>
 #include <Processors/Merges/CoalescingSortedTransform.h>
 #include <Processors/Merges/CollapsingSortedTransform.h>
@@ -1634,11 +1635,12 @@ MergeTask::RowsReduction MergeTask::getRowsReduction(const GlobalRuntimeContext 
 /// such an expression keeps its value for the rows that a merge keeps
 static bool readsOnlyStoredColumns(const IAST & ast, const ColumnsDescription & columns, const ContextPtr & context)
 {
+    /// an alias can hide another expression behind the name of a column
+    if (!ast.tryGetAlias().empty())
+        return false;
+
     if (const auto * identifier = ast.as<ASTIdentifier>())
         return columns.hasPhysical(identifier->name());
-
-    if (ast.as<ASTSubquery>())
-        return false;
 
     if (const auto * function = ast.as<ASTFunction>())
     {
@@ -1646,6 +1648,8 @@ static bool readsOnlyStoredColumns(const IAST & ast, const ColumnsDescription & 
         if (!resolver || !resolver->isDeterministic())
             return false;
     }
+    else if (!ast.as<ASTLiteral>() && !ast.as<ASTExpressionList>() && !ast.as<ASTOrderByElement>())
+        return false;
 
     return std::ranges::all_of(ast.children, [&](const auto & child) { return readsOnlyStoredColumns(*child, columns, context); });
 }
@@ -1658,10 +1662,10 @@ static bool keepsValuesOfKeptRows(const ProjectionDescription & projection, cons
     auto is_part_offset = [](const ASTPtr & ast)
     {
         const auto * identifier = ast->as<ASTIdentifier>();
-        return identifier && identifier->name() == "_part_offset";
+        return identifier && identifier->name() == "_part_offset" && identifier->tryGetAlias().empty();
     };
 
-    return keeps_value(query.where()) && keeps_value(query.orderBy())
+    return !query.with() && !query.groupBy() && keeps_value(query.where()) && keeps_value(query.orderBy())
         && std::ranges::all_of(query.select()->children, [&](const auto & expression) { return is_part_offset(expression) || keeps_value(expression); });
 }
 
