@@ -116,7 +116,7 @@ Text indexes can be defined on columns of these types:
 Columns of type [Nullable(T)](/reference/data-types/nullable) and [LowCardinality()](/reference/data-types/lowcardinality) are also supported, including `Array(Nullable(String or FixedString))`.
 
 Nested arrays such as `Array(Array(String))` are not supported.
-Index a flattened array instead, see [Maps with array values](#text-index-map-array-values).
+Index a flattened array instead, for example with [arrayFlatten](/reference/functions/regular-functions/array-functions#arrayFlatten).
 
 Alternatively, to add a text index to an existing table:
 
@@ -1214,41 +1214,6 @@ SELECT * FROM logs WHERE has(mapValues(attributes), '192.168.1.1'); -- fast
 -- Finds all logs where any attribute includes an error:
 SELECT * FROM logs WHERE mapContainsValueLike(attributes, '% error %'); -- fast
 ```
-
-#### Maps with array values {#text-index-map-array-values}
-
-For a column of type `Map(String, Array(String))`, `mapValues` returns the nested array type `Array(Array(String))`, which the text index does not support.
-The `keyValuePairs` tokenizer cannot be used either, because it requires `String` values.
-
-Instead, index the keys with `mapKeys` and the flattened values with [arrayFlatten](/reference/functions/regular-functions/array-functions#arrayFlatten):
-
-```sql
-CREATE TABLE events
-(
-    id UInt64,
-    attributes Map(String, Array(String)),
-    INDEX keys_idx mapKeys(attributes) TYPE text(tokenizer = array),
-    INDEX values_idx arrayFlatten(mapValues(attributes)) TYPE text(tokenizer = array)
-)
-ENGINE = MergeTree
-ORDER BY id;
-```
-
-A query uses the values index only if it searches the same expression `arrayFlatten(mapValues(attributes))`:
-
-```sql
--- Finds all events from a specific IP:
-SELECT * FROM events WHERE has(arrayFlatten(mapValues(attributes)), '192.168.1.1'); -- fast
-
--- Finds all events with an IP attribute:
-SELECT * FROM events WHERE mapContainsKey(attributes, 'ip'); -- fast
-```
-
-Choose the tokenizer of the values index by how you search the values:
-- `array` stores every value as one token. Use it to match whole values, for example with `has`.
-- `splitByNonAlpha` splits the values into words. Use it to search for words with `hasAnyTokens` or `hasAllTokens`.
-
-Like a `mapValues` index, this index does not know which key a value belongs to.
 
 ### Indexing JSON columns {#text-index-example-json}
 
