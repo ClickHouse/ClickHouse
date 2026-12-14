@@ -1715,11 +1715,19 @@ void GeneralHTTPCredentialsProvider::reload()
     }
 
     /// An expiration time that cannot be read is the beginning of the epoch: such credentials are obtained anew every time.
-    credentials = AWS::Credentials(
+    AWS::Credentials candidate(
         getJSONString(credentials_doc, "AccessKeyId"),
         getJSONString(credentials_doc, "SecretAccessKey"),
         getJSONString(credentials_doc, "Token"),
         AWS::tryParseDateTime(getJSONString(credentials_doc, "Expiration")).value_or(AWS::TimePoint{}));
+
+    /// A response without the key pair (for example, an error object) does not replace the credentials that are already here.
+    if (!candidate.isComplete())
+    {
+        LOG_ERROR(logger, "The response of ECSCredentialService has no access key or secret key.");
+        return;
+    }
+    credentials = std::move(candidate);
     LOG_DEBUG(logger, "Successfully pulled credentials from metadata service with access key {}", credentials.access_key_id);
 
     refresh_state.setLoaded();
