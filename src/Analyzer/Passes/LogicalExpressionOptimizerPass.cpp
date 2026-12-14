@@ -1903,11 +1903,7 @@ private:
             return new_or_operands[0];
 
         /// Rebuild OR function
-        auto function_node = std::make_shared<FunctionNode>("or");
-        function_node->markAsOperator();
-        function_node->getArguments().getNodes() = std::move(new_or_operands);
-        function_node->resolveAsFunction(context);
-        return function_node;
+        return FunctionNode::make_shared_function("or", new_or_operands, context, true);
     }
 };
 
@@ -2464,13 +2460,9 @@ private:
                     /// `x AND i < 300` after the always-true comparison is pruned). `AND` evaluates
                     /// operands as booleans, and a plain cast would truncate (`256::UInt32` -> 0),
                     /// so rewrite to `operand != 0` instead.
-                    auto not_equals_node = std::make_shared<FunctionNode>("notEquals");
-                    not_equals_node->markAsOperator();
-                    not_equals_node->getArguments().getNodes().push_back(std::move(and_operands[0]));
-                    not_equals_node->getArguments().getNodes().push_back(std::make_shared<ConstantNode>(0u));
-                    not_equals_node->resolveAsFunction(getContext());
-
-                    QueryTreeNodePtr new_node = std::move(not_equals_node);
+                    QueryTreeNodePtr new_node = FunctionNode::make_shared_function(
+                        "notEquals", QueryTreeNodes{std::move(and_operands[0]), std::make_shared<ConstantNode>(0u)},
+                        getContext(), true);
                     if (!function_type->equals(*new_node->getResultType()))
                         new_node = createCastFunction(std::move(new_node), function_type, getContext());
                     node = std::move(new_node);

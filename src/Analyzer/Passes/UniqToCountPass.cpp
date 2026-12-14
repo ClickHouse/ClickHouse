@@ -226,9 +226,7 @@ public:
                 return false;
 
             /// uniq argument node list == subquery group by node list
-            auto group_by_columns = extractProjectionColumnsForGroupBy(subquery_node);
-
-            if (!nodeListEquals(uniq_arguments_nodes, group_by_columns))
+            if (!nodeListEquals(uniq_arguments_nodes, extractProjectionColumnsForGroupBy(subquery_node)))
                 return false;
 
             /// subquery projection columns must contain all columns in uniq argument node list

@@ -513,7 +513,7 @@ static bool fillColumnOrigin(const ColumnNode & column_node, ResultColumnOrigin 
 
 /// Returns the origin of every projection column of a resolved query tree, in the order of the projection.
 /// Returns an empty vector if the query tree is not a `QueryNode` (e.g. it is a `UNION`).
-static ResultColumnOrigins getResultColumnOrigins(const QueryTreeNodePtr &query_tree)
+static ResultColumnOrigins resultColumnOrigins(const QueryTreeNodePtr &query_tree)
 {
     const auto *query_node = query_tree->as<QueryNode>();
     if (!query_node)
@@ -577,7 +577,7 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
         || context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY)
     {
         query_tree_pass_manager.runOnlyResolve(query_tree);
-        result_column_origins = getResultColumnOrigins(query_tree);
+        result_column_origins = resultColumnOrigins(query_tree);
         /// Not an optimization: a shard plans view bodies the initiator never analyzed, so this pass has not run on them.
         DisableParallelReplicasPass{}.run(query_tree, context);
     }
@@ -586,7 +586,7 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
         /// The origins are collected before the optimizations: they can rewrite an expression into a column
         /// (e.g. `length(arr)` into the subcolumn `arr.size0`), but the result of an expression has no origin.
         query_tree_pass_manager.runOnlyResolve(query_tree);
-        result_column_origins = getResultColumnOrigins(query_tree);
+        result_column_origins = resultColumnOrigins(query_tree);
         query_tree_pass_manager.runFrom(query_tree, QueryTreePassManager::resolve_passes_count);
     }
 

@@ -7,6 +7,8 @@
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/Identifier.h>
 
+#include <utility>
+
 namespace DB
 {
 
@@ -18,7 +20,7 @@ enum class IdentifierLookupContext : uint8_t
     TABLE_EXPRESSION,
 };
 
-inline const char * toString(IdentifierLookupContext identifier_lookup_context)
+constexpr const char * toString(IdentifierLookupContext identifier_lookup_context)
 {
     switch (identifier_lookup_context)
     {
@@ -28,7 +30,7 @@ inline const char * toString(IdentifierLookupContext identifier_lookup_context)
     }
 }
 
-inline const char * toStringLowercase(IdentifierLookupContext identifier_lookup_context)
+constexpr const char * toStringLowercase(IdentifierLookupContext identifier_lookup_context)
 {
     switch (identifier_lookup_context)
     {
@@ -96,7 +98,7 @@ struct IdentifierLookupHash
             hash = common::addIgnoreOverflow(common::mulIgnoreOverflow(hash, 31), part.size()); /// Wraps by design.
 
         return hash
-            ^ static_cast<uint8_t>(identifier_lookup.lookup_context)
+            ^ std::to_underlying(identifier_lookup.lookup_context)
             ^ (static_cast<size_t>(identifier_lookup.allow_ambiguous_join_tree_identifier) << 9);
     }
 };
@@ -115,7 +117,7 @@ enum class IdentifierResolvePlace : UInt8
     NILADIC_FUNCTION,
 };
 
-inline const char * toString(IdentifierResolvePlace resolved_identifier_place)
+constexpr const char * toString(IdentifierResolvePlace resolved_identifier_place)
 {
     switch (resolved_identifier_place)
     {

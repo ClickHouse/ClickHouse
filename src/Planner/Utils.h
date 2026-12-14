@@ -83,7 +83,7 @@ bool queryTreeHasWithTotalsInAnySubqueryInJoinTree(const IQueryTreeNode * node);
 bool queryHasWithTotalsInAnySubqueryInJoinTree(const QueryTreeNodePtr & query_node);
 
 /// Returns `and` function node that has condition nodes as its arguments
-QueryTreeNodePtr mergeConditionNodes(const QueryTreeNodes & condition_nodes, const ContextPtr & context);
+QueryTreeNodePtr mergeConditionNodes(const QueryTreeNodePtr & left, const QueryTreeNodePtr & right, const ContextPtr & context);
 
 /// Replace table expressions from query JOIN TREE with dummy tables
 using ResultReplacementMap = std::unordered_map<QueryTreeNodePtr, QueryTreeNodePtr>;

@@ -462,18 +462,10 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
         mutable_context->getQueryContext()->addScalar(scalar_query_hash_string, scalar_block);
 
     mutable_context->addScalar(scalar_query_hash_string, scalar_block);
-
-    std::string get_scalar_function_name = "__getScalar";
-
-    auto scalar_query_hash_constant_node = std::make_shared<ConstantNode>(std::move(scalar_query_hash_string), make_intrusive<DataTypeString>());
-
-    auto get_scalar_function_node = std::make_shared<FunctionNode>(get_scalar_function_name);
-    get_scalar_function_node->getArguments().getNodes().push_back(std::move(scalar_query_hash_constant_node));
-
-    auto get_scalar_function = FunctionFactory::instance().get(get_scalar_function_name, mutable_context);
-    get_scalar_function_node->resolveAsFunction(get_scalar_function->build(get_scalar_function_node->getArgumentColumns()));
-
-    node = std::move(get_scalar_function_node);
+    node = FunctionNode::make_shared_function("__getScalar", QueryTreeNodes{
+                                                  std::make_shared<ConstantNode>(
+                                                      std::move(scalar_query_hash_string),
+                                                      make_intrusive<DataTypeString>())
+                                              }, mutable_context, false);
 }
-
 }

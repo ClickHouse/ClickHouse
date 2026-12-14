@@ -21,7 +21,6 @@
 #include <Interpreters/TableNameHints.h>
 
 #include <Analyzer/Utils.h>
-#include <Analyzer/IdentifierNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
@@ -31,7 +30,6 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/TableFunctionNode.h>
-#include <Analyzer/InDepthQueryTreeVisitor.h>
 
 #include <Analyzer/Resolve/IdentifierResolver.h>
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
@@ -39,7 +37,6 @@
 #include <Analyzer/Resolve/TypoCorrection.h>
 
 #include <Core/Settings.h>
-#include <fmt/ranges.h>
 #include "config.h"
 #if CLICKHOUSE_CLOUD
 #include <Access/AccessControl.h>

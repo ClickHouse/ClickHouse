@@ -15,9 +15,7 @@
 #include <Analyzer/Passes/IfConstantConditionPass.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
-#include <Analyzer/QueryTreePassManager.h>
 #include <Analyzer/RecursiveCTE.h>
-#include <Analyzer/SetUtils.h>
 #include <Analyzer/SortNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
@@ -5482,9 +5480,7 @@ bool convertNestedGroupByKeysToNullable(
         return false;
 
     if (auto * function_node = node->as<FunctionNode>())
-    {
         rerunFunctionResolve(function_node, context);
-    }
     else if (auto * lambda_node = node->as<LambdaNode>())
     {
         const auto * lambda_type = typeid_cast<const DataTypeFunction *>(lambda_node->getResultType().get());
@@ -8590,11 +8586,8 @@ void tryMoveNonAggregateHavingPredicatesToWhere(const QueryTreeNodePtr & query_n
     {
         if (args.size() == 1)
             return std::move(args.front());
-        auto and_function = std::make_shared<FunctionNode>("and");
-        and_function->markAsOperator();
-        and_function->getArguments().getNodes() = std::move(args);
-        and_function->resolveAsFunction(FunctionFactory::instance().get("and", scope.context));
-        return and_function;
+
+        return FunctionNode::make_shared_function("and", std::move(args), scope.context, true);
     };
 
     if (keep_in_having.empty())

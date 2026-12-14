@@ -38,14 +38,12 @@ public:
                 continue;
             }
 
-            auto & tuple_arguments_nodes = function_expression->getArguments().getNodes();
-            for (auto & argument_node : tuple_arguments_nodes)
+            for (auto & argument_node : function_expression->getArguments().getNodes())
             {
-                auto result_sort_node = std::make_shared<SortNode>(argument_node,
+                result_nodes.push_back(std::make_shared<SortNode>(argument_node,
                     sort_node_typed.getSortDirection(),
                     sort_node_typed.getNullsSortDirection(),
-                    sort_node_typed.getCollator());
-                result_nodes.push_back(std::move(result_sort_node));
+                    sort_node_typed.getCollator()));
             }
         }
 

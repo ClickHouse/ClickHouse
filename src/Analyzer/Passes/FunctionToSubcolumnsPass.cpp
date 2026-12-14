@@ -692,23 +692,20 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
     auto lambda_arguments = std::make_shared<LambdaArgumentsNode>(Names{"x"});
     lambda_arguments->resolve(DataTypes{map_element_type});
 
-    auto lambda_element = std::make_shared<ColumnNode>(NameAndTypePair{"x", map_element_type}, lambda_arguments);
-
-    auto like_function = std::make_shared<FunctionNode>("like");
-    like_function->markAsOperator();
     /// The resolved Map LIKE node may be shared by multiple alias references. Keep its pattern
     /// argument intact while attaching the same node to the synthesized lambda.
-    like_function->getArguments().getNodes() = {std::move(lambda_element), function_arguments_nodes[1]};
-    like_function->resolveAsFunction(ctx.context);
+    auto like_function = FunctionNode::make_shared_function("like", QueryTreeNodes{
+                                                                std::make_shared<ColumnNode>(
+                                                                    NameAndTypePair{"x", map_element_type},
+                                                                    lambda_arguments),
+                                                                function_arguments_nodes[1]
+                                                            }, ctx.context, true);
 
     auto lambda_type = make_intrusive<DataTypeFunction>(DataTypes{map_element_type}, like_function->getResultType());
-    auto lambda = std::make_shared<LambdaNode>(std::move(lambda_arguments), std::move(like_function), true, std::move(lambda_type));
-
-    auto array_exists = std::make_shared<FunctionNode>("arrayExists");
-    array_exists->getArguments().getNodes() = {std::move(lambda), std::make_shared<ColumnNode>(subcolumn, ctx.column_source)};
-    array_exists->resolveAsFunction(ctx.context);
-
-    node = std::move(array_exists);
+    node = FunctionNode::from_args("arrayExists", ctx.context,
+                                   std::make_shared<LambdaNode>(std::move(lambda_arguments), std::move(like_function),
+                                                                true, lambda_type),
+                                   std::make_shared<ColumnNode>(subcolumn, ctx.column_source));
 }
 
 [[clang::no_destroy]] std::map<std::pair<TypeIndex, String>, NodeToSubcolumnTransformer> node_transformers =
@@ -815,16 +812,10 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
                 || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationNullable::isNullMapSubcolumn, column.type))
                 return;
 
-            auto & function_arguments_nodes = function_node.getArguments().getNodes();
-
-            auto new_column_node = std::make_shared<ColumnNode>(column, ctx.column_source);
-            auto function_node_not = std::make_shared<FunctionNode>("not");
-            function_node_not->markAsOperator();
-
-            function_node_not->getArguments().getNodes().push_back(std::move(new_column_node));
-            function_node_not->resolveAsFunction(ctx.context);
-
-            function_arguments_nodes = {std::move(function_node_not)};
+            function_node.getArguments().getNodes() = {
+                FunctionNode::make_shared_function(
+                    "not", QueryTreeNodes{std::make_shared<ColumnNode>(column, ctx.column_source)}, ctx.context, true)
+            };
             resolveAggregateFunctionNodeByName(function_node, "sum");
         },
     },
@@ -1073,16 +1064,15 @@ void optimizeJSONArrayElement(
 
     auto original_result_type = function_node.getResultType();
 
-    auto array_element_node = std::make_shared<FunctionNode>("arrayElement");
-    array_element_node->markAsOperator(function_node.isOperator());
-    array_element_node->getArguments().getNodes() = {std::make_shared<ColumnNode>(*new_column, column_source), std::move(array_index_node)};
-    array_element_node->resolveAsFunction(ctx.context);
 
     /// Cast back to the original type if it changed, e.g. Dynamic(max_types=16) -> Dynamic. The node can be shared by
     /// several references, so it is replaced in place, the cast included.
-    QueryTreeNodePtr rewritten_node = array_element_node;
-    if (!original_result_type->equals(*array_element_node->getResultType()))
-        rewritten_node = buildCastFunction(array_element_node, original_result_type, ctx.context);
+    QueryTreeNodePtr rewritten_node = FunctionNode::make_shared_function(
+        "arrayElement",
+        QueryTreeNodes{std::make_shared<ColumnNode>(*new_column, column_source), array_index_node},
+        ctx.context, function_node.isOperator());
+    if (!original_result_type->equals(*rewritten_node->getResultType()))
+        rewritten_node = buildCastFunction(rewritten_node, original_result_type, ctx.context);
 
     auto & rewritten_function = rewritten_node->as<FunctionNode &>();
     function_node.getArguments().getNodes() = std::move(rewritten_function.getArguments().getNodes());
