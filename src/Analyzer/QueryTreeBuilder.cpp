@@ -137,7 +137,7 @@ public:
 private:
 
     /// Whether the context the query tree is built in, or the context of any query in it (with its `SETTINGS`),
-    /// has a limit on sorting, see `TableFunctionNode::isUnionOfConstantsReadRowPerStream`.
+    /// has a limit on sorting or is the context of the query of a view, see `TableFunctionNode::isUnionOfConstantsReadRowPerStream`.
     mutable bool any_query_has_limits_on_sorting = false;
 
     /// The table functions that replaced chains of `UNION` of constants in the query tree that is built.
@@ -228,7 +228,11 @@ bool hasLimitsOnSorting(const ContextPtr & context)
 
 void QueryTreeBuilder::noteLimitsOnSorting(const ContextPtr & context) const
 {
-    any_query_has_limits_on_sorting = any_query_has_limits_on_sorting || hasLimitsOnSorting(context);
+    /// The query of a view is built by a builder of its own, when the view is read (see `StorageView::read`), in the
+    /// context that reads it. The queries around the one that reads the view are not seen from there, and any of them
+    /// can have a limit on sorting that the context does not (it can be reset by the `SETTINGS` of a query between them).
+    /// So the chains in the query of a view are read as if a limit was there.
+    any_query_has_limits_on_sorting = any_query_has_limits_on_sorting || hasLimitsOnSorting(context) || context->isViewInnerQuery();
 }
 
 void QueryTreeBuilder::finishUnionsOfConstants() const

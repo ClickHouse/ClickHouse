@@ -186,7 +186,9 @@ public:
       * is checked for every stream on its own, after what the queries that read the chain do with its rows (an expression
       * can make a row larger, and `ARRAY JOIN` can make several rows of it), so with fewer streams it could be exceeded
       * where it was not before. Any query, not only those around the chain, because the chain can be read far from where
-      * it is written (a common table expression is read where it is referred to). See `QueryTreeBuilder::finishUnionsOfConstants`.
+      * it is written (a common table expression is read where it is referred to). The chains in the query of a view are
+      * always read so: the query of a view is built on its own when the view is read, where the queries around the one
+      * that reads the view are not seen. See `QueryTreeBuilder::finishUnionsOfConstants`.
       */
     [[nodiscard]] bool isUnionOfConstantsReadRowPerStream() const { return union_of_constants_read_row_per_stream; }
     void setUnionOfConstantsReadRowPerStream() { union_of_constants_read_row_per_stream = true; }

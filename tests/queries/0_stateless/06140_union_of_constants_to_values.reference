@@ -256,3 +256,9 @@ UnionOfConstants × 5 0 → 1
 100
 12
 12
+-- And so is a limit of a query around a view of the chain, which is built on its own when the view is read
+1
+2
+3
+16	136
+64
