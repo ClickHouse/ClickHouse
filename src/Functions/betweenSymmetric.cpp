@@ -1,7 +1,9 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionsComparison.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
+
 
 namespace DB
 {
@@ -43,7 +45,10 @@ class FunctionBetweenSymmetric final : public IFunction
 public:
     static constexpr auto name = "betweenSymmetric";
 
-    explicit FunctionBetweenSymmetric(ContextPtr context_) : context(std::move(context_)) {}
+    explicit FunctionBetweenSymmetric(ContextPtr context_)
+        : params(context_ ? ComparisonParams(context_) : ComparisonParams())
+        , context(std::move(context_))
+    {}
 
     static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionBetweenSymmetric>(context); }
 
@@ -53,6 +58,7 @@ public:
     bool useDefaultImplementationForNulls() const override { return false; }
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
     std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    void updateHash(SipHash & hash) const override { params.updateHash(hash); }
 
     DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
@@ -99,6 +105,7 @@ public:
     }
 
 private:
+    ComparisonParams params;
     ContextPtr context;
 };
 
