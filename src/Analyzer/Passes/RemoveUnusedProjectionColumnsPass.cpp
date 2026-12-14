@@ -16,6 +16,8 @@
 
 #include <Interpreters/Context.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -96,19 +98,42 @@ void updateUsedProjectionIndexes(const QueryTreeNodePtr & query_or_union_node, s
         return;
     }
 
-    /// A query without `GROUP BY` returns a row for an empty input only while it has aggregate functions.
-    /// It is the same for a `GROUP BY` with constant keys if `empty_result_for_aggregation_by_constant_keys_on_empty_set`
-    /// is disabled, and the other passes can make a key constant, so in this case the aggregate functions
-    /// of every query with `GROUP BY` are kept.
-    bool keep_aggregate_functions = !query_node.hasGroupBy()
-        || !query_node.getContext()->getSettingsRef()[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set];
+    /// A query without `GROUP BY` returns a row for an empty input only while it has aggregate functions,
+    /// so all its aggregate functions are kept.
+    bool has_group_by = query_node.hasGroupBy();
+
+    /// With `GROUP BY` the planner removes the constant keys only while the query has aggregate functions
+    /// (see `analyzeAggregation`), and the result can depend on it in two cases. A grouping set that has only
+    /// constant keys becomes a set without keys, which returns a row for an empty input. And if
+    /// `empty_result_for_aggregation_by_constant_keys_on_empty_set` is disabled, a query whose keys are all constant
+    /// returns a row for an empty input. Another pass can make a key constant later, so the keys are not looked at:
+    /// in these two cases the query does not lose its last aggregate function.
+    bool needs_aggregate_function = has_group_by
+        && (query_node.isGroupByWithGroupingSets()
+            || !query_node.getContext()->getSettingsRef()[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set]);
+
+    std::optional<size_t> first_column_with_aggregate_function;
+    bool uses_aggregate_function = false;
 
     for (size_t i = 0; i < projection_nodes_size; ++i)
     {
         const auto & projection_node = projection_nodes[i];
-        if ((keep_aggregate_functions && hasAggregateFunctionNodes(projection_node)) || hasFunctionNode(projection_node, "arrayJoin"))
+        bool has_aggregate_function = hasAggregateFunctionNodes(projection_node);
+
+        if ((!has_group_by && has_aggregate_function) || hasFunctionNode(projection_node, "arrayJoin"))
             used_projection_columns_indexes.insert(i);
+
+        if (has_aggregate_function)
+        {
+            if (!first_column_with_aggregate_function)
+                first_column_with_aggregate_function = i;
+
+            uses_aggregate_function |= used_projection_columns_indexes.contains(i);
+        }
     }
+
+    if (needs_aggregate_function && first_column_with_aggregate_function && !uses_aggregate_function)
+        used_projection_columns_indexes.insert(*first_column_with_aggregate_function);
 }
 
 }
