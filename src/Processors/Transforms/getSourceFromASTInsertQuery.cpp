@@ -1671,13 +1671,13 @@ String getInsertDataSchemaMismatchDescriptionImpl(
                 return true;
 
             /// The binary formats that store typed values (`BSONEachRow`, `MsgPack`) read a wide integer
-            /// (`Int128`, `UInt128`, `Int256`, `UInt256`) from binary data of exactly its size, which their
-            /// schema readers report as `String`. Such a value is a genuine mismatch only when its size
-            /// differs (a string of the same size is not told apart from binary data here, staying on the
-            /// low-false-positive side).
+            /// (`Int128`, `UInt128`, `Int256`, `UInt256`, `Int512`, `UInt512`) from binary data of exactly its
+            /// size, which their schema readers report as `String`. Such a value is a genuine mismatch only
+            /// when its size differs (a string of the same size is not told apart from binary data here,
+            /// staying on the low-false-positive side).
             if (format_stores_typed_numeric_values
                 && (which_expected.isInt128() || which_expected.isUInt128() || which_expected.isInt256()
-                    || which_expected.isUInt256()))
+                    || which_expected.isUInt256() || which_expected.isInt512() || which_expected.isUInt512()))
             {
                 if (!evidence.column_index)
                     return true;

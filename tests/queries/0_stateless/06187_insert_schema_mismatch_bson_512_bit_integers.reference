@@ -1,0 +1,8 @@
+-- UInt512: a valid value with a malformed UUID sibling
+explanation missing
+-- UInt512: a valid row is parsed
+1
+-- Int512: a valid value with a malformed UUID sibling
+explanation missing
+-- Int512: a valid row is parsed
+1
