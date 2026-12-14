@@ -47,6 +47,21 @@ bool isAscii(std::string_view s)
     return std::all_of(s.begin(), s.end(), [](char c) { return static_cast<unsigned char>(c) < 0x80; });
 }
 
+/// RE2 folds U+017F (LATIN SMALL LETTER LONG S) with `s` and `S`, and U+212A (KELVIN SIGN) with `k` and `K`: these are the
+/// only non-ASCII characters whose case folding orbits contain an ASCII letter. The substring searchers fold ASCII letters
+/// only, so with `RE_CASELESS`, when the pattern contains one of these characters literally, RE2 matches it with the
+/// letter in the haystack, and the substring searchers do not.
+bool hasUnicodeFoldingToAscii(std::string_view pattern, std::string_view haystack)
+{
+    auto has_letter = [&](char lower)
+    {
+        return haystack.find(lower) != std::string_view::npos
+            || haystack.find(static_cast<char>(lower - 'a' + 'A')) != std::string_view::npos;
+    };
+    return (pattern.find("\xc5\xbf") != std::string_view::npos && has_letter('s'))
+        || (pattern.find("\xe2\x84\xaa") != std::string_view::npos && has_letter('k'));
+}
+
 /// A difference from RE2. Prints the inputs first, so that the report of the crash shows them.
 [[noreturn]] void divergence(const char * what, int options, std::string_view pattern, std::string_view haystack)
 {
@@ -133,8 +148,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         pos = next + 1;
 
         /// Results are compared on valid UTF-8 only. With `RE_CASELESS`, the substring searchers fold ASCII letters only,
-        /// as `ILIKE` does, while RE2 folds Unicode (`k` also matches U+212A): non-ASCII haystacks are not compared.
-        if (!isValidUTF8(haystack) || (case_insensitive && !isAscii(haystack)))
+        /// as `ILIKE` does, while RE2 folds Unicode (`k` also matches U+212A): non-ASCII haystacks are not compared, and
+        /// neither are ASCII haystacks with a letter that RE2 folds with a non-ASCII character of the pattern.
+        if (!isValidUTF8(haystack) || (case_insensitive && (!isAscii(haystack) || hasUnicodeFoldingToAscii(pattern, haystack))))
         {
             [[maybe_unused]] const bool matched = regexp->match(haystack.data(), haystack.size());
             continue;
