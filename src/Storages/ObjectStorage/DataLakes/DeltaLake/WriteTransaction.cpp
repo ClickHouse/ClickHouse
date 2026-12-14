@@ -5,6 +5,7 @@
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/getSchemaFromSnapshot.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/logger_useful.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/NamesAndTypes.h>
@@ -362,6 +363,8 @@ void WriteTransaction::writeCheckpointIfDue(::ExclusiveCommittedTransaction * co
     catch (...)
     {
         /// The commit is durable already: failing the INSERT would make a retry duplicate its rows.
+        /// Building the message allocates, and the memory tracker can throw inside an active handler.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
         DB::tryLogCurrentException(log, fmt::format("Failed to write the checkpoint at version {} of the Delta Lake table", version));
     }
 }

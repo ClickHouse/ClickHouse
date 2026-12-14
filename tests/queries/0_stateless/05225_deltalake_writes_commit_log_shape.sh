@@ -160,3 +160,18 @@ ${CLICKHOUSE_LOCAL} --allow_delta_lake_writes=1 --query "
 "
 echo "checkpoints after 9 INSERTs: $(checkpoints "${INTERVAL4}")"
 ${CLICKHOUSE_LOCAL} --query "SELECT count(), sum(id) FROM deltaLakeLocal('${INTERVAL4}')"
+
+echo "-- a failed checkpoint is logged and the INSERT still succeeds (a directory occupies the checkpoint path of version 2)"
+FAILED="${ROOT}/failed_checkpoint"
+mkdir -p "${FAILED}/_delta_log/00000000000000000002.checkpoint.parquet"
+cat > "${FAILED}/_delta_log/00000000000000000000.json" <<EOF
+{"protocol":{"minReaderVersion":1,"minWriterVersion":2}}
+{"metaData":{"id":"${CLICKHOUSE_DATABASE}-failed","format":{"provider":"parquet","options":{}},"schemaString":"${SCHEMA}","partitionColumns":[],"configuration":{"delta.checkpointInterval":"2"},"createdTime":1700000000000}}
+EOF
+${CLICKHOUSE_LOCAL} --allow_delta_lake_writes=1 --send_logs_level=error --query "
+    $(for i in $(seq 1 4); do echo "INSERT INTO FUNCTION deltaLakeLocal('${FAILED}') VALUES (${i}, 'p');"; done)
+" 2>&1 | grep -o 'Failed to write the checkpoint at version 2' | head -1
+echo "versions: $(versions "${FAILED}")"
+echo "checkpoint files: $(find "${FAILED}/_delta_log" -type f -name '*.checkpoint.parquet' -printf '%f\n' | sort | tr '\n' ' ')"
+echo "data files: $(find "${FAILED}" -type f -name '*.parquet' -not -path '*/_delta_log/*' | wc -l | tr -d ' ')"
+${CLICKHOUSE_LOCAL} --query "SELECT count(), sum(id) FROM deltaLakeLocal('${FAILED}')"
