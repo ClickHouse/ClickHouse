@@ -10,7 +10,7 @@
 #include <cstring>
 #include <utility>
 
-#if defined(__x86_64__)
+#if USE_X86_64_MULTITARGET_CODE
 #include <immintrin.h>
 #endif
 
@@ -187,7 +187,7 @@ ALWAYS_INLINE void littleEndianLanes(U8<N> & v)
         reverseLaneBytes<N>(v, std::make_index_sequence<N>{});
 }
 
-#if defined(__x86_64__)
+#if USE_X86_64_MULTITARGET_CODE
 /// The characters of the groups that `spreadGroups` makes: their 6-bit values with one `vpmultishiftqb` of AVX-512 VBMI,
 /// as indices of `vpermb`, which reads only their low 6 bits. Intrinsics, because the same shifts per byte written as
 /// vector code become about 130 instructions, and `__builtin_shufflevector` masks the indices first. Not `ALWAYS_INLINE`:
@@ -209,7 +209,7 @@ ALWAYS_INLINE void encodeVector(const U8<N> & in, U8<N> & out)
     U8<N> spread;
     spreadGroups<N>(in, spread, std::make_index_sequence<N>{});
     littleEndianLanes<N>(spread);
-#if defined(__x86_64__)
+#if USE_X86_64_MULTITARGET_CODE
     if constexpr (N == 64)
     {
         static constexpr auto characters = __builtin_bit_cast(U8<64>, variant == Variant::URL ? encode_table_url : encode_table_normal);
@@ -226,7 +226,7 @@ ALWAYS_INLINE void encodeVector(const U8<N> & in, U8<N> & out)
     /// the digits, 11 and 12 for the two symbols and 13 for 0..25 (Wojciech Muła, "Base64 encoding with SIMD instructions").
     static constexpr U8<16> offsets = encodeOffsets(variant);
     U8<N> range;
-    subSaturated<N>(i, U8<N>(51), range);
+    subSaturated<N>(i, U8<N>{} + 51, range);
     range |= __builtin_bit_cast(U8<N>, i < 26) & 13;
     U8<N> offset;
     lookup16<N>(offsets, range, offset);
@@ -296,7 +296,7 @@ ALWAYS_INLINE size_t encodeLastBlockPadded(const char * src, size_t size, char *
     in &= mask;
     U8<N> out;
     encodeVector<N, variant>(in, out);
-#if defined(__x86_64__)
+#if USE_X86_64_MULTITARGET_CODE
     if constexpr (N == 64 && after_blocks)
     {
         /// One masked store of the characters and the padding: after full blocks, a full store would make the next row
@@ -392,7 +392,7 @@ ALWAYS_INLINE void packGroups(const U8<N> & in, U8<N> & out)
     out = __builtin_bit_cast(U8<N>, compact);
 }
 
-#if defined(__x86_64__)
+#if USE_X86_64_MULTITARGET_CODE
 /// The values of the first 128 characters, with the high bit set for whitespace and invalid ones.
 constexpr std::array<UInt8, 128> makeDecodeValues(Variant variant)
 {
@@ -442,7 +442,7 @@ X86_64_ICELAKE_FUNCTION_SPECIFIC_ATTRIBUTE inline bool decodeGroups(const U8<64>
 template <size_t N, Variant variant>
 ALWAYS_INLINE bool decodeVector(const U8<N> & c, U8<N> & out)
 {
-#if defined(__x86_64__)
+#if USE_X86_64_MULTITARGET_CODE
     if constexpr (N == 64)
     {
         static constexpr auto table = makeDecodeValues(variant);
@@ -460,7 +460,7 @@ ALWAYS_INLINE bool decodeVector(const U8<N> & c, U8<N> & out)
 
     /// The offset from a character to its value depends on its high nibble, except for the symbols, which get slots
     /// of their own.
-    U8<N> slot = high + (__builtin_bit_cast(U8<N>, c == '/') & U8<N>(roll_slash - 2));
+    U8<N> slot = high + (__builtin_bit_cast(U8<N>, c == '/') & static_cast<unsigned char>(roll_slash - 2));
     if constexpr (variant == Variant::URL)
     {
         slot += __builtin_bit_cast(U8<N>, c == '-') & UInt8(roll_dash - 2);
@@ -522,6 +522,12 @@ ALWAYS_INLINE U8<N / 2> pairSums(const U8<N> & v, std::index_sequence<I...>)
     return __builtin_shufflevector(v, v, int(2 * I)...) + __builtin_shufflevector(v, v, int(2 * I + 1)...);
 }
 
+/// The prefix sums of the bytes wrap around on purpose.
+ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW UInt64 multiplyWithWraparound(UInt64 a, UInt64 b)
+{
+    return a * b;
+}
+
 template <size_t N>
 ALWAYS_INLINE U8<8> sumsTo8(const U8<N> & v)
 {
@@ -533,7 +539,8 @@ ALWAYS_INLINE U8<8> sumsTo8(const U8<N> & v)
 
 /// For each 8 lanes of `keep`, which are 0xFF or 0, the bits of the kept ones, and the number kept up to their end.
 /// Without an instruction that gathers a bit per lane or a scalar popcount, as on AArch64: sums of bit weights down to
-/// 8 bytes, which are a scalar, then counts per byte and their prefix sums as one multiplication.
+/// 8 bytes, which are a scalar, then counts per byte and their prefix sums as one multiplication. Unlike a bit cast of a
+/// mask, which has lane 0 in the highest bit on big-endian targets, it gives the same bits on every target.
 template <size_t N>
 struct LaneSets
 {
@@ -548,7 +555,14 @@ struct LaneSets
         static constexpr U8<N> weights = makeBitWeights<N>(std::make_index_sequence<N>{});
         const U8<8> sums = sumsTo8<N>(keep & weights);
         bits = __builtin_bit_cast(UInt64, sums);
-        ends = __builtin_bit_cast(UInt64, __builtin_elementwise_popcount(sums)) * 0x0101010101010101ULL;
+        UInt64 counts = __builtin_bit_cast(UInt64, __builtin_elementwise_popcount(sums));
+        /// Byte `i` of the words is lane `i`.
+        if constexpr (std::endian::native == std::endian::big)
+        {
+            bits = std::byteswap(bits);
+            counts = std::byteswap(counts);
+        }
+        ends = multiplyWithWraparound(counts, 0x0101010101010101ULL);
         /// The bytes of a set have different bits.
         if constexpr (bytes_per_set >= 2)
             bits |= bits >> 8;
@@ -560,7 +574,7 @@ struct LaneSets
     ALWAYS_INLINE size_t end(size_t set) const { return (ends >> ((set * bytes_per_set + bytes_per_set - 1) * 8)) & 0xFF; }
 };
 
-#if defined(__x86_64__)
+#if USE_X86_64_MULTITARGET_CODE
 /// The lanes of `c` that `bits` has, moved to the start of a vector that is stored at `dst`, with `vpcompressb` of
 /// AVX-512 VBMI2 into a register. An intrinsic, because `__builtin_masked_compress_store` is `vpcompressb` into memory,
 /// which is many more micro-operations. Not `ALWAYS_INLINE`: it is inlined once it is in a function for the same target.
@@ -576,7 +590,7 @@ X86_64_ICELAKE_FUNCTION_SPECIFIC_ATTRIBUTE inline void compressLanes(const U8<64
 template <size_t N>
 ALWAYS_INLINE size_t compactLanes(const char * src, [[maybe_unused]] const U8<N> & c, const U8<N> & keep, char * dst)
 {
-#if defined(__aarch64__)
+#if !defined(__x86_64__)
     const LaneSets<N> sets(keep);
 #pragma clang loop unroll(full)
     for (size_t set = 0; set < N / 8; ++set)
@@ -591,7 +605,7 @@ ALWAYS_INLINE size_t compactLanes(const char * src, [[maybe_unused]] const U8<N>
     return sets.end(N / 8 - 1);
 #else
     const auto bits = __builtin_bit_cast(LaneBits<N>, __builtin_convertvector(keep != 0, Mask<N>));
-#if defined(__x86_64__)
+#if USE_X86_64_MULTITARGET_CODE
     if constexpr (N == 64)
     {
         compressLanes(c, bits, dst);
@@ -632,7 +646,7 @@ ALWAYS_INLINE bool classifyBlock(const char * src, size_t size, U8<N> & c, U8<N>
         {
             U8<N> mask;
             lanesBelow<N>(size, mask);
-            c = (c & mask) | (U8<N>(' ') & ~mask);
+            c = (c & mask) | (~mask & static_cast<unsigned char>(' '));
         }
     }
     U8<N> low_classes;
@@ -688,7 +702,7 @@ ALWAYS_INLINE bool decodeBlockPadded(const char * src, size_t chars, char * dst)
     load<N>(in, src);
     U8<N> mask;
     lanesBelow<N>(chars, mask);
-    in = (in & mask) | (U8<N>('A') & ~mask);
+    in = (in & mask) | (~mask & static_cast<unsigned char>('A'));
     U8<N> out;
     if (!decodeVector<N, variant>(in, out))
         return false;
@@ -756,7 +770,8 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
         {
             const size_t block_size = std::min(size_t(in_end - in), N);
             /// The loop waits for the loads of the input otherwise: the stores of the compaction keep it from running ahead.
-            __builtin_prefetch(in + 512);
+            /// The address is computed as an integer, since it can be past the input.
+            __builtin_prefetch(reinterpret_cast<const char *>(reinterpret_cast<uintptr_t>(in) + 512));
             if (!classifyBlock<N, variant, memory>(in, block_size, c, valid))
                 break;
             buffered += compactLanes<N>(in, c, valid, buffer + buffered);
@@ -806,7 +821,7 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
             {
                 U8<N> mask;
                 lanesBelow<N>(left, mask);
-                c = (c & mask) | (U8<N>('A') & ~mask);
+                c = (c & mask) | (~mask & static_cast<unsigned char>('A'));
             }
         }
         const size_t first_invalid = firstInvalidLane<N, variant>(c);
@@ -969,8 +984,8 @@ ALWAYS_INLINE void encodeRowsImpl(const Rows & rows, size_t count, char * dst, U
     {
         const auto [begin, size] = rows.row<fixed>(i);
         /// The output is often not in the cache, and its stores would fill the store buffer while they wait for it.
-        /// A few rows ahead.
-        __builtin_prefetch(dst + out + 512, 1);
+        /// A few rows ahead. The address is computed as an integer, since it can be past the output.
+        __builtin_prefetch(reinterpret_cast<const char *>(reinterpret_cast<uintptr_t>(dst + out) + 512), 1);
         out += encodeImpl<N, variant, Memory::Padded>(rows.chars + begin, size, dst + out);
         dst_offsets[i] = out;
     }
@@ -1041,17 +1056,17 @@ DECLARE_X86_ICELAKE_SPECIFIC_CODE(
 #endif
 
 DECLARE_DEFAULT_CODE(
-    inline size_t encodeNormal(const char * src, size_t size, char * dst) { return Base64::encodeImpl<32, Base64::Variant::Normal, Base64::Memory::Exact>(src, size, dst); }
-    inline size_t encodeURL(const char * src, size_t size, char * dst) { return Base64::encodeImpl<32, Base64::Variant::URL, Base64::Memory::Exact>(src, size, dst); }
-    inline std::optional<size_t> decodeNormal(const char * src, size_t size, char * dst) { return Base64::decodeImpl<32, Base64::Variant::Normal, Base64::Memory::Exact>(src, size, dst); }
-    inline std::optional<size_t> decodeURL(const char * src, size_t size, char * dst) { return Base64::decodeImpl<32, Base64::Variant::URL, Base64::Memory::Exact>(src, size, dst); }
+    inline size_t encodeNormal(const char * src, size_t size, char * dst) { return Base64::encodeImpl<ByteVectors::default_vector_bytes, Base64::Variant::Normal, Base64::Memory::Exact>(src, size, dst); }
+    inline size_t encodeURL(const char * src, size_t size, char * dst) { return Base64::encodeImpl<ByteVectors::default_vector_bytes, Base64::Variant::URL, Base64::Memory::Exact>(src, size, dst); }
+    inline std::optional<size_t> decodeNormal(const char * src, size_t size, char * dst) { return Base64::decodeImpl<ByteVectors::default_vector_bytes, Base64::Variant::Normal, Base64::Memory::Exact>(src, size, dst); }
+    inline std::optional<size_t> decodeURL(const char * src, size_t size, char * dst) { return Base64::decodeImpl<ByteVectors::default_vector_bytes, Base64::Variant::URL, Base64::Memory::Exact>(src, size, dst); }
     inline void encodeRows(const Base64::Rows & rows, size_t count, char * dst, UInt64 * dst_offsets, Base64::Variant variant)
     {
-        Base64::encodeRowsDispatch<32>(rows, count, dst, dst_offsets, variant);
+        Base64::encodeRowsDispatch<ByteVectors::default_vector_bytes>(rows, count, dst, dst_offsets, variant);
     }
     inline size_t decodeRows(const Base64::Rows & rows, size_t count, char * dst, UInt64 * dst_offsets, Base64::Variant variant, bool empty_on_invalid)
     {
-        return Base64::decodeRowsDispatch<32>(rows, count, dst, dst_offsets, variant, empty_on_invalid);
+        return Base64::decodeRowsDispatch<ByteVectors::default_vector_bytes>(rows, count, dst, dst_offsets, variant, empty_on_invalid);
     }
 )
 

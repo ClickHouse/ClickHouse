@@ -14,6 +14,14 @@
 namespace DB::ByteVectors
 {
 
+/// The vector width of the `Default` target. Other targets, such as x86-64 below v3, s390x, PowerPC and RISC-V, have no
+/// wider vectors or none at all, and wider ones take the stack frames past the limit.
+#if defined(__AVX2__) || defined(__aarch64__)
+constexpr size_t default_vector_bytes = 32;
+#else
+constexpr size_t default_vector_bytes = 16;
+#endif
+
 template <size_t N>
 using U8 = UInt8 __attribute__((ext_vector_type(N)));
 
@@ -112,7 +120,7 @@ template <size_t N>
 ALWAYS_INLINE void lanesBelow(size_t count, U8<N> & out)
 {
     static constexpr U8<N> indices = Impl::laneIndices<N>(std::make_index_sequence<N>{});
-    out = __builtin_bit_cast(U8<N>, indices < U8<N>(UInt8(count)));
+    out = __builtin_bit_cast(U8<N>, indices < static_cast<unsigned char>(count));
 }
 
 /// `out[i] = a[i] - b[i]` saturated at 0.

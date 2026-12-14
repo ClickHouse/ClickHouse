@@ -282,8 +282,8 @@ ALWAYS_INLINE void errors(const Window<N> & w, U8<N> & err)
     /// `two_continuations` bit (0x80) of `special` cannot tell from a second byte.
     U8<N> third;
     U8<N> fourth;
-    subSaturated<N>(w.p2, U8<N>(0xE0 - 0x80), third);
-    subSaturated<N>(w.p3, U8<N>(0xF0 - 0x80), fourth);
+    subSaturated<N>(w.p2, U8<N>{} + (0xE0 - 0x80), third);
+    subSaturated<N>(w.p3, U8<N>{} + (0xF0 - 0x80), fourth);
     err = ((third | fourth) & 0x80) ^ special;
 }
 
@@ -475,9 +475,9 @@ ALWAYS_INLINE size_t findInvalidImpl(const UInt8 * data, size_t len)
                 /// The bytes before the input become ASCII. Clearing them would let LLVM know their values and turn
                 /// the lookups of `w.p1` into one per lane on AArch64, while clearing only their high bit does not.
                 static constexpr U8<N> indices = Impl::laneIndices<N>(std::make_index_sequence<N>{});
-                w.p1 &= __builtin_bit_cast(U8<N>, indices >= 1) | U8<N>(0x7F);
-                w.p2 &= __builtin_bit_cast(U8<N>, indices >= 2) | U8<N>(0x7F);
-                w.p3 &= __builtin_bit_cast(U8<N>, indices >= 3) | U8<N>(0x7F);
+                w.p1 &= __builtin_bit_cast(U8<N>, indices >= 1) | 0x7F;
+                w.p2 &= __builtin_bit_cast(U8<N>, indices >= 2) | 0x7F;
+                w.p3 &= __builtin_bit_cast(U8<N>, indices >= 3) | 0x7F;
             }
             if constexpr (tail)
             {
@@ -741,25 +741,23 @@ ALWAYS_INLINE void isValidUTF8RowsImpl(const UInt8 * chars, const UInt64 * offse
         if (isASCIIImpl<N, 4, Memory::Padded>(chars + begin, valid_end - begin))
         {
             memset(res + row, 1, last - row);
-            row = last;
-            if (row < count && row_end(row) <= scan_end)
-                res[row++] = 0;
-            continue;
         }
-
-        /// In batches, so that both loops vectorize: whether each row ends at a boundary, then whether it also starts
-        /// at one, which is where the previous row ends.
-        UInt8 boundaries[rows_batch + 1];
-        /// The valid prefix ends with a complete code point, whatever follows it.
-        auto at_boundary = [&](size_t pos) ALWAYS_INLINE -> UInt8 { return is_boundary(pos) | static_cast<UInt8>(pos == valid_end); };
-        for (size_t batch = row; batch < last; batch += rows_batch)
+        else
         {
-            const size_t batch_end = std::min(last, batch + rows_batch);
-            boundaries[0] = at_boundary(row_start(batch));
-            for (size_t i = batch; i < batch_end; ++i)
-                boundaries[i - batch + 1] = at_boundary(row_end(i));
-            for (size_t i = batch; i < batch_end; ++i)
-                res[i] = (boundaries[i - batch] & boundaries[i - batch + 1]) | static_cast<UInt8>(row_start(i) == row_end(i));
+            /// In batches, so that both loops vectorize: whether each row ends at a boundary, then whether it also
+            /// starts at one, which is where the previous row ends.
+            UInt8 boundaries[rows_batch + 1];
+            /// The valid prefix ends with a complete code point, whatever follows it.
+            auto at_boundary = [&](size_t pos) ALWAYS_INLINE -> UInt8 { return is_boundary(pos) | static_cast<UInt8>(pos == valid_end); };
+            for (size_t batch = row; batch < last; batch += rows_batch)
+            {
+                const size_t batch_end = std::min(last, batch + rows_batch);
+                boundaries[0] = at_boundary(row_start(batch));
+                for (size_t i = batch; i < batch_end; ++i)
+                    boundaries[i - batch + 1] = at_boundary(row_end(i));
+                for (size_t i = batch; i < batch_end; ++i)
+                    res[i] = (boundaries[i - batch] & boundaries[i - batch + 1]) | static_cast<UInt8>(row_start(i) == row_end(i));
+            }
         }
         row = last;
         /// A row that continues after the chunk is validated with the next one. Otherwise this row has the first byte
@@ -845,13 +843,14 @@ DECLARE_X86_ICELAKE_SPECIFIC_CODE(
 DECLARE_DEFAULT_CODE(
     inline size_t validPrefixSize(const UInt8 * data, size_t len)
     {
-        return UTF8::Validation::findInvalidImpl<32, 2, UTF8::Validation::Memory::Exact>(reinterpret_cast<const UInt8 *>(data), len);
+        return UTF8::Validation::findInvalidImpl<ByteVectors::default_vector_bytes, 2, UTF8::Validation::Memory::Exact>(reinterpret_cast<const UInt8 *>(data), len);
     }
     inline size_t validPrefixSizePadded(const UInt8 * data, size_t len)
     {
-        return UTF8::Validation::findInvalidImpl<32, 2, UTF8::Validation::Memory::Padded>(reinterpret_cast<const UInt8 *>(data), len);
+        return UTF8::Validation::findInvalidImpl<ByteVectors::default_vector_bytes, 2, UTF8::Validation::Memory::Padded>(reinterpret_cast<const UInt8 *>(data), len);
     }
-    /// Below this the vector code copies the input, and the scalar code is faster.
+    /// One window of the input for 4 to 16 bytes, the state machine below 40 bytes, where the vector code has a fixed
+    /// cost. Measured with AVX2.
     inline UInt8 isValidUTF8(const UInt8 * data, size_t len)
     {
         if (len >= 4 && len <= 16)
@@ -862,15 +861,15 @@ DECLARE_DEFAULT_CODE(
     }
     inline bool isASCII(const UInt8 * data, size_t len)
     {
-        return UTF8::Validation::isASCIIImpl<32, 4, UTF8::Validation::Memory::Exact>(reinterpret_cast<const UInt8 *>(data), len);
+        return UTF8::Validation::isASCIIImpl<ByteVectors::default_vector_bytes, 4, UTF8::Validation::Memory::Exact>(reinterpret_cast<const UInt8 *>(data), len);
     }
     inline void isValidUTF8Rows(const UInt8 * chars, const UInt64 * offsets, size_t n, size_t count, UInt8 * res)
     {
-        UTF8::Validation::isValidUTF8RowsDispatch<32>(reinterpret_cast<const UInt8 *>(chars), offsets, n, count, reinterpret_cast<UInt8 *>(res));
+        UTF8::Validation::isValidUTF8RowsDispatch<ByteVectors::default_vector_bytes>(reinterpret_cast<const UInt8 *>(chars), offsets, n, count, reinterpret_cast<UInt8 *>(res));
     }
     inline void isASCIIRows(const UInt8 * chars, const UInt64 * offsets, size_t n, size_t count, UInt8 * res)
     {
-        UTF8::Validation::isASCIIRowsDispatch<32>(reinterpret_cast<const UInt8 *>(chars), offsets, n, count, reinterpret_cast<UInt8 *>(res));
+        UTF8::Validation::isASCIIRowsDispatch<ByteVectors::default_vector_bytes>(reinterpret_cast<const UInt8 *>(chars), offsets, n, count, reinterpret_cast<UInt8 *>(res));
     }
 )
 
