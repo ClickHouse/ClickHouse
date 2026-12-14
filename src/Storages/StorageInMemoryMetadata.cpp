@@ -17,8 +17,6 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSQLSecurity.h>
 #include <Parsers/ASTSetQuery.h>
-#include <Parsers/ParserSetQuery.h>
-#include <Parsers/parseQuery.h>
 #include <Storages/IndicesDescription.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
@@ -45,11 +43,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_QUERY;
-    extern const int UNKNOWN_TABLE;
-    extern const int UNKNOWN_DATABASE;
-    extern const int UNKNOWN_FUNCTION;
-    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
-    extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
 StorageInMemoryMetadata::StorageInMemoryMetadata(const StorageInMemoryMetadata & other)
@@ -73,8 +66,7 @@ StorageInMemoryMetadata::StorageInMemoryMetadata(const StorageInMemoryMetadata &
     , unique_key(other.unique_key)
     , column_ttls_by_name(other.column_ttls_by_name)
     , table_ttl(other.table_ttl)
-    , settings_changes(other.settings_changes)
-    , settings_changes_names(other.settings_changes_names)
+    , settings_changes(other.settings_changes ? other.settings_changes->clone() : nullptr)
     , select(other.select)
     , refresh(other.refresh ? other.refresh->clone() : nullptr)
     , definer(other.definer)
@@ -112,8 +104,10 @@ StorageInMemoryMetadata & StorageInMemoryMetadata::operator=(const StorageInMemo
     unique_key = other.unique_key;
     column_ttls_by_name = other.column_ttls_by_name;
     table_ttl = other.table_ttl;
-    settings_changes = other.settings_changes;
-    settings_changes_names = other.settings_changes_names;
+    if (other.settings_changes)
+        settings_changes = other.settings_changes->clone();
+    else
+        settings_changes.reset();
     select = other.select;
     refresh = other.refresh ? other.refresh->clone() : nullptr;
     definer = other.definer;
@@ -189,8 +183,6 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     new_context->setInsertionTable(context->getInsertionTable(), context->getInsertionTableColumnNames(), context->getInsertionTableColumnsDescription());
     new_context->setProgressCallback(context->getProgressCallback());
     new_context->setProcessListElement(context->getProcessListElement());
-    /// A part of the outer query: plan it from the same snapshot.
-    new_context->shareQueryMaxThreadsSnapshot(*context);
     if (context->isBackgroundContext())
         new_context->setBackgroundOperation();
     /// Carry the outer query's normalized hash so that `NORMALIZED_QUERY_HASH` quotas keep bucketing
@@ -346,15 +338,10 @@ void StorageInMemoryMetadata::setColumnTTLs(const TTLColumnsDescription & column
 
 void StorageInMemoryMetadata::setSettingsChanges(const ASTPtr & settings_changes_)
 {
-    settings_changes_names.clear();
     if (settings_changes_)
-    {
-        settings_changes = settings_changes_->formatWithSecretsOneLine<SecretString>();
-        for (const auto & change : settings_changes_->as<const ASTSetQuery &>().changes)
-            settings_changes_names.push_back(change.name);
-    }
+        settings_changes = settings_changes_;
     else
-        settings_changes.reset();
+        settings_changes = nullptr;
 }
 
 void StorageInMemoryMetadata::setSelectQuery(const SelectQueryDescription & select_)
@@ -805,23 +792,17 @@ Names StorageInMemoryMetadata::getUniqueKeyColumns() const
 
 ASTPtr StorageInMemoryMetadata::getSettingsChanges() const
 {
-    if (!settings_changes)
-        return nullptr;
-
-    if (settings_changes->empty())
-    {
-        auto empty_settings_changes = make_intrusive<ASTSetQuery>();
-        empty_settings_changes->is_standalone = false;
-        return empty_settings_changes;
-    }
-
-    ParserSetQuery parser(/* parse_only_internals_ = */ true);
-    return parseQueryFromText(parser, *settings_changes);
+    if (settings_changes)
+        return settings_changes->clone();
+    return nullptr;
 }
 
 bool StorageInMemoryMetadata::hasSettingChange(const String & setting_name) const
 {
-    return std::ranges::contains(settings_changes_names, setting_name);
+    if (!settings_changes)
+        return false;
+
+    return settings_changes->as<const ASTSetQuery &>().changes.tryGet(setting_name) != nullptr;
 }
 
 Field StorageInMemoryMetadata::getSettingChange(const String & setting_name) const
@@ -829,8 +810,7 @@ Field StorageInMemoryMetadata::getSettingChange(const String & setting_name) con
     if (!settings_changes)
         return Field();
 
-    const auto settings_changes_ast = getSettingsChanges();
-    const auto & changes = settings_changes_ast->as<const ASTSetQuery &>().changes;
+    const auto & changes = settings_changes->as<const ASTSetQuery &>().changes;
     auto it = std::ranges::find_if(changes, [&setting_name](const SettingChange & change) { return change.name == setting_name; });
     return it != changes.end() ? it->value : Field();
 }
@@ -1069,10 +1049,6 @@ void StorageInMemoryMetadata::addImplicitIndicesForColumn(const ColumnDescriptio
     if ((isNumber(column.type) && add_minmax_index_for_numeric_columns) || (isString(column.type) && add_minmax_index_for_string_columns)
         || (isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(column.type) && add_minmax_index_for_temporal_columns))
     {
-        /// An index of an attached definition may already hold the implicit index name.
-        if (secondary_indices.has(IMPLICITLY_ADDED_MINMAX_INDEX_PREFIX + column.name))
-            return;
-
         bool minmax_index_exists = false;
 
         for (const auto & index : secondary_indices)
@@ -1086,23 +1062,22 @@ void StorageInMemoryMetadata::addImplicitIndicesForColumn(const ColumnDescriptio
 
         if (!minmax_index_exists)
         {
+            auto index = createImplicitMinMaxIndexDescription(column.name, columns, escape_index_filenames, context);
+            bool valid_index = true;
             try
             {
-                /// An index that cannot be built, e.g. over an ALIAS whose dictionary, `Join` table or function is gone, is not generated.
-                auto index = createImplicitMinMaxIndexDescription(column.name, columns, escape_index_filenames, context);
                 static const MergeTreeSettings default_settings;
                 MergeTreeIndexFactory::instance().validate(index, false, default_settings);
-                secondary_indices.push_back(std::move(index));
             }
             catch (const Exception & e)
             {
-                if (e.code() != ErrorCodes::BAD_ARGUMENTS && e.code() != ErrorCodes::INCORRECT_QUERY
-                    && e.code() != ErrorCodes::UNKNOWN_TABLE && e.code() != ErrorCodes::UNKNOWN_DATABASE
-                    && e.code() != ErrorCodes::UNKNOWN_FUNCTION && e.code() != ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT
-                    && e.code() != ErrorCodes::NO_SUCH_COLUMN_IN_TABLE && e.code() != ErrorCodes::TYPE_MISMATCH
-                    && e.code() != ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH)
+                if (e.code() == ErrorCodes::BAD_ARGUMENTS || e.code() == ErrorCodes::INCORRECT_QUERY)
+                    valid_index = false;
+                else
                     throw;
             }
+            if (valid_index)
+                secondary_indices.push_back(std::move(index));
         }
 
     }
@@ -1128,9 +1103,6 @@ void StorageInMemoryMetadata::addImplicitIndicesForVirtualColumns(ContextPtr con
     auto add_for = [&](const String & column_name, bool enabled)
     {
         if (!enabled)
-            return;
-
-        if (secondary_indices.has(IMPLICITLY_ADDED_MINMAX_INDEX_PREFIX + column_name))
             return;
 
         for (const auto & index : secondary_indices)

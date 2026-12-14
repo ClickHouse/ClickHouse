@@ -249,7 +249,7 @@ void deserializeTask(DistributedQueryTaskDescription & task_description, ReadBuf
     }
 }
 
-void StatelessWorkerEndpoint::processQuery(const String &, const HTMLForm & params, ReadBufferPtr body, WriteBuffer & out, HTTPServerResponse & response)
+void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPtr body, WriteBuffer & out, HTTPServerResponse & response)
 {
     auto operation = params.get("operation");
     auto task_id = params.get("task_id");
@@ -292,14 +292,6 @@ void StatelessWorkerEndpoint::processQuery(const String &, const HTMLForm & para
             {
                 response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
                 task_status.status = "Running";
-                break;
-            }
-            case StatelessTaskExecutor::TaskFailing:
-            {
-                response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
-                task_status.status = "Failing";
-                task_status.error_message = status.message;
-                task_status.error_code = status.error_code;
                 break;
             }
             case StatelessTaskExecutor::TaskFinished:

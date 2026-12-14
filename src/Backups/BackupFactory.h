@@ -24,7 +24,6 @@
 namespace DB
 {
 class IBackupCoordination;
-struct BaseBackupChain;
 class Context;
 using ContextPtr = std::shared_ptr<const Context>;
 
@@ -39,8 +38,6 @@ public:
         OpenMode open_mode = OpenMode::WRITE;
         BackupInfo backup_info;
         std::optional<BackupInfo> base_backup_info;
-        /// Shared by the backups of a chain of base backups being read, see `BackupImpl::getBaseBackupUnlocked`.
-        std::shared_ptr<BaseBackupChain> base_backup_chain;
         String compression_method;
         int compression_level = -1;
         String password;
@@ -48,9 +45,8 @@ public:
         ContextPtr context;
         bool is_internal_backup = false;
         bool is_lightweight_snapshot = false;
-        /// See BackupSettings::backup_use_packed_format.
-        bool backup_use_packed_format = false;
         BackupDataFileNameGeneratorType data_file_name_generator = BackupDataFileNameGeneratorType::FirstFileName;
+        size_t data_file_name_prefix_length = 3;
         std::shared_ptr<IBackupCoordination> backup_coordination;
         std::optional<UUID> backup_uuid;
         String backup_id;
@@ -65,9 +61,6 @@ public:
         /// with a given name, or with a given size and checksum, and for the size and checksum of a file. So it doesn't
         /// keep the rest of the information about its files, and can't be read from.
         bool for_file_lookups_only = false;
-        /// Download each pack of a packed backup on object storage once, into a temporary file kept until the pack's
-        /// last expected read. Off for a reader that lives as long as a `Backup` database. A base backup inherits it.
-        bool download_packs = true;
         ReadSettings read_settings;
         WriteSettings write_settings;
 #if CLICKHOUSE_CLOUD
@@ -75,18 +68,18 @@ public:
         std::optional<BackupResumeParams> resume;
 #endif
 
-        [[nodiscard]] CreateParams getCreateParamsForBaseBackup(BackupInfo base_backup_info_, String old_password) const;
+        CreateParams getCreateParamsForBaseBackup(BackupInfo base_backup_info_, String old_password) const;
     };
 
     static BackupFactory & instance();
 
     /// Creates a new backup or opens it.
-    [[nodiscard]] BackupMutablePtr createBackup(const CreateParams & params) const;
+    BackupMutablePtr createBackup(const CreateParams & params) const;
 
     /// Returns a versioned, credential-free identity of the effective backup location.
     /// Named collections must be frozen first so identity generation and backup creation
     /// observe the same collection state.
-    [[nodiscard]] String getDestinationIdentity(const BackupInfo & backup_info, ContextPtr context) const;
+    String getDestinationIdentity(const BackupInfo & backup_info, ContextPtr context) const;
 
     /// The SOURCES grant required to open `backup_info` in `open_mode`, as declared by its engine.
     struct SourceAccessTarget
@@ -114,7 +107,7 @@ public:
         const SourceAccessFn & source_access_fn,
         SecretArgumentsSpec secret_arguments);
 
-    [[nodiscard]] const SecretArgumentsSpec * tryGetSecretArgumentsSpec(const String & engine_name) const;
+    const SecretArgumentsSpec * tryGetSecretArgumentsSpec(const String & engine_name) const;
 
 private:
     struct RegisteredEngine

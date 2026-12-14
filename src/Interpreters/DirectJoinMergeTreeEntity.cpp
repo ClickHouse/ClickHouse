@@ -90,7 +90,7 @@ static std::unique_ptr<FilterStep> buildFilterStepWithIn(const ColumnWithTypeAnd
 
     const auto * key_node = filter_dag.getOutputs().front();
 
-    DataTypePtr set_type = make_intrusive<DataTypeSet>();
+    DataTypePtr set_type = std::make_shared<DataTypeSet>();
     auto future_set = std::make_shared<FutureSetFromTuple>(CityHash_v1_0_2::uint128{}, ASTPtr{}, ColumnsWithTypeAndName{key_column}, false, SizeLimits{});
 
     auto set_column = ColumnConst::create(ColumnSet::create(1, future_set), 0);
@@ -129,10 +129,10 @@ Chunk DirectJoinMergeTreeEntity::executePlan(QueryPlan & plan) const
         if (!result_chunk)
         {
             /// Materialize columns to ensure consistent types across blocks
-            /// (e.g., ColumnConst or ColumnSparse, also as a Tuple element, may appear in some blocks but not others).
+            /// (e.g., ColumnConst or ColumnSparse may appear in some blocks but not others).
             auto columns = result_block.getColumns();
             for (auto & col : columns)
-                col = col->convertToFullIfWrapped();
+                col = col->convertToFullColumnIfConst()->convertToFullColumnIfSparse();
             result_chunk = Chunk(std::move(columns), result_block.rows());
         }
         else
@@ -143,7 +143,7 @@ Chunk DirectJoinMergeTreeEntity::executePlan(QueryPlan & plan) const
 
             for (size_t i = 0; i < columns.size(); ++i)
             {
-                auto new_col = new_columns[i]->convertToFullIfWrapped();
+                auto new_col = new_columns[i]->convertToFullColumnIfConst()->convertToFullColumnIfSparse();
                 auto mutable_col = IColumn::mutate(std::move(columns[i]));
                 mutable_col->insertRangeFrom(*new_col, 0, new_col->size());
                 columns[i] = std::move(mutable_col);
@@ -154,15 +154,6 @@ Chunk DirectJoinMergeTreeEntity::executePlan(QueryPlan & plan) const
     }
 
     return result_chunk;
-}
-
-/// The type default differs from the column zero for an `Enum` (its smallest value) and for composites containing one.
-static void insertTypeDefaults(IColumn & column, const IDataType & type, size_t count)
-{
-    if (type.isDefaultInsertTrivial())
-        column.insertManyDefaults(count);
-    else
-        type.insertManyDefaultsInto(column, count);
 }
 
 Chunk DirectJoinMergeTreeEntity::getByKeys(
@@ -208,8 +199,8 @@ Chunk DirectJoinMergeTreeEntity::getByKeys(
     if (!found_chunk)
     {
         auto result_columns = sample_block.cloneEmptyColumns();
-        for (size_t i = 0; i < result_columns.size(); ++i)
-            insertTypeDefaults(*result_columns[i], *sample_block.getByPosition(i).type, num_keys);
+        for (auto & col : result_columns)
+            col->insertManyDefaults(num_keys);
         out_null_map.resize_fill(num_keys, 0);
         return Chunk(std::move(result_columns), num_keys);
     }
@@ -280,8 +271,8 @@ Chunk DirectJoinMergeTreeEntity::getByKeys(
 
     /// Append default values to each result column to handle not found keys.
     /// These serve as the target for the sentinel index (num_found_rows) used when keys are not found.
-    for (size_t i = 0; i < found_columns.size(); ++i)
-        insertTypeDefaults(*found_columns[i], *plan_header->getByPosition(i).type, 1);
+    for (const auto & col : found_columns)
+        col->insertDefault();
 
     /// Remap `found_columns` (in `plan_header` order) into `sample_block` order so the result
     /// matches the schema the caller expects. `sample_block` already encodes the empty-means-all

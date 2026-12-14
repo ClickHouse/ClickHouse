@@ -12,7 +12,9 @@ doc_type: 'reference'
 
 `PREWHERE` では、ClickHouse はまず条件の評価に必要なカラムだけを読み取ります。次に、一致する行を少なくとも 1 行含むブロックに対してのみ、クエリで必要な他のカラムを読み取ります。条件で使用するカラム数がクエリの他の部分より少なく、多くのブロックを除外できる場合、読み取るデータ量を削減できます。
 
-## `PREWHERE` を手動で制御する {#controlling-prewhere-manually}
+<div id="controlling-prewhere-manually">
+  ## `PREWHERE` を手動で制御する
+</div>
 
 条件が少数のカラムのみを参照し、多くの行を除外する場合は、`PREWHERE` を手動で指定します。これにより、残りのカラムから読み取るデータ量を削減できます。
 
@@ -26,7 +28,9 @@ ClickHouse が条件を `WHERE` から `PREWHERE` に自動的に移動しない
   デフォルトでは `PREWHERE` は `FINAL` より先に評価されるため、`PREWHERE` がテーブルの `ORDER BY` キーに含まれないカラムを参照している場合、`FROM ... FINAL` クエリは予期しない結果を返す可能性があります。
 </Note>
 
-## `JOIN` を使用する `PREWHERE` {#prewhere-with-join}
+<div id="prewhere-with-join">
+  ## `JOIN` を使用する `PREWHERE`
+</div>
 
 [`JOIN`](/ja/reference/statements/select/join) を含むクエリでは、`PREWHERE` 条件が直接参照できるカラムは最大で1つのテーブルに限られます。ClickHouse は、結合前にそのテーブルの行に条件を適用します。
 
@@ -96,13 +100,15 @@ ORDER BY table_1.id;
    └────┴───────┴───────────────┘
 ```
 
-## 制限事項 {#limitations}
+<div id="limitations">
+  ## 制限事項
+</div>
 
 `PREWHERE` は、[*MergeTree](/ja/reference/engines/table-engines/mergetree-family/index) ファミリーのテーブルでのみサポートされています。
 
-ビューに対して使用することもできます。この場合、ビューの読み取り元となるテーブルが、その条件を自身の `PREWHERE` として実行します。条件全体をそのテーブルの読み取りに移動できない場合、クエリは失敗します。たとえば、集約、結合、`ORDER BY`、`LIMIT`、`FINAL`、`arrayJoin` のいずれかを含むビューや、`Distributed`テーブルを参照するビューがこれに該当します。
-
-## 例 {#example}
+<div id="example">
+  ## 例
+</div>
 
 ```sql
 CREATE TABLE mydata
