@@ -379,6 +379,7 @@ void AccessControl::setupFromMainConfig(const Poco::Util::AbstractConfiguration 
 
     /// The default values of the following improvements are false because we need to be compatible with earlier access configurations
     setTableEnginesRequireGrant(config_.getBool("access_control_improvements.table_engines_require_grant", false));
+    setInheritTableSecretsRequiresGrant(config_.getBool("access_control_improvements.inherit_table_secrets_requires_grant", false));
     setEnableReadWriteGrants(config_.getBool("access_control_improvements.enable_read_write_grants", false));
     setThrowOnUnmatchedRowPolicies(config_.getBool("access_control_improvements.throw_on_unmatched_row_policies", false));
     setReadonlyRestrictsSetRole(config_.getBool("access_control_improvements.readonly_restricts_set_role", false));
@@ -656,11 +657,6 @@ scope_guard AccessControl::subscribeForChanges(AccessEntityType type, const OnCh
 scope_guard AccessControl::subscribeForChanges(const UUID & id, const OnChangedHandler & handler) const
 {
     return changes_notifier->subscribeForChanges(id, handler);
-}
-
-scope_guard AccessControl::subscribeForChanges(const std::vector<UUID> & ids, const OnChangedHandler & handler) const
-{
-    return changes_notifier->subscribeForChanges(ids, handler);
 }
 
 bool AccessControl::insertImpl(const UUID & id, const AccessEntityPtr & entity, bool replace_if_exists, bool throw_if_exists, UUID * conflicting_id)
@@ -993,17 +989,33 @@ AuthResult AccessControl::authenticate(const Credentials & credentials, const Po
 
         int error_code = ErrorCodes::AUTHENTICATION_FAILED;
 
-        WriteBufferFromOwnString message;
-        message << credentials.getUserName() << ": Authentication failed: password is incorrect, or there is no user with such name";
+        if ((credentials.getUserName().empty() || credentials.getUserName() == "default")
+            && credentials.allowInteractiveBasicAuthenticationInTheBrowser())
+            error_code = ErrorCodes::REQUIRED_PASSWORD;
 
-        /// Better exception message for usability.
-        /// It is typical when users install ClickHouse, type some password and instantly forget it.
-        if (credentials.getUserName().empty() || credentials.getUserName() == "default")
-        {
-            if (credentials.allowInteractiveBasicAuthenticationInTheBrowser())
-                error_code = ErrorCodes::REQUIRED_PASSWORD;
+        /// Preserve the second factor authentication error code.
+        if (getCurrentExceptionCode() == ErrorCodes::REQUIRED_SECOND_FACTOR)
+            error_code = ErrorCodes::REQUIRED_SECOND_FACTOR;
 
-            message << R"(
+        /// We use the same message for all authentication failures because we don't want to give away any unnecessary information for security reasons.
+        /// Only the log ((*), above) will show the exact reason. Note that (*) logs at information level instead of the default error level as
+        /// authentication failures are not an unusual event.
+        throw Exception(PreformattedMessage{getAuthenticationFailedMessage(credentials.getUserName()),
+            "{}: Authentication failed: password is incorrect, or there is no user with such name",
+            std::vector<std::string>{credentials.getUserName()}}, error_code);
+    }
+}
+
+String AccessControl::getAuthenticationFailedMessage(const String & user_name)
+{
+    WriteBufferFromOwnString message;
+    message << user_name << ": Authentication failed: password is incorrect, or there is no user with such name";
+
+    /// Better exception message for usability.
+    /// It is typical when users install ClickHouse, type some password and instantly forget it.
+    if (user_name.empty() || user_name == "default")
+    {
+        message << R"(
 
 If you use ClickHouse Cloud, the password can be reset at https://clickhouse.cloud/
 on the settings page for the corresponding service.
@@ -1014,19 +1026,9 @@ and deleting this file will reset the password.
 See also /etc/clickhouse-server/users.xml on the server where ClickHouse is installed.
 
 )";
-        }
-
-        /// Preserve the second factor authentication error code.
-        if (getCurrentExceptionCode() == ErrorCodes::REQUIRED_SECOND_FACTOR)
-            error_code = ErrorCodes::REQUIRED_SECOND_FACTOR;
-
-        /// We use the same message for all authentication failures because we don't want to give away any unnecessary information for security reasons.
-        /// Only the log ((*), above) will show the exact reason. Note that (*) logs at information level instead of the default error level as
-        /// authentication failures are not an unusual event.
-        throw Exception(PreformattedMessage{message.str(),
-            "{}: Authentication failed: password is incorrect, or there is no user with such name",
-            std::vector<std::string>{credentials.getUserName()}}, error_code);
     }
+
+    return message.str();
 }
 
 AccessControl::StoragePtr AccessControl::getStorageForRestore()

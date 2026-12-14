@@ -26,6 +26,7 @@ doc_type: 'reference'
 | [SETTING](/ko/reference/statements/alter/setting)                       |
 | [APPLY DELETED MASK](/ko/reference/statements/alter/apply-deleted-mask) |
 | [APPLY PATCHES](/ko/reference/statements/alter/apply-patches)           |
+| [EXECUTE](/ko/reference/statements/alter/execute)                       |
 
 <Note>
   대부분의 `ALTER TABLE` 쿼리는 [*MergeTree](/ko/reference/engines/table-engines/mergetree-family/index), [Merge](/ko/reference/engines/table-engines/special/merge), [Distributed](/ko/reference/engines/table-engines/special/distributed) 테이블에서만 지원됩니다.
@@ -33,13 +34,13 @@ doc_type: 'reference'
 
 다음 `ALTER` SQL 문(statements)은 뷰를 수정합니다:
 
-| SQL 문(statements)                                                            | 설명                                                                         |
+| SQL 문(statements)                                                | 설명                                                                         |
 | ---------------------------------------------------------------- | -------------------------------------------------------------------------- |
 | [ALTER TABLE ... MODIFY QUERY](/ko/reference/statements/alter/view) | [구체화된 뷰(Materialized View)](/ko/reference/statements/create/view)의 구조를 수정합니다. |
 
 다음 `ALTER` SQL 문(statements)은 역할 기반 접근 제어와 관련된 엔터티를 수정합니다:
 
-| SQL 문(statements)                                                            |
+| SQL 문(statements)                                                |
 | ---------------------------------------------------------------- |
 | [USER](/ko/reference/statements/alter/user)                         |
 | [ROLE](/ko/reference/statements/alter/role)                         |
@@ -48,7 +49,7 @@ doc_type: 'reference'
 | [MASKING POLICY](/ko/reference/statements/alter/masking-policy)     |
 | [SETTINGS PROFILE](/ko/reference/statements/alter/settings-profile) |
 
-| SQL 문(statements)                                                                             | 설명                                                                                      |
+| SQL 문(statements)                                                                 | 설명                                                                                      |
 | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | [ALTER TABLE ... MODIFY COMMENT](/ko/reference/statements/alter/comment)             | 이전 설정 여부와 관계없이 테이블 주석을 추가, 수정 또는 제거합니다.                                                 |
 | [ALTER DATABASE ... MODIFY COMMENT](/ko/reference/statements/alter/database-comment) | 이전 설정 여부와 관계없이 데이터베이스 주석을 추가, 수정 또는 제거합니다.                                              |
