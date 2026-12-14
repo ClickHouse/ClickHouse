@@ -1907,31 +1907,41 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
         /// selected by the projection was re-pointed by ALTER; see projectionPartHasRequiredColumns).
         /// Merging it directly would bake default values into the merged part, so rebuild from the parent
         /// instead. A parent TABLE column the parent part also lacks is a legitimate late-add and does
-        /// not count, unless the parent part records a default for it (see `tryGetFrozenColumnDefault`)
-        /// that the projection part does not record: the projection part would bake in the current
-        /// default of the table instead of the frozen one.
+        /// not count, unless the rows of the parent part take it from a frozen default (see `tryGetFrozenColumnDefault`),
+        /// recorded in the parent part or frozen by a pending mutation, that the projection part does not record:
+        /// the projection part would bake in the current default of the table instead of the frozen one.
         const auto projection_columns = projection.metadata->getColumns().getAllPhysical();
         const auto & parent_table_columns = global_ctx->metadata_snapshot->getColumns();
+        const bool share_nested_offsets = (*global_ctx->data_settings)[MergeTreeSetting::share_nested_offsets];
         bool projection_part_misses_column = false;
 
         MergeTreeData::DataPartsVector projection_parts;
         size_t parts_with_unloaded_projection = 0;
-        for (const auto & part : global_ctx->future_part->parts)
+        for (size_t part_index = 0; part_index < global_ctx->future_part->parts.size(); ++part_index)
         {
+            const auto & part = global_ctx->future_part->parts[part_index];
             auto it = part->getProjectionParts().find(projection.name);
             if (it != part->getProjectionParts().end() && !it->second->is_broken)
             {
+                const auto & conversions = *global_ctx->alter_conversions[part_index];
                 for (const auto & column : projection_columns)
                 {
                     if (it->second->tryGetColumn(column.name))
                         continue;
 
-                    const auto * parent_frozen = part->getSerializationInfos().getMissingColumnInfo(column.name);
-                    const auto * projection_frozen = it->second->getSerializationInfos().getMissingColumnInfo(column.name);
-
                     if (part->tryGetColumn(column.name)
-                        || !parent_table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column.name)
-                        || (parent_frozen && !(projection_frozen && *projection_frozen == *parent_frozen)))
+                        || !parent_table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column.name))
+                    {
+                        projection_part_misses_column = true;
+                        break;
+                    }
+
+                    /// The frozen defaults are recorded under the name the part knows the column by.
+                    const String name_in_part = conversions.isColumnRenamed(column.name) ? conversions.getColumnOldName(column.name) : column.name;
+                    const auto parent_frozen = tryGetFrozenColumnDefault(part->getSerializationInfos(), &conversions, name_in_part, share_nested_offsets);
+                    const auto * projection_frozen = it->second->getSerializationInfos().getMissingColumnInfo(name_in_part);
+
+                    if (parent_frozen && !(projection_frozen && *projection_frozen == *parent_frozen))
                     {
                         projection_part_misses_column = true;
                         break;
