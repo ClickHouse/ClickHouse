@@ -1,35 +1,36 @@
-"""Hooks of the MasterTests workflow (ci/workflows/master_tests.py).
+"""Starting and gating the MasterTests workflow (ci/workflows/master_tests.py).
 
-MasterTests runs the master test jobs hourly on the newest master head and reuses
-the builds MasterCI made for that commit through the job cache. Both hooks run in
-its Config Workflow job, in one process:
+MasterTests runs the master test jobs on the newest master head and reuses the
+builds MasterCI made for that commit through the job cache.
 
-  - `wait_for_master_builds` (pre-hook) waits until MasterCI has finished the
-    builds the test jobs need for the head commit. The cache lookup runs after
-    the pre-hooks, so once the builds are done they are cache hits and are not
-    built a second time. If one of them failed in MasterCI the run fails: there is
-    nothing to test. If MasterCI never shows a run on the commit it fails after
-    a short creation budget: GitHub creates the run seconds after the push, so
-    an absence that long is permanent. A run seen once keeps the full build
+  - `start_master_tests` runs hourly in the Hourly workflow (ci/workflows/hourly.py)
+    and dispatches MasterTests on the master head unless a run on that head is
+    already queued, running, or got past its Config Workflow, i.e. when nothing was
+    merged since. The decision is made before a run exists: a run's Config Workflow
+    resets the workflow report of its commit before any hook runs, so a run that
+    only decided to skip would replace the failing report of an already tested
+    head with a green one.
+
+  - `wait_for_master_builds` (pre-hook of MasterTests) waits until MasterCI has
+    finished the builds the test jobs need for the head commit. The cache lookup
+    runs after the pre-hooks, so once the builds are done they are cache hits and
+    are not built a second time. If one of them failed in MasterCI the run fails:
+    there is nothing to test. If MasterCI never shows a run on the commit it fails
+    after a short creation budget: GitHub creates the run seconds after the push,
+    so an absence that long is permanent. A run seen once keeps the full build
     wait, since a later empty answer is not a dispatch that never happened. It
     also sets the commit authors of the batch, so that the Slack feed notifies
     everyone whose commit the run tests, not only the head commit's author.
 
-  - `skip_already_tested_commit` (workflow filter hook) skips every job when an
-    earlier scheduled run already got past its Config Workflow on the same head,
-    i.e. when nothing was merged since. Without it, every idle hour would rerun
-    the jobs that failed on that head. A manual workflow_dispatch run is never
-    skipped.
-
 A workflow_dispatch on any ref other than master fails at once: MasterCI only
 builds pushes to master, so there would be no builds to wait for.
 
-This is the same gate as `PrivateMasterTests` uses in the private repository.
+This is the same gate as `PrivateMasterTests` uses in the private repository,
+except that there the hourly skip is decided inside the run.
 """
 
 import time
 
-from praktika import Workflow
 from praktika._environment import _Environment
 from praktika.gh import GH
 from praktika.gh_auth import GHAuth
@@ -40,6 +41,7 @@ from ci.workflows.master import master_test_build_jobs
 MASTER_WORKFLOW_FILE = "master.yml"
 TESTS_WORKFLOW_FILE = "master_tests.yml"
 CONFIG_JOB_NAME = "Config Workflow"
+ROBOT_TOKEN_SECRET_NAME = "ROBOT_CLICKHOUSE_COMMIT_TOKEN"
 # MasterCI finishes the builds the tests need 19 minutes after its first job starts
 # at p50, 28 at p90 and 43 at p99 (public CIDB, 2026-12-01..2026-12-10). The wait in
 # the runner queue before that is not included: when the build runners are backed up,
@@ -58,9 +60,6 @@ GH_AUTH_REFRESH_SEC = 30 * 60
 # The GitHub API answers 5xx and 429 now and then (a single HTTP 502 failed run
 # 38248084450), so retry them with a backoff from 4 s up to 60 s.
 GH_API_ATTEMPTS = 5
-
-_skip_reason = ""
-
 
 def _gh_api_lines(path, jq, paginate=True):
     output = GH.get_output_with_retries(
@@ -101,15 +100,15 @@ def _master_run(repo, sha):
 
 
 def _tests_runs(repo):
-    """(run id, head sha, event) of the recent runs of this workflow, newest first."""
+    """(run id, head sha, status) of the recent runs of this workflow, newest first."""
     runs = []
     for line in _gh_api_lines(
         f"repos/{repo}/actions/workflows/{TESTS_WORKFLOW_FILE}/runs?branch=master&per_page=50",
-        ".workflow_runs[] | [.id, .head_sha, .event] | @tsv",
+        ".workflow_runs[] | [.id, .head_sha, .status] | @tsv",
         paginate=False,
     ):
-        run_id, head_sha, event = line.split("\t")
-        runs.append((int(run_id), head_sha, event))
+        run_id, head_sha, status = line.split("\t")
+        runs.append((int(run_id), head_sha, status))
     return runs
 
 
@@ -161,24 +160,12 @@ def _check_master_branch(env):
 
 
 def wait_for_master_builds():
-    global _skip_reason
     env = _Environment.get()
     repo, sha = env.REPOSITORY, env.SHA
     assert repo and sha, "Repository and commit sha must be known"
     _check_master_branch(env)
 
     runs = _tests_runs(repo)
-    if env.EVENT_TYPE == Workflow.Event.SCHEDULE:
-        for run_id, head_sha, _ in runs:
-            if run_id >= int(env.RUN_ID) or head_sha != sha:
-                continue
-            if _config_succeeded(repo, run_id):
-                _skip_reason = (
-                    f"Commit [{sha}] was already tested by run [{run_id}], "
-                    "nothing was merged since"
-                )
-                print(f"NOTE: {_skip_reason}")
-                return True
     # Jobs read `changed_files` (`store_data.py` sets it in MasterCI) to narrow what
     # they run when only test files changed. The diff of the head commit does not
     # describe the whole batch, so store no changed files: every job runs in full.
@@ -252,7 +239,63 @@ def _wait_for_builds(repo, sha, build_job_names):
         time.sleep(POLL_INTERVAL_SEC)
 
 
-def skip_already_tested_commit(job_name):
-    if _skip_reason:
-        return True, _skip_reason
-    return False, ""
+def _master_head(repo):
+    lines = _gh_api_lines(
+        f"repos/{repo}/commits/{BASE_BRANCH}", ".sha", paginate=False
+    )
+    assert len(lines) == 1, f"Unexpected answer for the {BASE_BRANCH} head: {lines}"
+    return lines[0]
+
+
+def master_tests_run_needed(repo, head, runs):
+    """Whether MasterTests has to be started on `head`, and why (or why not)."""
+    for run_id, head_sha, status in runs:
+        if head_sha != head:
+            continue
+        if status != "completed":
+            return False, f"run [{run_id}] on [{head}] is [{status}]"
+        if _config_succeeded(repo, run_id):
+            return False, f"[{head}] was already tested by run [{run_id}], nothing was merged since"
+    # No run on the head, or only runs whose Config Workflow failed (e.g. a MasterCI
+    # build failed or the wait timed out): those tested nothing.
+    return True, f"[{head}] has no MasterTests run that tested it"
+
+
+def start_master_tests():
+    import os
+
+    from praktika import Secret
+
+    repo = os.environ.get("GITHUB_REPOSITORY", "ClickHouse/ClickHouse")
+    head = _master_head(repo)
+    needed, reason = master_tests_run_needed(repo, head, _tests_runs(repo))
+    print(f"NOTE: {reason}")
+    if not needed:
+        return True
+    # `gh workflow run` needs the `actions:write` scope, which the CI app token does
+    # not have, so dispatch with the robot token, as `auto_release_job.py` does.
+    os.environ["GH_TOKEN"] = Secret.Config(
+        name=ROBOT_TOKEN_SECRET_NAME, type=Secret.Type.GH_SECRET
+    ).get_value()
+    GH.get_output_with_retries(
+        f"gh workflow run {TESTS_WORKFLOW_FILE} --repo {repo} --ref {BASE_BRANCH}",
+        strict=True,
+        # No retry: a dispatch that GitHub accepted but answered with an error would
+        # start a second run on the same head. A failed dispatch is redone next hour.
+        retries=1,
+    )
+    print(f"Dispatched {TESTS_WORKFLOW_FILE} on [{BASE_BRANCH}] (head [{head}])")
+    return True
+
+
+if __name__ == "__main__":
+    from praktika.result import Result
+
+    Result.create_from(
+        results=[
+            Result.from_commands_run(
+                name="Dispatch MasterTests on the master head",
+                command=start_master_tests,
+            )
+        ]
+    ).complete_job()

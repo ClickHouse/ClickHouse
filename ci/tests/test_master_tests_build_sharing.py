@@ -185,7 +185,7 @@ def _patch_wait(
         REPOSITORY = "ClickHouse/ClickHouse"
         SHA = "0" * 40
         BRANCH = gate.BASE_BRANCH
-        EVENT_TYPE = gate.Workflow.Event.SCHEDULE
+        EVENT_TYPE = "dispatch"
         RUN_ID = "1"
         JOB_KV_DATA = {}
 
@@ -439,3 +439,51 @@ class TestDigestDoesNotDependOnTheHost:
                     workflow.name,
                     build,
                 )
+
+
+class TestStartMasterTests:
+    # A run's Config Workflow resets the report of its commit before any hook runs, so a
+    # run on an already tested head must never be started: deciding to skip inside the run
+    # would replace the head's failing report with a green one.
+    _HEAD = "h" * 40
+
+    @staticmethod
+    def _decide(monkeypatch, runs, config_ok=()):
+        monkeypatch.setattr(
+            master_tests_gate, "_config_succeeded", lambda repo, run_id: run_id in config_ok
+        )
+        return master_tests_gate.master_tests_run_needed("repo", TestStartMasterTests._HEAD, runs)
+
+    def test_a_new_head_is_started(self, monkeypatch):
+        needed, _ = self._decide(monkeypatch, [(2, "o" * 40, "completed")], config_ok={2})
+        assert needed
+
+    def test_a_tested_head_is_not_started_again(self, monkeypatch):
+        needed, reason = self._decide(monkeypatch, [(2, self._HEAD, "completed")], config_ok={2})
+        assert not needed
+        assert "already tested" in reason
+
+    @pytest.mark.parametrize("status", ["queued", "in_progress", "waiting"])
+    def test_a_head_with_an_unfinished_run_is_not_started_again(self, monkeypatch, status):
+        needed, _ = self._decide(monkeypatch, [(2, self._HEAD, status)])
+        assert not needed
+
+    def test_a_head_whose_runs_tested_nothing_is_started(self, monkeypatch):
+        # Config Workflow failed (a MasterCI build failed, or the wait timed out).
+        needed, _ = self._decide(monkeypatch, [(3, self._HEAD, "completed"), (2, self._HEAD, "completed")])
+        assert needed
+
+    def test_master_tests_only_runs_when_dispatched(self, workflows):
+        _, tests = workflows
+        assert tests.event == "dispatch"
+        assert not tests.cron_schedules
+        assert not tests.workflow_filter_hooks
+
+    def test_hourly_starts_master_tests(self):
+        from ci.workflows.hourly import workflow as hourly
+
+        assert hourly.cron_schedules == ["0 * * * *"]
+        job = _job(hourly, "Start MasterTests")
+        assert "master_tests_gate.py" in job.command
+        assert [s.name for s in job.secrets] == [master_tests_gate.ROBOT_TOKEN_SECRET_NAME]
+        assert master_tests_gate.ROBOT_TOKEN_SECRET_NAME in [s.name for s in hourly.secrets]
