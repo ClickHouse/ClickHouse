@@ -9,7 +9,6 @@
 #include <Interpreters/DDLTask.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Formats/FormatFactory.h>
-#include <IO/parseURI.h>
 #include <Storages/ObjectStorage/Azure/AzureSecretArguments.h>
 #include <Storages/ObjectStorage/S3/S3SecretArguments.h>
 #include <Storages/ObjectStorageQueue/AzureQueue_fwd.h>
@@ -81,7 +80,7 @@ ObjectStorageQueueTableMetadata::Source getQueueSource(const StorageS3Configurat
 ObjectStorageQueueTableMetadata::Source getQueueSource(const StorageAzureConfiguration & configuration, const ContextPtr &)
 {
     String endpoint = configuration.getConnectionURLWithoutQuery();
-    const Poco::URI uri = parseURI(endpoint);
+    const Poco::URI uri(endpoint);
     if (uri.getScheme() != "http" && uri.getScheme() != "https")
         return {};
     return {configuration.getTypeName(), std::move(endpoint), configuration.getContainer(), configuration.getRawPath().path};
@@ -98,7 +97,6 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "External data source must have arguments");
 
     auto configuration = std::make_shared<Configuration>();
-    configuration->is_replayed_definition = isReplayedTableDefinition(args.mode, args.query, args.getLocalContext());
     /// Parse with the create context so a `SETTINGS s3_allow_server_credentials_in_user_queries = 1` on the
     /// `CREATE` is honored (see `StorageS3Configuration::fromAST`); the processing context stays global below.
     StorageObjectStorageConfiguration::initialize(*configuration, args.engine_args, args.getLocalContext(), false, &args.table_id);
@@ -108,36 +106,30 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
     // session and user are ignored.
     std::optional<FormatSettings> format_settings;
 
-    /// A stored definition is not validated again.
-    const bool is_attach = !isFreshDefinition(args.mode);
+    const bool is_attach = args.mode > LoadingStrictnessLevel::CREATE;
 
-    if (isFreshDefinition(args.mode) && args.storage_def->settings)
+    if (!is_attach && args.storage_def->settings)
     {
-        auto database = DatabaseCatalog::instance().tryGetDatabase(args.table_id.database_name);
-        const String database_engine = database ? database->getEngineName() : "";
-
-        bool is_on_cluster = args.getLocalContext()->isDDLOrOnClusterInternal();
-        bool is_replicated_database = args.getLocalContext()->isDDLOrOnClusterInternal() &&
-            database_engine == "Replicated";
-
-        /// Allow implicit {uuid} macros only for keeper_path in ON CLUSTER queries, if the UUID is explicit,
-        /// or on `RESTORE`, which assigns the UUID of the table itself.
-        bool allow_uuid_macro = is_on_cluster || is_replicated_database || args.query.has_uuid
-            || args.mode == LoadingStrictnessLevel::RESTORE;
-
-        /// `ObjectStorageQueueSettings` also takes the setting under its `s3queue_` alias.
-        for (auto & path_setting : args.storage_def->settings->changes)
+        if (auto * path_setting = args.storage_def->settings->changes.tryGetChange("keeper_path"))
         {
-            if (path_setting.name != "keeper_path" && path_setting.name != "s3queue_keeper_path")
-                continue;
+            auto database = DatabaseCatalog::instance().tryGetDatabase(args.table_id.database_name);
+            const String database_engine = database ? database->getEngineName() : "";
+
+            bool is_on_cluster = args.getLocalContext()->isDDLOrOnClusterInternal();
+            bool is_replicated_database = args.getLocalContext()->isDDLOrOnClusterInternal() &&
+                database_engine == "Replicated";
+
+            /// Allow implicit {uuid} macros only for keeper_path in ON CLUSTER queries
+            /// and if UUID was explicitly passed in CREATE TABLE (like for ATTACH)
+            bool allow_uuid_macro = is_on_cluster || is_replicated_database || args.query.attach || args.query.has_uuid;
 
             /// This value is read before the settings are applied to `ObjectStorageQueueSettings`, so the
             /// value-less form `SETTINGS keeper_path` has not been rejected yet, and `safeGet` would report
             /// it as a `Bool` where a `String` was requested.
-            if (path_setting.shorthand)
-                BaseSettingsHelpers::throwValuelessSettingIsNotBool(path_setting.name);
+            if (path_setting->shorthand)
+                BaseSettingsHelpers::throwValuelessSettingIsNotBool(path_setting->name);
 
-            String path = path_setting.value.safeGet<String>();
+            String path = path_setting->value.safeGet<String>();
 
             Macros::MacroExpansionInfo info;
             info.table_id = args.table_id;
@@ -154,7 +146,9 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
 
             /// Actually expand all the macros except {uuid} macro.
             info.expand_special_macros_only = true;
-            path_setting.value = Field(args.getContext()->getMacros()->expand(path, info));
+            path = args.getContext()->getMacros()->expand(path, info);
+
+            args.storage_def->settings->changes.setSetting("keeper_path", Field(path));
         }
     }
 
@@ -198,9 +192,10 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
         info.expand_special_macros_only = true;
 
         const auto database = DatabaseCatalog::instance().getDatabase(args.table_id.database_name);
+        const auto is_on_cluster = args.getLocalContext()->isDDLOrOnClusterInternal();
+        const auto is_replicated_database = is_on_cluster && database->getEngineName() == "Replicated";
 
-        /// Decided by the database engine alone, because the `ATTACH` on server startup has no DDL context.
-        if (database->getEngineName() == "Replicated")
+        if (is_replicated_database)
             info.replica = getReplicatedDatabaseReplicaName(database);
         else
             info.replica = Context::getGlobalContextInstance()->getMacros()->tryGetValue("replica");
@@ -257,7 +252,6 @@ void registerStorageS3Queue(StorageFactory & factory)
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::S3,
-            .named_collection_argument = true,
             .has_builtin_setting_fn = ObjectStorageQueueSettings::hasBuiltin,
             .get_export_access_fn = getS3QueueMoveDestinationAccess,
         },
@@ -685,12 +679,10 @@ CREATE MATERIALIZED VIEW consumer TO stats
 
 ## Virtual columns {#virtual-columns}
 
-- `_path` (`LowCardinality(String)`) — Path to the file.
-- `_file` (`LowCardinality(String)`) — Name of the file.
-- `_size` (`Nullable(UInt64)`) — Size of the file.
-- `_time` (`Nullable(DateTime)`) — Last modification time of the file.
-- `_etag` (`LowCardinality(String)`) — ETag of the file, if available from object storage.
-- `_tags` (`Map(String, String)`) — Tags of the file. Tags are fetched from object storage only when this column is selected.
+- `_path` — Path to the file.
+- `_file` — Name of the file.
+- `_size` — Size of the file.
+- `_time` — Time of the file creation.
 
 For more information about virtual columns see [here](/reference/engines/table-engines/index#table_engines-virtual_columns).
 
@@ -866,7 +858,6 @@ void registerStorageAzureQueue(StorageFactory & factory)
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::AZURE,
-            .named_collection_argument = true,
             .has_builtin_setting_fn = ObjectStorageQueueSettings::hasBuiltin,
             .get_export_access_fn = getAzureQueueMoveDestinationAccess,
         },

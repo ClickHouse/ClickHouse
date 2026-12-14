@@ -60,7 +60,7 @@ private:
 
 ColumnsDescription TableFunctionPrimes::getActualTableStructure(ContextPtr /*context*/, bool /*is_insert_query*/) const
 {
-    return ColumnsDescription{{{"prime", make_intrusive<DataTypeUInt64>()}}};
+    return ColumnsDescription{{{"prime", std::make_shared<DataTypeUInt64>()}}};
 }
 
 UInt64 TableFunctionPrimes::evaluateArgument(ContextPtr context, ASTPtr & argument) const
@@ -72,7 +72,7 @@ UInt64 TableFunctionPrimes::evaluateArgument(ContextPtr context, ASTPtr & argume
     if (!isNativeNumber(type))
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} expression, must be numeric type", type->getName());
 
-    ColumnPtr converted = convertColumnToTypeOrNull(*column, type, make_intrusive<DataTypeUInt64>());
+    ColumnPtr converted = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeUInt64>());
     if (!converted)
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,

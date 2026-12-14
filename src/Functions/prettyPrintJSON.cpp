@@ -61,11 +61,11 @@ public:
             {"json", &isString, nullptr, "String"}
         };
         FunctionArgumentDescriptors optional_args{
-            {"indent", &isNativeUInt, &isConstArgumentColumn, "const UInt*"}
+            {"indent", &isNativeUInt, isColumnConst, "const UInt*"}
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 
-        return make_intrusive<DataTypeString>();
+        return std::make_shared<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

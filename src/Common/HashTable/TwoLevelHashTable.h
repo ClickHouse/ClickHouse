@@ -99,13 +99,11 @@ public:
 
     Impl impls[NUM_BUCKETS];
 
-    /// When the buckets may switch to the Robin Hood mode. Call it before inserting.
-    /// The buckets share the `budget`, so threads that fill different buckets can ask it at the same time.
-    void setRobinHoodMode(RobinHoodMode mode, HashTableGrowthBudget * budget)
-    requires GrowerWithRobinHood<Grower>
+    /// Whether the buckets may switch to the Robin Hood mode when they become large. Call it before inserting.
+    void setRobinHoodAllowed(bool allowed) requires GrowerWithRobinHood<Grower>
     {
         for (auto & impl : impls)
-            impl.grower.setRobinHoodMode(mode, budget);
+            impl.grower.setRobinHoodAllowed(allowed);
     }
 
     /// `bucket_cells_prefix[b]` is the number of cells in the buckets before `b`. See `computeBucketPrefix`.

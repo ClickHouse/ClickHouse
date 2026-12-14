@@ -1,5 +1,3 @@
-#include <IO/PlatformFileIO.h>
-#include <base/pathToString.h>
 #include <Disks/DiskLocal.h>
 #include <Common/IThrottler.h>
 #include <Core/Defines.h>
@@ -68,21 +66,14 @@ std::atomic<UInt64> unsettled_file_reads{0};
 
 bool errnoIndicatesReadOnlyDisk(int err)
 {
-    if (err == EROFS || err == EACCES || err == EPERM || err == ENOSPC)
-        return true;
-#if defined(EDQUOT)
-    /// A disk quota. Not in the Windows CRT's `<errno.h>`, which has no notion of one.
-    if (err == EDQUOT)
-        return true;
-#endif
-    return false;
+    return err == EROFS || err == EACCES || err == EPERM || err == ENOSPC || err == EDQUOT;
 }
 
 UInt64 getTotalSpaceByName(const String & name, const String & disk_path, UInt64 keep_free_space_bytes)
 {
     struct statvfs fs{};
     if (name == "default") /// for default disk we get space from path/data/
-        fs = getStatVFS(pathToString(pathFromString(disk_path) / "data" / ""));
+        fs = getStatVFS((fs::path(disk_path) / "data" / "").string());
     else
         fs = getStatVFS(disk_path);
     UInt64 total_size = fs.f_blocks * fs.f_frsize;
@@ -92,6 +83,9 @@ UInt64 getTotalSpaceByName(const String & name, const String & disk_path, UInt64
 }
 
 }
+
+std::mutex DiskLocal::reservation_mutex;
+
 
 using DiskLocalPtr = std::shared_ptr<DiskLocal>;
 
@@ -119,7 +113,7 @@ public:
 
     void update(UInt64 new_size) override
     {
-        std::lock_guard lock(disk->reservation_mutex);
+        std::lock_guard lock(DiskLocal::reservation_mutex);
         disk->reserved_bytes -= size;
         size = new_size;
         disk->reserved_bytes += size;
@@ -129,7 +123,7 @@ public:
     {
         try
         {
-            std::lock_guard lock(disk->reservation_mutex);
+            std::lock_guard lock(DiskLocal::reservation_mutex);
             if (disk->reserved_bytes < size)
             {
                 disk->reserved_bytes = 0;
@@ -164,7 +158,7 @@ class DiskLocalDirectoryIterator final : public IDirectoryIterator
 public:
     DiskLocalDirectoryIterator() = default;
     DiskLocalDirectoryIterator(const String & disk_path_, const String & dir_path_)
-        : dir_path(pathFromString(dir_path_)), entry(pathFromString(disk_path_) / dir_path)
+        : dir_path(dir_path_), entry(fs::path(disk_path_) / dir_path_)
     {
     }
 
@@ -175,22 +169,17 @@ public:
     [[nodiscard]] String path() const override
     {
         if (entry->is_directory())
-            return pathToGenericString(dir_path / entry->path().filename() / "");
-        return pathToGenericString(dir_path / entry->path().filename());
+            return dir_path / entry->path().filename() / "";
+        return dir_path / entry->path().filename();
     }
 
-    [[nodiscard]] String name() const override { return pathToGenericString(entry->path().filename()); }
+    [[nodiscard]] String name() const override { return entry->path().filename(); }
 
 private:
     fs::path dir_path;
     fs::directory_iterator entry;
 };
 
-
-fs::path DiskLocal::absolutePath(const String & path) const
-{
-    return pathFromString(disk_path) / pathFromString(path);
-}
 
 ReservationPtr DiskLocal::reserve(UInt64 bytes)
 {
@@ -217,7 +206,7 @@ ReservationPtr DiskLocal::reserveAndGetUnreservedSpace(
 
 bool DiskLocal::tryReserve(UInt64 bytes, const std::optional<ReservationConstraints> & constraints, UInt64 & unreserved_space)
 {
-    std::lock_guard lock(reservation_mutex);
+    std::lock_guard lock(DiskLocal::reservation_mutex);
 
     auto available_space = getAvailableSpace();
 
@@ -313,7 +302,7 @@ std::optional<UInt64> DiskLocal::getAvailableSpace() const
     /// available for superuser only and for system purposes
     struct statvfs fs{};
     if (name == "default") /// for default disk we get space from path/data/
-        fs = getStatVFS(pathToString(pathFromString(disk_path) / "data" / ""));
+        fs = getStatVFS((fs::path(disk_path) / "data" / "").string());
     else
         fs = getStatVFS(disk_path);
     UInt64 total_size = fs.f_bavail * fs.f_frsize;
@@ -324,7 +313,7 @@ std::optional<UInt64> DiskLocal::getAvailableSpace() const
 
 std::optional<UInt64> DiskLocal::getUnreservedSpace() const
 {
-    std::lock_guard lock(reservation_mutex);
+    std::lock_guard lock(DiskLocal::reservation_mutex);
     auto available_space = *getAvailableSpace();
     available_space -= std::min(available_space, reserved_bytes);
     return available_space;
@@ -332,42 +321,42 @@ std::optional<UInt64> DiskLocal::getUnreservedSpace() const
 
 bool DiskLocal::existsFileOrDirectory(const String & path) const
 {
-    return existsOrFileNameTooLong([&] { return fs::exists(absolutePath(path)); });
+    return existsOrFileNameTooLong([&] { return fs::exists(fs::path(disk_path) / path); });
 }
 
 bool DiskLocal::existsFile(const String & path) const
 {
-    return existsOrFileNameTooLong([&] { return fs::is_regular_file(absolutePath(path)); });
+    return existsOrFileNameTooLong([&] { return fs::is_regular_file(fs::path(disk_path) / path); });
 }
 
 bool DiskLocal::existsDirectory(const String & path) const
 {
-    return existsOrFileNameTooLong([&] { return fs::is_directory(absolutePath(path)); });
+    return existsOrFileNameTooLong([&] { return fs::is_directory(fs::path(disk_path) / path); });
 }
 
 size_t DiskLocal::getFileSize(const String & path) const
 {
-    return fs::file_size(absolutePath(path));
+    return fs::file_size(fs::path(disk_path) / path);
 }
 
 void DiskLocal::createDirectory(const String & path)
 {
-    fs::create_directory(absolutePath(path));
+    fs::create_directory(fs::path(disk_path) / path);
 }
 
 void DiskLocal::createDirectories(const String & path)
 {
-    fs::create_directories(absolutePath(path));
+    fs::create_directories(fs::path(disk_path) / path);
 }
 
 void DiskLocal::moveDirectory(const String & from_path, const String & to_path)
 {
-    fs::rename(absolutePath(from_path), absolutePath(to_path));
+    fs::rename(fs::path(disk_path) / from_path, fs::path(disk_path) / to_path);
 }
 
 DirectoryIteratorPtr DiskLocal::iterateDirectory(const String & path) const
 {
-    fs::path meta_path = absolutePath(path);
+    fs::path meta_path = fs::path(disk_path) / path;
     if (!broken && fs::exists(meta_path) && fs::is_directory(meta_path))
         return std::make_unique<DiskLocalDirectoryIterator>(disk_path, path);
     return std::make_unique<DiskLocalDirectoryIterator>();
@@ -375,25 +364,25 @@ DirectoryIteratorPtr DiskLocal::iterateDirectory(const String & path) const
 
 void DiskLocal::moveFile(const String & from_path, const String & to_path)
 {
-    renameNoReplace(pathToGenericString(absolutePath(from_path)), pathToGenericString(absolutePath(to_path)));
+    renameNoReplace(fs::path(disk_path) / from_path, fs::path(disk_path) / to_path);
 }
 
 void DiskLocal::replaceFile(const String & from_path, const String & to_path)
 {
-    fs::path from_file = absolutePath(from_path);
-    fs::path to_file = absolutePath(to_path);
+    fs::path from_file = fs::path(disk_path) / from_path;
+    fs::path to_file = fs::path(disk_path) / to_path;
     fs::create_directories(to_file.parent_path());
     fs::rename(from_file, to_file);
 }
 
 void DiskLocal::renameExchange(const std::string & old_path, const std::string & new_path)
 {
-    DB::renameExchange(pathToGenericString(absolutePath(old_path)), pathToGenericString(absolutePath(new_path)));
+    DB::renameExchange(fs::path(disk_path) / old_path, fs::path(disk_path) / new_path);
 }
 
 bool DiskLocal::renameExchangeIfSupported(const std::string & old_path, const std::string & new_path)
 {
-    return DB::renameExchangeIfSupported(pathToGenericString(absolutePath(old_path)), pathToGenericString(absolutePath(new_path)));
+    return DB::renameExchangeIfSupported(fs::path(disk_path) / old_path, fs::path(disk_path) / new_path);
 }
 
 void DiskLocal::prepareRead(
@@ -402,23 +391,22 @@ void DiskLocal::prepareRead(
     std::optional<size_t> read_hint,
     ReadPipeline & pipeline) const
 {
-    auto full_path = absolutePath(path);
+    auto full_path = fs::path(disk_path) / path;
 
     /// Do not fail eagerly if the file doesn't exist or can't be stat'd.
     /// The error should come at read time with the proper error code
     /// (e.g. FILE_DOESNT_EXIST for broken projections). Mark the size unknown in
     /// that case so the reader opens the file rather than treating a zero size as
     /// an empty file.
-    auto full_path_string = pathToString(full_path);
-    PlatformFileVersion file_version_info;
-    const bool is_regular_file = 0 == platformFileVersion(full_path_string, file_version_info) && file_version_info.is_regular_file;
-    const size_t file_size = is_regular_file ? static_cast<size_t>(file_version_info.size) : StoredObject::UnknownSize;
+    struct stat file_stat{};
+    const bool is_regular_file = 0 == ::stat(full_path.c_str(), &file_stat) && S_ISREG(file_stat.st_mode);
+    const size_t file_size = is_regular_file ? static_cast<size_t>(file_stat.st_size) : StoredObject::UnknownSize;
 
-    StoredObject obj(full_path_string, full_path_string, file_size);
+    StoredObject obj(full_path.string(), full_path.string(), file_size);
 
     /// No gather for local disk — the source buffer is returned directly.
     pipeline.setLocalFileSource(
-        full_path_string,
+        full_path.string(),
         StoredObjects{obj},
         settings,
         read_hint);
@@ -458,12 +446,12 @@ void DiskLocal::prepareRead(
         String file_version;
         if (is_regular_file)
         {
-            file_version = computeFileCacheVersionToken(file_version_info);
+            file_version = computeFileCacheVersionToken(file_stat);
             /// Until the file settles, a file rewritten at the same path in the same tick can get the same token.
-            if (!isFileCacheVersionTokenSettled(file_version_info.mtime_sec))
+            if (!isFileCacheVersionTokenSettled(file_stat))
                 file_version += fmt::format("#{}", unsettled_file_reads.fetch_add(1, std::memory_order_relaxed));
         }
-        pipeline.needMemoryCache("local:" + full_path_string, std::move(file_version), settings.page_cache_settings);
+        pipeline.needMemoryCache("local:" + full_path.string(), std::move(file_version), settings.page_cache_settings);
     }
 }
 
@@ -472,7 +460,7 @@ DiskLocal::writeFile(const String & path, size_t buf_size, WriteMode mode, const
 {
     int flags = (mode == WriteMode::Append) ? (O_APPEND | O_CREAT | O_WRONLY) : -1;
     return std::make_unique<WriteBufferFromFile>(
-        pathToGenericString(absolutePath(path)),
+        fs::path(disk_path) / path,
         buf_size,
         flags,
         settings.local_throttler,
@@ -485,148 +473,137 @@ DiskLocal::writeFile(const String & path, size_t buf_size, WriteMode mode, const
 
 std::vector<String> DiskLocal::getBlobPath(const String & path) const
 {
-    auto fs_path = absolutePath(path);
-    return {pathToGenericString(fs_path)};
+    auto fs_path = fs::path(disk_path) / path;
+    return {fs_path};
 }
 
 void DiskLocal::writeFileUsingBlobWritingFunction(const String & path, WriteMode mode, WriteBlobFunction && write_blob_function)
 {
-    auto fs_path = absolutePath(path);
-    std::move(write_blob_function)({pathToGenericString(fs_path)}, mode, {});
+    auto fs_path = fs::path(disk_path) / path;
+    std::move(write_blob_function)({fs_path}, mode, {});
 }
 
 void DiskLocal::removeFile(const String & path)
 {
-    auto fs_path = absolutePath(path);
-    if (0 != platformUnlink(pathToString(fs_path)))
-        ErrnoException::throwFromPath(ErrorCodes::CANNOT_UNLINK, pathToGenericString(fs_path), "Cannot unlink file {}", fs_path);
+    auto fs_path = fs::path(disk_path) / path;
+    if (0 != unlink(fs_path.c_str()))
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_UNLINK, fs_path, "Cannot unlink file {}", fs_path);
 }
 
 void DiskLocal::removeFileIfExists(const String & path)
 {
-    auto fs_path = absolutePath(path);
-    const auto path_string = pathToString(fs_path);
-    if (0 != platformUnlink(path_string))
+    auto fs_path = fs::path(disk_path) / path;
+    if (0 != unlink(fs_path.c_str()))
     {
         if (errno != ENOENT)
-            ErrnoException::throwFromPath(ErrorCodes::CANNOT_UNLINK, pathToGenericString(fs_path), "Cannot unlink file {}", fs_path);
+            ErrnoException::throwFromPath(ErrorCodes::CANNOT_UNLINK, fs_path, "Cannot unlink file {}", fs_path);
     }
 }
 
 void DiskLocal::removeDirectory(const String & path)
 {
-    auto fs_path = absolutePath(path);
-    if (0 != platformRmdir(pathToString(fs_path)))
-        ErrnoException::throwFromPath(ErrorCodes::CANNOT_RMDIR, pathToGenericString(fs_path), "Cannot remove directory {}", fs_path);
+    auto fs_path = fs::path(disk_path) / path;
+    if (0 != rmdir(fs_path.c_str()))
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_RMDIR, fs_path, "Cannot remove directory {}", fs_path);
 }
 
 void DiskLocal::removeDirectoryIfExists(const String & path)
 {
-    auto fs_path = absolutePath(path);
-    if (!existsDirectory(pathToGenericString(fs_path)))
+    auto fs_path = fs::path(disk_path) / path;
+    if (!existsDirectory(fs_path))
         return;
-    const auto path_string = pathToString(fs_path);
-    if (0 != platformRmdir(path_string))
+    if (0 != rmdir(fs_path.c_str()))
         if (errno != ENOENT)
-            ErrnoException::throwFromPath(ErrorCodes::CANNOT_RMDIR, pathToGenericString(fs_path), "Cannot remove directory {}", fs_path);
+            ErrnoException::throwFromPath(ErrorCodes::CANNOT_RMDIR, fs_path, "Cannot remove directory {}", fs_path);
 }
 
 void DiskLocal::removeRecursive(const String & path)
 {
-    (void)fs::remove_all(absolutePath(path));
+    (void)fs::remove_all(fs::path(disk_path) / path);
 }
 
 void DiskLocal::listFiles(const String & path, std::vector<String> & file_names) const
 {
     file_names.clear();
-    for (const auto & entry : fs::directory_iterator(absolutePath(path)))
-        file_names.emplace_back(pathToGenericString(entry.path().filename()));
+    for (const auto & entry : fs::directory_iterator(fs::path(disk_path) / path))
+        file_names.emplace_back(entry.path().filename());
 }
 
 void DiskLocal::setLastModified(const String & path, const Poco::Timestamp & timestamp)
 {
-    FS::setModificationTime(pathToGenericString(absolutePath(path)), timestamp.epochTime());
+    FS::setModificationTime(fs::path(disk_path) / path, timestamp.epochTime());
 }
 
 Poco::Timestamp DiskLocal::getLastModified(const String & path) const
 {
-    return FS::getModificationTimestamp(pathToGenericString(absolutePath(path)));
+    return FS::getModificationTimestamp(fs::path(disk_path) / path);
 }
 
 time_t DiskLocal::getLastChanged(const String & path) const
 {
-    return FS::getChangeTime(pathToGenericString(absolutePath(path)));
+    return FS::getChangeTime(fs::path(disk_path) / path);
 }
 
 void DiskLocal::createHardLink(const String & src_path, const String & dst_path)
 {
-    DB::createHardLink(pathToGenericString(absolutePath(src_path)), pathToGenericString(absolutePath(dst_path)));
+    DB::createHardLink(fs::path(disk_path) / src_path, fs::path(disk_path) / dst_path);
 }
 
 bool DiskLocal::isSymlink(const String & path) const
 {
-    return FS::isSymlink(absolutePath(path));
+    return FS::isSymlink(fs::path(disk_path) / path);
 }
 
 bool DiskLocal::isSymlinkNoThrow(const String & path) const
 {
-    return FS::isSymlinkNoThrow(absolutePath(path));
+    return FS::isSymlinkNoThrow(fs::path(disk_path) / path);
 }
 
 void DiskLocal::createDirectorySymlink(const String & target, const String & link)
 {
-    auto link_path_inside_disk = absolutePath(link);
+    auto link_path_inside_disk = fs::path(disk_path) / link;
     /// Symlinks will be relative.
-    fs::create_directory_symlink(fs::proximate(absolutePath(target), link_path_inside_disk.parent_path()), link_path_inside_disk);
+    fs::create_directory_symlink(fs::proximate(fs::path(disk_path) / target, link_path_inside_disk.parent_path()), link_path_inside_disk);
 }
 
 String DiskLocal::readSymlink(const fs::path & path) const
 {
-    return pathToGenericString(FS::readSymlink(pathFromString(disk_path) / path));
+    return FS::readSymlink(fs::path(disk_path) / path);
 }
 
 bool DiskLocal::equivalent(const String & p1, const String & p2) const
 {
-    return fs::equivalent(absolutePath(p1), absolutePath(p2));
+    return fs::equivalent(fs::path(disk_path) / p1, fs::path(disk_path) / p2);
 }
 
 bool DiskLocal::equivalentNoThrow(const String & p1, const String & p2) const
 {
     std::error_code ec;
-    return fs::equivalent(absolutePath(p1), absolutePath(p2), ec);
+    return fs::equivalent(fs::path(disk_path) / p1, fs::path(disk_path) / p2, ec);
 }
 
 void DiskLocal::truncateFile(const String & path, size_t size)
 {
-    int res = platformTruncate(pathToGenericString(absolutePath(path)), size);
+    int res = truncate((fs::path(disk_path) / path).string().data(), size);
     if (-1 == res)
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_TRUNCATE_FILE, path, "Cannot truncate {}", path);
 }
 
 void DiskLocal::createFile(const String & path)
 {
-    FS::createFile(pathToGenericString(absolutePath(path)));
+    FS::createFile(fs::path(disk_path) / path);
 }
 
 void DiskLocal::setReadOnly(const String & path)
 {
-#if defined(OS_WINDOWS)
-    /// On POSIX, removing the write bits forbids modifying the file but not unlinking it. On Windows,
-    /// libc++ maps that to `FILE_ATTRIBUTE_READONLY`, which also forbids deleting the file, and the
-    /// attribute is shared by all hard links of it. `FREEZE` calls this on the source files before
-    /// hard-linking them, so the snapshot could not be removed by `UNFREEZE`, nor the part itself
-    /// after a merge or `DROP`. Leave the files writable: parts are never modified in place anyway.
-    UNUSED(path);
-#else
-    fs::permissions(absolutePath(path),
+    fs::permissions(fs::path(disk_path) / path,
                     fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write,
                     fs::perm_options::remove);
-#endif
 }
 
 bool inline isSameDiskType(const IDisk & one, const IDisk & another)
 {
-    return typeidEquals(typeid(one), typeid(another));
+    return typeid(one) == typeid(another);
 }
 
 void DiskLocal::copyDirectoryContent(
@@ -639,14 +616,14 @@ void DiskLocal::copyDirectoryContent(
 {
     /// If throttling was configured we cannot use copying directly.
     if (isSameDiskType(*this, *to_disk) && !read_settings.local_throttler && !write_settings.local_throttler)
-        fs::copy(absolutePath(from_dir), pathFromString(to_disk->getPath()) / pathFromString(to_dir), fs::copy_options::recursive | fs::copy_options::overwrite_existing); /// Use more optimal way.
+        fs::copy(fs::path(disk_path) / from_dir, fs::path(to_disk->getPath()) / to_dir, fs::copy_options::recursive | fs::copy_options::overwrite_existing); /// Use more optimal way.
     else
         IDisk::copyDirectoryContent(from_dir, to_disk, to_dir, read_settings, write_settings, cancellation_hook);
 }
 
 SyncGuardPtr DiskLocal::getDirectorySyncGuard(const String & path) const
 {
-    return std::make_unique<LocalDirectorySyncGuard>(pathToGenericString(absolutePath(path)));
+    return std::make_unique<LocalDirectorySyncGuard>(fs::path(disk_path) / path);
 }
 
 
@@ -767,7 +744,7 @@ void DiskLocal::checkAccessImpl(const String & path)
 
 void DiskLocal::setup()
 {
-    fs::create_directories(pathFromString(disk_path));
+    fs::create_directories(disk_path);
 }
 
 void DiskLocal::startupImpl()
@@ -791,10 +768,18 @@ void DiskLocal::startupImpl()
 struct stat DiskLocal::stat(const String & path) const
 {
     struct stat st{};
-    auto full_path = absolutePath(path);
-    if (platformStat(pathToString(full_path), st) == 0)
+    auto full_path = fs::path(disk_path) / path;
+    if (::stat(full_path.string().c_str(), &st) == 0)
         return st;
     DB::ErrnoException::throwFromPath(DB::ErrorCodes::CANNOT_STAT, path, "Cannot stat file: {}", path);
+}
+
+void DiskLocal::chmod(const String & path, mode_t mode)
+{
+    auto full_path = fs::path(disk_path) / path;
+    if (::chmod(full_path.string().c_str(), mode) == 0)
+        return;
+    DB::ErrnoException::throwFromPath(DB::ErrorCodes::PATH_ACCESS_DENIED, path, "Cannot chmod file: {}", path);
 }
 
 ObjectStoragePtr DiskLocal::getObjectStorage()

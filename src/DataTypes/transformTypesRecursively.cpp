@@ -85,7 +85,7 @@ void transformTypesRecursively(
 
             transformTypesRecursively(nested_types, transform_simple_types, transform_complex_types, format_settings);
             for (size_t i = 0; i != types.size(); ++i)
-                types[i] = make_intrusive<DataTypeArray>(nested_types[i]);
+                types[i] = std::make_shared<DataTypeArray>(nested_types[i]);
         }
 
         if (transform_complex_types)
@@ -144,9 +144,9 @@ void transformTypesRecursively(
                 for (size_t i = 0; i != types.size(); ++i)
                 {
                     if (has_explicit_names)
-                        types[i] = make_intrusive<DataTypeTuple>(transposed_nested_types[i], element_names);
+                        types[i] = std::make_shared<DataTypeTuple>(transposed_nested_types[i], element_names);
                     else
-                        types[i] = make_intrusive<DataTypeTuple>(transposed_nested_types[i]);
+                        types[i] = std::make_shared<DataTypeTuple>(transposed_nested_types[i]);
                 }
             }
         }
@@ -178,7 +178,7 @@ void transformTypesRecursively(
             transformTypesRecursively(value_types, transform_simple_types, transform_complex_types, format_settings);
 
             for (size_t i = 0; i != types.size(); ++i)
-                types[i] = make_intrusive<DataTypeMap>(key_types[i], value_types[i]);
+                types[i] = std::make_shared<DataTypeMap>(key_types[i], value_types[i]);
         }
 
         if (transform_complex_types)
@@ -252,7 +252,7 @@ DataTypePtr replaceNestedTypesInPairImpl(
         auto nested = replaceNestedTypesInPairImpl(left_nested, removeLowCardinality(right), on_leaf, false, left_is_common_type);
         if (!nested)
             return nullptr;
-        return nested.get() == left_nested.get() ? left : make_intrusive<DataTypeLowCardinality>(nested);
+        return nested.get() == left_nested.get() ? left : std::make_shared<DataTypeLowCardinality>(nested);
     }
 
     if (left_which.isArray())
@@ -264,7 +264,7 @@ DataTypePtr replaceNestedTypesInPairImpl(
         auto nested = replaceNestedTypesInPairImpl(left_nested, right_array->getNestedType(), on_leaf, false, left_is_common_type);
         if (!nested)
             return nullptr;
-        return nested.get() == left_nested.get() ? left : make_intrusive<DataTypeArray>(nested);
+        return nested.get() == left_nested.get() ? left : std::make_shared<DataTypeArray>(nested);
     }
 
     if (left_which.isMap())
@@ -279,7 +279,7 @@ DataTypePtr replaceNestedTypesInPairImpl(
             return nullptr;
         if (key.get() == left_map.getKeyType().get() && value.get() == left_map.getValueType().get())
             return left;
-        return make_intrusive<DataTypeMap>(key, value);
+        return std::make_shared<DataTypeMap>(key, value);
     }
 
     if (left_which.isTuple())
@@ -308,8 +308,8 @@ DataTypePtr replaceNestedTypesInPairImpl(
         if (!moved)
             return left;
         if (left_tuple.hasExplicitNames())
-            return make_intrusive<DataTypeTuple>(elements, left_tuple.getElementNames());
-        return make_intrusive<DataTypeTuple>(elements);
+            return std::make_shared<DataTypeTuple>(elements, left_tuple.getElementNames());
+        return std::make_shared<DataTypeTuple>(elements);
     }
 
     if (left_which.isObject())
@@ -333,7 +333,7 @@ DataTypePtr replaceNestedTypesInPairImpl(
         }
         if (!moved)
             return left;
-        return make_intrusive<DataTypeObject>(
+        return std::make_shared<DataTypeObject>(
             left_object.getSchemaFormat(),
             std::move(typed_paths),
             left_object.getPathsToSkip(),
@@ -375,7 +375,7 @@ DataTypePtr replaceNestedTypesInPairImpl(
         return nullptr;
     /// The canonical constructor sorts alternatives by name and squashes equal ones, either of which would
     /// renumber the discriminators the data was written with.
-    return make_intrusive<DataTypeVariant>(alternatives, DataTypeVariant::FixedDiscriminatorOrder{});
+    return std::make_shared<DataTypeVariant>(alternatives, DataTypeVariant::FixedDiscriminatorOrder{});
 }
 
 }

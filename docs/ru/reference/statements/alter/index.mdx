@@ -26,7 +26,6 @@ doc_type: 'reference'
 | [SETTING](/ru/reference/statements/alter/setting)                       |
 | [APPLY DELETED MASK](/ru/reference/statements/alter/apply-deleted-mask) |
 | [APPLY PATCHES](/ru/reference/statements/alter/apply-patches)           |
-| [EXECUTE](/ru/reference/statements/alter/execute)                       |
 
 <Note>
   Большинство запросов `ALTER TABLE` поддерживаются только для таблиц [*MergeTree](/ru/reference/engines/table-engines/mergetree-family/index), [Merge](/ru/reference/engines/table-engines/special/merge) и [Distributed](/ru/reference/engines/table-engines/special/distributed).
@@ -53,7 +52,6 @@ doc_type: 'reference'
 | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | [ALTER TABLE ... MODIFY COMMENT](/ru/reference/statements/alter/comment)             | Добавляет, изменяет или удаляет комментарии к таблице вне зависимости от того, были ли они заданы ранее.                 |
 | [ALTER DATABASE ... MODIFY COMMENT](/ru/reference/statements/alter/database-comment) | Добавляет, изменяет или удаляет комментарии к базе данных вне зависимости от того, были ли они заданы ранее.             |
-| [ALTER DATABASE ... MODIFY SETTING](/ru/reference/statements/alter/database-setting) | Изменяет настройки движка базы данных.                                                                                   |
 | [ALTER NAMED COLLECTION](/ru/reference/statements/alter/named-collection)            | Изменяет [именованные коллекции](/ru/concepts/features/configuration/server-config/named-collections).                      |
 | [ALTER HANDLER](/ru/reference/statements/create/handler#alter-handler)               | Изменяет определённый в SQL обработчик HTTP, созданный с помощью [CREATE HANDLER](/ru/reference/statements/create/handler). |
 
@@ -82,16 +80,16 @@ ALTER TABLE visits DROP COLUMN page_id, MODIFY COLUMN duration UInt64, ADD COLUM
 
 ## Мутации {#mutations}
 
-Запросы `ALTER`, предназначенные для изменения данных в таблице, реализованы с помощью механизма под названием «мутации», в частности [ALTER TABLE ... DELETE](/ru/reference/statements/alter/delete) и [ALTER TABLE ... UPDATE](/ru/reference/statements/alter/update). Это асинхронные фоновые процессы, похожие на слияния в таблицах [MergeTree](/ru/reference/engines/table-engines/mergetree-family/index), которые создают новые «обработанные мутацией» версии частей.
+Запросы `ALTER`, предназначенные для изменения данных в таблице, реализованы с помощью механизма под названием «мутации», в частности [ALTER TABLE ... DELETE](/ru/reference/statements/alter/delete) и [ALTER TABLE ... UPDATE](/ru/reference/statements/alter/update). Это асинхронные фоновые процессы, похожие на слияния в таблицах [MergeTree](/ru/reference/engines/table-engines/mergetree-family/index), которые создают новые «мутированные» версии частей.
 
 Для таблиц `*MergeTree` мутации выполняются путем **перезаписи частей данных целиком**.
-Атомарности здесь нет — части заменяются обработанными мутацией, как только они готовы, и запрос `SELECT`, который начал выполняться во время мутации, увидит данные из уже обработанных мутацией частей вместе с данными из частей, которые еще не были обработаны мутацией.
+Атомарности здесь нет — части заменяются мутированными, как только они готовы, и запрос `SELECT`, который начал выполняться во время мутации, увидит данные из уже измененных частей вместе с данными из частей, которые еще не были изменены.
 
-Мутации полностью упорядочены по порядку создания и применяются к каждой части именно в этом порядке. Кроме того, мутации частично упорядочены относительно запросов `INSERT INTO`: данные, вставленные в таблицу до отправки мутации, будут обработаны мутацией, а данные, вставленные после этого, — нет. Обратите внимание, что мутации никак не блокируют вставки.
+Мутации полностью упорядочены по порядку создания и применяются к каждой части именно в этом порядке. Кроме того, мутации частично упорядочены относительно запросов `INSERT INTO`: данные, вставленные в таблицу до отправки мутации, будут изменены, а данные, вставленные после этого, — нет. Обратите внимание, что мутации никак не блокируют вставки.
 
 Запрос мутации возвращает результат сразу после добавления записи о мутации (в случае реплицируемых таблиц — в ZooKeeper, для нереплицируемых таблиц — в файловую систему). Сама мутация выполняется асинхронно с использованием настроек системного профиля. Для отслеживания прогресса мутаций можно использовать таблицу [`system.mutations`](/ru/reference/system-tables/mutations). Успешно отправленная мутация продолжит выполняться, даже если серверы ClickHouse будут перезапущены. После отправки мутацию нельзя откатить, но, если она по какой-либо причине зависла, ее можно отменить запросом [`KILL MUTATION`](/ru/reference/statements/kill#kill-mutation).
 
-Записи о завершенных мутациях удаляются не сразу (количество сохраняемых записей определяется параметром движка хранения `finished_mutations_to_keep`; если он равен нулю, записи о завершенных мутациях не сохраняются). Более старые записи о мутациях удаляются.
+Записи о завершенных мутациях удаляются не сразу (количество сохраняемых записей определяется параметром движка хранения `finished_mutations_to_keep`). Более старые записи о мутациях удаляются.
 
 ## Стоимость выполнения и завершение {#execution-cost-and-completion}
 
