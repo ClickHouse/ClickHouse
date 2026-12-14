@@ -104,7 +104,7 @@ class LogSource final : public ISource
     }
 
 public:
-    using FileOpener = std::function<std::unique_ptr<ReadBufferFromFileBase>(const String & data_file_path)>;
+    using FileOpener = std::function<std::unique_ptr<ReadBufferFromFileBase>(const String & data_file_path, const ReadSettings & settings)>;
 
     LogSource(
         NamesAndTypesList physical_columns_,
@@ -169,10 +169,11 @@ private:
             bool limited_by_file_size,
             ReadSettings read_settings_)
         {
+            auto settings = read_settings_.adjustBufferSize(file_size);
             if (file_opener)
-                plain = file_opener(data_path);
+                plain = file_opener(data_path, settings);
             else
-                plain = disk->readFile(data_path, read_settings_.adjustBufferSize(file_size));
+                plain = disk->readFile(data_path, settings);
 
             /// Limit reads to the file size that was snapshotted under the read lock.
             /// The file may have grown since (due to concurrent inserts after lock release),
@@ -1420,8 +1421,8 @@ void StorageLog::restoreDataImpl(const BackupPtr & backup, const String & data_p
         file_sizes,
         /* limited_by_file_sizes = */ true,
         read_settings,
-        [table_disk = disk, temp_dir, read_settings](const String & data_file_path)
-        { return table_disk->readFile(pathToGenericString(temp_dir / fileName(data_file_path)), read_settings); });
+        [table_disk = disk, temp_dir](const String & data_file_path, const ReadSettings & settings)
+        { return table_disk->readFile(pathToGenericString(temp_dir / fileName(data_file_path)), settings); });
 
     WriteLock lock{rwlock, lock_timeout};
     if (!lock)
