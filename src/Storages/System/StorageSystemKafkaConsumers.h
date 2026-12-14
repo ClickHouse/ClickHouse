@@ -2,7 +2,7 @@
 
 #include "config.h"
 
-#if USE_RDKAFKA
+#if USE_KAFKA
 
 
 #include <Storages/System/IStorageSystemOneBlock.h>
