@@ -823,11 +823,15 @@ namespace
         return rules;
     }
 
-    /// Whether a rule of a TTL clause is written the same as one of `rules`.
-    bool isOneOfTTLRules(const IAST & rule, const ASTs & rules)
+    /// Removes the rules of a TTL clause written the same as one of `rules`.
+    void removeTTLRules(ASTs & ttl_rules, const ASTs & rules)
     {
-        const auto rule_str = rule.formatWithSecretsOneLine();
-        return std::ranges::any_of(rules, [&](const ASTPtr & other) { return other->formatWithSecretsOneLine() == rule_str; });
+        auto is_one_of_rules = [&](const ASTPtr & ttl_rule)
+        {
+            const auto rule_str = ttl_rule->formatWithSecretsOneLine();
+            return std::ranges::any_of(rules, [&](const ASTPtr & rule) { return rule->formatWithSecretsOneLine() == rule_str; });
+        };
+        ttl_rules.erase(std::remove_if(ttl_rules.begin(), ttl_rules.end(), is_one_of_rules), ttl_rules.end());
     }
 
     /// The codec declared by the entry `CODEC <name> (...)` of the column list of an inner table, where `name` is a column
@@ -1521,10 +1525,7 @@ namespace
                         {
                             if (inner_engine.ttl_table)
                             {
-                                auto & rules = inner_engine.ttl_table->children;
-                                rules.erase(
-                                    std::remove_if(rules.begin(), rules.end(), [&](const ASTPtr & rule) { return isOneOfTTLRules(*rule, downsampling_rules); }),
-                                    rules.end());
+                                removeTTLRules(inner_engine.ttl_table->children, downsampling_rules);
                                 if (inner_engine.ttl_table->children.empty())
                                     inner_engine.reset(inner_engine.ttl_table);
                             }
@@ -2319,10 +2320,7 @@ namespace
                         auto ttl = make_intrusive<ASTExpressionList>();
                         if (inner_engine.ttl_table)
                             ttl->children = inner_engine.ttl_table->children;
-                        ttl->children.erase(
-                            std::remove_if(ttl->children.begin(), ttl->children.end(),
-                                [&](const ASTPtr & rule) { return isOneOfTTLRules(*rule, downsampling_rules); }),
-                            ttl->children.end());
+                        removeTTLRules(ttl->children, downsampling_rules);
 
                         for (const auto & rule : ttl->children)
                         {
@@ -2338,8 +2336,9 @@ namespace
                         inner_engine.setOrReplace(inner_engine.ttl_table, ttl);
                         changed = true;
 
-                        /// The rows of a part expire one after another: with this setting the part is rewritten once per level
-                        /// instead of every `merge_with_ttl_timeout`. A declared value is kept.
+                        /// The rows of a part expire one after another: with this setting a `TTL` merge takes the part once
+                        /// per level, when all its rows have expired for it, instead of every `merge_with_ttl_timeout`.
+                        /// A declared value is kept.
                         if (!has_engine_setting("ttl_group_by_only_fully_expired_parts"))
                             set_engine_setting("ttl_group_by_only_fully_expired_parts", 1);
                     }

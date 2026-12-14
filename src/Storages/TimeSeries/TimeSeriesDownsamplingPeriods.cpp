@@ -1,9 +1,9 @@
 #include <Storages/TimeSeries/TimeSeriesDownsamplingPeriods.h>
 
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 #include <Parsers/Prometheus/PrometheusQueryParsingUtil.h>
 
-#include <cctype>
 #include <limits>
 
 
@@ -18,15 +18,6 @@ namespace ErrorCodes
 namespace
 {
 
-std::string_view trim(std::string_view text)
-{
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front())))
-        text.remove_prefix(1);
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back())))
-        text.remove_suffix(1);
-    return text;
-}
-
 UInt64 parseDurationSeconds(std::string_view text, std::string_view level_text)
 {
     /// Parsed in milliseconds: a duration which is not a whole number of seconds is rejected, not truncated.
@@ -37,7 +28,7 @@ UInt64 parseDurationSeconds(std::string_view text, std::string_view level_text)
             "Cannot parse duration '{}' in level '{}' of `samples_downsampling_periods`: {}", text, level_text, error);
 
     const Int64 seconds = duration.value / 1000;
-    if (duration.value % 1000 != 0 || seconds <= 0 || seconds > std::numeric_limits<UInt32>::max())
+    if (duration.value % 1000 != 0 || seconds > std::numeric_limits<UInt32>::max())
         throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
             "Duration '{}' in level '{}' of `samples_downsampling_periods` must be a whole number of seconds in the range [1s, {}s]",
             text, level_text, std::numeric_limits<UInt32>::max());
@@ -50,19 +41,18 @@ UInt64 parseDurationSeconds(std::string_view text, std::string_view level_text)
 TimeSeriesDownsamplingPeriods TimeSeriesDownsamplingPeriods::parse(std::string_view text)
 {
     TimeSeriesDownsamplingPeriods result;
-    text = trim(text);
-    if (text.empty())
+    if (trimWhitespace(text).empty())
         return result;
 
     if (text.contains('{') || text.contains('}'))
         throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
             "`samples_downsampling_periods` does not accept a series filter, got '{}'", text);
 
-    while (!text.empty())
+    for (size_t pos = 0; pos != std::string_view::npos;)
     {
-        const auto comma = text.find(',');
-        const auto level_text = trim(text.substr(0, comma));
-        text = (comma == std::string_view::npos) ? std::string_view{} : text.substr(comma + 1);
+        const auto comma = text.find(',', pos);
+        const auto level_text = trimWhitespace(text.substr(pos, comma - pos));
+        pos = (comma == std::string_view::npos) ? comma : (comma + 1);
         if (level_text.empty())
             throw Exception(ErrorCodes::INVALID_SETTING_VALUE, "`samples_downsampling_periods` contains an empty level");
 
@@ -72,8 +62,8 @@ TimeSeriesDownsamplingPeriods TimeSeriesDownsamplingPeriods::parse(std::string_v
                 "Level '{}' of `samples_downsampling_periods` must have the form offset:interval", level_text);
 
         TimeSeriesDownsamplingLevel level;
-        level.offset_seconds = parseDurationSeconds(trim(level_text.substr(0, colon)), level_text);
-        level.interval_seconds = parseDurationSeconds(trim(level_text.substr(colon + 1)), level_text);
+        level.offset_seconds = parseDurationSeconds(level_text.substr(0, colon), level_text);
+        level.interval_seconds = parseDurationSeconds(level_text.substr(colon + 1), level_text);
 
         if (!result.levels.empty())
         {
@@ -101,7 +91,7 @@ void TimeSeriesDownsamplingPeriods::validateForTable(UInt64 bucket_step_seconds,
 
     if (levels.front().offset_seconds < min_offset_seconds)
         throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
-            "The first offset in `samples_downsampling_periods` must be at least {}s, the retention of the recent samples table, got {}s",
+            "The first offset in `samples_downsampling_periods` must be at least {}s, the retention plus the bucket step of the recent samples table, got {}s",
             min_offset_seconds, levels.front().offset_seconds);
 
     for (const auto & level : levels)

@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <tuple>
 
 
 namespace DB
@@ -36,11 +37,11 @@ namespace
     Int64 toTicks(DateTime64 timestamp) { return timestamp.value; }
 }
 
-/// Function timeSeriesDownsampleSortedArray(sorted_samples, interval) keeps the last sample of each interval
-/// (k * interval, (k + 1) * interval] counted from the Unix epoch, so a sample at exactly (k + 1) * interval is kept,
-/// as in VictoriaMetrics: https://github.com/VictoriaMetrics/VictoriaMetrics/blob/eeff96204e1a26f5a797f8b4523fa2ec30ccfd96/lib/storage/dedup.go#L35-L41
-/// The samples are passed as for timeSeriesSliceSortedArray.
-/// The TTL rules generated for the `samples_downsampling_periods` setting of a TimeSeries table use it.
+/// `timeSeriesDownsampleSortedArray(sorted_samples, interval)` keeps the last sample of each interval
+/// `(k * interval, (k + 1) * interval]` counted from the Unix epoch, as the deduplication of VictoriaMetrics does:
+/// https://github.com/VictoriaMetrics/VictoriaMetrics/blob/eeff96204e1a26f5a797f8b4523fa2ec30ccfd96/lib/storage/dedup.go#L35-L41
+/// The samples are passed as for `timeSeriesSliceSortedArray`.
+/// The `TTL` rules generated for the `samples_downsampling_periods` setting of a `TimeSeries` table use it.
 class FunctionTimeSeriesDownsampleSortedArray final : public IFunction
 {
 public:
@@ -51,7 +52,6 @@ public:
     [[nodiscard]] String getName() const override { return name; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
-    [[nodiscard]] bool isDeterministic() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
@@ -144,17 +144,29 @@ private:
         const auto & source_tuples = samples_column.getData();
         const auto & offsets = samples_column.getOffsets();
 
-        /// The end of the interval of a sample in units of the interval: the timestamp divided by the interval and rounded up.
-        /// The division rounds towards zero, which is up for a negative timestamp. The end in ticks could overflow `Int64`.
-        auto interval_end = [&](size_t i)
+        /// The first and the last tick of the interval of a timestamp. The division is done only when a sample leaves
+        /// the interval of the previous one, as in VictoriaMetrics.
+        auto interval_bounds = [interval_ticks](Int64 ticks)
         {
-            const Int64 ticks = toTicks(timestamps_data[i]);
-            const Int64 quotient = ticks / interval_ticks;
-            return quotient + static_cast<Int64>((ticks > 0) && (quotient * interval_ticks != ticks));
+            /// `k + 1`: the division rounds towards zero, which is up for a negative timestamp.
+            const Int64 end = ticks / interval_ticks + static_cast<Int64>((ticks > 0) && (ticks % interval_ticks != 0));
+            /// The bounds are clamped to `Int64`: only the interval of a timestamp next to its limits goes beyond them.
+            Int64 first = 0;
+            Int64 last = 0;
+            if (common::mulOverflow(end, interval_ticks, last))
+            {
+                last = std::numeric_limits<Int64>::max();
+                first = (end - 1) * interval_ticks + 1;
+            }
+            else if (common::subOverflow(last, interval_ticks - 1, first))
+            {
+                first = std::numeric_limits<Int64>::min();
+            }
+            return std::pair{first, last};
         };
 
         /// A sample is kept if the next sample of the array belongs to another interval, or there is no next sample.
-        IColumn::Filter filter(source_tuples.size(), static_cast<UInt8>(0));
+        IColumn::Filter filter(source_tuples.size());
 
         auto res_offsets = ColumnArray::ColumnOffsets::create();
         auto & res_offsets_data = res_offsets->getData();
@@ -167,14 +179,15 @@ private:
             const size_t end = offsets[i];
             if (begin < end)
             {
-                Int64 current = interval_end(begin);
+                auto [first, last] = interval_bounds(toTicks(timestamps_data[begin]));
                 for (size_t j = begin; j + 1 < end; ++j)
                 {
-                    const Int64 next = interval_end(j + 1);
-                    const bool keep = (next != current);
+                    const Int64 next = toTicks(timestamps_data[j + 1]);
+                    const bool keep = (next < first) || (next > last);
                     filter[j] = keep;
                     res_size += keep;
-                    current = next;
+                    if (keep)
+                        std::tie(first, last) = interval_bounds(next);
                 }
                 filter[end - 1] = 1;
                 ++res_size;
@@ -188,7 +201,7 @@ private:
 
         ColumnPtr res_tuples = source_tuples.filter(filter, static_cast<ssize_t>(res_size));
 
-        if (TimeSeriesHistogramsColumns::tryGetTimestampType(result_type))
+        if (isHistogramsTuple(assert_cast<const DataTypeTuple &>(*assert_cast<const DataTypeArray &>(*result_type).getNestedType())))
         {
             auto mutable_tuples = IColumn::mutate(std::move(res_tuples));
             updateCounterResetHints(assert_cast<ColumnTuple &>(*mutable_tuples), filter, offsets, input_rows_count);
@@ -196,6 +209,29 @@ private:
         }
 
         return ColumnArray::create(std::move(res_tuples), std::move(res_offsets));
+    }
+
+    /// Whether the samples are the histogram tuples, as `TimeSeriesHistogramsColumns::tryGetTimestampType` checks.
+    /// The rules of a `TimeSeries` table call the function for every row, so the elements are compared instead of building the type.
+    static bool isHistogramsTuple(const DataTypeTuple & tuple_type)
+    {
+        const auto & payload_type = assert_cast<const DataTypeTuple &>(*TimeSeriesHistogramsColumns::getPayloadTupleType());
+        const auto & elements = tuple_type.getElements();
+        const auto & payload_elements = payload_type.getElements();
+        if (!tuple_type.hasExplicitNames() || (elements.size() != payload_elements.size() + 1))
+            return false;
+
+        static_assert(TimeSeriesHistogramsColumns::getTimestampPosition() == 0);
+        const auto & names = tuple_type.getElementNames();
+        const auto & payload_names = payload_type.getElementNames();
+        if (names[0] != TimeSeriesHistogramsColumns::getTimestampName())
+            return false;
+        for (size_t i = 0; i < payload_elements.size(); ++i)
+        {
+            if ((names[i + 1] != payload_names[i]) || !elements[i + 1]->equals(*payload_elements[i]))
+                return false;
+        }
+        return true;
     }
 
     /// Detects again the hint of every kept sample whose predecessor was removed, as `timeSeriesGroupArray` does for a sample
@@ -245,10 +281,6 @@ whose preceding sample is removed is detected again against its new preceding sa
 The function doesn't check that the array is sorted: it keeps every sample followed by a sample of another interval.
 
 The `TTL` rules generated for the `samples_downsampling_periods` setting of a `TimeSeries` table use this function.
-
-<Note>
-This function is in private preview, enable it by setting `enable_time_series_table = 1`.
-</Note>
     )";
     FunctionDocumentation::Syntax syntax = "timeSeriesDownsampleSortedArray(sorted_samples, interval)";
     FunctionDocumentation::Arguments arguments = {

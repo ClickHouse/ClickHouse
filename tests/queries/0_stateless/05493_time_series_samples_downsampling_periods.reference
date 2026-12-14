@@ -21,8 +21,7 @@ AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) O
 ['2000-01-02 00:01:00']
 2000-01-01 00:01:00.000	3
 in an hour	60
--- the intervals count from the Unix epoch for any type and timezone of the timestamps
-[7,14,21,28,35,42,49,56,63,70]
+-- the intervals count from the Unix epoch for the timestamps of type UInt32 too
 [7,14,21,28,35,42,49,56,63,70]
 -- a bucket after 2106 is not expired
 2110-01-01 00:01:00.000	60
@@ -33,7 +32,8 @@ in an hour	60
 AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) TTL toDateTime(bucket, 'UTC') + toIntervalDay(400), toDateTime64(bucket, 0, 'UTC') + toIntervalSecond(1) GROUP BY id, bucket SET samples = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(samples), 20), histograms = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(histograms), 20), min_time = min(min_time), max_time = max(max_time) SETTINGS ttl_only_drop_parts = 1, index_granularity = 256, index_granularity_bytes = 262144, ttl_group_by_only_fully_expired_parts = 1
 2	2	2	2	1	2
 1
-1	60
+-- a definition which holds the generated rules already, as on another replica, keeps one copy of them
+1	1
 -- the recent samples table is not reduced, the setting cannot be altered
 0
 -- invalid values

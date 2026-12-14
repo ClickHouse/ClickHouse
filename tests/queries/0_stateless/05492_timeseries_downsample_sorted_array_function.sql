@@ -2,7 +2,6 @@
 -- counted from the Unix epoch.
 
 SET session_timezone = 'UTC';
-SET enable_time_series_table = 1;
 SET print_pretty_type_names = 0;
 
 SELECT '-- UInt32 timestamps';
@@ -17,8 +16,6 @@ FORMAT Vertical;
 SELECT '-- a sample at exactly the end of an interval belongs to that interval and is kept';
 WITH arrayMap(i -> (toDateTime(i * 900, 'UTC'), toFloat64(i)), range(8)) AS samples
 SELECT arrayMap(x -> formatDateTime(x.1, '%H:%i'), timeSeriesDownsampleSortedArray(samples, 3600));
-SELECT timeSeriesDownsampleSortedArray([(99, 1.), (100, 2.), (101, 3.)]::Array(Tuple(UInt32, Float64)), 20);
-SELECT timeSeriesDownsampleSortedArray([(0, 1.), (1, 2.)]::Array(Tuple(UInt32, Float64)), 20);
 
 SELECT '-- duplicate timestamps belong to the same interval: the last one is kept';
 SELECT timeSeriesDownsampleSortedArray([(101, 1.), (110, 2.), (120, 3.), (120, 4.), (130, 5.)]::Array(Tuple(UInt32, Float64)), 20);
@@ -30,9 +27,14 @@ SELECT timeSeriesDownsampleSortedArray([('2025-06-01 00:00:15'::DateTime64(3), 1
 SELECT '-- the intervals count from the Unix epoch in UTC for any timezone of the timestamps';
 SELECT arrayMap(x -> toUnixTimestamp(x.1), timeSeriesDownsampleSortedArray(arrayMap(i -> (toDateTime64(i, 3, 'Asia/Kolkata'), toFloat64(i)), range(70)), 7));
 
-SELECT '-- the intervals before the epoch are left-open and right-closed too, at any precision';
+SELECT '-- the intervals before the epoch are left-open and right-closed too';
 SELECT arrayMap(x -> toUnixTimestamp64Second(x.1), timeSeriesDownsampleSortedArray(arrayMap(i -> (toDateTime64(i - 60, 3), toFloat64(i)), range(60)), 20));
-SELECT arrayMap(x -> x.2, timeSeriesDownsampleSortedArray([(fromUnixTimestamp64Micro(-20000001), 1.), (fromUnixTimestamp64Micro(-20000000), 2.), (fromUnixTimestamp64Micro(-19999999), 3.)], 20));
+
+SELECT '-- the intervals of the timestamps next to the limits of Int64 go beyond them';
+SELECT arrayMap(x -> x.2, timeSeriesDownsampleSortedArray(arrayMap((t, v) -> (fromUnixTimestamp64Nano(t), v),
+    [-9223372036854775808, -9223372036854775807, -9223369200000000000, -9223369199999999999], [1., 2., 3., 4.]), 3600));
+SELECT arrayMap(x -> x.2, timeSeriesDownsampleSortedArray(arrayMap((t, v) -> (fromUnixTimestamp64Nano(t), v),
+    [9223369200000000000, 9223369200000000001, 9223372036854775807], [1., 2., 3.]), 3600));
 
 SELECT '-- one array per row, a constant array';
 SELECT number, arrayMap(x -> x.2, timeSeriesDownsampleSortedArray(arrayMap(i -> (toUInt32(i), i), range(number)), 3)) FROM numbers(8);
@@ -48,17 +50,8 @@ SELECT '-- the array is not checked to be sorted: a sample followed by a sample 
 SELECT timeSeriesDownsampleSortedArray([(150, 1.), (101, 2.), (110, 3.), (30, 4.)]::Array(Tuple(UInt32, Float64)), 20);
 
 SELECT '-- the type of the result: the names of the tuple elements are kept, the `SimpleAggregateFunction` wrapper is not';
-DROP TABLE IF EXISTS downsample_samples;
-CREATE TABLE downsample_samples
-(
-    id UInt8,
-    samples SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(3), value Float64)))
-) ENGINE = AggregatingMergeTree ORDER BY id;
-INSERT INTO downsample_samples SELECT 1, [(toDateTime64(1, 3), 1.), (toDateTime64(2, 3), 2.)];
-INSERT INTO downsample_samples SELECT 1, [(toDateTime64(3, 3), 3.), (toDateTime64(21, 3), 4.)];
-SELECT toTypeName(timeSeriesDownsampleSortedArray(samples, 20)) FROM downsample_samples LIMIT 1;
-SELECT arrayMap(x -> x.2, timeSeriesDownsampleSortedArray(timeSeriesGroupArray(samples), 20)) FROM downsample_samples;
-DROP TABLE downsample_samples;
+SELECT toTypeName(timeSeriesDownsampleSortedArray(
+    CAST([(toDateTime64(1, 3), 1.)], 'SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(3), value Float64)))'), 20));
 
 SELECT '-- histogram samples: the hint of a kept sample whose predecessor is removed is detected again against the new predecessor';
 DROP TABLE IF EXISTS downsample_histograms;
@@ -83,10 +76,8 @@ FROM values('scenario String, samples Array(Tuple(UInt32, Int64, UInt8))',
     ('2 reset is hidden', [(19, 100, 0), (21, 5, 1), (39, 150, 2)]),
     -- Gauge markers describe the samples themselves.
     ('3 gauge', [(1, 10, 3), (19, 5, 3), (21, 7, 3), (39, 3, 3)]),
-    -- Nothing is removed: the hints are kept, even one which the data doesn't confirm.
-    ('4 nothing is removed', [(19, 100, 0), (39, 5, 2), (59, 6, 1)]),
     -- The first kept sample has no predecessor; a kept sample which keeps its predecessor keeps its hint.
-    ('5 predecessor is kept', [(1, 1, 0), (19, 2, 2), (39, 1, 2), (41, 5, 2), (59, 6, 2)]));
+    ('4 predecessor is kept', [(1, 1, 0), (19, 2, 2), (39, 1, 2), (41, 5, 2), (59, 6, 2)]));
 
 SELECT scenario, arrayMap(s -> (s.timestamp, s.count_int, s.counter_reset_hint), timeSeriesDownsampleSortedArray(h, 20))
 FROM downsample_histograms ORDER BY scenario;

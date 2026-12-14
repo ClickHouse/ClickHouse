@@ -71,8 +71,7 @@ namespace DB
 ///       `toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5))` for "recent samples".
 ///  15 - The setting `samples_downsampling_periods` was introduced: levels of the form `offset:interval` become
 ///       `TTL ... GROUP BY` rules of the inner "samples" table that keep the last float sample and the last histogram sample
-///       of each interval (see the function `timeSeriesDownsampleSortedArray`). Tables of earlier versions must not have
-///       the setting: an older server wouldn't understand it.
+///       of each interval (see the function `timeSeriesDownsampleSortedArray`).
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.

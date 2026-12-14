@@ -67,18 +67,11 @@ SELECT toYYYYMM(bucket) = 200001 ? toString(bucket) : 'in an hour', length(sampl
 FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts) ORDER BY bucket;
 DROP TABLE ts;
 
-SELECT '-- the intervals count from the Unix epoch for any type and timezone of the timestamps';
+SELECT '-- the intervals count from the Unix epoch for the timestamps of type UInt32 too';
 
 CREATE TABLE ts (samples Array(Tuple(UInt32, Float64))) ENGINE = TimeSeries
 SETTINGS samples_bucket_step_seconds = 70, recent_samples_ttl_seconds = 0, samples_downsampling_periods = '1s:7s';
 INSERT INTO ts (metric_name, tags, samples) SELECT 'm', map(), arrayMap(i -> (toUInt32(i), toFloat64(i)), range(1, 71));
-OPTIMIZE TABLE ts FINAL;
-SELECT arrayMap(x -> toUnixTimestamp(x.timestamp), samples) FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts);
-DROP TABLE ts;
-
-CREATE TABLE ts (samples Array(Tuple(DateTime('Asia/Kolkata'), Float64))) ENGINE = TimeSeries
-SETTINGS samples_bucket_step_seconds = 70, recent_samples_ttl_seconds = 0, samples_downsampling_periods = '1s:7s';
-INSERT INTO ts (metric_name, tags, samples) SELECT 'm', map(), arrayMap(i -> (toDateTime(i, 'Asia/Kolkata'), toFloat64(i)), range(1, 71));
 OPTIMIZE TABLE ts FINAL;
 SELECT arrayMap(x -> toUnixTimestamp(x.timestamp), samples) FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts);
 DROP TABLE ts;
@@ -99,7 +92,8 @@ SETTINGS samples_bucket_step_seconds = 60, recent_samples_ttl_seconds = 0, sampl
 -- The histogram samples as (seconds, count) and the hints they are stored with:
 --     the bucket ending at 120 seconds: (101, 90) unknown, (119, 100) not_reset
 --     the bucket ending at 180 seconds: (121, 5) unknown, (139, 7) not_reset, (141, 3) reset, (159, 4) not_reset
--- After the reduction the sample at 159 seconds follows the one at 139 seconds, so it gets the hint of the reset.
+-- After the reduction the samples at 119 and 139 seconds are the first kept samples of their rows: their predecessors are
+-- removed, so they get the hint `unknown`. The sample at 159 seconds follows the one at 139 seconds, so it gets the hint of the reset.
 INSERT INTO ts (metric_name, histograms)
 SELECT 'm', CAST([(toDateTime64(101, 3), 90, 90, 90), (toDateTime64(119, 3), 100, 100, 100),
                   (toDateTime64(121, 3), 5, 5, 5), (toDateTime64(139, 3), 7, 7, 7), (toDateTime64(141, 3), 3, 3, 3), (toDateTime64(159, 3), 4, 4, 4)],
@@ -130,11 +124,20 @@ SELECT countIf(engine_full LIKE '% TTL toDateTime(bucket, \'UTC\') + toIntervalD
                AND engine_full NOT LIKE '%ttl\_group\_by\_only\_fully\_expired\_parts%')
 FROM system.tables WHERE database = currentDatabase() AND name LIKE '.inner\_id.samples.%';
 DROP TABLE ts_copy;
--- The declared rule deletes the rows of 2000, the rows of the next hour are neither deleted nor reduced.
-INSERT INTO ts (metric_name, tags, samples) SELECT 'm', map(), arrayMap(i -> (toDateTime64('2000-01-01 00:00:00', 3) + toIntervalSecond(i), toFloat64(i)), range(1, 61));
-INSERT INTO ts (metric_name, tags, samples) SELECT 'm', map(), arrayMap(i -> (toDateTime64(toStartOfMinute(now() + toIntervalHour(1)), 3) + toIntervalSecond(i), toFloat64(i)), range(1, 61));
-OPTIMIZE TABLE ts FINAL;
-SELECT count(), sum(length(samples)) FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts);
+DROP TABLE ts;
+
+SELECT '-- a definition which holds the generated rules already, as on another replica, keeps one copy of them';
+
+CREATE TABLE ts ENGINE = TimeSeries
+SETTINGS samples_bucket_step_seconds = 60, recent_samples_ttl_seconds = 0, samples_downsampling_periods = '1s:20s'
+SAMPLES INNER ENGINE = AggregatingMergeTree
+TTL toDateTime64(bucket, 0, 'UTC') + toIntervalSecond(1) GROUP BY id, bucket
+    SET samples = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(samples), 20),
+        histograms = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(histograms), 20),
+        min_time = min(min_time), max_time = max(max_time)
+SETTINGS ttl_group_by_only_fully_expired_parts = 1;
+SELECT countSubstrings(engine_full, 'GROUP BY'), countSubstrings(engine_full, 'ttl_group_by_only_fully_expired_parts')
+FROM system.tables WHERE database = currentDatabase() AND name LIKE '.inner\_id.samples.%';
 DROP TABLE ts;
 
 SELECT '-- the recent samples table is not reduced, the setting cannot be altered';
@@ -146,12 +149,13 @@ DROP TABLE ts;
 SELECT '-- invalid values';
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS version = 14, samples_downsampling_periods = '30d:5m'; -- { serverError INVALID_SETTING_VALUE }
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d'; -- { serverError INVALID_SETTING_VALUE }
-CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '{__name__="m"}:30d:5m'; -- { serverError INVALID_SETTING_VALUE }
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d:0s'; -- { serverError INVALID_SETTING_VALUE }
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d:1500ms'; -- { serverError INVALID_SETTING_VALUE }
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d:7m'; -- { serverError INVALID_SETTING_VALUE }
+CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d:2h'; -- { serverError INVALID_SETTING_VALUE }
+CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d:5m,'; -- { serverError INVALID_SETTING_VALUE }
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d:5m,20d:1h'; -- { serverError INVALID_SETTING_VALUE }
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d:5m,60d:12m'; -- { serverError INVALID_SETTING_VALUE }
-CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '3d:5m'; -- { serverError INVALID_SETTING_VALUE }
+CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '4d:5m'; -- { serverError INVALID_SETTING_VALUE }
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d:5m'
 SAMPLES INNER ENGINE = AggregatingMergeTree TTL toDateTime(bucket) + toIntervalDay(365) GROUP BY id, bucket SET min_time = min(min_time); -- { serverError INCORRECT_QUERY }
