@@ -17,3 +17,15 @@ multiSearchAny, needles from a column
 multiSearchAnyCaseInsensitiveUTF8
 1
 1
+multiSearchFirstIndex
+1
+2
+1
+multiSearchFirstPosition
+1
+1
+1
+multiSearchAllPositions
+[1]
+[0,1]
+[1]

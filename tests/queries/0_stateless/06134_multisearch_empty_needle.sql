@@ -42,3 +42,20 @@ SELECT multiSearchAny(materialize(''), materialize(['a']));
 SELECT 'multiSearchAnyCaseInsensitiveUTF8';
 SELECT multiSearchAnyCaseInsensitiveUTF8(materialize(''), ['', 'a']);
 SELECT multiSearchAnyCaseInsensitiveUTF8(materialize(''), materialize(['', 'a']));
+
+-- Handled by `MultiVolnitskyBase::searchOneFirstIndex`, `searchOneFirstPosition` and `searchOneAll`,
+-- for both a constant needle list and needles from a column.
+SELECT 'multiSearchFirstIndex';
+SELECT multiSearchFirstIndex(materialize(''), ['']);
+SELECT multiSearchFirstIndex(materialize(''), ['a', '']);
+SELECT multiSearchFirstIndex(materialize(''), materialize(['']));
+
+SELECT 'multiSearchFirstPosition';
+SELECT multiSearchFirstPosition(materialize(''), ['']);
+SELECT multiSearchFirstPosition(materialize(''), ['a', '']);
+SELECT multiSearchFirstPosition(materialize(''), materialize(['']));
+
+SELECT 'multiSearchAllPositions';
+SELECT multiSearchAllPositions(materialize(''), ['']);
+SELECT multiSearchAllPositions(materialize(''), ['a', '']);
+SELECT multiSearchAllPositions(materialize(''), materialize(['']));
