@@ -60,6 +60,10 @@ namespace DB
         /// is written. The step that serializes this structure (`ReadFromObjectStorage`) has to register this version in
         /// `QueryPlanStepRegistry` to send the set; at an older version it is dropped, and the peer reads it as empty.
         static constexpr UInt64 SERIALIZATION_VERSION_WITH_COLUMNS_ADDED_AFTER_FORMAT = 1;
+        /// The serialization version of the enclosing step since which `format_filter_input_header` is written. At an older
+        /// version a non-empty header is refused rather than dropped: the peer would read the file without the columns
+        /// that the filters need. The step has to register this version in `QueryPlanStepRegistry` to send the header.
+        static constexpr UInt64 SERIALIZATION_VERSION_WITH_FORMAT_FILTER_INPUT_HEADER = 2;
 
         void serialize(QueryPlanStepSerialization & ctx) const;
         static ReadFromFormatInfo deserialize(QueryPlanStepDeserialization & ctx);

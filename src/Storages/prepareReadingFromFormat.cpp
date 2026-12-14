@@ -42,6 +42,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace Setting
@@ -815,7 +816,13 @@ void ReadFromFormatInfo::serialize(IQueryPlanStep::Serialization & ctx) const
 {
     source_header.getNamesAndTypesList().writeTextWithNamesInStorage(ctx.out);
     format_header.getNamesAndTypesList().writeTextWithNamesInStorage(ctx.out);
-    format_filter_input_header.getNamesAndTypesList().writeTextWithNamesInStorage(ctx.out);
+    /// At an older step version the header is not written, so that the bytes are those the peer of an older release reads.
+    if (ctx.step_version >= SERIALIZATION_VERSION_WITH_FORMAT_FILTER_INPUT_HEADER)
+        format_filter_input_header.getNamesAndTypesList().writeTextWithNamesInStorage(ctx.out);
+    else if (!format_filter_input_header.empty())
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "Cannot serialize the columns read only for filters ({}) at step version {}: all nodes must run the same version",
+            format_filter_input_header.dumpNames(), ctx.step_version);
     /// The reader needs only names, types and defaults.
     writeStringBinary(columns_description.toString(/* include_comments = */ false, /* include_codecs = */ false), ctx.out);
     requested_columns.writeTextWithNamesInStorage(ctx.out);
@@ -862,12 +869,15 @@ ReadFromFormatInfo ReadFromFormatInfo::deserialize(IQueryPlanStep::Deserializati
         result.format_header.insert(elem);
     }
 
-    NamesAndTypesList format_filter_input_header_names_and_type;
-    format_filter_input_header_names_and_type.readTextWithNamesInStorage(ctx.in);
-    for (const auto & name_and_type : format_filter_input_header_names_and_type)
+    if (ctx.step_version >= SERIALIZATION_VERSION_WITH_FORMAT_FILTER_INPUT_HEADER)
     {
-        ColumnWithTypeAndName elem(name_and_type.type, name_and_type.name);
-        result.format_filter_input_header.insert(elem);
+        NamesAndTypesList format_filter_input_header_names_and_type;
+        format_filter_input_header_names_and_type.readTextWithNamesInStorage(ctx.in);
+        for (const auto & name_and_type : format_filter_input_header_names_and_type)
+        {
+            ColumnWithTypeAndName elem(name_and_type.type, name_and_type.name);
+            result.format_filter_input_header.insert(elem);
+        }
     }
 
     std::string columns_desc;
