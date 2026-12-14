@@ -78,53 +78,69 @@ def kafka_create_topic(
                 raise
 
 
-def kafka_delete_topics(admin_client, topics, max_retries=50, *, wait_retries=None):
-    if not topics:
+def _list_test_topics(admin_client):
+    return [topic for topic in admin_client.list_topics() if not topic.startswith("_")]
+
+
+def kafka_delete_topics(
+    admin_client, topics, max_retries=50, *, wait_retries=None, wait_for_all=False
+):
+    if not topics and not wait_for_all:
         return
 
-    # Retry the delete RPC on transient broker/controller errors, like kafka_create_topic.
     requested = set(topics)
-    result = None
+
+    def list_remaining():
+        if wait_for_all:
+            return _list_test_topics(admin_client)
+        return requested.intersection(admin_client.list_topics())
+
     retries = 0
-    while True:
+    while topics:
         try:
-            # `UnknownTopicOrPartitionError` can be transient even for one topic.
-            # In a batch it can also mask other failures, since kafka-python-ng raises only the first error.
-            if retries:
-                topics = sorted(requested.intersection(admin_client.list_topics()))
-                if not topics:
-                    return
-
-            result = admin_client.delete_topics(topics)
+            admin_client.delete_topics(topics)
+            logging.debug(f"Requested deletion of topics {topics}")
             break
-        except Exception as e:
-            retries += 1
-            if retries >= max_retries:
-                if isinstance(e, kafka.errors.UnknownTopicOrPartitionError):
-                    break  # Confirm absence in the listing loop below.
+        except kafka.errors.KafkaError as e:
+            if not e.retriable:
                 raise
+            if retries + 1 >= max_retries:
+                if isinstance(e, kafka.errors.UnknownTopicOrPartitionError):
+                    break  # Confirm absence below.
+                raise
+
             logging.warning(f"Failed to delete topics {topics}: {e}")
-            time.sleep(0.5)
+            retries += 1
 
-    if result is not None:
-        for deleted_topic, e in result.topic_error_codes:
-            if e == 0:
-                logging.debug(f"Topic {deleted_topic} deleted")
-            else:
-                logging.error(f"Failed to delete topic {deleted_topic}: {e}")
+        # kafka-python-ng raises only the first error in a batch. Refresh the
+        # metadata before retrying so we don't resubmit already deleted topics.
+        while True:
+            try:
+                remaining = list_remaining()
+                break
+            except kafka.errors.KafkaError as e:
+                if not e.retriable or retries + 1 >= max_retries:
+                    raise
+                retries += 1
+                time.sleep(0.5)
 
-    # Deletion is asynchronous. Check all requested topics, not just those in the last retry.
-    if wait_retries is None:
-        wait_retries = max_retries
-    retries = 0
-    while True:
-        remaining = requested.intersection(admin_client.list_topics())
         if not remaining:
             return
-        if retries >= wait_retries:
-            raise Exception(f"Failed to delete topics {sorted(remaining)}, {result}")
+        topics = sorted(requested.intersection(remaining))
+        if topics:
+            time.sleep(0.5)
+
+    # Share the retry budget unless the caller sets a separate wait limit.
+    if wait_retries is None:
+        wait_retries = max_retries - retries
+    while True:
+        remaining = list_remaining()
+        if not remaining:
+            return
+        if wait_retries <= 0:
+            raise Exception(f"Failed to delete topics {sorted(remaining)}")
         logging.debug(f"Waiting for topics to be deleted: {remaining}")
-        retries += 1
+        wait_retries -= 1
         time.sleep(0.5)
 
 
@@ -596,8 +612,9 @@ def describe_consumer_group(kafka_cluster, name):
 def clean_test_database_and_topics(instance, cluster):
     instance.query("DROP DATABASE IF EXISTS test SYNC; CREATE DATABASE test;")
     admin_client = get_admin_client(cluster)
-    topics = [t for t in admin_client.list_topics() if not t.startswith("_")]
-    kafka_delete_topics(admin_client, topics, wait_retries=5)
+    kafka_delete_topics(
+        admin_client, _list_test_topics(admin_client), wait_retries=5, wait_for_all=True
+    )
 
 
 KAFKA_TOPIC_OLD = "old_t"
