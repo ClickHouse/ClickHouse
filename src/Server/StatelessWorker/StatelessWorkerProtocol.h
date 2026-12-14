@@ -62,10 +62,11 @@ struct DistributedQueryTaskStatus
 
     std::optional<TaskLogsPayload> logs;
 
-    /// Writes the fixed part (status, error, progress, error code), a payload for each part that is set, and the end tag.
-    void write(WriteBuffer & out) const;
-    /// Reads the fixed part, then the payloads until the end tag.
-    void read(ReadBuffer & in, UInt64 version);
+    /// Writes the fixed part (status, error, progress, error code), a payload for each part that is set, and the end tag, in what
+    /// the initiator's `formats_version` reads.
+    void write(WriteBuffer & out, UInt64 formats_version) const;
+    /// Reads the fixed part, then the payloads until the end tag, as written for `formats_version`.
+    void read(ReadBuffer & in, UInt64 formats_version);
 
     void readPayload(UInt64 tag, ReadBuffer & payload);
 
@@ -104,8 +105,8 @@ struct DistributedQueryTaskStatuses
     bool query_known = true;
     VectorWithMemoryTracking<DistributedQueryTaskStatusEntry> entries;
 
-    void write(WriteBuffer & out) const;
-    void read(ReadBuffer & in);
+    void write(WriteBuffer & out, UInt64 formats_version) const;
+    void read(ReadBuffer & in, UInt64 formats_version);
 };
 
 }

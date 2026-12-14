@@ -175,7 +175,7 @@ void sendTaskBatch(const String & endpoint_uri, const String & unique_query_id, 
 }
 
 DistributedQueryTaskStatuses getTaskStatuses(const String & endpoint_uri, const String & unique_query_id, const String & token,
-    UInt64 wait_for_ms, UInt64 receive_timeout_ms, const Strings & acknowledged, const ContextPtr & context)
+    UInt64 wait_for_ms, UInt64 receive_timeout_ms, const Strings & acknowledged, UInt64 formats_version, const ContextPtr & context)
 {
     Poco::Net::HTTPBasicCredentials creds{};
     fillInterserverCredentials(creds, context);
@@ -205,7 +205,7 @@ DistributedQueryTaskStatuses getTaskStatuses(const String & endpoint_uri, const 
         .create(creds);
 
     DistributedQueryTaskStatuses result;
-    result.read(*in);
+    result.read(*in, formats_version);
     if (!in->eof())
         throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected trailing data in a stateless worker statuses reply");
     return result;

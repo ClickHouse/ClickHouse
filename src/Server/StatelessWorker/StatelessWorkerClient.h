@@ -23,8 +23,9 @@ void sendTaskBatch(const String & endpoint_uri, const String & unique_query_id, 
 
 /// Polls the statuses of the tasks of the query open under `token`, acknowledging the ended tasks `acknowledged`; the worker holds
 /// the request up to `wait_for_ms`. One try. Skips the query cancellation check: the polls go on after a kill, for the final statuses.
+/// The reply is read as written for this initiator's `formats_version`.
 DistributedQueryTaskStatuses getTaskStatuses(const String & endpoint_uri, const String & unique_query_id, const String & token,
-    UInt64 wait_for_ms, UInt64 receive_timeout_ms, const Strings & acknowledged, const ContextPtr & context);
+    UInt64 wait_for_ms, UInt64 receive_timeout_ms, const Strings & acknowledged, UInt64 formats_version, const ContextPtr & context);
 
 /// Closes `token` to new starts and cancels its tasks on the worker.
 void cancelQuery(const String & endpoint_uri, const String & unique_query_id, const String & token, const ContextPtr & context);

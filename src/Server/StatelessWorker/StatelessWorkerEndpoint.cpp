@@ -349,7 +349,7 @@ DistributedQueryTaskStatus makeTaskStatusReply(StatelessTaskExecutor::TaskStatus
 void StatelessWorkerEndpoint::processQuery(const String &, const HTMLForm & params, ReadBufferPtr body, WriteBuffer & out, HTTPServerResponse & response)
 {
     auto operation = params.get("operation");
-    /// What the initiator reads; the replies below are what every formats version reads, so nothing depends on it yet.
+    /// What the initiator reads: the replies below are written for it.
     const UInt64 initiator_formats_version = params.has("formats_version")
         ? parse<UInt64>(params.get("formats_version"))
         : STATELESS_WORKER_FORMATS_VERSION_OF_INITIATOR_WITHOUT_ONE;
@@ -442,7 +442,7 @@ void StatelessWorkerEndpoint::processQuery(const String &, const HTMLForm & para
             {
                 throw Exception(ErrorCodes::FAULT_INJECTED, "Injected loss of a status reply with a failing task of query {}", unique_query_id);
             });
-        reply.write(out);
+        reply.write(out, initiator_formats_version);
         return;
     }
 
