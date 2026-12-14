@@ -2,6 +2,7 @@
 SELECT toInt32OrDefault(CAST('42424242424.424242', 'Decimal64(6)'));
 SELECT toInt32OrDefault(CAST('42424242424.424242', 'Decimal64(6)'), CAST(-7, 'Int32'));
 SELECT accurateCastOrNull(CAST('42424242424.424242', 'Decimal64(6)'), 'Int32');
+SELECT accurateCast(CAST('42424242424.424242', 'Decimal64(6)'), 'Int32'); -- { serverError CANNOT_CONVERT_TYPE }
 
 SELECT toInt32OrDefault(CAST('2147483647.999999', 'Decimal64(6)'), CAST(-7, 'Int32'));
 SELECT toInt32OrDefault(CAST('-2147483648.999999', 'Decimal64(6)'), CAST(-7, 'Int32'));
