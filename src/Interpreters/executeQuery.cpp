@@ -146,6 +146,7 @@
 #include <memory>
 #include <mutex>
 #include <random>
+#include <unordered_set>
 
 #include <boost/algorithm/string/predicate.hpp>
 
@@ -338,29 +339,37 @@ namespace FailPoints
 /// Whether an insert into `storage` writes into a table that is chosen only by the write itself, see
 /// `IStorage::choosesNestedInsertTargetOnWrite`: directly, through a chain of tables that forward the inserts
 /// (`Merge`, `Alias`), or through the materialized views that the insert triggers and their target tables.
-/// A chain that is too long is not followed: the insert fails on it anyway.
-static bool insertChoosesTargetOnWrite(const StoragePtr & storage, const ContextPtr & context, size_t depth = 0)
+/// The whole graph is followed, however long the chains are: each table is visited once, so cycles terminate.
+static bool insertChoosesTargetOnWrite(const StoragePtr & storage, const ContextPtr & context)
 {
-    static constexpr size_t max_forwarding_depth = 16;
-    if (!storage || depth > max_forwarding_depth)
-        return false;
+    std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
+    std::vector<StoragePtr> to_visit{storage};
 
-    if (storage->choosesNestedInsertTargetOnWrite())
-        return true;
-
-    /// Only materialized views write into other tables. Those that cannot be resolved make the insert fail anyway.
-    for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(storage->getStorageID()))
+    while (!to_visit.empty())
     {
-        auto view = DatabaseCatalog::instance().tryGetTable(view_id, context);
-        if (const auto * materialized_view = view ? dynamic_cast<const StorageMaterializedView *>(view.get()) : nullptr)
-            if (insertChoosesTargetOnWrite(materialized_view->tryGetTargetTable(), context, depth + 1))
-                return true;
+        auto current = std::move(to_visit.back());
+        to_visit.pop_back();
+
+        if (!current || !visited.insert(current->getStorageID()).second)
+            continue;
+
+        if (current->choosesNestedInsertTargetOnWrite())
+            return true;
+
+        /// Only materialized views write into other tables. Those that cannot be resolved make the insert fail anyway.
+        for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(current->getStorageID()))
+        {
+            auto view = DatabaseCatalog::instance().tryGetTable(view_id, context);
+            if (const auto * materialized_view = view ? dynamic_cast<const StorageMaterializedView *>(view.get()) : nullptr)
+                to_visit.push_back(materialized_view->tryGetTargetTable());
+        }
+
+        if (current->insertsThroughNestedQuery())
+            to_visit.push_back(current->tryGetNestedInsertTarget());
+        else if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(current.get()))
+            to_visit.push_back(materialized_view->tryGetTargetTable());
     }
 
-    if (storage->insertsThroughNestedQuery())
-        return insertChoosesTargetOnWrite(storage->tryGetNestedInsertTarget(), context, depth + 1);
-    if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(storage.get()))
-        return insertChoosesTargetOnWrite(materialized_view->tryGetTargetTable(), context, depth + 1);
     return false;
 }
 
