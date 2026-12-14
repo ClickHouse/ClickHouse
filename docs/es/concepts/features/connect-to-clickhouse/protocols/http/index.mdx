@@ -115,7 +115,7 @@ X-ClickHouse-Summary: {"read_rows":"1","read_bytes":"1","written_rows":"0","writ
 Date: Tue, 11 Nov 2025 18:16:01 GMT
 Connection: Close
 Content-Type: text/tab-separated-values; charset=UTF-8
-Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag
+Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag,Content-Disposition
 X-ClickHouse-Server-Display-Name: MacBook-Pro.local
 X-ClickHouse-Query-Id: ec0d8ec6-efc4-4e1d-a14f-b748e01f5294
 X-ClickHouse-Format: TabSeparated
@@ -336,6 +336,28 @@ Los ajustes de formato también funcionan con otros protocolos, como el cliente 
 `compression` es exclusivo de la configuración de resultados de las respuestas HTTP y se consume antes de la ejecución de consultas. Debe proporcionarse mediante un parámetro de URL HTTP, una extensión de la ruta o un perfil de usuario. Si se incluye en una cláusula `SETTINGS` dentro de la consulta, se rechaza.
 
 Las respuestas HTTP binarias y comprimidas incluyen un encabezado `Content-Disposition: attachment; filename=…`. El nombre de archivo se obtiene de la ruta de la URL o, si la ruta no lo proporciona, se usa `result.<format>.<compression>`.
+
+### Descargar el resultado de una consulta como archivo {#into-outfile}
+
+Una consulta con [`INTO OUTFILE`](/es/reference/statements/select/into-outfile) devuelve el archivo como respuesta. El servidor no escribe ningún archivo. Una consulta escrita para el cliente de línea de comandos puede pegarse en la interfaz de usuario de un navegador, y el navegador descarga el resultado.
+
+* La respuesta incluye un encabezado `Content-Disposition: attachment` con el nombre de archivo, sin directorios.
+* El formato y la compresión se determinan a partir del nombre de archivo, igual que en el cliente de línea de comandos.
+* La cláusula `FORMAT` y los ajustes `format` y `output_format` prevalecen sobre la extensión del archivo. `default_format` solo se aplica a un nombre de archivo sin una extensión conocida.
+* La respuesta nunca se envía enmarcada, aunque `framing_output_format` esté configurado.
+* Si la consulta falla antes de que comience la respuesta, esta consiste en el mensaje de error en texto plano, sin `Content-Disposition`, de modo que el navegador muestra el error en lugar de guardarlo como archivo. Esto se aplica a toda respuesta que fuera a ser un adjunto, salvo que el mensaje se comprima junto con el archivo: mediante el ajuste `compression`, la compresión indicada en la ruta de la URL o `compress=1`.
+* Si la consulta falla una vez iniciada la respuesta, la transferencia se interrumpe. Descarte el archivo incompleto.
+
+```bash
+curl -OJ 'http://localhost:8123/' --data-binary "SELECT number FROM numbers(3) INTO OUTFILE 'numbers.csv.gz'"
+zcat numbers.csv.gz
+```
+
+```response
+0
+1
+2
+```
 
 ### Usar una table de la ruta con una consulta {#implicit-table}
 

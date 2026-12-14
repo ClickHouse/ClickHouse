@@ -115,7 +115,7 @@ X-ClickHouse-Summary: {"read_rows":"1","read_bytes":"1","written_rows":"0","writ
 Date: Tue, 11 Nov 2025 18:16:01 GMT
 Connection: Close
 Content-Type: text/tab-separated-values; charset=UTF-8
-Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag
+Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag,Content-Disposition
 X-ClickHouse-Server-Display-Name: MacBook-Pro.local
 X-ClickHouse-Query-Id: ec0d8ec6-efc4-4e1d-a14f-b748e01f5294
 X-ClickHouse-Format: TabSeparated
@@ -336,6 +336,28 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 `compression` 专用于 HTTP 响应的结果整形，并在查询执行之前即被消费。可通过 HTTP URL 参数、路径扩展名或用户配置文件提供该设置。若在查询内的 `SETTINGS` 子句中指定该设置，则会被拒绝。
 
 二进制和已压缩的 HTTP 响应会包含 `Content-Disposition: attachment; filename=…` 请求头。文件名根据 URL 路径推导；若路径中未提供文件名，则使用 `result.<format>.<compression>`。
+
+### 以文件形式下载查询结果 {#into-outfile}
+
+使用 [`INTO OUTFILE`](/zh/reference/statements/select/into-outfile) 的查询会将该文件作为响应返回，服务器本身不会写入文件。为命令行客户端编写的查询可以直接粘贴到浏览器 UI 中，由浏览器下载结果。
+
+* 响应包含 `Content-Disposition: attachment` 请求头，其中带有文件名 (不含目录) 。
+* 格式和压缩方式由文件名决定，与命令行客户端的行为一致。
+* `FORMAT` 子句以及 `format` 和 `output_format` 设置的优先级高于文件扩展名。`default_format` 仅适用于没有可识别扩展名的文件名。
+* 即使设置了 `framing_output_format`，响应也不会分帧。
+* 如果查询在响应开始之前失败，则响应为明文形式的错误消息，且不带 `Content-Disposition`，因此浏览器会显示该错误，而不会将其保存为文件。这适用于所有本应作为附件返回的响应，除非该消息与文件一同被压缩，即通过 `compression` 设置、URL 路径中指定的压缩方式或 `compress=1` 进行压缩。
+* 如果查询在响应开始之后失败，传输将中断，请丢弃不完整的文件。
+
+```bash
+curl -OJ 'http://localhost:8123/' --data-binary "SELECT number FROM numbers(3) INTO OUTFILE 'numbers.csv.gz'"
+zcat numbers.csv.gz
+```
+
+```response
+0
+1
+2
+```
 
 ### 将路径指定的表与查询结合使用 {#implicit-table}
 

@@ -115,7 +115,7 @@ X-ClickHouse-Summary: {"read_rows":"1","read_bytes":"1","written_rows":"0","writ
 Date: Tue, 11 Nov 2025 18:16:01 GMT
 Connection: Close
 Content-Type: text/tab-separated-values; charset=UTF-8
-Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag
+Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag,Content-Disposition
 X-ClickHouse-Server-Display-Name: MacBook-Pro.local
 X-ClickHouse-Query-Id: ec0d8ec6-efc4-4e1d-a14f-b748e01f5294
 X-ClickHouse-Format: TabSeparated
@@ -336,6 +336,28 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 `compression` は HTTP 応答の整形専用の設定であり、クエリ実行前に消費されます。HTTP URL パラメーター、パスの拡張子、またはユーザープロファイルで指定してください。クエリ内の `SETTINGS` 句で指定すると拒否されます。
 
 バイナリおよび圧縮済みの HTTP 応答には、`Content-Disposition: attachment; filename=…` ヘッダーが含まれます。ファイル名は URL パスから決定され、パスからファイル名が得られない場合は `result.<format>.<compression>` が使用されます。
+
+### クエリ結果をファイルとしてダウンロードする {#into-outfile}
+
+[`INTO OUTFILE`](/ja/reference/statements/select/into-outfile) を含むクエリは、ファイルを応答として返します。サーバー側でファイルが書き込まれることはありません。コマンドラインクライアント向けに記述したクエリをブラウザの UI にそのまま貼り付けると、ブラウザが結果をダウンロードします。
+
+* 応答には、ディレクトリを除いたファイル名を含む `Content-Disposition: attachment` ヘッダーが付与されます。
+* フォーマットと圧縮は、コマンドラインクライアントと同様にファイル名から決定されます。
+* `FORMAT` 句、および `format` 設定と `output_format` 設定は、ファイルの拡張子よりも優先されます。`default_format` は、既知の拡張子を持たないファイル名にのみ適用されます。
+* `framing_output_format` が設定されていても、応答がフレーム化されることはありません。
+* 応答の開始前にクエリが失敗した場合、応答は `Content-Disposition` を含まない平文のエラーメッセージとなります。そのため、ブラウザはそれをファイルとして保存せず、エラーとして表示します。これは添付ファイルとして返されるはずのすべての応答に適用されますが、メッセージがファイルとともに圧縮される場合 (`compression` 設定、URL パスでの圧縮指定、または `compress=1` による場合) は例外です。
+* 応答の開始後にクエリが失敗した場合、転送は途中で中断されます。不完全なファイルは破棄してください。
+
+```bash
+curl -OJ 'http://localhost:8123/' --data-binary "SELECT number FROM numbers(3) INTO OUTFILE 'numbers.csv.gz'"
+zcat numbers.csv.gz
+```
+
+```response
+0
+1
+2
+```
 
 ### パスで指定されるテーブルをクエリで使用する {#implicit-table}
 

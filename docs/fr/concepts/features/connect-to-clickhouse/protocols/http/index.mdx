@@ -115,7 +115,7 @@ X-ClickHouse-Summary: {"read_rows":"1","read_bytes":"1","written_rows":"0","writ
 Date: Tue, 11 Nov 2025 18:16:01 GMT
 Connection: Close
 Content-Type: text/tab-separated-values; charset=UTF-8
-Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag
+Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag,Content-Disposition
 X-ClickHouse-Server-Display-Name: MacBook-Pro.local
 X-ClickHouse-Query-Id: ec0d8ec6-efc4-4e1d-a14f-b748e01f5294
 X-ClickHouse-Format: TabSeparated
@@ -336,6 +336,28 @@ Les paramètres de format fonctionnent également avec d’autres protocoles, no
 `compression` est propre à la mise en forme des réponses HTTP et est consommé avant l’exécution de la requête. Vous pouvez le fournir via un paramètre d’URL HTTP, une extension de Chemin ou un profil utilisateur. Il est en revanche rejeté s’il figure dans une clause `SETTINGS` au sein de la requête.
 
 Les réponses HTTP binaires et compressées incluent un en-tête `Content-Disposition: attachment; filename=…`. Le nom de fichier est dérivé du Chemin d’URL ; si le Chemin n’en fournit pas, il prend la forme `result.<format>.<compression>`.
+
+### Télécharger un résultat de requête sous forme de fichier {#into-outfile}
+
+Une requête avec [`INTO OUTFILE`](/fr/reference/statements/select/into-outfile) renvoie le fichier dans la réponse. Le serveur n’écrit aucun fichier. Une requête rédigée pour le client en ligne de commande peut être collée dans l’UI d’un navigateur, qui télécharge alors le résultat.
+
+* La réponse comporte un en-tête `Content-Disposition: attachment` contenant le nom de fichier, sans les répertoires.
+* Le format et la compression sont déduits du nom de fichier, comme dans le client en ligne de commande.
+* La clause `FORMAT` ainsi que les paramètres `format` et `output_format` sont prioritaires sur l’extension du fichier. `default_format` ne s’applique qu’à un nom de fichier sans extension connue.
+* La réponse n’est jamais encapsulée en trames, même si `framing_output_format` est défini.
+* Si la requête échoue avant le début de la réponse, celle-ci contient le message d’erreur en texte en clair, sans `Content-Disposition`, de sorte qu’un navigateur affiche l’erreur au lieu de l’enregistrer comme fichier. Cela vaut pour toute réponse qui serait une pièce jointe, sauf si le message est compressé avec le fichier : via le paramètre `compression`, la compression indiquée dans le chemin d’URL ou `compress=1`.
+* Si la requête échoue après le début de la réponse, le transfert est interrompu. Supprimez le fichier incomplet.
+
+```bash
+curl -OJ 'http://localhost:8123/' --data-binary "SELECT number FROM numbers(3) INTO OUTFILE 'numbers.csv.gz'"
+zcat numbers.csv.gz
+```
+
+```response
+0
+1
+2
+```
 
 ### Utiliser une table de Chemin avec une requête {#implicit-table}
 

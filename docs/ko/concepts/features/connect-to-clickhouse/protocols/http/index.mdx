@@ -115,7 +115,7 @@ X-ClickHouse-Summary: {"read_rows":"1","read_bytes":"1","written_rows":"0","writ
 Date: Tue, 11 Nov 2025 18:16:01 GMT
 Connection: Close
 Content-Type: text/tab-separated-values; charset=UTF-8
-Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag
+Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag,Content-Disposition
 X-ClickHouse-Server-Display-Name: MacBook-Pro.local
 X-ClickHouse-Query-Id: ec0d8ec6-efc4-4e1d-a14f-b748e01f5294
 X-ClickHouse-Format: TabSeparated
@@ -336,6 +336,28 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 `compression`은 HTTP 응답 형태 지정 전용 설정으로, 쿼리 실행(Query Execution) 전에 처리됩니다. HTTP URL 매개변수, 경로 확장자 또는 사용자 프로필을 통해 지정하십시오. 쿼리 내 `SETTINGS` 절에서 지정하면 거부됩니다.
 
 바이너리 및 압축된 HTTP 응답에는 `Content-Disposition: attachment; filename=…` 헤더가 포함됩니다. 파일 이름은 URL 경로에서 결정되며, 경로에서 파일 이름을 얻을 수 없으면 `result.<format>.<compression>`을 사용합니다.
+
+### 쿼리 결과를 파일로 다운로드하기 {#into-outfile}
+
+[`INTO OUTFILE`](/ko/reference/statements/select/into-outfile)이 포함된 쿼리는 파일을 응답으로 반환합니다. 서버에는 파일이 기록되지 않습니다. command-line client용으로 작성한 쿼리를 브라우저 UI에 그대로 붙여 넣으면 브라우저가 결과를 다운로드합니다.
+
+* 응답에는 디렉터리를 제외한 파일 이름이 담긴 `Content-Disposition: attachment` 헤더가 포함됩니다.
+* 포맷과 압축은 command-line client와 마찬가지로 파일 이름에 따라 결정됩니다.
+* `FORMAT` 절과 `format` 및 `output_format` 설정은 파일 확장자보다 우선합니다. `default_format`은 알려진 확장자가 없는 파일 이름에만 적용됩니다.
+* `framing_output_format`이 설정되어 있더라도 응답은 프레임으로 구성되지 않습니다.
+* 응답이 시작되기 전에 쿼리가 실패하면 `Content-Disposition` 없이 평문 오류 메시지가 응답으로 반환되므로, 브라우저는 이를 파일로 저장하지 않고 오류를 표시합니다. 이는 첨부 파일로 전송될 모든 응답에 적용됩니다. 단, `compression` 설정, URL 경로에 지정된 압축 또는 `compress=1`에 의해 메시지가 파일과 함께 압축되는 경우는 예외입니다.
+* 응답이 시작된 후에 쿼리가 실패하면 전송이 중단됩니다. 이 경우 불완전한 파일은 삭제하십시오.
+
+```bash
+curl -OJ 'http://localhost:8123/' --data-binary "SELECT number FROM numbers(3) INTO OUTFILE 'numbers.csv.gz'"
+zcat numbers.csv.gz
+```
+
+```response
+0
+1
+2
+```
 
 ### 쿼리와 함께 경로 테이블 사용하기 {#implicit-table}
 

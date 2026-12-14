@@ -115,7 +115,7 @@ X-ClickHouse-Summary: {"read_rows":"1","read_bytes":"1","written_rows":"0","writ
 Date: Tue, 11 Nov 2025 18:16:01 GMT
 Connection: Close
 Content-Type: text/tab-separated-values; charset=UTF-8
-Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag
+Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag,Content-Disposition
 X-ClickHouse-Server-Display-Name: MacBook-Pro.local
 X-ClickHouse-Query-Id: ec0d8ec6-efc4-4e1d-a14f-b748e01f5294
 X-ClickHouse-Format: TabSeparated
@@ -336,6 +336,28 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 `compression` относится только к формированию HTTP-ответа и обрабатывается до выполнения запроса. Передавайте её через URL-параметр HTTP-запроса, расширение в пути или профиль пользователя. Указание её в предложении `SETTINGS` внутри запроса приводит к ошибке.
 
 Бинарные и сжатые HTTP-ответы содержат заголовок `Content-Disposition: attachment; filename=…`. Имя файла формируется из пути URL, а если путь его не задаёт, используется `result.<format>.<compression>`.
+
+### Скачивание результата запроса в виде файла {#into-outfile}
+
+Запрос с [`INTO OUTFILE`](/ru/reference/statements/select/into-outfile) возвращает файл в качестве ответа. Сервер не записывает файл на диск. Запрос, написанный для клиента командной строки, можно вставить в веб-интерфейс, и браузер скачает результат.
+
+* Ответ содержит заголовок `Content-Disposition: attachment` с именем файла без каталогов.
+* Формат и сжатие определяются по имени файла, как и в клиенте командной строки.
+* Предложение `FORMAT`, а также настройки `format` и `output_format` имеют приоритет над расширением файла. `default_format` применяется только к имени файла без известного расширения.
+* Ответ никогда не разбивается на кадры, даже если задана настройка `framing_output_format`.
+* Если запрос завершается с ошибкой до начала ответа, в ответ передаётся сообщение об ошибке в виде открытого текста без `Content-Disposition`, поэтому браузер покажет ошибку, а не сохранит её в файл. Это относится к любому ответу, который иначе был бы вложением, если только сообщение не сжимается вместе с файлом — настройкой `compression`, сжатием, указанным в пути URL, или параметром `compress=1`.
+* Если запрос завершается с ошибкой после начала ответа, передача прерывается. Удалите неполный файл.
+
+```bash
+curl -OJ 'http://localhost:8123/' --data-binary "SELECT number FROM numbers(3) INTO OUTFILE 'numbers.csv.gz'"
+zcat numbers.csv.gz
+```
+
+```response
+0
+1
+2
+```
 
 ### Использование таблицы, указанной в пути, с запросом {#implicit-table}
 
