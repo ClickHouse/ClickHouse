@@ -34,7 +34,6 @@ struct NodeRefCache
     Entry & getOrInsertEntry(NodePathHash path_hash);
     void eraseEntry(NodePathHash path_hash, Entry & entry);
     [[nodiscard]] size_t size() const { return map.size(); }
-    [[nodiscard]] size_t bufferSizeInCells() const { return map.getBufferSizeInCells(); }
 
     /// Pre-size the map to hold num_nodes entries, so a bulk load doesn't rehash.
     void reserve(size_t num_nodes) { map.reserve(num_nodes); }
