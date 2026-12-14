@@ -18,6 +18,7 @@ db=${CLICKHOUSE_DATABASE}
 cleanup()
 {
     ${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS ${db}.rv"
+    ${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS ${db}.rv_dist"
     ${CLICKHOUSE_CLIENT} -q "DROP QUOTA IF EXISTS ${Q}"
     ${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS ${U}"
 }
@@ -33,11 +34,17 @@ GRANT TABLE ENGINE ON Memory TO ${U};
 CREATE QUOTA ${Q} FOR INTERVAL 100 year MAX queries = 1000000 TO ${U};
 CREATE MATERIALIZED VIEW ${db}.rv REFRESH EVERY 1 YEAR SETTINGS refresh_retries = 0 ENGINE = Memory EMPTY
     DEFINER = ${U} SQL SECURITY DEFINER AS SELECT countIf(n % 7 = 3) AS s FROM ${db}.src;
+CREATE TABLE ${db}.src_dist AS ${db}.src ENGINE = Distributed(test_shard_localhost, ${db}, src);
+CREATE TABLE ${db}.dst_dist AS ${db}.dst ENGINE = Distributed(test_shard_localhost, ${db}, dst);
+-- Both tables are Distributed over the same cluster: the refresh runs the INSERT on the local shard.
+CREATE MATERIALIZED VIEW ${db}.rv_dist REFRESH EVERY 1 YEAR SETTINGS refresh_retries = 0 APPEND TO ${db}.dst_dist EMPTY
+    DEFINER = ${U} SQL SECURITY DEFINER AS SELECT n FROM ${db}.src_dist
+    SETTINGS parallel_distributed_insert_select = 2, prefer_localhost_replica = 1;
 "
 
 # Synchronous inserts, so that the written rows are counted when the query returns.
 run_as_user() { ${CLICKHOUSE_CLIENT} --user "${U}" --async_insert 0 --async_insert_select_as_async_insert 0 -q "$1"; }
-refresh() { ${CLICKHOUSE_CLIENT} -q "SYSTEM REFRESH VIEW ${db}.rv; SYSTEM WAIT VIEW ${db}.rv"; }
+refresh() { ${CLICKHOUSE_CLIENT} -q "SYSTEM REFRESH VIEW ${db}.${1:-rv}; SYSTEM WAIT VIEW ${db}.${1:-rv}"; }
 
 usage() { ${CLICKHOUSE_CLIENT} -q "SELECT ifNull(read_rows, 0), ifNull(written_rows, 0) FROM system.quotas_usage WHERE quota_name = '${Q}'"; }
 read -r prev_read prev_written <<< "$(usage)"
@@ -71,6 +78,8 @@ run_as_user "INSERT INTO ${db}.dst SELECT dummy FROM system.one WHERE dummy IN (
 report "system.one with a subquery" 1
 refresh
 report "refresh" 1
+refresh rv_dist
+report "refresh over Distributed" ""
 
 # Not charged: a read of only `system.one` (by the SELECT or by the RETURNING query), and an insert without a SELECT.
 not_charged()

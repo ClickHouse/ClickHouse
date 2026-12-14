@@ -7,6 +7,7 @@ RETURNING reads a table, VALUES	1	1
 RETURNING reads a table, exempt SELECT	1	1
 system.one with a subquery	1	1
 refresh	1	1
+refresh over Distributed	1
 exempt system.one	1	1
 VALUES	1	1
 exempt RETURNING	1	1
