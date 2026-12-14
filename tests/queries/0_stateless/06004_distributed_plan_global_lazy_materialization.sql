@@ -28,6 +28,8 @@ SET max_rows_to_group_by = 0;
 SET use_query_condition_cache = 0;
 SET enable_join_runtime_filters = 1;
 SET enable_join_runtime_filters_index_analysis = 1;
+-- The plan checks count the `PREWHERE` of the reads.
+SET optimize_move_to_prewhere = 1;
 SET use_skip_indexes_on_data_read = 1;
 SET join_runtime_filter_min_probe_rows = 0;
 -- The lazy materialization of a read would hide the bytes the second pass saves.
@@ -64,6 +66,12 @@ SELECT countIf(explain LIKE '%Prewhere filter column%')
 FROM (EXPLAIN actions = 1 SELECT id, payload FROM t_dp_glm WHERE id % 3 = 1 ORDER BY k, id LIMIT 5 SETTINGS make_distributed_plan = 1);
 
 SELECT '-- not applied';
+-- The second pass is lazy only by the JOIN runtime filter, which prunes its granules.
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
+FROM (EXPLAIN SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 10 SETTINGS make_distributed_plan = 1, enable_join_runtime_filters = 0);
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
+FROM (EXPLAIN SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 10
+    SETTINGS make_distributed_plan = 1, enable_join_runtime_filters_index_analysis = 0);
 -- The query would run `arrayJoin` again on the selected rows and return rows the `OFFSET` skipped.
 SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
 FROM (EXPLAIN SELECT id, arrayJoin([k, k + 1000003]) AS x, length(payload) FROM t_dp_glm ORDER BY x, id LIMIT 5 OFFSET 3

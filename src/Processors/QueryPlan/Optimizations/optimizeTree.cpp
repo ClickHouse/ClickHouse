@@ -396,8 +396,11 @@ void optimizeTreeSecondPass(
     }
 
     /// After index analysis, before the JOIN optimizations, which add the runtime filter to the JOIN it adds.
+    /// The second read is lazy only by the JOIN runtime filter, which prunes its granules: without it the rewrite reads
+    /// every column anyway, after the extra subquery and join.
     if (optimization_settings.distributed_plan_global_lazy_materialization
         && optimization_settings.make_distributed_plan && !optimization_settings.enable_cascades_optimizer
+        && optimization_settings.enable_join_runtime_filters && optimization_settings.enable_join_runtime_filters_index_analysis
         && !planContainsLogicalExchange(root))
         optimizeGlobalLazyMaterializationByJoin(root, nodes, optimization_settings);
 
