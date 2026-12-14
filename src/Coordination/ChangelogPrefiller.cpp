@@ -122,7 +122,7 @@ std::optional<std::string> ChangelogPrefiller::take(const std::string & file_nam
 
     /// Under the mutex: the thread does not create the next spare, which has the same name, before the rename is done. The rename
     /// does not replace a file that exists.
-    const std::string target_path = (fs::path(directory) / file_name).string();
+    std::string target_path = (fs::path(directory) / file_name).string();
     try
     {
         renameNoReplace(spare_path, target_path);
