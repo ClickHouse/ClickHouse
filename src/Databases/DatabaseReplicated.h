@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <functional>
 #include <optional>
 #include <span>
 
@@ -132,6 +133,17 @@ public:
     String getReplicaGroupName() const { return replica_group_name; }
     String getFullReplicaName() const;
     static String getFullReplicaName(const String & shard, const String & replica);
+
+    /// Whether `value` is what the root node of the path of a database in Keeper holds.
+    static bool isRootNodeValue(const String & value);
+    /// The node of the path of a database that keeps the name of the database:
+    /// the one of the replica that has written it last, because a database may have different names on its replicas.
+    static String getDatabaseNameNodePath(const String & zookeeper_path);
+
+    /// Sets the check that the query creating the database does of the path in Keeper. The database repeats it
+    /// if it finds out, when it is initialized, that it is one more replica of a database that exists.
+    /// See `KeeperPathOwner.h`.
+    void setCheckOfAccessToExistingDatabase(std::function<void()> check) { check_access_to_existing_database = std::move(check); }
     static std::pair<String, String> parseFullReplicaName(const String & name);
 
     const String & getZooKeeperName() const { return zookeeper_name; }
@@ -195,6 +207,10 @@ private:
     using Shards = std::vector<Shard>;
 
     void tryConnectToZooKeeperAndInitDatabase(LoadingStrictnessLevel mode);
+
+    /// The check of the query that creates the database, for the case when the database turns out to exist in Keeper.
+    /// It is used by the first initialization only.
+    std::function<void()> check_access_to_existing_database;
     void initDatabaseReplica(const ZooKeeperPtr & current_zookeeper, LoadingStrictnessLevel mode);
     Coordination::Requests buildDatabaseNodesInZooKeeper();
     bool createDatabaseNodesInZooKeeper(const ZooKeeperPtr & current_zookeeper);

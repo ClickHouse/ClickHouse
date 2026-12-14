@@ -121,6 +121,7 @@
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterserverCredentials.h>
 #include <Interpreters/JoinedTables.h>
+#include <Interpreters/KeeperPathOwner.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/PartLog.h>
@@ -445,7 +446,8 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
     const MergingParams & merging_params_,
     std::unique_ptr<MergeTreeSettings> settings_,
     bool need_check_structure,
-    const ZooKeeperRetriesInfo & create_query_zookeeper_retries_info_)
+    const ZooKeeperRetriesInfo & create_query_zookeeper_retries_info_,
+        const std::function<void()> & check_access_to_existing_table)
     : MergeTreeData(table_id_,
                     metadata_,
                     context_,
@@ -654,6 +656,12 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
     try
     {
         bool is_first_replica = createTableIfNotExists(metadata_snapshot, getCreateQueryZooKeeperRetriesInfo());
+
+        /// The path was checked before the table was looked for there, and another query could create the table
+        /// in between. So a definition that turns out to be one more replica is checked now, when the table
+        /// is known to exist and nothing of this replica is written yet. See `KeeperPathOwner.h`.
+        if (!is_first_replica && check_access_to_existing_table)
+            check_access_to_existing_table();
 
         try
         {
@@ -1190,8 +1198,10 @@ bool StorageReplicatedMergeTree::createTableIfNotExistsAttempt(const StorageMeta
         /// We write metadata of table so that the replicas can check table parameters with them.
         String metadata_str = ReplicatedMergeTreeTableMetadata(*this, metadata_snapshot).toString();
 
+        /// The root node keeps the name of the table that creates the path. See `KeeperPathOwner.h`.
         Coordination::Requests ops;
-        ops.emplace_back(zkutil::makeCreateRequest(zookeeper_path, "", zkutil::CreateMode::Persistent));
+        ops.emplace_back(zkutil::makeCreateRequest(
+            zookeeper_path, formatKeeperPathOwner(KeeperPathKind::ReplicatedTable, getStorageID()), zkutil::CreateMode::Persistent));
 
         ops.emplace_back(zkutil::makeCreateRequest(zookeeper_path + "/metadata", metadata_str,
             zkutil::CreateMode::Persistent));
@@ -9005,6 +9015,11 @@ void StorageReplicatedMergeTree::fetchPartition(
         }
     }
 
+    /// The parts are fetched as they are stored, so whoever may fetch from a table may read all of it. See `KeeperPathOwner.h`.
+    const auto table_id = getStorageID();
+    checkAccessToKeeperPath(
+        query_context, from_zookeeper_name, from, KeeperPathKind::ReplicatedTable, table_id.database_name, table_id.table_name);
+
     zkutil::ZooKeeperPtr zookeeper = getContext()->getDefaultOrAuxiliaryZooKeeper(from_zookeeper_name);
 
     if (from.back() == '/')
@@ -10874,7 +10889,7 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
 }
 
 void StorageReplicatedMergeTree::movePartitionToShard(
-    const ASTPtr & partition, bool move_part, const String & to, ContextPtr /*query_context*/)
+    const ASTPtr & partition, bool move_part, const String & to, ContextPtr query_context)
 {
     /// This is a lightweight operation that only optimistically checks if it could succeed and queues tasks.
 
@@ -10883,6 +10898,11 @@ void StorageReplicatedMergeTree::movePartitionToShard(
 
     if (zkutil::normalizeZooKeeperPath(zookeeper_path, /* check_starts_with_slash */ true) == zkutil::normalizeZooKeeperPath(to, /* check_starts_with_slash */ true))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Source and destination are the same");
+
+    /// The part is written to the table of the destination path, which is in the Keeper of this table. See `KeeperPathOwner.h`.
+    const auto table_id = getStorageID();
+    checkAccessToKeeperPath(
+        query_context, zookeeper_info.zookeeper_name, to, KeeperPathKind::ReplicatedTable, table_id.database_name, table_id.table_name);
 
     auto zookeeper = getZooKeeperAndAssertNotReadonly();
 

@@ -228,6 +228,11 @@ public:
     void setTableEnginesRequireGrant(bool enable) { table_engines_require_grant = enable; }
     bool doesTableEnginesRequireGrant() const { return table_engines_require_grant; }
 
+    /// A replicated table, a `Replicated` database or a `KeeperMap` table that is defined with a path in Keeper that
+    /// another object uses requires the `ALTER` grant on that object. See `KeeperPathOwner.h`.
+    void setKeeperPathOfAnotherObjectRequiresAlterGrant(bool enable) { keeper_path_of_another_object_requires_alter_grant = enable; }
+    bool doesKeeperPathOfAnotherObjectRequireAlterGrant() const { return keeper_path_of_another_object_requires_alter_grant; }
+
     /// Enable/disable the IMPERSONATE feature (EXECUTE AS target_user).
     void setImpersonateUserAllowed(bool allow) { allow_impersonate_user = allow; }
     bool isImpersonateUserAllowed() const { return allow_impersonate_user; }
@@ -378,6 +383,7 @@ private:
     std::atomic_bool select_from_information_schema_requires_grant = false;
     std::atomic_bool settings_constraints_replace_previous = false;
     std::atomic_bool table_engines_require_grant = false;
+    std::atomic_bool keeper_path_of_another_object_requires_alter_grant = false;
     std::atomic_bool throw_on_invalid_replicated_access_entities = false;
     std::atomic_bool forbid_sql_access_entities_targeting_users_config = false;
     std::atomic_bool dictionaries_without_credentials_use_sql_security = false;

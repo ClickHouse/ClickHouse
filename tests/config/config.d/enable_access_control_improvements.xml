@@ -8,5 +8,6 @@
         <settings_constraints_replace_previous>true</settings_constraints_replace_previous>
         <table_engines_require_grant>true</table_engines_require_grant>
         <allow_impersonate_user>true</allow_impersonate_user>
+        <keeper_path_of_another_object_requires_alter_grant>true</keeper_path_of_another_object_requires_alter_grant>
     </access_control_improvements>
 </clickhouse>

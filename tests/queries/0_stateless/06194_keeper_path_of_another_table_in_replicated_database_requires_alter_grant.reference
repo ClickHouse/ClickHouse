@@ -1,0 +1,9 @@
+--- the path of another table
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+0
+--- a path that nothing uses
+2
+--- with the grant on the table that uses the path
+1	hidden
+k	hidden

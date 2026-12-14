@@ -1,0 +1,452 @@
+#include <Interpreters/KeeperPathOwner.h>
+
+#include <Access/AccessControl.h>
+#include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
+#include <Common/Exception.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/ZooKeeper/ZooKeeper.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
+#include <Common/ZooKeeper/ZooKeeperRetries.h>
+#include <Common/logger_useful.h>
+#include <Common/quoteString.h>
+#include <Core/QualifiedTableName.h>
+#include <Core/Settings.h>
+#include <Databases/DatabaseReplicated.h>
+#include <IO/Operators.h>
+#include <IO/ReadBufferFromString.h>
+#include <IO/ReadHelpers.h>
+#include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/DDLTask.h>
+#include <Interpreters/StorageID.h>
+#include <Storages/MergeTree/ReplicatedMergeTreeAddress.h>
+
+#include <algorithm>
+#include <optional>
+#include <vector>
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int ACCESS_DENIED;
+    extern const int BAD_ARGUMENTS;
+    extern const int LOGICAL_ERROR;
+}
+
+namespace Setting
+{
+    extern const SettingsUInt64 keeper_max_retries;
+    extern const SettingsUInt64 keeper_retry_initial_backoff_ms;
+    extern const SettingsUInt64 keeper_retry_max_backoff_ms;
+}
+
+namespace
+{
+
+const char * getOwnerTag(KeeperPathKind kind)
+{
+    switch (kind)
+    {
+        case KeeperPathKind::ReplicatedTable: return "ReplicatedMergeTree";
+        case KeeperPathKind::KeeperMapTable: return "KeeperMap";
+        case KeeperPathKind::ReplicatedDatabase: break;
+    }
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "A Replicated database does not write its name to the root node of its path in Keeper");
+}
+
+struct RecordedOwner
+{
+    KeeperPathKind kind;
+    QualifiedTableName name;
+};
+
+/// The name of the table from the value of a root node, if the value has it.
+std::optional<RecordedOwner> tryParseOwner(const String & value)
+{
+    for (auto kind : {KeeperPathKind::ReplicatedTable, KeeperPathKind::KeeperMapTable})
+    {
+        ReadBufferFromString in(value);
+        RecordedOwner owner{.kind = kind, .name = {}};
+
+        if (!checkString(getOwnerTag(kind), in) || !checkString("\ndatabase: ", in))
+            continue;
+        readEscapedString(owner.name.database, in);
+        if (!checkString("\ntable: ", in))
+            continue;
+        readEscapedString(owner.name.table, in);
+        if (!checkChar('\n', in))
+            continue;
+
+        return owner;
+    }
+
+    return {};
+}
+
+/// What the path and the nodes around it have in Keeper.
+struct KeeperPathState
+{
+    /// The nodes of the path belong to another identity of Keeper, and this server may not read them.
+    bool is_unreadable = false;
+
+    /// The part of the path that is the path of another object, if there is one.
+    String enclosing_object_path;
+
+    bool exists = false;
+    String value;
+    Int32 num_children = 0;
+
+    /// The nodes inside the path that tell what it is.
+    bool has_replicas = false;
+    bool has_dropped = false;
+    bool has_metadata = false;
+    bool has_metadata_dropped = false;
+    bool has_counter = false;
+    bool has_max_log_ptr = false;
+
+    /// The name that a `Replicated` database keeps in its path.
+    String database_name;
+    /// The names that the replicas of a replicated table keep in their `host` nodes.
+    VectorWithMemoryTracking<QualifiedTableName> replica_table_names;
+};
+
+/// Whether the value of a node tells that the node is the root of the path of an object.
+bool isValueOfObjectRoot(const String & value)
+{
+    return DatabaseReplicated::isRootNodeValue(value) || tryParseOwner(value).has_value();
+}
+
+KeeperPathState readKeeperPathState(const zkutil::ZooKeeperPtr & zookeeper, const String & path, KeeperPathKind kind)
+{
+    KeeperPathState state;
+
+    /// The parts of the path above it. The root of Keeper is not the path of an object.
+    /// A part that ends with a separator is not a valid path, and the definition of the object fails on it by itself.
+    std::vector<String> ancestors;
+    for (auto parent = Coordination::parentNodePath(path); parent != "/"; parent = Coordination::parentNodePath(parent))
+        if (!parent.ends_with('/'))
+            ancestors.emplace_back(parent);
+
+    /// So that a path that another session has created before is seen here.
+    zookeeper->sync(path);
+
+    std::vector<String> value_paths = ancestors;
+    value_paths.push_back(path);
+    auto values = zookeeper->tryGet(value_paths);
+
+    /// The root node of an object created by a version that does not write anything to it is known by the nodes
+    /// inside it: a replicated table and a `Replicated` database have `metadata` and `replicas`,
+    /// and a `KeeperMap` table has `metadata` and `data`.
+    static constexpr std::array ancestor_markers{"metadata", "replicas", "data"};
+    static constexpr std::array path_markers{"replicas", "dropped", "metadata", "metadata/dropped", "counter", "max_log_ptr"};
+
+    std::vector<String> marker_paths;
+    for (const auto & ancestor : ancestors)
+        for (const auto * marker : ancestor_markers)
+            marker_paths.push_back(zkutil::joinZooKeeperPath(ancestor, marker));
+    for (const auto * marker : path_markers)
+        marker_paths.push_back(zkutil::joinZooKeeperPath(path, marker));
+    auto markers = zookeeper->exists(marker_paths);
+
+    auto has_marker = [&](size_t index) { return markers[index].error == Coordination::Error::ZOK; };
+
+    for (size_t i = 0; i < ancestors.size(); ++i)
+    {
+        const auto & response = values[i];
+        if (response.error != Coordination::Error::ZOK)
+            continue;
+
+        const size_t first_marker = i * ancestor_markers.size();
+        const bool is_object_root = isValueOfObjectRoot(response.data)
+            || (has_marker(first_marker) && (has_marker(first_marker + 1) || has_marker(first_marker + 2)));
+
+        if (is_object_root)
+        {
+            state.enclosing_object_path = ancestors[i];
+            return state;
+        }
+    }
+
+    const auto & response = values[ancestors.size()];
+    if (response.error != Coordination::Error::ZOK)
+        return state;
+
+    state.exists = true;
+    state.value = response.data;
+    state.num_children = response.stat.numChildren;
+
+    const size_t first_marker = ancestors.size() * ancestor_markers.size();
+    state.has_replicas = has_marker(first_marker);
+    state.has_dropped = has_marker(first_marker + 1);
+    state.has_metadata = has_marker(first_marker + 2);
+    state.has_metadata_dropped = has_marker(first_marker + 3);
+    state.has_counter = has_marker(first_marker + 4);
+    state.has_max_log_ptr = has_marker(first_marker + 5);
+
+    if (kind == KeeperPathKind::ReplicatedDatabase)
+    {
+        zookeeper->tryGet(DatabaseReplicated::getDatabaseNameNodePath(path), state.database_name);
+    }
+    else if (kind == KeeperPathKind::ReplicatedTable && state.has_replicas)
+    {
+        const String replicas_path = zkutil::joinZooKeeperPath(path, "replicas");
+
+        Strings replicas;
+        zookeeper->tryGetChildren(replicas_path, replicas);
+
+        std::vector<String> host_paths;
+        host_paths.reserve(replicas.size());
+        for (const auto & replica : replicas)
+            host_paths.push_back(zkutil::joinZooKeeperPath(replicas_path, replica, "host"));
+
+        /// A replica writes its address when it starts, so the node of a replica that has not started yet is empty.
+        auto hosts = zookeeper->tryGet(host_paths);
+        for (size_t i = 0; i < host_paths.size(); ++i)
+        {
+            const auto & host = hosts[i];
+            if (host.error != Coordination::Error::ZOK || host.data.empty())
+                continue;
+
+            ReplicatedMergeTreeAddress address(host.data);
+            state.replica_table_names.push_back(QualifiedTableName{.database = address.database, .table = address.table});
+        }
+    }
+
+    return state;
+}
+
+String getObjectDescription(KeeperPathKind kind, const String & database_name, const String & table_name)
+{
+    if (kind == KeeperPathKind::ReplicatedDatabase)
+        return "database " + backQuoteIfNeed(database_name);
+    return "table " + backQuoteIfNeed(database_name) + "." + backQuoteIfNeed(table_name);
+}
+
+const char * getKindDescription(KeeperPathKind kind)
+{
+    switch (kind)
+    {
+        case KeeperPathKind::ReplicatedTable: return "a replicated table";
+        case KeeperPathKind::ReplicatedDatabase: return "a Replicated database";
+        case KeeperPathKind::KeeperMapTable: return "a KeeperMap table";
+    }
+}
+
+/// Finds the names of the objects that use the path. Returns false if nothing uses it, so that there is nothing to check.
+/// Throws if the path cannot be the path of the object whatever the grants are.
+bool findOwnersOfKeeperPath(
+    const KeeperPathState & state,
+    const String & path,
+    const String & object,
+    KeeperPathKind kind,
+    VectorWithMemoryTracking<QualifiedTableName> & owners)
+{
+    if (!state.enclosing_object_path.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Cannot use the path {} in Keeper for {}: its part {} is the path of another object, "
+            "and the path of an object cannot be inside the path of another one",
+            path, object, state.enclosing_object_path);
+
+    if (!state.exists)
+        return false;
+
+    auto throw_is_another_kind = [&]
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Cannot use the path {} in Keeper for {}: it is the path of an object of another kind", path, object);
+    };
+
+    auto throw_is_not_empty = [&]
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Cannot use the path {} in Keeper for {}: the node exists, it is not the path of {}, and it has other nodes inside",
+            path, object, getKindDescription(kind));
+    };
+
+    const auto recorded_owner = tryParseOwner(state.value);
+    const bool is_database_root = DatabaseReplicated::isRootNodeValue(state.value);
+
+    switch (kind)
+    {
+        case KeeperPathKind::ReplicatedTable:
+        {
+            if (is_database_root || (recorded_owner && recorded_owner->kind != kind))
+                throw_is_another_kind();
+
+            /// A table has `replicas`. Without it there is no table: the node is empty,
+            /// or it has what is left of a dropped table, which the creation removes.
+            if (!state.has_replicas)
+            {
+                if (state.has_dropped || state.num_children == 0)
+                    return false;
+                throw_is_not_empty();
+            }
+
+            if (recorded_owner)
+                owners.push_back(recorded_owner->name);
+            owners.insert(owners.end(), state.replica_table_names.begin(), state.replica_table_names.end());
+            break;
+        }
+        case KeeperPathKind::KeeperMapTable:
+        {
+            if (is_database_root || (recorded_owner && recorded_owner->kind != kind))
+                throw_is_another_kind();
+
+            if (!state.has_metadata)
+            {
+                if (state.num_children == 0)
+                    return false;
+                throw_is_not_empty();
+            }
+
+            /// What is left of a dropped table, which the creation removes.
+            if (state.has_metadata_dropped)
+                return false;
+
+            if (recorded_owner)
+                owners.push_back(recorded_owner->name);
+            break;
+        }
+        case KeeperPathKind::ReplicatedDatabase:
+        {
+            if (recorded_owner)
+                throw_is_another_kind();
+
+            /// A database created by a version that does not write the mark to the root node is known by its nodes.
+            if (!is_database_root && !(state.has_replicas && state.has_counter && state.has_max_log_ptr))
+            {
+                if (state.num_children == 0)
+                    return false;
+                throw_is_not_empty();
+            }
+
+            if (!state.database_name.empty())
+                owners.push_back(QualifiedTableName{.database = state.database_name, .table = {}});
+            break;
+        }
+    }
+
+    return true;
+}
+
+}
+
+String formatKeeperPathOwner(KeeperPathKind kind, const StorageID & table_id)
+{
+    WriteBufferFromOwnString out;
+    out << getOwnerTag(kind) << '\n'
+        << "database: " << escape << table_id.database_name << '\n'
+        << "table: " << escape << table_id.table_name << '\n';
+    return out.str();
+}
+
+void checkAccessToKeeperPath(
+    const ContextPtr & context,
+    const String & zookeeper_name,
+    const String & path_,
+    KeeperPathKind kind,
+    const String & database_name,
+    const String & table_name)
+{
+    if (!context->getAccessControl().doesKeeperPathOfAnotherObjectRequireAlterGrant())
+        return;
+
+    /// An object that needs Keeper cannot be defined without it, and the definition tells it by itself.
+    if (zookeeper_name == zkutil::DEFAULT_ZOOKEEPER_NAME && !context->hasZooKeeper())
+        return;
+
+    /// The root of Keeper has nothing above it and is not recorded as the path of an object.
+    const String path = zkutil::normalizeZooKeeperPath(path_, /* check_starts_with_slash= */ false);
+    if (path.empty())
+        return;
+
+    auto component_guard = Coordination::setCurrentComponent("checkAccessToKeeperPath");
+
+    const auto & settings = context->getSettingsRef();
+    ZooKeeperRetriesControl retries_ctl{
+        "checkAccessToKeeperPath",
+        getLogger("KeeperPathOwner"),
+        ZooKeeperRetriesInfo{
+            settings[Setting::keeper_max_retries],
+            settings[Setting::keeper_retry_initial_backoff_ms],
+            settings[Setting::keeper_retry_max_backoff_ms],
+            context->getProcessListElement()}};
+
+    KeeperPathState state;
+    retries_ctl.retryLoop([&]
+    {
+        try
+        {
+            state = readKeeperPathState(context->getDefaultOrAuxiliaryZooKeeper(zookeeper_name), path, kind);
+        }
+        catch (const Coordination::Exception & e)
+        {
+            /// A node that another identity of Keeper has created with its access control list cannot be read here.
+            /// There is nothing to retry: something uses the path, and what it is cannot be found out.
+            if (e.code != Coordination::Error::ZNOAUTH)
+                throw;
+            state = {};
+            state.is_unreadable = true;
+        }
+    });
+
+    const String object = getObjectDescription(kind, database_name, table_name);
+
+    /// The names of the objects that use the path.
+    VectorWithMemoryTracking<QualifiedTableName> owners;
+
+    if (!state.is_unreadable && !findOwnersOfKeeperPath(state, path, object, kind, owners))
+        return;
+
+    /// One more replica of the same object.
+    if (std::ranges::find(owners, QualifiedTableName{.database = database_name, .table = table_name}) != owners.end())
+        return;
+
+    /// The hosts of an `ON CLUSTER` query execute it without the user, unless they are told to use the user of the initiator.
+    if (!context->getUserID())
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "Cannot use the path {} in Keeper for {}: an object with another name uses this path. "
+            "The query is executed here without the user who has submitted it, as the hosts of an ON CLUSTER query do, "
+            "so the grants of the user cannot be checked. Run the query on this host itself. "
+            "Alternatively, let every host execute the query as the initiating user. For that, enable the server setting "
+            "distributed_ddl_use_initial_user_and_roles on every host, and set distributed_ddl_entry_format_version to at least {}",
+            path, object, DDLLogEntry::INITIATOR_USER_VERSION);
+
+    const auto access = context->getAccess();
+    const bool is_database = kind == KeeperPathKind::ReplicatedDatabase;
+
+    if (owners.empty())
+    {
+        if (is_database ? access->isGranted(AccessType::ALTER_DATABASE) : access->isGranted(AccessType::ALTER_TABLE))
+            return;
+
+        if (state.is_unreadable)
+            throw Exception(ErrorCodes::ACCESS_DENIED,
+                "Cannot use the path {} in Keeper for {}: the nodes of this path cannot be read with the identity "
+                "that this server has in Keeper, so what uses the path is not known. So the grant {} ON *.* is required",
+                path, object, is_database ? "ALTER DATABASE" : "ALTER TABLE");
+
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "Cannot use the path {} in Keeper for {}: an object uses this path, and its name is not recorded there, "
+            "because a version that does not record it has created the path. So the grant {} ON *.* is required",
+            path, object, is_database ? "ALTER DATABASE" : "ALTER TABLE");
+    }
+
+    for (const auto & owner : owners)
+    {
+        if (is_database ? access->isGranted(AccessType::ALTER_DATABASE, owner.database)
+                        : access->isGranted(AccessType::ALTER_TABLE, owner.database, owner.table))
+            return;
+    }
+
+    throw Exception(ErrorCodes::ACCESS_DENIED,
+        "Cannot use the path {} in Keeper for {}: another {} uses this path, and the grant {} on it is required",
+        path, object, is_database ? "database" : "table", is_database ? "ALTER DATABASE" : "ALTER TABLE");
+}
+
+}

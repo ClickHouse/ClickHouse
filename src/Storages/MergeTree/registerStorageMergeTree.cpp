@@ -44,6 +44,7 @@
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/DDLTask.h>
+#include <Interpreters/KeeperPathOwner.h>
 #include <Databases/IDatabase.h>
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedCatalogIntentions.h>
@@ -602,6 +603,9 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     /// Extract zookeeper path and replica name from engine arguments.
     TableZnodeInfo zookeeper_info;
 
+    /// The check of the path of a replicated table in Keeper. See `KeeperPathOwner.h`.
+    std::function<void()> check_access_to_keeper_path;
+
     if (replicated)
     {
         /// Only a freshly supplied definition is validated: a CREATE, a RESTORE or a full-definition ATTACH.
@@ -619,6 +623,22 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         // '\t' and '\n' will interrupt parsing 'source replica' in ReplicatedMergeTreeLogEntryData::readText
         if (zookeeper_info.replica_name.contains('\t') || zookeeper_info.replica_name.contains('\n'))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Replica name must not contain '\\t' or '\\n'");
+
+        /// The path may be the one of another table. Only a definition that the user supplies now is checked,
+        /// and it is checked before anything is read from the path or written to it.
+        /// The table repeats the check if it finds out that it is one more replica of a table that exists.
+        if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()))
+        {
+            check_access_to_keeper_path = [local_context = args.getLocalContext(),
+                zookeeper_name = zookeeper_info.zookeeper_name,
+                path = zookeeper_info.path,
+                table_id = args.table_id]
+            {
+                checkAccessToKeeperPath(
+                    local_context, zookeeper_name, path, KeeperPathKind::ReplicatedTable, table_id.database_name, table_id.table_name);
+            };
+            check_access_to_keeper_path();
+        }
 
         arg_cnt = engine_args.size(); /// Update `arg_cnt` here because extractZooKeeperPathAndReplicaNameFromEngineArgs() could add arguments.
         arg_num = 2;                  /// zookeeper_path and replica_name together are always two arguments.
@@ -1339,7 +1359,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             merging_params,
             std::move(storage_settings),
             need_check_table_structure,
-            create_query_zk_retries_info);
+            create_query_zk_retries_info,
+            check_access_to_keeper_path);
     }
 
     return std::make_shared<StorageMergeTree>(

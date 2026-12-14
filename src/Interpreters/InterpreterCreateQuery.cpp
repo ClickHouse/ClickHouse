@@ -2562,6 +2562,13 @@ bool isReplicated(const ASTStorage & storage)
     return storage_name.starts_with("Replicated") || storage_name.starts_with("Shared");
 }
 
+/// The engines that take a path in Keeper and check the access to it when another object uses the path,
+/// see `checkAccessToKeeperPath`.
+bool checksAccessToKeeperPath(const ASTStorage & storage)
+{
+    return isReplicated(storage) || (storage.engine && storage.engine->name == "KeeperMap");
+}
+
 /// Blocks dictionary creation in case `enable_xgboost` is disabled, or when ClickHouse wasn't built
 /// with XGBoost support
 void checkXGBoostLayoutIsAllowed(const ASTCreateQuery & create, [[maybe_unused]] const ContextPtr & context)
@@ -3043,13 +3050,28 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         auto guard = DatabaseCatalog::instance().getDDLGuard(create.getDatabase(), create.getTable(), database.get());
         assertOrSetUUID(create, database);
         guard->releaseTableLock();
+
+        /// With `keeper_path_of_another_object_requires_alter_grant`, an engine that takes a path in Keeper checks
+        /// the grants of the user when another object uses the path. It does it when the table is created,
+        /// which is in the copy of the entry that this replica runs, so the copy has to run as the user.
+        bool checks_access_to_keeper_path = false;
+        if (getContext()->getAccessControl().doesKeeperPathOfAnotherObjectRequireAlterGrant())
+        {
+            checks_access_to_keeper_path = create.storage && checksAccessToKeeperPath(*create.storage);
+            if (create.targets)
+            {
+                for (const auto & inner_table_engine : create.targets->getInnerEngines())
+                    checks_access_to_keeper_path = checks_access_to_keeper_path || checksAccessToKeeperPath(*inner_table_engine);
+            }
+        }
+
         return database->tryEnqueueReplicatedDDL(
             query_ptr,
             getContext(),
             QueryFlags{
                 .internal = internal,
                 .distributed_backup_restore = is_restore_from_backup,
-                .run_as_submitting_user = DiskFromAST::usesCustomDisk(query_ptr, getContext())},
+                .run_as_submitting_user = DiskFromAST::usesCustomDisk(query_ptr, getContext()) || checks_access_to_keeper_path},
             std::move(guard));
     }
 

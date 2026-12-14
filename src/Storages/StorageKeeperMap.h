@@ -13,6 +13,7 @@
 #include <Backups/IBackup.h>
 #include <Backups/WithRetries.h>
 
+#include <functional>
 #include <span>
 
 namespace DB
@@ -37,7 +38,8 @@ public:
         std::string_view primary_key_,
         const std::string & root_path_,
         UInt64 keys_limit_,
-        bool override_metadata);
+        bool override_metadata,
+        const std::function<void()> & check_access_to_existing_table = {});
 
     void readImpl(
         QueryPlan & query_plan,

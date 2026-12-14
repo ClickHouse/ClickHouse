@@ -33,6 +33,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/InterpreterSetQuery.h>
+#include <Interpreters/KeeperPathOwner.h>
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
 #include <Interpreters/SelectIntersectExceptQueryVisitor.h>
 #include <Interpreters/ReplicatedDatabaseQueryStatusSource.h>
@@ -790,12 +791,22 @@ void DatabaseReplicated::tryConnectToZooKeeperAndInitDatabase(LoadingStrictnessL
             throw Exception(ErrorCodes::NO_ZOOKEEPER, "Can't create replicated database without ZooKeeper");
         }
 
+        /// The query that creates the database is gone after the first initialization.
+        const auto check_access_to_existing_database_now = std::exchange(check_access_to_existing_database, {});
+
         auto current_zookeeper = getZooKeeper();
+        bool is_first_replica = false;
         if (!expectsExistingState(mode) && !current_zookeeper->exists(zookeeper_path))
         {
             /// Create new database, multiple nodes can execute it concurrently
-            createDatabaseNodesInZooKeeper(current_zookeeper);
+            is_first_replica = createDatabaseNodesInZooKeeper(current_zookeeper);
         }
+
+        /// The path was checked before the database was looked for there, and another query could create the database
+        /// in between. So a definition that turns out to be one more replica is checked now, when the database
+        /// is known to exist and nothing of this replica is written yet.
+        if (!is_first_replica && check_access_to_existing_database_now)
+            check_access_to_existing_database_now();
 
         initDatabaseReplica(current_zookeeper, mode);
     }
@@ -961,6 +972,16 @@ bool DatabaseReplicated::createDatabaseNodesInZooKeeper(const zkutil::ZooKeeperP
     /// Other codes are unexpected, will throw
     zkutil::KeeperMultiException::check(res, ops, responses);
     UNREACHABLE();
+}
+
+bool DatabaseReplicated::isRootNodeValue(const String & value)
+{
+    return value.starts_with(REPLICATED_DATABASE_MARK);
+}
+
+String DatabaseReplicated::getDatabaseNameNodePath(const String & zookeeper_path)
+{
+    return zkutil::joinZooKeeperPath(zookeeper_path, FIRST_REPLICA_DATABASE_NAME);
 }
 
 bool DatabaseReplicated::looksLikeReplicatedDatabasePath(const ZooKeeperPtr & current_zookeeper, const String & path)
@@ -3322,6 +3343,20 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
         info.level = 0;
         replica_name = args.context->getMacros()->expand(replica_name, info);
 
+        /// The path may be the one of another database. Only a definition that the user supplies now is checked:
+        /// a `CREATE`, a full-syntax `ATTACH` and a `RESTORE`, whose backup may be written by the user.
+        /// The database repeats the check if it finds out that it is one more replica of a database that exists.
+        std::function<void()> check_access_to_keeper_path;
+        if (!args.isLoadingFromExistingMetadata() && !args.create_query.attach_short_syntax)
+        {
+            check_access_to_keeper_path = [context = args.context, zookeeper_name, zookeeper_path, database_name = args.database_name]
+            {
+                checkAccessToKeeperPath(
+                    context, zookeeper_name, zookeeper_path, KeeperPathKind::ReplicatedDatabase, database_name, /* table_name= */ {});
+            };
+            check_access_to_keeper_path();
+        }
+
         const auto & initial_storage_settings = args.context->getDatabaseReplicatedSettings();
         DatabaseReplicatedSettings database_replicated_settings{initial_storage_settings};
         if (engine_define->settings)
@@ -3336,7 +3371,7 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
             database_replicated_settings.loadFromQuery(*engine_define, loading_from_existing_metadata);
         }
 
-        return std::make_shared<DatabaseReplicated>(
+        auto database = std::make_shared<DatabaseReplicated>(
             args.database_name,
             args.metadata_path,
             args.uuid,
@@ -3345,6 +3380,8 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
             shard_name,
             replica_name,
             std::move(database_replicated_settings), args.context);
+        database->setCheckOfAccessToExistingDatabase(std::move(check_access_to_keeper_path));
+        return database;
     };
     factory.registerDatabase("Replicated", create_fn, SecretArgumentsSpec{}, {.supports_arguments = true, .supports_settings = true, .has_builtin_setting_fn = DatabaseReplicatedSettings::hasBuiltin}, Documentation{
         .description = R"DOCS_MD(
