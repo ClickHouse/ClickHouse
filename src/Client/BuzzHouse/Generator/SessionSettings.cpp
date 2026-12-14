@@ -949,7 +949,7 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"check_referential_table_dependencies", trueOrFalseSettingNoOracle},
     {"check_table_dependencies", trueOrFalseSettingNoOracle},
     {"checksum_on_read", trueOrFalseSettingNoOracle},
-    {"cloud_mode", trueOrFalseSettingNoOracle},
+    /// {"cloud_mode", trueOrFalseSettingNoOracle}, not worth to randomize
     {"cloud_mode_engine",
      CHSetting([](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.randomInt<uint32_t>(0, 4)); }, {}, false)},
     {"cluster_function_wait_for_replica_ms",
