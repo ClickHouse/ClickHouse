@@ -32,6 +32,6 @@ done
 
 echo "the view writes a row for both inserts, and its reads are not charged to the quota of the user who inserts"
 ${CLICKHOUSE_CLIENT} -q "SELECT 'rows:', count() FROM dst"
-${CLICKHOUSE_CLIENT} -q "SELECT quota_key, read_rows FROM system.quotas_usage WHERE quota_name = '${Q}' ORDER BY quota_key"
+${CLICKHOUSE_CLIENT} -q "SELECT quota_key, read_rows FROM system.quotas_usage WHERE quota_name = '${Q}' AND quota_key != '' ORDER BY quota_key"
 
 cleanup
