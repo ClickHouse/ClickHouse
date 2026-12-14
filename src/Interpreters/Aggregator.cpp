@@ -2869,12 +2869,9 @@ bool Aggregator::prepareNarrowKeys(
 
     if (result.empty())
     {
-        /// The ranges of an empty block are unknown, and the next block will not be the first one.
-        if (key_begin == key_end)
-        {
-            speculation.narrow_keys_rejected = true;
-            return false;
-        }
+        /// An empty block does not get here: it tells nothing about the keys, and it does not choose the method of
+        /// the table (see `executeOnBlock`).
+        chassert(key_begin != key_end);
 
         /// A lone `count` over one key of 4 or 8 bytes counts by the runs of equal keys (see
         /// `countRowsByRunsOfEqualKeys`) faster than the keys of the rows can be packed. If the first block has such
@@ -3829,6 +3826,12 @@ bool Aggregator::executeOnBlock(Columns columns,
     const bool try_narrow_keys = narrow_keys_possible
         && (result.empty() ? !(result.speculation && result.speculation->narrow_keys_rejected)
                            : (result.speculation && result.speculation->narrow_keys));
+    /// An empty block tells nothing about its keys, so it leaves such a table without a method, as if the block had
+    /// not come, and the first block with rows decides. A block can come empty before the blocks with rows: for
+    /// example, `arrayJoin` of empty arrays passes it.
+    if (try_narrow_keys && result.empty() && row_begin == row_end)
+        return true;
+
     const auto init_chosen_method = [&]
     {
         initDataVariantsWithSizeHint(result, method_chosen, params);
