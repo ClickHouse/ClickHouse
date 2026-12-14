@@ -198,12 +198,7 @@ bool QueryPlanCache::set(const QueryPlanCacheKey & key, QueryPlanCacheEntry entr
         /// authoritative writer of the new state, so whatever record is present for `key`
         /// is being superseded and its charge must be released regardless of which entry it
         /// belonged to.
-        if (auto it = entry_weights.find(key); it != entry_weights.end())
-        {
-            decrementUserBytes(it->second.user_id, it->second.weight);
-            entry_weights.erase(it);
-        }
-
+        ///
         /// Charge the new entry BEFORE `Base::set`. A newly inserted entry lands in the SLRU
         /// probationary queue and can be evicted synchronously inside `Base::set` (through
         /// `removeOverflow`) when the cache is full of protected entries. That eviction runs
@@ -213,11 +208,22 @@ bool QueryPlanCache::set(const QueryPlanCacheKey & key, QueryPlanCacheEntry entr
         /// shrinking the user's `query_plan_cache_size_in_bytes_quota` until the key is re-inserted
         /// or the cache is cleared.
         ///
-        /// Install the weight record first and charge the user second: both allocate a map node and
-        /// can throw. A record without a charge is rolled back below by erasing it (which cannot
-        /// throw); the reverse order would leave a charge with no record to release it, so a failed
-        /// admission would permanently consume the user's quota.
-        entry_weights[key] = {key.user_id, entry_weight, entry_ptr.get()};
+        /// Both the weight record and the user charge allocate a map node and can throw. Do every
+        /// allocating step first and release the prior entry's accounting only after all of them
+        /// succeeded: until `Base::set` runs, the prior entry is still resident and must keep its
+        /// charge and its record. The record is installed first (overwriting the prior record in
+        /// place, which does not allocate) and the user is charged second; on a failed charge the
+        /// record is restored to its prior value (or erased if there was none), which cannot throw.
+        /// The reverse order would leave a charge with no record to release it.
+        const EntryWeight new_record{key.user_id, entry_weight, entry_ptr.get()};
+        std::optional<EntryWeight> prior_record;
+        auto [record_it, inserted] = entry_weights.try_emplace(key, new_record);
+        if (!inserted)
+        {
+            prior_record = record_it->second;
+            record_it->second = new_record;
+        }
+
         if (key.user_id.has_value())
         {
             try
@@ -226,10 +232,17 @@ bool QueryPlanCache::set(const QueryPlanCacheKey & key, QueryPlanCacheEntry entr
             }
             catch (...)
             {
-                entry_weights.erase(key);
+                if (prior_record)
+                    record_it->second = *prior_record;
+                else
+                    entry_weights.erase(record_it);
                 throw;
             }
         }
+
+        /// All allocations succeeded: release the superseded entry's charge (never throws).
+        if (prior_record)
+            decrementUserBytes(prior_record->user_id, prior_record->weight);
     }
 
     try
