@@ -135,6 +135,23 @@ def create_table_query(collection, suffix, extra=""):
         """
 
 
+def create_table_with_contents_query(suffix, ca_name):
+    def contents(name):
+        with open(os.path.join(TLS_DIR, name)) as f:
+            return f.read()
+
+    return f"""
+        CREATE TABLE test.rabbitmq (key UInt64, value UInt64)
+            ENGINE = RabbitMQ SETTINGS
+                rabbitmq_host_port = 'rabbitmq1:5671', rabbitmq_secure = 1,
+                rabbitmq_username = 'root', rabbitmq_password = 'clickhouse', rabbitmq_format = 'JSONEachRow',
+                rabbitmq_exchange_name = '{suffix}', rabbitmq_queue_base = '{suffix}',
+                rabbitmq_ca_pem = '{contents(ca_name)}',
+                rabbitmq_client_cert_pem = '{contents("client-cert.pem")}',
+                rabbitmq_client_key_pem = '{contents("client-key.pem")}'
+        """
+
+
 @pytest.fixture(scope="module")
 def rabbitmq_cluster():
     try:
@@ -218,3 +235,16 @@ def test_rabbitmq_tls_server_host_name_mismatch(rabbitmq_cluster):
     error = instance.query_and_get_error(create_table_query("rabbitmq_tls_other_host", unique_name("tls_other_host")))
     assert "CANNOT_CONNECT_RABBITMQ" in error
     assert "Unacceptable certificate from rabbitmq-other-name" in error
+
+
+def test_rabbitmq_tls_certificate_contents(rabbitmq_cluster):
+    # The same certificates given as contents in the query, without a named collection.
+    instance.query(create_table_with_contents_query(unique_name("tls_contents"), "ca-cert.pem"))
+
+
+def test_rabbitmq_tls_certificate_contents_untrusted_server_certificate(rabbitmq_cluster):
+    error = instance.query_and_get_error(
+        create_table_with_contents_query(unique_name("tls_contents_other_ca"), "other-ca-cert.pem")
+    )
+    assert "CANNOT_CONNECT_RABBITMQ" in error
+    assert "The certificate of the broker cannot be verified" in error
