@@ -47,7 +47,7 @@ ${CLICKHOUSE_CLIENT} -m --query "
 
 # Case 9: a member of a downloaded pack is read through a buffer of the query's read buffer size, not of the member's
 # size, so a 24 MiB member restores under an 8 MiB memory limit.
-${CLICKHOUSE_CLIENT} -m --query "DROP TABLE IF EXISTS t; CREATE TABLE t (s String) ENGINE=Log"
+${CLICKHOUSE_CLIENT} -m --query "DROP TABLE IF EXISTS t; CREATE TABLE t (s String) ENGINE=MergeTree ORDER BY tuple() SETTINGS $part_settings"
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO t SELECT randomString(1048576) FROM numbers(24)"
 before=$(checksum t)
 ${CLICKHOUSE_CLIENT} --query "BACKUP TABLE t TO Disk('disk_s3_plain_rewritable_03517', '${name}_9')
