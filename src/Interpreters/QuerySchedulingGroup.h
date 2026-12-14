@@ -72,12 +72,10 @@ public:
     /// Registers `group` under `group_id`, replacing a previous group with that id.
     void add(const String & group_id, const QuerySchedulingGroupPtr & group);
 
-    /// Returns the group of a part of the query whose group has id `group_id`. `make_group` gets the
-    /// live group registered under `group_id` (or `nullptr`) and returns the group of the part. If no
-    /// live group is registered, the returned group is registered, so concurrent parts of one query
-    /// get one group. A registered group is never replaced.
-    /// `make_group` is called under the lock of the registry.
-    QuerySchedulingGroupPtr join(const String & group_id, const std::function<QuerySchedulingGroupPtr(const QuerySchedulingGroupPtr &)> & make_group);
+    /// Returns the live group registered under `group_id`. If there is none, registers and returns the
+    /// group made by `create`, so concurrent callers with one id get one group. `create` is called under
+    /// the lock of the registry.
+    QuerySchedulingGroupPtr getOrCreate(const String & group_id, const std::function<QuerySchedulingGroupPtr()> & create);
 
 private:
     void addLocked(const String & group_id, const QuerySchedulingGroupPtr & group) TSA_REQUIRES(mutex);

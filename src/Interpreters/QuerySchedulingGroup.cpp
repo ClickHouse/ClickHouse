@@ -63,16 +63,15 @@ void DistributedQuerySchedulingGroups::add(const String & group_id, const QueryS
     addLocked(group_id, group);
 }
 
-QuerySchedulingGroupPtr DistributedQuerySchedulingGroups::join(
-    const String & group_id, const std::function<QuerySchedulingGroupPtr(const QuerySchedulingGroupPtr &)> & make_group)
+QuerySchedulingGroupPtr DistributedQuerySchedulingGroups::getOrCreate(
+    const String & group_id, const std::function<QuerySchedulingGroupPtr()> & create)
 {
     std::lock_guard lock{mutex};
-    QuerySchedulingGroupPtr registered;
     if (auto it = groups.find(group_id); it != groups.end())
-        registered = it->second.lock();
-    auto group = make_group(registered);
-    if (!registered)
-        addLocked(group_id, group);
+        if (auto group = it->second.lock())
+            return group;
+    auto group = create();
+    addLocked(group_id, group);
     return group;
 }
 

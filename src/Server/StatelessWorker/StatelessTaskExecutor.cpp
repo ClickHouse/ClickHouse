@@ -250,12 +250,10 @@ String StatelessTaskExecutor::openQuery(const String & unique_query_id, UInt64 l
     QuerySchedulingGroupPtr scheduling_group;
     if (scheduling)
     {
-        scheduling_group = DistributedQuerySchedulingGroups::instance().join(
+        scheduling_group = DistributedQuerySchedulingGroups::instance().getOrCreate(
             scheduling->group_id,
-            [&](const QuerySchedulingGroupPtr & registered)
+            [&]
             {
-                if (registered)
-                    return registered;
                 const auto global_context = Context::getGlobalContextInstance();
                 ClassifierSettings settings = scheduling->settings;
                 settings.throw_on_unknown_workload = global_context->getThrowOnUnknownWorkload();

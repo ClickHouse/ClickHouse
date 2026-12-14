@@ -26,10 +26,10 @@ QuerySchedulingGroupPtr makeGroup()
     return std::make_shared<QuerySchedulingGroup>("all", ClassifierSettings{}, /*classifier_=*/ nullptr);
 }
 
-/// Joins the query whose group is registered under `group_id`, the way a task does on a worker.
+/// Joins the query whose group is registered under `group_id`, the way a worker does.
 QuerySchedulingGroupPtr join(DistributedQuerySchedulingGroups & groups, const String & group_id)
 {
-    return groups.join(group_id, [](const QuerySchedulingGroupPtr & registered) { return registered ? registered : makeGroup(); });
+    return groups.getOrCreate(group_id, makeGroup);
 }
 
 }
