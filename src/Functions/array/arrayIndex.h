@@ -947,7 +947,7 @@ private:
         if (!nullable_column)
             return operand;
 
-        null_map_column = nullable_column->getNullMapColumnPtr();
+        null_map_column = nullable_column->tryGetNullMapColumnPtr();
         return {nullable_column->getNestedColumnPtr(), removeNullable(operand.type), operand.name};
     }
 
@@ -969,10 +969,13 @@ private:
     /// the readers of the rows from consulting it.
     static ColumnPtr hiddenRowsOf(const ColumnNullable & nullable_column)
     {
-        const auto & null_map = nullable_column.getNullMapData();
+        const auto * null_map_column = nullable_column.tryGetNullMapColumn();
+        if (!null_map_column)
+            return nullptr;
+        const auto & null_map = null_map_column->getData();
         if (memoryIsZero(null_map.data(), 0, null_map.size()))
             return nullptr;
-        return nullable_column.getNullMapColumnPtr();
+        return nullable_column.tryGetNullMapColumnPtr();
     }
 
     /// The one global discriminator the rows not hidden by `hidden_rows` carry, NULL_DISCRIMINATOR
