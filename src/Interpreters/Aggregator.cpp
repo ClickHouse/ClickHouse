@@ -3644,7 +3644,7 @@ bool Aggregator::executeOnBlock(Columns columns,
     const std::atomic<bool> * is_cancelled) const
 {
     return executeOnBlock(
-        columns,
+        std::move(columns),
         row_begin,
         row_end,
         result,
@@ -3656,7 +3656,7 @@ bool Aggregator::executeOnBlock(Columns columns,
         is_cancelled);
 }
 
-bool Aggregator::executeOnBlock(const Columns & columns,
+bool Aggregator::executeOnBlock(Columns columns,
     size_t row_begin, size_t row_end,
     AggregatedDataVariants & result,
     ColumnRawPtrs & key_columns,

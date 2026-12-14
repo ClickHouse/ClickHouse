@@ -483,7 +483,7 @@ public:
 
     /// A caller-selected dictionary shard must keep its dictionary and cannot use a size
     /// hint intended for one table per producer. Ordinary execution may normalize on a switch.
-    bool executeOnBlock(const Columns & columns,
+    bool executeOnBlock(Columns columns,
         size_t row_begin, size_t row_end,
         AggregatedDataVariants & result,
         ColumnRawPtrs & key_columns,
