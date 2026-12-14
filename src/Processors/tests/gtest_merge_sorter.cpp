@@ -8,10 +8,8 @@
 #include <vector>
 
 #include <Columns/ColumnConst.h>
-#include <Columns/ColumnMap.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
-#include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/assert_cast.h>
 #include <Core/Block.h>
@@ -397,12 +395,6 @@ TEST(MergeSorter, ByteSizeOfMergedRowsDoesNotCountReplicatedColumnWithArray)
     const Tuple with_array{Array{Tuple{}, Tuple{}}, Field("a")};
     /// Appends one row to a column.
     const auto value_of = [](const Field & value) { return [value](IColumn & column) { column.insert(value); }; };
-    /// `ColumnMap::insert(const Field &)` does not take a `Map` field: the row goes into the nested `Array`.
-    const auto map_value = [](IColumn & column)
-    {
-        auto & map = assert_cast<ColumnTuple &>(column).getColumn(0);
-        assert_cast<ColumnMap &>(map).getNestedColumn().insert(Array{Tuple{Field("k"), Field("v")}});
-    };
 
     /// The type, a row of it, and whether its `Replicated` copy is counted. Alongside an `Array`, a `LowCardinality`
     /// field makes a `Tuple` be counted by `byteSizeAt` rather than by offsets.
@@ -413,7 +405,8 @@ TEST(MergeSorter, ByteSizeOfMergedRowsDoesNotCountReplicatedColumnWithArray)
         {tuple_of({array_of_empty_tuples(), low_cardinality_string()}), value_of(with_array), false},
         {tuple_of({array_of_strings(), low_cardinality_string()}),
             value_of(Tuple{Array{Field("x")}, Field("a")}), false},
-        {tuple_of({string_map(), low_cardinality_string()}), map_value, false},
+        {tuple_of({string_map(), low_cardinality_string()}),
+            value_of(Tuple{Map{Tuple{Field("k"), Field("v")}}, Field("a")}), false},
         {std::make_shared<DataTypeNullable>(tuple_of({array_of_empty_tuples(), low_cardinality_string()})),
             value_of(with_array), false},
         {tuple_of({tuple_of({array_of_empty_tuples()}), low_cardinality_string()}),
