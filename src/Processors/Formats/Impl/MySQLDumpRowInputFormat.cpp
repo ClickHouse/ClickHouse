@@ -65,6 +65,22 @@ MySQLDumpRowInputFormat::MySQLDumpRowInputFormat(ReadBuffer & in_, SharedHeader 
 }
 
 
+template <char... delimiters>
+static void readUnquotedToken(String & token, ReadBuffer & in)
+{
+    token.clear();
+    while (!in.eof())
+    {
+        char * pos = find_first_symbols<' ', '\t', '\n', '\r', '\f', '\v', delimiters...>(in.position(), in.buffer().end());
+        token.append(in.position(), pos - in.position());
+        in.position() = pos;
+
+        if (in.hasPendingData())
+            return;
+    }
+}
+
+
 static String readTableName(ReadBuffer & in)
 {
     skipWhitespaceIfAny(in);
@@ -77,7 +93,11 @@ static String readTableName(ReadBuffer & in)
     else if (*in.position() == '"')
         readDoubleQuotedStringWithSQLStyle(table_name, in);
     else
-        readStringUntilWhitespace(table_name, in);
+    {
+        readUnquotedToken<'(', ';'>(table_name, in);
+        if (table_name.empty())
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Expected table name while parsing MySQLDump format");
+    }
     return table_name;
 }
 
@@ -171,7 +191,7 @@ static bool skipUntilRowStartedWithOneOfKeywords(const UnorderedSetWithMemoryTra
         else
         {
             String keyword;
-            readStringUntilWhitespace(keyword, in);
+            readUnquotedToken<';'>(keyword, in);
             boost::to_lower(keyword);
             if (keywords.contains(keyword))
             {
@@ -281,20 +301,6 @@ static NamesAndTypesList getColumnsList(
     return columns_name_and_type;
 }
 
-static void readUnquotedColumnName(String & name, ReadBuffer & in)
-{
-    name.clear();
-    while (!in.eof())
-    {
-        char * pos = find_first_symbols<',', ')', ' ', '\t', '\n', '\r', '\f', '\v'>(in.position(), in.buffer().end());
-        name.append(in.position(), pos - in.position());
-        in.position() = pos;
-
-        if (in.hasPendingData())
-            return;
-    }
-}
-
 /// Try to read column names from a list in INSERT query.
 /// Like '(x, `column name`, z)'
 static void tryReadColumnNames(ReadBuffer & in, Names * column_names)
@@ -323,7 +329,7 @@ static void tryReadColumnNames(ReadBuffer & in, Names * column_names)
         else if (!in.eof() && *in.position() == '"')
             readDoubleQuotedStringWithSQLStyle(name, in);
         else
-            readUnquotedColumnName(name, in);
+            readUnquotedToken<',', ')'>(name, in);
 
         skipWhitespaceIfAny(in);
 
@@ -368,7 +374,7 @@ static MySQLQueryType skipToInsertOrCreateQuery(String & table_name, ReadBuffer 
             table_name = current_table_name;
         else if (current_table_name != table_name)
         {
-            /// The keyword scan splits at spaces, so it must start at a statement: skip the rest of this one.
+            /// The keyword scan must start at a statement boundary.
             skipQuery(in);
         }
     } while (current_table_name != table_name);

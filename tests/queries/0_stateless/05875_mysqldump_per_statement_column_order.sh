@@ -23,21 +23,21 @@ INSERT INTO src (a,b) VALUES (2,2.5);
 $$);
 
 DESCRIBE TABLE format(MySQLDump, $$
-INSERT INTO src (a,b) VALUES (1,1.5);
-INSERT INTO src (b,a) VALUES (2.5,2);
-$$);
+INSERT INTO src(a,b) VALUES (1,1.5);
+INSERT INTO src(b,a) VALUES (2.5,2);
+$$) SETTINGS input_format_mysql_dump_table_name='';
 
 -- AC-02, AC-05: native `INSERT FORMAT` keeps defaults with the current mapping.
 CREATE TABLE mysql_dump_per_statement (b Int64,a Int64,c Int64 DEFAULT a+b) ENGINE=Memory;
-SET input_format_defaults_for_omitted_fields=1;
+SET input_format_defaults_for_omitted_fields=1, input_format_mysql_dump_table_name='';
 INSERT INTO mysql_dump_per_statement FORMAT MySQLDump
-INSERT INTO src (a,b) VALUES (1,10);
-INSERT INTO src (b,a) VALUES (20,2);
+INSERT INTO src(a,b) VALUES (1,10);
+INSERT INTO src(b,a) VALUES (20,2);
 
 
 SELECT a,b,c FROM mysql_dump_per_statement ORDER BY a;
 TRUNCATE TABLE mysql_dump_per_statement;
-SET input_format_defaults_for_omitted_fields=0;
+SET input_format_defaults_for_omitted_fields=0, input_format_mysql_dump_table_name='src';
 INSERT INTO mysql_dump_per_statement FORMAT MySQLDump
 INSERT INTO src (a,b) VALUES (1,10);
 INSERT INTO src (b,a) VALUES (20,2);
@@ -73,7 +73,7 @@ $$) ORDER BY a;
 
 -- AC-04: `CREATE` supplies the schema even when later data changes the column set.
 DESCRIBE TABLE format(MySQLDump, $$
-CREATE TABLE src (b double,a int);
+CREATE TABLE src(b double,a int);
 INSERT INTO src (a,b) VALUES (1,1.5);
 INSERT INTO src (a,c) VALUES (2,2.5);
 $$);
@@ -259,16 +259,18 @@ INSERT INTO src (b,a) VALUES (2.5,2);$$) SETTINGS schema_inference_hints='a Int3
 
 -- AC-07, AC-18: mixed statements, comma whitespace, trailing whitespace, and block boundaries.
 INSERT INTO FUNCTION file(currentDatabase() || '_mysqldump_per_statement.sql', RawBLOB)
-SELECT $$INSERT INTO src (a,b) VALUES (1,10) , (2,20);
+SELECT $$INSERT
+INTO src(a,b) VALUES (1,10) , (2,20);
 INSERT INTO other (`a b`) VALUES ('x;y');
-INSERT INTO src (b,a) VALUES (30,3)
+COMMIT;
+INSERT INTO src(b,a) VALUES (30,3)
 , (40,4);
-REPLACE INTO src (a,b) VALUES (5,50);
+REPLACE	INTO src(a,b) VALUES (5,50);
 REPLACE INTO other (`a b`) VALUES ('x;y');
 $$ || '\t\n';
 
 SELECT count() FROM file(currentDatabase() || '_mysqldump_per_statement.sql', MySQLDump, 'a Int64,b Int64');
-SELECT a,b FROM file(currentDatabase() || '_mysqldump_per_statement.sql', MySQLDump, 'a Int64,b Int64') ORDER BY a;
+SELECT a,b FROM file(currentDatabase() || '_mysqldump_per_statement.sql', MySQLDump, 'a Int64,b Int64') ORDER BY a SETTINGS max_read_buffer_size=4;
 
 -- EOF without a semicolon must count the last row once.
 INSERT INTO FUNCTION file(currentDatabase() || '_mysqldump_per_statement.sql', RawBLOB)
@@ -277,8 +279,8 @@ SELECT $$INSERT INTO src (a,b) VALUES (1,10)$$;
 SELECT count() FROM file(currentDatabase() || '_mysqldump_per_statement.sql', MySQLDump, 'a Int64,b Int64');
 
 -- AC-20: error allowances do not swallow structure exceptions in ordinary reading.
-SELECT a,b FROM format(MySQLDump, 'a Int64,b Int64', $$INSERT INTO src (a,b) VALUES (1,10);
-INSERT INTO src (a,c) VALUES (2,20);$$)
+SELECT a,b FROM format(MySQLDump, 'a Int64,b Int64', $$INSERT INTO src(a,b) VALUES (1,10);
+INSERT INTO src(a,c) VALUES (2,20);$$)
 SETTINGS input_format_allow_errors_num=10; -- { serverError INCORRECT_DATA }
 
 SELECT a,b FROM format(MySQLDump, 'a Int64,b Int64', $$INSERT INTO src (a,b) VALUES (1,10);
@@ -287,6 +289,8 @@ SETTINGS input_format_allow_errors_ratio=1; -- { serverError INCORRECT_DATA }
 
 -- AC-09: representative empty dump, declaration-only dump, and absent target table.
 SELECT a FROM format(MySQLDump, 'a Int64', $$$$); -- { serverError EMPTY_DATA_PASSED }
+SELECT * FROM format(MySQLDump, 'a UInt32,b UInt32', 'INSERT INTO (a,b) VALUES (1,10);')
+SETTINGS input_format_mysql_dump_table_name=''; -- { serverError INCORRECT_DATA }
 DESCRIBE TABLE format(MySQLDump, $$CREATE TABLE src (a int);$$); -- { serverError CANNOT_EXTRACT_TABLE_STRUCTURE }
 SELECT a FROM format(MySQLDump, 'a Int64', $$INSERT INTO other (a) VALUES (1);$$); -- { serverError EMPTY_DATA_PASSED }
 SQL
