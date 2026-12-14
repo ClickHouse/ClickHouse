@@ -522,10 +522,12 @@ ALWAYS_INLINE U8<N / 2> pairSums(const U8<N> & v, std::index_sequence<I...>)
     return __builtin_shufflevector(v, v, int(2 * I)...) + __builtin_shufflevector(v, v, int(2 * I + 1)...);
 }
 
-/// The prefix sums of the bytes wrap around on purpose.
-ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW UInt64 multiplyWithWraparound(UInt64 a, UInt64 b)
+/// The prefix sums of the bytes wrap around on purpose: the low 64 bits of the product.
+ALWAYS_INLINE UInt64 multiplyWithWraparound(UInt64 a, UInt64 b)
 {
-    return a * b;
+    UInt64 product;
+    __builtin_mul_overflow(a, b, &product);
+    return product;
 }
 
 template <size_t N>
