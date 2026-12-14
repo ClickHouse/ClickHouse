@@ -8,7 +8,7 @@ import string
 import decimal
 import datetime
 
-from .flight_sql_client import CommandPreparedStatementQuery, FlightSQLClient, flight_descriptor
+from .flight_sql_client import CommandPreparedStatementQuery, FlightSQLClient, PreparedStatement, flight_descriptor
 
 from helpers.cluster import ClickHouseCluster
 
@@ -152,6 +152,55 @@ def test_prepared_statement_not_accessible_by_other_user():
 
     # The owner can still use and close it.
     stmt.close()
+
+
+def test_prepared_statement_of_dropped_user_not_accessible_by_recreated_user():
+    """A user created again with the name of a dropped user cannot use its prepared statements, and they do not count toward its limit."""
+    node.query("CREATE USER OR REPLACE ps_dropped IDENTIFIED BY 'p1'")
+    try:
+        old_client = get_client("ps_dropped", "p1")
+        stmts = [old_client.prepare(f"SELECT ? + {i}") for i in range(3)]  # the limit of 3
+        stmts[0].bind_parameters(pa.record_batch([pa.array([1], type=pa.int32())], names=["0"]))
+        assert old_client.execute(stmts[0]).column(0).to_pylist() == [1]
+
+        node.query("DROP USER ps_dropped")
+        node.query("CREATE USER ps_dropped IDENTIFIED BY 'p2'")
+        new_client = get_client("ps_dropped", "p2")
+        stolen = PreparedStatement(new_client, stmts[0].handle, None, None)
+
+        with pytest.raises(pa.lib.ArrowKeyError, match="Prepared statement handle not found"):
+            new_client.execute(stolen)
+        with pytest.raises((pa.lib.ArrowException, flight.FlightError), match="Prepared statement handle not found"):
+            stolen.bind_parameters(pa.record_batch([pa.array([5], type=pa.int32())], names=["0"]))
+
+        own = [new_client.prepare(f"SELECT {i}") for i in range(3)]
+        assert new_client.execute(own[0]).column(0).to_pylist() == [0]
+        for stmt in own:
+            stmt.close()
+    finally:
+        node.query("DROP USER IF EXISTS ps_dropped")
+
+
+def test_prepared_statement_stays_with_renamed_user():
+    """After `ALTER USER ... RENAME TO`, the renamed user keeps its prepared statements, and a new user with the old name cannot use or close them."""
+    node.query("CREATE USER OR REPLACE ps_renamed IDENTIFIED BY 'p1'")
+    try:
+        stmt = get_client("ps_renamed", "p1").prepare("SELECT 42")
+        node.query("ALTER USER ps_renamed RENAME TO ps_renamed_new")
+        node.query("CREATE USER ps_renamed IDENTIFIED BY 'p2'")
+
+        other = get_client("ps_renamed", "p2")
+        with pytest.raises(pa.lib.ArrowKeyError, match="Prepared statement handle not found"):
+            other.execute(stmt)
+        other.close_prepared_statement(stmt.handle)  # ignored: not the owner
+
+        renamed = get_client("ps_renamed_new", "p1")
+        assert renamed.execute(stmt).column(0).to_pylist() == [42]
+        renamed.close_prepared_statement(stmt.handle)
+        with pytest.raises(pa.lib.ArrowKeyError, match="Prepared statement handle not found"):
+            renamed.execute(stmt)
+    finally:
+        node.query("DROP USER IF EXISTS ps_renamed, ps_renamed_new")
 
 
 def test_prepared_statement_execute_without_bind():

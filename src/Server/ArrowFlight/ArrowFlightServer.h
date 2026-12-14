@@ -64,7 +64,7 @@ private:
     [[nodiscard]] ArrowFlight::Result<DecodeResult> decodeDescriptor(
         const FlightDescriptor & descriptor,
         bool for_put_operation,
-        const std::string & username) const;
+        const UUID & user_id) const;
 
     /// Authenticates a call, runs `func` and reports its outcome to the client.
     grpc::Status handleCall(
