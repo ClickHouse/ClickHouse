@@ -12,6 +12,7 @@
 #include <Storages/MergeTree/FutureMergedMutatedPart.h>
 #include <Storages/MergeTree/MergeProjectionPartsTask.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/MergeTreeIndexBloomFilter.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/ColumnsSubstreams.h>
@@ -21,6 +22,7 @@
 #include <Storages/TTLDescription.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/NestedUtils.h>
@@ -189,6 +191,22 @@ UInt64 saturatingAdd(UInt64 lhs, UInt64 rhs)
     return result;
 }
 
+/// The number of granules (marks) a merged part of `rows` rows and `uncompressed_bytes` bytes gets with the
+/// granularity settings the merge runs with (`computeIndexGranularity`: `index_granularity` rows, or fewer when
+/// `index_granularity_bytes` caps the granule's bytes), so the larger of the two quotients over the merged volume,
+/// plus the trailing partial granule and the final mark.
+UInt64 estimateOutputGranules(UInt64 rows, UInt64 uncompressed_bytes, const MergeTreeSettings & writer_settings)
+{
+    const UInt64 index_granularity_rows = std::max<UInt64>(1, writer_settings[MergeTreeSetting::index_granularity]);
+    UInt64 granules = rows / index_granularity_rows;
+    if (const UInt64 index_granularity_bytes = writer_settings[MergeTreeSetting::index_granularity_bytes]; index_granularity_bytes != 0)
+        granules = std::max(granules, uncompressed_bytes / index_granularity_bytes);
+    return saturatingAdd(granules, 2);
+}
+
+/// offset_in_compressed_file, offset_in_decompressed_block and, for adaptive granularity, the rows count.
+constexpr UInt64 MARK_BYTES_ON_DISK = sizeof(MarkInCompressedFile) + sizeof(UInt64);
+
 /// Calls `callback(index_description, index)` for every skip index a merge writes with `MergedBlockOutputStream`:
 /// one writer per physical substream of every non-text skip index.
 /// Text indexes are written by `MergeTextIndexesTask` instead and do not share this writer lifetime.
@@ -238,10 +256,12 @@ size_t countMaterializedSkipIndexStreams(
 /// granule overflows `max_rows`, it is stored as an eight-byte marker, while the merged granules, which interleave
 /// the rows of both parts, can each hold a full set. A `minmax` granule stores the extrema of its rows: the source
 /// granules can have short extrema, while the merged granules get long values as their extrema. A `minmax` index
-/// over fixed-size values only does not depend on the grouping: every granule has the same size.
+/// over fixed-size values only does not depend on the grouping: every granule has the same size. A `bloom_filter`
+/// granule is sized by the number of distinct values of its rows (`MergeTreeIndexGranuleBloomFilter`): the source
+/// granules can each have one distinct value, while the merged granules interleave the rows and get many.
 bool isRegroupedSkipIndexDataUnbounded(const IndexDescription & index_description)
 {
-    if (index_description.type == "set")
+    if (index_description.type == "set" || index_description.type == "bloom_filter")
         return true;
     if (index_description.type == "minmax")
         return !std::ranges::all_of(index_description.data_types, [](const DataTypePtr & type)
@@ -251,8 +271,8 @@ bool isRegroupedSkipIndexDataUnbounded(const IndexDescription & index_descriptio
     return false;
 }
 
-/// An upper bound of the data a merge writes into a `set` or `minmax` skip index (see
-/// `isRegroupedSkipIndexDataUnbounded`), or nullopt when it cannot be derived.
+/// An upper bound of the data a merge writes into a `set`, `minmax` or `bloom_filter` skip index (see
+/// `isRegroupedSkipIndexDataUnbounded`) of `output_granules` granules, or nullopt when it cannot be derived.
 /// The values of a `set` granule are a subset of its rows, and the extrema of a `minmax` granule are two of its rows,
 /// so the merged index data never exceeds the serialized values of the index expressions over all rows (twice that
 /// for `minmax`), plus the row count of every `set` granule. A value of a fixed-size type has a known size. For an
@@ -262,23 +282,47 @@ bool isRegroupedSkipIndexDataUnbounded(const IndexDescription & index_descriptio
 /// range), which takes at most two bytes (an empty string and its null flag). Other types are not bounded by their
 /// columns: e.g. a `LowCardinality` column stores a value once in its dictionary, while every index granule
 /// serializes its own copy of it.
-std::optional<UInt64> boundRegroupedSkipIndexData(const IndexDescription & index_description, const MergeTreeDataPartsVector & source_parts)
+/// A `bloom_filter` granule stores, for each of its columns, a filter of `bits_per_row` bits per distinct hash of
+/// the granule (rounded up to a byte) and the varint count of the hashes. A value of a non-container type
+/// contributes one hash per row, so the merged data is at most `bits_per_row / 8` bytes per row and column, plus
+/// one byte per column and ten bytes per granule. An `Array` or a `Map` contributes one hash per element, which
+/// the row count does not bound.
+std::optional<UInt64> boundRegroupedSkipIndexData(
+    const IndexDescription & index_description,
+    const IMergeTreeIndex & index,
+    const MergeTreeDataPartsVector & source_parts,
+    UInt64 output_granules)
 {
     const ASTs no_expressions;
     const ASTs & expressions = index_description.expression_list_ast ? index_description.expression_list_ast->children : no_expressions;
     if (expressions.size() != index_description.data_types.size() || expressions.size() != index_description.column_names.size())
         return std::nullopt;
 
+    UInt64 rows = 0;
+    for (const auto & part : source_parts)
+        rows = saturatingAdd(rows, part->rows_count);
+    const UInt64 granules = output_granules;
+
+    if (index_description.type == "bloom_filter")
+    {
+        const auto * bloom_filter = typeid_cast<const MergeTreeIndexBloomFilter *>(&index);
+        if (!bloom_filter)
+            return std::nullopt;
+        for (const auto & type : index_description.data_types)
+        {
+            const auto which = WhichDataType(removeLowCardinalityAndNullable(type));
+            if (which.isArray() || which.isMap())
+                return std::nullopt;
+        }
+        const UInt64 columns = index_description.data_types.size();
+        const UInt64 filter_bytes = saturatingStreamsTimesBuffer(rows, bloom_filter->getBitsPerRow()) / 8;
+        return saturatingAdd(
+            saturatingStreamsTimesBuffer(columns, saturatingAdd(filter_bytes, granules)),
+            saturatingStreamsTimesBuffer(granules, 10));
+    }
+
     const bool is_set = index_description.type == "set";
     const UInt64 values_per_row = is_set ? 1 : 2;
-
-    UInt64 rows = 0;
-    UInt64 granules = 0;
-    for (const auto & part : source_parts)
-    {
-        rows = saturatingAdd(rows, part->rows_count);
-        granules = saturatingAdd(granules, part->getMarksCount());
-    }
 
     UInt64 bound = is_set ? saturatingStreamsTimesBuffer(granules, sizeof(UInt64)) : 0;
     for (size_t i = 0; i < expressions.size(); ++i)
@@ -327,9 +371,10 @@ std::optional<UInt64> boundRegroupedSkipIndexData(const IndexDescription & index
 /// source part already stores the index, the merged index is priced at the sum of the source parts' index
 /// bytes (data and marks), doubled for the same capacity growth, which keeps a table with many small
 /// skip indexes (`add_minmax_index_for_numeric_columns`) from reserving megabytes per index for a small
-/// merge. A `set` index and a `minmax` index over a variable-size value are not bounded by their source files,
-/// so their data is also bounded by `boundRegroupedSkipIndexData`. An index some source part lacks is
-/// materialized by this merge with an unknown volume, and the sizes of a projection part are calculated
+/// merge. A `set` index, a `minmax` index over a variable-size value and a `bloom_filter` index are not bounded by
+/// their source files, so their data is also bounded by `boundRegroupedSkipIndexData`. When the merge writes more
+/// granules than the source parts have (a finer granularity), the source data and marks are scaled to them.
+/// An index some source part lacks is materialized by this merge with an unknown volume, and the sizes of a projection part are calculated
 /// against the parent table's indexes, so both are priced at the worst case, and so is a merge that applies
 /// patch parts (they carry no skip indexes, so passing them in `source_parts` disables the cap). Pass empty `source_parts` when no source part represents the
 /// written index (a rebuilt projection).
@@ -351,6 +396,36 @@ UInt64 estimatePackedSkipIndexAccumulators(
     const bool source_sizes_known = !source_parts.empty()
         && std::ranges::all_of(source_parts, [](const auto & part) { return !part->isProjectionPart() && part->areChecksumsLoaded(); });
 
+    /// The merged part is written with the granularity of the current settings, which can be finer than the one of
+    /// the source parts: e.g. parts attached by `ATTACH PARTITION FROM` a table with a coarser `index_granularity`.
+    /// Then the merged index has more granules (and marks) than the source parts together, and its data grows with
+    /// them, so the source files are scaled by the ratio of the granule counts.
+    UInt64 source_granules = 0;
+    UInt64 output_granules = 0;
+    if (source_sizes_known)
+    {
+        UInt64 rows = 0;
+        UInt64 uncompressed_bytes = 0;
+        for (const auto & part : source_parts)
+        {
+            source_granules = saturatingAdd(source_granules, part->getMarksCount());
+            rows = saturatingAdd(rows, part->rows_count);
+            uncompressed_bytes = saturatingAdd(uncompressed_bytes, part->getTotalColumnsSize().data_uncompressed);
+        }
+        output_granules = std::max(source_granules, estimateOutputGranules(rows, uncompressed_bytes, settings));
+    }
+    const auto scale_to_output_granules = [&](UInt64 source_bytes) -> UInt64
+    {
+        if (output_granules <= source_granules || source_granules == 0)
+            return source_bytes;
+        UInt64 quotient = source_bytes / source_granules;
+        UInt64 remainder = source_bytes % source_granules;
+        /// source_bytes * output_granules / source_granules, rounded up, without overflowing the product.
+        return saturatingAdd(
+            saturatingStreamsTimesBuffer(quotient, output_granules),
+            static_cast<UInt64>((static_cast<unsigned __int128>(remainder) * output_granules + source_granules - 1) / source_granules));
+    };
+
     UInt64 result = 0;
     forEachMaterializedSkipIndex(metadata_snapshot, settings, context, [&](const IndexDescription & index_description, const IMergeTreeIndex & index)
     {
@@ -358,7 +433,8 @@ UInt64 estimatePackedSkipIndexAccumulators(
         UInt64 estimate = worst_case;
         if (source_sizes_known)
         {
-            UInt64 source_index_bytes = 0;
+            UInt64 source_data_bytes = 0;
+            UInt64 source_marks_bytes = 0;
             bool stored_in_every_part = true;
             for (const auto & part : source_parts)
             {
@@ -377,12 +453,19 @@ UInt64 estimatePackedSkipIndexAccumulators(
                     index.getSubstreams().size(),
                     saturatingStreamsTimesBuffer(part->getMarksCount(), part->index_granularity_info.getMarkSizeInBytes()));
                 const UInt64 marks_bytes = std::max<UInt64>(size.marks, unencoded_marks_bytes);
-                source_index_bytes = saturatingAdd(source_index_bytes, saturatingAdd(data_bytes, marks_bytes));
+                source_data_bytes = saturatingAdd(source_data_bytes, data_bytes);
+                source_marks_bytes = saturatingAdd(source_marks_bytes, marks_bytes);
             }
+            /// One mark per output granule per substream, and the source data scaled to the output granules.
+            const UInt64 output_marks_bytes = saturatingStreamsTimesBuffer(
+                index.getSubstreams().size(), saturatingStreamsTimesBuffer(output_granules, MARK_BYTES_ON_DISK));
+            UInt64 source_index_bytes = saturatingAdd(
+                scale_to_output_granules(source_data_bytes), std::max(source_marks_bytes, output_marks_bytes));
             if (stored_in_every_part && isRegroupedSkipIndexDataUnbounded(index_description))
             {
-                /// The source files do not bound a regrouped `set` or `minmax` index; add its own bound of the data.
-                if (auto data_bound = boundRegroupedSkipIndexData(index_description, source_parts))
+                /// The source files do not bound a regrouped `set`, `minmax` or `bloom_filter` index; add its own
+                /// bound of the data.
+                if (auto data_bound = boundRegroupedSkipIndexData(index_description, index, source_parts, output_granules))
                     source_index_bytes = saturatingAdd(source_index_bytes, *data_bound);
                 else
                     stored_in_every_part = false;
@@ -2453,23 +2536,13 @@ static UInt64 estimateNeededMemoryForMergeImpl(
     /// writer's (the wide part's shared-data bucket count is not below the compact one by default), and is
     /// never below the column count. Marks are written uncompressed into the compressor (compress_marks)
     /// or straight into the file, so the uncompressed mark size bounds both.
-    const auto estimate_output_granules = [](UInt64 rows, UInt64 uncompressed_bytes, const MergeTreeSettings & writer_settings)
-    {
-        const UInt64 index_granularity_rows = std::max<UInt64>(1, writer_settings[MergeTreeSetting::index_granularity]);
-        UInt64 granules = rows / index_granularity_rows;
-        if (const UInt64 index_granularity_bytes = writer_settings[MergeTreeSetting::index_granularity_bytes]; index_granularity_bytes != 0)
-            granules = std::max(granules, uncompressed_bytes / index_granularity_bytes);
-        /// The trailing partial granule and the final mark.
-        return granules + 2;
-    };
-    /// offset_in_compressed_file, offset_in_decompressed_block and, for adaptive granularity, the rows count.
-    constexpr UInt64 MARK_BYTES_ON_DISK = sizeof(MarkInCompressedFile) + sizeof(UInt64);
+    /// The granules follow `estimateOutputGranules`.
     const auto marks_bytes_for_stream = [&](UInt64 granules, size_t marks_per_granule)
     {
         return saturatingStreamsTimesBuffer(saturatingStreamsTimesBuffer(granules, MARK_BYTES_ON_DISK), marks_per_granule);
     };
     const bool output_is_compact = future_part.part_format.part_type != MergeTreeDataPartType::Wide;
-    const UInt64 output_granules = estimate_output_granules(sum_rows, sum_input_bytes_uncompressed, settings);
+    const UInt64 output_granules = estimateOutputGranules(sum_rows, sum_input_bytes_uncompressed, settings);
     size_t output_marks_per_granule = 1;
     if (output_is_compact)
     {
@@ -3785,7 +3858,7 @@ static UInt64 estimateNeededMemoryForMergeImpl(
                 const size_t projection_compact_compressors = countCompactWriterCompressors(
                     projection_column_list, *projection.metadata, part_codec, projection_settings);
                 const UInt64 projection_granules
-                    = estimate_output_granules(projection_rows, projection_uncompressed_bytes, projection_settings);
+                    = estimateOutputGranules(projection_rows, projection_uncompressed_bytes, projection_settings);
                 size_t projection_compact_marks_per_granule = projection.sample_block.columns();
                 if (projection_settings[MergeTreeSetting::write_marks_for_substreams_in_compact_parts])
                     projection_compact_marks_per_granule
