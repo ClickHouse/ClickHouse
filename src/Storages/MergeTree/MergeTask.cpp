@@ -11,6 +11,10 @@
 #include <memory>
 #include <fmt/format.h>
 
+#include <Analyzer/ColumnNode.h>
+#include <Analyzer/ConstantNode.h>
+#include <Analyzer/FunctionNode.h>
+#include <Analyzer/QueryNode.h>
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
 #include <DataTypes/NestedUtils.h>
@@ -21,13 +25,10 @@
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
-#include <Functions/FunctionFactory.h>
-#include <Parsers/ASTFunction.h>
+#include <Planner/PlannerProjectionAnalysis.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTOrderByElement.h>
-#include <Parsers/ASTSelectQuery.h>
 #include <Processors/Merges/AggregatingSortedTransform.h>
 #include <Processors/Merges/CoalescingSortedTransform.h>
 #include <Processors/Merges/CollapsingSortedTransform.h>
@@ -1633,40 +1634,49 @@ MergeTask::RowsReduction MergeTask::getRowsReduction(const GlobalRuntimeContext 
 }
 
 /// such an expression keeps its value for the rows that a merge keeps
-static bool readsOnlyStoredColumns(const IAST & ast, const ColumnsDescription & columns, const ContextPtr & context)
+static bool keepsValueOfKeptRows(const QueryTreeNodePtr & node, const ColumnsDescription & columns, const MergeTreeData::DataPartsVector & parts)
 {
-    /// an alias can hide another expression behind the name of a column
-    if (!ast.tryGetAlias().empty())
-        return false;
-
-    if (const auto * identifier = ast.as<ASTIdentifier>())
-        return columns.hasPhysical(identifier->name());
-
-    if (const auto * function = ast.as<ASTFunction>())
+    if (const auto * column = node->as<ColumnNode>())
     {
-        auto resolver = FunctionFactory::instance().tryGet(function->name, context);
-        if (!resolver || !resolver->isDeterministic())
+        /// a column that a part lacks is computed on read, so its value is not fixed
+        const auto & name = column->getColumnName();
+        return !column->hasExpression() && columns.hasPhysical(name)
+            && std::ranges::all_of(parts, [&](const auto & part) { return part->tryGetColumn(name).has_value(); });
+    }
+
+    if (const auto * constant = node->as<ConstantNode>())
+        return constant->isDeterministic();
+
+    if (const auto * function = node->as<FunctionNode>())
+    {
+        auto resolved_function = function->getFunction();
+        if (!resolved_function || !resolved_function->isDeterministic())
             return false;
     }
-    else if (!ast.as<ASTLiteral>() && !ast.as<ASTExpressionList>() && !ast.as<ASTOrderByElement>())
+    else if (node->getNodeType() != QueryTreeNodeType::LIST && node->getNodeType() != QueryTreeNodeType::SORT)
         return false;
 
-    return std::ranges::all_of(ast.children, [&](const auto & child) { return readsOnlyStoredColumns(*child, columns, context); });
+    return std::ranges::all_of(node->getChildren(), [&](const auto & child) { return !child || keepsValueOfKeptRows(child, columns, parts); });
 }
 
 /// a filtered projection stores expression results, so all of them must keep their values
-static bool keepsValuesOfKeptRows(const ProjectionDescription & projection, const ColumnsDescription & columns, const ContextPtr & context)
+static bool keepsValuesOfKeptRows(
+    const ProjectionDescription & projection,
+    const StorageInMemoryMetadata & metadata,
+    const MergeTreeData::DataPartsVector & parts,
+    const ContextPtr & context)
 {
-    const auto & query = projection.query_ast->as<ASTSelectQuery &>();
-    auto keeps_value = [&](const ASTPtr & ast) { return !ast || readsOnlyStoredColumns(*ast, columns, context); };
-    auto is_part_offset = [](const ASTPtr & ast)
+    auto query_tree = buildProjectionQueryTree(projection.query_ast, projection.createQuerySource(metadata), createContextForStoredDefinition(context));
+    const auto & query = query_tree->as<QueryNode &>();
+    auto keeps_value = [&](const QueryTreeNodePtr & node) { return keepsValueOfKeptRows(node, metadata.getColumns(), parts); };
+    auto is_part_offset = [](const QueryTreeNodePtr & node)
     {
-        const auto * identifier = ast->as<ASTIdentifier>();
-        return identifier && identifier->name() == "_part_offset" && identifier->tryGetAlias().empty();
+        const auto * column = node->as<ColumnNode>();
+        return column && !column->hasExpression() && column->getColumnName() == "_part_offset";
     };
 
-    return !query.with() && !query.groupBy() && keeps_value(query.where()) && keeps_value(query.orderBy())
-        && std::ranges::all_of(query.select()->children, [&](const auto & expression) { return is_part_offset(expression) || keeps_value(expression); });
+    return !query.hasGroupBy() && keeps_value(query.getWhere()) && keeps_value(query.getOrderByNode())
+        && std::ranges::all_of(query.getProjection().getNodes(), [&](const auto & node) { return is_part_offset(node) || keeps_value(node); });
 }
 
 static bool readsAliasColumn(const IAST & ast, const ColumnsDescription & columns)
@@ -1848,8 +1858,10 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             && !projection.with_block_number
             && !projection.with_block_offset
             /// A projection `WHERE` may depend on `_part_offset`, which the merge changes.
+            /// an ALTER can change an ALIAS column, and the parts keep the rows of its old expression
             && (!projection.where_clause_ast
-                || keepsValuesOfKeptRows(projection, global_ctx->metadata_snapshot->getColumns(), global_ctx->context))
+                || (!readsAliasColumn(*projection.definition_ast, global_ctx->metadata_snapshot->getColumns())
+                    && keepsValuesOfKeptRows(projection, *global_ctx->metadata_snapshot, global_ctx->future_part->parts, global_ctx->context)))
             && !some_source_column_expired;
 
         /// The IGNORE mode is checked here purely for backward compatibility.

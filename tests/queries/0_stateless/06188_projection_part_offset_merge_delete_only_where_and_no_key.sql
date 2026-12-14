@@ -5,6 +5,7 @@ SET lightweight_deletes_sync = 2;
 DROP TABLE IF EXISTS t_proj_filter_stored;
 DROP TABLE IF EXISTS t_proj_no_key;
 DROP TABLE IF EXISTS t_proj_filter_rebuilt;
+DROP TABLE IF EXISTS t_proj_unstored_column;
 
 CREATE TABLE t_proj_filter_stored
 (
@@ -73,6 +74,27 @@ SELECT count() FROM mergeTreeProjection(currentDatabase(), t_proj_filter_rebuilt
 SELECT count() FROM mergeTreeProjection(currentDatabase(), t_proj_filter_rebuilt, p_with);
 SELECT count() FROM mergeTreeProjection(currentDatabase(), t_proj_filter_rebuilt, p_select_alias);
 
+-- the parts do not store a, so its value there is computed on read
+CREATE TABLE t_proj_unstored_column
+(
+    id UInt64,
+    version UInt64,
+    a UInt64 ALIAS id % 2,
+    PROJECTION p (SELECT id, a, _part_offset WHERE a = 0 ORDER BY id)
+)
+ENGINE = ReplacingMergeTree(version) ORDER BY id
+SETTINGS index_granularity = 128, max_bytes_to_merge_at_max_space_in_pool = 1, merge_text_indexes_and_projections_on_delete_only_merges = 1, deduplicate_merge_projection_mode = 'rebuild';
+
+INSERT INTO t_proj_unstored_column SELECT number, 1 FROM numbers(1000);
+INSERT INTO t_proj_unstored_column SELECT number, 2 FROM numbers(0, 1000, 3);
+ALTER TABLE t_proj_unstored_column MODIFY COLUMN a UInt64 DEFAULT id % 3;
+
+OPTIMIZE TABLE t_proj_unstored_column FINAL;
+
+SELECT 'filter on a column that the parts do not store';
+SELECT count() FROM t_proj_unstored_column WHERE a = 0 SETTINGS optimize_use_projections = 0;
+SELECT count() FROM mergeTreeProjection(currentDatabase(), t_proj_unstored_column, p);
+
 SYSTEM FLUSH LOGS part_log;
 
 SELECT 'merged, rebuilt';
@@ -84,3 +106,4 @@ ORDER BY table, event_time_microseconds DESC LIMIT 1 BY table;
 DROP TABLE t_proj_filter_stored;
 DROP TABLE t_proj_no_key;
 DROP TABLE t_proj_filter_rebuilt;
+DROP TABLE t_proj_unstored_column;

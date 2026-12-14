@@ -12,7 +12,11 @@ filters that are built again
 10000
 10000
 10000
+filter on a column that the parts do not store
+334
+334
 merged, rebuilt
 t_proj_filter_rebuilt	0	5
 t_proj_filter_stored	1	0
 t_proj_no_key	1	0
+t_proj_unstored_column	0	1
