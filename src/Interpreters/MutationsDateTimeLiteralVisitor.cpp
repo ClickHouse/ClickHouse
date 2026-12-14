@@ -256,6 +256,8 @@ ASTPtr rewriteCollectionWithTimezone(
     return function;
 }
 
+[[clang::no_destroy]] const std::unordered_set<String> wrapping_in_functions = {"in", "notIn", "globalIn", "globalNotIn"};
+
 /// For an IN expression like `column IN ('dt1', 'dt2')`, wrap each string literal.
 /// Returns true if any literal was wrapped.
 bool tryWrapInLiterals(
@@ -282,7 +284,9 @@ bool tryWrapInLiterals(
         return false;
 
     /// A set value would drop an alias, and fits only the column itself, not a lambda parameter or alias of its name.
-    const bool wrap_strings = bound_by_name || !right->tryGetAlias().empty();
+    const bool use_set_values = !bound_by_name && right->tryGetAlias().empty();
+    /// Any other string is wrapped only under these operators and for a column found by its whole name, else kept as written.
+    const auto wrap_type = wrapping_in_functions.contains(function.name) ? getDateTimeColumnType(id->name(), columns) : nullptr;
 
     bool wrapped = false;
     const auto zoned_type = withExplicitTimezone(dt, timezone);
@@ -292,6 +296,9 @@ bool tryWrapInLiterals(
     /// Walk its children and rewrite string literals.
     auto wrap_children = [&](ASTs & children)
     {
+        /// A list with a non-literal element is no constant set, so its strings take no set value.
+        const bool is_set
+            = use_set_values && std::ranges::all_of(children, [](const ASTPtr & child) { return child->as<ASTLiteral>() != nullptr; });
         ASTs rewritten;
         rewritten.reserve(children.size());
         for (const auto & child : children)
@@ -303,13 +310,14 @@ bool tryWrapInLiterals(
                 continue;
             }
 
-            wrapped = true;
-            if (wrap_strings || !lit->alias.empty())
+            if (!is_set || !lit->alias.empty())
             {
-                rewritten.push_back(wrapWithTimezone(child, dt, timezone));
+                rewritten.push_back(wrap_type ? wrapWithTimezone(child, wrap_type, timezone) : child);
+                wrapped = wrapped || wrap_type != nullptr;
                 continue;
             }
 
+            wrapped = true;
             auto value = convertAsSetMember(lit->value, zoned_type);
             if (!value)
                 continue;
@@ -326,7 +334,7 @@ bool tryWrapInLiterals(
         wrap_children(tuple_func->arguments->children);
     else if (auto * expr_list = right->as<ASTExpressionList>())
         wrap_children(expr_list->children);
-    else if (const auto * lit = right->as<ASTLiteral>(); lit && !wrap_strings)
+    else if (const auto * lit = right->as<ASTLiteral>(); lit && use_set_values)
     {
         /// A plain literal list is folded by the parser into one literal: `IN ('a')` is a String,
         /// `IN ('a','b')` a Tuple, `IN ['a']` an Array.

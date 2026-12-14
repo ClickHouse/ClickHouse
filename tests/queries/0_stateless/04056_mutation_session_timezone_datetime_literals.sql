@@ -338,6 +338,15 @@ SELECT 'in numeric dt64 tuple selected', arraySort(groupArray(id)) FROM mut_tz_i
 ALTER TABLE mut_tz_in_numeric64_tuple DELETE WHERE time IN tuple('20000101');
 SELECT 'in numeric dt64 tuple survivors', arraySort(groupArray(id)) FROM mut_tz_in_numeric64_tuple;
 
+-- A list holding a non-literal element is no constant set, so the numeric string keeps
+-- the reading CAST gives it, the date that id 9 holds.
+DROP TABLE IF EXISTS mut_tz_in_nonconst SYNC;
+CREATE TABLE mut_tz_in_nonconst (id UInt32, time DateTime, other DateTime) ENGINE = MergeTree ORDER BY id;
+INSERT INTO mut_tz_in_nonconst VALUES (1, 20000101, 1), (9, toDateTime('2000-01-01 00:00:00'), 1);
+SELECT 'in nonconst selected', arraySort(groupArray(id)) FROM mut_tz_in_nonconst WHERE time IN tuple('20000101', other);
+ALTER TABLE mut_tz_in_nonconst DELETE WHERE time IN tuple('20000101', other);
+SELECT 'in nonconst survivors', arraySort(groupArray(id)) FROM mut_tz_in_nonconst;
+
 -- A DateTime64 instant in the second before 1970 has a negative fraction.
 DROP TABLE IF EXISTS mut_tz_in_dt64_before_1970 SYNC;
 CREATE TABLE mut_tz_in_dt64_before_1970 (id UInt32, time DateTime64(3)) ENGINE = MergeTree ORDER BY id;
@@ -447,6 +456,16 @@ SELECT 'lambda scope pop survivors', arraySort(groupArray(id)) FROM mut_tz_lambd
 SELECT 'lambda scope pop strings kept', sum(countMatches(command, '2000-01-01 01:00:00')) FROM system.mutations
     WHERE database = currentDatabase() AND table = 'mut_tz_lambda_pop';
 
+-- The same shadowing under notNullIn: the parameter is a string, so its tuple is left alone.
+DROP TABLE IF EXISTS mut_tz_lambda_not_null_in SYNC;
+CREATE TABLE mut_tz_lambda_not_null_in (id UInt32, time DateTime, arr Array(String)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO mut_tz_lambda_not_null_in VALUES (1, toDateTime('2000-01-01 01:00:00'), ['2000-01-01 01:00:00']),
+                                             (9, toDateTime('2000-01-01 01:00:00', 'UTC'), ['other']);
+SELECT 'lambda shadow not null in selected', arraySort(groupArray(id)) FROM mut_tz_lambda_not_null_in
+    WHERE arrayExists(time -> notNullIn(time, tuple('2000-01-01 01:00:00')), arr);
+ALTER TABLE mut_tz_lambda_not_null_in DELETE WHERE arrayExists(time -> notNullIn(time, tuple('2000-01-01 01:00:00')), arr);
+SELECT 'lambda shadow not null in survivors', arraySort(groupArray(id)) FROM mut_tz_lambda_not_null_in;
+
 -- An alias keeps naming what it names in the identical SELECT: the string an
 -- element of the list is given, or, for an alias named like the column, its own
 -- expression rather than the column.
@@ -546,6 +565,25 @@ ALTER TABLE mut_tz_in_alias_table DELETE
         AND mut_tz_in_alias_table.time NOT IN ('2000-01-01 01:00:00');
 SELECT 'in alias table survivors', arraySort(groupArray(id)) FROM mut_tz_in_alias_table;
 
+-- An aliased list or string that nullIn, notNullIn or a qualified name is given stays as
+-- written, so the set keeps reading the numeric string as the epoch that ids 1-3 hold.
+DROP TABLE IF EXISTS mut_tz_in_alias_numeric SYNC;
+CREATE TABLE mut_tz_in_alias_numeric (id UInt32, time DateTime) ENGINE = MergeTree ORDER BY id;
+INSERT INTO mut_tz_in_alias_numeric VALUES (1, 20000101), (9, toDateTime('2000-01-01 00:00:00')),
+                                           (2, 20000101), (8, toDateTime('2000-01-01 00:00:00')),
+                                           (3, 20000101), (7, toDateTime('2000-01-01 00:00:00'));
+SELECT 'in alias not null in selected', arraySort(groupArray(id)) FROM mut_tz_in_alias_numeric
+    WHERE id IN (1, 9) AND notNullIn(time, tuple('20000101') AS st) AND length(st.1) = 8;
+SELECT 'in alias null in selected', arraySort(groupArray(id)) FROM mut_tz_in_alias_numeric
+    WHERE id IN (2, 8) AND nullIn(time, tuple('20000101' AS lit)) AND length(lit) = 8;
+SELECT 'in alias qualified numeric selected', arraySort(groupArray(id)) FROM mut_tz_in_alias_numeric
+    WHERE id IN (3, 7) AND mut_tz_in_alias_numeric.time IN tuple('20000101' AS lit) AND length(lit) = 8;
+ALTER TABLE mut_tz_in_alias_numeric DELETE WHERE id IN (1, 9) AND notNullIn(time, tuple('20000101') AS st) AND length(st.1) = 8;
+ALTER TABLE mut_tz_in_alias_numeric DELETE WHERE id IN (2, 8) AND nullIn(time, tuple('20000101' AS lit)) AND length(lit) = 8;
+ALTER TABLE mut_tz_in_alias_numeric DELETE
+    WHERE id IN (3, 7) AND mut_tz_in_alias_numeric.time IN tuple('20000101' AS lit) AND length(lit) = 8;
+SELECT 'in alias numeric survivors', arraySort(groupArray(id)) FROM mut_tz_in_alias_numeric;
+
 -- One case under a second session timezone, so that the file stays discriminating
 -- even for a server whose own timezone is America/Denver.
 SET session_timezone = 'Asia/Tokyo';
@@ -594,6 +632,7 @@ DROP TABLE mut_tz_in_numeric SYNC;
 DROP TABLE mut_tz_in_numeric64 SYNC;
 DROP TABLE mut_tz_in_numeric_tuple SYNC;
 DROP TABLE mut_tz_in_numeric64_tuple SYNC;
+DROP TABLE mut_tz_in_nonconst SYNC;
 DROP TABLE mut_tz_in_dt64_before_1970 SYNC;
 DROP TABLE mut_tz_in_dt64_mixed SYNC;
 DROP TABLE mut_tz_lambda_in SYNC;
@@ -602,6 +641,7 @@ DROP TABLE mut_tz_lambda_dt SYNC;
 DROP TABLE mut_tz_lambda_field SYNC;
 DROP TABLE mut_tz_lambda_column SYNC;
 DROP TABLE mut_tz_lambda_pop SYNC;
+DROP TABLE mut_tz_lambda_not_null_in SYNC;
 DROP TABLE mut_tz_in_alias SYNC;
 DROP TABLE mut_tz_in_alias_ref SYNC;
 DROP TABLE mut_tz_in_alias_shadow SYNC;
@@ -612,5 +652,6 @@ DROP TABLE mut_tz_in_alias_column SYNC;
 DROP TABLE mut_tz_in_alias_subcolumn SYNC;
 DROP TABLE mut_tz_in_alias_qualified SYNC;
 DROP TABLE mut_tz_in_alias_table SYNC;
+DROP TABLE mut_tz_in_alias_numeric SYNC;
 DROP TABLE mut_tz_in_tokyo SYNC;
 DROP TABLE mut_tz_in_tokyo_mixed SYNC;
