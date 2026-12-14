@@ -9,7 +9,6 @@
 
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeEnum.h>
-#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/IDataType.h>
@@ -175,7 +174,7 @@ public:
 
             /// The Enum names are the `Field` values, which keep the zero padding of `FixedString`, and a `Nullable`
             /// element makes the result `Nullable(String)`, which the `toString` of the Enum does not keep.
-            if (!isString(removeLowCardinality(assert_cast<const DataTypeArray &>(*literal_to->getResultType()).getNestedType())))
+            if (!isString(assert_cast<const DataTypeArray &>(*literal_to->getResultType()).getNestedType()))
                 return;
 
             auto array_to = literal_to->getValue().safeGet<Array>();
@@ -190,6 +189,10 @@ public:
                 string_values.insert(value.safeGet<std::string>());
 
             string_values.insert(literal_default->getValue().safeGet<std::string>());
+
+            /// `getEnumType` builds at most an `Enum16`, which holds 65536 distinct values.
+            if (string_values.size() > 65536)
+                return;
 
             changeTransformArguments(*function_modified_transform_node, string_values, context);
             wrapIntoToString(*function_node, std::move(modified_transform_node), context);
