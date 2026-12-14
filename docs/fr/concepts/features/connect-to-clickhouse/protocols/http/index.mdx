@@ -307,7 +307,7 @@ curl -G 'http://localhost:8123/' --data-urlencode 'query=SELECT * FROM hits' --d
 curl 'http://localhost:8123/?query=SELECT+a,+count()+FROM+hits+GROUP+BY+a+ORDER+BY+a&limit=-5'
 ```
 
-Comme ces paramètres encapsulent la requête au lieu de la réécrire, ils se combinent avec une clause `FORMAT` et avec un `ORDER BY` à l&#39;intérieur de la requête, et ils ne modifient jamais les lignes écrites par un `INSERT` : un paramètre de construction appliqué à un statement `INSERT ... SELECT` agit sur l&#39;ensemble de résultats (vide) du statement lui-même, et non sur son `SELECT` source. Pour agir sur la source, placez le paramètre dans la clause `SETTINGS` du `SELECT` lui-même :
+Comme ces paramètres encapsulent la requête au lieu de la réécrire, ils se combinent avec une clause `FORMAT` et avec un `ORDER BY` à l&#39;intérieur de la requête, et ils ne modifient jamais les lignes écrites par un `INSERT` : un paramètre de construction appliqué à un statement `INSERT ... SELECT` agit sur l&#39;ensemble de résultats (vide) du statement lui-même, et non sur son `SELECT` source. Pour agir sur la source, placez le paramètre dans la clause `SETTINGS` du `SELECT` lui-même :
 
 ```sql
 -- Inserts all 10 rows: `limit` applies to the INSERT statement, not to its SELECT
@@ -318,7 +318,7 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 ```
 
 <Warning>
-  `filter` n&#39;est pas un mécanisme de contrôle d&#39;accès. Il enveloppe la requête dans une sous-requête à laquelle il applique une clause `WHERE` : les données sous-jacentes peuvent donc être lues et traitées avant l&#39;application du filtre. Pour restreindre les lignes auxquelles un utilisateur peut accéder, utilisez des [politiques de ligne](/fr/concepts/features/security/access-rights#row-policy-management) ou [`additional_table_filters`](/fr/reference/settings/session-settings/additional#additional_table_filters).
+  `filter` n&#39;est pas un mécanisme de contrôle d&#39;accès. Il enveloppe la requête dans une sous-requête à laquelle il applique une clause `WHERE` : les données sous-jacentes peuvent donc être lues et traitées avant l&#39;application du filtre. Pour restreindre les lignes auxquelles un utilisateur peut accéder, utilisez des [politiques de ligne](/fr/concepts/features/security/access-rights#row-policy-management).
 </Warning>
 
 ### Surcharger les formats et la compression {#format-and-compression-overrides}

@@ -318,7 +318,7 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 ```
 
 <Warning>
-  لا يُعدّ `filter` آليةً للتحكم في الوصول، إذ يضيف عبارة `WHERE` حول استعلام فرعي مُغلِّف، ومن ثَمّ قد تُقرأ البيانات الأساسية وتُعالَج قبل تطبيق عامل التصفية. ولتقييد الصفوف التي يمكن للمستخدم الوصول إليها، استخدم [سياسات الصفوف](/ar/concepts/features/security/access-rights#row-policy-management) أو [`additional_table_filters`](/ar/reference/settings/session-settings/additional#additional_table_filters).
+  لا يُعدّ `filter` آليةً للتحكم في الوصول، إذ يضيف عبارة `WHERE` حول استعلام فرعي مُغلِّف، ومن ثَمّ قد تُقرأ البيانات الأساسية وتُعالَج قبل تطبيق عامل التصفية. ولتقييد الصفوف التي يمكن للمستخدم الوصول إليها، استخدم [سياسات الصفوف](/ar/concepts/features/security/access-rights#row-policy-management).
 </Warning>
 
 ### تجاوز الصيغ والضغط {#format-and-compression-overrides}

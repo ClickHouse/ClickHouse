@@ -318,7 +318,7 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 ```
 
 <Warning>
-  `filter` はアクセス制御の仕組みではありません。これは既存のクエリをラッピングするサブクエリに `WHERE` 句を追加するものであるため、フィルタが適用される前に基になるデータが読み取られ、処理される可能性があります。ユーザーがアクセスできる行を制限するには、[行ポリシー](/ja/concepts/features/security/access-rights#row-policy-management) または [`additional_table_filters`](/ja/reference/settings/session-settings/additional#additional_table_filters) を使用してください。
+  `filter` はアクセス制御の仕組みではありません。これは既存のクエリをラッピングするサブクエリに `WHERE` 句を追加するものであるため、フィルタが適用される前に基になるデータが読み取られ、処理される可能性があります。ユーザーがアクセスできる行を制限するには、[行ポリシー](/ja/concepts/features/security/access-rights#row-policy-management) を使用してください。
 </Warning>
 
 ### フォーマットと圧縮のオーバーライド {#format-and-compression-overrides}

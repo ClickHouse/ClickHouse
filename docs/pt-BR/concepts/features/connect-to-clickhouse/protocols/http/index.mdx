@@ -318,7 +318,7 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 ```
 
 <Warning>
-  `filter` não é um mecanismo de controle de acesso. Ele adiciona uma cláusula `WHERE` a uma subconsulta que encapsula a consulta original, de modo que os dados subjacentes podem ser lidos e processados antes da aplicação do filtro. Para restringir quais linhas um usuário pode acessar, use [row policies](/pt-BR/concepts/features/security/access-rights#row-policy-management) ou [`additional_table_filters`](/pt-BR/reference/settings/session-settings/additional#additional_table_filters).
+  `filter` não é um mecanismo de controle de acesso. Ele adiciona uma cláusula `WHERE` a uma subconsulta que encapsula a consulta original, de modo que os dados subjacentes podem ser lidos e processados antes da aplicação do filtro. Para restringir quais linhas um usuário pode acessar, use [row policies](/pt-BR/concepts/features/security/access-rights#row-policy-management).
 </Warning>
 
 ### Substituição de formatos e compressão {#format-and-compression-overrides}

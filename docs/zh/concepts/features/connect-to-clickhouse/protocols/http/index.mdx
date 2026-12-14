@@ -318,7 +318,7 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 ```
 
 <Warning>
-  `filter` 并非访问控制机制。它会在外层包装的子查询上添加 `WHERE` 子句，因此在应用过滤器之前，底层数据仍可能被读取和处理。如需限制用户可访问的行，请使用[行策略](/zh/concepts/features/security/access-rights#row-policy-management)或 [`additional_table_filters`](/zh/reference/settings/session-settings/additional#additional_table_filters)。
+  `filter` 并非访问控制机制。它会在外层包装的子查询上添加 `WHERE` 子句，因此在应用过滤器之前，底层数据仍可能被读取和处理。如需限制用户可访问的行，请使用[行策略](/zh/concepts/features/security/access-rights#row-policy-management)。
 </Warning>
 
 ### 覆盖格式与压缩 {#format-and-compression-overrides}

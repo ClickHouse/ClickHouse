@@ -318,7 +318,7 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 ```
 
 <Warning>
-  `filter`는 액세스 제어 메커니즘이 아닙니다. 이 기능은 쿼리를 서브쿼리로 감싼 뒤 그 바깥에 `WHERE` 절을 추가하는 방식이므로, 필터(filter)가 적용되기 전에 기반 데이터가 이미 읽히고 처리될 수 있습니다. 사용자가 액세스할 수 있는 행을 제한하려면 [row policy](/ko/concepts/features/security/access-rights#row-policy-management) 또는 [`additional_table_filters`](/ko/reference/settings/session-settings/additional#additional_table_filters)를 사용하십시오.
+  `filter`는 액세스 제어 메커니즘이 아닙니다. 이 기능은 쿼리를 서브쿼리로 감싼 뒤 그 바깥에 `WHERE` 절을 추가하는 방식이므로, 필터(filter)가 적용되기 전에 기반 데이터가 이미 읽히고 처리될 수 있습니다. 사용자가 액세스할 수 있는 행을 제한하려면 [row policy](/ko/concepts/features/security/access-rights#row-policy-management)를 사용하십시오.
 </Warning>
 
 ### 포맷 및 압축 재정의 {#format-and-compression-overrides}

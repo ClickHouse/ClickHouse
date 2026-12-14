@@ -318,7 +318,7 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 ```
 
 <Warning>
-  `filter` не является механизмом управления доступом. Он добавляет предложение `WHERE` поверх оборачивающего подзапроса, поэтому исходные данные могут быть прочитаны и обработаны ещё до применения фильтра. Чтобы ограничить, к каким строкам у пользователя есть доступ, используйте [ROW POLICY](/ru/concepts/features/security/access-rights#row-policy-management) или [`additional_table_filters`](/ru/reference/settings/session-settings/additional#additional_table_filters).
+  `filter` не является механизмом управления доступом. Он добавляет предложение `WHERE` поверх оборачивающего подзапроса, поэтому исходные данные могут быть прочитаны и обработаны ещё до применения фильтра. Чтобы ограничить, к каким строкам у пользователя есть доступ, используйте [ROW POLICY](/ru/concepts/features/security/access-rights#row-policy-management).
 </Warning>
 
 ### Переопределение форматов и сжатия {#format-and-compression-overrides}
