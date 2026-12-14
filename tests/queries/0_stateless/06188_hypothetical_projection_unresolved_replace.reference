@@ -1,0 +1,65 @@
+a change of a column that only an unresolved replacement names
+With p_list_nested (normal projection, hypothetical):
+status:       applicable
+With p_regexp_nested (normal projection, hypothetical):
+status:       applicable
+With p_list (normal projection, hypothetical):
+status:       applicable
+With p_regexp (normal projection, hypothetical):
+status:       applicable
+With p_except_first (normal projection, hypothetical):
+status:       applicable
+With p_star_except_first (normal projection, hypothetical):
+status:       applicable
+With p_replace_first (normal projection, hypothetical):
+status:       applicable
+With p_used (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `c` was UInt64, now Float64. Run CREATE HYPOTHETICAL PROJECTION again
+the column is dropped
+With p_list_nested (normal projection, hypothetical):
+status:       applicable
+With p_regexp_nested (normal projection, hypothetical):
+status:       applicable
+With p_list (normal projection, hypothetical):
+status:       applicable
+With p_regexp (normal projection, hypothetical):
+status:       applicable
+With p_except_first (normal projection, hypothetical):
+status:       applicable
+With p_star_except_first (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: the columns under `* EXCEPT (b, c) REPLACE (c + 1 AS b)` were (a, b, c), now (a, b). Run CREATE HYPOTHETICAL PROJECTION again
+With p_replace_first (normal projection, hypothetical):
+status:       applicable
+With p_used (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `c` was UInt64, now absent. Run CREATE HYPOTHETICAL PROJECTION again
+a replacement that can read the column stays bound
+With p_with_alias (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `c` was UInt64 ALIAS a + 1, now absent. Run CREATE HYPOTHETICAL PROJECTION again
+With p_alias_inside (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `c` was UInt64 ALIAS a + 1, now absent. Run CREATE HYPOTHETICAL PROJECTION again
+With p_qualified_name (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `c` was UInt64 ALIAS a + 1, now absent. Run CREATE HYPOTHETICAL PROJECTION again
+With p_apply_lambda (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `c` was UInt64 ALIAS a + 1, now absent. Run CREATE HYPOTHETICAL PROJECTION again
+with virtual columns, an asterisk matches a name that is not a column
+With p_virtual (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `c` was UInt64 ALIAS a + 1, now absent. Run CREATE HYPOTHETICAL PROJECTION again
+the asterisk that count drops
+With p_count_star (aggregate projection, hypothetical):
+status:       applicable
+With p_count_distinct (aggregate projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `c` was UInt64, now Float64. Run CREATE HYPOTHETICAL PROJECTION again
+With p_count_star (aggregate projection, hypothetical):
+status:       applicable
+With p_count_distinct (aggregate projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `c` was UInt64, now absent. Run CREATE HYPOTHETICAL PROJECTION again

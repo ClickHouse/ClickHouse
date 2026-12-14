@@ -13,9 +13,11 @@
 #include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTSubquery.h>
 #include <Parsers/IAST_erase.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Common/Exception.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/quoteString.h>
 
 #include <Poco/String.h>
@@ -102,8 +104,15 @@ void eraseUnbound(ASTs & names, const ColumnsDescription & columns, const NameSe
 /// from the analysis, such as `b` in `isNull(b)`, while its type decides the result;
 /// as `ReplaceAliasByExpressionMatcher`, a lambda parameter masks a column of the same name
 void bindNames(
-    const IAST & ast, const ColumnsDescription & columns, const ContextPtr & context, const NameSet & masked, HypotheticalBinding & binding)
+    const IAST & ast,
+    const ColumnsDescription & columns,
+    const ContextPtr & context,
+    const NameSet & masked,
+    const UnorderedSetWithMemoryTracking<const IAST *> & unresolved,
+    HypotheticalBinding & binding)
 {
+    if (unresolved.contains(&ast))
+        return;
     /// the names in `EXCEPT` are not read, but `EXCEPT STRICT` and `COLUMNS(t.b) EXCEPT b` need them to exist
     if (ast.as<ASTColumnsExceptTransformer>())
     {
@@ -120,11 +129,11 @@ void bindNames(
         const auto matcher = buildQueryTree(table_list, context);
         for (const auto & name : table_list->as<ASTColumnsListMatcher &>().column_list->children)
             if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(name->as<ASTIdentifier &>().name()))
-                bindNames(*name, columns, context, masked, binding);
+                bindNames(*name, columns, context, masked, unresolved, binding);
         binding.expansions.emplace_back(table_list, expand(*table_list, columns));
         for (const auto & child : ast.children)
             if (child != list->column_list)
-                bindNames(*child, columns, context, masked, binding);
+                bindNames(*child, columns, context, masked, unresolved, binding);
         return;
     }
     /// the names of `t.COLUMNS(...)` stay bound for existence, and those that the transformers discard are not read
@@ -135,11 +144,11 @@ void bindNames(
         const auto matcher = buildQueryTree(table_list, context);
         for (const auto & name : table_list->as<ASTQualifiedColumnsListMatcher &>().column_list->children)
             if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(name->as<ASTIdentifier &>().name()))
-                bindNames(*name, columns, context, masked, binding);
+                bindNames(*name, columns, context, masked, unresolved, binding);
         binding.expansions.emplace_back(table_list, expand(*table_list, columns));
         for (const auto & child : ast.children)
             if (child != list->column_list)
-                bindNames(*child, columns, context, masked, binding);
+                bindNames(*child, columns, context, masked, unresolved, binding);
         return;
     }
     if (const auto * function = ast.as<ASTFunction>(); function && function->name == "lambda")
@@ -147,7 +156,7 @@ void bindNames(
         NameSet inner = masked;
         for (auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
             inner.insert(std::move(name));
-        bindNames(*function->arguments->children[1], columns, context, inner, binding);
+        bindNames(*function->arguments->children[1], columns, context, inner, unresolved, binding);
         return;
     }
     if (const auto * identifier = ast.as<ASTIdentifier>())
@@ -155,10 +164,10 @@ void bindNames(
         const auto & name = identifier->name();
         /// an `ALIAS` expression is written at table scope
         if (!masked.contains(name) && bindColumn(name, columns, binding) && columns.hasAlias(name))
-            bindNames(*columns.getDefault(name)->expression, columns, context, {}, binding);
+            bindNames(*columns.getDefault(name)->expression, columns, context, {}, unresolved, binding);
     }
     for (const auto & child : ast.children)
-        bindNames(*child, columns, context, masked, binding);
+        bindNames(*child, columns, context, masked, unresolved, binding);
 }
 
 /// the analyzer reads a projection with every column as ordinary, so a matcher expands over all of them
@@ -203,8 +212,15 @@ bool removesAsterisk(const ASTFunction & function)
     return (lowercase == "count" || lowercase == "countstate") && Poco::toLower(function.name) != "countdistinct";
 }
 
-void bindExpansions(const ASTPtr & ast, const ColumnsDescription & columns, const ContextPtr & context, HypotheticalBinding & binding)
+void bindExpansions(
+    const ASTPtr & ast,
+    const ColumnsDescription & columns,
+    const ContextPtr & context,
+    const UnorderedSetWithMemoryTracking<const IAST *> & unresolved,
+    HypotheticalBinding & binding)
 {
+    if (unresolved.contains(ast.get()))
+        return;
     if (ast->as<ASTAsterisk>() || ast->as<ASTColumnsRegexpMatcher>())
     {
         const auto matcher = buildQueryTree(ast, context);
@@ -222,11 +238,67 @@ void bindExpansions(const ASTPtr & ast, const ColumnsDescription & columns, cons
         {
             for (const auto & argument : child->children)
                 if (!argument->as<ASTAsterisk>())
-                    bindExpansions(argument, columns, context, binding);
+                    bindExpansions(argument, columns, context, unresolved, binding);
             continue;
         }
-        bindExpansions(child, columns, context, binding);
+        bindExpansions(child, columns, context, unresolved, binding);
     }
+}
+
+bool hasAlias(const IAST & ast)
+{
+    return !ast.tryGetAlias().empty() || std::ranges::any_of(ast.children, [](const ASTPtr & child) { return hasAlias(*child); });
+}
+
+/// as `resolveMatcher`, a `REPLACE` replacement is resolved only for a matched column that no earlier transformer takes
+void collectUnresolved(
+    const ASTPtr & ast,
+    const ColumnsDescription & columns,
+    const ContextPtr & context,
+    UnorderedSetWithMemoryTracking<const IAST *> & unresolved)
+{
+    if (ast->as<ASTSubquery>())
+        return;
+    if (const auto * function = ast->as<ASTFunction>(); function && function->name == "lambda")
+        return;
+    /// as `resolveFunction`, `count` and `countState` drop an unqualified `*` argument before resolving it
+    if (const auto * function = ast->as<ASTFunction>(); function && function->arguments && removesAsterisk(*function))
+        for (const auto & argument : function->arguments->children)
+            if (const auto * argument_asterisk = argument->as<ASTAsterisk>(); argument_asterisk && !argument_asterisk->expression)
+                unresolved.insert(argument.get());
+
+    const auto * asterisk = ast->as<ASTAsterisk>();
+    const auto * regexp = ast->as<ASTColumnsRegexpMatcher>();
+    const auto * list = ast->as<ASTColumnsListMatcher>();
+    ASTPtr transformers;
+    if (asterisk && !asterisk->expression)
+        transformers = asterisk->transformers;
+    else if (regexp && !regexp->expression)
+        transformers = regexp->transformers;
+    else if (list && !list->expression
+        && std::ranges::none_of(list->column_list->children, [](const ASTPtr & name) { return name->as<ASTIdentifier &>().compound(); }))
+        transformers = list->transformers;
+
+    if (transformers)
+    {
+        const auto query_tree = buildQueryTree(ast, context);
+        auto & matcher = query_tree->as<MatcherNode &>();
+        const auto & nodes = matcher.getColumnTransformers().getNodes();
+        for (size_t i = 0; i < nodes.size(); ++i)
+        {
+            if (!nodes[i]->as<ReplaceColumnTransformerNode>())
+                continue;
+            for (const auto & replacement : transformers->children[i]->children)
+            {
+                const auto & name = replacement->as<ASTColumnsReplaceTransformer::Replacement &>().name;
+                if (!matcher.isMatchingColumn(name) || (regexp && !describeColumn(name, columns))
+                    || matcher.findDiscardingTransformer(name) != nodes[i].get())
+                    unresolved.insert(replacement.get());
+            }
+        }
+    }
+    for (const auto & child : ast->children)
+        collectUnresolved(child, columns, context, unresolved);
 }
 
 HypotheticalBinding bindDefinition(
@@ -236,8 +308,12 @@ HypotheticalBinding bindDefinition(
     const auto & columns = metadata.getColumns();
     for (const auto & name : required_columns)
         bindColumn(name, columns, binding);
-    bindNames(*definition, columns, context, {}, binding);
-    bindExpansions(definition, columns, context, binding);
+    UnorderedSetWithMemoryTracking<const IAST *> unresolved;
+    /// an alias is visible in the whole query, so it can rename a listed column or be read outside its replacement
+    if (!hasAlias(*definition))
+        collectUnresolved(definition, columns, context, unresolved);
+    bindNames(*definition, columns, context, {}, unresolved, binding);
+    bindExpansions(definition, columns, context, unresolved, binding);
     for (const auto & [matcher, names] : binding.expansions)
         for (const auto & name : names)
             binding.expanded_columns.insert(columns.getColumnOrSubcolumn(GetColumnsOptions::All, name).getNameInStorage());
