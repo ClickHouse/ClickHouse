@@ -37,6 +37,8 @@ public:
 
     String getName() const override { return name; }
 
+    String getUsedNamedCollectionName() const override { return configuration ? configuration->named_collection_name : String{}; }
+
     bool hasStaticStructure() const override { return configuration->structure != "auto"; }
 
     bool needStructureHint() const override { return configuration->structure == "auto"; }
@@ -95,9 +97,13 @@ protected:
     ObjectStoragePtr getObjectStorage(const ContextPtr & context, bool create_readonly) const;
     StorageObjectStorageConfigurationPtr getConfiguration(ContextPtr context) const;
 
+    void checkPathsIfSourceGrantFiltered(const ContextPtr & context, bool is_insert_query) const;
+
     static std::shared_ptr<Settings> createEmptySettings();
 
     mutable StorageObjectStorageConfigurationPtr configuration;
+    /// Whether `checkPathsIfSourceGrantFiltered` decided for an insert, once it decided.
+    mutable std::optional<bool> paths_checked_for_insert;
     mutable ObjectStoragePtr object_storage;
     mutable bool object_storage_is_readonly = false;
     ColumnsDescription structure_hint;

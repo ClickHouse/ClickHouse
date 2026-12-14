@@ -45,6 +45,7 @@
 #    include <Disks/IO/WriteBufferFromDistributedCache.h>
 #    include <Server/DistributedCache/DistributedCacheServerConnectionRegistry.h>
 #endif
+#include <base/clickhouseGetEnv.h>
 #include <base/sanitizer_defs.h>
 #include <base/sort.h>
 #include <base/types.h>
@@ -1407,6 +1408,8 @@ The replica name in ZooKeeper.
     DECLARE(UInt64, amber_connections_sndbuf, 0, R"(The size of the SO_SNDBUF option for Amber connections. If set to a value greater than 0, overrides the kernel TCP autotuning for the send buffer. 0 = kernel default (autotuning). Note: changing this setting back to 0 restores autotuning only for newly created connections; existing pooled connections retain fixed buffer sizes until they are recreated.)", 0) \
     DECLARE(UInt64, streaming_exchange_sndbuf, 0, R"(The size of the SO_SNDBUF option for streaming exchange sockets of multi-stage distributed queries. 0 = kernel default (TCP autotuning). A value greater than 0 caps the per-socket send buffer (clamped by net.core.wmem_max), at the cost of capping the stream at sndbuf/RTT on high-RTT links. Read per connection, so a config reload applies to new connections only.)", 0) \
     DECLARE(UInt64, streaming_exchange_rcvbuf, 0, R"(The size of the SO_RCVBUF option for streaming exchange sockets of multi-stage distributed queries. 0 = kernel default (TCP autotuning). A value greater than 0 caps the per-socket receive buffer (clamped by net.core.rmem_max). Read per connection, so a config reload applies to new connections only.)", 0) \
+    DECLARE(UInt64, distributed_query_temporary_files_remover_threads, 2, R"(The maximum number of background threads that remove the temporary files of multi-stage distributed queries. The threads are taken from the global thread pool only while there are files to remove. With 0, a query removes its temporary files before it sends the end of the result to the client.)", 0) \
+    DECLARE(UInt64, distributed_query_temporary_files_remover_max_pending_files, 100000, R"(The largest number of temporary files of multi-stage distributed queries that wait for removal in background threads. When more files wait, a query removes its temporary files itself before it sends the end of the result to the client.)", 0) \
     DECLARE(UInt64, global_profiler_real_time_period_ns, default_global_profiler_period_ns, R"(Period for real clock timer of global profiler (in nanoseconds). Set 0 value to turn off the real clock global profiler. Recommended value is at least 10000000 (100 times a second) for single queries or 1000000000 (once a second) for cluster-wide profiling. Defaults to 0 in MemorySanitizer builds, where the sampling profiler is disabled.)", 0) \
     DECLARE(UInt64, global_profiler_cpu_time_period_ns, default_global_profiler_period_ns, R"(Period for CPU clock timer of global profiler (in nanoseconds). Set 0 value to turn off the CPU clock global profiler. Recommended value is at least 10000000 (100 times a second) for single queries or 1000000000 (once a second) for cluster-wide profiling. Defaults to 0 in MemorySanitizer builds, where the sampling profiler is disabled.)", 0) \
     DECLARE(Bool, enable_azure_sdk_logging, false, R"(Enables logging from Azure sdk)", 0) \
@@ -1499,23 +1502,26 @@ When enabled, a `default` workload is created implicitly if one is not defined e
 **See Also**
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
 )", 0) \
-    DECLARE(Bool, cpu_slot_preemption, true, R"(
-Defines how workload scheduling for CPU resources (MASTER THREAD and WORKER THREAD) is done.
+    DECLARE(Bool, query_slot_admission_uses_priority, true, R"(
+Defines which workload setting orders the admission of waiting queries between sibling workloads for the `QUERY` resource.
 
-- If `true` (default), accounting is done based on actual CPU time consumed. A fair number of CPU time would be allocated to competing workloads. Slots are allocated for a limited amount of time and re-requested after expiry. Slot requesting may block thread execution in case of CPU resource overload, i.e., preemption may happen. This ensures CPU-time fairness.
-- If `false`, accounting is based on the number of CPU slots allocated. A fair number of CPU slots would be allocated to competing workloads. A slot is allocated when a thread starts, held continuously, and released when the thread ends execution. The number of threads allocated for query execution may only increase from 1 to `max_threads` and never decrease. This is more favorable to long-running queries and may lead to CPU starvation of short queries.
+- If `true` (default), queries are admitted according to the `priority` workload setting. This is the compatibility mode that keeps the behavior of previous versions.
+- If `false`, queries are admitted according to the `precedence` workload setting, the same way as memory reservations. Query slots are never evicted, so `precedence` only affects the order of admission.
+
+The default is going to change to `false` in a future release. The setting is applied on server startup.
 
 **Example**
 
 ```xml
-<cpu_slot_preemption>true</cpu_slot_preemption>
+<query_slot_admission_uses_priority>false</query_slot_admission_uses_priority>
 ```
 
 **See Also**
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
 )", 0) \
+    DECLARE(Bool, cpu_slot_preemption, true, R"(The setting is deprecated and has no effect: workload scheduling of CPU resources is always preemptive.)", SettingsTierType::OBSOLETE) \
     DECLARE(UInt64, cpu_slot_quantum_ns, 10000000, R"(
-It defines how many CPU nanoseconds a thread is allowed to consume after acquired a CPU slot and before it should request another CPU slot. Makes sense only if `cpu_slot_preemption` is enabled and CPU resource is defined for MASTER THREAD or WORKER THREAD.
+It defines how many CPU nanoseconds a thread is allowed to consume after acquired a CPU slot and before it should request another CPU slot. Makes sense only if CPU resource is defined for MASTER THREAD or WORKER THREAD.
 
 **Example**
 
@@ -1527,7 +1533,7 @@ It defines how many CPU nanoseconds a thread is allowed to consume after acquire
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
 )", 0) \
     DECLARE(Bool, cpu_slot_parking, true, R"(
-Defines whether a query thread releases (parks) its CPU slot while it is blocked on a non-CPU wait, such as some I/O operations or idling with no task available. A parked thread does not count against the CPU concurrency limit, so another thread can use the otherwise-idle CPU; the slot is re-acquired when the wait ends. Applies only when `cpu_slot_preemption` is enabled and a single CPU resource defines both MASTER THREAD and WORKER THREAD; in other configurations it has no effect. Can be changed without a server restart.
+Defines whether a query thread releases (parks) its CPU slot while it is blocked on a non-CPU wait, such as some I/O operations or idling with no task available. A parked thread does not count against the CPU concurrency limit, so another thread can use the otherwise-idle CPU; the slot is re-acquired when the wait ends. Applies only when a single CPU resource defines both MASTER THREAD and WORKER THREAD; in other configurations it has no effect. Can be changed without a server restart.
 
 **Example**
 
@@ -1539,7 +1545,7 @@ Defines whether a query thread releases (parks) its CPU slot while it is blocked
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
 )", 0) \
     DECLARE(UInt64, cpu_slot_preemption_timeout_ms, 1000, R"(
-It defines how many milliseconds could a worker thread wait during preemption, i.e. while waiting for another CPU slot to be granted. After this timeout, if thread was unable to acquire a new CPU slot it will exit and the query is scaled down to a lower number of concurrently executing threads dynamically. Note that master thread never downscaled, but could be preempted indefinitely. Makes sense only when `cpu_slot_preemption` is enabled and CPU resource is defined for WORKER THREAD.
+It defines how many milliseconds could a worker thread wait during preemption, i.e. while waiting for another CPU slot to be granted. After this timeout, if thread was unable to acquire a new CPU slot it will exit and the query is scaled down to a lower number of concurrently executing threads dynamically. Note that master thread never downscaled, but could be preempted indefinitely. Makes sense only when CPU resource is defined for WORKER THREAD.
 
 **Example**
 
@@ -2159,6 +2165,8 @@ The validation of the configuration is not skipped.
 
 The executable code is about 500 MiB, and both the `<mlock>` and the integrity check read all of it. On a cold page cache and a network disk, that takes several seconds, most of the startup time. It is useful where the server is often restarted, such as in tests, benchmarks and short-lived instances. The cost is that the code can be paged out under memory pressure, and a corrupted executable is not detected at startup.
 
+When the server is ready for connections, a background thread asks the kernel to read the code into the page cache (`madvise` with `MADV_WILLNEED`), so that the first queries wait less for the code to be read from the disk.
+
 **Example**
 
 ```xml
@@ -2340,6 +2348,7 @@ Configured as `named_collections_storage.type` (`<named_collections_storage><typ
     DECLARE(String, logger_syslog_level, "trace", R"(Log level for logging to syslog.)", 0, "logger.syslog_level") \
     DECLARE(Bool, logger_async, true, R"(When `<true>` (default) logging will happen asynchronously (one background thread per output channel). Otherwise it will log inside the thread calling LOG.)", 0, "logger.async") \
     DECLARE(UInt64, logger_async_queue_max_size, 65536, R"(When using async logging, the max amount of messages that will be kept in the queue waiting for flushing. Extra messages will be dropped. Rounded up to the next power of two (e.g. `100000` becomes `131072`).)", 0, "logger.async_queue_max_size") \
+    DECLARE(UInt64, logger_max_message_size, 1048576, R"(The maximum size in bytes of one log message, and of each argument of its format string. A longer one is cut: its head and tail are kept and the middle is replaced with a marker with the number of removed bytes. Sensitive data is masked before the cut. It is applied to all log outputs, `system.text_log` and the logs sent to clients. `0` means no limit.)", 0, "logger.max_message_size") \
     DECLARE(String, logger_startup_level, "", R"(Startup level is used to set the root logger level at server startup. After startup log level is reverted to the `<level>` setting.)", 0, "logger.startup_level") \
     DECLARE(String, logger_shutdown_level, "", R"(Shutdown level is used to set the root logger level at server Shutdown.)", 0, "logger.shutdown_level") \
     DECLARE(String, openssl_server_private_key_file, "", R"(Path to the file with the secret key of the PEM certificate. The file may contain a key and certificate at the same time.)", 0, "openSSL.server.privateKeyFile") \
@@ -3344,7 +3353,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
                             /// variable's value as `<from_env>VALUE</from_env>` and imports its
                             /// children, so parse it the same way and exempt those imported keys.
                             const auto & env_name = elem->getAttribute("from_env");
-                            if (const char * env_val = std::getenv(env_name.c_str())) // NOLINT(concurrency-mt-unsafe)
+                            if (const char * env_val = clickhouseGetEnv(env_name.c_str()))
                             {
                                 try
                                 {
@@ -3598,7 +3607,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
             {
                 if (effective_include_from.has_from_env)
                 {
-                    if (const char * env_val = std::getenv(effective_include_from.from_env_name.c_str())) // NOLINT(concurrency-mt-unsafe)
+                    if (const char * env_val = clickhouseGetEnv(effective_include_from.from_env_name.c_str()))
                         src = env_val;
                 }
                 else if (effective_include_from.has_from_zk)
@@ -4151,7 +4160,6 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"workloads_respect_server_memory_limit", {std::to_string(context->getConfigRef().getBool("workloads_respect_server_memory_limit", false)), ChangeableWithoutRestart::Yes}},
             {"workloads_server_memory_to_spill_ratio", {fmt::format("{}", context->getWorkloadEntityStoragePtr()->getImplicitEntitiesConfig().memory_to_spill_ratio), ChangeableWithoutRestart::Yes}},
             {"implicit_default_workload", {std::to_string(context->getConfigRef().getBool("implicit_default_workload", false)), ChangeableWithoutRestart::Yes}},
-            {"cpu_slot_preemption", {std::to_string(context->getCPUSlotPreemption()), ChangeableWithoutRestart::Yes}},
             {"cpu_slot_quantum_ns", {std::to_string(context->getCPUSlotQuantum()), ChangeableWithoutRestart::Yes}},
             {"cpu_slot_preemption_timeout_ms", {std::to_string(context->getCPUSlotPreemptionTimeout()), ChangeableWithoutRestart::Yes}},
             {"cpu_slot_parking", {std::to_string(context->getCPUSlotParking()), ChangeableWithoutRestart::Yes}},

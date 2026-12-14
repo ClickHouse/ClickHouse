@@ -11,7 +11,7 @@
 #   * clang_rt_tsan / tsan_cxx               — if SANITIZE = thread
 #   * clang_rt_ubsan_standalone / ubsan_standalone_cxx — if SANITIZE = undefined
 #   * clang_rt_xray                          — if ENABLE_XRAY
-#   * clang_rt_profile                       — if WITH_COVERAGE
+#   * clang_rt_profile                       — if WITH_COVERAGE or ENABLE_CLICKHOUSE_PGO_GENERATE
 
 set(COMPILER_RT_DIR     "${ClickHouse_SOURCE_DIR}/contrib/llvm-project/compiler-rt")
 set(BUILTINS_SOURCE_DIR "${COMPILER_RT_DIR}/lib/builtins")
@@ -288,7 +288,7 @@ target_link_libraries(global-libs INTERFACE clang_rt_builtins)
 
 # $CACHE{}: contrib/CMakeLists.txt shadows WITH_COVERAGE to OFF in this scope,
 # so read the cache-level option instead.
-if (NOT (SANITIZE OR ENABLE_XRAY OR ENABLE_CFI_DIAGNOSTICS OR $CACHE{WITH_COVERAGE}))
+if (NOT (SANITIZE OR ENABLE_XRAY OR ENABLE_CFI_DIAGNOSTICS OR $CACHE{WITH_COVERAGE} OR ENABLE_CLICKHOUSE_PGO_GENERATE))
     return()
 endif()
 
@@ -741,14 +741,19 @@ endif()
 
 #
 # ============================================================
-# 8. Profile (coverage instrumentation runtime)
+# 8. Profile (coverage and PGO instrumentation runtime)
 # ============================================================
 #
 # Source list mirrors PROFILE_SOURCES in
 # contrib/llvm-project/compiler-rt/lib/profile/CMakeLists.txt (the
 # non-baremetal, non-Windows branch). The COMPILER_RT_HAS_* defines replace
 # upstream's configure-time probes - all four hold on Linux.
-if ($CACHE{WITH_COVERAGE})
+#
+# The instrumented build for PGO (ENABLE_CLICKHOUSE_PGO_GENERATE) uses the same
+# runtime. It puts -fprofile-generate into the flags of every target, and the
+# runtime must not be instrumented itself (upstream does the same for an
+# instrumented build of LLVM), hence -fno-profile-generate.
+if ($CACHE{WITH_COVERAGE} OR ENABLE_CLICKHOUSE_PGO_GENERATE)
     add_compiler_rt_runtime(profile
         SOURCE_DIR "${COMPILER_RT_DIR}/lib/profile"
         SOURCES
@@ -771,11 +776,23 @@ if ($CACHE{WITH_COVERAGE})
             InstrProfilingRuntime.cpp
             InstrProfilingUtil.c
             InstrProfilingValue.c
+        CFLAGS
+            -fno-profile-generate
         DEFS
             COMPILER_RT_HAS_ATOMICS=1
             COMPILER_RT_HAS_FCNTL_LCK=1
             COMPILER_RT_HAS_FLOCK=1
             COMPILER_RT_HAS_UNAME=1
+    )
+
+    # `LLVM_PROFILE_FILE`: where the profile is written. Every coverage job in CI and the collection of
+    # the profiles for PGO set it, and without it all processes write to `default.profraw` (`default_%m.profraw`
+    # for PGO) in their current directory. Also `LLVM_PROFILE_VERBOSE`,
+    # `LLVM_VP_*`, `GCOV_PREFIX` and `TMPDIR` for the `%t` pattern.
+    clickhouse_allow_getenv(
+        "${COMPILER_RT_DIR}/lib/profile/InstrProfilingFile.c"
+        "${COMPILER_RT_DIR}/lib/profile/InstrProfilingUtil.c"
+        "${COMPILER_RT_DIR}/lib/profile/InstrProfilingValue.c"
     )
 endif()
 
@@ -854,7 +871,11 @@ if (USE_MUSL AND _interceptor_runtime)
             sed -e 's/.*/& __real_&/' names.txt > ${_musl_renames};\
             { echo '.section .rodata.musl_real_refs,\"a\"'; sed -e 's/.*/.quad __real_&/' names.txt; echo '.quad __real_sincos'; } > musl_real_refs.s;\
             ${CMAKE_C_COMPILER} --target=${CMAKE_C_COMPILER_TARGET} -c musl_real_refs.s -o ${_musl_real_refs}"
-        COMMAND ${CMAKE_OBJCOPY} --redefine-syms=${_musl_renames} $<TARGET_FILE:musl> ${_musl_intercepted}
+        # llvm-objcopy writes the members of a thin archive back to the files they point to, so it renames a regular copy.
+        COMMAND ${CMAKE_COMMAND} -E rm -f musl_regular.a
+        COMMAND ${CMAKE_AR} qcL musl_regular.a $<TARGET_FILE:musl>
+        COMMAND ${CMAKE_OBJCOPY} --redefine-syms=${_musl_renames} musl_regular.a ${_musl_intercepted}
+        COMMAND ${CMAKE_COMMAND} -E rm -f musl_regular.a
         DEPENDS musl ${_interceptor_runtime}
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
         COMMENT "Renaming intercepted libc functions to __real_* in the musl archive"
