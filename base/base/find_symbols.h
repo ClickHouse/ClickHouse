@@ -12,20 +12,6 @@
     #include <nmmintrin.h>
 #endif
 
-/// No <arm_neon.h> or <arm_sve.h> here: this header is included by thousands of translation units, and the two
-/// headers are ~4 MB of preprocessed text, which every build has to preprocess (and a compiler cache to hash) for
-/// each of them. The NEON code below uses clang vector extensions, which compile to the same instructions, and the
-/// SVE2 code is out of line in find_symbols.cpp.
-
-/// SVE2 is detected at runtime with `__builtin_cpu_supports`, which reads the feature bits that compiler-rt
-/// fills from `AT_HWCAP2` before any constructor of the program runs. Linux and FreeBSD only, like the SVE
-/// dispatch in `TargetSpecific.h`: Darwin has no SVE.
-#if defined(__aarch64__) && defined(__clang__) && (defined(__linux__) || defined(__FreeBSD__))
-    #define FIND_SYMBOLS_USE_SVE2 1
-#else
-    #define FIND_SYMBOLS_USE_SVE2 0
-#endif
-
 
 /** find_first_symbols<c1, c2, ...>(begin, end):
   *
@@ -44,8 +30,6 @@
   *
   * Note: the optimal threshold to choose between SSE 2 and SSE 4.2 may depend on CPU model.
   *
-  * On AArch64 uses NEON, or SVE2 `MATCH` (the equivalent of SSE 4.2 `pcmpestri`) when the CPU supports it.
-  *
   * find_last_symbols_or_null<c1, c2, ...>(begin, end):
   *
   * Allow to search for the last matching character in a string.
@@ -56,9 +40,51 @@
   * Count the number of symbols of the set in a string.
   */
 
+struct SearchSymbols
+{
+    static constexpr auto BUFFER_SIZE = 16;
+
+    SearchSymbols() = default;
+
+    explicit SearchSymbols(std::string in)
+        : str(std::move(in))
+    {
+#if defined(__SSE4_2__)
+        if (str.size() > BUFFER_SIZE)
+        {
+            throw std::runtime_error("SearchSymbols may contain at most " + std::to_string(BUFFER_SIZE) + " symbols but " + std::to_string(str.size()) + " symbols were provided");
+        }
+
+        char tmp_safety_buffer[BUFFER_SIZE] = {0};
+
+        memcpy(tmp_safety_buffer, str.data(), str.size());
+
+        simd_vector = _mm_loadu_si128(reinterpret_cast<const __m128i *>(tmp_safety_buffer));
+#endif
+    }
+
+#if defined(__SSE4_2__)
+    __m128i simd_vector;
+#endif
+    std::string str;
+};
+
 namespace detail
 {
 template <char ...chars> constexpr bool is_in(char x) { return ((x == chars) || ...); } // NOLINT(misc-redundant-expression)
+
+static bool is_in(char c, const char * symbols, size_t num_chars)
+{
+    for (size_t i = 0u; i < num_chars; ++i)
+    {
+        if (c == symbols[i])
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
 
 #if defined(__SSE2__)
 template <char s0>
@@ -76,48 +102,41 @@ inline __m128i mm_is_in(__m128i bytes)
     return _mm_or_si128(eq0, eq);
 }
 
-#endif
-
-#if defined(__aarch64__)
-/// On AArch64 we use NEON, written with clang vector extensions instead of the intrinsics of <arm_neon.h>
-/// (see the top of the file): `==` is `cmeq`, `|` is `orr`, `~` is `mvn`, and the shift-and-narrow in
-/// `neon_to_bitmask` is `shrn`.
-using NeonBytes = uint8_t __attribute__((vector_size(16)));
-using NeonHalves = uint16_t __attribute__((vector_size(16)));
-using NeonNibbles = uint8_t __attribute__((vector_size(8)));
-
-inline NeonBytes neon_load(const char * p)
+inline __m128i mm_is_in(__m128i bytes, const char * symbols, size_t num_chars)
 {
-    NeonBytes res;
-    __builtin_memcpy(&res, p, sizeof(res));
-    return res;
+    __m128i accumulator = _mm_setzero_si128();
+    for (size_t i = 0; i < num_chars; ++i)
+    {
+        __m128i eq = _mm_cmpeq_epi8(bytes, _mm_set1_epi8(symbols[i]));
+        accumulator = _mm_or_si128(accumulator, eq);
+    }
+
+    return accumulator;
 }
 
-/// There is no direct equivalent of pmovmskb, so we
-/// use the well-known shrn-by-4 trick to compress a 16-byte vector of all-0/all-1
-/// bytes into a 64-bit value where each input byte is represented by a 4-bit
-/// nibble. The position of the lowest (or highest) matching byte is then
-/// recovered as `__builtin_ctzll(mask) >> 2` (or `__builtin_clzll(mask) >> 2`).
-template <char s0>
-inline NeonBytes neon_is_in(NeonBytes bytes)
+inline std::array<__m128i, 16u> mm_is_in_prepare(const char * symbols, size_t num_chars)
 {
-    return __builtin_bit_cast(NeonBytes, bytes == static_cast<uint8_t>(s0));
+    std::array<__m128i, 16u> result {};
+
+    for (size_t i = 0; i < num_chars; ++i)
+    {
+        result[i] = _mm_set1_epi8(symbols[i]);
+    }
+
+    return result;
 }
 
-template <char s0, char s1, char... tail>
-inline NeonBytes neon_is_in(NeonBytes bytes)
+inline __m128i mm_is_in_execute(__m128i bytes, const std::array<__m128i, 16u> & needles)
 {
-    NeonBytes eq0 = __builtin_bit_cast(NeonBytes, bytes == static_cast<uint8_t>(s0));
-    NeonBytes eq = neon_is_in<s1, tail...>(bytes);
-    return eq0 | eq;
-}
+    __m128i accumulator = _mm_setzero_si128();
 
-/// Compresses a 16-byte all-0/all-1 vector into a 64-bit value where each input
-/// byte occupies a 4-bit nibble (all bits set if matched, all clear otherwise).
-inline uint64_t neon_to_bitmask(NeonBytes eq)
-{
-    NeonHalves halves = __builtin_bit_cast(NeonHalves, eq) >> 4;
-    return __builtin_bit_cast(uint64_t, __builtin_convertvector(halves, NeonNibbles));
+    for (const auto & needle : needles)
+    {
+        __m128i eq = _mm_cmpeq_epi8(bytes, needle);
+        accumulator = _mm_or_si128(accumulator, eq);
+    }
+
+    return accumulator;
 }
 #endif
 
@@ -133,107 +152,11 @@ constexpr uint16_t maybe_negate(uint16_t x)
         return static_cast<uint16_t>(~x);
 }
 
-#if defined(__aarch64__)
-template <bool positive>
-inline NeonBytes maybe_negate(NeonBytes x)
-{
-    if constexpr (positive)
-        return x;
-    else
-        return ~x;
-}
-#endif
-
 enum class ReturnMode : uint8_t
 {
     End,
     Nullptr,
 };
-
-
-#if FIND_SYMBOLS_USE_SVE2
-/// SVE2 `MATCH` compares every byte with a set of up to 16 bytes in one instruction, so unlike the NEON
-/// body below its cost does not grow with the number of symbols. Defined in find_symbols.cpp, the only file
-/// that includes <arm_sve.h>. `set` is 16 bytes; returns the first byte of [begin, end) that is in the set
-/// (`_match`) or not in the set (`_nmatch`), or `not_found`. Call only if the CPU supports SVE2.
-const char * find_first_symbols_sve2_match(const char * begin, const char * end, const uint8_t * set, const char * not_found);
-const char * find_first_symbols_sve2_nmatch(const char * begin, const char * end, const uint8_t * set, const char * not_found);
-
-/// Unused slots repeat the first symbol: padding with zero bytes would make `MATCH` find zero bytes.
-template <char... symbols>
-alignas(16) inline constexpr std::array<uint8_t, 16> sve2_symbols_set = []
-{
-    constexpr char symbols_array[] = {symbols...};
-    std::array<uint8_t, 16> res{};
-    for (size_t i = 0; i < res.size(); ++i)
-        res[i] = static_cast<uint8_t>(symbols_array[i % sizeof...(symbols)]);
-    return res;
-}();
-
-template <bool positive, ReturnMode return_mode, char... symbols>
-inline const char * find_first_symbols_sve2(const char * const begin, const char * const end)
-    requires(sizeof...(symbols) > 0)
-{
-    const char * not_found = return_mode == ReturnMode::End ? end : nullptr;
-    if constexpr (positive)
-        return find_first_symbols_sve2_match(begin, end, sve2_symbols_set<symbols...>.data(), not_found);
-    else
-        return find_first_symbols_sve2_nmatch(begin, end, sve2_symbols_set<symbols...>.data(), not_found);
-}
-#endif
-
-#if defined(__aarch64__)
-/// NEON body for long haystacks (>= 16 bytes), kept out-of-line so the inline
-/// dispatcher above stays small enough for the compiler to keep auto-vectorising
-/// the scalar fast path and avoid extra branches in callers that handle one
-/// short string per row (e.g. `trim`).
-template <bool positive, ReturnMode return_mode, char... symbols>
-[[gnu::noinline]] const char * find_first_symbols_neon_long(const char * pos, const char * const end)
-{
-    /// Many callers (CSV/TSV/JSON format readers, URL parsers) find a
-    /// match within the first few bytes of the haystack. In that case the
-    /// per-iteration NEON cost (load + 3-4 vceqq + vorrq + shrn + ctz)
-    /// exceeds what a handful of byte compares would do, so an unguarded
-    /// SIMD body regresses such workloads. An 8-byte scalar pre-check
-    /// covers the common short-distance hit and leaves the SIMD body for
-    /// the sparse case.
-    if (maybe_negate<positive>(is_in<symbols...>(pos[0]))) return pos;
-    if (maybe_negate<positive>(is_in<symbols...>(pos[1]))) return pos + 1;
-    if (maybe_negate<positive>(is_in<symbols...>(pos[2]))) return pos + 2;
-    if (maybe_negate<positive>(is_in<symbols...>(pos[3]))) return pos + 3;
-    if (maybe_negate<positive>(is_in<symbols...>(pos[4]))) return pos + 4;
-    if (maybe_negate<positive>(is_in<symbols...>(pos[5]))) return pos + 5;
-    if (maybe_negate<positive>(is_in<symbols...>(pos[6]))) return pos + 6;
-    if (maybe_negate<positive>(is_in<symbols...>(pos[7]))) return pos + 7;
-    pos += 8;
-
-#if FIND_SYMBOLS_USE_SVE2
-    /// Like the SSE 4.2 threshold on x86: for up to 3 symbols the NEON loop below needs about as many
-    /// compares as `MATCH`, and the out-of-line call, the feature check and the load of the set make
-    /// SVE2 slower for short haystacks and early matches. Measured on Graviton 4.
-    if constexpr (sizeof...(symbols) >= 4)
-        if (__builtin_cpu_supports("sve2"))
-            return find_first_symbols_sve2<positive, return_mode, symbols...>(pos, end);
-#endif
-
-    for (; pos + 15 < end; pos += 16)
-    {
-        NeonBytes bytes = neon_load(pos);
-
-        NeonBytes eq = maybe_negate<positive>(neon_is_in<symbols...>(bytes));
-
-        uint64_t bit_mask = neon_to_bitmask(eq);
-        if (bit_mask)
-            return pos + (__builtin_ctzll(bit_mask) >> 2);
-    }
-
-    for (; pos < end; ++pos)
-        if (maybe_negate<positive>(is_in<symbols...>(*pos)))
-            return pos;
-
-    return return_mode == ReturnMode::End ? end : nullptr;
-}
-#endif
 
 
 template <bool positive, ReturnMode return_mode, char... symbols>
@@ -252,12 +175,6 @@ inline const char * find_first_symbols_sse2(const char * const begin, const char
         if (bit_mask)
             return pos + __builtin_ctz(bit_mask);
     }
-#elif defined(__aarch64__)
-    /// Short haystacks (< 16 bytes) dominate many callers (e.g. `trim` on
-    /// `toString(number)`). Tail-call the out-of-line NEON helper so the
-    /// inline body collapses to the original scalar loop on master.
-    if (end - begin >= 16) [[unlikely]]
-        return find_first_symbols_neon_long<positive, return_mode, symbols...>(begin, end);
 #endif
 
     for (; pos < end; ++pos)
@@ -267,42 +184,31 @@ inline const char * find_first_symbols_sse2(const char * const begin, const char
     return return_mode == ReturnMode::End ? end : nullptr;
 }
 
-#if defined(__aarch64__)
-/// See the forward variant above. Out-of-lined for the same reason.
-/// Always returns either a matching pointer or `nullptr`; the inline caller
-/// translates `nullptr` to `end` when `return_mode == End`.
-template <bool positive, char... symbols>
-[[gnu::noinline]] const char * find_last_symbols_neon_long(const char * const begin, const char * pos)
+template <bool positive, ReturnMode return_mode>
+inline const char * find_first_symbols_sse2(const char * const begin, const char * const end, const char * symbols, size_t num_chars)
 {
-    if (maybe_negate<positive>(is_in<symbols...>(pos[-1]))) return pos - 1;
-    if (maybe_negate<positive>(is_in<symbols...>(pos[-2]))) return pos - 2;
-    if (maybe_negate<positive>(is_in<symbols...>(pos[-3]))) return pos - 3;
-    if (maybe_negate<positive>(is_in<symbols...>(pos[-4]))) return pos - 4;
-    if (maybe_negate<positive>(is_in<symbols...>(pos[-5]))) return pos - 5;
-    if (maybe_negate<positive>(is_in<symbols...>(pos[-6]))) return pos - 6;
-    if (maybe_negate<positive>(is_in<symbols...>(pos[-7]))) return pos - 7;
-    if (maybe_negate<positive>(is_in<symbols...>(pos[-8]))) return pos - 8;
-    pos -= 8;
+    const char * pos = begin;
 
-    for (; pos - 16 >= begin; pos -= 16)
+#if defined(__SSE2__)
+    const auto needles = mm_is_in_prepare(symbols, num_chars);
+    for (; pos + 15 < end; pos += 16)
     {
-        NeonBytes bytes = neon_load(pos - 16);
+        __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(pos));
 
-        NeonBytes eq = maybe_negate<positive>(neon_is_in<symbols...>(bytes));
+        __m128i eq = mm_is_in_execute(bytes, needles);
 
-        uint64_t bit_mask = neon_to_bitmask(eq);
+        uint16_t bit_mask = maybe_negate<positive>(uint16_t(_mm_movemask_epi8(eq)));
         if (bit_mask)
-            return pos - 1 - (__builtin_clzll(bit_mask) >> 2);
+            return pos + __builtin_ctz(bit_mask);
     }
+#endif
 
-    --pos;
-    for (; pos >= begin; --pos)
-        if (maybe_negate<positive>(is_in<symbols...>(*pos)))
+    for (; pos < end; ++pos)
+        if (maybe_negate<positive>(is_in(*pos, symbols, num_chars)))
             return pos;
 
-    return nullptr;
+    return return_mode == ReturnMode::End ? end : nullptr;
 }
-#endif
 
 
 template <bool positive, ReturnMode return_mode, char... symbols>
@@ -321,19 +227,38 @@ inline const char * find_last_symbols_sse2(const char * const begin, const char 
         if (bit_mask)
             return pos - 1 - (__builtin_clz(bit_mask) - 16);    /// because __builtin_clz works with mask as uint32.
     }
-#elif defined(__aarch64__)
-    if (end - begin >= 16) [[unlikely]]
-    {
-        const char * found = find_last_symbols_neon_long<positive, symbols...>(begin, end);
-        if (found)
-            return found;
-        return return_mode == ReturnMode::End ? end : nullptr;
-    }
 #endif
 
     --pos;
     for (; pos >= begin; --pos)
         if (maybe_negate<positive>(is_in<symbols...>(*pos)))
+            return pos;
+
+    return return_mode == ReturnMode::End ? end : nullptr;
+}
+
+template <bool positive, ReturnMode return_mode>
+inline const char * find_last_symbols_sse2(const char * const begin, const char * const end, const char * symbols, size_t num_chars)
+{
+    const char * pos = end;
+
+#if defined(__SSE2__)
+    const auto needles = mm_is_in_prepare(symbols, num_chars);
+    for (; pos - 16 >= begin; pos -= 16)
+    {
+        __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(pos - 16));
+
+        __m128i eq = mm_is_in_execute(bytes, needles);
+
+        uint16_t bit_mask = maybe_negate<positive>(uint16_t(_mm_movemask_epi8(eq)));
+        if (bit_mask)
+            return pos - 1 - (__builtin_clz(bit_mask) - 16);    /// because __builtin_clz works with mask as uint32.
+    }
+#endif
+
+    --pos;
+    for (; pos >= begin; --pos)
+        if (maybe_negate<positive>(is_in(*pos, symbols, num_chars)))
             return pos;
 
     return return_mode == ReturnMode::End ? end : nullptr;
@@ -391,6 +316,42 @@ inline const char * find_first_symbols_sse42(const char * const begin, const cha
     return return_mode == ReturnMode::End ? end : nullptr;
 }
 
+template <bool positive, ReturnMode return_mode>
+inline const char * find_first_symbols_sse42(const char * const begin, const char * const end, const SearchSymbols & symbols)
+{
+    const char * pos = begin;
+
+    const auto num_chars = symbols.str.size();
+
+#if defined(__SSE4_2__)
+    constexpr int mode = _SIDD_UBYTE_OPS | _SIDD_CMP_EQUAL_ANY | _SIDD_LEAST_SIGNIFICANT;
+
+    const __m128i set = symbols.simd_vector;
+
+    for (; pos + 15 < end; pos += 16)
+    {
+        __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(pos));
+
+        if constexpr (positive)
+        {
+            if (_mm_cmpestrc(set, num_chars, bytes, 16, mode))
+                return pos + _mm_cmpestri(set, num_chars, bytes, 16, mode);
+        }
+        else
+        {
+            if (_mm_cmpestrc(set, num_chars, bytes, 16, mode | _SIDD_NEGATIVE_POLARITY))
+                return pos + _mm_cmpestri(set, num_chars, bytes, 16, mode | _SIDD_NEGATIVE_POLARITY);
+        }
+    }
+#endif
+
+    for (; pos < end; ++pos)
+        if (maybe_negate<positive>(is_in(*pos, symbols.str.data(), num_chars)))
+            return pos;
+
+    return return_mode == ReturnMode::End ? end : nullptr;
+}
+
 /// NOTE No SSE 4.2 implementation for find_last_symbols_or_null. Not worth to do.
 
 template <bool positive, ReturnMode return_mode, char... symbols>
@@ -404,11 +365,27 @@ inline const char * find_first_symbols_dispatch(const char * begin, const char *
     return find_first_symbols_sse2<positive, return_mode, symbols...>(begin, end);
 }
 
+template <bool positive, ReturnMode return_mode>
+inline const char * find_first_symbols_dispatch(const std::string_view haystack, const SearchSymbols & symbols)
+{
+#if defined(__SSE4_2__)
+    if (symbols.str.size() >= 5)
+        return find_first_symbols_sse42<positive, return_mode>(haystack.data(), haystack.data() + haystack.size(), symbols);
+#endif
+    return find_first_symbols_sse2<positive, return_mode>(haystack.data(), haystack.data() + haystack.size(), symbols.str.data(), symbols.str.size());
+}
+
 template <bool positive, ReturnMode return_mode, char... symbols>
 inline const char * find_last_symbols_dispatch(const char * begin, const char * end)
     requires(0 <= sizeof...(symbols) && sizeof...(symbols) <= 16)
 {
     return find_last_symbols_sse2<positive, return_mode, symbols...>(begin, end);
+}
+
+template <bool positive, ReturnMode return_mode>
+inline const char * find_last_symbols_dispatch(const std::string_view haystack, const SearchSymbols & symbols)
+{
+    return find_last_symbols_sse2<positive, return_mode>(haystack.data(), haystack.data() + haystack.size(), symbols.str.data(), symbols.str.size());
 }
 
 }
@@ -428,6 +405,11 @@ inline char * find_first_symbols(char * begin, char * end)
     return const_cast<char *>(detail::find_first_symbols_dispatch<true, detail::ReturnMode::End, symbols...>(begin, end));
 }
 
+inline const char * find_first_symbols(std::string_view haystack, const SearchSymbols & symbols)
+{
+    return detail::find_first_symbols_dispatch<true, detail::ReturnMode::End>(haystack, symbols);
+}
+
 template <char... symbols>
 inline const char * find_first_not_symbols(const char * begin, const char * end)
 {
@@ -438,6 +420,11 @@ template <char... symbols>
 inline char * find_first_not_symbols(char * begin, char * end)
 {
     return const_cast<char *>(detail::find_first_symbols_dispatch<false, detail::ReturnMode::End, symbols...>(begin, end));
+}
+
+inline const char * find_first_not_symbols(std::string_view haystack, const SearchSymbols & symbols)
+{
+    return detail::find_first_symbols_dispatch<false, detail::ReturnMode::End>(haystack, symbols);
 }
 
 template <char... symbols>
@@ -452,6 +439,11 @@ inline char * find_first_symbols_or_null(char * begin, char * end)
     return const_cast<char *>(detail::find_first_symbols_dispatch<true, detail::ReturnMode::Nullptr, symbols...>(begin, end));
 }
 
+inline const char * find_first_symbols_or_null(std::string_view haystack, const SearchSymbols & symbols)
+{
+    return detail::find_first_symbols_dispatch<true, detail::ReturnMode::Nullptr>(haystack, symbols);
+}
+
 template <char... symbols>
 inline const char * find_first_not_symbols_or_null(const char * begin, const char * end)
 {
@@ -462,6 +454,11 @@ template <char... symbols>
 inline char * find_first_not_symbols_or_null(char * begin, char * end)
 {
     return const_cast<char *>(detail::find_first_symbols_dispatch<false, detail::ReturnMode::Nullptr, symbols...>(begin, end));
+}
+
+inline const char * find_first_not_symbols_or_null(std::string_view haystack, const SearchSymbols & symbols)
+{
+    return detail::find_first_symbols_dispatch<false, detail::ReturnMode::Nullptr>(haystack, symbols);
 }
 
 template <char... symbols>
@@ -476,6 +473,11 @@ inline char * find_last_symbols_or_null(char * begin, char * end)
     return const_cast<char *>(detail::find_last_symbols_dispatch<true, detail::ReturnMode::Nullptr, symbols...>(begin, end));
 }
 
+inline const char * find_last_symbols_or_null(std::string_view haystack, const SearchSymbols & symbols)
+{
+    return detail::find_last_symbols_dispatch<true, detail::ReturnMode::Nullptr>(haystack, symbols);
+}
+
 template <char... symbols>
 inline const char * find_last_not_symbols_or_null(const char * begin, const char * end)
 {
@@ -486,6 +488,11 @@ template <char... symbols>
 inline char * find_last_not_symbols_or_null(char * begin, char * end)
 {
     return const_cast<char *>(detail::find_last_symbols_dispatch<false, detail::ReturnMode::Nullptr, symbols...>(begin, end));
+}
+
+inline const char * find_last_not_symbols_or_null(std::string_view haystack, const SearchSymbols & symbols)
+{
+    return detail::find_last_symbols_dispatch<false, detail::ReturnMode::Nullptr>(haystack, symbols);
 }
 
 template <char... symbols>

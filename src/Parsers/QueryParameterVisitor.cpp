@@ -1,13 +1,7 @@
 #include <Parsers/QueryParameterVisitor.h>
 #include <Parsers/ASTQueryParameter.h>
-#include <Parsers/ASTSetQuery.h>
-#include <Parsers/FieldFromAST.h>
-#include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
-#include <Parsers/Access/ASTCreateRowPolicyQuery.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/parseQuery.h>
-
-#include <string_view>
 
 
 namespace DB
@@ -16,9 +10,8 @@ namespace DB
 class QueryParameterVisitor
 {
 public:
-    explicit QueryParameterVisitor(NameToNameMap & parameters, bool include_deferred_expressions_ = true)
+    explicit QueryParameterVisitor(NameToNameMap & parameters)
         : query_parameters(parameters)
-        , include_deferred_expressions(include_deferred_expressions_)
     {
     }
 
@@ -26,15 +19,8 @@ public:
     {
         if (const auto & query_parameter = ast->as<ASTQueryParameter>())
             visitQueryParameter(*query_parameter);
-        else if (const auto * set_query = ast->as<ASTSetQuery>())
-            visitSetQuery(*set_query);
         else
         {
-            /// Row policy filters and masking policy expressions are the children of these queries,
-            /// see `ASTCreateRowPolicyQuery::filters`.
-            if (!include_deferred_expressions && (ast->as<ASTCreateRowPolicyQuery>() || ast->as<ASTCreateMaskingPolicyQuery>()))
-                return;
-
             for (const auto & child : ast->children)
                 visit(child);
         }
@@ -42,28 +28,10 @@ public:
 
 private:
     NameToNameMap & query_parameters;
-    const bool include_deferred_expressions;
 
     void visitQueryParameter(const ASTQueryParameter & query_parameter)
     {
         query_parameters[query_parameter.name] = query_parameter.type;
-    }
-
-    /// A setting value can be a query parameter, e.g. `SETTINGS max_threads = {threads:UInt64}`.
-    /// The parser stores it as an ASTQueryParameter wrapped into a Field (see ParserSetQuery),
-    /// so it is not reachable via ast->children and must be discovered here explicitly.
-    void visitSetQuery(const ASTSetQuery & set_query)
-    {
-        for (const auto & change : set_query.changes)
-        {
-            CustomType custom;
-            if (!change.value.tryGet<CustomType>(custom) || std::string_view(custom.getTypeName()) != FieldFromASTImpl::name)
-                continue;
-
-            const auto & value_ast = dynamic_cast<const FieldFromASTImpl &>(custom.getImpl()).ast;
-            if (const auto * query_parameter = value_ast->as<ASTQueryParameter>())
-                visitQueryParameter(*query_parameter);
-        }
     }
 };
 
@@ -84,10 +52,10 @@ NameSet analyzeReceiveQueryParams(const std::string & query)
     return query_param_names;
 }
 
-NameSet analyzeReceiveQueryParams(const ASTPtr & ast, bool include_deferred_expressions)
+NameSet analyzeReceiveQueryParams(const ASTPtr & ast)
 {
     NameToNameMap query_params;
-    QueryParameterVisitor(query_params, include_deferred_expressions).visit(ast);
+    QueryParameterVisitor(query_params).visit(ast);
     NameSet query_param_names;
     for (const auto & query_param : query_params)
         query_param_names.insert(query_param.first);

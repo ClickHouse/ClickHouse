@@ -15,8 +15,6 @@
 
 #include <Functions/array/FunctionArrayMapped.h>
 
-#include <Common/NaNUtils.h>
-#include <Common/findExtreme.h>
 
 namespace DB
 {
@@ -81,17 +79,14 @@ struct ArrayAggregateResultImpl<ArrayElement, AggregateOperation::sum>
         std::conditional_t<std::is_same_v<ArrayElement, UInt128>, UInt128,
         std::conditional_t<std::is_same_v<ArrayElement, Int256>, Int256,
         std::conditional_t<std::is_same_v<ArrayElement, UInt256>, UInt256,
-        std::conditional_t<std::is_same_v<ArrayElement, Int512>, Int512,
-        std::conditional_t<std::is_same_v<ArrayElement, UInt512>, UInt512,
         std::conditional_t<std::is_same_v<ArrayElement, Decimal32>, Decimal128,
         std::conditional_t<std::is_same_v<ArrayElement, Decimal64>, Decimal128,
         std::conditional_t<std::is_same_v<ArrayElement, Decimal128>, Decimal128,
         std::conditional_t<std::is_same_v<ArrayElement, Decimal256>, Decimal256,
-        std::conditional_t<std::is_same_v<ArrayElement, Decimal512>, Decimal512,
         std::conditional_t<std::is_same_v<ArrayElement, DateTime64>, Decimal128,
         std::conditional_t<is_floating_point<ArrayElement>, Float64,
         std::conditional_t<std::is_signed_v<ArrayElement>, Int64,
-            UInt64>>>>>>>>>>>>>>;
+            UInt64>>>>>>>>>>>;
 };
 
 template <typename ArrayElement, AggregateOperation operation>
@@ -100,21 +95,6 @@ using ArrayAggregateResult = typename ArrayAggregateResultImpl<ArrayElement, ope
 template<AggregateOperation aggregate_operation>
 struct ArrayAggregateImpl
 {
-    /// Authoritative declarative signature — reduces the array (optionally transformed by a
-    /// lambda) with the aggregate operation. `min` / `max` preserve the (possibly lambda-mapped)
-    /// element type for any orderable type; `average` / `product` always widen to `Float64`
-    /// (numeric, `Enum` or `Interval` input, as `getReturnType` and `executeType` support); `sum` widens the running total via the `arraySumResult` type function.
-    static constexpr const char * chooseSignature()
-    {
-        if constexpr (aggregate_operation == AggregateOperation::min || aggregate_operation == AggregateOperation::max)
-            return "(Function((Any, ...), R : Any), Array, ...) -> R OR (Array(T : Any)) -> T";
-        else if constexpr (aggregate_operation == AggregateOperation::average || aggregate_operation == AggregateOperation::product)
-            return "(Function((Any, ...), Number | Enum | Interval), Array, ...) -> Float64 OR (Array(Number | Enum | Interval)) -> Float64";
-        else
-            return "(Function((Any, ...), T : Number), Array, ...) -> arraySumResult(T) OR (Array(T : Number)) -> arraySumResult(T)";
-    }
-    static constexpr auto signature = chooseSignature();
-
     static bool needBoolean() { return false; }
     static bool needExpression() { return false; }
     static bool needOneArray() { return false; }
@@ -137,14 +117,14 @@ struct ArrayAggregateImpl
             {
                 if constexpr (aggregate_operation == AggregateOperation::average || aggregate_operation == AggregateOperation::product)
                 {
-                    result = make_intrusive<DataTypeFloat64>();
+                    result = std::make_shared<DataTypeFloat64>();
 
                     return true;
                 }
                 else if constexpr (IsDataTypeNumber<DataType>)
                 {
                     using NumberReturnType = ArrayAggregateResult<typename DataType::FieldType, aggregate_operation>;
-                    result = make_intrusive<DataTypeNumber<NumberReturnType>>();
+                    result = std::make_shared<DataTypeNumber<NumberReturnType>>();
 
                     return true;
                 }
@@ -152,7 +132,7 @@ struct ArrayAggregateImpl
                 {
                     using DecimalReturnType = ArrayAggregateResult<typename DataType::FieldType, aggregate_operation>;
                     UInt32 scale = getDecimalScale(*expression_return);
-                    result = make_intrusive<DataTypeDecimal<DecimalReturnType>>(static_cast<UInt32>(DecimalUtils::max_precision<DecimalReturnType>), scale);
+                    result = std::make_shared<DataTypeDecimal<DecimalReturnType>>(DecimalUtils::max_precision<DecimalReturnType>, scale);
 
                     return true;
                 }
@@ -169,143 +149,18 @@ struct ArrayAggregateImpl
         return result;
     }
 
-    /// Reduce each supported fixed-width array slice directly with findExtreme* instead of per-element compareAt.
-    /// Decimal and DateTime64 columns use their native representation and preserve the source scale in the result.
-    template <typename Element>
-    requires(has_find_extreme_implementation<Element> || underlying_has_find_extreme_implementation<Element>)
-    static bool executeMinOrMaxFindExtreme(
-        const ColumnPtr & mapped, ColumnArray::OffsetsView offsets, const IDataType & result_type, ColumnPtr & res_ptr)
-    {
-        using ColVecType = ColumnVectorOrDecimal<Element>;
-
-        const ColVecType * column = checkAndGetColumn<ColVecType>(&*mapped);
-        if (!column)
-            return false;
-
-        /// An Enum (an Int8 or Int16 column here) defaults to its lowest member, not to the column zero.
-        Element default_value{};
-        if (!result_type.isDefaultInsertTrivial())
-        {
-            auto default_column = result_type.createColumn();
-            result_type.insertDefaultInto(*default_column);
-            default_value = assert_cast<const ColVecType &>(*default_column).getData()[0];
-        }
-
-        const Element * data = column->getData().data();
-
-        typename ColVecType::MutablePtr res_column;
-        if constexpr (is_decimal<Element>)
-            res_column = ColVecType::create(offsets.size(), column->getScale());
-        else
-            res_column = ColVecType::create(offsets.size());
-
-        typename ColVecType::Container & res = res_column->getData();
-
-        size_t pos = 0;
-        for (size_t i = 0; i < offsets.size(); ++i)
-        {
-            const size_t end_of_array = offsets[i];
-
-            /// Array is empty
-            if (pos == end_of_array)
-            {
-                res[i] = default_value;
-                continue;
-            }
-
-            std::optional<Element> result;
-            if constexpr (aggregate_operation == AggregateOperation::min)
-                result = findExtremeMin(data, pos, end_of_array);
-            else
-                result = findExtremeMax(data, pos, end_of_array);
-            chassert(result.has_value());
-
-            if constexpr (is_floating_point<Element>)
-            {
-                /// findExtreme* returns NaN only if all elements are NaN; the generic path returns the first of them.
-                if (isNaN(*result))
-                    result = data[pos];
-                /// A zero result may be either 0.0 or -0.0 depending on reduction order; take the first zero in the array.
-                else if (*result == Element{})
-                {
-                    for (size_t j = pos; j < end_of_array; ++j)
-                    {
-                        if (data[j] == Element{})
-                        {
-                            result = data[j];
-                            break;
-                        }
-                    }
-                }
-            }
-
-            res[i] = *result;
-            pos = end_of_array;
-        }
-
-        res_ptr = std::move(res_column);
-        return true;
-    }
-
     template <AggregateOperation op = aggregate_operation>
     requires(op == AggregateOperation::min || op == AggregateOperation::max)
-    static void executeMinOrMax(
-        const ColumnPtr & mapped, ColumnArray::OffsetsView offsets, const IDataType & result_type, ColumnPtr & res_ptr)
+    static void executeMinOrMax(const ColumnPtr & mapped, const ColumnArray::Offsets & offsets, ColumnPtr & res_ptr)
     {
-        const bool trivial_default = result_type.isDefaultInsertTrivial();
-
         const ColumnConst * const_column = checkAndGetColumn<ColumnConst>(&*mapped);
         if (const_column)
         {
             MutableColumnPtr res_column = const_column->getDataColumn().cloneEmpty();
-            const Field field = const_column->getField();
-            UInt64 pos = 0;
-            size_t first_non_empty = 0;
-            for (size_t i = 0; i < offsets.size(); ++i)
-            {
-                const auto end_of_array = offsets[i];
-                if (pos == end_of_array)
-                {
-                    if (first_non_empty < i)
-                        res_column->insertMany(field, i - first_non_empty);
-                    if (trivial_default)
-                        res_column->insertDefault();
-                    else
-                        result_type.insertDefaultInto(*res_column);
-
-                    first_non_empty = i + 1;
-                }
-
-                pos = end_of_array;
-            }
-
-            if (first_non_empty < offsets.size())
-                res_column->insertMany(field, offsets.size() - first_non_empty);
-
+            res_column->insertMany(const_column->getField(), offsets.size());
             res_ptr = std::move(res_column);
             return;
         }
-
-        if (executeMinOrMaxFindExtreme<UInt8>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<UInt16>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<UInt32>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<UInt64>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Int8>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Int16>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Int32>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Int64>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<UInt128>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<UInt256>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Int128>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Int256>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Float32>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Float64>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Decimal32>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Decimal64>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Decimal128>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Decimal256>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<DateTime64>(mapped, offsets, result_type, res_ptr))
-            return;
 
         MutableColumnPtr res_column = mapped->cloneEmpty();
         static constexpr int nan_null_direction_hint = aggregate_operation == AggregateOperation::min ? 1 : -1;
@@ -318,10 +173,7 @@ struct ArrayAggregateImpl
             /// Array is empty
             if (start_of_array == end_of_array)
             {
-                if (trivial_default)
-                    res_column->insertDefault();
-                else
-                    result_type.insertDefaultInto(*res_column);
+                res_column->insertDefault();
                 continue;
             }
 
@@ -349,7 +201,7 @@ struct ArrayAggregateImpl
     }
 
     template <typename Element>
-    static NO_SANITIZE_UNDEFINED bool executeType(const ColumnPtr & mapped, ColumnArray::OffsetsView offsets, ColumnPtr & res_ptr)
+    static NO_SANITIZE_UNDEFINED bool executeType(const ColumnPtr & mapped, const ColumnArray::Offsets & offsets, ColumnPtr & res_ptr)
     {
         /// Min and Max are implemented in a different function
         static_assert(aggregate_operation != AggregateOperation::min && aggregate_operation != AggregateOperation::max);
@@ -375,7 +227,7 @@ struct ArrayAggregateImpl
             if (!column_const)
                 return false;
 
-            const AggregationType x = static_cast<AggregationType>(column_const->template getValue<Element>()); // NOLINT
+            const AggregationType x = column_const->template getValue<Element>(); // NOLINT
             const ColVecType * column_typed = checkAndGetColumn<ColVecType>(&column_const->getDataColumn());
 
             typename ColVecResultType::MutablePtr res_column;
@@ -389,16 +241,9 @@ struct ArrayAggregateImpl
             size_t pos = 0;
             for (size_t i = 0; i < offsets.size(); ++i)
             {
-                const size_t array_size = offsets[i] - pos;
-
-                if (array_size == 0)
-                {
-                    res[i] = {};
-                    continue;
-                }
-
                 if constexpr (aggregate_operation == AggregateOperation::sum)
                 {
+                    size_t array_size = offsets[i] - pos;
                     /// Just multiply the value by array size.
                     res[i] = x * static_cast<ResultType>(array_size);
                 }
@@ -415,6 +260,7 @@ struct ArrayAggregateImpl
                 }
                 else if constexpr (aggregate_operation == AggregateOperation::product)
                 {
+                    size_t array_size = offsets[i] - pos;
                     AggregationType product = x;
 
                     if constexpr (is_decimal<Element>)
@@ -479,7 +325,7 @@ struct ArrayAggregateImpl
             }
 
             size_t count = 1;
-            aggregate_value = static_cast<AggregationType>(data[pos]); // NOLINT
+            aggregate_value = data[pos]; // NOLINT
             ++pos;
 
             for (; pos < offsets[i]; ++pos)
@@ -489,7 +335,7 @@ struct ArrayAggregateImpl
                 if constexpr (aggregate_operation == AggregateOperation::sum ||
                             aggregate_operation == AggregateOperation::average)
                 {
-                    aggregate_value += static_cast<AggregationType>(element);
+                    aggregate_value += element;
                 }
                 else if constexpr (aggregate_operation == AggregateOperation::product)
                 {
@@ -504,7 +350,7 @@ struct ArrayAggregateImpl
                     }
                     else
                     {
-                        aggregate_value *= static_cast<AggregationType>(element);
+                        aggregate_value *= element;
                     }
                 }
 
@@ -543,14 +389,14 @@ struct ArrayAggregateImpl
         return true;
     }
 
-    static ColumnPtr execute(const ColumnArray & array, ColumnPtr mapped, const DataTypePtr & result_type)
+    static ColumnPtr execute(const ColumnArray & array, ColumnPtr mapped)
     {
-        IColumn::OffsetsView offsets = array.getOffsets();
+        const IColumn::Offsets & offsets = array.getOffsets();
         ColumnPtr res;
 
         if constexpr (aggregate_operation == AggregateOperation::min || aggregate_operation == AggregateOperation::max)
         {
-            executeMinOrMax(mapped, offsets, *result_type, res);
+            executeMinOrMax(mapped, offsets, res);
             return res;
         }
         else
@@ -561,22 +407,18 @@ struct ArrayAggregateImpl
                 executeType<UInt64>(mapped, offsets, res) ||
                 executeType<UInt128>(mapped, offsets, res) ||
                 executeType<UInt256>(mapped, offsets, res) ||
-                executeType<UInt512>(mapped, offsets, res) ||
                 executeType<Int8>(mapped, offsets, res) ||
                 executeType<Int16>(mapped, offsets, res) ||
                 executeType<Int32>(mapped, offsets, res) ||
                 executeType<Int64>(mapped, offsets, res) ||
                 executeType<Int128>(mapped, offsets, res) ||
                 executeType<Int256>(mapped, offsets, res) ||
-                executeType<Int512>(mapped, offsets, res) ||
-                executeType<BFloat16>(mapped, offsets, res) ||
                 executeType<Float32>(mapped, offsets, res) ||
                 executeType<Float64>(mapped, offsets, res) ||
                 executeType<Decimal32>(mapped, offsets, res) ||
                 executeType<Decimal64>(mapped, offsets, res) ||
                 executeType<Decimal128>(mapped, offsets, res) ||
                 executeType<Decimal256>(mapped, offsets, res) ||
-                executeType<Decimal512>(mapped, offsets, res) ||
                 executeType<DateTime64>(mapped, offsets, res))
             {
                 return res;
