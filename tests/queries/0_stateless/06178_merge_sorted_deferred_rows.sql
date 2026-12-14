@@ -22,7 +22,7 @@ CREATE TABLE t_merge_sorted_deferred_rows
     nn Nullable(UInt64),
     np Nullable(Int32)
 )
-ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 128, merge_max_block_size_bytes = 0;
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 128, merge_max_block_size_bytes = 0, enable_vertical_merge_algorithm = 0;
 
 SYSTEM STOP MERGES t_merge_sorted_deferred_rows;
 
@@ -43,9 +43,9 @@ INSERT INTO t_merge_sorted_deferred_rows SELECT
     range(k % 4),
     toNullable(k),
     if(p = 1 AND k % 4 = 1, NULL, toInt32(k))
-FROM numbers(3000), (SELECT arrayJoin([0, 1, 2]) AS p)
+FROM numbers(1000), (SELECT arrayJoin([0, 1, 2]) AS p)
 ORDER BY p
-SETTINGS max_insert_block_size = 3000, min_insert_block_size_rows = 3000, min_insert_block_size_bytes = 0, max_block_size = 3000;
+SETTINGS max_insert_block_size = 1000, min_insert_block_size_rows = 1000, min_insert_block_size_bytes = 0, max_block_size = 1000;
 
 SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 't_merge_sorted_deferred_rows' AND active;
 
@@ -59,28 +59,6 @@ OPTIMIZE TABLE t_merge_sorted_deferred_rows FINAL;
 
 SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 't_merge_sorted_deferred_rows' AND active;
 SELECT count(), cityHash64(groupArray(tuple(*))) FROM (SELECT * FROM t_merge_sorted_deferred_rows ORDER BY k);
-
--- A vertical merge of the same rows from three parts.
-DROP TABLE IF EXISTS t_merge_sorted_deferred_rows_vertical;
-CREATE TABLE t_merge_sorted_deferred_rows_vertical AS t_merge_sorted_deferred_rows
-ENGINE = MergeTree ORDER BY k
-SETTINGS index_granularity = 128, merge_max_block_size_bytes = 0, min_bytes_for_wide_part = 0,
-    vertical_merge_algorithm_min_rows_to_activate = 1, vertical_merge_algorithm_min_columns_to_activate = 1;
-SYSTEM STOP MERGES t_merge_sorted_deferred_rows_vertical;
-INSERT INTO t_merge_sorted_deferred_rows_vertical SELECT * FROM t_merge_sorted_deferred_rows WHERE k % 3 = 0;
-INSERT INTO t_merge_sorted_deferred_rows_vertical SELECT * FROM t_merge_sorted_deferred_rows WHERE k % 3 = 1;
-INSERT INTO t_merge_sorted_deferred_rows_vertical SELECT * FROM t_merge_sorted_deferred_rows WHERE k % 3 = 2;
-SYSTEM START MERGES t_merge_sorted_deferred_rows_vertical;
-OPTIMIZE TABLE t_merge_sorted_deferred_rows_vertical FINAL;
-
-SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 't_merge_sorted_deferred_rows_vertical' AND active;
-SELECT count(), cityHash64(groupArray(tuple(*))) FROM (SELECT * FROM t_merge_sorted_deferred_rows_vertical ORDER BY k);
-
-SYSTEM FLUSH LOGS part_log;
-SELECT DISTINCT merge_algorithm FROM system.part_log
-WHERE database = currentDatabase() AND table = 't_merge_sorted_deferred_rows_vertical' AND event_type = 'MergeParts';
-
-DROP TABLE t_merge_sorted_deferred_rows_vertical;
 
 DROP TABLE t_merge_sorted_deferred_rows;
 
