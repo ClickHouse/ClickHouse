@@ -759,7 +759,8 @@ ALWAYS_INLINE void interleave3(const U8<16> & a, const U8<16> & b, const U8<16> 
 /// strided shuffles after the load and before the store into `ld4` and `st3`. The values come from two `tbl` over the
 /// halves of the table of the first 128 characters in 8 registers, of which at most one gives a value that is not 0:
 /// intrinsics, because LLVM emits `tbl` only for a table of one register (see `lookup16`).
-template <Variant variant>
+/// Without `check` the characters are known to be in the alphabet, and the store does not wait for the check.
+template <Variant variant, bool check = true>
 ALWAYS_INLINE bool decodeBlock64(const char * src, char * dst)
 {
     U8<64> in;
@@ -782,8 +783,11 @@ ALWAYS_INLINE bool decodeBlock64(const char * src, char * dst)
     const U8<16> v2 = value(c2);
     const U8<16> v3 = value(c3);
     /// A character of 0x80 or more is outside both tables and gets 0.
-    if (anyHighBit<16>(v0 | v1 | v2 | v3 | c0 | c1 | c2 | c3))
-        return false;
+    if constexpr (check)
+    {
+        if (anyHighBit<16>(v0 | v1 | v2 | v3 | c0 | c1 | c2 | c3))
+            return false;
+    }
     U8<48> out;
     interleave3(U8<16>((v0 << 2) | (v1 >> 4)), U8<16>((v1 << 4) | (v2 >> 2)), U8<16>((v2 << 6) | v3), out, std::make_index_sequence<48>{});
     memcpy(dst, &out, 48);
@@ -795,15 +799,20 @@ ALWAYS_INLINE bool decodeBlock64(const char * src, char * dst)
 template <size_t N>
 constexpr ptrdiff_t full_store_slack = (N + 2) / 3 * 4;
 
-/// With `full_store` all `N` bytes are stored, of which the last `N / 4` are overwritten later or are spare room.
-template <size_t N, Variant variant, bool masked, bool full_store = false>
+/// With `full_store` all `N` bytes are stored, of which the last `N / 4` are overwritten later or are spare room. Without
+/// `check` the characters are known to be in the alphabet, and the store does not wait for the check.
+template <size_t N, Variant variant, bool masked, bool full_store = false, bool check = true>
 ALWAYS_INLINE bool decodeBlock(const char * src, char * dst)
 {
     U8<N> in;
     load<N>(in, src);
     U8<N> out;
-    if (!decodeVector<N, variant>(in, out))
-        return false;
+    const bool valid = decodeVector<N, variant>(in, out);
+    if constexpr (check)
+    {
+        if (!valid)
+            return false;
+    }
     if constexpr (full_store)
         store<N>(dst, out);
     /// One masked store instead of the pieces `memcpy` splits a size that is not a power of two into.
@@ -929,14 +938,14 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
 #pragma clang loop unroll(full)
                 for (size_t i = 0; i < blocks * N / 64; ++i)
                 {
-                    decodeBlock64<variant>(buffer + i * 64, out);
+                    decodeBlock64<variant, false>(buffer + i * 64, out);
                     out += 48;
                 }
 #else
 #pragma clang loop unroll(full)
                 for (size_t i = 0; i < blocks; ++i)
                 {
-                    decodeBlock<N, variant, false>(buffer + i * N, out);
+                    decodeBlock<N, variant, false, false, false>(buffer + i * N, out);
                     out += N / 4 * 3;
                 }
 #endif
