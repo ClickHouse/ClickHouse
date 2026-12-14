@@ -33,8 +33,13 @@ echo "$UNINDENTED_PAGE" | grep -A 14 -x -F -m1 '_clearImage()' | grep -c -x -F -
 echo '--- the text of the result replaces the text of a preview'
 echo "$UNINDENTED_PAGE" | grep -A 4 -x -F -m1 'updateRaw(data)' | grep -c -x -F 'this._clearChartPreview();'
 
-echo '--- an error, a cancelled query and an empty preview take the preview off'
+echo '--- an error and an empty preview take the preview off'
 echo "$UNINDENTED_PAGE" | grep -A 4 -x -F -m1 'clearPreview()' | grep -c -x -F 'this._clearChartPreview();'
+
+# The run of a stopped query bails out on its stale run token before any cleanup of its own, so
+# the Stop button itself takes the previews of the stopped cell off, of a table and of a chart alike.
+echo '--- a stopped query takes the preview off'
+echo "$UNINDENTED_PAGE" | grep -A 24 -x -F -m1 'function cancelTabRun(tab)' | grep -c -x -F "for (const el of cell.resultSlot.querySelectorAll('query-result')) el.clearPreview();"
 
 echo '--- a stream that ends without a result takes the preview off'
 echo "$UNINDENTED_PAGE" | grep -A 4 -x -F -m1 'finish(truncated)' | grep -c -x -F 'if (mode === null) targetResultEl.clearPreview();'

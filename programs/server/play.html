@@ -5673,12 +5673,13 @@ class QueryResultElement extends HTMLElement
         this.applyColumnColors();
     }
 
-    /// Drop the currently shown preview without waiting for the real result. Two cases:
+    /// Drop the currently shown preview without waiting for the real result. Three cases:
     /// an EMPTY `preview` packet - the intermediate result became empty (`HAVING`, `OFFSET`,
     /// `LIMIT`), which is a preview state of its own and must not leave the rows of the previous
-    /// preview on the screen - and a query that failed before any real row arrived (any failure
+    /// preview on the screen; a query that failed before any real row arrived (any failure
     /// path: `renderError` and `finalizeFailedTable`), where the error replaces the result and an
-    /// obsolete preview must not stay next to it.
+    /// obsolete preview must not stay next to it; and a query that was stopped (`cancelTabRun`),
+    /// whose result will never come, so the preview must not stay as if it were the result.
     clearPreview()
     {
         /// The real result is authoritative: it is not a preview and must never be cleared here.
@@ -18585,6 +18586,12 @@ function cancelTabRun(tab)
     /// following it rather than the active cell, and the repaint decision needs to know.
     abortTabQuery(tab);
     endFlight(tab, cell);
+    /// A real-time preview is an intermediate state of a result that will now never come. The
+    /// stopped run bails out on its stale run token before any of its own cleanup, so the preview
+    /// is taken off here: otherwise it would stay on the screen of an idle query as if it were the
+    /// result. The rows of the result itself that have already arrived are not a preview, and stay.
+    if (cell && cell.resultSlot)
+        for (const el of cell.resultSlot.querySelectorAll('query-result')) el.clearPreview();
     /// The query was stopped, not completed: drop the 'running' progress state and its live
     /// snapshot, so reopening this cell does not replay a spinning hourglass / stale "still
     /// running" bar via `syncActiveTabChrome`.

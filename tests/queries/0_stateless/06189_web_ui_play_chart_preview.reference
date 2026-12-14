@@ -11,7 +11,9 @@
 2
 --- the text of the result replaces the text of a preview
 1
---- an error, a cancelled query and an empty preview take the preview off
+--- an error and an empty preview take the preview off
+1
+--- a stopped query takes the preview off
 1
 --- a stream that ends without a result takes the preview off
 1
