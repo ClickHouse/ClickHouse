@@ -10034,6 +10034,11 @@ ZooKeeperMetadataTransactionPtr Context::getZooKeeperMetadataTransaction() const
     return metadata_transaction;
 }
 
+void Context::resetZooKeeperMetadataTransaction()
+{
+    metadata_transaction.reset();
+}
+
 void Context::setParentTable(UUID uuid)
 {
     chassert(!parent_table_uuid.has_value());
@@ -10109,6 +10114,12 @@ void Context::setCurrentTransaction(MergeTreeTransactionPtr txn)
     merge_tree_transaction = std::move(txn);
     if (!merge_tree_transaction)
         merge_tree_transaction_holder = {};
+}
+
+void Context::resetCurrentTransactionOfCopy()
+{
+    chassert(this != session_context.lock().get() && this != query_context.lock().get());
+    merge_tree_transaction.reset();
 }
 
 MergeTreeTransactionPtr Context::getCurrentTransaction() const
