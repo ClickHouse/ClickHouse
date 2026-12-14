@@ -1722,7 +1722,7 @@ size_t numStreamsForReadInOrder(size_t num_streams, const PartRangesReadInfo & i
 size_t ReadFromMergeTree::getTasksForParallelReplicas(const RangesInDataParts & parts_with_ranges, size_t streams, size_t replicas) const
 {
     const auto & settings = context->getSettingsRef();
-    PartRangesReadInfo info(parts_with_ranges, settings, *data_settings);
+    PartRangesReadInfo info(parts_with_ranges, hasNonZeroUncompressedCache(context), settings, *data_settings);
     if (info.sum_marks == 0)
         return 0;
 
