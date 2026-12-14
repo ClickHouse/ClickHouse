@@ -2335,7 +2335,7 @@ private:
                         return;
 
             /// A `Nothing` operand collapses the AND's own result type to `Nothing`, which holds no value.
-            if (isNothing(function_node.getResultType()))
+            if (isNothing(function_type))
                 return;
 
             /// The constant would also drop the kept operands, and with them the query's aggregation or `arrayJoin`.
