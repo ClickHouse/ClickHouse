@@ -115,12 +115,25 @@ inline bool isValidUTF8Scalar(const UInt8 * data, size_t len)
 /// `until`. If there is none, the offset of the first sequence that starts at or after `until`, or `len`.
 inline size_t findInvalidScalar(const UInt8 * data, size_t len, size_t pos, size_t until)
 {
-    while (pos < until && pos < len)
+    const size_t stop = std::min(until, len);
+    while (pos < stop)
     {
         const UInt8 lead = data[pos];
         if (lead < 0x80)
         {
-            ++pos;
+            if (stop - pos < 8)
+            {
+                ++pos;
+                continue;
+            }
+            /// To the first byte of the word that is not ASCII, or past the word.
+            const UInt64 high = unalignedLoad<UInt64>(data + pos) & 0x8080808080808080ULL;
+            if (high == 0)
+                pos += 8;
+            else if constexpr (std::endian::native == std::endian::little)
+                pos += std::countr_zero(high) / 8;
+            else
+                pos += std::countl_zero(high) / 8;
             continue;
         }
 
@@ -501,20 +514,6 @@ ALWAYS_INLINE size_t findInvalidImpl(const UInt8 * data, size_t len)
         return !anyNonZero<N>(err);
     };
 
-    /// The first invalid sequence, given that the window at `at` has an error and the bytes before it are valid: the
-    /// sequence with the first error ends at its lane and starts at most 3 bytes before it, after a valid prefix. For
-    /// a block: a single window costs more than the scalar code from its start when the error is near it.
-    auto fail_in_window = [&](size_t at) ALWAYS_INLINE
-    {
-        Window<N> w;
-        loadWindow<N>(data + at, w);
-        U8<N> err;
-        errors<N>(w, err);
-        static constexpr U8<N> indices = Impl::laneIndices<N>(std::make_index_sequence<N>{});
-        const size_t first = at + __builtin_reduce_min(indices | __builtin_bit_cast(U8<N>, err == 0));
-        return findInvalidScalar(data, len, sequenceStart(data, first >= 3 ? first - 3 : 0), len);
-    };
-
     size_t pos = N;
     if constexpr (memory == Memory::Exact)
     {
@@ -582,9 +581,9 @@ ALWAYS_INLINE size_t findInvalidImpl(const UInt8 * data, size_t len)
             for (size_t i = 0; i + 1 < unroll; ++i)
             {
                 if (!window.template operator()<false, false>(pos + i * N))
-                    return fail_in_window(pos + i * N);
+                    return fail(pos + i * N);
             }
-            return fail_in_window(pos + (unroll - 1) * N);
+            return fail(pos + (unroll - 1) * N);
         }
     }
     for (; pos + N <= len; pos += N)
