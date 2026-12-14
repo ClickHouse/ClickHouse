@@ -968,14 +968,23 @@ QValue castValue(Call & call, const String & type_name, QValue value)
         QValue result = value;
         if (!value.is_string)
         {
-            result = call.compiler.atomic(call.name, {value},
-                [](const ASTs & asts) { return fn("char", fn("toUInt8", qRound(asts[0]))); }, call.scope);
-            /// The chars of a list make a string, which is one value here (see `QValue::is_string`).
-            if (result.kind != QValueKind::Column && result.depth == 1)
-            {
-                result.ast = fn("arrayStringConcat", result.ast);
-                result.depth = 0;
-            }
+            auto to_char = [](ASTPtr code) { return fn("char", fn("toUInt8", qRound(std::move(code)))); };
+            /// The chars of a simple list make a string, which is one value here (see `QValue::is_string`), at any depth
+            /// of a nested list and in each row of a column of lists: `"c"$(65 66;67 68)` is `("AB";"CD")`. So the
+            /// cast is mapped over the lists of codes rather than over the codes.
+            bool lists = value.depth > 0;
+            QValue codes = value;
+            if (lists)
+                --codes.depth;
+            String item = call.compiler.newLambdaParameter();
+            result = call.compiler.atomic(call.name, {codes},
+                [&](const ASTs & asts)
+                {
+                    if (!lists)
+                        return to_char(asts[0]);
+                    return fn("arrayStringConcat", fn("arrayMap", makeLambda({item}, to_char(ident(item))), asts[0]));
+                },
+                call.scope);
         }
         result.is_string = true;
         result.qtype = QType::Char;
@@ -2496,9 +2505,9 @@ const std::unordered_map<String, Handler> & handlers()
         h["sqrt"] = [](Call & c) { return floatUnary(c, "sqrt"); };
         h["exp"] = [](Call & c) { return unary(c, "exp", QType::Float); };
         h["log"] = [](Call & c) { return floatUnary(c, "log"); };
-        h["sin"] = [](Call & c) { return unary(c, "sin", QType::Float); };
-        h["cos"] = [](Call & c) { return unary(c, "cos", QType::Float); };
-        h["tan"] = [](Call & c) { return unary(c, "tan", QType::Float); };
+        h["sin"] = [](Call & c) { return floatUnary(c, "sin"); };
+        h["cos"] = [](Call & c) { return floatUnary(c, "cos"); };
+        h["tan"] = [](Call & c) { return floatUnary(c, "tan"); };
         h["asin"] = [](Call & c) { return floatUnary(c, "asin"); };
         h["acos"] = [](Call & c) { return floatUnary(c, "acos"); };
         h["atan"] = [](Call & c) { return unary(c, "atan", QType::Float); };
@@ -3161,6 +3170,9 @@ const std::unordered_map<String, Handler> & handlers()
                 });
             if (counts && (result.kind == QValueKind::Column || result.depth > 0))
                 result.qtype = timestamps ? QType::Timespan : (datetimes ? QType::Float : QType::Int);
+            else
+                /// The differences of booleans, bytes, and shorts are ints, as their arithmetic: `deltas 10b` is `1 -1i`.
+                result.qtype = sumType(result.qtype);
             return result;
         };
         /// `__qprior[first; x]`: the predecessors of the items of `x`, with `first` (an atom) as the predecessor of the first
@@ -3179,12 +3191,16 @@ const std::unordered_map<String, Handler> & handlers()
         h["ratios"] = [predecessor](Call & c)
         {
             c.expectArgs(1);
-            return uniform(c, [&](ASTPtr column) { return ratio(column, predecessor(c, column, one())); },
+            QValue result = uniform(c, [&](ASTPtr column) { return ratio(column, predecessor(c, column, one())); },
                 [&](ASTPtr list)
                 {
                     return mapWithIndex(c.compiler, list,
                         [&](ASTPtr item, ASTPtr index) { return ratio(item, previousItem(list, index, one())); });
                 });
+            /// The ratios are floats, whatever the type of the items: `ratios 01b` is `0 0w`.
+            result.qtype = QType::Float;
+            result.qtype_is_exact = false;
+            return result;
         };
         h["differ"] = [lag](Call & c)
         {

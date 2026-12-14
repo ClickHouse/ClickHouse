@@ -1717,6 +1717,12 @@ QValue QCompiler::compileApply(const QNodePtr & node, QEnvironment & env, QScope
 
         QScope group_scope = *scope;
         group_scope.partition = {group.ast};
+        /// The rows that the where phrase excludes do not compute the groups, which they do not use: like the arguments
+        /// of the aggregates (see `columnForAggregation`), they are in a partition of their own, and
+        /// `update y:(sum;x) fby 1 div x from t where x>0` does not divide by zero.
+        if (scope->row_filter)
+            group_scope.partition = {
+                makeASTFunction("if", cloneForQuery(scope->row_filter), group.ast, makeLiteral(Field())), cloneForQuery(scope->row_filter)};
         QValue folded = applyValue(aggregate, {column}, env, &group_scope, node->offset);
         scope->uses_row_number |= group_scope.uses_row_number;
         if (folded.kind != QValueKind::Scalar || !folded.aggregated)
@@ -2211,14 +2217,11 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
             else if (is_integer(seed_value.qtype ? seed_value.qtype : item_type))
                 widen = "toInt64";
         };
-        /// A float can be the q null, which is a `NULL` here (see `nanAsNull`), and a step like `%` makes a nullable float even
-        /// when there are no nulls, so the float accumulator is always nullable: `%/[1f;2 2]` is 0.25.
+        /// A number can be the q null, which is a `NULL` here (see `nanAsNull`), and a step like `%` makes a nullable float even
+        /// when there are no nulls, so the accumulator is always nullable: `%/[1f;2 2]` is 0.25, `{x+y}/[0;1 0N]` is null.
         auto widen_item = [&](ASTPtr ast) -> ASTPtr
         {
-            ASTPtr result = makeASTFunction(widen, std::move(ast));
-            if (widen == "toFloat64")
-                result = makeASTFunction("toNullable", std::move(result));
-            return result;
+            return makeASTFunction("toNullable", makeASTFunction(widen, std::move(ast)));
         };
         auto widened = [&](ASTPtr ast) -> ASTPtr
         {
@@ -2894,18 +2897,21 @@ QValue QCompiler::compileUpdate(const QSQLTemplate & sql, const QTable & source,
     scope.qtypes = source.qtypes;
     scope.pre_aggregation = &pre;
 
+    /// The keys of the groups are computed only for the rows to update, as the arguments of the aggregates (see
+    /// `columnForAggregation`): `update y:sum x by g:1 div x from t where x>0` does not divide by zero.
+    scope.row_filter = condition;
     for (const auto & phrase : sql.by)
     {
         QValue key = compile(phrase.expression, env, &scope);
         if (key.kind != QValueKind::Column && key.kind != QValueKind::Scalar)
             throwQError(ErrorCodes::TYPE_MISMATCH, phrase.expression->offset, "A phrase of the by phrase must be a column");
-        scope.partition.push_back(key.ast);
+        ASTPtr key_ast = key.ast;
+        if (condition)
+            key_ast = makeASTFunction("if", cloneForQuery(condition), std::move(key_ast), makeLiteral(Field()));
+        scope.partition.push_back(std::move(key_ast));
     }
     if (condition)
-    {
         scope.partition.push_back(condition);
-        scope.row_filter = condition;
-    }
 
     std::unordered_set<String> existing;
     for (const auto & column : source.columns)

@@ -4830,7 +4830,9 @@ bool ClientBase::processQueryText(const String & text)
     /// with an explicit message and are not suggested for a misspelled name. Like the commands themselves,
     /// this applies only when the whole input is the command: inside a multi-statement script the text
     /// goes to `executeMultiQuery` and is parsed in the current dialect.
-    if (is_interactive || supportsLocalMetaCommands())
+    /// In the `q` dialect a `/` at the start of a line opens a comment, also without a space after it (`/comment`),
+    /// so the text is not diagnosed as a command there.
+    if ((is_interactive || supportsLocalMetaCommands()) && client_context->getSettingsRef()[Setting::dialect] != Dialect::q)
     {
         if (auto slash_command_error = diagnoseClientSlashCommand(trimmed_input, is_interactive))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", *slash_command_error);
