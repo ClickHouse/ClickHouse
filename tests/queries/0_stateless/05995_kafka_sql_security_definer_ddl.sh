@@ -184,7 +184,7 @@ expect_error BAD_ARGUMENTS "\`format_schema\` from the named collection" $CLICKH
 $CLICKHOUSE_CLIENT -q "CREATE TABLE k_nc11 (x String) ENGINE = Kafka(${nc}_file) SETTINGS $source"
 expect_error BAD_ARGUMENTS "\`format_schema\` from the named collection" $CLICKHOUSE_CLIENT -q "ALTER TABLE k_nc11 MODIFY SQL SECURITY DEFINER DEFINER = ${u}_def4"
 # clickhouse-local applies command-line settings to its global context, which the consumer inherits.
-local_nc="CREATE NAMED COLLECTION nc AS kafka_group_name = 'g', format_schema = 'SELECT 1';"
+local_nc="CREATE NAMED COLLECTION nc AS kafka_group_name = 'g', format_schema = 'SELECT 1', kafka_broker_list = '127.0.0.1:9092' OVERRIDABLE;"
 expect_error BAD_ARGUMENTS "\`format_schema\` from the named collection" $CLICKHOUSE_LOCAL -q "$local_nc CREATE TABLE k (x String) ENGINE = Kafka(nc) SETTINGS $source SQL SECURITY DEFINER"
 expect_error BAD_ARGUMENTS "\`format_schema\` from the named collection" $CLICKHOUSE_LOCAL --format_schema_source query -q "
     $local_nc CREATE TABLE k (x String) ENGINE = Kafka(nc) SETTINGS $source SQL SECURITY DEFINER"
