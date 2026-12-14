@@ -1,0 +1,366 @@
+-- Tags: distributed, no-parallel
+
+-- Uses `shard_0` / `shard_1` databases via `test_cluster_two_shards_different_databases`
+-- to verify genuine co-located sharding (distinct data per shard, inserted via `Distributed`
+-- tables) produces identical results for `optimize_intersect_by_sharding_key = 0` and `1`:
+-- - `INTERSECT` (`INTERSECT DISTINCT`) and `INTERSECT ALL`
+-- - same-table `INTERSECT` with different `WHERE` filters
+-- - multi-column `INTERSECT` (sharding key at position 0 and position 1)
+-- - duplicate column projection (`SELECT k, k`)
+-- - three-way `INTERSECT` (`INTERSECT DISTINCT` and `INTERSECT ALL`)
+-- - `SELECT DISTINCT` on branches
+-- - outer `WHERE` filter pushdown over subquery `INTERSECT`
+-- - `cityHash64` `String` sharding key
+-- - declared `Distributed` type conversion (`UInt16 -> UInt8`, `DateTime64(3) -> String`
+--   context-independent `__castColumn`, and `INCOMPATIBLE_COLUMNS` agreement for `DISTINCT`)
+
+SET distributed_foreground_insert = 1;
+SET prefer_localhost_replica = 0;
+SET serialize_query_plan = 0;
+
+CREATE DATABASE IF NOT EXISTS shard_0;
+CREATE DATABASE IF NOT EXISTS shard_1;
+
+DROP TABLE IF EXISTS l_dist_06187;
+DROP TABLE IF EXISTS r_dist_06187;
+DROP TABLE IF EXISTS t_dist_06187;
+DROP TABLE IF EXISTS l_dist_hash_06187;
+DROP TABLE IF EXISTS r_dist_hash_06187;
+DROP TABLE IF EXISTS l_dist_cast_06187;
+DROP TABLE IF EXISTS r_dist_cast_06187;
+DROP TABLE IF EXISTS l_dist_dt_06187;
+DROP TABLE IF EXISTS r_dist_dt_06187;
+DROP TABLE IF EXISTS shard_0.l_local_06187;
+DROP TABLE IF EXISTS shard_1.l_local_06187;
+DROP TABLE IF EXISTS shard_0.r_local_06187;
+DROP TABLE IF EXISTS shard_1.r_local_06187;
+DROP TABLE IF EXISTS shard_0.t_local_06187;
+DROP TABLE IF EXISTS shard_1.t_local_06187;
+DROP TABLE IF EXISTS shard_0.l_local_hash_06187;
+DROP TABLE IF EXISTS shard_1.l_local_hash_06187;
+DROP TABLE IF EXISTS shard_0.r_local_hash_06187;
+DROP TABLE IF EXISTS shard_1.r_local_hash_06187;
+DROP TABLE IF EXISTS shard_0.l_local_cast_06187;
+DROP TABLE IF EXISTS shard_1.l_local_cast_06187;
+DROP TABLE IF EXISTS shard_0.r_local_cast_06187;
+DROP TABLE IF EXISTS shard_1.r_local_cast_06187;
+DROP TABLE IF EXISTS shard_0.l_local_dt_06187;
+DROP TABLE IF EXISTS shard_1.l_local_dt_06187;
+DROP TABLE IF EXISTS shard_0.r_local_dt_06187;
+DROP TABLE IF EXISTS shard_1.r_local_dt_06187;
+
+CREATE TABLE shard_0.l_local_06187 (k UInt64, v UInt64, lv UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE shard_1.l_local_06187 (k UInt64, v UInt64, lv UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE shard_0.r_local_06187 (rk UInt64, rv UInt64, raw_v UInt64) ENGINE = MergeTree ORDER BY rk;
+CREATE TABLE shard_1.r_local_06187 (rk UInt64, rv UInt64, raw_v UInt64) ENGINE = MergeTree ORDER BY rk;
+CREATE TABLE shard_0.t_local_06187 (tk UInt64, tv UInt64) ENGINE = MergeTree ORDER BY tk;
+CREATE TABLE shard_1.t_local_06187 (tk UInt64, tv UInt64) ENGINE = MergeTree ORDER BY tk;
+
+CREATE TABLE l_dist_06187 (k UInt64, v UInt64, lv UInt64)
+ENGINE = Distributed('test_cluster_two_shards_different_databases', '', 'l_local_06187', k);
+CREATE TABLE r_dist_06187 (rk UInt64, rv UInt64, raw_v UInt64)
+ENGINE = Distributed('test_cluster_two_shards_different_databases', '', 'r_local_06187', rk);
+CREATE TABLE t_dist_06187 (tk UInt64, tv UInt64)
+ENGINE = Distributed('test_cluster_two_shards_different_databases', '', 't_local_06187', tk);
+
+INSERT INTO l_dist_06187 SELECT number % 100, number % 2, number FROM numbers(300);
+INSERT INTO r_dist_06187 SELECT number % 80, number % 2, number * 10 FROM numbers(160);
+INSERT INTO t_dist_06187 SELECT number % 60, number % 2 FROM numbers(120);
+
+SELECT 'shards_populated',
+    (SELECT count() > 0 FROM shard_0.l_local_06187),
+    (SELECT count() > 0 FROM shard_1.l_local_06187),
+    (SELECT count() > 0 FROM shard_0.r_local_06187),
+    (SELECT count() > 0 FROM shard_1.r_local_06187),
+    (SELECT count() > 0 FROM shard_0.t_local_06187),
+    (SELECT count() > 0 FROM shard_1.t_local_06187);
+
+SELECT 'intersect_distinct_equivalence';
+SELECT count(), sum(k) FROM (
+    SELECT k FROM l_dist_06187
+    INTERSECT
+    SELECT rk FROM r_dist_06187
+) SETTINGS optimize_intersect_by_sharding_key = 0;
+
+SELECT count(), sum(k) FROM (
+    SELECT k FROM l_dist_06187
+    INTERSECT
+    SELECT rk FROM r_dist_06187
+) SETTINGS optimize_intersect_by_sharding_key = 1;
+
+SELECT 'intersect_all_equivalence';
+SELECT count(), sum(k) FROM (
+    SELECT k FROM l_dist_06187
+    INTERSECT ALL
+    SELECT rk FROM r_dist_06187
+) SETTINGS optimize_intersect_by_sharding_key = 0;
+
+SELECT count(), sum(k) FROM (
+    SELECT k FROM l_dist_06187
+    INTERSECT ALL
+    SELECT rk FROM r_dist_06187
+) SETTINGS optimize_intersect_by_sharding_key = 1;
+
+SELECT 'same_table_where_equivalence';
+SELECT count(), sum(k) FROM (
+    SELECT k FROM l_dist_06187 WHERE lv < 150
+    INTERSECT
+    SELECT k FROM l_dist_06187 WHERE lv >= 100
+) SETTINGS optimize_intersect_by_sharding_key = 0;
+
+SELECT count(), sum(k) FROM (
+    SELECT k FROM l_dist_06187 WHERE lv < 150
+    INTERSECT
+    SELECT k FROM l_dist_06187 WHERE lv >= 100
+) SETTINGS optimize_intersect_by_sharding_key = 1;
+
+SELECT count(), sum(k) FROM (
+    SELECT k FROM l_dist_06187 WHERE lv < 150
+    INTERSECT ALL
+    SELECT k FROM l_dist_06187 WHERE lv >= 100
+) SETTINGS optimize_intersect_by_sharding_key = 0;
+
+SELECT count(), sum(k) FROM (
+    SELECT k FROM l_dist_06187 WHERE lv < 150
+    INTERSECT ALL
+    SELECT k FROM l_dist_06187 WHERE lv >= 100
+) SETTINGS optimize_intersect_by_sharding_key = 1;
+
+SELECT 'multi_column_equivalence';
+SELECT count(), sum(k), sum(v) FROM (
+    SELECT k, v FROM l_dist_06187
+    INTERSECT
+    SELECT rk, rv FROM r_dist_06187
+) SETTINGS optimize_intersect_by_sharding_key = 0;
+
+SELECT count(), sum(k), sum(v) FROM (
+    SELECT k, v FROM l_dist_06187
+    INTERSECT
+    SELECT rk, rv FROM r_dist_06187
+) SETTINGS optimize_intersect_by_sharding_key = 1;
+
+SELECT count(), sum(k), sum(v) FROM (
+    SELECT v, k FROM l_dist_06187
+    INTERSECT ALL
+    SELECT rv, rk FROM r_dist_06187
+) SETTINGS optimize_intersect_by_sharding_key = 0;
+
+SELECT count(), sum(k), sum(v) FROM (
+    SELECT v, k FROM l_dist_06187
+    INTERSECT ALL
+    SELECT rv, rk FROM r_dist_06187
+) SETTINGS optimize_intersect_by_sharding_key = 1;
+
+SELECT 'duplicate_column_projection';
+SELECT count(), sum(a), sum(b) FROM (
+    SELECT k AS a, k AS b FROM l_dist_06187
+    INTERSECT
+    SELECT rk, rk FROM r_dist_06187
+) SETTINGS optimize_intersect_by_sharding_key = 0;
+
+SELECT count(), sum(a), sum(b) FROM (
+    SELECT k AS a, k AS b FROM l_dist_06187
+    INTERSECT
+    SELECT rk, rk FROM r_dist_06187
+) SETTINGS optimize_intersect_by_sharding_key = 1;
+
+SELECT 'three_way_intersect_equivalence';
+SELECT count(), sum(k) FROM (
+    SELECT k FROM l_dist_06187
+    INTERSECT
+    SELECT rk FROM r_dist_06187
+    INTERSECT
+    SELECT tk FROM t_dist_06187
+) SETTINGS optimize_intersect_by_sharding_key = 0;
+
+SELECT count(), sum(k) FROM (
+    SELECT k FROM l_dist_06187
+    INTERSECT
+    SELECT rk FROM r_dist_06187
+    INTERSECT
+    SELECT tk FROM t_dist_06187
+) SETTINGS optimize_intersect_by_sharding_key = 1;
+
+SELECT count(), sum(k) FROM (
+    SELECT k FROM l_dist_06187
+    INTERSECT ALL
+    SELECT rk FROM r_dist_06187
+    INTERSECT ALL
+    SELECT tk FROM t_dist_06187
+) SETTINGS optimize_intersect_by_sharding_key = 0;
+
+SELECT count(), sum(k) FROM (
+    SELECT k FROM l_dist_06187
+    INTERSECT ALL
+    SELECT rk FROM r_dist_06187
+    INTERSECT ALL
+    SELECT tk FROM t_dist_06187
+) SETTINGS optimize_intersect_by_sharding_key = 1;
+
+SELECT 'distinct_branches_and_outer_filter';
+SELECT count(), sum(k) FROM (
+    SELECT DISTINCT k FROM l_dist_06187
+    INTERSECT
+    SELECT DISTINCT rk FROM r_dist_06187
+) SETTINGS optimize_intersect_by_sharding_key = 0;
+
+SELECT count(), sum(k) FROM (
+    SELECT DISTINCT k FROM l_dist_06187
+    INTERSECT
+    SELECT DISTINCT rk FROM r_dist_06187
+) SETTINGS optimize_intersect_by_sharding_key = 1;
+
+SELECT k FROM (
+    SELECT k FROM l_dist_06187
+    INTERSECT
+    SELECT rk FROM r_dist_06187
+) WHERE k < 10 ORDER BY k
+SETTINGS optimize_intersect_by_sharding_key = 0;
+
+SELECT k FROM (
+    SELECT k FROM l_dist_06187
+    INTERSECT
+    SELECT rk FROM r_dist_06187
+) WHERE k < 10 ORDER BY k
+SETTINGS optimize_intersect_by_sharding_key = 1;
+
+SELECT 'hash_string_sharding_equivalence';
+CREATE TABLE shard_0.l_local_hash_06187 (s String, lv UInt64) ENGINE = MergeTree ORDER BY s;
+CREATE TABLE shard_1.l_local_hash_06187 (s String, lv UInt64) ENGINE = MergeTree ORDER BY s;
+CREATE TABLE shard_0.r_local_hash_06187 (rs String, rv UInt64) ENGINE = MergeTree ORDER BY rs;
+CREATE TABLE shard_1.r_local_hash_06187 (rs String, rv UInt64) ENGINE = MergeTree ORDER BY rs;
+
+CREATE TABLE l_dist_hash_06187 (s String, lv UInt64)
+ENGINE = Distributed('test_cluster_two_shards_different_databases', '', 'l_local_hash_06187', cityHash64(s));
+CREATE TABLE r_dist_hash_06187 (rs String, rv UInt64)
+ENGINE = Distributed('test_cluster_two_shards_different_databases', '', 'r_local_hash_06187', cityHash64(rs));
+
+INSERT INTO l_dist_hash_06187 SELECT concat('u_', toString(number % 100)), number FROM numbers(200);
+INSERT INTO r_dist_hash_06187 SELECT concat('u_', toString(number % 50)), number * 3 FROM numbers(150);
+
+SELECT count() FROM (
+    SELECT s FROM l_dist_hash_06187
+    INTERSECT
+    SELECT rs FROM r_dist_hash_06187
+) SETTINGS optimize_intersect_by_sharding_key = 0;
+
+SELECT count() FROM (
+    SELECT s FROM l_dist_hash_06187
+    INTERSECT
+    SELECT rs FROM r_dist_hash_06187
+) SETTINGS optimize_intersect_by_sharding_key = 1;
+
+SELECT count() FROM (
+    SELECT s FROM l_dist_hash_06187
+    INTERSECT ALL
+    SELECT rs FROM r_dist_hash_06187
+) SETTINGS optimize_intersect_by_sharding_key = 0;
+
+SELECT count() FROM (
+    SELECT s FROM l_dist_hash_06187
+    INTERSECT ALL
+    SELECT rs FROM r_dist_hash_06187
+) SETTINGS optimize_intersect_by_sharding_key = 1;
+
+SELECT 'declared_type_conversion_and_context_independent_cast';
+-- Physical rk is UInt16(256, 257), declared UInt8 -> wraps to 0, 1 matching k = 0, 1 on the same shard.
+CREATE TABLE shard_0.l_local_cast_06187 (k UInt8) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE shard_1.l_local_cast_06187 (k UInt8) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE shard_0.r_local_cast_06187 (rk UInt16) ENGINE = MergeTree ORDER BY rk;
+CREATE TABLE shard_1.r_local_cast_06187 (rk UInt16) ENGINE = MergeTree ORDER BY rk;
+
+INSERT INTO shard_0.l_local_cast_06187 VALUES (0), (2);
+INSERT INTO shard_1.l_local_cast_06187 VALUES (1), (3);
+INSERT INTO shard_0.r_local_cast_06187 VALUES (256);
+INSERT INTO shard_1.r_local_cast_06187 VALUES (257);
+
+CREATE TABLE l_dist_cast_06187 (k UInt8)
+ENGINE = Distributed('test_cluster_two_shards_different_databases', '', 'l_local_cast_06187', k);
+CREATE TABLE r_dist_cast_06187 (rk UInt8)
+ENGINE = Distributed('test_cluster_two_shards_different_databases', '', 'r_local_cast_06187', rk);
+
+SELECT k FROM (
+    SELECT k FROM l_dist_cast_06187
+    INTERSECT
+    SELECT rk FROM r_dist_cast_06187
+) ORDER BY k
+SETTINGS optimize_intersect_by_sharding_key = 0;
+
+SELECT k FROM (
+    SELECT k FROM l_dist_cast_06187
+    INTERSECT
+    SELECT rk FROM r_dist_cast_06187
+) ORDER BY k
+SETTINGS optimize_intersect_by_sharding_key = 1;
+
+-- Lossy UInt16 -> UInt8 DISTINCT at Complete stage must agree on throwing INCOMPATIBLE_COLUMNS.
+SELECT k FROM (
+    SELECT DISTINCT k FROM l_dist_cast_06187
+    INTERSECT
+    SELECT DISTINCT rk FROM r_dist_cast_06187
+)
+SETTINGS optimize_intersect_by_sharding_key = 0, optimize_skip_unused_shards = 1, optimize_distributed_group_by_sharding_key = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+
+SELECT k FROM (
+    SELECT DISTINCT k FROM l_dist_cast_06187
+    INTERSECT
+    SELECT DISTINCT rk FROM r_dist_cast_06187
+)
+SETTINGS optimize_intersect_by_sharding_key = 1, optimize_skip_unused_shards = 1, optimize_distributed_group_by_sharding_key = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+
+-- Context-independent `__castColumn` preserves DateTime64(3) -> String formatting ('...0.100', not '...0.1')
+-- even when date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands = 1.
+CREATE TABLE shard_0.l_local_dt_06187 (k UInt64, s String) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE shard_1.l_local_dt_06187 (k UInt64, s String) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE shard_0.r_local_dt_06187 (rk UInt64, rs DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY rk;
+CREATE TABLE shard_1.r_local_dt_06187 (rk UInt64, rs DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY rk;
+
+INSERT INTO shard_0.l_local_dt_06187 VALUES (0, '2020-01-01 00:00:00.100');
+INSERT INTO shard_0.r_local_dt_06187 VALUES (0, toDateTime64('2020-01-01 00:00:00.100', 3, 'UTC'));
+
+CREATE TABLE l_dist_dt_06187 (k UInt64, s String)
+ENGINE = Distributed('test_cluster_two_shards_different_databases', '', 'l_local_dt_06187', k);
+CREATE TABLE r_dist_dt_06187 (rk UInt64, rs String)
+ENGINE = Distributed('test_cluster_two_shards_different_databases', '', 'r_local_dt_06187', rk);
+
+SELECT k, s FROM (
+    SELECT k, s FROM l_dist_dt_06187
+    INTERSECT
+    SELECT rk, rs FROM r_dist_dt_06187
+) ORDER BY k
+SETTINGS optimize_intersect_by_sharding_key = 0, date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands = 1;
+
+SELECT k, s FROM (
+    SELECT k, s FROM l_dist_dt_06187
+    INTERSECT
+    SELECT rk, rs FROM r_dist_dt_06187
+) ORDER BY k
+SETTINGS optimize_intersect_by_sharding_key = 1, date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands = 1;
+
+DROP TABLE l_dist_06187;
+DROP TABLE r_dist_06187;
+DROP TABLE t_dist_06187;
+DROP TABLE l_dist_hash_06187;
+DROP TABLE r_dist_hash_06187;
+DROP TABLE l_dist_cast_06187;
+DROP TABLE r_dist_cast_06187;
+DROP TABLE l_dist_dt_06187;
+DROP TABLE r_dist_dt_06187;
+DROP TABLE shard_0.l_local_06187;
+DROP TABLE shard_1.l_local_06187;
+DROP TABLE shard_0.r_local_06187;
+DROP TABLE shard_1.r_local_06187;
+DROP TABLE shard_0.t_local_06187;
+DROP TABLE shard_1.t_local_06187;
+DROP TABLE shard_0.l_local_hash_06187;
+DROP TABLE shard_1.l_local_hash_06187;
+DROP TABLE shard_0.r_local_hash_06187;
+DROP TABLE shard_1.r_local_hash_06187;
+DROP TABLE shard_0.l_local_cast_06187;
+DROP TABLE shard_1.l_local_cast_06187;
+DROP TABLE shard_0.r_local_cast_06187;
+DROP TABLE shard_1.r_local_cast_06187;
+DROP TABLE shard_0.l_local_dt_06187;
+DROP TABLE shard_1.l_local_dt_06187;
+DROP TABLE shard_0.r_local_dt_06187;
+DROP TABLE shard_1.r_local_dt_06187;
