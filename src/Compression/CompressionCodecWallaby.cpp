@@ -36,6 +36,7 @@ protected:
     [[nodiscard]] bool isCompression() const override { return true; }
     [[nodiscard]] bool isGenericCompression() const override { return false; }
     [[nodiscard]] bool isFloatingPointTimeSeriesCodec() const override { return true; }
+    [[nodiscard]] bool requiresFloatingPointType() const override { return true; }
     /// An instance created without a column type (float_width == 0) can only decompress: the float width of the
     /// data is unknown, so it must not be accepted as a marks, primary key, default or TTL recompression codec.
     [[nodiscard]] bool requiresColumnTypeToCompress() const override { return float_width == 0; }

@@ -66,6 +66,7 @@ public:
     [[nodiscard]] bool isGenericCompression() const override { return selected->isGenericCompression(); }
     [[nodiscard]] bool isEncryption() const override { return selected->isEncryption(); }
     [[nodiscard]] bool isFloatingPointTimeSeriesCodec() const override { return selected->isFloatingPointTimeSeriesCodec(); }
+    [[nodiscard]] bool requiresFloatingPointType() const override { return selected->requiresFloatingPointType(); }
     [[nodiscard]] bool isDeltaCompression() const override { return selected->isDeltaCompression(); }
     [[nodiscard]] bool isLossyCompression() const override { return selected->isLossyCompression(); }
     [[nodiscard]] bool requiresColumnTypeToCompress() const override { return selected->requiresColumnTypeToCompress(); }

@@ -153,13 +153,13 @@ void CompressionCodecFactory::validateCodec(
 }
 
 void CompressionCodecFactory::validateCodecString(
-    const String & compression_codec, const CodecValidationSettings & validation_settings) const
+    const String & compression_codec, const CodecValidationSettings & validation_settings, bool reject_floating_point_only) const
 {
     ParserCodec codec_parser;
     auto ast = parseQuery(codec_parser, "(" + compression_codec + ")", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
     checkCodecChainIsNotColumnLevelOnly(ast);
 
-    validateCodecAndGetPreprocessedASTImpl(ast, {}, validation_settings.settings, /*sanity_check=*/ false);
+    validateCodecAndGetPreprocessedASTImpl(ast, {}, validation_settings.settings, /*sanity_check=*/ false, reject_floating_point_only);
 }
 
 namespace
@@ -275,7 +275,8 @@ void CompressionCodecFactory::validateFirstApplicableAlternative(const ASTPtr & 
 }
 
 void CompressionCodecFactory::validateCodecWithFirstApplicable(
-    const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check) const
+    const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check,
+    bool reject_floating_point_only) const
 {
     /// The combinator itself is validated as an alternative, so that all of its alternatives are.
     for (const auto & element : ast->as<const ASTFunction &>().arguments->children)
@@ -288,7 +289,8 @@ void CompressionCodecFactory::validateCodecWithFirstApplicable(
 
     if (!column_type)
     {
-        validateCodecAndGetPreprocessedASTImpl(CompressionCodecFirstApplicable::resolveInChain(ast, nullptr), {}, settings, sanity_check);
+        validateCodecAndGetPreprocessedASTImpl(
+            CompressionCodecFirstApplicable::resolveInChain(ast, nullptr), {}, settings, sanity_check, reject_floating_point_only);
         return;
     }
 
@@ -302,7 +304,7 @@ void CompressionCodecFactory::validateCodecWithFirstApplicable(
 
         const auto & substream_type = substream_path.back().data.type;
         const ASTPtr resolved = CompressionCodecFirstApplicable::resolveInChain(ast, substream_type.get());
-        validateCodecAndGetPreprocessedASTImpl(resolved, substream_type, settings, sanity_check);
+        validateCodecAndGetPreprocessedASTImpl(resolved, substream_type, settings, sanity_check, reject_floating_point_only);
 
         /// See the same check in `validateCodecAndGetPreprocessedASTImpl`, which does not see the whole column here.
         if (typeContainsMap(column_type) && get(resolved, substream_type.get())->isLossyCompression())
@@ -321,17 +323,19 @@ ASTPtr CompressionCodecFactory::validateCodecAndGetPreprocessedAST(
     const ASTPtr & ast, const DataTypePtr & column_type, const CodecValidationSettings & validation_settings) const
 {
     const bool sanity_check = validation_settings.settings && !(*validation_settings.settings)[Setting::allow_suspicious_codecs];
-    return validateCodecAndGetPreprocessedASTImpl(ast, column_type, validation_settings.settings, sanity_check);
+    return validateCodecAndGetPreprocessedASTImpl(
+        ast, column_type, validation_settings.settings, sanity_check, /*reject_floating_point_only=*/ true);
 }
 
 ASTPtr CompressionCodecFactory::validateCodecAndGetPreprocessedASTImpl(
-    const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check) const
+    const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check,
+    bool reject_floating_point_only) const
 {
     /// `FirstApplicable` is kept as written, to be resolved for the data type of every substream when compressing,
     /// so that it follows a change of the type of the column.
     if (CompressionCodecFirstApplicable::isInChain(ast))
     {
-        validateCodecWithFirstApplicable(ast, column_type, settings, sanity_check);
+        validateCodecWithFirstApplicable(ast, column_type, settings, sanity_check, reject_floating_point_only);
         return ast;
     }
 
@@ -465,6 +469,18 @@ ASTPtr CompressionCodecFactory::validateCodecAndGetPreprocessedASTImpl(
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Codec {} requires the column type to compress and can only be specified for a column",
                         codec_family_name);
+
+                /// The default and TTL recompression codecs are resolved for the type of every column, which a codec that
+                /// applies only to floating-point types cannot compress.
+                /// A lossy codec has its own untyped rejection, which `allow_suspicious_codecs` does not lift.
+                if (!column_type && reject_floating_point_only && result_codec->requiresFloatingPointType()
+                    && !result_codec->isLossyCompression() && settings && !(*settings)[Setting::allow_suspicious_codecs])
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Codec {} applies only to floating-point columns, so it cannot be used where the column data type is "
+                        "unknown: as a default or TTL recompression codec. Use it inside {} to apply it to "
+                        "the floating-point columns only, e.g. {}({}, ZSTD). "
+                        "(Note: you can enable setting 'allow_suspicious_codecs' to skip this check).",
+                        codec_family_name, FIRST_APPLICABLE_CODEC_NAME, FIRST_APPLICABLE_CODEC_NAME, codec_family_name);
 
                 codecs_descriptions->children.emplace_back(result_codec->getCodecDescription());
             }

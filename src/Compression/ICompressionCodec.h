@@ -114,6 +114,10 @@ public:
     /// If it is a specialized codec for floating-point time series. Applying it to non-floating point data is suspicious.
     [[nodiscard]] virtual bool isFloatingPointTimeSeriesCodec() const { return false; }
 
+    /// If the codec compresses only the values of a floating-point type (`Float32`, `Float64`) and is not applicable to
+    /// any other type.
+    [[nodiscard]] virtual bool requiresFloatingPointType() const { return false; }
+
     /// If the codec's purpose is to calculate deltas between consecutive values.
     [[nodiscard]] virtual bool isDeltaCompression() const { return false; }
 

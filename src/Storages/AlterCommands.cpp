@@ -1306,7 +1306,8 @@ void AlterCommand::apply(
             context,
             metadata.primary_key,
             context->getSettingsRef()[Setting::allow_suspicious_ttl_expressions] ? TTLValidationMode::SkipValidation
-                                                                                 : TTLValidationMode::Validate);
+                                                                                 : TTLValidationMode::Validate,
+            /*trust_recompression_codec=*/ isSecondaryDDLReplay(context));
     }
     else if (type == REMOVE_TTL)
     {

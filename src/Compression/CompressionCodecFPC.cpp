@@ -44,6 +44,7 @@ protected:
     [[nodiscard]] bool isCompression() const override { return true; }
     [[nodiscard]] bool isGenericCompression() const override { return false; }
     [[nodiscard]] bool isFloatingPointTimeSeriesCodec() const override { return true; }
+    [[nodiscard]] bool requiresFloatingPointType() const override { return true; }
     [[nodiscard]] String getDescription() const override { return "High Throughput Compression of Double-Precision Floating-Point Data."; }
 
 private:

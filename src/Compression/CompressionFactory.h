@@ -108,8 +108,11 @@ public:
 
     /// Validate a full codec expression given as a string, e.g. "ZSTD(3)" or "Delta, LZ4", without a column
     /// data type. This is the form stored in the codec-valued MergeTree settings (`marks_compression_codec`,
-    /// `primary_key_compression_codec`, `default_compression_codec`). The suspicious-codec sanity checks do not apply to this form.
-    void validateCodecString(const String & compression_codec, const CodecValidationSettings & validation_settings) const;
+    /// `primary_key_compression_codec`, `default_compression_codec`). The suspicious-codec sanity checks do not apply to this form,
+    /// but with `reject_floating_point_only` (the default codec, which is resolved for the type of every column) a codec that
+    /// applies only to floating-point types is rejected, unless `allow_suspicious_codecs` is enabled.
+    void validateCodecString(
+        const String & compression_codec, const CodecValidationSettings & validation_settings, bool reject_floating_point_only) const;
 
     /// Get codec by AST and possible column_type. Some codecs can use
     /// information about type to improve inner settings, but every codec should
@@ -207,12 +210,14 @@ private:
     void checkCodecChainIsNotColumnLevelOnly(const ASTPtr & ast) const;
 
     ASTPtr validateCodecAndGetPreprocessedASTImpl(
-        const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check) const;
+        const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check,
+        bool reject_floating_point_only) const;
 
     /// Validates `FirstApplicable` in the codec chain `ast`: every alternative must be a valid codec by itself, and
     /// the chain resolved for every substream of `column_type` (or for no type) must pass the usual validation.
     void validateCodecWithFirstApplicable(
-        const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check) const;
+        const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check,
+        bool reject_floating_point_only) const;
 
     /// Validates an alternative of `FirstApplicable` by itself, without a data type. With `reject_lossy`, throws if it
     /// has a lossy codec: where the data type is unknown, the combinator is selected again for the type of every column,
