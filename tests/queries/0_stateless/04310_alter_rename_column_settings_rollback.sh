@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-replicated-database, no-fasttest
+# Tags: no-parallel, no-replicated-database, no-fasttest, no-random-detach
 # Tag no-parallel: uses fail points which affect the whole server.
 # Tag no-replicated-database: the durable rollback path tested here is the
 # non-replicated one (durable metadata is rolled back to the old settings),
 # which does not exist for `Replicated` databases.
+# no-random-detach: a reattach reloads the mutation left by the failpoint, so the final `ALTER` with `alter_sync = 2` waits for it.
 #
 # Regression test for the settings-rollback gap on
 # https://github.com/ClickHouse/ClickHouse/pull/104822: a mixed

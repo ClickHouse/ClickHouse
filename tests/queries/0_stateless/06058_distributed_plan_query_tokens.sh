@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel
+# Tags: no-fasttest, no-parallel, no-random-detach
 # no-fasttest: the test enables failpoints.
 # no-parallel: the failpoints lose the reply to the next `open_query` and the `cancel_query` requests of the next teardown on the
 # server.
+# no-random-detach: the queries that run beside a background query reattach its table, so the background query can fail.
 #
 # A distributed query opens itself on each worker before its first batch there (`open_query` with the lease of
 # `distributed_plan_worker_query_lease_ms`, which returns a new token on every call), keeps it open by its status poll there, sent from the open to the cleanup also while the worker

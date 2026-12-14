@@ -1,7 +1,8 @@
--- Tags: replica, no-shared-merge-tree, no-replicated-database, no-async-insert
+-- Tags: replica, no-shared-merge-tree, no-replicated-database, no-async-insert, no-random-detach
 -- Tag no-shared-merge-tree: SharedMergeTree has no insert quorum.
 -- Tag no-replicated-database: three explicit replicas share one ZooKeeper path.
 -- Tag no-async-insert: a sequential quorum insert cannot be asynchronous.
+-- no-random-detach: a reattach loses `SYSTEM STOP FETCHES` and `SYSTEM STOP REPLICATED SENDS`, so the replicas exchange parts the test expects to stay pending.
 
 DROP TABLE IF EXISTS t_r1;
 DROP TABLE IF EXISTS t_r2;

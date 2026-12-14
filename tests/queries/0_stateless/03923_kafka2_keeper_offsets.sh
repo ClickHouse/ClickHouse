@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database, no-llvm-coverage
+# Tags: no-fasttest, no-replicated-database, no-llvm-coverage, no-random-detach
 # Tag no-fasttest: Kafka is not available in fast tests
 # Tag no-replicated-database: the test uses a single-partition topic, and multiple replicas compete for partition assignment
 # Tag no-llvm-coverage: Kafka consumer is too slow under coverage instrumentation, consumer group rebalancing times out
+# no-random-detach: reattaching the destination table of the materialized view fails the consumed batches, so the rows do not arrive in time.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
