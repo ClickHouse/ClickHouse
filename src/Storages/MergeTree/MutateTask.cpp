@@ -3163,8 +3163,6 @@ struct MutationContext
     /// the freshly recomputed entries and the preserved ones, without hardlinking (and risking
     /// truncating) the source's skp_idx.packed inode.
     NameSet preserved_skip_index_archive_file_names;
-    /// The indexes of `preserved_skip_index_archive_file_names`, whose bytes the new archive writes again.
-    NameSet preserved_skip_index_archive_index_names;
     /// Skip-index files on disk but missing from `checksums.txt`, so no checksums-based resolver
     /// sees them. Merged into `files_to_skip` so the hardlink loop drops them.
     NameSet orphan_skip_index_files;
@@ -3639,8 +3637,6 @@ void PartMergerWriter::finalizeTempProjectionsAndIndexes()
     {
         build_text_index_transform->finalize();
         temporary_text_index_storage->commitTransaction();
-        for (const auto & [index_name, stats] : build_text_index_transform->getWriteStats())
-            ctx->new_data_part->addSkipIndexWriteStats(index_name, stats);
         auto reader_settings = MergeTreeReaderSettings::createForMergeMutation(ctx->context->getReadSettings());
         const auto & indexes = build_text_index_transform->getIndexes();
 
@@ -4512,7 +4508,6 @@ private:
                     ctx->context->getReadSettings(),
                     ctx->new_data_part->checksums,
                     ctx->need_sync);
-                addCopiedSkipIndexWriteStats();
             }
         }
         else if (!ctx->packed_skip_index_archive_dirty)
@@ -4635,7 +4630,6 @@ private:
                 {
                     auto out_typed = static_pointer_cast<MergedColumnOnlyOutputStream>(ctx->out);
                     out_typed->preloadPackedSkipIndicesArchive(*source_disk_storage, ctx->preserved_skip_index_archive_file_names);
-                    addCopiedSkipIndexWriteStats();
                 }
             }
 
@@ -4649,13 +4643,6 @@ private:
 
             part_merger_writer_task = std::make_unique<PartMergerWriter>(ctx, ctx->new_data_part->checksums);
         }
-    }
-
-    /// The indexes that the new archive writes again without calculating them.
-    void addCopiedSkipIndexWriteStats() const
-    {
-        for (const auto & index_name : ctx->preserved_skip_index_archive_index_names)
-            ctx->new_data_part->addSkipIndexWriteStats(index_name, DataSkippingIndexWriteStats{.mode = DataSkippingIndexWriteStats::Mode::Copied});
     }
 
     void finalize()
@@ -5368,16 +5355,10 @@ void updateIndicesToRecalculateAndDrop(std::shared_ptr<MutationContext> & ctx)
                 {
                     const String data = file_name + sub.suffix + sub.extension;
                     if (source_disk_storage->isFileInPackedSkipIndicesArchive(data))
-                    {
                         ctx->preserved_skip_index_archive_file_names.insert(data);
-                        ctx->preserved_skip_index_archive_index_names.insert(index.name);
-                    }
                     const String mrk = file_name + sub.suffix + ctx->mrk_extension;
                     if (source_disk_storage->isFileInPackedSkipIndicesArchive(mrk))
-                    {
                         ctx->preserved_skip_index_archive_file_names.insert(mrk);
-                        ctx->preserved_skip_index_archive_index_names.insert(index.name);
-                    }
                 }
             }
         }
