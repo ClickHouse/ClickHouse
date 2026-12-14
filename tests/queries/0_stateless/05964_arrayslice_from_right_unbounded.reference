@@ -1,0 +1,31 @@
+-- Array(Nullable(UInt8)): the last two, then the last three elements
+[3,4]
+[2,NULL,4]
+[3,4]
+[2,NULL,4]
+-- an indent that reaches or passes the left edge keeps the whole array
+[1,NULL]
+[1,NULL]
+[]
+1
+-- one block with rows of different length
+[]
+[NULL]
+[NULL,1]
+[1,NULL]
+[NULL,3]
+-- nullable String and nullable Tuple elements
+[NULL,'c','d']
+[NULL,(3,'c'),(4,'d')]
+-- an array without NULL inside takes the plain adapter
+[13,14]
+['y','z']
+-- lazily replicated arrays: the LIMIT keeps the slice above the ARRAY JOIN expansion
+[3,0]	[6,0]
+[3,0]	[6,0]
+[3,1]	[6,1]
+[3,1]	[6,1]
+[3,0]	[6,0]
+[3,0]	[6,0]
+[3,1]	[6,1]
+[3,1]	[6,1]

@@ -12,30 +12,34 @@ import SettingsInfoBlock from "/snippets/zh/components/SettingsInfoBlock/Setting
 
 这些设置项用于配置 ClickHouse 服务器，由 ClickHouse 源代码自动生成。
 
-<div id="temporary_data_in_cache">
-  ## temporary_data_in_cache
-</div>
+## temporary_data_in_cache {#temporary_data_in_cache}
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />
 
-使用此选项时，临时数据将存储在特定 disk 的缓存中。
-本节中，应指定类型为 `cache` 的 disk 名称。
-在这种情况下，缓存与临时数据将共享同一存储空间，并且可以清退 disk 缓存以为临时数据腾出空间。
+启用此选项后，临时数据将存储在指定磁盘的缓存中。
+在此分组中，应指定类型为 `cache` 的磁盘名称。该缓存所在的磁盘必须是对象存储磁盘，例如 `local_blob_storage`。
+此时，缓存和临时数据将共享同一空间，并且可以淘汰磁盘缓存，以便为临时数据腾出空间。
 
 <Note>
-  只能使用以下一个选项来配置临时数据 storage：`tmp_path` ,`tmp_policy`, `temporary_data_in_cache`。
+  如果设置了 `temporary_data_in_cache`，则不会使用 `tmp_path`。
 </Note>
+
+如果缓存中没有足够空间容纳某个查询的临时数据，该查询将失败并报 `NOT_ENOUGH_SPACE` 错误。
+为避免这种情况，还应同时设置 [`tmp_policy`](/zh/reference/settings/server-settings/settings/tmp#tmp_policy)，例如使用对象存储中的磁盘。
+这样，只要缓存及其所在的文件系统仍有空间，临时文件就会写入缓存，文件的其余部分则写入该策略的卷。
+缓存中可用于临时数据的空间受缓存的 `max_size` 限制，因此只有当文件开始在策略的卷上写入后续分片时，才会在该卷上检查 [`min_free_disk_space_for_temporary_data`](/zh/reference/settings/session-settings/min-free#min_free_disk_space_for_temporary_data)。
+profile events `ExternalProcessingFilesFallbackFromCache` 和 `ExternalProcessingCompressedBytesFallbackFromCache` 反映了有多少临时数据未能放入缓存。
 
 **示例**
 
-`local_disk` 的缓存和临时数据都将存储在 filesystem 中的 `/tiny_local_cache`，由 `tiny_local_cache` 管理。
+`local_disk` 的缓存和临时数据都将存储在文件系统的 `/tiny_local_cache` 中，并由 `tiny_local_cache` 管理。
 
 ```xml highlight={9-16,20}
 <clickhouse>
 <storage_configuration>
 <disks>
 <local_disk>
-<type>local</type>
+<type>local_blob_storage</type>
 <path>/local_disk/</path>
 </local_disk>
 
@@ -54,9 +58,51 @@ import SettingsInfoBlock from "/snippets/zh/components/SettingsInfoBlock/Setting
 </clickhouse>
 ```
 
-<div id="temporary_data_in_distributed_cache">
-  ## temporary_data_in_distributed_cache
-</div>
+**示例**
+
+临时数据存储在缓存 `tiny_local_cache` 中，缓存空间不足时，放不下的数据则存储到 `s3_tmp` 的对象存储中。
+
+```xml highlight={16-21,24-32,35-36}
+<clickhouse>
+<storage_configuration>
+<disks>
+<local_disk>
+<type>local_blob_storage</type>
+<path>/local_disk/</path>
+</local_disk>
+
+<tiny_local_cache>
+<type>cache</type>
+<disk>local_disk</disk>
+<path>/tiny_local_cache/</path>
+<max_size>10G</max_size>
+</tiny_local_cache>
+
+<s3_tmp>
+<type>s3_plain</type>
+<endpoint>https://s3.eu-west-1.amazonaws.com/bucket/tmp/server1/</endpoint>
+<access_key_id>...</access_key_id>
+<secret_access_key>...</secret_access_key>
+</s3_tmp>
+</disks>
+
+<policies>
+<tmp_in_s3>
+<volumes>
+<main>
+<disk>s3_tmp</disk>
+</main>
+</volumes>
+</tmp_in_s3>
+</policies>
+</storage_configuration>
+
+<temporary_data_in_cache>tiny_local_cache</temporary_data_in_cache>
+<tmp_policy>tmp_in_s3</tmp_policy>
+</clickhouse>
+```
+
+## temporary_data_in_distributed_cache {#temporary_data_in_distributed_cache}
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />将临时数据存储到分布式缓存中。
 
