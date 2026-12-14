@@ -18,6 +18,7 @@
 #include <QueryPipeline/Pipe.h>
 
 #include <boost/algorithm/string/split.hpp>
+#include <utility>
 
 namespace DB
 {
@@ -38,6 +39,7 @@ namespace YTsaurusSetting
 {
     extern const YTsaurusSettingsBool encode_utf8;
     extern const YTsaurusSettingsBool enable_heavy_proxy_redirection;
+    extern const YTsaurusSettingsUInt64 select_page_size;
 }
 
 
@@ -45,6 +47,8 @@ void YTsaurusStorageConfiguration::validate() const
 {
     if (cypress_path.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Empty `cypress_path` is passed to the YTsaurus data source");
+    if (!std::in_range<Int64>(settings[YTsaurusSetting::select_page_size].value))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "YTsaurus setting `select_page_size` must fit in Int64");
 }
 
 StorageYTsaurus::StorageYTsaurus(

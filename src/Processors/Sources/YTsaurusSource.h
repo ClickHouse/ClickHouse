@@ -74,19 +74,36 @@ public:
         const UInt64 & max_block_size_,
         bool format_skip_unknown_columns_,
         std::optional<String> select_rows_columns_,
+        UInt64 page_size,
+        YTsaurusClient::PaginationInfo * pagination_table,
         YTsaurusTableLockPtr table_lock_);
         ~YTsaurusTableSourceDynamicTableSelect() override = default;
 
     String getName() const override { return "YTsaurusTableSourceDynamicTableSelect"; }
 
 private:
+    struct Pagination
+    {
+        const UInt64 page_size;
+        YTsaurusSelectRowsOptions options;
+        UInt64 rows_left = 0;
+        String key;
+        String order_by_limit;
+        String cursor;
+        VectorWithMemoryTracking<YTsaurusClient::PaginationInfo::Tablet> tablets;
+        size_t tablet_index = 0;
+    };
+
     Chunk generate() override;
+    Chunk readChunk();
+    bool preparePage(Pagination & page);
 
     YTsaurusClientPtr client;
     const String cypress_path;
-    const SharedHeader sample_block;
+    SharedHeader sample_block;
     UInt64 max_block_size;
     FormatSettings format_settings;
+    std::unique_ptr<Pagination> pagination;
     std::optional<String> select_rows_columns;
     YTsaurusTableLockPtr table_lock;
     ReadBufferPtr read_buffer;

@@ -20,11 +20,11 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-/// These settings control the dictionary-source lookup path only. The `YTsaurus` table engine and the `ytsaurus`
-/// table function perform full-table reads and never issue lookups, so accepting these settings there would be a
-/// silent no-op. They are loaded for the dictionary source via the config / named collection, not via a SQL query,
+/// Only dictionaries use lookups and `select_page_size`. The `YTsaurus` table engine and the `ytsaurus`
+/// table function ignore these settings. They are loaded for the dictionary source via the config / named collection,
 /// so they are rejected only when they appear in a query `SETTINGS` clause (`loadFromQuery`).
-static constexpr std::array<std::string_view, 2> dictionary_only_setting_names{"lookup_throttler_max_requests_per_second", "lookup_max_rows_per_query"};
+static constexpr std::array<std::string_view, 3> dictionary_only_setting_names{
+    "lookup_throttler_max_requests_per_second", "lookup_max_rows_per_query", "select_page_size"};
 
 #define LIST_OF_YTSAURUS_SETTINGS(DECLARE, ALIAS) \
     DECLARE(Bool, check_table_schema, true, "Check the ClickHouse and YTsaurus table schema for compatibility", 0) \
@@ -36,6 +36,7 @@ static constexpr std::array<std::string_view, 2> dictionary_only_setting_names{"
     DECLARE(Milliseconds, transaction_timeout_ms, 150000, "Timeout for YTSaurus transaction.", 0) \
     DECLARE(UInt64, min_rows_for_spawn_stream, 1000, "Min number of rows to spawn the new stream. To use 8 streams the table must hold at least 8 * `min_rows_for_spawn_stream` rows.", 0) \
     DECLARE(UInt64, max_streams, 4, "Max number of streams to read from static table.", 0) \
+    DECLARE(UInt64, select_page_size, 0, "Maximum rows per `select_rows` for full dictionary loads. `0` uses one request.", 0) \
     DECLARE(UInt64, lookup_throttler_max_requests_per_second, 200000, "Maximum number of lookup requests per second to YTsaurus. Set to 0 to disable throttling.", 0) \
     DECLARE(UInt64, lookup_max_rows_per_query, 0, "Maximum number of rows per YTsaurus lookup request. 0 (the default) is unlimited: a selective load is sent as a single request.", 0) \
 

@@ -1,3 +1,5 @@
+from uuid import uuid4
+
 import pytest
 
 from helpers.cluster import ClickHouseCluster, is_arm
@@ -65,6 +67,89 @@ def test_yt_dictionary_id(started_cluster, dynamic_table, layout):
 
     instance.query("DROP DICTIONARY yt_dict")
     yt.remove_table(path)
+
+
+@pytest.fixture
+def pagination_dictionary(started_cluster):
+    yt = YTsaurusCLI(started_cluster, instance, yt_uri_helper.host, yt_uri_helper.port)
+    name = f"yt_pagination_{uuid4().hex}"
+    path = f"//tmp/{name}"
+
+    def create(columns, settings):
+        instance.query(f"""
+            CREATE DICTIONARY {name}({columns}) PRIMARY KEY id
+            SOURCE(YTSAURUS(http_proxy_urls '{yt_uri_helper.uri}' cypress_path '{path}'
+                            oauth_token '{yt_uri_helper.token}' {settings}))
+            LAYOUT(HASHED()) LIFETIME(0)
+        """)
+
+    try:
+        yield yt, name, path, create
+    finally:
+        instance.query(f"DROP DICTIONARY IF EXISTS {name}")
+        yt.exec(f"yt remove --force {path}", 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("table_kind", "settings"),
+    [
+        ("sorted", "use_lock '0'"),
+        (
+            "sorted",
+            "ytsaurus_columns_description 'id, bucket, k AS __clickhouse_yt_cursor'",
+        ),
+        ("ordered", ""),
+        ("shadow", "ytsaurus_columns_description 'id, bucket AS bucket'"),
+        ("shadow", "ytsaurus_columns_description 'id, k AS bucket'"),
+    ],
+)
+def test_yt_dictionary_pagination_reload(pagination_dictionary, table_kind, settings):
+    yt, name, path, create = pagination_dictionary
+    yt.create_table(
+        path,
+        '{"bucket":"a;]","k":1.0,"id":2}{"bucket":"a;]","k":2.0,"id":3}',
+        dynamic=True,
+        sorted_columns=() if table_kind == "ordered" else ("bucket", "k"),
+        schema={"bucket": "string", "k": "double", "id": "uint64"},
+    )
+    create("id UInt64, bucket String", f"select_page_size '1' {settings}")
+    if table_kind == "shadow":
+        message = "has been already used"
+        before = int(instance.count_in_log(message))
+        instance.query_and_get_error(f"SYSTEM RELOAD DICTIONARY {name}")
+        assert int(instance.count_in_log(message)) > before
+        return
+    contents = f"SELECT id, bucket FROM dictionary('{name}') ORDER BY id"
+    assert instance.query(contents) == "2\ta;]\n3\ta;]\n"
+
+    # The next representable double below 1.0 must keep id 2 on the following page.
+    yt.write_table(path, '{"bucket":"a;]","k":0.9999999999999999,"id":1}', True)
+    instance.query(f"SYSTEM RELOAD DICTIONARY {name}")
+    assert instance.query(contents) == "1\ta;]\n2\ta;]\n3\ta;]\n"
+
+
+@pytest.mark.parametrize(
+    ("key_type", "expected_type"),
+    [
+        ("type=any", "yson"),
+        ("type_v3={type_name=list;item=int64}", "list"),
+        ("type_v3={type_name=tuple;elements=[{type=int64}]}", "tuple"),
+    ],
+    ids=["yson", "list", "tuple"],
+)
+def test_yt_dictionary_pagination_unsupported_key(
+    pagination_dictionary, key_type, expected_type
+):
+    yt, name, path, create = pagination_dictionary
+    yt.exec(
+        f"yt create table {path} --attributes "
+        f"'{{dynamic=%true;schema=[{{name=k;sort_order=ascending;{key_type}}};{{name=id;type=uint64;required=%true}}]}}'"
+    )
+    yt.exec(f"yt mount-table {path} --sync")
+    create("id UInt64", "check_table_schema '0' select_page_size '1'")
+    error = instance.query_and_get_error(f"SYSTEM RELOAD DICTIONARY {name}")
+    assert "requires scalar key columns, but column k has type" in error
+    assert f'"{expected_type}"' in error
 
 
 @pytest.mark.parametrize(
