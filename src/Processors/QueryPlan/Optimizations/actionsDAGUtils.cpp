@@ -37,6 +37,23 @@ static bool hasNullConstantArgument(const ActionsDAG::Node & node)
     return std::ranges::any_of(node.children, [](const ActionsDAG::Node * child) { return child->column && child->column->onlyNull(); });
 }
 
+/// `Decimal` and `Interval` are stored as signed integers, so they have the same minimum as `Int*`.
+static bool isStoredAsSignedInteger(const DataTypePtr & type)
+{
+    return isInt(type) || isDecimal(type) || isInterval(type);
+}
+
+/// The range of the argument is not known here, so it can include the minimum of a signed integer type.
+/// A decreasing function such as `negate` maps it to itself if the result is not wider than the argument
+/// (`-x` is `x` for the minimum of `Int64`, `Decimal64` or `IntervalSecond`), and then the result is not sorted.
+static bool canOverflowAtMinimum(const DataTypePtr & argument_type, const DataTypePtr & result_type)
+{
+    const auto argument = removeLowCardinalityAndNullable(argument_type);
+    const auto result = removeLowCardinalityAndNullable(result_type);
+    return isStoredAsSignedInteger(argument) && (isInteger(result) || isStoredAsSignedInteger(result))
+        && result->getSizeOfValueInMemory() <= argument->getSizeOfValueInMemory();
+}
+
 using InputNameMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_view>;
 
 static MatchedTrees::Matches matchTreesImpl(
@@ -441,7 +458,8 @@ static MatchedTrees::Matches matchTreesImpl(
                         if (child_match.node)
                         {
                             auto info = frame.node->function_base->getMonotonicityForRange(*monotonic_child->result_type, {}, {});
-                            if (info.is_monotonic)
+                            if (info.is_monotonic
+                                && (info.is_positive || !canOverflowAtMinimum(monotonic_child->result_type, frame.node->result_type)))
                             {
                                 MatchedTrees::Monotonicity monotonicity;
                                 monotonicity.direction *= info.is_positive ? 1 : -1;
@@ -551,23 +569,6 @@ static bool keepsNullAndNaN(const DataTypePtr & argument_type, const DataTypePtr
     /// in the low half (for example a signaling NaN) becomes an infinity.
     const auto result = removeLowCardinalityAndNullable(result_type);
     return isFloat(result) && (!WhichDataType(result).isBFloat16() || WhichDataType(argument).isBFloat16());
-}
-
-/// `Decimal` and `Interval` are stored as signed integers, so they have the same minimum as `Int*`.
-static bool isStoredAsSignedInteger(const DataTypePtr & type)
-{
-    return isInt(type) || isDecimal(type) || isInterval(type);
-}
-
-/// The range of the argument is not known here, so it can include the minimum of a signed integer type.
-/// A decreasing function such as `negate` maps it to itself if the result is not wider than the argument
-/// (`-x` is `x` for the minimum of `Int64`, `Decimal64` or `IntervalSecond`), and then the result is not sorted.
-static bool canOverflowAtMinimum(const DataTypePtr & argument_type, const DataTypePtr & result_type)
-{
-    const auto argument = removeLowCardinalityAndNullable(argument_type);
-    const auto result = removeLowCardinalityAndNullable(result_type);
-    return isStoredAsSignedInteger(argument) && (isInteger(result) || isStoredAsSignedInteger(result))
-        && result->getSizeOfValueInMemory() <= argument->getSizeOfValueInMemory();
 }
 
 /// Check whether all the function in chain are monotonic
