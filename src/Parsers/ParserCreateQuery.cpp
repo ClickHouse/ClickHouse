@@ -3361,7 +3361,13 @@ SETTINGS default_compression_codec = 'FirstApplicable(PCO, ZSTD(3))';
 
 When the data type is not known, as for marks, the first alternative that is applicable to any data type is used, so the list must contain one. If no alternative is applicable to the data type of a column, the query fails.
 
-Since version 26.12, a codec that is applicable only to some data types, such as `T64`, `DoubleDelta` or `FPC`, is rejected where the data type is not known: in `default_compression_codec`, in `TTL ... RECOMPRESS CODEC(...)` and for a `Dynamic` or `JSON` column, whose values get their data types at insert. Use it inside `FirstApplicable` there, e.g. `FirstApplicable(T64, ZSTD)`. `Delta` and `Gorilla` are accepted: without a data type they compress values of one byte. Enabling `allow_suspicious_codecs` skips this check.
+Since version 27.1, a codec that is applicable only to some data types, such as `T64`, `DoubleDelta` or `FPC`, is rejected where the data type is not known:
+
+- in `default_compression_codec`;
+- in `TTL ... RECOMPRESS CODEC(...)`;
+- for a `Dynamic` or `JSON` column, whose values get their data types at insert.
+
+Use it inside `FirstApplicable` there, e.g. `FirstApplicable(T64, ZSTD)`. `Delta` and `Gorilla` are accepted: without a data type they compress values of one byte. On a `JSON` column with typed paths, give them a width, e.g. `Delta(4)`. Enabling `allow_suspicious_codecs` skips this check.
 
 ## Adaptive Codec Selection {#adaptive-codec-selection}
 
