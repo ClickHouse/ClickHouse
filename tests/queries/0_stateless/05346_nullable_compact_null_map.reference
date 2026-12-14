@@ -1,7 +1,7 @@
 the parts
-t_basic	Wide	2
-t_compact	Compact	1
-t_wide	Wide	1
+t_basic	Wide
+t_compact	Compact
+t_wide	Wide
 full read
 basic	2500	17933784893800077277
 wide	2500	17933784893800077277

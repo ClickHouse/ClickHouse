@@ -42,7 +42,8 @@ INSERT INTO t_wide SELECT * FROM t_basic ORDER BY id;
 INSERT INTO t_compact SELECT * FROM t_basic ORDER BY id;
 
 SELECT 'the parts';
-SELECT table, part_type, count() FROM system.parts WHERE database = currentDatabase() AND active GROUP BY table, part_type ORDER BY table;
+-- Only the part types: background merges can change the number of parts.
+SELECT table, part_type FROM system.parts WHERE database = currentDatabase() AND active GROUP BY table, part_type ORDER BY table;
 
 SELECT 'full read';
 SELECT 'basic', count(), sum(cityHash64(toString((id, x, s, arr, tup, nt)))) FROM t_basic;
