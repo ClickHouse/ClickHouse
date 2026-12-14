@@ -107,6 +107,9 @@ run "
 SELECT 'transient rows after retry', sum(rows) FROM system.parts
 WHERE database = 'uk' AND table = 'transient' AND active;
 SELECT 'transient detached', count() FROM system.detached_parts WHERE database = 'uk' AND table = 'transient';
+-- Its part records the transaction of the first instance, whose IDs each instance's fresh coordination
+-- service hands out again; loaded beside the merge below, it would meet that merge's transaction.
+DROP TABLE uk.transient SYNC;
 
 SELECT 'missing column rows', count() FROM uk.missing_col;
 SELECT 'missing column detached', count() FROM system.detached_parts WHERE database = 'uk' AND table = 'missing_col';
