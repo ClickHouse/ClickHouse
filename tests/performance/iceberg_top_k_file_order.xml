@@ -13,6 +13,7 @@
     <create_query>
         CREATE TABLE iceberg_top_k_files (k Int64, v Int64, s String)
         ENGINE = IcebergLocal((SELECT value FROM system.server_settings WHERE name = 'user_files_path') || '/iceberg_top_k_files_' || toString(toUnixTimestamp64Micro(now64(6))) || '/', 'Parquet')
+        SETTINGS compatibility = '26.11'
     </create_query>
     <fill_query>
         INSERT INTO iceberg_top_k_files
