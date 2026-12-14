@@ -30,6 +30,11 @@ nst.y
 nst.x
 nst.y
 nst.z
+-- subquery
+a
+b
+c
+nst.y
 -- join_use_nulls
 3	2
 \N	9
