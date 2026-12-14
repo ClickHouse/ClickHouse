@@ -304,3 +304,14 @@ CREATE TABLE t_bool_normalized (a Tuple(Bool, UInt16), b Array(Tuple(Bool, UInt1
 INSERT INTO t_bool_normalized VALUES (tuple(reinterpret(toUInt8(2), 'Bool'), toUInt8(1)), [tuple(reinterpret(toUInt8(2), 'Bool'), toUInt8(1))]);
 SELECT toUInt8(a.1), a.1 = true, toUInt8(b[1].1), b[1].1 = true FROM t_bool_normalized;
 DROP TABLE t_bool_normalized;
+
+-- When the outer hints cannot be merged, the inner elements that were already converted to their merged types are
+-- restored: the value is processed again keeping the source type, so the `Decimal` is not misread with its source scale.
+SET input_format_null_as_default = 1;
+DROP TABLE IF EXISTS t_null_failed_outer_merge;
+CREATE TABLE t_null_failed_outer_merge (a Array(Tuple(x Array(Decimal64(1)), y Tuple(d Dynamic)))) ENGINE = Memory;
+INSERT INTO t_null_failed_outer_merge VALUES (
+    [tuple([CAST(NULL AS Nullable(Decimal64(3))), toDecimal64('1.234', 3)], CAST(NULL AS Variant(String, Tuple(Nullable(UInt8))))),
+     tuple(CAST([] AS Array(Nullable(Decimal64(3)))), CAST(tuple(toNullable(toUInt8(1))) AS Variant(String, Tuple(Nullable(UInt8)))))]);
+SELECT a[1].x, a[2].y.d FROM t_null_failed_outer_merge;
+DROP TABLE t_null_failed_outer_merge;

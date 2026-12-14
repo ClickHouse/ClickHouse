@@ -546,7 +546,7 @@ namespace
     };
 
     DataTypePtr replaceNullFieldsInComplexTypesWithDefaultValues(
-        Field & value, const DataTypePtr & data_type, const DataTypePtr & source_type, const FormatSettings & format_settings);
+        Field & value, const DataTypePtr & data_type, const DataTypePtr & source_type, const FormatSettings & format_settings, bool & merge_failed);
 
     /// Replaces the NULL elements whose target type is not Nullable with its default value, and recurses into the
     /// others. Returns the type of the value afterwards, which `convertFieldToType` gets as the source hint: when the
@@ -563,6 +563,9 @@ namespace
     ///   the composite of the merged type is returned. Converting the elements to the target type instead would lose
     ///   the source types of the values stored into `Dynamic`: a `DateTime64` would become a `Decimal`.
     /// Otherwise, `source_type` is returned unchanged.
+    /// When the types of the elements of an `Array` or a `Map` cannot be merged, `merge_failed` is set: the elements
+    /// nested deeper may already have been converted to their merged types, so the value no longer matches any single
+    /// type, and the caller must restore the original value and use `replaceNullFieldsWithDefaultValuesKeepingTypes`.
     DataTypePtr replaceNullElementsWithDefaultValues(
         Field & value,
         VectorWithMemoryTracking<CompositeElement> & elements,
@@ -570,7 +573,8 @@ namespace
         bool per_element_types,
         const DataTypePtr & data_type,
         const DataTypePtr & source_type,
-        const FormatSettings & format_settings)
+        const FormatSettings & format_settings,
+        bool & merge_failed)
     {
         bool hints_changed = false;
         DataTypes hints;
@@ -585,7 +589,9 @@ namespace
             }
             else
             {
-                hints.push_back(replaceNullFieldsInComplexTypesWithDefaultValues(element.value, element.type, element.source_type, format_settings));
+                hints.push_back(replaceNullFieldsInComplexTypesWithDefaultValues(element.value, element.type, element.source_type, format_settings, merge_failed));
+                if (merge_failed)
+                    return source_type;
                 hints_changed |= hints.back() != element.source_type;
             }
         }
@@ -608,10 +614,16 @@ namespace
             merged[i % num_slots] = mergeElementHints(merged[i % num_slots], hints[i], elements[i].type);
 
         /// The elements cannot be converted to a common type without losing their source types (see
-        /// `mergeElementHints`): keep the source type of the composite, so that the other elements keep their types.
+        /// `mergeElementHints`). Returning the source type of the composite is not enough: the elements nested deeper
+        /// may have been converted already, and the source type would misread them. Let the caller start over.
         for (const auto & merged_type : merged)
+        {
             if (!merged_type)
+            {
+                merge_failed = true;
                 return source_type;
+            }
+        }
 
         bool have_unconvertible_element = false;
         for (size_t i = 0; i < elements.size(); ++i)
@@ -637,7 +649,7 @@ namespace
     /// for `input_format_null_as_default`. Returns the type of the value afterwards, see
     /// `replaceNullElementsWithDefaultValues`.
     DataTypePtr replaceNullFieldsInComplexTypesWithDefaultValues(
-        Field & value, const DataTypePtr & data_type, const DataTypePtr & source_type, const FormatSettings & format_settings)
+        Field & value, const DataTypePtr & data_type, const DataTypePtr & source_type, const FormatSettings & format_settings, bool & merge_failed)
     {
         checkStackSize();
 
@@ -667,7 +679,7 @@ namespace
             for (size_t i = 0; i < src_tuple_size; ++i)
                 elements.push_back({tuple_value[i], element_types[i], source_tuple ? source_tuple->getElements()[i] : nullptr});
 
-            return replaceNullElementsWithDefaultValues(value, elements, source_tuple != nullptr, /*per_element_types=*/true, data_type, source_type, format_settings);
+            return replaceNullElementsWithDefaultValues(value, elements, source_tuple != nullptr, /*per_element_types=*/true, data_type, source_type, format_settings, merge_failed);
         }
         else if (type.isArray() && value.getType() == Field::Types::Array)
         {
@@ -686,7 +698,7 @@ namespace
             for (auto & element : array_value)
                 elements.push_back({element, element_type, element_source_type});
 
-            return replaceNullElementsWithDefaultValues(value, elements, source_array != nullptr, /*per_element_types=*/false, data_type, source_type, format_settings);
+            return replaceNullElementsWithDefaultValues(value, elements, source_array != nullptr, /*per_element_types=*/false, data_type, source_type, format_settings, merge_failed);
         }
         else if (type.isMap() && value.getType() == Field::Types::Map)
         {
@@ -709,10 +721,85 @@ namespace
                 elements.push_back({map_entry[1], value_type, value_source_type});
             }
 
-            return replaceNullElementsWithDefaultValues(value, elements, source_map != nullptr, /*per_element_types=*/false, data_type, source_type, format_settings);
+            return replaceNullElementsWithDefaultValues(value, elements, source_map != nullptr, /*per_element_types=*/false, data_type, source_type, format_settings, merge_failed);
         }
 
         return source_type;
+    }
+
+    /// Replaces the NULL elements of a composite value that cannot be stored in its target type with the default value,
+    /// without tracking the types of the elements: the source type of the value stays its hint. This is the fallback
+    /// for the values whose element types cannot be merged (see `replaceNullElementsWithDefaultValues`).
+    void replaceNullFieldsWithDefaultValuesKeepingTypes(Field & value, const IDataType & data_type)
+    {
+        checkStackSize();
+
+        WhichDataType type(data_type);
+
+        if (type.isTuple() && value.getType() == Field::Types::Tuple)
+        {
+            const DataTypeTuple & type_tuple = static_cast<const DataTypeTuple &>(data_type);
+
+            Tuple & tuple_value = value.safeGet<Tuple>();
+
+            size_t src_tuple_size = tuple_value.size();
+            size_t dst_tuple_size = type_tuple.getElements().size();
+
+            if (src_tuple_size != dst_tuple_size)
+                throw Exception(ErrorCodes::TYPE_MISMATCH, "Bad size of tuple. Expected size: {}, actual size: {}.",
+                    src_tuple_size, dst_tuple_size);
+
+            for (size_t i = 0; i < src_tuple_size; ++i)
+            {
+                const auto & element_type = *(type_tuple.getElements()[i]);
+
+                if (tuple_value[i].isNull() && !element_type.isNullable())
+                    tuple_value[i] = element_type.getDefault();
+
+                replaceNullFieldsWithDefaultValuesKeepingTypes(tuple_value[i], element_type);
+            }
+        }
+        else if (type.isArray() && value.getType() == Field::Types::Array)
+        {
+            const DataTypeArray & type_array = static_cast<const DataTypeArray &>(data_type);
+            const auto & element_type = *(type_array.getNestedType());
+
+            if (element_type.isNullable())
+                return;
+
+            for (auto & element : value.safeGet<Array>())
+            {
+                if (element.isNull())
+                    element = element_type.getDefault();
+
+                replaceNullFieldsWithDefaultValuesKeepingTypes(element, element_type);
+            }
+        }
+        else if (type.isMap() && value.getType() == Field::Types::Map)
+        {
+            const DataTypeMap & type_map = static_cast<const DataTypeMap &>(data_type);
+
+            const auto & key_type = *type_map.getKeyType();
+            const auto & value_type = *type_map.getValueType();
+
+            for (auto & entry : value.safeGet<Map>())
+            {
+                auto & map_entry = entry.safeGet<Tuple>();
+
+                auto & entry_key = map_entry[0];
+                auto & entry_value = map_entry[1];
+
+                if (entry_key.isNull() && !key_type.isNullable())
+                    entry_key = key_type.getDefault();
+
+                replaceNullFieldsWithDefaultValuesKeepingTypes(entry_key, key_type);
+
+                if (entry_value.isNull() && !value_type.isNullable())
+                    entry_value = value_type.getDefault();
+
+                replaceNullFieldsWithDefaultValuesKeepingTypes(entry_value, value_type);
+            }
+        }
     }
 }
 
@@ -947,8 +1034,24 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
     /// can change it.
     DataTypePtr source_type = value_raw.second;
     if (format_settings.null_as_default)
-        source_type = replaceNullFieldsInComplexTypesWithDefaultValues(
-            expression_value, header.getByPosition(column_idx).type, source_type, format_settings);
+    {
+        const bool is_composite = expression_value.getType() == Field::Types::Tuple
+            || expression_value.getType() == Field::Types::Array || expression_value.getType() == Field::Types::Map;
+        if (is_composite)
+        {
+            Field original_value = expression_value;
+            bool merge_failed = false;
+            source_type = replaceNullFieldsInComplexTypesWithDefaultValues(
+                expression_value, header.getByPosition(column_idx).type, source_type, format_settings, merge_failed);
+            if (merge_failed)
+            {
+                /// Some elements may have been converted before the merge failed: start over from the original value.
+                expression_value = std::move(original_value);
+                source_type = value_raw.second;
+                replaceNullFieldsWithDefaultValuesKeepingTypes(expression_value, type);
+            }
+        }
+    }
 
     /// This materializes a value into a column (the `INSERT` VALUES expression fallback), so convert
     /// to the nearest representable floating-point value like CAST, consistent with the streaming
