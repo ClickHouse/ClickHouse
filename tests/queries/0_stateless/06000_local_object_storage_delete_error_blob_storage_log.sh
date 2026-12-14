@@ -18,6 +18,12 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# Every blob under the root must belong to this test's tables, so the fuzzer must not copy them as `__fuzz_N` tables;
+# and a table that the stress test leaves behind must not be loaded after a restart, so they live in a Memory database.
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --ast_fuzzer_any_query=0"
+${CLICKHOUSE_CLIENT} -q "DROP DATABASE IF EXISTS ${CLICKHOUSE_DATABASE_1}; CREATE DATABASE ${CLICKHOUSE_DATABASE_1} ENGINE = Memory" || exit 1
+CLICKHOUSE_CLIENT=${CLICKHOUSE_CLIENT/--database=$CLICKHOUSE_DATABASE/--database=$CLICKHOUSE_DATABASE_1}
+
 disk_name="${CLICKHOUSE_TEST_UNIQUE_NAME}"
 # The `path` of a custom local disk must be inside `custom_local_disks_base_directory`, which is
 # `CLICKHOUSE_DISKS_FILES` in tests. The `_blobs` suffix keeps the root of the object storage apart from
@@ -86,3 +92,4 @@ ${CLICKHOUSE_CLIENT} -q "
 # disk is left empty and the background removal has nothing left to retry.
 rmdir "${victim}"
 ${CLICKHOUSE_CLIENT} -q "SYSTEM WAIT BLOBS CLEANUP '${disk_name}'"
+${CLICKHOUSE_CLIENT} -q "DROP DATABASE ${CLICKHOUSE_DATABASE_1} SYNC"
