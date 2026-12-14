@@ -1,51 +1,53 @@
 #pragma once
 
 #include <array>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <tuple>
+#include <Disks/StoragePolicy.h>
+#include <IO/ReadBufferFromFile.h>
+#include <IO/WriteBufferFromFile.h>
+#include <Interpreters/ExpressionActionsSettings.h>
+#include <Interpreters/PartLog.h>
+#include <Processors/Merges/Algorithms/Graphite.h>
+#include <Storages/DataDestinationType.h>
+#include <Storages/IndicesDescription.h>
+#include <Storages/MergeTree/ActiveDataPartSet.h>
+#include <Storages/MergeTree/AlterConversions.h>
+#include <Storages/MergeTree/BackgroundJobsAssignee.h>
+#include <Storages/MergeTree/EphemeralLockInZooKeeper.h>
+#include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/MergeList.h>
+#include <Storages/MergeTree/MergeTreeDataPartBuilder.h>
+#include <Storages/MergeTree/MergeTreeIndices.h>
+#include <Storages/MergeTree/MergeTreeMutationStatus.h>
+#include <Storages/MergeTree/MergeTreePartInfo.h>
+#include <Storages/MergeTree/MergeTreePartsMover.h>
+#include <Storages/MergeTree/PatchParts/PatchPartIndex.h>
+#include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
+#include <Storages/MergeTree/PinnedPartUUIDs.h>
+#include <Storages/MergeTree/RangesInDataPart.h>
+#include <Storages/MergeTree/SharedPartColumns.h>
+#include <Storages/MergeTree/Streaming/Cursors/CursorPromoter.h>
+#include <Storages/MergeTree/TemporaryParts.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
+#include <Storages/MergeTree/ZeroCopyLock.h>
+#include <Storages/PartitionCommands.h>
+#include <Storages/Streaming/SubscriptionManager.h>
+#include <Storages/extractKeyExpressionList.h>
 #include <base/defines.h>
+#include <Poco/Timestamp.h>
 #include <Common/AggregatedMetrics.h>
 #include <Common/HashTable/Hash.h>
-#include <Common/SimpleIncrement.h>
-#include <Common/SharedMutex.h>
-#include <Common/MultiVersion.h>
 #include <Common/Logger.h>
-#include <Interpreters/ExpressionActionsSettings.h>
-#include <IO/WriteBufferFromFile.h>
-#include <IO/ReadBufferFromFile.h>
-#include <Disks/StoragePolicy.h>
-#include <Processors/Merges/Algorithms/Graphite.h>
-#include <Storages/MergeTree/ActiveDataPartSet.h>
-#include <Storages/MergeTree/BackgroundJobsAssignee.h>
-#include <Storages/MergeTree/MergeTreeIndices.h>
-#include <Storages/MergeTree/MergeTreePartInfo.h>
-#include <Storages/MergeTree/MergeTreeMutationStatus.h>
-#include <Storages/MergeTree/MergeList.h>
-#include <Storages/MergeTree/IMergeTreeDataPart.h>
-#include <Storages/MergeTree/SharedPartColumns.h>
-#include <Storages/MergeTree/MergeTreeDataPartBuilder.h>
-#include <Storages/MergeTree/MergeTreePartsMover.h>
-#include <Storages/MergeTree/PinnedPartUUIDs.h>
-#include <Storages/MergeTree/ZeroCopyLock.h>
-#include <Storages/MergeTree/TemporaryParts.h>
-#include <Storages/MergeTree/AlterConversions.h>
-#include <Storages/MergeTree/RangesInDataPart.h>
-#include <Storages/MergeTree/Streaming/Cursors/CursorPromoter.h>
-#include <Storages/Streaming/SubscriptionManager.h>
-#include <Storages/IndicesDescription.h>
-#include <Storages/DataDestinationType.h>
-#include <Storages/extractKeyExpressionList.h>
-#include <Storages/PartitionCommands.h>
-#include <Storages/MergeTree/EphemeralLockInZooKeeper.h>
-#include <Interpreters/PartLog.h>
-#include <Poco/Timestamp.h>
+#include <Common/MultiVersion.h>
+#include <Common/SettingsChanges.h>
+#include <Common/SharedMutex.h>
+#include <Common/SimpleIncrement.h>
 #include <Common/ThreadPool_fwd.h>
-#include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
-#include <Storages/MergeTree/PatchParts/PatchPartIndex.h>
-#include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <boost/multi_index_container.hpp>
 #include <boost/multi_index/ordered_index.hpp>
@@ -638,6 +640,7 @@ public:
     bool supportsStatistics() const override { return true; }
 
     bool supportsColumnsWithDynamicStructure() const override { return true; }
+    bool supportsQuantizedCodec() const override { return true; }
     bool supportsSparseSerialization() const override { return true; }
     bool supportsPinnedSnapshot() const override { return true; }
 
@@ -1262,6 +1265,12 @@ public:
     /// With `old_metadata`, only an element that it does not have already is refused.
     static void checkKeyExpressionNamesForCollision(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata);
 
+    /// Throws if a table or column TTL rule has a part with the name of a stored column, so that evaluating it would use
+    /// one in place of the other (`TTLDescription::columns_named_like_expressions`). With `old_metadata`, only a pair that
+    /// it does not have already is refused.
+    static void
+    checkTTLExpressionNamesForCollision(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata);
+
     /// The expressions stored in the metadata (keys, TTL, skip indices, projections) are built with the global context,
     /// which has full access, and are executed in the background. Builds them again with a copy of the query context,
     /// which checks the user's access to their functions and rejects functions that are not executed in the background.
@@ -1298,6 +1307,14 @@ public:
         const ASTPtr & new_settings,
         AlterLockHolder & table_lock_holder,
         bool run_sanity_checks = true);
+
+    /// Settings applied on top of the definition settings at runtime only, never stored in the metadata.
+    /// Engaged also when empty for a storage that has such settings, so that removed ones are reverted.
+    virtual std::optional<SettingsChanges> getRuntimeSettingsOverrides() const { return {}; }
+
+    /// Checks that the settings can change from `current_changes` to `new_changes`, both full lists of the changed settings.
+    void checkSettingsChange(
+        SettingsChanges current_changes, SettingsChanges new_changes, ContextPtr local_context, bool disk_setting_changed) const;
 
     /// Adds the implicit statistics that the settings of `new_metadata` declare to its columns.
     /// Returns whether these settings differ from `old_settings`.
@@ -1827,6 +1844,7 @@ public:
     /// (e.g. from a Keeper-allocated block number) pass `may_have_leftover = false` to skip the probe.
     scope_guard claimTemporaryPartDirectory(const DiskPtr & disk, const String & part_dir_name, bool may_have_leftover = true) const;
 
+    /// Throws if the current query is cancelled or exceeds `max_execution_time`, whatever its `timeout_overflow_mode`.
     void waitForOutdatedPartsToBeLoaded() const;
     void waitForUnexpectedPartsToBeLoaded() const;
     bool canUsePolymorphicParts() const;
@@ -2167,6 +2185,12 @@ protected:
         bool allow_nullable_key_,
         ContextPtr local_context,
         const MergeTreeSettings * alter_effective_settings = nullptr) const;
+
+    /// The `allow_nullable_key` value that `checkProperties` gets on this table's own paths.
+    bool allowNullableKey() const { return allow_nullable_key; }
+
+    void
+    checkColumnFilenamesForCollision(const ColumnsDescription & columns, const MergeTreeSettings & settings, bool throw_on_error) const;
 
     /// Runs the same metadata validation as `setProperties` but without publishing
     /// `new_metadata`. Lets `alter()` validate against freshly changed settings before
@@ -2669,7 +2693,6 @@ private:
         SelectQueryInfo & query_info) const;
 
     void checkColumnFilenamesForCollision(const StorageInMemoryMetadata & metadata, bool throw_on_error) const;
-    void checkColumnFilenamesForCollision(const ColumnsDescription & columns, const MergeTreeSettings & settings, bool throw_on_error) const;
 
     bool isReadonlySetting(const std::string & setting_name) const;
 
