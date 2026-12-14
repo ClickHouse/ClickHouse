@@ -741,7 +741,7 @@ ExchangeLookupPtr createExchangeLookup(
     }
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
-    auto streaming_exchange_port = context->getConfigRef().getUInt("distributed_query.streaming_exchange_port", 0);
+    auto streaming_exchange_port = context->getConfigRefSlow().getUInt("distributed_query.streaming_exchange_port", 0);
     if (streaming_exchange_port == 0)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "Streaming exchange requires `distributed_query.streaming_exchange_port` to be configured; "
@@ -753,7 +753,7 @@ ExchangeLookupPtr createExchangeLookup(
 
     /// The listener starts only when a listen host is also configured, so streaming peers are
     /// unreachable without one. Reject here instead of connecting to a listener that never started.
-    if (getMultipleValuesFromConfig(context->getConfigRef(), "distributed_query", "streaming_exchange_listen_host").empty())
+    if (getMultipleValuesFromConfig(context->getConfigRefSlow(), "distributed_query", "streaming_exchange_listen_host").empty())
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "Streaming exchange requires `distributed_query.streaming_exchange_listen_host` to be configured; "
             "set it, force `distributed_plan_force_exchange_kind = 'Persisted'`, or enable "
@@ -1105,7 +1105,7 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
 /// from object-storage creation so it can be recomputed cheaply (e.g. for cleanup).
 static String getTemporaryFilesPath(const String & unique_temp_file_path, ContextPtr context)
 {
-    const auto & config = context->getConfigRef();
+    const auto & config = context->getConfigRefSlow();
     String config_prefix = "distributed_query.temporary_files_storage";
     if (config.has(config_prefix))
         return config.getString(config_prefix + ".endpoint_subpath") + unique_temp_file_path;
@@ -1118,7 +1118,7 @@ static String getTemporaryFilesPath(const String & unique_temp_file_path, Contex
 /// is shut down, and the storage can be S3.
 std::pair<ObjectStoragePtr, String> getObjectStorageForTemporaryFiles(const String & unique_temp_file_path, ContextPtr context)
 {
-    const auto & config = context->getConfigRef();
+    const auto & config = context->getConfigRefSlow();
     String config_prefix = "distributed_query.temporary_files_storage";
     String object_storage_path = getTemporaryFilesPath(unique_temp_file_path, context);
     if (!config.has(config_prefix))
@@ -1401,7 +1401,7 @@ static WorkerAddress resolveWorkerAddress(
     WorkerAddress address;
     address.host = host;
 
-    auto server_level_exchange_port = context->getConfigRef().getUInt("distributed_query.streaming_exchange_port", 0);
+    auto server_level_exchange_port = context->getConfigRefSlow().getUInt("distributed_query.streaming_exchange_port", 0);
     /// Reject out-of-range values instead of silently narrowing them to a different or unset port.
     if (server_level_exchange_port > 65535)
         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
@@ -1414,7 +1414,7 @@ static WorkerAddress resolveWorkerAddress(
     /// getInterserverIOAddress throws when unconfigured, so an explicit per-node port avoids it).
     UInt64 dispatch_port = cluster_stateless_worker_port;
     if (dispatch_port == 0)
-        dispatch_port = context->getConfigRef().getUInt("stateless_worker_client.port", 0);
+        dispatch_port = context->getConfigRefSlow().getUInt("stateless_worker_client.port", 0);
     if (dispatch_port == 0)
         dispatch_port = context->getInterserverIOAddress().second;
     if (dispatch_port == 0 || dispatch_port > 65535)
@@ -1453,7 +1453,7 @@ size_t getCascadesPlanningNodeCount(ContextPtr context)
     /// With the client disabled the default cluster plans no distributed nodes, but an explicitly named
     /// cluster cannot be served, so reject it instead of silently running locally.
     const String worker_cluster = settings[Setting::distributed_plan_worker_cluster];
-    if (!context->getConfigRef().getBool("stateless_worker_client.enabled", false))
+    if (!context->getConfigRefSlow().getBool("stateless_worker_client.enabled", false))
     {
         if (!worker_cluster.empty())
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,

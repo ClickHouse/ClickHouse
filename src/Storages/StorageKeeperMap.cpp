@@ -454,7 +454,7 @@ StorageKeeperMap::StorageKeeperMap(
     , log(getLogger(fmt::format("StorageKeeperMap ({})", table_id.getNameForLogs())))
 {
     auto component_guard = Coordination::setCurrentComponent("StorageKeeperMap::StorageKeeperMap");
-    std::string path_prefix = context_->getConfigRef().getString("keeper_map_path_prefix", "");
+    std::string path_prefix = context_->getConfigRefSlow().getString("keeper_map_path_prefix", "");
 
     verifyTableId(table_id);
     setInMemoryMetadata(metadata.withVirtuals(createVirtuals()));
@@ -470,7 +470,7 @@ StorageKeeperMap::StorageKeeperMap(
     if (!zk_root_path.starts_with('/'))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "zk_root_path should start with '/'");
 
-    auto config_keys_limit = context_->getConfigRef().getUInt64("keeper_map_keys_limit", 0);
+    auto config_keys_limit = context_->getConfigRefSlow().getUInt64("keeper_map_keys_limit", 0);
     if (config_keys_limit != 0 && (keys_limit == 0 || keys_limit > config_keys_limit))
     {
         LOG_WARNING(

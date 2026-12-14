@@ -105,6 +105,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/QueryMetricLog.h>
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/loadMetadata.h>
 #include <Interpreters/registerInterpreters.h>
@@ -2398,6 +2399,7 @@ try
             }
             if (exchange_servers.empty())
                 throw Exception(ErrorCodes::NETWORK_ERROR, "Failed to start ExchangeServer on port {}", streaming_exchange_port);
+            global_context->setStreamingExchangeListenerStarted();
         }
     }
 
@@ -3009,6 +3011,9 @@ try
 
             global_context->setRemoteHostFilter(config());
             global_context->setHTTPHeaderFilter(config());
+            global_context->loadServerConnectionConfig(config());
+            if (auto query_metric_log = global_context->getQueryMetricLog())
+                query_metric_log->loadCollectIntervalMilliseconds(config());
 
             global_context->setMaxTableSizeToDrop(new_server_settings[ServerSetting::max_table_size_to_drop]);
             global_context->setMaxPartitionSizeToDrop(new_server_settings[ServerSetting::max_partition_size_to_drop]);
@@ -3417,7 +3422,7 @@ try
 
         auto config_getter = [this] () -> const Poco::Util::AbstractConfiguration &
         {
-            return global_context->getConfigRef();
+            return global_context->getConfigRefSlow();
         };
 
         /// `updateServers` does not recreate Keeper listeners, so a config reload must not stop them.
@@ -4379,7 +4384,7 @@ try
         for (const auto & graphite_key : DB::getMultipleKeysFromConfig(config(), "", "graphite"))
         {
             metrics_transmitters.emplace_back(std::make_unique<MetricsTransmitter>(
-                global_context->getConfigRef(), graphite_key, *async_metrics));
+                global_context->getConfigRefSlow(), graphite_key, *async_metrics));
         }
 
         waitForTerminationRequest();

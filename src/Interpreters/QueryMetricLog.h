@@ -103,10 +103,16 @@ public:
     void startQuery(const String & query_id, TimePoint start_time, UInt64 interval_milliseconds);
     void finishQuery(const String & query_id, TimePoint finish_time, QueryStatusInfoPtr query_info = nullptr);
 
+    /// Used when the `query_metric_log_interval` setting is negative. Loaded at startup and on every config reload.
+    void loadCollectIntervalMilliseconds(const Poco::Util::AbstractConfiguration & config);
+    [[nodiscard]] UInt64 getCollectIntervalMilliseconds() const { return collect_interval_milliseconds.load(std::memory_order_relaxed); }
+
 private:
     void collectMetric(const ProcessList & process_list, String query_id);
     void setQueryFinished(QueryMetricLogStatus & status) TSA_REQUIRES(queries_mutex);
     bool getQueryFinished(QueryMetricLogStatus & status) TSA_REQUIRES(queries_mutex);
+
+    std::atomic<UInt64> collect_interval_milliseconds = 0;
 
     std::mutex queries_mutex;
     std::unordered_map<String, QueryMetricLogStatus> queries TSA_GUARDED_BY(queries_mutex);
