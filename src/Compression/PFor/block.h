@@ -303,15 +303,16 @@ inline ALWAYS_INLINE bool checkRestoredOrder(
 
 // Decodes one block. With non-null `end` it is fail-closed: reads are bounded and every header field validated; returns 0 on any violation (a valid block is >= 1 byte) so the caller can report corruption. nullptr keeps the fast path (field validation still runs).
 // In a delta mode, also returns 0 unless the values keep `order` from `prev` (see `Order`), with or without `end`.
-// `first_may_equal_prev` lets the first value equal `prev` in `Order::strictly_increasing` in mode `d0`.
+// `first_may_equal_prev` lets the first value equal `prev` in `Order::strict` in mode `d0`, as `Order::strict_first_block`.
 template <typename T, Delta mode, Order order>
 inline size_t blockDecode(const uint8_t * in, unsigned cnt, T * out, T & prev, const uint8_t * end, bool first_may_equal_prev) noexcept
 {
+    static_assert(order != Order::strict_first_block, "The first block is the flag `first_may_equal_prev` of `Order::strict`");
     constexpr uint32_t plus = mode == Delta::d1 ? 1 : 0;
     /// Only a delta of `d0` can be zero without exceeding the bound of `checkRestoredOrder`. In `d1`, a zero delta comes
     /// from a residual that overflows, which breaks the order also for the first value.
-    constexpr bool check_zero_delta = order == Order::strictly_increasing && mode == Delta::d0;
-    constexpr bool strict = order == Order::strictly_increasing || mode == Delta::d1;
+    constexpr bool check_zero_delta = order == Order::strict && mode == Delta::d0;
+    constexpr bool strict = order == Order::strict || mode == Delta::d1;
     first_may_equal_prev = check_zero_delta && first_may_equal_prev;
     const T prev_before_block = prev;
 

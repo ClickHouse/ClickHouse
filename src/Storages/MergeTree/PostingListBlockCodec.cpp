@@ -141,9 +141,11 @@ namespace
             chassert(count > 0 && count <= out.size());
             const auto * data = reinterpret_cast<const uint8_t *>(in.data());
 
+            /// The first row id of a posting list may equal `base`, the row ids after it strictly increase.
+            const auto order = is_first_block ? PFor::Order::strict_first_block : PFor::Order::strict;
             /// `count` is never zero here, so a zero return means malformed input or row ids out of order, not an empty block.
-            const size_t consumed = PFor::decodeBlocks<uint32_t, PFor::Order::strictly_increasing>(
-                data, count, PFor::Delta::d0, out.data(), data + in.size(), base, /*first_may_equal_prev=*/ is_first_block);
+            const size_t consumed = PFor::decodeBlocks<uint32_t>(data, count, PFor::Delta::d0, out.data(), data + in.size(), base, order);
+
             if (consumed == 0)
                 throw Exception(ErrorCodes::CORRUPTED_DATA,
                     "Corrupted data: malformed PFor block of {} values in {} available bytes, "

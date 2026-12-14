@@ -22,9 +22,11 @@ enum class Order : uint8_t
     /// The order of the delta mode: non-decreasing values in `d0`, strictly increasing in `d1`, no order in `none`.
     /// Costs a bound on the sum of the deltas from the block header and a comparison of the last value per block.
     monotonic,
-    /// Strictly increasing values in `d0` too, which also costs a vector minimum of the deltas. The first value of the
-    /// stream may equal the value before it if the caller allows that, which suits a stream with a leading zero delta.
-    strictly_increasing,
+    /// Strictly increasing values in `d0` too, which also costs a vector minimum of the deltas.
+    strict,
+    /// `strict` for the first block of a stream decoded block by block: in mode `d0`, its first value may equal
+    /// `prev`, which suits a stream with a leading zero delta. In `d1`, a zero delta is an overflow and stays rejected.
+    strict_first_block,
 };
 
 namespace detail
