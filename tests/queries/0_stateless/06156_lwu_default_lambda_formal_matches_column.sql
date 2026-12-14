@@ -17,7 +17,8 @@ ALTER TABLE t_lwu_lambda_formal ADD COLUMN z Array(UInt32) DEFAULT arrayMap(x ->
 
 SELECT id, z FROM t_lwu_lambda_formal ORDER BY id;
 SELECT z FROM t_lwu_lambda_formal ORDER BY z;
-SELECT id, x, z FROM t_lwu_lambda_formal WHERE id = 1;
+-- `PREWHERE` keeps the throwing `DEFAULT` of `x` away from the row `id = 0`, regardless of `optimize_move_to_prewhere`.
+SELECT id, x, z FROM t_lwu_lambda_formal PREWHERE id = 1;
 
 DROP TABLE t_lwu_lambda_formal;
 
@@ -37,6 +38,6 @@ ALTER TABLE t_lwu_lambda_formal_tuple ADD COLUMN z Array(UInt32) DEFAULT arrayMa
 
 SELECT id, z FROM t_lwu_lambda_formal_tuple ORDER BY id;
 SELECT z FROM t_lwu_lambda_formal_tuple ORDER BY z;
-SELECT id, x.a, z FROM t_lwu_lambda_formal_tuple WHERE id = 1;
+SELECT id, x.a, z FROM t_lwu_lambda_formal_tuple PREWHERE id = 1;
 
 DROP TABLE t_lwu_lambda_formal_tuple;
