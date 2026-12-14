@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-parallel
+# Tags: no-parallel, no-fasttest
 # Tag no-parallel: the failpoint is global and would pause the shipped plans of other queries
 
 # a shipped row policy filter on a column whose type changed before the plan was read is a regular error, not a logical one
