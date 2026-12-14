@@ -55,7 +55,7 @@ class AggregateFunctionRankCorrelation final :
 {
 public:
     explicit AggregateFunctionRankCorrelation(const DataTypes & arguments)
-        : IAggregateFunctionDataHelper<RankCorrelationData, AggregateFunctionRankCorrelation> ({arguments}, {}, std::make_shared<DataTypeNumber<Float64>>())
+        : IAggregateFunctionDataHelper<RankCorrelationData, AggregateFunctionRankCorrelation> ({arguments}, {}, make_intrusive<DataTypeNumber<Float64>>())
     {}
 
     String getName() const override
