@@ -1,5 +1,6 @@
 #include <Formats/ProtobufSerializer.h>
 #include <Common/Arena.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <base/sanitizer_defs.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -2341,27 +2342,34 @@ namespace
             auto & null_map = null_map_column.getData();
             size_t old_size = null_map.size();
 
-            /// A NULL `Tuple` row holds column defaults (`insertDefaults`), not what the absent fields of a message read as,
-            /// so a later occurrence of the message reads into a new row, as a single occurrence does.
-            if (row_num + 1 == old_size && null_map[row_num] && isTuple(nested_type))
+            /// A NULL `Tuple` row holds defaults of the column, not read data,
+            /// so a later read of the message or repeated field goes into a new row, as the first read does.
+            bool null_row_removed = false;
+            if (row_num < old_size && null_map[row_num] && isTuple(nested_type))
             {
+                if (row_num + 1 != old_size)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot replace an element in the middle of ColumnNullable");
                 popBackBorrowed(column_nullable, 1);
-                try
+                old_size = row_num;
+                null_row_removed = true;
+            }
+
+            try
+            {
+                nested_serializer->readRow(row_num);
+            }
+            catch (...)
+            {
+                if (null_row_removed)
                 {
-                    readRow(row_num);
-                }
-                catch (...)
-                {
-                    /// Put the NULL row back: the enclosing message rolls back from the size at the start of this occurrence.
+                    /// Put the NULL row back: the enclosing message rolls back to the size at the start of its occurrence.
+                    LockMemoryExceptionInThread lock(VariableContext::Global);
                     if (nested_column.size() > row_num)
                         popBackBorrowed(nested_column, nested_column.size() - row_num);
                     insertDefaults(row_num);
-                    throw;
                 }
-                return;
+                throw;
             }
-
-            nested_serializer->readRow(row_num);
 
             if (row_num < old_size)
             {

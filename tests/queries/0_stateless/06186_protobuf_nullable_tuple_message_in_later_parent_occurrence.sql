@@ -5,7 +5,7 @@
 
 SET format_schema_source = 'string';
 SET input_format_protobuf_flatten_google_wrappers = 1;
-SET format_schema = 'syntax = "proto3"; package google.protobuf; message Int32Value { int32 value = 1; } message StringValue { string value = 1; } message BoolValue { bool value = 1; } message M { Int32Value w = 1; StringValue s = 2; int32 x = 3; BoolValue b = 4; } message P { M m = 1; int32 z = 2; } message R { P p = 1; int32 k = 2; }';
+SET format_schema = 'syntax = "proto3"; package google.protobuf; message Int32Value { int32 value = 1; } message StringValue { string value = 1; } message BoolValue { bool value = 1; } message M { Int32Value w = 1; StringValue s = 2; int32 x = 3; BoolValue b = 4; } message P { M m = 1; int32 z = 2; repeated int32 r = 3; } message R { P p = 1; int32 k = 2; }';
 SET format_schema_message_name = 'R';
 
 -- { echo }
@@ -48,6 +48,14 @@ SELECT p, k FROM format(Protobuf, 'p Tuple(z Int32, m Nullable(Tuple(w Nullable(
 
 -- A wrapper value mapped to a Tuple, several rows: p { m { w { value: 1 } } } / p { m {} }, p { m { w { value: 2 } } }.
 SELECT `p.m`, k FROM format(Protobuf, '`p.m` Nullable(Tuple(w Nullable(Tuple(Int32)))), k Int32', '\x0a\x0a\x06\x0a\x04\x0a\x02\x08\x01\x10\x01\x0e\x0a\x02\x0a\x00\x0a\x06\x0a\x04\x0a\x02\x08\x02\x10\x02') ORDER BY k;
+
+-- A repeated field mapped to a Nullable(Tuple): p { r: 1 r: 2 } and p { r: 1 }, p { r: 2 }; p { r: 1 } and p {}, p { r: 1 }.
+SELECT `p.r`, k FROM format(ProtobufSingle, '`p.r` Nullable(Tuple(String, String)), k Int32', '\x0a\x04\x18\x01\x18\x02\x10\x01');
+SELECT `p.r`, k FROM format(ProtobufSingle, '`p.r` Nullable(Tuple(String, String)), k Int32', '\x0a\x02\x18\x01\x0a\x02\x18\x02\x10\x01');
+SELECT `p.r`, k FROM format(ProtobufSingle, '`p.r` Nullable(Tuple(String, String)), k Int32', '\x0a\x02\x18\x01\x10\x01');
+SELECT `p.r`, k FROM format(ProtobufSingle, '`p.r` Nullable(Tuple(String, String)), k Int32', '\x0a\x00\x0a\x02\x18\x01\x10\x01');
+-- Several rows: p { r: 1 r: 2 } / p {}, p { r: 3 }.
+SELECT `p.r`, k FROM format(Protobuf, '`p.r` Nullable(Tuple(String, String)), k Int32', '\x08\x0a\x04\x18\x01\x18\x02\x10\x01\x08\x0a\x00\x0a\x02\x18\x03\x10\x02') ORDER BY k;
 
 -- An absent message is NULL, a later one fails like a single one: p {} / p { m {} } / p {}, p { m {} } with an Enum without 0.
 SELECT isNull(`p.m`), k FROM format(ProtobufSingle, '`p.m` Nullable(Tuple(x Enum8(\'a\' = 1, \'b\' = 2))), k Int32', '\x0a\x00\x10\x01');
