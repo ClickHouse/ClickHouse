@@ -88,6 +88,7 @@ String defaultAggregateName(const ASTPtr & expression)
         {"count", "count"},     {"countIf", "countif"}, {"sum", "sum"},         {"sumIf", "sumif"},
         {"avg", "avg"},         {"avgIf", "avgif"},     {"min", "min"},         {"minIf", "minif"},
         {"max", "max"},         {"maxIf", "maxif"},     {"uniq", "dcount"},     {"uniqIf", "dcountif"},
+        {"uniqExact", "count_distinct"}, {"uniqExactIf", "count_distinctif"},
         {"groupArray", "make_list"}, {"groupUniqArray", "make_set"}, {"any", "take_any"},
         {"stddevSamp", "stdev"}, {"varSamp", "variance"}, {"argMax", "arg_max"}, {"argMin", "arg_min"},
         {"quantile", "percentile"},
