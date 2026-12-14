@@ -70,7 +70,7 @@ SELECT accurateCastOrNull(materialize(CAST('c', 'Enum16(\'a\' = 1, \'c\' = 300)'
 -- controls: a value that fits converts in both directions
 SELECT accurateCast(materialize(CAST('x', 'Enum16(\'x\' = 44, \'c\' = 300)')), 'Enum8(\'x\' = 44)'), accurateCast(materialize(CAST('a', 'Enum8(\'a\' = -5)')), 'Enum16(\'a\' = -5)');
 SELECT accurateCast(materialize(CAST('c', 'Enum16(\'a\' = 1, \'c\' = 300)')), 'Enum8(\'a\' = 1, \'x\' = 44)'); -- { serverError CANNOT_CONVERT_TYPE }
-SELECT accurateCast(materialize(CAST('b', 'Enum8(\'a\' = 1, \'b\' = 2)')), 'Enum8(\'a\' = 1)'); -- { serverError UNKNOWN_ELEMENT_OF_ENUM }
+SELECT toInt8(accurateCast(materialize(CAST('b', 'Enum8(\'a\' = 1, \'b\' = 2)')), 'Enum8(\'a\' = 1)')); -- { serverError UNKNOWN_ELEMENT_OF_ENUM }
 SELECT materialize(CAST('c', 'Enum16(\'x\' = 44, \'c\' = 300)')) IN (SELECT CAST('x', 'Enum8(\'x\' = 44)')), materialize(CAST('x', 'Enum16(\'x\' = 44, \'c\' = 300)')) IN (SELECT CAST('x', 'Enum8(\'x\' = 44)'));
 SELECT tuple(materialize(CAST('c', 'Enum16(\'x\' = 44, \'c\' = 300)'))) IN (SELECT tuple(CAST('x', 'Enum8(\'x\' = 44)'))), materialize(CAST('c', 'Nullable(Enum16(\'x\' = 44, \'c\' = 300))')) IN (SELECT CAST('x', 'Enum8(\'x\' = 44)'));
 SELECT [materialize(CAST('x', 'Enum16(\'x\' = 44, \'c\' = 300)'))] IN (SELECT [CAST('x', 'Enum8(\'x\' = 44)')]);
