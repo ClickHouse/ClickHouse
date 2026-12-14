@@ -11,7 +11,7 @@ doc_type: 'reference'
 字典、表、表函数和对象存储。
 
 <Note>
-  通过 DDL 创建的命名集合目前在 ClickHouse Cloud 中处于私有预览阶段。请联系 Support 为您的服务启用该功能。由于用户无法修改 ClickHouse Cloud 中的服务器配置文件，因此无法使用在配置文件中定义的命名集合。
+  通过 DDL 创建的命名集合目前在 ClickHouse Cloud 中处于私有预览阶段。请联系 Support 为您的服务启用该功能。该功能需按服务逐一启用：每个新服务创建时，通过 DDL 创建的命名集合默认均处于禁用状态，即使同一组织中的其他服务已启用该功能也是如此，因此请为每个需要该功能的服务分别联系 Support。由于用户无法修改 ClickHouse Cloud 中的服务器配置文件，因此无法使用在配置文件中定义的命名集合。
 
   ClickHouse Cloud 备份目前尚不支持命名集合，因此恢复使用了命名集合的表或字典会失败。如需恢复备份，请参阅 [Cloud 兼容性](/zh/products/cloud/guides/cloud-compatibility#named-collections) 了解处理方法。
 </Note>
