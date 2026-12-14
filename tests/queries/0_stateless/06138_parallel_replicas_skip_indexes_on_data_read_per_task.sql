@@ -87,18 +87,22 @@ SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_in_reverse_
 -- An `OR` over two indexes keeps a partial result per mark of the task.
 SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle') OR id % 1000 BETWEEN 500 AND 509
 SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_or';
+-- A direct read from the text index keeps the read off the replicas with plan-based parallel replicas.
 SELECT count(), sum(id) FROM t_skip_per_task_text WHERE hasToken(msg, 'needle')
-SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_text';
+SETTINGS use_indexes_refiner_in_read_pools = 0, query_plan_direct_read_from_text_index = 0, log_comment = '06138_text';
 
 SET enable_parallel_replicas = 0;
 SYSTEM FLUSH LOGS query_log;
 
 -- Per task, every mark is evaluated once, by the task that reads it; per part, no task evaluates any. The replicas log
--- their own queries.
+-- their own queries. The text index is evaluated per part by the replicas that read it: the table has the same marks.
 WITH (SELECT sum(marks) FROM system.parts WHERE database = currentDatabase() AND table = 't_skip_per_task' AND active) AS marks
 SELECT
     i.log_comment,
-    i.log_comment IN ('06138_parts', '06138_text') OR sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarks']) = marks,
+    multiIf(
+        i.log_comment = '06138_text', countIf(NOT q.is_initial_query) > 0 AND sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarks']) >= marks,
+        i.log_comment = '06138_parts', 1,
+        sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarks']) = marks),
     sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarksPerTask']) = if(i.log_comment IN ('06138_parts', '06138_text'), 0, marks)
 FROM system.query_log AS q
 INNER JOIN
