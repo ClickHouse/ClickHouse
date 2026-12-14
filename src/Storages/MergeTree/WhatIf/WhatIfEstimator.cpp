@@ -30,6 +30,7 @@
 #include <Storages/MergeTree/WhatIf/WhatIfFilterAnalysis.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
 #include <Storages/MergeTree/WhatIf/WhatIfProjectionEstimator.h>
+#include <Storages/MergeTree/WhatIf/WhatIfSampling.h>
 #include <Storages/MergeTree/WhatIf/WhatIfSettings.h>
 #include <Storages/MergeTree/WhatIf/WhatIfStatisticalEstimator.h>
 
@@ -231,6 +232,7 @@ WhatIfCandidateResult evaluateIndex(
     const RangesInDataParts & saved_parts,
     const WhatIfSettings & settings,
     std::vector<UInt8> * surviving_marks,
+    WhatIfScanBudget & budget,
     ContextPtr context)
 {
     const auto & data = read_step->getMergeTreeData();
@@ -343,6 +345,7 @@ WhatIfCandidateResult evaluateIndex(
                 saved_parts,
                 surviving_marks,
                 settings.index_scan_budget_rows,
+                budget,
                 context))
             return result;
         result.empirical_status = WhatIfCandidateResult::Unsupported;
@@ -538,6 +541,9 @@ WhatIfResult estimateHypotheticalObjects(
 
     const auto & store = context->getHypotheticalObjectStore();
     auto hypo_indexes = store.getForTable(data.getStorageID());
+    const auto hypo_projections = store.getProjectionsForTable(data.getStorageID());
+    /// the read limits of the query apply to the statement, and its candidates share the row limit
+    WhatIfScanBudget scan_budget{.candidates = std::max<size_t>(1, hypo_indexes.size() + hypo_projections.size())};
 
     String blanket_not_applicable_reason;
     if (query_with_final)
@@ -576,7 +582,8 @@ WhatIfResult estimateHypotheticalObjects(
         if (want_combined)
             surviving_marks.assign(result.baseline_marks, 0);
         auto index_result = evaluateIndex(
-            hypothetical, read_step, analysis, baseline_parts, settings, want_combined ? &surviving_marks : nullptr, plan_context);
+            hypothetical, read_step, analysis, baseline_parts, settings, want_combined ? &surviving_marks : nullptr, scan_budget,
+            plan_context);
 
         /// push empirically-evaluated candidates in a per-mark survival set we can intersect
         if (want_combined && index_result.status == WhatIfCandidateResult::Applicable && index_result.estimate_source == WhatIfCandidateResult::Empirical)
@@ -647,9 +654,9 @@ WhatIfResult estimateHypotheticalObjects(
         optimizeSharingSets(weigh_plan, weigh_context, built_sets);
     };
 
-    for (const auto & hypothetical : store.getProjectionsForTable(data.getStorageID()))
+    for (const auto & hypothetical : hypo_projections)
         result.candidates.push_back(
-            evaluateProjection(hypothetical, read_step, analysis, baseline_parts, settings, weigh, plan_context));
+            evaluateProjection(hypothetical, read_step, analysis, baseline_parts, settings, weigh, scan_budget, plan_context));
 
     if (result.candidates.empty())
         appendNoCandidatesRow(result);

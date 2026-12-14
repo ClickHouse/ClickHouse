@@ -1,0 +1,80 @@
+-- Tags: no-parallel-replicas, no-replicated-database
+-- `max_rows_to_read` and `max_bytes_to_read` apply to the whole EXPLAIN WHATIF statement, and its candidates share the row limit
+
+SET optimize_use_projections = 1, optimize_use_implicit_projections = 0, prefer_optimize_projection = 0, force_optimize_projection = 0,
+    enable_parallel_replicas = 0, force_primary_key_reverse_order = 0, use_skip_indexes = 1;
+
+DROP TABLE IF EXISTS t_limits;
+CREATE TABLE t_limits (a UInt64, b UInt64, c UInt64) ENGINE = MergeTree ORDER BY a
+    SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide_part = 0,
+             add_minmax_index_for_numeric_columns = 0, ratio_of_defaults_for_sparse_serialization = 1;
+SYSTEM STOP MERGES t_limits;
+-- 4 parts of 600 granules
+INSERT INTO t_limits SELECT number, number % 100, number % 7 FROM numbers(6000);
+INSERT INTO t_limits SELECT number, number % 100, number % 7 FROM numbers(6000);
+INSERT INTO t_limits SELECT number, number % 100, number % 7 FROM numbers(6000);
+INSERT INTO t_limits SELECT number, number % 100, number % 7 FROM numbers(6000);
+
+CREATE HYPOTHETICAL INDEX idx_b ON t_limits (b) TYPE minmax GRANULARITY 1;
+CREATE HYPOTHETICAL INDEX idx_c ON t_limits (c) TYPE minmax GRANULARITY 1;
+CREATE HYPOTHETICAL PROJECTION p_b ON t_limits (SELECT a, b, c ORDER BY b);
+
+-- each index reads 5600 baseline rows alone, and the projection 6000
+SELECT '-- three candidates share max_rows_to_read';
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ') AS line
+FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a < 1400 AND b = 5 AND c = 3
+      SETTINGS max_rows_to_read = 6000, merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
+WHERE match(explain, '^(With |\\(combined)|^ +empirical_status:')
+SETTINGS log_comment = 'whatif_statement_read_limits_rows';
+
+SYSTEM FLUSH LOGS query_log;
+SELECT read_rows <= 6000
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'whatif_statement_read_limits_rows'
+ORDER BY event_time_microseconds DESC
+LIMIT 1;
+
+SELECT '-- the reason names the share of the candidate';
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a < 20 AND b = 5 AND c = 3
+      SETTINGS max_rows_to_read = 600, merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
+WHERE match(explain, '^(With |\\(combined)|^ +(empirical_status|empirical_reason):');
+
+DROP HYPOTHETICAL INDEX idx_b ON t_limits;
+DROP HYPOTHETICAL INDEX idx_c ON t_limits;
+
+-- a full scan of the projection reads 576000 bytes
+SELECT '-- one projection with max_bytes_to_read';
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a < 1400 AND b = 5 AND c = 3
+      SETTINGS max_rows_to_read = 0, max_bytes_to_read = 1000000, merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
+WHERE match(explain, '^ +empirical_status:')
+SETTINGS log_comment = 'whatif_statement_read_limits_bytes';
+
+SYSTEM FLUSH LOGS query_log;
+SELECT read_bytes <= 1000000
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'whatif_statement_read_limits_bytes'
+ORDER BY event_time_microseconds DESC
+LIMIT 1;
+
+-- the second scan passes the bytes that the statement may read
+SELECT '-- two projections share max_bytes_to_read';
+CREATE HYPOTHETICAL PROJECTION p_c ON t_limits (SELECT a, b, c ORDER BY c);
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a < 1400 AND b = 5 AND c = 3
+      SETTINGS max_rows_to_read = 0, max_bytes_to_read = 1000000, merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
+WHERE match(explain, '^With |^ +(empirical_status|empirical_reason):');
+
+DROP HYPOTHETICAL PROJECTION p_b ON t_limits;
+DROP HYPOTHETICAL PROJECTION p_c ON t_limits;
+
+SELECT '-- one candidate plans against the whole limit';
+CREATE HYPOTHETICAL INDEX idx_b ON t_limits (b) TYPE minmax GRANULARITY 1;
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a < 1400 AND b = 5 AND c = 3
+      SETTINGS max_rows_to_read = 6000, merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
+WHERE match(explain, '^With |^ +(status|marks|skip_ratio|empirical_status|sampled_marks):');
+
+DROP HYPOTHETICAL INDEX idx_b ON t_limits;
+DROP TABLE t_limits;
