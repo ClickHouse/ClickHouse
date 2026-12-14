@@ -144,6 +144,8 @@ namespace Setting
     extern const SettingsUInt64Auto output_format_pretty_color;
     extern const SettingsUInt64Auto output_format_pretty_glue_chunks;
     extern const SettingsString output_format_pretty_grid_charset;
+    extern const SettingsUInt64 output_format_pretty_max_rows;
+    extern const SettingsUInt64 output_format_pretty_max_value_width;
 }
 
 namespace ServerSetting
@@ -243,11 +245,15 @@ namespace
 /// They describe the display of the client, which formats the result itself without `Formatted`, so they are not checked
 /// against the settings constraints (e.g. `readonly`) and only replace a value that is still automatic.
 /// `output_format_pretty_grid_charset` has no automatic value: the client sets it for a terminal without UTF-8 unless it is changed.
+/// Neither have `output_format_pretty_max_rows` and `output_format_pretty_max_value_width`: unless they are changed, the client
+/// lifts these limits for the output that does not go to a terminal or goes to a pager (see `ClientBase::adjustSettings`).
 using IsAutoSettingValue = bool (*)(const Settings &);
 
-constexpr std::array<std::pair<std::string_view, IsAutoSettingValue>, 6> terminal_dependent_output_setting_checks
+constexpr std::array<std::pair<std::string_view, IsAutoSettingValue>, 8> terminal_dependent_output_setting_checks
 {{
     {"output_format_pretty_grid_charset", [](const Settings & s) { return !s[Setting::output_format_pretty_grid_charset].changed; }},
+    {"output_format_pretty_max_rows", [](const Settings & s) { return !s[Setting::output_format_pretty_max_rows].changed; }},
+    {"output_format_pretty_max_value_width", [](const Settings & s) { return !s[Setting::output_format_pretty_max_value_width].changed; }},
     {"output_format_pretty_color", [](const Settings & s) { return s[Setting::output_format_pretty_color].is_auto; }},
     {"output_format_pretty_glue_chunks", [](const Settings & s) { return s[Setting::output_format_pretty_glue_chunks].is_auto; }},
     {"chart_output", [](const Settings & s) { return s[Setting::chart_output].value == FormatSettings::ChartOutput::Auto; }},

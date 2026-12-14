@@ -1518,6 +1518,16 @@ void ClientBase::resolveTerminalDependentOutputSettings(Settings & settings, con
         && !terminalSupportsUTF8())
         settings.set("output_format_pretty_grid_charset", "ASCII");
 
+    /// `adjustSettings` lifts the limits of the `Pretty` formats for the output that does not go to a terminal or goes to
+    /// a pager, without marking them as changed, so they are not sent with the other settings. Send the values that
+    /// the client would use itself.
+    const Settings defaults;
+    for (const auto & setting : {Setting::output_format_pretty_max_rows, Setting::output_format_pretty_max_value_width})
+    {
+        if (!settings[setting].changed && settings[setting].value != defaults[setting].value)
+            settings[setting] = settings[setting].value;
+    }
+
     /// The server disables squashing for a streaming query by itself.
 }
 
