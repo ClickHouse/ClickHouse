@@ -737,6 +737,8 @@ void GraceHashJoin::updateBuildAmplification(size_t build_bytes, bool before_spl
     /// 256-cell map - and many blocks, so the allocation padding of a few small blocks does not dominate.
     if (resident_logical_bytes < std::max<size_t>(64 * 1024, 16 * empty_build_bytes))
         return;
+    /// Sticky: a later split resets `resident_logical_bytes`, but the calibration stays valid.
+    build_amplification_calibrated.store(true, std::memory_order_relaxed);
 
     /// A first-match table can stop growing long before it splits. Its input bytes are then not a lower bound
     /// on table size. Use the actual bytes (not the capped split sample) to detect this case.
@@ -773,6 +775,12 @@ void GraceHashJoin::updateBuildAmplification(size_t build_bytes, bool before_spl
 bool GraceHashJoin::hasSpilledBucketOverflow(size_t rows, size_t logical_bytes) const
 {
     if (rows < 2)
+        return false;
+    /// A join that discards duplicate input can keep much less than the logical bytes, and only a sample from the
+    /// resident bucket tells how much. Without a sample (the resident bucket got no rows, or too few), do not split:
+    /// duplicate rows of a few keys would split again and again, and each split costs new file buffers. A bucket
+    /// that is really too large splits when it is loaded, where the size of its table is known.
+    if (table_join->strictness() != JoinStrictness::All && !build_amplification_calibrated.load(std::memory_order_relaxed))
         return false;
     /// A spilled bucket has no hash table yet. Same convention as `hasMemoryOverflow` for the estimated table.
     const size_t estimated_bytes = estimateBuildBytes(logical_bytes);

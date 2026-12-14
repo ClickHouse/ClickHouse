@@ -277,6 +277,9 @@ private:
     /// Initially 1; it can fall below 1 when duplicate-only blocks are discarded. Written under
     /// `hash_join_mutex`, read without it.
     std::atomic<double> build_amplification = 1.0;
+    /// True once the resident bucket gave a sample large enough for `build_amplification`. Until then a join
+    /// that discards duplicate input has no estimate for a spilled bucket. Same access rule as `build_amplification`.
+    std::atomic<bool> build_amplification_calibrated = false;
 
     /// What the buckets built and already released held, for the `max_rows_in_join` /
     /// `max_bytes_in_join` check. The bucket in memory right now is added on top, see `checkSizeLimits`.
