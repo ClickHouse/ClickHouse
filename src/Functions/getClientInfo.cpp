@@ -213,12 +213,15 @@ To record them in a default expression, use synchronous inserts (`async_insert =
         {
             "Usage example",
             R"(
-SELECT getClientInfo('interface'), getClientInfo('client_name')
+SELECT
+    getClientInfo('user') AS user,
+    getClientInfo('is_initial_query') AS is_initial_query,
+    getClientInfo('distributed_depth') AS distributed_depth
             )",
             R"(
-┌─getClientInfo('interface')─┬─getClientInfo('client_name')─┐
-│ TCP                        │ ClickHouse client            │
-└────────────────────────────┴──────────────────────────────┘
+┌─user────┬─is_initial_query─┬─distributed_depth─┐
+│ default │ 1                │ 0                 │
+└─────────┴──────────────────┴───────────────────┘
             )"
         },
         {
