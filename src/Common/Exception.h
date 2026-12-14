@@ -180,8 +180,9 @@ protected:
     static thread_local ThreadFramePointers thread_frame_pointers;
     static const ThreadFramePointersBase dummy_frame_pointers;
 
-    // Used to remove the sensitive information from exceptions if `query_masking_rules` is configured.
-    // Both constructors run `SensitiveDataMasker::wipeSensitiveData` on `msg_` when a masker is registered.
+    // Used to remove the sensitive information from exceptions. Both constructors run
+    // `SensitiveDataMasker::wipeSensitiveData` on `msg_` when a masker is registered, then hide credentials with
+    // `maskSecretsInText`.
     // There is intentionally no constructor that skips the masker - every code path that builds a
     // `MessageMasked` (initial `Exception` construction or `addMessage` extension) must mask consistently,
     // otherwise `query_masking_rules` cannot cover the appended portion (see issue #106441).
@@ -330,7 +331,6 @@ void tryLogCurrentException(LogFrequencyLimiterImpl && logger, const std::string
   * check_embedded_stacktrace - if DB::Exception has embedded stacktrace then
   *  only this stack trace will be printed.
   * with_extra_info - add information about the filesystem in case of "No space left on device" and similar.
-  * Returns an empty message when no exception is being handled.
   */
 std::string getCurrentExceptionMessage(
     bool with_stacktrace,
@@ -343,7 +343,7 @@ PreformattedMessage getCurrentExceptionMessageAndPattern(
     bool with_extra_info = true,
     bool with_version = true);
 
-/// Returns error code from ErrorCodes; `OK` when no exception is being handled.
+/// Returns error code from ErrorCodes
 int getCurrentExceptionCode();
 int getExceptionErrorCode(std::exception_ptr e);
 
@@ -365,7 +365,7 @@ struct ExecutionStatus
 
     static ExecutionStatus fromText(const std::string & data);
 
-    [[nodiscard]] std::string serializeText() const;
+    std::string serializeText() const;
 
     void deserializeText(const std::string & data);
 
