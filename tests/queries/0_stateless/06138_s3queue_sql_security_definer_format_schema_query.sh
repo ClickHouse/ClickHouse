@@ -82,11 +82,18 @@ for kind in definer invoker; do
     "
 done
 
-# Every file gets its final state: processed or failed.
+# The file of the definer is processed, the one of the invoker is refused. A refused file can be retried and go back to
+# `Processing`, so its state is sampled once, at the moment both conditions hold, instead of being queried again later.
+state=""
 for _ in $(seq 1 600); do
-    [ "$($CLICKHOUSE_CLIENT -q "
-        SELECT count() FROM system.s3queue_metadata_cache
-        WHERE zookeeper_path LIKE '%${KEEPER_PATH}/%' AND status IN ('Processed', 'Failed')")" -eq 2 ] && break
+    state=$($CLICKHOUSE_CLIENT -q "
+        SELECT
+            countIf(position(zookeeper_path, '${KEEPER_PATH}/definer') > 0 AND status = 'Processed') AS definer_processed,
+            countIf(position(zookeeper_path, '${KEEPER_PATH}/invoker') > 0
+                AND (status = 'Failed' OR exception LIKE '%on behalf of a user%')) AS invoker_refused
+        FROM system.s3queue_metadata_cache
+        WHERE zookeeper_path LIKE '%${KEEPER_PATH}/%'")
+    [ "$state" = "$(printf '1\t1')" ] && break
     sleep 0.5
 done
 
@@ -94,10 +101,5 @@ echo "-- the definer runs the schema query"
 $CLICKHOUSE_CLIENT -q "SELECT id, name FROM dst_definer ORDER BY id"
 
 echo "-- without a definer the consumer has no user"
-$CLICKHOUSE_CLIENT -q "
-    SELECT count() FROM dst_invoker;
-    SELECT if(position(zookeeper_path, '${KEEPER_PATH}/definer') > 0, 'definer', 'invoker') AS queue, status
-    FROM system.s3queue_metadata_cache
-    WHERE zookeeper_path LIKE '%${KEEPER_PATH}/%'
-    ORDER BY queue;
-"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM dst_invoker"
+echo "$state"

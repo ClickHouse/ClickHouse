@@ -2,5 +2,4 @@
 1	a
 -- without a definer the consumer has no user
 0
-definer	Processed
-invoker	Failed
+1	1
