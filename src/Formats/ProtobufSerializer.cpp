@@ -2341,6 +2341,26 @@ namespace
             auto & null_map = null_map_column.getData();
             size_t old_size = null_map.size();
 
+            /// A NULL `Tuple` row holds column defaults (`insertDefaults`), not what the absent fields of a message read as,
+            /// so a later occurrence of the message reads into a new row, as a single occurrence does.
+            if (row_num + 1 == old_size && null_map[row_num] && isTuple(nested_type))
+            {
+                popBackBorrowed(column_nullable, 1);
+                try
+                {
+                    readRow(row_num);
+                }
+                catch (...)
+                {
+                    /// Put the NULL row back: the enclosing message rolls back from the size at the start of this occurrence.
+                    if (nested_column.size() > row_num)
+                        popBackBorrowed(nested_column, nested_column.size() - row_num);
+                    insertDefaults(row_num);
+                    throw;
+                }
+                return;
+            }
+
             nested_serializer->readRow(row_num);
 
             if (row_num < old_size)
