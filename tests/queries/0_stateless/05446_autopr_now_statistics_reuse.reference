@@ -11,9 +11,6 @@ now_operands_prewhere_3	0	0	1
 now_operands_where_1	0	1	0
 now_operands_where_2	0	1	0
 now_operands_where_3	0	0	1
-now_scalar_data_1	0	1	0
-now_scalar_data_2	0	1	0
-now_scalar_data_3	0	0	1
 now_scalar_outer_1	0	1	0
 now_scalar_outer_2	0	0	1
 now_subquery_1	0	1	0
