@@ -99,8 +99,8 @@ if (ENABLE_CPP_ALLOCATOR)
         #   thp_dirty_decay_ms:2000  If `thp:auto` has enabled huge pages, purge dirty pages after 2 s instead of 5 s. With huge
         #                            pages the shorter decay does not cost speed (without them it does), and it returns memory.
         # Together, on ClickBench with `max_ptes_none` = 0 (c8g.metal-48xl / c6a.metal), against the same allocator without
-        # them: QPS with 10 connections +4% / +4.5%, sum of the hot runs -3.3% to -3.9% / -3.6%, RSS under the load
-        # -15% / -19%, page faults -58% / -40%.
+        # them: QPS with 10 connections +5.6% / +6.7%, sum of the hot runs -3.3% to -3.9% / -3.6%, RSS under the load
+        # -15% / -19%, page faults -58% / -40%. With the default `max_ptes_none` nothing changes: QPS 0.994 to 1.005.
         set (ALLOCATOR_MALLOC_CONF "${ALLOCATOR_MALLOC_CONF},thp:auto,thp_dirty_decay_ms:2000")
     endif ()
     set (ALLOCATOR_UAF_DETECTION ${ENABLE_JEMALLOC_UAF_SAN})

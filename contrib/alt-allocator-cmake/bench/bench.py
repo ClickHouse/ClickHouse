@@ -10,7 +10,11 @@ Tests (one JSON line per measurement is appended to /work/results/<run>.jsonl):
   qpsh   The same permutations over persistent HTTP connections (no client start per query), any number of connections.
   load   INSERT INTO hits SELECT * FROM file('hits_*.parquet') into a fresh store, as in ClickBench.
 
-A variant is a name from variants.json: {"bin": "<suffix of /work/bin/clickhouse-*>", "env": {...}}.
+A variant is a name from variants.json or variants.d/*.json: {"bin": "<suffix of /work/bin/clickhouse-*>", "env": {...},
+"wrap": ["numactl", ...]}; "wrap" is a command to start the server with.
+
+The first warm QPS test of a run is 3 to 4% faster than the same variant later in the run, so a discarded QPS test is
+run before it (see --no-warmup), and report.py leaves the first test out in results recorded without that.
 """
 import argparse
 import hashlib
@@ -35,10 +39,13 @@ NPROC = os.cpu_count()
 variants = {}
 out_file = None
 out_lock = threading.Lock()
+warmup = False
 
 
 def emit(rec):
     rec['ts'] = round(time.time(), 3)
+    if warmup:
+        rec['test'] = 'warmup_' + rec['test']  # recorded, but no report reads it
     with out_lock:
         out_file.write(json.dumps(rec) + '\n')
         out_file.flush()
@@ -87,7 +94,7 @@ class Server:
         env.update(variants[variant].get('env', {}))
         env.update(extra_env or {})
         log = open(f'{self.dir}/server.out', 'ab')
-        self.proc = subprocess.Popen([binary(variant), 'server', '--config-file', f'{self.dir}/conf/config.xml'],
+        self.proc = subprocess.Popen(variants[variant].get('wrap', []) + [binary(variant), 'server', '--config-file', f'{self.dir}/conf/config.xml'],
                                      cwd=self.dir, env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
         self.pid = self.proc.pid
         t0 = time.time()
@@ -383,7 +390,7 @@ def load_variants():
 
 
 def main():
-    global variants, out_file
+    global variants, out_file, warmup
     ap = argparse.ArgumentParser()
     ap.add_argument('--run', required=True, help='name of the run (output file)')
     ap.add_argument('--variants', required=True, help='comma-separated variant names')
@@ -396,6 +403,7 @@ def main():
     ap.add_argument('--hot-tries', type=int, default=5)
     ap.add_argument('--only', default='', help='comma-separated query indexes (0-based) for seq and hot')
     ap.add_argument('--no-query-log', action='store_true')
+    ap.add_argument('--no-warmup', action='store_true', help='do not run a discarded QPS test before the first QPS test of the run')
     ap.add_argument('--clean-logs', action='store_true', help='drop the system log tables before every test of every variant')
     args = ap.parse_args()
 
@@ -410,6 +418,7 @@ def main():
     os.makedirs(RESULTS, exist_ok=True)
     out_file = open(f'{RESULTS}/{args.run}.jsonl', 'a')
     tests = args.tests.split(',')
+    emit({'test': 'start', 'args': sys.argv[1:]})
 
     if 'prepare' in tests:
         prepare(names[0], args.store)
@@ -419,6 +428,15 @@ def main():
         # Rotate the order of the variants between the rounds, so that the position in the round does not favor anyone.
         order = names[rnd % len(names):] + names[:rnd % len(names)]
         for test in tests:
+            if rnd == 0 and test in ('qps', 'qpsh') and not args.no_warmup:
+                # The first QPS test of a run is 3 to 4% faster than the same variant later in the run (measured in 25 runs
+                # on three machines; the later positions do not differ). A discarded test takes that position.
+                warmup = True
+                try:
+                    test_qps(order[0], rnd, args.store, conns=args.conns, duration=args.duration, cold=not args.warm, use_http=(test == 'qpsh'))
+                finally:
+                    warmup = False
+                print(f'{time.strftime("%H:%M:%S")} warm-up {test} {order[0]}', flush=True)
             for v in order:
                 t0 = time.time()
                 try:

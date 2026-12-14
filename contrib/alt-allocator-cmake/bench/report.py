@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""report.py <run>... [--base jemalloc] [--queries] : summarize the JSONL results of bench.py.
+"""report.py <run>... [--base jemalloc] [--queries] [--keep-first] : summarize the JSONL results of bench.py.
 
 Sequential test, per variant: the sum over the 43 queries of the hot time (ClickBench: min of tries 2 and 3; the median over
 the rounds) and of the cold time (try 1), the geometric mean of the ratio to the base variant with the ClickBench shift of
@@ -17,12 +17,37 @@ if '--base' in sys.argv:
     base = sys.argv[sys.argv.index('--base') + 1]
     args.remove(base)
 show_queries = '--queries' in sys.argv
+keep_first = '--keep-first' in sys.argv
 
+# The first warm QPS test of an invocation of bench.py is 3 to 4% faster than the same variant later (see README), so it is
+# left out, unless bench.py has run a discarded warm-up test before it (records `warmup_*`) or `--keep-first` is given.
+# Invocations in one file are told apart by the `start` record, or, in files written before it existed, by a round number
+# that goes back or a test that repeats.
 recs = []
+skipped = []
 for run in args:
     path = run if run.endswith('.jsonl') else f'/work/results/{run}.jsonl'
+    first, warmed, seen, prev_round = True, False, set(), None
     for line in open(path):
-        recs.append(json.loads(line))
+        r = json.loads(line)
+        if r['test'] == 'start':
+            first, warmed, seen, prev_round = True, False, set(), None
+            continue
+        if r['test'].startswith('warmup_'):
+            warmed = True
+            continue
+        if r['test'] == 'qps' and 'qps' in r and not r['cold']:
+            key = (r['variant'], r['round'], r['conns'], r['duration'])
+            if key in seen or (prev_round is not None and r['round'] < prev_round):
+                first, warmed, seen = True, False, set()
+            seen.add(key)
+            prev_round = r['round']
+            if first and not warmed and not keep_first:
+                skipped.append(f"{r['variant']} {r['qps']:.2f}")
+                first = False
+                continue
+            first = False
+        recs.append(r)
 
 order = []
 for r in recs:
@@ -104,6 +129,8 @@ for test in ('qps', 'qpsh'):
     if not rows:
         continue
     print(f'\n== {test}: QPS (mean [min .. max] over rounds), base = {base}')
+    if test == 'qps' and skipped:
+        print(f'   left out as the first test of a run: {", ".join(skipped)}')
     print(f'{"variant":22} {"conns":>5} {"dur":>4} {"cold":>5} {"n":>2} {"QPS":>8} {"min":>8} {"max":>8} {"ratio":>6} {"err":>4} {"user s":>8} {"sys s":>8} {"faults M":>8} {"RSS avg":>7} {"RSS max":>7}')
     for (v, conns, dur, cold), rs in rows.items():
         q = [r['qps'] for r in rs]
