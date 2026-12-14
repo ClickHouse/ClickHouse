@@ -20,6 +20,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
+#include <Interpreters/TreeOptimizer.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/castColumn.h>
@@ -429,6 +430,10 @@ static void wrapAliasedArgumentsOfTupleIntoIdentity(ASTPtr & ast, const ContextP
     if (!function || !function->arguments)
         return;
 
+    /// `formatRow` names the fields of the row by the arguments, so an `identity` inside them would change the result.
+    if (function->name == "formatRow" || function->name == "formatRowNoNewline")
+        return;
+
     auto & arguments = function->arguments->children;
 
     /// An argument that must be a constant stays as it is, because `identity` is not calculated at the analysis.
@@ -508,6 +513,13 @@ ConstantExpressionTemplate::TemplateStructure::TemplateStructure(LiteralsInfo & 
         if (!UserDefinedSQLFunctionFactory::instance().empty())
             UserDefinedSQLFunctionVisitor::visit(expression, context);
         wrapAliasedArgumentsOfTupleIntoIdentity(expression, context);
+    }
+
+    /// The literals in the bodies of lambdas are not replaced, so a condition of `if` there can be a constant. Replace such an `if`
+    /// by its branch, as `TreeRewriter` did before the template was analyzed: the analysis rejects e.g. a condition of type `Int8`.
+    {
+        Aliases aliases;
+        TreeOptimizer::optimizeIf(expression, aliases, /*if_chain_to_multiif=*/ false, /*multiif_to_if=*/ false);
     }
 
     addNodesToCastResult(result_type, expression, null_as_default);

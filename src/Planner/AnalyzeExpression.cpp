@@ -336,8 +336,8 @@ public:
         /// `plus(__analyze_expression_column_0, 1_UInt8)`, which may be a column as well. So the names are
         /// collected again after every replacement, until no column has the name of an action. Every round
         /// renames at least one more column of the expression, and a unique name is never an action name
-        /// (the name of a function has parentheses, the name of a constant has the suffix of its type), so
-        /// the loop ends.
+        /// (the name of a function has parentheses, the name of a constant has the suffix of its type, the name
+        /// of a lambda has an arrow), so the loop ends.
         while (true)
         {
             action_names.clear();
@@ -453,6 +453,10 @@ private:
             column_names.insert(column_node->getColumnName());
         else if (const auto * lambda_node = node->as<LambdaNode>())
         {
+            /// A lambda is an action as well: `PlannerActionsVisitor` names its capture after its arguments
+            /// and body (`x Int64 -> plus(x, 1_UInt8)`), so a column of that name would be taken for it.
+            action_names.insert(calculateActionNodeName(node, planner_context, node_to_name, /*use_column_identifier_as_action_node_name=*/ false));
+
             /// Inside the lambda body its arguments are named by these names, so a column renamed to one
             /// of them would be taken for the argument instead of being captured.
             for (const auto & argument_name : lambda_node->getArguments().getNames())
