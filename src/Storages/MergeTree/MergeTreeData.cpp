@@ -4577,9 +4577,13 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
         }
     }
 
-    has_non_adaptive_index_granularity_parts = have_non_adaptive_parts;
-    has_lightweight_delete_parts = have_lightweight_in_parts;
-    transactions_enabled = have_parts_with_version_metadata;
+    /// Only the new parts were inspected, so the flags of the whole part set can only be set here.
+    if (have_non_adaptive_parts)
+        has_non_adaptive_index_granularity_parts = true;
+    if (have_lightweight_in_parts)
+        has_lightweight_delete_parts.store(true);
+    if (have_parts_with_version_metadata)
+        transactions_enabled.store(true);
 
     /// The rest are covered by a listed part. Forgotten only after it is committed, so their rows stay visible meanwhile.
     forget_unlisted_parts([](const IMergeTreeDataPart &) { return true; });
@@ -12641,7 +12645,7 @@ std::optional<std::set<String>> MergeTreeData::getPartitionIdsPrunedByPredicate(
         collectSourceColumns(expression, planner_context, /*keep_alias_columns=*/ false);
         collectSets(expression, *planner_context);
 
-        ColumnNodePtrWithHashSet empty_correlated_columns_set;
+        ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
         /// Use plain column names for the DAG inputs (instead of planner column identifiers
         /// like `__table1.x`), so that `PartitionPruner` can match them against the partition
         /// key expression columns.
@@ -15546,11 +15550,6 @@ try
     if (!part_log)
         return;
 
-    const bool log_data_skipping_indices_stats = result_part
-        && (type == PartLogElement::NEW_PART || type == PartLogElement::MERGE_PARTS || type == PartLogElement::MUTATE_PART);
-    const auto data_skipping_indices_stats
-        = log_data_skipping_indices_stats ? result_part->extractSkipIndexWriteStats() : DataSkippingIndexWriteStatsByName{};
-
     part_log->add([&](PartLogElement & element)
     {
         element.event_type = type;
@@ -15620,9 +15619,6 @@ try
         element.mutation_ids = mutation_ids;
 
         element.projections_duration_ms = projections_duration_ms;
-
-        if (log_data_skipping_indices_stats)
-            element.fillDataSkippingIndicesStats(*result_part, data_skipping_indices_stats);
     });
 }
 catch (...)
