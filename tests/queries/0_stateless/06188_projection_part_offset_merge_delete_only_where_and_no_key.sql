@@ -53,7 +53,9 @@ CREATE TABLE t_proj_filter_rebuilt
     id UInt64,
     version UInt64,
     a UInt64 ALIAS id % 2,
+    t Tuple(x UInt64) ALIAS tuple(id % 2),
     PROJECTION p_alias (SELECT id, _part_offset WHERE a = 0 ORDER BY id),
+    PROJECTION p_alias_subcolumn (SELECT id, _part_offset WHERE t.x = 0 ORDER BY id),
     PROJECTION p_offset (SELECT id, _part_offset, _part_offset + 1 AS next WHERE id >= 0 ORDER BY id),
     PROJECTION p_row_number (SELECT id, _part_offset WHERE rowNumberInBlock() >= 0 ORDER BY id),
     PROJECTION p_with (WITH rowNumberInBlock() AS version SELECT id, _part_offset WHERE version >= 0 ORDER BY id),
@@ -69,6 +71,7 @@ OPTIMIZE TABLE t_proj_filter_rebuilt FINAL;
 
 SELECT 'filters that are built again';
 SELECT count() FROM mergeTreeProjection(currentDatabase(), t_proj_filter_rebuilt, p_alias);
+SELECT count() FROM mergeTreeProjection(currentDatabase(), t_proj_filter_rebuilt, p_alias_subcolumn);
 SELECT count(), countIf(`plus(_part_offset, 1)` != _parent_part_offset + 1) FROM mergeTreeProjection(currentDatabase(), t_proj_filter_rebuilt, p_offset);
 SELECT count() FROM mergeTreeProjection(currentDatabase(), t_proj_filter_rebuilt, p_row_number);
 SELECT count() FROM mergeTreeProjection(currentDatabase(), t_proj_filter_rebuilt, p_with);

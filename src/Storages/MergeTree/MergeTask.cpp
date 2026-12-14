@@ -28,7 +28,11 @@
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
 #include <Planner/PlannerProjectionAnalysis.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTOrderByElement.h>
+#include <Parsers/ASTSelectQuery.h>
 #include <Processors/Merges/AggregatingSortedTransform.h>
 #include <Processors/Merges/CoalescingSortedTransform.h>
 #include <Processors/Merges/CollapsingSortedTransform.h>
@@ -1633,6 +1637,21 @@ MergeTask::RowsReduction MergeTask::getRowsReduction(const GlobalRuntimeContext 
     return RowsReduction::OnlyDrops;
 }
 
+/// only plain names of stored columns: no alias, matcher or subcolumn can hide what is read
+static bool namesOnlyStoredColumns(const IAST & ast, const ColumnsDescription & columns)
+{
+    if (!ast.tryGetAlias().empty())
+        return false;
+
+    if (const auto * identifier = ast.as<ASTIdentifier>())
+        return columns.hasPhysical(identifier->name());
+
+    if (!ast.as<ASTFunction>() && !ast.as<ASTLiteral>() && !ast.as<ASTExpressionList>() && !ast.as<ASTOrderByElement>())
+        return false;
+
+    return std::ranges::all_of(ast.children, [&](const auto & child) { return namesOnlyStoredColumns(*child, columns); });
+}
+
 /// such an expression keeps its value for the rows that a merge keeps
 static bool keepsValueOfKeptRows(const QueryTreeNodePtr & node, const ColumnsDescription & columns, const MergeTreeData::DataPartsVector & parts)
 {
@@ -1666,6 +1685,18 @@ static bool keepsValuesOfKeptRows(
     const MergeTreeData::DataPartsVector & parts,
     const ContextPtr & context)
 {
+    const auto & select = projection.query_ast->as<ASTSelectQuery &>();
+    auto names_stored_columns = [&](const ASTPtr & ast) { return !ast || namesOnlyStoredColumns(*ast, metadata.getColumns()); };
+    auto names_part_offset = [](const ASTPtr & ast)
+    {
+        const auto * identifier = ast->as<ASTIdentifier>();
+        return identifier && identifier->name() == "_part_offset" && identifier->tryGetAlias().empty();
+    };
+
+    if (select.with() || !names_stored_columns(select.where()) || !names_stored_columns(select.orderBy())
+        || !std::ranges::all_of(select.select()->children, [&](const auto & ast) { return names_part_offset(ast) || names_stored_columns(ast); }))
+        return false;
+
     auto query_tree = buildProjectionQueryTree(projection.query_ast, projection.createQuerySource(metadata), createContextForStoredDefinition(context));
     const auto & query = query_tree->as<QueryNode &>();
     auto keeps_value = [&](const QueryTreeNodePtr & node) { return keepsValueOfKeptRows(node, metadata.getColumns(), parts); };
@@ -1858,10 +1889,8 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             && !projection.with_block_number
             && !projection.with_block_offset
             /// A projection `WHERE` may depend on `_part_offset`, which the merge changes.
-            /// an ALTER can change an ALIAS column, and the parts keep the rows of its old expression
             && (!projection.where_clause_ast
-                || (!readsAliasColumn(*projection.definition_ast, global_ctx->metadata_snapshot->getColumns())
-                    && keepsValuesOfKeptRows(projection, *global_ctx->metadata_snapshot, global_ctx->future_part->parts, global_ctx->context)))
+                || keepsValuesOfKeptRows(projection, *global_ctx->metadata_snapshot, global_ctx->future_part->parts, global_ctx->context))
             && !some_source_column_expired;
 
         /// The IGNORE mode is checked here purely for backward compatibility.
