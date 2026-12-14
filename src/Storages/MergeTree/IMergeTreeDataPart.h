@@ -21,7 +21,6 @@
 #include <Storages/IStorage_fwd.h>
 #include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/ColumnsSubstreams.h>
-#include <Storages/MergeTree/DataSkippingIndexStats.h>
 #include <Storages/MergeTree/SecondaryIndexColumnTypes.h>
 #include <Storages/MergeTree/SharedPartColumns.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
@@ -197,11 +196,6 @@ public:
     IndexSize getSecondaryIndexSize(const String & secondary_index_name) const;
     IndexSizeByNameConstPtr getSecondaryIndexSizes() const;
 
-    /// Adds the cost of writing the data skipping index `index_name` by the operation that creates this part, for `system.part_log`.
-    void addSkipIndexWriteStats(const String & index_name, const DataSkippingIndexWriteStats & stats) const;
-    /// Returns the costs added by `addSkipIndexWriteStats`, in the memory of the caller, and forgets them.
-    DataSkippingIndexWriteStatsByName extractSkipIndexWriteStats() const;
-
     /// Returns true if there is materialized index with specified name in part.
     bool hasSecondaryIndex(const String & index_name, const StorageMetadataPtr & metadata) const;
 
@@ -306,6 +300,9 @@ public:
     /// Whether `loadStatistics(required_columns, cache)` would not read anything from disk,
     /// because the statistics of these columns are cached or the part has none for them.
     bool areStatisticsCached(const NameSet & required_columns, const StatisticsCache * cache) const;
+    /// Whether the part may have statistics of one of `columns`. Nothing is read from disk: if the index of the packed
+    /// archive is not loaded yet, the part is assumed to have them.
+    bool mayHaveStatistics(const NameSet & columns) const;
     /// The result of `loadStatistics(required_columns, cache)` if every statistics file it would read is in the cache,
     /// otherwise `std::nullopt`. It never reads from disk.
     std::optional<ColumnsStatistics> tryLoadStatisticsFromCache(const NameSet & required_columns, StatisticsCache * cache) const;
@@ -928,10 +925,6 @@ private:
     /// The number of subcolumns can be infinite due to dynamic subcolumns in JSON, so we use LRU cache here.
     mutable CacheBase<String, ColumnSize> subcolumns_sizes_cache{std::make_unique<LRUCachePolicy<String, ColumnSize>>(
         CurrentMetrics::end(), CurrentMetrics::end(), /*max_size_in_bytes*/ 1024, /*max_count*/ 0, /*on_remove_entry_function*/ nullptr)};
-
-    /// See `addSkipIndexWriteStats`.
-    mutable std::mutex skip_index_write_stats_mutex;
-    mutable DataSkippingIndexWriteStatsOfPart skip_index_write_stats TSA_GUARDED_BY(skip_index_write_stats_mutex);
 
     /// PackedFilesReader for statistics archive.
     /// Lazily loaded on first access to loadStatistics when packed format is used.
