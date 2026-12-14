@@ -16,6 +16,9 @@ container="cont-06155-$(echo "${CLICKHOUSE_DATABASE}" | tr _ -)"
 url="http://localhost:10000/devstoreaccount1"
 key="Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
 conn="DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=$key;BlobEndpoint=$url;"
+sas="sv=2022-11-02&ss=b&srt=sco&sp=rl&se=2099-01-01T00:00:00Z&sig=c2ln"
+# OneLake writes go to `DfsEndpoint`, which here is not the DFS host of `BlobEndpoint`.
+fabric="BlobEndpoint=https://ws.blob.fabric.microsoft.com/;DfsEndpoint=$url;AccountName=devstoreaccount1;AccountKey=$key;"
 
 function cleanup()
 {
@@ -39,16 +42,20 @@ GRANT WRITE ON AZURE('$url/$container/$db/ren/a.csv') TO $user;
 GRANT READ ON AZURE('$db/old/.*') TO $user;
 GRANT READ ON AZURE('$url/[\$]logs/$db/.*') TO $user;
 GRANT READ ON AZURE('$url/$container//$db/ls/.*') TO $user;
+GRANT WRITE ON AZURE('https://ws\.blob\.fabric\.microsoft\.com/$container/$db/data/.*') TO $user;
+GRANT READ ON AZURE('https://devstoreaccount1\.blob\.core\.windows\.net/$container/$db/data/.*') TO $user;
 "
 
-# Prints whether the query was refused for the named grant; any other outcome is "not denied".
+# Prints whether the query was refused for the named grant; otherwise "not denied" and the HTTP status of the Azure
+# error or the name of the error, if any.
 function check()
 {
-    local grant=$1 query=$2
-    if ${CLICKHOUSE_CLIENT} --user "$user" -q "$query" 2>&1 | grep -q -F "necessary to have the grant $grant"; then
+    local grant=$1 query=$2 out
+    out=$(${CLICKHOUSE_CLIENT} --user "$user" -q "$query" 2>&1)
+    if grep -q -F "necessary to have the grant $grant" <<< "$out"; then
         echo "denied $grant"
     else
-        echo "not denied"
+        echo "not denied$(grep -o -m1 -E 'StorageException: [0-9]+|\([A-Z_]+\)$' <<< "$out" | head -n1 | sed -E 's/^StorageException: /, HTTP /; s/^\((.*)\)$/, \1/')"
     fi
 }
 
@@ -69,6 +76,15 @@ echo "another path: $(check 'READ ON AZURE' "SELECT x FROM $(azure "$url" devsto
 echo "a filter of the blob path alone: $(check 'READ ON AZURE' "SELECT x FROM $(azure "$url" devstoreaccount1 "$container" "$db/old/a.csv")")"
 echo "a system container: $(check 'READ ON AZURE' "SELECT x FROM $(azure "$url" devstoreaccount1 "\$logs" "$db/a.csv")")"
 echo "a leading slash in the blob path: $(check 'READ ON AZURE' "SELECT x FROM $(azure "$url" devstoreaccount1 "$container" "/$db/ls/a.csv")")"
+echo "a SAS in the account URL: $(check 'READ ON AZURE' "SELECT x FROM azureBlobStorage('$url?$sas', '$container', '$db/data/a.csv', 'CSV', 'auto', 'x UInt8')")"
+echo "a SAS in the connection string: $(check 'READ ON AZURE' "SELECT x FROM azureBlobStorage('BlobEndpoint=$url;SharedAccessSignature=$sas;', '$container', '$db/data/a.csv', 'CSV', 'auto', 'x UInt8')")"
+echo "DESCRIBE in another container: $(check 'READ ON AZURE' "DESCRIBE TABLE azureBlobStorage('$url', 'other-$container', '$db/data/a.csv', 'devstoreaccount1', '$key', 'CSV')")"
+echo "the cluster function, granted location: $(${CLICKHOUSE_CLIENT} --user "$user" -q "SELECT x FROM azureBlobStorageCluster('test_shard_localhost', '$url', '$container', '$db/data/a.csv', 'devstoreaccount1', '$key', 'CSV', 'auto', 'x UInt8')")"
+echo "the cluster function, a filter of the blob path alone: $(check 'READ ON AZURE' "SELECT x FROM azureBlobStorageCluster('test_shard_localhost', '$url', '$container', '$db/old/a.csv', 'devstoreaccount1', '$key', 'CSV', 'auto', 'x UInt8')")"
+# Passes the grant, then is refused for the server's own identity before any request.
+echo "url('abfss://...'), granted location: $(check 'READ ON AZURE' "SELECT x FROM url('abfss://$container@devstoreaccount1.dfs.core.windows.net/$db/data/a.csv', 'CSV', 'x UInt8') SETTINGS s3_allow_server_credentials_in_user_queries = 0")"
+echo "url('abfss://...'), a filter of the blob path alone: $(check 'READ ON AZURE' "SELECT x FROM url('abfss://$container@devstoreaccount1.dfs.core.windows.net/$db/old/a.csv', 'CSV', 'x UInt8')")"
+echo "a OneLake DFS endpoint elsewhere, write: $(check 'WRITE ON AZURE' "INSERT INTO FUNCTION azureBlobStorage('$fabric', '$container', '$db/data/a.csv', 'CSV', 'auto', 'x UInt8') SETTINGS azure_truncate_on_insert = 1 SELECT 1")"
 
 ${CLICKHOUSE_CLIENT} --user "$user" -q "INSERT INTO FUNCTION $(azure "$url" devstoreaccount1 "$container" "$db/pct/%41/{_partition_id}.csv") PARTITION BY x SELECT number FROM numbers(2)"
 echo "partitions with an escape in the path: $(${CLICKHOUSE_CLIENT} -q "SELECT arraySort(groupArray(x)) FROM (SELECT x FROM $(azure "$url" devstoreaccount1 "$container" "$db/pct/%41/0.csv") UNION ALL SELECT x FROM $(azure "$url" devstoreaccount1 "$container" "$db/pct/%41/1.csv"))")"
