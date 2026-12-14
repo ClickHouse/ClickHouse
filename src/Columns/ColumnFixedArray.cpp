@@ -262,8 +262,25 @@ void ColumnFixedArray::doInsertManyFrom(const IColumn & src, size_t position, si
 
 void ColumnFixedArray::insert(const Field & x)
 {
-    if (!tryInsert(x))
+    /// Unlike `tryInsert`, the elements are inserted with `insert` of the nested column, like `ColumnArray::insert`
+    /// does, which accepts the fields of a compatible type, e.g. a signed integer for an unsigned column: this is
+    /// what `convertFieldToType` produces for a `DateTime` from a `Date`.
+    if (x.getType() != Field::Types::Which::Array || x.safeGet<Array>().size() != n)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot insert {} into {}", x.dump(), getName());
+
+    const Array & array = x.safeGet<Array>();
+    const size_t old_size = data->size();
+    try
+    {
+        for (size_t i = 0; i < n; ++i)
+            data->insert(array[i]);
+    }
+    catch (...)
+    {
+        /// Keep the column consistent: the size of the nested column must be a multiple of `n`.
+        data->popBack(data->size() - old_size);
+        throw;
+    }
 }
 
 bool ColumnFixedArray::tryInsert(const Field & x)
