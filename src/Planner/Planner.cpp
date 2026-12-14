@@ -1302,7 +1302,8 @@ bool Planner::tryBuildColocatedIntersectPlan()
     /// point-filtered query into an all-shard fan-out and lets us detect single-shard branches for
     /// `INCOMPATIBLE_COLUMNS` agreement on `DISTINCT`.
     std::optional<std::set<size_t>> intersected_shards;
-    std::vector<bool> branch_pruned_to_single_or_zero(branches.size(), false);
+    std::vector<bool> branch_pruned_to_single_shard(branches.size(), false);
+    std::vector<ClusterPtr> branch_effective_clusters(branches.size(), cluster);
     if (settings[Setting::optimize_skip_unused_shards])
     {
         for (size_t b = 0; b < branches.size(); ++b)
@@ -1316,8 +1317,17 @@ bool Planner::tryBuildColocatedIntersectPlan()
             if (!branch_shards)
                 continue;
 
-            if (branch_shards->size() <= 1)
-                branch_pruned_to_single_or_zero[b] = true;
+            if (branch_shards->size() == 1)
+            {
+                branch_pruned_to_single_shard[b] = true;
+                branch_effective_clusters[b] = cluster->getClusterWithMultipleShards(
+                    std::vector<size_t>(branch_shards->begin(), branch_shards->end()));
+            }
+            else if (branch_shards->size() < cluster->getShardCount() && !branch_shards->empty())
+            {
+                branch_effective_clusters[b] = cluster->getClusterWithMultipleShards(
+                    std::vector<size_t>(branch_shards->begin(), branch_shards->end()));
+            }
 
             if (!intersected_shards)
             {
@@ -1338,18 +1348,18 @@ bool Planner::tryBuildColocatedIntersectPlan()
 
     /// If any branch has `DISTINCT` and the original path would execute that branch at `Complete` stage
     /// (via `distributed_group_by_no_merge`, `optimize_distributed_group_by_sharding_key`, or pruning
-    /// to a single shard), skip localization when a local shard replica has a non-order-preserving
-    /// conversion on a referenced column, so `optimize_intersect_by_sharding_key = 0` and `1` agree on
-    /// `INCOMPATIBLE_COLUMNS`.
+    /// to a single shard), skip localization when a local shard replica in that branch's effective cluster
+    /// has a non-order-preserving conversion on a referenced column, so `optimize_intersect_by_sharding_key = 0`
+    /// and `1` agree on `INCOMPATIBLE_COLUMNS`.
     const bool distinct_stage_is_complete = settings[Setting::distributed_group_by_no_merge] != 0
         || (settings[Setting::optimize_skip_unused_shards] && settings[Setting::optimize_distributed_group_by_sharding_key]);
     for (size_t b = 0; b < branches.size(); ++b)
     {
         const auto & br = branches[b];
         if (br.query_node->isDistinct()
-            && (distinct_stage_is_complete || branch_pruned_to_single_or_zero[b])
+            && (distinct_stage_is_complete || branch_pruned_to_single_shard[b])
             && br.storage->hasNonOrderPreservingLocalColumnConversion(
-                query_context, br.table_node->getStorageSnapshot(), cluster, br.referenced_columns))
+                query_context, br.table_node->getStorageSnapshot(), branch_effective_clusters[b], br.referenced_columns))
             return false;
     }
 

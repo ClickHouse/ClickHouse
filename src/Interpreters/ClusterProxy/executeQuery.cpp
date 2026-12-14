@@ -370,10 +370,11 @@ void stripInitiatorOnlySettingsFromQuery(const ASTPtr & query)
 
 void stripInitiatorOnlySettingsFromDDLQuery(const ASTPtr & query)
 {
-    /// A stored view body keeps the setting that decides how the view reads its table.
+    /// A stored view body keeps the settings that decide how the view reads or plans its query.
     std::vector<std::string_view> names;
     for (std::string_view name : initiator_only_setting_names)
-        if (name != "parallel_replicas_for_object_storage_tables")
+        if (name != "parallel_replicas_for_object_storage_tables"
+            && name != "optimize_intersect_by_sharding_key")
             names.push_back(name);
     removeSettingsFromQuery(query, names);
 }

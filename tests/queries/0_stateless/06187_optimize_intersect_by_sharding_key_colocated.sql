@@ -269,6 +269,20 @@ SELECT k FROM (
 )
 SETTINGS optimize_intersect_by_sharding_key = 1, optimize_skip_unused_shards = 1;
 
+SELECT k FROM (
+    SELECT k FROM l_dist_06187 WHERE k IN (5, 7)
+    INTERSECT DISTINCT
+    SELECT rk FROM r_dist_06187 WHERE rk IN (5, 7)
+) ORDER BY k
+SETTINGS optimize_intersect_by_sharding_key = 0, optimize_skip_unused_shards = 1;
+
+SELECT k FROM (
+    SELECT k FROM l_dist_06187 WHERE k IN (5, 7)
+    INTERSECT DISTINCT
+    SELECT rk FROM r_dist_06187 WHERE rk IN (5, 7)
+) ORDER BY k
+SETTINGS optimize_intersect_by_sharding_key = 1, optimize_skip_unused_shards = 1;
+
 SELECT count() FROM (
     SELECT k FROM l_dist_06187 WHERE k = 0
     INTERSECT DISTINCT
