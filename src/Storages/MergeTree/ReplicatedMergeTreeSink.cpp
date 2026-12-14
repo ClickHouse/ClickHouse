@@ -1407,13 +1407,23 @@ void ReplicatedMergeTreeSink::waitForQuorum(
         LOG_TRACE(log, "Quorum {} for part {} updated, will check quorum node still exists", quorum_path, part_name);
     }
 
-    /// And what if it is possible that the current replica at this time has ceased to be active
-    /// and the quorum is marked as failed and deleted?
+    /// The quorum node is removed both when the quorum is reached and when it is marked as failed, and a deduplicated
+    /// insert waits for a part of another replica, so its own `is_active` does not tell the two apart.
     /// Note: checking is_active is not enough since it's ephemeral, and the version can be the same after recreation,
     /// so need to check host node as well
-    auto get_results = zookeeper->tryGet(Strings{storage.replica_path + "/is_active", storage.replica_path + "/host"});
+    auto get_results = zookeeper->tryGet(Strings{
+        storage.replica_path + "/is_active",
+        storage.replica_path + "/host",
+        zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "failed_parts", part_name)});
     const auto & is_active = get_results[0];
     const auto & host = get_results[1];
+    const auto & failed_part = get_results[2];
+    if (failed_part.error == Coordination::Error::ZOK)
+        throw Exception(
+            ErrorCodes::UNKNOWN_STATUS_OF_INSERT,
+            "Unknown quorum status. The quorum for part {} was marked as failed while waiting for it, "
+            "so the data may be stored on no replica. Retry the insert",
+            part_name);
     if ((is_active.error == Coordination::Error::ZNONODE || is_active.stat.version != is_active_node_version)
         || (host.error == Coordination::Error::ZNONODE || host.stat.version != host_node_version))
         throw Exception(
