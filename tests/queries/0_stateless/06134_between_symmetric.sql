@@ -93,3 +93,9 @@ CREATE TABLE t_between_pk (id UInt32) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_between_pk SELECT number FROM numbers(100);
 SELECT id FROM t_between_pk WHERE id BETWEEN SYMMETRIC 20 AND 18 ORDER BY id SETTINGS force_primary_key = 1;
 DROP TABLE t_between_pk;
+
+-- 17. Mixed Date / DateTime bounds must not drop matching rows during PK pruning
+CREATE TABLE t_between_date (d Date) ENGINE = MergeTree ORDER BY d;
+INSERT INTO t_between_date VALUES ('2026-01-01'), ('2026-01-02'), ('2026-01-03'), ('2026-01-04');
+SELECT d FROM t_between_date WHERE d BETWEEN SYMMETRIC toDate('2026-01-03') AND toDateTime('2026-01-01 00:00:00', 'UTC') ORDER BY d;
+DROP TABLE t_between_date;

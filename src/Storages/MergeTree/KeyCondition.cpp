@@ -5682,8 +5682,14 @@ void KeyCondition::extractAtomsFromFunction(const RPNBuilderTreeNode & node, con
         if (!arg_a.isConstant() || !arg_b.isConstant())
             return;
 
+        const auto * key_dag = key_arg.getDAGNode();
+        if (!key_dag || !isInteger(removeNullable(removeLowCardinality(key_dag->result_type))))
+            return;
+
         auto col_a = arg_a.getConstantColumn();
         auto col_b = arg_b.getConstantColumn();
+        if (!isInteger(removeNullable(col_a.type)) || !col_a.type->equals(*col_b.type))
+            return;
         const Field field_a = (*col_a.column)[0];
         const Field field_b = (*col_b.column)[0];
 
