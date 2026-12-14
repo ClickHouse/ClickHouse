@@ -17,7 +17,7 @@ function run_scenario()
     local zk="/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/$name"
     local settings="insert_keeper_fault_injection_probability = 0, deduplicate_insert = 'enable', insert_quorum = 2, insert_quorum_parallel = 1, async_insert = $async"
     if [[ $async == 1 ]]; then
-        settings="$settings, wait_for_async_insert = 1, async_insert_use_adaptive_busy_timeout = 0, async_insert_busy_timeout_max_ms = 200"
+        settings="$settings, wait_for_async_insert = 1, async_insert_use_adaptive_busy_timeout = 0, async_insert_busy_timeout_max_ms = 200, async_insert_use_deduplication_cache = 1"
     fi
 
     $CLICKHOUSE_CLIENT -q "
@@ -67,8 +67,21 @@ function run_scenario()
         SELECT name FROM system.zookeeper WHERE path = '$zk/quorum/failed_parts';
     "
 
-    # The quorum failure removed the deduplication hashes of all_0_0_0, so the next retry writes the data.
-    $CLICKHOUSE_CLIENT -q "INSERT INTO ${name}_r3 SETTINGS insert_keeper_fault_injection_probability = 0, deduplicate_insert = 'enable', insert_quorum = 2, insert_quorum_parallel = 1, async_insert = 0 VALUES ('a')"
+    # The quorum failure removed the hashes of all_0_0_0 in Keeper; an async retry may first meet the stale cache entry and fail with UNKNOWN_STATUS_OF_INSERT, then writes.
+    local next_out=""
+    local next_rc=1
+    for _ in {1..50}; do
+        next_out=$($CLICKHOUSE_CLIENT -q "INSERT INTO ${name}_r3 SETTINGS $settings VALUES ('a')" 2>&1)
+        next_rc=$?
+        [[ $next_rc == 0 ]] && break
+        grep -q UNKNOWN_STATUS_OF_INSERT <<< "$next_out" || break
+        sleep 0.1
+    done
+    if [[ $next_rc == 0 ]]; then
+        echo "$name next retry: OK"
+    else
+        echo "$name next retry: $(head -n 1 <<< "$next_out")"
+    fi
 
     $CLICKHOUSE_CLIENT --receive_timeout 60 -q "
         ATTACH TABLE ${name}_r2;

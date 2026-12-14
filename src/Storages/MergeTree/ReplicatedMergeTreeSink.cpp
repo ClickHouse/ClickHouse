@@ -474,6 +474,7 @@ void ReplicatedMergeTreeSink::finishDelayed(const ZooKeeperWithFaultInjectionPtr
             auto profile_events_scope = std::make_unique<ProfileEventsScope>(&partition.part_counters);
 
             std::set<std::string> parts_to_wait_for_quorum;
+            bool has_unresolved_quorum_conflict = false;
 
             size_t retry_times = 0;
             UInt64 deduplication_cache_min_version = 0;
@@ -498,6 +499,8 @@ void ReplicatedMergeTreeSink::finishDelayed(const ZooKeeperWithFaultInjectionPtr
                         for (const auto & hash : conflicts)
                             if (hash.hasConflictPartName())
                                 parts_to_wait_for_quorum.insert(hash.getConflictPartName());
+                            else
+                                has_unresolved_quorum_conflict = true;
                     }
                 }
 
@@ -604,6 +607,12 @@ void ReplicatedMergeTreeSink::finishDelayed(const ZooKeeperWithFaultInjectionPtr
             // Do it before logging part to have correct elapsed time and profile events in PartLog
             if (isQuorumEnabled())
             {
+                if (has_unresolved_quorum_conflict)
+                    throw Exception(
+                        ErrorCodes::UNKNOWN_STATUS_OF_INSERT,
+                        "Unknown quorum status. A block was deduplicated against a part whose deduplication hash was removed in "
+                        "the meantime, so its quorum cannot be verified. Retry the insert");
+
                 for (const auto & part : parts_to_wait_for_quorum)
                     resolveQuorum(zookeeper, part);
             }
