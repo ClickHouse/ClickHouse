@@ -971,15 +971,51 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
         DataTypePtr type_in_part = required_column.getTypeInStorage();
         DataTypePtr requested_type_in_part = required_column.type;
         bool frozen = false;
+
+        /// With `share_nested_offsets`, a leaf of a `Nested` structure is requested as a subcolumn of
+        /// its parent (`n.b` becomes the subcolumn `b` of `n`, see `Nested::convertToSubcolumns`), while
+        /// the part records the marker under the flattened name of the leaf. Look the marker up under
+        /// that name, otherwise the leaf would be recomputed from its current `DEFAULT` instead of being
+        /// filled with the frozen type default, disagreeing with its siblings in the shared offsets.
+        /// The leaf name may contain dots and may be followed by a subcolumn of the leaf (`b.size0`),
+        /// so the longest leaf with a marker wins.
+        String marker_column_name = name_pair.first;
+        String marker_subcolumn_name = name_pair.second;
+        const auto * missing = infos.getMissingColumnInfo(marker_column_name);
+        if (!missing && !name_pair.second.empty() && isNested(required_column.getTypeInStorage()))
+        {
+            const String prefix = name_pair.first + ".";
+            for (const auto & marker : infos.getMissingColumns())
+            {
+                if (!marker.name.starts_with(prefix))
+                    continue;
+
+                std::string_view leaf = std::string_view(marker.name).substr(prefix.size());
+                if (!name_pair.second.starts_with(leaf)
+                    || (name_pair.second.size() != leaf.size() && name_pair.second[leaf.size()] != '.'))
+                    continue;
+
+                if (missing && missing->name.size() >= marker.name.size())
+                    continue;
+
+                missing = &marker;
+                marker_column_name = marker.name;
+                marker_subcolumn_name = name_pair.second.size() == leaf.size() ? String{} : name_pair.second.substr(leaf.size() + 1);
+            }
+        }
+
         /// A subcolumn the marker type lacks is extracted from the converted parent, see `injectRequiredColumnsRecursively`.
-        if (const auto * missing = infos.getMissingColumnInfo(name_pair.first); missing && !missing->type_name.empty()
-            && !isSubcolumnMissingFromMarkerType(*data_part_info_for_read, name_pair.first, name_pair.second))
+        if (missing && !missing->type_name.empty()
+            && !isSubcolumnMissingFromMarkerType(*data_part_info_for_read, marker_column_name, marker_subcolumn_name))
         {
             type_in_part = DataTypeFactory::instance().get(missing->type_name);
-            requested_type_in_part = name_pair.second.empty()
+            requested_type_in_part = marker_subcolumn_name.empty()
                 ? type_in_part
-                : type_in_part->getSubcolumnType(name_pair.second);
+                : type_in_part->getSubcolumnType(marker_subcolumn_name);
             frozen = true;
+
+            NameAndTypePair frozen_column{marker_column_name, marker_subcolumn_name, type_in_part, requested_type_in_part};
+            return {frozen_column, IDataType::getSerialization(frozen_column), frozen};
         }
 
         NameAndTypePair missed_column{name_pair.first, name_pair.second, type_in_part, requested_type_in_part};
