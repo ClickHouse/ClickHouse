@@ -115,6 +115,8 @@ def kafka_delete_topics(
         # kafka-python-ng raises only the first error in a batch. Refresh the
         # metadata before retrying so we don't resubmit already deleted topics.
         while True:
+            # During reconnect backoff, `list_topics` can wait forever in `ready(None)`.
+            time.sleep(0.5)
             try:
                 remaining = list_remaining()
                 break
@@ -122,13 +124,10 @@ def kafka_delete_topics(
                 if not e.retriable or retries + 1 >= max_retries:
                     raise
                 retries += 1
-                time.sleep(0.5)
 
         if not remaining:
             return
         topics = sorted(requested.intersection(remaining))
-        if topics:
-            time.sleep(0.5)
 
     # Share the retry budget unless the caller sets a separate wait limit.
     if wait_retries is None:
