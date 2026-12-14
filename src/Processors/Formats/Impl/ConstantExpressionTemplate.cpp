@@ -613,6 +613,20 @@ bool ConstantExpressionTemplate::tryParseExpression(
         }))
         return false;
 
+    /// A fresh deduction reads the row with `Lexer`, so a token must be a whole lexed token, not a part of a comment or a word.
+    TokenIterator lexed = token_iterator;
+    auto check_token = [&](const String & token)
+    {
+        if (match_fresh_deduction)
+        {
+            while (lexed.isValid() && lexed->begin < istr.position())
+                ++lexed;
+            if (lexed->begin != istr.position() || lexed->size() != token.size())
+                return false;
+        }
+        return checkString(token, istr);
+    };
+
     size_t cur_token = 0;
     size_t num_columns = structure->literals.columns();
     while (cur_column < num_columns)
@@ -622,7 +636,7 @@ bool ConstantExpressionTemplate::tryParseExpression(
         {
             /// TODO skip comments
             skipWhitespaceIfAny(istr);
-            if (!checkString(structure->tokens[cur_token++], istr))
+            if (!check_token(structure->tokens[cur_token++]))
                 return false;
         }
         skipWhitespaceIfAny(istr);
@@ -645,7 +659,7 @@ bool ConstantExpressionTemplate::tryParseExpression(
     while (cur_token < structure->tokens.size())
     {
         skipWhitespaceIfAny(istr);
-        if (!checkString(structure->tokens[cur_token++], istr))
+        if (!check_token(structure->tokens[cur_token++]))
             return false;
     }
 
@@ -748,6 +762,7 @@ bool ConstantExpressionTemplate::parseLiteralAndAssertType(
         bool negative = *istr.position() == '-';
         if (negative || *istr.position() == '+')
             ++istr.position();
+        const char * number_begin = istr.position();
 
         static constexpr size_t MAX_LENGTH_OF_NUMBER = 319;
         char buf[MAX_LENGTH_OF_NUMBER + 1];
@@ -787,6 +802,16 @@ bool ConstantExpressionTemplate::parseLiteralAndAssertType(
         }
         else
             return false;
+
+        /// `ParserNumber` reads one token after the sign.
+        if (match_fresh_deduction)
+        {
+            TokenIterator number_token = token_iterator;
+            while (number_token.isValid() && number_token->begin < number_begin)
+                ++number_token;
+            if (number_token->end != istr.position())
+                return false;
+        }
     }
 
     columns[column_idx]->insert(number);

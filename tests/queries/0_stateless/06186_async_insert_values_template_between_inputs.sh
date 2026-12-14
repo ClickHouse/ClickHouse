@@ -13,6 +13,7 @@ url="${CLICKHOUSE_URL}&async_insert=1&wait_for_async_insert=0&async_insert_use_a
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS t_values_template"
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS t_values_template_inaccurate"
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS t_values_template_types"
+${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS t_values_template_tokens"
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE t_values_template (a UInt64 DEFAULT 42, b UInt64) ENGINE = Memory"
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE t_values_template_inaccurate (x UInt64) ENGINE = Memory"
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE t_values_template_types (n UInt8, x Int128, s String, a String, f UInt64, e String) ENGINE = Memory"
@@ -53,6 +54,18 @@ done
 ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH ASYNC INSERT QUEUE t_values_template_types"
 ${CLICKHOUSE_CLIENT} -q "SELECT * FROM t_values_template_types ORDER BY n"
 
+# Nor where a fresh parse reads other tokens: `--2` is a comment, `ASString` is one word, `nan(1)` is not a number.
+# Entries 3 and 5 cannot be parsed.
+${CLICKHOUSE_CLIENT} -q "CREATE TABLE t_values_template_tokens (n UInt8, x Int128, s String, f String) ENGINE = Memory"
+for row in "(1, 10 - -1, CAST(1 AS String), toString(1.5 + 1))" $'(2, 20--2\n, CAST(2 AS String), toString(2.5 + 1))' \
+           "(3, 30 - -3, CAST(3 AS String), toString(nan(1) + 1))" "(4, 40 - -4, CAST(4 AS String), toString(4.5 + 1))" \
+           "(5, 50 - -5, CAST(5 ASString), toString(5.5 + 1))"; do
+    ${CLICKHOUSE_CURL} -sS "${url}" --data-binary "INSERT INTO t_values_template_tokens VALUES ${row}"
+done
+${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH ASYNC INSERT QUEUE t_values_template_tokens"
+${CLICKHOUSE_CLIENT} -q "SELECT * FROM t_values_template_tokens ORDER BY n"
+
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE t_values_template"
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE t_values_template_inaccurate"
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE t_values_template_types"
+${CLICKHOUSE_CLIENT} -q "DROP TABLE t_values_template_tokens"
