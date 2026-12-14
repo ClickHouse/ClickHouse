@@ -313,7 +313,7 @@ Private DNS lets you connect to your instance through its private hostname, with
 Private DNS takes additional time to become available after the endpoint service is created, because AWS needs to verify the private DNS name of the endpoint service first. You can enable private DNS on your VPC endpoint only after the private DNS name is verified.
 </Note>
 
-To check whether the private DNS name is verified, [get the endpoint service](/products/cloud/api-reference/postgres/postgres-private-endpoint-get) with the API and check that `privateDnsVerificationState` is `verified`:
+To check whether the private DNS name is verified, [get the endpoint service](/products/cloud/api-reference/postgres/postgres-private-endpoint-get) with the API and check that `privateDnsVerificationState` is `verified`. If you use the console, you can also just try enabling private DNS: AWS doesn't allow it until the name is verified, so if it fails, wait a few minutes and try again:
 
 ```bash
 curl --silent --user "${KEY_ID:?}:${KEY_SECRET:?}" \
