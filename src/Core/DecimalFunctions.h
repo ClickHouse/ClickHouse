@@ -327,18 +327,53 @@ inline DecimalComponents<DecimalType> split(const DecimalType & decimal, UInt32 
     return splitWithScaleMultiplier(decimal, scaleMultiplier<typename DecimalType::NativeType>(scale));
 }
 
+/// 10^19 is the largest power of ten that fits in 64 bits.
+inline constexpr UInt32 max_scale_of_64_bit_multiplier = 19;
+
+/// Whether the multiplier of a `Decimal128` scale takes more than 64 bits. The 128-bit division by such a divisor
+/// is a loop over the bits of the quotient (`__udivmodti4`), which takes tens of nanoseconds, while the division
+/// by a divisor of 64 bits is one or two `div` instructions.
+inline constexpr bool hasWideMultiplier128(UInt32 scale)
+{
+    return scale > max_scale_of_64_bit_multiplier && scale <= max_precision<Decimal128>;
+}
+
+/// `value / 10^scale` for a `Decimal128` scale with a wide multiplier (see `hasWideMultiplier128`).
+/// Truncating divisions by positive numbers compose, and both of these multipliers fit in 64 bits.
+/// Out of line, so that `getWholePart` and `getFractionalPart` stay small in the loops they are inlined into.
+NO_INLINE inline Int128 divideByWideMultiplier128(Int128 value, UInt32 scale)
+{
+    return value / scaleMultiplier<Int128>(max_scale_of_64_bit_multiplier)
+        / scaleMultiplier<Int128>(scale - max_scale_of_64_bit_multiplier);
+}
+
 /** Get whole part from decimal.
  *
  * Sign of result follows sign of `decimal` value.
  * If scale is to big, result is undefined.
+ *
+ * Always inlined: its callers are loops over a column (`convertFromDecimalBatch`, `writeText`).
  */
 template <typename DecimalType>
-inline typename DecimalType::NativeType getWholePart(const DecimalType & decimal, UInt32 scale)
+ALWAYS_INLINE inline typename DecimalType::NativeType getWholePart(const DecimalType & decimal, UInt32 scale)
 {
     if (scale == 0)
         return decimal.value;
 
-    return decimal.value / scaleMultiplier<typename DecimalType::NativeType>(scale);
+    using T = typename DecimalType::NativeType;
+    const T multiplier = scaleMultiplier<T>(scale);
+
+    if constexpr (std::is_same_v<T, Int128>)
+    {
+        if (hasWideMultiplier128(scale))
+        {
+            if (decimal.value < multiplier && decimal.value > -multiplier)
+                return T(0);
+            return divideByWideMultiplier128(decimal.value, scale);
+        }
+    }
+
+    return decimal.value / multiplier;
 }
 
 
@@ -365,12 +400,28 @@ inline typename DecimalType::NativeType getFractionalPartWithScaleMultiplier(
  * If scale is to big, result is undefined.
  */
 template <typename DecimalType>
-inline typename DecimalType::NativeType getFractionalPart(const DecimalType & decimal, UInt32 scale)
+ALWAYS_INLINE inline typename DecimalType::NativeType getFractionalPart(const DecimalType & decimal, UInt32 scale)
 {
     if (scale == 0)
         return 0;
 
-    return getFractionalPartWithScaleMultiplier(decimal, scaleMultiplier<typename DecimalType::NativeType>(scale));
+    using T = typename DecimalType::NativeType;
+    const T multiplier = scaleMultiplier<T>(scale);
+
+    if constexpr (std::is_same_v<T, Int128>)
+    {
+        if (hasWideMultiplier128(scale))
+        {
+            /// The remainder, without the slow division by the multiplier: see `getWholePart`.
+            /// As below, the sign is kept when the whole part is zero.
+            if (decimal.value < multiplier && decimal.value > -multiplier)
+                return decimal.value;
+            const T result = decimal.value - divideByWideMultiplier128(decimal.value, scale) * multiplier;
+            return result < T(0) ? -result : result;
+        }
+    }
+
+    return getFractionalPartWithScaleMultiplier(decimal, multiplier);
 }
 
 /// Decimal to integer/float conversion
