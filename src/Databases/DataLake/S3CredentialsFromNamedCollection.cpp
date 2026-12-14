@@ -1,11 +1,11 @@
 #include <Databases/DataLake/S3CredentialsFromNamedCollection.h>
 
 #include <Databases/DataLake/DataLakeConstants.h>
+#include <Interpreters/Context.h>
 #include <Common/Exception.h>
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/SecretString.h>
-#include <Interpreters/Context.h>
 
 #include <array>
 
