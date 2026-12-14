@@ -6,12 +6,42 @@
 #include <Parsers/Prometheus/stepsInTimeSeriesRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/checkArguments.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
+
+
+namespace DB::ErrorCodes
+{
+    extern const int CANNOT_EXECUTE_PROMQL_QUERY;
+}
 
 
 namespace DB::PrometheusQueryToSQL
 {
+
+namespace
+{
+    void checkArgumentTypes(
+        const PrometheusQueryTree::Function * function_node, const std::vector<SQLQueryPiece> & arguments, const ConverterContext & context)
+    {
+        const auto & function_name = function_node->function_name;
+        if (arguments.size() != 1)
+        {
+            throw Exception(ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY,
+                            "Function '{}' expects {} arguments, but was called with {} arguments",
+                            function_name, 1, arguments.size());
+        }
+
+        const auto & argument = arguments[0];
+        if (argument.type != ResultType::INSTANT_VECTOR)
+        {
+            throw Exception(ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY,
+                            "Function '{}' expects an argument of type {}, but expression {} has type {}",
+                            function_name, ResultType::INSTANT_VECTOR,
+                            getPromQLText(argument, context), argument.type);
+        }
+    }
+}
+
 
 SQLQueryPiece applyFunctionScalar(
     const PrometheusQueryTree::Function * function_node, std::vector<SQLQueryPiece> && arguments, ConverterContext & context)
@@ -19,15 +49,12 @@ SQLQueryPiece applyFunctionScalar(
     const auto & function_name = function_node->function_name;
     chassert(isFunctionScalar(function_name));
 
-    checkNumberOfArguments(function_node, arguments, 1);
-    checkArgumentType(function_node, arguments, 0, ResultType::INSTANT_VECTOR, context);
+    checkArgumentTypes(function_node, arguments, context);
     auto & argument = arguments[0];
 
     auto res = argument;
     res.node = function_node;
     res.type = ResultType::SCALAR;
-    res.metric_name_dropped = false;
-    res.single_metric_name = false;
 
     switch (argument.store_method)
     {
@@ -36,7 +63,7 @@ SQLQueryPiece applyFunctionScalar(
             /// PromQL: scalar() returns NaN if its argument is an empty vector, so an argument which is known
             /// to be empty at this point (e.g. scalar(clamp(v, 1, -1))) makes the result a NaN constant.
             /// (If the evaluation range is empty then there is nothing to evaluate and the result stays empty.)
-            auto node_range = context.node_range_getter.getEvaluationRange(function_node);
+            auto node_range = context.node_range_getter.get(function_node);
             if (node_range.empty())
                 return res;
 
@@ -126,7 +153,7 @@ SQLQueryPiece applyFunctionScalar(
         case StoreMethod::TIMESTAMP_AND_VALUE:
         {
             /// Can't get in here because these store methods are incompatible with the allowed argument types
-            /// (see the checks at the beginning of `applyFunctionScalar`).
+            /// (see checkArgumentTypes()).
             throwUnexpectedStoreMethod(argument, context);
         }
     }

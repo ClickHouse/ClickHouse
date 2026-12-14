@@ -48,12 +48,12 @@ public:
             {"zone", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isInteger), nullptr, "(U)Int*"}};
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 
-        return make_intrusive<DataTypeTuple>(
+        return std::make_shared<DataTypeTuple>(
             DataTypes{
-                make_intrusive<DataTypeFloat64>(),
-                make_intrusive<DataTypeFloat64>(),
-                make_intrusive<DataTypeUInt8>(),
-                make_intrusive<DataTypeFixedString>(1)},
+                std::make_shared<DataTypeFloat64>(),
+                std::make_shared<DataTypeFloat64>(),
+                std::make_shared<DataTypeUInt8>(),
+                std::make_shared<DataTypeFixedString>(1)},
             Strings{"easting", "northing", "zone", "band"});
     }
 

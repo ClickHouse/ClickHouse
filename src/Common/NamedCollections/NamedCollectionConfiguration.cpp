@@ -160,7 +160,7 @@ ConfigurationPtr createEmptyConfiguration(const std::string & root_name)
 }
 
 ConfigurationPtr createConfiguration(
-    const std::string & root_name, const SettingsChanges & settings, const UnorderedMapWithMemoryTracking<String, bool> & overridability)
+    const std::string & root_name, const SettingsChanges & settings, const std::unordered_map<String, bool> & overridability)
 {
     namespace Configuration = NamedCollectionConfiguration;
 

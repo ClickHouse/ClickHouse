@@ -1,6 +1,0 @@
-<test>
-    <create_query>CREATE TABLE tok_long_only_control (s String) ENGINE = Memory</create_query>
-    <fill_query>INSERT INTO tok_long_only_control SELECT concat(repeat('x', 128), hex(cityHash64(number))) FROM numbers(300000)</fill_query>
-    <query>SELECT count() FROM tok_long_only_control WHERE NOT ignore(tokens(s)) SETTINGS max_threads = 1</query>
-    <drop_query>DROP TABLE IF EXISTS tok_long_only_control</drop_query>
-</test>

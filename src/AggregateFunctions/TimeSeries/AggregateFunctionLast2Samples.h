@@ -15,7 +15,7 @@
 #include <Columns/ColumnTuple.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
-#include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
+#include <AggregateFunctions/TimeSeries/timeseriesMaxValueForDuplicateTimestamp.h>
 
 
 namespace DB
@@ -78,7 +78,7 @@ public:
                 else if (timestamp == timestamps[0])
                 {
                     /// Replace the value with the bigger one
-                    values[0] = TimeSeriesDuplicateTimestampRule::floatSampleWinner(values[0], value);
+                    values[0] = timeseriesMaxValueForDuplicateTimestamp(values[0], value);
                 }
                 else
                 {
@@ -108,7 +108,7 @@ public:
                 else if (timestamp == timestamps[0])
                 {
                     /// Replace first sample value with the bigger one
-                    values[0] = TimeSeriesDuplicateTimestampRule::floatSampleWinner(values[0], value);
+                    values[0] = timeseriesMaxValueForDuplicateTimestamp(values[0], value);
                 }
                 else if (timestamp > timestamps[1])
                 {
@@ -119,7 +119,7 @@ public:
                 else if (timestamp == timestamps[1])
                 {
                     /// Replace second sample value with the bigger one
-                    values[1] = TimeSeriesDuplicateTimestampRule::floatSampleWinner(values[1], value);
+                    values[1] = timeseriesMaxValueForDuplicateTimestamp(values[1], value);
                 }
             }
         }
@@ -184,8 +184,8 @@ public:
         const auto & timestamp_type = argument_types_[0];
         const auto & value_type = argument_types_[1];
 
-        return make_intrusive<DataTypeArray>(
-                make_intrusive<DataTypeTuple>(DataTypes{timestamp_type, value_type}));
+        return std::make_shared<DataTypeArray>(
+                make_shared<DataTypeTuple>(DataTypes{timestamp_type, value_type}));
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }

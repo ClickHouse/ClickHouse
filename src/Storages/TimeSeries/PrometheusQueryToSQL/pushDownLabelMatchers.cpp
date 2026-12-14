@@ -7,7 +7,6 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyBinaryOperatorOr.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyBinaryOperatorUnless.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyComparisonOperator.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionIntegral.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionPredictLinear.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionQuantileOverTime.h>
@@ -79,15 +78,6 @@ namespace
             && node->children.at(1)->result_type == ResultType::INSTANT_VECTOR;
     }
 
-    /// Whether the function gives one result series, with the same labels, for each series of its range vector.
-    /// TODO: `double_exponential_smoothing` is left out: it fails on a wrong factor only when it gets samples, so a matcher
-    /// that filters its series away would hide that error.
-    bool isLabelPreservingRangeFunction(std::string_view function_name)
-    {
-        return isFunctionOverRange(function_name) || isFunctionQuantileOverTime(function_name) || isFunctionPredictLinear(function_name)
-            || isFunctionIntegral(function_name);
-    }
-
     /// Returns the argument whose series become the node's result series with the same labels, or nullptr.
     const Node * getLabelPreservingArgument(const Node * node)
     {
@@ -101,7 +91,9 @@ namespace
             case NodeType::Function:
             {
                 const auto & function_name = static_cast<const PrometheusQueryTree::Function *>(node)->function_name;
-                if (!isLabelPreservingRangeFunction(function_name))
+                bool is_function_over_range = isFunctionOverRange(function_name) || isFunctionQuantileOverTime(function_name)
+                    || isFunctionPredictLinear(function_name);
+                if (!is_function_over_range)
                     return nullptr;
                 for (const auto * argument : node->children)
                 {

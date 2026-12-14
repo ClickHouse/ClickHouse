@@ -35,7 +35,7 @@ from ci.jobs.scripts.dataset_download import (
     download_and_extract_datasets,
     iceberg_database_queries,
 )
-from ci.jobs.scripts.perf import code_layout, s3_service, test_discovery
+from ci.jobs.scripts.perf import s3_service, test_discovery
 from ci.praktika._environment import _Environment
 from ci.praktika.info import Info
 from ci.praktika.result import Result
@@ -71,47 +71,30 @@ REPORT_LOCAL_SERVER_SETTINGS = [
     "--memory_worker_use_cgroup=0",
 ]
 
-# The learned per-query thresholds: 1.5 times the 0.99 quantile of what `MasterCI`
-# measured for the query over a month. The job does not compute them: that reads
-# every metric of a month of master runs, over 1 TB, which the `play` user may not
-# (`TOO_MANY_BYTES`), and the answer is the same for every job of a day. CIDB
-# computes them once a day instead. The refreshable materialized view
-# `perf_query_thresholds_mv` appends the result of this query to
-# `HISTORICAL_THRESHOLDS_TABLE`, with the time of the refresh in `computed_at`:
-#
-#     SELECT test, query_index,
-#         quantileExact(0.99)(abs(diff)) * 1.5 AS max_diff,
-#         quantileExactIf(0.99)(stat_threshold, abs(diff) < stat_threshold) * 1.5 AS max_stat_threshold,
-#         query_display_name
-#     FROM query_metrics_v2
-#     -- We use results at least one week in the past, so that the current
-#     -- changes do not immediately influence the statistics, and we have
-#     -- some time to notice that something is wrong.
-#     WHERE event_date BETWEEN today() - INTERVAL 1 MONTH - INTERVAL 1 WEEK AND today() - INTERVAL 1 WEEK
-#         AND metric = 'client_time'
-#         AND pr_number = 0
-#         AND workflow_name = 'MasterCI'
-#         -- The same runs, selected by the key prefix so that the PR runs are not read.
-#         AND new_sha IN (
-#             SELECT new_sha FROM perf_test_times_v1
-#             -- The job writes both tables, so their dates differ by a day at most.
-#             WHERE event_date BETWEEN today() - INTERVAL 1 MONTH - INTERVAL 1 WEEK - INTERVAL 1 DAY
-#                     AND today() - INTERVAL 1 WEEK + INTERVAL 1 DAY
-#                 AND pr_number = 0
-#                 AND workflow_name = 'MasterCI')
-#     -- The display name is part of the key: compare.sh joins this file on all three.
-#     GROUP BY test, query_index, query_display_name
-#     HAVING count() > 100
-HISTORICAL_THRESHOLDS_TABLE = "perf_query_thresholds_v1"
-
-GET_HISTORICAL_TRESHOLDS_QUERY = f"""\
-SELECT test, query_index, max_diff, max_stat_threshold, query_display_name
-FROM {HISTORICAL_THRESHOLDS_TABLE}
--- The newest snapshot. One that was not refreshed for a week is not used: the
--- answer is then empty, and the queries are judged without their learned thresholds.
-WHERE computed_at = (
-    SELECT max(computed_at) FROM {HISTORICAL_THRESHOLDS_TABLE}
-    WHERE computed_at >= now() - INTERVAL 1 WEEK)"""
+GET_HISTORICAL_TRESHOLDS_QUERY = """\
+SELECT test, query_index,
+    quantileExact(0.99)(abs(diff)) * 1.5 AS max_diff,
+    quantileExactIf(0.99)(stat_threshold, abs(diff) < stat_threshold) * 1.5 AS max_stat_threshold,
+    query_display_name
+FROM query_metrics_v2
+-- We use results at least one week in the past, so that the current
+-- changes do not immediately influence the statistics, and we have
+-- some time to notice that something is wrong.
+WHERE event_date BETWEEN today() - INTERVAL 1 MONTH - INTERVAL 1 WEEK AND today() - INTERVAL 1 WEEK
+    AND metric = 'client_time'
+    AND pr_number = 0
+    AND workflow_name = 'MasterCI'
+    -- The same runs, selected by the key prefix so that the PR runs are not read.
+    AND new_sha IN (
+        SELECT new_sha FROM perf_test_times_v1
+        -- The job writes both tables, so their dates differ by a day at most.
+        WHERE event_date BETWEEN today() - INTERVAL 1 MONTH - INTERVAL 1 WEEK - INTERVAL 1 DAY
+                AND today() - INTERVAL 1 WEEK + INTERVAL 1 DAY
+            AND pr_number = 0
+            AND workflow_name = 'MasterCI')
+-- The display name is part of the key: compare.sh joins this file on all three.
+GROUP BY test, query_index, query_display_name
+HAVING count() > 100"""
 
 INSERT_HISTORICAL_DATA = """\
 INSERT INTO query_metrics_v2
@@ -197,12 +180,12 @@ FLAMEGRAPH_STACKS_TABLE = "perf_flamegraph_stacks_v1"
 CIDB_CHUNK_ROWS = 250_000
 
 # --- Performance dashboard gate -------------------------------------------
-# The dashboard classifies every changed query of a shard with a confidence
-# tier that combines the raw per-run samples of both sides, the quantile shift,
-# and the recent master history of the same query. The job sends it the shard's
-# measurements, so the verdict does not wait for the uploads of the REPORT
-# stage to become visible. In `master_head` mode that tier, not the per-shard
-# "N slower" count, decides the Praktika status: see `perf_dashboard_gate`.
+# The dashboard reads the tables this job uploads in the REPORT stage and
+# classifies every changed query of a run with a confidence tier that combines
+# the raw per-run samples of both sides, the quantile shift, and the recent
+# master history of the same query. In `master_head` mode that tier, not the
+# per-shard "N slower" count, decides the Praktika status: see
+# `perf_dashboard_gate`.
 PERF_DASHBOARD_URL = "https://performance.ci.clickhouse.com"
 PERF_DASHBOARD_API_URL = f"{PERF_DASHBOARD_URL}/api/v1"
 # The metric the gate looks at; compare.sh classifies queries by the same one.
@@ -210,23 +193,11 @@ DASHBOARD_GATE_METRIC = "client_time"
 # Confidence tiers of a slowdown that fail the check. `likely_regression` and
 # `noise` rows are reported in the dashboard but do not block.
 DASHBOARD_BLOCKING_TIERS = frozenset({"confirmed_regression"})
-# The metrics of a query that are sent to the dashboard: the gate metric and
-# the four its change detector reads with it.
-DASHBOARD_JUDGE_METRICS = frozenset(
-    {
-        DASHBOARD_GATE_METRIC,
-        "OSCPUVirtualTimeMicroseconds",
-        "UserTimeMicroseconds",
-        "RealTimeMicroseconds",
-        "memory_usage",
-    }
-)
-# The uploads the dashboard shows a shard from and judges later runs against:
-# the raw samples, the per-query comparison and the test times. The gate fails
-# a shard that is missing one of them.
+# The uploads the dashboard computes a shard's verdict from: the raw samples,
+# the per-query comparison and the test times `dashboard_has_shard` probes.
 DASHBOARD_INPUT_TABLES = (RAW_QUERY_METRICS_TABLE, HISTORICAL_DATA_TABLE, TEST_TIMES_TABLE)
-# How long the REPORT-stage uploads and the dashboard's verdict may take
-# together, counted from the start of the uploads.
+# How long the REPORT-stage uploads and the dashboard together have to serve
+# this shard's rows, counted from the start of the uploads.
 DASHBOARD_INGEST_TIMEOUT_SEC = 600
 DASHBOARD_POLL_INTERVAL_SEC = 15
 # Without a dashboard verdict, a PR shard is not failed on a slower query that at least this many other PRs
@@ -243,14 +214,6 @@ RUN_TREND_README = (
     "https://github.com/ClickHouse/ClickHouse/blob/master/tests/performance/README.md"
     "#queries-whose-time-keeps-growing-with-each-run"
 )
-# It also fails when such a query is unstable: marked changed or unstable by the report if both servers run the same
-# code and ran the query, else with at least RUN_TREND_MIN_RUNS tested runs whose stddev is above this fraction of
-# their median.
-UNSTABLE_MAX_RELATIVE_STDDEV = 0.5
-UNSTABLE_README = (
-    "https://github.com/ClickHouse/ClickHouse/blob/master/tests/performance/README.md"
-    "#unstable-queries-in-a-new-or-changed-test"
-)
 # A few seconds after praktika started the job's timeout: the time the job has left is counted from here.
 JOB_START = time.monotonic()
 # Kept free at the end of the job: a dashboard poll in flight at the deadline, the end of a cut
@@ -260,17 +223,12 @@ JOB_END_RESERVE_SEC = 300
 # The uploads, and the dashboard gate after them, get at least this long, however late the job is.
 DASHBOARD_MIN_UPLOAD_SEC = 60
 # compare.sh's confirmation reruns end this long before `job_end`: after them, the rest of the report,
-# the uploads and the dashboard gate take up to about ten minutes.
-CONFIRM_END_RESERVE_SEC = 600
-# The tests and the log export of a `master_head` run that is not nightly end this long before `job_end`,
-# so that the report fits into the job timeout.
-TESTS_END_RESERVE_SEC = 600
+# the uploads and the dashboard gate take about two minutes.
+CONFIRM_END_RESERVE_SEC = 180
 # Longest pause between the attempts of an upload in `DASHBOARD_INPUT_TABLES` that CIDB failed.
 CIDB_UPLOAD_RETRY_INTERVAL_SEC = 60
 # Pause between the log export flushes of a nightly run.
 NIGHTLY_FLUSH_INTERVAL_SEC = 900
-# Total time of the profile runs of the changed queries in one shard (like `profile_seconds_left` in compare.sh).
-PROFILE_BUDGET_SEC = 600
 
 ch_uploads_dir = f"{perf_wd}/analyze/ch-uploads"
 flamegraph_upload_path = f"{ch_uploads_dir}/flamegraph-stacks.tsv"
@@ -1035,14 +993,6 @@ def get_binary_commit_sha(binary):
     return sha
 
 
-def get_binary_link_flags(binary):
-    # A downloaded binary may lack the executable bit.
-    os.chmod(binary, 0o755)
-    return Shell.get_output_or_raise(
-        f"{local_command(binary)} -q \"SELECT value FROM system.build_options WHERE name='LINK_FLAGS'\""
-    )
-
-
 def write_ci_logs_sender_user(config_dir, binary):
     """Write the `ci_logs_sender` user, which the export views run as, into a
     server's users.d - without the settings that build does not know.
@@ -1219,7 +1169,7 @@ def flush_log_export(servers):
             traceback.print_exc()
 
 
-def export_system_logs(servers, deadline=None):
+def export_system_logs(servers):
     """Send what the servers accumulated while the tests were running to the
     CI Logs cluster, and drop the export views.
 
@@ -1228,18 +1178,12 @@ def export_system_logs(servers, deadline=None):
     The `SYSTEM FLUSH DISTRIBUTED` of `log_export.stop` sends the accumulated
     files whatever came of the `START` above (`processFiles(force = true)` does
     not consult the send lock), so the rows are not lost if it did not take.
-    With a `deadline`, the servers still to export share the time left, and the
-    sends are not started.
     """
-    for i, (node_name, server) in enumerate(servers):
+    for node_name, server in servers:
         print(f"Export the system logs of the [{node_name}] server")
         try:
-            if deadline is None:
-                log_export.start_distributed_sends(server.port)
-                log_export.stop(server.port)
-            else:
-                now = time.monotonic()
-                log_export.stop(server.port, deadline=now + (deadline - now) / (len(servers) - i))
+            log_export.start_distributed_sends(server.port)
+            log_export.stop(server.port)
         except Exception:
             traceback.print_exc()
     return True
@@ -1326,207 +1270,103 @@ def insert_into_cidb(cidb, info, table, query, data, deadline, token_key=None):
     return reason if hard_error == error else f"{reason}, earlier error: {hard_error}"
 
 
+def run_report_upload(cfg, cidb, info, reference_sha, tested_sha, compare_against_release, deadline):
+    """Upload one entry from REPORT_UPLOADS to the play cluster.
+
+    Silently skips if the source TSV is missing or empty (e.g. because the
+    test stage produced no unstable queries or no skipped tests). Returns
+    None when uploaded, otherwise why the rows were not uploaded.
+    """
+    source_path = Path(cfg["source"])
+    if not source_path.is_file():
+        print(f"Skipping upload to [{cfg['table']}]: [{source_path}] not found")
+        return f"[{source_path}] not found"
+
+    with open(source_path, "r", encoding="utf-8") as f:
+        data = f.read()
+    if not data.strip():
+        print(f"Skipping upload to [{cfg['table']}]: [{source_path}] is empty")
+        return f"[{source_path}] is empty"
+
+    query_template = _make_insert_query(
+        table=cfg["table"],
+        table_columns=cfg["table_columns"],
+        input_schema=cfg["input_schema"],
+        select_exprs=cfg["select_exprs"],
+        where=cfg.get("where"),
+    )
+    insert_metadata = get_insert_metadata(info, compare_against_release)
+    query = query_template.format(
+        EVENT_DATE=utc_now().date().isoformat(),
+        CHECK_START_TIME=get_check_start_time(),
+        PR_NUMBER=info.pr_number,
+        REF_SHA=escape_sql_string(reference_sha),
+        CUR_SHA=escape_sql_string(tested_sha),
+        **insert_metadata,
+    )
+    line_count = data.count("\n")
+    print(f"Do insert into [{cfg['table']}]: >>>\n{query}\n<<<")
+    error = insert_into_cidb(
+        cidb, info, cfg["table"], query, data, deadline, token_key=f"{cfg['table']}/{source_path.name}"
+    )
+    if error is None:
+        print(f"Inserted [{line_count}] rows into [{cfg['table']}]")
+    else:
+        print(f"Inserted [{line_count}] rows into [{cfg['table']}] - failed: {error}")
+    return error
+
+
 def split_into_chunks(data, rows):
     """Split TSV `data` into pieces of at most `rows` lines."""
     lines = data.splitlines(keepends=True)
     return ["".join(lines[i : i + rows]) for i in range(0, len(lines), rows)]
 
 
-# The job writes this manifest of CIDB uploads for the `perf_cidb_upload_hook`
-# post-hook to replay on the host. The job container has no AWS access to resolve
-# the CIDB write secret; the host does. Each descriptor carries the formatted
-# INSERT query and the path of the TSV the job already built with `clickhouse-local`.
-# The dashboard gate sends the shard's measurements to the dashboard directly, so
-# these uploads no longer gate the shard and running them after the job is enough.
-CIDB_UPLOAD_MANIFEST = f"{temp_dir}/cidb_upload_manifest.json"
+def insert_flamegraph_stacks(
+    cidb, info, reference_sha, tested_sha, compare_against_release, deadline, nightly=False
+):
+    """Build and upload the merged flamegraph stacks TSV. A nightly run uploads
+    it in chunks of `CIDB_CHUNK_ROWS`, each with its own dedup token,
+    so that no INSERT outlasts the socket timeout."""
+    if not build_flamegraph_upload_tsv():
+        return True
 
-# Budget for the post-hook's CIDB uploads. The uploads no longer gate the shard,
-# so this only bounds the retries of a transient CIDB failure.
-CIDB_UPLOAD_POSTHOOK_BUDGET_SEC = 1200
+    with open(flamegraph_upload_path, "r", encoding="utf-8") as f:
+        data = f.read()
+    if not data.strip():
+        print(f"Skipping flamegraph upload: [{flamegraph_upload_path}] is empty")
+        return True
 
-
-def _append_upload(uploads, table, query, data_file, chunk, token_key):
-    """Record one CIDB upload in the manifest if its data file has content."""
-    path = Path(data_file)
-    if not path.is_file():
-        print(f"Skipping [{table}] upload: [{data_file}] not found")
-        return
-    if path.stat().st_size == 0:
-        print(f"Skipping [{table}] upload: [{data_file}] is empty")
-        return
-    uploads.append(
-        {
-            "table": table,
-            "query": query,
-            "data_file": str(path),
-            "chunk": chunk,
-            "token_key": token_key,
-        }
-    )
-
-
-def prepare_cidb_uploads(info, reference_sha, tested_sha, compare_against_release, nightly):
-    """Build the upload TSVs with `clickhouse-local` (available only in the job
-    container) and write the manifest the `perf_cidb_upload_hook` post-hook
-    replays into CIDB on the host.
-
-    Returns the number of uploads recorded. Best effort: a TSV that fails to
-    build is left out. The raw-metrics TSV is also what the dashboard gate reads,
-    so it is built here, before the gate runs."""
-    uploads = []
     insert_metadata = get_insert_metadata(info, compare_against_release)
-    check_start_time = get_check_start_time()
-    event_date = utc_now().date().isoformat()
-
-    if build_raw_query_metrics_tsv():
-        query = INSERT_RAW_QUERY_METRICS_DATA.format(
-            RAW_QUERY_METRICS_TABLE=RAW_QUERY_METRICS_TABLE,
-            EVENT_DATE=event_date,
-            CHECK_START_TIME=check_start_time,
-            PR_NUMBER=info.pr_number,
-            REF_SHA=escape_sql_string(reference_sha),
-            CUR_SHA=escape_sql_string(tested_sha),
-            **insert_metadata,
-        )
-        _append_upload(
-            uploads,
-            RAW_QUERY_METRICS_TABLE,
-            query,
-            raw_query_metrics_path,
-            chunk=nightly,
-            token_key=RAW_QUERY_METRICS_TABLE if nightly else None,
-        )
-    else:
-        print("WARNING: Failed to prepare raw query metrics TSV")
-
-    if not compare_against_release:
-        now = utc_now()
-        query = INSERT_HISTORICAL_DATA.format(
-            EVENT_DATE=now.date().isoformat(),
-            EVENT_DATE_TIME=format_utc_date_time(now),
-            PR_NUMBER=info.pr_number,
-            REF_SHA=escape_sql_string(reference_sha),
-            CUR_SHA=escape_sql_string(tested_sha),
-            **insert_metadata,
-        )
-        _append_upload(
-            uploads,
-            HISTORICAL_DATA_TABLE,
-            query,
-            f"{perf_wd}/report/all-query-metrics.tsv",
-            chunk=False,
-            token_key=None,
-        )
-
-    for cfg in REPORT_UPLOADS:
-        query_template = _make_insert_query(
-            table=cfg["table"],
-            table_columns=cfg["table_columns"],
-            input_schema=cfg["input_schema"],
-            select_exprs=cfg["select_exprs"],
-            where=cfg.get("where"),
-        )
-        query = query_template.format(
-            EVENT_DATE=event_date,
-            CHECK_START_TIME=check_start_time,
-            PR_NUMBER=info.pr_number,
-            REF_SHA=escape_sql_string(reference_sha),
-            CUR_SHA=escape_sql_string(tested_sha),
-            **insert_metadata,
-        )
-        _append_upload(
-            uploads,
-            cfg["table"],
-            query,
-            cfg["source"],
-            chunk=False,
-            token_key=f"{cfg['table']}/{Path(cfg['source']).name}",
-        )
-
-    if build_flamegraph_upload_tsv():
-        query = INSERT_FLAMEGRAPH_STACKS.format(
-            FLAMEGRAPH_STACKS_TABLE=FLAMEGRAPH_STACKS_TABLE,
-            EVENT_DATE=event_date,
-            CHECK_START_TIME=check_start_time,
-            PR_NUMBER=info.pr_number,
-            REF_SHA=escape_sql_string(reference_sha),
-            CUR_SHA=escape_sql_string(tested_sha),
-            **insert_metadata,
-        )
-        _append_upload(
-            uploads,
+    query = INSERT_FLAMEGRAPH_STACKS.format(
+        FLAMEGRAPH_STACKS_TABLE=FLAMEGRAPH_STACKS_TABLE,
+        EVENT_DATE=utc_now().date().isoformat(),
+        CHECK_START_TIME=get_check_start_time(),
+        PR_NUMBER=info.pr_number,
+        REF_SHA=escape_sql_string(reference_sha),
+        CUR_SHA=escape_sql_string(tested_sha),
+        **insert_metadata,
+    )
+    chunks = split_into_chunks(data, CIDB_CHUNK_ROWS) if nightly else [data]
+    print(f"Do insert flamegraph stacks query: >>>\n{query}\n<<<")
+    ok = True
+    for i, chunk in enumerate(chunks):
+        line_count = chunk.count("\n")
+        error = insert_into_cidb(
+            cidb,
+            info,
             FLAMEGRAPH_STACKS_TABLE,
             query,
-            flamegraph_upload_path,
-            chunk=nightly,
-            token_key=FLAMEGRAPH_STACKS_TABLE if nightly else None,
+            chunk,
+            deadline,
+            token_key=f"{FLAMEGRAPH_STACKS_TABLE}/{i}" if nightly else None,
         )
-
-    # Pin the check-start timestamp for the post-hook: `insert_into_cidb` builds
-    # the `insert_deduplication_token` from `get_check_start_time` on every retry,
-    # and that falls back to a fresh now() when `CHPC_CHECK_START_TIMESTAMP` is
-    # unset (it is not in the host post-hook env), which would give each retry a
-    # different token and defeat deduplication.
-    manifest = {
-        "nightly": nightly,
-        "check_start_timestamp": os.environ.get("CHPC_CHECK_START_TIMESTAMP", ""),
-        "uploads": uploads,
-    }
-    Path(CIDB_UPLOAD_MANIFEST).parent.mkdir(parents=True, exist_ok=True)
-    Path(CIDB_UPLOAD_MANIFEST).write_text(json.dumps(manifest))
-    print(
-        f"Wrote the CIDB upload manifest with [{len(uploads)}] uploads to [{CIDB_UPLOAD_MANIFEST}]"
-    )
-    return len(uploads)
-
-
-def run_cidb_uploads_from_manifest():
-    """Replay the CIDB upload manifest on the host (`perf_cidb_upload_hook`).
-
-    Returns the list of `(table, error)` of the uploads that failed, empty on
-    full success. Does nothing when the manifest is absent (the job did not reach
-    the report stage, or it is a local run)."""
-    manifest_path = Path(CIDB_UPLOAD_MANIFEST)
-    if not manifest_path.is_file():
-        print(f"No CIDB upload manifest at [{CIDB_UPLOAD_MANIFEST}] - nothing to upload")
-        return []
-    manifest = json.loads(manifest_path.read_text())
-    uploads = manifest.get("uploads", [])
-    if not uploads:
-        print("The CIDB upload manifest is empty - nothing to upload")
-        return []
-    # Keep `get_check_start_time` (used for the dedup token) on the job's value,
-    # not a fresh now() per retry - see `prepare_cidb_uploads`.
-    if manifest.get("check_start_timestamp"):
-        os.environ["CHPC_CHECK_START_TIMESTAMP"] = manifest["check_start_timestamp"]
-    info = Info()
-    cidb = CIDBCluster()
-    deadline = time.monotonic() + CIDB_UPLOAD_POSTHOOK_BUDGET_SEC
-    failures = []
-    for upload in uploads:
-        table = upload["table"]
-        try:
-            data = Path(upload["data_file"]).read_text(encoding="utf-8")
-        except OSError as e:
-            print(f"ERROR: cannot read [{upload['data_file']}] for [{table}]: {e}")
-            failures.append((table, f"cannot read [{upload['data_file']}]: {e}"))
-            continue
-        chunks = split_into_chunks(data, CIDB_CHUNK_ROWS) if upload["chunk"] else [data]
-        error = None
-        for i, chunk in enumerate(chunks):
-            token_key = f"{upload['token_key']}/{i}" if upload["chunk"] else upload["token_key"]
-            chunk_error = insert_into_cidb(
-                cidb, info, table, upload["query"], chunk, deadline, token_key=token_key
-            )
-            line_count = chunk.count("\n")
-            if chunk_error is None:
-                print(f"Inserted [{line_count}] rows into [{table}]")
-            else:
-                print(f"Inserted [{line_count}] rows into [{table}] - failed: {chunk_error}")
-                error = error or chunk_error
-        if error is not None:
-            failures.append((table, error))
-    return failures
+        if error is None:
+            print(f"Inserted [{line_count}] flamegraph stack rows")
+        else:
+            print(f"Inserted [{line_count}] flamegraph stack rows - failed: {error}")
+            ok = False
+    return ok
 
 
 def match_reference_debug_info():
@@ -1636,9 +1476,6 @@ class CHServer:
             --keeper_server.storage_path {serever_path}/coordination --zookeeper.node.port {keeper_port} \
             --interserver_http_port {inter_server_port} \
             --jemalloc_profiler_sampling_rate {self.JEMALLOC_PROFILER_SAMPLING_RATE}"
-        if is_left:
-            # match_reference_debug_info may strip the reference, which changes the bytes its executable checksum covers.
-            self.start_cmd += " --skip_binary_checksum_checks 1"
         # Nightly Arrow Flight tests: a ticket is freed after its `DoGet`, tickets expire after 60 s (default 600 s).
         if nightly:
             self.start_cmd += (
@@ -1707,17 +1544,14 @@ class CHServer:
     @classmethod
     def run_test(
         cls, test_file, runs=None, max_queries=0, pr_number=0, results_path=f"{temp_dir}/perf_wd/", long=False,
-        table_engine=None, time_limit=None, profile_seconds=10,
+        table_engine=None,
     ):
-        """Run one test XML with perf.py. Returns whether the test tore down cleanly, and the seconds
-        perf.py spent in the profile runs of the queries whose time changed (its `profile-total` line)."""
         test_name = test_file.split("/")[-1].removesuffix(".xml")
         sw = Utils.Stopwatch()
         # --runs ("at least N runs per query") is passed only when explicitly
         # requested; by default the adaptive run policy decides the counts.
         runs_arg = f"--runs {runs}" if runs is not None else ""
-        budget = cls.NIGHTLY_TEST_TIMEOUT_SEC if long else time_limit
-        timeout_prefix = f"timeout -k 60 {math.ceil(budget)} " if budget is not None else ""
+        timeout_prefix = f"timeout -k 60 {cls.NIGHTLY_TEST_TIMEOUT_SEC} " if long else ""
         if long:
             print(f"test-start {format_utc_date_time(utc_now())}")
         res, out, err = Shell.get_res_stdout_stderr(
@@ -1726,7 +1560,7 @@ class CHServer:
                 --binary {perf_left}/clickhouse {perf_right}/clickhouse \
                 --http-port {cls.LEFT_SERVER_HTTP_PORT} {cls.RIGHT_SERVER_HTTP_PORT} \
                 {runs_arg} --max-queries {max_queries} --soft-max-queries \
-                --profile-seconds {profile_seconds} \
+                --profile-seconds 10 \
                 --pr-number {pr_number} \
                 --stop-merges \
                 {f'--table-engine {table_engine} ' if table_engine else ''}{test_file}{' --long' if long else ''}",
@@ -1734,20 +1568,13 @@ class CHServer:
             strip=False,
         )
         duration = sw.duration
-        if budget is not None and res != 0:
-            # A kill can tear the last line of the block-buffered output.
-            out = out[: out.rfind("\n") + 1]
-            expired = (
-                f"wall-clock budget {cls.NIGHTLY_TEST_TIMEOUT_SEC}s"
-                if long
-                else f"the {math.ceil(budget)}s left before the job timeout"
-            )
-            err += f"{test_name}: perf.py exited with status {res} (124 = {expired} expired, 137 = killed)\n"
         lines = out.splitlines()
         # A skipped test exits before it connects, so it created nothing.
         clean = "teardown-complete" in lines or any(line.startswith("skipped\t") for line in lines)
         if long:
             print(f"test-end {format_utc_date_time(utc_now())}")
+            if res != 0:
+                err += f"{test_name}: perf.py exited with status {res} (124 = wall-clock budget {cls.NIGHTLY_TEST_TIMEOUT_SEC}s expired, 137 = killed)\n"
         if not clean:
             err += f"{test_name}: teardown incomplete, stopping the batch\n"
         if res != 0 or not clean:
@@ -1759,8 +1586,7 @@ class CHServer:
             f.write(out)
         with open(f"{results_path}/wall-clock-times.tsv", "a") as f:
             f.write(f"{test_name}\t{duration}\n")
-        profile_total = sum(float(line.split("\t")[1]) for line in lines if line.startswith("profile-total\t"))
-        return clean, profile_total
+        return clean
 
     def terminate(self):
         print("Terminate ClickHouse process")
@@ -1855,29 +1681,6 @@ def write_thread_stack_alignment(servers, path):
             f.write("\t".join(row) + "\n")
 
 
-def reference_timeout_warnings(workdir):
-    """A warning for each SQL query that only reads and ran out of its time limit on the reference server only.
-
-    `perf.py` measures such a query on the tested server, as a `partial` query that the report does not compare,
-    and writes a `reference-timeout` line (query index, `prewarm` or `run`, limit in seconds) to the raw output of
-    the test. A time limit exceeded on the tested server is an error of the test instead.
-    """
-    warnings = []
-    for path in sorted(Path(workdir).glob("*-raw.tsv")):
-        test = path.name.removesuffix("-raw.tsv")
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                fields = line.rstrip("\n").split("\t")
-                if fields[0] != "reference-timeout" or len(fields) < 4:
-                    continue
-                run = "the prewarm run" if fields[2] == "prewarm" else "a measured run"
-                warnings.append(
-                    f"Query {fields[1]} of test '{test}' ran out of its time limit ({fields[3]} s) on the reference "
-                    f"server in {run}: it is measured on the tested server only and is not compared"
-                )
-    return warnings
-
-
 def parse_args():
     parser = argparse.ArgumentParser(description="ClickHouse Performance Tests Job")
     parser.add_argument("--ch-path", help="Path to clickhouse binary", default=temp_dir)
@@ -1889,11 +1692,6 @@ def parse_args():
     parser.add_argument("--param", help="Optional job start stage", default=None)
     parser.add_argument("--test", help="Optional test name pattern", default="")
     parser.add_argument("--reference-path", help="Local reference clickhouse binary", default="")
-    parser.add_argument(
-        "--allow-non-thinlto",
-        action="store_true",
-        help="Compare a tested binary built without ThinLTO with the ThinLTO reference anyway",
-    )
     return parser.parse_args()
 
 
@@ -2029,8 +1827,7 @@ def find_performance_reference_build(commits, build_type):
 
 
 def find_prev_build(info, build_type):
-    """The reference build link, the master commits from the tested one down to the reference, and whether the
-    reference is a performance reference build of the sources of the tested master commit."""
+    """The reference build link and the master commits from the tested one down to the reference."""
     commits = info.get_kv_data("master_track_commits_sha") or []
     if not commits and info.is_local_run:
         # for a local run let's check 50 commits
@@ -2041,11 +1838,11 @@ def find_prev_build(info, build_type):
         link, index = find_performance_reference_build(commits, build_type)
         if link:
             print(f"Reference: performance reference build {link}")
-            return link, commits[: index + 1], index == 0
+            return link, commits[: index + 1]
         print("WARNING: no performance reference build, the reference is the official build")
     link, index = find_master_build(commits, build_type)
     if link or not info.is_local_run:
-        return link, commits[: index + 1] if link else [], False
+        return link, commits[: index + 1] if link else []
 
     # `build_master_head_hook` publishes these release binaries even when the
     # master tip has no build yet. No local history or GitHub credentials are needed.
@@ -2053,9 +1850,9 @@ def find_prev_build(info, build_type):
     link = f"{LATEST_MASTER_BUILD_PREFIX}{arch}/clickhouse"
     if Shell.check(f"curl --connect-timeout 5 --max-time 15 -sfI {link} > /dev/null"):
         print(f"WARNING: {LOCAL_REFERENCE_FALLBACK_WARNING} Reference: {link}")
-        return link, [], False
+        return link, []
     print(f"WARNING: latest master reference build is also unavailable: {link}")
-    return None, [], False
+    return None, []
 
 
 def stale_reference_warning(reference_chain):
@@ -2163,10 +1960,6 @@ class PerfDashboardError(Exception):
     """The performance dashboard could not deliver a verdict for this shard."""
 
 
-class PerfDashboardRejected(PerfDashboardError):
-    """The dashboard refused the request itself, so sending it again cannot help."""
-
-
 class PerfDashboardUnavailable(PerfDashboardError):
     """The dashboard, or the CIDB tables it reads, did not answer for this shard before the deadline."""
 
@@ -2190,15 +1983,13 @@ def dashboard_did_not_answer(status, body):
     return status >= 500 and any(s in message for s in DASHBOARD_OUTAGE_SIGNATURES)
 
 
-def dashboard_api_request(path, params=None, body=None, *, deadline):
-    """Request `path` from the dashboard API and return the decoded JSON body:
-    a `POST` of `body` as JSON when it is given, a `GET` otherwise.
+def dashboard_api_get(path, params=None, *, deadline):
+    """GET `path` from the dashboard API and return the decoded JSON body.
 
     Every failure, transport or HTTP, is raised as `PerfDashboardError` so the
     caller can retry the whole step or fail the check with the reason. It is a
     `PerfDashboardUnavailable` when the dashboard did not answer: a transport
-    failure, or an HTTP error that `dashboard_did_not_answer` recognizes. It is
-    a `PerfDashboardRejected` for any other HTTP 4xx.
+    failure, or an HTTP error that `dashboard_did_not_answer` recognizes.
     No request starts after `deadline`. Each socket operation of a request
     waits at most 60 s, or the time that was left when the request started."""
     url = f"{PERF_DASHBOARD_API_URL}{path}"
@@ -2207,23 +1998,15 @@ def dashboard_api_request(path, params=None, body=None, *, deadline):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise PerfDashboardUnavailable(f"no time left for a request to [{url}]")
-    request = urllib.request.Request(url)
-    if body is not None:
-        request = urllib.request.Request(
-            url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}
-        )
     try:
-        with urllib.request.urlopen(request, timeout=min(60, remaining)) as response:
+        with urllib.request.urlopen(url, timeout=min(60, remaining)) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         try:
             body = e.read().decode("utf-8", errors="replace").strip()
         except (OSError, http.client.IncompleteRead) as read_error:
             raise PerfDashboardUnavailable(f"HTTP {e.code} for [{url}], body cut short: {read_error!r}") from e
-        if dashboard_did_not_answer(e.code, body):
-            error_type = PerfDashboardUnavailable
-        else:
-            error_type = PerfDashboardRejected if 400 <= e.code < 500 else PerfDashboardError
+        error_type = PerfDashboardUnavailable if dashboard_did_not_answer(e.code, body) else PerfDashboardError
         raise error_type(f"HTTP {e.code} for [{url}]: {body[:300]}") from e
     except urllib.error.URLError as e:
         transport = isinstance(e.reason, OSError)
@@ -2250,7 +2033,7 @@ def dashboard_run_id(info, deadline):
     sha; the newest run for the sha is the one this job uploads into."""
     if info.pr_number:
         return f"pr-{info.pr_number}-{info.sha}"
-    data = dashboard_api_request("/runs", {"scope": "master", "q": info.sha[:12]}, deadline=deadline)
+    data = dashboard_api_get("/runs", {"scope": "master", "q": info.sha[:12]}, deadline=deadline)
     identities = []
     for item in dashboard_list(data, "items"):
         identity = item.get("identity") if isinstance(item, dict) else None
@@ -2268,92 +2051,50 @@ def dashboard_run_id(info, deadline):
     return identities[0]["runId"]
 
 
-_TSV_ESCAPES = {"b": "\b", "f": "\f", "r": "\r", "n": "\n", "t": "\t", "0": "\0", "'": "'", "\\": "\\"}
-_TSV_ESCAPE_RE = re.compile(r"\\(.)", re.DOTALL)
-
-
-def tsv_unescape(value):
-    """A string field of a TSV file written by ClickHouse, as the string it stands for."""
-    if "\\" not in value:
-        return value
-    return _TSV_ESCAPE_RE.sub(lambda m: _TSV_ESCAPES.get(m.group(1), m.group(0)), value)
-
-
-def read_shard_measurements(metrics_tsv_path, raw_metrics_path, require_samples):
-    """What the dashboard judges this shard by, as the `queries` of its `POST /judge` request: for every
-    query with the gate metric, its `DASHBOARD_JUDGE_METRICS` rows of `report/all-query-metrics.tsv`
-    (columns: metric, left, right, diff, times_change, stat_threshold, test, query_index, query_display_name, ...)
-    and the gate metric of each of its runs on the two servers from `analyze/raw-query-metrics-upload.tsv`
-    (columns: test, query_index, query_display_name, metric, version, query_id, value), in the order of the file.
-
-    A metric with a value that is not a finite number is left out. Raises `PerfDashboardError` when
-    `require_samples` is set and the shard has no samples: without them the dashboard confirms no slowdown."""
-    queries = {}
-    with open(metrics_tsv_path, "r", encoding="utf-8", newline="\n") as f:
-        for line in f:
-            row = line.rstrip("\n").split("\t")
-            if len(row) < 9 or row[0] not in DASHBOARD_JUDGE_METRICS:
+def read_shard_queries(metrics_tsv_path):
+    """Tests and (test, query_index) pairs measured by this shard, from
+    `report/all-query-metrics.tsv` (columns: metric, left, right, diff,
+    times_change, stat_threshold, test, query_index, ...)."""
+    tests = []
+    queries = set()
+    with open(metrics_tsv_path, "r", encoding="utf-8", newline="") as f:
+        for row in csv.reader(f, delimiter="\t", quoting=csv.QUOTE_NONE):
+            if len(row) < 8 or row[0] != DASHBOARD_GATE_METRIC:
                 continue
-            values = [float(row[i]) for i in (1, 2, 3, 5)]
-            if not all(math.isfinite(v) for v in values):
-                continue
-            key = (row[6], int(row[7]))
-            query = queries.setdefault(
-                key,
-                {
-                    "test": tsv_unescape(row[6]),
-                    "queryIndex": key[1],
-                    "queryDisplayName": tsv_unescape(row[8]),
-                    "metrics": [],
-                    "oldSamples": [],
-                    "newSamples": [],
-                },
-            )
-            query["metrics"].append(
-                {
-                    "metric": row[0],
-                    "oldValue": values[0],
-                    "newValue": values[1],
-                    "diff": values[2],
-                    "statThreshold": values[3],
-                }
-            )
-    queries = {
-        key: query
-        for key, query in queries.items()
-        if any(m["metric"] == DASHBOARD_GATE_METRIC for m in query["metrics"])
-    }
-    samples = 0
-    if os.path.isfile(raw_metrics_path):
-        marker = f"\t{DASHBOARD_GATE_METRIC}\t"
-        with open(raw_metrics_path, "r", encoding="utf-8", newline="\n") as f:
-            for line in f:
-                if marker not in line:
-                    continue
-                row = line.rstrip("\n").split("\t")
-                if len(row) != 7 or row[3] != DASHBOARD_GATE_METRIC:
-                    continue
-                query = queries.get((row[0], int(row[1])))
-                value = float(row[6])
-                if query is None or not math.isfinite(value):
-                    continue
-                query["oldSamples" if row[4] == "0" else "newSamples"].append(value)
-                samples += 1
-    if require_samples and queries and not samples:
-        raise PerfDashboardError(f"no {DASHBOARD_GATE_METRIC} samples of this shard's queries in [{raw_metrics_path}]")
-    return list(queries.values())
+            test, query_index = row[6], int(row[7])
+            if test not in tests:
+                tests.append(test)
+            queries.add((test, query_index))
+    return tests, queries
+
+
+def dashboard_has_shard(run_id, arch, test, deadline):
+    """True once the dashboard serves this arch's data for `test`, i.e. the
+    tables uploaded by this job in the REPORT stage are visible."""
+    data = dashboard_api_get(
+        f"/runs/{urllib.parse.quote(run_id)}/tests/{urllib.parse.quote(test)}",
+        deadline=deadline,
+    )
+    tables = dashboard_list(data, "testTimes")
+    if not all(isinstance(table, dict) and isinstance(table.get("title"), str) for table in tables):
+        raise PerfDashboardError("malformed dashboard answer: [testTimes] row without [title]")
+    return any(f" {arch} " in table["title"] for table in tables)
 
 
 def dashboard_query_link(run_id, test, query_index):
-    """The dashboard page of a test, with one of its queries selected."""
     return (
         f"{PERF_DASHBOARD_URL}/runs/{urllib.parse.quote(run_id)}"
-        f"/tests/{urllib.parse.quote(test)}?query_index={query_index}"
+        f"/tests/{urllib.parse.quote(test)}/queries/{query_index}"
     )
 
 
-def dashboard_slowdowns(data, arch, shard_queries):
-    """Slowdown rows of this shard with the dashboard's confidence tier, from its answer `data`."""
+def fetch_dashboard_slowdowns(run_id, arch, shard_queries, deadline):
+    """Slowdown rows of this shard with the dashboard's confidence tier."""
+    data = dashboard_api_get(
+        f"/runs/{urllib.parse.quote(run_id)}/confidence",
+        {"metrics": DASHBOARD_GATE_METRIC},
+        deadline=deadline,
+    )
     rows = []
     for row in dashboard_list(data, "slowdowns"):
         confidence = row.get("confidence") if isinstance(row, dict) else None
@@ -2382,58 +2123,41 @@ def dashboard_slowdowns(data, arch, shard_queries):
                 "tier": tier,
                 "reason": confidence.get("reason") or "",
                 "confirmation_threshold": confidence.get("confirmationThreshold"),
+                "link": dashboard_query_link(
+                    run_id, row.get("test"), row.get("queryIndex")
+                ),
             }
         )
     return rows
 
 
-def dashboard_run_links(info, deadline):
-    """A function of (test, query_index) that gives the dashboard page of a query of this run.
-
-    A PR run is keyed by PR number and head sha. A master run's page needs the identifier the dashboard
-    gives the run once it is uploaded; until then the link is to the history of the query on master."""
-    if not info.pr_number:
-        try:
-            run_id = dashboard_run_id(info, deadline)
-        except PerfDashboardError as e:
-            print(f"The run has no page on the performance dashboard yet, linking to the history of each query: {e}")
-            return lambda test, query_index: (
-                f"{PERF_DASHBOARD_URL}/history/{urllib.parse.quote(test, safe='')}/{query_index}"
-            )
-    else:
-        run_id = f"pr-{info.pr_number}-{info.sha}"
-    return lambda test, query_index: dashboard_query_link(run_id, test, query_index)
-
-
-def perf_dashboard_gate(
-    info, arch, metrics_tsv_path, raw_metrics_path, reference_sha, tested_sha, deadline
-):
+def perf_dashboard_gate(info, arch, metrics_tsv_path, deadline, missing_inputs):
     """Ask the performance dashboard for its verdict on this shard.
 
-    Sends the shard's measurements (`read_shard_measurements`) to the dashboard, which judges them
-    together with what other shards of the run have uploaded, against the history it keeps, and stores
-    nothing. Returns the slowdown rows of this shard and arch whose confidence tier is in
-    `DASHBOARD_BLOCKING_TIERS`. The gate no longer depends on this job's CIDB uploads: they happen
-    after the job in the `perf_cidb_upload_hook` post-hook.
-    A failed request is repeated until `deadline`, except one the dashboard rejected (`PerfDashboardRejected`).
-    Raises `PerfDashboardUnavailable` when no verdict could be obtained because CIDB or the dashboard
-    did not answer, and another `PerfDashboardError` for every other reason; the caller fails the check
-    on the latter rather than passing a run nobody has judged. No request starts once `deadline` has passed."""
-    queries = read_shard_measurements(metrics_tsv_path, raw_metrics_path, require_samples=info.pr_number > 0)
-    if not queries:
+    Fails at once when a table in `missing_inputs` was not uploaded, otherwise
+    waits until `deadline` for the dashboard to serve this shard's data and
+    slowdowns, then returns the slowdown rows of this shard and arch whose
+    confidence tier is in `DASHBOARD_BLOCKING_TIERS`. Raises
+    `PerfDashboardUnavailable` when no verdict could be obtained because CIDB
+    or the dashboard did not answer, and a plain `PerfDashboardError` for every
+    other reason; the caller fails the check on the latter rather than passing
+    a run nobody has judged. No request starts once `deadline` has passed."""
+    if missing_inputs:
+        reasons = missing_inputs.values()
+        unavailable = any(isinstance(r, CIDBUnavailableReason) for r in reasons) and all(
+            isinstance(r, (CIDBUnavailableReason, NotAttemptedReason)) for r in reasons
+        )
+        raise (PerfDashboardUnavailable if unavailable else PerfDashboardError)(
+            "the shard's results were not uploaded to CIDB: "
+            + "; ".join(f"{table} ({reason})" for table, reason in missing_inputs.items())
+        )
+    tests, shard_queries = read_shard_queries(metrics_tsv_path)
+    if not shard_queries:
         raise PerfDashboardError(
             f"no {DASHBOARD_GATE_METRIC} rows in [{metrics_tsv_path}]"
         )
-    shard_queries = {(query["test"], query["queryIndex"]) for query in queries}
-    request = {
-        "prNumber": info.pr_number,
-        "newSha": tested_sha,
-        "oldSha": reference_sha,
-        "arch": arch,
-        "instanceId": info.instance_id or "",
-        "queries": queries,
-    }
 
+    run_id = None
     hard_reason = None
     reason = "it was spent before the first request"
     while True:
@@ -2441,15 +2165,15 @@ def perf_dashboard_gate(
             if hard_reason not in (None, reason):
                 reason = f"{reason}; earlier: {hard_reason}"
             raise (PerfDashboardError if hard_reason else PerfDashboardUnavailable)(
-                f"dashboard did not judge this shard within the upload budget: {reason}"
+                f"dashboard did not serve this shard within the upload budget: {reason}"
             )
         try:
-            rows = dashboard_slowdowns(
-                dashboard_api_request("/judge", body=request, deadline=deadline), arch, shard_queries
-            )
-            break
-        except PerfDashboardRejected:
-            raise
+            if run_id is None:
+                run_id = dashboard_run_id(info, deadline)
+            if dashboard_has_shard(run_id, arch, tests[0], deadline):
+                rows = fetch_dashboard_slowdowns(run_id, arch, shard_queries, deadline)
+                break
+            reason = f"run [{run_id}] has no {arch} data for test [{tests[0]}] yet"
         except PerfDashboardUnavailable as e:
             reason = str(e)
         except PerfDashboardError as e:
@@ -2464,12 +2188,7 @@ def perf_dashboard_gate(
             f"{row['old']} -> {row['new']} ({row['diff_percent'] * 100:+.1f}%), "
             f"tier [{row['tier']}]: {row['reason']}"
         )
-    blocking = [row for row in rows if row["tier"] in DASHBOARD_BLOCKING_TIERS]
-    if blocking:
-        link = dashboard_run_links(info, deadline)
-        for row in blocking:
-            row["link"] = link(row["test"], row["query_index"])
-    return blocking
+    return [row for row in rows if row["tier"] in DASHBOARD_BLOCKING_TIERS]
 
 
 _TSV_UINT_RE = re.compile(r"[0-9]+")
@@ -2566,29 +2285,6 @@ def judge_without_dashboard(summary, error, slower=None, shared=None):
     return (Result.Status.FAIL if any(key not in shared for key in slower) else Result.Status.OK), suffix
 
 
-# The verdict of `scripts/perf/code_placement.py` that makes a reproduced slowdown non-blocking, the number of
-# its runs of a query on each server at every stack placement, and the number of flagged queries up to which
-# the runs are made.
-CODE_PLACEMENT_VERDICT = "placement"
-CODE_PLACEMENT_RUNS = 5
-CODE_PLACEMENT_MAX_QUERIES = 10
-
-
-def read_code_placement_verdicts(path):
-    """{(test, query index): (verdict, summary)} written by `scripts/perf/code_placement.py`. The file is
-    absent when the check was not made; a query that is not in it keeps the verdict of the rerun."""
-    verdicts = {}
-    if not path.exists():
-        return verdicts
-    with path.open(encoding="utf-8") as source:
-        for line in source:
-            fields = line.rstrip("\n").split("\t")
-            if len(fields) != 4 or not fields[1].isdigit():
-                raise PerfDashboardError("Malformed code placement verdicts")
-            verdicts[fields[0], int(fields[1])] = (fields[2], fields[3])
-    return verdicts
-
-
 def confirm_dashboard_regressions(regressions, pr_number, workdir, end=None):
     """Rerun dashboard blockers once on fresh servers; missing evidence stays blocking.
 
@@ -2662,10 +2358,6 @@ def confirm_dashboard_regressions(regressions, pr_number, workdir, end=None):
         PR_TO_TEST=str(pr_number),
         CHPC_CONFIRM_QUERIES=str(query_file),
     )
-    # The reruns also make the runs for the code placement check (`scripts/perf/code_placement.py`).
-    # Not when many queries are flagged: that is a change of the code, and the runs take time.
-    if len(selected) <= CODE_PLACEMENT_MAX_QUERIES:
-        env["CHPC_CODE_PLACEMENT_RUNS"] = str(CODE_PLACEMENT_RUNS)
     exit_code = Shell.run(
         quote(str(script)),
         cwd=str(workdir),
@@ -2713,7 +2405,6 @@ def confirm_dashboard_regressions(regressions, pr_number, workdir, end=None):
             if key in stats:
                 invalid.add(key)
             stats[key] = (diff, noise)
-    code_placement = read_code_placement_verdicts(output_dir / "code-placement.tsv")
     for key, row in selected.items():
         if key not in stats or key in invalid:
             continue
@@ -2726,15 +2417,6 @@ def confirm_dashboard_regressions(regressions, pr_number, workdir, end=None):
             f"dashboard threshold {row['confirmation_threshold'] * 100:.1f}%, "
             f"rerun statistical threshold {noise * 100:.1f}%"
         )
-        if reproduced and key in code_placement:
-            placement_verdict, summary = code_placement[key]
-            if placement_verdict == CODE_PLACEMENT_VERDICT:
-                # The same machine code does the same work at other addresses: the next
-                # unrelated change moves it again, so this is not a property of the change.
-                row["confirmation_passed"] = True
-                row["confirmation"] += f". Code placement; non-blocking: {summary}"
-            else:
-                row["confirmation"] += f". Code placement check: {placement_verdict} ({summary})"
     return rows
 
 
@@ -2753,7 +2435,6 @@ def build_dashboard_results_children(regressions):
                 f"{DASHBOARD_GATE_METRIC} {row['old']} -> {row['new']} "
                 f"({row['diff_percent'] * 100:+.1f}%), {row['tier']}: {row['reason']}"
                 + (f". {row['confirmation']}" if row.get("confirmation") else "")
-                + (f". {row['layout']}" if row.get("layout") else "")
             ),
         )
         sub.set_label(
@@ -2781,11 +2462,11 @@ def _parse_query_run(fields):
     return (int(fields[1]), int(fields[3]), int(run.group(1)), float(fields[4])) if run else None
 
 
-def read_query_runs(query_runs_path, test_names):
-    """The runs of the queries of `test_names` in compare.sh's `test, query_index, query_id, version, time` rows, as
-    {(test, query_index): ([(run, time)] of the reference server, [(run, time)] of the tested one)}.
+def find_run_trends(query_runs_path, test_names):
+    """The queries of `test_names` that get slower run over run on the tested server (`version` 1).
 
-    Raises on a row of `test_names` that does not parse.
+    Reads compare.sh's `test, query_index, query_id, version, time` rows. Returns a dict per
+    flagged query in (test, query_index) order; raises on a row of `test_names` that does not parse.
     """
     series = {}
     with open(query_runs_path, encoding="utf-8", newline="") as f:
@@ -2797,14 +2478,7 @@ def read_query_runs(query_runs_path, test_names):
                 raise ValueError(f"unexpected row in [{query_runs_path}]: {fields!r}")
             query_index, version, run, time_s = row
             series.setdefault((fields[0], query_index), ([], []))[version].append((run, time_s))
-    return series
 
-
-def find_run_trends(series):
-    """The queries of `series` (see `read_query_runs`) that get slower run over run on the tested server.
-
-    Returns a dict per flagged query in (test, query_index) order.
-    """
     trends = []
     for (test, query_index), (reference, tested) in sorted(series.items()):
         if len(tested) < RUN_TREND_MIN_RUNS:
@@ -2828,66 +2502,15 @@ def find_run_trends(series):
     return trends
 
 
-def find_unstable_queries(workdir, series, test_names, tests_only, skip):
-    """The unstable queries of `test_names`, except the `(test, query_index)` pairs of `skip`, as a dict per query in
-    (test, query_index) order.
-
-    With `tests_only` (both servers run the same code), the queries `report/all-queries.tsv` marks changed or
-    unstable; raises on a row that does not parse, unless it names another test. Otherwise, and with `tests_only` for
-    the queries that ran only on the tested server (the report does not compare them), the queries of `series` (see
-    `read_query_runs`) whose runs on the tested server have a standard deviation above
-    `UNSTABLE_MAX_RELATIVE_STDDEV` of their median.
-    """
-    unstable = []
-    if tests_only:
-        path = f"{workdir}/report/all-queries.tsv"
-        with open(path, "r", encoding="utf-8", newline="") as f:
-            lines = f.read().split("\n")
-        # changed_fail, unstable_fail, left, right, times_change, diff, stat_threshold, test, query_index, query_display_name
-        for fields in (line.split("\t") for line in filter(None, lines)):
-            if len(fields) > 7 and fields[7] not in test_names:
-                continue
-            if (
-                len(fields) != 10
-                or fields[0] not in ("0", "1")
-                or fields[1] not in ("0", "1")
-                or not _TSV_UINT_RE.fullmatch(fields[8])
-                or not all(_TSV_FLOAT_RE.fullmatch(fields[k]) for k in (2, 3, 5, 6))
-            ):
-                raise ValueError(f"unexpected row in [{path}]: {fields!r}")
-            if "1" in fields[:2] and (fields[7], int(fields[8])) not in skip:
-                left, right, diff, stat_threshold = (float(fields[k]) for k in (2, 3, 5, 6))
-                verdict = "changed" if fields[0] == "1" else "unstable"
-                unstable.append({"test": fields[7], "query_index": int(fields[8]), "verdict": verdict, "left": left,
-                                 "right": right, "diff": diff, "stat_threshold": stat_threshold})
-
-    for (test, query_index), (reference, tested) in sorted(series.items()):
-        times = [t for _, t in sorted(tested)]
-        if (
-            (test, query_index) in skip
-            or (tests_only and reference)
-            or len(times) < RUN_TREND_MIN_RUNS
-            or statistics.median(times) <= 0
-        ):
-            continue
-        spread = statistics.pstdev(times) / statistics.median(times)
-        if spread > UNSTABLE_MAX_RELATIVE_STDDEV:
-            unstable.append(
-                {"test": test, "query_index": query_index, "spread": spread, "tested": times, "same_code": tests_only}
-            )
-    return sorted(unstable, key=lambda q: (q["test"], q["query_index"]))
-
-
-def changed_tests_gate(info, test_files, workdir, same_build):
-    """The checks of the tests this PR adds or changes in this shard: queries whose time keeps growing with each run,
-    and unstable queries. `same_build` is whether the reference is a performance reference build of the sources of the
-    tested master commit.
-    Returns `(fail, message suffix, Check Results children)`."""
+def run_trend_gate(info, test_files, workdir):
+    """The run-trend check of the tests this PR adds or changes in this shard:
+    `(fail, message suffix, Check Results children)`."""
     changed_files = info.get_changed_files()
     if changed_files is None:
-        print("WARNING: the changed files are unknown, not checking the tests this PR adds or changes")
+        print("WARNING: the changed files are unknown, not checking changed tests for query times that keep growing")
         info.add_workflow_warning(
-            "Performance comparison: the changed files are unknown, so the tests this PR adds or changes were not checked"
+            "Performance comparison: the changed files are unknown, so the tests this PR adds or changes "
+            "were not checked for query times that keep growing with each run"
         )
         return False, "", []
     try:
@@ -2896,19 +2519,11 @@ def changed_tests_gate(info, test_files, workdir, same_build):
             for name in test_discovery.changed_tests(changed_files, "./tests/performance/")
             if name in test_files
         }
-        trends, unstable = [], []
-        if names:
-            query_runs = read_query_runs(f"{workdir}/analyze/query-runs.tsv", names)
-            trends = find_run_trends(query_runs)
-            # A PR that changes only tests, compared with a build made like its own, runs the same code on both servers.
-            tests_only = same_build and all(f.removeprefix("./").startswith("tests/") for f in changed_files)
-            unstable = find_unstable_queries(
-                workdir, query_runs, names, tests_only, {(t["test"], t["query_index"]) for t in trends}
-            )
+        trends = find_run_trends(f"{workdir}/analyze/query-runs.tsv", names) if names else []
     except Exception as e:
         traceback.print_exc()
-        return True, f"; could not check the queries of the tests this PR adds or changes: {e}", []
-    if not trends and not unstable:
+        return True, f"; could not check whether query times of the tests this PR adds or changes keep growing: {e}", []
+    if not trends:
         return False, "", []
 
     def series(times):
@@ -2930,45 +2545,10 @@ def changed_tests_gate(info, test_files, workdir, same_build):
         )
         for t in trends
     ]
-    for q in unstable:
-        if "verdict" in q:
-            name = f"Query {q['test']} #{q['query_index']} is unstable"
-            text = (
-                "This pull request changes only tests, so both servers run the same code, yet the report marks the "
-                f"query {q['verdict']}: median time {q['left']:.4g} s on the reference server, {q['right']:.4g} s on "
-                f"the tested one, relative difference {q['diff']:+.3f}, randomization threshold "
-                f"{q['stat_threshold']:.3f}."
-            )
-        else:
-            name = f"Query {q['test']} #{q['query_index']} time varies too much from run to run"
-            why = (
-                "The query ran only on the tested server (it failed on the reference server), so the report does not "
-                "compare it"
-                if q["same_code"]
-                else "The two servers do not run the same build"
-            )
-            text = (
-                f"Run times on the tested server, s: {series(q['tested'])}; their standard deviation is "
-                f"{q['spread']:.0%} of their median (the check fails above {UNSTABLE_MAX_RELATIVE_STDDEV:.0%}). "
-                f"{why}, so the test is judged by its runs on the tested server; after the merge both servers of "
-                "master run this code, so the query would vary as much on both."
-            )
-        text += (
-            " Usually the query runs for a few milliseconds or waits for something besides its own work, such as "
-            'Keeper or the network; make each run do more work. See "Unstable queries in a new or changed test" in '
-            "tests/performance/README.md."
-        )
-        children.append(Result(name=name, status=Result.Status.FAIL, info=text, links=[UNSTABLE_README]))
     for child in children:
         print(f"{child.name}: {child.info}")
-    suffix = ""
-    if trends:
-        subject = "1 query" if len(trends) == 1 else f"{len(trends)} queries"
-        suffix += f"; the time of {subject} of the tests this PR adds or changes keeps growing with each run"
-    if unstable:
-        subject = "1 query" if len(unstable) == 1 else f"{len(unstable)} queries"
-        suffix += f"; {subject} of the tests this PR adds or changes {'is' if len(unstable) == 1 else 'are'} unstable"
-    return True, suffix, children
+    subject = "1 query" if len(trends) == 1 else f"{len(trends)} queries"
+    return True, f"; the time of {subject} of the tests this PR adds or changes keeps growing with each run", children
 
 
 # Outcomes of fetching one previous result artifact from S3.
@@ -3304,20 +2884,6 @@ def _perf_client(port):
     )
 
 
-def remove_outdated_parts(client, table, timeout=120):
-    # A cleanup thread that finds little to remove sleeps up to max_cleanup_delay_period (300 s); START CLEANUP wakes it.
-    database, name = table.split(".")
-    # `_state` also lists the parts being deleted, which `active = 0` does not.
-    query = f"SELECT count() FROM system.parts WHERE database = '{database}' AND table = '{name}' AND _state != 'Active'"
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        Shell.check(f'{client} --query "SYSTEM START CLEANUP {table}"', strict=True)
-        time.sleep(1)
-        if Shell.get_output_or_raise(f'{client} --query "{query}"') == "0":
-            return
-    raise RuntimeError(f"remove_outdated_parts: the replaced parts of {table} are still on disk after {timeout}s")
-
-
 def rebuild_table(port, source, destination):
     # Re-insert an attached dataset through the running server so its parts are
     # written by that server's own binary and settings (sparse columns,
@@ -3349,15 +2915,12 @@ def rebuild_table(port, source, destination):
     # Variable granularity would make the merged part's granules follow how the parallel INSERT split the
     # rows, which differs between the two servers; a constant one gives both the same layout.
     Shell.check(f'{client} --query "ALTER TABLE {target} MODIFY SETTING use_const_adaptive_granularity = 1"', strict=True, verbose=True)
-    # Parts replaced by merges would otherwise stay on disk for 8 minutes, taking the space of the tests that start meanwhile.
-    Shell.check(f'{client} --query "ALTER TABLE {target} MODIFY SETTING old_parts_lifetime = 0"', strict=True, verbose=True)
     Shell.check(f'{client} --query "INSERT INTO {target} SELECT * FROM {source} SETTINGS {insert_settings}"', strict=True, verbose=True)
     # A timed-out OPTIMIZE FINAL is a no-op that still exits 0, so without optimize_throw_if_noop
     # the swap below can run on a table whose parts are still being merged.
     Shell.check(f'{client} --query "OPTIMIZE TABLE {target} FINAL SETTINGS optimize_throw_if_noop = 1, optimize_skip_merged_partitions = 1"', strict=True, verbose=True)
-    remove_outdated_parts(client, target)
     # The merged part keeps its granules; the reset keeps `CREATE TABLE ... AS` clones on the default.
-    Shell.check(f'{client} --query "ALTER TABLE {target} RESET SETTING use_const_adaptive_granularity, old_parts_lifetime"', strict=True, verbose=True)
+    Shell.check(f'{client} --query "ALTER TABLE {target} RESET SETTING use_const_adaptive_granularity"', strict=True, verbose=True)
     if target != destination:
         old = f"{destination}_old"
         Shell.check(f'{client} --query "DROP TABLE IF EXISTS {old} SYNC"', strict=True, verbose=True)
@@ -3365,19 +2928,6 @@ def rebuild_table(port, source, destination):
         Shell.check(f'{client} --query "DROP TABLE {old} SYNC"', strict=True, verbose=True)
     else:
         Shell.check(f'{client} --query "DROP TABLE {source} SYNC"', strict=True, verbose=True)
-
-
-def rebuild_database(port, database):
-    # Rebuild every table of the database in place. Each table ends as one part.
-    client = _perf_client(port)
-    tables = Shell.get_output(f'{client} --query "SHOW TABLES FROM {database}"', strict=True).split()
-    if not tables:
-        raise RuntimeError(f"rebuild_database: no tables in {database}")
-    # An interrupted rebuild_table leaves <table>_rebuild and <table>_old behind.
-    # Rebuilding <table> drops them, and fails if <table> itself is missing.
-    names = sorted({table.removesuffix("_rebuild").removesuffix("_old") for table in tables})
-    for table in names:
-        rebuild_table(port, f"{database}.{table}", f"{database}.{table}")
 
 
 POPULATE_DONE_MARKER = "test._populate_done"
@@ -3472,10 +3022,10 @@ def attach_datasets(port, server_db):
 
 
 def populate_data(port):
-    # Rebuild the datasets on one server, sequentially. The three hits inserts
+    # Rebuild the hits datasets on one server, sequentially. The three inserts
     # share the per-user memory limit (~28GiB) and hits_100m_single alone uses
     # ~21GiB, so running them in parallel is killed by the OvercommitTracker.
-    # A dedicated marker table is created only after all tables are
+    # A dedicated marker table is created only after all three tables are
     # rebuilt: it is the "done" signal for the re-entrant restart() skip. Table
     # existence cannot serve as the marker, because the in-place *_single tables
     # already exist (attached from the tarball) before they are rebuilt.
@@ -3484,13 +3034,13 @@ def populate_data(port):
         print(f"populate_data: server {port} already populated, skipping")
         return
     Shell.check(f'{client} --query "CREATE DATABASE IF NOT EXISTS test"', strict=True, verbose=True)
-    # The hits, tpch and tpcds datasets are rebuilt.
-    # The values dataset keeps its tarball parts.
+    # Scope: only the hits datasets are rebuilt (they back the bulk of the
+    # suite, including clickbench). The other attached datasets (tpch, tpcds,
+    # values) still read their frozen tarball parts, so write-time defaults are
+    # not yet exercised on those workloads.
     rebuild_table(port, "default.hits_10m_single", "default.hits_10m_single")
     rebuild_table(port, "default.hits_100m_single", "default.hits_100m_single")
     rebuild_table(port, "datasets.hits_v1", "test.hits")
-    rebuild_database(port, "tpch10")
-    rebuild_database(port, "tpcds")
     Shell.check(f'{client} --query "CREATE TABLE {POPULATE_DONE_MARKER} (done UInt8) ENGINE = Log"', strict=True, verbose=True)
 
 
@@ -3546,12 +3096,11 @@ def main():
     # `release_base` replaces the tests with their vintage of the release branch point.
     assert not (TABLE_ENGINE and compare_against_release), "the Iceberg configuration runs in master_head mode only"
 
+    # release_version = CHVersion.get_release_version()
     info = Info()
     # Before any stage: a job without a usable timeout fails now, not after the benchmarks.
     end = job_end(info) if compare_against_master and not info.is_local_run else None
-    tests_end = None if nightly or end is None else end - TESTS_END_RESERVE_SEC
     reference_chain = []
-    same_build = False
 
     # Read before any stage, so that a resume attributes the same commits.
     if nightly:
@@ -3564,7 +3113,7 @@ def main():
         link_for_ref_ch = ""
     elif Utils.is_arm():
         if compare_against_master:
-            link_for_ref_ch, reference_chain, same_build = find_prev_build(info, "build_arm_release")
+            link_for_ref_ch, reference_chain = find_prev_build(info, "build_arm_release")
             assert link_for_ref_ch, "reference clickhouse build has not been found"
         elif compare_against_release:
             link_for_ref_ch = find_base_release_build(info, "build_arm_release")
@@ -3573,7 +3122,7 @@ def main():
             assert False
     elif Utils.is_amd():
         if compare_against_master:
-            link_for_ref_ch, reference_chain, same_build = find_prev_build(info, "build_amd_release")
+            link_for_ref_ch, reference_chain = find_prev_build(info, "build_amd_release")
             assert link_for_ref_ch, "reference clickhouse build has not been found"
         elif compare_against_release:
             link_for_ref_ch = find_base_release_build(info, "build_amd_release")
@@ -3612,8 +3161,7 @@ def main():
 
     test_keyword = args.test
     selection_path = Path(temp_dir) / "performance_selection.json"
-    # A pull request runs every query of the tests it adds or changes.
-    all_query_tests = set(test_discovery.changed_tests(info.get_changed_files() or [], "./tests/performance/")) if info.pr_number > 0 else set()
+    all_query_tests = set()
     selection_result = None
 
     # Selected up front (after the release_base vintage checkout above): Configure needs the list for the S3 decision.
@@ -3621,6 +3169,7 @@ def main():
     if nightly:
         test_files.remove("calibration.xml")
     # TODO: in PRs filter test files against changed files list if only tests has been changed
+    # changed_files = info.get_custom_data("changed_files")
     if test_keyword:
         test_files = [file for file in test_files if test_keyword in file]
     elif TABLE_ENGINE:
@@ -3654,8 +3203,8 @@ def main():
     elif info.pr_number > 0 and compare_against_master and not info.is_local_run:
         from ci.jobs.scripts.find_tests import GitHubUnavailableError
         from ci.jobs.scripts.performance_selection import (
+            PerformanceSelection,
             full_suite_reason,
-            load_perf_prehook_selection,
             pr_shards,
         )
         from ci.praktika.cidb import CIDBTimeoutError
@@ -3667,12 +3216,9 @@ def main():
         if reason:
             selection = {"mode": "full", "reason": reason, "selected": test_files}
         else:
-            # The selection ran host-side in the `perf_select_tests_hook` pre-hook,
-            # where the privileged CIDB connection is reachable; read its result
-            # here instead of resolving the secret in the container.
+            selector = PerformanceSelection(info)
             try:
-                test_files, selection_diagnostics = load_perf_prehook_selection()
-                all_query_tests = set(test_files)
+                test_files, all_query_tests = selector.select(test_files)
             except (CIDBTimeoutError, GitHubUnavailableError) as error:
                 message = f"Performance tests were not run: test selection unavailable: {error}"
                 info.add_workflow_warning(message)
@@ -3689,7 +3235,7 @@ def main():
                 # into an expensive full run or a successful empty selection.
                 selection_path.parent.mkdir(parents=True, exist_ok=True)
                 selection_path.write_text(
-                    json.dumps(getattr(error, "selection_diagnostics", {}), indent=2) + "\n"
+                    json.dumps(selector.selection_diagnostics, indent=2) + "\n"
                 )
                 Result(
                     name="Performance test selection",
@@ -3698,7 +3244,7 @@ def main():
                     files=[str(selection_path)],
                 ).complete_job()
                 return
-            selection = {"mode": "selected", **selection_diagnostics}
+            selection = {"mode": "selected", **selector.selection_diagnostics}
         test_files = test_files[batch_num::total_batches]
         selection.update(
             shard=batch_num + 1,
@@ -3845,27 +3391,6 @@ def main():
         )
         res = results[-1].is_ok()
 
-    # The AMD performance comparison must measure a ThinLTO (PGO/BOLT) `amd_release` binary.
-    # A local run (`praktika run ... --pr N --sha SHA`) can download or be pointed at a
-    # differently optimized binary. Comparing a non-ThinLTO binary with the ThinLTO
-    # reference would report bogus changes, so refuse it, unless the run compares with its
-    # own `--reference-path` binary or opts out with `--allow-non-thinlto`. This does not
-    # depend on the stages: a run resumed at any stage
-    # (`--param restart`) can measure the binary that was downloaded for it. Even the
-    # `report` and `check_results` stages run the changed queries again to confirm them
-    # (`confirm_changes` in `compare.sh`).
-    if res and not args.reference_path and not args.allow_non_thinlto:
-        link_flags = get_binary_link_flags(f"{ch_path}/clickhouse")
-        results.append(
-            Result(
-                name="Tested binary is a ThinLTO build",
-                status=Result.Status.OK if "-flto=thin" in link_flags else Result.Status.FAIL,
-                info=f"LINK_FLAGS: {link_flags}"
-                + ("" if "-flto=thin" in link_flags else "; pass --allow-non-thinlto to compare it anyway"),
-            )
-        )
-        res = results[-1].is_ok()
-
     if not nightly:
         reference_sha = ""
     if res and JobStages.INSTALL_CLICKHOUSE_REFERENCE in stages:
@@ -3934,7 +3459,8 @@ def main():
                     f"touch {perf_wd}/historical-thresholds.tsv", verbose=True
                 )
                 return True
-            # A read of the daily snapshot, about 7500 rows.
+            # The query takes 8 to 10 s, so a 10 s timeout lost the thresholds
+            # of about half of the runs.
             result = cidb.do_select_query(
                 query=GET_HISTORICAL_TRESHOLDS_QUERY,
                 timeout=Settings.CI_DB_QUERY_TIMEOUT_SEC,
@@ -4166,32 +3692,15 @@ def main():
 
         def run_tests():
             last_flush = time.monotonic()
-            # Every query whose time changed gets about 10 seconds of profile runs. A change that moves
-            # most queries (e.g. a new cache) would otherwise spend about an hour of the shard on profiles,
-            # and the tests that do not fit before the job timeout would not run: profile only until the
-            # budget is spent.
-            profile_seconds_left = PROFILE_BUDGET_SEC
-            for i, test in enumerate(test_files):
-                time_limit = None if tests_end is None else tests_end - time.monotonic()
-                if time_limit is not None and time_limit <= 0:
-                    for not_run in test_files[i:]:
-                        name = not_run.split("/")[-1].removesuffix(".xml")
-                        with open(f"{perf_wd}/{name}-err.log", "w") as f:
-                            f.write(f"{name}: not run, no time left before the job timeout\n")
-                    break
-                # Both servers store their data under perf_wd.
-                print(f"Free disk space before {test}: {shutil.disk_usage(perf_wd).free / 2**30:.1f} GiB")
-                clean, profile_total = CHServer.run_test(
+            for test in test_files:
+                clean = CHServer.run_test(
                     "./tests/performance/" + test,
                     max_queries=0 if nightly or test in all_query_tests else 10,
                     pr_number=info.pr_number,
                     results_path=perf_wd,
                     long=nightly,
                     table_engine=TABLE_ENGINE,
-                    time_limit=time_limit,
-                    profile_seconds=10 if profile_seconds_left > 0 else 0,
                 )
-                profile_seconds_left -= profile_total
                 cleanup_user_files()
                 writes_s3 = TABLE_ENGINE == "iceberg_s3" or (nightly and f"./tests/performance/{test}" in s3_paths)
                 # After a complete teardown; a failed S3 cleanup is an error record and ends the batch, the report still runs.
@@ -4226,7 +3735,7 @@ def main():
             Result.from_commands_run(
                 name="Export system logs",
                 command=export_system_logs,
-                command_args=[log_export_servers, tests_end],
+                command_args=[log_export_servers],
                 with_info=True,
             )
         )
@@ -4253,8 +3762,7 @@ def main():
                     f"\nWARNING: {reference_warning}\nReference commit: {reference_sha}\n"
                 )
         with open(f"{perf_wd}/run-warnings.tsv", "w", encoding="utf-8") as warnings:
-            for warning in ([reference_warning] if reference_warning else []) + reference_timeout_warnings(perf_wd):
-                warnings.write(warning + "\n")
+            warnings.write(reference_warning + "\n" if reference_warning else "")
         right_commit = f"echo tested binary commit {tested_sha}" if nightly else "git log -1 HEAD"
         Shell.check(f"{right_commit} > {perf_wd}/right-commit.txt")
         os.environ["CLICKHOUSE_PERFORMANCE_COMPARISON_CHECK_NAME_PREFIX"] = (
@@ -4296,31 +3804,183 @@ def main():
 
         res = results[-1].is_ok()
 
-    # In `master_head` mode the dashboard gate runs after the report; give it a
-    # budget to send the shard and read the verdict. The CIDB uploads no longer
-    # gate the shard and move to the `perf_cidb_upload_hook` post-hook.
-    dashboard_deadline = None
+    # In `master_head` mode the dashboard gate judges the shard on these
+    # uploads, so its wait ends by their deadline.
+    upload_deadline = None
     if compare_against_master:
         budget = upload_budget(end)
-        print(f"Dashboard gate budget: {budget:.0f}s")
-        dashboard_deadline = time.monotonic() + budget
+        print(f"Upload budget: {budget:.0f}s")
+        upload_deadline = time.monotonic() + budget
+    # A dashboard input stays here, with the reason, until its upload succeeds.
+    missing_dashboard_inputs = {}
 
     if res and not info.is_local_run and JobStages.REPORT in stages:
-        # Build the upload TSVs (they need `clickhouse-local`) and write the
-        # manifest the `perf_cidb_upload_hook` post-hook replays into CIDB on the
-        # host: the job container has no AWS access to the CIDB write secret. Best
-        # effort - a failed upload does not fail the job, the gate judged the shard
-        # from the measurements it sent the dashboard directly.
-        def prepare_cidb_upload_manifest():
-            prepare_cidb_uploads(
-                info, reference_sha, tested_sha, compare_against_release, nightly
+
+        def insert_raw_query_metrics_data():
+            missing_dashboard_inputs[RAW_QUERY_METRICS_TABLE] = "the upload step failed"
+            cidb = CIDBCluster()
+            if not build_raw_query_metrics_tsv():
+                print("WARNING: Failed to prepare raw query metrics TSV")
+                missing_dashboard_inputs[RAW_QUERY_METRICS_TABLE] = "failed to prepare the TSV"
+                return not nightly
+
+            check_start_time = get_check_start_time()
+
+            date = utc_now().date().isoformat()
+
+            with open(raw_query_metrics_path, "r", encoding="utf-8") as f:
+                data = f.read()
+
+            insert_metadata = get_insert_metadata(info, compare_against_release)
+            query = INSERT_RAW_QUERY_METRICS_DATA.format(
+                RAW_QUERY_METRICS_TABLE=RAW_QUERY_METRICS_TABLE,
+                EVENT_DATE=date,
+                CHECK_START_TIME=check_start_time,
+                PR_NUMBER=info.pr_number,
+                REF_SHA=escape_sql_string(reference_sha),
+                CUR_SHA=escape_sql_string(tested_sha),
+                **insert_metadata,
             )
-            return True
+
+            print(f"Do insert raw query metrics query: >>>\n{query}\n<<<")
+            chunks = split_into_chunks(data, CIDB_CHUNK_ROWS) if nightly else [data]
+            error = None
+            for i, chunk in enumerate(chunks):
+                line_count = chunk.count("\n")
+                chunk_error = insert_into_cidb(
+                    cidb,
+                    info,
+                    RAW_QUERY_METRICS_TABLE,
+                    query,
+                    chunk,
+                    upload_deadline,
+                    token_key=f"{RAW_QUERY_METRICS_TABLE}/{i}" if nightly else None,
+                )
+                if chunk_error is None:
+                    print(f"Inserted [{line_count}] raw query metric lines")
+                else:
+                    print(f"Inserted [{line_count}] raw query metric lines - failed: {chunk_error}")
+                    error = error or chunk_error
+            if error is None:
+                del missing_dashboard_inputs[RAW_QUERY_METRICS_TABLE]
+            else:
+                missing_dashboard_inputs[RAW_QUERY_METRICS_TABLE] = error
+            return error is None or not nightly
 
         results.append(
             Result.from_commands_run(
-                name="Prepare CIDB uploads",
-                command=prepare_cidb_upload_manifest,
+                name="Insert raw query metrics data",
+                command=insert_raw_query_metrics_data,
+                with_info=True,
+            )
+        )
+
+    if (
+        res
+        and not info.is_local_run
+        and not compare_against_release
+        and JobStages.REPORT in stages
+    ):
+
+        def insert_historical_data():
+            missing_dashboard_inputs[HISTORICAL_DATA_TABLE] = "the upload step failed"
+            cidb = CIDBCluster()
+            now = utc_now()
+            date = now.date().isoformat()
+            date_time = format_utc_date_time(now)
+
+            report_path = f"{perf_wd}/report/all-query-metrics.tsv"
+            with open(report_path, "r", encoding="utf-8") as f:
+                lines = f.readlines()
+                data = "".join(lines)
+
+            insert_metadata = get_insert_metadata(info, compare_against_release)
+            query = INSERT_HISTORICAL_DATA.format(
+                EVENT_DATE=date,
+                EVENT_DATE_TIME=date_time,
+                PR_NUMBER=info.pr_number,
+                REF_SHA=escape_sql_string(reference_sha),
+                CUR_SHA=escape_sql_string(tested_sha),
+                **insert_metadata,
+            )
+
+            print(f"Do insert historical data query: >>>\n{query}\n<<<")
+            error = insert_into_cidb(
+                cidb, info, HISTORICAL_DATA_TABLE, query, data, upload_deadline
+            )
+            if error is None:
+                print(f"Inserted [{len(lines)}] lines")
+                del missing_dashboard_inputs[HISTORICAL_DATA_TABLE]
+            else:
+                print(f"Inserted [{len(lines)}] lines - failed: {error}")
+                missing_dashboard_inputs[HISTORICAL_DATA_TABLE] = error
+            return error is None or not nightly
+
+        results.append(
+            Result.from_commands_run(
+                name="Insert historical data",
+                command=insert_historical_data,
+                with_info=True,
+            )
+        )
+
+    if res and not info.is_local_run and JobStages.REPORT in stages:
+
+        def insert_report_aggregates():
+            """Upload all aggregate report TSVs and the tested-commits summary.
+
+            Each upload is attempted independently; a failure or missing
+            input for one table does not block the others. A failed upload
+            does not fail this step; the dashboard gate fails the check when a
+            table it judges from is missing. A nightly run has no dashboard
+            gate, so it fails this step directly when the test times upload
+            fails.
+            """
+            missing_dashboard_inputs[TEST_TIMES_TABLE] = "the upload step failed"
+            cidb = CIDBCluster()
+            ok = True
+            for cfg in REPORT_UPLOADS:
+                try:
+                    error = run_report_upload(
+                        cfg=cfg,
+                        cidb=cidb,
+                        info=info,
+                        reference_sha=reference_sha,
+                        tested_sha=tested_sha,
+                        compare_against_release=compare_against_release,
+                        deadline=upload_deadline,
+                    )
+                except Exception as e:
+                    traceback.print_exc()
+                    error = repr(e)
+                if cfg["table"] in DASHBOARD_INPUT_TABLES:
+                    if error is None:
+                        missing_dashboard_inputs.pop(cfg["table"], None)
+                    else:
+                        missing_dashboard_inputs[cfg["table"]] = error
+                # A nightly run requires the test times; the other tables stay best effort.
+                if nightly and cfg["table"] == TEST_TIMES_TABLE:
+                    ok = error is None
+
+            try:
+                insert_flamegraph_stacks(
+                    cidb=cidb,
+                    info=info,
+                    reference_sha=reference_sha,
+                    tested_sha=tested_sha,
+                    compare_against_release=compare_against_release,
+                    deadline=upload_deadline,
+                    nightly=nightly,
+                )
+            except Exception:
+                traceback.print_exc()
+
+            return ok
+
+        results.append(
+            Result.from_commands_run(
+                name="Insert report aggregates",
+                command=insert_report_aggregates,
                 with_info=True,
             )
         )
@@ -4395,26 +4055,17 @@ def main():
                 # many queries crossed their per-shard threshold: a single
                 # 20x regression used to pass as "1 slower".
                 try:
-                    assert dashboard_deadline is not None
+                    assert upload_deadline is not None
                     dashboard_regressions = perf_dashboard_gate(
                         info,
                         get_perf_arch(),
                         f"{perf_wd}/report/all-query-metrics.tsv",
-                        raw_query_metrics_path,
-                        reference_sha,
-                        tested_sha,
-                        dashboard_deadline,
+                        upload_deadline,
+                        missing_dashboard_inputs,
                     )
                     dashboard_regressions = confirm_dashboard_regressions(
                         dashboard_regressions, info.pr_number, perf_wd, end
                     )
-                    if get_perf_arch() == "amd":
-                        blocking = [row for row in dashboard_regressions if not row["confirmation_passed"]]
-                        notes = code_layout.branch_alias_notes(
-                            perf_wd, [(row["test"], row["query_index"]) for row in blocking]
-                        )
-                        for row in blocking:
-                            row["layout"] = notes.get((row["test"], row["query_index"]))
                 except PerfDashboardUnavailable as e:
                     print(f"ERROR: {e}")
                     slower = shared = None
@@ -4451,18 +4102,16 @@ def main():
         elif not message:
             status = Result.Status.FAIL
             message = "No message in report."
-        changed_tests_children = []
+        trend_children = []
         if compare_against_master and not nightly and not TABLE_ENGINE and info.pr_number > 0 and not info.is_local_run:
-            changed_tests_fail, changed_tests_suffix, changed_tests_children = changed_tests_gate(
-                info, test_files, perf_wd, same_build
-            )
-            if changed_tests_fail:
+            trend_fail, trend_suffix, trend_children = run_trend_gate(info, test_files, perf_wd)
+            if trend_fail:
                 status = Result.Status.FAIL
-            message += changed_tests_suffix
+            message += trend_suffix
         # Copy slower/unstable queries into Check Results so that Praktika
         # attaches per-query CIDB history links in the report.
         check_sub_results = build_dashboard_results_children(dashboard_regressions)
-        check_sub_results += changed_tests_children
+        check_sub_results += trend_children
         # Find the "Tests" sub-result that holds per-query results
         tests_result = None
         for r in results:

@@ -66,7 +66,7 @@ TEST(ConversionMonotonic, toStringFixedString)
 
 TEST(ConversionMonotonic, toStringLowCardinalityFixedString)
 {
-    DataTypeLowCardinality low_cardinality_fixed_string_type(DB::make_intrusive<DataTypeFixedString>(4));
+    DataTypeLowCardinality low_cardinality_fixed_string_type(std::make_shared<DataTypeFixedString>(4));
 
     const auto monotonicity = ToStringMonotonicity::get(low_cardinality_fixed_string_type, {}, {});
 
@@ -88,7 +88,7 @@ TEST(ConversionMonotonic, toStringString)
 
 TEST(ConversionMonotonic, toStringLowCardinalityString)
 {
-    DataTypeLowCardinality low_cardinality_string_type(DB::make_intrusive<DataTypeString>());
+    DataTypeLowCardinality low_cardinality_string_type(std::make_shared<DataTypeString>());
 
     const auto monotonicity = ToStringMonotonicity::get(low_cardinality_string_type, {}, {});
 
