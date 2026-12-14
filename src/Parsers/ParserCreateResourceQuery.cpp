@@ -5,6 +5,7 @@
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ExpressionListParsers.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -160,9 +161,9 @@ bool ParserCreateResourceQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Exp
     return true;
 }
 
-std::map<String, Documentation> ParserCreateResourceQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserCreateResourceQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["CREATE RESOURCE"] =
     {

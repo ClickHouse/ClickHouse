@@ -20,6 +20,8 @@ namespace DB::PrometheusQueryToSQL
 
 SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & context)
 {
+    chassert(!(query_piece.metric_name_dropped && query_piece.single_metric_name));
+
     if (query_piece.type != ResultType::INSTANT_VECTOR)
     {
         /// toVectorGrid() can only be called for an instant vector.
@@ -74,7 +76,9 @@ SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & cont
             query_piece.select_query = builder.getSelectQuery();
             query_piece.store_method = StoreMethod::VECTOR_GRID;
             query_piece.scalar_value = {};
+            chassert(!query_piece.single_metric_name);
             query_piece.metric_name_dropped = true;
+            query_piece.single_metric_name = false;
 
             return std::move(query_piece);
         }
@@ -95,7 +99,9 @@ SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & cont
 
             query_piece.select_query = builder.getSelectQuery();
             query_piece.store_method = StoreMethod::VECTOR_GRID;
+            chassert(!query_piece.single_metric_name);
             query_piece.metric_name_dropped = true;
+            query_piece.single_metric_name = false;
 
             return std::move(query_piece);
         }
