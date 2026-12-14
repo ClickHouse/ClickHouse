@@ -391,9 +391,9 @@ The Regional and zonal DNS names of the VPC endpoint aren't part of the TLS cert
 
 ## Remove AWS PrivateLink {#remove}
 
-To stop using AWS PrivateLink, delete the VPC endpoint in your AWS account and remove its ID from the allow list of your instance.
+To stop using AWS PrivateLink, remove the VPC endpoint ID from the allow list of your instance (**Settings** → **Private endpoints**), then delete the VPC endpoint in your AWS account. After you remove the ID, the VPC endpoint shows **Rejected** in AWS.
 
-To delete the endpoint service of your instance, use the [delete API](/products/cloud/api-reference/postgres/postgres-private-endpoint-delete):
+The endpoint service of your instance can't be deleted in the ClickHouse Cloud console. To delete it, use the [delete API](/products/cloud/api-reference/postgres/postgres-private-endpoint-delete):
 
 ```bash
 curl --silent --user "${KEY_ID:?}:${KEY_SECRET:?}" \
