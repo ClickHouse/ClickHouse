@@ -16,7 +16,7 @@ SQLQueryPiece fromFunctionPi(
     checkNumberOfArguments(function_node, arguments, 0);
 
     /// This implementation is similar to the implementation of function fromLiteral().
-    auto node_range = context.node_range_getter.get(function_node);
+    auto node_range = context.node_range_getter.getEvaluationRange(function_node);
     if (node_range.empty())
         return SQLQueryPiece{function_node, ResultType::SCALAR, StoreMethod::EMPTY};
 
