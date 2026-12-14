@@ -1038,22 +1038,14 @@ void InterpreterAlterQuery::addRequiredAccessForModifyQuerySQLSecurity(
 namespace
 {
 
-/** Prepares a copy of an expression of an `ALTER` for `RequiredSourceColumnsVisitor`, which runs on the AST as written
-  * and takes every identifier for a column:
-  *  - A column may be qualified with the table (`t.col` or `db.t.col`, as the analyzer accepts in a mutation). Such an
-  *    identifier is replaced with the unqualified name, so that the grant on the column applies. If the qualified name
-  *    is a column too (a subcolumn `col` of a column `t`), the identifier is kept and the unqualified name is added to
-  *    `extra_columns`, so both are checked.
-  *  - An identifier may name a table rather than a column: on the right side of `IN` (`x IN t`, `x IN db.t`) and in
-  *    the first argument of `dictGet` / `joinGet`. In these places it may also be a column (`x IN (col)` is parsed as
-  *    `x IN col` and compares with the column), so it is replaced with `NULL` only if it is not a column of the table
-  *    in either form; reading the other table is checked when the expression is analyzed.
-  * Without the metadata (an `ON CLUSTER` query for a table that this host does not have) the columns of the table are
-  * unknown, so every name may be a column and every form of it is checked, except in the places where a table is
-  * allowed. On the right side of `IN` the name is taken for a table: `checkNoRowPolicyForSetOperands` rejects the query
-  * if no such table exists on this host, and with `distributed_ddl_use_initial_user_and_roles` every host checks the
-  * query as the user with its own metadata. In `dictGet` / `joinGet` it is taken for a table or dictionary if one exists
-  * on this host.
+/** `RequiredSourceColumnsVisitor` treats every identifier as a column. This class fixes up a copy of the
+  * expression before it runs, so that the right columns get checked:
+  *  - `t.col` and `db.t.col` become `col`. If `t.col` is itself a column (a subcolumn), we check both names.
+  *  - A table name in `x IN t`, `dictGet(d, ...)` or `joinGet(t, ...)` is not a column, so we replace it with `NULL`.
+  *    But `x IN (col)` is parsed as `x IN col`, so we only do this when the name is not a column of the table.
+  * For `ON CLUSTER`, this host may not have the table. Then we don't know its columns, so we check every name,
+  * except that the right side of `IN` is taken as a table. That's safe: every host checks the query again with
+  * its own metadata.
   */
 class ColumnIdentifiersPreparer
 {
@@ -1109,13 +1101,12 @@ private:
             || metadata->isVirtualColumn(name);
     }
 
-    /// The number of leading parts of `identifier` that qualify a column with this table: 1 for `t.col`, 2 for
-    /// `db.t.col`, and 0 if it is not qualified with this table.
+    /// How many leading parts of `identifier` are the table prefix: 1 for `t.col`, 2 for `db.t.col`.
     [[nodiscard]] std::vector<size_t> tableQualifierLengths(const ASTIdentifier & identifier) const
     {
         std::vector<size_t> lengths;
         const auto & parts = identifier.name_parts;
-        /// A part given by a query parameter is only known later, it does not name this table.
+        /// An empty part is a query parameter, so it can't be this table.
         if (std::ranges::any_of(parts, [](const String & part) { return part.empty(); }))
             return lengths;
         if (parts.size() >= 2 && parts[0] == table)
@@ -1137,8 +1128,7 @@ private:
         return result;
     }
 
-    /// Whether `identifier` in a place where a table is allowed (the right side of `IN` if `is_in`) names a table or a
-    /// dictionary rather than a column.
+    /// In a place where a table is allowed, does `identifier` name a table or dictionary rather than a column?
     [[nodiscard]] bool namesTable(const ASTIdentifier & identifier, bool is_in) const
     {
         if (metadata)
@@ -1195,21 +1185,11 @@ private:
 
 }
 
-/** Adds `SELECT` on every table column that `expressions` read. Used for the expressions of an `ALTER` that are
-  * evaluated over the data of the table on behalf of the user, but not by a `SELECT` that would check them:
-  *  - the `DEFAULT`, `MATERIALIZED`, `ALIAS` or `EPHEMERAL` expression and the `TTL` of a column are stored in the
-  *    table metadata and later evaluated for every reader: a `SELECT` of an `ALIAS` column is authorized by the
-  *    grant on the alias name alone (see `collectReferencedColumnNames`);
-  *  - the assignments and the predicate of `UPDATE` write the values they read into the updated columns;
-  *  - the predicate of `DELETE` decides which rows disappear, so whoever can read the remaining rows learns it;
-  *  - the table `TTL` deletes or moves rows by its condition and `GROUP BY ... SET` writes aggregates into columns.
-  * Evaluating such an expression is therefore an act of reading every column it references.
+/** Requires `SELECT` on every column that `expressions` read. Without this, a user could read a column they
+  * have no access to through an `ALTER`: an `ALIAS` column pointing at it, an `UPDATE` copying it into another
+  * column, or a `DELETE` / `TTL` whose condition reveals its values.
   *
-  * Names are taken from the statement as written: a name that does not resolve to a column of the current
-  * metadata (a column added or renamed by the same statement) is still checked, which fails closed.
-  * A column may be qualified with the table, and an identifier may name another table or a dictionary rather than
-  * a column (`x IN t`, `dictGet(d, ...)`), see `ColumnIdentifiersPreparer`.
-  * SQL user-defined functions are already expanded by `executeToTable` before the access check.
+  * Names are checked as written, so a name that is not a column yet is still checked (fails closed).
   */
 void InterpreterAlterQuery::addRequiredSelectAccessForExpressions(
     AccessRightsElements & required_access,
@@ -1237,8 +1217,7 @@ void InterpreterAlterQuery::addRequiredSelectAccessForExpressions(
     NameSet referenced = data.requiredColumns();
     referenced.insert(extra_columns.begin(), extra_columns.end());
 
-    /// A column added by an earlier command of the same statement does not exist yet, and its own expression has
-    /// already been checked, so reading it reads nothing that was not checked. The same holds for its subcolumns.
+    /// Skip columns added earlier in the same `ALTER`: they don't exist yet and their expressions were already checked.
     std::erase_if(referenced, [&](const String & name)
     {
         return std::ranges::any_of(columns_added_by_statement, [&](const String & added)
@@ -1253,8 +1232,7 @@ void InterpreterAlterQuery::addRequiredSelectAccessForExpressions(
     Names column_names(referenced.begin(), referenced.end());
     std::ranges::sort(column_names);
 
-    /// A subcolumn inherits the grants of its column, as for `SELECT`. Without the storage (an `ON CLUSTER` query
-    /// for a table that this host does not have) the names are checked as written.
+    /// Map subcolumns to their columns, like `SELECT` does. Not possible if this host doesn't have the table.
     if (metadata_snapshot)
         column_names = metadata_snapshot->getColumns().getColumnNamesForSelectAccessCheck(
             column_names, context_, StorageID(database, table));
@@ -1265,10 +1243,8 @@ void InterpreterAlterQuery::addRequiredSelectAccessForExpressions(
 ASTs InterpreterAlterQuery::getUpdateExpressionsReadingTable(
     const IAST & assignments, IAST * predicate, RowExistsColumnKind row_exists_column_kind)
 {
-    /// The lightweight-delete form `_row_exists = 0` (what `DELETE FROM` is rewritten to) reads nothing but its
-    /// constant. Any other assignment copies what it reads into a column. As for the `ALTER UPDATE` right, the form
-    /// counts as a delete only when `_row_exists` is known to be the hidden marker. The predicate decides which rows
-    /// get the values or disappear, so it is read in both cases.
+    /// `_row_exists = 0` (what `DELETE FROM` becomes) reads nothing, so skip it, but only if `_row_exists` is
+    /// really the hidden delete marker. The predicate is always checked.
     ASTs expressions;
     for (const ASTPtr & assignment_ast : assignments.children)
     {
@@ -1300,8 +1276,7 @@ void InterpreterAlterQuery::addRequiredSelectAccessForCommandExpressions(
                 return;
             const auto & declaration = command.col_decl->as<const ASTColumnDeclaration &>();
 
-            /// `ADD COLUMN IF NOT EXISTS` of an existing column and `MODIFY COLUMN IF EXISTS` of a missing one do
-            /// nothing. This is known only with the metadata; without it the command is checked as if it is applied.
+            /// Skip commands that do nothing because of `IF [NOT] EXISTS`. If we don't have the table, check anyway.
             if (storage && (command.if_not_exists || command.if_exists))
             {
                 const auto metadata_snapshot = storage->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false);
@@ -1315,8 +1290,7 @@ void InterpreterAlterQuery::addRequiredSelectAccessForCommandExpressions(
             addRequiredSelectAccessForExpressions(
                 required_access, expressions, alter.getDatabase(), alter.getTable(), storage, getContext(), columns_added_by_statement);
 
-            /// Without the metadata, `IF NOT EXISTS` may skip the command on a host that has the column, and then a
-            /// later command would read the existing column, so it is not counted as added.
+            /// Without the table, `IF NOT EXISTS` might be skipped on another host, so don't treat the column as new.
             if (command.type == ASTAlterCommand::ADD_COLUMN && !(command.if_not_exists && !storage))
                 columns_added_by_statement.insert(declaration.name);
             return;
@@ -1378,7 +1352,7 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         alter.command_list->children,
         [](const auto & child) { return child->template as<ASTAlterCommand &>().sql_security != nullptr; });
 
-    /// The columns added by the commands checked so far, see `addRequiredSelectAccessForExpressions`.
+    /// Columns added by earlier commands of this `ALTER`.
     NameSet columns_added_by_statement;
     for (const auto & child : alter.command_list->children)
     {

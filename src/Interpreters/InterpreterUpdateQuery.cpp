@@ -143,8 +143,7 @@ BlockIO InterpreterUpdateQuery::execute()
     if (updates_columns)
         required_access.emplace_back(AccessType::ALTER_UPDATE, update_query.getDatabase(), update_query.getTable());
 
-    /// The assignments and the predicate read the table: `UPDATE t SET public = secret` must not copy a column the
-    /// user cannot read into one they can.
+    /// Don't let `UPDATE t SET public = secret` copy a column the user can't read into one they can.
     InterpreterAlterQuery::addRequiredSelectAccessForExpressions(
         required_access,
         InterpreterAlterQuery::getUpdateExpressionsReadingTable(*update_query.assignments, update_query.predicate.get(), row_exists_column_kind),

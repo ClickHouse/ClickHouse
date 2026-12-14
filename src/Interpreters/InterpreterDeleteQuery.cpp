@@ -101,9 +101,7 @@ BlockIO InterpreterDeleteQuery::execute()
     /// First check table storage for validations.
     StoragePtr table = DatabaseCatalog::instance().getTable(table_id, getContext());
 
-    /// The predicate decides which rows disappear, so whoever can read the remaining rows learns it: deleting by a
-    /// column requires reading it, as for `ALTER DELETE`. Checked here for every path below, including those that
-    /// do not go through `InterpreterAlterQuery` or `InterpreterUpdateQuery`.
+    /// Deleting by a column reveals its values, so it needs `SELECT` on it. Checked here so that every path below is covered.
     {
         AccessRightsElements required_access;
         InterpreterAlterQuery::addRequiredSelectAccessForExpressions(

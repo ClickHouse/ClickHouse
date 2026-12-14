@@ -48,10 +48,8 @@ public:
     /// Returns unknown when the target storage is not available on the submitting host.
     static RowExistsColumnKind getRowExistsColumnKind(const StoragePtr & storage, const ContextPtr & context_);
 
-    /// Adds `SELECT` on the columns of `database`.`table` that `expressions` read. `storage` may be null
-    /// (an `ON CLUSTER` query for a table this host does not have), then subcolumns are not mapped to their columns.
-    /// `columns_added_by_statement` are the columns added by the earlier commands of the same `ALTER`, which are not
-    /// checked.
+    /// Requires `SELECT` on the columns that `expressions` read. `storage` is null if this host doesn't have the table.
+    /// Columns in `columns_added_by_statement` are skipped.
     static void addRequiredSelectAccessForExpressions(
         AccessRightsElements & required_access,
         const ASTs & expressions,
@@ -61,8 +59,7 @@ public:
         const ContextPtr & context_,
         const NameSet & columns_added_by_statement = {});
 
-    /// The expressions of an `UPDATE` (`ALTER TABLE ... UPDATE` or `UPDATE ... SET`) that read table data: the
-    /// right-hand sides of the assignments and the predicate. Only the predicate for the lightweight-delete form.
+    /// The parts of an `UPDATE` that read table data: the assigned values and the `WHERE` condition.
     static ASTs getUpdateExpressionsReadingTable(
         const IAST & assignments, IAST * predicate, RowExistsColumnKind row_exists_column_kind);
 
@@ -84,10 +81,8 @@ private:
     /// body of a `DEFINER` or `NONE` view takes the same authority as declaring that security in the first place.
     void addRequiredAccessForModifyQuerySQLSecurity(AccessRightsElements & required_access, const StoragePtr & storage) const;
 
-    /// Adds `SELECT` on the columns read by the expressions of `command` that are evaluated over the table data:
-    /// a column declaration of `ADD COLUMN` / `MODIFY COLUMN` (e.g. `public ALIAS secret`), the assignments and
-    /// predicate of `UPDATE` (e.g. `UPDATE public = secret`), the predicate of `DELETE` (e.g. `DELETE WHERE secret = 'x'`),
-    /// and `MODIFY TTL` (e.g. `GROUP BY id SET public = any(secret)`).
+    /// Requires `SELECT` on the columns that `command` reads, e.g. `ADD COLUMN c ALIAS secret`,
+    /// `UPDATE public = secret`, `DELETE WHERE secret = 'x'` or `MODIFY TTL ... SET public = any(secret)`.
     void addRequiredSelectAccessForCommandExpressions(
         AccessRightsElements & required_access,
         const ASTAlterCommand & command,
