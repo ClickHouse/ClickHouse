@@ -22,6 +22,17 @@ ColumnWithTypeAndName callBinary(
     return {func->execute(args, func->getResultType(), input_rows_count, /*dry_run=*/ false), func->getResultType(), {}};
 }
 
+DataTypePtr resolveBinaryType(
+    const String & name,
+    const DataTypePtr & lhs,
+    const DataTypePtr & rhs,
+    ContextPtr context)
+{
+    ColumnsWithTypeAndName args = {{nullptr, lhs, {}}, {nullptr, rhs, {}}};
+    auto overloads = FunctionFactory::instance().get(name, context);
+    return overloads->build(args)->getResultType();
+}
+
 }
 
 /// Returns whether `x` is between `a` and `b` inclusive, regardless of bound order.
@@ -38,12 +49,30 @@ public:
 
     String getName() const override { return name; }
     size_t getNumberOfArguments() const override { return 3; }
-    bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return false; }
+    bool useDefaultImplementationForNulls() const override { return false; }
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & /*arguments*/) const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        return std::make_shared<DataTypeUInt8>();
+        const auto & x = arguments[0];
+        const auto & a = arguments[1];
+        const auto & b = arguments[2];
+
+        auto forward = resolveBinaryType(
+            "and",
+            resolveBinaryType("greaterOrEquals", x, a, context),
+            resolveBinaryType("lessOrEquals", x, b, context),
+            context);
+
+        auto reverse = resolveBinaryType(
+            "and",
+            resolveBinaryType("greaterOrEquals", x, b, context),
+            resolveBinaryType("lessOrEquals", x, a, context),
+            context);
+
+        return resolveBinaryType("or", forward, reverse, context);
     }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
@@ -77,7 +106,7 @@ REGISTER_FUNCTION(BetweenSymmetric)
 {
     FunctionDocumentation::Description description = R"(
 Returns `1` if `x` is within the inclusive range defined by `a` and `b` regardless of their order, otherwise `0`.
-Returns `NULL` if any argument is `NULL`.
+Returns `NULL` when comparisons evaluate to `NULL`.
     )";
     FunctionDocumentation::Syntax syntax = "betweenSymmetric(x, a, b)";
     FunctionDocumentation::Arguments arguments = {
@@ -85,7 +114,7 @@ Returns `NULL` if any argument is `NULL`.
         {"a", "First range bound."},
         {"b", "Second range bound."}
     };
-    FunctionDocumentation::ReturnedValue returned_value = {"`1` if `x` is in range, `0` otherwise, or `NULL` if any argument is `NULL`.", {"UInt8", "Nullable(UInt8)"}};
+    FunctionDocumentation::ReturnedValue returned_value = {"`1` if `x` is in range, `0` otherwise, or `NULL` when comparisons evaluate to `NULL`.", {"UInt8", "Nullable(UInt8)"}};
     FunctionDocumentation::Examples examples = {
         {"Reversed bounds", "SELECT betweenSymmetric(5, 10, 1);", "1"}
     };

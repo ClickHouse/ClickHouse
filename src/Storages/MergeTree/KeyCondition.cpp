@@ -5674,6 +5674,54 @@ void KeyCondition::extractAtomsFromFunction(const RPNBuilderTreeNode & node, con
 
     const std::string func_name = func.getFunctionName();
 
+    if (num_args == 3 && func_name == "betweenSymmetric")
+    {
+        const auto & key_arg = func.getArgumentAt(0);
+        const auto & arg_a = func.getArgumentAt(1);
+        const auto & arg_b = func.getArgumentAt(2);
+        if (!arg_a.isConstant() || !arg_b.isConstant())
+            return;
+
+        auto col_a = arg_a.getConstantColumn();
+        auto col_b = arg_b.getConstantColumn();
+        const Field field_a = (*col_a.column)[0];
+        const Field field_b = (*col_b.column)[0];
+
+        if (field_a.isNull() || field_b.isNull() || field_a.isNaN() || field_b.isNaN())
+            return;
+
+        auto extract_interval = [&](const ColumnWithTypeAndName & lo, const ColumnWithTypeAndName & hi) -> std::optional<RPNElement>
+        {
+            AtomGroup lo_group;
+            AtomGroup hi_group;
+            extractComparisonAtomsForKeyArgument(key_arg, info, "greaterOrEquals", lo, /*allow_relaxed_pruning=*/ true, lo_group);
+            extractComparisonAtomsForKeyArgument(key_arg, info, "lessOrEquals", hi, /*allow_relaxed_pruning=*/ true, hi_group);
+
+            if (lo_group.atoms.size() == 1 && hi_group.atoms.size() == 1)
+            {
+                auto & lo_atom = lo_group.atoms[0];
+                auto & hi_atom = hi_group.atoms[0];
+                if (lo_atom.key_columns == hi_atom.key_columns
+                    && lo_atom.function == RPNElement::FUNCTION_IN_RANGE
+                    && hi_atom.function == RPNElement::FUNCTION_IN_RANGE)
+                {
+                    if (auto intersected = lo_atom.range.intersectWith(hi_atom.range))
+                    {
+                        lo_atom.range = std::move(*intersected);
+                        return std::move(lo_atom);
+                    }
+                }
+            }
+            return std::nullopt;
+        };
+
+        if (auto forward = extract_interval(col_a, col_b))
+            group.atoms.push_back(std::move(*forward));
+        else if (auto reverse = extract_interval(col_b, col_a))
+            group.atoms.push_back(std::move(*reverse));
+
+        return;
+    }
     const auto atom_it = atom_map.find(func_name);
     if (atom_it == atom_map.end())
         return;

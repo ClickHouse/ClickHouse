@@ -75,3 +75,21 @@ SELECT 5 BETWEEN symmetric AND 10 FROM (SELECT 1 AS symmetric);               --
 SELECT 5 BETWEEN symmetric + 1 AND 10 FROM (SELECT 1 AS symmetric);           -- 1
 SELECT 5 BETWEEN asymmetric AND 10 FROM (SELECT 1 AS asymmetric);             -- 1
 SELECT 5 NOT BETWEEN symmetric AND 10 FROM (SELECT 1 AS symmetric);           -- 0
+
+-- 13. Constant Date vs String (useDefaultImplementationForConstants = false)
+SELECT toDate('2026-06-15') BETWEEN SYMMETRIC '2026-12-31' AND '2026-01-01'; -- 1
+
+-- 14. Nullable tuples & NaN with NULL (useDefaultImplementationForNulls = false)
+SELECT tuple(toNullable(2)) BETWEEN SYMMETRIC tuple(1) AND tuple(3);         -- 1
+SELECT nan BETWEEN SYMMETRIC 1.0 AND NULL;                                   -- 0
+
+-- 15. Identifier lookahead with word operators & subtraction
+SELECT true BETWEEN symmetric LIKE 'x%' AND true FROM (SELECT 'xyz' AS symmetric); -- 1
+SELECT 5 BETWEEN symmetric - 1 AND 10 FROM (SELECT 6 AS symmetric);                -- 1
+SELECT now() BETWEEN symmetric AT LOCAL AND now() + INTERVAL 1 HOUR FROM (SELECT now() - INTERVAL 1 HOUR AS symmetric); -- 1
+
+-- 16. MergeTree primary-key pruning with force_primary_key = 1
+CREATE TABLE t_between_pk (id UInt32) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_between_pk SELECT number FROM numbers(100);
+SELECT id FROM t_between_pk WHERE id BETWEEN SYMMETRIC 20 AND 18 ORDER BY id SETTINGS force_primary_key = 1;
+DROP TABLE t_between_pk;
