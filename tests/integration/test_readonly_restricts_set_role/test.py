@@ -4,13 +4,21 @@ from helpers.cluster import ClickHouseCluster
 
 cluster = ClickHouseCluster(__file__)
 
-# Every instance gets a copy of the production `config.xml`, which sets the element explicitly, so
-# `node_on` removes it to run at the default an upgraded deployment has, and `node_off` disables it.
+# Every instance gets a copy of the production `config.xml`, which sets both elements explicitly, so `node_on`
+# removes them to run at the defaults an upgraded deployment has, and `node_off` disables them.
 node_on = cluster.add_instance(
-    "node_on", main_configs=["configs/readonly_restricts_set_role_absent.xml"]
+    "node_on",
+    main_configs=[
+        "configs/readonly_restricts_set_role_absent.xml",
+        "configs/throw_on_ambiguous_user_or_role_names_absent.xml",
+    ],
 )
 node_off = cluster.add_instance(
-    "node_off", main_configs=["configs/readonly_restricts_set_role_disabled.xml"]
+    "node_off",
+    main_configs=[
+        "configs/readonly_restricts_set_role_disabled.xml",
+        "configs/throw_on_ambiguous_user_or_role_names_disabled.xml",
+    ],
 )
 
 
@@ -160,3 +168,26 @@ def test_set_default_role_allowed_when_disabled():
     )
     assert error == ""
     assert default_roles(node_off) == "['other_role']"
+
+
+def test_ambiguous_name_refused_at_default():
+    node_on.query("CREATE USER amb_name; CREATE ROLE amb_name")
+    try:
+        error = node_on.query_and_get_error("GRANT SELECT ON system.one TO amb_name")
+        assert "BAD_ARGUMENTS" in error and "is ambiguous" in error
+    finally:
+        node_on.query("DROP USER amb_name; DROP ROLE amb_name")
+
+
+def test_ambiguous_name_allowed_when_disabled():
+    node_off.query("CREATE USER amb_name; CREATE ROLE amb_name")
+    try:
+        node_off.query("GRANT SELECT ON system.one TO amb_name")
+        assert (
+            node_off.query(
+                "SELECT count() FROM system.grants WHERE user_name = 'amb_name'"
+            ).strip()
+            == "1"
+        )
+    finally:
+        node_off.query("DROP USER amb_name; DROP ROLE amb_name")
