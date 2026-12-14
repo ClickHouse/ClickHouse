@@ -15,6 +15,7 @@ dst="${CLICKHOUSE_DATABASE}_merge_restored"
 dst_other="${CLICKHOUSE_DATABASE}_merge_restored_other"
 backup_name="${CLICKHOUSE_DATABASE}_merge_regexp_auto"
 backup_name_other="${CLICKHOUSE_DATABASE}_merge_regexp_auto_other"
+backup_name_tables="${CLICKHOUSE_DATABASE}_merge_regexp_auto_tables"
 
 $CLICKHOUSE_CLIENT -m -q "
 DROP DATABASE IF EXISTS $src;
@@ -32,6 +33,12 @@ $CLICKHOUSE_CLIENT -q "EXISTS TABLE $dst_other.m_other"
 $CLICKHOUSE_CLIENT -q "CREATE TABLE $src.m (a UInt64) ENGINE = Merge(REGEXP('^$src\$'), '^dst\$', auto)"
 $CLICKHOUSE_CLIENT -q "BACKUP DATABASE $src TO File('$backup_name') FORMAT Null"
 $CLICKHOUSE_CLIENT -q "RESTORE DATABASE $src AS $dst FROM File('$backup_name') FORMAT Null" 2>&1 | grep -o -m1 "WRONG_DDL_RENAMING_SETTINGS"
+$CLICKHOUSE_CLIENT -q "EXISTS TABLE $dst.m"
+
+# The same for the tables restored individually under another database name.
+$CLICKHOUSE_CLIENT -q "CREATE DATABASE $dst"
+$CLICKHOUSE_CLIENT -q "BACKUP TABLE $src.dst, TABLE $src.m TO File('$backup_name_tables') FORMAT Null"
+$CLICKHOUSE_CLIENT -q "RESTORE TABLE $src.dst AS $dst.dst, TABLE $src.m AS $dst.m FROM File('$backup_name_tables') FORMAT Null" 2>&1 | grep -o -m1 "WRONG_DDL_RENAMING_SETTINGS"
 $CLICKHOUSE_CLIENT -q "EXISTS TABLE $dst.m"
 
 $CLICKHOUSE_CLIENT -m -q "

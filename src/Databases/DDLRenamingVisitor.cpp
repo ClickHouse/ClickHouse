@@ -312,7 +312,8 @@ namespace
     }
 
     /// Throws if the `table_to_write` of a `Merge` table is `auto`, its database argument is not a plain database name
-    /// (that is, it is `REGEXP(...)`, which is not renamed), and that argument may match a database which is renamed.
+    /// (that is, it is `REGEXP(...)`, which is not renamed), and that argument may match a database which is renamed,
+    /// or from which a table is renamed into another database.
     /// Keeping it as is would make the renamed table choose a table to write in the source database.
     void throwIfAutoTableToWriteMayMatchRenamedDatabase(const ASTFunction & function, const DDLRenamingVisitor::Data & data)
     {
@@ -324,7 +325,7 @@ namespace
         if (!table_to_write || table_to_write->full_name != "auto")
             return;
 
-        auto renamed_databases = data.renaming_map.getRenamedDatabases();
+        auto renamed_databases = data.renaming_map.getDatabasesMovedFrom();
         if (renamed_databases.empty())
             return;
 
@@ -344,7 +345,7 @@ namespace
             if (!database_regexp || database_regexp->match(database))
                 throw Exception(
                     ErrorCodes::WRONG_DDL_RENAMING_SETTINGS,
-                    "Cannot rename database {} for the table engine {} with the table to write `auto`: "
+                    "Cannot move tables from database {} for the table engine {} with the table to write `auto`: "
                     "the database argument of this engine is not a plain database name, so it cannot be renamed consistently",
                     backQuoteIfNeed(database), function.name);
         }
@@ -509,12 +510,16 @@ String DDLRenamingMap::getNewDatabaseName(const String & old_database_name) cons
     return old_database_name;
 }
 
-std::vector<String> DDLRenamingMap::getRenamedDatabases() const
+std::vector<String> DDLRenamingMap::getDatabasesMovedFrom() const
 {
     std::vector<String> res;
     for (const auto & [old_name, new_name] : old_to_new_database_names)
         if (old_name != new_name)
             res.push_back(old_name);
+    /// `RESTORE TABLE db.t AS other_db.t` is recorded only in the map of the table names.
+    for (const auto & [old_name, new_name] : old_to_new_table_names)
+        if (old_name.database != new_name.database)
+            res.push_back(old_name.database);
     return res;
 }
 
