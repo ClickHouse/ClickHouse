@@ -487,6 +487,12 @@ namespace
         {
             if constexpr (std::is_same_v<DestType, SrcType>)
                 return value;
+            if constexpr (is_floating_point<SrcType> && !is_floating_point<DestType>)
+            {
+                /// `boost::numeric_cast` does not reject NaN.
+                if (isNaN(value))
+                    cannotConvertValue(toString(value), TypeName<SrcType>, TypeName<DestType>);
+            }
             DestType result{};
             try
             {
