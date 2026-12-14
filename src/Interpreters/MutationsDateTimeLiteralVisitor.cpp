@@ -169,15 +169,15 @@ bool tryWrapComparisonLiteral(
 DataTypePtr withExplicitTimezone(const DataTypePtr & datetime_type, const String & timezone)
 {
     if (const auto * dt64 = typeid_cast<const DataTypeDateTime64 *>(datetime_type.get()))
-        return std::make_shared<DataTypeDateTime64>(dt64->getScale(), timezone);
-    return std::make_shared<DataTypeDateTime>(timezone);
+        return make_intrusive<DataTypeDateTime64>(dt64->getScale(), timezone);
+    return make_intrusive<DataTypeDateTime>(timezone);
 }
 
 /// The value the `IN` set of the identical `SELECT` gives a string, or nullopt if the set drops it. `CAST` and
 /// `toDateTime` read strings more leniently, and some differently: `'20000101'` is an epoch to the set, a date to them.
 std::optional<Field> convertAsSetMember(const Field & value, const DataTypePtr & zoned_type)
 {
-    const auto string_type = std::make_shared<DataTypeString>();
+    const auto string_type = make_intrusive<DataTypeString>();
     const auto elements = getSetElementsForConstantValue(zoned_type, string_type->createColumnConst(1, value), string_type, {});
     const auto & column = *elements.front().column;
     if (column.empty())
@@ -190,7 +190,7 @@ std::optional<Field> convertAsSetMember(const Field & value, const DataTypePtr &
 DataTypePtr decimalSecondsType(const DataTypePtr & datetime_type)
 {
     if (const auto * dt64 = typeid_cast<const DataTypeDateTime64 *>(datetime_type.get()))
-        return std::make_shared<DataTypeDecimal<Decimal128>>(DecimalUtils::max_precision<Decimal128>, dt64->getScale());
+        return make_intrusive<DataTypeDecimal<Decimal128>>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal128>), dt64->getScale());
     return nullptr;
 }
 
@@ -241,7 +241,7 @@ ASTPtr rewriteCollectionWithTimezone(
         return make_intrusive<ASTLiteral>(converted.empty() ? Field(Array{}) : Field(std::move(converted)));
 
     if (strings == elements.size())
-        return castLiteral(Array(converted.begin(), converted.end()), std::make_shared<DataTypeArray>(decimal_type));
+        return castLiteral(Array(converted.begin(), converted.end()), make_intrusive<DataTypeArray>(decimal_type));
 
     auto function = makeASTFunction(expanded_function_name);
     auto & arguments = function->arguments->children;
