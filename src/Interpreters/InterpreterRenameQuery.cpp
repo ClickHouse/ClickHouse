@@ -8,6 +8,7 @@
 #include <Storages/IStorage.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Storages/StorageDictionary.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/QueryLog.h>
@@ -196,6 +197,20 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
             ? std::vector<String>{}
             : getCollectionsOfSameNameConfigDictionary(
                 getContext(), *database_catalog.getDatabase(elem.to_database_name), elem.to_database_name, elem.to_table_name);
+
+        /// A dictionary that was never loaded has no named collection dependencies registered yet, and
+        /// `DatabaseOnDisk::renameTable` registers them only after the change below is prepared: the
+        /// prepared change would then miss them and leave them under the old name, where an unrelated
+        /// table that reuses the name keeps the collection in use. Register them first, so they follow the rename.
+        auto register_dictionary_dependencies = [&](const String & database_name, const String & table_name)
+        {
+            auto storage = database_catalog.getDatabase(database_name)->tryGetTable(table_name, getContext());
+            if (const auto * dictionary_storage = typeid_cast<const StorageDictionary *>(storage.get()))
+                dictionary_storage->addNamedCollectionDependencies();
+        };
+        register_dictionary_dependencies(elem.from_database_name, elem.from_table_name);
+        if (exchange_tables)
+            register_dictionary_dependencies(elem.to_database_name, elem.to_table_name);
 
         StorageID from_table_id{elem.from_database_name, elem.from_table_name};
         StorageID to_table_id{elem.to_database_name, elem.to_table_name};

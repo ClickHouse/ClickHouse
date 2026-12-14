@@ -263,8 +263,11 @@ public:
     PreparedDetachedDependencies prepareDetachedDependencies(
         const std::vector<String> & collection_names, const String & database_name, const String & table_name);
     /// The entries for the collections of the active dependencies of the table, found like
-    /// `markDependenciesDetached` finds them and recorded under the current name of the table.
-    PreparedDetachedDependencies prepareDetachedDependenciesOf(const StorageID & table_id);
+    /// `markDependenciesDetached` finds them and recorded under the current name of the table, together with
+    /// the entries of `additional_collection_names` (e.g. the collections the stored definition of the table
+    /// references, for a table that registers no active dependencies, such as a never-loaded dictionary).
+    PreparedDetachedDependencies prepareDetachedDependenciesOf(
+        const StorageID & table_id, const std::vector<String> & additional_collection_names = {});
     /// Records the prepared entries. Does not allocate: the nodes of the prepared entries are moved in.
     void commitDetachedDependencies(PreparedDetachedDependencies & prepared);
     /// Removes a single entry added by `addDetachedDependency`.

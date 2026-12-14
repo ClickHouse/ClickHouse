@@ -306,7 +306,11 @@ void DatabaseOnDisk::createTable(
         /// Metadata already exists, table was detached
         chassert(db_disk->existsFileOrDirectory(getObjectMetadataPath(table_name)));
         /// Allocated before the flag is removed, so that recording them on the failure path below cannot throw.
-        auto prepared_detached_dependencies = NamedCollectionFactory::instance().prepareDetachedDependenciesOf(table->getStorageID());
+        /// The collections referenced by the stored definition are included: a dictionary that was never loaded
+        /// registers no active dependencies, and a failure below unregisters its loader configuration, while the
+        /// surviving metadata is attached at the next server start.
+        auto prepared_detached_dependencies = NamedCollectionFactory::instance().prepareDetachedDependenciesOf(
+            table->getStorageID(), getNamedCollectionsReferencedByTableDefinition(create));
         removeDetachedPermanentlyFlag(local_context, table_name, table_metadata_path, true);
         try
         {

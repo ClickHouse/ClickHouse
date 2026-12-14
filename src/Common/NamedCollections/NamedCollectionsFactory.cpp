@@ -1078,9 +1078,10 @@ NamedCollectionFactory::PreparedDetachedDependencies NamedCollectionFactory::pre
     return prepared;
 }
 
-NamedCollectionFactory::PreparedDetachedDependencies NamedCollectionFactory::prepareDetachedDependenciesOf(const StorageID & table_id)
+NamedCollectionFactory::PreparedDetachedDependencies NamedCollectionFactory::prepareDetachedDependenciesOf(
+    const StorageID & table_id, const std::vector<String> & additional_collection_names)
 {
-    std::vector<String> collection_names;
+    std::vector<String> collection_names = additional_collection_names;
     {
         std::lock_guard lock(mutex);
         if (table_id.hasUUID())
