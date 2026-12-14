@@ -8204,6 +8204,14 @@ void ClientBase::runInteractive()
     LineReader::Patterns query_delimiters = {";", "\\G", "\\G;"};
     char word_break_characters[] = " \t\v\f\a\b\r\n`~!@#$%^&*()-=+[{]}\\|;:'\",<.>/?";
 
+    /// The predictive autocomplete model (see below) does not outlive the interactive session. Its
+    /// background loader runs a query, in `clickhouse-local` in the context of the application
+    /// itself, and the application shuts that context down when the session is over: a loader that
+    /// is still running then would use databases that are being destroyed (the suggestions are
+    /// destroyed before that as well, see `LocalServer::cleanup`). The guard is declared before the
+    /// line reader, which holds a pointer to the model, so the model is destroyed after it.
+    SCOPE_EXIT({ autocomplete.reset(); });
+
     std::unique_ptr<LineReader> lr;
 
     LineReader::Highlighter highlight_callback{};
