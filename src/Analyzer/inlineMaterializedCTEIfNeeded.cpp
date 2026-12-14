@@ -22,6 +22,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/IFunction.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -419,6 +420,46 @@ bool canPushFilterIntoSubquery(const QueryTreeNodePtr & subquery, size_t column_
     return query_node->isDistinct() && !has_aggregate_function;
 }
 
+/// Calls `func` for `node` and its descendants, except subqueries and the arguments of short-circuit functions
+/// (e.g. the branches of `if`, the arguments of `and`) that may be evaluated lazily, i.e. only for some rows.
+/// All arguments of a function with commutative arguments (`and`, `or`) are skipped, as it may evaluate any of them lazily.
+template <typename Func>
+void forEachEagerlyEvaluatedNode(const QueryTreeNodePtr & node, Func && func)
+{
+    VectorWithMemoryTracking<QueryTreeNodePtr> nodes_to_process = {node};
+    while (!nodes_to_process.empty())
+    {
+        auto current_node = std::move(nodes_to_process.back());
+        nodes_to_process.pop_back();
+        func(current_node);
+
+        if (const auto * function_node = current_node->as<FunctionNode>(); function_node && function_node->isOrdinaryCall())
+        {
+            const auto & arguments = function_node->getArguments().getNodes();
+            IFunctionBase::ShortCircuitSettings short_circuit_settings;
+            if (auto function = function_node->getFunction(); function && function->isShortCircuit(short_circuit_settings, arguments.size()))
+            {
+                if (!short_circuit_settings.arguments_are_commutative)
+                {
+                    for (size_t argument_index = 0; argument_index < arguments.size(); ++argument_index)
+                        if (short_circuit_settings.arguments_with_disabled_lazy_execution.contains(argument_index))
+                            nodes_to_process.push_back(arguments[argument_index]);
+                }
+                continue;
+            }
+        }
+
+        for (const auto & child : current_node->getChildren())
+        {
+            if (!child)
+                continue;
+            auto child_type = child->getNodeType();
+            if (child_type != QueryTreeNodeType::QUERY && child_type != QueryTreeNodeType::UNION)
+                nodes_to_process.push_back(child);
+        }
+    }
+}
+
 /// Whether the projection column `column_index` of the resolved subquery of a CTE is not calculated when the subquery
 /// is inlined and no reference uses the column. A key of the aggregation or a column of `SELECT DISTINCT` determines
 /// the rows of the subquery, so it is calculated anyway, e.g. for `SELECT count() FROM cte`.
@@ -480,10 +521,12 @@ bool canPruneColumnOfSubquery(const QueryTreeNodePtr & subquery, size_t column_i
     /// (a reference to an alias is resolved to that expression), e.g. `ORDER BY` of this column.
     /// The other clauses, e.g. `ORDER BY` of another column, do not need it. Other columns that no reference uses
     /// are pruned as well, so they do not count, e.g. two unused columns with the same expression.
+    /// An occurrence in a branch of a short-circuit function does not count either, e.g. `if(number = 0, 7, unused)`:
+    /// the branch is evaluated only for some rows, while a materialized CTE would calculate the column for all rows.
     bool is_used_elsewhere = false;
     auto find_column = [&](const QueryTreeNodePtr & clause)
     {
-        traverseQueryTree(clause, ExceptSubqueries{}, [&](const QueryTreeNodePtr & node)
+        forEachEagerlyEvaluatedNode(clause, [&](const QueryTreeNodePtr & node)
         {
             if (!is_used_elsewhere && node.get() != column.get() && node->isEqualLocal(*column, {.compare_aliases = false}))
                 is_used_elsewhere = true;
