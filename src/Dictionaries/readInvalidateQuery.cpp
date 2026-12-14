@@ -51,8 +51,10 @@ std::string readInvalidateQueryImpl(Pull && pull)
 
     WriteBufferFromOwnString out;
     auto & column_type = block.getByPosition(0);
-    /// The default serialization of the declared type requires a column matching that type, so special
-    /// representations (e.g. `Sparse` or automatic `LowCardinality` of a `MergeTree` column) are materialized.
+    /// The column of a block from a pipeline or from a remote server is not always a full column:
+    /// it can be constant, sparse, etc. The default serialization of the declared type works only with a full
+    /// column matching that type, so special representations (e.g. `Sparse` or automatic `LowCardinality`
+    /// of a `MergeTree` column) are materialized.
     auto column = removeSpecialRepresentations(column_type.column->convertToFullColumnIfConst());
     column_type.type->getDefaultSerialization()->serializeTextQuoted(*column, 0, out, getDefaultFormatSettings());
 
