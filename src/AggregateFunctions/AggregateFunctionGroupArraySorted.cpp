@@ -1,5 +1,4 @@
 #include <AggregateFunctions/IAggregateFunction.h>
-#include <Formats/FormatSettings.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/Helpers.h>
 #include <AggregateFunctions/FactoryHelpers.h>
@@ -11,7 +10,6 @@
 
 #include <Common/ArenaAllocator.h>
 #include <Common/Exception.h>
-#include <Common/NaNUtils.h>
 #include <Common/RadixSort.h>
 #include <Common/assert_cast.h>
 
@@ -71,7 +69,7 @@ struct GroupArraySortedData
         }
         else
         {
-            return CompareHelper<T>::less(lhs, rhs, 1);
+            return CompareHelper<T>::less(lhs, rhs, -1);
         }
     }
 
@@ -135,13 +133,7 @@ struct GroupArraySortedData
         {
             bool try_sort = trySort(values.begin(), values.end(), Comparator());
             if (!try_sort)
-            {
-                auto * sort_end = values.end();
-                /// RadixSort puts NaNs with the sign bit set first, so move all NaNs to the end and sort the rest.
-                if constexpr (is_floating_point<T>)
-                    sort_end = std::partition(values.begin(), values.end(), [](T value) { return !isNaN(value); });
-                RadixSort<RadixSortNumTraits<T>>::executeLSD(values.data(), static_cast<size_t>(sort_end - values.begin()));
-            }
+                RadixSort<RadixSortNumTraits<T>>::executeLSD(values.data(), values.size());
         }
 
         if (values.size() > max_elements)
@@ -245,7 +237,7 @@ public:
     explicit GroupArraySorted(
         const DataTypePtr & data_type_, const Array & parameters_, UInt64 max_elements_)
         : IAggregateFunctionDataHelper<Data, GroupArraySorted<Data, T>>(
-            {data_type_}, parameters_, make_intrusive<DataTypeArray>(data_type_))
+            {data_type_}, parameters_, std::make_shared<DataTypeArray>(data_type_))
         , max_elements(max_elements_)
         , serialization(data_type_->getDefaultSerialization())
     {
@@ -255,7 +247,7 @@ public:
                 aggregate_function_group_array_sorted_max_element_size);
     }
 
-    [[nodiscard]] String getName() const override { return "groupArraySorted"; }
+    String getName() const override { return "groupArraySorted"; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
@@ -271,7 +263,7 @@ public:
         }
     }
 
-    void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    void merge(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
     {
         auto & rhs_values = this->data(rhs).values;
         for (auto rhs_element : rhs_values)
@@ -295,7 +287,7 @@ public:
                 else
                 {
                     writeBinary(true, buf);
-                    serialization->serializeBinary(element, buf, getDefaultFormatSettings());
+                    serialization->serializeBinary(element, buf, {});
                 }
             }
         }
@@ -331,7 +323,7 @@ public:
                 bool has_value = false;
                 readBinary(has_value, buf);
                 if (has_value)
-                    serialization->deserializeBinary(element, buf, getDefaultFormatSettings());
+                    serialization->deserializeBinary(element, buf, {});
             }
         }
         else
@@ -354,7 +346,7 @@ public:
         this->data(place).insertResultInto(to, max_elements, arena);
     }
 
-    [[nodiscard]] bool allocatesMemoryInArena() const override { return true; }
+    bool allocatesMemoryInArena() const override { return true; }
 
 private:
     UInt64 max_elements;
@@ -422,7 +414,6 @@ AggregateFunctionPtr createAggregateFunctionGroupArray(
 
 }
 
-void registerAggregateFunctionGroupArraySorted(AggregateFunctionFactory & factory);
 void registerAggregateFunctionGroupArraySorted(AggregateFunctionFactory & factory)
 {
     FunctionDocumentation::Description description = R"(
