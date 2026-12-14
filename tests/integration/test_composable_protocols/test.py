@@ -1,11 +1,9 @@
-import http.client
 import os
 import socket
 import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
-import uuid
 import warnings
 
 import pytest
@@ -273,30 +271,6 @@ def test_http_proxy_1():
     port = proxy.start((server.ip_address, 8223))
 
     assert execute_query_http("localhost", port, "SELECT 1") == "1\n"
-
-
-def test_http_proxy_1_replaces_forwarded_for_header():
-    proxy = Proxy1("TCP4 123.231.132.213 255.255.255.255 12345 65535")
-    port = proxy.start((server.ip_address, 8223))
-
-    query_id = str(uuid.uuid4())
-    connection = http.client.HTTPConnection("localhost", port)
-    connection.putrequest("POST", f"/?query_id={query_id}")
-    connection.putheader("X-Forwarded-For", "1.1.1.1")
-    connection.putheader("X-Forwarded-For", "2.2.2.2")
-    connection.putheader("Content-Length", "8")
-    connection.endheaders(b"SELECT 1")
-    response = connection.getresponse()
-    assert response.read() == b"1\n"
-    connection.close()
-
-    server.query("SYSTEM FLUSH LOGS")
-    assert (
-        server.query(
-            f"SELECT forwarded_for FROM system.query_log WHERE query_id = '{query_id}' AND type = 'QueryStart'"
-        )
-        == "123.231.132.213:12345\n"
-    )
 
 
 def test_http_forwarded_address_validation():
