@@ -44,10 +44,16 @@ namespace Setting
     extern const SettingsUInt64 arrow_flight_request_timeout_sec;
 }
 
+SecretArgumentsSpec arrowFlightSecretArguments()
+{
+    /// ArrowFlight('host:port', 'dataset', 'username', 'password')
+    return {.positional_secret_slots = {3}, .secret_keys = {"password"}, .destination_keys = {"host", "port"}};
+}
+
 StorageArrowFlight::Configuration StorageArrowFlight::getConfiguration(ASTs & args, ContextPtr context_, const StorageID * table_id)
 {
     StorageArrowFlight::Configuration configuration;
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context_, true, nullptr, table_id))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context_, arrowFlightSecretArguments(), true, nullptr, table_id))
     {
         configuration = StorageArrowFlight::processNamedCollectionResult(*named_collection);
     }
@@ -346,8 +352,7 @@ void registerStorageArrowFlight(StorageFactory & factory)
                 args.constraints,
                 args.getLocalContext());
         },
-        /// ArrowFlight('host:port', 'dataset', 'username', 'password')
-        SecretArgumentsSpec{.positional_secret_slots = {3}, .secret_keys = {"password"}},
+        arrowFlightSecretArguments(),
         {
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::ARROW_FLIGHT,
