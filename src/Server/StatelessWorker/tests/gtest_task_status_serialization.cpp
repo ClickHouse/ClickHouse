@@ -75,10 +75,8 @@ DistributedQueryTaskStatus makeStatus()
     return s;
 }
 
-/// The reply body exactly as a worker from before log forwarding writes it, and exactly as a
-/// coordinator from before log forwarding reads it. Pinned here so a change to the fixed body
-/// shows up as a test failure.
-void writeFixedBodyAsOldWorker(const DistributedQueryTaskStatus & s, WriteBuffer & out)
+/// The fixed part of a status, pinned here so a change to its bytes shows up as a test failure.
+void writeFixedBody(const DistributedQueryTaskStatus & s, WriteBuffer & out)
 {
     writeStringBinary(s.status, out);
     writeStringBinary(s.error_message, out);
@@ -86,18 +84,10 @@ void writeFixedBodyAsOldWorker(const DistributedQueryTaskStatus & s, WriteBuffer
     writeIntBinary(s.error_code, out);
 }
 
-void readFixedBodyAsOldCoordinator(DistributedQueryTaskStatus & s, ReadBuffer & in)
-{
-    readStringBinary(s.status, in);
-    readStringBinary(s.error_message, in);
-    s.progress.read(in, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);
-    readIntBinary(s.error_code, in);
-}
-
-String serialize(const DistributedQueryTaskStatus & s, const TaskCollectors & collectors)
+String serialize(const DistributedQueryTaskStatus & s)
 {
     WriteBufferFromOwnString wb;
-    s.write(wb, collectors);
+    s.write(wb);
     wb.finalize();
     return wb.str();
 }
@@ -153,35 +143,17 @@ TEST(TaskCollectors, ParseAndFormat)
     EXPECT_TRUE(both.query_condition_cache);
 }
 
-/// A worker that was not asked to collect anything writes the fixed body and nothing else, byte for
-/// byte what a pre-logs worker writes. A pre-logs coordinator can read it.
-TEST(TaskStatusSerialization, NoCollectorsWritesOnlyTheFixedBody)
+/// Without logs a status is the fixed part and the end tag.
+TEST(TaskStatusSerialization, WithoutLogsTheStatusEndsWithTheEndTag)
 {
     auto in = makeStatus();
-    String bytes = serialize(in, TaskCollectors{});
-
     WriteBufferFromOwnString expected;
-    writeFixedBodyAsOldWorker(in, expected);
+    writeFixedBody(in, expected);
+    writeVarUInt(TASK_STATUS_PAYLOAD_END, expected);
     expected.finalize();
-    EXPECT_EQ(bytes, expected.str());
+    EXPECT_EQ(serialize(in), expected.str());
 
-    ReadBufferFromString rb(bytes);
-    DistributedQueryTaskStatus out;
-    readFixedBodyAsOldCoordinator(out, rb);
-    EXPECT_TRUE(rb.eof());
-    EXPECT_EQ(out.status, in.status);
-    EXPECT_EQ(out.error_code, in.error_code);
-}
-
-/// A pre-logs worker never appends payloads. The new reader sees the body end and reports no logs.
-TEST(TaskStatusSerialization, OldWorkerReplyReadsAsNoLogs)
-{
-    auto in = makeStatus();
-    WriteBufferFromOwnString wb;
-    writeFixedBodyAsOldWorker(in, wb);
-    wb.finalize();
-
-    auto out = deserialize(wb.str());
+    auto out = deserialize(expected.str());
     EXPECT_EQ(out.status, in.status);
     EXPECT_EQ(out.error_message, in.error_message);
     EXPECT_EQ(out.error_code, in.error_code);
@@ -193,10 +165,8 @@ TEST(TaskStatusSerialization, LogsPayloadRoundTrip)
 {
     auto in = makeStatus();
     in.logs = TaskLogsPayload{.begin_offset = 250, .dropped_total = 17, .rows = makeLogRows(5)};
-    TaskCollectors collectors;
-    collectors.logs = true;
 
-    auto out = deserialize(serialize(in, collectors));
+    auto out = deserialize(serialize(in));
     EXPECT_EQ(out.status, in.status);
     EXPECT_EQ(out.error_code, in.error_code);
     expectProgressEq(out.progress, in.progress);
@@ -221,11 +191,7 @@ TEST(TaskStatusSerialization, QueryConditionCachePayloadRoundTrip)
         .unmatched_marks = MarkRanges{{0, 3}, {7, 9}},
         .marks_count = 10,
         .has_final_mark = true});
-    TaskCollectors collectors;
-    collectors.logs = true;
-    collectors.query_condition_cache = true;
-
-    auto out = deserialize(serialize(in, collectors));
+    auto out = deserialize(serialize(in));
     ASSERT_TRUE(out.logs.has_value());
     EXPECT_EQ(out.logs->rows.rows(), 1u);
     ASSERT_EQ(out.query_condition_cache_entries.size(), 1u);
@@ -238,9 +204,6 @@ TEST(TaskStatusSerialization, QueryConditionCachePayloadRoundTrip)
     EXPECT_EQ(entry.unmatched_marks, expected.unmatched_marks);
     EXPECT_EQ(entry.marks_count, expected.marks_count);
     EXPECT_EQ(entry.has_final_mark, expected.has_final_mark);
-
-    /// Not asked for: the entries are not sent.
-    EXPECT_TRUE(deserialize(serialize(in, TaskCollectors{})).query_condition_cache_entries.empty());
 }
 
 /// The coordinator writes the entries into its cache, which indexes their marks without bounds checks.
@@ -257,9 +220,6 @@ TEST(TaskStatusSerialization, QueryConditionCachePayloadRejectsInconsistentMarks
             .marks_count = marks_count,
             .has_final_mark = has_final_mark};
     };
-    TaskCollectors collectors;
-    collectors.query_condition_cache = true;
-
     /// Not `MarkRange(5, 3)`: its constructor asserts the order, while the reader fills the fields directly.
     MarkRange reversed{};
     reversed.begin = 5;
@@ -275,7 +235,7 @@ TEST(TaskStatusSerialization, QueryConditionCachePayloadRejectsInconsistentMarks
         in.query_condition_cache_entries.push_back(bad);
         try
         {
-            deserialize(serialize(in, collectors));
+            deserialize(serialize(in));
             ADD_FAILURE() << "expected INCORRECT_DATA";
         }
         catch (const Exception & e)
@@ -287,17 +247,16 @@ TEST(TaskStatusSerialization, QueryConditionCachePayloadRejectsInconsistentMarks
     /// The edges are valid: an empty range, and a range ending at the last mark.
     auto in = makeStatus();
     in.query_condition_cache_entries.push_back(make_entry({{4, 4}, {7, 10}}, 10, true));
-    EXPECT_EQ(deserialize(serialize(in, collectors)).query_condition_cache_entries.size(), 1u);
+    EXPECT_EQ(deserialize(serialize(in)).query_condition_cache_entries.size(), 1u);
 }
 
-/// While logs are collected the payload is on every reply, also when the worker has nothing to send.
+/// A logs payload without lines is still sent, so the coordinator sees the counters.
 TEST(TaskStatusSerialization, EmptyLogsPayloadIsStillPresent)
 {
     auto in = makeStatus();
-    TaskCollectors collectors;
-    collectors.logs = true;
+    in.logs = TaskLogsPayload{};
 
-    auto out = deserialize(serialize(in, collectors));
+    auto out = deserialize(serialize(in));
     ASSERT_TRUE(out.logs.has_value());
     EXPECT_EQ(out.logs->begin_offset, 0u);
     EXPECT_EQ(out.logs->dropped_total, 0u);
@@ -311,7 +270,7 @@ TEST(TaskStatusSerialization, UnknownTagIsSkipped)
     in.logs = TaskLogsPayload{.begin_offset = 3, .dropped_total = 0, .rows = makeLogRows(2)};
 
     WriteBufferFromOwnString wb;
-    writeFixedBodyAsOldWorker(in, wb);
+    writeFixedBody(in, wb);
     writeTaskStatusPayloadFrame(wb, /*tag=*/ 77, "junk!");
     writeTaskLogsPayloadFrame(wb, *in.logs);
     writeVarUInt(TASK_STATUS_PAYLOAD_END, wb);
@@ -328,7 +287,7 @@ TEST(TaskStatusSerialization, MetaBlockWithExtraColumnIsRead)
 {
     auto in = makeStatus();
     WriteBufferFromOwnString wb;
-    writeFixedBodyAsOldWorker(in, wb);
+    writeFixedBody(in, wb);
     WriteBufferFromOwnString payload;
     writeNative(payload, makeMetaBlock({{"begin_offset", 11}, {"dropped_total", 5}, {"bytes_dropped", 9999}}));
     writeNative(payload, makeLogRows(1));
@@ -349,7 +308,7 @@ TEST(TaskStatusSerialization, MetaBlockWithMissingColumnDefaults)
 {
     auto in = makeStatus();
     WriteBufferFromOwnString wb;
-    writeFixedBodyAsOldWorker(in, wb);
+    writeFixedBody(in, wb);
     WriteBufferFromOwnString payload;
     writeNative(payload, makeMetaBlock({{"begin_offset", 11}}));
     writeNative(payload, makeLogRows(0));
@@ -370,7 +329,7 @@ TEST(TaskStatusSerialization, TrailingBytesInsidePayloadAreSkipped)
 {
     auto in = makeStatus();
     WriteBufferFromOwnString wb;
-    writeFixedBodyAsOldWorker(in, wb);
+    writeFixedBody(in, wb);
     WriteBufferFromOwnString payload;
     writeNative(payload, makeMetaBlock({{"begin_offset", 1}, {"dropped_total", 2}}));
     writeNative(payload, makeLogRows(1));
