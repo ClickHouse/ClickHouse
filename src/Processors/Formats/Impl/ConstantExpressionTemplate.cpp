@@ -541,8 +541,10 @@ ConstantExpressionTemplate::Cache::getFromCacheOrConstruct(const DataTypePtr & r
     {
         if (max_size <= cache.size())
             cache.clear();
-        res = std::make_shared<TemplateStructure>(visitor.replaced_literals, expression_begin, expression_end,
-                                                  expression, *result_column_type, null_as_default, context);
+        auto new_structure = std::make_shared<TemplateStructure>(visitor.replaced_literals, expression_begin, expression_end,
+                                                                 expression, *result_column_type, null_as_default, context);
+        new_structure->hash = template_hash;
+        res = std::move(new_structure);
         cache.insert({template_hash, res});
         if (found_in_cache)
             *found_in_cache = false;
@@ -556,6 +558,12 @@ ConstantExpressionTemplate::Cache::getFromCacheOrConstruct(const DataTypePtr & r
     }
 
     return res;
+}
+
+bool ConstantExpressionTemplate::Cache::contains(const ConstantExpressionTemplate & expression_template) const
+{
+    auto it = cache.find(expression_template.structure->hash);
+    return it != cache.end() && it->second == expression_template.structure;
 }
 
 bool ConstantExpressionTemplate::parseExpression(

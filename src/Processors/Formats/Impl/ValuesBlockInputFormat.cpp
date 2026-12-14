@@ -66,7 +66,8 @@ ValuesBlockInputFormat::ValuesBlockInputFormat(
         params(params_), format_settings(format_settings_), num_columns(header_->columns()),
         parser_type_for_column(num_columns, ParserType::Streaming),
         attempts_to_deduce_template(num_columns), attempts_to_deduce_template_cached(num_columns),
-        rows_parsed_using_template(num_columns), templates(num_columns), types(header_->getDataTypes()), serializations(header_->getSerializations())
+        rows_parsed_using_template(num_columns), keep_template_for_next_input(num_columns), templates(num_columns),
+        types(header_->getDataTypes()), serializations(header_->getSerializations())
     , block_missing_values(getPort().getHeader().columns())
 {
 }
@@ -273,21 +274,30 @@ bool ValuesBlockInputFormat::tryParseExpressionUsingTemplate(MutableColumnPtr & 
     readUntilTheEndOfRowAndReTokenize(column_idx);
     IParser::Pos start = *token_iterator;
 
+    /// In the first row of an input the template is the one `resetParser` kept from the previous input. It is used
+    /// only as a fresh input would use it: when deducing the template of the value would find it in `templates_cache`.
+    const bool kept_from_previous_input = total_rows == 0;
+
     /// Try to parse expression using template if one was successfully deduced while parsing the first row
     const auto & settings = context->getSettingsRef();
     bool parsed = false;
-    try
+    if (!kept_from_previous_input || templates_cache.contains(*templates[column_idx]))
     {
-        Exception::SuppressErrorCodesScope suppress_error_codes;
-        parsed = templates[column_idx]->parseExpression(*buf, *token_iterator, format_settings, settings);
-    }
-    catch (Exception & e)
-    {
-        e.recordToSystemErrors();
-        throw;
+        try
+        {
+            Exception::SuppressErrorCodesScope suppress_error_codes;
+            parsed = templates[column_idx]->parseExpression(*buf, *token_iterator, format_settings, settings);
+        }
+        catch (Exception & e)
+        {
+            e.recordToSystemErrors();
+            throw;
+        }
     }
     if (parsed)
     {
+        if (kept_from_previous_input)
+            ++attempts_to_deduce_template_cached[column_idx];
         ++rows_parsed_using_template[column_idx];
         return true;
     }
@@ -308,6 +318,12 @@ bool ValuesBlockInputFormat::tryParseExpressionUsingTemplate(MutableColumnPtr & 
     templates[column_idx].reset();
     buf->rollbackToCheckpoint();
     token_iterator = start;
+
+    if (kept_from_previous_input)
+    {
+        parser_type_for_column[column_idx] = ParserType::Streaming;
+        return tryReadValue(*column, column_idx);
+    }
 
     /// It will deduce new template or fallback to slow SQL parser
     return parseExpression(*column, column_idx);
@@ -645,6 +661,10 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
                      column_idx, structure->dumpTemplate());
 
             templates[column_idx].emplace(structure);
+            /// Kept for the next input only if a value it matches gets the same template in a fresh input: not for a
+            /// lone literal, which a fresh input reads with the streaming parser, and not when the template reads every
+            /// literal into the type of the first one (`input_format_values_accurate_types_of_literals = 0`).
+            keep_template_for_next_input[column_idx] = !ast->as<ASTLiteral>() && format_settings.values.accurate_types_of_literals;
             if (found_in_cache)
                 ++attempts_to_deduce_template_cached[column_idx];
             else
@@ -808,8 +828,13 @@ void ValuesBlockInputFormat::resetParser()
 {
     for (size_t i = 0; i < num_columns; ++i)
     {
-        templates[i].reset();
-        parser_type_for_column[i] = ParserType::Streaming;
+        /// The next input tries a kept template first (see `tryParseExpressionUsingTemplate`). An exception
+        /// may have left rows in the template that were never evaluated.
+        if (got_exception || parser_type_for_column[i] != ParserType::BatchTemplate || !keep_template_for_next_input[i])
+        {
+            templates[i].reset();
+            parser_type_for_column[i] = ParserType::Streaming;
+        }
         attempts_to_deduce_template[i] = 0;
         attempts_to_deduce_template_cached[i] = 0;
         rows_parsed_using_template[i] = 0;

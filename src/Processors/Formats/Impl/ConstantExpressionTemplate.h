@@ -53,6 +53,7 @@ class ConstantExpressionTemplate : boost::noncopyable
 
         VectorWithMemoryTracking<SpecialParserType> special_parser;
         bool null_as_default;
+        UInt64 hash = 0;
     };
 
 public:
@@ -76,6 +77,9 @@ public:
                                                      ContextPtr context,
                                                      bool * found_in_cache = nullptr,
                                                      const String & salt = {});
+
+        /// Whether deducing the template of an expression that `expression_template` matches finds it here.
+        bool contains(const ConstantExpressionTemplate & expression_template) const;
     };
 
     explicit ConstantExpressionTemplate(const TemplateStructurePtr & structure_)
