@@ -2661,7 +2661,10 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     }
                 }
                 if (command.clear)
-                    cleared_columns.emplace(command.column_name);
+                {
+                    for (const auto & column : all_columns.getNested(command.column_name))
+                        cleared_columns.insert(column.name);
+                }
                 if (!command.clear && !command.partition)
                     all_columns.remove(command.column_name);
             }
