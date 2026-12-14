@@ -58,7 +58,7 @@ DISTRIBUTED_SETTINGS="make_distributed_plan = 1, distributed_plan_execute_locall
 
 # Prints whether no task selected more marks than the part has, whether the runtime filters dropped granules and no
 # more than they considered, and how many index read results were built again. A distributed plan has query log entries
-# for its tasks, under the initial query id.
+# for its tasks, under the initial query id and in the database of the initial query.
 function profile_events()
 {
     $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
@@ -69,7 +69,7 @@ function profile_events()
             sum(ProfileEvents['RuntimeFilterGranulesDropped']) <= sum(ProfileEvents['RuntimeFilterGranulesConsidered']),
             sum(ProfileEvents['RuntimeFilterIndexReadResultRebuilds'])
         FROM system.query_log
-        WHERE event_date >= yesterday() AND type = 'QueryFinish' AND initial_query_id = '$1'"
+        WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND initial_query_id = '$1'"
 }
 
 echo "reference"
