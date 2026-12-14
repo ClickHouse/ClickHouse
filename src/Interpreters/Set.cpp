@@ -22,10 +22,12 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnFixedArray.h>
 #include <Columns/ColumnMap.h>
+#include <Columns/ColumnVariant.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFixedArray.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <Functions/CastOverloadResolver.h>
 #include <DataTypes/DataTypeNullable.h>
 
@@ -796,6 +798,32 @@ static bool markFixedArraySizeMismatches(
     }
 
     const size_t rows = column.size();
+
+    if (const auto * from_variant = typeid_cast<const DataTypeVariant *>(from_type.get()))
+    {
+        /// Every alternative of a `Variant` is converted to `to_type` on its own, so a row mismatches when the
+        /// value of its alternative does. The NULLs are not converted, so they do not mismatch.
+        const auto & column_variant = assert_cast<const ColumnVariant &>(column);
+        const auto & variants = from_variant->getVariants();
+        std::vector<PaddedPODArray<UInt8>> variant_mismatches(variants.size());
+        bool has_fixed_array = false;
+        for (size_t discriminator = 0; discriminator < variants.size(); ++discriminator)
+        {
+            const auto & variant_column = column_variant.getVariantByGlobalDiscriminator(discriminator);
+            variant_mismatches[discriminator].resize_fill(variant_column.size(), 0);
+            has_fixed_array |= markFixedArraySizeMismatches(
+                variant_column, variants[discriminator], to_type, variant_mismatches[discriminator]);
+        }
+        if (!has_fixed_array)
+            return false;
+        for (size_t row = 0; row < rows; ++row)
+        {
+            const auto discriminator = column_variant.globalDiscriminatorAt(row);
+            if (discriminator != ColumnVariant::NULL_DISCRIMINATOR && variant_mismatches[discriminator][column_variant.offsetAt(row)])
+                mismatch[row] = 1;
+        }
+        return true;
+    }
 
     if (const auto * to_fixed_array = typeid_cast<const DataTypeFixedArray *>(to_type.get()))
     {
