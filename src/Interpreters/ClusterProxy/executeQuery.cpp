@@ -54,6 +54,7 @@
 #include <Storages/Distributed/DistributedSettings.h>
 #include <Storages/MergeTree/ParallelReplicasReadingCoordinator.h>
 #include <Storages/SelectQueryInfo.h>
+#include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <Storages/buildQueryTreeForShard.h>
 #include <Storages/getStructureOfRemoteTable.h>
@@ -1594,7 +1595,7 @@ bool isSuitableForInsertSelectWithParallelReplicas(const ASTPtr & select, const 
     /// read under the view looks like any other read with parallel replicas. A shipped plan would let the replicas read a
     /// view in coordination: https://github.com/ClickHouse/ClickHouse/issues/141050. A view can also be read through a
     /// wrapper, e.g. an `Alias` or a table created `AS view(...)`, so only `MergeTree` tables are accepted (an `Alias`
-    /// reports the engine of its target table).
+    /// reports the engine of its target table). A materialized view is read from its target table.
     if (const auto * query_node = interpreter.getQueryTree()->as<QueryNode>())
     {
         for (const auto & table_expression : extractTableExpressions(query_node->getJoinTreeNodeTyped()))
@@ -1604,6 +1605,9 @@ bool isSuitableForInsertSelectWithParallelReplicas(const ASTPtr & select, const 
                 storage = table_node->getStorage();
             else if (const auto * table_function_node = table_expression->as<TableFunctionNode>())
                 storage = table_function_node->getStorage();
+
+            if (const auto * materialized_view = typeid_cast<const StorageMaterializedView *>(storage.get()))
+                storage = materialized_view->tryGetTargetTable();
 
             if (!storage || !storage->isMergeTree())
                 return false;

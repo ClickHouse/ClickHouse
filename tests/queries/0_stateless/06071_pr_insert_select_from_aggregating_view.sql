@@ -76,6 +76,31 @@ TRUNCATE TABLE t_06071_union_target;
 INSERT INTO t_06071_union_target SELECT * FROM t_06071_as_view SETTINGS parallel_replicas_local_plan = 0;
 SELECT count() FROM t_06071_union_target;
 
+-- The `WITH` clause is not in the query sent to the replicas, so an insert from a CTE is not distributed either.
+TRUNCATE TABLE t_06071_union_target;
+INSERT INTO t_06071_union_target WITH c_06071 AS (SELECT n AS x FROM t_06071_source) SELECT x FROM c_06071
+SETTINGS parallel_replicas_local_plan = 0;
+SELECT count() FROM t_06071_union_target;
+
+-- A materialized view is read from its target `MergeTree` table, so an insert from it is still distributed.
+DROP TABLE IF EXISTS t_06071_mv_target;
+DROP VIEW IF EXISTS mv_06071;
+CREATE TABLE t_06071_mv_target (x UInt64) ENGINE = MergeTree ORDER BY x;
+CREATE MATERIALIZED VIEW mv_06071 TO t_06071_mv_target AS SELECT n AS x FROM t_06071_source;
+INSERT INTO t_06071_mv_target SELECT n FROM t_06071_source;
+TRUNCATE TABLE t_06071_union_target;
+INSERT INTO t_06071_union_target SELECT x FROM mv_06071 SETTINGS parallel_replicas_local_plan = 0, log_comment = '06071_insert_from_mv';
+SELECT count() FROM t_06071_union_target;
+SYSTEM FLUSH LOGS query_log;
+SELECT count() > 0 FROM system.query_log
+WHERE event_date >= yesterday() AND type = 'QueryFinish' AND NOT is_initial_query AND query_kind = 'Insert'
+    AND initial_query_id IN (
+        SELECT query_id FROM system.query_log
+        WHERE event_date >= yesterday() AND type = 'QueryFinish' AND is_initial_query
+            AND current_database = currentDatabase() AND log_comment = '06071_insert_from_mv');
+
+DROP VIEW mv_06071;
+DROP TABLE t_06071_mv_target;
 DROP TABLE t_06071_as_view;
 DROP TABLE t_06071_alias;
 DROP VIEW v_06071_rows;
