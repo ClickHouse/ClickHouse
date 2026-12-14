@@ -193,6 +193,9 @@ protected:
 
     /// The outermost layer reports deprecated syntax of its visible entities to `system.warnings`
     bool publishes_warnings = false;
+
+private:
+    std::vector<String> published_deprecated_cpu_resources; /// Guarded by `mutex`
 };
 
 }

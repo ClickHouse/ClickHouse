@@ -731,8 +731,10 @@ void WorkloadEntityStorageBase::updateRoleResources()
             deprecated_cpu_resources.push_back(backQuote(key.name));
     }
 
-    if (publishes_warnings && global_context)
+    // Published only on a change: `Context` logs every update, and the log reaches the client of the query
+    if (publishes_warnings && global_context && deprecated_cpu_resources != published_deprecated_cpu_resources)
     {
+        published_deprecated_cpu_resources = deprecated_cpu_resources;
         if (deprecated_cpu_resources.empty())
             global_context->removeWarningMessage(Context::WarningType::DEPRECATED_CPU_RESOURCE_SYNTAX);
         else
