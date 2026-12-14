@@ -323,7 +323,7 @@ std::string HedgedConnections::dumpAddresses() const
     return addresses;
 }
 
-void HedgedConnections::sendCancel(bool no_wait)
+void HedgedConnections::sendCancel()
 {
     std::lock_guard lock(cancel_mutex);
 
@@ -343,17 +343,9 @@ void HedgedConnections::sendCancel(bool no_wait)
     cancelled = true;
 
     for (auto & offset_status : offset_states)
-    {
         for (auto & replica : offset_status.replicas)
-        {
-            if (!replica.connection)
-                continue;
-            if (no_wait)
-                replica.connection->sendCancelNoWait();
-            else
+            if (replica.connection)
                 replica.connection->sendCancel();
-        }
-    }
 }
 
 Packet HedgedConnections::drain()
@@ -518,7 +510,7 @@ int HedgedConnections::getReadyFileDescriptor(AsyncCallback async_callback)
     {
         events_count = epoll.getManyReady(1, &event, blocking ? -1 : 0);
         if (!events_count && async_callback)
-            async_callback(epoll.getFileDescriptor(), 0, AsyncEventTimeoutType::NONE, epoll.getDescription(), AsyncEvent::READ | AsyncEvent::ERROR);
+            async_callback(epoll.getFileDescriptor(), 0, AsyncEventTimeoutType::NONE, epoll.getDescription(), AsyncTaskExecutor::Event::READ | AsyncTaskExecutor::Event::ERROR);
     }
     return event.data.fd;
 }
@@ -527,8 +519,6 @@ Packet HedgedConnections::receivePacketFromReplica(const ReplicaLocation & repli
 {
     ReplicaState & replica = offset_states[replica_location.offset].replicas[replica_location.index];
     Packet packet = std::move(last_received_packet);
-    /// Take the revision before `finishProcessReplica` below releases the connection.
-    server_revision_of_last_packet = replica.connection->getServerRevision(hedged_connections_factory.getConnectionTimeouts());
     switch (packet.type)
     {
         case Protocol::Server::Data:

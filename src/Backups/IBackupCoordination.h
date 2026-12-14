@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Backups/IBackupOrRestoreCoordination.h>
+#include <exception>
 #include <functional>
 #include <Core/Types.h>
 
@@ -18,15 +18,42 @@ struct ZooKeeperRetriesInfo;
 /// There are two implementation of this interface: BackupCoordinationLocal and BackupCoordinationOnCluster.
 /// BackupCoordinationLocal is used while executing BACKUP without ON CLUSTER and performs coordination in memory.
 /// BackupCoordinationOnCluster is used while executing BACKUP with ON CLUSTER and performs coordination via ZooKeeper.
-class IBackupCoordination : public IBackupOrRestoreCoordination
+class IBackupCoordination
 {
 public:
-    ~IBackupCoordination() override = default;
+    virtual ~IBackupCoordination() = default;
 
     virtual void startup() {}
 
+    /// Sets that the backup query was sent to other hosts.
+    /// Function waitOtherHostsFinish() will check that to find out if it should really wait or not.
+    virtual void setBackupQueryIsSentToOtherHosts() = 0;
+    [[nodiscard]] virtual bool isBackupQuerySentToOtherHosts() const = 0;
+
     /// Sets the current stage and waits for other hosts to come to this stage too.
     virtual Strings setStage(const String & new_stage, const String & message, bool sync) = 0;
+
+    /// Lets other hosts know that the current host has encountered an error.
+    virtual void setError(std::exception_ptr exception, bool throw_if_error) = 0;
+
+    /// Returns true if some host (the current host or one of the other hosts) has encountered an error.
+    [[nodiscard]] virtual bool isErrorSet() const = 0;
+
+    /// Waits until all the other hosts finish their work.
+    /// Stops waiting and throws an exception if another host encounters an error or if some host gets cancelled.
+    virtual void waitOtherHostsFinish(bool throw_if_error) const = 0;
+
+    /// Lets other hosts know that the current host has finished its work.
+    virtual void finish(bool throw_if_error) = 0;
+
+    /// Returns true if this host finished its work (i.e. finish() was called successfully).
+    [[nodiscard]] virtual bool finished() const = 0;
+
+    /// Returns true if all the hosts finished their work.
+    [[nodiscard]] virtual bool allHostsFinished() const = 0;
+
+    /// Removes temporary nodes in ZooKeeper.
+    virtual void cleanup(bool throw_if_error) = 0;
 
     struct PartNameAndChecksum
     {
@@ -109,11 +136,6 @@ public:
     /// query may be executed with full access (see `backupNamedCollections`).
     [[nodiscard]] virtual bool doesInitiatorTakeNamedCollectionsExportDecision() const = 0;
 
-    /// Adds a path to a directory with SQL-defined handlers (`CREATE HANDLER`) inside the backup. `replication_id`
-    /// identifies the replicated (Keeper) storage for handlers the hosts share.
-    virtual void addReplicatedSQLDefinedHandlersDir(const String & replication_id, const String & dir_path) = 0;
-    [[nodiscard]] virtual Strings getReplicatedSQLDefinedHandlersDirs(const String & replication_id) const = 0;
-
     /// Adds file information.
     /// If specified checksum+size are new for this IBackupContentsInfo the function sets `is_data_file_required`.
     virtual void addFileInfos(BackupFileInfos && file_infos) = 0;
@@ -127,11 +149,6 @@ public:
     /// The callback may be called while an internal coordination mutex is held; it must not call back
     /// into IBackupCoordination (risk of deadlocks). Prefer keeping the callback lightweight to avoid long critical sections.
     virtual void forEachFileInfoForAllHosts(const std::function<void(const BackupFileInfo &)> & callback) const = 0;
-
-    /// Returns the number and the total size of the data files written by all hosts, see `IBackup::getNumEntries`
-    /// and `IBackup::getSizeOfEntries`. Must only be called after file collection has finished, like `getFileInfos`.
-    [[nodiscard]] virtual size_t getNumEntries() const = 0;
-    [[nodiscard]] virtual UInt64 getSizeOfEntries() const = 0;
 
     /// Starts writing a specified file, the function returns false if that file is already being written concurrently.
     virtual bool startWritingFile(size_t data_file_index) = 0;
