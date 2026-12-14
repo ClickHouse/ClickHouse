@@ -57838,5 +57838,21 @@
   {
     "source": "/products/cloud/api-reference/service/replica-aware-routing-update",
     "destination": "/products/cloud/api-reference/service/update-replica-aware-routing"
+  },
+  {
+    "source": "/products/cloud/api-reference/notifications/member-notification-settings-get-list",
+    "destination": "/products/cloud/api-reference/notifications/list-a-member-s-notification-settings"
+  },
+  {
+    "source": "/products/cloud/api-reference/notifications/member-notification-settings-update",
+    "destination": "/products/cloud/api-reference/notifications/update-a-member-s-notification-settings"
+  },
+  {
+    "source": "/products/cloud/api-reference/notifications/notification-get-list",
+    "destination": "/products/cloud/api-reference/notifications/list-of-organization-notifications"
+  },
+  {
+    "source": "/products/cloud/api-reference/notifications/notification-types-get-list",
+    "destination": "/products/cloud/api-reference/notifications/list-notification-types"
   }
 ]
