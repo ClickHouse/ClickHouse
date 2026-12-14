@@ -5,8 +5,6 @@
 
 #include <Poco/JSON/Object.h>
 
-#include <optional>
-
 namespace DB
 {
 
@@ -46,12 +44,6 @@ struct BigQueryField
     /// For parameterized Numeric/BigNumeric; 0 means the default precision and scale.
     UInt64 precision = 0;
     UInt64 scale = 0;
-    /// The collation of a STRING field, if it has one: its values are then compared by the collation
-    /// (for example, case-insensitively) in BigQuery and by bytes in ClickHouse, so a comparison of the
-    /// column is not pushed down to BigQuery.
-    String collation;
-    /// For Range: the type of the bounds (Date, DateTime or Timestamp).
-    std::optional<Type> range_element_type;
     /// For Record.
     std::vector<BigQueryField> children;
 

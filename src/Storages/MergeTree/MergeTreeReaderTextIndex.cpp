@@ -3,10 +3,10 @@
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/TextIndexAnalyzer.h>
 #include <Storages/MergeTree/IPostingListCodec.h>
-#include <Storages/MergeTree/PostingListBlockCodec.h>
 #include <Storages/MergeTree/MergeTreeReaderTextIndex.h>
+#include <Storages/MergeTree/TextIndexPositionCodec.h>
 #include <Storages/MergeTree/TextIndexPhraseSearch.h>
-#include <Storages/MergeTree/PostingListCursor.h>
+#include <Storages/MergeTree/MergeTreeIndexTextPostingListCursor.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
 #include <Storages/MergeTree/TextIndexUtils.h>
@@ -19,13 +19,12 @@
 #include <Core/Settings.h>
 
 #include <algorithm>
-#include <optional>
 
 namespace ProfileEvents
 {
     extern const Event TextIndexReaderTotalMicroseconds;
-    extern const Event TextIndexFilledFromFoldedPostings;
-    extern const Event TextIndexPhraseFallbacks;
+    extern const Event TextIndexPositionsDecodeMicroseconds;
+    extern const Event TextIndexPhraseMatchMicroseconds;
 }
 
 namespace DB
@@ -34,19 +33,20 @@ namespace DB
 namespace Setting
 {
     extern const SettingsTextIndexPostingListApplyMode text_index_posting_list_apply_mode;
-    extern const SettingsTextIndexPostingsIntersectionAlgorithm text_index_postings_intersection_algorithm;
+    extern const SettingsFloat text_index_lazy_intersection_density_threshold;
     extern const SettingsFloat text_index_hint_max_selectivity;
 }
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
 }
 
 MergeTreeReaderTextIndex::MergeTreeReaderTextIndex(
     const IMergeTreeReader * main_reader_,
-    IndexReadTask index_read_task_,
+    MergeTreeIndexWithCondition index_,
     NamesAndTypesList columns_,
     MergeTreeIndexGranulePtr index_granule_)
     : IMergeTreeReader(
@@ -56,19 +56,13 @@ MergeTreeReaderTextIndex::MergeTreeReaderTextIndex(
         main_reader_->storage_snapshot,
         main_reader_->storage_settings,
         Context::getGlobalContextInstance()->getIndexUncompressedCache().get(),
-        /*columns_cache=*/ nullptr,
         Context::getGlobalContextInstance()->getIndexMarkCache().get(),
         main_reader_->all_mark_ranges,
         main_reader_->settings)
-    , index_read_task(std::move(index_read_task_))
-    , can_read_incomplete_granules(main_reader_->canReadIncompleteGranules())
-    , condition_text(std::dynamic_pointer_cast<MergeTreeIndexConditionText>(index_read_task.index.condition_template->generateUnsubstituted()))
-    , resolved_searches(columns_.size())
-    , phrase_streams(columns_.size())
-    , phrase_chunks(columns_.size())
+    , index(std::move(index_))
+    , condition_text(std::dynamic_pointer_cast<MergeTreeIndexConditionText>(index.condition_template->generateUnsubstituted()))
 {
     search_queries.reserve(columns_.size());
-
     for (const auto & column : columns_)
     {
         if (!column.name.starts_with(TEXT_INDEX_VIRTUAL_COLUMN_PREFIX) || !WhichDataType(column.type).isUInt8())
@@ -78,27 +72,24 @@ MergeTreeReaderTextIndex::MergeTreeReaderTextIndex(
                 column.name, column.type->getName());
         }
 
-        auto task_column_it = std::ranges::find(index_read_task.columns, column.name, &IndexReadTask::Column::name);
-        if (task_column_it == index_read_task.columns.end())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} is not in the read task of the text index '{}'", column.name, index_read_task.index.index->index.name);
-
-        search_queries.push_back(task_column_it->search_query);
+        search_queries.push_back(condition_text->getSearchQueryForVirtualColumn(column.name));
     }
 
+    lazy_cursors.resize(columns_.size());
+    prebuilt_cursors.resize(columns_.size());
+
     auto data_part = getDataPart();
-    auto index_format = index_read_task.index.index->getDeserializedFormat(*data_part, index_read_task.index.index->getFileName());
+    auto index_format = index.index->getDeserializedFormat(*data_part, index.index->getFileName());
     chassert(index_format);
 
     MergeTreeIndexDeserializationState state
     {
         .version = index_format.version,
         .condition = condition_text.get(),
-        .part_info = *data_part_info_for_read,
-        .index = *index_read_task.index.index,
+        .part = *data_part,
+        .index = *index.index,
         .readable_ranges = nullptr,
-        .text_index_read_postings = true,
-        .index_read_task = &index_read_task,
-        .reader_settings = settings,
+        .skip_postings_deserialization = false,
     };
 
     deserialization_state = std::make_unique<MergeTreeIndexDeserializationState>(std::move(state));
@@ -107,8 +98,11 @@ MergeTreeReaderTextIndex::MergeTreeReaderTextIndex(
     const auto & ctx_settings = condition_text->getContext()->getSettingsRef();
     const auto apply_mode = ctx_settings[Setting::text_index_posting_list_apply_mode].value;
 
-    lazy_mode_requested = (apply_mode == TextIndexPostingListApplyMode::Lazy);
-    intersection_algorithm = ctx_settings[Setting::text_index_postings_intersection_algorithm].value;
+    lazy_mode_requested = (apply_mode == TextIndexPostingListApplyMode::LAZY);
+    lazy_intersection_density_threshold = ctx_settings[Setting::text_index_lazy_intersection_density_threshold].value;
+
+    if (!std::isfinite(lazy_intersection_density_threshold) || lazy_intersection_density_threshold < 0.0f || lazy_intersection_density_threshold > 1.0f)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting text_index_lazy_intersection_density_threshold must be a value in [0.0, 1.0], got {}", lazy_intersection_density_threshold);
 
     if (index_granule_)
         setIndexGranule(std::move(index_granule_));
@@ -120,6 +114,8 @@ void MergeTreeReaderTextIndex::setIndexGranule(MergeTreeIndexGranulePtr index_gr
 {
     chassert(index_granule);
     granule = std::dynamic_pointer_cast<const MergeTreeIndexGranuleText>(index_granule);
+    /// Phrase search results are cached per granule; drop them when the granule changes.
+    phrase_search_doc_ids.clear();
     auto postings_codec = PostingListCodecFactory::createPostingListCodec(granule->getPostingsCodecType());
 
     /// Lazy mode requires the per-segment block-index section (from `V1_WithCodec` onward) and
@@ -198,14 +194,6 @@ void MergeTreeReaderTextIndex::initializeFallbackReader(const IMergeTreeReader *
 
     if (!fallback_columns_list.empty())
     {
-        /// The physical columns of the fallback expression are discovered here, long after
-        /// `MergeTreeReadPoolBase` sized the query's columns cache write estimate over the
-        /// columns of the read task. Writing them to the cache would therefore write bytes no
-        /// budget accounted for, so the fallback reader only reads from the cache (entries an
-        /// ordinary reader of the same columns put there) and never writes to it.
-        auto fallback_settings = main_reader->settings;
-        fallback_settings.enable_columns_cache_writes = false;
-
         fallback_reader = createMergeTreeReader(
             main_reader->data_part_info_for_read,
             fallback_columns_list,
@@ -214,21 +202,12 @@ void MergeTreeReaderTextIndex::initializeFallbackReader(const IMergeTreeReader *
             main_reader->all_mark_ranges,
             /*virtual_fields=*/{},
             main_reader->uncompressed_cache,
-            main_reader->columns_cache,
             main_reader->mark_cache,
             /*deserialization_prefixes_cache=*/nullptr,
-            fallback_settings,
+            main_reader->settings,
             /*avg_value_size_hints=*/{},
             /*profile_callback=*/{});
     }
-}
-
-void MergeTreeReaderTextIndex::updateReadRequestMap(MarkRangesPtr request_map)
-{
-    IMergeTreeReader::updateReadRequestMap(request_map);
-    /// Only the fallback reader reads the part's data. The index streams count index granules or tokens, not data marks.
-    if (fallback_reader)
-        fallback_reader->updateReadRequestMap(std::move(request_map));
 }
 
 void MergeTreeReaderTextIndex::updateAllMarkRanges(const MarkRanges & ranges)
@@ -262,43 +241,26 @@ MergeTreeDataPartPtr MergeTreeReaderTextIndex::getDataPart() const
 
 void MergeTreeReaderTextIndex::readGranule()
 {
-    auto substreams = index_read_task.index.index->getSubstreams();
+    auto substreams = index.index->getSubstreams();
     auto data_part = getDataPart();
 
     LOG_TRACE(getLogger("MergeTreeReaderTextIndex"), "Reading text index granule for data part '{}'", data_part->getDataPartStorage().getFullPath());
 
-    auto sparse_index_stream = makeTextIndexInputStream(*data_part_info_for_read, index_read_task.index.index->getFileName(), substreams[0], settings, /*expected_buffer_size=*/ std::nullopt);
+    auto sparse_index_stream = makeTextIndexStream(substreams[0]);
+    auto dictionary_stream = makeTextIndexStream(substreams[1]);
+    small_postings_stream = makeTextIndexStream(substreams[2]);
+
+    sparse_index_stream->seekToStart();
     resetCursors();
 
-    /// The analysis opens the index stream only on a header cache miss, and the dictionary and postings streams itself.
     MergeTreeIndexInputStreams streams;
     streams[MergeTreeIndexSubstream::Type::Regular] = sparse_index_stream.get();
+    streams[MergeTreeIndexSubstream::Type::TextIndexDictionary] = dictionary_stream.get();
+    streams[MergeTreeIndexSubstream::Type::TextIndexPostings] = small_postings_stream.get();
 
-    auto granule_ptr = index_read_task.index.index->createIndexGranule();
+    auto granule_ptr = index.index->createIndexGranule();
     granule_ptr->deserializeBinaryWithMultipleStreams(streams, *deserialization_state);
     setIndexGranule(std::move(granule_ptr));
-}
-
-namespace
-{
-
-/// A flat list ranks documents by index, a compressed one through its block index.
-bool canUseRankCursor(const TokenPostingsInfo & info)
-{
-    return (info.header & PostingsSerialization::Flags::RawPostings) || (info.header & PostingsSerialization::Flags::HasBlockIndex);
-}
-
-bool canUseRankCursors(const VectorWithMemoryTracking<String> & tokens, const TokenToPostingsInfosMap & token_infos)
-{
-    for (const auto & token : tokens)
-    {
-        auto it = token_infos.find(token);
-        if (it != token_infos.end() && !canUseRankCursor(*it->second))
-            return false;
-    }
-    return true;
-}
-
 }
 
 void MergeTreeReaderTextIndex::classifyVirtualColumns()
@@ -349,26 +311,6 @@ void MergeTreeReaderTextIndex::classifyVirtualColumns()
                 use_fallback[i] = true;
             }
         }
-        else if (search_query->getSearchMode() == TextSearchMode::Phrase
-            && !canUseRankCursors(search_query->getTokens(), analyzer.getAllTokenInfos()))
-        {
-            /// Without a posting list codec there is no block index to walk, so the phrase is evaluated on the column.
-            if (search_query->getDirectReadMode() == TextIndexDirectReadMode::Hint)
-            {
-                is_always_true[i] = true;
-            }
-            else
-            {
-                if (!fallback_reader || !fallback_expressions.contains(column.name))
-                {
-                    throw Exception(ErrorCodes::LOGICAL_ERROR,
-                        "The fallback reader or expression for phrase virtual column '{}' is not initialized", column.name);
-                }
-
-                use_fallback[i] = true;
-                ProfileEvents::increment(ProfileEvents::TextIndexPhraseFallbacks);
-            }
-        }
         else if (
             search_query->getSearchMode() == TextSearchMode::Phrase
             && search_query->getDirectReadMode() == TextIndexDirectReadMode::Exact
@@ -395,12 +337,24 @@ void MergeTreeReaderTextIndex::classifyVirtualColumns()
 
                 log_cardinality -= static_cast<double>(search_query->getTokens().size() - 1) * std::log(static_cast<double>(num_rows_in_part));
                 if (std::exp(log_cardinality) > static_cast<double>(num_rows_in_part) * selectivity_threshold)
-                {
                     use_fallback[i] = true;
-                    ProfileEvents::increment(ProfileEvents::TextIndexPhraseFallbacks);
-                }
             }
         }
+    }
+}
+
+void MergeTreeReaderTextIndex::initializePostingStreams()
+{
+    const auto & analyzer = granule->getAnalyzer();
+    const auto & token_infos = analyzer.getAllTokenInfos();
+
+    auto data_part = getDataPart();
+    auto substream = index.index->getSubstreams()[2];
+
+    for (const auto & [token, token_info] : token_infos)
+    {
+        if (analyzer.isTokenNeeded(token) && !analyzer.hasReadPostings(token))
+            large_postings_streams.emplace(token, makeTextIndexStream(substream));
     }
 }
 
@@ -409,26 +363,48 @@ PostingListCursorPtr MergeTreeReaderTextIndex::makeLazyCursor(std::string_view t
     if (!(token_info.header & PostingsSerialization::Flags::IsCompressed))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected token for lazy mode: {}. Multi-block postings must be compressed", token);
 
-    return std::make_shared<PostingListCursor>(
-        getPostingsStream(token, token_info),
-        token_info,
-        condition_text->postingsCache().get(),
-        granule->getIndexIdForCaches());
+    auto * postings_cache = condition_text->postingsCache().get();
+    const auto & index_id_for_cache = granule->getIndexIdForCaches();
+
+    auto stream_it = large_postings_streams.find(token);
+    if (stream_it != large_postings_streams.end())
+        return std::make_shared<PostingListCursor>(*stream_it->second, token_info, postings_cache, index_id_for_cache);
+
+    if (!small_postings_stream)
+        small_postings_stream = makeTextIndexStream(index.index->getSubstreams()[2]);
+
+    return std::make_shared<PostingListCursor>(*small_postings_stream, token_info, postings_cache, index_id_for_cache);
 }
 
 void MergeTreeReaderTextIndex::initializePositionsStream()
 {
-    const auto & index = *index_read_task.index.index;
-    auto index_format = index.getDeserializedFormat(*getDataPart(), index.getFileName());
-    positions_stream = makeTextIndexPositionsStream(index, index_format, *data_part_info_for_read, settings);
+    const auto & data_part = getDataPart();
+
+    auto index_format = index.index->getDeserializedFormat(*data_part, index.index->getFileName());
+    if (index_format.version != 2)
+        return;
+
+    const auto positions_substream = std::ranges::find_if(
+        index_format.substreams,
+        [](const auto & substream) { return substream.type == MergeTreeIndexSubstream::Type::TextIndexPositions; });
+
+    if (positions_substream == index_format.substreams.end())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index format V2 has no positions substream for index `{}`", index.index->index.name);
+
+    positions_stream = makeTextIndexInputStream(
+        data_part->getDataPartStoragePtr(),
+        index.index->getFileName() + positions_substream->suffix,
+        positions_substream->extension,
+        MergeTreeIndexReader::patchSettings(settings, positions_substream->type));
+
+    positions_stream->seekToStart();
 }
 
 size_t MergeTreeReaderTextIndex::readRows(
     size_t from_mark,
-    size_t current_range_last_mark,
     bool continue_reading,
     size_t max_rows_to_read,
-    MutableColumns & res_columns, Columns & /* shared_columns */)
+    MutableColumns & res_columns)
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::TextIndexReaderTotalMicroseconds);
     const auto & index_granularity = data_part_info_for_read->getIndexGranularity();
@@ -441,13 +417,13 @@ size_t MergeTreeReaderTextIndex::readRows(
     }
     else
     {
-        from_row = index_granularity.getMarkStartingRow(from_mark);
-
         /// Backward jump invalidates the per-token cursor cache: cached cursors are
         /// forward-only (their `linearOr` / `linearAnd` / `advance` walk segments from
         /// `current_segment_idx` onward), so they cannot serve an earlier row.
-        if (from_row < current_row)
+        if (from_mark < current_mark)
             resetCursors();
+
+        from_row = index_granularity.getMarkStartingRow(from_mark);
     }
 
     size_t total_rows = data_part_info_for_read->getRowCount();
@@ -456,21 +432,16 @@ size_t MergeTreeReaderTextIndex::readRows(
     else
         max_rows_to_read = 0;
 
-    size_t total_marks = index_granularity.getMarksCountWithoutFinal();
-
     if (res_columns.empty())
     {
-        /// Keep `current_mark` the mark containing `current_row`, as the main loop does.
-        current_row = from_row + max_rows_to_read;
-        current_mark = from_mark;
-        while (current_mark < total_marks && index_granularity.getMarkStartingRow(current_mark + 1) <= current_row)
-            ++current_mark;
-
+        ++current_mark;
+        current_row += max_rows_to_read;
         return max_rows_to_read;
     }
 
     size_t read_rows = 0;
     createEmptyColumns(res_columns, max_rows_to_read);
+    size_t total_marks = data_part_info_for_read->getIndexGranularity().getMarksCountWithoutFinal();
 
     if (!is_initialized && max_rows_to_read > 0)
     {
@@ -481,6 +452,7 @@ size_t MergeTreeReaderTextIndex::readRows(
 
         is_initialized = true;
         classifyVirtualColumns();
+        initializePostingStreams();
         initializePositionsStream();
     }
 
@@ -493,51 +465,30 @@ size_t MergeTreeReaderTextIndex::readRows(
     if (any_use_fallback && fallback_reader && max_rows_to_read > 0)
     {
         MutableColumns fallback_cols(fallback_columns_list.size());
-        Columns fallback_shared_cols(fallback_columns_list.size());
-        fallback_reader->readRows(from_mark, current_range_last_mark, continue_reading, max_rows_to_read, fallback_cols, fallback_shared_cols);
+        fallback_reader->readRows(from_mark, continue_reading, max_rows_to_read, fallback_cols);
         size_t col_idx = 0;
         for (const auto & col_name_type : fallback_columns_list)
-        {
-            if (fallback_cols[col_idx])
-                fallback_block.insert({std::move(fallback_cols[col_idx]), col_name_type.type, col_name_type.name});
-            else
-                fallback_block.insert({fallback_shared_cols[col_idx], col_name_type.type, col_name_type.name});
-            ++col_idx;
-        }
+            fallback_block.insert({std::move(fallback_cols[col_idx++]), col_name_type.type, col_name_type.name});
     }
 
     size_t fallback_offset = 0;
-    std::optional<size_t> last_processed_mark;
 
     while (read_rows < max_rows_to_read && from_mark < total_marks)
     {
-        /// Postings are addressed per mark: rows past a mark's last row belong to the next mark
-        /// and would resolve against the wrong posting lists.
-        size_t mark_begin_row = index_granularity.getMarkStartingRow(from_mark);
-        size_t mark_end_row = mark_begin_row + index_granularity.getMarkRows(from_mark);
-
-        if (from_row < mark_begin_row || from_row >= mark_end_row)
-        {
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Text index reader position is out of sync: row {} is outside of mark {} with rows [{}, {})",
-                from_row, from_mark, mark_begin_row, mark_end_row);
-        }
-
-        size_t rows_left_in_mark = mark_end_row - from_row;
-        size_t rows_to_read = std::min(rows_left_in_mark, max_rows_to_read - read_rows);
+        /// When the number of rows in a part is smaller than `index_granularity`,
+        /// `MergeTreeReaderTextIndex` must ensure that the virtual column it reads
+        /// contains no more data rows than actually exist in the part
+        size_t rows_to_read = std::min(index_granularity.getMarkRows(from_mark), max_rows_to_read - read_rows);
 
         /// In lazy mode skip per-mark Roaring Bitmap materialization — cursors decode on demand.
+        PostingList range_posting;
         std::vector<PostingList> mark_postings;
 
         if (!use_lazy_mode)
-            mark_postings = buildPostingsForMark(from_mark, RowsRange(from_row, from_row + rows_to_read - 1));
+            mark_postings = buildPostingsForMark(from_mark, RowsRange(from_row, from_row + rows_to_read - 1), range_posting);
 
         for (size_t i = 0; i < res_columns.size(); ++i)
         {
-            /// Filled once for all rows read, after the loop.
-            if (getFoldedPostings(i))
-                continue;
-
             auto & column_mutable = *res_columns[i];
 
             if (is_always_true[i])
@@ -558,11 +509,11 @@ size_t MergeTreeReaderTextIndex::readRows(
                      search_query && search_query->getSearchMode() == TextSearchMode::Phrase)
             {
                 /// Phrase queries are resolved from positional data (.pos), not per-mark posting lists.
-                applyPostingsPhrase(column_mutable, i, from_row, rows_to_read);
+                applyPostingsPhrase(column_mutable, search_query, from_row, rows_to_read);
             }
             else if (use_lazy_mode)
             {
-                fillColumnLazy(column_mutable, i, from_row, rows_to_read);
+                fillColumnLazy(column_mutable, i, from_row, rows_to_read, range_posting);
             }
             else
             {
@@ -570,30 +521,15 @@ size_t MergeTreeReaderTextIndex::readRows(
             }
         }
 
+        ++from_mark;
         from_row += rows_to_read;
         read_rows += rows_to_read;
         fallback_offset += rows_to_read;
-        last_processed_mark = from_mark;
-
-        if (from_row == mark_end_row)
-            ++from_mark;
     }
 
-    /// Remove blocks that are no longer needed; those covering the mark the next read continues in are kept.
-    if (last_processed_mark)
-    {
-        if (auto rows_range = getRowsRangeForMark(*last_processed_mark))
-            cleanupPostingsBlocks(*rows_range);
-    }
-
-    if (read_rows > 0)
-    {
-        for (size_t i = 0; i < res_columns.size(); ++i)
-        {
-            if (const auto * folded_postings = getFoldedPostings(i))
-                fillColumnFromPostings(*res_columns[i], *folded_postings, from_row - read_rows, read_rows);
-        }
-    }
+    /// Remove blocks that are no longer needed.
+    if (auto rows_range = getRowsRangeForMark(from_mark - 1))
+        cleanupPostingsBlocks(*rows_range);
 
     current_mark = from_mark;
     current_row = from_row;
@@ -613,26 +549,15 @@ void MergeTreeReaderTextIndex::createEmptyColumns(MutableColumns & columns, size
     }
 }
 
-std::unique_ptr<MergeTreeReaderStream> MergeTreeReaderTextIndex::makePostingsStream(const TokenPostingsInfo & token_info) const
+std::unique_ptr<MergeTreeReaderStream> MergeTreeReaderTextIndex::makeTextIndexStream(const MergeTreeIndexSubstream & substream) const
 {
-    /// use_page_cache_lookahead: a cursor can skip segments forward (`getPostingsStream`),
-    /// and a whole-list read drops the stream at the end of the list (`readAllPostingsForToken`).
+    auto data_part = getDataPart();
+
     return makeTextIndexInputStream(
-        *data_part_info_for_read,
-        index_read_task.index.index->getFileName(),
-        index_read_task.index.index->getSubstreams()[2],
-        settings,
-        estimatePostingListBufferSize(token_info),
-        /*use_page_cache_lookahead=*/ false);
-}
-
-MergeTreeReaderStream & MergeTreeReaderTextIndex::getPostingsStream(std::string_view token, const TokenPostingsInfo & token_info)
-{
-    auto [it, inserted] = postings_streams.try_emplace(token);
-    if (inserted)
-        it->second = makePostingsStream(token_info);
-
-    return *it->second;
+        data_part->getDataPartStoragePtr(),
+        index.index->getFileName() + substream.suffix,
+        substream.extension,
+        MergeTreeIndexReader::patchSettings(settings, substream.type));
 }
 
 std::optional<RowsRange> MergeTreeReaderTextIndex::getRowsRangeForMark(size_t mark) const
@@ -647,7 +572,7 @@ std::optional<RowsRange> MergeTreeReaderTextIndex::getRowsRangeForMark(size_t ma
     return RowsRange(row_begin, row_end - 1);
 }
 
-std::vector<PostingList> MergeTreeReaderTextIndex::buildPostingsForMark(size_t mark, const RowsRange & slice_range)
+std::vector<PostingList> MergeTreeReaderTextIndex::buildPostingsForMark(size_t mark, const RowsRange & slice_range, PostingList & range_posting)
 {
     std::vector<PostingList> result(columns_to_read.size());
     auto mark_range = getRowsRangeForMark(mark);
@@ -662,7 +587,7 @@ std::vector<PostingList> MergeTreeReaderTextIndex::buildPostingsForMark(size_t m
         return result;
 
     const auto & analyzer = granule->getAnalyzer();
-    PostingList range_posting;
+    range_posting.addRangeClosed(static_cast<UInt32>(effective_range->begin), static_cast<UInt32>(effective_range->end));
 
     for (size_t i = 0; i < columns_to_read.size(); ++i)
     {
@@ -672,12 +597,6 @@ std::vector<PostingList> MergeTreeReaderTextIndex::buildPostingsForMark(size_t m
         const auto & search_query = search_queries[i];
         if (search_query->getTokens().empty() && search_query->getPatterns().empty())
             continue;
-
-        if (getFoldedPostings(i))
-            continue;
-
-        if (range_posting.isEmpty())
-            range_posting.addRangeClosed(static_cast<UInt32>(effective_range->begin), static_cast<UInt32>(effective_range->end));
 
         /// Phrase queries are resolved from positional data (.pos) in applyPostingsPhrase,
         /// not from per-mark posting lists.
@@ -709,7 +628,7 @@ PostingList MergeTreeReaderTextIndex::buildPostingsForQuery(
 
     for (const auto & [token, token_info] : query_builder.tokens)
     {
-        if (!analyzer.isTokenNeeded(token) || analyzer.hasReadPostings(token))
+        if (!large_postings_streams.contains(token))
             continue;
 
         auto read_blocks = readPostingsBlocksForToken(token, *token_info, range);
@@ -750,16 +669,15 @@ std::vector<PostingListPtr> MergeTreeReaderTextIndex::readPostingsBlocksForToken
         return {};
 
     std::vector<PostingListPtr> result;
-    auto & postings_stream = getPostingsStream(token, token_info);
-
     for (const auto & block_idx : blocks_to_read)
     {
+        auto * postings_stream = large_postings_streams.at(token).get();
         auto [it, inserted] = postings_blocks[token].try_emplace(block_idx);
 
         if (inserted)
         {
             it->second = MergeTreeIndexGranuleText::readPostingsBlock(
-                postings_stream,
+                *postings_stream,
                 *deserialization_state,
                 token_info,
                 block_idx,
@@ -775,11 +693,8 @@ std::vector<PostingListPtr> MergeTreeReaderTextIndex::readPostingsBlocksForToken
 
 void MergeTreeReaderTextIndex::resetCursors()
 {
-    lazy_cursors.clear();
-    resolved_searches.assign(resolved_searches.size(), {});
-    for (auto & stream : phrase_streams)
-        stream.reset();
-    phrase_chunks.assign(phrase_chunks.size(), {});
+    lazy_cursors.assign(lazy_cursors.size(), {});
+    prebuilt_cursors.assign(prebuilt_cursors.size(), {});
 }
 
 void MergeTreeReaderTextIndex::cleanupPostingsBlocks(const RowsRange & range)
@@ -825,180 +740,176 @@ void MergeTreeReaderTextIndex::fillColumn(IColumn & column, const PostingList & 
     }
 }
 
-const PostingList * MergeTreeReaderTextIndex::getFoldedPostings(size_t column_idx) const
+void MergeTreeReaderTextIndex::fillColumnLazy(IColumn & column, size_t column_idx, size_t row_offset, size_t num_rows, PostingList & range_posting)
 {
-    if (use_lazy_mode || is_always_true[column_idx] || use_fallback[column_idx])
-        return nullptr;
+    auto & column_data = assert_cast<ColumnUInt8 &>(column).getData();
+    size_t old_size = column_data.size();
 
     const auto & search_query = search_queries[column_idx];
-    if (search_query->getSearchMode() == TextSearchMode::Phrase)
-        return nullptr;
-
-    if (search_query->getTokens().empty() && search_query->getPatterns().empty())
-        return &empty_postings;
-
-    const auto & query_builder = granule->getAnalyzer().getQueryBuilder(*search_query);
-    if (query_builder.is_failed)
-        return &empty_postings;
-
-    if (query_builder.needReadPostings())
-        return nullptr;
-
-    return query_builder.postings ? &*query_builder.postings : &empty_postings;
-}
-
-void MergeTreeReaderTextIndex::fillColumnFromPostings(IColumn & column, const PostingList & postings, size_t row_offset, size_t num_rows)
-{
-    ProfileEvents::increment(ProfileEvents::TextIndexFilledFromFoldedPostings);
-
-    /// Posting-list row ids are 32-bit, so a larger offset cannot legitimately occur.
-    if (row_offset > std::numeric_limits<UInt32>::max())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index posting lists do not support row offset larger than UINT32_MAX, got {}", row_offset);
-
-    PostingList range;
-    range.addRangeClosed(static_cast<UInt32>(row_offset), static_cast<UInt32>(std::min<size_t>(row_offset + num_rows - 1, std::numeric_limits<UInt32>::max())));
-    fillColumn(column, postings & range, row_offset, num_rows);
-}
-
-MergeTreeReaderTextIndex::ResolvedSearch MergeTreeReaderTextIndex::resolveSearch(size_t column_idx)
-{
-    ResolvedSearch resolved;
-
-    const auto & search_query = search_queries[column_idx];
-    chassert(search_query);
     chassert(search_query->getPatterns().empty());
 
-    /// Fill zeros without tokens.
     if (search_query->getTokens().empty())
-        return resolved;
+    {
+        /// hasAnyTokens / hasAllTokens whose needle tokens were all dropped (e.g. by a postprocessor): no
+        /// match, so fill zeros for every row read, matching fillColumn and the row-scan path.
+        column_data.resize_fill(old_size + num_rows, 0);
+        return;
+    }
 
     const auto & analyzer = granule->getAnalyzer();
     const auto & query_builder = analyzer.getQueryBuilder(*search_query);
 
     if (query_builder.is_failed)
-        return resolved;
+    {
+        column_data.resize_fill(old_size + num_rows, 0);
+        return;
+    }
+
+    std::vector<PostingListCursorPtr> cursors;
+    cursors.reserve(query_builder.tokens.size());
 
     if (query_builder.needReadPostings())
     {
+        auto & column_cursors = lazy_cursors[column_idx];
+
         for (const auto & [token, token_info] : query_builder.tokens)
         {
-            if (!analyzer.isTokenNeeded(token) || analyzer.hasReadPostings(token))
+            if (analyzer.hasReadPostings(token))
                 continue;
 
-            auto cursor = makeLazyCursor(token, *token_info);
-            resolved.cursors.emplace_back(cursor.get());
-            lazy_cursors.emplace_back(std::move(cursor));
+            auto [it, inserted] = column_cursors.try_emplace(token);
+
+            if (inserted)
+                it->second = makeLazyCursor(token, *token_info);
+
+            cursors.push_back(it->second);
         }
     }
 
-    if (query_builder.postings && !query_builder.postings->isEmpty())
+    if (query_builder.postings)
     {
-        /// Build a cursor over the sorted array of postings, shared by all readers of the granule.
-        auto cursor = std::make_shared<PostingListCursor>(query_builder.getFlatPostings());
-        resolved.cursors.emplace_back(cursor.get());
-        lazy_cursors.emplace_back(std::move(cursor));
+        /// Check the per-column cache first: the prebuilt cursor is built once and reused across marks.
+        auto & prebuilt_cursor = prebuilt_cursors[column_idx];
+
+        if (prebuilt_cursor)
+        {
+            cursors.push_back(prebuilt_cursor);
+        }
+        else if (!query_builder.postings->isEmpty())
+        {
+            /// If there are no cursors for large postings, fill the column directly from the postings.
+            if (cursors.empty())
+            {
+                if (range_posting.isEmpty())
+                {
+                    requireRowOffsetRepresentable(row_offset);
+                    auto range_end = static_cast<UInt32>(std::min<size_t>(row_offset + num_rows - 1, std::numeric_limits<UInt32>::max()));
+                    range_posting.addRangeClosed(static_cast<UInt32>(row_offset), range_end);
+                }
+
+                PostingList clipped = *query_builder.postings & range_posting;
+                fillColumn(column, clipped, row_offset, num_rows);
+                return;
+            }
+
+            /// Build a cursor over the sorted array of postings, shared by all readers of the granule.
+            prebuilt_cursor = std::make_shared<PostingListCursor>(query_builder.getFlatPostings());
+            cursors.push_back(prebuilt_cursor);
+        }
     }
-
-    if (resolved.cursors.empty())
-        return resolved;
-
-    resolved.mode = search_query->getSearchMode();
-
-    if (resolved.mode == TextSearchMode::Any)
-    {
-        sortCursorsForUnion(resolved.cursors);
-    }
-    else if (resolved.mode == TextSearchMode::All)
-    {
-        sortCursorsForIntersection(resolved.cursors);
-        resolved.intersection_algorithm = chooseIntersectionAlgorithm(resolved.cursors, intersection_algorithm);
-    }
-    else
-    {
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid search mode: {}", resolved.mode);
-    }
-
-    return resolved;
-}
-
-void MergeTreeReaderTextIndex::fillColumnLazy(IColumn & column, size_t column_idx, size_t row_offset, size_t num_rows)
-{
-    auto & column_data = assert_cast<ColumnUInt8 &>(column).getData();
-    size_t old_size = column_data.size();
-    auto & resolved = resolved_searches[column_idx];
-
-    if (!resolved.has_value())
-        resolved = resolveSearch(column_idx);
 
     column_data.resize_fill(old_size + num_rows, 0);
 
-    if (resolved->cursors.empty())
+    if (cursors.empty())
         return;
 
-    if (resolved->mode == TextSearchMode::Any)
-        lazyUnionPostingLists(column, resolved->cursors, old_size, row_offset, num_rows);
+    if (search_query->getSearchMode() == TextSearchMode::Any)
+        lazyUnionPostingLists(column, cursors, old_size, row_offset, num_rows);
+    else if (search_query->getSearchMode() == TextSearchMode::All)
+        lazyIntersectPostingLists(column, cursors, old_size, row_offset, num_rows, lazy_intersection_density_threshold);
     else
-        lazyIntersectPostingLists(column, resolved->cursors, old_size, row_offset, num_rows, resolved->intersection_algorithm, lazy_postings_stats);
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid search mode: {}", search_query->getSearchMode());
 }
 
-TextIndexPhraseStream & MergeTreeReaderTextIndex::getPhraseStream(size_t column_idx, size_t begin)
-{
-    /// The cursors only move forward, so a stream already past `begin` is rebuilt, e.g. after an evicted chunk.
-    auto & stream = phrase_streams[column_idx];
-    if (!stream || stream->next_row > begin)
-    {
-        const TextIndexPhraseSources sources
-        {
-            .granule = *granule,
-            .postings_streams = postings_streams,
-            .make_postings_stream = [this](const TokenPostingsInfo & token_info) { return makePostingsStream(token_info); },
-            .postings_serialization = *postings_serialization,
-            .postings_cache = condition_text->postingsCache().get(),
-            .positions_stream = *positions_stream,
-        };
-        stream = TextIndexPhraseStream::create(*search_queries[column_idx], sources);
-    }
-    return *stream;
-}
-
-void MergeTreeReaderTextIndex::applyPostingsPhrase(IColumn & column, size_t column_idx, size_t row_offset, size_t num_rows)
+void MergeTreeReaderTextIndex::applyPostingsPhrase(
+    IColumn & column,
+    const TextSearchQueryPtr & search_query,
+    size_t row_offset,
+    size_t num_rows)
 {
     auto & column_data = assert_cast<ColumnUInt8 &>(column).getData();
     size_t column_offset = column_data.size();
     column_data.resize_fill(column_offset + num_rows, 0);
 
-    const auto & search_query = *search_queries[column_idx];
-    if (!positions_stream || search_query.getPhraseTokens().empty())
+    if (!positions_stream || search_query->getPhraseTokens().empty())
         return;
 
-    if (granule->getAnalyzer().getQueryBuilder(search_query).is_failed)
-        return;
+    auto cache_key = search_query->getHash();
+    auto doc_ids_it = phrase_search_doc_ids.find(cache_key);
 
-    UInt8 * out = column_data.data() + column_offset;
-    if (search_query.getPhraseTokens().size() == 1)
+    if (doc_ids_it == phrase_search_doc_ids.end())
     {
-        getPhraseStream(column_idx, row_offset).matchToken(out, row_offset, num_rows);
-        return;
+        /// Phrase result is a posting list (sorted doc-ids): computed once per (part, query) via the postings cache (Phrase key), shared across the part's readers.
+        auto phrase_key = TextIndexPostingsCache::hash(
+            granule->getIndexIdForCaches(), cache_key, static_cast<UInt8>(TextIndexPostingsCacheKind::Phrase));
+
+        auto cell = condition_text->postingsCache()->getOrSet(phrase_key, [&]
+        {
+            const auto & all_token_infos = granule->getAnalyzer().getAllTokenInfos();
+
+            std::vector<UInt64> position_offsets;
+            position_offsets.reserve(search_query->getPhraseTokens().size());
+            for (const auto & token : search_query->getPhraseTokens())
+            {
+                auto it = all_token_infos.find(token);
+                if (it == all_token_infos.end() || !(it->second->header & PostingsSerialization::Flags::HasPositions))
+                {
+                    position_offsets.clear();
+                    break;
+                }
+
+                const auto & token_info = *it->second;
+                position_offsets.emplace_back(token_info.position_offset);
+            }
+
+            PaddedPODArray<UInt32> matching;
+            if (!position_offsets.empty())
+            {
+                std::vector<PositionList> position_lists;
+                position_lists.reserve(position_offsets.size());
+
+                auto * data_buffer = positions_stream->getDataBuffer();
+                {
+                    ProfileEventTimeIncrement<Microseconds> decode_watch(ProfileEvents::TextIndexPositionsDecodeMicroseconds);
+                    for (auto position_offset : position_offsets)
+                    {
+                        positions_stream->seekToMark({position_offset, 0});
+                        auto & positions = position_lists.emplace_back();
+                        TextIndexPositionCodec::decode(*data_buffer, positions);
+                    }
+                }
+
+                {
+                    ProfileEventTimeIncrement<Microseconds> match_watch(ProfileEvents::TextIndexPhraseMatchMicroseconds);
+                    matching = TextIndexPhraseSearch::phraseSearch(position_lists);
+                }
+            }
+
+            return std::make_shared<TextIndexPostingsCacheCell>(
+                std::make_shared<PaddedPODArray<UInt32>>(std::move(matching)));
+        });
+
+        doc_ids_it = phrase_search_doc_ids.emplace(cache_key, std::get<FlatPostingsPtr>(cell->value)).first;
     }
 
-    /// Results are cached per aligned chunk of rows, so windows of any shape share them.
-    constexpr size_t chunk_rows = TextIndexPhraseChunkMatcher::PHRASE_CACHE_CHUNK_ROWS;
-    const size_t end = row_offset + num_rows;
-    for (size_t chunk_begin = row_offset - row_offset % chunk_rows; chunk_begin < end; chunk_begin += chunk_rows)
+    const auto & matching_doc_ids = *doc_ids_it->second;
+    const size_t window_end = row_offset + num_rows;
+    for (const auto * it = std::ranges::lower_bound(matching_doc_ids, row_offset);
+         it != matching_doc_ids.end() && *it < window_end;
+         ++it)
     {
-        auto & chunk = phrase_chunks[column_idx];
-        if (!chunk.matching || chunk.begin != chunk_begin)
-        {
-            auto matching = getTextIndexPhraseChunk(
-                *condition_text->postingsCache(), granule->getIndexIdForCaches(), search_query, chunk_begin,
-                [&]() -> TextIndexPhraseStream & { return getPhraseStream(column_idx, chunk_begin); });
-
-            chunk = {chunk_begin, std::move(matching)};
-        }
-
-        const auto & matching = *chunk.matching;
-        for (const auto * it = std::lower_bound(matching.begin(), matching.end(), row_offset); it != matching.end() && *it < end; ++it)
-            out[*it - row_offset] = 1;
+        size_t relative_row_number = *it - row_offset;
+        column_data[column_offset + relative_row_number] = 1;
     }
 }
 
@@ -1035,28 +946,32 @@ void MergeTreeReaderTextIndex::fillColumnFallback(
 
 void MergeTreeReaderTextIndex::setPrecomputedGranule(const IndexGranulesMap & granules)
 {
-    auto it = granules.find(index_read_task.index.index->index.name);
+    auto it = granules.find(index.index->index.name);
 
-    /// The read tasks of a part usually pass the same granule, and the state of the reader stays valid from one task
-    /// to the next: `readRows` resets the cursors when a task starts before the previous one, and
-    /// `updateAllMarkRanges` drops the posting blocks outside the ranges of the new task.
-    /// A different granule invalidates all the state keyed into the previous one.
-    if (it != granules.end() && it->second && it->second != granule)
+    if (it != granules.end() && it->second)
     {
+        /// The postings streams are keyed by the tokens of the granule, so a different granule invalidates them.
+        /// `readRows` opens them only once, so an initialized reader opens them again for the new granule.
+        const bool granule_changed = it->second != granule;
+
         resetCursors();
         postings_blocks.clear();
-        postings_streams.clear();
+        if (granule_changed)
+            large_postings_streams.clear();
         setIndexGranule(it->second);
+
+        if (granule_changed && is_initialized)
+            initializePostingStreams();
     }
 }
 
 MergeTreeReaderPtr createMergeTreeReaderTextIndex(
     const IMergeTreeReader * main_reader,
-    const IndexReadTask & index_read_task,
+    const MergeTreeIndexWithCondition & index,
     const NamesAndTypesList & columns_to_read,
     MergeTreeIndexGranulePtr index_granule)
 {
-    return std::make_unique<MergeTreeReaderTextIndex>(main_reader, index_read_task, columns_to_read, std::move(index_granule));
+    return std::make_unique<MergeTreeReaderTextIndex>(main_reader, index, columns_to_read, std::move(index_granule));
 }
 
 }

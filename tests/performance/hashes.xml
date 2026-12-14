@@ -5,7 +5,6 @@
            <values>
                <value>MD5</value>
                <value>SHA1</value>
-               <value>SHA256</value>
            </values>
         </substitution>
         <substitution>
