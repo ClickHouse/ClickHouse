@@ -2,6 +2,7 @@
 05480_shuffle_clause
 
     The initiator merges the aggregation results of the replicas without keeping the memory-bound merging
+    https://github.com/ClickHouse/ClickHouse/issues/136065
 02404_memory_bound_merging
 
     `force_primary_key` throws `INDEX_NOT_USED` on a replica when the filter is a constant above `ARRAY JOIN`
@@ -16,6 +17,7 @@
 05340_text_index_preprocessor_cast_drop_nullable
 
     A replica throws `NOT_IMPLEMENTED` (`createColumn` for a `Function` type) for a lambda in the shipped fragment
+    https://github.com/ClickHouse/ClickHouse/issues/137182
 05033_lazy_materialization_column_function_structure_equals
 05034_lazy_materialization_column_function_set_capture
 

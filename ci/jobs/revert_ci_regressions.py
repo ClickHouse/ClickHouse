@@ -61,7 +61,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from ci.defs.defs import BASE_BRANCH
+from ci.defs.defs import BASE_BRANCH, GH_AUTH_WRITE_LAMBDA_NAME
 from ci.praktika import Secret
 from ci.praktika.cidb import CIDB
 from ci.praktika.gh import GH
@@ -2389,7 +2389,7 @@ def act(investigation: Investigation, repo: str, now: datetime) -> None:
     # already minted in this process, which the previous revert of the same run
     # would have done -- and because the calls that follow must not fail on an
     # expired one halfway through a revert.
-    if not GHAuth.auth(force=True, no_strict=True):
+    if not GHAuth.auth(force=True, no_strict=True, lambda_name=GH_AUTH_WRITE_LAMBDA_NAME):
         print("WARNING: could not refresh the GitHub token; continuing on the old one")
     pull_request = get_pull_request(number, repo)
     if not pull_request:
@@ -2687,7 +2687,7 @@ def dry_run_action(investigation: Investigation, repo: str, now: datetime) -> No
     number = investigation.offending_pull_request_number
     # As in `act`: the guards read GitHub, so the token is minted here and not
     # while the agent was running.
-    if not GHAuth.auth(force=True, no_strict=True):
+    if not GHAuth.auth(force=True, no_strict=True, lambda_name=GH_AUTH_WRITE_LAMBDA_NAME):
         print("WARNING: could not refresh the GitHub token; continuing on the old one")
     pull_request = get_pull_request(number, repo)
     if not pull_request:

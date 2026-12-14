@@ -1,5 +1,6 @@
 #include <Storages/BigQuery/BigQuerySchema.h>
 
+#include <Core/Names.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate32.h>
 #include <DataTypes/DataTypeDateTime64.h>
@@ -84,7 +85,7 @@ DataTypePtr computeClickHouseType(const BigQueryField & field)
         case BigQueryField::Type::JSON:
         case BigQueryField::Type::Interval:
         case BigQueryField::Type::Range:
-            base = std::make_shared<DataTypeString>();
+            base = make_intrusive<DataTypeString>();
             break;
         case BigQueryField::Type::Geography:
             /// A GEOGRAPHY value is returned as WKT and is parsed into the `Geometry` type, which is a
@@ -93,27 +94,27 @@ DataTypePtr computeClickHouseType(const BigQueryField & field)
             base = DataTypeFactory::instance().get("Geometry");
             break;
         case BigQueryField::Type::Integer:
-            base = std::make_shared<DataTypeInt64>();
+            base = make_intrusive<DataTypeInt64>();
             break;
         case BigQueryField::Type::Float:
-            base = std::make_shared<DataTypeFloat64>();
+            base = make_intrusive<DataTypeFloat64>();
             break;
         case BigQueryField::Type::Boolean:
             base = DataTypeFactory::instance().get("Bool");
             break;
         case BigQueryField::Type::Timestamp:
-            base = std::make_shared<DataTypeDateTime64>(BIGQUERY_SUBSECOND_SCALE, "UTC");
+            base = make_intrusive<DataTypeDateTime64>(BIGQUERY_SUBSECOND_SCALE, "UTC");
             break;
         case BigQueryField::Type::Date:
-            base = std::make_shared<DataTypeDate32>();
+            base = make_intrusive<DataTypeDate32>();
             break;
         case BigQueryField::Type::Time:
-            base = std::make_shared<DataTypeTime64>(BIGQUERY_SUBSECOND_SCALE);
+            base = make_intrusive<DataTypeTime64>(BIGQUERY_SUBSECOND_SCALE);
             break;
         case BigQueryField::Type::DateTime:
             /// DATETIME is a civil time without a time zone. UTC is specified explicitly so that
             /// the digits do not depend on the server time zone.
-            base = std::make_shared<DataTypeDateTime64>(BIGQUERY_SUBSECOND_SCALE, "UTC");
+            base = make_intrusive<DataTypeDateTime64>(BIGQUERY_SUBSECOND_SCALE, "UTC");
             break;
         case BigQueryField::Type::Numeric:
             base = createDecimal<DataTypeDecimal>(
@@ -136,7 +137,7 @@ DataTypePtr computeClickHouseType(const BigQueryField & field)
                 element_types.push_back(child.data_type);
                 element_names.push_back(child.name);
             }
-            base = std::make_shared<DataTypeTuple>(element_types, element_names);
+            base = make_intrusive<DataTypeTuple>(element_types, element_names);
             break;
         }
     }
@@ -150,15 +151,43 @@ DataTypePtr computeClickHouseType(const BigQueryField & field)
         /// `Array(T)` be declared explicitly. A `NULL` element in a response is treated as malformed input
         /// on read rather than baked into the schema. A `NULL` array and an empty array are
         /// indistinguishable in BigQuery and both map to an empty ClickHouse array.
-        return std::make_shared<DataTypeArray>(base);
+        return make_intrusive<DataTypeArray>(base);
     }
     /// A NULLABLE field is mapped to a Nullable type so a remote NULL is preserved instead of
     /// collapsing to a default. A NULLABLE RECORD becomes `Nullable(Tuple(...))`; persisting such a
     /// column with the `BigQuery` engine requires the `enable_nullable_tuple_type` setting, as for
     /// any `Nullable(Tuple)` column.
     if (!field.required && base->canBeInsideNullable())
-        return std::make_shared<DataTypeNullable>(base);
+        return make_intrusive<DataTypeNullable>(base);
     return base;
+}
+
+BigQueryField parseField(const Poco::JSON::Object::Ptr & field_object);
+
+/// Parses the fields of a table or of a RECORD (`what` names it for the messages).
+///
+/// The names of the fields of one level are unique in BigQuery, and the rest of the code relies on it:
+/// a column is matched with its field by name, while the values of a `tabledata.list` response are
+/// positional, one per field. With a name that repeats, the field a column was checked against and the
+/// field whose values are decoded into the column would be different fields, of different types. The
+/// schema comes from the endpoint, so such a response is rejected here, before anything is built from it.
+BigQueryFields parseFields(const Poco::JSON::Array::Ptr & fields_array, const String & what)
+{
+    BigQueryFields fields;
+    fields.reserve(fields_array->size());
+    NameSet names;
+    for (size_t i = 0; i < fields_array->size(); ++i)
+    {
+        auto field_object = fields_array->getObject(static_cast<unsigned>(i));
+        if (!field_object)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "The BigQuery schema of {} has a malformed field", what);
+        auto field = parseField(field_object);
+        if (!names.insert(field.name).second)
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA, "The BigQuery schema of {} has more than one field named '{}'", what, field.name);
+        fields.push_back(std::move(field));
+    }
+    return fields;
 }
 
 BigQueryField parseField(const Poco::JSON::Object::Ptr & field_object)
@@ -209,13 +238,7 @@ BigQueryField parseField(const Poco::JSON::Object::Ptr & field_object)
         auto children = field_object->getArray("fields");
         if (!children || children->size() == 0)
             throw Exception(ErrorCodes::INCORRECT_DATA, "BigQuery RECORD field '{}' has no nested fields", field.name);
-        for (size_t i = 0; i < children->size(); ++i)
-        {
-            auto child = children->getObject(static_cast<unsigned>(i));
-            if (!child)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "BigQuery schema of '{}' has a malformed nested field", field.name);
-            field.children.push_back(parseField(child));
-        }
+        field.children = parseFields(children, fmt::format("the RECORD field '{}'", field.name));
     }
 
     field.data_type = computeClickHouseType(field);
@@ -234,16 +257,7 @@ BigQueryFields parseBigQueryTableSchema(const Poco::JSON::Object::Ptr & table_ob
     if (!fields_array || fields_array->size() == 0)
         throw Exception(ErrorCodes::INCORRECT_DATA, "BigQuery table schema has no fields");
 
-    BigQueryFields fields;
-    fields.reserve(fields_array->size());
-    for (size_t i = 0; i < fields_array->size(); ++i)
-    {
-        auto field_object = fields_array->getObject(static_cast<unsigned>(i));
-        if (!field_object)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "BigQuery table schema has a malformed field");
-        fields.push_back(parseField(field_object));
-    }
-    return fields;
+    return parseFields(fields_array, "the table");
 }
 
 ColumnsDescription columnsDescriptionFromBigQuerySchema(const BigQueryFields & fields)
