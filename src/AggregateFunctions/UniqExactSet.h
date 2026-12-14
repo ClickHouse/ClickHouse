@@ -102,18 +102,42 @@ class UniqExactSet
         using Base = HashSet<Key, Hash, Grower>;
         using Base::Base;
 
-        Table() = default;
-
-        /// Copy the old slots into the larger buffer. Match the relocation order
-        /// of `HashTable` so colliding keys keep their serialization order.
         Table(const InlineSet & small, size_t slot, const Key & key) : Base(grownSize())
         {
-            if (small.occupied & 1)
-                this->setHasZero();
-            this->m_size = small.size() + 1;
             std::copy_n(small.cells.begin() + 1, slot_count, this->buf);
             this->buf[slot - 1].key = key;
-            for (auto mask = (small.occupied | (1U << slot)) >> 1; mask; mask &= mask - 1)
+            relocate(small.occupied | (1U << slot));
+        }
+
+        /// Allocate the final buffer once. An empty destination copies the source slots
+        /// directly. Otherwise use the same size and probe order as `HashSetTable::merge`.
+        Table(const InlineSet & small, const Table & rhs) : Base(mergeGrower(small, rhs))
+        {
+            if (!small.empty())
+            {
+                std::copy_n(small.cells.begin() + 1, slot_count, this->buf);
+                relocate(small.occupied);
+            }
+            this->merge(rhs);
+        }
+
+    private:
+        static Grower mergeGrower(const InlineSet & small, const Table & rhs)
+        {
+            if (small.empty())
+                return rhs.grower;
+            Grower grower;
+            grower.set(small.size() + rhs.size());
+            return grower;
+        }
+
+        /// Match the relocation order of `HashTable` so colliding keys keep their serialization order.
+        void relocate(UInt32 occupied)
+        {
+            if (occupied & 1)
+                this->setHasZero();
+            this->m_size = static_cast<size_t>(std::popcount(occupied));
+            for (auto mask = occupied >> 1; mask; mask &= mask - 1)
             {
                 auto & cell = this->buf[std::countr_zero(mask)];
                 this->reinsert(this->buf, this->grower, cell, this->hash(cell.getKey()));
@@ -403,7 +427,15 @@ public:
 
         if (isSingleLevel())
         {
-            ensureTable().merge(std::get<Table>(other.storage));
+            const auto & rhs = std::get<Table>(other.storage);
+            if (const auto * small = std::get_if<InlineSet>(&storage))
+            {
+                /// Keep the inline state intact if the allocation fails.
+                Table merged(*small, rhs);
+                storage.template emplace<Table>(std::move(merged));
+            }
+            else
+                std::get<Table>(storage).merge(rhs);
         }
         else
         {
@@ -471,15 +503,15 @@ public:
 
         if (iterated.isSingleLevel())
         {
-            Table result;
+            UniqExactSet result;
             iterated.visitSingleLevel([&](const auto & src)
             {
                 for (const auto & cell : src)
                     if (probed.has(cell.getKey()))
-                        result.insert(cell.getKey());
+                        result.insertSingleLevel(cell.getKey());
             });
 
-            storage.template emplace<Table>(std::move(result));
+            storage = std::move(result.storage);
         }
         else
         {
@@ -812,19 +844,18 @@ private:
             set.insert(values[i]);
     }
 
-    Table & ensureTable(size_t reserve = 0)
+    void ensureTable(size_t reserve)
     {
         if (auto * table = std::get_if<Table>(&storage))
         {
-            if (reserve)
-                table->reserve(reserve);
-            return *table;
+            table->reserve(reserve);
+            return;
         }
 
         Table table(reserve);
         for (const auto & cell : std::get<InlineSet>(storage))
             table.insert(cell.getKey());
-        return storage.template emplace<Table>(std::move(table));
+        storage.template emplace<Table>(std::move(table));
     }
 
     void NO_INLINE grow(const InlineSet & small, size_t slot, const Key & key)

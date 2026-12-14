@@ -44,6 +44,42 @@ TEST(UniqExactSmallSet, SerializedOrderAcrossGrowth)
     }
 }
 
+TEST(UniqExactSmallSet, SerializedOrderAfterTableMerge)
+{
+    using Set = UniqExactSet<Key, TrivialHash>;
+    using Reference = HashSetWithStackMemory<Key, TrivialHash, 4>;
+    Set source;
+    Reference ref_source;
+    for (const Key key : {1, 2, 3, 4, 5, 6, 7, 8, 33})
+    {
+        source.insert<const Key &, SetLevelHint::singleLevel>(key);
+        ref_source.insert(key);
+    }
+
+    for (bool empty : {true, false})
+    {
+        Set dst;
+        Reference ref_dst;
+        if (!empty)
+        {
+            /// Keys 15 and 47 collide across the end of the inline table.
+            for (const Key key : {15, 47, 0})
+            {
+                dst.insert<const Key &, SetLevelHint::singleLevel>(key);
+                ref_dst.insert(key);
+            }
+        }
+
+        dst.merge(source);
+        ref_dst.merge(ref_source);
+        WriteBufferFromOwnString actual;
+        WriteBufferFromOwnString expected;
+        dst.write(actual);
+        ref_dst.write(expected);
+        EXPECT_EQ(actual.str(), expected.str()) << empty;
+    }
+}
+
 /// Test pairwise merge (the existing path) with thread pool.
 TEST(UniqExactParallelMerge, PairwiseMerge)
 {

@@ -96,3 +96,18 @@ TEST(UniqExactSharedPointeeCoW, ForksEscapedPointeeAfterUseCountDrop)
     /// The (forked) set still holds P's keys plus the newly merged disjoint keys.
     EXPECT_EQ(writer->size(), 2 * P_N);
 }
+
+TEST(UniqExactSharedPointeeCoW, EmptyIntersectionDoesNotFork)
+{
+    TestSet left;
+    TestSet right;
+    fillSet(left, 0, 10);
+    fillSet(right, 10, 10);
+    left.intersect(right);
+    ASSERT_EQ(left.size(), 0u);
+
+    auto writer = makeTwoLevel(0, 10);
+    const auto shared = writer->getTwoLevelSet();
+    writer->merge(left);
+    EXPECT_EQ(pointeeAddress(*writer), shared.get());
+}
