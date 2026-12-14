@@ -2165,9 +2165,25 @@ Disable FETCH PARTITION query for zero copy replication.
 )", 0) \
     DECLARE_WITH_ALIAS(Bool, enable_block_number_column, false, R"(
 Enable persisting column _block_number for each row.
+
+The setting can be set only when the table is created. It cannot be changed with `ALTER TABLE ... MODIFY SETTING` or `RESET SETTING`.
+The only exception is disabling `enable_block_number_column` and `enable_block_offset_column` at once for a table that has both enabled.
+
+<Note>
+Before disabling them, apply the lightweight updates that are not materialized yet with [`ALTER TABLE ... APPLY PATCHES`](/reference/statements/alter/apply-patches).
+Once the settings are disabled, merges no longer keep `_block_number` and `_block_offset` of the rows, so the remaining patch parts stop matching them and these updates are lost.
+</Note>
 )", 0, allow_experimental_block_number_column) \
     DECLARE(Bool, enable_block_offset_column, false, R"(
 Persists virtual column `_block_offset` on merges.
+
+The setting can be set only when the table is created. It cannot be changed with `ALTER TABLE ... MODIFY SETTING` or `RESET SETTING`.
+The only exception is disabling `enable_block_number_column` and `enable_block_offset_column` at once for a table that has both enabled.
+
+<Note>
+Before disabling them, apply the lightweight updates that are not materialized yet with [`ALTER TABLE ... APPLY PATCHES`](/reference/statements/alter/apply-patches).
+Once the settings are disabled, merges no longer keep `_block_number` and `_block_offset` of the rows, so the remaining patch parts stop matching them and these updates are lost.
+</Note>
 )", 0) \
     DECLARE(MergeTreePartMinMaxIndexColumns, part_minmax_index_columns, MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY, R"(
 Selects which columns the per-part min-max index covers. Each value enables an additional group of columns on top of the previous one.
@@ -2529,6 +2545,9 @@ If set to true, the table is in read-only mode and performs no modifications on 
 All foreground operations that would modify the table are rejected: inserts, mutations, `OPTIMIZE`, and the data-mutating partition commands
 (`ATTACH`/`MOVE`/`DROP`/`DROP DETACHED`/`FETCH`/`REPLACE PARTITION`, as well as `MOVE PARTITION ... TO TABLE` targeting this table). Operations
 that do not modify the table's data, such as `FREEZE`/`UNFREEZE` and `FORGET PARTITION`, remain allowed.
+
+Since version 26.12, a `RESTORE` of data into the table is rejected as well. Only a `RESTORE` with the setting
+`create_table = 'create'` is allowed, because it creates the table. Use that setting to restore a backup of a read-only table.
 
 No background work is scheduled either: regular merges, TTL merges (`DELETE`/`MOVE`/recompression), recompression merges, background mutations,
 and background part moves are all suppressed. As a consequence, a table with a TTL no longer reclaims or moves its expired data while this setting

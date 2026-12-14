@@ -1,5 +1,6 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/AccessType.h>
+#include <Access/EnabledRowPolicies.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
@@ -9,12 +10,14 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Common/Macros.h>
 #include <Core/Field.h>
+#include <Common/quoteString.h>
 
 
 namespace DB
 {
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int ILLEGAL_COLUMN;
 }
@@ -35,10 +38,15 @@ private:
 public:
     static constexpr auto name = "getMacro";
     /// The function is `SELECT substitution FROM system.macros WHERE macro = ...`, so it requires the
-    /// grant that query needs, down to the columns it reads.
+    /// grant that query needs, down to the columns it reads. It reads the macros directly and cannot apply
+    /// row policies on `system.macros`, so it is rejected if one applies.
     static FunctionPtr create(ContextPtr context)
     {
         context->checkAccess(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "macros", Strings{"macro", "substitution"});
+        auto row_policy_filter = context->getRowPolicyFilter(DatabaseCatalog::SYSTEM_DATABASE, "macros", RowPolicyFilterType::SELECT_FILTER);
+        if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+            throw Exception(ErrorCodes::ACCESS_DENIED, "Cannot call function '{}' because a row policy is applied on table {}.{}",
+                name, backQuoteIfNeed(DatabaseCatalog::SYSTEM_DATABASE), backQuoteIfNeed("macros"));
         return std::make_shared<FunctionGetMacro>(context->getMacros(), context->isDistributed());
     }
 
@@ -95,6 +103,7 @@ Macros are defined in the [`<macros>`](/reference/settings/server-settings/setti
 If the function is executed in the context of a distributed table, it generates a normal column with values relevant to each shard.
 
 Requires the `SELECT` privilege on `system.macros`, just like reading that table.
+Requires either no row policy on `system.macros` or one whose condition is the constant `1` (`true`), otherwise an `ACCESS_DENIED` error is returned.
 )";
     FunctionDocumentation::Syntax syntax = "getMacro(name)";
     FunctionDocumentation::Arguments arguments = {

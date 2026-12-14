@@ -11,11 +11,14 @@ QueryAnalysisPass::QueryAnalysisPass(TableExpressionNodePtr table_expression_, b
     , only_analyze(only_analyze_)
 {}
 
-QueryAnalysisPass::QueryAnalysisPass(bool only_analyze_) : only_analyze(only_analyze_) {}
+QueryAnalysisPass::QueryAnalysisPass(bool only_analyze_, StoragePtr replaced_storage_)
+    : only_analyze(only_analyze_)
+    , replaced_storage(std::move(replaced_storage_))
+{}
 
 void QueryAnalysisPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context)
 {
-    QueryAnalyzer analyzer(only_analyze);
+    QueryAnalyzer analyzer(only_analyze, replaced_storage);
     analyzer.resolve(query_tree_node, table_expression, context);
     createUniqueAliasesIfNecessary(query_tree_node, context);
 }
