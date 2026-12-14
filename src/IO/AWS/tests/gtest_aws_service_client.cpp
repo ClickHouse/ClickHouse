@@ -364,6 +364,11 @@ TEST(AWSRetryStrategy, Standard)
     EXPECT_EQ(AWS::StandardRetryStrategy::getMaxDelay(throttled, 4), milliseconds(16000));
     EXPECT_EQ(AWS::StandardRetryStrategy::getMaxDelay(throttled, 5), milliseconds(20000));
 
+    /// Any 429 asks to slow down, even with an error name we don't know.
+    AWS::Error unknown_too_many_requests(AWS::ErrorType::UNKNOWN, "ModelNotReadyException", "", /* retryable = */ true);
+    unknown_too_many_requests.http_status = 429;
+    EXPECT_EQ(AWS::StandardRetryStrategy::getMaxDelay(unknown_too_many_requests, 0), milliseconds(1000));
+
     /// The delay is a random one below the limit.
     for (size_t i = 0; i < 100; ++i)
     {

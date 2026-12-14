@@ -2,8 +2,8 @@
 10	45
 -- a key with characters that have to be percent-encoded in the path
 5	10
--- a listing whose prefix has characters that have to be percent-encoded in the query string
-6	4	3
+-- a listing whose prefix has characters that have to be percent-encoded in the query string, and the time of its objects
+6	4	3	1704067200	1704067200
 -- a multipart upload
 2000000	1999999000000
 -- temporary credentials: the session token is sent and signed

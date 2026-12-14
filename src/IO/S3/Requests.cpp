@@ -370,7 +370,10 @@ Error makeErrorFromErrorDocument(const AWS::HTTPResponse & response, const AWS::
 /// The document of the body of a successful response. `document` stays nullptr if the body is empty:
 /// a request whose result is a document can still be answered without one.
 /// S3 can answer with a successful status and a top-level `<Error>` (for example, `CompleteMultipartUpload` and `CopyObject`
-/// that fail after the status is sent): it is an error, as it was in the AWS SDK, not a result without the expected fields.
+/// that fail after the status is sent): it is an error, not a result without the expected fields.
+/// For `CompleteMultipartUpload`, `CopyObject` and `UploadPartCopy` `PocoHTTPClient` already turns such a response into a 500
+/// inside the loop of the attempts, so they are retried. For the other operations it is caught only here, and the request fails
+/// without a retry. The ClickHouse fork of the AWS SDK did not check them at all and returned a result with empty fields.
 std::optional<Error> readXMLBody(AWS::HTTPResponse & response, AWS::XML::DocumentPtr & document)
 {
     String body = response.readBody();
@@ -427,7 +430,8 @@ bool parseBool(const String & text)
 
 AWS::TimePoint parseTime(const String & text)
 {
-    return AWS::tryParseDateTime(text).value_or(AWS::TimePoint{});
+    /// The AWS SDK trimmed the text of a timestamp too, e.g. a `LastModified` of a listing on separate lines.
+    return AWS::tryParseDateTime(trimWhitespace(text)).value_or(AWS::TimePoint{});
 }
 
 Object parseObject(const AWS::XML::Node * node)

@@ -91,7 +91,8 @@ class Handler(BaseHTTPRequestHandler):
         if payload_hash != hashlib.sha256(body).hexdigest():
             return "the hash of the payload is wrong"
         token = self.headers.get("x-amz-security-token")
-        if token is not None and (token != TOKEN or "x-amz-security-token" not in names):
+        # The object written with temporary credentials must be accessed with the session token.
+        if (token is not None or raw_path == "/bucket/dir/token.csv") and (token != TOKEN or "x-amz-security-token" not in names):
             return "the session token is wrong or not signed"
         if any(n.startswith("x-amz-") and n not in names for n in map(str.lower, self.headers.keys())):
             return "an x-amz- header is not signed"
@@ -146,8 +147,9 @@ class Handler(BaseHTTPRequestHandler):
                     verified["ListObjectsV2"] += 1
                     prefix = params.get("prefix", "")
                     found = sorted((k, d) for (b, k), d in objects.items() if b == bucket and k.startswith(prefix))
+                    # The timestamp is on its own line, surrounded by whitespace, which is still a valid time.
                     contents = "".join(
-                        "<Contents><Key>%s</Key><LastModified>2024-01-01T00:00:00.000Z</LastModified><ETag>%s</ETag>"
+                        "<Contents><Key>%s</Key><LastModified>\n  2024-01-01T00:00:00.000Z\n</LastModified><ETag>%s</ETag>"
                         "<Size>%d</Size><StorageClass>STANDARD</StorageClass></Contents>" % (escape(k), escape(etag(d)), len(d))
                         for k, d in found)
                     return self.xml("<ListBucketResult><Name>%s</Name><Prefix>%s</Prefix><KeyCount>%d</KeyCount>"
@@ -251,7 +253,7 @@ ${CLICKHOUSE_CLIENT} --param_url "${ENDPOINT}/${SPECIAL}" --query "
 ${CLICKHOUSE_CLIENT} --param_url "${ENDPOINT}/${SPECIAL}" --query "
     SELECT count(), sum(x) FROM s3({url:String}, '${KEY}', '${SECRET}', 'CSV', 'x UInt64')"
 
-echo "-- a listing whose prefix has characters that have to be percent-encoded in the query string"
+echo "-- a listing whose prefix has characters that have to be percent-encoded in the query string, and the time of its objects"
 LISTED='list/sp%20ace=eq&amp@at,comma;semi!bang~tilde:colon/%D1%8E%D0%BD%D0%B8%D0%BA%D0%BE%D0%B4'
 for i in 1 2 3
 do
@@ -260,7 +262,7 @@ do
         SELECT number FROM numbers(${i}) SETTINGS s3_truncate_on_insert = 1"
 done
 ${CLICKHOUSE_CLIENT} --param_url "${ENDPOINT}/${LISTED}_*.csv" --query "
-    SELECT count(), sum(x), uniqExact(_file) FROM s3({url:String}, '${KEY}', '${SECRET}', 'CSV', 'x UInt64')"
+    SELECT count(), sum(x), uniqExact(_file), min(toUnixTimestamp(_time)), max(toUnixTimestamp(_time)) FROM s3({url:String}, '${KEY}', '${SECRET}', 'CSV', 'x UInt64')"
 
 echo "-- a multipart upload"
 ${CLICKHOUSE_CLIENT} --query "

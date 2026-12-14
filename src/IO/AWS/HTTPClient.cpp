@@ -60,7 +60,9 @@ std::chrono::milliseconds StandardRetryStrategy::getMaxDelay(const Error & error
 {
     static constexpr UInt64 max_delay_ms = 20000;
 
-    const bool is_asked_to_slow_down = error.type == ErrorType::THROTTLING || error.type == ErrorType::SLOW_DOWN;
+    /// Any 429 asks to slow down, even with an error name we don't know or without a body, as in the AWS SDK.
+    const bool is_asked_to_slow_down
+        = error.type == ErrorType::THROTTLING || error.type == ErrorType::SLOW_DOWN || error.http_status == 429;
     const UInt64 first_delay_ms = is_asked_to_slow_down ? 1000 : 50;
     /// The limit is reached before the tenth doubling.
     return std::chrono::milliseconds(std::min(first_delay_ms << std::min<size_t>(attempted_retries, 10), max_delay_ms));
