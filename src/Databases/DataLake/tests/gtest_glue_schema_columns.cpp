@@ -303,8 +303,39 @@ TEST(GlueClient, DefaultEndpoint)
     ScopedEnvironmentVariable without_scheme("AWS_ENDPOINT_URL_GLUE", "glue.internal.test:8443");
     EXPECT_EQ(Glue::Client::getDefaultEndpoint("us-east-1"), "https://glue.internal.test:8443");
 
+    /// A custom endpoint is neither the FIPS nor the dual-stack endpoint of the region: asking for them is an error.
+    EXPECT_THROW(Glue::Client::getDefaultEndpoint("us-east-1-fips"), DB::Exception);
+    {
+        ScopedEnvironmentVariable fips("AWS_USE_FIPS_ENDPOINT", "true");
+        EXPECT_THROW(Glue::Client::getDefaultEndpoint("us-east-1"), DB::Exception);
+    }
+    {
+        ScopedEnvironmentVariable dual_stack("AWS_USE_DUALSTACK_ENDPOINT", "true");
+        EXPECT_THROW(Glue::Client::getDefaultEndpoint("us-east-1"), DB::Exception);
+    }
+
     ScopedEnvironmentVariable ignore("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "1");
     EXPECT_EQ(Glue::Client::getDefaultEndpoint("us-east-1"), "https://glue.us-east-1.amazonaws.com");
+    EXPECT_EQ(Glue::Client::getDefaultEndpoint("us-east-1-fips"), "https://glue-fips.us-east-1.amazonaws.com");
+}
+
+/// The endpoint that is given to a client is used as it is, unless the FIPS or the dual-stack endpoints are asked for.
+TEST(GlueClient, EndpointOverride)
+{
+    ScopedEnvironmentVariable no_fips("AWS_USE_FIPS_ENDPOINT", "false");
+    ScopedEnvironmentVariable no_dual_stack("AWS_USE_DUALSTACK_ENDPOINT", "false");
+
+    EXPECT_EQ(Glue::Client::getEndpoint("us-east-1", "http://127.0.0.1:4567"), "http://127.0.0.1:4567");
+    EXPECT_THROW(Glue::Client::getEndpoint("us-east-1-fips", "http://127.0.0.1:4567"), DB::Exception);
+    EXPECT_THROW(Glue::Client::getEndpoint("fips-us-east-1", "http://127.0.0.1:4567"), DB::Exception);
+    {
+        ScopedEnvironmentVariable fips("AWS_USE_FIPS_ENDPOINT", "true");
+        EXPECT_THROW(Glue::Client::getEndpoint("us-east-1", "http://127.0.0.1:4567"), DB::Exception);
+    }
+    {
+        ScopedEnvironmentVariable dual_stack("AWS_USE_DUALSTACK_ENDPOINT", "true");
+        EXPECT_THROW(Glue::Client::getEndpoint("us-east-1", "http://127.0.0.1:4567"), DB::Exception);
+    }
 }
 
 TEST(GlueClient, EndpointOfRegion)

@@ -167,7 +167,13 @@ public:
     /// The endpoint of a client that is not given one: the endpoint that the environment or the profile sets
     /// for Glue (`AWS_ENDPOINT_URL_GLUE`, `AWS_ENDPOINT_URL`, `endpoint_url`: see `DB::AWS::getConfiguredEndpoint`),
     /// or else the endpoint of the region.
+    /// Throws if that endpoint is a custom one and the FIPS or the dual-stack endpoints are asked for.
     static String getDefaultEndpoint(const String & region);
+
+    /// The endpoint of a client: the given one, or else the default one.
+    /// Throws if the endpoint is a custom one and the FIPS or the dual-stack endpoints are asked for
+    /// (by the environment, the profile, or a region that is named as its FIPS variant), as the AWS SDKs do.
+    static String getEndpoint(const String & region, const String & endpoint_override);
 
 private:
     /// Sends the request of an operation, such as `GetTable`, and returns the object of the response.

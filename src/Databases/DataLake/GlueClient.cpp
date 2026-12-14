@@ -296,16 +296,49 @@ String Client::getEndpointForRegion(const String & region_or_fips_variant)
     return res;
 }
 
+namespace
+{
+
+/// The endpoint rules of AWS do not combine a custom endpoint with the FIPS or the dual-stack endpoints:
+/// the request is not sent to a custom host that may be neither of them. The AWS SDK refused this as well.
+void checkCustomEndpoint(const String & endpoint, const String & region_or_fips_variant)
+{
+    const bool is_fips_region = DB::AWS::splitFIPSRegion(region_or_fips_variant).second;
+    if (is_fips_region || isEnabledInEnvironmentOrProfile("AWS_USE_FIPS_ENDPOINT", "use_fips_endpoint"))
+        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS,
+            "A custom endpoint of Glue ({}) cannot be used with the FIPS endpoints, "
+            "which are enabled by `AWS_USE_FIPS_ENDPOINT`, `use_fips_endpoint` of the AWS profile, or a FIPS region ({})",
+            endpoint, region_or_fips_variant);
+    if (isEnabledInEnvironmentOrProfile("AWS_USE_DUALSTACK_ENDPOINT", "use_dualstack_endpoint"))
+        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS,
+            "A custom endpoint of Glue ({}) cannot be used with the dual-stack endpoints, "
+            "which are enabled by `AWS_USE_DUALSTACK_ENDPOINT` or `use_dualstack_endpoint` of the AWS profile",
+            endpoint);
+}
+
+}
+
 String Client::getDefaultEndpoint(const String & region)
 {
     String endpoint = DB::AWS::getConfiguredEndpoint("glue");
     if (endpoint.empty())
         return getEndpointForRegion(region);
 
+    checkCustomEndpoint(endpoint, region);
+
     /// An endpoint that is given without a scheme is an `https` one, as for the AWS SDKs.
     if (!endpoint.starts_with("http://") && !endpoint.starts_with("https://"))
         endpoint = "https://" + endpoint;
     return endpoint;
+}
+
+String Client::getEndpoint(const String & region, const String & endpoint_override)
+{
+    if (endpoint_override.empty())
+        return getDefaultEndpoint(region);
+
+    checkCustomEndpoint(endpoint_override, region);
+    return endpoint_override;
 }
 
 Client::Client(
@@ -317,7 +350,7 @@ Client::Client(
     : http_client(std::move(http_client_))
     , credentials_provider(std::move(credentials_provider_))
 {
-    configuration.endpoint = endpoint_override.empty() ? getDefaultEndpoint(region) : endpoint_override;
+    configuration.endpoint = getEndpoint(region, endpoint_override);
     /// The requests to the FIPS endpoint of a region are signed for the region.
     configuration.signing.region = String(DB::AWS::splitFIPSRegion(region).first);
     configuration.signing.service = "glue";
