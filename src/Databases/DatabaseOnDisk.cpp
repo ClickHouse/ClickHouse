@@ -29,6 +29,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ParserCreateQuery.h>
+#include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/IStorage.h>
@@ -199,6 +200,10 @@ String getObjectDefinitionFromCreateQuery(const ASTPtr & query)
 
     if (!create->is_dictionary)
         create->attach = true;
+
+    /// A TimeSeries table of version 0 is stored without `version`, so a server which doesn't know the setting can read it.
+    if (create->is_time_series_table)
+        removeTimeSeriesVersionIfZero(*create);
 
     /// We remove everything that is not needed for ATTACH from the query.
     chassert(!create->isTemporary());

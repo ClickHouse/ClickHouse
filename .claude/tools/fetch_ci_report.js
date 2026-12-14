@@ -6,7 +6,8 @@
  *   node fetch_ci_report.js <url> [options]
  *
  * URL formats supported:
- *   - GitHub PR URLs: https://github.com/ClickHouse/ClickHouse/pull/12345 (fetches ALL CI reports)
+ *   - GitHub PR URLs: https://github.com/ClickHouse/ClickHouse/pull/12345 (fetches ALL CI reports), also
+ *     https://github.com/ClickHouse/clickhouse-private/pull/12345 (needs --credentials)
  *   - HTML URLs: https://s3.amazonaws.com/.../praktika.html?PR=...&sha=...&name_0=...
  *   - Direct JSON URLs: https://s3.amazonaws.com/.../result_*.json
  *
@@ -211,17 +212,27 @@ async function parseReportUrl(htmlUrl, credentials = null) {
     throw new Error('At least name_0 parameter is required');
   }
 
-  return { baseUrl, suffix, sha: await resolveSha(baseUrl, suffix, sha, credentials), nameParams };
+  return { baseUrl, suffix, sha: await resolveSha(baseUrl, suffix, sha, nameParams[0], credentials), nameParams };
 }
 
 /**
- * Resolve sha=latest to the last commit listed in commits.json
+ * Resolve sha=latest to the last commit listed in commits.json. Newer praktika scopes it by workflow
+ * (<suffix>/<normalized_workflow>/commits.json), older reports keep it at <suffix>/commits.json.
  */
-async function resolveSha(baseUrl, suffix, sha, credentials) {
+async function resolveSha(baseUrl, suffix, sha, workflowName, credentials) {
   let resolvedSha = sha;
   if (sha === 'latest') {
-    const commitsUrl = `${baseUrl}/${suffix}/commits.json`;
-    const commitsText = await fetchUrlCached(commitsUrl, credentials);
+    const candidates = [`${baseUrl}/${suffix}/commits.json`];
+    if (workflowName) candidates.unshift(`${baseUrl}/${suffix}/${normalizeTaskName(workflowName)}/commits.json`);
+    let commitsText;
+    for (const commitsUrl of candidates) {
+      try {
+        commitsText = await fetchUrlCached(commitsUrl, credentials);
+        break;
+      } catch (e) {
+        if (commitsUrl === candidates[candidates.length - 1]) throw e;
+      }
+    }
     let commits;
     try {
       commits = JSON.parse(commitsText);
@@ -249,7 +260,7 @@ async function resolveLatestInUrls(urls, credentials) {
     if (!PR && !REF) return u;
     const baseUrl = url.searchParams.get('base_url') || url.origin + url.pathname.split('/').slice(0, -1).join('/');
     const suffix = PR ? `PRs/${encodeURIComponent(PR)}` : `REFs/${encodeURIComponent(REF)}`;
-    const sha = await resolveSha(baseUrl, suffix, 'latest', credentials);
+    const sha = await resolveSha(baseUrl, suffix, 'latest', url.searchParams.get('name_0'), credentials);
     return u.replace(/([?&]sha=)latest(?=&|$)/, `$1${sha}`);
   }));
   return [...new Set(resolved)];
@@ -616,8 +627,9 @@ function extractArtifactLinks(jsonData) {
  * was removed because it merged). Failures to query GitHub are reported and yield null: the PR
  * reports are still useful on their own.
  */
-function getMergeQueueRejection(prNumber, ghEnv) {
-  const query = `query { repository(owner: "ClickHouse", name: "ClickHouse") { pullRequest(number: ${prNumber}) {
+function getMergeQueueRejection(repo, prNumber, ghEnv) {
+  const [owner, name] = repo.split('/');
+  const query = `query { repository(owner: "${owner}", name: "${name}") { pullRequest(number: ${prNumber}) {
       mergeQueueEntry { state }
       commits(last: 1) { nodes { commit { committedDate } } }
       timelineItems(last: 1, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT]) {
@@ -644,7 +656,7 @@ function getMergeQueueRejection(prNumber, ghEnv) {
   // (the check runs link to GitHub Actions jobs instead).
   let targetUrls = [];
   try {
-    targetUrls = execFileSync('gh', ['api', `repos/ClickHouse/ClickHouse/commits/${sha}/statuses`, '--paginate',
+    targetUrls = execFileSync('gh', ['api', `repos/${repo}/commits/${sha}/statuses`, '--paginate',
       '--jq', '.[].target_url // empty'], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], env: ghEnv })
       .split('\n').filter(Boolean);
   } catch (e) {
@@ -663,12 +675,15 @@ function getMergeQueueRejection(prNumber, ghEnv) {
  * Extract CI report URLs from a GitHub PR
  */
 async function getCIReportsFromPR(prUrl) {
-  // Parse PR number from URL
-  const match = prUrl.match(/github\.com\/ClickHouse\/ClickHouse\/pull\/(\d+)/);
+  // Parse the repository and the PR number from the URL
+  const match = prUrl.match(/github\.com\/ClickHouse\/(ClickHouse|clickhouse-private)\/pull\/(\d+)/i);
   if (!match) {
     throw new Error('Invalid GitHub PR URL format');
   }
-  const prNumber = match[1];
+  const isPrivate = match[1].toLowerCase() === 'clickhouse-private';
+  const repo = isPrivate ? 'ClickHouse/clickhouse-private' : 'ClickHouse/ClickHouse';
+  const botLogin = isPrivate ? 'clickhouse-cloud-ci[bot]' : 'clickhouse-gh[bot]';
+  const prNumber = match[2];
 
   console.log(`Fetching CI reports for PR #${prNumber}...\n`);
 
@@ -679,7 +694,7 @@ async function getCIReportsFromPR(prUrl) {
   const ghEnv = { ...process.env };
   delete ghEnv.GH_CONFIG_DIR;
   try {
-    const commentsJson = execSync(`gh api repos/ClickHouse/ClickHouse/issues/${prNumber}/comments --paginate --jq '.[] | select(.user.login == "clickhouse-gh[bot]") | {body, created_at}'`, {
+    const commentsJson = execSync(`gh api repos/${repo}/issues/${prNumber}/comments --paginate --jq '.[] | select(.user.login == "${botLogin}") | {body, created_at}'`, {
       encoding: 'utf8',
       stdio: ['pipe', 'pipe', 'pipe'],
       env: ghEnv
@@ -701,13 +716,13 @@ async function getCIReportsFromPR(prUrl) {
     // quote chars so a URL quoted in markdown (e.g. inside the AI-review text) is not captured with
     // trailing junk, strip trailing punctuation, and dedupe -- otherwise the same report is fetched
     // twice and the summary is doubled.
-    const reportUrlPattern = /https:\/\/s3\.amazonaws\.com\/clickhouse(?:-private)?-test-reports\/(?:praktika|json)\.html\?[^\s)`'"]+/g;
+    const reportUrlPattern = /https:\/\/(?:s3\.amazonaws\.com\/clickhouse(?:-private)?-test-reports|d1k2gkhrlfqv31\.cloudfront\.net\/clickhouse-test-reports-private)\/(?:praktika|json)\.html\?[^\s)`'"]+/g;
     for (const comment of comments) {
       if (!comment.body) continue;
       let urls = comment.body.match(reportUrlPattern);
       if (urls && urls.length > 0) {
         urls = urls.map(u => u.replace(/[.,;]+$/, ''));
-        const mergeQueueUrl = getMergeQueueRejection(prNumber, ghEnv);
+        const mergeQueueUrl = getMergeQueueRejection(repo, prNumber, ghEnv);
         if (mergeQueueUrl) urls.push(mergeQueueUrl);
         return [...new Set(urls)];
       }
@@ -1295,7 +1310,7 @@ async function main() {
 Usage: node fetch_ci_report.js <url> [options]
 
 URL formats:
-  - GitHub PR: https://github.com/ClickHouse/ClickHouse/pull/12345 (fetches ALL CI reports, plus the
+  - GitHub PR: https://github.com/ClickHouse/ClickHouse/pull/12345 or .../clickhouse-private/pull/12345 (fetches ALL CI reports, plus the
                merge-queue run if the merge queue removed the PR after its last commit)
   - CI HTML:   https://s3.amazonaws.com/.../praktika.html?PR=...&sha=...&name_0=...
   - Direct JSON: https://s3.amazonaws.com/.../result_*.json

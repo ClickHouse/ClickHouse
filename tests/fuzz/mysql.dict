@@ -1,0 +1,45 @@
+# What a MySQL server sends to the client: see src/Common/mysqlxx/Protocol.h and Connection.cpp.
+# The protocol version of the handshake.
+"\x0a"
+# The first bytes of the response packets: OK, more data of the authentication, LOCAL INFILE and NULL, EOF and an authentication switch, error.
+"\x00"
+"\x01"
+"\xfb"
+"\xfe"
+"\xff"
+# The length-encoded integers.
+"\xfc"
+"\xfd"
+"\xfe\xff\xff\xff\xff\xff\xff\xff\xff"
+# The size of a packet that is continued in the next one.
+"\xff\xff\xff"
+# The extra rounds of `caching_sha2_password`: the fast authentication has passed, the full one is needed.
+"\x01\x03"
+"\x01\x04"
+# The SQL state of an error.
+"#HY000"
+"#28000"
+# The capabilities: the protocol 4.1, the secure connection, the plugin authentication, TLS, compression, the database in the handshake.
+"\x00\x02"
+"\x00\x80"
+"\x08\x00"
+"\x20\x00"
+"\x00\x08"
+# The status of the server: more results, NO_BACKSLASH_ESCAPES.
+"\x0a\x00"
+"\x02\x02"
+# The names of the authentication methods.
+"mysql_native_password\x00"
+"caching_sha2_password\x00"
+"sha256_password\x00"
+"mysql_old_password\x00"
+"-----BEGIN PUBLIC KEY-----\x0a"
+"-----END PUBLIC KEY-----\x0a"
+"NO_BACKSLASH_ESCAPES"
+"def"
+# Values of rows: dates and times, numbers.
+"2020-01-01"
+"2020-01-01 00:00:00"
+"0000-00-00 00:00:00"
+"-1.5e10"
+"18446744073709551615"

@@ -74,31 +74,31 @@ DataTypePtr getDataTypeFromNumpyType(const std::shared_ptr<NumpyDataType> & nump
     switch (numpy_type->getTypeIndex())
     {
         case NumpyDataTypeIndex::Int8:
-            return std::make_shared<DataTypeInt8>();
+            return make_intrusive<DataTypeInt8>();
         case NumpyDataTypeIndex::Int16:
-            return std::make_shared<DataTypeInt16>();
+            return make_intrusive<DataTypeInt16>();
         case NumpyDataTypeIndex::Int32:
-            return std::make_shared<DataTypeInt32>();
+            return make_intrusive<DataTypeInt32>();
         case NumpyDataTypeIndex::Int64:
-            return std::make_shared<DataTypeInt64>();
+            return make_intrusive<DataTypeInt64>();
         case NumpyDataTypeIndex::UInt8:
-            return std::make_shared<DataTypeUInt8>();
+            return make_intrusive<DataTypeUInt8>();
         case NumpyDataTypeIndex::UInt16:
-            return std::make_shared<DataTypeUInt16>();
+            return make_intrusive<DataTypeUInt16>();
         case NumpyDataTypeIndex::UInt32:
-            return std::make_shared<DataTypeUInt32>();
+            return make_intrusive<DataTypeUInt32>();
         case NumpyDataTypeIndex::UInt64:
-            return std::make_shared<DataTypeUInt64>();
+            return make_intrusive<DataTypeUInt64>();
         case NumpyDataTypeIndex::Float16:
-            return std::make_shared<DataTypeFloat32>();
+            return make_intrusive<DataTypeFloat32>();
         case NumpyDataTypeIndex::Float32:
-            return std::make_shared<DataTypeFloat32>();
+            return make_intrusive<DataTypeFloat32>();
         case NumpyDataTypeIndex::Float64:
-            return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeFloat64>();
         case NumpyDataTypeIndex::String:
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         case NumpyDataTypeIndex::Unicode:
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
     }
     throw Exception(ErrorCodes::UNKNOWN_TYPE, "Numpy type {} is not supported", magic_enum::enum_name(numpy_type->getTypeIndex()));
 }
@@ -110,7 +110,7 @@ DataTypePtr createNestedArrayType(const DataTypePtr & nested_type, size_t depth)
     if (depth > 1)
     {
         for (size_t i = 0; i < depth - 1; ++i)
-            result_type = std::make_shared<DataTypeArray>(std::move(result_type));
+            result_type = make_intrusive<DataTypeArray>(std::move(result_type));
     }
     return result_type;
 }
