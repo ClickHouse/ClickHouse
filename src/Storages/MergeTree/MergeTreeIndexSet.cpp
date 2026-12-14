@@ -446,7 +446,7 @@ static bool tryExecuteCondition(const ExpressionActions & actions, Block & block
     }
 }
 
-/// The operands of the mask operators that `operatorFromDAG` builds: the atoms, and the constants that replace atoms.
+/// The operands of the mask operators that `operatorFromDAG` builds, except the constants that replace atoms.
 static VectorWithMemoryTracking<const ActionsDAG::Node *> collectAtoms(const ActionsDAG::Node & output)
 {
     VectorWithMemoryTracking<const ActionsDAG::Node *> atoms;
@@ -474,8 +474,7 @@ static VectorWithMemoryTracking<const ActionsDAG::Node *> collectAtoms(const Act
     return atoms;
 }
 
-/// `actions` evaluates all atoms together, so one atom that fails on a stored value would disable the others.
-/// Evaluate them one by one instead, reading a failing atom as unknown, as `traverseDAG` reads an atom it cannot build.
+/// Evaluates the atoms of `actions` one by one, reading a failing atom as unknown, as `traverseDAG` reads an atom it cannot build.
 /// Returns the condition column for the rows of `block`, or nullptr when it cannot be computed.
 ColumnPtr MergeTreeIndexConditionSet::tryExecuteConditionByAtoms(const Block & block) const
 {
