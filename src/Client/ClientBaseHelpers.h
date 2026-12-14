@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <iosfwd>
 #include <string_view>
 #include <vector>
 #include <Client/LineEditor/Color.h>
@@ -52,5 +53,10 @@ String highlighted(const String & query, const Context & context, bool rainbow_p
 String formatQuery(String query);
 
 void skipSpacesAndComments(const char*& pos, const char* end, std::function<void(std::string_view)> comment_callback);
+
+/// Some libraries print only to a `std::ostream`: `boost::program_options` prints the description of the options,
+/// and Poco prints the usage of a program. This gives `print` a stream and returns what was printed to it,
+/// to be written to a `WriteBuffer`. It is the only place where the client uses a standard stream for its output.
+String printToString(const std::function<void(std::ostream &)> & print);
 
 }

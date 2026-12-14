@@ -15,6 +15,7 @@
 #include <Poco/String.h>
 #include <algorithm>
 #include <cctype>
+#include <sstream>
 #include <string_view>
 #include <unordered_set>
 #include <vector>
@@ -798,6 +799,13 @@ String formatQuery(String query)
     }
 
     return res;
+}
+
+String printToString(const std::function<void(std::ostream &)> & print)
+{
+    std::ostringstream stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    print(stream);
+    return stream.str();
 }
 
 }
