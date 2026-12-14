@@ -1,0 +1,4 @@
+the view writes a row for both inserts, and its reads are not charged to the quota of the user who inserts
+rows:	2
+key_0	0
+key_1	0

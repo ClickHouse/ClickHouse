@@ -127,9 +127,10 @@ public:
         std::unique_ptr<SourceFromChunks> source_totals,
         std::unique_ptr<SourceFromChunks> source_extremes);
 
-    /// Makes the reads of this pipeline charged to `quota_`. It can be null if the context has no quota, but the reads can
-    /// still be charged by the caller (see `Context::setQuotaAccountedByCaller`), unlike those of the pipelines without it.
-    void setQuota(std::shared_ptr<const EnabledQuota> quota_);
+    /// Makes the reads of this pipeline charged to `quota_`. It is null if the context has no quota, or if the quota of
+    /// the context is accounted by the caller (`quota_accounted_by_caller_`, see `Context::setQuotaAccountedByCaller`):
+    /// then the reads are counted in the process list element for the caller to charge them.
+    void setQuota(std::shared_ptr<const EnabledQuota> quota_, bool quota_accounted_by_caller_);
 
     /// Normalized query hash, propagated to the quota accounting callbacks so that
     /// `NORMALIZED_QUERY_HASH` quotas bucket their resources per query pattern.
@@ -177,8 +178,8 @@ private:
 
     ProgressCallback progress_callback;
     std::shared_ptr<const EnabledQuota> quota;
-    /// Whether `setQuota` was called.
-    bool charge_quota = false;
+    /// See `setQuota`.
+    bool quota_accounted_by_caller = false;
     UInt64 normalized_query_hash = 0;
     bool update_profile_events = true;
     bool report_read_progress = true;

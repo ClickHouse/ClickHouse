@@ -838,10 +838,10 @@ void QueryPipeline::setProcessListElement(QueryStatusPtr elem)
     }
 }
 
-void QueryPipeline::setQuota(std::shared_ptr<const EnabledQuota> quota_)
+void QueryPipeline::setQuota(std::shared_ptr<const EnabledQuota> quota_, bool quota_accounted_by_caller_)
 {
     quota = std::move(quota_);
-    charge_quota = true;
+    quota_accounted_by_caller = quota_accounted_by_caller_;
 }
 
 void QueryPipeline::setLimitsAndQuota(const StreamLocalLimits & limits, std::shared_ptr<const EnabledQuota> quota_)
@@ -1042,8 +1042,7 @@ std::unique_ptr<ReadProgressCallback> QueryPipeline::getReadProgressCallback() c
     auto callback = std::make_unique<ReadProgressCallback>();
 
     callback->setProgressCallback(progress_callback);
-    if (charge_quota)
-        callback->setQuota(quota);
+    callback->setQuota(quota, quota_accounted_by_caller);
     callback->setNormalizedQueryHash(normalized_query_hash);
     callback->setProcessListElement(process_list_element);
 

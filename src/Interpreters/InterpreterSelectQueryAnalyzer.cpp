@@ -627,7 +627,7 @@ BlockIO InterpreterSelectQueryAnalyzer::execute()
     result.pipeline = QueryPipelineBuilder::getPipeline(std::move(pipeline_builder));
 
     if (!select_query_options.ignore_quota && select_query_options.to_stage == QueryProcessingStage::Complete)
-        result.pipeline.setQuota(context->getQuota());
+        result.pipeline.setQuota(context->getQuota(), context->isQuotaAccountedByCaller());
     result.pipeline.setNormalizedQueryHash(context->getNormalizedQueryHash());
 
     return result;

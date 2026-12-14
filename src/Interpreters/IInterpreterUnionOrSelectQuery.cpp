@@ -131,7 +131,7 @@ void IInterpreterUnionOrSelectQuery::setQuota(QueryPipeline & pipeline) const
     /// A pipeline exempt from the quota is not given one at all, so that it is not charged by the caller either
     /// (see `QueryPipeline::setQuota`).
     if (!options.ignore_quota && (options.to_stage == QueryProcessingStage::Complete))
-        pipeline.setQuota(context->getQuota());
+        pipeline.setQuota(context->getQuota(), context->isQuotaAccountedByCaller());
     pipeline.setNormalizedQueryHash(context->getNormalizedQueryHash());
 }
 
