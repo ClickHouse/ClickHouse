@@ -39,22 +39,50 @@ sources also build the stock allocator; every script is idempotent and documents
 
 ## Results
 
-ClickBench on `c8g.metal-48xl` (192 cores, two NUMA nodes), 2026-12-14, all builds from the same commit without PGO.
-Hot: the best of tries 2 to 5 of every query on one server, geometric mean of the ratios to jemalloc (lower is better).
+ClickBench, 2026-12-14, all builds from the same commit without PGO. Ratios to jemalloc (the C fork with ClickHouse's
+configuration).
+Hot: the best of tries 2 to 5 of every query on one server, geometric mean of the ratios (lower is better).
 QPS: 10 connections with a new connection per query, and 32 persistent HTTP connections (higher is better).
 RSS: average under the load of 10 connections.
 
+`c8g.metal-48xl` (192 cores, two NUMA nodes):
+
 | Allocator | Hot, stock | Hot, patched | QPS 10, stock | QPS 10, patched | QPS 32 HTTP, patched | RSS, patched |
 |---|---|---|---|---|---|---|
-| jemalloc (the C fork) | 1.000 | | 1.000 (48.5) | | 1.000 (69.1) | 28.5 GiB |
-| jemalloc, `thp:always,dirty_decay_ms:1000` | | 0.996 | | 1.044 | 0.992 | 20.8 GiB |
-| mimalloc | 1.211 | 0.959 | 0.444 | 0.962 | 1.025 | 23.9 GiB |
-| tcmalloc | 1.284 | 1.015 | 0.433 | 0.859 | 0.976 | 25.5 GiB |
-| snmalloc | 1.137 | 0.965 | 0.511 | 0.858 | 1.033 | 25.7 GiB |
-| rpmalloc | 1.091 | 0.992 | 0.540 | 0.954 | 0.915 | 74.8 GiB |
+| jemalloc (the C fork) | 1.000 | | 1.000 (48.0) | | 1.000 (69.1) | 28.3 GiB |
+| jemalloc, `thp:always,dirty_decay_ms:1000` | | 0.996 | | 1.056 | 0.998 | 20.8 GiB |
+| mimalloc | 1.211 | 0.959 | 0.449 | 0.973 | 1.030 | 23.9 GiB |
+| tcmalloc | 1.284 | 1.015 | 0.437 | 0.869 | 0.976 | 25.5 GiB |
+| snmalloc | 1.137 | 0.965 | 0.517 | 0.868 | 1.017 | 25.7 GiB |
+| rpmalloc | 1.091 | 0.992 | 0.546 | 0.965 | 0.954 | 74.8 GiB |
 
-With persistent connections the patched allocators are within 3% of jemalloc (rpmalloc: at 2.6 times the memory). What
-remains with a new connection per query is in the creation and the exit of threads, not in the execution of queries.
+With persistent connections the patched allocators are within 3% of jemalloc, except rpmalloc, which also takes 2.6 times
+the memory with 10 connections and 1.5 times with 32. What remains with a new connection per query is in the creation
+and the exit of threads, not in the execution of queries.
+
+`c6a.metal` (96 cores, 192 threads, four NUMA nodes); mimalloc without `MI_CH_LIFO_FREE`, snmalloc and rpmalloc were
+not measured stock:
+
+| Allocator | Hot, stock | Hot, patched | QPS 10, stock | QPS 10, patched | RSS, patched |
+|---|---|---|---|---|---|
+| jemalloc (the C fork) | 1.000 | | 1.000 (31.7) | | 22.3 GiB |
+| jemalloc, `thp:always,dirty_decay_ms:1000` | | 0.992 | | 1.015 | 15.7 GiB |
+| mimalloc | 1.173 | 1.002 | 0.707 | 0.975 | 21.7 GiB |
+| tcmalloc | 1.450 | 1.298 | 0.351 | 0.461 | 23.0 GiB |
+| snmalloc | | 0.971 | | 0.879 | 25.2 GiB |
+| rpmalloc | | 1.022 | | 1.061 | 81.6 GiB |
+
+tcmalloc is far behind on this machine because its NUMA-aware mode has two partitions (`kNumaPartitions`), and a node
+belongs to the partition `node % 2`: of the four nodes, 0 and 2 share their memory, and so do 1 and 3. With the server
+confined to two nodes by `numactl`, the patched tcmalloc has 0.85 of the QPS of jemalloc on the nodes 0 and 1 (as on
+the machine with two nodes), and 0.54 on the nodes 0 and 2; the sums of its hot runs are 1.14 and 1.94 times those
+of jemalloc. jemalloc is the same on both pairs.
+
+How far the numbers can be trusted: two byte-identical binaries differ by up to 0.7% in QPS (means of 3 to 5 rounds of 60 s)
+and by 1.2% in the sum of the hot runs (4 rounds). The first QPS test of a run is 3 to 4% faster than the same binary
+later in the run (25 runs on three machines, and also with persistent connections; the cause is not known: the CPU time
+per query is the same, and a pause of
+150 s brings the bonus back). The baseline was the first in every run, so that test is left out of the numbers above.
 
 ## Harness
 
@@ -66,8 +94,8 @@ writes `/work/results/<run>.jsonl`.
 |---|---|
 | `setup.sh <builder image tag>`, `checkout.sh <ref> <sha>`, `data.sh` | one-time setup of a machine: packages and the builder image, a shallow checkout with submodules into `/work/ch`, the ClickBench Parquet files into `/work/data` |
 | `build.sh <name> [cmake arguments]` | configure and build a variant inside the `clickhouse/binary-builder` image |
-| `bench.py --run <run> --variants a,b --tests seq,hot,qps,qpsh,load` | the tests; variants (a binary and an environment) are in `variants.json` and `variants.d/*.json`; the order of the variants is rotated between the rounds; `--clean-logs` drops the system log tables before every test, otherwise the startup time grows with every restart and the cold runs of later variants are slower |
-| `report.py --run <run>` | sums, geometric means of ratios, QPS, CPU time, page faults, RSS |
+| `bench.py --run <run> --variants a,b --tests seq,hot,qps,qpsh,load` | the tests; variants (a binary, an environment, a command to start the server with, such as `numactl`) are in `variants.json` and `variants.d/*.json`; the order of the variants is rotated between the rounds; `--clean-logs` drops the system log tables before every test, otherwise the startup time grows with every restart and the cold runs of later variants are slower; a discarded QPS test is run before the first one |
+| `report.py --run <run>` | sums, geometric means of ratios, QPS, CPU time, page faults, RSS; leaves out the first QPS test of a run recorded without the discarded test |
 | `idle.py <variant> <label>` | memory of an idle server after a load; `KHUGE_FAST=1` makes khugepaged scan the process continuously, `KHUGE_MAX_PTES_NONE=0` sets its threshold for the time of the test |
 | `profq.py`, `aview.py`, `acmp.py` | a system-wide profile of the QPS test with hardware counters, and a comparison of two profiles by symbol |
 
@@ -80,7 +108,8 @@ allocators come from where the memory they return is located and from how they g
   same NUMA node. An allocator with caches per thread or one global pool returns memory of another node after a thread
   migrates or after another thread frees the block: the same instructions take 1.5 times more cycles. jemalloc with
   `percpu_arena:disabled` loses in the same way. Every patch script has a gate for this, and it is the largest factor
-  for all four allocators.
+  for all four allocators. The NUMA-aware mode of tcmalloc tells two groups of nodes apart, not more, so it is enough
+  on a machine with two nodes only.
 - **Eager release of memory** on the path of the query: `madvise` for the tail of a block shrunk by `realloc`
   (mimalloc; ClickHouse shrinks every filtered column), for every large block returned to the global pool (snmalloc),
   for free pages above a small threshold per thread (rpmalloc). jemalloc purges in background threads after a delay.
@@ -89,7 +118,7 @@ allocators come from where the memory they return is located and from how they g
 - **The rseq area**: musl registers its own rseq area for every thread, so the registration of tcmalloc fails and it
   silently falls back to caches per thread.
 - **Transparent huge pages**: mimalloc and snmalloc ask for them, the default configuration of jemalloc does not.
-  `thp:always` with a shorter decay gives jemalloc 2 to 5% of QPS and 13 to 27% less memory under the load, but
+  `thp:always` with a shorter decay gives jemalloc 2 to 7% of QPS and 15 to 30% less memory under the load, but
   khugepaged then makes the purged pages resident again in an idle server, unless
   `/sys/kernel/mm/transparent_hugepage/khugepaged/max_ptes_none` is 0: see `thp:auto` in `base/allocator/README.md`.
 - **Reuse order** (mimalloc): a freed block goes to a separate list and is reused only after the free list of the
