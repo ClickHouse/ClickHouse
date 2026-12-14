@@ -118,7 +118,7 @@ void StreamingStorageRegistry::unregisterTable(const StorageID & storage, bool i
     LOG_TRACE(log, "Unregistered table: {}", storage.getNameForLogs());
 }
 
-void StreamingStorageRegistry::renameTable(const StorageID & from, const StorageID & to, bool if_exists)
+void StreamingStorageRegistry::renameTable(const StorageID & from, const StorageID & to)
 {
     std::lock_guard lock(mutex);
     if (shutdown_called)
@@ -129,15 +129,7 @@ void StreamingStorageRegistry::renameTable(const StorageID & from, const Storage
     /// intermediate name collisions.
     auto from_it = storages.find(from);
     if (from_it == storages.end())
-    {
-        if (if_exists)
-        {
-            LOG_DEBUG(log, "Table {} is not registered, nothing to rename", from.getNameForLogs());
-            return;
-        }
-
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Table with storage id {} is not registered", from.getNameForLogs());
-    }
 
     storages.erase(from_it);
     storages.emplace(to);
@@ -172,7 +164,7 @@ void StreamingStorageRegistry::shutdown()
 
     for (const auto & storage : shutdown_storages)
     {
-        runner.enqueueAndKeepTrack([storage]()
+        runner.enqueueAndKeepTrack([&]()
         {
             /// The StorageID may remain in `StreamingStorageRegistry::storages` while the table is gone from `DatabaseCatalog`.
             if (auto table = DatabaseCatalog::instance().tryGetTable(storage, Context::getGlobalContextInstance()))

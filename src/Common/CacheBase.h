@@ -6,8 +6,6 @@
 #include <Common/SLRUCachePolicy.h>
 #include <Common/SIEVECachePolicy.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/ServerOwnedMemory.h>
-#include <base/scope_guard.h>
 
 #include <base/UUID.h>
 #include <base/defines.h>
@@ -32,7 +30,7 @@ namespace ErrorCodes
 /// of that value.
 /// Cache starts to evict entries when their total weight exceeds max_size_in_bytes.
 /// Value weight should not change after insertion.
-template <typename TKey, typename TMapped, typename HashFunction = std::hash<TKey>, typename WeightFunction = EqualWeightFunction<TMapped>, typename TLocker = std::mutex>
+template <typename TKey, typename TMapped, typename HashFunction = std::hash<TKey>, typename WeightFunction = EqualWeightFunction<TMapped>>
 class CacheBase
 {
 private:
@@ -102,10 +100,6 @@ public:
         : cache_policy(std::move(cache_policy_))
     {}
 
-    /// The entries and the bookkeeping of the cache are the server's: setting, evicting and removing entries is done in a
-    /// `ServerOwnedMemoryScope`, see `Common/ServerOwnedMemory.h`. Not for caches owned by a query.
-    void markServerOwned() { server_owned = true; }
-
     MappedPtr get(const Key & key)
     {
         std::lock_guard lock(mutex);
@@ -152,7 +146,6 @@ public:
     /// Insert several entries under one lock.
     void setMany(const std::vector<Key> & keys, const std::vector<MappedPtr> & mapped)
     {
-        [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
         chassert(keys.size() == mapped.size());
         std::lock_guard lock(mutex);
         for (size_t i = 0; i < keys.size(); ++i)
@@ -177,23 +170,8 @@ public:
 
     void set(const Key & key, const MappedPtr & mapped)
     {
-        [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
         std::lock_guard lock(mutex);
         cache_policy->set(key, mapped);
-    }
-
-    /// `set`, and whether `mapped` is in the cache right after it: the policy can refuse it or evict it at once.
-    /// If it is, calls `on_resident` under the same lock, so nothing else can replace it before the call returns.
-    template <typename OnResident>
-    bool setAndContains(const Key & key, const MappedPtr & mapped, OnResident && on_resident)
-    {
-        [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
-        std::lock_guard lock(mutex);
-        cache_policy->set(key, mapped);
-        if (!cache_policy->contains(key))
-            return false;
-        on_resident();
-        return true;
     }
 
     /// If the value for the key is in the cache, returns it. If it is not, calls load_func() to
@@ -207,8 +185,6 @@ public:
     template <typename LoadFunc>
     std::pair<MappedPtr, bool> getOrSet(const Key & key, LoadFunc && load_func)
     {
-        /// Declared first, so that it covers the release of the token too.
-        auto server_owned_scope = serverOwnedScope();
         InsertTokenHolder token_holder;
         {
             std::lock_guard cache_lock(mutex);
@@ -240,12 +216,7 @@ public:
         }
 
         ++misses;
-        {
-            /// The value is made at the level of the caller, who decides whom it is charged to.
-            server_owned_scope.reset();
-            SCOPE_EXIT({ server_owned_scope = serverOwnedScope(); });
-            token->value = load_func();
-        }
+        token->value = load_func();
 
         std::lock_guard cache_lock(mutex);
 
@@ -280,7 +251,6 @@ public:
 
     void clear()
     {
-        [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
         std::lock_guard lock(mutex);
         insert_tokens.clear();
         hits = 0;
@@ -290,14 +260,12 @@ public:
 
     void remove(const Key & key)
     {
-        [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
         std::lock_guard lock(mutex);
         cache_policy->remove(key);
     }
 
     void remove(std::function<bool(const Key&, const MappedPtr &)> predicate)
     {
-        [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
         std::lock_guard lock(mutex);
         cache_policy->remove(predicate);
     }
@@ -313,39 +281,11 @@ public:
     /// Callers reasoning about use_count should account for the extra ref.
     bool removeIfMatches(const Key & key, std::function<bool(const MappedPtr &)> predicate)
     {
-        [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
         std::lock_guard lock(mutex);
         auto value = cache_policy->get(key);
         if (!value || !predicate(value))
             return false;
         cache_policy->remove(key);
-        return true;
-    }
-
-    /// "Compare and set" by key: replaces the resident under `key` with `mapped` only when the
-    /// resident is `expected` (the same object). Returns whether it was replaced. Atomic like
-    /// removeIfMatches, and like it bumps the LRU position of the resident.
-    bool replaceIfMatches(const Key & key, const MappedPtr & expected, const MappedPtr & mapped)
-    {
-        [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
-        std::lock_guard lock(mutex);
-        auto value = cache_policy->get(key);
-        if (!value || value != expected)
-            return false;
-        cache_policy->set(key, mapped);
-        return true;
-    }
-
-    /// Like `removeIfMatches`, but if `update(resident)` returns true, sets the resident again to recompute its weight.
-    /// `update` runs under the cache lock, so no eviction sees a changed resident with its old weight.
-    bool updateIfMatches(const Key & key, std::function<bool(const MappedPtr &)> update)
-    {
-        [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
-        std::lock_guard lock(mutex);
-        auto value = cache_policy->get(key);
-        if (!value || !update(value))
-            return false;
-        cache_policy->set(key, value);
         return true;
     }
 
@@ -375,14 +315,12 @@ public:
 
     void setMaxCount(size_t max_count)
     {
-        [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
         std::lock_guard lock(mutex);
         cache_policy->setMaxCount(max_count);
     }
 
     void setMaxSizeInBytes(size_t max_size_in_bytes)
     {
-        [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
         std::lock_guard lock(mutex);
         cache_policy->setMaxSizeInBytes(max_size_in_bytes);
     }
@@ -404,18 +342,10 @@ public:
     virtual ~CacheBase() = default;
 
 protected:
-    mutable TLocker mutex;
+    mutable std::mutex mutex;
 
 private:
     std::unique_ptr<CachePolicy> cache_policy TSA_GUARDED_BY(mutex);
-    bool server_owned = false;
-
-    std::optional<ServerOwnedMemoryScope> serverOwnedScope() const
-    {
-        if (!server_owned)
-            return {};
-        return std::optional<ServerOwnedMemoryScope>(std::in_place);
-    }
 
     typename CachePolicy::OnRemoveEntryFunction makeOnRemoveEntryFunction()
     {
@@ -433,7 +363,7 @@ private:
     {
         explicit InsertToken(CacheBase & cache_) : cache(cache_) {}
 
-        TLocker mutex;
+        std::mutex mutex;
         bool cleaned_up TSA_GUARDED_BY(mutex) = false;
         MappedPtr value TSA_GUARDED_BY(mutex);
 
@@ -454,7 +384,7 @@ private:
 
         InsertTokenHolder() = default;
 
-        void acquire(const Key * key_, const std::shared_ptr<InsertToken> & token_, std::lock_guard<TLocker> & /* cache_lock */)
+        void acquire(const Key * key_, const std::shared_ptr<InsertToken> & token_, std::lock_guard<std::mutex> & /* cache_lock */)
             TSA_NO_THREAD_SAFETY_ANALYSIS // disabled only because we can't reference the parent-level cache mutex from here
         {
             key = key_;
@@ -462,7 +392,7 @@ private:
             ++token->refcount;
         }
 
-        void cleanup(std::lock_guard<TLocker> & /* token_lock */, std::lock_guard<TLocker> & /* cache_lock */)
+        void cleanup(std::lock_guard<std::mutex> & /* token_lock */, std::lock_guard<std::mutex> & /* cache_lock */)
             TSA_NO_THREAD_SAFETY_ANALYSIS // disabled only because we can't reference the parent-level cache mutex from here
         {
             token->cache.insert_tokens.erase(*key);

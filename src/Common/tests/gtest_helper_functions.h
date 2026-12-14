@@ -6,7 +6,6 @@
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
 #include <Common/Config/ConfigProcessor.h>
-#include <Common/tests/gtest_unset_environment_variable.h>
 #include <Poco/AutoPtr.h>
 #include <Poco/DOM/Document.h>
 #include <Poco/DOM/NodeList.h>
@@ -100,8 +99,8 @@ struct EnvironmentProxySetter
 
     ~EnvironmentProxySetter()
     {
-        unsetEnvironmentVariable("http_proxy");
-        unsetEnvironmentVariable("https_proxy");
-        unsetEnvironmentVariable("no_proxy");
+        unsetenv("http_proxy"); // NOLINT(concurrency-mt-unsafe)
+        unsetenv("https_proxy"); // NOLINT(concurrency-mt-unsafe)
+        unsetenv("no_proxy"); // NOLINT(concurrency-mt-unsafe)
     }
 };

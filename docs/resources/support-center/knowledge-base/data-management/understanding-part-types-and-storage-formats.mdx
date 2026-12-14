@@ -65,7 +65,7 @@ Storage formats determine how a part's files are physically stored on disk.
 
 ### Full storage {#full-storage}
 
-In Full storage, each part consists of multiple separate files stored individually on disk. This is the default storage format for tables on local disks, and for large parts of tables on object storage.
+In Full storage, each part consists of multiple separate files stored individually on disk. This is the default storage format.
 
 ### Packed storage {#packed-storage}
 
@@ -85,18 +85,12 @@ A part uses Packed storage if **any** of these conditions are true:
 - Row count < [`min_rows_for_full_part_storage`](/reference/settings/merge-tree-settings/min-rows#min_rows_for_full_part_storage)
 - Merge level < [`min_level_for_full_part_storage`](/reference/settings/merge-tree-settings/min-level#min_level_for_full_part_storage)
 
-All three settings default to `0`, so a table on local disks uses Full storage unless you raise one of them.
-
-A table that writes new parts to object storage, that is, a table whose storage policy has a remote disk (such as S3, Azure Blob Storage, GCS or HDFS) in its first volume, has a size threshold of its own, the MergeTree setting `min_bytes_for_full_part_storage_on_object_storage`. It defaults to 1 GiB, so such a table keeps the parts smaller than 1 GiB in Packed storage by default. This threshold is used instead of `min_bytes_for_full_part_storage`, unless `min_bytes_for_full_part_storage` is set explicitly and `min_bytes_for_full_part_storage_on_object_storage` is not. Setting it to `0` removes the separate threshold for object storage.
-
-A mutation of a part in Packed storage rewrites all of its columns, because the files of such a part cannot be shared with the new part one by one.
-
-The data of a part in Packed storage is kept in memory until the part is written completely, so an insert, a merge or a mutation that writes such a part takes more memory, up to the compressed size of the part. The MergeTree setting `max_bytes_to_buffer_for_packed_part` limits this memory by moving the data to temporary files; it is `0` (no limit) by default.
+Packed storage is opt-in: all three settings default to `0`, so parts use Full storage unless you raise one of them.
 
 <Info>
 **Downgrade compatibility**
 
-Once a part is written in Packed storage, ClickHouse versions that do not support Packed storage (versions before 26.7) can no longer read it. Enabling Packed storage therefore prevents downgrading to such a version, so enable it only once you are confident you will not need to roll back. Tables on object storage use Packed storage by default starting from version 26.12: to keep the possibility of such a downgrade, set `min_bytes_for_full_part_storage_on_object_storage` to `0` or set the `compatibility` setting to an earlier version before the upgrade.
+Once a part is written in Packed storage, ClickHouse versions that do not support Packed storage can no longer read it. Enabling Packed storage therefore prevents downgrading to such a version, so enable it only once you are confident you will not need to roll back.
 </Info>
 
 The `min_level_for_full_part_storage` setting can be used to optimize both performance and costs on object storage, particularly for tables that receive continuous inserts.
@@ -126,7 +120,7 @@ These two concepts are orthogonal and you can have any combination:
 | Combination | Use case |
 |-------------|----------|
 | Wide + Full | Large parts on local storage (default) |
-| Wide + Packed | Medium-sized parts on object storage |
+| Wide + Packed | Large parts on object storage |
 | Compact + Full | Small parts on local storage |
 | Compact + Packed | Small parts on object storage |
 
