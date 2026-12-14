@@ -352,6 +352,8 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
     }
 
     createIterator();
+    if (top_k_filter && !read_in_order)
+        iterator_wrapper->setTopKFilter(top_k_filter);
     if (read_in_order && read_in_order_files.empty())
         while (auto object_info = iterator_wrapper->next(0))
             read_in_order_files.push_back(object_info);
@@ -391,6 +393,11 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
             configuration->getColumnMapperForCurrentSchema(storage_snapshot->metadata, context));
         result->current_schema_column_mapper
             = configuration->getCurrentSchemaColumnMapperForFilters(storage_snapshot->metadata, context);
+        if (result->condition_hash && result->current_schema_column_mapper)
+        {
+            if (const auto & name_mapping = result->current_schema_column_mapper->getIcebergNameMapping())
+                result->condition_hash = queryConditionCacheHash(*result->condition_hash, name_mapping->hash);
+        }
         /// The delete transforms of a data lake need row numbers only for files with attached deletes;
         /// `StorageObjectStorageSource::createReader` asks for them per file in that case.
         result->need_row_numbers = lazy_row_index_registry != nullptr

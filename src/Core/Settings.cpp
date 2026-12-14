@@ -93,6 +93,7 @@ namespace ErrorCodes
     extern const int UNKNOWN_ELEMENT_IN_CONFIG;
     extern const int BAD_ARGUMENTS;
     extern const int NOT_IMPLEMENTED;
+    extern const int LOGICAL_ERROR;
 }
 
 /** List of settings: type, name, default value, description, flags
@@ -112,6 +113,13 @@ namespace ErrorCodes
   * BETA: There are no known bugs problems in the functionality, but the outcome of using it together with other
   * features/components is unknown and correctness is not guaranteed.
   * PRODUCTION (Default): The feature is safe to use along with other features from the PRODUCTION tier.
+  *
+  * A `Bool` setting is a "FEATURE_GATE" if it only permits using a feature (an experimental, suspicious, or deprecated
+  * function, data type, table engine, codec, syntax, etc.), so that a query using the feature throws an exception
+  * while the setting is disabled, and enabling it does not change the behavior of queries that work without it.
+  * Mark every such setting, regardless of its tier: all of them are enabled by `enableAllExperimentalSettings`
+  * to load the definitions of existing objects, e.g. when a replica of a `Replicated` database is recovered.
+  * Do not mark settings that switch the behavior of a query, such as an optimization or an execution mode.
   *
   * When adding a new setting or changing the default of an existing one, append a history record to its `DECLARE`:
   * `{"<current version>", previous_value, new_value, "reason"}` (newest record first, one per version), so that
@@ -952,6 +960,8 @@ Enables s3 request settings validation.
 Possible values:
 - 1 — validate settings.
 - 0 — do not validate settings.
+
+Even with 0, writes to S3 without `s3_strict_upload_part_size` reject a zero `s3_min_upload_part_size`, an `s3_max_upload_part_size` below it, and a zero `s3_upload_part_size_multiply_factor` or `s3_upload_part_size_multiply_parts_count_threshold`.
 )", 0, \
         {"24.6", true, true, "Allow to disable S3 request settings validation"}) \
     DECLARE(Bool, compatibility_s3_presigned_url_query_in_path, false, R"(
@@ -1548,45 +1558,45 @@ Possible values:
 
 - 1 — Usage of `LowCardinality` is not restricted.
 - 0 — Usage of `LowCardinality` is restricted.
-)", 0) \
+)", FEATURE_GATE) \
     DECLARE(Bool, allow_suspicious_fixed_string_types, false, R"(
 In CREATE TABLE statement allows creating columns of type FixedString(n) with n > 256. FixedString with length >= 256 is suspicious and most likely indicates a misuse
-)", 0) \
+)", FEATURE_GATE) \
     DECLARE_WITH_ALIAS(Bool, allow_suspicious_indexes, false, R"(
 Reject primary/secondary indexes and sorting keys with identical expressions, and sorting, primary or sampling key, secondary index or projection sorting key expressions with the name of a stored column
-)", 0, allow_suspicious_indices, \
+)", FEATURE_GATE, allow_suspicious_indices, \
         {"26.11", false, false, "Added an alias for setting `allow_suspicious_indices`."}, \
         {"23.4", true, false, "If true, index can defined with identical expressions"}) \
     DECLARE(Bool, allow_minmax_index_for_json, false, R"(
 Allow creating minmax skip indexes on JSON (Object) columns. Disabled by default because the minmax
 index serialization path cannot handle heterogeneous Field values that JSON columns may contain.
-)", 0, \
+)", FEATURE_GATE, \
         {"26.7", true, false, "Forbid creating minmax skip index on JSON columns by default because the index serialization cannot handle heterogeneous Field values"}) \
     DECLARE(Bool, allow_suspicious_ttl_expressions, false, R"(
 Reject TTL expressions that don't depend on any of table's columns. It indicates a user error most of the time.
 
 Since version 26.12, also reject a TTL with a part that has the name of a stored column, for example `DELETE WHERE a = b` next to a column named `a = b`. Such a TTL uses the column in place of that part, or the other way around.
-)", 0, \
+)", FEATURE_GATE, \
         {"23.12", true, false, "It is a new setting, and in previous versions the behavior was equivalent to allowing."}) \
     DECLARE(Bool, allow_suspicious_variant_types, false, R"(
 In CREATE TABLE statement allows specifying Variant type with similar variant types (for example, with different numeric or date types). Enabling this setting may introduce some ambiguity when working with values with similar types.
-)", 0, \
+)", FEATURE_GATE, \
         {"24.2", true, false, "Don't allow creating Variant type with suspicious variants by default"}) \
     DECLARE(Bool, allow_suspicious_primary_key, false, R"(
 Allow suspicious `PRIMARY KEY`/`ORDER BY` for MergeTree (i.e. SimpleAggregateFunction).
-)", 0, \
+)", FEATURE_GATE, \
         {"24.3", true, false, "Forbid suspicious PRIMARY KEY/ORDER BY for MergeTree (i.e. SimpleAggregateFunction)"}) \
     DECLARE(Bool, allow_reserved_column_names, false, R"(
 Allow a column of a `MergeTree`-family table to have the name of one of the table's virtual columns (for example `_part`, `_part_offset` or `_table`) in `CREATE TABLE`, `ATTACH TABLE` with a full definition, and `ALTER TABLE ... ADD COLUMN` and `RENAME COLUMN`. Such a column hides the virtual column. Tables that already have such a column are loaded regardless of this setting. Names of persistent virtual columns are always rejected.
-)", 0, \
+)", FEATURE_GATE, \
         {"26.11", true, false, "Reject columns named like a virtual column of a MergeTree table"}) \
     DECLARE(Bool, allow_suspicious_types_in_group_by, false, R"(
 Allows or restricts using [Variant](/reference/data-types/variant) and [Dynamic](/reference/data-types/dynamic) types in GROUP BY keys.
-)", 0, \
+)", FEATURE_GATE, \
         {"24.11", true, false, "Don't allow Variant/Dynamic types in GROUP BY by default"}) \
     DECLARE(Bool, allow_suspicious_types_in_order_by, false, R"(
 Allows or restricts using [Variant](/reference/data-types/variant) and [Dynamic](/reference/data-types/dynamic) types in ORDER BY keys.
-)", 0, \
+)", FEATURE_GATE, \
         {"24.11", true, false, "Don't allow Variant/Dynamic types in ORDER BY by default"}) \
     DECLARE(Bool, validate_group_by_all_key_types, true, R"(
 Controls whether the grouping keys that `GROUP BY ALL` expands the `SELECT` expressions into are checked against [allow_suspicious_types_in_group_by](#allow_suspicious_types_in_group_by). Disable it to restore the behavior of versions before 26.7, which accepted a [Variant](/reference/data-types/variant) or [Dynamic](/reference/data-types/dynamic) key written as `GROUP BY ALL`, for example a grouping key that is an untyped JSON subpath. Takes effect only when the analyzer is enabled (`enable_analyzer = 1`, the default); with the old analyzer such a key was rejected before 26.7 as well, so there is nothing to restore there. An explicit `GROUP BY` is unaffected and keeps rejecting such a key either way, so this is narrower than setting `allow_suspicious_types_in_group_by`, which also permits them in an explicit `GROUP BY`.
@@ -1789,7 +1799,7 @@ While this setting is enabled, use `CAST(x AS Time)` or `x::Time` to convert to 
         {"25.6", true, true, "New setting. Allows for user to use the old function logic for toTime, which works as toTimeWithFixedDate."}) \
     DECLARE_WITH_ALIAS(Bool, enable_time_time64_type, true, R"(
 Allows creation of [Time](/reference/data-types/time) and [Time64](/reference/data-types/time64) data types.
-)", 0, allow_experimental_time_time64_type, \
+)", FEATURE_GATE, allow_experimental_time_time64_type, \
         {"25.12", false, true, "Enable Time and Time64 type by default. This also applies to the alias `allow_experimental_time_time64_type`."}, \
         {"25.6", false, false, "New settings. Allows to use a new experimental Time and Time64 data types. This also applies to the alias `allow_experimental_time_time64_type`."}) \
     DECLARE(Bool, function_locate_has_mysql_compatible_argument_order, true, R"(
@@ -1816,6 +1826,18 @@ See also:
 
 - [GROUP BY clause](/reference/statements/select/group-by)
 )", 0) \
+    \
+    DECLARE(Bool, group_by_unwrap_nested_tuples, true, R"(
+Unwraps nested tuples of a `GROUP BY` key at every level, so `GROUP BY ((a, b), c)` groups by the keys `a`, `b` and `c`, as `GROUP BY a, b, c` does.
+
+It does not apply to `WITH ROLLUP`, `WITH CUBE` and `GROUPING SETS`, where `(a, b)` stays one key. The element of a one-element `tuple(...)` always stays one key.
+
+Possible values:
+
+- 0 - Only the outer tuple is unwrapped, so `(a, b)` stays one key, as in versions before 26.12.
+- 1 - Tuples are unwrapped at every level.
+)", 0, \
+        {"26.12", false, true, "Nested tuples of a GROUP BY key are unwrapped at every level, except with ROLLUP, CUBE and GROUPING SETS. `compatibility` with an earlier version keeps `(a, b)` of `GROUP BY ((a, b), c)` as one key."}) \
     \
     DECLARE(Bool, skip_unavailable_shards, false, R"(
 Enables or disables silently skipping of unavailable shards.
@@ -3821,7 +3843,7 @@ If it is set to true, then a user is allowed to executed distributed DDL queries
 )", 0) \
     DECLARE(Bool, allow_suspicious_codecs, false, R"(
 If it is set to true, allow to specify meaningless compression codecs.
-)", 0, \
+)", FEATURE_GATE, \
         {"20.5", true, false, "Don't allow to specify meaningless compression codecs"}) \
     DECLARE(UInt64, query_profiler_real_time_period_ns, default_query_profiler_period_ns, R"(
 Sets the period for a real clock timer of the [query profiler](/concepts/features/performance/troubleshoot/sampling-query-profiler). Real clock timer counts wall-clock time.
@@ -4627,7 +4649,7 @@ When enabled together with `ast_fuzzer_runs`, applies a suite of correctness ora
         {"26.9", false, false, "New setting to enable correctness oracle checks in the server-side AST fuzzer."}) \
     DECLARE(Bool, allow_fuzz_query_functions, false, R"(
 Enables the `fuzzQuery` function that applies random AST mutations to a query string.
-)", EXPERIMENTAL, \
+)", EXPERIMENTAL | FEATURE_GATE, \
         {"26.2", false, false, "New setting to enable the fuzzQuery function."}) \
     \
     DECLARE(UInt64, readonly, 0, R"(
@@ -5655,7 +5677,7 @@ The check covers the top-level `WHERE` predicate and each conjunct of a top-leve
     \
     DECLARE(Bool, allow_hyperscan, true, R"(
 Allow functions that use Hyperscan library. Disable to avoid potentially long compilation times and excessive resource usage.
-)", 0) \
+)", FEATURE_GATE) \
     DECLARE(UInt64, max_hyperscan_regexp_length, 0, R"(
 Defines the maximum length for each regular expression in the [hyperscan multi-match functions](/reference/functions/regular-functions/string-search-functions#multiMatchAny).
 
@@ -5741,7 +5763,7 @@ Reject patterns which will likely be expensive to evaluate with hyperscan (due t
 )", 0) \
     DECLARE(Bool, allow_simdjson, true, R"(
 Allow using simdjson library in 'JSON*' functions if AVX2 instructions are available. If disabled rapidjson will be used.
-)", 0) \
+)", FEATURE_GATE) \
     DECLARE(Bool, json_extract_named_tuples_as_objects, false, R"(
 Fill named tuples from JSON objects only, in the `JSONExtract` family of functions. When disabled, a JSON array fills a named tuple positionally (the historical behavior), so which array element lands in which named field depends on the tuple's declaration order. Unnamed tuples always fill positionally from arrays regardless of this setting.
 
@@ -6032,7 +6054,7 @@ The `url` table function and the `URL` table engine generate the addresses of a 
 )", 0) \
     DECLARE_WITH_ALIAS(Bool, allow_url_wildcard_from_index_pages, false, R"(
 Allow wildcard expansion for `url()` and `ENGINE = URL` from HTTP index pages.
-)", EXPERIMENTAL, allow_experimental_url_wildcard_from_index_pages, \
+)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_url_wildcard_from_index_pages, \
         {"26.9", false, false, "Added an alias for setting `allow_experimental_url_wildcard_from_index_pages`."}, \
         {"26.7", false, false, "New setting to enable expanding wildcards in the `url` table function by listing HTTP index pages. At the time the setting was named `allow_experimental_url_wildcard_from_index_pages`, which is now an alias of it."}) \
     DECLARE(UInt64, url_wildcard_max_directories_to_read, 100000, R"(
@@ -7455,7 +7477,7 @@ If true, mutations (UPDATEs and DELETEs) which are not materialized in data part
 Allows lightweight updates, which write only the updated values to patch parts instead of rewriting whole data parts as a mutation does.
 
 If disabled, the `UPDATE` statement throws an exception, and `ALTER TABLE ... UPDATE` and lightweight `DELETE` do not use lightweight updates even if `alter_update_mode` or `lightweight_delete_mode` request them (with `lightweight_force` or `lightweight_update_force` they throw an exception).
-)", BETA, allow_experimental_lightweight_update, \
+)", BETA | FEATURE_GATE, allow_experimental_lightweight_update, \
         {"25.8", false, true, "Lightweight updates were moved to Beta. Added an alias for setting 'allow_experimental_lightweight_update'."}, \
         {"25.5", false, false, "A new setting. At the time the setting was named `allow_experimental_lightweight_update`, which is now an alias of it."}) \
     DECLARE(Bool, apply_patch_parts, true, R"(
@@ -8076,7 +8098,7 @@ Disable limit on kafka_num_consumers that depends on the number of available CPU
 )", 0) \
     DECLARE_WITH_ALIAS(Bool, allow_kafka_offsets_storage_in_keeper, false, R"(
 Allow storing Kafka related offsets in ClickHouse Keeper. When enabled, a ClickHouse Keeper path and replica name can be specified to the Kafka table engine. As a result instead of the regular Kafka engine, a new type of storage engine will be used that stores the committed offsets primarily in ClickHouse Keeper
-)", EXPERIMENTAL, allow_experimental_kafka_offsets_storage_in_keeper, \
+)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_kafka_offsets_storage_in_keeper, \
         {"26.9", false, false, "Added an alias for setting `allow_experimental_kafka_offsets_storage_in_keeper`."}, \
         {"24.8", false, false, "Allow the usage of experimental Kafka storage engine that stores the committed offsets in ClickHouse Keeper. At the time the setting was named `allow_experimental_kafka_offsets_storage_in_keeper`, which is now an alias of it."}) \
     DECLARE(Bool, enable_software_prefetch_in_aggregation, true, R"(
@@ -8381,14 +8403,14 @@ This reduces the amount of data read from and sent by the external database. Dis
     \
     DECLARE_WITH_ALIAS(Bool, allow_correlated_subqueries, true, R"(
 Allow to execute correlated subqueries.
-)", BETA, allow_experimental_correlated_subqueries, \
+)", BETA | FEATURE_GATE, allow_experimental_correlated_subqueries, \
         {"26.9", true, true, "Added an alias for setting `allow_experimental_correlated_subqueries`."}, \
         {"25.8", false, true, "Mark correlated subqueries support as Beta. At the time the setting was named `allow_experimental_correlated_subqueries`, which is now an alias of it."}, \
         {"25.4", false, false, "Added new setting to allow correlated subqueries execution. At the time the setting was named `allow_experimental_correlated_subqueries`, which is now an alias of it."}) \
     \
     DECLARE_WITH_ALIAS(Bool, enable_lateral_join, false, R"(
 Allow LATERAL JOIN syntax. When enabled, subqueries in the right side of a JOIN can reference columns from the left side, enabling correlated subqueries in the FROM clause (SQL standard LATERAL JOIN).
-)", EXPERIMENTAL, allow_experimental_lateral_join, \
+)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_lateral_join, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_lateral_join`."}, \
         {"26.10", false, false, "New setting to allow `LATERAL JOIN` syntax."}) \
     \
@@ -9522,7 +9544,7 @@ Allow to create databases with deprecated Ordinary engine
 )", 0) \
     DECLARE(Bool, allow_deprecated_syntax_for_merge_tree, false, R"(
 Allow to create *MergeTree tables with deprecated engine definition syntax
-)", 0) \
+)", FEATURE_GATE) \
     DECLARE(Bool, allow_asynchronous_read_from_io_pool_for_merge_tree, false, R"(
 Use background I/O pool to read from MergeTree tables. This setting may increase performance for I/O bound queries
 )", 0) \
@@ -10214,7 +10236,7 @@ Use types inference during String to Dynamic conversion
         {"24.5", false, false, "Add setting to allow converting String to Dynamic through parsing"}) \
     DECLARE(Bool, allow_dynamic_type_in_join_keys, false, R"(
 Allows using Dynamic type in JOIN keys. Added for compatibility. It's not recommended to use Dynamic type in JOIN keys because comparison with other types may lead to unexpected results.
-)", 0, \
+)", FEATURE_GATE, \
         {"25.10", true, false, "Disallow using Dynamic type in JOIN keys by default"}) \
     DECLARE(Bool, cast_string_to_variant_use_inference, true, R"(
 Use types inference during String to Variant conversion.
@@ -10257,7 +10279,7 @@ Collect predicate selectivity statistics into `system.predicate_statistics_log`.
         {"26.5", 0, 0, "New setting to collect predicate selectivity statistics into system.predicate_statistics_log"}) \
     DECLARE(Bool, allow_create_index_without_type, false, R"(
 Allow CREATE INDEX query without TYPE. Query will be ignored. Made for SQL compatibility tests.
-)", 0) \
+)", FEATURE_GATE) \
     DECLARE(Bool, create_index_ignore_unique, false, R"(
 Ignore UNIQUE keyword in CREATE UNIQUE INDEX. Made for SQL compatibility tests.
 )", 0) \
@@ -10407,12 +10429,12 @@ When writing to a DeltaLake table, cast each value to the Delta write-schema typ
         {"26.9", false, true, "New setting: cast written values to the Delta write-schema type with an accurate cast that throws on a value that does not fit the target type instead of silently truncating; `compatibility` below 26.9 uses the plain, non-throwing cast."}) \
     DECLARE_WITH_ALIAS(Bool, allow_delta_lake_writes, false, R"(
 Enables delta-kernel writes feature.
-)", BETA, allow_experimental_delta_lake_writes, \
+)", BETA | FEATURE_GATE, allow_experimental_delta_lake_writes, \
         {"26.7", false, false, "Added an alias for setting `allow_experimental_delta_lake_writes`, which was moved to Beta."}, \
         {"25.9", false, false, "New setting. At the time the setting was named `allow_experimental_delta_lake_writes`, which is now an alias of it."}) \
     DECLARE(Bool, allow_deprecated_error_prone_window_functions, false, R"(
 Allow usage of deprecated error prone window functions (neighbor, runningAccumulate, runningDifferenceStartingWithFirstValue, runningDifference)
-)", 0, \
+)", FEATURE_GATE, \
         {"24.5", true, false, "Allow usage of deprecated error prone window functions (neighbor, runningAccumulate, runningDifferenceStartingWithFirstValue, runningDifference)"}) \
     DECLARE(FileLikeEngineDefaultPartitionStrategy, file_like_engine_default_partition_strategy, FileLikeEngineDefaultPartitionStrategy::HIVE, R"(
 Default partition strategy for file like engines. Applied only to `CREATE` queries with a path that has no glob or `{_partition_id}` placeholder. A path with `{_partition_id}` always uses `wildcard`. A path with another glob uses no partition strategy and ignores `PARTITION BY`. If this setting is `wildcard` but the path has no `{_partition_id}`, no partition strategy is used; table engines that can not persist this decision in their engine arguments (e.g. `HDFS`) reject such a `CREATE` instead.
@@ -10433,6 +10455,18 @@ Skip the Parquet row groups and pages of any read from object storage (`s3`, `az
 Requires [enable_join_runtime_filters_index_analysis](#enable_join_runtime_filters_index_analysis). Skipping Iceberg data files also requires [use_iceberg_partition_pruning](#use_iceberg_partition_pruning). Row groups also require [input_format_parquet_filter_push_down](/reference/settings/formats/input-format#input_format_parquet_filter_push_down), and pages require it and [input_format_parquet_page_filter_push_down](/reference/settings/formats/input-format#input_format_parquet_page_filter_push_down).
 )", 0, \
         {"26.11", false, true, "New setting to prune Iceberg data files, Parquet row groups and pages by JOIN runtime filters."}) \
+    DECLARE(Bool, use_iceberg_top_k_file_pruning, true, R"(
+Read the data files of an `ORDER BY ... LIMIT` over an Iceberg table in the order of their manifest bounds of the first `ORDER BY` column. The data files that cannot hold a row of the result are skipped without being opened.
+
+Requires [use_top_k_dynamic_filtering](#use_top_k_dynamic_filtering) and a table in the `Parquet` format (the default).
+
+The data files are read in manifest order, as without this setting, when:
+- the read has more than one data manifest, fewer than two data files, or more than 100000 manifest entries,
+- the manifest list does not record the number of files of the manifest,
+- the first `ORDER BY` column has a floating-point type or a collation,
+- the type of the column in the table differs from its type in the Iceberg schema, for example `Int64` for an optional `long` field.
+)", 0, \
+        {"26.12", false, true, "New setting to order and skip Iceberg data files by their manifest bounds for ORDER BY ... LIMIT."}) \
     DECLARE(Bool, use_datalake_metadata_statistics, true, R"(
 With [`use_statistics`](#use_statistics) enabled, estimate a data lake read for join reordering from the table metadata, without reading data. Only Iceberg is supported: the estimate comes from the manifest files of its data files left after partition and min-max pruning by the query filter, the rows from their `record_count`, and the number of distinct values, min/max and NULL fraction of the columns it returns from their identity partition values, value bounds and NULL counts. The filter, `PREWHERE` and row policy of the read are estimated on these statistics, as for MergeTree tables with column statistics; if no requested column has statistics, a filter that prunes no file gives no estimate, as for MergeTree tables without them. The row estimate is exact without a filter and without delete files. Pruning by the filter requires [use_iceberg_partition_pruning](#use_iceberg_partition_pruning) to be enabled.
 )", 0, \
@@ -10786,7 +10820,7 @@ Runs distributed index analysis on stateless workers in an initial query that ru
         {"26.12", false, false, "New setting"}) \
     DECLARE_WITH_ALIAS(Bool, allow_database_iceberg, true, R"(
 Allow database engine `DataLakeCatalog` with `catalog_type = 'iceberg'`
-)", 0, allow_experimental_database_iceberg, \
+)", FEATURE_GATE, allow_experimental_database_iceberg, \
         {"26.12", false, true, "DataLakeCatalog with Iceberg catalogs is now GA. This also applies to the alias `allow_experimental_database_iceberg`."}, \
         {"25.8", false, false, "Added an alias for setting `allow_experimental_database_iceberg`"}, \
         {"24.12", false, false, "New setting. At the time the setting was named `allow_experimental_database_iceberg`, which is now an alias of it."}) \
@@ -10845,17 +10879,17 @@ When the setting is enabled, the analyzer additionally:
   uses in the same query;
 - lets a column qualifier span the parts of such a table name, so `ns.table.column` and
   `db.ns.table.column` refer to a column of table `ns.table`.
-)", EXPERIMENTAL, \
+)", EXPERIMENTAL | FEATURE_GATE, \
         {"26.12", false, false, "New experimental setting for namespace-aware resolution of dotted table identifiers."}) \
     DECLARE_WITH_ALIAS(Bool, allow_database_unity_catalog, true, R"(
 Allow database engine `DataLakeCatalog` with `catalog_type = 'unity'`
-)", 0, allow_experimental_database_unity_catalog, \
+)", FEATURE_GATE, allow_experimental_database_unity_catalog, \
         {"26.12", false, true, "DataLakeCatalog with the Unity catalog is now GA. This also applies to the alias `allow_experimental_database_unity_catalog`."}, \
         {"25.8", false, false, "Added an alias for setting `allow_experimental_database_unity_catalog`"}, \
         {"25.3", false, false, "Allow experimental database engine DataLakeCatalog with catalog_type = 'unity'. At the time the setting was named `allow_experimental_database_unity_catalog`, which is now an alias of it."}) \
     DECLARE_WITH_ALIAS(Bool, allow_database_glue_catalog, true, R"(
 Allow database engine `DataLakeCatalog` with `catalog_type = 'glue'`
-)", 0, allow_experimental_database_glue_catalog, \
+)", FEATURE_GATE, allow_experimental_database_glue_catalog, \
         {"26.12", false, true, "DataLakeCatalog with the Glue catalog is now GA. This also applies to the alias `allow_experimental_database_glue_catalog`."}, \
         {"25.8", false, false, "Added an alias for setting `allow_experimental_database_glue_catalog`"}, \
         {"25.3", false, false, "Allow experimental database engine DataLakeCatalog with catalog_type = 'glue'. At the time the setting was named `allow_experimental_database_glue_catalog`, which is now an alias of it."}) \
@@ -11539,11 +11573,6 @@ Possible values:
 - negative integer - never.
 )", 0, \
         {"25.11", -1, 256, "Replace with scalar and use hash as a name for large constants (size is estimated by name length)"}) \
-    DECLARE(Bool, serialize_string_in_memory_with_zero_byte, true, R"(
-Serialize String values during aggregation with zero byte at the end. Enable to keep compatibility when querying cluster of incompatible versions.
-)", 0, \
-        {"25.12", true, true, "New setting"}, \
-        {"25.8", true, true, "New setting"}) \
     DECLARE(UInt64, s3_path_filter_limit, 1000, R"(
 Maximum number of `_path` values that can be extracted from query filters to use for file iteration
 instead of glob listing. 0 means disabled.
@@ -11562,7 +11591,7 @@ Allows creation of [Nullable](/reference/data-types/nullable) [Tuple](/reference
 
 This setting does not control whether extracted tuple subcolumns can be `Nullable` (for example, from Dynamic, Variant, JSON, or Tuple columns).
 Use `allow_nullable_tuple_in_extracted_subcolumns` to control whether extracted tuple subcolumns can be `Nullable`.
-)", 0, allow_experimental_nullable_tuple_type, \
+)", FEATURE_GATE, allow_experimental_nullable_tuple_type, \
         {"26.9", false, true, "`Nullable(Tuple)` is now GA. This also applies to the alias `allow_experimental_nullable_tuple_type`."}, \
         {"26.6", false, false, "Nullable Tuple is now Beta. Added as an alias for 'allow_experimental_nullable_tuple_type'."}, \
         {"26.1", false, false, "New experimental setting. At the time the setting was named `allow_experimental_nullable_tuple_type`, which is now an alias of it."}) \
@@ -11571,7 +11600,7 @@ Allows declaring compression codecs for subcolumns of a column, such as elements
 with `CODEC name (...)` entries in `CREATE TABLE` and with `ALTER TABLE ... MODIFY COLUMN name CODEC(...)`.
 Tables that already have such declarations work regardless of this setting, and the declarations can always be removed.
 A table with subcolumn codecs cannot be attached by a server of an older version.
-)", EXPERIMENTAL, \
+)", EXPERIMENTAL | FEATURE_GATE, \
         {"26.11", false, false, "New setting to enable codec declarations for subcolumns."}) \
     DECLARE(UInt64, archive_adaptive_buffer_max_size_bytes, 8 * DBMS_DEFAULT_BUFFER_SIZE, R"(
 Limits the maximum size of the adaptive buffer used when writing to archive files (for example, tar archives)", 0, \
@@ -11659,7 +11688,7 @@ Enables lazy type hints for the [JSON](/reference/data-types/newjson) type.
 With this setting enabled, `ALTER TABLE ... MODIFY COLUMN json JSON(path TypeName)` that only adds or changes
 type hints is a metadata-only operation: the type hints are applied at query time for existing parts and
 materialized during inserts and background merges instead of rewriting the historical data.
-)", 0, allow_experimental_json_lazy_type_hints, \
+)", FEATURE_GATE, allow_experimental_json_lazy_type_hints, \
         {"26.10", false, false, "Lazy `JSON` type hints are now GA. This also applies to the alias `allow_experimental_json_lazy_type_hints`."}, \
         {"26.9", false, false, "Lazy JSON type hints are now Beta. An alias for setting 'allow_experimental_json_lazy_type_hints'."}, \
         {"26.3", false, false, "New experimental setting for lazy JSON type hints. At the time the setting was named `allow_experimental_json_lazy_type_hints`, which is now an alias of it."}) \
@@ -11767,36 +11796,36 @@ When enabled, an AI function reuses a response that the server already received 
     \
     DECLARE_WITH_ALIAS(Bool, enable_materialized_postgresql_table, false, R"(
 Allows to use the `MaterializedPostgreSQL` table engine.
-)", EXPERIMENTAL, allow_experimental_materialized_postgresql_table, \
+)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_materialized_postgresql_table, \
         {"26.9", false, false, "Added an alias for setting `allow_experimental_materialized_postgresql_table`."}) \
     DECLARE_WITH_ALIAS(Bool, enable_funnel_functions, false, R"(
 Enables the experimental aggregate function `sequenceNextNode`, which is used for funnel analysis. If disabled, using `sequenceNextNode` throws an exception.
-)", EXPERIMENTAL, allow_experimental_funnel_functions, \
+)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_funnel_functions, \
         {"26.9", false, false, "Added an alias for setting `allow_experimental_funnel_functions`."}) \
     DECLARE(Bool, allow_experimental_nlp_functions, false, R"(
 Enable experimental functions for natural language processing.
-)", EXPERIMENTAL) \
+)", EXPERIMENTAL | FEATURE_GATE) \
     DECLARE(Bool, allow_experimental_hash_functions, false, R"(
 Has no effect. No hash function currently requires this setting. It is kept so that queries and settings profiles that set it continue to work.
-)", EXPERIMENTAL) \
+)", EXPERIMENTAL | FEATURE_GATE) \
     DECLARE(Bool, enable_ipcrypt, false, R"(
 Enable experimental IP address encryption functions (`ipcryptEncrypt`, `ipcryptDecrypt`, `ipcryptPrefixEncrypt`, `ipcryptPrefixDecrypt`).
-)", EXPERIMENTAL, \
+)", EXPERIMENTAL | FEATURE_GATE, \
         {"26.10", false, false, "New setting to enable experimental IP address encryption functions."}) \
     DECLARE(Bool, enable_xgboost, false, R"(
 Enable the experimental XGBoost integration: the `XGBOOST` dictionary layout and the `predictXGBoost` function.
-)", EXPERIMENTAL, \
+)", EXPERIMENTAL | FEATURE_GATE, \
         {"26.10", false, false, "New setting to gate the experimental XGBoost integration (the `XGBOOST` dictionary layout and the `predictXGBoost` function)."}) \
     DECLARE(Bool, enable_elasticsearch, false, R"(
 Enable the experimental Elasticsearch integration: the `Elasticsearch` table engine and the `elasticsearch` table function.
-)", EXPERIMENTAL, \
+)", EXPERIMENTAL | FEATURE_GATE, \
         {"26.11", false, false, "New setting to gate the experimental Elasticsearch integration (the `Elasticsearch` table engine and the `elasticsearch` table function)."}, \
         {"26.10", false, false, "New setting to gate the experimental Elasticsearch integration (the `Elasticsearch` table engine and the `elasticsearch` table function)."}) \
     DECLARE_WITH_ALIAS(Bool, enable_time_series_table, false, R"(
 Allows creation of tables with the [TimeSeries](/reference/engines/table-engines/integrations/time-series) table engine. Possible values:
 - 0 — the [TimeSeries](/reference/engines/table-engines/integrations/time-series) table engine is disabled.
 - 1 — the [TimeSeries](/reference/engines/table-engines/integrations/time-series) table engine is enabled.
-)", PRIVATE_PREVIEW, allow_experimental_time_series_table, \
+)", PRIVATE_PREVIEW | FEATURE_GATE, allow_experimental_time_series_table, \
         {"26.9", false, false, "The `TimeSeries` table engine and the `promql` dialect were moved to the private preview tier. Added an alias for setting `allow_experimental_time_series_table`."}, \
         {"24.8", false, false, "Added new setting to allow the TimeSeries table engine. At the time the setting was named `allow_experimental_time_series_table`, which is now an alias of it."}) \
     DECLARE(Bool, time_series_prefer_recent_samples_table, true, R"(
@@ -11807,7 +11836,7 @@ Read from the recent samples table of a [TimeSeries](/reference/engines/table-en
 Allows creation of tables with the `Pulsar` table engine. Possible values:
 - 0 — the `Pulsar` table engine is disabled.
 - 1 — the `Pulsar` table engine is enabled.
-)", EXPERIMENTAL, \
+)", EXPERIMENTAL | FEATURE_GATE, \
         {"26.12", false, false, "New setting to gate the new experimental `Pulsar` table engine."}) \
     DECLARE(UInt64, unique_key_max_encoded_size, 256, R"(
 Maximum size (in bytes) of the order-preserving binary encoding of a single `UNIQUE KEY` row.
@@ -11824,7 +11853,7 @@ implementation.
         {"26.8", "auto", "auto", "New setting: selects the UNIQUE KEY probe implementation (currently only the simple baseline exists)"}) \
     DECLARE_WITH_ALIAS(Bool, enable_unique_key, false, R"(
 Allows creation of tables with the `UNIQUE KEY` clause on MergeTree-family engines.
-)", EXPERIMENTAL, allow_experimental_unique_key, \
+)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_unique_key, \
         {"26.9", false, false, "Added an alias for setting `allow_experimental_unique_key`."}, \
         {"26.5", false, false, "New setting to gate the experimental UNIQUE KEY clause on MergeTree-family tables. At the time the setting was named `allow_experimental_unique_key`, which is now an alias of it."}) \
     DECLARE(Bool, enable_pco_codec, false, R"(
@@ -11904,14 +11933,14 @@ Set to false to force the old full-mutation behavior.
         {"26.8", false, false, "New setting to control metadata-only ALTER for named Tuple subfield additions."}) \
     DECLARE(Bool, allow_experimental_shuffle_query, false, R"(
 Allow the experimental `SHUFFLE` clause in `SELECT` queries. `SHUFFLE` is used in place of `ORDER BY` and returns the rows in a uniformly random order.
-)", EXPERIMENTAL, \
+)", EXPERIMENTAL | FEATURE_GATE, \
         {"26.11", false, false, "New setting to enable the experimental `SHUFFLE` clause in `SELECT` queries."}) \
     DECLARE(Bool, enable_streaming_queries, false, R"(
 Allow `SELECT ... FROM t STREAM [CURSOR '{...}']` continuous queries.
 When off, any table expression using the `STREAM` modifier is rejected
 at plan-build time. This is the umbrella gate for the streaming-queries
 feature; additional capabilities may be gated by their own settings.
-)", EXPERIMENTAL, \
+)", EXPERIMENTAL | FEATURE_GATE, \
         {"26.6", false, false, "New setting"}) \
      \
     DECLARE_WITH_ALIAS(Bool, allow_statistics_optimize, true, R"(
@@ -11931,7 +11960,7 @@ Allows defining columns with [statistics](/reference/engines/table-engines/merge
     \
     DECLARE_WITH_ALIAS(Bool, enable_full_text_index, true, R"(
 If set to true, allow using the text index.
-)", 0, allow_experimental_full_text_index, \
+)", FEATURE_GATE, allow_experimental_full_text_index, \
         {"26.2", true, true, "The text index is now GA. This also applies to the alias `allow_experimental_full_text_index`."}, \
         {"25.12", true, false, "Text index was moved to Beta."}, \
         {"24.6", true, false, "Enable experimental text index. At the time the setting was named `allow_experimental_full_text_index`, which is now an alias of it."}) \
@@ -12038,7 +12067,7 @@ On server startup, prevent scheduling of refreshable materialized views, as if w
     \
     DECLARE_WITH_ALIAS(Bool, enable_database_materialized_postgresql, false, R"(
 Allow to create databases with `Engine = MaterializedPostgreSQL(...)`.
-)", EXPERIMENTAL, allow_experimental_database_materialized_postgresql, \
+)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_database_materialized_postgresql, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_database_materialized_postgresql`."}) \
     \
     DECLARE(Bool, allow_nullable_tuple_in_extracted_subcolumns, true, R"(
@@ -12059,7 +12088,7 @@ To change extracted subcolumn behavior, update `allow_nullable_tuple_in_extracte
     \
     DECLARE_WITH_ALIAS(Bool, enable_database_hms_catalog, false, R"(
 Allow database engine `DataLakeCatalog` with `catalog_type = 'hms'`
-)", EXPERIMENTAL, allow_experimental_database_hms_catalog, \
+)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_database_hms_catalog, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_database_hms_catalog`."}, \
         {"25.5", false, false, "Allow experimental database engine DataLakeCatalog with catalog_type = 'hive'"}) \
     DECLARE_WITH_ALIAS(Bool, enable_kusto_dialect, false, R"(
@@ -12158,11 +12187,11 @@ An explicit `SETTINGS` clause in the query still takes precedence.
         {"26.9", false, false, "New setting to enable the `trino` value of the `dialect` setting, which translates Trino SQL syntax and maps Trino function names to ClickHouse equivalents."}) \
     DECLARE(Bool, allow_delta_lake_create_table, false, R"(
 Allow creating a new DeltaLake table using delta-kernel-rs or registering an existing one into a catalog. Creating a partitioned table (`PARTITION BY`) is not supported yet. In a `DataLakeCatalog` database the table is registered with its Delta schema, so declared ClickHouse types that map to a wider Delta type (e.g. `UInt8` -> `short`, `FixedString(N)` -> `string`) are read back as the Delta-mapped type rather than the declared one.
-)", EXPERIMENTAL, \
+)", EXPERIMENTAL | FEATURE_GATE, \
         {"26.9", false, false, "New setting: allow creating a new DeltaLake table using delta-kernel-rs or registering an existing one into a catalog."}) \
     DECLARE_WITH_ALIAS(Bool, allow_insert_into_iceberg, false, R"(
 Allow to execute `insert` queries into iceberg.
-)", BETA, allow_experimental_insert_into_iceberg, \
+)", BETA | FEATURE_GATE, allow_experimental_insert_into_iceberg, \
         {"26.2", false, false, "Insert into iceberg was moved to Beta. This also applies to the alias `allow_experimental_insert_into_iceberg`."}, \
         {"25.7", false, false, "New setting."}) \
     DECLARE_WITH_ALIAS(Bool, enable_cleanup_old_data_files_compaction, false, R"(
@@ -12197,7 +12226,7 @@ see https://iceberg.apache.org/docs/1.5.2/configuration/.
         {"26.7", 30, 30, "New setting to control manifest compaction for Iceberg tables."}) \
     DECLARE(Bool, allow_iceberg_remove_orphan_files, false, R"(
 Allow to use 'ALTER TABLE ... EXECUTE remove_orphan_files()' for iceberg tables.
-)", EXPERIMENTAL, \
+)", EXPERIMENTAL | FEATURE_GATE, \
         {"26.4", false, false, "New setting to gate Iceberg orphan file removal"}) \
     DECLARE(UInt64, iceberg_orphan_files_older_than_seconds, 259200, R"(
 Default age threshold in seconds for orphan file removal in Iceberg tables. Files newer than this are not considered orphans. Used when the older_than argument is omitted from the remove_orphan_files() procedure call. Default is 259200 (3 days).
@@ -12209,7 +12238,7 @@ Minimum age in seconds of the files that `ALTER TABLE ... EXECUTE remove_orphan_
         {"26.10", 0, 86400, "New setting. `remove_orphan_files` rejects an `older_than` less than this many seconds before now, so it keeps the files of a write that started less than this long ago and has not committed yet. `compatibility` with versions before 26.10 restores the previous behavior (no minimum)."}) \
     DECLARE_WITH_ALIAS(Bool, allow_expire_snapshots, false, R"(
 Allow to execute the Iceberg command `ALTER TABLE ... EXECUTE expire_snapshots`.
-)", EXPERIMENTAL, allow_experimental_expire_snapshots, \
+)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_expire_snapshots, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_expire_snapshots`."}, \
         {"26.3", false, false, "New setting."}) \
     DECLARE(Bool, write_full_path_in_iceberg_metadata, false, R"(
@@ -12318,6 +12347,13 @@ Maximum rows to use broadcast join instead of shuffle join in distributed query 
 A heuristic for the rule-based distributed planner. When the cost-based optimizer is enabled, the broadcast-vs-shuffle choice is made by estimated cost and this setting has no effect.
 )", EXPERIMENTAL, \
         {"25.7", 20000, 20000, "New experimental setting."}) \
+    DECLARE(UInt64, distributed_plan_worker_query_lease_ms, 10000, R"(
+How long a stateless worker keeps a distributed query without a request from its coordinator, in milliseconds. A worker
+cancels the tasks of a query not renewed for this long and drops it; the coordinator renews it with its status polls,
+about every second, and fails the query when a worker has not answered them for this long. From 1000 (1 s) to 86400000 (one
+day).
+)", EXPERIMENTAL, \
+        {"26.12", 10000, 10000, "New experimental setting."}) \
     DECLARE(Bool, distributed_plan_read_in_order, false, R"(
 Allow the read-in-order optimization for `ORDER BY` in a distributed query plan, so a sorted read of the
 table's sorting key can skip the sort and stop early instead of scanning and sorting.
@@ -12345,7 +12381,7 @@ When `send_logs_level` forwards stateless-worker task logs to the coordinator, e
         {"26.10", 100000, 100000, "New setting bounding how many log lines a stateless-worker task buffers for forwarding to the coordinator between status polls; excess lines are dropped and counted. New feature, so the previous value equals the default."}) \
     DECLARE(Bool, enable_mssql, false, R"(
 Enable the `MSSQL` table engine and the `mssql` table function for integration with Microsoft SQL Server.
-)", EXPERIMENTAL, \
+)", EXPERIMENTAL | FEATURE_GATE, \
         {"26.12", false, false, "New setting."}) \
     DECLARE(Bool, enable_oracle, false, R"(
 Enable the `Oracle` table engine and the `oracle` table function for integration with Oracle Database.
@@ -12353,17 +12389,17 @@ Enable the `Oracle` table engine and the `oracle` table function for integration
         {"26.12", false, false, "New setting."}) \
     DECLARE_WITH_ALIAS(Bool, enable_ytsaurus_table_engine, false, R"(
 Enable the `YTsaurus` table engine for integration with YTsaurus.
-)", EXPERIMENTAL, allow_experimental_ytsaurus_table_engine, \
+)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_ytsaurus_table_engine, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_ytsaurus_table_engine`."}, \
         {"25.8", false, false, "New setting."}) \
     DECLARE_WITH_ALIAS(Bool, enable_ytsaurus_table_function, false, R"(
 Enable the `ytsaurus` table function for integration with YTsaurus.
-)", EXPERIMENTAL, allow_experimental_ytsaurus_table_function, \
+)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_ytsaurus_table_function, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_ytsaurus_table_function`."}, \
         {"25.8", false, false, "New setting."}) \
     DECLARE_WITH_ALIAS(Bool, enable_ytsaurus_dictionary_source, false, R"(
 Enable the `ytsaurus` dictionary source for integration with YTsaurus.
-)", EXPERIMENTAL, allow_experimental_ytsaurus_dictionary_source, \
+)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_ytsaurus_dictionary_source, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_ytsaurus_dictionary_source`."}, \
         {"25.8", false, false, "New setting."}) \
     DECLARE(Bool, distributed_plan_force_shuffle_aggregation, false, R"(
@@ -12471,7 +12507,7 @@ The subquery then becomes part of the query plan like a joined table: the `IN` t
     /** timeSeries* aggregate functions (private preview). */ \
     DECLARE_WITH_ALIAS(Bool, enable_time_series_aggregate_functions, false, R"(
 Enables the `timeSeries*` aggregate functions for Prometheus-like time series resampling, rate, and delta calculation.
-)", PRIVATE_PREVIEW, SETTING_ALIASES(allow_experimental_time_series_aggregate_functions, allow_experimental_ts_to_grid_aggregate_function), \
+)", PRIVATE_PREVIEW | FEATURE_GATE, SETTING_ALIASES(allow_experimental_time_series_aggregate_functions, allow_experimental_ts_to_grid_aggregate_function), \
         {"26.9", false, false, "The `timeSeries*` aggregate functions were moved to the private preview tier. Added an alias for setting `allow_experimental_time_series_aggregate_functions`."}, \
         {"25.6", false, false, "New setting to enable experimental timeSeries* aggregate functions. At the time the setting was named `allow_experimental_time_series_aggregate_functions`, which is now an alias of it."}, \
         {"25.1", false, false, "Cloud only. At the time the setting was named `allow_experimental_ts_to_grid_aggregate_function`, which is now an alias of it."}) \
@@ -12493,7 +12529,7 @@ Sets the evaluation time to be used with promql dialect, as a Unix timestamp in 
         {"25.8", Field{"auto"}, Field{"auto"}, "New experimental setting. At the time the setting was named `evaluation_time`, which is now an alias of it."}) \
     DECLARE(Bool, enable_lance, false, R"(
 Allow creating tables with the `LanceLocal` and `LanceS3` table engines and using the `lanceLocal`, `lanceS3`, and `lanceS3Cluster` table functions.
-)", EXPERIMENTAL, \
+)", EXPERIMENTAL | FEATURE_GATE, \
         {"26.12", false, false, "New setting to enable the experimental `Lance` table engines and table functions."}) \
     \
     DECLARE(UInt64, promql_max_points_per_series, 11000, R"(
@@ -12509,7 +12545,7 @@ A copied matcher turns a selector of a whole metric into a filtered one, which c
         {"26.10", false, true, "New setting to copy PromQL label matchers across binary operators."}) \
     DECLARE_WITH_ALIAS(Bool, enable_paimon_storage_engine, false, R"(
 Allow to create tables with `Paimon*` table engines.
-)", EXPERIMENTAL, allow_experimental_paimon_storage_engine, \
+)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_paimon_storage_engine, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_paimon_storage_engine`."}, \
         {"26.5", false, false, "New setting."}) \
     DECLARE(Int64, paimon_target_snapshot_id, -1, R"(
@@ -12528,7 +12564,7 @@ Use Paimon partition pruning for Paimon table functions
         {"25.12", false, false, "New setting."}) \
     DECLARE_WITH_ALIAS(Bool, enable_object_storage_queue_hive_partitioning, false, R"(
 Allow to use hive partitioning with `S3Queue`/`AzureQueue` engines
-)", EXPERIMENTAL, allow_experimental_object_storage_queue_hive_partitioning, \
+)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_object_storage_queue_hive_partitioning, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_object_storage_queue_hive_partitioning`."}, \
         {"26.1", false, false, "New setting."}) \
 DECLARE(JoinOrderAlgorithm, query_plan_optimize_join_order_algorithm, "dpsub,greedy", R"(
@@ -12561,7 +12597,7 @@ An input counts as sorted by a join key when `optimize_read_in_order` can read i
         {"26.10", false, true, "New setting, enabled by default: the DPsub join order algorithm chooses between hash and sort-merge joins using the sort order of the inputs."}) \
     DECLARE_WITH_ALIAS(Bool, enable_database_paimon_rest_catalog, false, R"(
 Allow database engine `DataLakeCatalog` with `catalog_type = 'paimon_rest'`
-)", EXPERIMENTAL, allow_experimental_database_paimon_rest_catalog, \
+)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_database_paimon_rest_catalog, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_database_paimon_rest_catalog`."}, \
         {"26.1", false, false, "New setting"}) \
     DECLARE(UInt64, webassembly_udf_max_fuel, 100'000, R"(
@@ -12596,7 +12632,7 @@ Maximum number of WebAssembly UDF instances that can run in parallel per functio
         {"26.3", 32, 32, "New setting to limit the number of parallel WebAssembly UDF instances per function."}) \
     DECLARE_WITH_ALIAS(Bool, enable_eval_table_function, false, R"(
 Enable table function `eval`.
-)", EXPERIMENTAL, allow_experimental_eval_table_function, \
+)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_eval_table_function, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_eval_table_function`."}, \
         {"26.7", false, false, "New setting to enable the experimental table function `eval`."}) \
     DECLARE(Bool, allow_experimental_gpu_aggregation, false, R"(
@@ -12918,6 +12954,10 @@ grouping lanes on the device as there are readers, up to eight.
     MAKE_OBSOLETE(M, Bool, enable_adaptive_memory_spill_scheduler, false, \
         {"26.12", false, false, "Obsolete: the adaptive memory spill scheduler has been removed. Memory reservations of workloads spill processors to disk under memory pressure instead."}, \
         {"25.2", false, false, "New setting. Enable spill memory data into external storage adaptively."}) \
+    MAKE_OBSOLETE(M, Bool, serialize_string_in_memory_with_zero_byte, false, \
+        {"26.12", true, false, "Obsolete: the `String` values inside the keys of `GROUP BY` are always serialized in memory without a zero byte at the end. The byte was kept for clusters with servers of the versions before 25.8."}, \
+        {"25.12", true, true, "New setting"}, \
+        {"25.8", true, true, "New setting"}) \
     MAKE_OBSOLETE(M, Bool, dynamic_disk_allow_from_env, false, \
         {"26.12", false, false, "Obsolete setting: `from_env` substitutions in the dynamic disk configuration (the `disk` function) have been removed."}, \
         {"26.5", false, false, "New setting to allow `from_env` substitutions in dynamic disk configuration (the `disk()` function). Disabled by default for security."}) \
@@ -13876,6 +13916,25 @@ bool Settings::hasBuiltin(std::string_view name)
 std::optional<SettingsTierType> Settings::tryGetTierOfBuiltin(std::string_view name)
 {
     return SettingsImpl::tryGetTierOfBuiltin(name);
+}
+
+const std::vector<std::string_view> & Settings::getFeatureGateNames()
+{
+    static const std::vector<std::string_view> names = []
+    {
+        const auto & accessor = SettingsImpl::Traits::Accessor::instance();
+        std::vector<std::string_view> res;
+        for (size_t i = 0; i < accessor.size(); ++i)
+        {
+            if (!accessor.isFeatureGate(i))
+                continue;
+            if (accessor.getTypeName(i) != "Bool")
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Setting `{}` is marked as `FEATURE_GATE`, but its type is not `Bool`", accessor.getName(i));
+            res.push_back(accessor.getName(i));
+        }
+        return res;
+    }();
+    return names;
 }
 
 std::string_view Settings::resolveName(std::string_view name)

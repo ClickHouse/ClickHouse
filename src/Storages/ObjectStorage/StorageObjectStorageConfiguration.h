@@ -6,6 +6,7 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
+#include <Interpreters/SecretArgumentsSpec.h>
 #include <Interpreters/StorageID.h>
 #include <Databases/DataLake/ICatalog.h>
 #include <Storages/MutationCommands.h>
@@ -105,6 +106,8 @@ public:
     [[nodiscard]] virtual std::string getTypeName() const = 0;
     /// Engine name: S3, HDFS, Azure.
     [[nodiscard]] virtual std::string getEngineName() const = 0;
+    /// The spec of the engine, for the checks of named collection overrides.
+    [[nodiscard]] virtual SecretArgumentsSpec getSecretArgumentsSpec() const = 0;
     /// Sometimes object storages have something similar to chroot or namespace, for example
     /// buckets in S3. If object storage doesn't have any namepaces return empty string.
     [[nodiscard]] virtual std::string getNamespaceType() const { return "namespace"; }
@@ -490,8 +493,8 @@ public:
     /// exempts no other check.
     bool arguments_from_stored_definition = false;
 
-    /// Set by `initialize` when the arguments come from a named collection.
-    bool initialized_from_named_collection = false;
+    /// Set by `initialize` to the named collection the arguments come from.
+    String named_collection_name;
 
     /// False when the storage is instantiated from anything other than a user-issued `CREATE`
     /// (ATTACH, server startup, RESTORE, replicated-DDL replay). `initPartitionStrategy` must not
