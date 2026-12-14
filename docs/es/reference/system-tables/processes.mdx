@@ -3,7 +3,7 @@ description: 'Tabla del sistema que se utiliza para implementar la consulta `SHO
 keywords: ['tabla del sistema', 'procesos']
 slug: /operations/system-tables/processes
 title: 'system.processes'
-doc_type: 'referencia'
+doc_type: 'reference'
 ---
 
 import SystemTableCloud from '/snippets/es/_system_table_cloud.mdx';
@@ -28,6 +28,7 @@ Esta tabla del sistema se utiliza para implementar la consulta `SHOW PROCESSLIST
 * `initial_address` ([IPv6](/es/reference/data-types/ipv6)) — Dirección IP desde la que se inició la consulta inicial en la misma cadena de consultas.
 * `initial_port` ([UInt16](/es/reference/data-types/int-uint)) — El puerto del cliente desde el que se inició la consulta inicial en la misma cadena de consultas.
 * `interface` ([Enum8(&#39;Unknown&#39; = 0, &#39;TCP&#39; = 1, &#39;HTTP&#39; = 2, &#39;gRPC&#39; = 3, &#39;MySQL&#39; = 4, &#39;PostgreSQL&#39; = 5, &#39;Local&#39; = 6, &#39;TCP&#95;Interserver&#39; = 7, &#39;Prometheus&#39; = 8, &#39;Background&#39; = 9, &#39;ArrowFlight&#39; = 10, &#39;IcebergRESTCatalog&#39; = 11)](/es/reference/data-types/enum)) — La interfaz utilizada para enviar la consulta, según lo informado por el cliente. `Unknown` si la interfaz informada no es una de las que este servidor reconoce.
+* `tls_sni` ([String](/es/reference/data-types/string)) — El nombre de servidor que el cliente solicitó en la extensión Server Name Indication (SNI) del handshake TLS. Indica qué nombre del host utilizó el cliente para dirigirse al servidor. En una consulta distribuida, contiene el valor de la consulta inicial. Está vacío si la conexión no era segura o si el cliente no envió SNI.
 * `os_user` ([String](/es/reference/data-types/string)) — Nombre de usuario del sistema operativo que ejecuta clickhouse-client.
 * `client_hostname` ([String](/es/reference/data-types/string)) — Nombre de host de la máquina cliente donde se ejecuta clickhouse-client u otro cliente TCP.
 * `client_name` ([String](/es/reference/data-types/string)) — Nombre de clickhouse-client u otro cliente TCP.
@@ -37,6 +38,7 @@ Esta tabla del sistema se utiliza para implementar la consulta `SHOW PROCESSLIST
 * `client_version_minor` ([UInt64](/es/reference/data-types/int-uint)) — Versión secundaria de clickhouse-client u otro cliente TCP.
 * `client_version_patch` ([UInt64](/es/reference/data-types/int-uint)) — Componente de parche de la versión de clickhouse-client u otro cliente TCP.
 * `http_method` ([Enum8(&#39;UNKNOWN&#39; = 0, &#39;GET&#39; = 1, &#39;POST&#39; = 2, &#39;OPTIONS&#39; = 3, &#39;PUT&#39; = 4, &#39;DELETE&#39; = 5, &#39;HEAD&#39; = 6)](/es/reference/data-types/enum)) — Método HTTP que inició la consulta. `UNKNOWN` si la consulta no llegó por HTTP o si el método informado no es uno de los que este servidor reconoce.
+* `http_host` ([String](/es/reference/data-types/string)) — Encabezado HTTP `Host` incluido en la consulta HTTP. Muestra qué nombre de host (y, posiblemente, puerto) utilizó el cliente para dirigirse al servidor. Está vacío si la consulta no llegó por HTTP.
 * `http_user_agent` ([String](/es/reference/data-types/string)) — Encabezado HTTP UserAgent incluido en la consulta HTTP.
 * `http_referer` ([String](/es/reference/data-types/string)) — Encabezado HTTP Referer incluido en la consulta HTTP (contiene una dirección absoluta o parcial de la página que realiza la consulta).
 * `forwarded_for` ([String](/es/reference/data-types/string)) — Encabezado HTTP X-Forwarded-For incluido en la consulta HTTP.

@@ -85,6 +85,10 @@ public:
 
     static ServerConnectionPtr createConnection(const ConnectionParameters & parameters, ContextPtr context);
 
+    /// Throws for a replay without a user (`ClientInfo::is_restricted_replay`): over an interserver secret it would run
+    /// with full access on the receiving server.
+    static void checkCanSendOverClusterSecret(const ClientInfo & client_info);
+
     /// Tell the connection which address of the host is already known to accept connections, so that it is
     /// tried first. The host can resolve to several addresses and connecting to them is sequential, so an
     /// unresponsive address in front of the list delays the connection by a whole connection timeout.
@@ -154,6 +158,9 @@ public:
     void sendQueryPlan(const QueryPlan & query_plan) override;
 
     void sendCancel() override;
+    /// Best effort: skips `Cancel` if the socket is not writable, and never calls the async callback, which belongs to
+    /// a coroutine suspended on this connection. The connection must be disconnected afterwards.
+    void sendCancelNoWait();
 
     void sendData(const Block & block, const String & name/* = "" */, bool scalar/* = false */) override;
 
@@ -173,6 +180,11 @@ public:
     UInt64 receivePacketType() override;
 
     void forceConnected(const ConnectionTimeouts & timeouts) override;
+
+    UInt64 getNumberOfEstablishedConnections() const override { return number_of_established_connections; }
+    void setReconnectInSendQueryAllowed(bool allowed) override { reconnect_in_send_query_allowed = allowed; }
+    void reconnectIfNeeded(const ConnectionTimeouts & timeouts) override;
+    void setSettingsAlwaysSent(NameSet names) override { settings_always_sent = std::move(names); }
 
     bool isConnected() const override { return connected && in && out && !in->isCanceled() && !out->isCanceled(); }
 
@@ -273,6 +285,10 @@ private:
 
     bool connected = false;
 
+    /// See `getNumberOfEstablishedConnections` and `setReconnectInSendQueryAllowed`.
+    UInt64 number_of_established_connections = 0;
+    bool reconnect_in_send_query_allowed = true;
+
     String server_name;
     UInt64 server_version_major = 0;
     UInt64 server_version_minor = 0;
@@ -284,6 +300,8 @@ private:
     String server_timezone;
     String server_display_name;
     SettingsChanges settings_from_server;
+    /// See `setSettingsAlwaysSent`.
+    NameSet settings_always_sent;
 
     std::unique_ptr<Poco::Net::StreamSocket> socket;
     std::shared_ptr<ReadBufferFromPocoSocketChunked> in;
@@ -310,6 +328,8 @@ private:
     /// From where to read query execution result.
     std::shared_ptr<ReadBuffer> maybe_compressed_in;
     std::unique_ptr<NativeReader> block_in;
+    /// The result of the query that was sent can have rows that carry no columns: it is an intermediate result.
+    bool rows_without_columns_expected = false;
     std::unique_ptr<NativeReader> block_logs_in;
     std::unique_ptr<NativeReader> block_profile_events_in;
 
@@ -354,6 +374,10 @@ private:
 
     std::optional<FormatSettings> optionalFormatSettings() const;
     void connect(const ConnectionTimeouts & timeouts);
+
+    /// Renews an access token that is about to expire and connects if not connected, like every
+    /// `sendQuery` does first. Throws instead of connecting when `reconnect_allowed` is false.
+    void reconnectIfNeededImpl(const ConnectionTimeouts & timeouts, bool reconnect_allowed);
 
     /// Establishes the transport for `connect`: either by connecting to one of the addresses the host
     /// resolves to, or by taking over a connection that has already been established (see setAdoptedSocket).
