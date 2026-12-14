@@ -18,7 +18,7 @@ SELECT id, dynamicType(d) FROM t_dyn_whole ORDER BY id;
 SELECT id, d.`JSON` FROM t_dyn_whole ORDER BY id;
 SELECT id, d.`Map(String, JSON)` FROM t_dyn_whole ORDER BY id;
 SELECT id, dynamicElement(d, 'Map(String, JSON)') FROM t_dyn_whole ORDER BY id;
-SELECT id, d.`JSON`.null FROM t_dyn_whole ORDER BY id;
+SELECT id, isNull(d.`JSON`) FROM t_dyn_whole ORDER BY id;
 
 DROP TABLE t_dyn_whole;
 
@@ -35,6 +35,6 @@ INSERT INTO t_dyn_shared VALUES (1, '{"a":2}'::JSON(a UInt64)), (2, map('k', '{"
 SELECT id, dynamicType(d) FROM t_dyn_shared ORDER BY id;
 SELECT id, d.`JSON` FROM t_dyn_shared ORDER BY id;
 SELECT id, d.`Map(String, JSON)` FROM t_dyn_shared ORDER BY id;
-SELECT id, d.`JSON`.null FROM t_dyn_shared ORDER BY id;
+SELECT id, isNull(d.`JSON`) FROM t_dyn_shared ORDER BY id;
 
 DROP TABLE t_dyn_shared;

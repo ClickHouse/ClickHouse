@@ -37,7 +37,7 @@ INSERT INTO t_dyn_json_declared VALUES
 SELECT '-- named variants';
 SELECT id, dynamicType(d), dynamicElement(d, 'JSON(a UInt64)'), d.`JSON(a UInt64)`, d.`JSON(a UInt64)`.a, d.JSON.a, d.JSON
 FROM t_dyn_json_declared ORDER BY id FORMAT TSV;
-SELECT id, d.`JSON(a UInt64)`.null, d.`JSON(a UInt64, b String)`.a FROM t_dyn_json_declared ORDER BY id;
+SELECT id, isNull(d.`JSON(a UInt64)`), d.`JSON(a UInt64, b String)`.a FROM t_dyn_json_declared ORDER BY id;
 
 DROP TABLE t_dyn_json_declared;
 
@@ -58,6 +58,6 @@ INSERT INTO t_dyn_json_declared_shared VALUES
 
 SELECT id, dynamicType(d), dynamicElement(d, 'JSON(a UInt64)'), d.`JSON(a UInt64)`, d.`JSON(a UInt64)`.a, d.JSON.a, d.JSON
 FROM t_dyn_json_declared_shared ORDER BY id FORMAT TSV;
-SELECT id, d.`JSON(a UInt64)`.null, d.`JSON(a UInt64, b String)`.a FROM t_dyn_json_declared_shared ORDER BY id;
+SELECT id, isNull(d.`JSON(a UInt64)`), d.`JSON(a UInt64, b String)`.a FROM t_dyn_json_declared_shared ORDER BY id;
 
 DROP TABLE t_dyn_json_declared_shared;
