@@ -1329,7 +1329,9 @@ bool lateralSubqueryHasVolatileHiddenFilter(const QueryTreeNodePtr & node, const
     else if (const auto * table_function_node = node->as<TableFunctionNode>())
     {
         storage = table_function_node->getStorage();
-        storage_id = table_function_node->getStorageID();
+
+        if (storage)
+            storage_id = table_function_node->getStorageID();
     }
 
     if (storage)
