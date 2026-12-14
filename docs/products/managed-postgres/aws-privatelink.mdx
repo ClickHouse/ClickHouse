@@ -41,7 +41,7 @@ If you don't see the **Private endpoints** section in the **Settings** tab of yo
 Before you get started you will need:
 
 1. A ClickHouse Managed Postgres instance running in AWS, in an organization on the Scale or Enterprise plan.
-1. An AWS account and a VPC from which you want to connect to the instance.
+1. An AWS account and a VPC from which you want to connect to the instance, with a client that runs inside the VPC or a network connected to it, for example an EC2 instance with `psql`.
 1. Permissions in your AWS account to create VPC endpoints and security groups.
 1. To use the API, a [ClickHouse API key](/products/cloud/features/admin-features/api/openapi) with permissions to manage the instance. See [ClickHouse Managed Postgres OpenAPI](/products/managed-postgres/openapi) for how to authenticate.
 
