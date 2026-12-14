@@ -23,6 +23,10 @@ FROM t_tumble_aggregation STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE
 SELECT k, windowStart(), count(), sum(x)
 FROM t_tumble_aggregation STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE GROUP BY k HAVING k = 2 LIMIT 3;
 
+-- Keys that compare equal are one key: positive and negative zero.
+SELECT count()
+FROM t_tumble_aggregation STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE GROUP BY if(k = 1, toFloat64('0'), toFloat64('-0')) LIMIT 1;
+
 -- Before the aggregation the time is the time of the input row.
 SELECT windowStart(), max(timeAttribute()), count()
 FROM t_tumble_aggregation STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE WHERE timeAttribute() > '2020-01-01 00:00:15' LIMIT 3;

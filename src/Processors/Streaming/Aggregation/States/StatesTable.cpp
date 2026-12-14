@@ -7,6 +7,7 @@
 
 #include <Columns/ColumnAggregateFunction.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/replaceNegativeZeros.h>
 
 #include <IO/ReadBufferFromString.h>
 
@@ -36,7 +37,7 @@ using KeyHasher = ColumnsHashing::HashMethodSerialized<StatesMap::value_type, St
 
 ColumnPtr materializeKeyColumn(const ColumnPtr & column)
 {
-    return recursiveRemoveSparse(column->convertToFullColumnIfConst()->convertToFullColumnIfReplicated());
+    return replaceNegativeZeros(recursiveRemoveSparse(column->convertToFullColumnIfConst()->convertToFullColumnIfReplicated()));
 }
 
 ColumnPtr materializeArgumentColumn(const ColumnPtr & column)
