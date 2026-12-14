@@ -3280,6 +3280,12 @@ static BlockIO executeQueryImpl(
 
         if (!applied_rewrite_rules.empty())
         {
+            /// The result template can bring values the submitted query did not have, like credentials, and the
+            /// messages of the rewritten query (an error in its analysis or execution) can quote them, so hide them
+            /// too. The background run of a rewritten query parsed the rewritten text and attached them above.
+            if (!flags.rewritten_query_origin && out_ast->hasSecretParts())
+                CurrentThread::attachQuerySecrets(collectHiddenValues(out_ast->formatWithSecretsOneLine(), formatHidingSecretsOnly(*out_ast)));
+
             context->setRewrittenByQueryRules(true);
             /// The query is only described (its result header is read, and the pipeline is never run), so the rewrite
             /// must not produce a statement that does its work while it is being built, which a cancelled pipeline
