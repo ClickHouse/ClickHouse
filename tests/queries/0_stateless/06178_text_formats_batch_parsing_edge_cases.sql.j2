@@ -334,4 +334,13 @@ SELECT sum(cityHash64(*)) FROM format(CSV,
     repeat(concat(repeat('x,', 200), '"', repeat('y', 100000), '"\n'), 40))
 SETTINGS max_memory_usage = '100Mi';
 
+SELECT 'TSV and CSV: inputs of a few rows';
+-- The reader of batches is created only for an input that has several rows after the current one.
+{% for rows in [1, 2, 3, 4, 5, 8] -%}
+SELECT {{ rows }}, count(), sum(id), sum(length(s)) FROM format(TSV, 'id UInt32, s String',
+    arrayStringConcat(arrayMap(i -> concat(toString(i + 1), '\t', repeat('x', 100 + i), '\n'), range({{ rows }}))));
+SELECT {{ rows }}, count(), sum(id), sum(length(s)) FROM format(CSV, 'id UInt32, s String',
+    arrayStringConcat(arrayMap(i -> concat(toString(i + 1), ',"', repeat('x', 100 + i), '"\n'), range({{ rows }}))));
+{% endfor -%}
+
 {% endfor -%}

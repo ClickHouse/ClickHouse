@@ -471,12 +471,11 @@ private:
 
 }
 
-std::unique_ptr<DelimitedTextBatchReader> CSVFormatReader::createBatchReader(
-    const DataTypes & data_types, const Serializations & serializations, const ColumnMapping & column_mapping)
+bool CSVFormatReader::canReadRowsInBatches() const
 {
     /// The readers of other formats that are based on this one can have other rules.
     if (typeid(*this) != typeid(CSVFormatReader))
-        return nullptr;
+        return false;
 
     const auto & csv = format_settings.csv;
 
@@ -489,30 +488,35 @@ std::unique_ptr<DelimitedTextBatchReader> CSVFormatReader::createBatchReader(
         || csv.allow_cr_end_of_line
         || csv.skip_trailing_empty_lines
         || csv.use_default_on_bad_values)
-        return nullptr;
+        return false;
 
     constexpr std::string_view special_characters = "\"\r\n \t";
     const char delimiter = csv.delimiter;
     if (special_characters.contains(delimiter))
-        return nullptr;
+        return false;
 
     /// A delimiter that can be a part of a number or of a date: the readers of the values do not stop at it.
     if (isAlphaNumericASCII(delimiter) || delimiter == '+' || delimiter == '-' || delimiter == '.' || delimiter == ':')
-        return nullptr;
+        return false;
 
     /// The boundaries of the fields are found before it is known which of them are NULL.
     const String & null_representation = csv.null_representation;
-    if (null_representation.contains(delimiter) || null_representation.find_first_of(special_characters) != String::npos)
-        return nullptr;
+    return !null_representation.contains(delimiter) && null_representation.find_first_of(special_characters) == String::npos;
+}
+
+std::unique_ptr<DelimitedTextBatchReader> CSVFormatReader::createBatchReader(
+    const DataTypes & data_types, const Serializations & serializations, const ColumnMapping & column_mapping)
+{
+    const auto & csv = format_settings.csv;
 
     DelimitedTextBatchReader::Settings settings;
     settings.format = DelimitedTextBatchReader::Format::CSV;
-    settings.csv_delimiter = delimiter;
+    settings.csv_delimiter = csv.delimiter;
     settings.empty_as_default = csv.empty_as_default;
     settings.check_integer_overflow = format_settings.check_integer_text_overflow;
     settings.saturate_date_time_overflow = !format_settings.throwOnDateTimeOverflow();
     settings.date_time_best_effort = format_settings.date_time_input_format != FormatSettings::DateTimeInputFormat::Basic;
-    settings.null_representation = null_representation;
+    settings.null_representation = csv.null_representation;
 
     VectorWithMemoryTracking<DelimitedTextBatchReader::ColumnSettings> column_settings(data_types.size());
     for (size_t i = 0; i < column_settings.size(); ++i)

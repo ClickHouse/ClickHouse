@@ -342,23 +342,27 @@ bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readRow(MutableColumns &
 template <typename FormatReaderImpl>
 bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::supportsReadRows() const
 {
-    return format_settings.text_batch_parsing && !allow_variable_number_of_columns;
+    /// Most of the formats, and some of the settings of the others, have no reader of batches:
+    /// it is found out here, for a block, instead of at an attempt to read a batch before every row.
+    return format_settings.text_batch_parsing && !allow_variable_number_of_columns && format_reader->canReadRowsInBatches();
 }
 
 template <typename FormatReaderImpl>
-size_t RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readRows(MutableColumns & columns, size_t max_rows, size_t max_bytes, BlockMissingValues & missing_values)
+IRowInputFormat::ReadRowsResult RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readRows(
+    MutableColumns & columns, size_t max_rows, size_t max_bytes, BlockMissingValues & missing_values)
 {
-    if (unlikely(end_of_stream))
-        return 0;
+    if (unlikely(end_of_stream) || !format_reader->canReadNextRowInBatch())
+        return {};
 
-    if (!batch_reader_created)
+    if (!batch_reader)
     {
-        batch_reader = format_reader->createBatchReader(data_types, serializations, *column_mapping);
-        batch_reader_created = true;
-    }
+        /// The creation of the reader costs about as much as reading a row one field at a time,
+        /// and it is lost on an input of one or two rows, such as a message of a queue.
+        if (!DelimitedTextBatchReader::hasRowsForBatches(*in))
+            return {};
 
-    if (!batch_reader || !format_reader->canReadNextRowInBatch())
-        return 0;
+        batch_reader = format_reader->createBatchReader(data_types, serializations, *column_mapping);
+    }
 
     /// If defaults_for_omitted_fields is set to 0, we should leave already inserted defaults.
     const auto result = batch_reader->read(*in, columns, max_rows, max_bytes, format_settings.defaults_for_omitted_fields ? &missing_values : nullptr);
@@ -367,7 +371,7 @@ size_t RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readRows(MutableColumn
         ProfileEvents::increment(ProfileEvents::TextFormatRowsParsedInBatches, result.rows);
         updateDiagnosticInfoAfterBatch(result.rows, result.offset_of_previous_row, result.offset_of_last_row);
     }
-    return result.rows;
+    return {.rows = result.rows, .rows_to_read_one_by_one = result.rows_to_read_one_by_one};
 }
 
 template <typename FormatReaderImpl>
@@ -375,7 +379,6 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::setSerializationHints(co
 {
     RowInputFormatWithDiagnosticInfo::setSerializationHints(hints);
     batch_reader.reset();
-    batch_reader_created = false;
 }
 
 template <typename FormatReaderImpl>
@@ -413,7 +416,6 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::resetParser()
     end_of_stream = false;
     is_header_detected = false;
     batch_reader.reset();
-    batch_reader_created = false;
 }
 
 template <typename FormatReaderImpl>
@@ -494,7 +496,7 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::setReadBuffer(ReadBuffer
 
 std::unique_ptr<DelimitedTextBatchReader> FormatWithNamesAndTypesReader::createBatchReader(const DataTypes &, const Serializations &, const ColumnMapping &)
 {
-    return nullptr;
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "The format has no reader of batches of rows");
 }
 
 FormatWithNamesAndTypesSchemaReader::FormatWithNamesAndTypesSchemaReader(

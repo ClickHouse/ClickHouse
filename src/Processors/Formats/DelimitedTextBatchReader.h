@@ -106,6 +106,8 @@ public:
         /// The offsets, from the start of the buffer, of the last row that was read, and of the row before it if `rows > 1`.
         size_t offset_of_last_row = 0;
         size_t offset_of_previous_row = 0;
+        /// The number of the next rows to read one by one before the next call of `read`, see `rowsToReadOneByOne`.
+        size_t rows_to_read_one_by_one = 0;
     };
 
     DelimitedTextBatchReader(
@@ -115,6 +117,10 @@ public:
         const Serializations & serializations_,
         const ColumnMapping & column_mapping_,
         const VectorWithMemoryTracking<ColumnSettings> & column_settings_);
+
+    /// Whether the buffer has enough rows after its position for the batches to pay for the creation of a reader:
+    /// a batch never has the last row of the buffer, so two rows in batches need three line feeds.
+    [[nodiscard]] static bool hasRowsForBatches(ReadBuffer & in);
 
     /** Reads up to `max_rows` rows from the buffer, starting from its position, which is at the start of a row.
       * The sum of `byteSizeAt` of the appended values is less than `max_bytes`.
@@ -184,7 +190,7 @@ private:
     [[nodiscard]] bool isNull(const char * begin, const char * end) const;
     ReadBuffer & getFieldBuffer(const char * pos);
     void addMissing(const FileColumn & file_column, size_t row);
-    void skipNextAttempts();
+    [[nodiscard]] size_t rowsToReadOneByOne();
 
     const Settings settings;
     const std::unique_ptr<FieldReader> field_reader;
@@ -212,11 +218,10 @@ private:
     PODArray<std::pair<UInt32, UInt32>> missing;
     bool collect_missing = false;
 
-    /// A batch that ended before the requested number of rows because of the text is tried again only after
-    /// this number of rows, to bound the work lost on the index and on the fields that are converted
-    /// before a batch ends, if most of the batches end like that.
-    size_t attempts_to_skip = 0;
-    size_t next_attempts_to_skip = 1;
+    /// After a batch that ended before the requested number of rows because of the text, the next batch is tried
+    /// only after this number of rows, to bound the work lost on the index and on the fields that are converted
+    /// before a batch ends, if most of the batches end like that. The caller counts the rows.
+    size_t next_rows_to_read_one_by_one = 1;
 };
 
 }

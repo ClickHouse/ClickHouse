@@ -235,21 +235,25 @@ private:
 
 }
 
-std::unique_ptr<DelimitedTextBatchReader> TabSeparatedFormatReader::createBatchReader(
-    const DataTypes & data_types, const Serializations & serializations, const ColumnMapping & column_mapping)
+bool TabSeparatedFormatReader::canReadRowsInBatches() const
 {
     const auto & tsv = format_settings.tsv;
 
     /// With these settings a row does not end with a single line feed, or a line feed does not end a row.
     if (tsv.crlf_end_of_line_input || tsv.skip_trailing_empty_lines)
-        return nullptr;
+        return false;
 
     /// The boundaries of the fields are found before it is known which of them are NULL.
     const String & null_representation = tsv.null_representation;
     if (null_representation.contains('\t') || null_representation.contains('\n'))
-        return nullptr;
-    if (!is_raw && null_representation != "\\N" && null_representation.contains('\\'))
-        return nullptr;
+        return false;
+    return is_raw || null_representation == "\\N" || !null_representation.contains('\\');
+}
+
+std::unique_ptr<DelimitedTextBatchReader> TabSeparatedFormatReader::createBatchReader(
+    const DataTypes & data_types, const Serializations & serializations, const ColumnMapping & column_mapping)
+{
+    const auto & tsv = format_settings.tsv;
 
     DelimitedTextBatchReader::Settings settings;
     settings.format = is_raw ? DelimitedTextBatchReader::Format::TSVRaw : DelimitedTextBatchReader::Format::TSV;
@@ -257,7 +261,7 @@ std::unique_ptr<DelimitedTextBatchReader> TabSeparatedFormatReader::createBatchR
     settings.check_integer_overflow = format_settings.check_integer_text_overflow;
     settings.saturate_date_time_overflow = !format_settings.throwOnDateTimeOverflow();
     settings.date_time_best_effort = format_settings.date_time_input_format != FormatSettings::DateTimeInputFormat::Basic;
-    settings.null_representation = null_representation;
+    settings.null_representation = tsv.null_representation;
 
     VectorWithMemoryTracking<DelimitedTextBatchReader::ColumnSettings> column_settings(data_types.size());
     for (size_t i = 0; i < column_settings.size(); ++i)

@@ -65,7 +65,7 @@ protected:
 private:
     bool readRow(MutableColumns & columns, RowReadExtension & ext) override;
 
-    size_t readRows(MutableColumns & columns, size_t max_rows, size_t max_bytes, BlockMissingValues & missing_values) override;
+    ReadRowsResult readRows(MutableColumns & columns, size_t max_rows, size_t max_bytes, BlockMissingValues & missing_values) override;
     bool supportsReadRows() const override;
 
     size_t countRows(size_t max_block_size) override;
@@ -88,9 +88,8 @@ private:
     bool allow_variable_number_of_columns;
     bool is_header_detected = false;
 
-    /// Created at the first call of `readRows`, when the mapping of the columns is known. Stays nullptr if the format cannot be read in batches.
+    /// Created by `readRows`, when the mapping of the columns is known and the input has more than a few rows.
     std::unique_ptr<DelimitedTextBatchReader> batch_reader;
-    bool batch_reader_created = false;
 };
 
 /// Base class for parsing data in input formats with -WithNames and -WithNamesAndTypes suffixes.
@@ -109,9 +108,11 @@ public:
     /// `column_index` is the index of the column in the header, i.e. the index `setDataTypes` saw.
     virtual bool readField(IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, bool is_last_file_column, const String & column_name, size_t column_index) = 0;
 
-    /// Returns a reader of batches of rows for the columns of the header mapped to the fields of the input,
-    /// or nullptr if the format, with its settings, can be read only row by row.
-    /// The references must stay valid while the reader is used.
+    /// Whether the format, with its settings, can be read in batches of rows, and not only row by row.
+    [[nodiscard]] virtual bool canReadRowsInBatches() const { return false; }
+
+    /// Returns a reader of batches of rows for the columns of the header mapped to the fields of the input.
+    /// It is called only if `canReadRowsInBatches`. The references must stay valid while the reader is used.
     virtual std::unique_ptr<DelimitedTextBatchReader> createBatchReader(const DataTypes & /*data_types*/, const Serializations & /*serializations*/, const ColumnMapping & /*column_mapping*/);
 
     /// Whether the next row can be read in a batch. It can be false for a row that needs a check which is done only when the rows are read one by one.

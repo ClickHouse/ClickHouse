@@ -250,6 +250,19 @@ CSV: ends of rows
 TSV and CSV: memory for rows with short and long strings
 12243784935269621152
 12243784935269621152
+TSV and CSV: inputs of a few rows
+1	1	1	100
+1	1	1	100
+2	2	3	201
+2	2	3	201
+3	3	6	303
+3	3	6	303
+4	4	10	406
+4	4	10	406
+5	5	15	510
+5	5	15	510
+8	8	36	828
+8	8	36	828
 --- input_format_text_batch_parsing = 1
 TSV: integers
 1	1	2	3	4
@@ -502,3 +515,16 @@ CSV: ends of rows
 TSV and CSV: memory for rows with short and long strings
 12243784935269621152
 12243784935269621152
+TSV and CSV: inputs of a few rows
+1	1	1	100
+1	1	1	100
+2	2	3	201
+2	2	3	201
+3	3	6	303
+3	3	6	303
+4	4	10	406
+4	4	10	406
+5	5	15	510
+5	5	15	510
+8	8	36	828
+8	8	36	828

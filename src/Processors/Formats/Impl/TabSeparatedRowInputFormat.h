@@ -54,6 +54,7 @@ public:
     template <typename Buffer>
     bool readFieldFrom(Buffer & istr, IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, size_t column_index);
 
+    [[nodiscard]] bool canReadRowsInBatches() const override;
     std::unique_ptr<DelimitedTextBatchReader> createBatchReader(const DataTypes & data_types, const Serializations & serializations, const ColumnMapping & column_mapping) override;
     /// The end of the first row is checked for a carriage return.
     [[nodiscard]] bool canReadNextRowInBatch() const override { return !first_row; }

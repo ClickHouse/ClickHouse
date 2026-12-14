@@ -63,6 +63,50 @@ void IRowInputFormat::logError()
     errors_logger->logError(InputFormatErrorsLogger::ErrorEntry{now_time, total_rows, diagnostic, raw_data});
 }
 
+/// It is not a part of `read`, so that the loop over the rows is the same as without the batches for the formats that have none.
+NO_INLINE IRowInputFormat::BatchOfBlock IRowInputFormat::readBatchOfBlock(MutableColumns & columns, size_t rows, size_t total_bytes, bool need_total_bytes)
+{
+    /// A batch must not contain a row after which the block would have been finished,
+    /// so that the blocks are the same as when the rows are read one by one.
+    /// The limits are such that the conditions of the loop of `read` hold after every row of the batch but the last one.
+    size_t max_batch_rows = std::numeric_limits<size_t>::max();
+    size_t max_batch_bytes = std::numeric_limits<size_t>::max();
+
+    if (params.max_block_size_rows)
+        max_batch_rows = rows < params.max_block_size_rows ? params.max_block_size_rows - rows : 0;
+    if (params.max_block_size_bytes)
+        max_batch_bytes = params.max_block_size_bytes;
+
+    if (params.min_block_size_rows || params.min_block_size_bytes)
+    {
+        if (rows < params.min_block_size_rows)
+            max_batch_rows = std::min(max_batch_rows, params.min_block_size_rows - rows);
+        else
+            max_batch_bytes = std::min(max_batch_bytes, params.min_block_size_bytes);
+    }
+
+    if (max_batch_bytes != std::numeric_limits<size_t>::max())
+        max_batch_bytes = total_bytes < max_batch_bytes ? max_batch_bytes - total_bytes : 0;
+
+    BatchOfBlock res;
+    if (!max_batch_rows || !max_batch_bytes)
+        return res;
+
+    const size_t rows_before = columns.front()->size();
+    const ReadRowsResult batch = readRows(columns, max_batch_rows, max_batch_bytes, block_missing_values);
+    rows_to_read_one_by_one = batch.rows_to_read_one_by_one;
+    res.rows = batch.rows;
+
+    if (need_total_bytes)
+    {
+        for (const auto & column : columns)
+            for (size_t i = rows_before; i < rows_before + batch.rows; ++i)
+                res.bytes += column->byteSizeAt(i);
+    }
+
+    return res;
+}
+
 Chunk IRowInputFormat::read()
 {
     if (got_connection_exception)
@@ -136,7 +180,7 @@ Chunk IRowInputFormat::read()
         const bool need_total_bytes = max_block_size_bytes
             || (min_block_size_bytes && !(max_block_size_rows && max_block_size_rows <= min_block_size_rows));
 
-        const bool read_rows_in_batches = supportsReadRows() && !columns.empty() && max_block_wait_ms == 0 && !params.connection_handling;
+        const bool read_rows_in_batches = !columns.empty() && max_block_wait_ms == 0 && !params.connection_handling && supportsReadRows();
 
         size_t next_cancellation_check_row = CANCELLATION_CHECK_PERIOD_ROWS;
 
@@ -165,45 +209,17 @@ Chunk IRowInputFormat::read()
 
             if (read_rows_in_batches)
             {
-                /// A batch must not contain a row after which the block would have been finished,
-                /// so that the blocks are the same as when the rows are read one by one.
-                /// The limits are such that the conditions of the loop hold after every row of the batch but the last one.
-                size_t max_batch_rows = std::numeric_limits<size_t>::max();
-                size_t max_batch_bytes = std::numeric_limits<size_t>::max();
-
-                if (max_block_size_rows)
-                    max_batch_rows = rows < max_block_size_rows ? max_block_size_rows - rows : 0;
-                if (max_block_size_bytes)
-                    max_batch_bytes = max_block_size_bytes;
-
-                if (min_block_size_rows || min_block_size_bytes)
+                if (rows_to_read_one_by_one)
                 {
-                    if (rows < min_block_size_rows)
-                        max_batch_rows = std::min(max_batch_rows, min_block_size_rows - rows);
-                    else
-                        max_batch_bytes = std::min(max_batch_bytes, min_block_size_bytes);
+                    --rows_to_read_one_by_one;
                 }
-
-                if (max_batch_bytes != std::numeric_limits<size_t>::max())
-                    max_batch_bytes = total_bytes < max_batch_bytes ? max_batch_bytes - total_bytes : 0;
-
-                if (max_batch_rows && max_batch_bytes)
+                else if (const BatchOfBlock batch = readBatchOfBlock(columns, rows, total_bytes, need_total_bytes); batch.rows)
                 {
-                    const size_t batch_rows = readRows(columns, max_batch_rows, max_batch_bytes, block_missing_values);
-                    if (batch_rows)
-                    {
-                        if (need_total_bytes)
-                        {
-                            for (const auto & column : columns)
-                                for (size_t i = num_rows; i < num_rows + batch_rows; ++i)
-                                    total_bytes += column->byteSizeAt(i);
-                        }
-
-                        total_rows += batch_rows;
-                        num_rows += batch_rows;
-                        rows += batch_rows - 1;
-                        continue;
-                    }
+                    total_bytes += batch.bytes;
+                    total_rows += batch.rows;
+                    num_rows += batch.rows;
+                    rows += batch.rows - 1;
+                    continue;
                 }
             }
 
@@ -370,6 +386,7 @@ void IRowInputFormat::resetParser()
     total_rows = 0;
     num_errors = 0;
     prefix_read = false;
+    rows_to_read_one_by_one = 0;
     got_connection_exception = false;
     block_missing_values.clear();
 }

@@ -18,6 +18,7 @@
 #include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/Serializations/SerializationString.h>
 #include <Formats/ColumnMapping.h>
+#include <base/find_symbols.h>
 #include <base/sanitizer_defs.h>
 #include <base/unaligned.h>
 
@@ -53,7 +54,9 @@ constexpr size_t TARGET_FIELDS_IN_BATCH = 4096;
 constexpr size_t MIN_ROWS_IN_BATCH = 8;
 constexpr size_t MAX_ROWS_IN_BATCH = 1024;
 
-constexpr size_t MAX_ATTEMPTS_TO_SKIP = 256;
+constexpr size_t MAX_ROWS_TO_READ_ONE_BY_ONE = 256;
+
+constexpr size_t MIN_LINE_FEEDS_FOR_READER = 3;
 
 /// The strings are copied in windows of this number of rows: the size of the text of a window is found first.
 constexpr size_t STRINGS_WINDOW = 64;
@@ -431,10 +434,25 @@ DelimitedTextBatchReader::DelimitedTextBatchReader(
     batch_rows = std::clamp(TARGET_FIELDS_IN_BATCH / std::max<size_t>(file_columns.size(), 1), MIN_ROWS_IN_BATCH, MAX_ROWS_IN_BATCH);
 }
 
-void DelimitedTextBatchReader::skipNextAttempts()
+bool DelimitedTextBatchReader::hasRowsForBatches(ReadBuffer & in)
 {
-    attempts_to_skip = next_attempts_to_skip;
-    next_attempts_to_skip = std::min(next_attempts_to_skip * 2, MAX_ATTEMPTS_TO_SKIP);
+    const char * pos = in.position();
+    const char * end = in.buffer().end();
+    for (size_t i = 0; i < MIN_LINE_FEEDS_FOR_READER; ++i)
+    {
+        pos = find_first_symbols<'\n'>(pos, end);
+        if (pos == end)
+            return false;
+        ++pos;
+    }
+    return true;
+}
+
+size_t DelimitedTextBatchReader::rowsToReadOneByOne()
+{
+    const size_t res = next_rows_to_read_one_by_one;
+    next_rows_to_read_one_by_one = std::min(next_rows_to_read_one_by_one * 2, MAX_ROWS_TO_READ_ONE_BY_ONE);
+    return res;
 }
 
 bool DelimitedTextBatchReader::isNull(const char * begin, const char * end) const
@@ -847,17 +865,16 @@ DelimitedTextBatchReader::Result DelimitedTextBatchReader::read(
 {
     Result result;
 
-    if (attempts_to_skip)
+    /// No batch can be read with a limit in bytes if the size of a value has no bound, and without fields.
+    /// The limit can be only for some of the rows of a block, so it is checked again later.
+    const bool has_max_bytes = max_bytes != std::numeric_limits<size_t>::max();
+    if ((has_max_bytes && !row_bytes_overhead) || file_columns.empty())
     {
-        --attempts_to_skip;
+        result.rows_to_read_one_by_one = MAX_ROWS_TO_READ_ONE_BY_ONE;
         return result;
     }
 
-    const bool has_max_bytes = max_bytes != std::numeric_limits<size_t>::max();
-    if (has_max_bytes && !row_bytes_overhead)
-        return result;
-
-    if (file_columns.empty() || in.eof())
+    if (in.eof())
         return result;
 
     const char * begin = in.position();
@@ -888,7 +905,7 @@ DelimitedTextBatchReader::Result DelimitedTextBatchReader::read(
     /// The index of the following rows was built in vain, so it is not built for every one of such rows.
     if (!rows)
     {
-        skipNextAttempts();
+        result.rows_to_read_one_by_one = rowsToReadOneByOne();
         return result;
     }
 
@@ -964,10 +981,10 @@ DelimitedTextBatchReader::Result DelimitedTextBatchReader::read(
                 column.popBack(column.size() - (rows_before + rows_read));
         }
 
-        skipNextAttempts();
+        result.rows_to_read_one_by_one = rowsToReadOneByOne();
     }
     else
-        next_attempts_to_skip = 1;
+        next_rows_to_read_one_by_one = 1;
 
     if (!rows_read)
         return result;
