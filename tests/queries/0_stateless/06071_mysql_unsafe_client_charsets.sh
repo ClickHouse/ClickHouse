@@ -166,9 +166,17 @@ try:
         "SET @@autocommit = 1; SET NAMES gbk",
         "SET autocommit = 1; SET NAMES gbk",
         "SET NAMES utf8mb4; SELECT 1",
+        # MySQL reads `/**/` and a vertical tab as a space, and runs the text of `/*! ... */`.
+        "SET @@autocommit = 1, CHARACTER/**/SET gbk",
+        "SET @@autocommit = 1, CHARACTER\x0bSET gbk",
+        "SET @@autocommit = 1 /*!40101 , NAMES gbk */",
+        "SET @@autocommit = 1 -- , NAMES gbk",
+        "SET @@autocommit = 1 # , NAMES gbk",
+        "SET NAMES utf8mb4 /* comment */",
+        "SET autocommit = 1 /* comment */",
     ]:
         packet, _ = query(sock, statement.encode())
-        print(f"{statement}: {describe(packet)}")
+        print(f"{statement.encode('unicode_escape').decode()}: {describe(packet)}")
     packet, values = query(sock, b"SELECT 1")
     print(f"SELECT 1: {values}")
 finally:

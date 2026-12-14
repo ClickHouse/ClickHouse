@@ -172,8 +172,10 @@ static void validateAndTrimSetupStatement(String & query)
 /// The character set that a federated `SET` statement declares for the text of the next queries:
 /// `SET NAMES <charset> [COLLATE <collation>]` or `SET @@[SESSION.]character_set_client = <charset>`.
 /// `DEFAULT` is the character set of the server. Returns nothing if the statement declares no character set.
-/// A statement that declares a character set in another form (`SET @@autocommit = 1, NAMES gbk`, for example)
-/// is refused, so that each character set of the client is checked (see `ClientCharsets.h`).
+/// A statement that mentions a declaration in another form (`SET @@autocommit = 1, NAMES gbk`, for example) is refused,
+/// so that each character set of the client is checked (see `ClientCharsets.h`). The search looks for whole words in
+/// the whole text with its comments, so separators do not matter: MySQL runs the text of `/*! ... */`, and reads `/**/`
+/// or a vertical tab as a space.
 static std::optional<String> getDeclaredClientCharset(const String & query)
 {
     re2::RE2::Options regexp_options;
@@ -183,7 +185,7 @@ static std::optional<String> getDeclaredClientCharset(const String & query)
     static const re2::RE2 set_character_set_client(
         R"(SET\s+@@(?:SESSION\.|LOCAL\.)?character_set_client\s*=\s*['"`]?(\w+)['"`]?\s*;?\s*)", regexp_options);
     static const re2::RE2 declares_charset(
-        R"((?s)SET\s+NAMES.*|.*character_set_client.*|.*\b(?:NAMES|CHARACTER\s+SET|CHARSET)\b.*)", regexp_options);
+        R"((?s)SET\s+NAMES.*|.*character_set_client.*|.*\b(?:NAMES|CHARACTER|CHARSET)\b.*)", regexp_options);
     chassert(set_names.ok() && set_character_set_client.ok() && declares_charset.ok());
 
     String charset;
@@ -977,10 +979,12 @@ void MySQLHandler::comQuery(ReadBuffer & payload, bool binary_protocol)
         });
         readStringUntilEOF(query, setup_payload);
 
+        /// The check of the character set reads the comments, which `validateAndTrimSetupStatement` removes at the end.
+        const String setup_statement = query;
         validateAndTrimSetupStatement(query);
 
         /// See `ClientCharsets.h`.
-        if (const auto charset = getDeclaredClientCharset(query); charset && !isClientCharsetSupported(*charset))
+        if (const auto charset = getDeclaredClientCharset(setup_statement); charset && !isClientCharsetSupported(*charset))
             throw unsupportedClientCharsetException(*charset);
 
         packet_endpoint->sendPacket(OKPacket(0x00, client_capabilities, 0, 0, 0));

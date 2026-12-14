@@ -51,6 +51,13 @@ SET autocommit = 1; : OK
 SET @@autocommit = 1; SET NAMES gbk: ERR 62
 SET autocommit = 1; SET NAMES gbk: ERR 62
 SET NAMES utf8mb4; SELECT 1: ERR 62
+SET @@autocommit = 1, CHARACTER/**/SET gbk: ERR 2
+SET @@autocommit = 1, CHARACTER\x0bSET gbk: ERR 2
+SET @@autocommit = 1 /*!40101 , NAMES gbk */: ERR 2
+SET @@autocommit = 1 -- , NAMES gbk: ERR 2
+SET @@autocommit = 1 # , NAMES gbk: ERR 2
+SET NAMES utf8mb4 /* comment */: ERR 2
+SET autocommit = 1 /* comment */: OK
 SELECT 1: ['1']
 -- a SET statement whose packet arrives in two parts
 split statement: ERR 2
