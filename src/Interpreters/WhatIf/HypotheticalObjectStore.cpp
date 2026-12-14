@@ -3,6 +3,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 #include <Analyzer/MatcherNode.h>
+#include <Analyzer/QueryTreeBuilder.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
@@ -87,6 +88,9 @@ void collectReads(const IAST & ast, const ColumnsDescription & columns, NameSet 
 /// as `ReplaceAliasByExpressionMatcher`, a lambda parameter masks a column of the same name
 void bindNames(const IAST & ast, const ColumnsDescription & columns, const NameSet & masked, HypotheticalBinding & binding)
 {
+    /// the names in `EXCEPT` are not read, the matcher records the columns that it needs
+    if (ast.as<ASTColumnsExceptTransformer>())
+        return;
     if (const auto * function = ast.as<ASTFunction>(); function && function->name == "lambda")
     {
         NameSet inner = masked;
@@ -133,13 +137,15 @@ bool removesAsterisk(const ASTFunction & function)
     return (lowercase == "count" || lowercase == "countstate") && Poco::toLower(function.name) != "countdistinct";
 }
 
-void bindExpansions(const ASTPtr & ast, const ColumnsDescription & columns, HypotheticalBinding & binding)
+void bindExpansions(const ASTPtr & ast, const ColumnsDescription & columns, const ContextPtr & context, HypotheticalBinding & binding)
 {
     if (ast->as<ASTAsterisk>() || ast->as<ASTColumnsRegexpMatcher>())
     {
+        const auto matcher = buildQueryTree(ast, context);
         auto names = expand(*ast, columns);
         for (const auto & name : names)
-            bindColumn(name, columns, binding);
+            if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(name))
+                bindColumn(name, columns, binding);
         binding.expansions.emplace_back(ast, std::move(names));
     }
     const auto * function = ast->as<ASTFunction>();
@@ -150,21 +156,22 @@ void bindExpansions(const ASTPtr & ast, const ColumnsDescription & columns, Hypo
         {
             for (const auto & argument : child->children)
                 if (!argument->as<ASTAsterisk>())
-                    bindExpansions(argument, columns, binding);
+                    bindExpansions(argument, columns, context, binding);
             continue;
         }
-        bindExpansions(child, columns, binding);
+        bindExpansions(child, columns, context, binding);
     }
 }
 
-HypotheticalBinding bindDefinition(const ASTPtr & definition, const Names & required_columns, const StorageInMemoryMetadata & metadata)
+HypotheticalBinding bindDefinition(
+    const ASTPtr & definition, const Names & required_columns, const StorageInMemoryMetadata & metadata, const ContextPtr & context)
 {
     HypotheticalBinding binding;
     const auto & columns = metadata.getColumns();
     for (const auto & name : required_columns)
         bindColumn(name, columns, binding);
     bindNames(*definition, columns, {}, binding);
-    bindExpansions(definition, columns, binding);
+    bindExpansions(definition, columns, context, binding);
     if (metadata.hasSettingsChanges())
         binding.settings = metadata.getSettingsChanges()->formatWithSecretsOneLine();
     return binding;
@@ -249,14 +256,16 @@ bool eraseOrThrow(
 
 }
 
-HypotheticalBinding HypotheticalBinding::of(const IndexDescription & index, const StorageInMemoryMetadata & metadata)
+HypotheticalBinding
+HypotheticalBinding::of(const IndexDescription & index, const StorageInMemoryMetadata & metadata, const ContextPtr & context)
 {
-    return bindDefinition(index.definition_ast, index.expression->getRequiredColumns(), metadata);
+    return bindDefinition(index.definition_ast, index.expression->getRequiredColumns(), metadata, context);
 }
 
-HypotheticalBinding HypotheticalBinding::of(const ProjectionDescription & projection, const StorageInMemoryMetadata & metadata)
+HypotheticalBinding
+HypotheticalBinding::of(const ProjectionDescription & projection, const StorageInMemoryMetadata & metadata, const ContextPtr & context)
 {
-    return bindDefinition(projection.definition_ast, projection.required_columns, metadata);
+    return bindDefinition(projection.definition_ast, projection.required_columns, metadata, context);
 }
 
 String HypotheticalBinding::changeIn(const StorageInMemoryMetadata & metadata, const ContextPtr & context, const StorageID & table_id) const

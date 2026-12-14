@@ -617,7 +617,7 @@ TEST(IcebergSchemaProcessor, MetadataSchemaWithInitialDefaultReplacesIdenticalMa
     ASSERT_NE(dag, nullptr);
     EXPECT_NE(dag.get(), stale_dag.get());
 
-    auto type = std::make_shared<DB::DataTypeNullable>(std::make_shared<DB::DataTypeInt32>());
+    auto type = DB::make_intrusive<DB::DataTypeNullable>(DB::make_intrusive<DB::DataTypeInt32>());
     auto column = type->createColumn();
     column->insert(DB::Field(1));
     DB::Block block{{std::move(column), type, "i"}};
