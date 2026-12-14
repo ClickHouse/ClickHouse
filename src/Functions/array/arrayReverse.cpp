@@ -3,12 +3,9 @@
 #include <Functions/FunctionHelpers.h>
 #include <DataTypes/DataTypeArray.h>
 #include <Columns/ColumnArray.h>
-#include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnFixedString.h>
-#include <Columns/ColumnMap.h>
-#include <Columns/ColumnTuple.h>
 #include <Common/typeid_cast.h>
 #include <Common/assert_cast.h>
 
@@ -19,6 +16,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_COLUMN;
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
 
@@ -28,29 +26,32 @@ public:
     static constexpr auto name = "arrayReverse";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionArrayReverse>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
-    [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return true; }
+    size_t getNumberOfArguments() const override { return 1; }
+    bool useDefaultImplementationForConstants() const override { return true; }
+    bool isInjective(const ColumnsWithTypeAndName &) const override { return true; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] String getSignatureString() const override { return "(Array(T)) -> Array(T)"; }
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    {
+        const DataTypeArray * array_type = checkAndGetDataType<DataTypeArray>(arguments[0].get());
+        if (!array_type)
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Argument for function {} must be array.", getName());
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t) const override;
+        return arguments[0];
+    }
+
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t) const override;
 
 private:
     template <typename T>
-    static bool executeNumber(const IColumn & src_data, ColumnArray::OffsetsView src_offsets, IColumn & res_data);
+    static bool executeNumber(const IColumn & src_data, const ColumnArray::Offsets & src_offsets, IColumn & res_data);
 
-    static bool executeFixedString(const IColumn & src_data, ColumnArray::OffsetsView src_offsets, IColumn & res_data);
-    static bool executeString(const IColumn & src_data, ColumnArray::OffsetsView src_array_offsets, IColumn & res_data);
-    static void executeData(const IColumn & src_data, ColumnArray::OffsetsView offsets, IColumn & res_data);
-    static bool executeTuple(const IColumn & src_data, ColumnArray::OffsetsView src_offsets, IColumn & res_data);
-    static bool executeMap(const IColumn & src_data, ColumnArray::OffsetsView src_offsets, IColumn & res_data);
-    static bool executeArray(const IColumn & src_data, ColumnArray::OffsetsView src_offsets, IColumn & res_data);
-    static bool executeGeneric(const IColumn & src_data, ColumnArray::OffsetsView src_array_offsets, IColumn & res_data);
+    static bool executeFixedString(const IColumn & src_data, const ColumnArray::Offsets & src_offsets, IColumn & res_data);
+    static bool executeString(const IColumn & src_data, const ColumnArray::Offsets & src_array_offsets, IColumn & res_data);
+    static bool executeGeneric(const IColumn & src_data, const ColumnArray::Offsets & src_array_offsets, IColumn & res_data);
 };
 
 
@@ -66,19 +67,10 @@ ColumnPtr FunctionArrayReverse::executeImpl(const ColumnsWithTypeAndName & argum
     res.getOffsetsPtr() = array->getOffsetsPtr();
 
     const IColumn & src_data = array->getData();
-    ColumnArray::OffsetsView offsets = array->getOffsets();
+    const ColumnArray::Offsets & offsets = array->getOffsets();
 
     IColumn & res_data = res.getData();
 
-    executeData(src_data, offsets, res_data);
-    return res_ptr;
-}
-
-
-/// Reverses each array of `src_data` into the empty `res_data`. Tuples, maps and arrays of arrays are reversed
-/// recursively, so that their elements also go through the typed kernels and nested arrays are copied by ranges.
-void FunctionArrayReverse::executeData(const IColumn & src_data, ColumnArray::OffsetsView offsets, IColumn & res_data)
-{
     const ColumnNullable * src_nullable_col = typeid_cast<const ColumnNullable *>(&src_data);
     ColumnNullable * res_nullable_col = typeid_cast<ColumnNullable *>(&res_data);
 
@@ -90,25 +82,14 @@ void FunctionArrayReverse::executeData(const IColumn & src_data, ColumnArray::Of
         || executeNumber<UInt16>(*src_inner_col, offsets, *res_inner_col)
         || executeNumber<UInt32>(*src_inner_col, offsets, *res_inner_col)
         || executeNumber<UInt64>(*src_inner_col, offsets, *res_inner_col)
-        || executeNumber<UInt128>(*src_inner_col, offsets, *res_inner_col)
-        || executeNumber<UInt256>(*src_inner_col, offsets, *res_inner_col)
         || executeNumber<Int8>(*src_inner_col, offsets, *res_inner_col)
         || executeNumber<Int16>(*src_inner_col, offsets, *res_inner_col)
         || executeNumber<Int32>(*src_inner_col, offsets, *res_inner_col)
         || executeNumber<Int64>(*src_inner_col, offsets, *res_inner_col)
-        || executeNumber<Int128>(*src_inner_col, offsets, *res_inner_col)
-        || executeNumber<Int256>(*src_inner_col, offsets, *res_inner_col)
         || executeNumber<Float32>(*src_inner_col, offsets, *res_inner_col)
         || executeNumber<Float64>(*src_inner_col, offsets, *res_inner_col)
-        || executeNumber<Decimal32>(*src_inner_col, offsets, *res_inner_col)
-        || executeNumber<Decimal64>(*src_inner_col, offsets, *res_inner_col)
-        || executeNumber<Decimal128>(*src_inner_col, offsets, *res_inner_col)
-        || executeNumber<Decimal256>(*src_inner_col, offsets, *res_inner_col)
         || executeString(*src_inner_col, offsets, *res_inner_col)
         || executeFixedString(*src_inner_col, offsets, *res_inner_col)
-        || executeTuple(*src_inner_col, offsets, *res_inner_col)
-        || executeMap(*src_inner_col, offsets, *res_inner_col)
-        || executeArray(*src_inner_col, offsets, *res_inner_col)
         || executeGeneric(*src_inner_col, offsets, *res_inner_col);
 
     chassert(bool(src_nullable_col) == bool(res_nullable_col));
@@ -116,92 +97,21 @@ void FunctionArrayReverse::executeData(const IColumn & src_data, ColumnArray::Of
     if (src_nullable_col)
         if (!executeNumber<UInt8>(src_nullable_col->getNullMapColumn(), offsets, res_nullable_col->getNullMapColumn()))
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of null map of the first argument of function {}",
-                src_nullable_col->getNullMapColumn().getName(), name);
+                src_nullable_col->getNullMapColumn().getName(), getName());
+
+    return res_ptr;
 }
 
 
-bool FunctionArrayReverse::executeTuple(const IColumn & src_data, ColumnArray::OffsetsView src_offsets, IColumn & res_data)
-{
-    const auto * src_tuple = typeid_cast<const ColumnTuple *>(&src_data);
-    if (!src_tuple || src_tuple->tupleSize() == 0)
-        return false;
-
-    auto & res_tuple = assert_cast<ColumnTuple &>(res_data);
-    for (size_t i = 0; i < src_tuple->tupleSize(); ++i)
-        executeData(src_tuple->getColumn(i), src_offsets, res_tuple.getColumn(i));
-    return true;
-}
-
-bool FunctionArrayReverse::executeMap(const IColumn & src_data, ColumnArray::OffsetsView src_offsets, IColumn & res_data)
-{
-    const auto * src_map = typeid_cast<const ColumnMap *>(&src_data);
-    if (!src_map)
-        return false;
-
-    executeData(src_map->getNestedColumn(), src_offsets, assert_cast<ColumnMap &>(res_data).getNestedColumn());
-    return true;
-}
-
-/// Arrays of arrays: copy each nested array by its range instead of element by element.
-bool FunctionArrayReverse::executeArray(const IColumn & src_data, ColumnArray::OffsetsView src_offsets, IColumn & res_data)
-{
-    const auto * src_array = typeid_cast<const ColumnArray *>(&src_data);
-    if (!src_array)
-        return false;
-
-    const auto & src_nested_offsets = src_array->getOffsets();
-    const auto & src_nested = src_array->getData();
-    auto & res_array = assert_cast<ColumnArray &>(res_data);
-    auto & res_nested_offsets = res_array.getOffsets();
-    auto & res_nested = res_array.getData();
-
-    /// The result is empty and gets as many nested arrays as the source has.
-    /// Not `reserve` for the values: for nested arrays it reserves as many values as there are arrays, even if they are empty.
-    /// `prepareForSquashing` reserves every descendant by the size of the corresponding source column.
-    chassert(res_nested_offsets.empty());
-    res_nested_offsets.resize(src_nested_offsets.size());
-    res_nested.prepareForSquashing({src_array->getDataPtr()}, 1);
-
-    ColumnArray::Offset * const res_nested_offsets_data = res_nested_offsets.data();
-
-    ColumnArray::Offset src_prev_offset = 0;
-    for (const auto src_offset : src_offsets)
-    {
-        /// The nested arrays of one array take the same range of values in the source and in the result. A nested array
-        /// that begins `n` values after the beginning of this range in the source ends `n` values before its end in the
-        /// result, so its offset in the result is the sum of both ends of the range minus its beginning in the source.
-        ///
-        /// This way the offset is known before the call of `insertRangeFrom`, and nothing computed from the offsets read
-        /// for one nested array is needed after its call. What is needed after the call sits in registers that the callee
-        /// saves and restores, some of them as one pair. If the size of the nested array stayed there (to be added to the
-        /// last offset of the result after the call) in one pair with the position in the source offsets, the position
-        /// for the next nested array would wait for the reads of this one (`array_reverse_generic`).
-        const ColumnArray::Offset range_ends_sum
-            = src_nested_offsets[ssize_t(src_prev_offset) - 1] + src_nested_offsets[ssize_t(src_offset) - 1];
-        ColumnArray::Offset * res_nested_offset = res_nested_offsets_data + src_prev_offset;
-
-        for (ssize_t i = ssize_t(src_offset) - 1; i >= ssize_t(src_prev_offset); --i)
-        {
-            const size_t nested_offset = src_nested_offsets[i - 1];
-            const size_t nested_size = src_nested_offsets[i] - nested_offset;
-            *res_nested_offset = range_ends_sum - nested_offset;
-            ++res_nested_offset;
-            res_nested.insertRangeFrom(src_nested, nested_offset, nested_size);
-        }
-        src_prev_offset = src_offset;
-    }
-    return true;
-}
-
-bool FunctionArrayReverse::executeGeneric(const IColumn & src_data, ColumnArray::OffsetsView src_array_offsets, IColumn & res_data)
+bool FunctionArrayReverse::executeGeneric(const IColumn & src_data, const ColumnArray::Offsets & src_array_offsets, IColumn & res_data)
 {
     size_t size = src_array_offsets.size();
-    res_data.reserve(src_data.size());
+    res_data.reserve(size);
 
     ColumnArray::Offset src_prev_offset = 0;
     for (size_t i = 0; i < size; ++i)
     {
-        ssize_t src_index = static_cast<ssize_t>(src_array_offsets[i]) - 1;
+        ssize_t src_index = src_array_offsets[i] - 1;
 
         while (src_index >= static_cast<ssize_t>(src_prev_offset))
         {
@@ -216,14 +126,12 @@ bool FunctionArrayReverse::executeGeneric(const IColumn & src_data, ColumnArray:
 }
 
 template <typename T>
-bool FunctionArrayReverse::executeNumber(const IColumn & src_data, ColumnArray::OffsetsView src_offsets, IColumn & res_data)
+bool FunctionArrayReverse::executeNumber(const IColumn & src_data, const ColumnArray::Offsets & src_offsets, IColumn & res_data)
 {
-    using ColVecType = ColumnVectorOrDecimal<T>;
-
-    if (const ColVecType * src_data_concrete = checkAndGetColumn<ColVecType>(&src_data))
+    if (const ColumnVector<T> * src_data_concrete = checkAndGetColumn<ColumnVector<T>>(&src_data))
     {
-        PaddedSpan<const T> src_vec = src_data_concrete->getData();
-        PaddedPODArray<T> & res_vec = typeid_cast<ColVecType &>(res_data).getData();
+        const PaddedPODArray<T> & src_vec = src_data_concrete->getData();
+        PaddedPODArray<T> & res_vec = typeid_cast<ColumnVector<T> &>(res_data).getData();
         res_vec.resize(src_data.size());
 
         size_t size = src_offsets.size();
@@ -254,12 +162,12 @@ bool FunctionArrayReverse::executeNumber(const IColumn & src_data, ColumnArray::
     return false;
 }
 
-bool FunctionArrayReverse::executeFixedString(const IColumn & src_data, ColumnArray::OffsetsView src_offsets, IColumn & res_data)
+bool FunctionArrayReverse::executeFixedString(const IColumn & src_data, const ColumnArray::Offsets & src_offsets, IColumn & res_data)
 {
     if (const ColumnFixedString * src_data_concrete = checkAndGetColumn<ColumnFixedString>(&src_data))
     {
         const size_t n = src_data_concrete->getN();
-        ColumnFixedString::CharsView src_data_chars = src_data_concrete->getChars();
+        const ColumnFixedString::Chars & src_data_chars = src_data_concrete->getChars();
         ColumnFixedString::Chars & res_chars = typeid_cast<ColumnFixedString &>(res_data).getChars();
         size_t size = src_offsets.size();
         res_chars.resize(src_data_chars.size());
@@ -291,14 +199,14 @@ bool FunctionArrayReverse::executeFixedString(const IColumn & src_data, ColumnAr
     return false;
 }
 
-bool FunctionArrayReverse::executeString(const IColumn & src_data, ColumnArray::OffsetsView src_array_offsets, IColumn & res_data)
+bool FunctionArrayReverse::executeString(const IColumn & src_data, const ColumnArray::Offsets & src_array_offsets, IColumn & res_data)
 {
     if (const ColumnString * src_data_concrete = checkAndGetColumn<ColumnString>(&src_data))
     {
-        ColumnString::OffsetsView src_string_offsets = src_data_concrete->getOffsets();
+        const ColumnString::Offsets & src_string_offsets = src_data_concrete->getOffsets();
         ColumnString::Offsets & res_string_offsets = typeid_cast<ColumnString &>(res_data).getOffsets();
 
-        ColumnString::CharsView src_data_chars = src_data_concrete->getChars();
+        const ColumnString::Chars & src_data_chars = src_data_concrete->getChars();
         ColumnString::Chars & res_chars = typeid_cast<ColumnString &>(res_data).getChars();
 
         size_t size = src_array_offsets.size();
@@ -318,7 +226,7 @@ bool FunctionArrayReverse::executeString(const IColumn & src_data, ColumnArray::
                 {
                     size_t j_reversed = array_size - j - 1;
 
-                    auto src_pos = src_string_offsets[static_cast<ssize_t>(src_array_prev_offset + j_reversed) - 1];
+                    auto src_pos = src_string_offsets[src_array_prev_offset + j_reversed - 1];
                     size_t string_size = src_string_offsets[src_array_prev_offset + j_reversed] - src_pos;
 
                     memcpySmallAllowReadWriteOverflow15(&res_chars[res_string_prev_offset], &src_data_chars[src_pos], string_size);
@@ -342,10 +250,10 @@ REGISTER_FUNCTION(ArrayReverse)
     FunctionDocumentation::Description description = R"(
 Reverses the order of elements of a given array.
 
-<Note>
+:::note
 Function `reverse(arr)` performs the same functionality but works on other data-types
 in addition to Arrays.
-</Note>
+:::
 )";
     FunctionDocumentation::Syntax syntax = "arrayReverse(arr)";
     FunctionDocumentation::Arguments arguments = {
