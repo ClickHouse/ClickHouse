@@ -296,6 +296,8 @@ std::unordered_map<Int64, String> collectIcebergTypesByFieldId(Poco::JSON::Array
 }
 
 /// Returns the manifest-list path of the current snapshot, or empty string if there is no current snapshot.
+/// Throws if the current snapshot lists its manifests in `manifests` instead of a manifest list: the commit of `add_files`
+/// cannot carry them over, and the files that they register would be missed by the check for duplicates.
 String getCurrentManifestListPath(const Poco::JSON::Object::Ptr & metadata)
 {
     if (!metadata->has(Iceberg::f_current_snapshot_id) || metadata->isNull(Iceberg::f_current_snapshot_id))
@@ -309,9 +311,10 @@ String getCurrentManifestListPath(const Poco::JSON::Object::Ptr & metadata)
     {
         const auto & snapshot = snapshot_var.extract<Poco::JSON::Object::Ptr>();
         if (snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id) == current_snapshot_id)
-            return snapshot->getValue<String>(Iceberg::f_manifest_list);
+            return getManifestListPathForWrite(snapshot);
     }
-    return {};
+    throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+        "The current snapshot {} of the table is not in its list of snapshots", current_snapshot_id);
 }
 
 ExecuteCommandArgs makeSchema()
@@ -911,15 +914,16 @@ ParquetSchemaInfo inspectParquetSchema(const Parquet::parq::FileMetaData & metad
         info.root.children.push_back(walk());
     }
 
-    /// A reader finds a column by name, so two columns of a group with one name are ambiguous, and their statistics
-    /// would be merged into one field.
+    /// A reader finds a column by name, and the parquet reader names a nested column by its dotted path, so two columns
+    /// with one path are ambiguous: two columns of a group with one name, and also a top-level column `s.a` and the field
+    /// `a` of a struct `s`. Their statistics would be merged into one field, and the reader rejects the file.
+    std::unordered_set<String> paths;
     std::function<void(const ParquetSchemaNode &, const String &)> reject_duplicates = [&](const ParquetSchemaNode & node, const String & path)
     {
-        std::unordered_set<String> names;
         for (const auto & child : node.children)
         {
             const String child_path = path.empty() ? child.name : path + "." + child.name;
-            if (!names.insert(child.name).second)
+            if (!paths.insert(child_path).second)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "add_files: the parquet file {} has more than one column '{}', which is ambiguous", registration_path, child_path);
             reject_duplicates(child, child_path);
