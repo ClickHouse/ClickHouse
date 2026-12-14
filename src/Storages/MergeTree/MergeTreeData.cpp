@@ -7096,8 +7096,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     /// The codec-valued MergeTree settings accept an arbitrary codec expression and are applied without
     /// going through the codec gate that column codecs and `TTL ... RECOMPRESS` use. Enforce
     /// the gate for an explicit `ALTER TABLE ... MODIFY SETTING` here, on the initiator
-    /// with the query context (a secondary replay trusts the codec, see `is_initial_alter`); applying the
-    /// resulting metadata (`changeSettings`, e.g. on other replicas)
+    /// with the query context; applying the resulting metadata (`changeSettings`, e.g. on other replicas)
     /// is not re-checked, so tables that already carry such a codec keep working. The same applies to
     /// `ALTER TABLE ... RESET SETTING`: the post-reset value comes from the current `<merge_tree>` config
     /// defaults (`changeSettings` rebuilds from `getDefaultSettings`), so a config default carrying a

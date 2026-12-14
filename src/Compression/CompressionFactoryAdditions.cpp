@@ -470,8 +470,6 @@ ASTPtr CompressionCodecFactory::validateCodecAndGetPreprocessedASTImpl(
                         "Codec {} requires the column type to compress and can only be specified for a column",
                         codec_family_name);
 
-                /// The default and TTL recompression codecs are resolved for the type of every column, which a codec that
-                /// applies only to floating-point types cannot compress.
                 /// A lossy codec has its own untyped rejection, which `allow_suspicious_codecs` does not lift.
                 if (!column_type && reject_floating_point_only && result_codec->requiresFloatingPointType()
                     && !result_codec->isLossyCompression() && settings && !(*settings)[Setting::allow_suspicious_codecs])

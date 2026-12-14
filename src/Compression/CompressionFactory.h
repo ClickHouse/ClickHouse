@@ -108,9 +108,8 @@ public:
 
     /// Validate a full codec expression given as a string, e.g. "ZSTD(3)" or "Delta, LZ4", without a column
     /// data type. This is the form stored in the codec-valued MergeTree settings (`marks_compression_codec`,
-    /// `primary_key_compression_codec`, `default_compression_codec`). The suspicious-codec sanity checks do not apply to this form,
-    /// but with `reject_floating_point_only` (the default codec, which is resolved for the type of every column) a codec that
-    /// applies only to floating-point types is rejected, unless `allow_suspicious_codecs` is enabled.
+    /// `primary_key_compression_codec`, `default_compression_codec`). The suspicious-codec sanity checks do not apply to this form.
+    /// With `reject_floating_point_only`, a floating-point-only codec is rejected unless `allow_suspicious_codecs` is set.
     void validateCodecString(
         const String & compression_codec, const CodecValidationSettings & validation_settings, bool reject_floating_point_only) const;
 
