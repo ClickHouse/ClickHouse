@@ -4097,6 +4097,10 @@ private:
 
         if (ctx->execute_ttl_type == ExecuteTTLType::NORMAL)
         {
+            /// A full rewrite can move an expired timestamp into the future. The old maximum
+            /// would let `TTLTransform` drop every row or reset an entire column before evaluating it.
+            /// All columns are available here, so recalculate every bound from the mutated block.
+            ctx->new_data_part->ttl_infos.resetBounds();
             auto transform = std::make_shared<TTLTransform>(
                 ctx->context,
                 builder->getSharedHeader(),

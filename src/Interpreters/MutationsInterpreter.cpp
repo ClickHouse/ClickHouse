@@ -13,6 +13,7 @@
 #include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/TreeRewriter.h>
+#include <Interpreters/replaceAliasColumnsInQuery.h>
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
 #include <Interpreters/misc.h>
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
@@ -2019,6 +2020,7 @@ void MutationsInterpreter::prepare(bool dry_run)
             if (auto column_default = columns_desc.getDefault(name); column_default && column_default->expression)
             {
                 auto default_ast = column_default->expression->clone();
+                replaceAliasColumnsInQuery(default_ast, columns_desc, {}, context);
                 auto syntax_result = TreeRewriter(context).analyze(default_ast, columns_desc.getAll());
                 for (const auto & column : syntax_result->requiredSourceColumns())
                     ttl_inputs.insert(column);
