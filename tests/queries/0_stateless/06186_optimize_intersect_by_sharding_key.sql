@@ -42,10 +42,14 @@ DROP TABLE IF EXISTS l_local_def_06186;
 DROP TABLE IF EXISTS r_local_def_06186;
 DROP TABLE IF EXISTS l_dist_def_06186;
 DROP TABLE IF EXISTS r_dist_def_06186;
-DROP TABLE IF EXISTS l_local_null_06186;
-DROP TABLE IF EXISTS r_local_null_06186;
-DROP TABLE IF EXISTS l_dist_null_06186;
-DROP TABLE IF EXISTS r_dist_null_06186;
+DROP TABLE IF EXISTS l_local_float_06186;
+DROP TABLE IF EXISTS r_local_float_06186;
+DROP TABLE IF EXISTS l_dist_float_06186;
+DROP TABLE IF EXISTS r_dist_float_06186;
+DROP TABLE IF EXISTS l_local_cast_06186;
+DROP TABLE IF EXISTS r_local_cast_06186;
+DROP TABLE IF EXISTS l_dist_cast_06186;
+DROP TABLE IF EXISTS r_dist_cast_06186;
 DROP TABLE IF EXISTS l_dist_loc_06186;
 DROP TABLE IF EXISTS r_dist_loc_06186;
 
@@ -107,12 +111,21 @@ ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), l_local_def_0
 CREATE TABLE r_dist_def_06186 (rk UInt64 DEFAULT 1, rv UInt64)
 ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), r_local_def_06186, rk);
 
-CREATE TABLE l_local_null_06186 (k Nullable(UInt64), lv UInt64) ENGINE = MergeTree ORDER BY lv;
-CREATE TABLE r_local_null_06186 (rk Nullable(UInt64), rv UInt64) ENGINE = MergeTree ORDER BY rv;
-CREATE TABLE l_dist_null_06186 (k Nullable(UInt64), lv UInt64)
-ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), l_local_null_06186, cityHash64(k));
-CREATE TABLE r_dist_null_06186 (rk Nullable(UInt64), rv UInt64)
-ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), r_local_null_06186, cityHash64(rk));
+CREATE TABLE l_local_float_06186 (k Float64, lv UInt64) ENGINE = MergeTree ORDER BY lv;
+CREATE TABLE r_local_float_06186 (rk Float64, rv UInt64) ENGINE = MergeTree ORDER BY rv;
+CREATE TABLE l_dist_float_06186 (k Float64, lv UInt64)
+ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), l_local_float_06186, cityHash64(k));
+CREATE TABLE r_dist_float_06186 (rk Float64, rv UInt64)
+ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), r_local_float_06186, cityHash64(rk));
+
+CREATE TABLE l_local_cast_06186 (k UInt8) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE r_local_cast_06186 (rk UInt16) ENGINE = MergeTree ORDER BY rk;
+INSERT INTO l_local_cast_06186 VALUES (0), (1), (2);
+INSERT INTO r_local_cast_06186 VALUES (256), (257);
+CREATE TABLE l_dist_cast_06186 (k UInt8)
+ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), l_local_cast_06186, k);
+CREATE TABLE r_dist_cast_06186 (rk UInt8)
+ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), r_local_cast_06186, rk);
 
 CREATE TABLE l_dist_loc_06186 AS l_local_06186
 ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), l_local_06186, k);
@@ -421,15 +434,15 @@ FROM (
     SETTINGS optimize_intersect_by_sharding_key = 1
 );
 
--- Nullable key column
+-- Floating-point key column (signed zero breaks hash equality)
 SELECT
     countIf(explain LIKE '%ReadFromRemote%'),
     countIf(explain LIKE '%IntersectOrExcept%' OR explain LIKE '%Join%')
 FROM (
     EXPLAIN
-    SELECT k FROM l_dist_null_06186
+    SELECT k FROM l_dist_float_06186
     INTERSECT
-    SELECT rk FROM r_dist_null_06186
+    SELECT rk FROM r_dist_float_06186
     SETTINGS optimize_intersect_by_sharding_key = 1
 );
 
@@ -441,7 +454,7 @@ FROM (
     EXPLAIN
     (SELECT k FROM l_dist_direct_06186 LIMIT 10)
     INTERSECT
-    (SELECT rk FROM r_dist_direct_06186)
+    SELECT rk FROM r_dist_direct_06186
     SETTINGS optimize_intersect_by_sharding_key = 1
 );
 
@@ -489,7 +502,7 @@ FROM (
     EXPLAIN
     (SELECT k FROM l_dist_direct_06186 SETTINGS max_threads = 1)
     INTERSECT
-    (SELECT rk FROM r_dist_direct_06186)
+    SELECT rk FROM r_dist_direct_06186
     SETTINGS optimize_intersect_by_sharding_key = 1
 );
 
@@ -517,13 +530,28 @@ FROM (
     SETTINGS optimize_intersect_by_sharding_key = 1, extremes = 1
 );
 
--- force_optimize_skip_unused_shards = 1
+-- force_optimize_skip_unused_shards = 1 with optimize_skip_unused_shards = 1
 SELECT count() FROM (
     SELECT k FROM l_dist_direct_06186
     INTERSECT
     SELECT rk FROM r_dist_direct_06186
 )
-SETTINGS optimize_intersect_by_sharding_key = 1, force_optimize_skip_unused_shards = 1; -- { serverError UNABLE_TO_SKIP_UNUSED_SHARDS }
+SETTINGS optimize_intersect_by_sharding_key = 1, optimize_skip_unused_shards = 1, force_optimize_skip_unused_shards = 1; -- { serverError UNABLE_TO_SKIP_UNUSED_SHARDS }
+
+-- Lossy UInt16 -> UInt8 DISTINCT at Complete stage must agree on throwing INCOMPATIBLE_COLUMNS.
+SELECT k FROM (
+    SELECT DISTINCT k FROM l_dist_cast_06186
+    INTERSECT DISTINCT
+    SELECT DISTINCT rk FROM r_dist_cast_06186
+)
+SETTINGS optimize_intersect_by_sharding_key = 0, optimize_skip_unused_shards = 1, optimize_distributed_group_by_sharding_key = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+
+SELECT k FROM (
+    SELECT DISTINCT k FROM l_dist_cast_06186
+    INTERSECT DISTINCT
+    SELECT DISTINCT rk FROM r_dist_cast_06186
+)
+SETTINGS optimize_intersect_by_sharding_key = 1, optimize_skip_unused_shards = 1, optimize_distributed_group_by_sharding_key = 1; -- { serverError INCOMPATIBLE_COLUMNS }
 
 SELECT 'row_policy_skips_localization';
 DROP ROW POLICY IF EXISTS rp_r_06186 ON r_dist_direct_06186;
@@ -561,14 +589,14 @@ DROP ROW POLICY rp_l_06186 ON l_dist_direct_06186;
 SELECT 'query_log_check';
 SELECT count() FROM (
     SELECT k FROM l_dist_direct_06186
-    INTERSECT
+    INTERSECT DISTINCT
     SELECT rk FROM r_dist_direct_06186
 )
 SETTINGS optimize_intersect_by_sharding_key = 1, log_comment = '06186_localized_intersect';
 
 SELECT count() FROM (
     SELECT k FROM l_dist_direct_06186
-    INTERSECT
+    INTERSECT DISTINCT
     SELECT rk FROM r_dist_direct_06186
 )
 SETTINGS optimize_intersect_by_sharding_key = 0, log_comment = '06186_unlocalized_intersect';
@@ -624,8 +652,10 @@ DROP TABLE l_dist_skip_06186;
 DROP TABLE r_dist_skip_06186;
 DROP TABLE l_dist_def_06186;
 DROP TABLE r_dist_def_06186;
-DROP TABLE l_dist_null_06186;
-DROP TABLE r_dist_null_06186;
+DROP TABLE l_dist_float_06186;
+DROP TABLE r_dist_float_06186;
+DROP TABLE l_dist_cast_06186;
+DROP TABLE r_dist_cast_06186;
 DROP TABLE l_dist_loc_06186;
 DROP TABLE r_dist_loc_06186;
 DROP TABLE l_local_06186;
@@ -635,5 +665,7 @@ DROP TABLE l_local_str_06186;
 DROP TABLE r_local_str_06186;
 DROP TABLE l_local_def_06186;
 DROP TABLE r_local_def_06186;
-DROP TABLE l_local_null_06186;
-DROP TABLE r_local_null_06186;
+DROP TABLE l_local_float_06186;
+DROP TABLE r_local_float_06186;
+DROP TABLE l_local_cast_06186;
+DROP TABLE r_local_cast_06186;

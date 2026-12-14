@@ -51,26 +51,18 @@ ${CLICKHOUSE_CLIENT} ${USER_SETTINGS} --query "
 " 2>&1 | grep -q "ACCESS_DENIED" && echo "ACCESS_DENIED" || echo "UNEXPECTED_ALLOW"
 
 echo "-- allowed and localized with column-level SELECT(rk) when only rk is referenced"
-${CLICKHOUSE_CLIENT} ${USER_SETTINGS} --query "
-    SELECT
-        countIf(explain LIKE '%ReadFromRemote%'),
-        countIf(explain LIKE '%IntersectOrExcept%' OR explain LIKE '%Join%')
-    FROM (
-        EXPLAIN SELECT k FROM l_dist_06188 INTERSECT SELECT rk FROM r_dist_06188
-    )
-"
+plan=$(${CLICKHOUSE_CLIENT} ${USER_SETTINGS} --query "
+    EXPLAIN SELECT k FROM l_dist_06188 INTERSECT DISTINCT SELECT rk FROM r_dist_06188
+")
+echo "$(echo "${plan}" | grep -c 'ReadFromRemote')	$(echo "${plan}" | grep -cE 'IntersectOrExcept|Join')"
 
 ${CLICKHOUSE_CLIENT} --query "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.r_dist_06188 TO ${user}"
 
 echo "-- allowed and localized after granting SELECT on right table"
-${CLICKHOUSE_CLIENT} ${USER_SETTINGS} --query "
-    SELECT
-        countIf(explain LIKE '%ReadFromRemote%'),
-        countIf(explain LIKE '%IntersectOrExcept%' OR explain LIKE '%Join%')
-    FROM (
-        EXPLAIN SELECT k FROM l_dist_06188 INTERSECT SELECT rk FROM r_dist_06188 WHERE rv >= 0
-    )
-"
+plan=$(${CLICKHOUSE_CLIENT} ${USER_SETTINGS} --query "
+    EXPLAIN SELECT k FROM l_dist_06188 INTERSECT DISTINCT SELECT rk FROM r_dist_06188 WHERE rv >= 0
+")
+echo "$(echo "${plan}" | grep -c 'ReadFromRemote')	$(echo "${plan}" | grep -cE 'IntersectOrExcept|Join')"
 
 ${CLICKHOUSE_CLIENT} --multiquery <<EOF
 DROP USER IF EXISTS ${user};

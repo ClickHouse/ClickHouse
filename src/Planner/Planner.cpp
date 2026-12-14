@@ -1083,7 +1083,7 @@ bool Planner::tryBuildColocatedIntersectPlan()
 
                 if (const auto * function_node = current->as<FunctionNode>())
                 {
-                    if (function_node->isAggregateFunction() || function_node->isWindowFunction())
+                    if (!function_node->isOrdinaryCall())
                         valid = false;
                     return;
                 }
@@ -1199,7 +1199,7 @@ bool Planner::tryBuildColocatedIntersectPlan()
             return false;
 
         if (branch->hasWhere()
-            && !validate_branch_expressions(branch->getWhereNode(), table_node, declared_columns, referenced_columns))
+            && !validate_branch_expressions(branch->getWhere(), table_node, declared_columns, referenced_columns))
             return false;
 
         /// Preserve initiator-side `SELECT` access checks and row policies on every branch's `Distributed` table.
@@ -1357,7 +1357,8 @@ bool Planner::tryBuildColocatedIntersectPlan()
         auto local_table = std::make_shared<TableNode>(std::move(dummy_storage), orig_branch->getContext());
         local_table->setAlias(orig_table->getAlias());
 
-        auto rewritten_branch_node = orig_branch->cloneAndReplace(orig_table_ptr, std::move(local_table));
+        auto rewritten_branch_node = orig_branch->cloneAndReplace(
+            std::static_pointer_cast<ITableExpressionNode>(orig_table_ptr), std::move(local_table));
         auto & rewritten_branch = rewritten_branch_node->as<QueryNode &>();
         rewritten_branch.clearSettingsChanges();
 
@@ -1381,6 +1382,7 @@ bool Planner::tryBuildColocatedIntersectPlan()
     };
 
     auto rewritten_union_node = rewrite_tree(rewrite_tree, query_tree, /*is_root=*/ true);
+    auto rewritten_union_table = std::static_pointer_cast<ITableExpressionNode>(rewritten_union_node);
     const auto & rewritten_union = rewritten_union_node->as<UnionNode &>();
     const auto union_proj_cols = rewritten_union.computeProjectionColumns();
 
@@ -1392,7 +1394,7 @@ bool Planner::tryBuildColocatedIntersectPlan()
     outer_proj_cols.reserve(union_proj_cols.size());
     for (const auto & col : union_proj_cols)
     {
-        auto col_node = std::make_shared<ColumnNode>(col, rewritten_union_node);
+        auto col_node = std::make_shared<ColumnNode>(col, rewritten_union_table);
         col_node->setAlias(col.name);
         outer_query->getProjection().getNodes().push_back(std::move(col_node));
         outer_proj_cols.emplace_back(col.name, col.type);

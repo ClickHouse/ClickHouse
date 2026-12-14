@@ -78,13 +78,13 @@ SELECT 'shards_populated',
 SELECT 'intersect_distinct_equivalence';
 SELECT count(), sum(k) FROM (
     SELECT k FROM l_dist_06187
-    INTERSECT
+    INTERSECT DISTINCT
     SELECT rk FROM r_dist_06187
 ) SETTINGS optimize_intersect_by_sharding_key = 0;
 
 SELECT count(), sum(k) FROM (
     SELECT k FROM l_dist_06187
-    INTERSECT
+    INTERSECT DISTINCT
     SELECT rk FROM r_dist_06187
 ) SETTINGS optimize_intersect_by_sharding_key = 1;
 
@@ -104,13 +104,13 @@ SELECT count(), sum(k) FROM (
 SELECT 'same_table_where_equivalence';
 SELECT count(), sum(k) FROM (
     SELECT k FROM l_dist_06187 WHERE lv < 150
-    INTERSECT
+    INTERSECT DISTINCT
     SELECT k FROM l_dist_06187 WHERE lv >= 100
 ) SETTINGS optimize_intersect_by_sharding_key = 0;
 
 SELECT count(), sum(k) FROM (
     SELECT k FROM l_dist_06187 WHERE lv < 150
-    INTERSECT
+    INTERSECT DISTINCT
     SELECT k FROM l_dist_06187 WHERE lv >= 100
 ) SETTINGS optimize_intersect_by_sharding_key = 1;
 
@@ -129,13 +129,13 @@ SELECT count(), sum(k) FROM (
 SELECT 'multi_column_equivalence';
 SELECT count(), sum(k), sum(v) FROM (
     SELECT k, v FROM l_dist_06187
-    INTERSECT
+    INTERSECT DISTINCT
     SELECT rk, rv FROM r_dist_06187
 ) SETTINGS optimize_intersect_by_sharding_key = 0;
 
 SELECT count(), sum(k), sum(v) FROM (
     SELECT k, v FROM l_dist_06187
-    INTERSECT
+    INTERSECT DISTINCT
     SELECT rk, rv FROM r_dist_06187
 ) SETTINGS optimize_intersect_by_sharding_key = 1;
 
@@ -154,30 +154,30 @@ SELECT count(), sum(k), sum(v) FROM (
 SELECT 'duplicate_column_projection';
 SELECT count(), sum(a), sum(b) FROM (
     SELECT k AS a, k AS b FROM l_dist_06187
-    INTERSECT
+    INTERSECT DISTINCT
     SELECT rk, rk FROM r_dist_06187
 ) SETTINGS optimize_intersect_by_sharding_key = 0;
 
 SELECT count(), sum(a), sum(b) FROM (
     SELECT k AS a, k AS b FROM l_dist_06187
-    INTERSECT
+    INTERSECT DISTINCT
     SELECT rk, rk FROM r_dist_06187
 ) SETTINGS optimize_intersect_by_sharding_key = 1;
 
 SELECT 'three_way_intersect_equivalence';
 SELECT count(), sum(k) FROM (
     SELECT k FROM l_dist_06187
-    INTERSECT
+    INTERSECT DISTINCT
     SELECT rk FROM r_dist_06187
-    INTERSECT
+    INTERSECT DISTINCT
     SELECT tk FROM t_dist_06187
 ) SETTINGS optimize_intersect_by_sharding_key = 0;
 
 SELECT count(), sum(k) FROM (
     SELECT k FROM l_dist_06187
-    INTERSECT
+    INTERSECT DISTINCT
     SELECT rk FROM r_dist_06187
-    INTERSECT
+    INTERSECT DISTINCT
     SELECT tk FROM t_dist_06187
 ) SETTINGS optimize_intersect_by_sharding_key = 1;
 
@@ -200,26 +200,26 @@ SELECT count(), sum(k) FROM (
 SELECT 'distinct_branches_and_outer_filter';
 SELECT count(), sum(k) FROM (
     SELECT DISTINCT k FROM l_dist_06187
-    INTERSECT
+    INTERSECT DISTINCT
     SELECT DISTINCT rk FROM r_dist_06187
 ) SETTINGS optimize_intersect_by_sharding_key = 0;
 
 SELECT count(), sum(k) FROM (
     SELECT DISTINCT k FROM l_dist_06187
-    INTERSECT
+    INTERSECT DISTINCT
     SELECT DISTINCT rk FROM r_dist_06187
 ) SETTINGS optimize_intersect_by_sharding_key = 1;
 
 SELECT k FROM (
     SELECT k FROM l_dist_06187
-    INTERSECT
+    INTERSECT DISTINCT
     SELECT rk FROM r_dist_06187
 ) WHERE k < 10 ORDER BY k
 SETTINGS optimize_intersect_by_sharding_key = 0;
 
 SELECT k FROM (
     SELECT k FROM l_dist_06187
-    INTERSECT
+    INTERSECT DISTINCT
     SELECT rk FROM r_dist_06187
 ) WHERE k < 10 ORDER BY k
 SETTINGS optimize_intersect_by_sharding_key = 1;
@@ -240,13 +240,13 @@ INSERT INTO r_dist_hash_06187 SELECT concat('u_', toString(number % 50)), number
 
 SELECT count() FROM (
     SELECT s FROM l_dist_hash_06187
-    INTERSECT
+    INTERSECT DISTINCT
     SELECT rs FROM r_dist_hash_06187
 ) SETTINGS optimize_intersect_by_sharding_key = 0;
 
 SELECT count() FROM (
     SELECT s FROM l_dist_hash_06187
-    INTERSECT
+    INTERSECT DISTINCT
     SELECT rs FROM r_dist_hash_06187
 ) SETTINGS optimize_intersect_by_sharding_key = 1;
 
@@ -281,32 +281,17 @@ ENGINE = Distributed('test_cluster_two_shards_different_databases', '', 'r_local
 
 SELECT k FROM (
     SELECT k FROM l_dist_cast_06187
-    INTERSECT
+    INTERSECT DISTINCT
     SELECT rk FROM r_dist_cast_06187
 ) ORDER BY k
 SETTINGS optimize_intersect_by_sharding_key = 0;
 
 SELECT k FROM (
     SELECT k FROM l_dist_cast_06187
-    INTERSECT
+    INTERSECT DISTINCT
     SELECT rk FROM r_dist_cast_06187
 ) ORDER BY k
 SETTINGS optimize_intersect_by_sharding_key = 1;
-
--- Lossy UInt16 -> UInt8 DISTINCT at Complete stage must agree on throwing INCOMPATIBLE_COLUMNS.
-SELECT k FROM (
-    SELECT DISTINCT k FROM l_dist_cast_06187
-    INTERSECT
-    SELECT DISTINCT rk FROM r_dist_cast_06187
-)
-SETTINGS optimize_intersect_by_sharding_key = 0, optimize_skip_unused_shards = 1, optimize_distributed_group_by_sharding_key = 1; -- { serverError INCOMPATIBLE_COLUMNS }
-
-SELECT k FROM (
-    SELECT DISTINCT k FROM l_dist_cast_06187
-    INTERSECT
-    SELECT DISTINCT rk FROM r_dist_cast_06187
-)
-SETTINGS optimize_intersect_by_sharding_key = 1, optimize_skip_unused_shards = 1, optimize_distributed_group_by_sharding_key = 1; -- { serverError INCOMPATIBLE_COLUMNS }
 
 -- Context-independent `__castColumn` preserves DateTime64(3) -> String formatting ('...0.100', not '...0.1')
 -- even when date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands = 1.
