@@ -3841,7 +3841,7 @@ TEST(KeeperOverDispatcherKeepAlive, DestructionInterruptsHeartbeatWait)
     EXPECT_LT(watch.elapsedMilliseconds(), 10'000u);
 }
 
-TEST(KeeperOverDispatcherClient, WatchedReadsRegisterWatchesOfTheKeeperInstalledKind)
+TEST(KeeperOverDispatcherClient, WatchedReadRequestsAndRegistersItsWatch)
 {
     using namespace Coordination;
 
