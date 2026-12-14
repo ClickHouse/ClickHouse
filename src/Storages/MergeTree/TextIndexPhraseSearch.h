@@ -18,6 +18,7 @@ namespace DB
 
 class MergeTreeReaderStream;
 class TextIndexPostingsCache;
+struct MergeTreeIndexSubstream;
 struct MergeTreeReaderSettings;
 
 /// Candidate-driven phrase matching over blocked positions.
@@ -56,13 +57,14 @@ struct TextIndexPhraseSearchStats
 
 /// Decodes a chunk of candidates' positions per unique token, then runs the phrase adjacency match.
 /// Ranks ascend within a chunk, so blocks decode in ascending order and reseek only on a block gap.
+/// Every token reads its own stream, so the blocks of one token do not drop the buffer of another.
 /// The candidates' positions are copied into a lane per token as stored in the blocks, and matching reads them there.
 /// Each token's last parsed block is kept, as the next chunk or window may need it again.
 class TextIndexPhraseChunkMatcher
 {
 public:
     TextIndexPhraseChunkMatcher(
-        MergeTreeReaderStream & stream_,
+        const std::vector<std::unique_ptr<MergeTreeReaderStream>> & streams_,
         const std::vector<TextIndexBlockedPositionsCodec::Directory> & dirs_,
         const std::vector<size_t> & term_to_unique_,
         TextIndexPhraseSearchStats & stats_);
@@ -80,8 +82,7 @@ public:
 private:
     void decodeToken(size_t u, std::span<const UInt64> ranks);
 
-    MergeTreeReaderStream & stream;
-    ReadBuffer & data_buffer;
+    const std::vector<std::unique_ptr<MergeTreeReaderStream>> & streams;
     const std::vector<TextIndexBlockedPositionsCodec::Directory> & dirs;
     const std::vector<size_t> & term_to_unique;
     TextIndexPhraseSearchStats & stats;
@@ -116,7 +117,8 @@ struct TextIndexPhraseSources
     std::function<std::unique_ptr<MergeTreeReaderStream>(const TokenPostingsInfo &)> make_postings_stream;
     PostingsSerialization & postings_serialization;
     TextIndexPostingsCache * postings_cache;
-    MergeTreeReaderStream & positions_stream;
+    /// Opens a stream of the positions of a token that are not embedded in the dictionary.
+    std::function<std::unique_ptr<MergeTreeReaderStream>(const TokenPostingsInfo &)> make_positions_stream;
 };
 
 /// The phrase search of one query in one part, kept across windows like the lazy cursors: each window intersects
@@ -130,6 +132,8 @@ struct TextIndexPhraseStream
     std::vector<TextIndexPostingsRankCursor> cursors;
     /// The same cursors, sorted for the leapfrog.
     std::vector<PostingListCursor *> leapfrog_cursors;
+    /// Per token, the stream of its positions, or null if they are embedded.
+    std::vector<std::unique_ptr<MergeTreeReaderStream>> positions_streams;
     std::vector<TextIndexBlockedPositionsCodec::Directory> directories;
     TextIndexPhraseSearchStats stats;
     std::optional<TextIndexPhraseChunkMatcher> matcher;
@@ -159,11 +163,15 @@ PaddedPODArrayPtr getTextIndexPhraseChunk(
     size_t chunk_begin,
     const std::function<TextIndexPhraseStream &()> & get_stream);
 
-/// Opens the positions stream of a part's text index, or returns nullptr if the part has no positions.
+/// The positions substream of a part's text index in `index_format`, or nullptr if the part has no positions.
+const MergeTreeIndexSubstream * findTextIndexPositionsSubstream(const IMergeTreeIndex & index, const MergeTreeIndexFormat & index_format);
+
+/// Opens a stream of the positions of a token, with a buffer for the size of them.
 std::unique_ptr<MergeTreeReaderStream> makeTextIndexPositionsStream(
     const IMergeTreeIndex & index,
-    const MergeTreeIndexFormat & index_format,
+    const MergeTreeIndexSubstream & positions_substream,
     const IMergeTreeDataPartInfoForReader & part_info,
-    const MergeTreeReaderSettings & settings);
+    const MergeTreeReaderSettings & settings,
+    const TokenPostingsInfo & token_info);
 
 }
