@@ -9,28 +9,43 @@
 --- relay at a name the server does not accept
 AUTHENTICATION_FAILED
 --- a listed name
-received SSHChallengeWithHost
+received a challenge with the suffix
 authenticated
---- a name matching the regular expression, in upper case and with a trailing dot
-received SSHChallengeWithHost
+--- a name matching the regular expression, in another case and with a trailing dot
+received a challenge with the suffix
 authenticated
 --- a name that the regular expression matches only in part
-received SSHChallengeWithHost
-exception AUTHENTICATION_FAILED
+received a challenge with the suffix
+exception AUTHENTICATION_FAILED: <user>: Authentication failed: password is incorrect, or there is no user with such name
 --- a name the server does not accept
-received SSHChallengeWithHost
-exception AUTHENTICATION_FAILED
+received a challenge with the suffix
+exception AUTHENTICATION_FAILED: <user>: Authentication failed: password is incorrect, or there is no user with such name
 --- a listed name sent next to a signature over another name, as after a relay has replaced the name
-received SSHChallengeWithHost
-exception AUTHENTICATION_FAILED
---- a client of an older revision signing the legacy message
-received SSHChallenge
+received a challenge with the suffix
+exception AUTHENTICATION_FAILED: <user>: Authentication failed: password is incorrect, or there is no user with such name
+--- no valid signature, at a listed name and at a name the server does not accept: the same reply
+received a challenge with the suffix
+exception AUTHENTICATION_FAILED: <user>: Authentication failed: password is incorrect, or there is no user with such name
+received a challenge with the suffix
+exception AUTHENTICATION_FAILED: <user>: Authentication failed: password is incorrect, or there is no user with such name
+--- a client that signs the legacy message
+received a challenge with the suffix
 authenticated
---- a client of the new revision signing the legacy message, as after a relay has replaced the challenge packet
-received SSHChallengeWithHost
-exception AUTHENTICATION_FAILED
---- a lowered revision in Hello, while the client has signed its real revision, as after a relay has rewritten Hello
-received SSHChallenge
-exception AUTHENTICATION_FAILED
+--- the message with the host name in the legacy response, as after a relay has replaced the response packet
+received a challenge with the suffix
+exception AUTHENTICATION_FAILED: <user>: Authentication failed: password is incorrect, or there is no user with such name
+--- the legacy message in the response with a host name
+received a challenge with the suffix
+exception AUTHENTICATION_FAILED: <user>: Authentication failed: password is incorrect, or there is no user with such name
+--- the legacy message over the challenge without the suffix, as after a relay has removed it
+received a challenge with the suffix
+exception AUTHENTICATION_FAILED: <user>: Authentication failed: password is incorrect, or there is no user with such name
 --- the client against an old server: the signature is over the exact legacy message
-the signature is valid for the legacy message
+the client has signed the legacy message: valid
+--- the client given bytes in front of a challenge with the suffix, as a relay that moves bytes of Hello into it
+the client has signed the message with the host name '127.0.0.1': valid
+--- a valid signature at a name the server does not accept counts as a failed login
+received a challenge with the suffix
+exception AUTHENTICATION_FAILED: <user>: Authentication failed: password is incorrect, or there is no user with such name
+received a challenge with the suffix
+exception AUTHENTICATION_FAILED: <user>: Authentication failed: password is incorrect, or there is no user with such name

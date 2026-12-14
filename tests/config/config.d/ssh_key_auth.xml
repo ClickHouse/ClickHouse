@@ -7,7 +7,7 @@
             <host>localhost</host>
             <host>127.0.0.1</host>
             <host>::1</host>
-            <host_regexp>ssh-key-auth-test-[0-9]+\.example\.com</host_regexp>
+            <host_regexp>SSH-KEY-AUTH-TEST-[0-9]+\.example\.com</host_regexp>
         </accepted_hosts>
     </ssh_key_auth>
 </clickhouse>

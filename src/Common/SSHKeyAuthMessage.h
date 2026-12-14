@@ -20,8 +20,7 @@ namespace re2
 namespace DB
 {
 
-/// The message that the client signs and the server verifies in `ssh_key` authentication over the native TCP protocol,
-/// in the layout used since `DBMS_MIN_REVISION_WITH_SSH_KEY_AUTH_HOST`.
+/// The message signed in `ssh_key` authentication over the native protocol when the challenge ends with `CHALLENGE_SUFFIX`.
 ///
 /// It includes the name of the host the client connects to, as the client was given it (before resolving it).
 /// The client sends this name next to the signature, and the server accepts the login only if the name is one of
@@ -30,6 +29,9 @@ namespace DB
 /// through proxies and load balancers that terminate TLS.
 struct SSHKeyAuthMessage
 {
+    /// Ends the challenge of a server that verifies this message. The legacy message ends with it too, so a relay cannot move it.
+    static constexpr std::string_view CHALLENGE_SUFFIX = "ClickHouse native ssh_key auth with host";
+
     UInt64 protocol_version = 0;
     String default_database;
     String user;
@@ -54,8 +56,8 @@ struct SSHKeyAuthMessage
 ///         </accepted_hosts>
 ///     </ssh_key_auth>
 ///
-/// `allow_legacy_clients` (default `true`) controls whether clients older than `DBMS_MIN_REVISION_WITH_SSH_KEY_AUTH_HOST`
-/// may log in. They sign the legacy message, which has no host name, so their signatures can be relayed to this server.
+/// `allow_legacy_clients` (default `true`) controls whether clients that sign the legacy message may log in.
+/// The legacy message has no host name, so their signatures can be relayed to this server.
 ///
 /// `accepted_hosts` lists the host names the server accepts. `host` entries are compared after normalization
 /// (see `SSHKeyAuthMessage::normalizeHost`), and a `host_regexp` must match the whole normalized name.

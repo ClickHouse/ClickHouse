@@ -1,10 +1,20 @@
---- a client of an older revision is refused before it gets a challenge
-exception AUTHENTICATION_FAILED
---- a client of the new revision logs in
-received SSHChallengeWithHost
+--- the server does not start with a regular expression that does not compile
+CANNOT_COMPILE_REGEXP
+--- a client that signs the legacy message is refused
+received a challenge with the suffix
+exception AUTHENTICATION_FAILED: Cannot authenticate user `<user>` with SSH key: the client has signed a message without the server host name, and this server does not accept such clients (`ssh_key_auth.allow_legacy_clients`). Upgrade the client
+--- a client that signs the message with the host name logs in
+received a challenge with the suffix
 authenticated
 --- the client binary logs in
 ssh_user
---- a client of an older revision logs in after legacy clients are allowed again and the configuration is reloaded
-received SSHChallenge
+--- a reload with a regular expression that does not compile, or with a misspelled entry, fails and keeps the configuration
+CANNOT_COMPILE_REGEXP
+UNKNOWN_ADDRESS_PATTERN_TYPE
+UNKNOWN_ELEMENT_IN_CONFIG
+received a challenge with the suffix
+exception AUTHENTICATION_FAILED: Cannot authenticate user `<user>` with SSH key: the client has signed a message without the server host name, and this server does not accept such clients (`ssh_key_auth.allow_legacy_clients`). Upgrade the client
+ssh_user
+--- a client that signs the legacy message logs in after legacy clients are allowed again and the configuration is reloaded
+received a challenge with the suffix
 authenticated
