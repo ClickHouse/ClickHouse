@@ -116,7 +116,11 @@ VectorWithMemoryTracking<StorageID> getInnerTablesRenamedAlong(const StoragePtr 
 /// The inner tables of a materialized view and of a `TimeSeries` table are renamed along with it, by the server itself,
 /// if their names are made of its name and not of its UUID (see `getInnerTablesRenamedAlong`). The row policies of
 /// the inner tables stay with the old names too, so they are checked along with the table.
-void checkNoRowPolicyForRenamedTables(const ASTRenameQuery & rename, const String & default_database, const ContextPtr & context)
+///
+/// `tables_are_of_other_hosts` is for the initiator of an `ON CLUSTER` query whose hosts run it without the user,
+/// and so without this check: what the hosts have under the names of the query is not known here.
+void checkNoRowPolicyForRenamedTables(
+    const ASTRenameQuery & rename, const String & default_database, const ContextPtr & context, bool tables_are_of_other_hosts)
 {
     /// Row policies are for the rows of tables. `RENAME DICTIONARY` and `EXCHANGE DICTIONARIES` rename only
     /// dictionaries: for a table they are refused, see `DatabaseAtomic::renameTable` and `DatabaseOnDisk::renameTable`.
@@ -148,18 +152,26 @@ void checkNoRowPolicyForRenamedTables(const ASTRenameQuery & rename, const Strin
     {
         check(database_name, table_name);
 
-        const auto database = DatabaseCatalog::instance().tryGetDatabase(database_name);
+        StoragePtr table;
+        if (!tables_are_of_other_hosts)
+        {
+            const auto database = DatabaseCatalog::instance().tryGetDatabase(database_name);
 
-        /// A database of another system has no inner tables, and looking for a table there is a request to that system.
-        if (database && database->isExternal())
-            return;
+            /// A database of another system has no inner tables, and looking for a table there is a request to that system.
+            if (database && database->isExternal())
+                return;
 
-        const auto table = database ? database->tryGetTable(table_name, context) : nullptr;
+            if (database)
+                table = database->tryGetTable(table_name, context);
+        }
+
         if (!table)
         {
-            /// The initiator of an `ON CLUSTER` query may have no such table (and a query for this server fails then).
-            /// It cannot tell what the table is and which inner tables it has, so every row policy of the database
-            /// for a table with the name of an inner table counts.
+            /// The hosts of an `ON CLUSTER` query rename what they have under this name, which may be not what
+            /// the initiator has: a table of another kind, or a table where the initiator has none. So the initiator
+            /// cannot tell which inner tables are renamed along, and every row policy of the database for a table
+            /// with the name of an inner table counts. The same if this server has no such table for its own query
+            /// (the query fails then).
             const auto & access_control = context->getAccessControl();
             for (const auto & id : access_control.findAll<RowPolicy>())
             {
@@ -222,9 +234,11 @@ BlockIO InterpreterRenameQuery::execute()
         DDLQueryOnClusterParams params;
         params.access_to_check = getRequiredAccess(rename.database ? RenameType::RenameDatabase : RenameType::RenameTable);
         /// The hosts run the entry without the user, so the row policies are checked here before the entry is enqueued.
-        params.additional_access_check = [query = query_ptr, context = getContext()](const String & default_database, bool)
+        /// If the hosts run it as the user (`hosts_do_not_check` is false), every host repeats the check for its own tables.
+        params.additional_access_check = [query = query_ptr, context = getContext()](const String & default_database, bool hosts_do_not_check)
         {
-            checkNoRowPolicyForRenamedTables(query->as<const ASTRenameQuery &>(), default_database, context);
+            checkNoRowPolicyForRenamedTables(
+                query->as<const ASTRenameQuery &>(), default_database, context, /* tables_are_of_other_hosts = */ hosts_do_not_check);
         };
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
     }
@@ -233,7 +247,8 @@ BlockIO InterpreterRenameQuery::execute()
     {
         getContext()->checkAccess(getRequiredAccess(rename.database ? RenameType::RenameDatabase : RenameType::RenameTable));
         if (!skip_row_policy_check)
-            checkNoRowPolicyForRenamedTables(rename, getContext()->getCurrentDatabase(), getContext());
+            checkNoRowPolicyForRenamedTables(
+                rename, getContext()->getCurrentDatabase(), getContext(), /* tables_are_of_other_hosts = */ false);
     }
 
     String current_database = getContext()->getCurrentDatabase();
