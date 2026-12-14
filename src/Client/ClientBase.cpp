@@ -2742,16 +2742,25 @@ void ClientBase::onProfileEvents(Block & block)
             std::unique_lock lock(tty_mutex);
             progress_indication.writeProgress(*tty_buf, lock);
         }
-        if (need_render_progress_table && tty_buf && !cancelled)
+        /// The query result preview shares the terminal band below the progress bar with the
+        /// progress table and its toggle hint, and it is painted on top of the hint unless the table
+        /// is toggled on. A preview that is on the screen already covers the hint and needs no
+        /// repaint: erasing the band for the hint and painting the same frame again on every packet
+        /// is seen as flicker, the more so the larger the frame is (a chart is a frame of the
+        /// height of the terminal). It is repainted if something has taken it off the screen: the
+        /// progress table, the output of logs, or a change of the size of the terminal.
+        const bool preview_can_be_shown = tty_buf && !cancelled && !written_first_block
+            && !(need_render_progress_table && progress_table_toggle_on.load());
+        const bool preview_is_on_screen = preview_can_be_shown && query_result_preview_display.isOnScreen();
+
+        if (need_render_progress_table && tty_buf && !cancelled && !preview_is_on_screen)
         {
             bool toggle_enabled = getClientConfiguration().getBool("enable-progress-table-toggle", true);
             std::unique_lock lock(tty_mutex);
             if (progress_table.writeTable(*tty_buf, lock, progress_table_toggle_on.load(), toggle_enabled, false))
                 query_result_preview_display.markOverpainted();
         }
-        /// The query result preview shares the terminal band below the progress bar with the
-        /// progress table and its toggle hint; repaint it on top unless the table is toggled on.
-        if (tty_buf && !cancelled && !written_first_block && !(need_render_progress_table && progress_table_toggle_on.load()))
+        if (preview_can_be_shown && !preview_is_on_screen)
         {
             std::unique_lock lock(tty_mutex);
             query_result_preview_display.writePreview(*tty_buf, lock);

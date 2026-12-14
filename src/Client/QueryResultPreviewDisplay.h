@@ -5,6 +5,7 @@
 
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace DB
@@ -40,6 +41,12 @@ public:
     /// Paints the current preview below the cursor line and returns the cursor.
     void writePreview(WriteBufferFromFileDescriptor & message, std::unique_lock<std::mutex> &);
 
+    /// Whether the current preview is on the screen as it was painted: nothing has replaced it,
+    /// nothing has been painted over it, and the terminal has the same size. Such a preview needs
+    /// no repaint. Erasing the band of the terminal and painting the same frame again is seen as
+    /// flicker, the more so the larger the frame is, and the frame of a chart is large.
+    [[nodiscard]] bool isOnScreen() const;
+
     /// Erases the preview from the screen (a no-op when nothing is painted).
     void clearPreviewOutput(WriteBufferFromFileDescriptor & message, std::unique_lock<std::mutex> &);
 
@@ -58,6 +65,9 @@ private:
 
     std::vector<std::string> lines;
     size_t painted_lines = 0;
+    /// Whether what is painted is `lines`, and the size of the terminal it was painted for.
+    bool painted_is_current = false;
+    std::pair<uint16_t, uint16_t> painted_terminal_size;
 
     const int in_fd;
     const int err_fd;

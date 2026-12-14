@@ -127,6 +127,7 @@ bool QueryResultPreviewDisplay::setPreview(const Block & block, ContextPtr conte
 
     std::lock_guard lock(mutex);
     lines = std::move(new_lines);
+    painted_is_current = false;
     return true;
 }
 
@@ -156,6 +157,14 @@ void QueryResultPreviewDisplay::writePreview(WriteBufferFromFileDescriptor & mes
     message.next();
 
     painted_lines = lines.size();
+    painted_is_current = true;
+    painted_terminal_size = {terminal_width, terminal_height};
+}
+
+bool QueryResultPreviewDisplay::isOnScreen() const
+{
+    std::lock_guard lock(mutex);
+    return painted_is_current && painted_lines != 0 && getTerminalSize(in_fd, err_fd) == painted_terminal_size;
 }
 
 void QueryResultPreviewDisplay::clearPreviewOutput(WriteBufferFromFileDescriptor & message, std::unique_lock<std::mutex> &)
@@ -178,12 +187,14 @@ void QueryResultPreviewDisplay::clearPaintedLines(WriteBufferFromFileDescriptor 
     message.next();
 
     painted_lines = 0;
+    painted_is_current = false;
 }
 
 void QueryResultPreviewDisplay::markOverpainted()
 {
     std::lock_guard lock(mutex);
     painted_lines = 0;
+    painted_is_current = false;
 }
 
 void QueryResultPreviewDisplay::resetPreview()
@@ -191,6 +202,7 @@ void QueryResultPreviewDisplay::resetPreview()
     std::lock_guard lock(mutex);
     lines.clear();
     painted_lines = 0;
+    painted_is_current = false;
 }
 
 }
