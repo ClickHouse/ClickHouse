@@ -4,6 +4,7 @@
 #include <Interpreters/Context_fwd.h>
 #include <Analyzer/IQueryTreeNode.h>
 #include <Common/COW.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <Storages/ColumnDefault.h>
 
 #include <functional>
@@ -21,9 +22,6 @@ class ColumnsDescription;
 class IColumn;
 using ColumnPtr = COW<IColumn>::Ptr;
 using Columns = std::vector<ColumnPtr>;
-
-class IDataType;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 
 struct StorageSnapshot;
 using StorageSnapshotPtr = std::shared_ptr<StorageSnapshot>;

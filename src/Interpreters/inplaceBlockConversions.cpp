@@ -823,12 +823,12 @@ ColumnPtr reconcileEvaluatedDefaultWithSharedOffsets(
         current_column = &array->getData();
     }
 
-    auto shared_offsets_data = [&](size_t level) -> const ColumnArray::Offsets &
+    auto shared_offsets_data = [&](size_t level)
     {
         return assert_cast<const ColumnUInt64 &>(*shared_offsets[level]).getData();
     };
 
-    auto size_at = [](const ColumnArray::Offsets & offsets, size_t pos)
+    auto size_at = [](const auto & offsets, size_t pos)
     {
         return offsets[pos] - (pos == 0 ? 0 : offsets[pos - 1]);
     };
