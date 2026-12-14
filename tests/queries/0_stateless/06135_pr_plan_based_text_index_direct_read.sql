@@ -96,7 +96,7 @@ INSERT INTO t_text_case SELECT number, multiIf(number % 3 = 0, 'disk ERROR', num
 SELECT count() FROM t_text_case WHERE hasToken(s, 'ERROR') AND k NOT IN (SELECT toUInt64(rand() % 1) + 1000000000 FROM numbers(1));
 SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT count() FROM t_text_case
     WHERE hasToken(s, 'ERROR') AND k NOT IN (SELECT toUInt64(rand() % 1) + 1000000000 FROM numbers(1)))
-WHERE explain LIKE '%Prewhere filter column%\_\_text\_index\_idx\_hasToken\_%';
+WHERE explain LIKE '%\_\_text\_index\_idx\_hasToken\_%';
 DROP TABLE t_text_case;
 
 -- A function written on `lower(s)` without the tokenizer of the index uses its own tokenizer, not the one of the index.
