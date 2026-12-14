@@ -748,8 +748,10 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
 
         /// The `PostgreSQLSettings` are not passed: this engine does not use a connection pool,
         /// so the `postgresql_*` pool settings are rejected instead of being silently ignored.
+        /// The arguments are evaluated and the named collection is authorized with the context of the query,
+        /// as for the `PostgreSQL` engine, and not with the global context, which is allowed everything.
         auto configuration = StoragePostgreSQL::getConfiguration(
-            args.engine_args, args.getContext(), /*storage_settings=*/ nullptr,
+            args.engine_args, args.getLocalContext(), /*storage_settings=*/ nullptr,
             globCaller("Table engine 'MaterializedPostgreSQL'"), &args.table_id);
 
         /// A named collection may specify the endpoint as `addresses_expr`, which fills only
