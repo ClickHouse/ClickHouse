@@ -2,8 +2,6 @@
     <profiles>
         <row_mask_expanded_ast_limited>
             <max_expanded_ast_elements>100</max_expanded_ast_elements>
-            <short_circuit_function_evaluation>force_enable</short_circuit_function_evaluation>
-            <compile_expressions>0</compile_expressions>
         </row_mask_expanded_ast_limited>
     </profiles>
 </clickhouse>
