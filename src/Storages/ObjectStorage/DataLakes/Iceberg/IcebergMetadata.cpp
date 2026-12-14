@@ -189,9 +189,14 @@ Iceberg::PersistentTableComponents IcebergMetadata::initializePersistentTableCom
     ContextPtr context_,
     LoggerPtr log)
 {
-    const auto [metadata_version, metadata_file_path, compression_method]
-        = getLatestOrExplicitMetadataFileAndVersion(object_storage, configuration->getPathForRead().path, configuration->getDataLakeSettings(), cache_ptr, context_, log.get(), std::nullopt, CompressionMethod::None, /* force_fetch_latest_metadata */ false);
+    const auto & check_access = configuration->getSourceAccessCheck();
+    const auto [metadata_version, metadata_file_path, compression_method] = getLatestOrExplicitMetadataFileAndVersion(
+        object_storage, configuration->getPathForRead().path, configuration->getDataLakeSettings(), cache_ptr, context_, log.get(),
+        std::nullopt, CompressionMethod::None, /* force_fetch_latest_metadata */ false, /* ignore_metadata_pointer_overrides */ false,
+        [&](const String & path) { if (check_access) check_access(path, /* is_uri */ false); });
     LOG_DEBUG(log, "Latest metadata file path is {}, version {}", metadata_file_path, metadata_version);
+    if (check_access)
+        check_access(metadata_file_path, /* is_uri */ false);
     auto metadata_object
         = getMetadataJSONObject(metadata_file_path, object_storage, cache_ptr, context_, log, compression_method, std::nullopt);
     Int32 format_version = metadata_object->getValue<Int32>(f_format_version);
@@ -239,7 +244,10 @@ std::pair<IcebergDataSnapshotPtr, TableStateSnapshot> IcebergMetadata::getReleva
         log.get(),
         persistent_components.table_uuid,
         persistent_components.metadata_compression_method,
-        force_fetch_latest_metadata);
+        force_fetch_latest_metadata,
+        /* ignore_metadata_pointer_overrides */ false,
+        [this](const String & path) { persistent_components.path_resolver.checkAccess(path); });
+    persistent_components.path_resolver.checkAccess(metadata_file_path);
     return getState(context, metadata_file_path, metadata_version);
 }
 
@@ -973,7 +981,10 @@ DataLakeMetadataPtr IcebergMetadata::create(
 
     IcebergMetadataFilesCachePtr cache_ptr = nullptr;
 
-    if (local_context->getSettingsRef()[Setting::use_iceberg_metadata_files_cache])
+    /// The cache is shared by all tables, and a metadata file or a setting can name the UUID of another table.
+    if (configuration_ptr->isSourceAccessFiltered())
+        LOG_TRACE(log, "Not using in-memory cache for iceberg metadata files, because the source grant of the call has a filter.");
+    else if (local_context->getSettingsRef()[Setting::use_iceberg_metadata_files_cache])
         cache_ptr = local_context->getIcebergMetadataFilesCache();
     else
         LOG_TRACE(

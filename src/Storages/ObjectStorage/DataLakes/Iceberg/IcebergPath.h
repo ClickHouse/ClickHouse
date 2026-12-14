@@ -3,6 +3,7 @@
 #include <base/types.h>
 #include <fmt/format.h>
 
+#include <functional>
 #include <string_view>
 
 namespace DB
@@ -72,6 +73,8 @@ struct BlobStorageDescription
     String type_name;
     String namespace_name;
     bool allow_foreign_namespaces;
+    /// Checks the source grant for each resolved path, see `StorageObjectStorageConfiguration::setSourceAccessCheck`.
+    std::function<void(const String & path, bool is_uri)> check_access = {};
 
     static BlobStorageDescription fromConfiguration(const DB::StorageObjectStorageConfiguration & configuration);
 };
@@ -128,6 +131,9 @@ public:
     /// Convert a metadata path to an actual storage path for I/O operations.
     String resolve(const IcebergPathFromMetadata & metadata_path) const;
 
+    /// Throws `ACCESS_DENIED` if the source grant of the query does not allow the file at the storage path.
+    void checkAccess(const String & storage_path) const;
+
     static String parseNamespace(std::string_view path);
 
     IcebergPathFromMetadata reverseResolve(const String & storage_path) const
@@ -153,6 +159,7 @@ public:
 
 private:
     bool isInForeignNamespace(const String & raw_path) const;
+    String resolveImpl(const IcebergPathFromMetadata & metadata_path) const;
 
     String table_location;
     String table_root;
