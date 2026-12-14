@@ -86,3 +86,26 @@ SELECT number,
     [[tuple(toFixedString(toString(number % 3), 1), toString(number))]] > materialize([[tuple('1', '3')], [tuple('0', '')]])
 FROM numbers(6)
 ORDER BY number;
+
+-- An unchanged nested `Array(String)` compared with an `Array(Nullable(String))` is compared at the positions of its
+-- elements, without copying the large strings first.
+DROP TABLE IF EXISTS t_array_tuple_nullable_wrapper;
+CREATE TABLE t_array_tuple_nullable_wrapper (a Array(Tuple(FixedString(1), Array(String)))) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_array_tuple_nullable_wrapper
+SELECT [tuple(toFixedString('a', 1), [concat(toString(number), repeat('x', 1000000))])]
+FROM numbers(60)
+SETTINGS max_memory_usage = 1000000000, max_block_size = 60;
+SELECT
+    countIf(a = [tuple('a', CAST([NULL], 'Array(Nullable(String))'))]),
+    countIf(a < [tuple('a', CAST([NULL], 'Array(Nullable(String))'))]),
+    countIf(a > materialize([tuple('a', CAST([NULL], 'Array(Nullable(String))'))])),
+    countIf(a < materialize([tuple('a', CAST(['1', NULL], 'Array(Nullable(String))'))]))
+FROM t_array_tuple_nullable_wrapper
+SETTINGS max_memory_usage = 50000000, max_block_size = 60;
+DROP TABLE t_array_tuple_nullable_wrapper;
+
+-- A `UInt8` field compared with a `Bool` field is converted to `Bool`, as in the cast of the whole array.
+SELECT
+    [tuple(toFixedString('a', 1), true)] = materialize([tuple(CAST('a' AS Enum8('a' = 1)), toUInt8(2))]),
+    [tuple(toFixedString('a', 1), [true])] = materialize([tuple(CAST('a' AS Enum8('a' = 1)), [toUInt8(2)])]),
+    [tuple(toFixedString('a', 1), true)] = [tuple(CAST('a' AS Enum8('a' = 1)), toUInt8(2))];

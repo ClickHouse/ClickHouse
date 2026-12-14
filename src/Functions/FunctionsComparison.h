@@ -41,6 +41,7 @@
 #include <Functions/convertArgumentsFor512BitKernels.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/castColumn.h>
+#include <Functions/CastOverloadResolver.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Functions/ComparisonNames.h>
 #include <algorithm>
@@ -2013,6 +2014,29 @@ private:
         return nullptr;
     }
 
+    /// Whether the elements of `type` are compared as the elements of `common_type` without a conversion. `equals` is
+    /// not enough: it ignores custom names, and a `UInt8` compared as a `Bool` must be converted to 0 or 1 first.
+    static bool isCompareAtTypeWithoutConversion(const DataTypePtr & type, const DataTypePtr & common_type)
+    {
+        return type->equals(*common_type) && type->getName() == common_type->getName();
+    }
+
+    /// `argument` cast to the common type of `getCompareAtCommonType`, as the cast of the whole array to its least
+    /// supertype does: a type that `equals` the common type but has another name (e.g. `UInt8` and `Bool`) is
+    /// converted as well, which `castColumn` would skip.
+    static ColumnPtr castToCompareAtType(const ColumnWithTypeAndName & argument, const DataTypePtr & common_type)
+    {
+        if (!argument.type->equals(*common_type) || isCompareAtTypeWithoutConversion(argument.type, common_type))
+            return castColumn(argument, common_type);
+
+        ColumnsWithTypeAndName arguments{
+            argument,
+            {DataTypeString().createColumnConst(argument.column->size(), common_type->getName()), make_intrusive<DataTypeString>(), ""}};
+        auto cast = createInternalCast(argument, common_type, CastType::nonAccurate, {}, nullptr,
+            /*fixed_string_to_string_strip_trailing_zeros_override=*/ false);
+        return cast->execute(arguments, common_type, argument.column->size(), /*dry_run=*/ false);
+    }
+
     /// Order verdict of a pair of elements: 0 if they are equal, 1 if the left one comes first in the direction of the
     /// comparison (`order_resolver` returns 1), and -1 otherwise. Without `order_resolver`, only the equality is
     /// determined: unequal elements get a nonzero verdict. A NULL element (of a `Nullable`, `Dynamic` or `Variant` type,
@@ -2032,8 +2056,8 @@ private:
         if (DataTypePtr common_type = getCompareAtCommonType(left.type, right.type))
         {
             /// A constant is compared by its single row, without copying it for every row.
-            ColumnPtr left_column = castColumn(left, common_type);
-            ColumnPtr right_column = castColumn(right, common_type);
+            ColumnPtr left_column = castToCompareAtType(left, common_type);
+            ColumnPtr right_column = castToCompareAtType(right, common_type);
             const bool left_is_const = isColumnConst(*left_column);
             const bool right_is_const = isColumnConst(*right_column);
             if (left_is_const)
@@ -2276,29 +2300,56 @@ private:
         }
 
         /// Elements compared by `IColumn::compareAt` of their common type are compared in place, at their positions,
-        /// when a side already has the common type: copying them first would copy their whole payload, e.g. all the
-        /// strings of an `Array(String)` whose lengths alone decide. The structure of the column is checked as well,
-        /// because a lazily gathered column can have `LowCardinality` fields that its type does not have.
-        if (DataTypePtr common_type = getCompareAtCommonType(left.type, right.type))
+        /// when a side already has the common type, or the common type without `Nullable`: copying them first would
+        /// copy their whole payload, e.g. all the strings of an `Array(String)` whose lengths alone decide. The
+        /// structure of the column is checked as well, because a lazily gathered column can have `LowCardinality`
+        /// fields that its type does not have. An array that would need a conversion is compared by the positions of
+        /// its nested elements below instead, so that its nested elements are not copied either.
+        const DataTypePtr common_type = getCompareAtCommonType(left.type, right.type);
+        const DataTypePtr common_nested_type = common_type ? removeNullable(common_type) : nullptr;
+        auto in_place_type = [&](const ColumnWithTypeAndName & argument) -> bool
         {
-            auto prepare = [&](const ColumnWithTypeAndName & argument, const ColumnUInt64 * index, bool & is_const,
-                const ColumnUInt64 *& positions) -> ColumnPtr
+            for (const auto & type : {common_type, common_nested_type})
+                if (isCompareAtTypeWithoutConversion(argument.type, type) && type->createColumn()->structureEquals(*argument.column))
+                    return true;
+            return false;
+        };
+        const bool left_in_place = common_type && left_index && in_place_type(left);
+        const bool right_in_place = common_type && right_index && in_place_type(right);
+        const bool needs_indexed_conversion = (left_index && !left_in_place) || (right_index && !right_in_place);
+        if (common_type
+            && !(needs_indexed_conversion && typeid_cast<const DataTypeArray *>(left.type.get())
+                 && typeid_cast<const DataTypeArray *>(right.type.get())))
+        {
+            /// The column to compare, and in `null_map_column` the `Nullable` column whose NULLs are compared, when the
+            /// common type is `Nullable`: the columns themselves are of the common type without `Nullable`.
+            auto prepare = [&](const ColumnWithTypeAndName & argument, const ColumnUInt64 * index, bool in_place, bool & is_const,
+                const ColumnUInt64 *& positions, const ColumnNullable *& null_map_column) -> ColumnPtr
             {
                 ColumnPtr column;
                 positions = nullptr;
-                if (index && argument.type->equals(*common_type) && common_type->createColumn()->structureEquals(*argument.column))
+                null_map_column = nullptr;
+                if (in_place)
                 {
                     column = argument.column;
                     positions = index;
                 }
                 else if (index)
-                    column = castColumn(
+                    column = castToCompareAtType(
                         {recursiveRemoveLowCardinality(argument.column->index(*index, 0)), argument.type, argument.name}, common_type);
                 else
-                    column = castColumn(argument, common_type);
+                    column = castToCompareAtType(argument, common_type);
                 is_const = isColumnConst(*column);
                 if (is_const)
                     column = assert_cast<const ColumnConst &>(*column).getDataColumnPtr();
+                if (common_type->isNullable())
+                {
+                    if (const auto * nullable = checkAndGetColumn<ColumnNullable>(column.get()))
+                    {
+                        null_map_column = nullable;
+                        column = nullable->getNestedColumnPtr();
+                    }
+                }
                 return column;
             };
 
@@ -2306,8 +2357,10 @@ private:
             bool right_is_const = false;
             const ColumnUInt64 * left_positions = nullptr;
             const ColumnUInt64 * right_positions = nullptr;
-            ColumnPtr left_column = prepare(left, left_index, left_is_const, left_positions);
-            ColumnPtr right_column = prepare(right, right_index, right_is_const, right_positions);
+            const ColumnNullable * left_nullable = nullptr;
+            const ColumnNullable * right_nullable = nullptr;
+            ColumnPtr left_column = prepare(left, left_index, left_in_place, left_is_const, left_positions, left_nullable);
+            ColumnPtr right_column = prepare(right, right_index, right_in_place, right_is_const, right_positions, right_nullable);
             auto row_position = [&](const ColumnUInt64 * positions, bool is_const, size_t row) -> size_t
             {
                 return is_const ? 0 : position(positions, row);
@@ -2315,11 +2368,17 @@ private:
             verdict.resize(rows);
             for (size_t row = 0; row < rows; ++row)
             {
-                int cmp = left_column->compareAt(
-                    row_position(left_positions, left_is_const, row),
-                    row_position(right_positions, right_is_const, row),
-                    *right_column,
-                    /*nan_direction_hint=*/ 1);
+                const size_t left_position = row_position(left_positions, left_is_const, row);
+                const size_t right_position = row_position(right_positions, right_is_const, row);
+                /// As `ColumnNullable::compareAt` with `nan_direction_hint = 1`: a NULL is equal only to another NULL
+                /// and sorts after every non-NULL value.
+                const bool left_is_null = left_nullable && left_nullable->isNullAt(left_position);
+                const bool right_is_null = right_nullable && right_nullable->isNullAt(right_position);
+                int cmp;
+                if (left_is_null || right_is_null)
+                    cmp = left_is_null && right_is_null ? 0 : (left_is_null ? 1 : -1);
+                else
+                    cmp = left_column->compareAt(left_position, right_position, *right_column, /*nan_direction_hint=*/ 1);
                 verdict[row] = cmp == 0 ? 0 : ((order_is_less ? cmp < 0 : cmp > 0) ? 1 : -1);
             }
             return;
