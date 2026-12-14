@@ -1414,6 +1414,55 @@ std::optional<std::pair<ColumnVariant::Discriminator, ColumnPtr>> tryCastToInteg
     return std::nullopt;
 }
 
+/// `VARIANT` has one primitive per family of temporal and decimal types, so a value read back has the type of
+/// the primitive, not the type it was written from: a `Date` is read as `Date32`, a `DateTime` as
+/// `DateTime64(6, 'UTC')`, a `Decimal(P, S)` with the carrier width of its primitive. When the `Variant` carrier
+/// has no arm of the read type, put the value into an arm of the same family that holds it exactly: the value
+/// cast to the arm and back must be equal to it. Date arms are preferred for a date, as it has no time part.
+std::optional<std::pair<ColumnVariant::Discriminator, ColumnPtr>> tryCastToLosslessVariantArm(
+    const DataTypeVariant & variant_type, const DataTypePtr & source_type, const ColumnPtr & source_column)
+{
+    const WhichDataType source(*source_type);
+    auto is_candidate = [&](const IDataType & arm_type, size_t pass)
+    {
+        const WhichDataType arm(arm_type);
+        if (source.isDateOrDate32())
+            return pass == 0 ? arm.isDateOrDate32() : arm.isDateTimeOrDateTime64();
+        if (source.isDateTimeOrDateTime64())
+            return pass == 0 && arm.isDateTimeOrDateTime64();
+        if (source.isDecimal())
+            return pass == 0 && arm.isDecimal();
+        if (source.isTime() || source.isTime64())
+            return pass == 0 && (arm.isTime() || arm.isTime64());
+        return false;
+    };
+
+    const auto & variants = variant_type.getVariants();
+    for (size_t pass = 0; pass < 2; ++pass)
+    {
+        for (size_t discr = 0; discr < variants.size(); ++discr)
+        {
+            const DataTypePtr & arm_type = variants[discr];
+            if (!is_candidate(*arm_type, pass))
+                continue;
+
+            auto casted = castColumnAccurateOrNull({source_column, source_type, "__parquet_variant_value"}, arm_type);
+            const auto & nullable_casted = assert_cast<const ColumnNullable &>(*casted);
+            if (nullable_casted.isNullAt(0))
+                continue;
+
+            ColumnPtr arm_column = nullable_casted.getNestedColumnPtr();
+            ColumnPtr round_trip = castColumn({arm_column, arm_type, "__parquet_variant_value"}, source_type)->convertToFullColumnIfConst();
+            if (round_trip->compareAt(0, 0, *source_column, 1) != 0)
+                continue;
+
+            return std::make_pair(static_cast<ColumnVariant::Discriminator>(discr), arm_column);
+        }
+    }
+
+    return std::nullopt;
+}
+
 void insertVariantValueIntoTypedColumn(
     IColumn & column,
     const DataTypePtr & type,
@@ -1496,6 +1545,12 @@ void insertVariantValueIntoTypedColumn(
         if (auto integer_arm = tryCastToIntegerVariantArm(*variant_type, source_type, source_column))
         {
             assert_cast<ColumnVariant &>(column).insertIntoVariantFrom(integer_arm->first, *integer_arm->second, 0);
+            return;
+        }
+
+        if (auto lossless_arm = tryCastToLosslessVariantArm(*variant_type, source_type, source_column))
+        {
+            assert_cast<ColumnVariant &>(column).insertIntoVariantFrom(lossless_arm->first, *lossless_arm->second, 0);
             return;
         }
 
@@ -1582,6 +1637,25 @@ void insertVariantValueIntoTypedColumn(
 
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get()))
     {
+        /// An unnamed `Tuple` is written as an array, and is read from one by position, as from `JSON` text.
+        if (!tuple_type->hasExplicitNames() && value.isArray())
+        {
+            if (value.array_elements.size() != tuple_type->getElements().size())
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "Cannot read a `Parquet` `VARIANT` array of {} elements as {}",
+                    value.array_elements.size(),
+                    type->getName());
+
+            auto & tuple_column = assert_cast<ColumnTuple &>(column);
+            for (size_t i = 0; i < tuple_type->getElements().size(); ++i)
+                insertVariantValueIntoTypedColumn(
+                    tuple_column.getColumn(i), tuple_type->getElement(i), value.array_elements[i], format_settings, depth + 1);
+            if (tuple_type->getElements().empty())
+                tuple_column.addSize(1);
+            return;
+        }
+
         /// An object is read as a `Tuple` with a declared path of a requested `JSON` type.
         if (!value.isObjectLike())
             throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot read a non-object `Parquet` `VARIANT` value as {}", type->getName());
@@ -1698,19 +1772,24 @@ const VariantMetadata & VariantMetadataCache::get(std::string_view metadata_blob
 
 ParsedVariantPath parseVariantPath(std::string_view path)
 {
+    /// Every dot separates two keys, as in the writer: an empty key (a leading, trailing or doubled dot) is
+    /// preserved, so the path `a.` is the key `a` holding the empty key. `Nested::splitName` does not split
+    /// at a leading or trailing dot, so it is not used here.
     ParsedVariantPath parsed_path;
-    while (!path.empty())
-    {
-        auto [head, tail] = Nested::splitName(path);
+    if (path.empty())
+        return parsed_path;
 
+    while (true)
+    {
+        const size_t dot = path.find('.');
         ParsedVariantPathStep step;
-        step.key = unescapeDotInJSONKey(String(head));
+        step.key = unescapeDotInJSONKey(String(path.substr(0, dot)));
         parsed_path.steps.push_back(std::move(step));
 
-        path = tail;
+        if (dot == std::string_view::npos)
+            return parsed_path;
+        path.remove_prefix(dot + 1);
     }
-
-    return parsed_path;
 }
 
 ResolvedVariantPath resolveVariantPath(const VariantMetadata & metadata, const ParsedVariantPath & path)

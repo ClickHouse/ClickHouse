@@ -27,14 +27,12 @@ namespace DB::Parquet::VariantReader
 
 inline void checkVariantReadDepth(const FormatSettings & format_settings, size_t depth)
 {
-    /// max_parser_depth == 0 means unlimited (matching the SQL parser), leaving only checkStackSize
-    /// as the backstop. Keep the check out of the default path: when the depth limit is enabled it
-    /// already bounds the recursion, so there is nothing left for checkStackSize to catch.
+    /// `max_parser_depth` == 0 means unlimited (matching the SQL parser). A large `max_parser_depth`
+    /// does not bound the recursion by the stack size either, so `checkStackSize` is always checked.
+    checkStackSize();
+
     if (format_settings.max_parser_depth == 0)
-    {
-        checkStackSize();
         return;
-    }
 
     if (depth > format_settings.max_parser_depth)
     {
