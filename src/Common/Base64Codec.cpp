@@ -110,6 +110,8 @@ constexpr U8<16> encodeOffsets(Variant variant)
     return toVector(offsets);
 }
 
+constexpr UInt8 first_alphabet_class = 4;
+
 /// Slots of the offsets from a character to its value: the high nibble of the character, or one of these.
 constexpr UInt8 roll_slash = 1;
 constexpr UInt8 roll_dash = 8;
@@ -118,7 +120,9 @@ constexpr UInt8 roll_underscore = 9;
 struct NibbleTables
 {
     /// A character is valid iff the classes of its low and high nibbles share one of `alphabet_classes`, and valid or
-    /// whitespace iff they share a bit: two more classes are for `\t`, `\n`, `\f`, `\r` and for ` `.
+    /// whitespace iff they share a bit: the two lowest classes are for `\t`, `\n`, `\f`, `\r` and for ` `. So the
+    /// classes they share are 0 for an invalid character, below `first_alphabet_class` for whitespace, and at least it
+    /// for a valid character.
     U8<16> low;
     U8<16> high;
     /// The offset from a valid character to its value, by slot.
@@ -136,7 +140,8 @@ constexpr NibbleTables makeNibbleTables(Variant variant)
         if (table[c] < 64)
             rows[c >> 4] |= UInt16(1u << (c & 15));
 
-    std::array<UInt16, 8> classes{};
+    /// Six fit above the two classes of whitespace.
+    std::array<UInt16, 6> classes{};
     size_t num_classes = 0;
     std::array<UInt8, 16> low{};
     std::array<UInt8, 16> high{};
@@ -149,10 +154,10 @@ constexpr NibbleTables makeNibbleTables(Variant variant)
             ++k;
         if (k == num_classes)
             classes[num_classes++] = rows[h];
-        high[h] = UInt8(1u << k);
+        high[h] = UInt8(first_alphabet_class << k);
         for (size_t l = 0; l < 16; ++l)
             if (rows[h] & (1u << l))
-                low[l] |= UInt8(1u << k);
+                low[l] |= UInt8(first_alphabet_class << k);
     }
 
     std::array<UInt8, 16> roll{};
@@ -169,14 +174,14 @@ constexpr NibbleTables makeNibbleTables(Variant variant)
             slot = roll_underscore;
         roll[slot] = UInt8(table[c] - c);
     }
-    const auto control_space = UInt8(1u << num_classes);
-    const auto space = UInt8(1u << (num_classes + 1));
+    const auto control_space = UInt8(1);
+    const auto space = UInt8(2);
     for (char c : {'\t', '\n', '\f', '\r'})
         low[static_cast<UInt8>(c) & 15] |= control_space;
     high[0] |= control_space;
     low[' ' & 15] |= space;
     high[' ' >> 4] |= space;
-    return {toVector(low), toVector(high), toVector(roll), UInt8((1u << num_classes) - 1)};
+    return {toVector(low), toVector(high), toVector(roll), UInt8(((1u << num_classes) - 1) * first_alphabet_class)};
 }
 
 /// Each 32-bit lane takes one 3-byte group as `b2 | b1 << 8 | b0 << 16`.
@@ -262,19 +267,52 @@ ALWAYS_INLINE void deinterleave3(const U8<48> & in, U8<16> & a, U8<16> & b, U8<1
 }
 
 template <size_t... I>
-ALWAYS_INLINE void interleave4(const U8<16> & a, const U8<16> & b, const U8<16> & c, const U8<16> & d, U8<64> & out, std::index_sequence<I...>)
+ALWAYS_INLINE void zipLow(const U8<16> & x, const U8<16> & y, U8<16> & out, std::index_sequence<I...>)
 {
-    U8<32> ab;
-    U8<32> cd;
-    Impl::concat<16>(a, b, ab, std::make_index_sequence<32>{});
-    Impl::concat<16>(c, d, cd, std::make_index_sequence<32>{});
-    out = __builtin_shufflevector(ab, cd, ((I % 4) * 16 + I / 4)...);
+    out = __builtin_shufflevector(x, y, (I % 2 ? 16 + I / 2 : I / 2)...);
+}
+
+template <size_t... I>
+ALWAYS_INLINE void zipHigh(const U8<16> & x, const U8<16> & y, U8<16> & out, std::index_sequence<I...>)
+{
+    out = __builtin_shufflevector(x, y, (I % 2 ? 24 + I / 2 : 8 + I / 2)...);
+}
+
+/// Stores `a[0], b[0], c[0], d[0], a[1], ...` with two rounds of `zip1` and `zip2` rather than `st4`.
+ALWAYS_INLINE inline void storeInterleaved4(char * dst, const U8<16> & a, const U8<16> & b, const U8<16> & c, const U8<16> & d)
+{
+    constexpr auto lanes = std::make_index_sequence<16>{};
+    U8<16> ac_low;
+    U8<16> ac_high;
+    U8<16> bd_low;
+    U8<16> bd_high;
+    zipLow(a, c, ac_low, lanes);
+    zipHigh(a, c, ac_high, lanes);
+    zipLow(b, d, bd_low, lanes);
+    zipHigh(b, d, bd_high, lanes);
+    U8<16> out;
+    zipLow(ac_low, bd_low, out, lanes);
+    store<16>(dst, out);
+    zipHigh(ac_low, bd_low, out, lanes);
+    store<16>(dst + 16, out);
+    zipLow(ac_high, bd_high, out, lanes);
+    store<16>(dst + 32, out);
+    zipHigh(ac_high, bd_high, out, lanes);
+    store<16>(dst + 48, out);
+}
+
+/// The 64 characters in 4 registers, for `vqtbl4q_u8`.
+template <Variant variant>
+ALWAYS_INLINE uint8x16x4_t encodeTable48()
+{
+    const auto & characters = variant == Variant::URL ? encode_table_url : encode_table_normal;
+    return vld1q_u8_x4(reinterpret_cast<const uint8_t *>(characters.data()));
 }
 
 /// Encodes 48 bytes into 64 characters, reading and writing only them. LLVM turns the strided shuffles after the load
-/// and before the store into `ld3` and `st4`.
-template <Variant variant>
-ALWAYS_INLINE void encodeBlock48(const char * src, char * dst)
+/// into `ld3`. One `tbl` from the 64 characters in 4 registers is an intrinsic, because LLVM emits `tbl` only for a
+/// table of one register (see `lookup16`).
+ALWAYS_INLINE inline void encodeBlock48(const uint8x16x4_t & table, const char * src, char * dst)
 {
     U8<48> in;
     memcpy(&in, src, 48);
@@ -282,17 +320,11 @@ ALWAYS_INLINE void encodeBlock48(const char * src, char * dst)
     U8<16> b;
     U8<16> c;
     deinterleave3(in, a, b, c, std::make_index_sequence<16>{});
-    /// One `tbl` from the 64 characters in 4 registers. An intrinsic, because LLVM emits `tbl` only for a table of one
-    /// register (see `lookup16`).
-    const auto & characters = variant == Variant::URL ? encode_table_url : encode_table_normal;
-    const uint8x16x4_t table = vld1q_u8_x4(reinterpret_cast<const uint8_t *>(characters.data()));
     const auto c0 = __builtin_bit_cast(U8<16>, vqtbl4q_u8(table, __builtin_bit_cast(uint8x16_t, U8<16>(a >> 2))));
     const auto c1 = __builtin_bit_cast(U8<16>, vqtbl4q_u8(table, __builtin_bit_cast(uint8x16_t, U8<16>(((a & 3) << 4) | (b >> 4)))));
     const auto c2 = __builtin_bit_cast(U8<16>, vqtbl4q_u8(table, __builtin_bit_cast(uint8x16_t, U8<16>(((b & 15) << 2) | (c >> 6)))));
     const auto c3 = __builtin_bit_cast(U8<16>, vqtbl4q_u8(table, __builtin_bit_cast(uint8x16_t, U8<16>(c & 63))));
-    U8<64> out;
-    interleave4(c0, c1, c2, c3, out, std::make_index_sequence<64>{});
-    memcpy(dst, &out, 64);
+    storeInterleaved4(dst, c0, c1, c2, c3);
 }
 #endif
 
@@ -318,6 +350,17 @@ ALWAYS_INLINE void encodeBlockMasked(const char * src, size_t groups, char * dst
     __builtin_masked_store(lowLanes64(groups * 4), out, reinterpret_cast<UInt8 *>(dst));
 }
 
+/// Stores 4 characters with one store.
+ALWAYS_INLINE inline void storeCharacters4(char * out, UInt8 c0, UInt8 c1, UInt8 c2, UInt8 c3)
+{
+    UInt32 word;
+    if constexpr (std::endian::native == std::endian::little)
+        word = UInt32(c0) | (UInt32(c1) << 8) | (UInt32(c2) << 16) | (UInt32(c3) << 24);
+    else
+        word = (UInt32(c0) << 24) | (UInt32(c1) << 16) | (UInt32(c2) << 8) | UInt32(c3);
+    memcpy(out, &word, 4);
+}
+
 template <Variant variant>
 ALWAYS_INLINE size_t encodeTail(const UInt8 * src, size_t size, char * dst)
 {
@@ -326,10 +369,7 @@ ALWAYS_INLINE size_t encodeTail(const UInt8 * src, size_t size, char * dst)
     for (; size >= 3; size -= 3, src += 3)
     {
         const UInt32 group = (UInt32(src[0]) << 16) | (UInt32(src[1]) << 8) | src[2];
-        out[0] = table[group >> 18];
-        out[1] = table[(group >> 12) & 63];
-        out[2] = table[(group >> 6) & 63];
-        out[3] = table[group & 63];
+        storeCharacters4(out, table[group >> 18], table[(group >> 12) & 63], table[(group >> 6) & 63], table[group & 63]);
         out += 4;
     }
     if (size)
@@ -406,8 +446,9 @@ ALWAYS_INLINE size_t encodeImpl(const char * src, size_t size, char * dst)
     /// Below this the scalar code is faster on Neoverse V2.
     if (size < 9)
         return encodeTail<variant>(reinterpret_cast<const UInt8 *>(in), size, out);
+    const uint8x16x4_t table = encodeTable48<variant>();
     for (; size >= 48; size -= 48, in += 48, out += 64)
-        encodeBlock48<variant>(in, out);
+        encodeBlock48(table, in, out);
     if (size < 9)
         return out - dst + encodeTail<variant>(reinterpret_cast<const UInt8 *>(in), size, out);
 #endif
@@ -464,7 +505,7 @@ ALWAYS_INLINE void packGroups(const U8<N> & in, U8<N> & out)
     out = __builtin_bit_cast(U8<N>, compact);
 }
 
-#if USE_X86_64_MULTITARGET_CODE || defined(__aarch64__)
+#if USE_X86_64_MULTITARGET_CODE
 /// The values of the first 128 characters, with the high bit set for whitespace and invalid ones.
 constexpr std::array<UInt8, 128> makeDecodeValues(Variant variant)
 {
@@ -512,6 +553,90 @@ X86_64_ICELAKE_FUNCTION_SPECIFIC_ATTRIBUTE inline bool decodeGroups(const U8<64>
 }
 #endif
 
+#if defined(__aarch64__)
+/// `out[i] = table[index[i]]` for indices below 16: `tbl` without the mask of `lookup16`.
+template <size_t N>
+ALWAYS_INLINE void lookupBelow16(const U8<16> & table, const U8<N> & index, U8<N> & out)
+{
+    if constexpr (N == 16)
+    {
+        out = __builtin_bit_cast(U8<16>, vqtbl1q_u8(__builtin_bit_cast(uint8x16_t, table), __builtin_bit_cast(uint8x16_t, index)));
+    }
+    else
+    {
+        U8<N / 2> low_index;
+        U8<N / 2> high_index;
+        Impl::half<N, 0>(index, low_index, std::make_index_sequence<N / 2>{});
+        Impl::half<N, N / 2>(index, high_index, std::make_index_sequence<N / 2>{});
+        U8<N / 2> low;
+        U8<N / 2> high;
+        lookupBelow16<N / 2>(table, low_index, low);
+        lookupBelow16<N / 2>(table, high_index, high);
+        Impl::concat<N / 2>(low, high, out, std::make_index_sequence<N>{});
+    }
+}
+
+/// The values below 64 of each 32-bit lane, first lowest, as `v0 << 18 | v1 << 12 | v2 << 6 | v3` in its low 24 bits:
+/// pairs in 16-bit lanes with a shift and a shift-add, then the pairs with a shift and a shift-insert.
+template <size_t N>
+ALWAYS_INLINE void combineValues(const U8<N> & values, U8<N> & out)
+{
+    if constexpr (N == 16)
+    {
+        const uint16x8_t lanes = __builtin_bit_cast(uint16x8_t, values);
+        const uint32x4_t pairs = vreinterpretq_u32_u16(vsraq_n_u16(vshlq_n_u16(lanes, 6), lanes, 8));
+        out = __builtin_bit_cast(U8<16>, vsliq_n_u32(vshrq_n_u32(pairs, 16), pairs, 12));
+    }
+    else
+    {
+        U8<N / 2> low_values;
+        U8<N / 2> high_values;
+        Impl::half<N, 0>(values, low_values, std::make_index_sequence<N / 2>{});
+        Impl::half<N, N / 2>(values, high_values, std::make_index_sequence<N / 2>{});
+        U8<N / 2> low;
+        U8<N / 2> high;
+        combineValues<N / 2>(low_values, low);
+        combineValues<N / 2>(high_values, high);
+        Impl::concat<N / 2>(low, high, out, std::make_index_sequence<N>{});
+    }
+}
+#endif
+
+/// Not 0 in the lanes of `c` that are in the alphabet.
+template <size_t N, Variant variant>
+ALWAYS_INLINE void alphabetClasses(const U8<N> & c, U8<N> & out)
+{
+    static constexpr NibbleTables tables = makeNibbleTables(variant);
+    static constexpr U8<16> low_alphabet = tables.low & tables.alphabet_classes;
+    U8<N> low_classes;
+    U8<N> high_classes;
+    lookup16<N>(low_alphabet, c & 15, low_classes);
+    lookup16<N>(tables.high, c >> 4, high_classes);
+    out = low_classes & high_classes;
+}
+
+/// The values of the characters `c`, which are in the alphabet.
+template <size_t N, Variant variant>
+ALWAYS_INLINE void characterValues(const U8<N> & c, U8<N> & out)
+{
+    static constexpr NibbleTables tables = makeNibbleTables(variant);
+    /// The offset from a character to its value depends on its high nibble, except for the symbols, which get slots
+    /// of their own.
+    U8<N> slot = (c >> 4) + (__builtin_bit_cast(U8<N>, c == '/') & static_cast<unsigned char>(roll_slash - 2));
+    if constexpr (variant == Variant::URL)
+    {
+        slot += __builtin_bit_cast(U8<N>, c == '-') & UInt8(roll_dash - 2);
+        slot += __builtin_bit_cast(U8<N>, c == '_') & UInt8(roll_underscore - 5);
+    }
+    U8<N> roll;
+#if defined(__aarch64__)
+    lookupBelow16<N>(tables.roll, slot, roll);
+#else
+    lookup16<N>(tables.roll, slot, roll);
+#endif
+    out = c + roll;
+}
+
 /// Decodes `N` characters into the first `N / 4 * 3` bytes of `out` if none of them is whitespace or invalid.
 template <size_t N, Variant variant>
 ALWAYS_INLINE bool decodeVector(const U8<N> & c, U8<N> & out)
@@ -523,27 +648,22 @@ ALWAYS_INLINE bool decodeVector(const U8<N> & c, U8<N> & out)
         return decodeGroups(c, table, out);
     }
 #endif
-    static constexpr NibbleTables tables = makeNibbleTables(variant);
-    const U8<N> high = c >> 4;
-    U8<N> low_classes;
-    U8<N> high_classes;
-    lookup16<N>(tables.low, c & 15, low_classes);
-    lookup16<N>(tables.high, high, high_classes);
-    if (anyZero<N>(low_classes & high_classes & tables.alphabet_classes))
+    U8<N> classes;
+    alphabetClasses<N, variant>(c, classes);
+    if (anyZero<N>(classes))
         return false;
+    U8<N> values;
+    characterValues<N, variant>(c, values);
 
-    /// The offset from a character to its value depends on its high nibble, except for the symbols, which get slots
-    /// of their own.
-    U8<N> slot = high + (__builtin_bit_cast(U8<N>, c == '/') & static_cast<unsigned char>(roll_slash - 2));
-    if constexpr (variant == Variant::URL)
+#if defined(__aarch64__)
+    if constexpr (std::endian::native == std::endian::little)
     {
-        slot += __builtin_bit_cast(U8<N>, c == '-') & UInt8(roll_dash - 2);
-        slot += __builtin_bit_cast(U8<N>, c == '_') & UInt8(roll_underscore - 5);
+        U8<N> groups;
+        combineValues<N>(values, groups);
+        packGroups<N>(groups, out);
+        return true;
     }
-    U8<N> roll;
-    lookup16<N>(tables.roll, slot, roll);
-    U8<N> values = c + roll;
-
+#endif
     littleEndianLanes<N>(values);
     const auto lanes = __builtin_bit_cast(U32<N>, values);
     const U32<N> groups = ((lanes & 63) << 18) | (((lanes >> 8) & 63) << 12) | (((lanes >> 16) & 63) << 6) | (lanes >> 24);
@@ -729,7 +849,6 @@ ALWAYS_INLINE bool classifyBlock(const char * src, size_t size, U8<N> & c, U8<N>
     U8<N> high_classes;
     lookup16<N>(tables.low, c & 15, low_classes);
     lookup16<N>(tables.high, c >> 4, high_classes);
-    static_assert(tables.alphabet_classes < 64, "The classes of whitespace need two of the 8 bits");
     const U8<N> classes = low_classes & high_classes;
     valid = __builtin_bit_cast(U8<N>, (classes & tables.alphabet_classes) != 0);
     return !anyZero<N>(classes);
@@ -756,10 +875,8 @@ ALWAYS_INLINE void interleave3(const U8<16> & a, const U8<16> & b, const U8<16> 
 }
 
 /// Decodes 64 characters into 48 bytes if all are in the alphabet, reading and writing only them. LLVM turns the
-/// strided shuffles after the load and before the store into `ld4` and `st3`. The values come from two `tbl` over the
-/// halves of the table of the first 128 characters in 8 registers, of which at most one gives a value that is not 0:
-/// intrinsics, because LLVM emits `tbl` only for a table of one register (see `lookup16`).
-/// Without `check` the characters are known to be in the alphabet, and the store does not wait for the check.
+/// strided shuffles after the load and before the store into `ld4` and `st3`. Without `check` the characters are known
+/// to be in the alphabet, and the store does not wait for the check.
 template <Variant variant, bool check = true>
 ALWAYS_INLINE bool decodeBlock64(const char * src, char * dst)
 {
@@ -770,28 +887,113 @@ ALWAYS_INLINE bool decodeBlock64(const char * src, char * dst)
     U8<16> c2;
     U8<16> c3;
     deinterleave4(in, c0, c1, c2, c3, std::make_index_sequence<16>{});
-    static constexpr auto values = makeDecodeValues(variant);
-    const uint8x16x4_t low = vld1q_u8_x4(reinterpret_cast<const uint8_t *>(values.data()));
-    const uint8x16x4_t high = vld1q_u8_x4(reinterpret_cast<const uint8_t *>(values.data()) + 64);
-    auto value = [&](const U8<16> & c) ALWAYS_INLINE
-    {
-        const auto x = __builtin_bit_cast(uint8x16_t, c);
-        return __builtin_bit_cast(U8<16>, vqtbl4q_u8(low, x)) | __builtin_bit_cast(U8<16>, vqtbl4q_u8(high, veorq_u8(x, vdupq_n_u8(0x40))));
-    };
-    const U8<16> v0 = value(c0);
-    const U8<16> v1 = value(c1);
-    const U8<16> v2 = value(c2);
-    const U8<16> v3 = value(c3);
-    /// A character of 0x80 or more is outside both tables and gets 0.
     if constexpr (check)
     {
-        if (anyHighBit<16>(v0 | v1 | v2 | v3 | c0 | c1 | c2 | c3))
+        U8<16> k0;
+        U8<16> k1;
+        U8<16> k2;
+        U8<16> k3;
+        alphabetClasses<16, variant>(c0, k0);
+        alphabetClasses<16, variant>(c1, k1);
+        alphabetClasses<16, variant>(c2, k2);
+        alphabetClasses<16, variant>(c3, k3);
+        if (anyZero<16>(__builtin_elementwise_min(__builtin_elementwise_min(k0, k1), __builtin_elementwise_min(k2, k3))))
             return false;
     }
+    U8<16> v0;
+    U8<16> v1;
+    U8<16> v2;
+    U8<16> v3;
+    characterValues<16, variant>(c0, v0);
+    characterValues<16, variant>(c1, v1);
+    characterValues<16, variant>(c2, v2);
+    characterValues<16, variant>(c3, v3);
+    /// The bytes with shift-inserts of the values, which are below 64.
+    const auto x0 = __builtin_bit_cast(uint8x16_t, v0);
+    const auto x1 = __builtin_bit_cast(uint8x16_t, v1);
+    const auto x2 = __builtin_bit_cast(uint8x16_t, v2);
+    const auto x3 = __builtin_bit_cast(uint8x16_t, v3);
+    const auto b0 = __builtin_bit_cast(U8<16>, vsliq_n_u8(vshrq_n_u8(x1, 4), x0, 2));
+    const auto b1 = __builtin_bit_cast(U8<16>, vsliq_n_u8(vshrq_n_u8(x2, 2), x1, 4));
+    const auto b2 = __builtin_bit_cast(U8<16>, vsliq_n_u8(x3, x2, 6));
     U8<48> out;
-    interleave3(U8<16>((v0 << 2) | (v1 >> 4)), U8<16>((v1 << 4) | (v2 >> 2)), U8<16>((v2 << 6) | v3), out, std::make_index_sequence<48>{});
+    interleave3(b0, b1, b2, out, std::make_index_sequence<48>{});
     memcpy(dst, &out, 48);
     return true;
+}
+
+/// Decodes 64 values at `src` into 48 bytes.
+ALWAYS_INLINE void decodeValues64(const char * src, char * dst)
+{
+    const uint8x16x4_t v = vld4q_u8(reinterpret_cast<const uint8_t *>(src));
+    uint8x16x3_t out;
+    out.val[0] = vsliq_n_u8(vshrq_n_u8(v.val[1], 4), v.val[0], 2);
+    out.val[1] = vsliq_n_u8(vshrq_n_u8(v.val[2], 2), v.val[1], 4);
+    out.val[2] = vsliq_n_u8(v.val[3], v.val[2], 6);
+    vst3q_u8(reinterpret_cast<uint8_t *>(dst), out);
+}
+
+/// Decodes the 32 values `v` into the first 24 bytes of 28 that it writes at `dst`.
+ALWAYS_INLINE void decodeValues32(const U8<32> & v, char * dst)
+{
+    static_assert(std::endian::native == std::endian::little);
+    static constexpr U8<16> bytes = {2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, 255, 255, 255, 255};
+    U8<32> groups;
+    combineValues<32>(v, groups);
+    U8<16> low;
+    U8<16> high;
+    Impl::half<32, 0>(groups, low, std::make_index_sequence<16>{});
+    Impl::half<32, 16>(groups, high, std::make_index_sequence<16>{});
+    vst1q_u8(reinterpret_cast<uint8_t *>(dst), vqtbl1q_u8(__builtin_bit_cast(uint8x16_t, low), __builtin_bit_cast(uint8x16_t, bytes)));
+    vst1q_u8(reinterpret_cast<uint8_t *>(dst) + 12, vqtbl1q_u8(__builtin_bit_cast(uint8x16_t, high), __builtin_bit_cast(uint8x16_t, bytes)));
+}
+
+/// Decodes `count`, a multiple of 4, values at `src`, writing up to 28 bytes more, and reading up to 31 more.
+ALWAYS_INLINE void decodeValues(const char * src, size_t count, char * dst)
+{
+    U8<32> v;
+    for (; count >= 32; count -= 32, src += 32, dst += 24)
+    {
+        load<32>(v, src);
+        decodeValues32(v, dst);
+    }
+    if (count)
+    {
+        load<32>(v, src);
+        U8<32> mask;
+        lanesBelow<32>(count, mask);
+        decodeValues32(v & mask, dst);
+    }
+}
+
+constexpr std::array<std::array<UInt8, 8>, 256> makeCompactIndicesHigh()
+{
+    auto indices = makeCompactIndices();
+    for (auto & set : indices)
+    {
+        for (auto & index : set)
+            index += 8;
+    }
+    return indices;
+}
+
+/// The indices of `compact_indices` in the upper half of a 16-byte vector.
+constexpr auto compact_indices_high = makeCompactIndicesHigh();
+
+/// Writes the values `v` of the lanes that `sets` has to `dst` in order. Writes up to 8 bytes more.
+ALWAYS_INLINE void compactValues(const U8<32> & v, const LaneSets<32> & sets, char * dst)
+{
+    U8<16> halves[2];
+    Impl::half<32, 0>(v, halves[0], std::make_index_sequence<16>{});
+    Impl::half<32, 16>(v, halves[1], std::make_index_sequence<16>{});
+#pragma clang loop unroll(full)
+    for (size_t set = 0; set < 4; ++set)
+    {
+        uint8x8_t indices;
+        memcpy(&indices, (set % 2 ? compact_indices_high : compact_indices)[sets.setBits(set)].data(), 8);
+        const uint8x8_t compacted = vqtbl1_u8(__builtin_bit_cast(uint8x16_t, halves[set / 2]), indices);
+        memcpy(dst + (set == 0 ? 0 : sets.end(set - 1)), &compacted, 8);
+    }
 }
 #endif
 
@@ -852,17 +1054,47 @@ ALWAYS_INLINE bool decodeBlockPadded(const char * src, size_t chars, char * dst)
     return true;
 }
 
+/// Whether the input may end with a last group of `pending` characters and `padding` characters `=`.
+template <Variant variant>
+ALWAYS_INLINE bool validEnd(size_t pending, size_t padding)
+{
+    /// Bit `pending * 4 + padding`. The URL variant also accepts a final chunk of two characters with one `=`.
+    constexpr UInt16 normal = (1u << 0) | (1u << 10) | (1u << 13);
+    constexpr UInt16 url = normal | (1u << 8) | (1u << 9) | (1u << 12);
+    return ((variant == Variant::URL ? url : normal) >> (pending * 4 + padding)) & 1;
+}
+
 template <size_t N, Variant variant, Memory memory>
 ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, char * dst)
 {
+#if defined(__aarch64__)
+    /// Up to 16 characters, with up to two `=` at the end and no whitespace, in one block.
+    if constexpr (memory == Memory::Padded)
+    {
+        if (size != 0 && size <= 16)
+        {
+            size_t padding = 0;
+            if (src[size - 1] == '=' && size >= 2)
+                padding = src[size - 2] == '=' ? 2 : 1;
+            const size_t chars = size - padding;
+            if (decodeBlockPadded<16, variant>(src, chars, dst))
+            {
+                if (!validEnd<variant>(chars % 4, padding))
+                    return std::nullopt;
+                return chars * 3 / 4;
+            }
+        }
+    }
+#endif
+
     const auto & table = decodeTable<variant>();
     auto is_whitespace = [&](char c) { return table[static_cast<UInt8>(c)] == whitespace; };
 
     /// Trailing whitespace, then up to two `=`, which may be separated by whitespace, end the input.
     size_t end = size;
+    size_t padding = 0;
     while (end > 0 && is_whitespace(src[end - 1]))
         --end;
-    size_t padding = 0;
     if (end > 0 && src[end - 1] == '=')
     {
         --end;
@@ -903,6 +1135,79 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
         }
     };
 
+#if defined(__aarch64__)
+    /// For whitespace too dense for whole blocks: gathers the values of the other characters of the blocks in `buffer`
+    /// and decodes them from there, while the blocks have only those and whitespace.
+    auto decode_compacted = [&]() ALWAYS_INLINE
+    {
+        static_assert(N == 32);
+        static constexpr NibbleTables tables = makeNibbleTables(variant);
+        constexpr size_t blocks = 8;
+        char buffer[(blocks + 1) * N + 8];
+        size_t buffered = 0;
+        auto decode_block = [&](size_t block_size) ALWAYS_INLINE
+        {
+            /// The loop waits for the loads of the input otherwise: the stores of the compaction keep it from running ahead.
+            /// The address is computed as an integer, since it can be past the input.
+            __builtin_prefetch(reinterpret_cast<const char *>(reinterpret_cast<uintptr_t>(in) + 512));
+            U8<N> c;
+            load<N>(c, in);
+            if (block_size < N)
+            {
+                U8<N> mask;
+                lanesBelow<N>(block_size, mask);
+                c = (c & mask) | (~mask & static_cast<unsigned char>(' '));
+            }
+            const U8<N> high = c >> 4;
+            U8<N> low_classes;
+            U8<N> high_classes;
+            lookup16<N>(tables.low, c & 15, low_classes);
+            lookup16<N>(tables.high, high, high_classes);
+            const U8<N> classes = low_classes & high_classes;
+            U8<N> values;
+            characterValues<N, variant>(c, values);
+            const UInt8 min_classes = minLane<N>(classes);
+            if (min_classes >= first_alphabet_class)
+            {
+                store<N>(buffer + buffered, values);
+                buffered += N;
+            }
+            else
+            {
+                if (min_classes == 0)
+                    return false;
+                const LaneSets<N> sets(__builtin_bit_cast(U8<N>, classes >= first_alphabet_class));
+                compactValues(values, sets, buffer + buffered);
+                buffered += sets.end(N / 8 - 1);
+            }
+            in += block_size;
+            if (buffered >= blocks * N)
+            {
+#pragma clang loop unroll(full)
+                for (size_t i = 0; i < blocks * N / 64; ++i)
+                {
+                    decodeValues64(buffer + i * 64, out);
+                    out += 48;
+                }
+                buffered -= blocks * N;
+                memcpy(buffer, buffer + blocks * N, N);
+            }
+            return true;
+        };
+        while (in_end - in >= ptrdiff_t(N))
+        {
+            if (!decode_block(N))
+                break;
+        }
+        if (in < in_end && in_end - in < ptrdiff_t(N))
+            decode_block(in_end - in);
+        const size_t chars = buffered / 4 * 4;
+        decodeValues(buffer, chars, out);
+        out += chars / 4 * 3;
+        for (size_t i = chars; i < buffered; ++i)
+            push(static_cast<UInt8>(buffer[i]));
+    };
+#else
     /// For whitespace too dense for whole blocks: gathers the other characters of the blocks in `buffer` and decodes
     /// them from there, while the blocks have only those and whitespace. It decodes several blocks at a time, since a
     /// load right after the stores of `vpcompressb` waits for them.
@@ -921,34 +1226,16 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
             __builtin_prefetch(reinterpret_cast<const char *>(reinterpret_cast<uintptr_t>(in) + 512));
             if (!classifyBlock<N, variant, memory>(in, block_size, c, valid))
                 break;
-#if defined(__aarch64__)
-            /// A block without whitespace, as most are when it only separates lines, is stored whole.
-            if (!anyZero<N>(valid))
-            {
-                store<N>(buffer + buffered, c);
-                buffered += N;
-            }
-            else
-#endif
-                buffered += compactLanes<N>(in, c, valid, buffer + buffered);
+            buffered += compactLanes<N>(in, c, valid, buffer + buffered);
             in += block_size;
             if (buffered >= blocks * N)
             {
-#if defined(__aarch64__)
-#pragma clang loop unroll(full)
-                for (size_t i = 0; i < blocks * N / 64; ++i)
-                {
-                    decodeBlock64<variant, false>(buffer + i * 64, out);
-                    out += 48;
-                }
-#else
 #pragma clang loop unroll(full)
                 for (size_t i = 0; i < blocks; ++i)
                 {
                     decodeBlock<N, variant, false, false, false>(buffer + i * N, out);
                     out += N / 4 * 3;
                 }
-#endif
                 buffered -= blocks * N;
                 memcpy(buffer, buffer + blocks * N, N);
             }
@@ -969,6 +1256,7 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
         for (size_t i = 0; i < buffered; ++i)
             push(table[static_cast<UInt8>(pos[i])]);
     };
+#endif
 
     /// Decodes the characters before the first one that is not in the alphabet, of the `left` at `in`, then the blocks
     /// after it with whitespace compacted away, and lets the scalar loop continue after them.
@@ -1035,16 +1323,28 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
             {
                 stop_at_invalid(left);
             }
+#if defined(__aarch64__)
+            else if constexpr (!masked && N > 16)
+            {
+                /// The rest, with its last partial group, in one block.
+                if (left && (left <= 16 ? decodeBlockPadded<16, variant>(in, left, out) : decodeBlockPadded<N, variant>(in, left, out)))
+                {
+                    if (!validEnd<variant>(left % 4, padding))
+                        return std::nullopt;
+                    return out - dst + left * 3 / 4;
+                }
+                if (left >= 4)
+                    stop_at_invalid(left);
+                else
+                    scalar_until = in_end;
+            }
+#endif
             else
             {
                 const size_t chars = left / 4 * 4;
                 bool decoded = chars != 0;
                 if constexpr (masked)
                     decoded = decoded && decodeBlockMasked<N, variant>(in, chars, out);
-#if defined(__aarch64__)
-                else if constexpr (N > 16)
-                    decoded = decoded && (chars <= 16 ? decodeBlockPadded<16, variant>(in, chars, out) : decodeBlockPadded<N, variant>(in, chars, out));
-#endif
                 else
                     decoded = decoded && decodeBlockPadded<N, variant>(in, chars, out);
                 if (decoded)
@@ -1178,6 +1478,30 @@ template <size_t N, Variant variant, bool fixed>
 ALWAYS_INLINE size_t decodeRowsImpl(const Rows & rows, size_t count, char * dst, UInt64 * dst_offsets, bool empty_on_invalid)
 {
     UInt64 out = 0;
+#if defined(__aarch64__)
+    /// Copies, which the stores to the output do not make the loop load again, and the end of the previous row.
+    const char * const chars = rows.chars;
+    const UInt64 * const offsets = rows.offsets;
+    const size_t n = rows.n;
+    UInt64 begin = 0;
+    if constexpr (!fixed)
+        begin = offsets[-1];
+    for (size_t i = 0; i < count; ++i)
+    {
+        UInt64 row_end;
+        if constexpr (fixed)
+            row_end = begin + n;
+        else
+            row_end = offsets[i];
+        const auto decoded = decodeImpl<N, variant, Memory::Padded>(chars + begin, row_end - begin, dst + out);
+        begin = row_end;
+        if (decoded)
+            out += *decoded;
+        else if (!empty_on_invalid)
+            return i;
+        dst_offsets[i] = out;
+    }
+#else
     for (size_t i = 0; i < count; ++i)
     {
         const auto [begin, size] = rows.row<fixed>(i);
@@ -1188,6 +1512,7 @@ ALWAYS_INLINE size_t decodeRowsImpl(const Rows & rows, size_t count, char * dst,
             return i;
         dst_offsets[i] = out;
     }
+#endif
     return count;
 }
 

@@ -34,6 +34,7 @@ struct ToValidUTF8Impl
 
         WriteBufferFromVector<ColumnString::Chars> write_buffer(res_data);
         const auto * chars = reinterpret_cast<const char *>(data.data());
+        auto * res = res_offsets.data();
         auto row_begin = [&](size_t i) { return offsets[static_cast<ssize_t>(i) - 1]; };
         /// Whether each row of a block is valid, from one pass over its bytes. A run of valid rows is copied at once,
         /// and only the other rows are converted one by one. The first block is small, in case most rows are invalid,
@@ -62,13 +63,13 @@ struct ToValidUTF8Impl
                     const size_t out_begin = write_buffer.count();
                     write_buffer.write(chars + in_begin, offsets[run_end - 1] - in_begin);
                     for (size_t i = row; i < run_end; ++i)
-                        res_offsets[i] = out_begin + (offsets[i] - in_begin);
+                        res[i] = out_begin + (offsets[i] - in_begin);
                     row = run_end;
                 }
                 if (row < block_end)
                 {
                     writeValidUTF8(chars + row_begin(row), chars + offsets[row], write_buffer);
-                    res_offsets[row] = write_buffer.count();
+                    res[row] = write_buffer.count();
                     ++row;
                     ++invalid_rows;
                 }
@@ -80,7 +81,7 @@ struct ToValidUTF8Impl
                 for (; row < by_row_end; ++row)
                 {
                     writeValidUTF8(chars + row_begin(row), chars + offsets[row], write_buffer);
-                    res_offsets[row] = write_buffer.count();
+                    res[row] = write_buffer.count();
                 }
             }
             else
