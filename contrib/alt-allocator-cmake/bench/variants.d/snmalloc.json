@@ -1,0 +1,62 @@
+{
+  "snmalloc_numa": {
+    "bin": "snmalloc_numa"
+  },
+  "snmalloc_nodecommit": {
+    "bin": "snmalloc_nodecommit"
+  },
+  "snmalloc_numa_nodecommit": {
+    "bin": "snmalloc_numa_nodecommit"
+  },
+  "snmalloc_numa_lc24": {
+    "bin": "snmalloc_numa_lc24"
+  },
+  "snmalloc_numa_lc26": {
+    "bin": "snmalloc_numa_lc26"
+  },
+  "snmalloc_dn": {
+    "bin": "snmalloc_dn"
+  },
+  "snmalloc_lc26": {
+    "bin": "snmalloc_lc26"
+  },
+  "snmalloc_numa_lc16": {
+    "bin": "snmalloc_numa_lc16"
+  },
+  "snmalloc_numa_lc18": {
+    "bin": "snmalloc_numa_lc18"
+  },
+  "snmalloc_cpu8": {
+    "bin": "snmalloc_cpu8"
+  },
+  "snmalloc_cpu1": {
+    "bin": "snmalloc_cpu1"
+  },
+  "snmalloc_cpu1_lc16": {
+    "bin": "snmalloc_cpu1_lc16"
+  },
+  "snmalloc_cpu8_lc16": {
+    "bin": "snmalloc_cpu8_lc16"
+  },
+  "snmalloc_cpu8_nodecommit": {
+    "bin": "snmalloc_cpu8_nodecommit"
+  },
+  "snmalloc_cpu8_dm26": {
+    "bin": "snmalloc_cpu8_dm26"
+  },
+  "snmalloc_cpu8_dm23": {
+    "bin": "snmalloc_cpu8_dm23"
+  },
+  "snmalloc_numa_dm26": {
+    "bin": "snmalloc_numa_dm26"
+  },
+  "snmalloc_cpu8_lc16_dm26": {
+    "bin": "snmalloc_cpu8_lc16_dm26"
+  },
+  "snmalloc_cpu1_lc16_dm26": {
+    "bin": "snmalloc_cpu1_lc16_dm26"
+  },
+  "snmalloc_cpu8_lc19_dm26": {
+    "bin": "snmalloc_cpu8_lc19_dm26"
+  }
+}

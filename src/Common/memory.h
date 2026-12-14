@@ -114,6 +114,25 @@ inline ALWAYS_INLINE void deleteSized(void * ptr, std::size_t size, TAlign... al
     je_sdallocx(ptr, size, jemallocFlags(align...));
 }
 
+#elif USE_ALT_ALLOCATOR
+
+template <std::same_as<std::align_val_t>... TAlign>
+requires DB::OptionalArgument<TAlign...>
+inline ALWAYS_INLINE void deleteSized(void * ptr, std::size_t size, TAlign... align) noexcept
+{
+    if (ptr == nullptr) [[unlikely]]
+        return;
+
+    /// The aligned `operator new` requests the size rounded up to the alignment (see `newNoExcept`).
+    if constexpr (sizeof...(TAlign) == 1)
+    {
+        size_t alignment = alignmentForAlignedNew(align...);
+        alt_free_aligned_sized(ptr, alignUp(size, alignment), alignment);
+    }
+    else
+        alt_free_sized(ptr, size);
+}
+
 #else
 
 template <std::same_as<std::align_val_t>... TAlign>
@@ -148,6 +167,16 @@ inline ALWAYS_INLINE size_t getActualAllocationSize(size_t size, TAlign... align
 
     if constexpr (sizeof...(TAlign) == 1)
         actual_size = alignUp(actual_size, alignmentForAlignedNew(align...));
+#elif USE_ALT_ALLOCATOR
+    /// The size of the size class, like `nallocx` of jemalloc.
+    size_t size_for_good_size = size;
+    if (size_for_good_size == 0) [[unlikely]]
+        size_for_good_size = 1;
+
+    if constexpr (sizeof...(TAlign) == 1)
+        actual_size = alt_good_size(alignUp(size_for_good_size, alignmentForAlignedNew(align...)));
+    else
+        actual_size = alt_good_size(size_for_good_size);
 #endif
 
     return actual_size;
@@ -213,6 +242,12 @@ inline ALWAYS_INLINE size_t untrackMemory(void * ptr [[maybe_unused]], Allocatio
                 actual_size = je_sallocx(ptr, jemallocFlags(align...));
             }
         }
+#elif USE_ALT_ALLOCATOR
+        /// With a known size, the same computation as on allocation, without a lookup of the pointer.
+        if (size)
+            actual_size = getActualAllocationSize(size, align...);
+        else if (ptr != nullptr) [[likely]]
+            actual_size = alt_usable_size(ptr);
 #else
         if (size)
             actual_size = size;

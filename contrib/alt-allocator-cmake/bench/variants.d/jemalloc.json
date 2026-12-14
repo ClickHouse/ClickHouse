@@ -1,0 +1,200 @@
+{
+ "je_thp": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "thp:always"
+  }
+ },
+ "je_thp_meta": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "thp:always,metadata_thp:always"
+  }
+ },
+ "je_ov8": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "oversize_threshold:8388608"
+  }
+ },
+ "je_ov0": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "oversize_threshold:0"
+  }
+ },
+ "je_decay30": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "dirty_decay_ms:30000"
+  }
+ },
+ "je_nodecay": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "dirty_decay_ms:-1"
+  }
+ },
+ "je_decay1": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "dirty_decay_ms:1000"
+  }
+ },
+ "je_muzzy": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "muzzy_decay_ms:5000"
+  }
+ },
+ "je_tc4m": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "tcache_max:4194304"
+  }
+ },
+ "je_nobg": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "background_thread:false"
+  }
+ },
+ "je_nopercpu": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "percpu_arena:disabled"
+  }
+ },
+ "je_noprof": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "prof:false"
+  }
+ },
+ "je_hpa": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "hpa:true"
+  }
+ },
+ "je_phycpu": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "percpu_arena:phycpu"
+  }
+ },
+ "jc_thp": {
+  "bin": "jecpp",
+  "env": {
+   "MALLOC_CONF": "thp:always"
+  }
+ },
+ "jc_thp_meta": {
+  "bin": "jecpp",
+  "env": {
+   "MALLOC_CONF": "thp:always,metadata_thp:always"
+  }
+ },
+ "je_thp_d1": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "thp:always,metadata_thp:always,dirty_decay_ms:1000"
+  }
+ },
+ "je4k": {
+  "bin": "je4k"
+ },
+ "je4k_t1": {
+  "bin": "je4k",
+  "env": {
+   "MALLOC_CONF": "thp:always,metadata_thp:always,dirty_decay_ms:1000"
+  }
+ },
+ "jc4k": {
+  "bin": "jc4k"
+ },
+ "jc4k_t1": {
+  "bin": "jc4k",
+  "env": {
+   "MALLOC_CONF": "thp:always,metadata_thp:always,dirty_decay_ms:1000"
+  }
+ },
+ "jc_t1": {
+  "bin": "jecpp",
+  "env": {
+   "MALLOC_CONF": "thp:always,metadata_thp:always,dirty_decay_ms:1000"
+  }
+ },
+ "t_d500": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "thp:always,metadata_thp:always,dirty_decay_ms:500"
+  }
+ },
+ "t_d2000": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "thp:always,metadata_thp:always,dirty_decay_ms:2000"
+  }
+ },
+ "t_d1000_nometa": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "thp:always,dirty_decay_ms:1000"
+  }
+ },
+ "t_d0": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "thp:always,metadata_thp:always,dirty_decay_ms:0"
+  }
+ },
+ "t_d1000_phy": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "thp:always,metadata_thp:always,dirty_decay_ms:1000,percpu_arena:phycpu"
+  }
+ },
+ "je_tuned": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "thp:always,dirty_decay_ms:1000"
+  }
+ },
+ "jc_tuned": {
+  "bin": "jecpp",
+  "env": {
+   "MALLOC_CONF": "thp:always,dirty_decay_ms:1000"
+  }
+ },
+ "je4k_tuned": {
+  "bin": "je4k",
+  "env": {
+   "MALLOC_CONF": "thp:always,dirty_decay_ms:1000"
+  }
+ },
+ "jc4k_tuned": {
+  "bin": "jc4k",
+  "env": {
+   "MALLOC_CONF": "thp:always,dirty_decay_ms:1000"
+  }
+ },
+ "jctuned": {
+  "bin": "jctuned"
+ },
+ "je_tuned2": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "thp:always,dirty_decay_ms:2000"
+  }
+ },
+ "jc_tuned2": {
+  "bin": "jecpp",
+  "env": {
+   "MALLOC_CONF": "thp:always,dirty_decay_ms:2000"
+  }
+ },
+ "jcauto": {
+  "bin": "jcauto"
+ }
+}

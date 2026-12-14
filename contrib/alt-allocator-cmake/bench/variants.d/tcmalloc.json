@@ -1,0 +1,130 @@
+{
+ "tc_numa": {
+  "bin": "tcmalloc_numa",
+  "env": {
+   "TCMALLOC_NUMA_AWARE": "no-binding"
+  }
+ },
+ "tc_big": {
+  "bin": "tcmalloc_big",
+  "env": {
+   "TCMALLOC_NUMA_AWARE": "no-binding",
+   "TCM_MAX_PER_CPU_CACHE_SIZE": "67108864",
+   "TCM_PROFILE_SAMPLING_INTERVAL": "0"
+  }
+ },
+ "tc_big2": {
+  "bin": "tcmalloc_big2",
+  "env": {
+   "TCMALLOC_NUMA_AWARE": "no-binding",
+   "TCM_MAX_PER_CPU_CACHE_SIZE": "67108864",
+   "TCM_PROFILE_SAMPLING_INTERVAL": "0"
+  }
+ },
+ "tc_big3": {
+  "bin": "tcmalloc_big3",
+  "env": {
+   "TCMALLOC_NUMA_AWARE": "no-binding",
+   "TCM_MAX_PER_CPU_CACHE_SIZE": "67108864",
+   "TCM_PROFILE_SAMPLING_INTERVAL": "0"
+  }
+ },
+ "tc_big4": {
+  "bin": "tcmalloc_big4",
+  "env": {
+   "TCMALLOC_NUMA_AWARE": "no-binding",
+   "TCM_MAX_PER_CPU_CACHE_SIZE": "67108864",
+   "TCM_PROFILE_SAMPLING_INTERVAL": "0"
+  }
+ },
+ "tc_big5": {
+  "bin": "tcmalloc_big5",
+  "env": {
+   "TCMALLOC_NUMA_AWARE": "no-binding",
+   "TCM_MAX_PER_CPU_CACHE_SIZE": "67108864",
+   "TCM_PROFILE_SAMPLING_INTERVAL": "0"
+  }
+ },
+ "tc_big6": {
+  "bin": "tcmalloc_big6",
+  "env": {
+   "TCMALLOC_NUMA_AWARE": "no-binding",
+   "TCM_MAX_PER_CPU_CACHE_SIZE": "67108864",
+   "TCM_PROFILE_SAMPLING_INTERVAL": "0"
+  }
+ },
+ "tc_big7": {
+  "bin": "tcmalloc_big7",
+  "env": {
+   "TCMALLOC_NUMA_AWARE": "no-binding",
+   "TCM_MAX_PER_CPU_CACHE_SIZE": "67108864",
+   "TCM_PROFILE_SAMPLING_INTERVAL": "0"
+  }
+ },
+ "tc_big6_c16": {
+  "bin": "tcmalloc_big6",
+  "env": {
+   "TCMALLOC_NUMA_AWARE": "no-binding",
+   "TCM_PROFILE_SAMPLING_INTERVAL": "0",
+   "TCM_MAX_PER_CPU_CACHE_SIZE": "16777216"
+  }
+ },
+ "tc_big6_c256": {
+  "bin": "tcmalloc_big6",
+  "env": {
+   "TCMALLOC_NUMA_AWARE": "no-binding",
+   "TCM_PROFILE_SAMPLING_INTERVAL": "0",
+   "TCM_MAX_PER_CPU_CACHE_SIZE": "268435456"
+  }
+ },
+ "tc_big8": {
+  "bin": "tcmalloc_big8",
+  "env": {
+   "TCMALLOC_NUMA_AWARE": "no-binding",
+   "TCM_PROFILE_SAMPLING_INTERVAL": "0",
+   "TCM_MAX_PER_CPU_CACHE_SIZE": "67108864"
+  }
+ },
+ "tc_big9": {
+  "bin": "tcmalloc_big9",
+  "env": {
+   "TCMALLOC_NUMA_AWARE": "no-binding",
+   "TCM_MAX_PER_CPU_CACHE_SIZE": "67108864",
+   "TCM_PROFILE_SAMPLING_INTERVAL": "0"
+  }
+ },
+ "tc_big10": {
+  "bin": "tcmalloc_big10",
+  "env": {
+   "TCMALLOC_NUMA_AWARE": "no-binding",
+   "TCM_MAX_PER_CPU_CACHE_SIZE": "67108864",
+   "TCM_PROFILE_SAMPLING_INTERVAL": "0"
+  }
+ },
+ "tc_big6_stats": {
+  "bin": "tcmalloc_big6",
+  "env": {
+   "TCMALLOC_NUMA_AWARE": "no-binding",
+   "TCM_MAX_PER_CPU_CACHE_SIZE": "67108864",
+   "TCM_PROFILE_SAMPLING_INTERVAL": "0",
+   "TCM_PRINT_STATS": "1"
+  }
+ },
+ "tc_big11": {
+  "bin": "tcmalloc_big11",
+  "env": {
+   "TCMALLOC_NUMA_AWARE": "no-binding",
+   "TCM_MAX_PER_CPU_CACHE_SIZE": "67108864",
+   "TCM_PROFILE_SAMPLING_INTERVAL": "0"
+  }
+ },
+ "tc_big11_stats": {
+  "bin": "tcmalloc_big11",
+  "env": {
+   "TCMALLOC_NUMA_AWARE": "no-binding",
+   "TCM_MAX_PER_CPU_CACHE_SIZE": "67108864",
+   "TCM_PROFILE_SAMPLING_INTERVAL": "0",
+   "TCM_PRINT_STATS": "1"
+  }
+ }
+}

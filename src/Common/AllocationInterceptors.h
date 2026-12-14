@@ -24,6 +24,21 @@
 #define __real_posix_memalign(memptr, alignment, size) je_posix_memalign(memptr, alignment, size)
 #define __real_aligned_alloc(alignment, size) je_aligned_alloc(alignment, size)
 #define __real_free je_free
+#define __real_usable_size(ptr) je_sallocx(ptr, 0)
+#define __real_malloc_usable_size(ptr) je_malloc_usable_size(ptr)
+
+#elif USE_ALT_ALLOCATOR
+
+#include <alt_allocator.h>
+
+#define __real_malloc(size) alt_malloc(size)
+#define __real_calloc(nmemb, size) alt_calloc(nmemb, size)
+#define __real_realloc(ptr, size) alt_realloc(ptr, size)
+#define __real_posix_memalign(memptr, alignment, size) alt_posix_memalign(memptr, alignment, size)
+#define __real_aligned_alloc(alignment, size) alt_aligned_alloc(alignment, size)
+#define __real_free alt_free
+#define __real_usable_size(ptr) alt_usable_size(ptr)
+#define __real_malloc_usable_size(ptr) alt_usable_size(ptr)
 
 #elif defined(OS_WINDOWS)
 

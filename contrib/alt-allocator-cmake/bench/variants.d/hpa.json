@@ -1,0 +1,44 @@
+{
+ "hpa_eager": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "hpa:true,hpa_hugify_style:eager,hpa_purge_threshold:2097152"
+  }
+ },
+ "hpa_eager_big": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "hpa:true,hpa_hugify_style:eager,hpa_purge_threshold:2097152,hpa_slab_max_alloc:1048576"
+  }
+ },
+ "hpa_eager_thp": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "hpa:true,hpa_hugify_style:eager,hpa_purge_threshold:2097152,thp:always,dirty_decay_ms:1000"
+  }
+ },
+ "hp64": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "huge_arena_pac_thp:true,metadata_thp:always"
+  }
+ },
+ "hp8": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "huge_arena_pac_thp:true,metadata_thp:always,oversize_threshold:8388608"
+  }
+ },
+ "hp2": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "huge_arena_pac_thp:true,metadata_thp:always,oversize_threshold:2097152"
+  }
+ },
+ "hp2_d2": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "huge_arena_pac_thp:true,metadata_thp:always,oversize_threshold:2097152,dirty_decay_ms:2000"
+  }
+ }
+}

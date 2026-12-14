@@ -1,0 +1,80 @@
+{
+ "rpmalloc_p": {
+  "bin": "rpmalloc_p"
+ },
+ "rpmalloc_nodecommit": {
+  "bin": "rpmalloc_nodecommit"
+ },
+ "rpmalloc_hc": {
+  "bin": "rpmalloc_hc"
+ },
+ "rpmalloc_numa": {
+  "bin": "rpmalloc_numa"
+ },
+ "rpmalloc_numa_heap": {
+  "bin": "rpmalloc_numa_heap"
+ },
+ "rpmalloc_numa_huge": {
+  "bin": "rpmalloc_numa_huge"
+ },
+ "rpmalloc_mult8": {
+  "bin": "rpmalloc_mult8"
+ },
+ "rpmalloc_numa_nodecommit": {
+  "bin": "rpmalloc_numa_nodecommit"
+ },
+ "rpmalloc_free": {
+  "bin": "rpmalloc_free"
+ },
+ "rpmalloc_realloc": {
+  "bin": "rpmalloc_realloc"
+ },
+ "rpmalloc_numa_pool": {
+  "bin": "rpmalloc_numa_pool"
+ },
+ "rpmalloc_numa_pool_s2": {
+  "bin": "rpmalloc_numa_pool_s2"
+ },
+ "rpmalloc_numa_pool_s4": {
+  "bin": "rpmalloc_numa_pool_s4"
+ },
+ "rpmalloc_numa_pool4g_s4": {
+  "bin": "rpmalloc_numa_pool4g_s4"
+ },
+ "rpmalloc_numa_pool_s4_hc": {
+  "bin": "rpmalloc_numa_pool_s4_hc"
+ },
+ "rpmalloc_dbg": {
+  "bin": "rpmalloc_dbg"
+ },
+ "rpmalloc_numa_dbg": {
+  "bin": "rpmalloc_numa_dbg"
+ },
+ "rpmalloc_numa_pool_s4_dbg": {
+  "bin": "rpmalloc_numa_pool_s4_dbg"
+ },
+ "rpmalloc_col": {
+  "bin": "rpmalloc_col"
+ },
+ "rpmalloc_numa_pool_s4_hc_col": {
+  "bin": "rpmalloc_numa_pool_s4_hc_col"
+ },
+ "rpmalloc_numa_pool_s4_col_dbg": {
+  "bin": "rpmalloc_numa_pool_s4_col_dbg"
+ },
+ "rpmalloc_n_p1g_s2_hc_col": {
+  "bin": "rpmalloc_n_p1g_s2_hc_col"
+ },
+ "rpmalloc_n_p4g_s4_hc_col": {
+  "bin": "rpmalloc_n_p4g_s4_hc_col"
+ },
+ "rpmalloc_n_p8g_s4_hc_col": {
+  "bin": "rpmalloc_n_p8g_s4_hc_col"
+ },
+ "rpmalloc_n_p4g_s0_hc_col": {
+  "bin": "rpmalloc_n_p4g_s0_hc_col"
+ },
+ "rpmalloc_n_p8g_s4_hc_col_dbg": {
+  "bin": "rpmalloc_n_p8g_s4_hc_col_dbg"
+ }
+}

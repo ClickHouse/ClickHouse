@@ -1,0 +1,44 @@
+{
+ "mi_nopurge": {
+  "bin": "mimalloc",
+  "env": {
+   "MIMALLOC_PURGE_DELAY": "-1"
+  }
+ },
+ "mi_rt": {
+  "bin": "mimalloc_rt"
+ },
+ "mi_rt_numa": {
+  "bin": "mimalloc_rt_numa"
+ },
+ "mi_rt_numa_ar64": {
+  "bin": "mimalloc_rt_numa",
+  "env": {
+   "MIMALLOC_ARENA_RESERVE": "67108864"
+  }
+ },
+ "mi_rt_numa_ar16": {
+  "bin": "mimalloc_rt_numa",
+  "env": {
+   "MIMALLOC_ARENA_RESERVE": "16777216"
+  }
+ },
+ "mi_rt_numa_ns": {
+  "bin": "mimalloc_rt_numa_ns"
+ },
+ "mi_rt_numa_lifo": {
+  "bin": "mimalloc_rt_numa_lifo"
+ },
+ "mi_lifo_pd5000": {
+  "bin": "mimalloc_rt_numa_lifo",
+  "env": {
+   "MIMALLOC_PURGE_DELAY": "5000"
+  }
+ },
+ "mi_lifo_nopurge": {
+  "bin": "mimalloc_rt_numa_lifo",
+  "env": {
+   "MIMALLOC_PURGE_DELAY": "-1"
+  }
+ }
+}

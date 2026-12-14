@@ -1519,6 +1519,11 @@ set(MUSL_C_SOURCES
 # C and ASM go into a single static library to avoid circular dependency
 # issues with OBJECT libraries.
 add_library(musl STATIC ${MUSL_C_SOURCES} ${MUSL_ARCH_ASM_SOURCES})
+# Benchmarks only: tcmalloc needs its own rseq area to be the registered one (see contrib/alt-allocator-cmake).
+# Requires the patch `musl_rseq_shared_abi.py` applied to contrib/musl.
+if (ALT_ALLOCATOR STREQUAL "tcmalloc")
+    target_compile_definitions(musl PRIVATE MUSL_RSEQ_AREA_IS_RSEQ_ABI)
+endif ()
 set_target_properties(musl PROPERTIES FOLDER "contrib/musl-cmake")
 
 foreach(asm_file ${MUSL_ARCH_ASM_SOURCES})

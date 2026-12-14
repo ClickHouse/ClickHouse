@@ -1,12 +1,12 @@
 #include "config.h"
 
-#if USE_JEMALLOC && (defined(OS_LINUX) || defined(OS_FREEBSD))
+#if (USE_JEMALLOC || USE_ALT_ALLOCATOR) && (defined(OS_LINUX) || defined(OS_FREEBSD))
 
 #include <cerrno>
 #include <cstdlib>
 #include <cstddef>
 
-#include <jemalloc/jemalloc.h>
+#include <Common/AllocationInterceptors.h>
 
 #include <Common/memory.h>
 #include <base/getPageSize.h>
@@ -33,7 +33,7 @@ void * malloc(size_t size)
 {
     AllocationTrace trace;
     size_t actual_size = Memory::trackMemoryFromC(size, trace);
-    void * ptr = je_malloc(size);
+    void * ptr = __real_malloc(size);
     if (unlikely(!ptr))
     {
         trace = CurrentMemoryTracker::free(actual_size);
@@ -48,7 +48,7 @@ void free(void * ptr)
     AllocationTrace trace;
     size_t actual_size = Memory::untrackMemory(ptr, trace);
     trace.onFree(ptr, actual_size);
-    je_free(ptr);
+    __real_free(ptr);
 }
 
 void * calloc(size_t nmemb, size_t size)
@@ -62,7 +62,7 @@ void * calloc(size_t nmemb, size_t size)
 
     AllocationTrace trace;
     size_t actual_size = Memory::trackMemoryFromC(real_size, trace);
-    void * ptr = je_calloc(nmemb, size);
+    void * ptr = __real_calloc(nmemb, size);
     if (unlikely(!ptr))
     {
         trace = CurrentMemoryTracker::free(actual_size);
@@ -76,11 +76,11 @@ void * realloc(void * ptr, size_t size)
 {
     size_t old_actual_size = 0;
     if (ptr)
-        old_actual_size = je_sallocx(ptr, 0);
+        old_actual_size = __real_usable_size(ptr);
 
     AllocationTrace trace;
     size_t actual_size = Memory::trackMemoryFromC(size, trace);
-    void * res = je_realloc(ptr, size);
+    void * res = __real_realloc(ptr, size);
     if (unlikely(!res))
     {
         trace = CurrentMemoryTracker::free(actual_size);
@@ -109,7 +109,7 @@ int posix_memalign(void ** memptr, size_t alignment, size_t size)
         return EINVAL;
     AllocationTrace trace;
     size_t actual_size = Memory::trackMemoryFromC(size, trace, static_cast<std::align_val_t>(alignment));
-    int res = je_posix_memalign(memptr, alignment, size);
+    int res = __real_posix_memalign(memptr, alignment, size);
     if (unlikely(res != 0))
     {
         trace = CurrentMemoryTracker::free(actual_size);
@@ -128,7 +128,7 @@ void * aligned_alloc(size_t alignment, size_t size)
     }
     AllocationTrace trace;
     size_t actual_size = Memory::trackMemoryFromC(size, trace, static_cast<std::align_val_t>(alignment));
-    void * res = je_aligned_alloc(alignment, size);
+    void * res = __real_aligned_alloc(alignment, size);
     if (unlikely(!res))
     {
         trace = CurrentMemoryTracker::free(actual_size);
@@ -145,7 +145,7 @@ void * valloc(size_t size)
     size_t page_size = getPageSize();
     AllocationTrace trace;
     size_t actual_size = Memory::trackMemoryFromC(size, trace, static_cast<std::align_val_t>(page_size));
-    int err = je_posix_memalign(&res, page_size, size);
+    int err = __real_posix_memalign(&res, page_size, size);
     if (unlikely(err != 0))
     {
         trace = CurrentMemoryTracker::free(actual_size);
@@ -174,7 +174,7 @@ void * memalign(size_t alignment, size_t size)
     size_t effective_alignment = alignment < sizeof(void *) ? sizeof(void *) : alignment;
     AllocationTrace trace;
     size_t actual_size = Memory::trackMemoryFromC(size, trace, static_cast<std::align_val_t>(effective_alignment));
-    int err = je_posix_memalign(&res, effective_alignment, size);
+    int err = __real_posix_memalign(&res, effective_alignment, size);
     if (unlikely(err != 0))
     {
         trace = CurrentMemoryTracker::free(actual_size);
@@ -199,7 +199,7 @@ void * pvalloc(size_t size)
     rounded_size = rounded_size / page_size * page_size;
     AllocationTrace trace;
     size_t actual_size = Memory::trackMemoryFromC(rounded_size, trace, static_cast<std::align_val_t>(page_size));
-    int err = je_posix_memalign(&res, page_size, rounded_size);
+    int err = __real_posix_memalign(&res, page_size, rounded_size);
     if (unlikely(err != 0))
     {
         trace = CurrentMemoryTracker::free(actual_size);
@@ -239,7 +239,7 @@ size_t malloc_usable_size(void * ptr);
 
 size_t malloc_usable_size(void * ptr)
 {
-    return je_malloc_usable_size(ptr);
+    return __real_malloc_usable_size(ptr);
 }
 
 /// On Linux (non-musl), glibc internally calls __libc_malloc etc.
