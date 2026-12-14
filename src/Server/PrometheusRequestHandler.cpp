@@ -598,10 +598,20 @@ public:
 
         response.setContentType("application/json");
 
-        /// Set while the TimeSeries table is being looked up (see getProtocol below). A failed lookup goes to the
-        /// outer handler, which keeps its HTTP status (e.g. 404 for an unknown table), rather than to the catch
-        /// below, which reports everything as a bad request.
-        bool looking_up_table = false;
+        /// Dispatch by the trailing path segment only (e.g. "/query_range", "/query"), so the same
+        /// endpoint works both bare ("/api/v1/query") and behind a configured prefix ("/prefix/api/v1/query").
+        /// Use the decoded path without the query string (matching APIv1Impl::getImpl) so a
+        /// percent-encoded label name in ".../label/<name>/values" is read correctly.
+        const String uri_path = Poco::URI(uri).getPath();
+        std::optional<String> label_name;
+        const Endpoint endpoint = getEndpoint(uri_path, label_name);
+
+        /// Only the endpoints that read time series need the TimeSeries table, so a path this server doesn't serve
+        /// is reported as not found rather than as a missing or unconfigured table. A failed table lookup goes to
+        /// the outer handler, which keeps its HTTP status (e.g. 404 for an unknown table).
+        StoragePtr table;
+        if (endpointNeedsTable(endpoint))
+            table = DatabaseCatalog::instance().getTable(getTimeSeriesTableID(), context);
 
         try
         {
@@ -615,15 +625,9 @@ public:
             if (hasParamValue("partial_response", true))
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The 'partial_response=true' parameter is not supported");
 
-            /// Dispatch by the trailing path segment only (e.g. "/query_range", "/query"), so the same
-            /// endpoint works both bare ("/api/v1/query") and behind a configured prefix ("/prefix/api/v1/query").
-            /// Use the decoded path without the query string (matching APIv1Impl::getImpl) so a
-            /// percent-encoded label name in ".../label/<name>/values" is read correctly.
-            const String uri_path = Poco::URI(uri).getPath();
-
             setResponseCompression(request, response);
 
-            if (uri_path.ends_with("/format_query"))
+            if (endpoint == Endpoint::FormatQuery)
             {
                 /// The format_query endpoint only parses and reformats the given PromQL expression,
                 /// so it doesn't need the TimeSeries table.
@@ -631,31 +635,29 @@ public:
                 return;
             }
 
-            if (uri_path.ends_with("/status/buildinfo"))
+            if (endpoint == Endpoint::BuildInfo)
             {
                 /// The buildinfo endpoint describes the server itself, so it doesn't need the TimeSeries table either.
                 writeBuildInfo(getOutputStream(response));
                 return;
             }
 
-            /// Resolved per endpoint rather than up front, so that the dispatch below decides the response
-            /// before a table is involved. A path this server doesn't serve has no table to speak of, and
-            /// resolving one eagerly made such a request fail on a missing or unconfigured table instead of
-            /// reporting that the endpoint doesn't exist. Every endpoint that does need the table resolves it
-            /// as its first step, which keeps the diagnostic about a table that is missing or not configured
-            /// ahead of the validation of that endpoint's own parameters, as the eager resolution had it.
-            std::optional<PrometheusHTTPProtocolAPI> protocol_holder;
-            auto getProtocol = [&]() -> PrometheusHTTPProtocolAPI &
+            if (endpoint == Endpoint::ParseQuery)
             {
-                if (!protocol_holder)
-                {
-                    looking_up_table = true;
-                    auto table = DatabaseCatalog::instance().getTable(getTimeSeriesTableID(), context);
-                    looking_up_table = false;
-                    protocol_holder.emplace(table, context);
-                }
-                return *protocol_holder;
-            };
+                /// Like /format_query, this endpoint would only parse the PromQL expression, so it never needs
+                /// a table. It isn't implemented, and a route the server doesn't serve is "not found" in the
+                /// Prometheus HTTP API rather than a bad request: nothing about the request itself is wrong.
+                writeEndpointNotFound(request, response, "The parse_query endpoint is not implemented");
+                return;
+            }
+
+            if (endpoint == Endpoint::Unknown)
+            {
+                writeEndpointNotFound(request, response, "API endpoint not found");
+                return;
+            }
+
+            PrometheusHTTPProtocolAPI protocol{table, context};
 
             /// Sends the whole body before QueryFinish is logged: the compressor first, then the HTTP buffer.
             auto query_finish_callback = [&]()
@@ -664,10 +666,8 @@ public:
                 parent().getOutputStream(response).finalize();
             };
 
-            if (uri_path.ends_with("/query_range"))
+            if (endpoint == Endpoint::QueryRange)
             {
-                auto & protocol = getProtocol();
-
                 String query = params->get("query", "");
                 setLogCommentToPromQL(query);
                 String start = params->get("start", "");
@@ -692,10 +692,8 @@ public:
 
                 protocol.executePromQLQuery(getOutputStream(response), params, query_finish_callback);
             }
-            else if (uri_path.ends_with("/query"))
+            else if (endpoint == Endpoint::Query)
             {
-                auto & protocol = getProtocol();
-
                 String query = params->get("query", "");
                 setLogCommentToPromQL(query);
                 String time = params->get("time", "");
@@ -716,24 +714,13 @@ public:
 
                 protocol.executePromQLQuery(getOutputStream(response), params, query_finish_callback);
             }
-            else if (uri_path.ends_with("/federate"))
+            else if (endpoint == Endpoint::Federate)
             {
-                auto & protocol = getProtocol();
-
                 response.setContentType("text/plain; version=0.0.4; charset=utf-8; escaping=underscores");
                 protocol.federate(getOutputStream(response), params->getAll("match[]"), query_finish_callback);
             }
-            else if (uri_path.ends_with("/parse_query"))
+            else if (endpoint == Endpoint::Series)
             {
-                /// Like /format_query, this endpoint would only parse the PromQL expression, so it never needs
-                /// a table. It isn't implemented, and a route the server doesn't serve is "not found" in the
-                /// Prometheus HTTP API rather than a bad request: nothing about the request itself is wrong.
-                writeEndpointNotFound(request, response, "The parse_query endpoint is not implemented");
-            }
-            else if (uri_path.ends_with("/series"))
-            {
-                auto & protocol = getProtocol();
-
                 Strings match = params->getAll("match[]");
                 String start = params->get("start", "");
                 String end = params->get("end", "");
@@ -741,10 +728,8 @@ public:
 
                 protocol.getSeries(getOutputStream(response), match, start, end, limit, query_finish_callback);
             }
-            else if (uri_path.ends_with("/metadata"))
+            else if (endpoint == Endpoint::Metadata)
             {
-                auto & protocol = getProtocol();
-
                 String metric = params->get("metric", "");
                 /// Both limit parameters are optional; negative values are accepted and mean "no limit", like in Prometheus.
                 Int64 limit = getMetadataLimitParam("limit");
@@ -752,10 +737,8 @@ public:
 
                 protocol.getMetadata(getOutputStream(response), metric, limit, limit_per_metric, query_finish_callback);
             }
-            else if (uri_path.ends_with("/labels"))
+            else if (endpoint == Endpoint::Labels)
             {
-                auto & protocol = getProtocol();
-
                 Strings match = params->getAll("match[]");
                 String start = params->get("start", "");
                 String end = params->get("end", "");
@@ -763,20 +746,14 @@ public:
 
                 protocol.getLabels(getOutputStream(response), match, start, end, limit, query_finish_callback);
             }
-            else if (auto label_name = extractLabelValuesName(uri_path))
+            else if (endpoint == Endpoint::LabelValues)
             {
-                auto & protocol = getProtocol();
-
                 Strings match = params->getAll("match[]");
                 String start = params->get("start", "");
                 String end = params->get("end", "");
                 UInt64 limit = getLimitParam();
 
                 protocol.getLabelValues(getOutputStream(response), *label_name, match, start, end, limit, query_finish_callback);
-            }
-            else
-            {
-                writeEndpointNotFound(request, response, "API endpoint not found");
             }
         }
         catch (const Exception & e)
@@ -786,9 +763,6 @@ public:
             /// abort the chunked stream via cancelWithException() instead.
             auto & http_out = parent().getOutputStream(response);
             if (response.sent() || http_out.count() != http_out.offset())
-                throw;
-
-            if (looking_up_table)
                 throw;
 
             /// If the compressor already passed part of the body on, drop it and send the error uncompressed.
@@ -826,6 +800,70 @@ public:
     }
 
 private:
+    /// The endpoints served by this implementation.
+    enum class Endpoint : uint8_t
+    {
+        QueryRange,
+        Query,
+        Federate,
+        Series,
+        Metadata,
+        Labels,
+        LabelValues,
+        FormatQuery,
+        ParseQuery,
+        BuildInfo,
+        Unknown,
+    };
+
+    /// Determines the endpoint by the trailing path segment. For the label values endpoint, also returns the label name.
+    static Endpoint getEndpoint(std::string_view uri_path, std::optional<String> & label_name)
+    {
+        if (uri_path.ends_with("/query_range"))
+            return Endpoint::QueryRange;
+        if (uri_path.ends_with("/query"))
+            return Endpoint::Query;
+        if (uri_path.ends_with("/federate"))
+            return Endpoint::Federate;
+        if (uri_path.ends_with("/series"))
+            return Endpoint::Series;
+        if (uri_path.ends_with("/metadata"))
+            return Endpoint::Metadata;
+        if (uri_path.ends_with("/labels"))
+            return Endpoint::Labels;
+        if (uri_path.ends_with("/format_query"))
+            return Endpoint::FormatQuery;
+        if (uri_path.ends_with("/parse_query"))
+            return Endpoint::ParseQuery;
+        if (uri_path.ends_with("/status/buildinfo"))
+            return Endpoint::BuildInfo;
+        label_name = extractLabelValuesName(uri_path);
+        if (label_name)
+            return Endpoint::LabelValues;
+        return Endpoint::Unknown;
+    }
+
+    /// Whether the endpoint reads time series and so needs the TimeSeries table.
+    static bool endpointNeedsTable(Endpoint endpoint)
+    {
+        switch (endpoint)
+        {
+            case Endpoint::QueryRange:
+            case Endpoint::Query:
+            case Endpoint::Federate:
+            case Endpoint::Series:
+            case Endpoint::Metadata:
+            case Endpoint::Labels:
+            case Endpoint::LabelValues:
+                return true;
+            case Endpoint::FormatQuery:
+            case Endpoint::ParseQuery:
+            case Endpoint::BuildInfo:
+            case Endpoint::Unknown:
+                return false;
+        }
+    }
+
     /// Compresses the response with a method from the Accept-Encoding header, like the HTTP interface does.
     void setResponseCompression(const HTTPServerRequest & request, HTTPServerResponse & response)
     {
