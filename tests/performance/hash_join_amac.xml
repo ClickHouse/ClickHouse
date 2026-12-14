@@ -50,6 +50,20 @@
         ) AS r ON l.k = r.k AND l.t >= r.t
         FORMAT Null
     </query>
+    <!-- `LEFT ANY` keeps one output row per probe, including skipped `NULL` keys and misses. -->
+    <query>
+        SELECT l.k, r.v
+        FROM (SELECT if(number % 8 = 0, NULL, intHash64(cityHash64(number) % 524288)) AS k FROM numbers_mt(16777216)) AS l
+        LEFT ANY JOIN amac_right_small AS r ON l.k = r.k
+        FORMAT Null
+    </query>
+    <!-- About 15 of 16 probes miss. `RIGHT ANTI` only marks matches during the probe. -->
+    <query>
+        SELECT r.v
+        FROM (SELECT intHash64(cityHash64(number) % 4194304) AS k FROM numbers_mt(16777216)) AS l
+        RIGHT ANTI JOIN amac_right_small AS r ON l.k = r.k
+        FORMAT Null
+    </query>
 
     <drop_query>DROP TABLE IF EXISTS amac_right</drop_query>
     <drop_query>DROP TABLE IF EXISTS amac_left_wide</drop_query>
