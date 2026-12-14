@@ -153,7 +153,7 @@ size_t addVariantEncodingSizesOrThrow(size_t lhs, size_t rhs, std::string_view w
 }
 
 void addVariantAnalyzeScalarType(VariantWriteAnalysisNode & node, const DataTypePtr & type);
-DataTypePtr getVariantAnalyzeScalarType(const Field & field, const DataTypePtr & type_hint);
+DataTypePtr getVariantAnalyzeScalarType(const Field & field, const DataTypePtr & type_hint, const FormatSettings & format_settings);
 
 void checkVariantWriteDepth(const FormatSettings & format_settings, size_t depth)
 {
@@ -233,6 +233,10 @@ bool variantSharedDataTypeMayContainObjectKeys(const DataTypePtr & type)
 
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(nested_type.get()))
     {
+        /// A named tuple is written as an object, whose keys are the element names, whatever the element types are.
+        if (tuple_type->hasExplicitNames())
+            return true;
+
         for (const auto & element : tuple_type->getElements())
         {
             if (variantSharedDataTypeMayContainObjectKeys(element))
@@ -742,6 +746,17 @@ bool tryRescaleVariantTemporalValue(Int64 raw_value, UInt32 from_scale, UInt32 t
     return true;
 }
 
+/// A `VARIANT` time is a time of day (`TIME(MICROS)`), while `Time` and `Time64` are durations that can be
+/// negative or exceed a day.
+void checkVariantTimeOfDay(Int64 micros, const IDataType & type)
+{
+    if (micros < 0 || micros >= 86'400'000'000LL)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Cannot write a value of type {} as a `Parquet` `VARIANT` time: a variant time is a time of day, but the value is {} microseconds",
+            type.getName(), micros);
+}
+
 template <typename Predicate>
 std::optional<Field> tryNormalizeVariantTemporalScalarToString(
     const Field & field,
@@ -1033,11 +1048,17 @@ void addVariantAnalyzeScalarType(VariantWriteAnalysisNode & node, const DataType
         stored_type = type;
 }
 
-DataTypePtr getVariantAnalyzeScalarType(const Field & field, const DataTypePtr & type_hint)
+DataTypePtr getVariantAnalyzeScalarType(const Field & field, const DataTypePtr & type_hint, const FormatSettings & format_settings)
 {
     DataTypePtr normalized_type_hint = unwrapVariantTypeHint(type_hint);
     if (normalized_type_hint && tryConvertVariantScalarToShreddedField(field, normalized_type_hint, normalized_type_hint))
+    {
+        /// A value of a type that has no valid shredded `Parquet` representation stays in the residual `value`.
+        /// It must not fall through to the `Field` type below: e.g. a `DateTime` would be shredded as an integer.
+        if (!isVariantShreddedScalarLeafTypeWritable(*normalized_type_hint, format_settings))
+            return nullptr;
         return normalized_type_hint;
+    }
 
     switch (field.getType())
     {
@@ -1594,6 +1615,7 @@ bool tryEncodeVariantScalarFromColumnUsingTypeHint(
             Int64 micros = 0;
             if (!tryRescaleVariantTemporalValue(converted, 0, 6, micros))
                 throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Cannot encode `Time` value as `Parquet` `VARIANT` time");
+            checkVariantTimeOfDay(micros, value_type);
 
             writeVariantSignedIntegralPrimitive(VariantPrimitiveType::TimeNtzMicros, micros, sink);
             return true;
@@ -1619,6 +1641,7 @@ bool tryEncodeVariantScalarFromColumnUsingTypeHint(
             Int64 micros = 0;
             if (!tryRescaleVariantTemporalValue(raw.value, scale, 6, micros))
                 throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Cannot encode `Time64` value as `Parquet` `VARIANT` time");
+            checkVariantTimeOfDay(micros, value_type);
 
             writeVariantSignedIntegralPrimitive(VariantPrimitiveType::TimeNtzMicros, micros, sink);
             return true;
@@ -3745,7 +3768,7 @@ void analyzeVariantColumnarValue(
         Field leaf = isBool(normalized_type)
             ? Field(assert_cast<const ColumnVector<UInt8> &>(*resolved_column).getData()[resolved_row] != 0)
             : (*resolved_column)[resolved_row];
-        if (auto scalar_type = getVariantAnalyzeScalarType(leaf, normalized_type))
+        if (auto scalar_type = getVariantAnalyzeScalarType(leaf, normalized_type, context.format_settings))
             addVariantAnalyzeScalarType(*node, scalar_type);
     }
 }
@@ -4025,6 +4048,44 @@ bool isSupportedVariantShreddedScalarLeafType(const IDataType & type)
             return true;
         default:
             return false;
+    }
+}
+
+bool isVariantShreddedScalarLeafTypeWritable(const IDataType & type, const FormatSettings & format_settings)
+{
+    if (!isSupportedVariantShreddedScalarLeafType(type))
+        return false;
+
+    /// The `Parquet` leaf that `preparePrimitiveColumn` writes for the type must be one of the shredded value types
+    /// (https://github.com/apache/parquet-format/blob/master/VariantShredding.md#shredded-value-types).
+    switch (type.getTypeId())
+    {
+        /// Written as `TIMESTAMP(MILLIS)` or as an unsigned integer, but a shredded timestamp is in micro- or nanoseconds.
+        case TypeIndex::DateTime:
+            return false;
+        case TypeIndex::DateTime64:
+            return getDecimalScale(type) > 3;
+        /// An unannotated `FIXED_LEN_BYTE_ARRAY` is not a shredded type, a shredded binary is a `BYTE_ARRAY`.
+        case TypeIndex::FixedString:
+            return !format_settings.parquet.output_fixed_string_as_fixed_byte_array;
+        /// An `ENUM` annotated `BYTE_ARRAY` is not a shredded type.
+        case TypeIndex::Enum8:
+        case TypeIndex::Enum16:
+            return !format_settings.parquet.output_enum_as_byte_array;
+        /// An unsigned integer is not a shredded type.
+        case TypeIndex::Date:
+            return !format_settings.parquet.output_date_as_uint16;
+        /// An unsigned integer, an unannotated `FIXED_LEN_BYTE_ARRAY` or a decimal with more than 38 digits.
+        case TypeIndex::IPv4:
+        case TypeIndex::IPv6:
+        case TypeIndex::Int128:
+        case TypeIndex::UInt128:
+        case TypeIndex::Int256:
+        case TypeIndex::UInt256:
+        case TypeIndex::Decimal256:
+            return false;
+        default:
+            return true;
     }
 }
 

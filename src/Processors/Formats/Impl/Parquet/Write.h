@@ -200,7 +200,7 @@ using VariantWriteTypeHints = UnorderedMapWithMemoryTracking<std::string, DataTy
 using VariantWriteAnalysisMap = UnorderedMapWithMemoryTracking<std::string, VariantWriteAnalysisEntry>;
 using VariantWrapperPaths = UnorderedSetWithMemoryTracking<String>;
 
-DataTypePtr getDeclaredVariantShreddedTypeForParquetWrite(const DataTypePtr & type);
+DataTypePtr getDeclaredVariantShreddedTypeForParquetWrite(const DataTypePtr & type, const FormatSettings & format_settings);
 bool variantWriteRequiresFileLevelAnalysis(const DataTypePtr & type, bool output_json_as_variant);
 
 /// Parquet file consists of row groups, which consist of column chunks.

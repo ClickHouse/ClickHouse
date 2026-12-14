@@ -115,12 +115,12 @@ bool insertDeclaredVariantObjectPath(DeclaredVariantObjectNode & root, std::stri
     return insertDeclaredVariantObjectPath(child, tail, type);
 }
 
-DataTypePtr getDeclaredVariantShreddedTypeForParquetWriteImpl(const DataTypePtr & type);
+DataTypePtr getDeclaredVariantShreddedTypeForParquetWriteImpl(const DataTypePtr & type, const FormatSettings & format_settings);
 
-DataTypePtr buildDeclaredVariantObjectType(const DeclaredVariantObjectNode & root)
+DataTypePtr buildDeclaredVariantObjectType(const DeclaredVariantObjectNode & root, const FormatSettings & format_settings)
 {
     if (root.children.empty())
-        return getDeclaredVariantShreddedTypeForParquetWriteImpl(root.value_type);
+        return getDeclaredVariantShreddedTypeForParquetWriteImpl(root.value_type, format_settings);
 
     if (root.value_type)
         return nullptr;
@@ -129,7 +129,7 @@ DataTypePtr buildDeclaredVariantObjectType(const DeclaredVariantObjectNode & roo
     Names field_names;
     for (const auto & [field_name, child_node] : root.children)
     {
-        DataTypePtr child_type = buildDeclaredVariantObjectType(child_node);
+        DataTypePtr child_type = buildDeclaredVariantObjectType(child_node, format_settings);
         if (!child_type)
             continue;
 
@@ -143,7 +143,7 @@ DataTypePtr buildDeclaredVariantObjectType(const DeclaredVariantObjectNode & roo
     return make_intrusive<DataTypeTuple>(field_types, field_names);
 }
 
-DataTypePtr getDeclaredVariantShreddedTypeForParquetWriteImpl(const DataTypePtr & type)
+DataTypePtr getDeclaredVariantShreddedTypeForParquetWriteImpl(const DataTypePtr & type, const FormatSettings & format_settings)
 {
     DataTypePtr normalized_type = unwrapVariantTypeHint(type);
     if (!normalized_type)
@@ -154,7 +154,7 @@ DataTypePtr getDeclaredVariantShreddedTypeForParquetWriteImpl(const DataTypePtr 
 
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(normalized_type.get()))
     {
-        DataTypePtr child_type = getDeclaredVariantShreddedTypeForParquetWriteImpl(array_type->getNestedType());
+        DataTypePtr child_type = getDeclaredVariantShreddedTypeForParquetWriteImpl(array_type->getNestedType(), format_settings);
         if (!child_type)
             return nullptr;
 
@@ -170,7 +170,7 @@ DataTypePtr getDeclaredVariantShreddedTypeForParquetWriteImpl(const DataTypePtr 
         Names field_names;
         for (size_t i = 0; i < tuple_type->getElements().size(); ++i)
         {
-            DataTypePtr child_type = getDeclaredVariantShreddedTypeForParquetWriteImpl(tuple_type->getElement(i));
+            DataTypePtr child_type = getDeclaredVariantShreddedTypeForParquetWriteImpl(tuple_type->getElement(i), format_settings);
             if (!child_type)
                 continue;
 
@@ -196,15 +196,15 @@ DataTypePtr getDeclaredVariantShreddedTypeForParquetWriteImpl(const DataTypePtr 
                 return nullptr;
         }
 
-        return buildDeclaredVariantObjectType(root);
+        return buildDeclaredVariantObjectType(root, format_settings);
     }
 
     if (typeid_cast<const DataTypeMap *>(normalized_type.get()))
         return nullptr;
 
-    /// Only scalar leaves the shredded `typed_value` writer can actually emit are accepted;
-    /// anything else (e.g. `Time`/`Time64`) is written through the residual `value` encoding.
-    if (!isSupportedVariantShreddedScalarLeafType(*normalized_type))
+    /// Only scalar leaves the shredded `typed_value` writer can actually emit as a valid shredded type are accepted;
+    /// anything else (e.g. `Time`/`Time64`, or `DateTime`) is written through the residual `value` encoding.
+    if (!isVariantShreddedScalarLeafTypeWritable(*normalized_type, format_settings))
         return nullptr;
 
     return normalized_type;
@@ -723,7 +723,7 @@ void prepareColumnVariant(
 
     if (!shredded_type)
     {
-        DataTypePtr declared_shredded_type = getDeclaredVariantShreddedTypeForParquetWrite(type);
+        DataTypePtr declared_shredded_type = getDeclaredVariantShreddedTypeForParquetWrite(type, format_settings);
         if (declared_shredded_type
             && (column->empty() || !variantWriteRequiresFileLevelAnalysis(type, options.output_json_as_variant)))
         {
@@ -1470,9 +1470,9 @@ void analyzeVariantColumnTypesRecursive(
 
 }
 
-DataTypePtr getDeclaredVariantShreddedTypeForParquetWrite(const DataTypePtr & type)
+DataTypePtr getDeclaredVariantShreddedTypeForParquetWrite(const DataTypePtr & type, const FormatSettings & format_settings)
 {
-    return getDeclaredVariantShreddedTypeForParquetWriteImpl(type);
+    return getDeclaredVariantShreddedTypeForParquetWriteImpl(type, format_settings);
 }
 
 bool variantWriteRequiresFileLevelAnalysis(const DataTypePtr & type, bool output_json_as_variant)

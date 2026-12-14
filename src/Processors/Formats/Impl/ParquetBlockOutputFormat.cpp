@@ -53,7 +53,7 @@ namespace
         return false;
     }
 
-    bool needsDataDependentVariantSchema(const DataTypePtr & type, bool output_json_as_variant)
+    bool needsDataDependentVariantSchema(const DataTypePtr & type, bool output_json_as_variant, const FormatSettings & format_settings)
     {
         if (variantWriteRequiresFileLevelAnalysis(type, output_json_as_variant))
             return true;
@@ -69,17 +69,17 @@ namespace
 
             /// `JSON` columns with no declared shredded shape can still infer a
             /// first-row-group `typed_value` layout for faster `VARIANT` output.
-            return !getDeclaredVariantShreddedTypeForParquetWrite(type);
+            return !getDeclaredVariantShreddedTypeForParquetWrite(type, format_settings);
         }
 
         if (const auto * array_type = typeid_cast<const DataTypeArray *>(normalized_type.get()))
-            return needsDataDependentVariantSchema(array_type->getNestedType(), output_json_as_variant);
+            return needsDataDependentVariantSchema(array_type->getNestedType(), output_json_as_variant, format_settings);
 
         if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(normalized_type.get()))
         {
             for (const auto & element : tuple_type->getElements())
             {
-                if (needsDataDependentVariantSchema(element, output_json_as_variant))
+                if (needsDataDependentVariantSchema(element, output_json_as_variant, format_settings))
                     return true;
             }
 
@@ -88,18 +88,18 @@ namespace
 
         if (const auto * map_type = typeid_cast<const DataTypeMap *>(normalized_type.get()))
         {
-            return needsDataDependentVariantSchema(map_type->getKeyType(), output_json_as_variant)
-                || needsDataDependentVariantSchema(map_type->getValueType(), output_json_as_variant);
+            return needsDataDependentVariantSchema(map_type->getKeyType(), output_json_as_variant, format_settings)
+                || needsDataDependentVariantSchema(map_type->getValueType(), output_json_as_variant, format_settings);
         }
 
         return false;
     }
 
-    bool headerNeedsDataDependentVariantSchema(const Block & header, bool output_json_as_variant)
+    bool headerNeedsDataDependentVariantSchema(const Block & header, bool output_json_as_variant, const FormatSettings & format_settings)
     {
         for (const auto & column : header)
         {
-            if (needsDataDependentVariantSchema(column.type, output_json_as_variant))
+            if (needsDataDependentVariantSchema(column.type, output_json_as_variant, format_settings))
                 return true;
         }
 
@@ -187,7 +187,7 @@ ParquetBlockOutputFormat::ParquetBlockOutputFormat(WriteBuffer & out_, SharedHea
 
         buffered_input.emplace(std::make_shared<const Block>(materializeBlock(header)), tmp_data);
     }
-    else if (!headerNeedsDataDependentVariantSchema(header, options.output_json_as_variant))
+    else if (!headerNeedsDataDependentVariantSchema(header, options.output_json_as_variant, format_settings))
     {
         Block materialized_header = materializeBlock(header);
         schema = convertSchema(materialized_header, options, format_settings, column_field_ids, &variant_wrapper_paths, iceberg_optionality);

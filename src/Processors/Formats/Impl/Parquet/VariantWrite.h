@@ -69,4 +69,9 @@ DataTypePtr inferVariantShreddedTypeForWrite(const VariantWriteAnalysisEntry & a
 /// residual `value` encoding instead of failing on the synthetic `typed_value` column.
 bool isSupportedVariantShreddedScalarLeafType(const IDataType & type);
 
+/// True if a scalar type is supported as a shredded leaf and its `Parquet` leaf mapping under `format_settings`
+/// is a valid shredded value type, so that other readers can read the file. Values of other types are written
+/// in the residual `value`.
+bool isVariantShreddedScalarLeafTypeWritable(const IDataType & type, const FormatSettings & format_settings);
+
 }
