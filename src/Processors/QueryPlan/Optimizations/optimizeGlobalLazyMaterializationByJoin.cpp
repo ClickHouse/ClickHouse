@@ -196,7 +196,7 @@ ActionsDAG & getExpression(QueryPlan::Node & node)
 /// Lets the steps of a chain pass the offset columns of the read through.
 void passOffsetColumnsThrough(const Chain & chain)
 {
-    const auto uint64_type = std::make_shared<DataTypeUInt64>();
+    const auto uint64_type = make_intrusive<DataTypeUInt64>();
     for (auto it = chain.steps.rbegin(); it != chain.steps.rend(); ++it)
     {
         auto & node = **it;
