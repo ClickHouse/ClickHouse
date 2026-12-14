@@ -97,6 +97,9 @@ public:
 
     static void prepareOnClusterQuery(ASTCreateQuery & create, ContextPtr context, const String & cluster_name);
 
+    /// The grants on the FILE source for the files in `user_files` that a dictionary's source reads and its layout writes.
+    static AccessRightsElements getFileAccessOfDictionary(const ASTCreateQuery & create, bool source_replaced_to_null = false);
+
     /// Copying the masked parts of a definition (credentials, keys) gives the copy what they reach, so it requires `SELECT`
     /// on the source and no row policy hiding rows of it or of the tables a read of it goes through.
     static void checkAccessToCopyMaskedDefinition(
