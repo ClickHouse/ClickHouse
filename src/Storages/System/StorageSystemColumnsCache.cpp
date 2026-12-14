@@ -71,6 +71,7 @@ public:
         : ISource(header_)
         , WithContext(context_)
         , max_block_size(max_block_size_)
+        , own_temporary_tables(context_->getExternalTablesByGlobalName())
     {
     }
 
@@ -165,7 +166,10 @@ protected:
                     continue;
                 }
             }
-            else if (!access->isGranted(AccessType::SHOW_TABLES, database_name, table_name)
+            /// The grants on the database for temporary tables are given to everyone: an entry of a temporary
+            /// table is shown only to the session that can name it, see `Context::getExternalTablesByGlobalName`.
+            else if ((database_name == DatabaseCatalog::TEMPORARY_DATABASE && !own_temporary_tables.contains(table_name))
+                || !access->isGranted(AccessType::SHOW_TABLES, database_name, table_name)
                 || !access->isGranted(AccessType::SHOW_COLUMNS, database_name, table_name, meta.column_name))
             {
                 ++current_index;
@@ -210,6 +214,8 @@ protected:
 
 private:
     const UInt64 max_block_size;
+    /// The temporary tables of this session, by their `_tmp_<uuid>` name: the only ones of their database to show.
+    const Tables own_temporary_tables;
     bool done = false;
     bool entries_fetched = false;
     size_t current_index = 0;

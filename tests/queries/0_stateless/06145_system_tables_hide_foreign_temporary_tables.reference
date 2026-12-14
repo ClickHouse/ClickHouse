@@ -1,0 +1,18 @@
+-- another user sees no temporary table of other sessions
+parts	0
+parts_columns	0
+projection_parts	0
+projection_parts_columns	0
+detached_parts	0
+mutations	0
+merges	0
+moves	0
+columns_cache	0
+graphite_retentions	0
+hint	0
+-- the session still sees its own temporary tables
+parts	1
+projection_parts	1
+mutations	1
+detached_parts	1
+graphite_retentions	1
