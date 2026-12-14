@@ -2657,6 +2657,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "password_complexity",
         "default_password_type",
         "bcrypt_workfactor",
+        "max_bcrypt_workfactor",
         "allow_implicit_no_password",
         "allow_no_password",
         "allow_plaintext_password",
