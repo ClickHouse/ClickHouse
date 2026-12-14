@@ -145,6 +145,7 @@ namespace FailPoints
 {
     extern const char database_replicated_startup_pause[];
     extern const char keeper_path_pause_before_creating_object[];
+    extern const char keeper_path_pause_before_using_object[];
     extern const char keeper_path_fail_to_withdraw_database_name[];
     extern const char keeper_path_fail_to_publish_database_name[];
     extern const char database_replicated_drop_before_removing_keeper_failed[];
@@ -814,10 +815,11 @@ void DatabaseReplicated::tryConnectToZooKeeperAndInitDatabase(LoadingStrictnessL
         /// The path was checked before the database was looked for there, and another query could create the database
         /// in between. So a definition that turns out to be one more replica is checked now, when the database
         /// is known to exist and nothing of this replica is written yet.
+        KeeperPathObject database_in_keeper;
         if (!is_first_replica && check_access_to_path)
-            check_access_to_path();
+            database_in_keeper = check_access_to_path().object;
 
-        initDatabaseReplica(current_zookeeper, mode);
+        initDatabaseReplica(current_zookeeper, mode, database_in_keeper);
     }
     catch (...)
     {
@@ -830,7 +832,8 @@ void DatabaseReplicated::tryConnectToZooKeeperAndInitDatabase(LoadingStrictnessL
     }
 }
 
-void DatabaseReplicated::initDatabaseReplica(const ZooKeeperPtr & current_zookeeper, LoadingStrictnessLevel mode)
+void DatabaseReplicated::initDatabaseReplica(
+    const ZooKeeperPtr & current_zookeeper, LoadingStrictnessLevel mode, const KeeperPathObject & database_in_keeper)
 {
     bool is_create_query = mode == LoadingStrictnessLevel::CREATE || mode == LoadingStrictnessLevel::RESTORE;
 
@@ -922,7 +925,7 @@ void DatabaseReplicated::initDatabaseReplica(const ZooKeeperPtr & current_zookee
     if (is_create_query)
     {
         /// Create replica nodes in ZooKeeper. If newly initialized nodes already exist, reuse them.
-        createReplicaNodesInZooKeeper(current_zookeeper);
+        createReplicaNodesInZooKeeper(current_zookeeper, database_in_keeper);
     }
     else if (!replica_exists_in_zk)
     {
@@ -1116,7 +1119,46 @@ bool DatabaseReplicated::waitForReplicaToProcessAllEntries(UInt64 timeout_ms, Sy
     }
 }
 
-void DatabaseReplicated::createReplicaNodesInZooKeeper(const zkutil::ZooKeeperPtr & current_zookeeper)
+void DatabaseReplicated::removeNewReplicaIfDatabaseIsReplaced(
+    const zkutil::ZooKeeperPtr & current_zookeeper, const KeeperPathObject & database_in_keeper)
+{
+    if (!database_in_keeper.needsVerification())
+        return;
+
+    /// The replica has done nothing yet.
+    auto remove_replica = [&]
+    {
+        try
+        {
+            current_zookeeper->tryRemoveRecursive(replica_path);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, "Cannot remove the replica " + replica_path + " of a database that the query was not checked for");
+        }
+    };
+
+    bool is_same_database = false;
+    try
+    {
+        is_same_database = isSameObjectAtKeeperPath(current_zookeeper, database_in_keeper);
+    }
+    catch (...)
+    {
+        /// What the replica is a replica of is not known, so it is removed as well.
+        remove_replica();
+        throw;
+    }
+
+    if (is_same_database)
+        return;
+
+    remove_replica();
+    throwObjectAtKeeperPathIsReplaced(database_in_keeper);
+}
+
+void DatabaseReplicated::createReplicaNodesInZooKeeper(
+    const zkutil::ZooKeeperPtr & current_zookeeper, const KeeperPathObject & database_in_keeper)
 {
     if (!looksLikeReplicatedDatabasePath(current_zookeeper, zookeeper_path))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot add new database replica: provided path {} "
@@ -1166,9 +1208,12 @@ void DatabaseReplicated::createReplicaNodesInZooKeeper(const zkutil::ZooKeeperPt
         }
 
         LOG_DEBUG(log, "Newly initialized replica nodes found in ZooKeeper, reusing them");
+        removeNewReplicaIfDatabaseIsReplaced(current_zookeeper, database_in_keeper);
         createEmptyLogEntry(current_zookeeper);
         return;
     }
+
+    FailPointInjection::pauseFailPoint(FailPoints::keeper_path_pause_before_using_object);
 
     for (int attempts = 10; attempts > 0; --attempts)
     {
@@ -1192,6 +1237,11 @@ void DatabaseReplicated::createReplicaNodesInZooKeeper(const zkutil::ZooKeeperPt
 
         if (code == Coordination::Error::ZOK)
         {
+            /// The database that the query was checked for could be dropped since then, and another one could be created
+            /// at its path. Then the replica is a replica of a database that the query was not checked for,
+            /// and it is removed before it does anything. See `isSameObjectAtKeeperPath`.
+            removeNewReplicaIfDatabaseIsReplaced(current_zookeeper, database_in_keeper);
+
             max_log_ptr_at_creation = parse<UInt32>(max_log_ptr_str);
             createEmptyLogEntry(current_zookeeper);
             return;

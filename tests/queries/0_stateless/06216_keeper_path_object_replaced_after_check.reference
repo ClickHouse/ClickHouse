@@ -1,0 +1,33 @@
+--- a replica of a table that is dropped after the check, with another table created at its path
+(UNFINISHED)
+r1
+0
+the same query once more:
+(ACCESS_DENIED)
+--- the parts of a table that is dropped after the check, with another table created at its path
+(UNFINISHED)
+0
+one part:
+(UNFINISHED)
+0
+--- a table that stays is fetched from
+1
+--- a KeeperMap table over a table that is dropped after the check, with another table created at its path
+(ACCESS_DENIED)
+1
+0
+--- a KeeperMap table over a table that stays, and the names of the tables in Keeper
+copy_map map_that_stays
+--- a replica of a Replicated database that is dropped after the check, with another database created at its path
+(UNFINISHED)
+s1|r1
+0
+--- a table that stays gets the replica, and the replica gets the name of its table in Keeper
+r1
+r2
+2
+copy
+--- a user who may use the path of every table does not depend on what uses the path
+r1
+r2
+3

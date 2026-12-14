@@ -69,6 +69,12 @@ namespace DB
 /// that is checked before a `REVOKE`. An object with the same name cannot be created on this server while the object
 /// with this name is being renamed: both queries lock the name.
 ///
+/// Another query could also drop the object after the check and create another one at the same path. The name of that
+/// object is not the one that the query was checked for. So a query that uses the path of an object that exists looks
+/// at the path once more after it has used it, and undoes what it has done if the object is not the same,
+/// see `isSameObjectAtKeeperPath`. What it has done is of no use to anybody until then: a replica or a table gets
+/// its name in Keeper, and a fetched part gets the name that it can be attached by, only after that.
+///
 /// Another query could also create an object above the path, or nodes inside it, between the check and the creation
 /// of the first object at the path. So the request that creates the object makes sure by itself that it did not happen,
 /// see `KeeperPathConditions`: it is the request that fails, and nothing is written inside the path of another object.
@@ -84,12 +90,31 @@ enum class KeeperPathKind : uint8_t
     KeeperMapTable,
 };
 
-/// What the check of a path tells to the request that creates the first object at the path.
+/// What uses a path in Keeper, as the check of the path has found it: the nodes that an object creates
+/// along with its path and removes when it is dropped, by the transactions that have created them.
+struct KeeperPathObject
+{
+    /// Empty if the query does not depend on what uses the path: the path is not checked,
+    /// or the query may use the path of every object.
+    String path;
+
+    /// `czxid` of the root node of the path and of its node `metadata`. Zero if there is no such node.
+    Int64 root_czxid = 0;
+    Int64 metadata_czxid = 0;
+
+    [[nodiscard]] bool needsVerification() const { return !path.empty(); }
+};
+
+/// What the check of a path tells to the query that uses the path.
 struct KeeperPathConditions
 {
     /// False if the path is not checked: the setting is disabled, or the nodes of the path cannot be read.
     /// Then the object is created as it is without the setting.
     bool is_checked = false;
+
+    /// What used the path when it was checked. A query that uses the path of an object that exists
+    /// makes sure afterwards that it is still the same, see `isSameObjectAtKeeperPath`.
+    KeeperPathObject object;
 
     /// The parts of the path above it that did not exist when the path was checked, from the top.
     /// The request creates them, so it fails if one of them has been created since then, by whatever it was.
@@ -109,6 +134,22 @@ struct KeeperPathConditions
 /// Only for `conditions` that are checked.
 void addKeeperPathConditions(
     Coordination::Requests & requests, const zkutil::ZooKeeperPtr & zookeeper, const KeeperPathConditions & conditions);
+
+/// Whether what uses the path is what used it when the path was checked.
+///
+/// A query is allowed to use the path of an object by the name that the object has when the path is checked.
+/// Another query can drop the object after that and create another one at the same path, with another name.
+/// A request to Keeper cannot tell that a node is not the one that was read before: it can only compare the version
+/// of a node, and a node that is created again has the versions that the node before it could have. So the check
+/// cannot be made a part of the requests of the query. Instead the query looks at the path once more after it has used it.
+/// If the nodes are the ones that were there when the path was checked, they were there all the time in between,
+/// so what the query has read or written is of the object that it was checked for. Otherwise the query undoes
+/// what it has done, and throws, see `throwObjectAtKeeperPathIsReplaced`.
+///
+/// True for an `object` that needs no verification.
+bool isSameObjectAtKeeperPath(const zkutil::ZooKeeperPtr & zookeeper, const KeeperPathObject & object);
+
+[[noreturn]] void throwObjectAtKeeperPathIsReplaced(const KeeperPathObject & object);
 
 /// How the query that defines a table claims the path of the table in Keeper.
 struct KeeperPathClaim
@@ -175,7 +216,8 @@ private:
 /// Checks that the query of `context` may use `path` of the Keeper `zookeeper_name` for the object of `kind`
 /// with the name `database_name`.`table_name` (a database has no `table_name`).
 /// Does nothing unless `access_control_improvements.keeper_path_of_another_object_requires_alter_grant` is enabled.
-/// Returns what the request that creates the first object at the path has to make sure of.
+/// Returns what the request that creates the first object at the path has to make sure of, and the object
+/// that uses the path, for a query that uses the path of an object that exists.
 KeeperPathConditions checkAccessToKeeperPath(
     const ContextPtr & context,
     const String & zookeeper_name,

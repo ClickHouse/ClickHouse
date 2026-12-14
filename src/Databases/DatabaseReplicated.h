@@ -211,12 +211,19 @@ private:
 
     /// The check of the path in Keeper of the query that creates the database. It is used by the first initialization only.
     std::function<KeeperPathConditions()> check_access_to_keeper_path;
-    void initDatabaseReplica(const ZooKeeperPtr & current_zookeeper, LoadingStrictnessLevel mode);
+    /// `database_in_keeper` is the database that the query that adds a replica was checked for,
+    /// see `removeNewReplicaIfDatabaseIsReplaced`.
+    void initDatabaseReplica(
+        const ZooKeeperPtr & current_zookeeper, LoadingStrictnessLevel mode, const KeeperPathObject & database_in_keeper = {});
     Coordination::Requests buildDatabaseNodesInZooKeeper();
     bool createDatabaseNodesInZooKeeper(
         const ZooKeeperPtr & current_zookeeper, const std::function<KeeperPathConditions()> & check_access_to_path);
     static bool looksLikeReplicatedDatabasePath(const ZooKeeperPtr & current_zookeeper, const String & path);
-    void createReplicaNodesInZooKeeper(const ZooKeeperPtr & current_zookeeper);
+    void createReplicaNodesInZooKeeper(const ZooKeeperPtr & current_zookeeper, const KeeperPathObject & database_in_keeper);
+
+    /// After the replica is created in a database that existed: removes the replica and throws if the database is not the one
+    /// that the query was checked for, or if it cannot be found out. See `isSameObjectAtKeeperPath`.
+    void removeNewReplicaIfDatabaseIsReplaced(const ZooKeeperPtr & current_zookeeper, const KeeperPathObject & database_in_keeper);
     /// For Replicated database will return ATTACH for MVs with inner table
     ASTPtr tryGetCreateOrAttachTableQuery(const String & name, ContextPtr context) const;
 

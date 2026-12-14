@@ -173,13 +173,15 @@ public:
 
     std::vector<Entry> getEntries();
 
+    /// Also for the query that has submitted a task and takes it back, see `StorageReplicatedMergeTree::movePartitionToShard`.
+    void removePins(const Entry & entry, zkutil::ZooKeeperPtr zk);
+
 private:
     void run();
     bool step();
     Entry stepEntry(Entry entry, zkutil::ZooKeeperPtr zk);
 
     Entry getEntryByUUID(const UUID & task_uuid);
-    void removePins(const Entry & entry, zkutil::ZooKeeperPtr zk);
     void syncStateFromZK();
 
     StorageReplicatedMergeTree & storage;

@@ -264,6 +264,7 @@ namespace MergeTreeSetting
 namespace FailPoints
 {
     extern const char keeper_path_pause_before_creating_object[];
+    extern const char keeper_path_pause_before_using_object[];
     extern const char keeper_path_fail_to_publish_table_name[];
     extern const char replicated_queue_fail_next_entry[];
     extern const char replicated_queue_unfail_entries[];
@@ -666,8 +667,9 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
         /// The path was checked before the table was looked for there, and another query could create the table
         /// in between. So a definition that turns out to be one more replica is checked now, when the table
         /// is known to exist and nothing of this replica is written yet. See `KeeperPathOwner.h`.
+        KeeperPathObject table_in_keeper;
         if (!is_first_replica && keeper_path_claim.check_access)
-            keeper_path_claim.check_access();
+            table_in_keeper = keeper_path_claim.check_access().object;
 
         try
         {
@@ -709,7 +711,31 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
         }
 
         if (!is_first_replica)
+        {
+            /// A query that depends on what uses the path creates the replica without the name of its table at first:
+            /// what is left of a replica that could not be removed must not let the next query in by its name.
+            if (table_in_keeper.needsVerification())
+            {
+                std::lock_guard lock(name_in_keeper_mutex);
+                is_name_withdrawn = true;
+            }
+
+            FailPointInjection::pauseFailPoint(FailPoints::keeper_path_pause_before_using_object);
+
             createReplica(metadata_snapshot, getCreateQueryZooKeeperRetriesInfo());
+
+            if (table_in_keeper.needsVerification())
+            {
+                /// The table that the query was checked for could be dropped since then, and another one could be created
+                /// at its path. Then the replica is a replica of a table that the query was not checked for,
+                /// and it is removed before it is used. See `isSameObjectAtKeeperPath`.
+                removeNewReplicaIfTableIsReplaced(table_in_keeper, getCreateQueryZooKeeperRetriesInfo());
+
+                /// A table is not dropped from Keeper as long as it has a replica, so the name is of a replica of this table.
+                /// If it is not written now, it is written when the replica is activated.
+                updateNameInKeeper(/* is_renamed= */ false);
+            }
+        }
 
         createNewZooKeeperNodes(getCreateQueryZooKeeperRetriesInfo());
         syncPinnedPartUUIDs(getCreateQueryZooKeeperRetriesInfo());
@@ -727,6 +753,49 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
     initialization_done = true;
 }
 
+
+void StorageReplicatedMergeTree::removeNewReplicaIfTableIsReplaced(
+    const KeeperPathObject & table_in_keeper, const ZooKeeperRetriesInfo & zookeeper_retries_info)
+{
+    /// The replica has no data, no name of a table, and is not active yet.
+    /// If it cannot be removed, it stays in Keeper as a replica that is lost.
+    auto remove_replica = [&]
+    {
+        try
+        {
+            dropReplica(getZooKeeper(), zookeeper_info, log.load());
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, "Cannot remove the replica " + replica_path + " of a table that the query was not checked for");
+        }
+    };
+
+    bool is_same_table = false;
+    try
+    {
+        ZooKeeperRetriesControl retries_ctl{"StorageReplicatedMergeTree::removeNewReplicaIfTableIsReplaced", log.load(), zookeeper_retries_info};
+        retries_ctl.retryLoop([&]
+        {
+            /// As in `createReplica`.
+            if (retries_ctl.isRetry())
+                setZooKeeper();
+            is_same_table = isSameObjectAtKeeperPath(getZooKeeper(), table_in_keeper);
+        });
+    }
+    catch (...)
+    {
+        /// What the replica is a replica of is not known, so it is removed as well.
+        remove_replica();
+        throw;
+    }
+
+    if (is_same_table)
+        return;
+
+    remove_replica();
+    throwObjectAtKeeperPathIsReplaced(table_in_keeper);
+}
 
 bool StorageReplicatedMergeTree::checkFixedGranularityInZookeeper(const ZooKeeperRetriesInfo & zookeeper_retries_info)
 {
@@ -5797,7 +5866,8 @@ bool StorageReplicatedMergeTree::fetchPart(
     bool to_detached,
     size_t quorum,
     zkutil::ZooKeeper::Ptr zookeeper_,
-    bool try_fetch_shared)
+    bool try_fetch_shared,
+    const KeeperPathObject & source_table_in_keeper)
 {
     if (isStaticStorage())
         throw Exception(ErrorCodes::TABLE_IS_PERMANENTLY_READ_ONLY, "Table is in readonly mode due to static storage");
@@ -5838,6 +5908,15 @@ bool StorageReplicatedMergeTree::fetchPart(
     TableLockHolder table_lock_holder;
     if (!to_detached)
         table_lock_holder = lockForShare(RWLockImpl::NO_QUERY, (*settings_ptr)[MergeTreeSetting::lock_acquire_timeout_for_background_operations]);
+
+    /// A part that is fetched to `detached` is in a temporary directory there until it gets its name,
+    /// and nothing is to be attached from this directory: the part is not known to be allowed to the query yet,
+    /// see `source_table_in_keeper` below. It is declared before the part, which removes the directory if it is not.
+    static const String tmp_prefix_of_fetched_part = "tmp-fetch_";
+    scope_guard detached_directory_holder;
+    if (to_detached)
+        detached_directory_holder = getTemporaryPartDirectoryHolder(
+            pathToGenericString(fs::path(DETACHED_DIR_NAME) / (tmp_prefix_of_fetched_part + part_name)));
 
     /// Logging
     Stopwatch stopwatch;
@@ -5974,7 +6053,7 @@ bool StorageReplicatedMergeTree::fetchPart(
                 interserver_scheme,
                 replicated_fetches_throttler,
                 to_detached,
-                "",
+                tmp_prefix_of_fetched_part,
                 &tagger_ptr,
                 try_fetch_shared);
             part_directory_lock = std::move(lock);
@@ -6051,6 +6130,13 @@ bool StorageReplicatedMergeTree::fetchPart(
         }
         else
         {
+            /// The table that the query was checked for could be dropped since then, and another one could be created
+            /// at its path. Then the part is of a table that the query was not checked for. It is still a temporary part,
+            /// which is removed along with its directory, and it does not get the name that it can be attached by.
+            /// See `isSameObjectAtKeeperPath`.
+            if (!isSameObjectAtKeeperPath(zookeeper, source_table_in_keeper))
+                throwObjectAtKeeperPathIsReplaced(source_table_in_keeper);
+
             // The fetched part is valuable and should not be cleaned like a temp part.
             part->is_temp = false;
             part->renameTo(pathToGenericString(fs::path(DETACHED_DIR_NAME) / part_name), true);
@@ -9196,11 +9282,16 @@ void StorageReplicatedMergeTree::fetchPartition(
     }
 
     /// The parts are fetched as they are stored, so whoever may fetch from a table may read all of it. See `KeeperPathOwner.h`.
+    /// The table could be dropped after the check, and another one could be created at its path. So a part that is fetched
+    /// gets the name that it can be attached by only if the table is still the one that the query was checked for,
+    /// see `fetchPart`.
     const auto table_id = getStorageID();
-    checkAccessToKeeperPath(
-        query_context, from_zookeeper_name, from, KeeperPathKind::ReplicatedTable, table_id.database_name, table_id.table_name);
+    const auto source_table_in_keeper = checkAccessToKeeperPath(
+        query_context, from_zookeeper_name, from, KeeperPathKind::ReplicatedTable, table_id.database_name, table_id.table_name).object;
 
     zkutil::ZooKeeperPtr zookeeper = getContext()->getDefaultOrAuxiliaryZooKeeper(from_zookeeper_name);
+
+    FailPointInjection::pauseFailPoint(FailPoints::keeper_path_pause_before_using_object);
 
     if (from.back() == '/')
         from.resize(from.size() - 1);
@@ -9238,7 +9329,7 @@ void StorageReplicatedMergeTree::fetchPartition(
         try
         {
             /// part name, metadata, part_path, true, 0, zookeeper
-            if (!fetchPart(part_name, metadata_snapshot, from_zookeeper_name, part_path, true, 0, zookeeper, /* try_fetch_shared = */ false))
+            if (!fetchPart(part_name, metadata_snapshot, from_zookeeper_name, part_path, true, 0, zookeeper, /* try_fetch_shared = */ false, source_table_in_keeper))
                 throw Exception(ErrorCodes::UNFINISHED, "Failed to fetch part {} from {}", part_name, from_);
         }
         catch (const DB::Exception & e)
@@ -9398,7 +9489,7 @@ void StorageReplicatedMergeTree::fetchPartition(
         for (const String & part : parts_to_fetch)
         {
             /// Passing by reference here is ok. All passed variables are created before the runner, so they will outlive it
-            fetch_partition_runner.enqueueAndKeepTrack([this, &part, &metadata_snapshot, &from_zookeeper_name, &best_replica_path, &zookeeper, &missing_parts_mutex, &missing_parts]()
+            fetch_partition_runner.enqueueAndKeepTrack([this, &part, &metadata_snapshot, &from_zookeeper_name, &best_replica_path, &zookeeper, &missing_parts_mutex, &missing_parts, &source_table_in_keeper]()
             {
                 bool fetched = false;
 
@@ -9412,7 +9503,8 @@ void StorageReplicatedMergeTree::fetchPartition(
                         /*to_detached=*/ true,
                         /*quorum=*/ 0,
                         zookeeper,
-                        /*try_fetch_shared=*/ false);
+                        /*try_fetch_shared=*/ false,
+                        source_table_in_keeper);
                 }
                 catch (const DB::Exception & e)
                 {
@@ -11081,12 +11173,15 @@ void StorageReplicatedMergeTree::movePartitionToShard(
 
     /// The part is written to the table of the destination path, which is in the Keeper of this table. See `KeeperPathOwner.h`.
     /// A replica of a `Replicated` database that replays the query does not repeat the check of the replica that has got it.
+    KeeperPathObject destination_table_in_keeper;
     if (!isSecondaryDDLReplay(query_context))
     {
         const auto table_id = getStorageID();
-        checkAccessToKeeperPath(
-            query_context, zookeeper_info.zookeeper_name, to, KeeperPathKind::ReplicatedTable, table_id.database_name, table_id.table_name);
+        destination_table_in_keeper = checkAccessToKeeperPath(
+            query_context, zookeeper_info.zookeeper_name, to, KeeperPathKind::ReplicatedTable, table_id.database_name, table_id.table_name).object;
     }
+
+    FailPointInjection::pauseFailPoint(FailPoints::keeper_path_pause_before_using_object);
 
     auto zookeeper = getZooKeeperAndAssertNotReadonly();
 
@@ -11173,6 +11268,44 @@ void StorageReplicatedMergeTree::movePartitionToShard(
 
     String task_znode_path = dynamic_cast<const Coordination::CreateResponse &>(*responses.back()).path_created;
     LOG_DEBUG(log, "Created task for part movement between shards at {}", task_znode_path);
+
+    /// The table that the query was checked for could be dropped since then, and another one could be created
+    /// at its path. Then the task is to move the part to a table that the query was not checked for, and it is removed
+    /// before it is started: the first thing that a task does is to wait for the replicas of this table.
+    /// See `isSameObjectAtKeeperPath`. The movement itself is done in the background, after the query.
+    if (destination_table_in_keeper.needsVerification())
+    {
+        auto remove_task = [&]
+        {
+            try
+            {
+                zookeeper->tryRemove(task_znode_path);
+                part_moves_between_shards_orchestrator.removePins(part_move_entry, zookeeper);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, "Cannot remove the task " + task_znode_path + " to move a part to a table that the query was not checked for");
+            }
+        };
+
+        bool is_same_table = false;
+        try
+        {
+            is_same_table = isSameObjectAtKeeperPath(zookeeper, destination_table_in_keeper);
+        }
+        catch (...)
+        {
+            /// What the destination is is not known, so the task is removed as well.
+            remove_task();
+            throw;
+        }
+
+        if (!is_same_table)
+        {
+            remove_task();
+            throwObjectAtKeeperPathIsReplaced(destination_table_in_keeper);
+        }
+    }
 
     /// TODO(nv): Nice to have support for `alter_sync`.
     ///     For now use the system.part_moves_between_shards table for status.

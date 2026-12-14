@@ -102,6 +102,7 @@ namespace FailPoints
     extern const char keepermap_fail_drop_data[];
     extern const char keeper_map_delete_pause_before_multi[];
     extern const char keeper_path_pause_before_creating_object[];
+    extern const char keeper_path_pause_before_using_object[];
     extern const char keeper_path_fail_to_publish_table_name[];
     extern const char keepermap_create_pause_before_drop_lock_version[];
 }
@@ -557,25 +558,43 @@ StorageKeeperMap::StorageKeeperMap(
                     /// The path was checked before the table was looked for there, and another query could create
                     /// the table in between. So a definition that turns out to be one more table over the path
                     /// is checked now, when the table is known to exist. See `KeeperPathOwner.h`.
+                    KeeperPathObject table_in_keeper;
                     if (keeper_path_claim.check_access)
-                        keeper_path_claim.check_access();
+                        table_in_keeper = keeper_path_claim.check_access().object;
 
                     isMetadataStringCompatible(stored_metadata_string, metadata_string, /*throw_on_error=*/ true);
 
-                    auto code = client->tryCreate(zk_table_path, name_for_keeper, zkutil::CreateMode::Persistent);
+                    FailPointInjection::pauseFailPoint(FailPoints::keeper_path_pause_before_using_object);
+
+                    /// A query that depends on what uses the path registers the table without its name at first:
+                    /// what is left of a table that could not be taken out must not let the next query in by its name.
+                    auto code = client->tryCreate(
+                        zk_table_path, table_in_keeper.needsVerification() ? String{} : name_for_keeper, zkutil::CreateMode::Persistent);
 
                     /// A table on the same Keeper path already exists, we just appended our table id to subscribe as a new replica
                     /// We still don't know if the table matches the expected metadata so table_is_valid is not changed
                     /// It will be checked lazily on the first operation
-                    if (code == Coordination::Error::ZOK)
+                    /// `ZNODEEXISTS`: we most likely created the path but got a timeout or disconnect
+                    if (code == Coordination::Error::ZOK
+                        || (code == Coordination::Error::ZNODEEXISTS && (zk_retry.isRetry() || override_metadata)))
                     {
-                        success = true;
-                        return;
-                    }
+                        if (table_in_keeper.needsVerification())
+                        {
+                            /// The table that the query was checked for could be dropped since then, and another one
+                            /// could be created at its path. Then this table has registered itself with a table that
+                            /// the query was not checked for. It takes itself out, and the next attempt checks the path again.
+                            /// See `isSameObjectAtKeeperPath`.
+                            if (!isSameObjectAtKeeperPath(client, table_in_keeper))
+                            {
+                                LOG_INFO(log, "The table at the path {} has been replaced by another one, will check the path again", zk_root_path);
+                                client->tryRemove(zk_table_path);
+                                return;
+                            }
 
-                    /// We most likely created the path but got a timeout or disconnect
-                    if (code == Coordination::Error::ZNODEEXISTS && (zk_retry.isRetry() || override_metadata))
-                    {
+                            /// The table that it is registered with cannot be dropped anymore, so the name is of a table over it.
+                            client->set(zk_table_path, name_for_keeper);
+                        }
+
                         success = true;
                         return;
                     }

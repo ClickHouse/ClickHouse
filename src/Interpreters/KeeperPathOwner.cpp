@@ -30,6 +30,7 @@
 #include <Storages/StorageTableProxy.h>
 
 #include <algorithm>
+#include <array>
 #include <optional>
 #include <vector>
 
@@ -121,6 +122,10 @@ struct KeeperPathState
     bool exists = false;
     String value;
     Int32 num_children = 0;
+
+    /// `czxid` of the path and of its node `metadata`, see `KeeperPathObject`. Zero if there is no such node.
+    Int64 czxid = 0;
+    Int64 metadata_czxid = 0;
 
     /// The nodes inside the path that tell what it is.
     bool has_replicas = false;
@@ -302,6 +307,9 @@ KeeperPathState readKeeperPathState(const zkutil::ZooKeeperPtr & zookeeper, cons
     state.exists = true;
     state.value = path_response.data;
     state.num_children = path_response.stat.numChildren;
+    state.czxid = path_response.stat.czxid;
+    if (metadata_response.error == Coordination::Error::ZOK)
+        state.metadata_czxid = metadata_response.stat.czxid;
 
     state.has_replicas = has_marker(first_marker_of_path);
     state.has_dropped = has_marker(first_marker_of_path + 1);
@@ -677,6 +685,33 @@ void addKeeperPathConditions(
         zkutil::addCheckNotExistsRequest(requests, *zookeeper, node);
 }
 
+bool isSameObjectAtKeeperPath(const zkutil::ZooKeeperPtr & zookeeper, const KeeperPathObject & object)
+{
+    if (!object.needsVerification())
+        return true;
+
+    auto component_guard = Coordination::setCurrentComponent("isSameObjectAtKeeperPath");
+
+    /// So that what another session has done to the path before is seen here.
+    zookeeper->sync(object.path);
+
+    const std::array<String, 2> node_paths{object.path, zkutil::joinZooKeeperPath(object.path, "metadata")};
+    auto nodes = zookeeper->exists(node_paths.begin(), node_paths.end());
+    for (size_t i = 0; i < node_paths.size(); ++i)
+        throwIfNeitherReadNorAbsent(nodes[i].error, node_paths[i]);
+
+    auto czxid = [&](size_t index) { return nodes[index].error == Coordination::Error::ZOK ? nodes[index].stat.czxid : 0; };
+    return czxid(0) == object.root_czxid && czxid(1) == object.metadata_czxid;
+}
+
+void throwObjectAtKeeperPathIsReplaced(const KeeperPathObject & object)
+{
+    throw Exception(ErrorCodes::UNFINISHED,
+        "What uses the path {} in Keeper is not what used it when the query was checked: an object has been dropped "
+        "or created there since then. So the query is not allowed to use what is at this path now, "
+        "and nothing of the query is left there. The query can be repeated", object.path);
+}
+
 KeeperPathConditions checkAccessToKeeperPath(
     const ContextPtr & context,
     const String & zookeeper_name,
@@ -741,8 +776,20 @@ KeeperPathConditions checkAccessToKeeperPath(
     /// nothing is known about it, and the object is created as it is without the check.
     KeeperPathConditions conditions{
         .is_checked = !state.is_unreadable,
+        .object = {},
         .nodes_to_create = std::move(state.absent_ancestors),
         .nodes_that_must_be_absent = std::move(state.absent_metadata_of_ancestors)};
+
+    const bool is_database = kind == KeeperPathKind::ReplicatedDatabase;
+
+    /// A query that may use the path of every object does not depend on what uses the path,
+    /// so it has nothing to make sure of after it has used it. Every other query is allowed by what the path has now.
+    const bool may_use_path_of_every_object = context->getUserID()
+        && (is_database ? context->getAccess()->isGranted(AccessType::ALTER_DATABASE)
+                        : context->getAccess()->isGranted(AccessType::ALTER_TABLE));
+
+    if (!state.is_unreadable && !may_use_path_of_every_object)
+        conditions.object = KeeperPathObject{.path = path, .root_czxid = state.czxid, .metadata_czxid = state.metadata_czxid};
 
     /// The names of the objects that use the path.
     VectorWithMemoryTracking<QualifiedTableName> owners;
@@ -765,7 +812,6 @@ KeeperPathConditions checkAccessToKeeperPath(
             path, object, DDLLogEntry::INITIATOR_USER_VERSION);
 
     const auto access = context->getAccess();
-    const bool is_database = kind == KeeperPathKind::ReplicatedDatabase;
 
     if (owners.empty())
     {

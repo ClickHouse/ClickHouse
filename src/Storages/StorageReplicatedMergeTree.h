@@ -643,6 +643,10 @@ private:
      * Creates a replica in ZooKeeper and adds to the queue all that it takes to catch up with the rest of the replicas.
      */
     void createReplica(const StorageMetadataPtr & metadata_snapshot, const ZooKeeperRetriesInfo & zookeeper_retries_info);
+
+    /// After the replica is created in a table that existed: removes the replica and throws if the table is not the one
+    /// that the query was checked for, or if it cannot be found out. See `isSameObjectAtKeeperPath`.
+    void removeNewReplicaIfTableIsReplaced(const KeeperPathObject & table_in_keeper, const ZooKeeperRetriesInfo & zookeeper_retries_info);
     void createReplicaAttempt(const StorageMetadataPtr & metadata_snapshot, QueryStatusPtr process_list_element) const;
 
     /** Create nodes in the ZK, which must always be, but which might not exist when older versions of the server are running.
@@ -841,6 +845,8 @@ private:
       * If `to_detached`, the part is placed in the `detached` directory.
       * If quorum != 0, then the node for tracking the quorum is updated.
       * Returns false if part is already fetching right now.
+      * `source_table_in_keeper` is the table that the query that fetches a part to `detached` was checked for:
+      * the part is not kept if the table at the path is not this one anymore, see `isSameObjectAtKeeperPath`.
       */
     bool fetchPart(
         const String & part_name,
@@ -850,7 +856,8 @@ private:
         bool to_detached,
         size_t quorum,
         zkutil::ZooKeeper::Ptr zookeeper_ = nullptr,
-        bool try_fetch_shared = true);
+        bool try_fetch_shared = true,
+        const KeeperPathObject & source_table_in_keeper = {});
 
     /** Download the specified part from the specified replica.
       * Used for replace local part on the same s3-shared part in hybrid storage.
