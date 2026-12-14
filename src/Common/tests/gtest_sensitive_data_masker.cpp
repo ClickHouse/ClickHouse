@@ -240,7 +240,10 @@ TEST(Common, ExceptionAddMessageMasked)
 
     // The initial exception message goes through the 2-argument MessageMasked ctor
     // (via the delegating Exception ctor) and was already masked before the fix.
-    std::string sensitive_url = "http://host:9019/?connection_string=jdbc%3Apostgresql%3A%2F%2Fdb%26password%3Ds3cr3t";
+    // The parameter is not `connection_string`: the built-in masking of URL parameters, which
+    // runs after `query_masking_rules`, hides its whole value, including the replacement made
+    // by the configured rule.
+    std::string sensitive_url = "http://host:9019/?options=jdbc%3Apostgresql%3A%2F%2Fdb%26password%3Ds3cr3t";
 
     try
     {
@@ -268,4 +271,35 @@ TEST(Common, ExceptionAddMessageMasked)
     Poco::AutoPtr<Poco::Util::XMLConfiguration> empty_xml_config = new Poco::Util::XMLConfiguration();
     auto empty_masker = std::make_unique<SensitiveDataMasker>(*empty_xml_config, "");
     SensitiveDataMasker::setInstance(std::move(empty_masker));
+}
+
+TEST(Common, SensitiveDataMaskerTryWipeThrow)
+{
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> empty_xml_config = new Poco::Util::XMLConfiguration();
+    DB::SensitiveDataMasker masker(*empty_xml_config, "");
+    masker.addMaskingRule("all a letters", "a+", "--a--", /*throw_on_match=*/false);
+    masker.addMaskingRule("all b letters", "b+", "--b--", /*throw_on_match=*/false);
+    masker.addMaskingRule("rule \"b\" result", "--b--", "*****", /*throw_on_match=*/false);
+
+    /// Nothing matches: nothing is returned.
+    EXPECT_FALSE(masker.tryWipeSensitiveDataThrow("ccc dd"));
+
+    /// The rules are applied one by one, and the result is the same as of `wipeSensitiveDataThrow`.
+    for (const std::string text : {"caab", "bbb c", "aaa", "xaxbx"})
+    {
+        std::string expected = text;
+        ASSERT_GT(masker.wipeSensitiveDataThrow(expected), 0);
+        auto result = masker.tryWipeSensitiveDataThrow(text);
+        ASSERT_TRUE(result.has_value()) << text;
+        EXPECT_EQ(*result, expected) << text;
+    }
+
+    DB::SensitiveDataMasker masker_with_throw(*empty_xml_config, "");
+    masker_with_throw.addMaskingRule("hide a", "a+", "--a--", /*throw_on_match=*/false);
+    masker_with_throw.addMaskingRule("throw on secret", "secret", "******", /*throw_on_match=*/true);
+
+    EXPECT_FALSE(masker_with_throw.tryWipeSensitiveDataThrow("no hit"));
+    EXPECT_EQ(masker_with_throw.tryWipeSensitiveDataThrow("aaa").value(), "--a--");
+    /// A matching `throw_on_match` rule is not checked here: it throws a `LOGICAL_ERROR` exception,
+    /// which aborts the process in debug and sanitizer builds.
 }

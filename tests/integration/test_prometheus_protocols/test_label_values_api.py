@@ -117,24 +117,26 @@ def setup():
             "('direct_metric', {'__name__': 'direct_metric', 'empty_tag': '', 'job': 'j1'}), "
             "('', {'__name__': 'name_in_tags_only', 'job': 'j2'})"
         )
+        # A table of an earlier version storing time ranges in the time ranges target table.
         node.query(
-            "CREATE TABLE prometheus_no_bounds ENGINE=TimeSeries "
-            "SETTINGS store_time_ranges = 0"
+            "CREATE TABLE prometheus_v12 ENGINE=TimeSeries "
+            "SETTINGS version = 12, tags_to_columns = {'host': 'host_column'}"
         )
         node.query(
-            "INSERT INTO prometheus_no_bounds (metric_name, tags, samples) VALUES "
-            "('cpu_usage', {'host': 'server1'}, [(toDateTime64(1000, 3), 0.5)])"
+            "INSERT INTO prometheus_v12 (metric_name, tags, samples) VALUES "
+            "('cpu_usage', {'host': 'server1', 'datacenter': 'us-east'}, [(toDateTime64(1000, 3), 0.5), (toDateTime64(1030, 3), 0.7)]), "
+            "('cpu_usage', {'host': 'server2', 'datacenter': 'us-west'}, [(toDateTime64(1000, 3), 0.3), (toDateTime64(1030, 3), 0.5)]), "
+            "('memory_usage', {'host': 'server1', 'region': 'eu'}, [(toDateTime64(1000, 3), 0.8)])"
         )
         # Timestamps are whole seconds: each series has one sample, at the second given by its `sample_time` label.
+        # The second 86399 is the last one of a time bucket of the tags table, 86400 is the first one of the next bucket.
         node.query(
             "CREATE TABLE prometheus_datetime (samples Array(Tuple(DateTime, Float64))) ENGINE=TimeSeries"
         )
         node.query(
             "INSERT INTO prometheus_datetime (metric_name, tags, samples) VALUES "
-            "('cpu_usage', {'sample_time': '1000'}, [(toDateTime(1000), 0.5)]), "
-            "('cpu_usage', {'sample_time': '1001'}, [(toDateTime(1001), 0.5)]), "
-            "('cpu_usage', {'sample_time': '1002'}, [(toDateTime(1002), 0.5)]), "
-            "('cpu_usage', {'sample_time': '1003'}, [(toDateTime(1003), 0.5)])"
+            "('cpu_usage', {'sample_time': '86399'}, [(toDateTime(86399), 0.5)]), "
+            "('cpu_usage', {'sample_time': '86400'}, [(toDateTime(86400), 0.5)])"
         )
         send_test_data()
         assert_eq_with_retry(node, "SELECT count() > 0 FROM timeSeriesData(prometheus)", "1")
@@ -249,26 +251,29 @@ def test_label_values_empty_decoded_name_is_rejected():
 
 
 def test_label_values_time_range():
-    # All test samples are within [1000, 1030]; only the cpu_usage series extend to 1030.
-    assert get_json_from_api("/api/v1/label/host/values?start=990&end=1040")["data"] == [
-        "server1",
-        "server2",
-    ]
-    assert get_json_from_api("/api/v1/label/host/values?start=2000&end=3000")["data"] == []
-    assert get_json_from_api("/api/v1/label/region/values?start=1030")["data"] == []
-    assert get_json_from_api("/api/v1/label/region/values?end=1000")["data"] == ["eu"]
+    # All test samples are within [1000, 1030], so every time series belongs to the time bucket [0, 86400) of the tags table.
+    # The time range selects time series by their buckets (a superset is allowed by Prometheus).
+    path = "/api/v1/label/host/values"
+    assert get_json_from_api(f"{path}?start=990&end=1040")["data"] == ["server1", "server2"]
+    assert get_json_from_api(f"{path}?start=2000&end=3000")["data"] == ["server1", "server2"]
+    assert get_json_from_api(f"{path}?start=86400&end=90000")["data"] == []
+    # The range [end of the bucket, ...) and (..., start of the bucket] both overlap the bucket of the series.
+    assert get_json_from_api(f"{path}?start=86399")["data"] == ["server1", "server2"]
+    assert get_json_from_api(f"{path}?end=0")["data"] == ["server1", "server2"]
+    assert get_json_from_api(f"{path}?start=86400")["data"] == []
+    assert get_json_from_api(f"{path}?end=-1")["data"] == []
 
 
 def test_label_values_time_range_with_one_metric_reads_the_time_ranges_of_that_metric():
-    # The time ranges table is read over the id range of the metric; series with ids outside the range are kept.
-    data = get_json_from_api("/api/v1/label/host/values?match[]=cpu_usage&start=990&end=1040")["data"]
+    # For a table storing time ranges, the time ranges table is read over the id range of the metric; series with ids outside the range are kept.
+    data = get_json_from_api("/v12/api/v1/label/host/values?match[]=cpu_usage&start=990&end=1040")["data"]
     assert data == ["server1", "server2"]
     query = last_query_text("groupUniqArray(host_column)")
     time_ranges_subquery, outer_where = query.split(" AS time_ranges_subquery USING (id) WHERE ")
     assert "lessOrEquals(id, tuple(sipHash64('cpu_usage'), toUUID('ffffffff-ffff-ffff-ffff-ffffffffffff')))" in time_ranges_subquery
     assert "notEquals(tupleElement(id, 1), sipHash64('cpu_usage'))" in outer_where
     # Without a `__name__` matcher there is no metric id range to read over.
-    get_json_from_api("/api/v1/label/host/values?start=990&end=1040")
+    get_json_from_api("/v12/api/v1/label/host/values?start=990&end=1040")
     assert "sipHash64" not in last_query_text("groupUniqArray(host_column)")
 
 
@@ -281,21 +286,16 @@ def test_label_values_empty_optional_parameters_are_ignored():
     assert data == ["server1", "server2"]
 
 
-def test_label_values_time_range_is_ignored_without_stored_time_bounds():
-    # Without stored time ranges the time range is ignored (a superset is allowed by Prometheus).
-    data = get_json_from_api("/no_bounds/api/v1/label/host/values?start=2000&end=3000")["data"]
-    assert data == ["server1"]
-
-
 def test_label_values_fractional_time_range_with_datetime_timestamps():
     # The table stores whole seconds while `start` and `end` have millisecond precision: the bounds are rounded
-    # towards the inside of the range, so [1000.5, 1002.5] means the seconds 1001 and 1002.
+    # towards the inside of the range, so [86399.5, 86400.5] means the second 86400 only. The two series are in
+    # different time buckets of the tags table, so the rounded bounds select them one by one.
     path = "/datetime/api/v1/label/sample_time/values"
-    assert get_json_from_api(f"{path}?start=1000.5&end=1002.5")["data"] == ["1001", "1002"]
-    assert get_json_from_api(f"{path}?start=1002.5")["data"] == ["1003"]
-    assert get_json_from_api(f"{path}?end=1000.5")["data"] == ["1000"]
-    # No whole second is in [1000.2, 1000.8].
-    assert get_json_from_api(f"{path}?start=1000.2&end=1000.8")["data"] == []
+    assert get_json_from_api(f"{path}?start=86399.5&end=86400.5")["data"] == ["86400"]
+    assert get_json_from_api(f"{path}?start=86399.5")["data"] == ["86400"]
+    assert get_json_from_api(f"{path}?end=86399.5")["data"] == ["86399"]
+    # No whole second is in [86399.2, 86399.8].
+    assert get_json_from_api(f"{path}?start=86399.2&end=86399.8")["data"] == []
 
 
 def test_label_values_limit_reports_truncation():
@@ -338,6 +338,8 @@ def test_label_values_records_query_finish():
 def test_label_values_metric_names_read_only_the_metric_name_column():
     assert get_json_from_api("/api/v1/label/__name__/values")["data"] == ALL_METRIC_NAMES
     assert columns_read_by_last_query("groupUniqArray(metric_name)") == "['metric_name']"
+    assert get_json_from_api("/api/v1/label/__name__/values?start=990&end=1040")["data"] == ALL_METRIC_NAMES
+    assert columns_read_by_last_query("groupUniqArray(metric_name)") == "['bucket','metric_name']"
 
 
 def test_label_values_dedicated_column_reads_only_that_column():

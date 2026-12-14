@@ -12,6 +12,7 @@
 #include <Core/Names.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/SipHash.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <Interpreters/Context_fwd.h>
 
 #include "config.h"
@@ -31,7 +32,6 @@ using FunctionOverloadResolverPtr = std::shared_ptr<IFunctionOverloadResolver>;
 class FunctionNode;
 
 class IDataType;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 
 class ColumnConst;
 using ColumnConstPtr = COW<IColumn>::immutable_ptr<ColumnConst>;
@@ -405,6 +405,9 @@ public:
     /// Replace each node listed in `substitutions` (a node of this DAG) with a constant COLUMN node.
     void substitute(const std::unordered_map<const Node *, ColumnWithTypeAndName> & substitutions);
 
+    /// turns node into an alias of source in place, so its readers read source
+    void replaceWithAlias(const Node * node, const Node & source);
+
     /// Rewire consumers of the input named `input_name` to a constant. The input node and the output
     /// list are unchanged, so an output that IS that input keeps the value supplied for it; an output
     /// computed FROM it, including an alias, is a consumer and sees `replacement`.
@@ -531,9 +534,7 @@ public:
     struct SplitArrayJoinResult;
 
     /// Split out the first `arrayJoin` so it can become an ArrayJoinStep between `before` and `after`, nullopt if none.
-    /// With `nondeterministic_before_expansion`, a non-deterministic node that does not depend on the join
-    /// goes to `before` too, so it is drawn once per source row.
-    [[nodiscard]] std::optional<SplitArrayJoinResult> extractFirstArrayJoin(bool nondeterministic_before_expansion = false) const;
+    [[nodiscard]] std::optional<SplitArrayJoinResult> extractFirstArrayJoin() const;
 
     /// Splits actions into two parts. First part has minimal size sufficient for calculation of
     /// column_name and additional_split_nodes. Outputs of initial actions must contain column_name.
@@ -619,6 +620,7 @@ public:
       * @param equivalent_right_stream_column_to_left_stream_column - equivalent right stream column name to left stream column map.
       * @param cross_type_equivalent_columns - the equivalent columns whose replacement is a cast of the opposite side's
       * key rather than a rename of an equal-typed column.
+      * @param null_rejecting_equivalent_columns - equivalent columns that are never null in a matched row
       * @param equivalent_expression_nodes - a JOIN key can be an expression that this DAG computes again, so no input
       * has its name. The map key is a node of this DAG that computes such a JOIN key. The map value is the name
       * that the JOIN key has in the two maps above, which go by name.
@@ -637,6 +639,7 @@ public:
         const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & equivalent_left_stream_column_to_right_stream_column,
         const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & equivalent_right_stream_column_to_left_stream_column,
         const NameSet & cross_type_equivalent_columns,
+        const NameSet & null_rejecting_equivalent_columns,
         const UnorderedMapWithMemoryTracking<const Node *, String> & equivalent_expression_nodes,
         bool keep_runtime_filters_out_of_left_stream,
         bool keep_runtime_filters_out_of_right_stream,

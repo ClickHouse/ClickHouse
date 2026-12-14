@@ -76,8 +76,9 @@ public:
     static std::unordered_map<String, String> makeColumnNameByTagNameMap(const TimeSeriesSettings & time_series_settings);
 
     /// Makes `SELECT <select_list> FROM <tags_table> WHERE <matchers and time bounds>` reading the tags table directly.
-    /// The time bounds have the scale `time_scale` and are applied like in makeSelectIDsQuery: to the stored time ranges
-    /// of the series if the table stores them, read over the id ranges of the selected metrics.
+    /// The time bounds have the scale `time_scale` and are applied like in makeSelectIDsQuery: to the `bucket` column of
+    /// the tags table if it stores a row per time bucket, or to the stored time ranges of the series if the table stores them,
+    /// read over the id ranges of the selected metrics.
     /// If no timestamp of the table is in the time range, the WHERE clause is `false`.
     /// The query must be executed with the settings set by applySettingsForSelectIDsQuery.
     static ASTPtr makeSelectFromTagsTable(

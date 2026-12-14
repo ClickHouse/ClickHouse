@@ -8,6 +8,7 @@
 #include <Core/Field.h>
 #include <Core/IResolvedFunction.h>
 #include <Core/ValuesWithType.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <Interpreters/Context_fwd.h>
 #include <base/defines.h>
 #include <base/types.h>
@@ -40,7 +41,6 @@ class WriteBuffer;
 class IColumn;
 class IDataType;
 
-using DataTypePtr = std::shared_ptr<const IDataType>;
 using DataTypes = VectorWithMemoryTracking<DataTypePtr>;
 
 struct AggregateFunctionProperties;
@@ -227,6 +227,20 @@ public:
         return false;
     }
 
+    /// Whether `intersect` is implemented. It is possible for the functions whose state holds the set of distinct
+    /// arguments (`uniqExact`, `groupUniqArray`, `groupBitmap`) or a deterministic sample or a sketch of it (`uniq`, `uniqTheta`).
+    virtual bool canIntersect() const { return false; }
+
+    /// Replaces the state in `place` with the state of the intersection of the sets of arguments aggregated in `place`
+    /// and in `rhs`, i.e. with the state that would be produced by aggregating only the arguments present in both.
+    /// The functions keeping the exact set produce exactly such a state. The functions keeping a sample or a sketch
+    /// produce a valid state of the intersection, which estimates it with an error of the same kind, but which is not
+    /// necessarily identical to a state aggregated from the intersection directly (it may be sampled more coarsely).
+    /// The states must belong to the same function or have the same state representation (see `haveSameStateRepresentation`).
+    /// Returns whether the resulting state has aggregated any value (for the `Nullable` adapter, which keeps a flag of that).
+    /// Throws `NOT_IMPLEMENTED` if `canIntersect` returns false.
+    virtual bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const;
+
     /// Return true if it is allowed to replace call of `addBatch`
     /// to `addBatchSinglePlace` for ranges of consecutive equal keys.
     virtual bool canOptimizeEqualKeysRanges() const { return true; }
@@ -315,7 +329,7 @@ public:
     virtual void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> version = std::nullopt) const = 0; /// NOLINT
 
     /// Devirtualize serialize call.
-    virtual void serializeBatch(const PaddedPODArray<AggregateDataPtr> & data, size_t start, size_t size, WriteBuffer & buf, std::optional<size_t> version = std::nullopt) const = 0; /// NOLINT
+    virtual void serializeBatch(PaddedSpan<const AggregateDataPtr> data, size_t start, size_t size, WriteBuffer & buf, std::optional<size_t> version = std::nullopt) const = 0; /// NOLINT
 
     /// An upper bound on the bytes `serialize` writes, if one exists. When it does, `serializeBatch`
     /// fills the destination buffer with states back to back through `serializeToMemory` instead of
@@ -598,6 +612,17 @@ public:
         return true;
     }
 
+    /** Throws if the settings of the query scope that uses the function forbid what the function does,
+      * e.g. `estimateCompressionRatio` with a codec whose enable setting is disabled. It is called where a query
+      * uses the function, not by the factory: the factory also reconstructs the types of already stored states
+      * (`Dynamic`, `Native`), and these must stay readable. Combinators forward to the wrapped function.
+      */
+    virtual void checkAllowedBySettings(const Settings & settings) const
+    {
+        if (auto nested = getNestedFunction())
+            nested->checkAllowedBySettings(settings);
+    }
+
     const DataTypePtr & getResultType() const override { return result_type; }
     const DataTypes & getArgumentTypes() const override { return argument_types; }
 
@@ -650,7 +675,7 @@ private:
     /// run instead of being reloaded from the WriteBuffer for every field.
     void ALWAYS_INLINE serializeBatchToMemory(
         const Derived * function,
-        const PaddedPODArray<AggregateDataPtr> & data,
+        PaddedSpan<const AggregateDataPtr> data,
         size_t start,
         size_t end,
         WriteBuffer & buf,
@@ -757,7 +782,7 @@ public:
         }
     }
 
-    void serializeBatch(const PaddedPODArray<AggregateDataPtr> & data, size_t start, size_t size, WriteBuffer & buf, std::optional<size_t> version) const final // NOLINT
+    void serializeBatch(PaddedSpan<const AggregateDataPtr> data, size_t start, size_t size, WriteBuffer & buf, std::optional<size_t> version) const final // NOLINT
     {
         if (start >= size)
             return;

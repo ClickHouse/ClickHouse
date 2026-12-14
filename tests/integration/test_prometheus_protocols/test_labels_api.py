@@ -98,14 +98,6 @@ def setup():
             "CREATE TABLE prometheus ENGINE=TimeSeries "
             "SETTINGS tags_to_columns = {'host': 'host_column'}"
         )
-        node.query(
-            "CREATE TABLE prometheus_no_bounds ENGINE=TimeSeries "
-            "SETTINGS store_time_ranges = 0"
-        )
-        node.query(
-            "INSERT INTO prometheus_no_bounds (metric_name, tags, samples) VALUES "
-            "('cpu_usage', {'host': 'server1'}, [(toDateTime64(1000, 3), 0.5)])"
-        )
         # The `job` tag is stored in a column named like the alias of the aggregated array in the generated SQL.
         node.query(
             "CREATE TABLE prometheus_alias ENGINE=TimeSeries "
@@ -122,6 +114,17 @@ def setup():
             "INSERT INTO FUNCTION timeSeriesTags(prometheus_direct) (metric_name, tags) VALUES "
             "('direct_metric', {'__name__': 'direct_metric', 'empty_tag': '', 'job': 'j1'}), "
             "('', {'__name__': 'name_in_tags_only', 'job': 'j2'})"
+        )
+        # A table of an earlier version storing time ranges in the time ranges target table.
+        node.query(
+            "CREATE TABLE prometheus_v12 ENGINE=TimeSeries "
+            "SETTINGS version = 12, tags_to_columns = {'host': 'host_column'}"
+        )
+        node.query(
+            "INSERT INTO prometheus_v12 (metric_name, tags, samples) VALUES "
+            "('cpu_usage', {'host': 'server1', 'datacenter': 'us-east'}, [(toDateTime64(1000, 3), 0.5), (toDateTime64(1030, 3), 0.7)]), "
+            "('cpu_usage', {'host': 'server2', 'datacenter': 'us-west'}, [(toDateTime64(1000, 3), 0.3), (toDateTime64(1030, 3), 0.5)]), "
+            "('memory_usage', {'host': 'server1', 'region': 'eu'}, [(toDateTime64(1000, 3), 0.8)])"
         )
         send_test_data()
         assert_eq_with_retry(node, "SELECT count() > 0 FROM timeSeriesData(prometheus)", "1")
@@ -184,34 +187,31 @@ def test_labels_rejects_invalid_selectors(selector):
 
 
 def test_labels_time_range():
-    # All test samples are within [1000, 1030].
+    # All test samples are within [1000, 1030], so every time series belongs to the time bucket [0, 86400) of the tags table.
+    # The time range selects time series by their buckets (a superset is allowed by Prometheus).
     assert get_json_from_api("/api/v1/labels?start=990&end=1040")["data"] == ALL_LABELS
-    assert get_json_from_api("/api/v1/labels?start=2000&end=3000")["data"] == []
-    assert get_json_from_api("/api/v1/labels?start=0&end=500")["data"] == []
+    assert get_json_from_api("/api/v1/labels?start=2000&end=3000")["data"] == ALL_LABELS
+    assert get_json_from_api("/api/v1/labels?start=86400&end=90000")["data"] == []
 
 
 def test_labels_time_range_is_inclusive_and_supports_one_sided_bounds():
-    # Only the cpu_usage series extend to 1030; the other series end at 1000.
-    assert get_json_from_api("/api/v1/labels?start=1030")["data"] == [
-        "__name__",
-        "datacenter",
-        "host",
-    ]
-    assert get_json_from_api("/api/v1/labels?end=1000")["data"] == ALL_LABELS
-    assert get_json_from_api("/api/v1/labels?start=1031")["data"] == []
-    assert get_json_from_api("/api/v1/labels?end=999")["data"] == []
+    # The range [end of the bucket, ...) and (..., start of the bucket] both overlap the bucket of the series.
+    assert get_json_from_api("/api/v1/labels?start=86399")["data"] == ALL_LABELS
+    assert get_json_from_api("/api/v1/labels?end=0")["data"] == ALL_LABELS
+    assert get_json_from_api("/api/v1/labels?start=86400")["data"] == []
+    assert get_json_from_api("/api/v1/labels?end=-1")["data"] == []
 
 
 def test_labels_time_range_with_one_metric_reads_the_time_ranges_of_that_metric():
-    # The time ranges table is read over the id range of the metric; series with ids outside the range are kept.
-    data = get_json_from_api("/api/v1/labels?match[]=cpu_usage&start=990&end=1040")["data"]
+    # For a table storing time ranges, the time ranges table is read over the id range of the metric; series with ids outside the range are kept.
+    data = get_json_from_api("/v12/api/v1/labels?match[]=cpu_usage&start=990&end=1040")["data"]
     assert data == ["__name__", "datacenter", "host"]
     query = last_query_text("groupUniqArrayArray(arrayConcat(")
     time_ranges_subquery, outer_where = query.split(" AS time_ranges_subquery USING (id) WHERE ")
     assert "lessOrEquals(id, tuple(sipHash64('cpu_usage'), toUUID('ffffffff-ffff-ffff-ffff-ffffffffffff')))" in time_ranges_subquery
     assert "notEquals(tupleElement(id, 1), sipHash64('cpu_usage'))" in outer_where
     # Without a `__name__` matcher there is no metric id range to read over.
-    get_json_from_api("/api/v1/labels?start=990&end=1040")
+    get_json_from_api("/v12/api/v1/labels?start=990&end=1040")
     assert "sipHash64" not in last_query_text("groupUniqArrayArray(arrayConcat(")
 
 
@@ -222,12 +222,6 @@ def test_labels_rejects_inverted_time_range():
 def test_labels_empty_optional_parameters_are_ignored():
     data = get_json_from_api("/api/v1/labels?start=&end=&limit=")["data"]
     assert data == ALL_LABELS
-
-
-def test_labels_time_range_is_ignored_without_stored_time_bounds():
-    # Without stored time ranges the time range is ignored (a superset is allowed by Prometheus).
-    data = get_json_from_api("/no_bounds/api/v1/labels?start=2000&end=3000")["data"]
-    assert data == ["__name__", "host"]
 
 
 def test_labels_limit_reports_truncation():
@@ -272,6 +266,8 @@ def test_labels_reads_only_the_keys_of_the_tags_map():
     # the query reads the `tags.keys` subcolumn and the sizes of the dedicated columns, not the values of the map.
     assert get_json_from_api("/api/v1/labels")["data"] == ALL_LABELS
     assert columns_read_by_last_query("groupUniqArrayArray(arrayConcat(") == "['host_column.size','metric_name','tags.keys']"
+    assert get_json_from_api("/api/v1/labels?start=990&end=1040")["data"] == ALL_LABELS
+    assert columns_read_by_last_query("groupUniqArrayArray(arrayConcat(") == "['bucket','host_column.size','metric_name','tags.keys']"
 
 
 def test_labels_matcher_on_column_named_like_the_alias():
