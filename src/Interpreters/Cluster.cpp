@@ -16,6 +16,7 @@
 #include <Common/StringUtils.h>
 #include <Common/escapeForFileName.h>
 #include <Common/isLocalAddress.h>
+#include <Common/logger_useful.h>
 #include <Common/parseAddress.h>
 #include <Common/randomSeed.h>
 
@@ -562,6 +563,32 @@ Cluster::Cluster(const Poco::Util::AbstractConfiguration & config,
     /// whose names they are - the same role `shard_scope_key` plays for a `Replicated` database.
     shard_scope_identity
         = makeShardScopeIdentity(CONFIG_SHARDS_SCOPE, use_shards_names ? cluster_name : String{}, shard_keys);
+
+    /// The secret authenticates the queries between the servers, but it does not encrypt them and does not protect them
+    /// from changes on the way. Tell the administrator when other servers of the cluster are reached without TLS.
+    if (!secret.empty())
+    {
+        size_t insecure_replicas = 0;
+        String example;
+        for (const auto & replicas : addresses_with_failover)
+        {
+            for (const auto & replica : replicas)
+            {
+                if (replica.secure == Protocol::Secure::Enable || replica.is_this_server)
+                    continue;
+                if (example.empty())
+                    example = replica.readableString();
+                ++insecure_replicas;
+            }
+        }
+
+        if (insecure_replicas != 0)
+            LOG_WARNING(getLogger("Cluster"),
+                "Cluster '{}' has a `<secret>`, but {} of its replicas, for example {}, are not configured with `<secure>1</secure>`. "
+                "The secret authenticates the queries between the servers, but it does not encrypt them and does not protect them "
+                "from changes on the network. Use `<secure>1</secure>` if the network between the servers is not trusted",
+                cluster_name, insecure_replicas, example);
+    }
 
     initMisc();
 }
