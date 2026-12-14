@@ -77,9 +77,14 @@ namespace
         /// must know that form, so a host an older initiator dispatched keeps to the logical files.
         kVersionWithBlobsListContainer = 5,
 
-        /// Not the newest that exists: writing a part as its container is compiled only under
-        /// `CLICKHOUSE_CLOUD`, so a build without it must not advertise 5 to the hosts it dispatches.
-        kCurrentVersion = 4,
+        /// Not the newest that exists: the container form, and the manifest version marking it, are
+        /// compiled only under `CLICKHOUSE_CLOUD`. A public initiator advertising 5 would have its hosts
+        /// reduce parts to containers and then publish a manifest that does not say so.
+#if CLICKHOUSE_CLOUD
+        kCurrentVersion = kVersionWithBlobsListContainer,
+#else
+        kCurrentVersion = kVersionWithSQLDefinedHandlersRestoreRights,
+#endif
     };
 }
 
