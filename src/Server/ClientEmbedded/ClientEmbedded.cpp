@@ -10,7 +10,6 @@
 #include <Core/Settings.h>
 
 
-
 namespace DB
 {
 

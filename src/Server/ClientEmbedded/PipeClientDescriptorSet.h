@@ -58,7 +58,7 @@ public:
         pipe_in.close(Poco::Pipe::CLOSE_WRITE);
     }
 
-    bool isPty() const override { return false; }
+    [[nodiscard]] bool isPty() const override { return false; }
 
     ~PipeClientDescriptorSet() override = default;
 
