@@ -1,5 +1,8 @@
-reference	16	61440
-local	16	61440
-distributed_plan	16	61440
-06169_distributed_plan	1
-06169_local	1
+reference
+16	61440
+local
+16	61440
+1	1	1	0
+distributed plan
+16	61440
+1	1	1	1
