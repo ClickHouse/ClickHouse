@@ -78,26 +78,33 @@ def kafka_create_topic(
                 raise
 
 
-def kafka_delete_topic(admin_client, topic, max_retries=50):
+def kafka_delete_topics(admin_client, topics, max_retries=50, *, wait_retries=None):
+    if not topics:
+        return
+
     # Retry the delete RPC on transient broker/controller errors, like kafka_create_topic.
-    # UnknownTopicOrPartitionError means the topic is absent, which is the requested end
-    # state, so it is not retried; the listing loop below is what confirms it.
+    requested = set(topics)
     result = None
     retries = 0
     while True:
         try:
-            result = admin_client.delete_topics([topic])
-            break
-        except kafka.errors.UnknownTopicOrPartitionError as e:
-            logging.debug(f"Topic {topic} is already absent: {e}")
+            # `UnknownTopicOrPartitionError` can be transient even for one topic.
+            # In a batch it can also mask other failures, since kafka-python-ng raises only the first error.
+            if retries:
+                topics = sorted(requested.intersection(admin_client.list_topics()))
+                if not topics:
+                    return
+
+            result = admin_client.delete_topics(topics)
             break
         except Exception as e:
             retries += 1
-            time.sleep(0.5)
-            if retries < max_retries:
-                logging.warning(f"Failed to delete topic {e}")
-            else:
+            if retries >= max_retries:
+                if isinstance(e, kafka.errors.UnknownTopicOrPartitionError):
+                    break  # Confirm absence in the listing loop below.
                 raise
+            logging.warning(f"Failed to delete topics {topics}: {e}")
+            time.sleep(0.5)
 
     if result is not None:
         for deleted_topic, e in result.topic_error_codes:
@@ -106,17 +113,23 @@ def kafka_delete_topic(admin_client, topic, max_retries=50):
             else:
                 logging.error(f"Failed to delete topic {deleted_topic}: {e}")
 
+    # Deletion is asynchronous. Check all requested topics, not just those in the last retry.
+    if wait_retries is None:
+        wait_retries = max_retries
     retries = 0
     while True:
-        topics_listed = admin_client.list_topics()
-        logging.debug(f"TOPICS LISTED: {topics_listed}")
-        if topic not in topics_listed:
+        remaining = requested.intersection(admin_client.list_topics())
+        if not remaining:
             return
-        else:
-            retries += 1
-            time.sleep(0.5)
-            if retries > max_retries:
-                raise Exception(f"Failed to delete topics {topic}, {result}")
+        if retries >= wait_retries:
+            raise Exception(f"Failed to delete topics {sorted(remaining)}, {result}")
+        logging.debug(f"Waiting for topics to be deleted: {remaining}")
+        retries += 1
+        time.sleep(0.5)
+
+
+def kafka_delete_topic(admin_client, topic, max_retries=50):
+    kafka_delete_topics(admin_client, [topic], max_retries)
 
 
 @contextmanager
@@ -583,40 +596,8 @@ def describe_consumer_group(kafka_cluster, name):
 def clean_test_database_and_topics(instance, cluster):
     instance.query("DROP DATABASE IF EXISTS test SYNC; CREATE DATABASE test;")
     admin_client = get_admin_client(cluster)
-
-    def get_topics_to_delete():
-        return [t for t in admin_client.list_topics() if not t.startswith("_")]
-
-    topics = get_topics_to_delete()
-    logging.debug(f"Deleting topics: {topics}")
-    # Retry the delete RPC on transient broker/controller errors, like kafka_create_topic.
-    retries = 0
-    while True:
-        try:
-            result = admin_client.delete_topics(topics)
-            break
-        except Exception as e:
-            retries += 1
-            time.sleep(0.5)
-            if retries < 50:
-                logging.warning(f"Failed to delete topics {e}")
-            else:
-                raise
-    for topic, error in result.topic_error_codes:
-        if error != 0:
-            logging.warning(f"Received error {error} while deleting topic {topic}")
-        else:
-            logging.info(f"Deleted topic {topic}")
-
-    retries = 0
-    topics = get_topics_to_delete()
-    while len(topics) != 0:
-        logging.info(f"Existing topics: {topics}")
-        if retries >= 5:
-            raise Exception(f"Failed to delete topics {topics}")
-        retries += 1
-        time.sleep(0.5)
-        topics = get_topics_to_delete()
+    topics = [t for t in admin_client.list_topics() if not t.startswith("_")]
+    kafka_delete_topics(admin_client, topics, wait_retries=5)
 
 
 KAFKA_TOPIC_OLD = "old_t"
