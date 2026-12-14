@@ -403,7 +403,7 @@ GeometryArgument::GeometryArgument(
     if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(state.column.get()))
     {
         state.nullable_holder = state.column;
-        state.null_map = column_nullable->getNullMapData();
+        state.null_map = column_nullable->tryGetNullMapData();
         state.column = column_nullable->getNestedColumnPtr();
     }
 
@@ -1367,14 +1367,18 @@ public:
             if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(column.get()))
             {
                 holders.push_back(column);
-                const NullMapView null_map = column_nullable->getNullMapData();
+                /// A column without a null map has no NULLs.
+                const std::optional<NullMapView> null_map = column_nullable->tryGetNullMapData();
                 column = column_nullable->getNestedColumnPtr();
                 if (!is_const)
                 {
-                    null_maps[position] = null_map;
-                    nullable_positions.push_back(position);
+                    if (null_map)
+                    {
+                        null_maps[position] = null_map;
+                        nullable_positions.push_back(position);
+                    }
                 }
-                else if (null_map[0])
+                else if (null_map && (*null_map)[0])
                 {
                     always_null = true;
                 }
