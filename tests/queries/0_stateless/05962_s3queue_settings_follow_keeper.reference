@@ -11,6 +11,7 @@ tracked_file_ttl_sec	60
 tracked_files_limit	7
 METADATA_MISMATCH
 delete
+1	0
 2	2
 3	3
 1

@@ -61,6 +61,20 @@ $CLICKHOUSE_CLIENT -q "CREATE TABLE ${db}.c (x UInt64) ENGINE = S3Queue('http://
 $CLICKHOUSE_CLIENT --distributed_ddl_output_mode=none -q "ALTER TABLE ${db}.c ON CLUSTER test_shard_localhost MODIFY SETTING after_processing = 'delete'"
 $CLICKHOUSE_CLIENT -q "SELECT value FROM system.s3_queue_settings WHERE database = '${db}' AND table = 'c' AND name = 'after_processing'"
 
+# The table processes an object with the `after_processing` it took from keeper.
+d_path="/clickhouse/${CLICKHOUSE_DATABASE}/d"
+d_url="http://localhost:11111/test/${CLICKHOUSE_DATABASE}_d"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE ${db}.d (x UInt64) ENGINE = S3Queue('${d_url}/*.csv', NOSIGN, 'CSV') SETTINGS mode = 'unordered', keeper_path = '${d_path}'"
+$CLICKHOUSE_CLIENT -q "INSERT INTO system.zookeeper (name, path, value) SELECT name, path, replaceOne(value, '\"after_processing\":\"keep\"', '\"after_processing\":\"delete\"') FROM system.zookeeper WHERE path = '${d_path}' AND name = 'metadata'"
+for _ in {1..300}; do
+    [ "$($CLICKHOUSE_CLIENT -q "SELECT value FROM system.s3_queue_settings WHERE database = '${db}' AND table = 'd' AND name = 'after_processing'")" = delete ] && break
+    sleep 0.1
+done
+$CLICKHOUSE_CLIENT -q "INSERT INTO FUNCTION s3(s3_conn, url = '${d_url}/f.csv', format = CSV) SELECT 1 SETTINGS s3_truncate_on_insert = 1"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE ${db}.d_dst (x UInt64) ENGINE = MergeTree ORDER BY x; CREATE MATERIALIZED VIEW ${db}.d_mv TO ${db}.d_dst AS SELECT x FROM ${db}.d"
+$CLICKHOUSE_CLIENT -q "SYSTEM FLUSH OBJECT STORAGE QUEUE ${db}.d PATH '${CLICKHOUSE_DATABASE}_d/f.csv'"
+$CLICKHOUSE_CLIENT -q "SELECT (SELECT count() FROM ${db}.d_dst), (SELECT count() FROM s3(s3_conn, url = '${d_url}/*.csv', format = CSV, structure = 'x UInt64') SETTINGS s3_throw_on_zero_files_match = 0)"
+
 # With `parallel_inserts`, `processing_threads_num` is the number of streaming tasks, which only an `ALTER` on this
 # server re-creates, so the value of the table stays the number of its tasks.
 p_path="/clickhouse/${CLICKHOUSE_DATABASE}/p"
