@@ -1800,9 +1800,10 @@ private:
         /// every gathered element.
         int deferred_side = -1;
         PaddedPODArray<UInt64> deferred_positions;
-        /// Tuple elements are not gathered either, because a field after the one that decides the comparison can be
-        /// large: `element_args` of such a side holds all the elements of its array column (`ColumnUInt64` of the
-        /// positions in it of every gathered element is here), and only the fields that are needed are taken from them
+        /// Tuple and array elements are not gathered either, because a field after the one that decides the comparison
+        /// can be large, and so can a nested element after the one that decides: `element_args` of such a side holds all
+        /// the elements of its array column (`ColumnUInt64` of the positions in it of every gathered element is here),
+        /// and only the fields and nested elements that are needed are compared at their positions
         /// (see `compareIndexedElementsForOrder`). Nullptr when the elements of the side are gathered.
         ColumnPtr lazy_indexes0;
         ColumnPtr lazy_indexes1;
@@ -1929,10 +1930,11 @@ private:
                 gathered.deferred_side = 1;
         }
 
-        /// Tuple elements are gathered lazily (see `lazy_indexes0`). Their `LowCardinality` fields are stripped when
-        /// the fields are taken.
-        const bool lazy0 = gathered.deferred_side != 0 && isTuple(removeNullable(nested_type0));
-        const bool lazy1 = gathered.deferred_side != 1 && isTuple(removeNullable(nested_type1));
+        /// Tuple and array elements are gathered lazily (see `lazy_indexes0`). Their `LowCardinality` fields are
+        /// stripped when the fields are taken.
+        auto is_lazy_type = [](const DataTypePtr & type) { return isTuple(removeNullable(type)) || isArray(type); };
+        const bool lazy0 = gathered.deferred_side != 0 && is_lazy_type(nested_type0);
+        const bool lazy1 = gathered.deferred_side != 1 && is_lazy_type(nested_type1);
 
         /// Strip it recursively from both the types and the gathered columns so the `Nullable` unwrapping just
         /// below and the scalar comparison see plain columns.
@@ -2158,6 +2160,7 @@ private:
     /// and `right`. A nullptr index means that the element of row `i` is at position `i`, and a constant is never indexed.
     /// A tuple is compared field by field, as in `compareElementsForOrder`, and each field is taken only at the positions
     /// of the rows that the previous fields did not decide: a large field after the one that decides is never copied.
+    /// Arrays are compared position by position in the same way, so a large nested element is never copied either.
     /// The other elements are taken at their positions and compared by `compareElementsForOrder`.
     static void compareIndexedElementsForOrder(
         const FunctionOverloadResolverPtr & equals_resolver,
@@ -2318,6 +2321,121 @@ private:
                     *right_column,
                     /*nan_direction_hint=*/ 1);
                 verdict[row] = cmp == 0 ? 0 : ((order_is_less ? cmp < 0 : cmp > 0) ? 1 : -1);
+            }
+            return;
+        }
+
+        /// Arrays are compared lexicographically, at the positions of their nested elements, which are compared by
+        /// `compareIndexedElementsForOrder` as well: a nested element is never copied, and only the positions of the
+        /// common prefixes up to the first unequal pair are compared. The positions are compared in windows that double
+        /// in size, for the rows that the previous windows did not decide, so a long common prefix costs a few calls.
+        /// It agrees with the comparison of the arrays as a whole: the first unequal pair of elements decides, and
+        /// otherwise the shorter array comes first.
+        const auto * left_array_type = typeid_cast<const DataTypeArray *>(left.type.get());
+        const auto * right_array_type = typeid_cast<const DataTypeArray *>(right.type.get());
+        if (left_array_type && right_array_type)
+        {
+            struct ArraySide
+            {
+                const ColumnArray * array = nullptr;
+                bool is_const = false;
+                const ColumnUInt64 * index = nullptr;
+            };
+            auto make_side = [](const ColumnWithTypeAndName & argument, const ColumnUInt64 * index)
+            {
+                ArraySide side;
+                side.is_const = isColumnConst(*argument.column);
+                side.array = &assert_cast<const ColumnArray &>(
+                    side.is_const ? assert_cast<const ColumnConst &>(*argument.column).getDataColumn() : *argument.column);
+                side.index = index;
+                return side;
+            };
+            const ArraySide sides[2] = {make_side(left, left_index), make_side(right, right_index)};
+            /// The offset of the first nested element of the array of `row`, and the length of the array.
+            auto array_bounds = [&](const ArraySide & side, size_t row) -> std::pair<size_t, size_t>
+            {
+                const size_t array_row = side.is_const ? 0 : position(side.index, row);
+                const auto & offsets = side.array->getOffsets();
+                const size_t begin = offsets[ssize_t(array_row) - 1];
+                return {begin, offsets[array_row] - begin};
+            };
+            auto length_verdict = [&](size_t row) -> Int8
+            {
+                const size_t len0 = array_bounds(sides[0], row).second;
+                const size_t len1 = array_bounds(sides[1], row).second;
+                if (len0 == len1)
+                    return 0;
+                if constexpr (!order_is_less)
+                    return len0 > len1 ? 1 : -1;
+                return len0 < len1 ? 1 : -1;
+            };
+
+            verdict.resize(rows);
+            PaddedPODArray<UInt64> undecided_rows;
+            for (size_t row = 0; row < rows; ++row)
+            {
+                if (std::min(array_bounds(sides[0], row).second, array_bounds(sides[1], row).second) == 0)
+                    verdict[row] = length_verdict(row);
+                else
+                    undecided_rows.push_back(row);
+            }
+
+            const ColumnWithTypeAndName nested_left{sides[0].array->getDataPtr(), left_array_type->getNestedType(), ""};
+            const ColumnWithTypeAndName nested_right{sides[1].array->getDataPtr(), right_array_type->getNestedType(), ""};
+            PaddedPODArray<UInt64> pairs_per_row;
+            PaddedPODArray<Int8> nested_verdict;
+            size_t window_begin = 0;
+            size_t window_size = 1;
+            while (!undecided_rows.empty())
+            {
+                const size_t window_end = window_begin + window_size;
+                auto nested_positions0 = ColumnUInt64::create();
+                auto nested_positions1 = ColumnUInt64::create();
+                auto & nested_positions_data0 = nested_positions0->getData();
+                auto & nested_positions_data1 = nested_positions1->getData();
+                pairs_per_row.resize(undecided_rows.size());
+                for (size_t k = 0; k < undecided_rows.size(); ++k)
+                {
+                    const auto [begin0, len0] = array_bounds(sides[0], undecided_rows[k]);
+                    const auto [begin1, len1] = array_bounds(sides[1], undecided_rows[k]);
+                    const size_t end = std::min({len0, len1, window_end});
+                    pairs_per_row[k] = end - window_begin;
+                    for (size_t p = window_begin; p < end; ++p)
+                    {
+                        nested_positions_data0.push_back(begin0 + p);
+                        nested_positions_data1.push_back(begin1 + p);
+                    }
+                }
+
+                compareIndexedElementsForOrder(
+                    equals_resolver,
+                    order_resolver,
+                    nested_left,
+                    nested_positions0.get(),
+                    nested_right,
+                    nested_positions1.get(),
+                    nested_positions_data0.size(),
+                    nested_verdict);
+
+                size_t pair = 0;
+                size_t num_remaining = 0;
+                for (size_t k = 0; k < undecided_rows.size(); ++k)
+                {
+                    const size_t row = undecided_rows[k];
+                    Int8 row_verdict = 0;
+                    for (size_t j = 0; j < pairs_per_row[k] && row_verdict == 0; ++j)
+                        row_verdict = nested_verdict[pair + j];
+                    pair += pairs_per_row[k];
+                    if (row_verdict != 0)
+                        verdict[row] = row_verdict;
+                    else if (std::min(array_bounds(sides[0], row).second, array_bounds(sides[1], row).second) <= window_end)
+                        verdict[row] = length_verdict(row);
+                    else
+                        undecided_rows[num_remaining++] = row;
+                }
+                undecided_rows.resize(num_remaining);
+                window_begin = window_end;
+                window_size *= 2;
             }
             return;
         }

@@ -65,3 +65,24 @@ SELECT number,
     [tuple(toFixedString(toString(number % 3), 1), [toLowCardinality(toString(number))])] < materialize([tuple('1', ['3'])])
 FROM numbers(6)
 ORDER BY number;
+
+-- A nested array of tuples is compared at the positions of its elements: the large second field is not copied
+-- when the first field decides.
+DROP TABLE IF EXISTS t_array_array_tuple_large;
+CREATE TABLE t_array_array_tuple_large (a Array(Array(Tuple(FixedString(1), String)))) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_array_array_tuple_large
+SELECT [[tuple(toFixedString('a', 1), concat(toString(number), repeat('x', 1000000)))]]
+FROM numbers(60)
+SETTINGS max_memory_usage = 1000000000, max_block_size = 60;
+SELECT countIf(a = [[tuple('b', '')]]), countIf(a < [[tuple('b', '')]]), countIf(a > [[tuple('a', '')]]), countIf(a = materialize([[tuple('b', '')]]))
+FROM t_array_array_tuple_large
+SETTINGS max_memory_usage = 50000000, max_block_size = 60;
+DROP TABLE t_array_array_tuple_large;
+
+SELECT number,
+    [[tuple(toFixedString(toString(number % 3), 1), toString(number))], []] < [[tuple('1', '3')], []],
+    [[tuple(toFixedString(toString(number % 3), 1), toString(number))], []] < materialize([[tuple('1', '3')]]),
+    [[tuple(toFixedString(toString(number % 3), 1), toString(number)), tuple('2', '')]] = materialize([[tuple('1', toString(number)), tuple('2', '')]]),
+    [[tuple(toFixedString(toString(number % 3), 1), toString(number))]] > materialize([[tuple('1', '3')], [tuple('0', '')]])
+FROM numbers(6)
+ORDER BY number;
