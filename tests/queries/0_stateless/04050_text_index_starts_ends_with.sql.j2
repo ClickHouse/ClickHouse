@@ -35,7 +35,7 @@ SET optimize_rewrite_like_perfect_affix = 1;
 
 SELECT explain FROM
 (
-    EXPLAIN indexes = 1
+    EXPLAIN indexes = 1, description = 0
     SELECT id, name
     FROM test_fts
     WHERE name LIKE 'Full%'
@@ -48,7 +48,7 @@ WHERE name LIKE 'Full%';
 
 SELECT explain FROM
 (
-    EXPLAIN indexes = 1
+    EXPLAIN indexes = 1, description = 0
     SELECT id, name
     FROM test_fts
     WHERE startsWith(name, 'Full')
@@ -61,7 +61,7 @@ WHERE startsWith(name, 'Full');
 
 SELECT explain FROM
 (
-    EXPLAIN indexes = 1
+    EXPLAIN indexes = 1, description = 0
     SELECT id, name
     FROM test_fts
     WHERE endsWith(name, 'analytical database')

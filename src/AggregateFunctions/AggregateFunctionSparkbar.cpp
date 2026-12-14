@@ -281,7 +281,7 @@ private:
 
 public:
     AggregateFunctionSparkbar(const DataTypes & arguments, const Array & params)
-        : IAggregateFunctionDataHelper<AggregateFunctionSparkbarData<X, Y>, AggregateFunctionSparkbar>(arguments, params, std::make_shared<DataTypeString>())
+        : IAggregateFunctionDataHelper<AggregateFunctionSparkbarData<X, Y>, AggregateFunctionSparkbar>(arguments, params, make_intrusive<DataTypeString>())
         , width(params.empty() ? 0 : params.at(0).safeGet<UInt64>())
         , is_specified_range_x(params.size() >= 3)
         , begin_x(is_specified_range_x ? static_cast<X>(params.at(1).safeGet<X>()) : std::numeric_limits<X>::min())
@@ -356,8 +356,10 @@ template <typename ... TArgs>
 AggregateFunctionPtr createAggregateFunctionSparkbarImpl(const std::string & name, const IDataType & x_argument_type, const IDataType & y_argument_type, TArgs ... args)
 {
     WhichDataType which(y_argument_type);
+/// The 512-bit integers are not supported: the function has a kernel for every pair of the types of its arguments.
 #define DISPATCH(TYPE) \
-    if (which.idx == TypeIndex::TYPE) return AggregateFunctionPtr(createWithUIntegerOrTimeType<AggregateFunctionSparkbar, TYPE>(name, x_argument_type, std::forward<TArgs>(args)...));
+    if constexpr (sizeof(TYPE) < sizeof(UInt512)) \
+        if (which.idx == TypeIndex::TYPE) return AggregateFunctionPtr(createWithUIntegerOrTimeType<AggregateFunctionSparkbar, TYPE>(name, x_argument_type, std::forward<TArgs>(args)...));
     FOR_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
 

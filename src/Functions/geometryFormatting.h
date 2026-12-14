@@ -1,25 +1,22 @@
 #pragma once
 
-#include <IO/DoubleConverter.h>
-#include <IO/WriteHelpers.h>
-
-#include <algorithm>
-#include <locale>
+#include <Common/Geometry/Types.h>
+#include <Functions/geometryConverters.h>
 
 namespace DB
 {
 
-/// `boost::geometry::wkt` writes coordinates with `operator<<`, which uses 6 significant digits by default.
-/// This facet writes them with the shortest representation that round-trips, as the text output of `Float64` does.
-class ShortestFloatNumPut : public std::num_put<char>
-{
-protected:
-    iter_type do_put(iter_type out, std::ios_base & /*str*/, char_type /*fill*/, double value) const override
-    {
-        DoubleConverter<false>::BufferType buffer;
-        size_t length = writeFloatTextFastPath(value, buffer, false);
-        return std::copy(buffer, buffer + length, out);
-    }
-};
+class WriteBuffer;
+
+/// Writes a geometry as WKT (Well-Known Text): `POINT(1 2)`, `LINESTRING(1 2,3 4)`, `POLYGON((...),(...))`,
+/// `MULTIPOINT((1 2),(3 4))`, `MULTILINESTRING((...),(...))`, `MULTIPOLYGON(((...)),((...)))`.
+/// Coordinates are written with the shortest representation that round-trips, as the text output of `Float64` does.
+///
+/// The form is the one of Boost.Geometry:
+/// - a ring is written as a polygon without holes, as it is;
+/// - the rings of polygons and multi-polygons are written closed: if the last point of a ring differs from the first one,
+///   the first point is written once more at the end;
+/// - a geometry without points is written without them: `LINESTRING()`, `POLYGON()`.
+void writeWKT(WriteBuffer & out, const Geo::GeometryView & geometry, GeometryKind kind);
 
 }
