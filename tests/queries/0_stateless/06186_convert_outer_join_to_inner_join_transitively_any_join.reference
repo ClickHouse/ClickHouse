@@ -1,0 +1,9 @@
+-- outer join on the right side
+Type: INNER
+Type: LEFT
+-- outer join on the left side
+Type: INNER
+Type: LEFT
+-- the key of the any join still converts
+Type: INNER
+Type: INNER
