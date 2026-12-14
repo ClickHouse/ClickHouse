@@ -115,9 +115,12 @@ protected:
     /// (to the descriptors that stand for them in the embedded client).
     ///
     /// The rule of flushing: a message is flushed by the statement that completes it.
-    /// Every statement that writes to one of these buffers ends with `<< flush`, unless it leaves a line
-    /// unfinished for the statements after it: then the one that writes the end of the line flushes.
-    /// It is what `std::cout` did on a terminal, where it was line-buffered, and `std::cerr` did everywhere.
+    /// Every statement that writes to one of these buffers ends with `<< flush`, with two exceptions.
+    /// A statement that leaves a line unfinished does not flush: the one that writes the end of the line does,
+    /// whatever is done in between, as it was with `std::cout` on a terminal, where it was line-buffered.
+    /// And the statements that write the lines of one message one after another, such as the help,
+    /// with nothing else done between them, flush once: the last of them does.
+    /// So the output is what `std::cout` gave on a terminal and `std::cerr` gave everywhere.
     ///
     /// So a complete message is never left in these buffers: not when something is written to the same descriptor
     /// or to the same terminal through another buffer (`std_out` for the results, `tty_buf` for the progress,

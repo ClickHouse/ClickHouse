@@ -534,7 +534,8 @@ void JWTProvider::tryPrintQRCode(const std::string & url, WriteBuffer & out)
         return;
     }
 
-    out << "\nQR code for the shortcut URL (scan with another device):\n";
+    /// Flushed here: the code is read from another process, which is a wait.
+    out << "\nQR code for the shortcut URL (scan with another device):\n" << flush;
     char buffer[4096];
     ssize_t n = 0;
     while ((n = read(pipefd[0], buffer, sizeof(buffer))) > 0)
