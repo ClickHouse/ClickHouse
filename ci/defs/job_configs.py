@@ -180,6 +180,7 @@ build_digest_config = Job.CacheDigestConfig(
         "./utils/prepare-time-trace/prepare-time-trace.sh",
         "./utils/CMakeLists.txt",
         "./utils/compact-symbols",
+        "./utils/startup-symbol-order",
         # The build job also assembles the deb, rpm and tgz packages, so changes to
         # their definitions and to the packaging script have to schedule a rebuild.
         "./packages",
@@ -636,7 +637,7 @@ class JobConfigs:
                 ArtifactNames.RPM_AMD_RELEASE,
                 ArtifactNames.TGZ_AMD_RELEASE,
             ],
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.AMD_LARGE,
             timeout=3 * 3600,
         ),
         Job.ParamSet(
@@ -690,7 +691,7 @@ class JobConfigs:
         Job.ParamSet(
             parameter=BuildTypes.AMD_RELEASE_PERFORMANCE_REFERENCE,
             provides=[ArtifactNames.CH_AMD_RELEASE_PERFORMANCE_REFERENCE],
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.AMD_LARGE,
             timeout=3 * 3600,
         ),
         Job.ParamSet(
@@ -1043,8 +1044,15 @@ class JobConfigs:
             runs_on=RunnerLabels.AMD_LARGE,
             requires=[ArtifactNames.CH_AMD_MSAN],
         ),
+        # The `amd_debug` flaky check runs in the configuration of the `amd_debug, ParallelReplicas, s3 storage`
+        # jobs, always with the plain profile and never with the automatic one (see `functional_tests.py`).
+        # Those jobs run a changed test once, so a test that fails there one time in ten passes in the
+        # pull request and fails on `master`. The plain configuration is repeated by the `amd_release` flaky
+        # check and by the three sanitizer ones, whose builds check the same assertions as the debug build.
+        # Tests that the configuration skips (`zookeeper`, `shard`, `no-parallel-replicas`, `no-s3-storage`)
+        # are repeated by those four jobs only.
         Job.ParamSet(
-            parameter="amd_debug, flaky check",
+            parameter="amd_debug, ParallelReplicas, s3 storage, flaky check",
             runs_on=RunnerLabels.AMD_MEDIUM,
             requires=[ArtifactNames.CH_AMD_DEBUG],
         ),
