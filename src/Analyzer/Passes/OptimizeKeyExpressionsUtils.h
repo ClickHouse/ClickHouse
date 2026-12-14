@@ -21,6 +21,11 @@ class QueryNode;
 /// key can be dropped without changing the grouping.
 bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNodePtrWithLocalHashSet & keys);
 
+/// Whether two values of the type can be one group although a function tells them apart.
+/// The keys `0.` and `-0.` are one group, and so are the NaN values with different bits, but `reinterpretAsUInt64`
+/// or `1 / x` of them differ. A value of `Dynamic`, `Variant` or `JSON` can be a floating point number.
+bool equalKeysCanDiffer(const DataTypePtr & type);
+
 /// Removes, in place, every key that is a function of the other keys.
 void removeKeysThatAreFunctionsOfOtherKeys(QueryTreeNodes & keys);
 

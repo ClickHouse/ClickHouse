@@ -16,6 +16,7 @@
 #include <Core/ColumnsWithTypeAndName.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
+#include <DataTypes/hasNullable.h>
 #include <Functions/IFunction.h>
 
 namespace DB
@@ -74,6 +75,11 @@ bool keyArgumentTypesAreAllowed(const ColumnsWithTypeAndName & columns, bool all
     return true;
 }
 
+}
+
+bool equalKeysCanDiffer(const DataTypePtr & type)
+{
+    return hasTypeThatCanContainFloat(type) || hasRuntimeTypedType(type);
 }
 
 bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNodePtrWithLocalHashSet & keys)
