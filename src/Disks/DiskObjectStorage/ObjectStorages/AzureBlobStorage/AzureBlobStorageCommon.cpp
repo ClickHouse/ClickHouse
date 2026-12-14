@@ -20,6 +20,7 @@
 #include <base/arithmeticOverflow.h>
 #include <Common/re2.h>
 #include <Core/Settings.h>
+#include <Poco/String.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Interpreters/Context.h>
 #include <Common/logger_useful.h>
@@ -337,8 +338,9 @@ String ConnectionParams::getContainerURLWithoutSAS() const
             {
                 /// Writes go to the DFS endpoint, which a connection string names apart from the blob endpoint.
                 parts.DataLakeServiceUrl.AppendPath(container);
+                parts.DataLakeServiceUrl.SetHost(Poco::toLower(parts.DataLakeServiceUrl.GetHost()));
                 Azure::Core::Url expected_dfs_url = parts.BlobServiceUrl;
-                expected_dfs_url.SetHost(getAdlsGen2WriteHost(expected_dfs_url.GetHost()));
+                expected_dfs_url.SetHost(getAdlsGen2WriteHost(Poco::toLower(expected_dfs_url.GetHost())));
                 if (getURLWithoutQuery(expected_dfs_url) != getURLWithoutQuery(parts.DataLakeServiceUrl))
                     return {};
             }

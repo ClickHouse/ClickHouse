@@ -210,6 +210,9 @@ TEST(URIForAccessCheck, AzureOneLakeDfsEndpoint)
 {
     const String blob = "BlobEndpoint=https://ws.blob.fabric.microsoft.com/;";
     EXPECT_EQ(azureContainerURL(blob + "DfsEndpoint=https://ws.dfs.fabric.microsoft.com;" + credentials), "https://ws.blob.fabric.microsoft.com/cont");
+    EXPECT_EQ(
+        azureContainerURL("BlobEndpoint=https://WS.blob.fabric.microsoft.com/;DfsEndpoint=https://ws.DFS.fabric.microsoft.com;" + credentials),
+        "https://WS.blob.fabric.microsoft.com/cont");
     EXPECT_EQ(azureContainerURL(blob + "DfsEndpoint=https://other.dfs.fabric.microsoft.com/;" + credentials), "");
     EXPECT_EQ(azureContainerURL(blob + "DfsEndpoint=https://ws.dfs.fabric.microsoft.com/hr;" + credentials), "");
     /// Without `DfsEndpoint`, it is `https://<AccountName>.dfs.core.windows.net`.
