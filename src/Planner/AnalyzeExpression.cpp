@@ -445,7 +445,7 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     collectSourceColumns(expression_list, planner_context, false);
     collectSets(expression_list, *planner_context);
 
-    ColumnNodePtrWithHashSet empty_correlated_columns_set;
+    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
     auto [actions, correlated_subtrees] = buildActionsDAGFromExpressionNode(
         expression_list,
         {},
