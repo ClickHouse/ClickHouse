@@ -237,10 +237,6 @@ void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concu
         ? allocateCPUSlots(num_threads, /*lazy_allocation=*/ false, /*blocking=*/ false)
         : std::make_shared<GrantedAllocation>(num_threads);
 
-    /// With `cpu_slot_preemption` disabled the slots only limit the number of threads, so no thread renews its slot.
-    auto query_context = CurrentThread::tryGetQueryContext();
-    const bool preemption = query_context && query_context->getCPUSlotPreemption();
-
     std::atomic<size_t> next_part_index = 0;
     std::atomic<bool> stopped = false;
 
@@ -288,13 +284,13 @@ void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concu
                 break;
 
             pool.scheduleOrThrowOnError(
-                attachedJob(ThreadName::MERGETREE_INDEX, [&process_next_part, preemption, slot = std::move(granted_slot),
+                attachedJob(ThreadName::MERGETREE_INDEX, [&process_next_part, slot = std::move(granted_slot),
                  component_name = Coordination::getCurrentComponent()] mutable
                 {
                     /// ThreadGroupSwitcher does not carry the Keeper component, so propagate it
                     /// explicitly: index analysis may read from a Keeper-backed disk.
                     auto local_component_guard = Coordination::setCurrentComponent(component_name);
-                    CPUSlotHolder slot_holder(std::move(slot), preemption);
+                    CPUSlotHolder slot_holder(std::move(slot), /*preemptible=*/ true);
                     while (process_next_part() && slot_holder.renew())
                         ;
                 }));
@@ -1161,7 +1157,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
     const ContextPtr & context,
     LoggerPtr log,
     ReadFromMergeTree::IndexStats & index_stats,
-    RangesInDataParts * deferred_parts)
+    RangesInDataParts * deferred_parts,
+    NameSet * deferred_statistics_columns)
 {
     const auto & settings = context->getSettingsRef();
 
@@ -1286,6 +1283,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
 
     if (!load_statistics && deferred_parts)
         *deferred_parts = parts_to_load_statistics;
+    if (!load_statistics && deferred_statistics_columns)
+        *deferred_statistics_columns = required_columns;
 
     /// A part needs its statistics loaded only if it is not decided yet and the read is large enough to load them.
     auto needs_loading = [&](size_t part_index) { return load_statistics && !decided_without_loading[part_index]; };

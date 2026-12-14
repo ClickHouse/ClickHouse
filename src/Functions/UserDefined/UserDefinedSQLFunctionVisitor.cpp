@@ -70,12 +70,12 @@ void UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_, Set
 }
 
 bool UserDefinedSQLFunctionVisitor::visit(
-    ASTPtr & ast, ContextPtr context_, ExpandedASTBudget & budget, SetWithMemoryTracking<String> * expanded_functions)
+    ASTPtr & ast, ContextPtr context_, ExpandedASTBudget & budget, SetWithMemoryTracking<String> * expanded_functions, bool keep_root)
 {
-    /// A dictionary attribute `EXPRESSION` is kept as written: it is text for the dictionary source,
-    /// where a string literal is SQL text.
-    if (ast->as<ASTDictionaryAttributeDeclaration>())
-        return false;
+    /// The root of a dictionary attribute `EXPRESSION` is kept as written: it is text for the dictionary source,
+    /// where a string literal at the root is SQL text.
+    if (auto * attribute = ast->as<ASTDictionaryAttributeDeclaration>())
+        return attribute->expression && visit(attribute->expression, context_, budget, expanded_functions, /*keep_root=*/ true);
 
     /// The codec of `TTL ... RECOMPRESS` is not an expression, and a codec might have the same name as a function.
     const auto * ttl_element = ast->template as<ASTTTLElement>();
@@ -101,6 +101,9 @@ bool UserDefinedSQLFunctionVisitor::visit(
         if (new_ptr != old_ptr)
             ast->updatePointerToChild(old_ptr, new_ptr);
     }
+
+    if (keep_root)
+        return has_replacement;
 
     if (const auto * function = ast->template as<ASTFunction>())
     {

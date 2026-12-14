@@ -138,6 +138,9 @@ public:
 
     AuthResult authenticate(const Credentials & credentials, const Poco::Net::IPAddress & address, const ClientInfo & client_info) const;
 
+    /// The message of the exception `authenticate` throws for every failure; it never tells the reason.
+    static String getAuthenticationFailedMessage(const String & user_name);
+
     /// Makes a backup of access entities.
     void restoreFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup) override;
 
@@ -249,6 +252,11 @@ public:
     /// setting of the `access_control_improvements` section.
     void setFunctionsRequiringGrant(const Strings & function_names);
     void setFunctionsRequiringGrantFromConfig(const Poco::Util::AbstractConfiguration & config);
+
+    /// Whether `CREATE TABLE ... AS` requires the `INHERIT TABLE SECRETS` privilege on a source table with secrets
+    /// in its definition. Otherwise it requires `SELECT` on the source table and no row policies on it.
+    void setInheritTableSecretsRequiresGrant(bool enable) { inherit_table_secrets_requires_grant = enable; }
+    bool doesInheritTableSecretsRequireGrant() const { return inherit_table_secrets_requires_grant; }
 
     /// Enable/disable the IMPERSONATE feature (EXECUTE AS target_user).
     void setImpersonateUserAllowed(bool allow) { allow_impersonate_user = allow; }
@@ -400,6 +408,7 @@ private:
     std::atomic_bool select_from_information_schema_requires_grant = false;
     std::atomic_bool settings_constraints_replace_previous = false;
     std::atomic_bool table_engines_require_grant = false;
+    std::atomic_bool inherit_table_secrets_requires_grant = false;
     std::atomic_bool throw_on_invalid_replicated_access_entities = false;
     std::atomic_bool forbid_sql_access_entities_targeting_users_config = false;
     std::atomic_bool dictionaries_without_credentials_use_sql_security = false;
