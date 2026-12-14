@@ -5084,7 +5084,11 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
                 bool join_tree_has_column = false;
                 for (const auto & projection_node : join_tree_query->getProjection().getNodes())
                 {
-                    if (projection_node->as<MatcherNode>())
+                    /** The columns of a matcher are not known, and neither are the columns of `untuple`: its alias
+                      * is not the name of a column, as `x` in `untuple((1, 2)) AS x`, which produces `x.1` and `x.2`.
+                      */
+                    const auto * projection_function = projection_node->as<FunctionNode>();
+                    if (projection_node->as<MatcherNode>() || (projection_function && projection_function->getFunctionName() == "untuple"))
                     {
                         join_tree_has_column = false;
                         break;
@@ -5306,11 +5310,7 @@ bool QueryAnalyzer::expandMatchersInsideProjectionExpression(QueryTreeNodePtr & 
                 markProjectionNodeBeforeMatcher(matched_node.get());
             /// The names the matcher gave to the nodes, as `p_c` in `tuple(COLUMNS('c') APPLY (x -> toString(x), 'p_'))`,
             /// see `projection_names_of_expanded_matcher_nodes`.
-            if (matched_names.size() == matched_nodes.size())
-            {
-                for (size_t i = 0; i < matched_nodes.size(); ++i)
-                    projection_names_of_expanded_matcher_nodes.insert_or_assign(matched_nodes[i], std::move(matched_names[i]));
-            }
+            recordProjectionNamesOfExpandedMatcherNodes(matched_nodes, matched_names);
             /** The arguments of `if` and `multiIf` keep their positions until `resolveFunction` chooses how to resolve them:
               * it drops an invalid unreachable branch only with the expected number of arguments, as `no_such` in
               * `if(1, t.*, no_such)`. The list of the matched nodes is spliced into the arguments when they are resolved.
@@ -5524,8 +5524,11 @@ bool QueryAnalyzer::expandMatchersInsideWindowDefinition(QueryTreeNodePtr & node
         {
             if (partition_by_node->getNodeType() == QueryTreeNodeType::MATCHER)
             {
-                resolveExpressionNode(partition_by_node, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+                auto matched_names = resolveExpressionNode(partition_by_node, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
                 const auto & matched_nodes = partition_by_node->as<ListNode &>().getNodes();
+                /// The names the matcher gave to the entries, as `p_c` in `PARTITION BY COLUMNS('c') APPLY (x -> toString(x), 'p_')`,
+                /// are used in the name of the window, see `projection_names_of_expanded_matcher_nodes`.
+                recordProjectionNamesOfExpandedMatcherNodes(matched_nodes, matched_names);
                 /// The entries produced by the matcher are passed as well.
                 for (const auto & matched_node : matched_nodes)
                     mark_passed(matched_node);
@@ -5553,8 +5556,10 @@ bool QueryAnalyzer::expandMatchersInsideWindowDefinition(QueryTreeNodePtr & node
         }
         else
         {
-            resolveExpressionNode(sort_expression, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+            auto matched_names = resolveExpressionNode(sort_expression, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
             const auto & matched_nodes = sort_expression->as<ListNode &>().getNodes();
+            /// As for `PARTITION BY` above: `resolveSortNodeList` names the sort expression with this name.
+            recordProjectionNamesOfExpandedMatcherNodes(matched_nodes, matched_names);
 
             /// The same restriction as in `resolveSortNodeList`, which resolves the matchers not expanded here.
             if (matched_nodes.size() != 1)
@@ -5595,6 +5600,15 @@ bool QueryAnalyzer::expandMatchersInsideWindowDefinition(QueryTreeNodePtr & node
     }
 
     return expanded;
+}
+
+void QueryAnalyzer::recordProjectionNamesOfExpandedMatcherNodes(const QueryTreeNodes & matched_nodes, ProjectionNames & matched_names)
+{
+    if (matched_names.size() != matched_nodes.size())
+        return;
+
+    for (size_t i = 0; i < matched_nodes.size(); ++i)
+        projection_names_of_expanded_matcher_nodes.insert_or_assign(matched_nodes[i], std::move(matched_names[i]));
 }
 
 void QueryAnalyzer::markProjectionNodeBeforeMatcher(const IQueryTreeNode * node)
@@ -5665,11 +5679,7 @@ bool QueryAnalyzer::expandProjectionMatchers(
 
         auto matched_names = resolveExpressionNode(node_to_resolve, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/, false /*ignore_alias*/, true /*allow_niladic_functions*/, true /*is_top_level_projection*/);
         const auto & matched_nodes = node_to_resolve->as<ListNode &>().getNodes();
-        if (matched_names.size() == matched_nodes.size())
-        {
-            for (size_t i = 0; i < matched_nodes.size(); ++i)
-                projection_names_of_expanded_matcher_nodes.insert_or_assign(matched_nodes[i], std::move(matched_names[i]));
-        }
+        recordProjectionNamesOfExpandedMatcherNodes(matched_nodes, matched_names);
         expanded_projection_nodes.insert(expanded_projection_nodes.end(), matched_nodes.begin(), matched_nodes.end());
         expanded = true;
     }
@@ -6774,7 +6784,20 @@ ProjectionNames QueryAnalyzer::resolveSortNodeList(QueryTreeNodePtr & sort_node_
         auto & sort_expression = sort_node.getExpression();
         bool is_order_by_asterisk = sort_expression->getNodeType() == QueryTreeNodeType::MATCHER;
 
+        /// The sort expression of a window may be produced by a matcher expanded in advance under `group_by_use_nulls`,
+        /// see `expandMatchersInsideWindowDefinition`. It keeps the name the matcher gave it.
+        /// The name is copied: resolving the expression may add entries to the map and invalidate its iterators.
+        std::optional<ProjectionName> expanded_matcher_name;
+        if (!projection_names_of_expanded_matcher_nodes.empty())
+        {
+            if (auto name_it = projection_names_of_expanded_matcher_nodes.find(sort_expression); name_it != projection_names_of_expanded_matcher_nodes.end())
+                expanded_matcher_name = name_it->second;
+        }
+
         sort_expression_projection_names = resolveExpressionNode(sort_expression, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+
+        if (expanded_matcher_name && sort_expression_projection_names.size() == 1)
+            sort_expression_projection_names.front() = std::move(*expanded_matcher_name);
 
         if (auto * sort_column_list_node = sort_expression->as<ListNode>())
         {
@@ -7593,25 +7616,29 @@ void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierR
     QueryTreeNodes nullable_group_by_keys;
     const bool unwrap_nested = unwrapNestedTupleKeys(query_node_typed, scope.context);
 
-    size_t positional_required_columns = 0;
-    if (query_node_typed.isGroupByWithGroupingSets())
+    /** The projection items the positional arguments refer to, see `getProjectionNodesForPositionalArguments`.
+      * The grouping sets are resolved in order, and a `REPLACE` transformer of a matcher in a grouping set rewrites
+      * the following ones, as `c` into `2` in `GROUPING SETS ((COLUMNS('c') REPLACE (2 AS c)), (c))`. So the positional
+      * arguments of each grouping set are known only when the preceding ones are resolved, and the projection items
+      * are resolved again if a following grouping set refers to more of them.
+      */
+    QueryTreeNodes positional_projection_nodes = query_node_typed.getProjection().getNodes();
+    size_t positional_resolved_columns = 0;
+    auto update_positional_projection_nodes = [&](const QueryTreeNodePtr & keys_list_node)
     {
-        for (const auto & grouping_sets_keys_list_node : query_node_typed.getGroupBy().getNodes())
-            positional_required_columns = std::max(positional_required_columns, getPositionalArgumentsRequiredColumns(grouping_sets_keys_list_node, scope));
-    }
-    else
-    {
-        positional_required_columns = getPositionalArgumentsRequiredColumns(query_node_typed.getGroupByNode(), scope);
-    }
+        size_t required_columns = getPositionalArgumentsRequiredColumns(keys_list_node, scope);
+        if (required_columns <= positional_resolved_columns)
+            return;
 
-    const QueryTreeNodes positional_projection_nodes = positional_required_columns
-        ? getProjectionNodesForPositionalArguments(query_node_typed, scope, positional_required_columns)
-        : query_node_typed.getProjection().getNodes();
+        positional_projection_nodes = getProjectionNodesForPositionalArguments(query_node_typed, scope, required_columns);
+        positional_resolved_columns = required_columns;
+    };
 
     if (query_node_typed.isGroupByWithGroupingSets())
     {
         for (auto & grouping_sets_keys_list_node : query_node_typed.getGroupBy().getNodes())
         {
+            update_positional_projection_nodes(grouping_sets_keys_list_node);
             replaceNodesWithPositionalArguments(grouping_sets_keys_list_node, positional_projection_nodes, scope);
 
             resolveExpressionNodeList(grouping_sets_keys_list_node, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
@@ -7637,6 +7664,7 @@ void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierR
     }
     else
     {
+        update_positional_projection_nodes(query_node_typed.getGroupByNode());
         replaceNodesWithPositionalArguments(query_node_typed.getGroupByNode(), positional_projection_nodes, scope);
 
         resolveExpressionNodeList(query_node_typed.getGroupByNode(), scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
@@ -10882,6 +10910,28 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
               * under the name of the call, so `abs(1)` calls the builtin function with `WITH udf AS abs` as well.
               */
             std::unordered_set<const IQueryTreeNode *> processed_alias_expressions;
+            /** With `prefer_column_name_to_alias` a column of the scope that defines the alias or of the scopes in between
+              * takes precedence over the alias, as `cond` in `WITH identity(* REPLACE (1 AS c)) AS cond SELECT ...
+              * FROM (SELECT 1 AS cond, ...) WHERE cond`, so the aliased expression is not resolved and its matchers do not
+              * rewrite `GROUP BY`. A column name that is ambiguous between the joined tables resolves to the alias.
+              */
+            const bool prefer_column_name_to_alias = scope.context->getSettingsRef()[Setting::prefer_column_name_to_alias];
+            auto column_takes_precedence_over_alias = [&](const std::string & name, const IdentifierResolveScope & alias_scope)
+            {
+                if (!prefer_column_name_to_alias)
+                    return false;
+
+                IdentifierLookup column_lookup{Identifier{name}, IdentifierLookupContext::EXPRESSION};
+                column_lookup.allow_ambiguous_join_tree_identifier = true;
+                for (auto * column_scope = &scope; column_scope; column_scope = column_scope->parent_scope)
+                {
+                    if (identifier_resolver.tryResolveIdentifierFromJoinTree(column_lookup, *column_scope).resolved_identifier)
+                        return true;
+                    if (column_scope == &alias_scope)
+                        break;
+                }
+                return false;
+            };
             auto process_alias = [&](this auto && self, const std::string & alias_name, bool is_function_name, bool is_followed_identifier_alias = false) -> void
             {
                 bool is_defined = false;
@@ -10889,6 +10939,15 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                 {
                     const auto * alias_scope = &visible_scope;
                     bool is_defined_in_scope = false;
+                    if (!is_function_name
+                        && (alias_scope->aliases.alias_name_to_expression_node.contains(alias_name)
+                            || alias_scope->aliases.alias_name_to_lambda_node.contains(alias_name))
+                        && column_takes_precedence_over_alias(alias_name, *alias_scope))
+                    {
+                        is_defined = true;
+                        return true;
+                    }
+
                     if (!is_function_name)
                     {
                         auto alias_it = alias_scope->aliases.alias_name_to_expression_node.find(alias_name);
@@ -11148,6 +11207,11 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
             auto collect_positional_argument = [&](const ConstantNode & constant_node)
             {
+                /// As in `replaceNodesWithPositionalArguments`: only integer literals are positions, and a `Bool` constant,
+                /// as `true` in `GROUP BY number, true`, is an ordinary key, although its `Field` is `UInt64`.
+                if (!isNativeInteger(constant_node.getResultType()) || isBool(constant_node.getResultType()))
+                    return;
+
                 const auto & value = constant_node.getValue();
                 if (value.getType() == Field::Types::UInt64
                     || (value.getType() == Field::Types::Int64 && value.safeGet<Int64>() >= 0))

@@ -417,6 +417,9 @@ private:
 
     void markProjectionNodeBeforeMatcher(const IQueryTreeNode * node);
 
+    /// Remember the names a matcher expanded in advance gave to its nodes, see `projection_names_of_expanded_matcher_nodes`.
+    void recordProjectionNamesOfExpandedMatcherNodes(const QueryTreeNodes & matched_nodes, ProjectionNames & matched_names);
+
     void rollbackProjectionNodesBeforeMatcher(size_t insertions_size);
 
     /** The query whose projection matchers are expanded for the first time under `group_by_use_nulls`
