@@ -1079,15 +1079,16 @@ void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildC
 
     index_build_context->evaluate_skip_indexes_per_task = true;
     /// A granule of an index of `GRANULARITY 1` is one mark, read by one task whatever its size. A coarser granule spans
-    /// marks of several tasks, each of which reads it, so a task evaluates the indexes itself only if it reads many such
-    /// granules: at least 8 of the coarsest index. Only the two granules at the edges of a task can be shared with other
-    /// tasks, so it evaluates at most 2 / 8 = 25% more than its own marks need. Whether a task is that large is decided
-    /// per task, when it starts (see `PartEvaluatedPerTask`): the size of the tasks is not known here (under parallel
-    /// replicas the coordinator chooses it).
+    /// marks of several tasks, each of which reads it, so the tasks evaluate the indexes themselves only if they read
+    /// several such granules: at least 4 of the coarsest index. Only the granules at the edges of a range can be shared
+    /// with other tasks, so a task evaluates at most 2 / 4 = 50% more than its marks need, in its own thread, while a
+    /// build per part evaluates the whole part on every replica that reads some of it. The size of the tasks is not
+    /// known here (under parallel replicas the coordinator chooses it), so the first task of a part decides for the
+    /// part (see `PartEvaluatedPerTask`).
     size_t min_marks_to_evaluate = 0;
     /// A granularity near the maximum of `size_t` saturates: no task is that large, so every task takes the result of
     /// its part.
-    if (max_granularity > 1 && common::mulOverflow(max_granularity, size_t{8}, min_marks_to_evaluate))
+    if (max_granularity > 1 && common::mulOverflow(max_granularity, size_t{4}, min_marks_to_evaluate))
         min_marks_to_evaluate = std::numeric_limits<size_t>::max();
     index_build_context->min_marks_to_evaluate_skip_indexes_per_task = min_marks_to_evaluate;
     if (index_build_context->min_marks_to_evaluate_skip_indexes_per_task)
