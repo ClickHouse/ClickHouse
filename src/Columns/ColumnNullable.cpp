@@ -540,7 +540,8 @@ void ColumnNullable::doInsertManyFrom(const IColumn & src, size_t position, size
 
 void ColumnNullable::insertRangesFrom(std::span<const SourceRange> ranges)
 {
-    PODArrayWithStackMemory<SourceRange, 6144> nested_ranges(ranges.size());
+    static constexpr size_t max_ranges_on_stack = 256;
+    PODArrayWithStackMemory<SourceRange, max_ranges_on_stack * sizeof(SourceRange)> nested_ranges(ranges.size());
     bool has_null = false;
     for (size_t i = 0; i < ranges.size(); ++i)
     {
