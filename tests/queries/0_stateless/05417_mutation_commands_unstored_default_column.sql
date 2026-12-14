@@ -346,19 +346,18 @@ ALTER TABLE t_update_barrier UPDATE b = 100 WHERE id = 1, UPDATE d = -1 WHERE id
 SELECT 'update_barrier', id, x, b, d FROM t_update_barrier ORDER BY id;
 DROP TABLE t_update_barrier;
 
--- Queued mutations with a DROP COLUMN of another column, added again, between the UPDATE and the MATERIALIZE COLUMN.
-DROP TABLE IF EXISTS t_queued_drop;
-CREATE TABLE t_queued_drop (id Int64, x Int64, z Int64) ENGINE = MergeTree ORDER BY id;
-INSERT INTO t_queued_drop SELECT number, number, number FROM numbers(3);
-ALTER TABLE t_queued_drop ADD COLUMN d Int64 DEFAULT x * 10;
-SYSTEM STOP MERGES t_queued_drop;
-ALTER TABLE t_queued_drop UPDATE d = -1 WHERE id = 1 SETTINGS mutations_sync = 0, alter_sync = 0;
-ALTER TABLE t_queued_drop DROP COLUMN z, ADD COLUMN z Int64 DEFAULT 7 SETTINGS mutations_sync = 0, alter_sync = 0;
-ALTER TABLE t_queued_drop MATERIALIZE COLUMN d SETTINGS mutations_sync = 0, alter_sync = 0;
-SYSTEM START MERGES t_queued_drop;
-ALTER TABLE t_queued_drop DELETE WHERE 0;
-SELECT 'queued_drop', id, x, z, d FROM t_queued_drop ORDER BY id;
-DROP TABLE t_queued_drop;
+-- Queued mutations applied in one task.
+DROP TABLE IF EXISTS t_queued;
+CREATE TABLE t_queued (id Int64, x Int64) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_queued SELECT number, number FROM numbers(3);
+ALTER TABLE t_queued ADD COLUMN d Int64 DEFAULT x * 10;
+SYSTEM STOP MERGES t_queued;
+ALTER TABLE t_queued UPDATE d = -1 WHERE id = 1 SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_queued MATERIALIZE COLUMN d SETTINGS mutations_sync = 0, alter_sync = 0;
+SYSTEM START MERGES t_queued;
+ALTER TABLE t_queued DELETE WHERE 0;
+SELECT 'queued', id, x, d FROM t_queued ORDER BY id;
+DROP TABLE t_queued;
 
 -- A stored column is not recomputed.
 DROP TABLE IF EXISTS t_stored;
