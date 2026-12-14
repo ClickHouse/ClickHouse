@@ -14,12 +14,12 @@
     <fill_query>
         INSERT INTO t_filter_column_vector
         SELECT
-            cityHash64(number) % 10000 AS x,
+            cityHash64(number) % 100 AS x,
             toInt8(x) AS i8,
             toInt16(x) AS i16,
             toInt32(x) AS i32,
             toInt64(x) AS i64
-        FROM numbers_mt(25000000);
+        FROM numbers_mt(10000000);
     </fill_query>
 
     <settings>
@@ -36,34 +36,23 @@
                 <value>i64</value>
             </values>
         </substitution>
+        <substitution>
+            <name>selectivity</name>
+            <values>
+                <value>0</value>
+                <value>5</value>
+                <value>10</value>
+                <value>25</value>
+                <value>50</value>
+                <value>75</value>
+                <value>90</value>
+                <value>95</value>
+                <value>100</value>
+            </values>
+        </substitution>
     </substitutions>
 
-    <!-- 0% selectivity -->
-    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &gt; 9999 FORMAT Null</query>
-
-    <!-- 5% selectivity -->
-    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 500 FORMAT Null</query>
-
-    <!-- 10% selectivity -->
-    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 1000 FORMAT Null</query>
-
-    <!-- 30% selectivity -->
-    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 3000 FORMAT Null</query>
-
-    <!-- 50% selectivity -->
-    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 5000 FORMAT Null</query>
-
-    <!-- 70% selectivity -->
-    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 7000 FORMAT Null</query>
-
-    <!-- 90% selectivity -->
-    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 9000 FORMAT Null</query>
-
-    <!-- 95% selectivity -->
-    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 9500 FORMAT Null</query>
-
-    <!-- 100% selectivity -->
-    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 10000 FORMAT Null</query>
+    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; {selectivity} FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS t_filter_column_vector</drop_query>
 </test>

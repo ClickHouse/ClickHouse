@@ -1048,6 +1048,13 @@ ALWAYS_INLINE size_t compressBlock(UInt64 mask, const T * data_pos, T * res)
         return SIMD_ELEMENTS;
     }
 
+    if (!COPY_FEW_ROWS<ELEMENT_WIDTH> && blsr(mask) == 0)
+    {
+        /// At most one selected row. With none, row 0 is written past the count, within `COMPRESS_MAX_OVERWRITE`.
+        res[0] = data_pos[std::countr_zero(mask) & (SIMD_ELEMENTS - 1)];
+        return mask != 0;
+    }
+
     size_t count = 0;
     if (COPY_FEW_ROWS<ELEMENT_WIDTH> && countRows(mask) <= SIMD_ELEMENTS / ROWS)
     {
