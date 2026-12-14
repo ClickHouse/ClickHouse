@@ -192,7 +192,7 @@ void Snapshot::writeManifestList(
             if (snapshots->getObject(static_cast<UInt32>(i))->getValue<Int64>(Iceberg::f_metadata_snapshot_id) == parent_snapshot_id)
             {
                 auto manifest_list = Iceberg::IcebergPathFromMetadata::deserialize(
-                    snapshots->getObject(static_cast<UInt32>(i))->getValue<String>(Iceberg::f_manifest_list));
+                    Iceberg::getManifestListPathForWrite(snapshots->getObject(static_cast<UInt32>(i))));
 
                 auto [manifest_list_storage, resolved_manifest_list_path] = resolveObjectStorageForPath(
                     path_resolver.getTableLocation(), manifest_list.serialize(), object_storage, external_storages, context, path_resolver);

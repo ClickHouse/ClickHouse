@@ -92,6 +92,8 @@ struct BlobStorageDescription
     /// only address its own namespace, and stripping the namespace from the path would read an
     /// object with the same key in the wrong bucket.
     bool reject_foreign_namespaces = false;
+    /// Checks the source grant for each resolved path, see `StorageObjectStorageConfiguration::setSourceAccessCheck`.
+    std::function<void(const String & path, bool is_uri)> check_access = {};
 
     static BlobStorageDescription fromConfiguration(const DB::StorageObjectStorageConfiguration & configuration);
 
@@ -151,8 +153,11 @@ public:
     /// Convert a metadata path to an actual storage path for I/O operations.
     /// Throws `BAD_ARGUMENTS` for a path that names no file of the configured storage.
     [[nodiscard]] String resolve(const IcebergPathFromMetadata & metadata_path) const;
-    /// `std::nullopt` instead of the `BAD_ARGUMENTS` exception of `resolve`.
+    /// `std::nullopt` instead of the `BAD_ARGUMENTS` exception of `resolve`. Does not check the source grant.
     [[nodiscard]] std::optional<String> tryResolve(const IcebergPathFromMetadata & metadata_path) const;
+
+    /// Throws `ACCESS_DENIED` if the source grant of the query does not allow the file at the storage path.
+    void checkAccess(const String & storage_path) const;
 
     /// The text in front of the first component of `path` (scheme and authority, or `/`) if no component is empty, `.` or `..`.
     /// Another spelling of the same file continues it with a byte other than `/` only if it has such a component.

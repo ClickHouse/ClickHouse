@@ -181,6 +181,7 @@ BlobStorageDescription BlobStorageDescription::fromConfiguration(const DB::Stora
         .allow_foreign_namespaces = configuration.supportsFullyQualifiedPaths(),
         /// The native GCS object storage reads every key from the bucket it was created for.
         .reject_foreign_namespaces = configuration.getType() == DB::ObjectStorageType::GCS,
+        .check_access = configuration.getSourceAccessCheck(),
     };
 }
 
@@ -348,6 +349,7 @@ std::optional<String> IcebergPathResolver::tryResolve(const IcebergPathFromMetad
     if (in_location && compatible_space)
         return joinPath(table_root, remainderAfter(raw_path, path, common));
 
+    std::optional<size_t> last_table_root_pos;
     if (!table_root.empty())
     {
         auto pos = raw_path.find(table_root);
@@ -368,7 +370,9 @@ std::optional<String> IcebergPathResolver::tryResolve(const IcebergPathFromMetad
                     break;
                 pos = new_pos;
             }
-            return raw_path.substr(good_pos != std::string::npos ? good_pos : pos);
+            if (good_pos != std::string::npos)
+                return raw_path.substr(good_pos);
+            last_table_root_pos = pos;
         }
     }
 
@@ -383,6 +387,9 @@ std::optional<String> IcebergPathResolver::tryResolve(const IcebergPathFromMetad
         return joinPath(parent, remainderAfter(raw_path, path, common));
     }
 
+    /// The last occurrence of the table path is only a guess, used when the components give no place.
+    if (last_table_root_pos)
+        return raw_path.substr(*last_table_root_pos);
     return std::nullopt;
 }
 
@@ -399,9 +406,18 @@ void IcebergPathResolver::throwUnresolvable(const IcebergPathFromMetadata & meta
 
 String IcebergPathResolver::resolve(const IcebergPathFromMetadata & metadata_path) const
 {
-    if (auto resolved = tryResolve(metadata_path))
-        return std::move(*resolved);
-    throwUnresolvable(metadata_path);
+    auto resolved = tryResolve(metadata_path);
+    if (!resolved)
+        throwUnresolvable(metadata_path);
+    checkAccess(*resolved);
+    return std::move(*resolved);
+}
+
+void IcebergPathResolver::checkAccess(const String & storage_path) const
+{
+    /// Only a path in another namespace keeps its scheme.
+    if (blob_storage.check_access)
+        blob_storage.check_access(storage_path, hasIcebergURIScheme(storage_path));
 }
 
 std::optional<std::string_view> IcebergPathResolver::canonicalPrefix(std::string_view path)

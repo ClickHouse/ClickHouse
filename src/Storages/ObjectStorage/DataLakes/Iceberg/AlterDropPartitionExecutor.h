@@ -51,7 +51,7 @@ public:
         ObjectStoragePtr object_storage_,
         const PersistentTableComponents & components_,
         const DataLakeStorageSettings & data_lake_settings_,
-        ExternalStorageCache & external_storages_,
+        std::shared_ptr<ExternalStorageCache> external_storages_,
         String write_format_,
         LoggerPtr log_,
         std::shared_ptr<DataLake::ICatalog> catalog_,
@@ -91,6 +91,8 @@ private:
     struct DropPlan
     {
         TargetManifests target_manifests;
+        /// Storage paths of the files to remove. Partially matched manifests are rewritten without them.
+        std::unordered_set<String> target_file_paths;
         Iceberg::SnapshotSummaryUpdateDelete snapshot_summary_update;
     };
 
@@ -125,7 +127,7 @@ private:
     ObjectStoragePtr object_storage;
     const PersistentTableComponents & components;
     const DataLakeStorageSettings & data_lake_settings;
-    ExternalStorageCache & external_storages;
+    std::shared_ptr<ExternalStorageCache> external_storages;
     String write_format;
     LoggerPtr log;
     std::shared_ptr<DataLake::ICatalog> catalog;

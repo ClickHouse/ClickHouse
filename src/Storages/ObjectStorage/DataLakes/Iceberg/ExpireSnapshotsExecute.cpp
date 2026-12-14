@@ -36,6 +36,7 @@
 
 #include <fmt/ranges.h>
 
+#include <base/arithmeticOverflow.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 
@@ -99,7 +100,10 @@ ExpireSnapshotsOptions buildOptions(const ExecuteCommandArgs::Result & parsed)
         ReadBufferFromString buf(ts);
         time_t expire_time = 0;
         readDateTimeText(expire_time, buf);
-        options.expire_before_ms = static_cast<Int64>(expire_time) * 1000;
+        Int64 expire_before_ms = 0;
+        if (common::mulOverflow(static_cast<Int64>(expire_time), Int64(1000), expire_before_ms))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "expire_snapshots 'expire_before' is out of range: {}", ts);
+        options.expire_before_ms = expire_before_ms;
     }
 
     if (parsed.has("retention_period"))
@@ -132,8 +136,8 @@ ExpireSnapshotsOptions buildOptions(const ExecuteCommandArgs::Result & parsed)
 Pipe resultToPipe(const ExpireSnapshotsResult & result)
 {
     Block header{
-        ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "metric_name"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeInt64>(), "metric_value"),
+        ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "metric_name"),
+        ColumnWithTypeAndName(make_intrusive<DataTypeInt64>(), "metric_value"),
     };
 
     MutableColumns columns = header.cloneEmptyColumns();
@@ -395,11 +399,12 @@ SnapshotReferencedFiles collectRetainedFiles(
     ContextPtr context,
     LoggerPtr log,
     Int32 current_schema_id,
+    Int32 table_format_version,
     ExternalStorageCache & external_storages)
 {
     auto referenced = collectSnapshotReferencedFiles(
-        retained_snapshots, object_storage, persistent_table_components, context, log, current_schema_id, external_storages,
-        /* include_deleted_entries */ false);
+        retained_snapshots, object_storage, persistent_table_components, context, log, current_schema_id, table_format_version,
+        external_storages, /* include_deleted_entries */ false);
 
     SnapshotReferencedFiles retained;
     for (const auto & path : referenced.manifest_list_paths)
@@ -445,6 +450,7 @@ ExpiredFiles collectExpiredFiles(
     ContextPtr context,
     LoggerPtr log,
     Int32 current_schema_id,
+    Int32 table_format_version,
     ExternalStorageCache & external_storages)
 {
     /// Metadata may spell one storage object in several ways, so files are matched by the storage object they name
@@ -507,7 +513,7 @@ ExpiredFiles collectExpiredFiles(
             {
                 auto entries_handle = getManifestFileEntriesHandle(
                     object_storage, persistent_table_components, context, log,
-                    manifest_entry, current_schema_id, external_storages);
+                    manifest_entry, current_schema_id, table_format_version, external_storages);
 
                 for (const auto & entry : entries_handle.getFilesWithoutDeleted(FileContentType::DATA))
                 {
@@ -919,18 +925,19 @@ ExpireSnapshotsResult expireSnapshots(
 
         /// The files of the expired snapshots that none of `retained_snapshots` and `retained_statistics_paths` references.
         auto collect_expired_files = [&](const Poco::JSON::Array::Ptr & retained_snapshots,
-                                         const std::vector<Iceberg::IcebergPathFromMetadata> & retained_statistics_paths)
+                                         const std::vector<Iceberg::IcebergPathFromMetadata> & retained_statistics_paths,
+                                         Int32 table_format_version)
         {
             auto retained = collectRetainedFiles(
                 retained_snapshots, object_storage, persistent_table_components, context, log, current_schema_id,
-                external_storages);
+                table_format_version, external_storages);
             /// A Puffin file can hold both deletion vectors and statistics.
             for (const auto & path : retained_statistics_paths)
                 retained.data_file_paths.insert(
                     resolveFileIdentity(path, object_storage, persistent_table_components, context, external_storages));
             auto expired = collectExpiredFiles(
                 partition.expired_manifest_list_paths, expired_statistics_paths, retained, object_storage, persistent_table_components,
-                context, log, current_schema_id, external_storages);
+                context, log, current_schema_id, table_format_version, external_storages);
 
             auto external_expired_files = collectExternalExpiredFiles(
                 expired, object_storage, persistent_table_components, context, external_storages);
@@ -957,7 +964,9 @@ ExpireSnapshotsResult expireSnapshots(
         /// fails the whole request. A transactional catalog returns the snapshots it retains only with the commit, so
         /// the files are collected again after it.
         auto expired_files = collect_expired_files(
-            partition.retained_snapshots, collectStatisticsPaths(metadata, partition.expired_snapshot_ids, /*expired=*/ false));
+            partition.retained_snapshots,
+            collectStatisticsPaths(metadata, partition.expired_snapshot_ids, /*expired=*/ false),
+            metadata->getValue<Int32>(Iceberg::f_format_version));
 
         if (options.dry_run)
         {
@@ -989,7 +998,8 @@ ExpireSnapshotsResult expireSnapshots(
             expired_files = collect_expired_files(
                 committed_metadata->has(Iceberg::f_snapshots) ? committed_metadata->getArray(Iceberg::f_snapshots)
                                                               : Poco::JSON::Array::Ptr(new Poco::JSON::Array),
-                collectStatisticsPaths(committed_metadata, {}, /*expired=*/ false));
+                collectStatisticsPaths(committed_metadata, {}, /*expired=*/ false),
+                committed_metadata->getValue<Int32>(Iceberg::f_format_version));
         }
         else
         {

@@ -46,6 +46,7 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
     ContextPtr context,
     LoggerPtr log,
     Int32 current_schema_id,
+    Int32 table_format_version,
     ExternalStorageCache & external_storages,
     bool include_deleted_entries,
     const VisitPathFn & check_before_read = {});

@@ -35,6 +35,7 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
     ContextPtr context,
     LoggerPtr log,
     Int32 current_schema_id,
+    Int32 table_format_version,
     ExternalStorageCache & external_storages,
     bool include_deleted_entries,
     const VisitPathFn & check_before_read)
@@ -44,16 +45,20 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
     for (UInt32 i = 0; i < snapshots->size(); ++i)
     {
         auto snapshot = snapshots->getObject(i);
-        if (!snapshot->has(Iceberg::f_manifest_list))
+        ManifestFileCacheKeys manifest_keys;
+        if (snapshot->has(Iceberg::f_manifest_list))
+        {
+            auto manifest_list_path = IcebergPathFromMetadata::deserialize(snapshot->getValue<String>(Iceberg::f_manifest_list));
+            files.manifest_list_paths.insert(manifest_list_path);
+            if (check_before_read)
+                check_before_read(manifest_list_path);
+            manifest_keys = getManifestList(
+                object_storage, persistent_table_components, context, manifest_list_path, log, external_storages);
+        }
+        else if (snapshot->has(Iceberg::f_manifests))
+            manifest_keys = getEmbeddedManifests(snapshot);
+        else
             continue;
-
-        auto manifest_list_path = IcebergPathFromMetadata::deserialize(snapshot->getValue<String>(Iceberg::f_manifest_list));
-        files.manifest_list_paths.insert(manifest_list_path);
-
-        if (check_before_read)
-            check_before_read(manifest_list_path);
-        auto manifest_keys = getManifestList(
-            object_storage, persistent_table_components, context, manifest_list_path, log, external_storages);
 
         for (const auto & manifest_entry : manifest_keys)
         {
@@ -64,7 +69,8 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
             if (check_before_read)
                 check_before_read(manifest_entry.manifest_file_path);
             auto entries_handle = getManifestFileEntriesHandle(
-                object_storage, persistent_table_components, context, log, manifest_entry, current_schema_id, external_storages);
+                object_storage, persistent_table_components, context, log, manifest_entry, current_schema_id, table_format_version,
+                external_storages);
 
             for (const auto & entry : entries_handle.getFilesWithoutDeleted(FileContentType::DATA))
                 files.data_file_paths.insert(entry->parsed_entry->file_path_key);
@@ -284,7 +290,8 @@ void collectHistoricalReferences(
                 }
 
                 auto entries_handle = getManifestFileEntriesHandle(
-                    object_storage, persistent_table_components, context, log, manifest_entry, current_schema_id, external_storages);
+                    object_storage, persistent_table_components, context, log, manifest_entry, current_schema_id,
+                    historical_metadata->getValue<Int32>(f_format_version), external_storages);
                 for (auto content_type : {FileContentType::DATA, FileContentType::POSITION_DELETE, FileContentType::EQUALITY_DELETE})
                     for (const auto & entry : entries_handle.getFilesWithoutDeleted(content_type))
                         visit_history(entry->parsed_entry->file_path_key);
@@ -368,7 +375,8 @@ ReachableFilesResult collectReachableFiles(
     if (snapshots && snapshots->size() > 0)
         snapshot_files = collectSnapshotReferencedFiles(
             snapshots, object_storage, persistent_table_components, context, log,
-            metadata->getValue<Int32>(f_current_schema_id), external_storages, include_deleted_entries, check_before_read);
+            metadata->getValue<Int32>(f_current_schema_id), metadata->getValue<Int32>(f_format_version), external_storages,
+            include_deleted_entries, check_before_read);
 
     if (scan_metadata_log_history)
     {

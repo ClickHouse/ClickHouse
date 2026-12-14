@@ -42,7 +42,7 @@ void compactIcebergManifests(
     const String & write_format,
     std::shared_ptr<DataLake::ICatalog> catalog,
     const StorageID & table_id,
-    ExternalStorageCache & external_storages);
+    std::shared_ptr<ExternalStorageCache> external_storages);
 
 #endif
 }

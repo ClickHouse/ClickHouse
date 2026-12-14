@@ -20,6 +20,7 @@
 #include <Parsers/ASTPartition.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ChunkPartitioner.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/DataManifestsRewriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/FileNamesGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadata.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergTableStatisticsNdv.h>
@@ -254,7 +255,7 @@ AlterDropPartitionExecutor::AlterDropPartitionExecutor(
     ObjectStoragePtr object_storage_,
     const PersistentTableComponents & components_,
     const DataLakeStorageSettings & data_lake_settings_,
-    ExternalStorageCache & external_storages_,
+    std::shared_ptr<ExternalStorageCache> external_storages_,
     String write_format_,
     LoggerPtr log_,
     std::shared_ptr<DataLake::ICatalog> catalog_,
@@ -265,7 +266,7 @@ AlterDropPartitionExecutor::AlterDropPartitionExecutor(
     , object_storage(std::move(object_storage_))
     , components(components_)
     , data_lake_settings(data_lake_settings_)
-    , external_storages(external_storages_)
+    , external_storages(std::move(external_storages_))
     , write_format(std::move(write_format_))
     , log(std::move(log_))
     , catalog(std::move(catalog_))
@@ -438,7 +439,8 @@ AlterDropPartitionExecutor::discoverTargetFilePaths(const SnapshotState & state,
     for (const auto & manifest_key : state.snapshot->manifest_list_entries)
     {
         auto handle = getManifestFileEntriesHandle(
-            object_storage, components, context, log, manifest_key, state.schema_id, external_storages);
+            object_storage, components, context, log, manifest_key, state.schema_id, state.snapshot->format_version,
+            *external_storages);
 
         collect(handle.getFilesWithoutDeleted(FileContentType::DATA));
         collect(handle.getFilesWithoutDeleted(FileContentType::POSITION_DELETE));
@@ -463,6 +465,7 @@ AlterDropPartitionExecutor::DropPlan
 AlterDropPartitionExecutor::buildDropPlan(const SnapshotState & state, const TargetFilePaths & targets, const Row & target_partition) const
 {
     DropPlan result;
+    result.target_file_paths = targets;
     auto unprocessed_target_file_paths = targets;
 
     UInt64 removed_data_files = 0;
@@ -536,7 +539,8 @@ AlterDropPartitionExecutor::buildDropPlan(const SnapshotState & state, const Tar
     for (const auto & manifest_key : state.snapshot->manifest_list_entries)
     {
         auto handle = getManifestFileEntriesHandle(
-            object_storage, components, context, log, manifest_key, state.schema_id, external_storages);
+            object_storage, components, context, log, manifest_key, state.schema_id, state.snapshot->format_version,
+            *external_storages);
 
         size_t entries_to_keep = 0;
         size_t entries_to_remove = 0;
@@ -557,8 +561,15 @@ AlterDropPartitionExecutor::buildDropPlan(const SnapshotState & state, const Tar
         TargetManifest target_manifest{.manifest_key = manifest_key};
         if (entries_to_keep == 0)
             result.target_manifests.fully_matched.emplace_back(std::move(target_manifest));
-        else
+        else if (manifest_key.content_type == ManifestFileContentType::DATA)
+            /// E.g. a manifest that an `INSERT` merged from the manifests of several partitions. It is rewritten
+            /// without the dropped files.
             result.target_manifests.partially_matched.emplace_back(std::move(target_manifest));
+        else
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "DROP PARTITION would require rewriting a delete manifest '{}' that also contains files from other partitions",
+                manifest_key.manifest_file_path);
     }
 
     if (!unprocessed_target_file_paths.empty())
@@ -581,6 +592,52 @@ AlterDropPartitionExecutor::ManifestListWriteResult AlterDropPartitionExecutor::
     SnapshotState & state, const DropPlan & plan, FileNamesGenerator & filename_generator, std::vector<String> & files_for_cleanup)
 {
     auto parent_snapshot_id = state.metadata_object->getValue<Int64>(f_current_snapshot_id);
+
+    /// The data manifests that also list files of other partitions are rewritten without the dropped files. The
+    /// remaining files are written as EXISTING entries keeping their lineage, statistics and partition tuples.
+    std::optional<DataManifestsRewriter> rewriter;
+    if (!plan.target_manifests.partially_matched.empty())
+    {
+        ManifestFileCacheKeys partially_matched;
+        for (const auto & tm : plan.target_manifests.partially_matched)
+            partially_matched.push_back(tm.manifest_key);
+
+        rewriter.emplace(
+            state.metadata_object,
+            components,
+            object_storage,
+            external_storages,
+            context,
+            /// Only used for fresh statistics; the rewrite carries the statistics over as they are.
+            std::make_shared<const Block>(),
+            write_format,
+            DataManifestsRewriter::Grouping::SpanPartitions,
+            DataManifestsRewriter::UnrewritableManifests::Refuse);
+        rewriter->collect(
+            partially_matched,
+            [&](const IcebergPathFromMetadata & path) { return plan.target_file_paths.contains(components.path_resolver.resolve(path)); });
+
+        if (rewriter->hasEncryptedDataFiles())
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "DROP PARTITION would require rewriting a manifest that also contains files from other partitions, "
+                "which is not supported for encrypted data files");
+        if (rewriter->hasUnsupportedPartitionValues())
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "DROP PARTITION would require rewriting a manifest that also contains files from other partitions, "
+                "which is not supported for their partition values");
+        /// The rewriter does not collect the files of a manifest it keeps as it is, so the new snapshot would lose the
+        /// files of the other partitions together with the dropped ones. Carrying the manifest over is not an option
+        /// either: it lists the dropped files.
+        if (!rewriter->getKeptManifestPaths().empty())
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "DROP PARTITION would require rewriting manifest '{}', which also contains files from other partitions, "
+                "but it has a schema without `schema-id` that is not a schema of the table metadata, so it cannot be rewritten",
+                *rewriter->getKeptManifestPaths().begin());
+    }
+
     auto metadata_info = filename_generator.generateMetadataPathWithInfo();
 
     /// TODO: make generateNextMetadata to accept SnapshotSummaryUpdate
@@ -630,6 +687,19 @@ AlterDropPartitionExecutor::ManifestListWriteResult AlterDropPartitionExecutor::
     std::unordered_set<String> removed_manifest_paths;
     for (const auto & tm : plan.target_manifests.fully_matched)
         removed_manifest_paths.insert(tm.manifest_key.manifest_file_path.serialize());
+    for (const auto & tm : plan.target_manifests.partially_matched)
+        removed_manifest_paths.insert(tm.manifest_key.manifest_file_path.serialize());
+
+    DataManifestsRewriter::Result rewritten;
+    if (rewriter)
+    {
+        /// The paths are filled before the objects are created, so they are removed if anything below fails.
+        SCOPE_EXIT({
+            for (const auto & path : rewritten.paths)
+                files_for_cleanup.push_back(components.path_resolver.resolve(path));
+        });
+        rewriter->write(filename_generator, new_snapshot, /* max_entries_per_manifest */ 0, rewritten);
+    }
 
     std::unordered_set<String> carry_forward_manifest_paths;
     for (const auto & manifest_key : state.snapshot->manifest_list_entries)
@@ -642,8 +712,10 @@ AlterDropPartitionExecutor::ManifestListWriteResult AlterDropPartitionExecutor::
     LOG_TRACE(log, "ALTER DROP PARTITION writing new manifest list {}", storage_manifest_list_path);
 
     Snapshot snapshot(state.metadata_object, new_snapshot, manifest_list_path);
+    for (const auto & manifest : rewritten.manifests)
+        snapshot.addManifest(manifest);
     snapshot.carryOverParentManifests(std::move(carry_forward_manifest_paths));
-    snapshot.writeManifestListToObjectStorage(object_storage, external_storages, components.path_resolver, context);
+    snapshot.writeManifestListToObjectStorage(object_storage, *external_storages, components.path_resolver, context);
 
     return ManifestListWriteResult{.metadata_info = metadata_info, .new_snapshot = new_snapshot};
 }
@@ -730,7 +802,7 @@ bool AlterDropPartitionExecutor::tryCommit(SnapshotState & state, const DropPlan
     if (write_statistics)
         if (auto statistics_file_path = writeIcebergTableStatisticsNdv(
                 /*column_sketches=*/ nullptr, /*union_with_parent=*/ true, state.metadata_object, new_snapshot, filename_generator,
-                components.path_resolver, object_storage, external_storages, context))
+                components.path_resolver, object_storage, *external_storages, context))
             files_for_cleanup.push_back(*statistics_file_path);
 
     try
@@ -800,11 +872,6 @@ void AlterDropPartitionExecutor::run()
         }
 
         auto plan = buildDropPlan(state, targets, canonicalPartitionKey(target_partition, state.truncate_widths));
-        if (!plan.target_manifests.partially_matched.empty())
-            throw Exception(
-                ErrorCodes::NOT_IMPLEMENTED,
-                "DROP PARTITION would require rewriting a manifest that also contains files from other partitions");
-
         if (tryCommit(state, plan))
             return;
     }
