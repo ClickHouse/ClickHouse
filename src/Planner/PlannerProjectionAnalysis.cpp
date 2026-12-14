@@ -12,6 +12,7 @@
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
+#include <Common/checkStackSize.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTExpressionList.h>
@@ -55,6 +56,8 @@ ASTPtr makeStoredNameASTs(const QueryTreeNodes & nodes, const ContextPtr & conte
 /// the expression as the old analyzer kept it: its column name is the stored name
 ASTPtr makeStoredNameAST(const QueryTreeNodePtr & node, const ContextPtr & context)
 {
+    checkStackSize();
+
     if (const auto * column_node = node->as<ColumnNode>())
         return make_intrusive<ASTIdentifier>(column_node->getColumnName());
 
@@ -119,6 +122,8 @@ ASTPtr makeStoredNameAST(const QueryTreeNodePtr & node, const ContextPtr & conte
 /// `ALIAS` columns and constants folded over a column become expressions again, as in the old analyzer
 bool restoreExpressionsOverColumns(QueryTreeNodePtr & node, const QueryTreeNodePtr & table_node)
 {
+    checkStackSize();
+
     while (const auto * column_node = node->as<ColumnNode>())
     {
         if (!column_node->hasExpression())
@@ -199,6 +204,8 @@ using ScalarSubqueryValues = std::unordered_map<const IAST *, ASTPtr>;
 
 void collectScalarSubqueryValues(const QueryTreeNodePtr & node, ScalarSubqueryValues & values)
 {
+    checkStackSize();
+
     if (const auto * constant_node = node->as<ConstantNode>(); constant_node && constant_node->hasSourceExpression())
     {
         const auto & source_expression = constant_node->getSourceExpression();
