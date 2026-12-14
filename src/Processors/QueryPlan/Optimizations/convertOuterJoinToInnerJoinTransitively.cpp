@@ -500,6 +500,12 @@ void visit(QueryPlan::Node & root)
                 left.clear();
                 left_reads.clear();
             }
+            /// an inner any join keeps one row per key, so a row removed below changes which one
+            if (kind == JoinKind::Inner && join->getJoinOperator().strictness == JoinStrictness::Any)
+            {
+                left.clear();
+                right.clear();
+            }
 
             collectNullRejectedColumnsFromJoinConditions(*join, left, right);
             splitInputsBySide(*join, collectRepresentationReadInputs(join->getActionsDAG()), left_reads, right_reads);
