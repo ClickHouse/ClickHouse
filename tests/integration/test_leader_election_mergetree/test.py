@@ -4906,6 +4906,7 @@ def test_backup_rejected_on_follower(started_cluster):
     ensure_node_up(node2)
     table = "test_backup_on_follower"
     restored = "test_backup_on_follower_restored"
+    copy = "test_backup_on_follower_copy"
     backup_destination = (
         "S3('http://minio1:9001/root/backups/test_backup_rejected_on_follower', "
         "'minio', 'ClickHouse_Minio_P@ssw0rd')"
@@ -4927,6 +4928,25 @@ def test_backup_rejected_on_follower(started_cluster):
         assert "TABLE_IS_READ_ONLY" in error, (
             f"Expected the follower to reject BACKUP with TABLE_IS_READ_ONLY, got: {error}"
         )
+
+        # `ATTACH` / `REPLACE PARTITION FROM` a `leader_election` source clones the parts that the server sees, so a
+        # follower is refused for the same reason. The leader is the positive control.
+        for node in (leader, follower):
+            node.query(
+                f"CREATE TABLE {copy} (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 's3'"
+            )
+        for query in (
+            f"ALTER TABLE {copy} ATTACH PARTITION tuple() FROM {table}",
+            f"ALTER TABLE {copy} REPLACE PARTITION tuple() FROM {table}",
+        ):
+            error = follower.query_and_get_error(query)
+            assert "TABLE_IS_READ_ONLY" in error, (
+                f"Expected the follower to reject `{query}` with TABLE_IS_READ_ONLY, got: {error}"
+            )
+        leader.query(f"ALTER TABLE {copy} REPLACE PARTITION tuple() FROM {table}")
+        assert leader.query(f"SELECT x FROM {copy} WHERE x > 0 ORDER BY x").split() == [
+            "1", "2", "3",
+        ], "REPLACE PARTITION FROM on the leader does not hold every committed row"
 
         # `FREEZE` / `UNFREEZE` are not supported on `plain_rewritable`, and on a follower they are
         # rejected with the same `SUPPORT_IS_DISABLED` as on the leader: the check of the disk in
@@ -4971,7 +4991,7 @@ def test_backup_rejected_on_follower(started_cluster):
                 ensure_node_up(node)
             except Exception:
                 pass
-            for name in (table, restored):
+            for name in (table, restored, copy):
                 try:
                     node.query(f"DROP TABLE IF EXISTS {name} SYNC")
                 except Exception:

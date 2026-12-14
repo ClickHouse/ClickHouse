@@ -6250,6 +6250,15 @@ void StorageMergeTree::replacePartitionFrom(const StoragePtr & source_table, con
     my_metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
     checkStructureAndGetMergeTreeData(source_table, source_metadata_snapshot, my_metadata_snapshot, /*allow_different_partition_key=*/ !replace);
 
+    /// Under `leader_election` of the source table, only its writable leader has an authoritative set of parts:
+    /// a follower knows the parts that the leader commits only after its periodic refresh, so it would clone a
+    /// subset of them, and `REPLACE` would drop the rows of the destination partition that are only in the missing
+    /// parts. The leader of the source table on another server does not know which parts are cloned here either, so
+    /// it may merge them away and remove their files meanwhile. The same as in `backupData`: the source table must be
+    /// the writable leader on this server, and stay it at the same epoch until the parts are cloned.
+    const UInt64 src_admission_epoch = src_data.currentLeadershipEpoch();
+    src_data.assertWritableLeaderAtEpoch(src_admission_epoch);
+
     Stopwatch watch;
     ProfileEventsScope profile_events_scope;
 
@@ -6414,6 +6423,9 @@ void StorageMergeTree::replacePartitionFrom(const StoragePtr & source_table, con
             dst_parts_locks.emplace_back(std::move(part_lock));
         }
     }
+
+    /// See above: if the source table lost its leadership meanwhile, the parts that were cloned may be incomplete or stale.
+    src_data.assertWritableLeaderAtEpoch(src_admission_epoch);
 
     /// ATTACH empty part set
     if (!replace && dst_parts.empty())
