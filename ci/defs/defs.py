@@ -100,21 +100,6 @@ SECRETS = [
         type=Secret.Type.AWS_SSM_PARAMETER,
         region="us-east-1",
     ),
-    Secret.Config(
-        name="clickhouse-test-stat-url",
-        type=Secret.Type.AWS_SSM_PARAMETER,
-        region="us-east-1",
-    ),
-    Secret.Config(
-        name="clickhouse-test-stat-login",
-        type=Secret.Type.AWS_SSM_PARAMETER,
-        region="us-east-1",
-    ),
-    Secret.Config(
-        name="clickhouse-test-stat-password",
-        type=Secret.Type.AWS_SSM_PARAMETER,
-        region="us-east-1",
-    ),
     azure_secret,
     Secret.Config(
         name="/github-app/clickhouse-gh.clickhouse-app-id",
