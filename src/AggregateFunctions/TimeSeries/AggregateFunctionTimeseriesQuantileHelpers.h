@@ -69,21 +69,16 @@ void selectTimeseriesQuantilePositions(VectorWithMemoryTracking<ValueType> & val
         std::iter_swap(lower + 1, std::min_element(lower + 1, values.end(), less));
 }
 
-/// The order of `AggregateFunctionTimeseriesSortedValues::less` for every pair: `!(lhs >= rhs)` is true for `lhs < rhs`
-/// and for a NaN `lhs`, so only `rhs` needs a NaN check.
-struct TimeseriesQuantileLess
-{
-    template <typename ValueType>
-    bool operator()(ValueType lhs, ValueType rhs) const { return !isNaN(rhs) && !(lhs >= rhs); }
-};
-
 /// The quantile of unsorted values: only the values `calculateTimeseriesQuantileOfSorted` reads are put in their sorted
 /// positions, in O(n) instead of sorting. Reorders the values.
 template <typename ValueType>
 std::optional<Float64> calculateTimeseriesQuantile(VectorWithMemoryTracking<ValueType> & values, Float64 phi)
 {
     if (!values.empty() && phi >= 0.0 && phi <= 1.0)
-        selectTimeseriesQuantilePositions(values, phi, TimeseriesQuantileLess{});
+    {
+        auto less = [](ValueType lhs, ValueType rhs) { return AggregateFunctionTimeseriesSortedValues<ValueType>::less(lhs, rhs); };
+        selectTimeseriesQuantilePositions(values, phi, less);
+    }
     return calculateTimeseriesQuantileOfSorted(values, phi);
 }
 
