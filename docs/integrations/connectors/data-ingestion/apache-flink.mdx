@@ -316,7 +316,7 @@ At planning time, the connector reads the column types of the target ClickHouse 
 | Option                        | Description                                                             | Default      | DataStream equivalent |
 |-------------------------------|-------------------------------------------------------------------------|--------------|-----------------------|
 | `sink.max-retries`            | Maximum number of retries for a failed batch; `-1` retries forever      | `-1`         | `ClickHouseClientConfig.setRetryPolicy()` |
-| `sink.batch-failure-strategy` | What to do when a batch can't be inserted: `stop-flink` or `drop-batch` | `stop-flink` | `ClickHouseClientConfig.setBatchFailureStrategy()` |
+| `sink.batch-failure-strategy` | What to do when ClickHouse rejects a batch as unparseable data: `stop-flink` fails the job, `drop-batch` drops the batch. Other failures, including exhausted retries, always fail the job. | `stop-flink` | `ClickHouseClientConfig.setBatchFailureStrategy()` |
 
 #### Type and compatibility options {#table-api-type-options}
 
