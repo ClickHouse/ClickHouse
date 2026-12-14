@@ -23,6 +23,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
+#include <Interpreters/ExpressionContainsColumnMatcher.h>
 #include <Planner/PlannerProjection.h>
 #include <Planner/PlannerProjectionAnalysis.h>
 #include <Parsers/ASTFunction.h>
@@ -751,7 +752,29 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
 
 StoragePtr ProjectionDescription::createQuerySource(const StorageInMemoryMetadata & table_metadata) const
 {
-    return createProjectionQuerySource(table_metadata.getColumns(), MergeTreeData::createVirtuals(&table_metadata.partition_key));
+    const auto & columns = table_metadata.getColumns();
+    auto virtuals = MergeTreeData::createVirtuals(&table_metadata.partition_key);
+
+    /// a matcher can name any column
+    if (findColumnMatcherInExpression(*query_ast))
+        return createProjectionQuerySource(columns, std::move(virtuals));
+
+    /// `required_columns` has each stored column that the query names; the query can also name the columns a part does not store
+    NameSet source_column_names;
+    for (const auto & column_name : required_columns)
+        if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name))
+            source_column_names.insert(column->getNameInStorage());
+
+    ColumnsDescription source_columns;
+    for (const auto & column : columns)
+        if (source_column_names.contains(column.name)
+            || column.default_desc.kind == ColumnDefaultKind::Alias || column.default_desc.kind == ColumnDefaultKind::Ephemeral)
+            source_columns.add(column);
+
+    /// the planner needs a table with a column
+    if (source_columns.getAllPhysical().empty())
+        return createProjectionQuerySource(columns, std::move(virtuals));
+    return createProjectionQuerySource(source_columns, std::move(virtuals));
 }
 
 Block ProjectionDescription::calculate(

@@ -1,0 +1,74 @@
+-- a projection query is resolved against the table columns that it can name: ALIAS columns, flattened Nested columns, dotted names, MATERIALIZED columns and subcolumns
+
+DROP TABLE IF EXISTS t_projection_query_source;
+DROP TABLE IF EXISTS t_projection_query_source_subcolumns;
+
+CREATE TABLE t_projection_query_source
+(
+    k UInt64,
+    a UInt32,
+    b UInt32,
+    unused String,
+    unused_alias ALIAS concat(unused, 'x'),
+    n Nested(x UInt8, y String),
+    `d.e` UInt8,
+    al1 ALIAS a + 1,
+    al2 ALIAS al1 * 2,
+    m MATERIALIZED b + 1,
+    PROJECTION p_alias (SELECT k % 3 AS g, sum(al2) GROUP BY g),
+    PROJECTION p_nested (SELECT k % 3 AS g, sum(arraySum(n.x)) GROUP BY g),
+    PROJECTION p_where (SELECT k, `d.e`, m WHERE al1 > 3 ORDER BY k),
+    PROJECTION p_count (SELECT count())
+)
+ENGINE = MergeTree ORDER BY k
+SETTINGS materialize_projections_on_insert = 1;
+
+INSERT INTO t_projection_query_source (k, a, b, unused, `n.x`, `n.y`, `d.e`)
+SELECT number, number % 7, number % 11, 'u', [number % 5, 1], ['s', 't'], number % 2 FROM numbers(100);
+
+SELECT k % 3 AS g, sum(al2) FROM t_projection_query_source GROUP BY g ORDER BY g SETTINGS optimize_use_projections = 1, force_optimize_projection_name = 'p_alias';
+SELECT k % 3 AS g, sum(al2) FROM t_projection_query_source GROUP BY g ORDER BY g SETTINGS optimize_use_projections = 0;
+SELECT k % 3 AS g, sum(arraySum(n.x)) FROM t_projection_query_source GROUP BY g ORDER BY g SETTINGS optimize_use_projections = 1, force_optimize_projection_name = 'p_nested';
+SELECT k % 3 AS g, sum(arraySum(n.x)) FROM t_projection_query_source GROUP BY g ORDER BY g SETTINGS optimize_use_projections = 0;
+SELECT min(k), max(k), count() FROM t_projection_query_source SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, force_optimize_projection_name = '_minmax_count_projection';
+SELECT count(), sum(k), sum(`d.e`), sum(m) FROM mergeTreeProjection(currentDatabase(), 't_projection_query_source', 'p_where');
+SELECT count(), sum(k), sum(`d.e`), sum(m) FROM t_projection_query_source WHERE al1 > 3;
+SELECT sum(c) FROM (SELECT finalizeAggregation(`count()`) AS c FROM mergeTreeProjection(currentDatabase(), 't_projection_query_source', 'p_count'));
+
+-- a merge calculates the projections again, and the table is loaded again
+INSERT INTO t_projection_query_source (k, a, b, unused, `n.x`, `n.y`, `d.e`)
+SELECT number, number % 7, number % 11, 'u', [number % 5, 1], ['s', 't'], number % 2 FROM numbers(100, 50);
+OPTIMIZE TABLE t_projection_query_source FINAL;
+DETACH TABLE t_projection_query_source;
+ATTACH TABLE t_projection_query_source;
+
+SELECT k % 3 AS g, sum(al2) FROM t_projection_query_source GROUP BY g ORDER BY g SETTINGS optimize_use_projections = 1, force_optimize_projection_name = 'p_alias';
+SELECT k % 3 AS g, sum(al2) FROM t_projection_query_source GROUP BY g ORDER BY g SETTINGS optimize_use_projections = 0;
+SELECT k % 3 AS g, sum(arraySum(n.x)) FROM t_projection_query_source GROUP BY g ORDER BY g SETTINGS optimize_use_projections = 1, force_optimize_projection_name = 'p_nested';
+SELECT k % 3 AS g, sum(arraySum(n.x)) FROM t_projection_query_source GROUP BY g ORDER BY g SETTINGS optimize_use_projections = 0;
+SELECT min(k), max(k), count() FROM t_projection_query_source SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, force_optimize_projection_name = '_minmax_count_projection';
+SELECT count(), sum(k), sum(`d.e`), sum(m) FROM mergeTreeProjection(currentDatabase(), 't_projection_query_source', 'p_where');
+SELECT count(), sum(k), sum(`d.e`), sum(m) FROM t_projection_query_source WHERE al1 > 3;
+SELECT sum(c) FROM (SELECT finalizeAggregation(`count()`) AS c FROM mergeTreeProjection(currentDatabase(), 't_projection_query_source', 'p_count'));
+
+CREATE TABLE t_projection_query_source_subcolumns
+(
+    k UInt64,
+    unused String,
+    tup Tuple(p UInt8, q UInt8),
+    j JSON
+)
+ENGINE = MergeTree ORDER BY k;
+
+INSERT INTO t_projection_query_source_subcolumns
+SELECT number, 'u', (number % 4, number % 6), concat('{"a": ', toString(number), '}') FROM numbers(100);
+
+-- the parts do not have these projections, the optimizer analyzes them for each aggregation
+ALTER TABLE t_projection_query_source_subcolumns ADD PROJECTION p_subcolumn (SELECT k % 3 AS g, max(tup.q), sum(tup.p) GROUP BY g);
+ALTER TABLE t_projection_query_source_subcolumns ADD PROJECTION p_json (SELECT k % 3 AS g, sum(j.a::Int64) GROUP BY g);
+
+SELECT k % 3 AS g, max(tup.q), sum(tup.p) FROM t_projection_query_source_subcolumns GROUP BY g ORDER BY g SETTINGS optimize_use_projections = 1;
+SELECT k % 3 AS g, sum(j.a::Int64) FROM t_projection_query_source_subcolumns GROUP BY g ORDER BY g SETTINGS optimize_use_projections = 1;
+
+DROP TABLE t_projection_query_source;
+DROP TABLE t_projection_query_source_subcolumns;
