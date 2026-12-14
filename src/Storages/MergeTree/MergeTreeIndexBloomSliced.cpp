@@ -37,6 +37,7 @@
 #include <Common/StringUtils.h>
 #include <Common/UTF8Helpers.h>
 #include <Common/isValidUTF8.h>
+#include <Common/likePatternToRegexp.h>
 #include <Common/quoteString.h>
 #include <base/sanitizer_defs.h>
 
@@ -2134,7 +2135,16 @@ std::vector<String> MergeTreeIndexConditionBloomSliced::stringLikeToTokens(const
         return {};
 
     VectorWithMemoryTracking<String> tokens;
-    const String value = preprocess ? preprocessor->processConstant(field.safeGet<String>()) : field.safeGet<String>();
+    const String & raw_value = field.safeGet<String>();
+    /// The runtime keeps an unknown backslash escape (like `\b`) literally, while the tokenizer drops the
+    /// backslash, so the extracted tokens would require bytes the matching values do not contain.
+    /// No tokens means "cannot prune", as for `MergeTreeIndexConditionText` and `ngrambf_v1`.
+    if (likePatternHasUnknownBackslashEscape(raw_value))
+        return {};
+
+    const String value = preprocess ? preprocessor->processConstant(raw_value) : raw_value;
+    if (preprocess && likePatternHasUnknownBackslashEscape(value))
+        return {};
     /// See `forEachStoredToken`: only the tokens of a valid UTF-8 needle are guaranteed to be stored.
     if (isUTF8SensitiveTokenizer(*tokenizer) && !UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(value.data()), value.size()))
         return {};
