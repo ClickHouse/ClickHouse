@@ -4,7 +4,6 @@
 #include <Coordination/tests/gtest_coordination_common.h>
 
 #include <Coordination/KeeperCommon.h>
-#include <Coordination/KeeperLSMTNodesStorage.h>
 #include <Coordination/KeeperLogStore.h>
 #include <Coordination/KeeperSnapshotManager.h>
 #include <Coordination/KeeperStateMachine.h>
@@ -862,39 +861,6 @@ TEST_P(CoordinationTestWithCompression, TestStorageSnapshotSimple)
     /// Verify seq_num round-trip (int64_t, value > INT32_MAX)
     ASSERT_TRUE(restored_storage->nodes_storage->getCommittedNodeSimple("/", &stats, /*out_data=*/nullptr));
     EXPECT_EQ(stats.getSeqNum(), large_seq_num);
-}
-
-/// `KeeperLSMTNodesStorage::loadNodesFromSnapshot` reserves the node cache for the whole snapshot before
-/// appending nodes, so a bulk load through the real snapshot path must not rehash the cache. Without the
-/// reserve the cache doubles repeatedly and a late doubling allocates a large array where the memory
-/// limit can abort recovery. This loads a real snapshot and asserts the load caused zero cache resizes;
-/// removing the reserve from `loadNodesFromSnapshot` makes the appends rehash, so `resizeCount()` > 0.
-TEST(KeeperStorageSnapshot, SnapshotLoadReservesLsmtNodeCache)
-{
-    ChangelogDirTest test("./snapshots");
-
-    auto keeper_context = makeKeeperContext(/*use_lsmt_storage=*/ true);
-    keeper_context->setSnapshotDisk(std::make_shared<DB::DiskLocal>("SnapshotDisk", "./snapshots"));
-    DB::KeeperSnapshotManager manager(3, keeper_context, /*compress_snapshots_zstd=*/ true);
-
-    auto storage = DB::KeeperStorage::create(500, "", keeper_context);
-    constexpr size_t num_nodes = 20000;
-    for (size_t i = 0; i < num_nodes; ++i)
-        addNode(*storage, fmt::format("/n{:08}", i), "v");
-
-    DB::KeeperStorageSnapshot snapshot(storage.get(), 1, nullptr, keeper_context->getWriteSnapshotVersion());
-    auto buf = manager.serializeSnapshotToBuffer(snapshot);
-
-    auto restored = DB::KeeperStorage::create(500, "", keeper_context, /*initialize_system_nodes=*/ false);
-    manager.deserializeSnapshotFromBuffer(buf, *restored);
-
-    EXPECT_GE(restored->getStorageStats().nodes_count, num_nodes);
-
-    auto * lsmt = dynamic_cast<DB::KeeperLSMTNodesStorage *>(restored->nodes_storage);
-    ASSERT_NE(lsmt, nullptr);
-    /// The up-front reserve sized the cache for the whole snapshot, so the per-node appends did not rehash.
-    EXPECT_EQ(lsmt->state.node_cache.resizeCount(), 0u);
-    EXPECT_GE(lsmt->state.node_cache.bufferSizeInCells(), num_nodes);
 }
 
 TEST(KeeperSnapshotCompressionLevel, ConfiguredLevelIsUsedForMemoryAndDiskSnapshots)

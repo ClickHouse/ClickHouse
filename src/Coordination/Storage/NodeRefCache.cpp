@@ -17,11 +17,7 @@ const NodeRefCache::Entry * NodeRefCache::findEntry(NodePathHash path_hash) cons
 
 NodeRefCache::Entry & NodeRefCache::getOrInsertEntry(NodePathHash path_hash)
 {
-    const size_t cells_before = map.getBufferSizeInCells();
-    Entry & entry = map[path_hash];
-    if (map.getBufferSizeInCells() != cells_before)
-        ++resizes;
-    return entry;
+    return map[path_hash];
 }
 
 void NodeRefCache::eraseEntry(NodePathHash path_hash, Entry & entry)
