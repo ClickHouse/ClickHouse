@@ -450,7 +450,7 @@ ALWAYS_INLINE void packGroups(const U8<N> & in, U8<N> & out)
     out = __builtin_bit_cast(U8<N>, compact);
 }
 
-#if USE_X86_64_MULTITARGET_CODE
+#if USE_X86_64_MULTITARGET_CODE || defined(__aarch64__)
 /// The values of the first 128 characters, with the high bit set for whitespace and invalid ones.
 constexpr std::array<UInt8, 128> makeDecodeValues(Variant variant)
 {
@@ -460,7 +460,9 @@ constexpr std::array<UInt8, 128> makeDecodeValues(Variant variant)
         values[c] = table[c] < 64 ? table[c] : 0x80;
     return values;
 }
+#endif
 
+#if USE_X86_64_MULTITARGET_CODE
 /// The bytes of 3-byte groups, from 32-bit lanes that hold each as `b2 | b1 << 8 | b0 << 16`.
 constexpr std::array<UInt8, 64> makeDecodedBytes()
 {
@@ -718,6 +720,62 @@ ALWAYS_INLINE bool classifyBlock(const char * src, size_t size, U8<N> & c, U8<N>
     return !anyZero<N>(valid | space);
 }
 
+#if defined(__aarch64__)
+template <size_t... I>
+ALWAYS_INLINE void deinterleave4(const U8<64> & in, U8<16> & a, U8<16> & b, U8<16> & c, U8<16> & d, std::index_sequence<I...>)
+{
+    a = __builtin_shufflevector(in, in, (I * 4)...);
+    b = __builtin_shufflevector(in, in, (I * 4 + 1)...);
+    c = __builtin_shufflevector(in, in, (I * 4 + 2)...);
+    d = __builtin_shufflevector(in, in, (I * 4 + 3)...);
+}
+
+template <size_t... I>
+ALWAYS_INLINE void interleave3(const U8<16> & a, const U8<16> & b, const U8<16> & c, U8<48> & out, std::index_sequence<I...>)
+{
+    U8<32> ab;
+    U8<32> cc;
+    Impl::concat<16>(a, b, ab, std::make_index_sequence<32>{});
+    Impl::concat<16>(c, c, cc, std::make_index_sequence<32>{});
+    out = __builtin_shufflevector(ab, cc, ((I % 3) * 16 + I / 3)...);
+}
+
+/// Decodes 64 characters into 48 bytes if all are in the alphabet, reading and writing only them. LLVM turns the
+/// strided shuffles after the load and before the store into `ld4` and `st3`. The values come from one `tbl` and one
+/// `tbx` over the table of the first 128 characters in 8 registers: intrinsics, because LLVM emits `tbl` only for a
+/// table of one register (see `lookup16`).
+template <Variant variant>
+ALWAYS_INLINE bool decodeBlock64(const char * src, char * dst)
+{
+    U8<64> in;
+    memcpy(&in, src, 64);
+    U8<16> c0;
+    U8<16> c1;
+    U8<16> c2;
+    U8<16> c3;
+    deinterleave4(in, c0, c1, c2, c3, std::make_index_sequence<16>{});
+    static constexpr auto values = makeDecodeValues(variant);
+    const uint8x16x4_t low = vld1q_u8_x4(reinterpret_cast<const uint8_t *>(values.data()));
+    const uint8x16x4_t high = vld1q_u8_x4(reinterpret_cast<const uint8_t *>(values.data()) + 64);
+    auto value = [&](const U8<16> & c) ALWAYS_INLINE
+    {
+        const auto x = __builtin_bit_cast(uint8x16_t, c);
+        return __builtin_bit_cast(U8<16>, vqtbx4q_u8(vqtbl4q_u8(low, x), high, veorq_u8(x, vdupq_n_u8(0x40))));
+    };
+    const U8<16> v0 = value(c0);
+    const U8<16> v1 = value(c1);
+    const U8<16> v2 = value(c2);
+    const U8<16> v3 = value(c3);
+    /// A character of 0x80 or more is outside both tables and gets 0.
+    if (anyHighBit<16>(v0 | v1 | v2 | v3 | c0 | c1 | c2 | c3))
+        return false;
+    U8<48> out;
+    interleave3(U8<16>((v0 << 2) | (v1 >> 4)), U8<16>((v1 << 4) | (v2 >> 2)), U8<16>((v2 << 6) | v3), out, std::make_index_sequence<48>{});
+    memcpy(dst, &out, 48);
+    return true;
+}
+#endif
+
 /// Characters that must follow a block for a store of the whole vector to stay within `maxDecodedSize` of the input.
 template <size_t N>
 constexpr ptrdiff_t full_store_slack = (N + 2) / 3 * 4;
@@ -834,16 +892,34 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
             __builtin_prefetch(reinterpret_cast<const char *>(reinterpret_cast<uintptr_t>(in) + 512));
             if (!classifyBlock<N, variant, memory>(in, block_size, c, valid))
                 break;
-            buffered += compactLanes<N>(in, c, valid, buffer + buffered);
+#if defined(__aarch64__)
+            /// A block without whitespace, as most are when it only separates lines, is stored whole.
+            if (!anyZero<N>(valid))
+            {
+                store<N>(buffer + buffered, c);
+                buffered += N;
+            }
+            else
+#endif
+                buffered += compactLanes<N>(in, c, valid, buffer + buffered);
             in += block_size;
             if (buffered >= blocks * N)
             {
+#if defined(__aarch64__)
+#pragma clang loop unroll(full)
+                for (size_t i = 0; i < blocks * N / 64; ++i)
+                {
+                    decodeBlock64<variant>(buffer + i * 64, out);
+                    out += 48;
+                }
+#else
 #pragma clang loop unroll(full)
                 for (size_t i = 0; i < blocks; ++i)
                 {
                     decodeBlock<N, variant, false>(buffer + i * N, out);
                     out += N / 4 * 3;
                 }
+#endif
                 buffered -= blocks * N;
                 memcpy(buffer, buffer + blocks * N, N);
             }
@@ -905,6 +981,13 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
         if (pending == 0 && in >= scalar_until && memory != Memory::Exact)
         {
             constexpr bool masked = memory == Memory::Masked;
+#if defined(__aarch64__)
+            while (in_end - in >= 64 && decodeBlock64<variant>(in, out))
+            {
+                in += 64;
+                out += 48;
+            }
+#endif
             if constexpr (masked)
             {
                 while (in_end - in >= ptrdiff_t(N) + full_store_slack<N> && decodeBlock<N, variant, true, true>(in, out))
@@ -949,6 +1032,13 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
         }
         else if (pending == 0 && in >= scalar_until)
         {
+#if defined(__aarch64__)
+            while (in_end - in >= 64 && decodeBlock64<variant>(in, out))
+            {
+                in += 64;
+                out += 48;
+            }
+#endif
             while (in_end - in >= ptrdiff_t(N) + full_store_slack<N> && decodeBlock<N, variant, false, true>(in, out))
             {
                 in += N;
