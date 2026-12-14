@@ -21,10 +21,8 @@
 
 namespace CurrentMetrics
 {
-    /// Hidden, which makes every `extern const Metric` hidden: they are defined in non-LTO `CurrentMetrics.cpp` and read without the GOT.
-    struct __attribute__((__visibility__("hidden"))) MetricTag;
     /// Metric identifier (index in array).
-    using Metric = StrongTypedef<size_t, MetricTag>;
+    using Metric = StrongTypedef<size_t, struct MetricTag>;
     using Value = Int64;
 
     /// Get name of metric by identifier. Returns statically allocated string.
@@ -36,8 +34,7 @@ namespace CurrentMetrics
     extern std::atomic<Value> values[];
 
     /// Get index just after last metric identifier.
-    extern const Metric num_metrics; /// NOLINT(used here)
-    inline Metric end() { return num_metrics; }
+    Metric end();
 
     /// Set value of specified metric.
     inline void set(Metric metric, Value value)
@@ -110,11 +107,6 @@ namespace CurrentMetrics
 
         Increment & operator=(Increment && old) noexcept
         {
-            if (this == &old)
-                return *this;
-            /// Release what this object holds, otherwise the amount is never subtracted.
-            if (what)
-                what->fetch_sub(amount, std::memory_order_relaxed);
             what = old.what;
             amount = old.amount;
             old.what = nullptr;

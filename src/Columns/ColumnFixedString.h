@@ -22,7 +22,6 @@ public:
     friend class COWHelper<IColumnHelper<ColumnFixedString, ColumnFixedSizeHelper>, ColumnFixedString>;
 
     using Chars = PaddedPODArray<UInt8>;
-    using CharsView = PaddedSpan<const UInt8>;
 
 private:
     /// Bytes of strings, laid in succession. The strings are stored without a trailing zero byte.
@@ -97,9 +96,6 @@ public:
 
     bool isDefaultAt(size_t index) const override;
 
-    bool hasOnlyTypeDefaults() const override;
-    ColumnPtr createWithOffsets(OffsetsView offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const override;
-
     void insert(const Field & x) override;
 
     bool tryInsert(const Field & x) override;
@@ -138,6 +134,8 @@ public:
 
     void deserializeAndInsertFromArena(ReadBuffer & in, const IColumn::SerializationSettings * settings) override;
 
+    void skipSerializedInArena(ReadBuffer & in) const override;
+
     void updateHashWithValue(size_t index, SipHash & hash) const override;
     void updateHashWithValueRange(size_t begin, size_t end, SipHash & hash) const override;
 
@@ -171,7 +169,7 @@ public:
     void updatePermutation(IColumn::PermutationSortDirection direction, IColumn::PermutationSortStability stability,
                     size_t limit, int nan_direction_hint, Permutation & res, EqualRanges & equal_ranges) const override;
 
-    size_t estimateCardinalityInPermutedRange(PermutationView permutation, const EqualRange & equal_range) const override;
+    size_t estimateCardinalityInPermutedRange(const Permutation & permutation, const EqualRange & equal_range) const override;
 
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
     void insertRangeFrom(const IColumn & src, size_t start, size_t length) override;
@@ -179,27 +177,20 @@ public:
     void doInsertRangeFrom(const IColumn & src, size_t start, size_t length) override;
 #endif
 
-    void insertFromEither(
-        const IColumn & src_true,
-        bool src_true_is_const,
-        const IColumn & src_false,
-        bool src_false_is_const,
-        IColumn::FilterView condition) override;
+    ColumnPtr filter(const IColumn::Filter & filt, ssize_t result_size_hint) const override;
 
-    ColumnPtr filter(IColumn::FilterView filt, ssize_t result_size_hint) const override;
+    void filter(const IColumn::Filter & filt) override;
 
-    void filter(IColumn::FilterView filt) override;
+    void expand(const IColumn::Filter & mask, bool inverted) override;
 
-    void expand(IColumn::FilterView mask, bool inverted) override;
-
-    ColumnPtr permute(PermutationView perm, size_t limit) const override;
+    ColumnPtr permute(const Permutation & perm, size_t limit) const override;
 
     ColumnPtr index(const IColumn & indexes, size_t limit) const override;
 
     template <typename Type>
-    ColumnPtr indexImpl(PaddedSpan<const Type> indexes, size_t limit) const;
+    ColumnPtr indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const;
 
-    ColumnPtr replicate(OffsetsView offsets) const override;
+    ColumnPtr replicate(const Offsets & offsets) const override;
 
     ColumnPtr compress(bool force_compression) const override;
 

@@ -3,18 +3,17 @@ from praktika import Job, Workflow
 from ci.defs.defs import BASE_BRANCH, DOCKERS, SECRETS, ArtifactConfigs, ArtifactNames, BuildTypes
 from ci.defs.job_configs import JobConfigs
 
-release_build_job = Job.Config.get_job(
-    JobConfigs.release_build_jobs, f"Build ({BuildTypes.ARM_RELEASE})"
-).set_provides(ArtifactNames.CH_ARM_RELEASE, reset=True)
+binary_build_job = Job.Config.get_job(
+    JobConfigs.build_jobs, f"Build ({BuildTypes.ARM_BINARY})"
+).set_provides(ArtifactNames.CH_ARM_BINARY, reset=True)
 
 # No-fault run: Sun / Tue / Thu / Sat
 workflow = Workflow.Config(
     name="NightlyKeeperNoFaults",
     event=Workflow.Event.SCHEDULE,
     branches=[BASE_BRANCH],
-    engine=Workflow.Engine.GH_ACTIONS,
     jobs=[
-        release_build_job,
+        binary_build_job,
         JobConfigs.keeper_stress_job.set_name("Keeper Stress (No Faults)"),
     ],
     artifacts=[

@@ -6,7 +6,6 @@
 #include <Core/Settings.h>
 #include <Parsers/IAST.h>
 #include <Formats/FormatFactory.h>
-#include <IO/parseURI.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/HDFS/HDFSObjectStorage.h>
 
 #include <Interpreters/Context.h>
@@ -28,7 +27,6 @@ namespace Setting
     extern const SettingsBool hdfs_ignore_file_doesnt_exist;
     extern const SettingsUInt64 hdfs_replication;
     extern const SettingsBool hdfs_skip_empty_files;
-    extern const SettingsBool hdfs_skip_hidden_files;
     extern const SettingsBool hdfs_throw_on_zero_files_match;
     extern const SettingsBool hdfs_truncate_on_insert;
     extern const SettingsUInt64 remote_read_min_bytes_for_seek;
@@ -42,12 +40,9 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
-static constexpr std::array<std::string_view, 6> named_collection_keys
-    = {"url", "filename", "format", "compression_method", "compression", "structure"};
-
 void StorageHDFSConfiguration::check(ContextPtr context)
 {
-    context->getRemoteHostFilter().checkURL(parseURI(url));
+    context->getRemoteHostFilter().checkURL(Poco::URI(url));
     checkHDFSURL(fs::path(url) / path.path.substr(1));
     StorageObjectStorageConfiguration::check(context);
 }
@@ -60,7 +55,6 @@ ObjectStoragePtr StorageHDFSConfiguration::createObjectStorage( /// NOLINT
     assertInitialized();
     const auto & settings = context->getSettingsRef();
     auto hdfs_settings = std::make_unique<HDFSObjectStorageSettings>(settings[Setting::remote_read_min_bytes_for_seek], settings[Setting::hdfs_replication]);
-    hdfs_settings->read_only = read_only;
     return std::make_shared<HDFSObjectStorage>(
         url, std::move(hdfs_settings), context->getConfigRef(), /* lazy_initialize */true);
 }
@@ -77,7 +71,6 @@ StorageObjectStorageQuerySettings StorageHDFSConfiguration::getQuerySettings(con
         .list_object_keys_size = 0, /// HDFS does not support listing in batches.
         .throw_on_zero_files_match = settings[Setting::hdfs_throw_on_zero_files_match],
         .ignore_non_existent_file = settings[Setting::hdfs_ignore_file_doesnt_exist],
-        .skip_hidden_files = settings[Setting::hdfs_skip_hidden_files],
     };
 }
 
@@ -146,15 +139,15 @@ void StorageHDFSConfiguration::setURL(const std::string & url_)
         path = '/' + path.path;
 
     url = url_.substr(0, pos);
-    setPaths({path});
+    paths = {path};
 
     LOG_TRACE(getLogger("StorageHDFSConfiguration"), "Using URL: {}, path: {}", url, path.path);
 }
 
 static void addStructureAndFormatToArgsIfNeededHDFS(
-    ASTs & args, const String & structure_, const String & format_, ContextPtr context, bool with_structure, bool is_replayed_definition)
+    ASTs & args, const String & structure_, const String & format_, ContextPtr context, bool with_structure)
 {
-    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, true, nullptr, nullptr, nullptr, is_replayed_definition))
+    if (auto collection = tryGetNamedCollectionWithOverrides(args, context))
     {
         /// In case of named collection, just add key-value pairs "format='...', structure='...'"
         /// at the end of arguments to override existed format and structure with "auto" values.
@@ -231,10 +224,6 @@ void StorageHDFSConfiguration::fromAST(ASTs & args, ContextPtr context, bool wit
 
 void StorageHDFSConfiguration::fromNamedCollection(const NamedCollection & collection, ContextPtr context)
 {
-    /// A stored definition keeps loading with the keys it was created with.
-    if (!is_replayed_definition && !arguments_from_stored_definition)
-        validateNamedCollectionOverrides(collection, named_collection_keys, context);
-
     HDFSStorageParsedArguments parsed_arguments;
     parsed_arguments.fromNamedCollection(collection, context);
     initializeFromParsedArguments(parsed_arguments);
@@ -244,7 +233,7 @@ void StorageHDFSConfiguration::fromNamedCollection(const NamedCollection & colle
 void StorageHDFSConfiguration::addStructureAndFormatToArgsIfNeeded(
     ASTs & args, const String & structure_, const String & format_, ContextPtr context, bool with_structure)
 {
-    addStructureAndFormatToArgsIfNeededHDFS(args, structure_, format_, context, with_structure, is_replayed_definition);
+    addStructureAndFormatToArgsIfNeededHDFS(args, structure_, format_, context, with_structure);
 }
 }
 
