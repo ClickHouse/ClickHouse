@@ -60,6 +60,16 @@ $CLICKHOUSE_CLIENT -q "ALTER TABLE sibling REMOVE TTL"
 $CLICKHOUSE_CLIENT -q "DROP DATABASE $DB1 SYNC"
 $CLICKHOUSE_CLIENT -q "ATTACH DATABASE $DB2"
 $CLICKHOUSE_CLIENT -q "SYSTEM SYNC DATABASE REPLICA $DB2"
+
+# Creating the table only waits for the first attempt to activate its replica ("It only means that
+# an attempt to startup replication was made", `StorageReplicatedMergeTree::startupImpl`). A first
+# attempt that fails leaves the table readonly, and `ReplicatedMergeTreeRestartingThread` repeats it
+# after 100 ms. Wait for an active replica, because `SYSTEM SYNC REPLICA` refuses a readonly one.
+# The round trip of each query paces the loop, so it needs no wait of its own.
+for _ in $(seq 1 100); do
+    [ "$($CLICKHOUSE_CLIENT -q "SELECT is_readonly FROM system.replicas WHERE database = '$DB2' AND table = 't'")" = "0" ] && break
+done
+
 $CLICKHOUSE_CLIENT -q "SHOW TABLES FROM $DB2"
 
 # The replica that was created against the newer metadata replicates.

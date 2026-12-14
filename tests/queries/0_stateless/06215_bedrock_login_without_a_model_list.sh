@@ -14,10 +14,12 @@ import fcntl, os, pty, re, select, shlex, struct, sys, termios, time
 WORK = sys.argv[1]
 ESCAPES = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b[=>]|\r")  # What a terminal draws with.
 MENU, END, ENTER, END_OF_INPUT = "Esc to cancel", "\x1b[F", "\r", "\x04"
-# Of AWS: a credential, so that Amazon Bedrock is offered and reached for at all, and the discard
-# port as its endpoint, so that the list of the models fails at once and nothing leaves the machine.
+# Of AWS: a credential, so that Amazon Bedrock is offered and reached for at all, and the HTTP port
+# of this test's server, which answers a Bedrock request with an error of its own, as its endpoint:
+# the list of the models fails at once, nothing leaves the machine, and the port is not a fixed one.
+ENDPOINT = "http://127.0.0.1:" + os.environ["CLICKHOUSE_PORT_HTTP"]
 CREDENTIALS = {"AWS_ACCESS_KEY_ID": "test-access-key", "AWS_SECRET_ACCESS_KEY": "test-secret-key",
-               "AWS_ENDPOINT_URL": "http://127.0.0.1:9", "AWS_EC2_METADATA_DISABLED": "true"}
+               "AWS_ENDPOINT_URL": ENDPOINT, "AWS_EC2_METADATA_DISABLED": "true"}
 
 class Client:
     """One `clickhouse local` on a pseudo-terminal, with an environment of its own."""
@@ -26,8 +28,7 @@ class Client:
         print(f"{name}:")
         os.makedirs(home := os.path.join(WORK, name), exist_ok=True)
         argv = shlex.split(os.environ["CLICKHOUSE_LOCAL"]) + ["--history_file=/dev/null"]
-        # Everything of the machine that runs the test but what would take the questions out of
-        # its hands: its credentials, its Region, its `ant` and its model server.
+        # All of the machine's environment but what would take the questions out of its hands.
         kept = {k: v for k, v in os.environ.items()
                 if not k.startswith("AWS_") and not k.endswith(("_API_KEY", "_AUTH_TOKEN", "_BASE_URL"))}
         environment = {**kept, "TERM": "xterm", "LC_ALL": "C.UTF-8", "HOME": home,
@@ -83,7 +84,7 @@ class Client:
 def show(label, beginning, text, whole=False):
     """Print `beginning` when a line of the text has it, with the rest of that line when the whole
     line is asked for: what follows may be an error of the network or the default model of a build."""
-    for line in text.splitlines():
+    for line in text.replace(ENDPOINT, "<endpoint>").splitlines():
         if beginning in line:
             print(f"  {label}: {line[line.index(beginning):] if whole else beginning}".rstrip())
             return
