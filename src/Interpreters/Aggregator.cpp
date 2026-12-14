@@ -3881,9 +3881,13 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// aggregation stages a record with the arguments of every row of a key that its table does not hold, and the
     /// top-K one ranks every row.
     const bool frozen_stages_rows = adaptive && adaptive->isFrozen() && !is_simple_count;
+    /// A table that may start as a lookup table of packed keys has no method yet (see `try_narrow_keys`). If the method
+    /// that would be chosen takes the groups and the block has them, the table starts with that method, as it does
+    /// without the packed keys.
+    const auto method_of_block = result.empty() ? method_chosen : result.type;
     if (params.keys_size != 0 && row_begin == 0 && row_end == columns.at(keys_positions[0])->size()
         && (params.aggregates_size == 0
-            || (!params.top_k && !frozen_stages_rows && !no_more_keys && looksKeysUpByGroups(result.type))))
+            || (!params.top_k && !frozen_stages_rows && !no_more_keys && looksKeysUpByGroups(method_of_block))))
     {
         auto groups = groupRowsOfReplicatedColumns(columns, row_end, keys_positions);
         if (groups && groups->num_groups != row_end)
@@ -3980,7 +3984,9 @@ bool Aggregator::executeOnBlock(Columns columns,
         /// are added to the state at once, and the values of a sparse column that are not defaults are added
         /// without the defaults. A lookup table has no such cache, and the runs of equal keys that it uses instead
         /// are not for sparse arguments (see `tryExecuteByRuns`).
-        if (hasSparseArguments(aggregate_functions_instructions.data()))
+        /// A block whose keys are looked up by the groups of its rows (see `key_groups`) goes to the table of the
+        /// chosen method too: the key columns hold the keys of the groups, and it is this method that takes them.
+        if (key_groups || hasSparseArguments(aggregate_functions_instructions.data()))
         {
             if (result.empty())
                 init_chosen_method();
