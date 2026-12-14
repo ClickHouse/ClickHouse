@@ -14,6 +14,12 @@
          An argument switched to eager execution in a dense phase must return to the lazy execution in a sparse one. -->
     <create_query>CREATE TABLE adaptive_short_circuit_phases (id UInt64, ok UInt8, s String) ENGINE = MergeTree ORDER BY id</create_query>
     <fill_query>INSERT INTO adaptive_short_circuit_phases SELECT number, if(number % 1200000 &lt; 200000, number % 100 != 0, number % 100 = 0), concat(repeat('a', 255), toString(number % 2)) FROM numbers(24000000)</fill_query>
+    <!-- A lazy logical function nested in another lazy function, with an expensive first argument and a selective
+         column later: `short_circuit_function_evaluation_reorder_arguments` (enabled by default) executes `gate` first,
+         and when the adaptive mode executes the nested `and` eagerly, it must keep that order instead of evaluating
+         `LIKE` on every row. -->
+    <create_query>CREATE TABLE adaptive_short_circuit_nested (ok UInt8, gate UInt8, s String) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <fill_query>INSERT INTO adaptive_short_circuit_nested SELECT number % 100 != 0, number % 100 = 1, concat(repeat('a', 255), toString(number % 2)) FROM numbers(24000000)</fill_query>
 
     <!-- The default `short_circuit_function_evaluation = 'enable'`: `LIKE` with a constant pattern, `startsWith` and
          `endsWith` are executed lazily because they are expensive, and they cannot throw, so they can be switched. -->
@@ -24,6 +30,7 @@
     <query>SELECT count() FROM adaptive_short_circuit WHERE most AND s1 NOT LIKE '%5%' AND s2 NOT LIKE '%6%' FORMAT Null</query>
     <query>SELECT sum(sel AND s1 LIKE '%12%') FROM adaptive_short_circuit FORMAT Null</query>
     <query>SELECT sum(ok AND s LIKE '%xyz%') FROM adaptive_short_circuit_phases FORMAT Null</query>
+    <query>SELECT sum(if(ok, and(s LIKE '%a_a_a_a_a_a_a_a_%', gate), 0)) FROM adaptive_short_circuit_nested FORMAT Null</query>
 
     <!-- `force_enable` executes the cheap functions lazily as well. -->
     <query>SELECT sum(if(b0, and(b1, b2, b3), 0)) FROM adaptive_short_circuit FORMAT Null SETTINGS short_circuit_function_evaluation = 'force_enable'</query>
@@ -33,4 +40,5 @@
 
     <drop_query>DROP TABLE IF EXISTS adaptive_short_circuit</drop_query>
     <drop_query>DROP TABLE IF EXISTS adaptive_short_circuit_phases</drop_query>
+    <drop_query>DROP TABLE IF EXISTS adaptive_short_circuit_nested</drop_query>
 </test>
