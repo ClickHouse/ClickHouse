@@ -68,6 +68,9 @@ public:
     NameSet filterColumnsSelectableThroughChain(
         ContextPtr query_context, const ColumnsDescription & columns, const Names & column_names) const;
 
+    /// Throws unless `column_names` may be read with `SELECT` on every table of the chain, as `read` requires.
+    void checkSelectThroughChain(ContextPtr query_context, const ColumnsDescription & columns, const Names & column_names) const;
+
     /// Returns the database and table names of every table this alias resolves through, in order, i.e. the whole
     /// chain when the target is itself an Alias. The chain stops at a cycle or at a target that does not exist.
     std::vector<std::pair<String, String>> getTargetChain() const;

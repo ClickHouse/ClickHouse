@@ -57,7 +57,17 @@ public:
     /// While it is not allowed, reading the prepared pipe throws.
     void setPreparedPipeReadAllowed(bool value) { prepared_pipe_read_allowed = value; }
 
+    /// The table whose inserted block this storage holds, when the block is pushed to that table's materialized views.
+    void setSourceTable(StoragePtr table) { source_table = std::move(table); }
+    const StoragePtr & getSourceTable() const { return source_table; }
+
+    std::vector<StoragePtr> getUnderlyingStorages() const override
+    {
+        return source_table ? source_table->getUnderlyingStorages() : std::vector<StoragePtr>{};
+    }
+
 private:
+    StoragePtr source_table;
     Block res_block;
     Pipe prepared_pipe;
     /// The prepared pipe can be read only once.

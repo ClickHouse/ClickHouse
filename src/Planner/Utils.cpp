@@ -26,6 +26,7 @@
 
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDummy.h>
+#include <Storages/StorageValues.h>
 
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionContainsColumnMatcher.h>
@@ -631,6 +632,14 @@ NameSet getColumnsSelectableByTrivialQuery(
     return selectable;
 }
 
+StoragePtr tryGetAliasOfViewSource(const StoragePtr & storage)
+{
+    const auto * values = typeid_cast<const StorageValues *>(storage.get());
+    if (!values || !values->getSourceTable() || !values->getSourceTable()->as<StorageAlias>())
+        return nullptr;
+    return values->getSourceTable();
+}
+
 NameSet checkAccessRights(
     const StoragePtr & storage,
     const StorageID & storage_id,
@@ -650,8 +659,9 @@ NameSet checkAccessRights(
         /** For a trivial queries like "SELECT count() FROM table", "SELECT 1 FROM table" access is granted if at least
           * one table column is accessible.
           */
+        const auto alias_of_view_source = tryGetAliasOfViewSource(storage);
         auto accessible_columns = getColumnsSelectableByTrivialQuery(
-            storage, storage_id, storage_snapshot->metadata->getColumns(), query_context);
+            alias_of_view_source ? alias_of_view_source : storage, storage_id, storage_snapshot->metadata->getColumns(), query_context);
 
         if (accessible_columns.empty())
         {

@@ -1052,6 +1052,12 @@ void prepareBuildQueryPlanForTableExpression(const QueryTreeNodePtr & table_expr
         }
     }
 
+    /// The pushed block replaces a read through the `Alias`, so it needs the grants that read would check on each hop.
+    if (table_node)
+        if (const auto alias = tryGetAliasOfViewSource(table_node->getStorage()))
+            alias->as<StorageAlias &>().checkSelectThroughChain(
+                query_context, table_node->getStorageSnapshot()->metadata->getColumns(), columns_names);
+
     /// Limitation on the number of columns to read
     if (settings[Setting::max_columns_to_read] && columns_names.size() > settings[Setting::max_columns_to_read])
         throw Exception(

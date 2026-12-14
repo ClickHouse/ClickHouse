@@ -30,3 +30,31 @@ ACCESS_DENIED
 Test DROP alias with permission
 Test target table still exists
 1
+Test MV over alias with target grant
+before
+Test definer reads revoked column through alias
+ACCESS_DENIED
+Test push to MV over alias after revoke
+ACCESS_DENIED
+0
+Test push to MV over alias after revoke with materialized_views_ignore_errors
+OK
+0
+Test push to MV over plain table after revoke
+ACCESS_DENIED
+Test push of granted columns, count() and an ALIAS column after revoke
+[10,11]
+2
+2
+2
+Test push to MV over a chain of aliases without grant on the middle one
+ACCESS_DENIED
+0
+Test row policies of the target apply to the push
+[6]
+[6]
+Test refreshable MV appending to the alias
+ACCESS_DENIED
+0
+Test refreshable MV reading the alias
+ACCESS_DENIED

@@ -664,11 +664,13 @@ private:
         /// The interpreter will do processing of alias columns.
         auto local_context = Context::createCopy(context);
 
-        local_context->addViewSource(std::make_shared<StorageValues>(
+        auto view_source = std::make_shared<StorageValues>(
             source_id,
             source_metadata->getColumns(),
             std::move(data_block),
-            source_metadata->virtuals));
+            source_metadata->virtuals);
+        view_source->setSourceTable(source_storage);
+        local_context->addViewSource(view_source);
 
         QueryPipelineBuilder pipeline;
 

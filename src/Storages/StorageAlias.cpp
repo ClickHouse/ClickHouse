@@ -178,6 +178,20 @@ NameSet StorageAlias::filterColumnsSelectableThroughChain(
     return selectable;
 }
 
+void StorageAlias::checkSelectThroughChain(
+    ContextPtr query_context, const ColumnsDescription & columns, const Names & column_names) const
+{
+    for (const auto & [database, table] : getTargetChain())
+    {
+        const StorageID table_id(database, table);
+        if (column_names.empty())
+            query_context->checkAccess(AccessType::SELECT, table_id);
+        else
+            query_context->checkAccess(
+                AccessType::SELECT, table_id, columns.getColumnNamesForSelectAccessCheck(column_names, query_context, table_id));
+    }
+}
+
 bool StorageAlias::isTargetTableGranted(ContextPtr query_context, AccessType access_type, const String & column_name) const
 {
     return !filterColumnsGrantedThroughChain(query_context, access_type, {column_name}).empty();
