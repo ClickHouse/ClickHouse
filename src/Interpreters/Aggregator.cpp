@@ -3951,8 +3951,11 @@ bool Aggregator::executeOnBlock(Columns columns,
             /// dictionary and materialize a fixed-width key themselves (see `HashMethodKeysAndPackedString`).
             /// `LowCardinality(Nullable)` keys need the materialized representation, which carries their null
             /// map, and so does an active top-K heap, whose ranked columns are built from the key columns.
+            /// A table that has no method yet (see `try_narrow_keys`) gets the keys as its chosen method takes them:
+            /// a `LowCardinality` key is not an integer to pack, so that method is what the block is aggregated by,
+            /// and a full column of long strings in place of a dictionary can be thousands of times larger.
             const bool reads_low_cardinality_in_place
-                = result.isSerialized() || AggregatedDataVariants::isKeysAndPackedString(result.type);
+                = AggregatedDataVariants::isSerialized(method_of_block) || AggregatedDataVariants::isKeysAndPackedString(method_of_block);
             if (reads_low_cardinality_in_place && !top_k_active)
             {
                 const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(key_columns[i]);
