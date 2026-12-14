@@ -490,7 +490,15 @@ PrewhereExprSteps AlterConversions::getMutationSteps(
         return steps;
 
     /// subcolumns come from the columns the chain returns, the part has their old values
-    auto subcolumns_dag = createSubcolumnsExtractionActions(steps.back()->actions->getSampleBlock().cloneWithoutColumns(), read_columns.getNames(), context);
+    auto header = steps.back()->actions->getSampleBlock().cloneWithoutColumns();
+    ActionsDAG subcolumns_dag;
+    for (const auto & column : read_columns)
+    {
+        const auto * column_in_storage = column.isSubcolumn() ? header.findByName(column.getNameInStorage()) : nullptr;
+        if (column_in_storage)
+            subcolumns_dag = ActionsDAG::merge(std::move(subcolumns_dag), createSubcolumnsExtractionActions(Block{*column_in_storage}, {column.name}, context));
+    }
+
     if (!subcolumns_dag.getOutputs().empty())
     {
         PrewhereExprStep step
