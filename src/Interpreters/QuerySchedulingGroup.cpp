@@ -40,13 +40,18 @@ std::shared_ptr<QuerySlot> QuerySchedulingGroup::acquireQuerySlot(
         throw Exception(ErrorCodes::QUERY_SLOT_ACQUISITION_TIMEOUT,
             "Timed out waiting to acquire a query slot for workload scheduling (exceeded workload_admission_timeout_ms)");
 
-    if (auto slot = query_slot.lock())
     {
-        ProfileEvents::increment(ProfileEvents::ConcurrentQuerySlotsJoined);
-        return slot;
+        std::lock_guard slot_lock{mutex};
+        if (auto slot = query_slot.lock())
+        {
+            ProfileEvents::increment(ProfileEvents::ConcurrentQuerySlotsJoined);
+            return slot;
+        }
     }
 
+    /// Blocks until admitted, so it is acquired outside `mutex`.
     auto slot = std::make_shared<QuerySlot>(link, admission_deadline, query_id);
+    std::lock_guard slot_lock{mutex};
     query_slot = slot;
     return slot;
 }
