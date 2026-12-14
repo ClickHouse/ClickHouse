@@ -97,13 +97,13 @@ estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool 
             *total_number_of_distinct_values *= static_cast<Float64>(key_number_of_distinct_values);
     }
 
-    if (total_number_of_distinct_values && input_stats.estimated_rows)
-        total_number_of_distinct_values = std::min(*total_number_of_distinct_values, Float64(*input_stats.estimated_rows));
+    /// A global aggregation emits one row even on empty input by default.
+    if (aggregator_params.keys.empty() && !is_grouping_sets && !aggregator_params.empty_result_for_aggregation_by_empty_set)
+        aggregation_stats.estimated_rows = 1;
+    else if (total_number_of_distinct_values && input_stats.estimated_rows)
+        aggregation_stats.estimated_rows = toUInt64Saturating(std::min(*total_number_of_distinct_values, Float64(*input_stats.estimated_rows)));
     else
-        total_number_of_distinct_values = input_stats.estimated_rows;
-
-    if (total_number_of_distinct_values)
-        aggregation_stats.estimated_rows = toUInt64Saturating(*total_number_of_distinct_values);
+        aggregation_stats.estimated_rows = input_stats.estimated_rows;
 
     /// Grouping sets and the overflow row of `WITH TOTALS` under `max_rows_to_group_by` add rows with default key
     /// values, which need not occur in the input.
