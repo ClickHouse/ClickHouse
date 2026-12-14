@@ -315,7 +315,6 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
         client_configuration.headers_to_check.push_back(gcp_oauth_headers.front());
     }
 
-    /// The client checks these headers again on every request: a config reload can forbid them after it is built.
     if (!client_configuration.headers_to_check.empty())
         client_configuration.http_header_filter = &context->getHTTPHeaderFilter();
 
