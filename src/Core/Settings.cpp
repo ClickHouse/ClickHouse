@@ -11191,9 +11191,14 @@ Force the s3 endpoint style. Possible values: auto, virtual_hosted, path.
 When the query prioritization mechanism is employed (see setting `priority`), low-priority queries wait for higher-priority queries to finish. This setting specifies the duration of waiting.
 )", BETA, \
         {"25.4", 1000, 1000, "New setting."}) \
-    DECLARE(UInt64, iceberg_insert_max_rows_in_data_file, 1000000, R"(
+    DECLARE(UInt64, iceberg_insert_max_rows_in_data_file, 100'000'000'000, R"(
 Max rows of iceberg parquet data file on insert operation.
+
+The size of a data file is limited by `iceberg_insert_max_bytes_in_data_file`, so the default doesn't limit the number of rows.
+A lower value splits the data of an insert into more files, and a table into more files to open, to list in its manifests,
+and to merge by the compaction.
 )", 0, \
+        {"26.12", 1000000, 100'000'000'000, "The data files are limited by their size (`iceberg_insert_max_bytes_in_data_file`), not by the number of rows: with 1 million rows, a compressed data file of a wide table was ~37 MiB, and an insert of a few million rows wrote several small files."}, \
         {"25.9", 1000000, 1000000, "New setting."}) \
     DECLARE(UInt64, iceberg_insert_max_bytes_in_data_file, 512_MiB, R"(
 Max bytes of iceberg parquet data file on insert operation.
