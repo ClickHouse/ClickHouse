@@ -60,7 +60,7 @@ public:
     static FunctionNodePtr from_args(const String & name,
         const T & context, Args &&... args)
     {
-        auto new_arguments = QueryTreeNodes{sizeof...(args)};
+        auto new_arguments = QueryTreeNodes(sizeof...(args));
         (new_arguments.push_back(std::forward<Args>(args)), ...);
         return FunctionNode::make_shared_function(name, new_arguments, context);
     }
