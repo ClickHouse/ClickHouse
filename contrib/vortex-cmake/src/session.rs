@@ -48,7 +48,8 @@ static SESSION: LazyLock<VortexSession> = LazyLock::new(|| {
 /// sorted, as `vortex_ffi_expr_list_contains` sorts them.
 const MAX_TESTS: usize = 64;
 
-/// Smaller lists are tested per element by the rules of Vortex itself.
+/// Smaller lists are tested per element by the rules of Vortex itself (`MAX_LIST_ELEMENT_FALSIFICATIONS`
+/// in `vortex-functions`, to check when Vortex is updated).
 const MIN_LIST_SIZE: usize = 17;
 
 /// The rule for each of the two proofs that a column has no `NaN`, as Vortex registers its own.
@@ -119,15 +120,21 @@ impl<P: NonNanProof + 'static> StatsRewriteRule for ListContainsPerElement<P> {
         };
         // A zone has no element of a range when its values are all smaller or all larger.
         let range_size = values.len().div_ceil(MAX_TESTS);
-        let Some(predicate) =
-            and_collect((0..values.len()).step_by(range_size).filter_map(|first| {
+        // Dropping a test would prune more, so the rule gives up instead.
+        let Some(tests) = (0..values.len())
+            .step_by(range_size)
+            .map(|first| {
                 let last = (first + range_size).min(values.len()) - 1;
                 Some(or(
                     lt(needle_max.clone(), lit(list.element(first)?)),
                     gt(needle_min.clone(), lit(list.element(last)?)),
                 ))
-            }))
+            })
+            .collect::<Option<Vec<_>>>()
         else {
+            return Ok(None);
+        };
+        let Some(predicate) = and_collect(tests) else {
             return Ok(None);
         };
         with_non_nan_guards::<P>([needle], predicate, session)

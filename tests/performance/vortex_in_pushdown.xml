@@ -2,7 +2,7 @@
     `IN` conditions pushed into the scan of `Vortex` files. Before the change, an `IN` set reached the
     scan as a chain of equalities, one comparison of every row per element, and only up to 64
     elements; a larger set was not pushed, and the whole file was read and decoded. Now the scan looks
-    each row up in a set (`list_contains`), for sets of up to 2048 elements.
+    each row up in a set (`list_contains`), for sets of up to 1024 elements.
 
     - 125 ids close together: not pushed before, now the scan skips the zones without them.
     - 64 keys in a column the scan cannot prune: one lookup of every row instead of 64 comparisons.

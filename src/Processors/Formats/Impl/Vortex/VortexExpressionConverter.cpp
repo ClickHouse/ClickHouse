@@ -29,16 +29,18 @@ namespace
 {
 
 /// An `IN` set becomes `list_contains`, which looks each row up in a set built once per scan, so the
-/// cost per row barely grows with the size of the set. It still grows a little, and with a larger set
-/// a scan that prunes nothing costs more than the reapplied filter alone.
-constexpr size_t MAX_PUSHED_DOWN_SET_SIZE = 2048;
+/// cost per row barely grows with the size of the set. It still grows a little, and so does the cost
+/// of setting up the scan of each file: with a larger set, a scan that prunes nothing, or of many
+/// small files, costs more than the reapplied filter alone.
+constexpr size_t MAX_PUSHED_DOWN_SET_SIZE = 1024;
 
 /// Some sets become a chain of equalities instead, where each element costs a comparison of every row
 /// of every zone that is not pruned, so a larger set costs more than the pushdown saves:
 /// - Vortex looks up the values of dates, timestamps and `Bool` in `list_contains` with a generic
 ///   comparator, which is slower than the reapplied filter alone.
-/// - It compares a number with up to 4 elements directly, and searches more in a sorted array (or a
-///   bitmap, for a dense set), which can be slower than up to 32 comparisons.
+/// - It compares an integer with up to 4 elements directly, and searches more in a sorted array (or a
+///   bitmap, for a dense set), which can be slower than up to 32 comparisons. Floating-point numbers
+///   are compared faster in their own encodings than looked up.
 /// - It looks strings up in a hash table, which is slower than up to 3 comparisons.
 constexpr size_t MAX_PUSHED_DOWN_EQUALITY_CHAIN_SIZE = 64;
 constexpr size_t MAX_NUMBERS_COMPARED_DIRECTLY_BY_LIST = 4;
@@ -139,6 +141,9 @@ bool useListContains(FileType file_type, size_t set_size)
         case FileType::String:
         case FileType::Binary:
             return set_size > MAX_STRINGS_IN_EQUALITY_CHAIN;
+        case FileType::Float:
+        case FileType::Double:
+            return set_size > MAX_NUMBERS_IN_EQUALITY_CHAIN;
         default:
             return set_size <= MAX_NUMBERS_COMPARED_DIRECTLY_BY_LIST || set_size > MAX_NUMBERS_IN_EQUALITY_CHAIN;
     }
