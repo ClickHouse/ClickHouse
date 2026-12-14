@@ -55,6 +55,11 @@ enum class JoinStrictness : uint8_t
 
 constexpr uint8_t JoinStrictnessMax = static_cast<uint8_t>(JoinStrictness::Anti);
 
+constexpr bool isEmptyForEmptyRightSide(JoinKind kind, JoinStrictness strictness)
+{
+    return isInnerOrRight(kind) || (isLeft(kind) && strictness == JoinStrictness::Semi);
+}
+
 void serializeJoinStrictness(JoinStrictness strictness, WriteBuffer & out);
 JoinStrictness deserializeJoinStrictness(ReadBuffer & in);
 
@@ -74,6 +79,21 @@ void serializeJoinLocality(JoinLocality locality, WriteBuffer & out);
 JoinLocality deserializeJoinLocality(ReadBuffer & in);
 
 const char * toString(JoinLocality locality);
+
+/// The set operation that a join executes.
+enum class JoinSetOperation : uint8_t
+{
+    None = 0,
+    IntersectDistinct,
+    ExceptDistinct,
+};
+
+constexpr uint8_t JoinSetOperationMax = static_cast<uint8_t>(JoinSetOperation::ExceptDistinct);
+
+void serializeJoinSetOperation(JoinSetOperation set_operation, WriteBuffer & out);
+JoinSetOperation deserializeJoinSetOperation(ReadBuffer & in);
+
+const char * toString(JoinSetOperation set_operation);
 
 /// ASOF JOIN inequality type
 enum class ASOFJoinInequality : uint8_t

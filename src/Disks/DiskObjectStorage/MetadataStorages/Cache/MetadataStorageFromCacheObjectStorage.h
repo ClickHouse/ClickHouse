@@ -76,7 +76,6 @@ public:
 
     BlobsToRemove getBlobsToRemove(const ClusterConfigurationPtr & cluster, int64_t max_count) override;
     int64_t recordAsRemoved(const StoredObjects & blobs) override;
-    bool hasPendingRemovalBlobs(const StoredObjects & blobs) const override;
     int64_t getDeadBlobsQueueEstimate() override;
     bool hasDeadBlobsQueue() const override;
     void setDeadBlobsQueuedCallback(std::function<void()> callback) override;
@@ -97,8 +96,7 @@ private:
     const MetadataStoragePtr underlying;
     const ObjectStoragePtr object_storage;
 
-    mutable std::mutex removed_objects_mutex;
-    InMemoryRemovalQueue objects_to_remove TSA_GUARDED_BY(removed_objects_mutex);
+    InMemoryRemovalQueue objects_to_remove;
 
     /// Queues the blobs removed by a committed transaction and wakes up the blob killer.
     void submitForRemoval(const StoredObjects & blobs);
