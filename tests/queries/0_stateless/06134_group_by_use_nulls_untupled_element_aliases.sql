@@ -177,3 +177,11 @@ FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
 WITH ((x, y) -> sum(x) + y) AS f, tuple(number, toUInt64(if(isNullable(number), '1', 'invalid'))) AS t
 SELECT f(t.* APPLY (x -> x + 1)) AS r
 FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+
+SELECT 'a qualified matcher of an alias of a tuple inside of a lambda with an argument of the same name as an identifier in the tuple';
+WITH 10 AS v, tuple(v) AS t, (v -> f(t.*)) AS g, (x -> sum(x)) AS f
+SELECT g(number) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH tuple(number + 10) AS t, (number -> f(t.*)) AS g, (x -> sum(x)) AS f
+SELECT g(number + 1000) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;

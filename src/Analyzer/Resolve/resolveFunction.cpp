@@ -71,6 +71,8 @@
 
 #include <base/scope_guard.h>
 
+#include <unordered_set>
+
 namespace DB
 {
 
@@ -1610,8 +1612,10 @@ namespace
 {
 
 /// The expression with this alias in the scope or in its parent scopes, or nullptr if there is no such alias,
-/// or an argument of a lambda hides it.
-const IQueryTreeNode * findAliasInScopes(const std::string & name, IdentifierLookupContext lookup_context, IdentifierResolveScope & scope)
+/// or an argument of a lambda hides it. If `found_scope` is not nullptr, it is set to the scope of the alias.
+const IQueryTreeNode * findAliasInScopes(
+    const std::string & name, IdentifierLookupContext lookup_context, IdentifierResolveScope & scope,
+    IdentifierResolveScope ** found_scope = nullptr)
 {
     for (auto * alias_scope = &scope; alias_scope; alias_scope = alias_scope->parent_scope)
     {
@@ -1622,9 +1626,81 @@ const IQueryTreeNode * findAliasInScopes(const std::string & name, IdentifierLoo
 
         const auto & aliases = alias_scope->aliases.getAliasMap(lookup_context);
         if (auto it = aliases.find(name); it != aliases.end())
+        {
+            if (found_scope)
+                *found_scope = alias_scope;
             return it->second.get();
+        }
     }
     return nullptr;
+}
+
+/// Whether `outer_scope` is `scope` or one of its parent scopes.
+bool isSameOrOuterScope(const IdentifierResolveScope * outer_scope, const IdentifierResolveScope * scope)
+{
+    for (; scope; scope = scope->parent_scope)
+        if (scope == outer_scope)
+            return true;
+    return false;
+}
+
+/** Whether an expression written in `alias_scope` means the same when it is resolved in `scope`, a scope inside of it.
+  * The scopes between them must not bind any name that the expression uses: an argument of a lambda or an alias
+  * there would capture an identifier of the expression, which in `alias_scope` refers to something else:
+  *
+  * WITH 10 AS v, tuple(v) AS t, (v -> f(t.*)) AS g, (x -> sum(x)) AS f SELECT g(number)
+  * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+  *
+  * Only the scopes of lambdas are supported between them: a query or a table function there has columns,
+  * which can capture an identifier as well.
+  */
+bool isExpressionResolvedTheSameInInnerScope(
+    const QueryTreeNodePtr & expression, const IdentifierResolveScope & scope, const IdentifierResolveScope & alias_scope)
+{
+    std::unordered_set<std::string> bound_names;
+    for (const auto * inner_scope = &scope; inner_scope != &alias_scope; inner_scope = inner_scope->parent_scope)
+    {
+        if (!inner_scope)
+            return false;
+
+        const auto * scope_lambda = inner_scope->scope_node->as<LambdaNode>();
+        if (!scope_lambda)
+            return false;
+
+        for (const auto & argument_name : scope_lambda->getArguments().getNames())
+            bound_names.insert(argument_name);
+
+        for (const auto * aliases : {&inner_scope->aliases.alias_name_to_expression_node,
+                 &inner_scope->aliases.alias_name_to_lambda_node, &inner_scope->aliases.alias_name_to_table_expression_node})
+            for (const auto & [alias_name, _] : *aliases)
+                bound_names.insert(alias_name);
+    }
+
+    if (bound_names.empty())
+        return true;
+
+    std::vector<const IQueryTreeNode *> nodes_to_check{expression.get()};
+    while (!nodes_to_check.empty())
+    {
+        const auto * node = nodes_to_check.back();
+        nodes_to_check.pop_back();
+
+        /// A matcher can match the names bound in the inner scopes too.
+        if (node->getNodeType() == QueryTreeNodeType::MATCHER)
+            return false;
+
+        if (const auto * identifier_node = node->as<IdentifierNode>(); identifier_node && bound_names.contains(identifier_node->getIdentifier().at(0)))
+            return false;
+
+        if (const auto * function_node = node->as<FunctionNode>(); function_node && bound_names.contains(function_node->getFunctionName()))
+            return false;
+
+        for (const auto & child : node->getChildren())
+            if (child)
+                nodes_to_check.push_back(child.get());
+    }
+
+    return true;
 }
 
 }
@@ -1692,13 +1768,22 @@ NO_INLINE QueryTreeNodePtr QueryAnalyzer::tryGetQualifiedMatcherElementAsWritten
 
     static constexpr size_t max_followed_aliases = 100;
 
-    const auto * expression = findAliasInScopes(qualifier.getFullName(), IdentifierLookupContext::EXPRESSION, scope);
+    /// The scope of the last followed alias: its expression is written there.
+    IdentifierResolveScope * alias_scope = nullptr;
+    const auto * expression = findAliasInScopes(qualifier.getFullName(), IdentifierLookupContext::EXPRESSION, scope, &alias_scope);
     for (size_t followed_aliases = 0; expression && followed_aliases < max_followed_aliases; ++followed_aliases)
     {
         const auto * identifier_node = expression->as<IdentifierNode>();
         if (!identifier_node || !identifier_node->getIdentifier().isShort())
             break;
-        expression = findAliasInScopes(identifier_node->getIdentifier().getFullName(), IdentifierLookupContext::EXPRESSION, scope);
+
+        /// The identifier is written in the scope of the previous alias, so an alias found in a scope inside of it
+        /// is not the one it refers to.
+        IdentifierResolveScope * next_alias_scope = nullptr;
+        expression = findAliasInScopes(identifier_node->getIdentifier().getFullName(), IdentifierLookupContext::EXPRESSION, scope, &next_alias_scope);
+        if (expression && !isSameOrOuterScope(next_alias_scope, alias_scope))
+            return {};
+        alias_scope = next_alias_scope;
     }
 
     const auto * tuple_function = expression ? expression->as<FunctionNode>() : nullptr;
@@ -1710,8 +1795,9 @@ NO_INLINE QueryTreeNodePtr QueryAnalyzer::tryGetQualifiedMatcherElementAsWritten
     if (element_index >= elements.size())
         return {};
 
+    /// The elements are resolved in the scope of the matcher, not in the scope of the alias where they are written.
     for (const auto & element : elements)
-        if (!isResolvedIntoOneNode(element, scope))
+        if (!isExpressionResolvedTheSameInInnerScope(element, scope, *alias_scope) || !isResolvedIntoOneNode(element, scope))
             return {};
 
     return elements[element_index]->clone();
