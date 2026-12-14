@@ -20,6 +20,9 @@ insert into rmt values (1);
 system sync replica rmt;
 system flush logs zookeeper_log, query_log;
 
+-- With `keeper_path_of_another_object_requires_alter_grant` the request that creates the table has one more subrequest
+-- for every part of the path above the table (it creates the part, or checks that no table has appeared there),
+-- so the place of the node `log` in the request (`request_idx`) is the one with these three subrequests.
 select 'log';
 select address, type, has_watch, op_num, path, is_ephemeral, is_sequential, version, requests_size, request_idx, error, watch_type,
        watch_state, path_created, stat_version, stat_cversion, stat_dataLength, stat_numChildren
