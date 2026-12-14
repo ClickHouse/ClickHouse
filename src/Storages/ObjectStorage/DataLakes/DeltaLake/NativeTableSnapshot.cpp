@@ -70,6 +70,8 @@ bool tryGetProtocol(const ProtocolColumns & columns, size_t row, Protocol & prot
     protocol.min_writer_version = columns.min_writer_version.get(row);
     protocol.reader_features = columns.reader_features.get(row);
     protocol.writer_features = columns.writer_features.get(row);
+    protocol.has_reader_features = columns.reader_features.has(row);
+    protocol.has_writer_features = columns.writer_features.has(row);
     return true;
 }
 

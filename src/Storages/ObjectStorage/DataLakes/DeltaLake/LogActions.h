@@ -48,9 +48,10 @@ struct ActionsToRead
 /// Only the fields which the reading of a table needs are in the tuples.
 ///
 /// A column of lists or of maps has no NULLs, so an action without such a field is read as an action with an empty one.
-/// To tell them apart, `partitionColumns` and `configuration` of the `metaData` action of a file in JSON have the type
-/// `Variant` with the only alternative: it is NULL for an action without the field. A file in Parquet is not read
-/// into a `Variant`: instead, the reader checks that the schema of a checkpoint in Parquet has these fields.
+/// To tell them apart, `partitionColumns` and `configuration` of the `metaData` action and `readerFeatures` and
+/// `writerFeatures` of the `protocol` action of a file in JSON have the type `Variant` with the only alternative:
+/// it is NULL for an action without the field. A file in Parquet is not read into a `Variant`: instead, the reader
+/// checks that the schema of a checkpoint in Parquet has the fields of the `metaData` action.
 ///
 /// `partitionValues` of a data file are not read this way: a `Variant` is read from JSON slower (the replay of a commit
 /// takes about 10% more time), and a data file without `partitionValues` is read as a data file with empty
@@ -127,11 +128,13 @@ class StringMapColumn
 {
 public:
     StringMapColumn() = default;
-    explicit StringMapColumn(DB::ColumnPtr column_);
+    /// `action` and `field` are the names of the map for the messages of the exceptions.
+    /// With `allow_null_values` = false, `get` throws if the map has a NULL value.
+    StringMapColumn(DB::ColumnPtr column_, std::string_view action_, std::string_view field_, bool allow_null_values_);
 
     /// Whether the action has the map. Always true for a column which is not a `Variant`.
     [[nodiscard]] bool has(size_t row) const;
-    /// The values of the keys, without the keys with NULL values.
+    /// The values of the keys, without the keys with NULL values (if they are allowed).
     [[nodiscard]] std::vector<std::pair<std::string, std::string>> get(size_t row) const;
     [[nodiscard]] bool isEmpty(size_t row) const;
 
@@ -141,6 +144,9 @@ private:
     const DB::IColumn * offsets = nullptr;
     const DB::IColumn * keys = nullptr;
     const DB::IColumn * values = nullptr;
+    std::string_view action;
+    std::string_view field;
+    bool allow_null_values = true;
 };
 
 /// A column of the type `Array(Nullable(String))`, or of the type `Variant` of it (see `ActionsHeader`).

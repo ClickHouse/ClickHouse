@@ -52,7 +52,7 @@ constexpr auto DELETION_VECTOR_TYPE
 constexpr auto STRING_MAP_TYPE = "Map(String, Nullable(String))";
 constexpr auto STRING_ARRAY_TYPE = "Array(Nullable(String))";
 
-/// The type of a mandatory list or map of the `metaData` action (see `ActionsHeader`).
+/// The type of a mandatory list or map of the `metaData` or the `protocol` action (see `ActionsHeader`).
 std::string getMandatoryType(std::string_view type, bool is_json)
 {
     return is_json ? fmt::format("Variant({})", type) : std::string(type);
@@ -205,8 +205,9 @@ DB::Block makeActionsHeader(const ActionsToRead & actions, bool is_json)
     if (actions.protocol)
         header.insert(makeActionColumn(
             "protocol",
-            "Tuple(minReaderVersion Nullable(Int32), minWriterVersion Nullable(Int32), "
-            "readerFeatures Array(Nullable(String)), writerFeatures Array(Nullable(String)))"));
+            fmt::format(
+                "Tuple(minReaderVersion Nullable(Int32), minWriterVersion Nullable(Int32), readerFeatures {}, writerFeatures {})",
+                getMandatoryType(STRING_ARRAY_TYPE, is_json), getMandatoryType(STRING_ARRAY_TYPE, is_json))));
     if (actions.commit_info)
         header.insert(makeActionColumn("commitInfo", "Tuple(inCommitTimestamp Nullable(Int64))"));
     if (actions.sidecar)
@@ -315,8 +316,11 @@ std::optional<Int64> OptionalIntColumn::getOptional(size_t row) const
     return get(row);
 }
 
-StringMapColumn::StringMapColumn(DB::ColumnPtr column_)
+StringMapColumn::StringMapColumn(DB::ColumnPtr column_, std::string_view action_, std::string_view field_, bool allow_null_values_)
     : column(column_->convertToFullColumnIfConst())
+    , action(action_)
+    , field(field_)
+    , allow_null_values(allow_null_values_)
 {
     const auto & array = assert_cast<const DB::ColumnMap &>(*getNestedOfVariant(column.get(), variant)).getNestedColumn();
     const auto & tuple = assert_cast<const DB::ColumnTuple &>(array.getData());
@@ -344,6 +348,11 @@ std::vector<std::pair<std::string, std::string>> StringMapColumn::get(size_t row
     {
         if (!values->isNullAt(i))
             result.emplace_back(keys->getDataAt(i), values_nested.getDataAt(i));
+        else if (!allow_null_values)
+            throw DB::Exception(
+                DB::ErrorCodes::INCORRECT_DATA,
+                "The transaction log of the Delta Lake table has a `{}` action with a NULL value of the key `{}` in `{}`",
+                action, keys->getDataAt(i), field);
     }
     return result;
 }
@@ -448,7 +457,7 @@ AddColumns::AddColumns(const DB::Block & block)
 {
     const TupleView view(block, "add");
     path = OptionalStringColumn(view.getElement("path"));
-    partition_values = StringMapColumn(view.getElement("partitionValues"));
+    partition_values = StringMapColumn(view.getElement("partitionValues"), "add", "partitionValues", /* allow_null_values */ true);
     size = OptionalIntColumn(view.getElement("size"));
     data_change = OptionalIntColumn(view.getElement("dataChange"));
     stats = OptionalStringColumn(view.getElement("stats"));
@@ -480,7 +489,7 @@ RemoveColumns::RemoveColumns(const DB::Block & block)
     const TupleView view(block, "remove");
     path = OptionalStringColumn(view.getElement("path"));
     data_change = OptionalIntColumn(view.getElement("dataChange"));
-    partition_values = StringMapColumn(view.getElement("partitionValues"));
+    partition_values = StringMapColumn(view.getElement("partitionValues"), "remove", "partitionValues", /* allow_null_values */ true);
     size = OptionalIntColumn(view.getElement("size"));
     deletion_vector = DeletionVectorColumns(view.getElement("deletionVector"), view.getElementType("deletionVector"));
 }
@@ -505,7 +514,7 @@ CDCColumns::CDCColumns(const DB::Block & block)
 {
     const TupleView view(block, "cdc");
     path = OptionalStringColumn(view.getElement("path"));
-    partition_values = StringMapColumn(view.getElement("partitionValues"));
+    partition_values = StringMapColumn(view.getElement("partitionValues"), "cdc", "partitionValues", /* allow_null_values */ true);
     size = OptionalIntColumn(view.getElement("size"));
 }
 
@@ -528,7 +537,9 @@ MetadataColumns::MetadataColumns(const DB::Block & block)
     id = OptionalStringColumn(view.getElement("id"));
     schema_string = OptionalStringColumn(view.getElement("schemaString"));
     partition_columns = StringArrayColumn(view.getElement("partitionColumns"), "metaData", "partitionColumns");
-    configuration = StringMapColumn(view.getElement("configuration"));
+    /// A property with a NULL value is not a property without a value: e.g. `delta.enableInCommitTimestamps` = null
+    /// would be read as disabled in-commit timestamps.
+    configuration = StringMapColumn(view.getElement("configuration"), "metaData", "configuration", /* allow_null_values */ false);
 }
 
 bool MetadataColumns::has(size_t row) const

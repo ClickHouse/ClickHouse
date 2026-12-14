@@ -331,6 +331,11 @@ void Protocol::validate() const
             "The Delta Lake table requires the reader version {}, and the latest supported version is {}",
             min_reader_version, MAX_SUPPORTED_READER_VERSION);
 
+    if (min_reader_version == READER_VERSION_WITH_FEATURES && !has_reader_features)
+        throw_invalid(fmt::format("reader features must be present when the reader version is {}", READER_VERSION_WITH_FEATURES));
+    if (min_writer_version == WRITER_VERSION_WITH_FEATURES && !has_writer_features)
+        throw_invalid(fmt::format("writer features must be present when the writer version is {}", WRITER_VERSION_WITH_FEATURES));
+
     if (min_reader_version != READER_VERSION_WITH_FEATURES && !reader_features.empty())
         throw_invalid(fmt::format("reader features must not be present when the reader version is not {}", READER_VERSION_WITH_FEATURES));
     if (min_writer_version != WRITER_VERSION_WITH_FEATURES && !writer_features.empty())

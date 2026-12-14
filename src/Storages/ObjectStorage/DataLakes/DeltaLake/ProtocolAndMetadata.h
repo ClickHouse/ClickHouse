@@ -26,6 +26,10 @@ struct Protocol
     /// Only for the reader version 3 and the writer version 7. The older versions imply fixed sets of features.
     std::vector<std::string> reader_features;
     std::vector<std::string> writer_features;
+    /// Whether the action has the lists of the features: they are mandatory for the reader version 3 and the writer
+    /// version 7, otherwise the features of the table, e.g. `catalogManaged`, would be lost.
+    bool has_reader_features = true;
+    bool has_writer_features = true;
 
     /// Throws if the versions and the features contradict each other.
     void validate() const;
