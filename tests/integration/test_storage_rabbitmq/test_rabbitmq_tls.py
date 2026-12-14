@@ -278,3 +278,30 @@ def test_rabbitmq_tls_certificate_contents_untrusted_server_certificate(rabbitmq
     )
     assert "CANNOT_CONNECT_RABBITMQ" in error
     assert "The certificate of the broker cannot be verified" in error
+
+
+def test_rabbitmq_tls_loopback_host_name_mismatch(rabbitmq_cluster):
+    # The certificate that the CA issued for `rabbitmq1`, served on a loopback address of the server.
+    instance.copy_file_to_container(os.path.join(TLS_DIR, "server-cert.pem"), "/tmp/loopback-cert.pem")
+    instance.copy_file_to_container(os.path.join(TLS_DIR, "server-key.pem"), "/tmp/loopback-key.pem")
+    instance.exec_in_container(
+        [
+            "bash",
+            "-c",
+            "setsid timeout 120 openssl s_server -quiet -accept 127.0.0.1:5999 "
+            "-cert /tmp/loopback-cert.pem -key /tmp/loopback-key.pem < /dev/zero > /dev/null 2>&1 & "
+            "for i in $(seq 100); do (echo > /dev/tcp/127.0.0.1/5999) 2>/dev/null && exit 0; sleep 0.1; done; exit 1",
+        ],
+        user="root",
+    )
+    with open(os.path.join(TLS_DIR, "ca-cert.pem")) as f:
+        ca = f.read()
+    error = instance.query_and_get_error(
+        f"""
+        CREATE TABLE test.rabbitmq (key UInt64) ENGINE = RabbitMQ SETTINGS
+            rabbitmq_host_port = '127.0.0.1:5999', rabbitmq_secure = 1,
+            rabbitmq_username = 'root', rabbitmq_password = 'clickhouse', rabbitmq_format = 'JSONEachRow',
+            rabbitmq_exchange_name = 'loopback', rabbitmq_ca_pem = '{ca}'
+        """
+    )
+    assert "Unacceptable certificate from 127.0.0.1" in error
