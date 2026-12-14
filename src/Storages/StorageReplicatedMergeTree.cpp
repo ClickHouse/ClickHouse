@@ -9570,7 +9570,7 @@ QueryPipeline StorageReplicatedMergeTree::updateLightweight(const MutationComman
 
     LightweightUpdateHolderInKeeper update_holder;
     update_holder.zookeeper = zookeeper;
-    /// The metadata `updateLightweightImpl` reads with.
+    /// The metadata the column names refer to.
     auto update_metadata = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ false);
     update_holder.lock = getLockForLightweightUpdateInKeeper(commands, update_metadata->getMetadataVersion(), query_context, zookeeper, zookeeper_path);
     update_holder.partition_block_numbers = allocateBlockNumbersInAffectedPartitions(commands, CommittingBlock::Op::Update, query_context, zookeeper);
