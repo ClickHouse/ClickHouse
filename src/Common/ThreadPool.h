@@ -427,12 +427,12 @@ public:
         state.reset();
     }
 
-    [[nodiscard]] bool joinable() const
+    bool joinable() const
     {
         return initialized();
     }
 
-    [[nodiscard]] std::thread::id get_id() const
+    std::thread::id get_id() const
     {
         return state ? state->thread_id.load() : std::thread::id{};
     }
@@ -443,7 +443,7 @@ protected:
     /// Internally initialized() should be used over joinable(),
     /// since it is enough to know that the thread is initialized,
     /// and ignore that fact that thread cannot join itself.
-    [[nodiscard]] bool initialized() const
+    bool initialized() const
     {
         return static_cast<bool>(state);
     }

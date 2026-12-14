@@ -9,7 +9,6 @@
 #include <Interpreters/DDLTask.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Formats/FormatFactory.h>
-#include <IO/parseURI.h>
 #include <Storages/ObjectStorage/Azure/AzureSecretArguments.h>
 #include <Storages/ObjectStorage/S3/S3SecretArguments.h>
 #include <Storages/ObjectStorageQueue/AzureQueue_fwd.h>
@@ -20,7 +19,6 @@
 #include <Storages/StorageFactory.h>
 #include <Interpreters/Context.h>
 #include <Databases/DatabaseReplicatedHelpers.h>
-#include <Databases/IDatabase.h>
 #include <Poco/URI.h>
 
 #if USE_AWS_S3
@@ -44,7 +42,7 @@ namespace ErrorCodes
 namespace Setting
 {
     extern const SettingsString s3queue_default_zookeeper_path;
-    extern const SettingsBool enable_object_storage_queue_hive_partitioning;
+    extern const SettingsBool allow_experimental_object_storage_queue_hive_partitioning;
     extern const SettingsBool s3_allow_server_credentials_in_user_queries;
     extern const SettingsS3UriStyle s3_uri_style;
 }
@@ -81,7 +79,7 @@ ObjectStorageQueueTableMetadata::Source getQueueSource(const StorageS3Configurat
 ObjectStorageQueueTableMetadata::Source getQueueSource(const StorageAzureConfiguration & configuration, const ContextPtr &)
 {
     String endpoint = configuration.getConnectionURLWithoutQuery();
-    const Poco::URI uri = parseURI(endpoint);
+    const Poco::URI uri(endpoint);
     if (uri.getScheme() != "http" && uri.getScheme() != "https")
         return {};
     return {configuration.getTypeName(), std::move(endpoint), configuration.getContainer(), configuration.getRawPath().path};
@@ -170,11 +168,11 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
     if ((*queue_settings)[ObjectStorageQueueSetting::use_hive_partitioning])
     {
         if (!is_attach &&
-            !args.getLocalContext()->getSettingsRef()[Setting::enable_object_storage_queue_hive_partitioning])
+            !args.getLocalContext()->getSettingsRef()[Setting::allow_experimental_object_storage_queue_hive_partitioning])
         {
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                             "Experimental 'use_hive_partitioning' setting is not enabled "
-                            "(the setting 'enable_object_storage_queue_hive_partitioning')");
+                            "(the setting 'allow_experimental_object_storage_queue_hive_partitioning')");
         }
     }
 
@@ -241,7 +239,7 @@ void registerStorageS3Queue(StorageFactory & factory);
 void registerStorageS3Queue(StorageFactory & factory)
 {
     auto secret_arguments = s3TableEngineSecretArguments();
-    secret_arguments.secret_settings = S3Queue::settingsToHide();
+    secret_arguments.secret_settings = S3Queue::SETTINGS_TO_HIDE;
     factory.registerStorage(
         "S3Queue",
         [](const StorageFactory::Arguments & args)
@@ -258,6 +256,8 @@ void registerStorageS3Queue(StorageFactory & factory)
         },
         Documentation{
             .description = R"DOCS_MD(
+import ScalePlanFeatureBadge from '@theme/badges/ScalePlanFeatureBadge'
+
 # S3Queue table engine
 
 This engine provides integration with [Amazon S3](https://aws.amazon.com/s3/) ecosystem and allows streaming import. This engine is similar to the [Kafka](/reference/engines/table-engines/integrations/kafka), [RabbitMQ](/reference/engines/table-engines/integrations/rabbitmq) engines, but provides S3-specific features.
@@ -847,7 +847,7 @@ void registerStorageAzureQueue(StorageFactory & factory);
 void registerStorageAzureQueue(StorageFactory & factory)
 {
     auto secret_arguments = azureTableEngineSecretArguments();
-    secret_arguments.secret_settings = AzureQueue::settingsToHide();
+    secret_arguments.secret_settings = AzureQueue::SETTINGS_TO_HIDE;
     factory.registerStorage(
         "AzureQueue",
         [](const StorageFactory::Arguments & args)
@@ -898,7 +898,7 @@ SETTINGS mode = 'unordered'
 
 ## Settings {#settings}
 
-The set of supported settings is mostly the same as for `S3Queue` table engine, but without `s3queue_` prefix. See [full list of settings](/reference/engines/table-engines/integrations/s3queue#settings).
+The set of supported settings is mostly the same as for `S3Queue` table engine, but without `s3queue_` prefix. See [full list of settings settings](/reference/engines/table-engines/integrations/s3queue#settings).
 To get a list of settings, configured for the table, use `system.azure_queue_settings` table. Available from `24.10`.
 
 Below are the settings only compatible with AzureQueue and not applicable for S3Queue.

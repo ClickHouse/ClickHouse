@@ -5,9 +5,9 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/PODArray.h>
 #include <Common/assert_cast.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 #include <memory>
+#include <vector>
 
 /// Batches of column values filled by the reader. The values of the primitive types are decoded
 /// directly into ClickHouse columns, which the conversion to the requested types takes without
@@ -25,12 +25,11 @@ struct ColumnVectorBatch
     ColumnVectorBatch(const ColumnVectorBatch &) = delete;
     ColumnVectorBatch & operator=(const ColumnVectorBatch &) = delete;
 
-    /// Empties the batch before reading the next values into it. The readers append the values to
-    /// the batch in chunks, so that the memory grows only as the data is decoded.
-    void clear()
+    /// Prepares the batch for `num_values` values.
+    void reset(size_t num_values)
     {
-        numElements = 0;
-        hasNulls = false;
+        numElements = num_values;
+        notNull.resize(num_values);
     }
 
     size_t numElements = 0;
@@ -47,23 +46,16 @@ struct NumericVectorBatch : public ColumnVectorBatch
 {
     using Container = PaddedPODArray<T>;
 
-    /// Makes room for `num_values` values after the first `offset` ones. With `offset` zero, creates a new
-    /// column: the previous column can be still referenced.
-    Container & growColumn(size_t offset, size_t num_values)
+    /// Creates a new column for the next values: the previous column can be still referenced.
+    Container & prepareColumn(size_t num_values)
     {
-        if (offset == 0)
-        {
-            auto new_column = ColumnVector<T>::create(num_values);
-            auto & data = new_column->getData();
-            column = std::move(new_column);
-            return data;
-        }
-        auto & data = assert_cast<ColumnVector<T> &>(column->assumeMutableRef()).getData();
-        data.resize(offset + num_values);
+        auto new_column = ColumnVector<T>::create(num_values);
+        auto & data = new_column->getData();
+        column = std::move(new_column);
         return data;
     }
 
-    [[nodiscard]] const Container & getData() const { return assert_cast<const ColumnVector<T> &>(*column).getData(); }
+    const Container & getData() const { return assert_cast<const ColumnVector<T> &>(*column).getData(); }
 
     ColumnPtr column;
 };
@@ -97,11 +89,8 @@ struct EncodedStringVectorBatch : public StringVectorBatch
     PaddedPODArray<Int64> index;
 };
 
-/// Appends the dictionary entries by the indices to `result` (the null values are empty strings).
+/// Builds a `ColumnString` from the dictionary entries by the indices (the null values are empty strings).
 /// Throws `INCORRECT_DATA` if an index is out of range.
-void appendFromDictionary(ColumnString & result, const ColumnString & dictionary, const Int64 * index, const char * not_null, size_t num_values);
-
-/// Same, into a new `ColumnString`.
 ColumnPtr decodeDictionary(const ColumnString & dictionary, const Int64 * index, const char * not_null, size_t num_values);
 
 /// Returns the values of a string batch as a `ColumnString`, decoding the dictionary for an encoded batch.
@@ -115,10 +104,10 @@ struct StructVectorBatch : public ColumnVectorBatch
         owned_fields.push_back(std::move(field));
     }
 
-    VectorWithMemoryTracking<ColumnVectorBatch *> fields;
+    std::vector<ColumnVectorBatch *> fields;
 
 private:
-    VectorWithMemoryTracking<std::unique_ptr<ColumnVectorBatch>> owned_fields;
+    std::vector<std::unique_ptr<ColumnVectorBatch>> owned_fields;
 };
 
 /// LIST and MAP: the end offsets of the values in the children, as in `ColumnArray`.
@@ -149,10 +138,10 @@ struct UnionVectorBatch : public ColumnVectorBatch
     PaddedPODArray<UInt8> tags;
     /// The position of each value in its branch.
     PaddedPODArray<UInt64> offsets;
-    VectorWithMemoryTracking<ColumnVectorBatch *> children;
+    std::vector<ColumnVectorBatch *> children;
 
 private:
-    VectorWithMemoryTracking<std::unique_ptr<ColumnVectorBatch>> owned_children;
+    std::vector<std::unique_ptr<ColumnVectorBatch>> owned_children;
 };
 
 /// For DECIMAL with the precision at most 18.

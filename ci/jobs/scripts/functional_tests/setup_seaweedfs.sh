@@ -125,15 +125,10 @@ start_seaweedfs() {
   if [ "${SEAWEEDFS_DISABLE_CACHE:-0}" = 1 ]; then
     cache_flags=(-s3.cacheCapacityMB=0 -filer.saveToFilerLimit=0)
   fi
-  local limit_flags=()
-  if [ -n "${SEAWEEDFS_S3_UPLOAD_LIMIT_MB:-}" ]; then
-    limit_flags=(-s3.concurrentUploadLimitMB="${SEAWEEDFS_S3_UPLOAD_LIMIT_MB}")
-  fi
   nohup weed server -dir="$data_dir" \
     -master.port=11112 -volume.port=11113 -filer.port=11114 \
     -s3 -s3.port=11111 -s3.config=./seaweedfs_s3.json \
     "${cache_flags[@]}" \
-    "${limit_flags[@]}" \
     -master.volumeSizeLimitMB=1024 -volume.max=0 &
   WEED_PID=$!
   echo "weed server started with PID ${WEED_PID}"
@@ -145,9 +140,7 @@ start_seaweedfs() {
 }
 
 setup_seaweedfs() {
-  if ! echo "s3.bucket.list" | weed shell -master "localhost:11112" | awk '$1 == "test" { found = 1 } END { exit !found }'; then
-    echo "s3.bucket.create -name test" | weed shell -master "localhost:11112"
-  fi
+  echo "s3.bucket.create -name test" | weed shell -master "localhost:11112"
   # writes fail until the initial volume allocation is done on a cold start,
   # so wait until a real write succeeds
   local counter=0
