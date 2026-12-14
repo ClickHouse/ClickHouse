@@ -92,7 +92,7 @@ for view in definer_view none_view; do
     grep -c "$private_names" <<< "$out"
 
     echo "-- $view: a forced projection that is not used fails without naming the projections"
-    out=$(${CLICKHOUSE_CLIENT} --user "$reader" --query "EXPLAIN SELECT c, count() FROM $db.$view GROUP BY c SETTINGS force_optimize_projection = 1" 2>&1)
+    out=$(${CLICKHOUSE_CLIENT} --user "$reader" --query "EXPLAIN SELECT c, count() FROM $db.$view GROUP BY c SETTINGS optimize_use_projections = 1, force_optimize_projection = 1" 2>&1)
     grep -o 'PROJECTION_NOT_USED' <<< "$out" | head -1
     grep -c "$private_names" <<< "$out"
 
