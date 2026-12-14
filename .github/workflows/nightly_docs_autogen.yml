@@ -3,7 +3,7 @@
 name: NightlyDocsAutogenerate
 on:
   schedule:
-    - cron: 13 7 * * *
+    - cron: 0 14 * * *
   workflow_dispatch:
 
 concurrency:
