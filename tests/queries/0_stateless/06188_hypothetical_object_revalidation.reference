@@ -15,7 +15,7 @@ ILLEGAL_COLUMN
 With i_b (minmax, hypothetical):
 status:       applicable
 twin: ok
---- a new column under * ---
+--- a new column under *: the estimate reads it ---
 With p (normal projection, hypothetical):
 status:       applicable
 twin: ok

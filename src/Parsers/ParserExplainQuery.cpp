@@ -1587,7 +1587,7 @@ The setting is written inline between `WHATIF` and the `SELECT` — there is no 
 
 If neither hypothetical indexes nor hypothetical projections are defined for the table, `EXPLAIN WHATIF` reports `status: not_applicable` with a hint to create one.
 
-Each `EXPLAIN WHATIF` checks every hypothetical index and projection of the table again, with the checks of `CREATE`. If the table no longer accepts one of them, the statement fails with the error of that check.
+Since version 27.1, each `EXPLAIN WHATIF` checks every hypothetical index and projection of the table again, with the checks of `CREATE`. If the table no longer accepts one of them, the statement fails with the error of that check.
 
 **Combined row (multiple candidates)**
 

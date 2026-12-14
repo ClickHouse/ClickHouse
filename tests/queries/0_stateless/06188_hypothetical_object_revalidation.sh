@@ -10,13 +10,13 @@ table_settings="add_minmax_index_for_numeric_columns = 0, index_granularity = 10
 
 status()
 {
-    echo "SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t WHERE $1 = 42) WHERE explain LIKE 'With %' OR explain LIKE '  status:%'"
+    echo "SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT ${2:-a} FROM t WHERE $1 = 42) WHERE explain LIKE 'With %' OR explain LIKE '  status:%'"
 }
 
 # one client per case, as the hypothetical objects live in the session
 run_case()
 {
-    local order_by="$1" filter_column="$2" alter="$3" create="$4" add="$5"
+    local order_by="$1" filter_column="$2" alter="$3" create="$4" add="$5" select_columns="${6:-a}"
     $CLICKHOUSE_CLIENT -n -q "
         SET enable_parallel_replicas = 0, optimize_use_projections = 1;
         DROP TABLE IF EXISTS t; DROP TABLE IF EXISTS t_twin;
@@ -26,7 +26,7 @@ run_case()
         ${create};
         ALTER TABLE t ${alter};
         ALTER TABLE t_twin ${alter};
-        $(status "${filter_column}");
+        $(status "${filter_column}" "${select_columns}");
         ALTER TABLE t_twin ${add};
         SELECT 'twin: ok';
     "
@@ -58,10 +58,10 @@ run_case a b "MODIFY COLUMN b UInt32 SETTINGS mutations_sync = 2" \
     "CREATE HYPOTHETICAL INDEX i_b ON t (b) TYPE minmax" \
     "ADD INDEX i_b (b) TYPE minmax"
 
-echo "--- a new column under * ---"
+echo "--- a new column under *: the estimate reads it ---"
 run_case a b "ADD COLUMN d UInt64" \
     "CREATE HYPOTHETICAL PROJECTION p ON t (SELECT * ORDER BY b)" \
-    "ADD PROJECTION p (SELECT * ORDER BY b)"
+    "ADD PROJECTION p (SELECT * ORDER BY b)" d
 
 echo "--- a dropped column that the index reads: the error names the index ---"
 $CLICKHOUSE_CLIENT -n -q "
