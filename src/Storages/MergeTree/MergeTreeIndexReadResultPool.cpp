@@ -147,10 +147,12 @@ size_t MergeTreeSkipIndexReader::getMaxGranularityOfPlainSkipIndexes() const
     size_t max_granularity = 0;
     for (const auto & index : skip_indexes.useful_indices)
     {
-        /// The granule of a text index spans the whole part, but evaluating it reads only the searched tokens and their
-        /// short postings, which the text index caches keep, so a task evaluating it does not read the whole granule.
-        const size_t granularity = index.index->isTextIndex() ? 1 : index.index->index.granularity;
-        max_granularity = std::max(max_granularity, granularity);
+        /// An evaluation of a text index costs about the same over any ranges: it looks the tokens up in the dictionary
+        /// of the whole part and may scan the dictionary for patterns. It skips that scan when the scan costs more than
+        /// reading the rows of its ranges, which it usually does over the ranges of one task, losing the pruning.
+        if (index.index->isTextIndex())
+            return 0;
+        max_granularity = std::max<size_t>(max_granularity, index.index->index.granularity);
     }
     return max_granularity;
 }

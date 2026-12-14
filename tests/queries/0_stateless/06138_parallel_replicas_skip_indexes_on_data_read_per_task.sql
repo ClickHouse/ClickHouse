@@ -39,7 +39,7 @@ ORDER BY id
 SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
 INSERT INTO t_skip_per_task_coarse SELECT * FROM t_skip_per_task;
 
--- The granule of a text index spans the whole part, but a task evaluates it as an index of `GRANULARITY 1`.
+-- A text index is evaluated per part.
 CREATE TABLE t_skip_per_task_text
 (
     id UInt64,
@@ -95,14 +95,11 @@ SYSTEM FLUSH LOGS query_log;
 
 -- Per task, every mark is evaluated once, by the task that reads it; per part, no task evaluates any. The replicas log
 -- their own queries.
-WITH
-    (SELECT sum(marks) FROM system.parts WHERE database = currentDatabase() AND table = 't_skip_per_task' AND active) AS marks_plain,
-    (SELECT sum(marks) FROM system.parts WHERE database = currentDatabase() AND table = 't_skip_per_task_text' AND active) AS marks_text,
-    if(i.log_comment = '06138_text', marks_text, marks_plain) AS marks
+WITH (SELECT sum(marks) FROM system.parts WHERE database = currentDatabase() AND table = 't_skip_per_task' AND active) AS marks
 SELECT
     i.log_comment,
-    i.log_comment = '06138_parts' OR sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarks']) = marks,
-    sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarksPerTask']) = if(i.log_comment = '06138_parts', 0, marks)
+    i.log_comment IN ('06138_parts', '06138_text') OR sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarks']) = marks,
+    sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarksPerTask']) = if(i.log_comment IN ('06138_parts', '06138_text'), 0, marks)
 FROM system.query_log AS q
 INNER JOIN
 (

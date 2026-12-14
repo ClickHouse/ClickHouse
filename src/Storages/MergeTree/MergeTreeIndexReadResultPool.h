@@ -103,8 +103,8 @@ public:
     /// so its result must not be built before the build side has published the filters.
     bool hasRuntimeFilters() const;
 
-    /// The largest `GRANULARITY` of the skip indexes `read` evaluates (1 for a text index), or 0 if it also prunes by
-    /// top-K or by JOIN runtime filters, which are evaluated per part. `read` decides each mark of its input by the index
+    /// The largest `GRANULARITY` of the skip indexes `read` evaluates, or 0 if it also prunes by top-K, by JOIN runtime
+    /// filters or by a text index, which are evaluated per part. `read` decides each mark of its input by the index
     /// granules of that mark alone, so each task of a part can call it over its own ranges.
     size_t getMaxGranularityOfPlainSkipIndexes() const;
 
