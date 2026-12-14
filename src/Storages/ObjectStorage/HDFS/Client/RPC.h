@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Storages/ObjectStorage/HDFS/Client/Config.h>
+#include <Storages/ObjectStorage/HDFS/Client/ClientConfig.h>
 #include <Storages/ObjectStorage/HDFS/Client/Protocol.h>
 #include <Common/Exception.h>
 #include <Common/Logger.h>

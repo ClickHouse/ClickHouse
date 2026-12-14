@@ -647,9 +647,9 @@ IStorageURLBase::IStorageURLBase(
     {
         virtual_columns_desc.addEphemeral(
             "_headers",
-            std::make_shared<DataTypeMap>(
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())),
+            make_intrusive<DataTypeMap>(
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())),
             "",
             VirtualsMaterializationPlace::Reader);
     }
@@ -3179,15 +3179,7 @@ size_t StorageURL::evalArgsAndCollectHeadersAndBody(
 
 void StorageURL::processNamedCollectionResult(Configuration & configuration, const NamedCollection & collection)
 {
-    /// Headers in config file will have structure "headers.header.name" and "headers.header.value".
-    /// But Poco::AbstractConfiguration converts them into "header", "header[1]", "header[2]".
-    static const std::vector<std::shared_ptr<re2::RE2>> optional_regex_keys
-    {
-        std::make_shared<re2::RE2>(R"(headers.header\[[0-9]*\].name)"),
-        std::make_shared<re2::RE2>(R"(headers.header\[[0-9]*\].value)"),
-    };
-
-    validateNamedCollection(collection, required_configuration_keys, optional_configuration_keys, optional_regex_keys);
+    validateNamedCollection(collection, required_configuration_keys, optional_configuration_keys, isNamedCollectionHeaderKey);
 
     configuration.url = collection.get<String>("url");
     configuration.headers = getHeadersFromNamedCollection(collection);
@@ -3635,7 +3627,7 @@ void StorageURL::overrideURLInEngineArgs(
     /// this function is also called for collections of other engines (e.g. `S3`), whose keys
     /// would not pass the `URL` engine validation.
     if (auto named_collection = tryGetNamedCollectionWithOverrides(
-            args, context, /*throw_unknown_collection=*/false, nullptr, nullptr, /* settings= */ nullptr, is_replayed_definition))
+            args, context, urlSecretArguments(0), /*throw_unknown_collection=*/false, nullptr, nullptr, /* settings= */ nullptr, is_replayed_definition))
     {
         if (named_collection->getOrDefault<String>("url", "") == resolved_url)
             return;
@@ -3670,14 +3662,14 @@ StorageURL::getConfiguration(ASTs & args, const ContextPtr & local_context, cons
     const auto & url_base = local_context->getSettingsRef()[Setting::url_base].value;
 
     if (auto named_collection = tryGetNamedCollectionWithOverrides(
-            args, local_context, true, nullptr, table_id, /* settings= */ nullptr, is_replayed_definition))
+            args, local_context, urlSecretArguments(0), true, nullptr, table_id, /* settings= */ nullptr, is_replayed_definition))
     {
         StorageURL::processNamedCollectionResult(configuration, *named_collection);
         evalArgsAndCollectHeadersAndBody(args, configuration.headers, configuration.body, local_context, false);
 
         /// Resolving the stored `url` against `url_base` replaces it, which could send the stored credentials to another host.
         if (resolveURLBase(configuration.url, url_base) != configuration.url)
-            checkNamedCollectionOverride(*named_collection, "url", local_context);
+            checkNamedCollectionOverride(*named_collection, "url", local_context, urlSecretArguments(0));
     }
     else
     {
@@ -4074,6 +4066,7 @@ static bool maskFailoverURLCredentials(String & url)
     return masked;
 }
 
+/// `headers` is a destination: a `Host` header chooses the virtual host that receives the credentials in the url.
 SecretArgumentsSpec urlSecretArguments(size_t url_offset)
 {
     return {.custom = [url_offset](FunctionSecretArgumentsFinder & finder)
@@ -4132,6 +4125,10 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
                 {
                     finder.markSecretArgument(i, /* argument_is_named= */ true);
                 }
+                else if (isNamedCollectionHeaderValueKey(key))
+                {
+                    finder.markSecretArgument(i, /* argument_is_named= */ true);
+                }
                 else if (key == "url")
                 {
                     String url;
@@ -4165,7 +4162,7 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
             /// evaluate here; hide it whole rather than leak (fail closed).
             finder.markSecretArgument(url_offset);
         }
-    }};
+    }, .destination_keys = {"url", "headers"}};
 }
 
 void registerStorageURL(StorageFactory & factory);
@@ -4276,6 +4273,7 @@ void registerStorageURL(StorageFactory & factory)
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::URL,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = Settings::hasBuiltin,
             .supports_temporary = true,
         },

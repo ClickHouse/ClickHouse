@@ -66,6 +66,8 @@ El endpoint a nivel de organización federa las métricas de todos los servicios
 * Opción de métricas filtradas: el parámetro opcional filtered&#95;metrics=true reduce el payload de más de 1000 métricas disponibles a 125 métricas &quot;de misión crítica&quot;, lo que optimiza los costos y facilita una monitorización más centrada
 * Entrega de métricas en caché: utiliza vistas materializadas que se actualizan cada minuto para minimizar la carga de consultas en los sistemas de producción
 
+El endpoint a nivel de organización está obsoleto y se recomienda usar en su lugar el [descubrimiento automático de servicios](/es/products/cloud/features/monitoring/prometheus#automatic-service-discovery). Ya está deshabilitado para las organizaciones nuevas y se deshabilitará el 2027-01-01 para las existentes. Consulte la [documentación de Prometheus de ClickHouse Cloud](/es/products/cloud/features/monitoring/prometheus) para obtener los detalles de la migración.
+
 <Note>
   Este enfoque respeta el comportamiento de inactividad del servicio, lo que permite optimizar los costos cuando los servicios no están procesando consultas activamente. Este endpoint de API utiliza credenciales de la ClickHouse Cloud API. Para obtener todos los detalles sobre la configuración del endpoint, consulte la [documentación de Prometheus de ClickHouse Cloud](/es/products/cloud/features/monitoring/prometheus).
 </Note>

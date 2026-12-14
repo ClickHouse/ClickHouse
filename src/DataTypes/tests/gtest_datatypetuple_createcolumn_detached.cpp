@@ -24,8 +24,8 @@ using namespace DB;
 /// The fuzzer found this via NativeReader with DBMS_TCP_PROTOCOL_VERSION.
 TEST(DataTypeTupleCreateColumn, HandlesSerializationDetached)
 {
-    auto int32_type = std::make_shared<DataTypeInt32>();
-    DataTypePtr tuple_type = std::make_shared<DataTypeTuple>(DataTypes{int32_type, int32_type});
+    auto int32_type = DB::make_intrusive<DataTypeInt32>();
+    DataTypePtr tuple_type = DB::make_intrusive<DataTypeTuple>(DataTypes{int32_type, int32_type});
 
     auto default_serialization = tuple_type->getDefaultSerialization();
     auto detached_serialization = SerializationDetached::create(default_serialization);
