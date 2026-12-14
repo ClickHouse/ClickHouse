@@ -233,8 +233,11 @@ ProcessList::EntryPtr ProcessList::insert(
             // The same for a resource being recreated: run without a reservation
             if (ResourceLink link = query_context->getWorkloadClassifier()->get(memory_reservation_resource_name); link.unit == CostUnit::MemoryByte)
             {
+                // A secondary query is a part of a distributed query that already holds memory on the initiator,
+                // so waiting for the admission threshold here could wait for itself
                 memory_reservation = std::make_unique<MemoryReservation>(
-                    link, client_info.current_query_id, settings[Setting::reserve_memory], settings[Setting::min_bytes_to_spill], admission_deadline);
+                    link, client_info.current_query_id, settings[Setting::reserve_memory], settings[Setting::min_bytes_to_spill], admission_deadline,
+                    /*exempt_from_admission_threshold_=*/ client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY);
             }
         }
     }

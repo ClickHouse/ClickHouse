@@ -48,7 +48,7 @@ namespace
 }
 
 MemoryReservation::MemoryReservation(ResourceLink link, const String & id_, ResourceCost reserved_size_, ResourceCost min_bytes_to_spill_,
-                                     std::chrono::steady_clock::time_point admission_deadline_)
+                                     std::chrono::steady_clock::time_point admission_deadline_, bool exempt_from_admission_threshold_)
     : ResourceAllocation(*link.allocation_queue, id_)
     , reserved_size(reserved_size_)
     , min_bytes_to_spill(min_bytes_to_spill_)
@@ -56,6 +56,7 @@ MemoryReservation::MemoryReservation(ResourceLink link, const String & id_, Reso
     , demand_increment(CurrentMetrics::MemoryReservationDemand, 0)
     , reclaimable_increment(CurrentMetrics::MemoryReservationReclaimable, 0)
 {
+    exempt_from_admission_threshold = exempt_from_admission_threshold_;
     chassert(link.allocation_queue);
     actual_size = reserved_size;
 

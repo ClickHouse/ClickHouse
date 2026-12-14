@@ -54,7 +54,7 @@ bool AllocationQueue::insertAllocation(ResourceAllocation & allocation, Resource
             getWorkloadName(), formatReadableCost(initial_size), formatReadableCost(min_max_allocated));
     }
     // Under an admission threshold every new allocation waits for admission, zero-size included
-    const bool pending = initial_size > 0 || admission_queueing;
+    const bool pending = initial_size > 0 || (admission_queueing && !allocation.exempt_from_admission_threshold);
     if (pending && max_queued >= 0 && pending_allocations.size() >= static_cast<size_t>(max_queued))
     {
         ++rejects;
@@ -474,11 +474,14 @@ ResourceAllocation * AllocationQueue::selectAllocationToKill(IncreaseRequest & k
         return nullptr;
 
     std::lock_guard lock(mutex);
-    if (running_allocations.empty())
-        return nullptr;
 
-    // Kill the largest allocation. It is the last as the set is ordered by size.
-    ResourceAllocation & victim = *running_allocations.rbegin();
+    // Kill the largest allocation. It is the last as the set is ordered by size, including a pending increase,
+    // so skip allocations that hold nothing (killing them frees nothing), unless it is the killer itself.
+    auto it = std::find_if(running_allocations.rbegin(), running_allocations.rend(),
+        [&](const ResourceAllocation & allocation) { return allocation.allocated > 0 || &allocation == &killer.allocation; });
+    if (it == running_allocations.rend())
+        return nullptr;
+    ResourceAllocation & victim = *it;
 
     // If this is the least common ancestor of killer and victim - add details
     if (&killer.allocation.queue == this)

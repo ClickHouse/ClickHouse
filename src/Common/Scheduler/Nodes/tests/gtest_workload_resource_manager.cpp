@@ -5869,6 +5869,132 @@ TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionThresholdLowerP
     victim.waitSync(); // Admission alone evicts nothing
 }
 
+TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionThresholdDoesNotBlockRunningGrowth)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
+    t.query("CREATE WORKLOAD all SETTINGS max_memory = 1000, max_memory_before_queue = 600");
+    t.query("CREATE WORKLOAD high IN all SETTINGS precedence = 1");
+    t.query("CREATE WORKLOAD low IN all SETTINGS precedence = 2");
+
+    ClassifierPtr high = t.manager->acquire("high");
+    ClassifierPtr low = t.manager->acquire("low");
+    ResourceLink high_link = high->get("memory");
+    ResourceLink low_link = low->get("memory");
+
+    TestAllocation running_low(low_link, "running_low", 100);
+    running_low.waitSync();
+    TestAllocation peer(high_link, "peer", 700);
+    peer.waitSync();
+
+    // The higher-precedence new query waits for its peers, and must not hide the growth of a running query
+    WaitingQuery waiting(high_link, "waiting");
+    waitPendingAllocations(high_link, 1);
+    running_low.setSize(200);
+    running_low.waitSync();
+    EXPECT_FALSE(waiting.admitted);
+
+    peer.setSize(400);
+    peer.waitSync();
+    waiting.waitAdmitted();
+}
+
+TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionThresholdExemptQuery)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
+    t.query("CREATE WORKLOAD all SETTINGS max_memory = 1000, max_memory_before_queue = 500");
+
+    ClassifierPtr c = t.manager->acquire("all");
+    ResourceLink link = c->get("memory");
+
+    TestAllocation a(link, "a", 600);
+    a.waitSync();
+
+    // A part of a distributed query is not held back, neither with nor without a reservation
+    MemoryReservation exempt(link, "exempt", 0, 1, deadlineIn(std::chrono::milliseconds(50)), /*exempt_from_admission_threshold_=*/ true);
+    MemoryReservation exempt_reserved(link, "exempt_reserved", 100, 1, deadlineIn(std::chrono::seconds(10)), /*exempt_from_admission_threshold_=*/ true);
+}
+
+TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionThresholdNoHardLimitEvictsNothing)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
+    // No `max_memory`: nothing is ever evicted, so lower precedence memory counts against the threshold too
+    t.query("CREATE WORKLOAD all SETTINGS max_memory_before_queue = 600");
+    t.query("CREATE WORKLOAD high IN all SETTINGS precedence = 1");
+    t.query("CREATE WORKLOAD low IN all SETTINGS precedence = 2");
+
+    ClassifierPtr high = t.manager->acquire("high");
+    ClassifierPtr low = t.manager->acquire("low");
+    ResourceLink high_link = high->get("memory");
+    ResourceLink low_link = low->get("memory");
+
+    TestAllocation a(low_link, "a", 700);
+    a.waitSync();
+
+    EXPECT_THROW(MemoryReservation(high_link, "late", 0, 1, deadlineIn(std::chrono::milliseconds(50))), DB::Exception);
+}
+
+TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionThresholdFairSiblingNotEvictable)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
+    t.query("CREATE WORKLOAD all SETTINGS max_memory = 1000, max_memory_before_queue = 600");
+    t.query("CREATE WORKLOAD x IN all");
+    t.query("CREATE WORKLOAD y IN all");
+    t.query("CREATE WORKLOAD x1 IN x SETTINGS precedence = 1");
+    t.query("CREATE WORKLOAD x2 IN x SETTINGS precedence = 3");
+
+    ClassifierPtr x1 = t.manager->acquire("x1");
+    ClassifierPtr x2 = t.manager->acquire("x2");
+    ClassifierPtr y = t.manager->acquire("y");
+    ResourceLink x1_link = x1->get("memory");
+    ResourceLink x2_link = x2->get("memory");
+    ResourceLink y_link = y->get("memory");
+
+    // Created while under the threshold
+    TestAllocation b(x2_link, "b", 300);
+    b.waitSync();
+    TestAllocation c(y_link, "c", 500);
+    c.waitSync();
+
+    // `x2` has lower precedence than `x1`, but eviction for a new query stops at the fair node above them:
+    // its victim is the larger sibling `y`, which a new query may not evict. So nothing counts as evictable.
+    EXPECT_THROW(MemoryReservation(x1_link, "late", 0, 1, deadlineIn(std::chrono::milliseconds(50))), DB::Exception);
+}
+
+TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionThresholdZeroByteQueryIsNotEvicted)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
+    t.query("CREATE WORKLOAD all SETTINGS max_memory = 1000, max_memory_before_queue = 600");
+    t.query("CREATE WORKLOAD high IN all SETTINGS precedence = 1");
+    t.query("CREATE WORKLOAD low IN all SETTINGS precedence = 2");
+
+    ClassifierPtr high = t.manager->acquire("high");
+    ClassifierPtr low = t.manager->acquire("low");
+    ResourceLink high_link = high->get("memory");
+    ResourceLink low_link = low->get("memory");
+
+    // Admitted with zero bytes, so its workload has a running allocation that holds nothing
+    TestAllocation zero(low_link, "zero", 0);
+    waitPendingAllocations(low_link, 0);
+
+    TestAllocation peer(high_link, "peer", 500);
+    peer.waitSync();
+
+    // Over the hard limit: evicting `zero` would free nothing, so `peer` is evicted by its own growth as without it
+    peer.setSize(1100);
+    peer.waitKilled();
+    EXPECT_NO_THROW(zero.throwReason());
+}
+
 TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionThresholdNestedPrecedence)
 {
     ResourceTest t;
