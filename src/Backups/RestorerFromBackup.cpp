@@ -1,8 +1,11 @@
 #include <Access/AccessBackup.h>
+#include <Access/AccessControl.h>
 #include <Access/AccessRights.h>
 #include <Access/ContextAccess.h>
 #include <Access/User.h>
 #include <Access/Role.h>
+#include <Access/SettingsProfile.h>
+#include <Access/SettingsProfileElement.h>
 #include <Backups/BackupCoordinationStage.h>
 #include <Backups/BackupMetadataFinder.h>
 #include <Backups/BackupSettings.h>
@@ -164,6 +167,7 @@ void RestorerFromBackup::run(Mode mode_)
     setStage(Stage::CHECKING_ACCESS_RIGHTS);
     loadSystemAccessTables();
     checkAccessForObjectsFoundInBackup();
+    checkSettingsOfAccessEntitiesToRestore();
 
     if (mode == Mode::CHECK_ACCESS_ONLY)
         return;
@@ -468,6 +472,31 @@ AccessEntitiesToRestore RestorerFromBackup::getAccessEntitiesToRestore(const Str
     return entities;
 }
 
+void RestorerFromBackup::checkSettingsOfAccessEntitiesToRestore() const
+{
+    std::lock_guard lock{mutex};
+    if (!access_restorer)
+        return;
+
+    auto & access_control = context->getAccessControl();
+
+    /// References must be resolved by name first: the backup's UUIDs are unknown here, and a profile the check cannot read is skipped.
+    auto restorer_copy = access_restorer->makeCopyForChecking();
+    restorer_copy.generateRandomIDsAndResolveDependencies(access_control);
+
+    /// An entity existing here may not exist on another host of `RESTORE ON CLUSTER`, so it is checked too.
+    auto entities = restorer_copy.getEntitiesFromBackup();
+    for (const auto & [id, entity] : entities)
+    {
+        if (const auto * user = typeid_cast<const User *>(entity.get()))
+            context->checkSettingsConstraints(AlterSettingsProfileElements{user->settings}, SettingSource::USER);
+        else if (const auto * role = typeid_cast<const Role *>(entity.get()))
+            context->checkSettingsConstraints(AlterSettingsProfileElements{role->settings}, SettingSource::ROLE);
+        else if (const auto * profile = typeid_cast<const SettingsProfile *>(entity.get()))
+            context->checkSettingsConstraints(AlterSettingsProfileElements{profile->elements}, SettingSource::PROFILE);
+    }
+}
+
 void RestorerFromBackup::createAndCheckDatabases()
 {
     Strings database_names;
@@ -604,11 +633,6 @@ void RestorerFromBackup::createDatabase(const String & database_name) const
         /// or concurrently mutated by its thread while we run here in the background.
         auto create_query_context = Context::createCopy(context);
         create_query_context->setSetting("allow_deprecated_database_ordinary", 1);
-
-        /// We shouldn't use the progress callback copied from the restore context because it was originally set in a
-        /// protocol handler (e.g. HTTPHandler) for the "RESTORE ASYNC" query which could have already finished
-        /// (the restore process is working in the background).
-        create_query_context->setProgressCallback(nullptr);
 
 #if CLICKHOUSE_CLOUD
         if (shared_catalog && SharedDatabaseCatalog::instance().shouldRestoreDatabase(create_database_query))
@@ -927,11 +951,6 @@ void RestorerFromBackup::createTable(const QualifiedTableName & table_name)
 #if CLICKHOUSE_CLOUD
         create_query_context->setSnapshotMountProvenanceToPersist(snapshot_mount_provenance);
 #endif
-
-        /// We shouldn't use the progress callback copied from the restore context because it was originally set in a
-        /// protocol handler (e.g. HTTPHandler) for the "RESTORE ASYNC" query which could have already finished
-        /// (the restore process is working in the background).
-        create_query_context->setProgressCallback(nullptr);
 
         /// Execute CREATE TABLE query (we call IDatabase::createTableRestoredFromBackup() to allow the database to do some
         /// database-specific things).

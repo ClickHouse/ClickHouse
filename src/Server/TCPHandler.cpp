@@ -2459,7 +2459,7 @@ ClusterFunctionReadTaskResponsePtr TCPHandler::receiveClusterFunctionReadTaskRes
         case Protocol::Client::ReadTaskResponse:
         {
             auto task = std::make_shared<ClusterFunctionReadTaskResponse>();
-            task->deserialize(*in);
+            task->deserialize(*in, state.query_context);
             state.at_packet_boundary = true;
             return task;
         }
@@ -2739,6 +2739,10 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         throw exception; /// NOLINT
 #endif
     }
+    /// `TCP_INTERSERVER` passed with `ClientInfo` in a `Query` packet is not trusted:
+    /// only a connection that uses the cluster secret is interserver.
+    else if (client_info.interface == ClientInfo::Interface::TCP_INTERSERVER)
+        client_info.interface = ClientInfo::Interface::TCP;
 
     /// `client_info` is what the upstream sent us about itself; the parallel-replicas protocol
     /// version, however, is negotiated at hello time per-connection — not over the wire as part of
@@ -2988,7 +2992,12 @@ bool TCPHandler::skipDataPacket(QueryState & state)
     else
         maybe_compressed_in = in;
 
-    NativeReader skip_block_in(*maybe_compressed_in, client_tcp_protocol_version, getNativeWireFormatSettings(state.query_context));
+    /// Skipped data is held to the same serialization kinds as data that `initBlockInput` reads.
+    NativeReader skip_block_in(
+        *maybe_compressed_in,
+        client_tcp_protocol_version,
+        getNativeWireFormatSettings(state.query_context),
+        ISerialization::KindSet{ISerialization::Kind::DEFAULT});
     bool has_rows = !skip_block_in.read().empty();
 
     state.at_packet_boundary = true;
@@ -3014,11 +3023,15 @@ void TCPHandler::initBlockInput(QueryState & state)
         else if (state.need_receive_data_for_input)
             header = state.input_header;
 
+        /// Only the default kind: senders materialize, and the consumers `assert_cast` columns to the declared type.
+        /// No peer is exempt: `query_kind` is declared by the client, and an initiator forwards client data to shards.
         state.block_in = std::make_unique<NativeReader>(
             *state.maybe_compressed_in,
             header,
             client_tcp_protocol_version,
-            getNativeWireFormatSettings(state.query_context));
+            getNativeWireFormatSettings(state.query_context),
+            /*block_missing_values_=*/ nullptr,
+            ISerialization::KindSet{ISerialization::Kind::DEFAULT});
     }
 }
 

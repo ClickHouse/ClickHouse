@@ -56,6 +56,7 @@
 #include <Planner/Planner.h>
 #include <Planner/PlannerContext.h>
 #include <Planner/CollectTableExpressionData.h>
+#include <Planner/CollectMaterializedCTE.h>
 #include <Planner/Utils.h>
 #include <Interpreters/Context.h>
 #include <Parsers/makeASTForLogicalFunction.h>
@@ -1804,6 +1805,19 @@ void MutationsInterpreter::prepare(bool dry_run)
             materialized_projections.insert(projection.name);
     }
 
+    /// A mutation that does not rewrite the whole part keeps the lightweight-deleted rows in it,
+    /// so a rebuilt projection needs `_row_exists` to leave them out.
+    const auto & source_part = source.getMergeTreeDataPart();
+    const bool projections_see_deleted_mask = settings.return_all_columns
+        || std::ranges::any_of(stages, [](const Stage & stage)
+            { return stage.affects_all_columns || stage.column_to_updated.contains(RowExistsColumn::name); });
+    if (!materialized_projections.empty() && source_part && source_part->hasLightweightDelete() && !projections_see_deleted_mask)
+    {
+        auto & stage = stages.emplace_back(context);
+        stage.is_readonly = true;
+        stage.column_to_updated.emplace(RowExistsColumn::name, make_intrusive<ASTIdentifier>(RowExistsColumn::name));
+    }
+
     /// Every column emitted by a non-readonly stage is written into the new part at its current
     /// metadata type, so its statistics have to be recomputed rather than carried over from the
     /// source part. `updated_columns` and `changed_columns` do not cover all emitters: MATERIALIZE
@@ -2333,6 +2347,9 @@ static void buildSubqueryPlansForSetsAndAdd(QueryPlan & query_plan, const Prepar
     if (subqueries.empty())
         return;
 
+    /// Materialized CTEs referenced by each planned set subquery.
+    std::vector<OrderedMaterializedCTEs> materialized_ctes_per_subquery;
+
     for (auto & subquery : subqueries)
     {
         if (subquery->get())
@@ -2363,6 +2380,10 @@ static void buildSubqueryPlansForSetsAndAdd(QueryPlan & query_plan, const Prepar
             std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{}));
         subquery_planner.buildQueryPlanIfNeeded();
 
+        /// The subquery planner has built the plans of the CTEs it references, so the collector
+        /// admits them here (`hasPlanOrBuilt`). They are planted below, after the sets step.
+        materialized_ctes_per_subquery.push_back(collectMaterializedCTEs(query_tree, SelectQueryOptions{}));
+
         auto subquery_plan = std::move(subquery_planner).extractQueryPlan();
         for (const auto & ctx : subquery_plan.getInterpretersContexts())
             query_plan.addInterpreterContext(ctx);
@@ -2382,6 +2403,12 @@ static void buildSubqueryPlansForSetsAndAdd(QueryPlan & query_plan, const Prepar
         network_transfer_limits,
         prepared_sets_cache);
     query_plan.addStep(std::move(step));
+
+    /// `DelayedCreatingSetsStep::makePlansForSets` strips the safety-net `DelayedMaterializingCTEsStep`
+    /// from a set plan built at run time and relies on the outer plan to gate the CTE readers, which
+    /// the `Planner` provides for a `SELECT`. This plan is assembled here, so plant that step here.
+    for (const auto & materialized_ctes : materialized_ctes_per_subquery)
+        addBuildSubqueriesForMaterializedCTEsIfNeeded(query_plan, SelectQueryOptions{}, materialized_ctes);
 }
 
 std::optional<ActionsDAG> MutationsInterpreter::createFilterDAGForStage(const Stage & stage)

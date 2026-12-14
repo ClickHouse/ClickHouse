@@ -4,8 +4,11 @@
 #include <Interpreters/AsynchronousInsertQueue.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
 #include <Access/EnabledQuota.h>
+#include <Access/User.h>
 #include <Columns/IColumn.h>
+#include <Common/maskURIPassword.h>
 #include <Common/ThreadStatus.h>
 #include <Common/assert_cast.h>
 #include <Common/noexcept_scope.h>
@@ -102,7 +105,6 @@ namespace Setting
     extern const SettingsString parallel_replicas_custom_key;
     extern const SettingsUInt64 parallel_replicas_custom_key_range_lower;
     extern const SettingsUInt64 parallel_replica_offset;
-    extern const SettingsSnappyMode snappy_mode;
 }
 
 namespace ErrorCodes
@@ -131,7 +133,8 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     const String & initial_user_,
     const String & authenticated_user_,
     const Settings & settings_,
-    AsynchronousInsertQueueDataKind data_kind_)
+    AsynchronousInsertQueueDataKind data_kind_,
+    const String & auth_initial_address_)
     : query(query_->clone())
     , query_str_with_secrets(query->formatWithSecretsOneLine())
     , user_id(user_id_)
@@ -139,6 +142,7 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     , current_user(current_user_)
     , initial_user(initial_user_)
     , authenticated_user(authenticated_user_)
+    , auth_initial_address(auth_initial_address_)
     , settings(std::make_unique<Settings>(settings_))
     , data_kind(data_kind_)
 {
@@ -162,6 +166,12 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     {
         siphash.update(identity_field.size());
         siphash.update(identity_field);
+    }
+
+    if (!auth_initial_address.empty())
+    {
+        siphash.update(auth_initial_address.size());
+        siphash.update(auth_initial_address);
     }
 
     setting_changes = settings->changes();
@@ -191,6 +201,7 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(const InsertQuery & other)
     current_user = other.current_user;
     initial_user = other.initial_user;
     authenticated_user = other.authenticated_user;
+    auth_initial_address = other.auth_initial_address;
     settings = std::make_unique<Settings>(*other.settings);
     data_kind = other.data_kind;
     hash = other.hash;
@@ -209,6 +220,7 @@ AsynchronousInsertQueue::InsertQuery::operator=(const InsertQuery & other)
         current_user = other.current_user;
         initial_user = other.initial_user;
         authenticated_user = other.authenticated_user;
+        auth_initial_address = other.auth_initial_address;
         settings = std::make_unique<Settings>(*other.settings);
         data_kind = other.data_kind;
         hash = other.hash;
@@ -502,7 +514,7 @@ AsynchronousInsertQueue::pushQueryWithInlinedData(ASTPtr query, ContextPtr query
         /// If limit is exceeded we will fallback to synchronous insert
         /// to avoid buffering of huge amount of data in memory.
 
-        auto read_buf = getReadBufferFromASTInsertQuery(query, query_context->getSettingsRef()[Setting::snappy_mode]);
+        auto read_buf = getReadBufferFromASTInsertQuery(query, query_context);
 
         LimitReadBuffer limit_buf(
             *read_buf,
@@ -547,6 +559,17 @@ AsynchronousInsertQueue::pushQueryWithInlinedData(ASTPtr query, ContextPtr query
 
 AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushQueryWithBlock(ASTPtr query, Block && block, ContextPtr query_context)
 {
+    /// The flush copies queued blocks into full columns with `insertRangeFrom`, whose `assert_cast` would misread a
+    /// wrapped column (`Sparse`, `Replicated`, ...) at any nesting depth. Every producer materializes before queuing.
+    /// An insert without data queues a block without columns.
+    for (const auto & elem : block)
+        if (elem.column && elem.column->convertToFullIfWrapped().get() != elem.column.get())
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Async insert block column '{}' must be materialized before queuing, but has a "
+                "non-default serialization representation: {}",
+                elem.name, elem.column->dumpStructure());
+
     query = query->clone();
     preprocessInsertQuery(query, query_context);
     return pushDataChunk(std::move(query), std::move(block), std::move(query_context));
@@ -584,6 +607,13 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(ASTPt
         entry->query_parameters = query_context->getQueryParameters();
 
     const auto & client_info = query_context->getClientInfo();
+
+    /// Kept for a user restricted to specific hosts, whose initial address a remote shard checks during the INSERT.
+    String auth_initial_address;
+    if (const auto user = query_context->getAccess()->tryGetUser();
+        user && !user->allowed_client_hosts.containsAnyHost() && client_info.initial_address)
+        auth_initial_address = client_info.initial_address->host().toString();
+
     InsertQuery key{
         query,
         query_context->getUserID(),
@@ -592,7 +622,8 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(ASTPt
         client_info.initial_user,
         client_info.authenticated_user,
         settings,
-        data_kind};
+        data_kind,
+        auth_initial_address};
     InsertDataPtr data_to_process;
     std::future<ResultProgress> progress_future;
 
@@ -1054,9 +1085,10 @@ void convertBlockToHeader(Block & block, const Block & header, const ContextPtr 
 
 String serializeQuery(const IAST & query, size_t max_length)
 {
-    return query.hasSecretParts()
-        ? query.formatForLogging(max_length)
-        : wipeSensitiveDataAndCutToLength(query.formatWithSecretsOneLine(), max_length, true);
+    /// As `executeQuery` logs it: credentials anywhere in the text are hidden before it is cut.
+    String text = query.formatForLogging();
+    maskCredentialsInText(text);
+    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
 }
 
 }
@@ -1109,6 +1141,8 @@ try
     insert_context->setCurrentUserName(key.current_user);
     insert_context->setInitialUserName(key.initial_user);
     insert_context->setAuthenticatedUserName(key.authenticated_user);
+    if (!key.auth_initial_address.empty())
+        insert_context->setInitialAddress(Poco::Net::SocketAddress(key.auth_initial_address, 0));
 
     insert_context->setSettings(*key.settings);
 

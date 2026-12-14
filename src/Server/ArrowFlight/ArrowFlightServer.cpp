@@ -7,6 +7,7 @@
 #include <Server/ArrowFlight/commandSelector.h>
 #include <Server/ArrowFlight/PollSession.h>
 
+#include <Core/Block.h>
 #include <Core/Settings.h>
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
@@ -606,6 +607,7 @@ static arrow::Result<std::tuple<std::shared_ptr<arrow::Schema>, std::vector<std:
             {
                 if (!block.empty())
                 {
+                    removeSpecialColumnRepresentations(block);
                     if (block_modifier)
                         block_modifier(query_context, block);
                     if (!header)
@@ -1103,7 +1105,11 @@ arrow::Status ArrowFlightServer::DoGet(
 
                     Block block;
                     while (executor.pull(block))
+                    {
+                        /// PullingPipelineExecutor returns sparse and other special column representations, which CHColumnToArrowColumn does not read.
+                        removeSpecialColumnRepresentations(block);
                         chunks.emplace_back(Chunk(block.getColumns(), block.rows()));
+                    }
 
                     auto header = executor.getHeader();
                     auto ch_to_arrow_converter = createCHToArrowConverter(header, query_context);
@@ -1324,10 +1330,12 @@ arrow::Status ArrowFlightServer::DoAction(
             auto query_id = request.info->app_metadata();
             auto result = arrow::flight::CancelFlightInfoResult{arrow::flight::CancelStatus::kNotCancellable};
 
-            if (!query_id.empty())
+            /// The queries of the session are registered under the session context's user.
+            const auto user_name = session->tryGetSessionUserName();
+            if (!query_id.empty() && user_name)
             {
                 auto & process_list = server.context()->getProcessList();
-                auto cancel_result = process_list.sendCancelToQuery(query_id, auth.getUsername());
+                auto cancel_result = process_list.sendCancelToQuery(query_id, *user_name);
                 if (cancel_result == CancellationCode::CancelSent)
                 {
                     result = arrow::flight::CancelFlightInfoResult{arrow::flight::CancelStatus::kCancelled};

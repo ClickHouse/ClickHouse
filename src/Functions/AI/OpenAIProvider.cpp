@@ -106,7 +106,7 @@ AIResponse OpenAIProvider::call(const AIChatRequest & ai_request, const Connecti
     {
         throw AIProviderHTTPException(
             status,
-            PreformattedMessage::create("AI provider error: {}", formatProviderError(static_cast<int>(status), response_body)));
+            PreformattedMessage::create("AI provider error: {}", formatProviderError(static_cast<int>(status), response_body, api_key)));
     }
 
     Poco::JSON::Parser parser;
@@ -166,6 +166,8 @@ AIResponse OpenAIProvider::call(const AIChatRequest & ai_request, const Connecti
         {
             ai_response.input_tokens = usage->optValue<UInt64>("prompt_tokens", 0);
             ai_response.output_tokens = usage->optValue<UInt64>("completion_tokens", 0);
+            if (const auto details = usage->getObject("prompt_tokens_details"))
+                ai_response.cache_read_tokens = details->optValue<UInt64>("cached_tokens", 0);
         }
     }
 
@@ -216,7 +218,7 @@ AIEmbeddingResponse OpenAIProvider::embed(const AIEmbeddingRequest & ai_embeddin
     {
         throw AIProviderHTTPException(
             status,
-            PreformattedMessage::create("AI provider error: {}", formatProviderError(static_cast<int>(status), response_body)));
+            PreformattedMessage::create("AI provider error: {}", formatProviderError(static_cast<int>(status), response_body, api_key)));
     }
 
     Poco::JSON::Parser parser;
