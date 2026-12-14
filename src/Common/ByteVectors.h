@@ -8,6 +8,10 @@
 #include <type_traits>
 #include <utility>
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 /// Byte vectors on clang vector extensions, for kernels compiled for several targets (see `Common/TargetSpecific.h`).
 /// The helpers take and return vectors by reference: by value, a vector wider than 128 bits changes the ABI without
 /// AVX-512 (`-Wpsabi`). They are meant to be inlined into the target-specific function.
@@ -156,11 +160,33 @@ ALWAYS_INLINE bool anyNonZero(const U8<N> & v)
 #endif
 }
 
+#if defined(__aarch64__)
+/// The minimum of the lanes, with `uminv`: LLVM lowers `__builtin_reduce_min` of lanes that are 0 or 0xFF to a gather
+/// of a bit per lane, which takes many more instructions.
+template <size_t N>
+ALWAYS_INLINE UInt8 minLane(const U8<N> & v)
+{
+    static_assert(N >= 16);
+    if constexpr (N == 16)
+    {
+        return vminvq_u8(__builtin_bit_cast(uint8x16_t, v));
+    }
+    else
+    {
+        U8<N / 2> low;
+        U8<N / 2> high;
+        memcpy(&low, &v, N / 2);
+        memcpy(&high, reinterpret_cast<const char *>(&v) + N / 2, N / 2);
+        return minLane<N / 2>(__builtin_elementwise_min(low, high));
+    }
+}
+#endif
+
 template <size_t N>
 ALWAYS_INLINE bool anyZero(const U8<N> & v)
 {
 #if defined(__aarch64__)
-    return __builtin_reduce_min(v) == 0;
+    return minLane<N>(v) == 0;
 #else
     return __builtin_bit_cast(LaneBits<N>, __builtin_convertvector(v == 0, Mask<N>)) != 0;
 #endif

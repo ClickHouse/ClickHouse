@@ -117,11 +117,13 @@ constexpr UInt8 roll_underscore = 9;
 
 struct NibbleTables
 {
-    /// A character is valid iff the classes of its low and high nibbles share a bit.
+    /// A character is valid iff the classes of its low and high nibbles share one of `alphabet_classes`, and valid or
+    /// whitespace iff they share a bit: two more classes are for `\t`, `\n`, `\f`, `\r` and for ` `.
     U8<16> low;
     U8<16> high;
     /// The offset from a valid character to its value, by slot.
     U8<16> roll;
+    UInt8 alphabet_classes;
 };
 
 /// Each high nibble with valid characters gets a class for its set of valid low nibbles. Distinct sets need distinct
@@ -167,7 +169,14 @@ constexpr NibbleTables makeNibbleTables(Variant variant)
             slot = roll_underscore;
         roll[slot] = UInt8(table[c] - c);
     }
-    return {toVector(low), toVector(high), toVector(roll)};
+    const auto control_space = UInt8(1u << num_classes);
+    const auto space = UInt8(1u << (num_classes + 1));
+    for (char c : {'\t', '\n', '\f', '\r'})
+        low[static_cast<UInt8>(c) & 15] |= control_space;
+    high[0] |= control_space;
+    low[' ' & 15] |= space;
+    high[' ' >> 4] |= space;
+    return {toVector(low), toVector(high), toVector(roll), UInt8((1u << num_classes) - 1)};
 }
 
 /// Each 32-bit lane takes one 3-byte group as `b2 | b1 << 8 | b0 << 16`.
@@ -518,7 +527,7 @@ ALWAYS_INLINE bool decodeVector(const U8<N> & c, U8<N> & out)
     U8<N> high_classes;
     lookup16<N>(tables.low, c & 15, low_classes);
     lookup16<N>(tables.high, high, high_classes);
-    if (anyZero<N>(low_classes & high_classes))
+    if (anyZero<N>(low_classes & high_classes & tables.alphabet_classes))
         return false;
 
     /// The offset from a character to its value depends on its high nibble, except for the symbols, which get slots
@@ -552,7 +561,7 @@ ALWAYS_INLINE size_t firstInvalidLane(const U8<N> & c)
     U8<N> high_classes;
     lookup16<N>(tables.low, c & 15, low_classes);
     lookup16<N>(tables.high, c >> 4, high_classes);
-    return __builtin_reduce_min(indices | __builtin_bit_cast(U8<N>, (low_classes & high_classes) != 0));
+    return __builtin_reduce_min(indices | __builtin_bit_cast(U8<N>, (low_classes & high_classes & tables.alphabet_classes) != 0));
 }
 
 /// For each set of 8 lanes, given as bits, the indices of its lanes in order, for a shuffle that moves them together.
@@ -718,9 +727,10 @@ ALWAYS_INLINE bool classifyBlock(const char * src, size_t size, U8<N> & c, U8<N>
     U8<N> high_classes;
     lookup16<N>(tables.low, c & 15, low_classes);
     lookup16<N>(tables.high, c >> 4, high_classes);
-    valid = __builtin_bit_cast(U8<N>, (low_classes & high_classes) != 0);
-    const auto space = __builtin_bit_cast(U8<N>, (c == ' ') | (c == '\t') | (c == '\n') | (c == '\f') | (c == '\r'));
-    return !anyZero<N>(valid | space);
+    static_assert(tables.alphabet_classes < 64, "The classes of whitespace need two of the 8 bits");
+    const U8<N> classes = low_classes & high_classes;
+    valid = __builtin_bit_cast(U8<N>, (classes & tables.alphabet_classes) != 0);
+    return !anyZero<N>(classes);
 }
 
 #if defined(__aarch64__)
