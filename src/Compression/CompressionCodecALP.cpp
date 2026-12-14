@@ -929,7 +929,8 @@ private:
     struct DictParamsCandidate
     {
         UInt8 left_bits{};
-        VectorWithMemoryTracking<std::pair<UInt16, UInt16>> left_part_freq; /// frequency desc, left part value asc
+        UInt8 dict_size{};
+        std::pair<UInt16, UInt16> left_part_freq[ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS]{}; /// frequency desc, left part value asc
         double estimated_size{};
     };
 
@@ -1057,12 +1058,13 @@ private:
     void estimateDictParams(const char * source, const UInt32 float_count)
     {
         /// Sample up to ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS values from the block for local parameter estimation.
-        /// Evenly select sample values across the block and copy them into a temporary buffer for evaluation.
-        T sample[ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS];
+        /// Evenly select sample values across the block and sort them: equal left parts are then adjacent for every left_bits.
+        Unsigned sample[ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS];
         const UInt32 sample_count = std::min<UInt32>(float_count, ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS);
         const UInt32 sample_step = std::max<UInt32>(float_count / sample_count, 1u);
         for (UInt32 i = 0; i < sample_count; ++i)
-            sample[i] = unalignedLoadLittleEndian<T>(&source[i * sample_step * sizeof(T)]);
+            sample[i] = unalignedLoadLittleEndian<Unsigned>(&source[i * sample_step * sizeof(T)]);
+        std::sort(sample, sample + sample_count);
 
         DictParamsCandidate best_params{.left_bits = 0, .left_part_freq = {}, .estimated_size = std::numeric_limits<double>::max()};
         bool is_prev_worse = false;
@@ -1086,46 +1088,44 @@ private:
         }
 
         dict_params.left_bits = best_params.left_bits;
-        dict_params.dict_size = static_cast<UInt8>(best_params.left_part_freq.size());
+        dict_params.dict_size = best_params.dict_size;
 
         /// The lookup compares with all entries, so the unused ones repeat entry 0
         for (UInt8 i = 0; i < ALP_RD_MAX_DICT_SIZE; ++i)
             dict_params.left_parts[i] = best_params.left_part_freq[i < dict_params.dict_size ? i : 0].second;
     }
 
-    static DictParamsCandidate estimateDictParamsCandidate(const T * const source, const UInt32 float_count, const UInt8 left_bits)
+    static DictParamsCandidate estimateDictParamsCandidate(const Unsigned * const sorted_sample, const UInt32 float_count, const UInt8 left_bits)
     {
         DictParamsCandidate params{.left_bits = left_bits, .left_part_freq = {}, .estimated_size = std::numeric_limits<double>::max()};
         UInt8 right_bits = ALPUtils<T>::calcRdRightBits(left_bits);
 
-        /// Count frequency of left part values
-        UnorderedMapWithMemoryTracking<UInt16, UInt16> left_part_freq(float_count); /// left part value → occurrence count
-        for (UInt32 i = 0; i < float_count; ++i)
+        /// Count frequency of left part values: equal ones are adjacent
+        UInt8 distinct_count = 0;
+        for (UInt32 i = 0; i < float_count;)
         {
-            Unsigned value = std::bit_cast<Unsigned>(source[i]);
-            UInt16 left_part = static_cast<UInt16>(value >> right_bits);
-            ++left_part_freq[left_part];
+            UInt16 left_part = static_cast<UInt16>(sorted_sample[i] >> right_bits);
+            UInt16 frequency = 0;
+            for (; i < float_count && static_cast<UInt16>(sorted_sample[i] >> right_bits) == left_part; ++i)
+                ++frequency;
+            params.left_part_freq[distinct_count++] = {frequency, left_part};
         }
 
         /// Sort left part values by frequency desc, left part value asc
-        params.left_part_freq.reserve(left_part_freq.size());
-        for (auto & [f, s] : left_part_freq)
-            params.left_part_freq.emplace_back(s, f);
         std::sort(
-            params.left_part_freq.begin(),
-            params.left_part_freq.end(),
+            params.left_part_freq,
+            params.left_part_freq + distinct_count,
             [](const auto & a, const auto & b) { return a.first != b.first ? a.first > b.first : a.second < b.second; });
 
         /// Number of values that cannot be encoded with the current left_bits and would become exceptions
         UInt16 exceptions_count = 0;
-        for (UInt8 i = ALP_RD_MAX_DICT_SIZE; i < static_cast<UInt8>(params.left_part_freq.size()); ++i)
+        for (UInt8 i = ALP_RD_MAX_DICT_SIZE; i < distinct_count; ++i)
             exceptions_count += params.left_part_freq[i].first;
 
         /// Trim dictionary to max size and calculate estimated encoding size
-        if (params.left_part_freq.size() > ALP_RD_MAX_DICT_SIZE)
-            params.left_part_freq.resize(ALP_RD_MAX_DICT_SIZE);
+        params.dict_size = std::min(distinct_count, ALP_RD_MAX_DICT_SIZE);
 
-        const UInt8 dict_bits = ALPUtils<T>::calcRdDictBits(static_cast<UInt8>(params.left_part_freq.size()));
+        const UInt8 dict_bits = ALPUtils<T>::calcRdDictBits(params.dict_size);
 
         /// Estimated size is calculated as the sum of: left part bit-width, right part bit-width, and average exception size in bits per float
         params.estimated_size = static_cast<double>(dict_bits) + static_cast<double>(right_bits)
