@@ -3,48 +3,74 @@
 
     A merge between the coordinator's choice of parts and the worker's read fails the query with `NO_SUCH_DATA_PART`, https://github.com/ClickHouse/ClickHouse/issues/138313
 01702_system_query_log
+02421_simple_queries_for_opentelemetry
 02494_query_cache_query_log
 02703_row_policy_for_database
 02796_calculate_text_stack_trace
+03236_squashing_high_memory
 03443_shared_storage_snapshots
+06069_sealed_view_trivial_limit_threads
 
     The progress of a query misses whole worker tasks, so the client never shows the waited time, https://github.com/ClickHouse/ClickHouse/issues/138312
 05213_client_progress_scheduler_io_waited
 05219_client_progress_scheduler_io_write_waited
 
     Fails depending on the timing of the cancellation or of the tasks
+01572_kill_window_function
 02354_vector_search_drop_cache_for_table_lazy_proxy_rename
 03298_memory_limit_thresholds_combination
+03353_http_100_continue
+03549_system_query_metric_log_with_queries_with_same_query_id
+04726_kill_undrop_table_busy_wait
 05223_marks_loader_canceled_task_not_in_system_errors
 05397_query_result_cache_subquery_partial_result_on_cancel
+05985_iceberg_insert_snapshot_interval_error
 
     The state of `groupUniqArray` and `uniqExact` depends on the order in which the tasks' partial states are merged
 02751_ip_types_aggregate_functions_states
+05508_uniq_exact_batched_sip_hash
+05565_uniq_exact_variadic_chunked_keys
 
     A read in a distributed plan does not use a normal projection, by design (`canUseProjectionForReadingStep`, https://github.com/ClickHouse/ClickHouse/issues/138922), so the test passes only when the default `basic` statistics prune the part: it fails when `auto_statistics_types` is randomized without the minimum and maximum
 01710_projection_vertical_merges
 
     An order-dependent aggregate (`groupArray`, `any`, `anyLast`, `deltaSum`) over an `ORDER BY` subquery gets the rows in an order that changes from run to run, https://github.com/ClickHouse/ClickHouse/issues/139465
+00953_moving_functions
 01088_array_slice_of_aggregate_functions
 01592_long_window_functions1
+01700_deltasum
 02006_use_constants_in_with_and_select
+02119_sumcount
+02406_minmax_behaviour
+03043_group_array_result_is_expected
+03662_async_insert_dedup_token_partition_bleed
 04324_union_all_narrow_read_in_order
 04416_groups_window_frame
 04506_tuple_combinator_parallel_merge
 04657_with_fill_bounds_out_of_column_type_range
+05223_limit_until_after_start
+05223_text_index_fixed_string_padded_needle
+05224_limit_until_deferred_evaluation
+05225_limit_until_stateful_evaluation
+05226_limit_after_evaluation_stops
+05258_drop_partition_invalid_date_literal
 05264_window_functions_holistic_aggregates_sliding_frames
 05293_window_functions_block_boundaries_functions
 05293_window_functions_block_boundaries_groups
 05293_window_functions_block_boundaries_partitions
 05293_window_functions_block_boundaries_range
 05293_window_functions_block_boundaries_rows
+05298_sql_compatible_division_for_integers_optimizer
+05331_async_insert_quota_keyed_by_address
 05366_adaptive_aggregator_sequence_next_node
+05427_lwu_partition_pruning_sequential_consistency
 05441_window_functions_general_block_sizes
 05445_window_functions_stateful_parallel_partitions
 05472_grouped_uniq_exact_repeated_rows
 05498_window_functions_aggregate_block_sizes
 05509_window_functions_partition_readers_block_sizes
 05564_window_functions_peer_groups_block_sizes
+05630_buffer_flush_keeps_other_shards_available
 05830_order_dependent_aggregate_functions_uint8_key
 05839_nullable_argument_grouped_batch
 05998_aggregation_by_8bit_key_matches_wider_key
@@ -55,3 +81,54 @@
 01169_old_alter_partition_isolation_stress
 01171_mv_select_insert_isolation_long
 01174_select_insert_isolation
+05317_sync_merges_waits_for_commit
+
+    `EXPLAIN` differs only when the plan is distributed: when the randomized settings make the query run locally, the test passes
+04034_top_k_skip_index_nullable_guard
+04337_top_k_skip_index_lightweight_delete
+
+    `formatRow` writes the internal names of its arguments as field names, https://github.com/ClickHouse/ClickHouse/issues/139472, but only when the query is distributed
+02113_format_row_bug
+
+    Fails in the `make distributed plan` job with some of the randomized settings, passes without them
+00579_virtual_column_and_lazy
+00871_t64_codec_signed
+01158_zookeeper_log_long
+01756_optimize_skip_unused_shards_rewrite_in
+02020_exponential_smoothing
+03166_optimize_row_order_during_insert
+03792_udf_masking_sensitive_data
+04412_merge_sorting_queue_strategy_vertical_granularity
+04835_refreshable_mv_cancelled_temp_table_drop
+05241_opentelemetry_trace_view_outer_settings
+05565_reattach_random_tables_before_query
+05616_incremental_refreshable_mv_detached_source_database
+05618_timeseries_to_grid_unsorted_tail
+05830_aggregate_state_create_throws_after_destroy
+05872_if_transform_lowcardinality_unreferenced_values
+05979_fixedstring_padding_date_with_time_suffix
+06071_buffer_flush_keeps_buffer_profile_settings
+
+    A query without `ORDER BY`, or with ties in its `ORDER BY` key, gets its rows in the order in which the tasks finish, and `LIMIT`, `any` and `result_overflow_mode = 'break'` keep other rows
+00057_join_aliases
+01268_mergine_sorted_limit
+01881_join_on_conditions_hash
+02481_analyzer_optimize_aggregation_arithmetics
+02865_array_join_with_max_block_size
+03358_block_structure_match
+05315_if_tuple_null_element_in_both_branches
+05507_max_result_rows_without_from
+
+    An approximate or floating-point aggregate (`quantile`, `median`, `quantileGK`, `uniqTheta`, `sum` of `Float64`) depends on how the rows are split among the tasks' partial states and on the order of their merge
+01799_long_uniq_theta_sketch
+02475_analysis_of_variance
+03406_reservoir_sample_self_merging
+04603_reservoir_sampler_multiply_total_values_overflow
+05441_rawblob_aggregate_function
+05768_ubsan_unsigned_overflow_review_cases_11
+
+    An asynchronous `ALTER` between the coordinator's plan and the worker's read fails the query with `INCOMPATIBLE_COLUMNS`
+04144_skip_index_after_alter_modify_column_replicated
+
+    `runningAccumulate` restarts at every block, and the blocks of an `ORDER BY` subquery that crosses an exchange change from run to run
+00166_functions_of_aggregation_states

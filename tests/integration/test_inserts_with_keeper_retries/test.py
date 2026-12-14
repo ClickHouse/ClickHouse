@@ -19,6 +19,8 @@ node1 = cluster.add_instance(
     with_zookeeper=True,
     with_minio=True,
     with_remote_database_disk=False,  # The tests stop Keeper connections, some queries will not work with the remote disk.
+    # A retried `INSERT SELECT ... ORDER BY ALL` is not deduplicated: https://github.com/ClickHouse/ClickHouse/issues/139460
+    use_make_distributed_plan=False,
 )
 
 

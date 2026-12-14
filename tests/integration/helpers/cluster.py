@@ -280,6 +280,22 @@ def configs_have_interserver_port(paths):
     return False
 
 
+LISTEN_HOST_RE = re.compile(rb"<listen_host>\s*([^<\s]*)\s*</listen_host>")
+LOOPBACK_OR_WILDCARD_HOSTS = {b"::", b"0.0.0.0", b"::1", b"127.0.0.1", b"localhost"}
+
+
+def configs_listen_on_loopback(paths):
+    """The worker is `localhost` / `127.0.0.1` (`1_make_distributed_plan_workers.xml`): an instance whose `listen_host`
+    entries are only specific addresses (e.g. the container hostname) cannot reach itself as a worker. `True` when the
+    configs set no `listen_host`."""
+    hosts = []
+    for path in paths:
+        if os.path.isfile(path):
+            with open(path, "rb") as f:
+                hosts.extend(LISTEN_HOST_RE.findall(f.read()))
+    return not hosts or any(host in LOOPBACK_OR_WILDCARD_HOSTS for host in hosts)
+
+
 # ASan, MSan and TSan reports start with a `=====` banner; UBSan and CFI diagnostics reports have none.
 SANITIZER_SIGNS = ("==================", ": runtime error: ")
 # For `zgrep` (basic regex alternation).
@@ -7684,6 +7700,9 @@ class ClickHouseInstance:
         if use_make_distributed_plan and not configs_have_interserver_port(
             [p.join(instance_config_dir, self.main_config_name)] + self.custom_main_config_paths
         ):
+            use_make_distributed_plan = False
+        # A `listen_host` of a test replaces the wildcard of `0_common_instance_config.xml`.
+        if use_make_distributed_plan and not configs_listen_on_loopback(self.custom_main_config_paths):
             use_make_distributed_plan = False
         if self.use_make_distributed_plan is not None:
             use_make_distributed_plan = self.use_make_distributed_plan
