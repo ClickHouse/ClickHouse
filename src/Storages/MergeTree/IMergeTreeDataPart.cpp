@@ -755,8 +755,16 @@ IMergeTreeDataPart::IndexPtr IMergeTreeDataPart::getIndexForKeysOf(const Storage
 
     const auto metadata_with_keys_of_part = getMetadataSnapshotWithKeysOfPart(table_metadata);
     const auto & primary_key = metadata_with_keys_of_part->getPrimaryKey();
-    if (primary_key.column_names == getMetadataSnapshot()->getPrimaryKey().column_names)
-        return getIndex();
+    const auto live_key_matches = [&] { return primary_key.column_names == getMetadataSnapshot()->getPrimaryKey().column_names; };
+    if (live_key_matches())
+    {
+        auto result = getIndex();
+        /// `getIndex` may load the index with the live metadata, which is published without any lock held here: the previous
+        /// key of the part may have been retired between the check above and the loading. A retired key is never restored, so
+        /// if the live key still matches after the loading, the index was loaded with the key of the snapshot.
+        if (live_key_matches())
+            return result;
+    }
 
     /// The current metadata of the table describes the part with another primary key: its previous key was retired
     /// after the snapshot was taken. Load the index for the key from the snapshot. It is neither kept in the part
