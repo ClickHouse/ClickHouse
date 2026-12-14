@@ -19,7 +19,7 @@ using namespace DB;
 /// stays covered regardless of the end-to-end query being reproducible.
 TEST(IDataTypeGetSubcolumn, UnwrapsColumnConst)
 {
-    auto type = makeNullable(DB::make_intrusive<DataTypeString>());
+    auto type = makeNullable(std::make_shared<DataTypeString>());
 
     auto full_column = type->createColumn();
     full_column->insert("abc");
@@ -45,7 +45,7 @@ TEST(IDataTypeGetSubcolumn, UnwrapsColumnConst)
 /// even when the column is a ColumnConst.
 TEST(IDataTypeGetSubcolumn, TryGetSubcolumnMissingOverConst)
 {
-    auto type = makeNullable(DB::make_intrusive<DataTypeString>());
+    auto type = makeNullable(std::make_shared<DataTypeString>());
 
     auto full_column = type->createColumn();
     full_column->insert("abc");

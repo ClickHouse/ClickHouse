@@ -1,4 +1,3 @@
-#include <Common/DequeWithMemoryTracking.h>
 #include <Processors/Streaming/CalibrateWatermarksProcessor.h>
 #include <Processors/Streaming/Markers.h>
 
@@ -23,7 +22,7 @@ namespace ErrorCodes
 namespace
 {
 
-void drainQueue(OutputPort * output, DequeWithMemoryTracking<Chunk> & queue)
+void drainQueue(OutputPort * output, std::deque<Chunk> & queue)
 {
     if (!queue.empty() && output->canPush())
     {
@@ -159,10 +158,9 @@ void CalibrateWatermarksProcessor::mergeInputStates()
     }
 }
 
-CalibrateWatermarksProcessor::CalibrateWatermarksProcessor(SharedHeader header, size_t num_inputs, size_t num_outputs, Field initial_watermark)
+CalibrateWatermarksProcessor::CalibrateWatermarksProcessor(SharedHeader header, size_t num_inputs, size_t num_outputs)
     : IProcessor(InputPorts(num_inputs, header), OutputPorts(num_outputs, header))
     , log(getLogger("CalibrateWatermarks"))
-    , last_emitted_watermark(std::move(initial_watermark))
 {
     if (num_inputs == 0 || num_outputs == 0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "CalibrateWatermarksProcessor requires at least one input and one output");

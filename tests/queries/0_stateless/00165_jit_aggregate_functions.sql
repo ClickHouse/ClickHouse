@@ -1,5 +1,4 @@
 -- Tags: stateful
--- Random settings limits: aggregation_in_order_max_block_bytes=(16777216, None)
 SET min_count_to_compile_aggregate_expression = 0;
 -- The test uses many aggregations. A low max_bytes_before_external_group_by value will lead to high disk usage
 -- which in CI leads to timeouts

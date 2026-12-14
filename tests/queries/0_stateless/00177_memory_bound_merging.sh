@@ -7,8 +7,7 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-# Plan-based parallel replicas does not use the memory-bound merging of aggregation results yet: https://github.com/ClickHouse/ClickHouse/issues/136065
-CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --explain_query_plan_default=legacy --parallel_replicas_plan_based 0"
+CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --explain_query_plan_default=legacy"
 check_replicas_read_in_order() {
     # NOTE: lack of "current_database = '$CLICKHOUSE_DATABASE'" filter is made on purpose
     # Secondary parallel-replica queries push their query_log/text_log rows asynchronously
@@ -21,7 +20,7 @@ check_replicas_read_in_order() {
             SELECT COUNT() > 0
             FROM system.text_log
             WHERE query_id IN (SELECT query_id FROM system.query_log WHERE query_id != '$1' AND initial_query_id = '$1' AND event_date >= yesterday() AND event_time >= now() - 600)
-                AND event_date >= yesterday() AND event_time >= now() - 600 AND message ILIKE '%Reading%ranges in order%'
+                AND event_date >= yesterday() AND message ILIKE '%Reading%ranges in order%'
             SETTINGS max_rows_to_read=0")
         [ "$result" = "1" ] && break
         sleep 0.5
@@ -41,7 +40,7 @@ test1() {
         ORDER BY URL, EventDate
         LIMIT 5 OFFSET 10
         SETTINGS optimize_aggregation_in_order = 1, enable_memory_bound_merging_of_aggregation_results = 1, enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 0,
-            parallel_replicas_for_non_replicated_merge_tree = 1, max_parallel_replicas = 3, optimize_read_in_order = 1, optimize_group_by_constant_keys = 1, max_rows_to_read = 0"
+            parallel_replicas_for_non_replicated_merge_tree = 1, max_parallel_replicas = 3, query_plan_aggregation_in_order = 1, optimize_read_in_order = 1, optimize_group_by_constant_keys = 1, max_rows_to_read = 0"
     check_replicas_read_in_order $query_id
 }
 
@@ -57,7 +56,7 @@ test2() {
         ORDER BY URL, EventDate
         LIMIT 5 OFFSET 10
         SETTINGS optimize_aggregation_in_order = 1, enable_memory_bound_merging_of_aggregation_results = 1, enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 0,
-            parallel_replicas_for_non_replicated_merge_tree = 1, max_parallel_replicas = 3, optimize_read_in_order = 1, max_rows_to_read = 0"
+            parallel_replicas_for_non_replicated_merge_tree = 1, max_parallel_replicas = 3, query_plan_aggregation_in_order = 1, optimize_read_in_order = 1, max_rows_to_read = 0"
     check_replicas_read_in_order $query_id
 }
 
@@ -74,7 +73,7 @@ test3() {
             WHERE CounterID = 1704509 AND UserID = 4322253409885123546
             GROUP BY URL, EventDate
             SETTINGS optimize_aggregation_in_order = 1, enable_memory_bound_merging_of_aggregation_results = 1, enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 0,
-                parallel_replicas_for_non_replicated_merge_tree = 1, max_parallel_replicas = 3, parallel_replicas_local_plan=1, optimize_read_in_order = 1
+                parallel_replicas_for_non_replicated_merge_tree = 1, max_parallel_replicas = 3, parallel_replicas_local_plan=1, query_plan_aggregation_in_order = 1, optimize_read_in_order = 1
         )
         WHERE explain LIKE '%Aggr%Transform%' OR explain LIKE '%InOrder%'"
 }
@@ -94,7 +93,7 @@ test4() {
         GROUP BY URL, EventDate
         ORDER BY URL, EventDate
         SETTINGS max_threads = 16, optimize_aggregation_in_order = 1, enable_memory_bound_merging_of_aggregation_results = 1, enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 0,
-            parallel_replicas_for_non_replicated_merge_tree = 1, max_parallel_replicas = 3, parallel_replicas_local_plan = 1, optimize_read_in_order = 1, max_rows_to_read = 0")
+            parallel_replicas_for_non_replicated_merge_tree = 1, max_parallel_replicas = 3, parallel_replicas_local_plan = 1, query_plan_aggregation_in_order = 1, optimize_read_in_order = 1, max_rows_to_read = 0")
 
     if [ "$expected" = "$actual" ]; then
         echo OK
