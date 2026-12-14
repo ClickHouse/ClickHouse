@@ -351,7 +351,7 @@ def failure_report(result, report_dir=None, shrunk=None):
         f"Rejected by the writer: {result.rejected[:10]}",
         "",
         "Replay (from the repository root):",
-        f"  python -m ci.praktika run '{REPLAY_JOB}' --workflow NightlySQLancer --test test_fuzz.py::test_replay --param FOREIGN_WRITER_FUZZ_REPLAY={path or '<history.json>'}",
+        f"  python -m ci.praktika run '{REPLAY_JOB}' --workflow NightlyFuzzers --test test_fuzz.py::test_replay --param FOREIGN_WRITER_FUZZ_REPLAY={path or '<history.json>'}",
         f"  or regenerate it: --param FOREIGN_WRITER_FUZZ_WRITERS={history['writer']},FOREIGN_WRITER_FUZZ_SEED_LIST={history['seed']}",
         "History JSON:",
         dumps_history(minimal),

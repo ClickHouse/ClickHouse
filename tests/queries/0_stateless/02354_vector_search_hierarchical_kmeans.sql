@@ -44,6 +44,12 @@ SELECT round(min(n), 5), round(max(n), 5) FROM (
             FROM numbers(20000))))) AS n
 );
 
+SELECT '-- cosine_distance = 1 keeps opposite directions apart for vectors with a small norm';
+SELECT arraySort(hierarchicalKMeans(2, 16, 20, 100, 0, 1)(v)) FROM (
+    SELECT arrayJoin([[0, 1e-8], [0, -1e-8], [0, 1e-8], [0, -1e-8]])::Array(Float32) AS v);
+SELECT arraySort(hierarchicalKMeans(4, 2, 20, 100, 0, 1)(v)) FROM (
+    SELECT arrayJoin([[0, 1e-8], [0, -1e-8], [1e-8, 0], [-1e-8, 0]])::Array(Float32) AS v FROM numbers(3));
+
 SELECT '-- cosine_distance = 1 keeps centroids unit length when the norm is below 1 / FLT_MAX';
 SELECT hierarchicalKMeans(1, 16, 20, 100, 0, 1)([1e-40, 0]::Array(Float32));
 SELECT hierarchicalKMeans(1, 16, 20, 100, 0, 1)([0, 1e-44]::Array(Float64));
@@ -108,7 +114,7 @@ SELECT hierarchicalKMeans(1, 16, 20, 1000000, 0, 1)([0, 0]::Array(Float32)); -- 
 SELECT hierarchicalKMeans(0)(v) FROM blobs; -- { serverError BAD_ARGUMENTS }
 SELECT hierarchicalKMeans(4, 16, 20, 0)(v) FROM blobs; -- { serverError BAD_ARGUMENTS }
 SELECT hierarchicalKMeans(4)(v, v) FROM blobs; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
-SELECT hierarchicalKMeans(4, 16, 20, 1000000, 0, 1, 999)(v) FROM blobs; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
+SELECT hierarchicalKMeans(4, 16, 20, 1000000, 0, 1, 'f32', 999)(v) FROM blobs; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 -- Invalid parameters are rejected, not silently clamped to something the caller did not ask for.
 SELECT hierarchicalKMeans(256, 1)(v) FROM blobs; -- { serverError BAD_ARGUMENTS }
 SELECT hierarchicalKMeans(256, 16, 0)(v) FROM blobs; -- { serverError BAD_ARGUMENTS }
