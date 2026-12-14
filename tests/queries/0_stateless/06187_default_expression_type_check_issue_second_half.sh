@@ -10,12 +10,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-ZK_PATH="/test/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/06187_sphere"
-
 for replica in 1 2; do
     $CLICKHOUSE_CLIENT -q "
         CREATE TABLE sphere_$replica (id UUID, url String, title String, sha String, raw String, vector Array(Float32), PRIMARY KEY (url))
-        ENGINE = ReplicatedMergeTree('$ZK_PATH', 'r$replica');
+        ENGINE = ReplicatedMergeTree('/test/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/06187_sphere', 'r$replica');
     "
 done
 

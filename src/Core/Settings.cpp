@@ -1592,7 +1592,7 @@ Allow a column of a `MergeTree`-family table to have the name of one of the tabl
         {"26.11", true, false, "Reject columns named like a virtual column of a MergeTree table"}) \
     DECLARE(Bool, allow_default_expressions_that_always_fail, false, R"(
 Allow a `DEFAULT`, `MATERIALIZED`, `ALIAS` or `EPHEMERAL` expression of a column that fails every time it is computed, whatever the data (for example, an expression of type `Array(Float32)` for a column of type `Float32`, or a comparison of a `String` with an `Int8`), in `CREATE TABLE` (also `CREATE TABLE ... AS other_table` and `CLONE AS`, which copy the columns of another table), `ATTACH TABLE` with a full definition, and `ALTER TABLE ... ADD COLUMN` and `MODIFY COLUMN`. The columns of an ordinary view and of a materialized view with a `TO` table are not checked, because their defaults are never computed. Such an expression then fails when it is computed, at `INSERT` or `SELECT`. An expression that fails only for some values (for example, converting a `String` to `UInt32`) is always allowed. To find such expressions, the server evaluates them without data; functions that are not evaluated during constant folding and non-deterministic functions (for example, `dictGet`) are not evaluated, but their arguments are. Tables that already have such an expression are loaded regardless of this setting.
-)", 0, \
+)", FEATURE_GATE, \
         {"26.12", true, false, "Reject column default expressions that fail every time they are computed"}) \
     DECLARE(Bool, allow_suspicious_types_in_group_by, false, R"(
 Allows or restricts using [Variant](/reference/data-types/variant) and [Dynamic](/reference/data-types/dynamic) types in GROUP BY keys.
