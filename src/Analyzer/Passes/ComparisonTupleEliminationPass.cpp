@@ -77,6 +77,7 @@ class ComparisonTupleEliminationPassVisitor : public InDepthQueryTreeVisitorWith
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<ComparisonTupleEliminationPassVisitor>;
+    static constexpr bool collects_group_by_key_readers = true;
     using Base::Base;
 
     static bool needChildVisit(QueryTreeNodePtr & parent, QueryTreeNodePtr & child)
@@ -113,6 +114,10 @@ public:
         const auto & rhs_argument = arguments[1];
         const auto & rhs_argument_result_type = rhs_argument->getResultType();
         if (!isTuple(rhs_argument_result_type))
+            return;
+
+        /// a tuple that reads a key stays too: splitting it would leave a comparison of the key itself
+        if (readsGroupByKey(node) || readsGroupByKey(lhs_argument) || readsGroupByKey(rhs_argument))
             return;
 
         if (function_node->getResultType()->equals(DataTypeNullable(std::make_shared<DataTypeNothing>())))
