@@ -12,6 +12,9 @@ With keys, in HAVING and in ORDER BY
 2
 On several shards
 9000
+A column of a subquery that only the dropped argument used
+0	0
+1	2
 The aggregate function remains if the chosen argument has no aggregate function: the query has one row
 5	5
 1

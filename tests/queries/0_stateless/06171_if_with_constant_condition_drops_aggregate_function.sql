@@ -27,6 +27,12 @@ FROM (EXPLAIN QUERY TREE SELECT x FROM t_if_aggregate GROUP BY x HAVING if(0, ma
 SELECT 'On several shards';
 SELECT if(1, sum(x), max(x)) FROM remote('127.0.0.{1,2}', currentDatabase(), t_if_aggregate);
 
+-- The column `z` of the subquery is used only by the argument that is dropped. The subquery makes a set,
+-- and the initiator and the shards must name the set the same way.
+SELECT 'A column of a subquery that only the dropped argument used';
+SELECT k % 2 AS g, countIf(k IN (SELECT if(1, toUInt64(sum(x)), sum(toUInt64(z))) FROM (SELECT x, x + 1 AS z FROM t_if_aggregate WHERE k < 3))) AS c
+FROM remote('127.0.0.{1,2}', currentDatabase(), t_if_aggregate) GROUP BY g ORDER BY g;
+
 SELECT 'The aggregate function remains if the chosen argument has no aggregate function: the query has one row';
 SELECT if(1, 5, sum(x)), if(1, toUInt64(5), sum(x)) FROM t_if_aggregate;
 SELECT if(1, count() OVER (), sum(x)) FROM t_if_aggregate;

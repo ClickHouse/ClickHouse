@@ -1,0 +1,16 @@
+distributed
+0	0
+1	2
+2	2
+distributed, no local replica
+0	0
+1	2
+2	2
+the argument that is chosen is the second one
+0	0
+1	0
+2	2
+parallel replicas
+0	0
+1	1
+2	1
