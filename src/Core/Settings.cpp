@@ -9773,12 +9773,23 @@ example by their own query condition caches) is not seen. A lower ratio recollec
 changes. Should be greater than 1.
 )", 0, \
         {"26.11", 2.0, 1.5, "New setting. The ratio was 2 and could not be changed; statistics are now recollected sooner as the data changes."}) \
-    DECLARE(UInt64, automatic_parallel_replicas_min_bytes_per_replica, 1_MiB, R"(
-Threshold of bytes to read per replica to enable parallel replicas automatically (applies only when `automatic_parallel_replicas_mode`=1). 0 means no threshold.
+    DECLARE(UInt64Auto, automatic_parallel_replicas_min_bytes_per_replica, Field("auto"), R"(
+Threshold of bytes to read per replica to apply automatic parallel replicas optimization (applies only when `automatic_parallel_replicas_mode`=1). `auto` means that the threshold is `automatic_parallel_replicas_min_bytes_per_replica_thread` (16 MiB by default) for each of `max_threads` threads, so that it grows with the size of the replicas. 0 means no threshold.
 The total number of bytes to read is estimated based on the collected statistics.
 )", 0, \
+        {"26.10", 1_MiB, "auto", "The threshold is chosen automatically by default, in proportion to `max_threads`"}, \
         {"26.1", 0, 1_MiB, "Better default value derived from testing results"}, \
         {"25.12", 0, 0, "New setting"}) \
+    DECLARE(UInt64, automatic_parallel_replicas_min_bytes_per_replica_thread, 16_MiB, R"(
+The automatic threshold of bytes to read per replica (`automatic_parallel_replicas_min_bytes_per_replica` = `auto`) is this many bytes for each of `max_threads` threads: below about this much for each thread of a replica, distributing a read might cost more than it saves. 0 means no automatic threshold. Has no effect when `automatic_parallel_replicas_min_bytes_per_replica` is set to a numeric value.
+)", 0, \
+        {"26.10", 16_MiB, 16_MiB, "New setting"}) \
+    DECLARE(Bool, automatic_parallel_replicas_ignore_thresholds, false, R"(
+For testing of the automatic parallel replicas cost model - ignore the two thresholds that decide a small read before the two plans are compared. One is the requirement that a read has at least one task for every thread of every replica (`max_threads` times the number of replicas; a task is the fewest marks a stream reads at a time, see `merge_tree_min_read_task_size` and `merge_tree_min_rows_for_concurrent_read`). The other is the automatic value of `automatic_parallel_replicas_min_bytes_per_replica`; a value set explicitly still applies. Without it a query over a small table is never distributed, whatever the comparison of the two plans says.
+
+It does not change read task sizing, or suppress the recollection of statistics that have drifted.
+)", 0, \
+        {"26.10", false, false, "New setting: for testing, ignore the thresholds of the automatic parallel replicas cost model that decide a small read before the comparison"}) \
     DECLARE(NonZeroUInt64, max_parallel_replicas, 1000, R"(
 The maximum number of replicas for each shard when executing a query.
 
@@ -9939,12 +9950,15 @@ What a `SQL SECURITY DEFINER` or `NONE` view that hides rows from the user who r
 Possible values:
 - `opaque` — Nothing. The view is read in full, and the conditions of the query are applied to its result.
 - `key_lookup` — The conditions of the form `column = constant` and `column IN (constants)`, if `column` is a column of the primary key or of the partition key of the `MergeTree` table the view reads. They are applied inside the view.
+- `transparent` — Everything. The view is read as before 26.10: the conditions of the query, `ORDER BY ... LIMIT` and other optimizations reach into the view, and `EXPLAIN` shows its plan. This is the value with `compatibility` set to a version before 26.10, so a server that pins `compatibility` keeps the performance it had before the upgrade.
+
+With `transparent`, an expression in the conditions of the query can be evaluated on the rows the view hides, and reveal them, for example through an exception message. Do not use it for views that hide rows from users who can write their own queries.
 
 `key_lookup` trades isolation for performance. From the amount of data a query reads, the user can learn if the rows that the view hides contain a given value of a key column. Do not use it if the values of the key columns are confidential.
 
-The value that the user who reads the view sets is ignored. The setting works only in the settings of the definer of the view, or in the default profile for a `SQL SECURITY NONE` view.
+The value that the user who reads the view sets is ignored, and so is the `compatibility` of that user. The setting works only in the settings of the definer of the view, or in the default profile for a `SQL SECURITY NONE` view, and only the `compatibility` set there selects `transparent`. A value set explicitly there wins over `compatibility`: with `compatibility = '26.8'` and `sql_security_view_isolation = 'opaque'`, the views stay sealed.
 )", 0, \
-        {"26.10", "opaque", "opaque", "New setting"}) \
+        {"26.10", "transparent", "opaque", "Views with `SQL SECURITY DEFINER` or `NONE` that hide rows are sealed since 26.10. With `compatibility` before 26.10 they are read as before, so that existing deployments keep their performance."}) \
     DECLARE(Bool, distributed_index_analysis, false, R"(
 Index analysis will be distributed across replicas.
 Beneficial for shared storage and huge amount of data in cluster.

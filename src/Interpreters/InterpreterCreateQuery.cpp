@@ -4,6 +4,8 @@
 #include <filesystem>
 
 #include <Access/AccessControl.h>
+#include <Access/ContextAccess.h>
+#include <Access/EnabledRowPolicies.h>
 #include <Access/User.h>
 
 #include <Core/Settings.h>
@@ -95,6 +97,7 @@
 
 #include <Databases/DatabaseBackup.h>
 #include <Databases/DatabaseFactory.h>
+#include <Databases/DatabaseReplicatedSettings.h>
 #include <Databases/DatabaseOnDisk.h>
 #include <Databases/DatabaseOrdinary.h>
 #include <Databases/TablesLoader.h>
@@ -170,6 +173,12 @@ namespace Setting
     extern const SettingsBool use_legacy_to_time;
 }
 
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsBool enable_block_number_column;
+    extern const MergeTreeSettingsBool enable_block_offset_column;
+}
+
 namespace ServerSetting
 {
     extern const ServerSettingsBool distributed_ddl_use_initial_user_and_roles;
@@ -185,6 +194,11 @@ namespace FailPoints
     extern const char atomic_populate_pause_before_source_guard[];
     extern const char atomic_populate_pause_before_population[];
     extern const char attach_from_path_pause_before_relocation[];
+}
+
+namespace DatabaseReplicatedSetting
+{
+    extern const DatabaseReplicatedSettingsString collection_name;
 }
 
 namespace ErrorCodes
@@ -222,6 +236,29 @@ namespace fs = std::filesystem;
 
 namespace
 {
+
+/// Returns the named collections that the query gives to a `Replicated` database (`SETTINGS collection_name = '...'`).
+/// The setting can be written more than once, in which case the last value is used, so every value is returned.
+/// The collection of the server configuration is the choice of the administrator, so it is not returned.
+Strings getNamedCollectionsOfReplicatedDatabase(const ASTCreateQuery & create, const ContextPtr & context)
+{
+    Strings collection_names;
+    if (!create.storage || !create.storage->engine || create.storage->engine->name != "Replicated" || !create.storage->settings)
+        return collection_names;
+
+    for (const auto & change : create.storage->settings->changes)
+    {
+        /// A value of another type is refused by the setting.
+        if (change.name != "collection_name" || change.value.getType() != Field::Types::String)
+            continue;
+
+        const auto & collection_name = change.value.safeGet<String>();
+        if (!collection_name.empty()
+            && collection_name != context->getDatabaseReplicatedSettings()[DatabaseReplicatedSetting::collection_name].value)
+            collection_names.push_back(collection_name);
+    }
+    return collection_names;
+}
 
 /// Returns the named collection that the source of a dictionary refers to with the key `name`, if any.
 /// The constant expressions of the source must be already evaluated.
@@ -979,6 +1016,93 @@ std::optional<AccessRightsElement> InterpreterCreateQuery::getRequiredAccessOfTa
     return {};
 }
 
+void InterpreterCreateQuery::checkAccessToCopyMaskedDefinition(
+    const ContextPtr & query_context, const String & database, const String & table,
+    const std::vector<StoragePtr> & storages_read_through_source)
+{
+    query_context->checkAccess(AccessType::SELECT, database, table);
+
+    auto check_no_row_policy = [&](const String & policy_database, const String & policy_table)
+    {
+        auto row_policy_filter = query_context->getRowPolicyFilter(policy_database, policy_table, RowPolicyFilterType::SELECT_FILTER);
+        if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+            throw Exception(
+                ErrorCodes::ACCESS_DENIED,
+                "Cannot copy the credentials in the definition of {}.{} because a row policy applies to it. "
+                "The new table would read the rows that the policy hides",
+                backQuoteIfNeed(database), backQuoteIfNeed(table));
+    };
+
+    check_no_row_policy(database, table);
+    for (const auto & storage : storages_read_through_source)
+    {
+        /// By name only: the planner's walk over the underlying storages would execute a table function proxy.
+        const auto resolved = resolveStorageProxyLoading(storage);
+        const auto storage_id = resolved->getStorageID();
+        check_no_row_policy(storage_id.getDatabaseName(), storage_id.getTableName());
+        if (const auto * alias = resolved->as<StorageAlias>())
+            for (const auto & [target_database, target_table] : alias->getTargetChain())
+                check_no_row_policy(target_database, target_table);
+    }
+}
+
+void InterpreterCreateQuery::materializeBlockColumnSettings(ASTCreateQuery & create) const
+{
+    /// Lightweight updates identify rows by (`_block_number`, `_block_offset`) and require all parts of the table to be
+    /// written with these columns. If the server configuration enables them, write them to the definition of a new table:
+    /// only then it is known that the table had them from the start, whatever happens to the configuration later.
+    ///
+    /// It is done here, on the initiator and before the query is sent to the other hosts (`ON CLUSTER`) or replicas
+    /// (a `Replicated` database), so all of them get the definition of the initiator and not one from their own configuration.
+    /// A table restored from a backup or recovered from stored metadata is not a new table.
+    const auto context = getContext();
+    if (context->isDDLOrOnClusterInternal() || isSecondaryDDLReplay(context) || context->isRecoveryFromStoredMetadata() || is_restore_from_backup)
+        return;
+
+    /// A system log replaces its table if the stored definition differs from the one it has built.
+    if (is_system_log_table)
+        return;
+
+    if (!create.storage || !create.storage->engine || !endsWith(create.storage->engine->name, "MergeTree"))
+        return;
+
+    /// The old syntax of the engine has no SETTINGS clause. Indices and projections exist only in the new syntax.
+    const auto & engine = *create.storage->engine;
+    const bool has_engine_arguments = engine.arguments && !engine.arguments->children.empty();
+    const bool has_indices_or_projections = create.columns_list
+        && ((create.columns_list->indices && !create.columns_list->indices->children.empty())
+            || (create.columns_list->projections && !create.columns_list->projections->children.empty()));
+    if (has_engine_arguments && !create.storage->isExtendedStorageDefinition() && !has_indices_or_projections)
+        return;
+
+    const bool replicated = startsWith(engine.name, "Replicated");
+    const auto & server_settings = replicated ? context->getReplicatedMergeTreeSettings() : context->getMergeTreeSettings();
+
+    auto add_if_enabled_and_absent = [&](std::string_view name, bool enabled)
+    {
+        if (!enabled)
+            return;
+
+        if (create.storage->settings)
+        {
+            for (const auto & change : create.storage->settings->changes)
+                if (MergeTreeSettings::resolveName(change.name) == name)
+                    return;
+        }
+        else
+        {
+            auto settings_ast = make_intrusive<ASTSetQuery>();
+            settings_ast->is_standalone = false;
+            create.storage->set(create.storage->settings, settings_ast);
+        }
+
+        create.storage->settings->changes.push_back(SettingChange{name, Field(UInt64(1))});
+    };
+
+    add_if_enabled_and_absent("enable_block_number_column", server_settings[MergeTreeSetting::enable_block_number_column]);
+    add_if_enabled_and_absent("enable_block_offset_column", server_settings[MergeTreeSetting::enable_block_offset_column]);
+}
+
 InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTablePropertiesAndNormalizeCreateQuery(
     ASTCreateQuery & create, LoadingStrictnessLevel mode)
 {
@@ -1083,12 +1207,12 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         auto as_storage_metadata = as_storage->getInMemoryMetadataPtr(getContext(), false);
         properties.columns = as_storage_metadata->getColumns();
 
-        /// `SHOW COLUMNS` masks credentials, but the copy can evaluate them, so copying them needs `SELECT` as in `setEngine`.
+        /// `SHOW COLUMNS` masks credentials, but the copy can evaluate them, so copying them needs the access `setEngine` needs.
         auto check_access_to_copied_definition = [&](const IAST & definition)
         {
             if (!definition.hasSecretParts())
                 return;
-            getContext()->checkAccess(AccessType::SELECT, as_database_name, create.as_table);
+            checkAccessToCopyMaskedDefinition(getContext(), as_database_name, create.as_table, {as_storage});
             if (const auto * alias = as_storage->as<StorageAlias>();
                 alias && !alias->isTargetTableGranted(getContext(), AccessType::SELECT, {}))
                 throw Exception(
@@ -1352,6 +1476,9 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     create.columns_list->setOrReplace(create.columns_list->projections, new_projections);
 
     validateTableStructure(create, properties);
+
+    if (mode == LoadingStrictnessLevel::CREATE)
+        materializeBlockColumnSettings(create);
 
     chassert(as_database_saved.empty() && as_table_saved.empty());
     std::swap(create.as_database, as_database_saved);
@@ -1755,11 +1882,11 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
         const String qualified_name = backQuoteIfNeed(as_database_name) + "." + backQuoteIfNeed(as_table_name);
 
         /// SHOW CREATE TABLE masks credentials, so a copy of them gives the source data to a user who
-        /// cannot SELECT it. SHOW COLUMNS already shows the rest
+        /// cannot read all of it. SHOW COLUMNS already shows the rest
         auto check_access_to_inherited_definition = [&](const IAST & definition)
         {
             if (definition.hasSecretParts())
-                getContext()->checkAccess(AccessType::SELECT, as_database_name, as_table_name);
+                checkAccessToCopyMaskedDefinition(getContext(), as_database_name, as_table_name);
         };
 
         if (as_create.is_ordinary_view)
@@ -4203,6 +4330,11 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     if (!create.table)
     {
         required_access.emplace_back(AccessType::CREATE_DATABASE, create.getDatabase());
+
+        /// A `Replicated` database reads the credentials of its cluster from the collection without an access check.
+        /// So the privilege to use the collection, which table engines and table functions require, is required here.
+        for (const auto & collection_name : getNamedCollectionsOfReplicatedDatabase(create, getContext()))
+            required_access.emplace_back(AccessType::NAMED_COLLECTION, collection_name);
     }
     else if (create.is_dictionary)
     {

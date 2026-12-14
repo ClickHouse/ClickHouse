@@ -123,7 +123,7 @@ void TableFunctionURL::parseArguments(const ASTPtr & ast, ContextPtr context)
 
 void TableFunctionURL::parseArgumentsImpl(ASTs & args, const ContextPtr & context)
 {
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context, urlSecretArguments(0)))
     {
         StorageURL::processNamedCollectionResult(configuration, *named_collection);
 
@@ -137,7 +137,7 @@ void TableFunctionURL::parseArgumentsImpl(ASTs & args, const ContextPtr & contex
 
         /// Resolving the stored `url` against `url_base` replaces it, which could send the stored credentials to another host.
         if (StorageURL::resolveURLBase(filename, context->getSettingsRef()[Setting::url_base].value) != filename)
-            checkNamedCollectionOverride(*named_collection, "url", context);
+            checkNamedCollectionOverride(*named_collection, "url", context, urlSecretArguments(0));
     }
     else
     {
@@ -348,7 +348,7 @@ StoragePtr TableFunctionURL::getStorage(
         && !is_insert_query
         && !use_web_wildcard;
 
-    if (can_use_parallel_replicas)
+    if (can_use_parallel_replicas && !context->isSQLSecurityOverriddenBody())
     {
         return std::make_shared<StorageURLCluster>(
             context,

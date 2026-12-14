@@ -111,6 +111,7 @@ public:
 
     std::string getTypeName() const override { return type_name; }
     std::string getEngineName() const override { return url.storage_name; }
+    SecretArgumentsSpec getSecretArgumentsSpec() const override;
     std::string getNamespaceType() const override { return namespace_name; }
 
     bool supportsFullyQualifiedPaths() const override { return isDataLakeConfiguration(); }

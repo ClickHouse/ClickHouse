@@ -55,6 +55,7 @@
 #include <Parsers/ASTSubquery.h>
 
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypeFunction.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
@@ -129,6 +130,7 @@ namespace Setting
     extern const SettingsBool parallel_replicas_for_cluster_engines;
     extern const SettingsBool enable_identifier_resolve_cache;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
+    extern const SettingsBool parallel_replicas_plan_based;
 }
 
 
@@ -3680,13 +3682,19 @@ ProjectionName QueryAnalyzer::resolveWindow(QueryTreeNodePtr & node, IdentifierR
             false /*allow_table_expression*/);
 
         const auto * window_frame_begin_constant_node = window_node.getFrameBeginOffsetNode()->as<ConstantNode>();
-        if (!window_frame_begin_constant_node || !isNativeNumber(removeNullable(window_frame_begin_constant_node->getResultType())))
+        const auto window_frame_begin_offset_type = window_frame_begin_constant_node
+            ? removeNullable(window_frame_begin_constant_node->getResultType())
+            : nullptr;
+        if (!window_frame_begin_constant_node
+            || !(isNativeNumber(window_frame_begin_offset_type) || isInterval(window_frame_begin_offset_type)))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Window frame begin OFFSET expression must be constant with numeric type. Actual: {}. In scope {}",
+                "Window frame begin OFFSET expression must be constant with numeric or interval type. Actual: {}. In scope {}",
                 window_node.getFrameBeginOffsetNode()->formatASTForErrorMessage(),
                 scope.scope_node->formatASTForErrorMessage());
 
         window_node.getWindowFrame().begin_offset = window_frame_begin_constant_node->getValue();
+        if (const auto * interval_type = typeid_cast<const DataTypeInterval *>(window_frame_begin_offset_type.get()))
+            window_node.getWindowFrame().begin_offset_interval_kind = interval_type->getKind();
         if (frame_begin_offset_projection_names.size() != 1)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Window FRAME begin offset expected 1 projection name. Actual: {}",
@@ -3701,13 +3709,19 @@ ProjectionName QueryAnalyzer::resolveWindow(QueryTreeNodePtr & node, IdentifierR
             false /*allow_table_expression*/);
 
         const auto * window_frame_end_constant_node = window_node.getFrameEndOffsetNode()->as<ConstantNode>();
-        if (!window_frame_end_constant_node || !isNativeNumber(removeNullable(window_frame_end_constant_node->getResultType())))
+        const auto window_frame_end_offset_type = window_frame_end_constant_node
+            ? removeNullable(window_frame_end_constant_node->getResultType())
+            : nullptr;
+        if (!window_frame_end_constant_node
+            || !(isNativeNumber(window_frame_end_offset_type) || isInterval(window_frame_end_offset_type)))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Window frame begin OFFSET expression must be constant with numeric type. Actual: {}. In scope {}",
+                "Window frame end OFFSET expression must be constant with numeric or interval type. Actual: {}. In scope {}",
                 window_node.getFrameEndOffsetNode()->formatASTForErrorMessage(),
                 scope.scope_node->formatASTForErrorMessage());
 
         window_node.getWindowFrame().end_offset = window_frame_end_constant_node->getValue();
+        if (const auto * interval_type = typeid_cast<const DataTypeInterval *>(window_frame_end_offset_type.get()))
+            window_node.getWindowFrame().end_offset_interval_kind = interval_type->getKind();
         if (frame_end_offset_projection_names.size() != 1)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Window FRAME begin offset expected 1 projection name. Actual: {}",
@@ -7120,6 +7134,18 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
 
     /// Inlining would make a sealed view transparent to all optimizations.
     if (view->isSealed(*storage_snapshot->metadata, scope.context))
+        return;
+
+    /// A query that ships an inlined body to parallel replicas would have it run as another user. Only plan-based
+    /// parallel replicas ship the resolved plan; the offset and custom key modes ship the query text, as task-based ones do otherwise.
+    const auto & view_metadata = *storage_snapshot->metadata;
+    auto can_ship = [](const ContextPtr & c)
+    {
+        return (c->canUseParallelReplicasOnInitiator() && !c->getSettingsRef()[Setting::parallel_replicas_plan_based])
+            || c->canUseParallelReplicasCustomKey() || c->canUseOffsetParallelReplicas();
+    };
+    if ((view_metadata.sql_security_type == SQLSecurityType::DEFINER || view_metadata.sql_security_type == SQLSecurityType::NONE)
+        && (can_ship(scope.context) || (scope.context->hasQueryContext() && can_ship(scope.context->getQueryContext()))))
         return;
 
     auto storage_id = storage->getStorageID();
