@@ -449,6 +449,13 @@ public:
     AnalysisResultPtr getAnalyzedResultForEstimation() const { return analyzed_result_for_estimation_ptr; }
     void setAnalyzedResult(AnalysisResultPtr analyzed_result_ptr_) { analyzed_result_ptr = std::move(analyzed_result_ptr_); }
 
+    /// About how many tasks the read of the given parts by `replicas` replicas with `streams` streams each has.
+    /// A task is the fewest marks a stream takes at a time, and a replica asks the coordinator for a task per stream
+    /// at once. Out of order every mark is in a task. In order a request to a pool takes marks of every part of the
+    /// pool at once (see `InOrderCoordinator::handleRequest`), so parts read together do not add to the number of
+    /// tasks: a pool has them for as long as a part lasts. The parts of such a read are taken as equal.
+    size_t getTasksForParallelReplicas(const RangesInDataParts & parts_with_ranges, size_t streams, size_t replicas) const;
+
     /// Adopt from another read of the same table, for the same query, everything that
     /// `optimizePrimaryKeyConditionAndLimit` and `applyFilters` would have produced. A plan optimized
     /// without that pass has none of it, and a read handed an analysis result never builds it later
@@ -520,8 +527,8 @@ public:
     /// Announce an empty read set to the parallel-replicas coordinator (what initializePipeline() sends
     /// when there are no ranges). Callable from the projection optimizer when it replaces this step and
     /// initializePipeline() will not run. No-op unless this is the initiator local plan; returns whether
-    /// an announcement was sent.
-    bool announceEmptyReadRangesToCoordinatorIfInitiator();
+    /// an announcement was sent. `mode` overrides the coordination mode the read order implies.
+    bool announceEmptyReadRangesToCoordinatorIfInitiator(std::optional<CoordinationMode> mode = {});
 
     bool isParallelReplicasLocalPlanForInitiator() const;
     bool isParallelReplicasLocalPlanForFollower() const;
@@ -560,6 +567,19 @@ public:
     /// `selectivity_estimator_columns` are the columns whose statistics would order the conditions,
     /// or nullptr if statistics are not used for that.
     PartsForPrewhere getPartsForPrewhere(const Names * selectivity_estimator_columns) const;
+
+    /// What `optimizePrewhere` ordered the conditions of this read by: the compressed sizes of the columns and the
+    /// statistics, over the parts its index analysis left at that time. A read of the probe plan of automatic parallel
+    /// replicas has no index analysis of its own, so it orders its conditions by those of the single-node read it
+    /// stands for, and both plans put them in the same order.
+    struct PrewhereSizing
+    {
+        UnorderedMapWithMemoryTracking<String, UInt64> column_compressed_sizes;
+        ConditionSelectivityEstimatorPtr selectivity_estimator;
+    };
+    void setPrewhereSizing(std::shared_ptr<const PrewhereSizing> sizing) { prewhere_sizing = std::move(sizing); }
+    const std::shared_ptr<const PrewhereSizing> & getPrewhereSizing() const { return prewhere_sizing; }
+
     IStorage::ColumnSizeByName getColumnSizesForPrewhere(const Names & columns, const RangesInDataParts & parts) const;
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const Names & required_columns, const RangesInDataParts & parts) const;
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const Names & required_columns) const;
@@ -1010,6 +1030,8 @@ private:
     bool allow_top_k_prewhere_query_condition_cache = true;
     bool allow_spreading_small_read = true;
     bool no_rows_needed = false;
+
+    std::shared_ptr<const PrewhereSizing> prewhere_sizing;
 
     LazyMaterializingRowsPtr lazy_materializing_rows;
 

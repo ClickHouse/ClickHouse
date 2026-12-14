@@ -56,6 +56,7 @@ extern const int LOGICAL_ERROR;
 extern const int NOT_IMPLEMENTED;
 extern const int ICEBERG_SPECIFICATION_VIOLATION;
 extern const int CONCURRENT_ACCESS_NOT_SUPPORTED;
+extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
 }
 
 namespace Setting
@@ -695,15 +696,25 @@ bool AlterDropPartitionExecutor::tryCommit(SnapshotState & state, const DropPlan
 
     std::vector<std::string> files_for_cleanup;
     bool committed = false;
+    bool uncertain = false;
 
     SCOPE_EXIT({
-        if (!committed)
+        if (!committed && !uncertain)
             cleanupNotCommited(std::move(files_for_cleanup));
     });
 
     auto [metadata_info, new_snapshot] = writeManifestList(state, plan, filename_generator, files_for_cleanup);
 
-    committed = commitMetadataJSON(state, filename_generator, metadata_info, new_snapshot);
+    try
+    {
+        committed = commitMetadataJSON(state, filename_generator, metadata_info, new_snapshot);
+    }
+    catch (const Exception & e)
+    {
+        /// Keep the staged files if the catalog may already reference them.
+        uncertain = e.code() == ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN;
+        throw;
+    }
     if (!committed)
         return false;
 
