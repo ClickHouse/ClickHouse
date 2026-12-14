@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel
+# Tags: zookeeper, no-fasttest, no-parallel
 # Tag justification:
-#   no-fasttest: creates a `Replicated` database.
+#   zookeeper, no-fasttest: creates a `Replicated` database.
 #   no-parallel: required by the style check for every test with `SYSTEM DROP`, although here every query is denied.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
