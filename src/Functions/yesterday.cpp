@@ -29,7 +29,7 @@ private:
 class FunctionBaseYesterday final : public IFunctionBase
 {
 public:
-    explicit FunctionBaseYesterday(DayNum day_value_) : day_value(day_value_), return_type(std::make_shared<DataTypeDate>()) {}
+    explicit FunctionBaseYesterday(DayNum day_value_) : day_value(day_value_), return_type(make_intrusive<DataTypeDate>()) {}
 
     String getName() const override { return "yesterday"; }
 

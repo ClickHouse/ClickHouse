@@ -288,8 +288,22 @@ inline void assertStringCaseInsensitive(const String & s, ReadBuffer & buf)
   * If true, then check all characters in s and throw exception if it doesn't match.
   * If false, then return false, and leave position in buffer unchanged.
   */
-bool checkStringByFirstCharacterAndAssertTheRest(const char * s, ReadBuffer & buf);
-bool checkStringByFirstCharacterAndAssertTheRestCaseInsensitive(const char * s, ReadBuffer & buf);
+bool checkStringByFirstCharacterAndAssertTheRestSlow(const char * s, ReadBuffer & buf);
+bool checkStringByFirstCharacterAndAssertTheRestCaseInsensitiveSlow(const char * s, ReadBuffer & buf);
+
+inline bool checkStringByFirstCharacterAndAssertTheRest(const char * s, ReadBuffer & buf)
+{
+    if (buf.hasPendingData() && *buf.position() != *s)
+        return false;
+    return checkStringByFirstCharacterAndAssertTheRestSlow(s, buf);
+}
+
+inline bool checkStringByFirstCharacterAndAssertTheRestCaseInsensitive(const char * s, ReadBuffer & buf)
+{
+    if (buf.hasPendingData() && !equalsCaseInsensitive(*s, *buf.position()))
+        return false;
+    return checkStringByFirstCharacterAndAssertTheRestCaseInsensitiveSlow(s, buf);
+}
 
 inline bool checkStringByFirstCharacterAndAssertTheRest(const String & s, ReadBuffer & buf)
 {
@@ -1494,6 +1508,9 @@ inline bool tryReadTime64Text(Time64 & time64, UInt32 scale, ReadBuffer & buf, c
     return readTimeTextImpl<bool>(time64, scale, buf, date_lut, allowed_date_delimiters, allowed_time_delimiters);
 }
 
+/// Whether the whole `text` is a `DateTime64` value, so that a conversion to `Date` can ignore its time of day.
+bool isDateTimeText(std::string_view text);
+
 /// Reading a `DateTime`/`DateTime64` column from an unquoted number in the `JSON`, `Values` and similar text
 /// formats (see `SerializationDateTime`/`SerializationDateTime64`). The number is a Unix timestamp (seconds
 /// since the epoch, with optional sub-second precision for `DateTime64`), consistent with `CAST`,
@@ -2079,12 +2096,14 @@ inline void readTextWithSizeSuffix(T & x, ReadBuffer & buf) { readText(x, buf); 
 template <is_integer T>
 inline void readTextWithSizeSuffix(T & x, ReadBuffer & buf)
 {
+    const auto number_start = buf.count();
     readIntText<ReadIntTextCheckOverflow::CHECK_OVERFLOW>(x, buf);
     if (buf.eof())
         return;
 
+    const bool has_digits = buf.count() != number_start;
     /// Updates x depending on the suffix
-    auto finish = [&buf, &x] (UInt64 base, int power_of_two) mutable
+    auto finish = [&buf, &x, has_digits] (UInt64 base, int power_of_two) mutable
     {
         ++buf.position();
         UInt64 multiplier = 0;
@@ -2100,6 +2119,8 @@ inline void readTextWithSizeSuffix(T & x, ReadBuffer & buf)
         else
             return;
 
+        if (!has_digits)
+            throwNumberWithoutDigits();
         if (x == 0)
             return;
 
@@ -2238,7 +2259,17 @@ void saveUpToPosition(ReadBuffer & in, Memory<Allocator<false>> & memory, char *
   * of our buffer and the current cursor in the end of the buffer. When we call eof() it calls next().
   * And this function can fill the buffer with new data, so we will lose the data from previous buffer state.
   */
-bool loadAtPosition(ReadBuffer & in, Memory<Allocator<false>> & memory, char * & current);
+bool loadAtPositionSlow(ReadBuffer & in, Memory<Allocator<false>> & memory, char * & current);
+
+inline bool loadAtPosition(ReadBuffer & in, Memory<Allocator<false>> & memory, char * & current)
+{
+    chassert(current <= in.buffer().end());
+
+    if (current < in.buffer().end())
+        return true;
+
+    return loadAtPositionSlow(in, memory, current);
+}
 
 /// Skip data until start of the next row or eof (the end of row is determined by two delimiters:
 /// row_after_delimiter and row_between_delimiter).
