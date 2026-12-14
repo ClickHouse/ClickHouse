@@ -14,6 +14,7 @@ CREATE HYPOTHETICAL PROJECTION p_regexp ON t_unresolved (SELECT COLUMNS('^a$') R
 CREATE HYPOTHETICAL PROJECTION p_except_first ON t_unresolved (SELECT COLUMNS('^(a|b)$') EXCEPT b REPLACE (c + 1 AS b) ORDER BY a);
 CREATE HYPOTHETICAL PROJECTION p_star_except_first ON t_unresolved (SELECT * EXCEPT (b, c) REPLACE (c + 1 AS b) ORDER BY a);
 CREATE HYPOTHETICAL PROJECTION p_replace_first ON t_unresolved (SELECT COLUMNS('^(a|b)$') REPLACE (a + 1 AS b) REPLACE (c + 1 AS b) ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_regexp_absent ON t_unresolved (SELECT COLUMNS('^[ad]$') REPLACE (c + 1 AS d) ORDER BY a);
 CREATE HYPOTHETICAL PROJECTION p_used ON t_unresolved (SELECT COLUMNS(a, b) REPLACE (tuple(COLUMNS('^c$')) AS b) ORDER BY a);
 
 SELECT 'a change of a column that only an unresolved replacement names';
@@ -71,6 +72,9 @@ INSERT INTO t_count SELECT number, number, number FROM numbers(100);
 CREATE HYPOTHETICAL PROJECTION p_count_star ON t_count (SELECT a, count(* REPLACE (c + 1 AS b)) GROUP BY a);
 CREATE HYPOTHETICAL PROJECTION p_count_distinct ON t_count (SELECT a, countDistinct(* REPLACE (c + 1 AS b)) GROUP BY a);
 SELECT 'the asterisk that count drops';
+ALTER TABLE t_count ADD COLUMN d UInt64;
+SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a, count() FROM t_count GROUP BY a)
+WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';
 ALTER TABLE t_count MODIFY COLUMN c Float64 SETTINGS mutations_sync = 2;
 SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a, count() FROM t_count GROUP BY a)
 WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';

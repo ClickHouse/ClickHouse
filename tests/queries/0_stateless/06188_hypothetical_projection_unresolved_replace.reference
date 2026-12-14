@@ -13,6 +13,8 @@ With p_star_except_first (normal projection, hypothetical):
 status:       applicable
 With p_replace_first (normal projection, hypothetical):
 status:       applicable
+With p_regexp_absent (normal projection, hypothetical):
+status:       applicable
 With p_used (normal projection, hypothetical):
 status:       not_applicable
 reason:       Hypothetical projection no longer matches the table: column `c` was UInt64, now Float64. Run CREATE HYPOTHETICAL PROJECTION again
@@ -31,6 +33,8 @@ With p_star_except_first (normal projection, hypothetical):
 status:       not_applicable
 reason:       Hypothetical projection no longer matches the table: the columns under `* EXCEPT (b, c) REPLACE (c + 1 AS b)` were (a, b, c), now (a, b). Run CREATE HYPOTHETICAL PROJECTION again
 With p_replace_first (normal projection, hypothetical):
+status:       applicable
+With p_regexp_absent (normal projection, hypothetical):
 status:       applicable
 With p_used (normal projection, hypothetical):
 status:       not_applicable
@@ -53,6 +57,11 @@ With p_virtual (normal projection, hypothetical):
 status:       not_applicable
 reason:       Hypothetical projection no longer matches the table: column `c` was UInt64 ALIAS a + 1, now absent. Run CREATE HYPOTHETICAL PROJECTION again
 the asterisk that count drops
+With p_count_star (aggregate projection, hypothetical):
+status:       applicable
+With p_count_distinct (aggregate projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: the columns under `* REPLACE (c + 1 AS b)` were (a, b, c), now (a, b, c, d). Run CREATE HYPOTHETICAL PROJECTION again
 With p_count_star (aggregate projection, hypothetical):
 status:       applicable
 With p_count_distinct (aggregate projection, hypothetical):
