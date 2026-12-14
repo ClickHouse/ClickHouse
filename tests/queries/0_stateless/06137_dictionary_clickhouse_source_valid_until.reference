@@ -1,0 +1,10 @@
+-- before the expiry
+a	a
+-- a lookup after the expiry fails
+USER_EXPIRED
+-- a user whose authentication method has not expired
+b
+-- SQL SECURITY DEFINER: nobody authenticates
+b
+-- a periodic update after the expiry fails
+1

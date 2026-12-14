@@ -16,18 +16,10 @@
 #include "Poco/SAX/SAXException.h"
 #include "Poco/SAX/EntityResolverImpl.h"
 #include "Poco/SAX/InputSource.h"
-#include "Poco/XML/NamespaceStrategy.h"
-#include "Poco/NumberParser.h"
-#include <sstream>
 
 
 namespace Poco {
 namespace XML {
-
-
-[[clang::no_destroy]] const XMLString SAXParser::FEATURE_PARTIAL_READS = toXMLString("http://www.appinf.com/features/enable-partial-reads");
-[[clang::no_destroy]] const XMLString SAXParser::PROPERTY_BLA_MAXIMUM_AMPLIFICATION = toXMLString("http://www.appinf.com/properties/bla-maximum-amplification");
-[[clang::no_destroy]] const XMLString SAXParser::PROPERTY_BLA_ACTIVATION_THRESHOLD = toXMLString("http://www.appinf.com/properties/bla-activation-threshold");
 
 
 SAXParser::SAXParser():
@@ -37,34 +29,8 @@ SAXParser::SAXParser():
 }
 
 
-SAXParser::SAXParser(const XMLString& encoding):
-	_engine(encoding),
-	_namespaces(true),
-	_namespacePrefixes(false)
-{
-}
-
-
 SAXParser::~SAXParser()
 {
-}
-
-
-void SAXParser::setEncoding(const XMLString& encoding)
-{
-	_engine.setEncoding(encoding);
-}
-
-
-const XMLString& SAXParser::getEncoding() const
-{
-	return _engine.getEncoding();
-}
-
-
-void SAXParser::addEncoding(const XMLString& name, Poco::TextEncoding* pEncoding)
-{
-	_engine.addEncoding(name, pEncoding);
 }
 
 
@@ -120,16 +86,15 @@ void SAXParser::setFeature(const XMLString& featureId, bool state)
 {
 	if (featureId == XMLReader::FEATURE_VALIDATION || featureId == XMLReader::FEATURE_STRING_INTERNING)
 		throw SAXNotSupportedException(fromXMLString(XMLReader::FEATURE_VALIDATION));
-	else if (featureId == XMLReader::FEATURE_EXTERNAL_GENERAL_ENTITIES)
-		_engine.setExternalGeneralEntities(state);
-	else if (featureId == XMLReader::FEATURE_EXTERNAL_PARAMETER_ENTITIES)
-		_engine.setExternalParameterEntities(state);
+	else if (featureId == XMLReader::FEATURE_EXTERNAL_GENERAL_ENTITIES || featureId == XMLReader::FEATURE_EXTERNAL_PARAMETER_ENTITIES)
+	{
+		// The parser does not read external entities.
+		if (state) throw SAXNotSupportedException(fromXMLString(featureId));
+	}
 	else if (featureId == XMLReader::FEATURE_NAMESPACES)
 		_namespaces = state;
 	else if (featureId == XMLReader::FEATURE_NAMESPACE_PREFIXES)
 		_namespacePrefixes = state;
-	else if (featureId == FEATURE_PARTIAL_READS)
-		_engine.setEnablePartialReads(state);
 	else throw SAXNotRecognizedException(fromXMLString(featureId));
 }
 
@@ -138,16 +103,12 @@ bool SAXParser::getFeature(const XMLString& featureId) const
 {
 	if (featureId == XMLReader::FEATURE_VALIDATION || featureId == XMLReader::FEATURE_STRING_INTERNING)
 		throw SAXNotSupportedException(fromXMLString(XMLReader::FEATURE_VALIDATION));
-	else if (featureId == XMLReader::FEATURE_EXTERNAL_GENERAL_ENTITIES)
-		return _engine.getExternalGeneralEntities();
-	else if (featureId == XMLReader::FEATURE_EXTERNAL_PARAMETER_ENTITIES)
-		return _engine.getExternalParameterEntities();
+	else if (featureId == XMLReader::FEATURE_EXTERNAL_GENERAL_ENTITIES || featureId == XMLReader::FEATURE_EXTERNAL_PARAMETER_ENTITIES)
+		return false;
 	else if (featureId == XMLReader::FEATURE_NAMESPACES)
 		return _namespaces;
 	else if (featureId == XMLReader::FEATURE_NAMESPACE_PREFIXES)
 		return _namespacePrefixes;
-	else if (featureId == FEATURE_PARTIAL_READS)
-		return _engine.getEnablePartialReads();
 	else throw SAXNotRecognizedException(fromXMLString(featureId));
 }
 
@@ -156,10 +117,6 @@ void SAXParser::setProperty(const XMLString& propertyId, const XMLString& value)
 {
 	if (propertyId == XMLReader::PROPERTY_DECLARATION_HANDLER || propertyId == XMLReader::PROPERTY_LEXICAL_HANDLER)
 		throw SAXNotSupportedException(std::string("property does not take a string value: ") + fromXMLString(propertyId));
-	else if (propertyId == PROPERTY_BLA_MAXIMUM_AMPLIFICATION)
-		_engine.setBillionLaughsAttackProtectionMaximumAmplification(static_cast<float>(Poco::NumberParser::parseFloat(fromXMLString(value))));
-	else if (propertyId == PROPERTY_BLA_ACTIVATION_THRESHOLD)
-		_engine.setBillionLaughsAttackProtectionActivationThreshold(Poco::NumberParser::parseUnsigned64(fromXMLString(value)));
 	else
 		throw SAXNotRecognizedException(fromXMLString(propertyId));
 }
@@ -233,12 +190,7 @@ void SAXParser::parseMemoryNP(const char* xml, std::size_t size)
 
 void SAXParser::setupParse()
 {
-	if (_namespaces && !_namespacePrefixes)
-		_engine.setNamespaceStrategy(new NoNamespacePrefixesStrategy);
-	else if (_namespaces && _namespacePrefixes)
-		_engine.setNamespaceStrategy(new NamespacePrefixesStrategy);
-	else
-		_engine.setNamespaceStrategy(new NoNamespacesStrategy);
+	_engine.setNamespaces(_namespaces, _namespacePrefixes);
 }
 
 

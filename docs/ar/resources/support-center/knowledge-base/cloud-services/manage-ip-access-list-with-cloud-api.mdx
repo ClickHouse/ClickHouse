@@ -1,0 +1,100 @@
+---
+title: 'كيفية إضافة عناصر إلى قائمة الوصول لعناوين IP الخاصة بخدمة ClickHouse Cloud أو إزالتها منها باستخدام واجهة برمجة التطبيقات'
+sidebarTitle: 'إدارة قائمة الوصول لعناوين IP باستخدام واجهة برمجة التطبيقات'
+slug: /resources/support-center/knowledge-base/cloud-services/manage-ip-access-list-with-cloud-api
+description: 'استخدم واجهة برمجة تطبيقات ClickHouse Cloud لإضافة عناوين إلى قائمة الوصول لعناوين IP الخاصة بخدمة ما وإزالة عناوين منها بطلب PATCH واحد، ثم التحقق من القائمة الناتجة.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Cloud', 'Security and Authentication', 'Tools and Utilities']
+keywords: ['IP access list', 'IP filter', 'allow list', 'Cloud API', 'ipAccessList', 'curl']
+---
+
+لتعديل [قائمة الوصول لعناوين IP](/ar/products/cloud/guides/security/connectivity/setting-ip-filters) الخاصة بخدمة ClickHouse Cloud دون استخدام وحدة التحكم، أرسل طلب `PATCH` خاصًا بالخدمة إلى [واجهة برمجة تطبيقات ClickHouse Cloud](/ar/products/cloud/features/admin-features/api/api-overview) يتضمن كائن `ipAccessList`. تحدد المصفوفتان `add` و`remove` في هذا الكائن العناصر المطلوب إضافتها وتلك المطلوب إزالتها، فلا حاجة إلى إرسال القائمة كاملة.
+
+## قبل أن تبدأ {#before-you-start}
+
+ستحتاج إلى:
+
+* [مفتاح API](/ar/products/cloud/features/admin-features/api/openapi) لديه صلاحية قراءة الخدمة وتعديلها. في مرجع API، يتطلب طلب `GET` الخاص بالخدمة (&quot;الحصول على تفاصيل الخدمة&quot;) الصلاحية `control-plane:service:view`، بينما يتطلب طلب `PATCH` (&quot;تحديث التفاصيل الأساسية للخدمة&quot;) الصلاحية `control-plane:service:manage`. ويمتلك المفتاح المرتبط بدور المسؤول صلاحيات قراءة وكتابة كاملة، أما المفتاح ذو صلاحيات القراءة فقط فلا يكفي لتنفيذ طلب `PATCH`. وتتضمن قائمة [صلاحيات وحدة التحكم](/ar/products/cloud/reference/security/console-roles#console-permissions) أيضًا صلاحية مستقلة خاصة بقوائم الوصول لعناوين IP، وهي `control-plane:service:manage-ip-access-list`: فإذا رُفض طلب `PATCH` المُرسَل بمفتاح ذي صلاحيات أضيق، فتحقق من امتلاك المفتاح لهذه الصلاحية.
+* معرّف (ID) مؤسستك ومعرّف (ID) الخدمة.
+* `curl`، و`jq` اختياريًا لعرض أجزاء من الاستجابة.
+
+احفظ المفتاح والمعرّفات في متغيرات البيئة:
+
+```bash
+export KEY_ID='<key-id>'
+export KEY_SECRET='<key-secret>'
+export ORG_ID='<organization-id>'
+export SERVICE_ID='<service-id>'
+```
+
+إذا كنت لا تعرف المعرّفات (IDs)، فاحصل عليها من واجهة برمجة التطبيقات. يُعيد الطلب الأول المؤسسة التي ينتمي إليها المفتاح، ويستعرض الطلب الثاني خدماتها:
+
+```bash
+curl --silent --user "$KEY_ID:$KEY_SECRET" \
+    https://api.clickhouse.cloud/v1/organizations | jq '.result[] | {id, name}'
+
+curl --silent --user "$KEY_ID:$KEY_SECRET" \
+    "https://api.clickhouse.cloud/v1/organizations/$ORG_ID/services" | jq '.result[] | {id, name}'
+```
+
+## عرض القائمة الحالية {#see-the-current-list}
+
+استعلم عن الخدمة واطبع قيمة `ipAccessList` الخاصة بها:
+
+```bash
+curl --silent --user "$KEY_ID:$KEY_SECRET" \
+    "https://api.clickhouse.cloud/v1/organizations/$ORG_ID/services/$SERVICE_ID" | jq '.result.ipAccessList'
+```
+
+يتضمّن كل عنصر الحقل `source`، وهو عنوان IPv4 أو نطاق IPv4 بصيغة CIDR، إضافةً إلى الحقل الاختياري `description`.
+
+## إضافة العناصر وإزالتها {#add-and-remove-entries}
+
+اكتب التغييرات في ملف. يضيف هذا المثال عنوانًا واحدًا ونطاقًا واحدًا، ويزيل عنوانًا واحدًا:
+
+```bash
+cat > ip-access-list.json <<'EOF'
+{
+  "ipAccessList": {
+    "add": [
+      { "source": "203.0.113.10", "description": "Office" },
+      { "source": "198.51.100.0/24", "description": "Application servers" }
+    ],
+    "remove": [
+      { "source": "203.0.113.77", "description": "Old office" }
+    ]
+  }
+}
+EOF
+```
+
+أرسِله إلى الخدمة عبر طلب `PATCH`:
+
+```bash
+curl --silent --request PATCH \
+    --user "$KEY_ID:$KEY_SECRET" \
+    --header 'Content-Type: application/json' \
+    --data @ip-access-list.json \
+    "https://api.clickhouse.cloud/v1/organizations/$ORG_ID/services/$SERVICE_ID" | jq '.result.ipAccessList'
+```
+
+تحتوي الاستجابة الناجحة على `"status": 200` وتُعيد الخدمة في `result`، ولذلك يطبع الأمر قائمة الوصول لعناوين IP الخاصة بها. أما إذا رُفض الطلب، فلن تحتوي الاستجابة على `result` وسيطبع الأمر `null`؛ وفي هذه الحالة شغّل الأمر من دون الجزء الخاص بـ `jq` لقراءة الحقل `error` في الاستجابة. وللتحقق من تطبيق التغيير، أعد تشغيل الأمر الوارد في القسم السابق.
+
+كلتا المصفوفتين اختيارية: أرسل `add` وحدها لإضافة عناصر، أو `remove` وحدها لإزالتها.
+
+## أمور ينبغي معرفتها {#things-to-know}
+
+* تعالج واجهة برمجة التطبيقات `remove` قبل `add`. ولتغيير وصف عنصر ما، ضع العنصر في `remove` والإصدار الجديد منه في `add` ضمن الطلب نفسه.
+* في `remove`، انسخ العناصر من القائمة الحالية كما هي دون تعديل.
+* تحتوي الخدمة التي تسمح بالوصول من أي مكان على عنصر مصدره `0.0.0.0/0`. ولن تُقيِّد إضافةُ عناوين محددة الوصولَ ما دام هذا العنصر موجودًا في القائمة، لذا احذفه في الطلب نفسه. وقبل ذلك، تأكد من أن `add` يتضمن كل عنوان تتصل منه تطبيقاتك.
+* لا تدعم قوائم الوصول لعناوين IP إلا بروتوكول IPv4.
+* لمفتاح API قائمة وصول لعناوين IP خاصة به. فإذا كان المفتاح مقيدًا بمواقع محددة، فيجب أن يصدر الطلب من أحدها.
+* تنطبق القائمة على الاتصالات الواردة من الإنترنت العام فقط، ولا تنطبق على الاتصالات عبر PrivateLink. راجع [إعداد مرشحات عناوين IP](/ar/products/cloud/guides/security/connectivity/setting-ip-filters#create-or-modify-an-ip-access-list).
+
+## صفحات ذات صلة {#related-pages}
+
+* [إعداد مرشحات عناوين IP](/ar/products/cloud/guides/security/connectivity/setting-ip-filters)
+* [إدارة مفاتيح API](/ar/products/cloud/features/admin-features/api/openapi)
+* [واجهة برمجة تطبيقات ClickHouse Cloud](/ar/products/cloud/features/admin-features/api/api-overview)
+* [إدارة خدمة ClickHouse Cloud باستخدام واجهة برمجة التطبيقات و cURL](/ar/resources/support-center/knowledge-base/cloud-services/clickhouse-cloud-api-usage)
