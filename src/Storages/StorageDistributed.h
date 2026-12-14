@@ -41,6 +41,9 @@ using ConnectionPoolWithFailoverPtr = std::shared_ptr<ConnectionPoolWithFailover
 
 class IStorageCluster;
 
+class PlannerContext;
+using PlannerContextPtr = std::shared_ptr<PlannerContext>;
+
 /** A distributed table that resides on multiple servers.
   * Uses data from the specified database and tables on each server.
   *
@@ -173,6 +176,14 @@ public:
         const ClusterPtr & cluster,
         const NameSet & key_columns) const;
 
+    /// Evaluates `filter_expr` against this table's sharding key (as `skipUnusedShardsWithAnalyzer` does)
+    /// and returns the 0-based shard indices that may match, or `std::nullopt` if shards cannot be pruned.
+    std::optional<std::set<size_t>> tryGetMatchingShardIndicesForColocatedRead(
+        const ClusterPtr & cluster,
+        const QueryTreeNodePtr & filter_expr,
+        const PlannerContextPtr & planner_context,
+        const ContextPtr & local_context) const;
+
     bool initializeDiskOnConfigChange(const std::set<String> & new_added_disks) override;
 
 private:
@@ -258,6 +269,20 @@ private:
     /// because the shards then sort or reduce by one type and the initiator relies on another.
     /// `std::nullopt` means the key columns are unknown, and then every column is checked. The remote table is only
     /// visible when a shard of `cluster` is this server; nothing is checked otherwise.
+    struct IncompatibleColumnConversion
+    {
+        String column_name;
+        DataTypePtr remote_type;
+        DataTypePtr declared_type;
+        StorageID remote_table_id;
+    };
+
+    std::optional<IncompatibleColumnConversion> findNonOrderPreservingLocalColumnConversion(
+        const ContextPtr & local_context,
+        const StorageSnapshotPtr & storage_snapshot,
+        const ClusterPtr & cluster,
+        const std::optional<NameSet> & key_columns) const;
+
     void checkRemoteTableConversionPreservesOrder(
         ContextPtr local_context,
         const StorageSnapshotPtr & storage_snapshot,

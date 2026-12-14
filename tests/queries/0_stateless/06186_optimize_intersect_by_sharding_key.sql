@@ -52,6 +52,7 @@ DROP TABLE IF EXISTS l_dist_cast_06186;
 DROP TABLE IF EXISTS r_dist_cast_06186;
 DROP TABLE IF EXISTS l_dist_loc_06186;
 DROP TABLE IF EXISTS r_dist_loc_06186;
+DROP TABLE IF EXISTS l_remote_06186;
 
 CREATE TABLE l_local_06186 (k UInt64, lv UInt64) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE r_local_06186 (rk UInt64, rv UInt64) ENGINE = MergeTree ORDER BY rk;
@@ -131,6 +132,9 @@ CREATE TABLE l_dist_loc_06186 AS l_local_06186
 ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), l_local_06186, k);
 CREATE TABLE r_dist_loc_06186 AS r_local_06186
 ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), r_local_06186, rk);
+
+CREATE TABLE l_remote_06186 AS l_local_06186
+ENGINE = Remote('127.0.0.{1,2}', currentDatabase(), l_local_06186, 'default', '', k);
 
 SELECT 'default_disabled_uses_initiator_set_op';
 SELECT
@@ -252,6 +256,34 @@ FROM (
     SELECT DISTINCT k FROM l_dist_direct_06186
     INTERSECT
     SELECT DISTINCT rk FROM r_dist_direct_06186
+    SETTINGS optimize_intersect_by_sharding_key = 1
+);
+
+-- Subquery and CTE with explicit column alias list (`projection_aliases_to_override`)
+SELECT
+    countIf(explain LIKE '%ReadFromRemote%'),
+    countIf(explain LIKE '%IntersectOrExcept%' OR explain LIKE '%Join%')
+FROM (
+    EXPLAIN
+    SELECT x FROM (
+        SELECT k FROM l_dist_direct_06186
+        INTERSECT DISTINCT
+        SELECT rk FROM r_dist_direct_06186
+    ) AS t(x)
+    SETTINGS optimize_intersect_by_sharding_key = 1
+);
+
+SELECT
+    countIf(explain LIKE '%ReadFromRemote%'),
+    countIf(explain LIKE '%IntersectOrExcept%' OR explain LIKE '%Join%')
+FROM (
+    EXPLAIN
+    WITH t(x) AS (
+        SELECT k FROM l_dist_direct_06186
+        INTERSECT DISTINCT
+        SELECT rk FROM r_dist_direct_06186
+    )
+    SELECT x FROM t
     SETTINGS optimize_intersect_by_sharding_key = 1
 );
 
@@ -530,6 +562,54 @@ FROM (
     SETTINGS optimize_intersect_by_sharding_key = 1, extremes = 1
 );
 
+-- Stateful function (`rowNumberInAllBlocks`)
+SELECT
+    countIf(explain LIKE '%ReadFromRemote%'),
+    countIf(explain LIKE '%IntersectOrExcept%' OR explain LIKE '%Join%')
+FROM (
+    EXPLAIN
+    SELECT k, rowNumberInAllBlocks() FROM l_dist_direct_06186
+    INTERSECT
+    SELECT rk, rowNumberInAllBlocks() FROM r_dist_direct_06186
+    SETTINGS optimize_intersect_by_sharding_key = 1
+);
+
+-- Non-deterministic function (`rand`)
+SELECT
+    countIf(explain LIKE '%ReadFromRemote%'),
+    countIf(explain LIKE '%IntersectOrExcept%' OR explain LIKE '%Join%')
+FROM (
+    EXPLAIN
+    SELECT k FROM l_dist_direct_06186 WHERE rand() % 2 = 0
+    INTERSECT
+    SELECT rk FROM r_dist_direct_06186
+    SETTINGS optimize_intersect_by_sharding_key = 1
+);
+
+-- Server-constant function (`hostName`)
+SELECT
+    countIf(explain LIKE '%ReadFromRemote%'),
+    countIf(explain LIKE '%IntersectOrExcept%' OR explain LIKE '%Join%')
+FROM (
+    EXPLAIN
+    SELECT k, hostName() FROM l_dist_direct_06186
+    INTERSECT
+    SELECT rk, hostName() FROM r_dist_direct_06186
+    SETTINGS optimize_intersect_by_sharding_key = 1
+);
+
+-- Persistent `ENGINE = Remote` table (`is_remote_function` / `owned_cluster`)
+SELECT
+    countIf(explain LIKE '%ReadFromRemote%'),
+    countIf(explain LIKE '%IntersectOrExcept%' OR explain LIKE '%Join%')
+FROM (
+    EXPLAIN
+    SELECT k FROM l_remote_06186 WHERE lv < 50
+    INTERSECT
+    SELECT k FROM l_remote_06186 WHERE lv >= 10
+    SETTINGS optimize_intersect_by_sharding_key = 1
+);
+
 -- force_optimize_skip_unused_shards = 1 with optimize_skip_unused_shards = 1
 SELECT count() FROM (
     SELECT k FROM l_dist_direct_06186
@@ -538,7 +618,8 @@ SELECT count() FROM (
 )
 SETTINGS optimize_intersect_by_sharding_key = 1, optimize_skip_unused_shards = 1, force_optimize_skip_unused_shards = 1; -- { serverError UNABLE_TO_SKIP_UNUSED_SHARDS }
 
--- Lossy UInt16 -> UInt8 DISTINCT at Complete stage must agree on throwing INCOMPATIBLE_COLUMNS.
+-- Lossy UInt16 -> UInt8 DISTINCT at Complete stage must agree on throwing INCOMPATIBLE_COLUMNS
+-- both via optimize_distributed_group_by_sharding_key and via single-shard pruning.
 SELECT k FROM (
     SELECT DISTINCT k FROM l_dist_cast_06186
     INTERSECT DISTINCT
@@ -552,6 +633,20 @@ SELECT k FROM (
     SELECT DISTINCT rk FROM r_dist_cast_06186
 )
 SETTINGS optimize_intersect_by_sharding_key = 1, optimize_skip_unused_shards = 1, optimize_distributed_group_by_sharding_key = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+
+SELECT k FROM (
+    SELECT DISTINCT k FROM l_dist_cast_06186 WHERE k = 0
+    INTERSECT DISTINCT
+    SELECT DISTINCT rk FROM r_dist_cast_06186 WHERE rk = 0
+)
+SETTINGS optimize_intersect_by_sharding_key = 0, optimize_skip_unused_shards = 1, optimize_distributed_group_by_sharding_key = 0; -- { serverError INCOMPATIBLE_COLUMNS }
+
+SELECT k FROM (
+    SELECT DISTINCT k FROM l_dist_cast_06186 WHERE k = 0
+    INTERSECT DISTINCT
+    SELECT DISTINCT rk FROM r_dist_cast_06186 WHERE rk = 0
+)
+SETTINGS optimize_intersect_by_sharding_key = 1, optimize_skip_unused_shards = 1, optimize_distributed_group_by_sharding_key = 0; -- { serverError INCOMPATIBLE_COLUMNS }
 
 SELECT 'row_policy_skips_localization';
 DROP ROW POLICY IF EXISTS rp_r_06186 ON r_dist_direct_06186;
@@ -601,6 +696,22 @@ SELECT count() FROM (
 )
 SETTINGS optimize_intersect_by_sharding_key = 0, log_comment = '06186_unlocalized_intersect';
 
+-- Shard pruning with optimize_skip_unused_shards = 1: point filter queries only 1 shard;
+-- disjoint sharding filters prune to 0 shards (`ReadNothingStep`, 0 secondary queries).
+SELECT count() FROM (
+    SELECT k FROM l_dist_direct_06186 WHERE k = 5
+    INTERSECT DISTINCT
+    SELECT rk FROM r_dist_direct_06186 WHERE rk = 5
+)
+SETTINGS optimize_intersect_by_sharding_key = 1, optimize_skip_unused_shards = 1, log_comment = '06186_pruned_1_shard';
+
+SELECT count() FROM (
+    SELECT k FROM l_dist_direct_06186 WHERE k = 0
+    INTERSECT DISTINCT
+    SELECT rk FROM r_dist_direct_06186 WHERE rk = 1
+)
+SETTINGS optimize_intersect_by_sharding_key = 1, optimize_skip_unused_shards = 1, log_comment = '06186_pruned_0_shards';
+
 SYSTEM FLUSH LOGS query_log;
 
 SELECT
@@ -635,6 +746,37 @@ WHERE event_date >= yesterday()
         AND log_comment = '06186_unlocalized_intersect'
   );
 
+SELECT
+    count() = 1 AS pruned_to_single_shard,
+    countIf(query LIKE '%INTERSECT%') = 1 AS pruned_shard_executes_intersect
+FROM system.query_log
+WHERE event_date >= yesterday()
+  AND type = 'QueryFinish'
+  AND is_initial_query = 0
+  AND initial_query_id IN (
+      SELECT query_id FROM system.query_log
+      WHERE event_date >= yesterday()
+        AND current_database = currentDatabase()
+        AND type = 'QueryFinish'
+        AND is_initial_query = 1
+        AND log_comment = '06186_pruned_1_shard'
+  );
+
+SELECT
+    count() = 0 AS disjoint_pruned_to_zero_shards
+FROM system.query_log
+WHERE event_date >= yesterday()
+  AND type = 'QueryFinish'
+  AND is_initial_query = 0
+  AND initial_query_id IN (
+      SELECT query_id FROM system.query_log
+      WHERE event_date >= yesterday()
+        AND current_database = currentDatabase()
+        AND type = 'QueryFinish'
+        AND is_initial_query = 1
+        AND log_comment = '06186_pruned_0_shards'
+  );
+
 DROP TABLE l_dist_direct_06186;
 DROP TABLE r_dist_direct_06186;
 DROP TABLE t_dist_direct_06186;
@@ -658,6 +800,7 @@ DROP TABLE l_dist_cast_06186;
 DROP TABLE r_dist_cast_06186;
 DROP TABLE l_dist_loc_06186;
 DROP TABLE r_dist_loc_06186;
+DROP TABLE l_remote_06186;
 DROP TABLE l_local_06186;
 DROP TABLE r_local_06186;
 DROP TABLE t_local_06186;

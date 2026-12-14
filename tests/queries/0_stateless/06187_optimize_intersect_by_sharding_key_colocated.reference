@@ -46,6 +46,15 @@ distinct_branches_and_outer_filter
 7
 8
 9
+explicit_alias_list_and_cte_and_shard_pruning
+80	3160
+80	3160
+80	3160
+80	3160
+5
+5
+0
+0
 hash_string_sharding_equivalence
 50
 50

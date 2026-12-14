@@ -848,14 +848,15 @@ QueryProcessingStage::Enum StorageDistributed::chooseQueryProcessingStage(
     return QueryProcessingStage::WithMergeableState;
 }
 
-void StorageDistributed::checkRemoteTableConversionPreservesOrder(
-    ContextPtr local_context,
+std::optional<StorageDistributed::IncompatibleColumnConversion>
+StorageDistributed::findNonOrderPreservingLocalColumnConversion(
+    const ContextPtr & local_context,
     const StorageSnapshotPtr & storage_snapshot,
     const ClusterPtr & cluster,
     const std::optional<NameSet> & key_columns) const
 {
     if (remote_table_function_ptr)
-        return;
+        return std::nullopt;
 
     /// A replica on this server reads `remote_table` here, whatever `prefer_localhost_replica` says; nothing is known about the
     /// tables of other replicas, even one that shares the name here. An empty remote database is the replica's `default_database`,
@@ -890,23 +891,40 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
 
             auto declared_column = declared_columns.tryGetColumn(order_relevant_columns, remote_column.name);
             if (declared_column && !conversionPreservesOrder(*remote_column.type, *declared_column->type))
-                throw Exception(
-                    ErrorCodes::INCOMPATIBLE_COLUMNS,
-                    "Column {} has type {} in the shard table {} and type {} in the Distributed table {}, and converting "
-                    "between them does not preserve the order or the distinctness of values: the shards would sort, group or "
-                    "deduplicate by {} and the initiator would treat their result as if it were done by {}, so the query "
-                    "cannot be processed. Declare the column with "
-                    "the shard table's type, or with a type it converts to without reordering, such as a wider integer or "
-                    "a Nullable of it",
-                    backQuoteIfNeed(remote_column.name),
-                    remote_column.type->getName(),
-                    remote_table_id.getNameForLogs(),
-                    declared_column->type->getName(),
-                    getStorageID().getNameForLogs(),
-                    remote_column.type->getName(),
-                    declared_column->type->getName());
+                return IncompatibleColumnConversion{
+                    .column_name = remote_column.name,
+                    .remote_type = remote_column.type,
+                    .declared_type = declared_column->type,
+                    .remote_table_id = std::move(remote_table_id),
+                };
         }
     }
+
+    return std::nullopt;
+}
+
+void StorageDistributed::checkRemoteTableConversionPreservesOrder(
+    ContextPtr local_context,
+    const StorageSnapshotPtr & storage_snapshot,
+    const ClusterPtr & cluster,
+    const std::optional<NameSet> & key_columns) const
+{
+    if (auto incompatible = findNonOrderPreservingLocalColumnConversion(local_context, storage_snapshot, cluster, key_columns))
+        throw Exception(
+            ErrorCodes::INCOMPATIBLE_COLUMNS,
+            "Column {} has type {} in the shard table {} and type {} in the Distributed table {}, and converting "
+            "between them does not preserve the order or the distinctness of values: the shards would sort, group or "
+            "deduplicate by {} and the initiator would treat their result as if it were done by {}, so the query "
+            "cannot be processed. Declare the column with "
+            "the shard table's type, or with a type it converts to without reordering, such as a wider integer or "
+            "a Nullable of it",
+            backQuoteIfNeed(incompatible->column_name),
+            incompatible->remote_type->getName(),
+            incompatible->remote_table_id.getNameForLogs(),
+            incompatible->declared_type->getName(),
+            getStorageID().getNameForLogs(),
+            incompatible->remote_type->getName(),
+            incompatible->declared_type->getName());
 }
 
 bool StorageDistributed::hasNonOrderPreservingLocalColumnConversion(
@@ -915,37 +933,10 @@ bool StorageDistributed::hasNonOrderPreservingLocalColumnConversion(
     const ClusterPtr & cluster,
     const NameSet & key_columns) const
 {
-    if (remote_table_function_ptr || key_columns.empty())
+    if (key_columns.empty())
         return false;
 
-    NameOrderedSet remote_database_names;
-    if (cluster->getLocalShardCount() > 0)
-        remote_database_names.insert(remote_database.empty() ? local_context->getCurrentDatabase() : remote_database);
-    for (const auto & replicas : cluster->getShardsAddresses())
-        for (const auto & replica : replicas)
-            if (replica.is_this_server && !replica.default_database.empty())
-                remote_database_names.insert(remote_database.empty() ? replica.default_database : remote_database);
-
-    const GetColumnsOptions order_relevant_columns(GetColumnsOptions::AllPhysicalAndAliases);
-    const auto & declared_columns = storage_snapshot->metadata->getColumns();
-    for (const auto & remote_database_name : remote_database_names)
-    {
-        StorageID remote_table_id{remote_database_name, remote_table};
-        auto remote_table_storage = DatabaseCatalog::instance().tryGetTable(remote_table_id, local_context);
-        if (!remote_table_storage)
-            continue;
-
-        const auto remote_metadata = remote_table_storage->getInMemoryMetadataPtr(local_context, false);
-        for (const auto & col_name : key_columns)
-        {
-            auto remote_column = remote_metadata->getColumns().tryGetColumn(order_relevant_columns, col_name);
-            auto declared_column = declared_columns.tryGetColumn(order_relevant_columns, col_name);
-            if (remote_column && declared_column && !conversionPreservesOrder(*remote_column->type, *declared_column->type))
-                return true;
-        }
-    }
-
-    return false;
+    return findNonOrderPreservingLocalColumnConversion(local_context, storage_snapshot, cluster, key_columns).has_value();
 }
 
 /// Reuses the logic of isPartitionKeySuitsGroupByKey in useDataParallelAggregation.cpp
@@ -2266,6 +2257,8 @@ bool StorageDistributed::hasSameShardingKeyForColocatedRead(
     const NameAndTypePair & key, const NameAndTypePair & other_key) const
 {
     if (!cluster || cluster->getShardCount() < 2
+        || is_remote_function || other.is_remote_function
+        || owned_cluster || other.owned_cluster
         || !hasShardingKeyForReads() || !other.hasShardingKeyForReads()
         || remote_table_function_ptr || other.remote_table_function_ptr
         || !sharding_key_is_deterministic || !other.sharding_key_is_deterministic
@@ -2464,6 +2457,57 @@ ClusterPtr StorageDistributed::skipUnusedShardsWithAnalyzer(
     }
 
     return cluster->getClusterWithMultipleShards({shards.begin(), shards.end()});
+}
+
+std::optional<std::set<size_t>> StorageDistributed::tryGetMatchingShardIndicesForColocatedRead(
+    const ClusterPtr & cluster,
+    const QueryTreeNodePtr & filter_expr,
+    const PlannerContextPtr & planner_context,
+    const ContextPtr & local_context) const
+{
+    if (!cluster || !filter_expr || !sharding_key_expr || !hasShardingKeyForReads()
+        || !sharding_key_is_deterministic || sharding_key_has_unbuilt_set)
+        return std::nullopt;
+
+    const size_t limit = local_context->getSettingsRef()[Setting::optimize_skip_unused_shards_limit];
+    if (!limit || limit > SSIZE_MAX)
+        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "optimize_skip_unused_shards_limit out of range (0, {}]", SSIZE_MAX);
+
+    const ActionsDAG & sharding_key_dag = sharding_key_expr->getActionsDAG();
+    const ActionsDAG::Node * expr_node = tryFindShardingKeyOutput(sharding_key_dag, sharding_key_column_name);
+    if (expr_node == nullptr)
+        return std::nullopt;
+
+    auto local_planner_context = std::make_shared<PlannerContext>(
+        Context::createCopy(local_context),
+        planner_context->getGlobalPlannerContext(),
+        SelectQueryOptions{});
+    collectSets(filter_expr, *local_planner_context);
+
+    ColumnsWithTypeAndName empty_input_columns;
+    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
+    auto [filter_dag, correlated_subtrees] = buildActionsDAGFromExpressionNode(
+        filter_expr,
+        empty_input_columns,
+        local_planner_context,
+        empty_correlated_columns_set,
+        /*use_column_identifier_as_action_node_name=*/ false);
+
+    if (correlated_subtrees.notEmpty() || filter_dag.getOutputs().size() != 1)
+        return std::nullopt;
+
+    const auto * predicate = filter_dag.getOutputs().at(0);
+    const auto variants = evaluateExpressionOverConstantCondition(predicate, {expr_node}, local_context, limit);
+    if (!variants)
+        return std::nullopt;
+
+    std::set<size_t> shards;
+    for (const auto & variant : *variants)
+    {
+        const auto selector = createSelector(cluster, variant.at(0));
+        shards.insert(selector.begin(), selector.end());
+    }
+    return shards;
 }
 
 /// Returns a new cluster with fewer shards if constant folding for `sharding_key_expr` is possible

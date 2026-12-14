@@ -224,6 +224,65 @@ SELECT k FROM (
 ) WHERE k < 10 ORDER BY k
 SETTINGS optimize_intersect_by_sharding_key = 1;
 
+SELECT 'explicit_alias_list_and_cte_and_shard_pruning';
+SELECT count(), sum(x) FROM (
+    SELECT k FROM l_dist_06187
+    INTERSECT DISTINCT
+    SELECT rk FROM r_dist_06187
+) AS t(x)
+SETTINGS optimize_intersect_by_sharding_key = 0;
+
+SELECT count(), sum(x) FROM (
+    SELECT k FROM l_dist_06187
+    INTERSECT DISTINCT
+    SELECT rk FROM r_dist_06187
+) AS t(x)
+SETTINGS optimize_intersect_by_sharding_key = 1;
+
+WITH t(x) AS (
+    SELECT k FROM l_dist_06187
+    INTERSECT DISTINCT
+    SELECT rk FROM r_dist_06187
+)
+SELECT count(), sum(x) FROM t
+SETTINGS optimize_intersect_by_sharding_key = 0;
+
+WITH t(x) AS (
+    SELECT k FROM l_dist_06187
+    INTERSECT DISTINCT
+    SELECT rk FROM r_dist_06187
+)
+SELECT count(), sum(x) FROM t
+SETTINGS optimize_intersect_by_sharding_key = 1;
+
+SELECT k FROM (
+    SELECT k FROM l_dist_06187 WHERE k = 5
+    INTERSECT DISTINCT
+    SELECT rk FROM r_dist_06187 WHERE rk = 5
+)
+SETTINGS optimize_intersect_by_sharding_key = 0, optimize_skip_unused_shards = 1;
+
+SELECT k FROM (
+    SELECT k FROM l_dist_06187 WHERE k = 5
+    INTERSECT DISTINCT
+    SELECT rk FROM r_dist_06187 WHERE rk = 5
+)
+SETTINGS optimize_intersect_by_sharding_key = 1, optimize_skip_unused_shards = 1;
+
+SELECT count() FROM (
+    SELECT k FROM l_dist_06187 WHERE k = 0
+    INTERSECT DISTINCT
+    SELECT rk FROM r_dist_06187 WHERE rk = 1
+)
+SETTINGS optimize_intersect_by_sharding_key = 0, optimize_skip_unused_shards = 1;
+
+SELECT count() FROM (
+    SELECT k FROM l_dist_06187 WHERE k = 0
+    INTERSECT DISTINCT
+    SELECT rk FROM r_dist_06187 WHERE rk = 1
+)
+SETTINGS optimize_intersect_by_sharding_key = 1, optimize_skip_unused_shards = 1;
+
 SELECT 'hash_string_sharding_equivalence';
 CREATE TABLE shard_0.l_local_hash_06187 (s String, lv UInt64) ENGINE = MergeTree ORDER BY s;
 CREATE TABLE shard_1.l_local_hash_06187 (s String, lv UInt64) ENGINE = MergeTree ORDER BY s;

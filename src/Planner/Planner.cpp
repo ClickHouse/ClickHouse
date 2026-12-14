@@ -58,6 +58,7 @@
 #include <Processors/QueryPlan/WindowStep.h>
 #include <Processors/QueryPlan/ReadFromRecursiveCTEStep.h>
 #include <Processors/QueryPlan/ReadFromQueryResultCacheStep.h>
+#include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/Streaming/hasUnboundedStream.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
@@ -1084,6 +1085,13 @@ bool Planner::tryBuildColocatedIntersectPlan()
                 if (const auto * function_node = current->as<FunctionNode>())
                 {
                     if (!function_node->isOrdinaryCall())
+                    {
+                        valid = false;
+                        return;
+                    }
+
+                    const auto & func = function_node->getFunction();
+                    if (!func || func->isStateful() || !func->isDeterministicInScopeOfQuery() || func->isServerConstant())
                         valid = false;
                     return;
                 }
@@ -1118,7 +1126,7 @@ bool Planner::tryBuildColocatedIntersectPlan()
                 return false;
 
             if (union_node->hasRecursiveCTETable() || union_node->isCorrelated()
-                || union_node->isCTE() || union_node->isMaterialized())
+                || union_node->isMaterialized())
                 return false;
 
             if (union_node != &root_union && union_node->hasSettingsChanges())
@@ -1289,20 +1297,79 @@ bool Planner::tryBuildColocatedIntersectPlan()
     if (!found_colocated_key_position)
         return false;
 
-    /// If any branch has `DISTINCT` and the original path would execute that branch at `Complete` stage,
-    /// skip localization when a local shard replica has a non-order-preserving conversion on a referenced
-    /// column, so `optimize_intersect_by_sharding_key = 0` and `1` agree on `INCOMPATIBLE_COLUMNS`.
+    /// When `optimize_skip_unused_shards = 1`, evaluate each branch's `WHERE` predicate against its
+    /// sharding key and intersect the surviving shard sets across all branches. This avoids turning a
+    /// point-filtered query into an all-shard fan-out and lets us detect single-shard branches for
+    /// `INCOMPATIBLE_COLUMNS` agreement on `DISTINCT`.
+    std::optional<std::set<size_t>> intersected_shards;
+    std::vector<bool> branch_pruned_to_single_or_zero(branches.size(), false);
+    if (settings[Setting::optimize_skip_unused_shards])
+    {
+        for (size_t b = 0; b < branches.size(); ++b)
+        {
+            const auto & br = branches[b];
+            if (!br.query_node->hasWhere())
+                continue;
+
+            auto branch_shards = br.storage->tryGetMatchingShardIndicesForColocatedRead(
+                cluster, br.query_node->getWhere(), planner_context, query_context);
+            if (!branch_shards)
+                continue;
+
+            if (branch_shards->size() <= 1)
+                branch_pruned_to_single_or_zero[b] = true;
+
+            if (!intersected_shards)
+            {
+                intersected_shards = std::move(branch_shards);
+            }
+            else
+            {
+                std::set<size_t> next_shards;
+                for (size_t shard_idx : *intersected_shards)
+                {
+                    if (branch_shards->contains(shard_idx))
+                        next_shards.insert(shard_idx);
+                }
+                intersected_shards = std::move(next_shards);
+            }
+        }
+    }
+
+    /// If any branch has `DISTINCT` and the original path would execute that branch at `Complete` stage
+    /// (via `distributed_group_by_no_merge`, `optimize_distributed_group_by_sharding_key`, or pruning
+    /// to a single shard), skip localization when a local shard replica has a non-order-preserving
+    /// conversion on a referenced column, so `optimize_intersect_by_sharding_key = 0` and `1` agree on
+    /// `INCOMPATIBLE_COLUMNS`.
     const bool distinct_stage_is_complete = settings[Setting::distributed_group_by_no_merge] != 0
         || (settings[Setting::optimize_skip_unused_shards] && settings[Setting::optimize_distributed_group_by_sharding_key]);
-    if (distinct_stage_is_complete)
+    for (size_t b = 0; b < branches.size(); ++b)
     {
+        const auto & br = branches[b];
+        if (br.query_node->isDistinct()
+            && (distinct_stage_is_complete || branch_pruned_to_single_or_zero[b])
+            && br.storage->hasNonOrderPreservingLocalColumnConversion(
+                query_context, br.table_node->getStorageSnapshot(), cluster, br.referenced_columns))
+            return false;
+    }
+
+    Block expected_header;
+    const auto expected_cols = root_union.computeProjectionColumns();
+    for (const auto & col : expected_cols)
+        expected_header.insert(ColumnWithTypeAndName(col.type->createColumn(), col.type, col.name));
+
+    /// If shard pruning across branches leaves no common shards, no rows can match.
+    if (intersected_shards && intersected_shards->empty())
+    {
+        auto read_nothing = std::make_unique<ReadNothingStep>(std::make_shared<const Block>(std::move(expected_header)));
+        read_nothing->setStepDescription("Read from NullSource (Distributed INTERSECT)");
+        query_plan.addStep(std::move(read_nothing));
         for (const auto & br : branches)
         {
-            if (br.query_node->isDistinct()
-                && br.storage->hasNonOrderPreservingLocalColumnConversion(
-                    query_context, br.table_node->getStorageSnapshot(), cluster, br.referenced_columns))
-                return false;
+            query_plan.addStorageHolder(br.table_node->getStorage());
+            query_plan.addTableLock(br.table_node->getStorageLock());
         }
+        return true;
     }
 
     /// Choose internal projection aliases that cannot collide with any column name in any branch table.
@@ -1361,6 +1428,7 @@ bool Planner::tryBuildColocatedIntersectPlan()
             std::static_pointer_cast<ITableExpressionNode>(orig_table_ptr), std::move(local_table));
         auto & rewritten_branch = rewritten_branch_node->as<QueryNode &>();
         rewritten_branch.clearSettingsChanges();
+        rewritten_branch.setProjectionAliasesToOverride({});
 
         const auto & orig_proj_cols = orig_branch->getProjectionColumns();
         auto & proj_nodes = rewritten_branch.getProjection().getNodes();
@@ -1387,7 +1455,7 @@ bool Planner::tryBuildColocatedIntersectPlan()
     const auto union_proj_cols = rewritten_union.computeProjectionColumns();
 
     /// Wrap the shard-local `INTERSECT` in a single `SELECT` so `queryNodeToDistributedSelectQuery`,
-    /// `SelectStreamFactory`, and `ReadFromRemote` (including outer filter pushdown) see a standard `QueryNode`.
+    /// `SelectStreamFactory`, and `ReadFromRemote` see a standard `QueryNode`.
     auto outer_query = std::make_shared<QueryNode>(Context::createCopy(query_context));
     outer_query->getJoinTreeNode() = rewritten_union_node;
     NamesAndTypes outer_proj_cols;
@@ -1414,6 +1482,9 @@ bool Planner::tryBuildColocatedIntersectPlan()
 
     SelectQueryInfo shard_query_info;
     shard_query_info.cluster = cluster;
+    if (intersected_shards && intersected_shards->size() < cluster->getShardCount())
+        shard_query_info.optimized_cluster = cluster->getClusterWithMultipleShards(
+            std::vector<size_t>(intersected_shards->begin(), intersected_shards->end()));
     shard_query_info.query_tree = std::move(shard_query_tree);
     shard_query_info.query = queryNodeToDistributedSelectQuery(query_tree_for_ast);
     shard_query_info.planner_context = planner_context;
@@ -1455,11 +1526,6 @@ bool Planner::tryBuildColocatedIntersectPlan()
     }
 
     /// Rename internal shard columns back to the expected `UnionNode` output header.
-    Block expected_header;
-    const auto expected_cols = root_union.computeProjectionColumns();
-    for (const auto & col : expected_cols)
-        expected_header.insert(ColumnWithTypeAndName(col.type->createColumn(), col.type, col.name));
-
     if (!blocksHaveEqualStructure(*query_plan.getCurrentHeader(), expected_header))
     {
         auto converting_dag = ActionsDAG::makeConvertingActions(
