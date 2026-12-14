@@ -560,8 +560,12 @@ void ObjectStorageQueueMetadata::alterSettings(const SettingsChanges & changes, 
         zookeeper->set(table_metadata_path, new_metadata_str, stat.version, &new_stat);
 
     bool alters_action = false;
+    bool alters_threads_num = false;
     for (const auto & change : changes)
+    {
         alters_action |= change.name == "after_processing";
+        alters_threads_num |= change.name == "processing_threads_num";
+    }
 
     /// A replica of a `Replicated` database writes nothing: the initiator has written the node, which can be newer than the query.
     auto & node = isSecondaryDDLReplay(context) ? metadata_from_zk : new_table_metadata;
@@ -569,7 +573,7 @@ void ObjectStorageQueueMetadata::alterSettings(const SettingsChanges & changes, 
     std::lock_guard lock(settings_mutex);
     /// A newer node can be applied already by `refreshSettingsTask`.
     if (new_stat.mzxid >= settings_mzxid)
-        applySettingsFromKeeper(node, new_stat.mzxid, action_set_here);
+        applySettingsFromKeeper(node, new_stat.mzxid, action_set_here, alters_threads_num);
 }
 
 void ObjectStorageQueueMetadata::migrateToBucketsInKeeper(size_t value)
@@ -607,7 +611,7 @@ void ObjectStorageQueueMetadata::refreshSettings()
 
         std::lock_guard lock(settings_mutex);
         if (stat.mzxid > settings_mzxid)
-            applySettingsFromKeeper(node, stat.mzxid, false);
+            applySettingsFromKeeper(node, stat.mzxid, false, false);
     });
 }
 
@@ -638,7 +642,7 @@ void ObjectStorageQueueMetadata::refreshSettingsTask()
             auto node = ObjectStorageQueueTableMetadata::parse(metadata_str);
             std::lock_guard lock(settings_mutex);
             if (stat.mzxid > settings_mzxid)
-                applySettingsFromKeeper(node, stat.mzxid, false);
+                applySettingsFromKeeper(node, stat.mzxid, false, false);
         }
     }
     catch (...)
@@ -650,7 +654,7 @@ void ObjectStorageQueueMetadata::refreshSettingsTask()
         refresh_settings_task->scheduleAfter(REFRESH_SETTINGS_RETRY_MS);
 }
 
-void ObjectStorageQueueMetadata::applySettingsFromKeeper(ObjectStorageQueueTableMetadata & node, int64_t mzxid, bool action_set_here)
+void ObjectStorageQueueMetadata::applySettingsFromKeeper(ObjectStorageQueueTableMetadata & node, int64_t mzxid, bool action_set_here, bool threads_num_set_here)
 {
     NameSet names;
     for (const auto * name : {"after_processing", "loading_retries", "processing_threads_num", "tracked_files_limit", "tracked_file_ttl_sec"})
@@ -658,6 +662,8 @@ void ObjectStorageQueueMetadata::applySettingsFromKeeper(ObjectStorageQueueTable
         if (StorageObjectStorageQueue::isSettingChangeable(name, mode))
             names.insert(name);
     }
+    if (!threads_num_set_here)
+        names.erase("processing_threads_num");
 
     const auto action = node.after_processing.load();
     if ((action == ObjectStorageQueueAction::MOVE || action == ObjectStorageQueueAction::TAG)

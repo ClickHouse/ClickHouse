@@ -231,9 +231,10 @@ private:
     void migrateToBucketsInKeeper(size_t value);
 
     void refreshSettingsTask();
-    /// Apply all settings of the `metadata` node `node` with modification `mzxid`. `action_set_here`: an `ALTER` of
-    /// this server has just given a table its action, so `move` or `tag` can run.
-    void applySettingsFromKeeper(ObjectStorageQueueTableMetadata & node, int64_t mzxid, bool action_set_here)
+    /// Apply the settings of the `metadata` node `node` with modification `mzxid`. `action_set_here`: an `ALTER` of
+    /// this server has just given a table its action, so `move` or `tag` can run. `threads_num_set_here`: an `ALTER`
+    /// of this server changes `processing_threads_num`, the number of streaming tasks that only `ALTER` re-creates.
+    void applySettingsFromKeeper(ObjectStorageQueueTableMetadata & node, int64_t mzxid, bool action_set_here, bool threads_num_set_here)
         TSA_REQUIRES(settings_mutex);
     String getRefreshKey() const;
 

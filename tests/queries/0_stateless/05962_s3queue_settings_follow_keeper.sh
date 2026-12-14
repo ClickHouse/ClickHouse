@@ -61,6 +61,24 @@ $CLICKHOUSE_CLIENT -q "CREATE TABLE ${db}.c (x UInt64) ENGINE = S3Queue('http://
 $CLICKHOUSE_CLIENT --distributed_ddl_output_mode=none -q "ALTER TABLE ${db}.c ON CLUSTER test_shard_localhost MODIFY SETTING after_processing = 'delete'"
 $CLICKHOUSE_CLIENT -q "SELECT value FROM system.s3_queue_settings WHERE database = '${db}' AND table = 'c' AND name = 'after_processing'"
 
+# With `parallel_inserts`, `processing_threads_num` is the number of streaming tasks, which only an `ALTER` on this
+# server re-creates, so the value of the table stays the number of its tasks.
+p_path="/clickhouse/${CLICKHOUSE_DATABASE}/p"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE ${db}.p (x UInt64) ENGINE = S3Queue('http://localhost:11111/test/${CLICKHOUSE_DATABASE}_p/', NOSIGN, 'CSV') SETTINGS mode = 'unordered', keeper_path = '${p_path}', parallel_inserts = 1, processing_threads_num = 2"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE ${db}.p_dst (x UInt64) ENGINE = Null; CREATE MATERIALIZED VIEW ${db}.p_mv TO ${db}.p_dst AS SELECT x FROM ${db}.p"
+function print_p_threads()
+{
+    $CLICKHOUSE_CLIENT -q "SELECT (SELECT value FROM system.s3_queue_settings WHERE database = '${db}' AND table = 'p' AND name = 'processing_threads_num'), (SELECT count() FROM system.background_schedule_pool WHERE database = '${db}' AND table = 'p' AND log_name = 'ObjectStorageQueueStreamingTask')"
+}
+$CLICKHOUSE_CLIENT -q "INSERT INTO system.zookeeper (name, path, value) SELECT name, path, replaceOne(replaceOne(value, '\"processing_threads_num\":2', '\"processing_threads_num\":4'), '\"loading_retries\":10', '\"loading_retries\":5') FROM system.zookeeper WHERE path = '${p_path}' AND name = 'metadata'"
+for _ in {1..300}; do
+    [ "$($CLICKHOUSE_CLIENT -q "SELECT value FROM system.s3_queue_settings WHERE database = '${db}' AND table = 'p' AND name = 'loading_retries'")" = 5 ] && break
+    sleep 0.1
+done
+print_p_threads
+$CLICKHOUSE_CLIENT -q "ALTER TABLE ${db}.p MODIFY SETTING processing_threads_num = 3"
+print_p_threads
+
 $CLICKHOUSE_CLIENT -q "DROP DATABASE ${db}"
 
 # A queue keeps one watch on its `metadata` node however often its table is detached and attached, and the watch
