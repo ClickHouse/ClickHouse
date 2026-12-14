@@ -965,9 +965,9 @@ public:
 
     ~UnsuccessfulPutStubServer() { server->stop(); }
 
-    String getUrl() const { return "http://" + server_socket->address().toString(); }
+    [[nodiscard]] String getUrl() const { return "http://" + server_socket->address().toString(); }
 
-    size_t getRequestCount() const
+    [[nodiscard]] size_t getRequestCount() const
     {
         std::lock_guard lock(state->mutex);
         return state->received;
@@ -975,7 +975,7 @@ public:
 
     /// The number of the requests once the server has answered every request that it has received, at least one.
     /// A request that the client has given up on is among them.
-    size_t getRequestCountAfterAllAreAnswered() const
+    [[nodiscard]] size_t getRequestCountAfterAllAreAnswered() const
     {
         std::unique_lock lock(state->mutex);
         state->all_answered.wait_for(
