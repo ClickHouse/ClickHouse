@@ -7,42 +7,42 @@
       "versionId": "c33c082ec2260c6f4f3b7a67780dabde513078879bf6c10f878a75a00b604e2d",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-14T12:18:39.338Z",
+          "updatedAt": "2026-12-14T12:21:54.793Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "ar": {
-          "updatedAt": "2026-12-14T12:18:39.981Z",
+          "updatedAt": "2026-12-14T12:21:55.481Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "zh": {
-          "updatedAt": "2026-12-14T12:18:39.876Z",
+          "updatedAt": "2026-12-14T12:21:55.375Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-14T12:18:39.666Z",
+          "updatedAt": "2026-12-14T12:21:55.155Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "ru": {
-          "updatedAt": "2026-12-14T12:18:39.771Z",
+          "updatedAt": "2026-12-14T12:21:55.265Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "fr": {
-          "updatedAt": "2026-12-14T12:18:40.085Z",
+          "updatedAt": "2026-12-14T12:21:55.600Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "ja": {
-          "updatedAt": "2026-12-14T12:18:39.448Z",
+          "updatedAt": "2026-12-14T12:21:54.931Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "ko": {
-          "updatedAt": "2026-12-14T12:18:39.557Z",
+          "updatedAt": "2026-12-14T12:21:55.042Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         }
@@ -39037,51 +39037,50 @@
     },
     {
       "fileId": "05e8ff6fb016c44a9368186680eeea72084337382571190ea25fab9acbd6eae8",
-      "versionId": "c78d30ff7616ed92079acb32ca389f4827e3d44b90372e954b0fbe8a00663fb4",
+      "versionId": "84b7c1e13c6fa3db69a08d275e65015eed2040f6811d1e2f9e02354eff3020bb",
       "translations": {
-        "es": {
-          "updatedAt": "2026-08-18T23:25:00.165Z",
-          "fileName": "es/integrations/connectors/data-ingestion/apache-flink.mdx",
-          "postProcessHash": "5f207e88006f9c9f0ce3fe4189b6b2d4c89931ba97a2411197725aaf17caf808"
-        },
         "ru": {
-          "updatedAt": "2026-08-18T23:25:00.190Z",
+          "updatedAt": "2026-12-14T12:21:58.148Z",
           "fileName": "ru/integrations/connectors/data-ingestion/apache-flink.mdx",
-          "postProcessHash": "173ae6618969418ea960f115ab9fa118598d483c6ea57a72b1fabeb87dc51158"
+          "postProcessHash": "1656aeedac19c0624c21a2f15f2a8135462ccff696295c343a3ce779bb3d3849"
         },
-        "fr": {
-          "updatedAt": "2026-08-18T23:25:00.255Z",
-          "fileName": "fr/integrations/connectors/data-ingestion/apache-flink.mdx",
-          "postProcessHash": "1545be31b95f63d079de3972eca9c01509b36fa8756826e44583c257788a17de"
+        "es": {
+          "updatedAt": "2026-12-14T12:21:58.148Z",
+          "fileName": "es/integrations/connectors/data-ingestion/apache-flink.mdx",
+          "postProcessHash": "00157ecdca54997732f7f99800cef79aafb0c795d860c042f57f1b500e281fb2"
         },
         "ko": {
-          "updatedAt": "2026-08-18T23:25:00.282Z",
+          "updatedAt": "2026-12-14T12:21:58.149Z",
           "fileName": "ko/integrations/connectors/data-ingestion/apache-flink.mdx",
-          "postProcessHash": "24d0b18a821a05d02f87b59c5973652dbf9677052375a508ddc19ccea05da165"
-        },
-        "ja": {
-          "updatedAt": "2026-08-18T23:25:00.329Z",
-          "fileName": "ja/integrations/connectors/data-ingestion/apache-flink.mdx",
-          "postProcessHash": "afeb601865b380f823554990e0a4fb554601fdd7af16732b5971081b3888f014"
-        },
-        "ar": {
-          "updatedAt": "2026-08-18T23:25:00.331Z",
-          "fileName": "ar/integrations/connectors/data-ingestion/apache-flink.mdx",
-          "postProcessHash": "b7345ed9a50fac7d0a1d3f17e6d791ba96e3ba3ff52bfbfe3d6e5d4c2daf0470"
+          "postProcessHash": "b6d0fa742706ebdaca9efa37dc4c5828551c13e9d25594ce2e17bddca7551907"
         },
         "zh": {
-          "updatedAt": "2026-08-18T23:25:00.351Z",
+          "updatedAt": "2026-12-14T12:21:58.149Z",
           "fileName": "zh/integrations/connectors/data-ingestion/apache-flink.mdx",
-          "postProcessHash": "d7d6d1714ed292be20022d6ad3218bfba33741df60c3146308afe60227842a29"
+          "postProcessHash": "4e6648cb53f424339a2d6af33c47f8d4e258ac681fabfc37a92b4b1e0c102a5d"
+        },
+        "ja": {
+          "updatedAt": "2026-12-14T12:21:58.149Z",
+          "fileName": "ja/integrations/connectors/data-ingestion/apache-flink.mdx",
+          "postProcessHash": "a7e0d42113bebe1db74d7521a1bdf589b29c46064a91a03fb642d09c22c3ff05"
         },
         "pt-BR": {
-          "updatedAt": "2026-08-18T23:25:00.354Z",
+          "updatedAt": "2026-12-14T12:21:58.150Z",
           "fileName": "pt-BR/integrations/connectors/data-ingestion/apache-flink.mdx",
-          "postProcessHash": "b0563a712e5bf342021beb2d9b3281a34f4f4e7302d08999797eda90f7ea4cfb"
+          "postProcessHash": "17871661918dfdb210a995c913a39fcf88abde56a4e4ba39f6389f2ddb67f29f"
+        },
+        "fr": {
+          "updatedAt": "2026-12-14T12:21:58.150Z",
+          "fileName": "fr/integrations/connectors/data-ingestion/apache-flink.mdx",
+          "postProcessHash": "66a481366963a0c43a77bb4b194853c2d8ccfb06eaa2c804c6c29e7fee52dfa7"
+        },
+        "ar": {
+          "updatedAt": "2026-12-14T12:21:58.150Z",
+          "fileName": "ar/integrations/connectors/data-ingestion/apache-flink.mdx",
+          "postProcessHash": "fa4dccbd5eabb0da2d8b2e11810949895ef90c5f219579e7ddb51aee9d93475b"
         }
       },
-      "fileName": "integrations/connectors/data-ingestion/apache-flink.mdx",
-      "staged": false
+      "fileName": "integrations/connectors/data-ingestion/apache-flink.mdx"
     },
     {
       "fileId": "9db976a6e00b02920dbe455d18103cdd00e8fd27b23ed22b8d028b617cf473a6",
