@@ -2,11 +2,9 @@
 //! while the host exports successive row ranges. Only the host allocates storage for the
 //! resulting columns.
 
-use std::ffi::CString;
+use std::ffi::{c_char, CString};
 use std::mem::MaybeUninit;
 use std::ops::Range;
-
-use super::FFI_VortexColumnView;
 
 use vortex::array::arrays::bool::BoolArrayExt;
 use vortex::array::arrays::extension::ExtensionArrayExt;
@@ -24,15 +22,18 @@ use vortex::array::builtins::ArrayBuiltins;
 use vortex::array::{ArrayRef, ExecutionCtx, IntoArray};
 use vortex::buffer::{BitBuffer, Buffer, ByteBuffer};
 use vortex::dtype::{DType, Nullability, PType};
+use vortex::encodings::uuid::Uuid;
 use vortex::error::{vortex_ensure, vortex_err, VortexResult};
 use vortex::extension::datetime::{AnyTemporal, TemporalMetadata, TimeUnit};
-use vortex::extension::uuid::Uuid;
 use vortex::mask::{AllOr, Mask};
+
+use crate::ffi_wrap;
+use crate::runtime::DropDeferredOnExit;
 
 /// A decoded column owned by the split.
 #[repr(C)]
 pub struct FFI_VortexColumn {
-    pub(super) validity: Mask,
+    validity: Mask,
     visible: Mask,
     values: Values,
     /// The ClickHouse type of the written values, if the column writes values. The host checks
@@ -63,7 +64,7 @@ enum Values {
 }
 
 impl FFI_VortexColumn {
-    pub(super) fn batch(
+    pub(crate) fn batch(
         chunk: ArrayRef,
         expected: &DType,
         ctx: &mut ExecutionCtx,
@@ -118,35 +119,31 @@ impl FFI_VortexColumn {
             }
             DType::Extension(ext) => match ext.metadata_opt::<AnyTemporal>() {
                 Some(TemporalMetadata::Date(TimeUnit::Days)) => (
-                    Self::fixed(
-                        array.cast(DType::Primitive(PType::I32, dtype.nullability()))?,
-                        ctx,
-                    )?,
+                    Self::fixed(extension_storage(array, PType::I32, ctx)?, ctx)?,
                     Some("Date32".to_string()),
                 ),
                 Some(TemporalMetadata::Date(TimeUnit::Milliseconds)) => {
-                    let millis = array
-                        .cast(DType::Primitive(PType::I64, dtype.nullability()))?
+                    let millis = extension_storage(array, PType::I64, ctx)?
                         .execute::<PrimitiveArray>(ctx)?;
                     (
                         Values::DateMillis(millis.into_buffer::<i64>()),
                         Some("DateTime".to_string()),
                     )
                 }
-                Some(TemporalMetadata::Timestamp(unit, _)) => (
-                    Self::fixed(
-                        array.cast(DType::Primitive(PType::I64, dtype.nullability()))?,
-                        ctx,
-                    )?,
-                    Some(format!("DateTime64({})", time_scale(*unit)?)),
-                ),
-                Some(TemporalMetadata::Time(unit)) => (
-                    Self::fixed(
-                        array.cast(DType::Primitive(PType::I64, dtype.nullability()))?,
-                        ctx,
-                    )?,
-                    Some(format!("Time64({})", time_scale(*unit)?)),
-                ),
+                Some(TemporalMetadata::Timestamp(unit, _)) => {
+                    let name = format!("DateTime64({})", time_scale(*unit)?);
+                    (
+                        Self::fixed(extension_storage(array, PType::I64, ctx)?, ctx)?,
+                        Some(name),
+                    )
+                }
+                Some(TemporalMetadata::Time(unit)) => {
+                    let name = format!("Time64({})", time_scale(*unit)?);
+                    (
+                        Self::fixed(extension_storage(array, PType::I64, ctx)?, ctx)?,
+                        Some(name),
+                    )
+                }
                 _ => return Err(vortex_err!("Unsupported ClickHouse export type {dtype}")),
             },
             DType::Decimal(decimal, _) => {
@@ -263,7 +260,7 @@ impl FFI_VortexColumn {
                 let begin = starts[0];
                 let last = view.len() - 1;
                 let end = starts[last]
-                    .checked_add(view.size_at(last) as u64)
+                    .checked_add(view.size_at(last, ctx) as u64)
                     .ok_or_else(|| vortex_err!("Vortex list end offset overflow"))?;
                 vortex_ensure!(starts.is_sorted(), "Invalid Vortex list view offsets");
                 let child = view
@@ -310,6 +307,11 @@ impl FFI_VortexColumn {
         })
     }
 
+    /// The number of rows.
+    fn len(&self) -> usize {
+        self.validity.len()
+    }
+
     fn children(&self) -> &[FFI_VortexColumn] {
         match &self.values {
             Values::Struct(children) => children,
@@ -318,7 +320,7 @@ impl FFI_VortexColumn {
         }
     }
 
-    pub(super) fn view(&self, range: Range<usize>) -> FFI_VortexColumnView {
+    fn view(&self, range: Range<usize>) -> FFI_VortexColumnView {
         let rows = range.len();
         let value_bytes = match &self.values {
             Values::Fixed { dst_width, .. } => rows * dst_width,
@@ -353,7 +355,7 @@ impl FFI_VortexColumn {
         }
     }
 
-    pub(super) fn child_view(&self, range: Range<usize>, index: usize) -> FFI_VortexColumnView {
+    fn child_view(&self, range: Range<usize>, index: usize) -> FFI_VortexColumnView {
         let child_range = match &self.values {
             Values::List { ends, .. } => {
                 let boundary = |row: usize| ends[..row].last().copied().unwrap_or(0) as usize;
@@ -365,7 +367,7 @@ impl FFI_VortexColumn {
         self.children()[index].view(child_range)
     }
 
-    pub(super) fn write(
+    fn write(
         &self,
         view: FFI_VortexColumnView,
         data: &mut [MaybeUninit<u8>],
@@ -660,6 +662,21 @@ fn primitive_type(ptype: PType) -> VortexResult<&'static str> {
     })
 }
 
+/// The storage values of an extension array as `ptype`. Vortex does not cast an extension array to its storage type,
+/// the storage is read explicitly.
+fn extension_storage(
+    array: ArrayRef,
+    ptype: PType,
+    ctx: &mut ExecutionCtx,
+) -> VortexResult<ArrayRef> {
+    let nullability = array.dtype().nullability();
+    array
+        .execute::<ExtensionArray>(ctx)?
+        .storage_array()
+        .clone()
+        .cast(DType::Primitive(ptype, nullability))
+}
+
 /// The number of decimal digits of a time unit below one second.
 fn time_scale(unit: TimeUnit) -> VortexResult<u32> {
     Ok(match unit {
@@ -669,4 +686,140 @@ fn time_scale(unit: TimeUnit) -> VortexResult<u32> {
         TimeUnit::Nanoseconds => 9,
         TimeUnit::Days => return Err(vortex_err!("A time unit of days has no ClickHouse scale")),
     })
+}
+
+/// The decoded columns of a split and the next row to export.
+// The C representation gives the chunk callback the same CFI type name in Rust and C++.
+#[repr(C)]
+pub struct FFI_VortexSplit {
+    root: FFI_VortexColumn,
+    offset: usize,
+}
+
+impl FFI_VortexSplit {
+    pub(crate) fn new(root: FFI_VortexColumn) -> Self {
+        Self { root, offset: 0 }
+    }
+
+    /// The view of the next block of up to `max_rows` rows, and whether it is the last one.
+    fn next(&mut self, max_rows: usize) -> (FFI_VortexColumnView, bool) {
+        let rows = self.root.len();
+        let end = self.offset.saturating_add(max_rows).min(rows);
+        let view = self.root.view(self.offset..end);
+        self.offset = end;
+        (view, end == rows)
+    }
+}
+
+/// For the tests, which read a split several times in blocks of different sizes.
+#[cfg(test)]
+impl FFI_VortexSplit {
+    /// The number of rows that `vortex_ffi_split_next` has not returned yet.
+    pub(crate) fn rows_left(&self) -> usize {
+        self.root.len() - self.offset
+    }
+
+    /// The first row that `vortex_ffi_split_next` returns next.
+    pub(crate) fn offset(&self) -> usize {
+        self.offset
+    }
+
+    /// Makes `vortex_ffi_split_next` return the rows from `offset` again.
+    pub(crate) fn rewind(&mut self, offset: usize) {
+        self.offset = offset;
+    }
+}
+
+/// A borrowed row range and the dimensions needed to allocate its ClickHouse buffers.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FFI_VortexColumnView {
+    pub column: *const FFI_VortexColumn,
+    pub offset: usize,
+    pub rows: usize,
+    pub value_bytes: usize,
+    pub num_children: usize,
+    /// The ClickHouse type of the values that `vortex_ffi_column_write` writes, or null if the
+    /// column writes no values. A timestamp type has no time zone.
+    pub clickhouse_type: *const c_char,
+}
+
+/// Takes the next block of up to `max_rows` rows and sets `last` when no rows are left. The view
+/// and its children are valid until `on_chunk` returns, or for a split of
+/// `vortex_ffi_reader_min_max`, until it is freed.
+///
+/// # Safety
+/// `split` must be the split of the current `on_chunk` call or a live one of
+/// `vortex_ffi_reader_min_max`, `max_rows` must be positive, and `last` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn vortex_ffi_split_next(
+    split: *mut FFI_VortexSplit,
+    max_rows: usize,
+    last: *mut bool,
+) -> FFI_VortexColumnView {
+    let split = unsafe { &mut *split };
+
+    let (view, is_last) = split.next(max_rows);
+    unsafe { *last = is_last };
+    view
+}
+
+/// Frees a split of `vortex_ffi_reader_min_max`. The split of an `on_chunk` call is the scan's.
+#[no_mangle]
+pub unsafe extern "C" fn vortex_ffi_split_free(split: *mut FFI_VortexSplit) {
+    if !split.is_null() {
+        let _drop_deferred = DropDeferredOnExit;
+        unsafe { drop(Box::from_raw(split)) };
+    }
+}
+
+/// Returns a child view covering the parent rows or their list elements.
+///
+/// # Safety
+/// `view` must be an unmodified view of a live split and `index` must be below `num_children`.
+#[no_mangle]
+pub unsafe extern "C" fn vortex_ffi_column_child(
+    view: FFI_VortexColumnView,
+    index: usize,
+) -> FFI_VortexColumnView {
+    unsafe { &*view.column }.child_view(view.offset..view.offset + view.rows, index)
+}
+
+/// Fills the host column's value storage, end offsets and byte null map.
+///
+/// # Safety
+/// `view` must be an unmodified view of a live split. Each output buffer
+/// must be disjoint, aligned and writable for its given length. Empty buffers may be null.
+/// A non-null `error` must point to a writable error pointer.
+#[no_mangle]
+pub unsafe extern "C" fn vortex_ffi_column_write(
+    view: FFI_VortexColumnView,
+    values: *mut u8,
+    value_bytes: usize,
+    offsets: *mut u64,
+    num_offsets: usize,
+    nulls: *mut u8,
+    num_nulls: usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe fn buffer<'a, T>(ptr: *mut T, len: usize) -> &'a mut [std::mem::MaybeUninit<T>] {
+        if len == 0 {
+            &mut []
+        } else {
+            unsafe { std::slice::from_raw_parts_mut(ptr.cast(), len) }
+        }
+    }
+    unsafe {
+        ffi_wrap(error, -1, || {
+            (*view.column)
+                .write(
+                    view,
+                    buffer(values, value_bytes),
+                    buffer(offsets, num_offsets),
+                    buffer(nulls, num_nulls),
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(0)
+        })
+    }
 }
