@@ -83,7 +83,7 @@ String findSchemaKeyFromNamedCollection(
     if (collection.has("format_schema"))
         return "format_schema";
 
-    const String alias(schema_alias);
+    String alias(schema_alias);
     if (collection.has(alias) && !in_definition(alias))
         return alias;
 
