@@ -2478,7 +2478,8 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             else
             {
                 /// Combine already-resolved filter nodes with AND in the query tree.
-                QueryTreeNodes and_arguments{num_filters};
+                QueryTreeNodes and_arguments;
+                and_arguments.reserve(num_filters);
                 for (size_t fi = 0; fi < num_filters; ++fi)
                     and_arguments.push_back(expression->getChildren()[fi]);
                 filter_node = FunctionNode::make_shared_function("and", and_arguments, execution_context);
