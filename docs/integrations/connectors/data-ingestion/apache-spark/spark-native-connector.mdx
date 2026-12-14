@@ -1189,8 +1189,8 @@ For ClickHouse server session settings, see the
 ### Settings for reads or writes only {#query-settings-tableprovider-api}
 
 **Reads.** `spark.clickhouse.read.settings` is appended as a `SETTINGS` clause to every generated read query. The
-value is lowercased and inserted verbatim after `SETTINGS`, so it must be valid SQL (for example
-`final=1, max_execution_time=300`). It's read from the Spark session configuration: set it with `spark.conf.set(...)`,
+value is lowercased, including string values such as a `log_comment`, and inserted verbatim after `SETTINGS`, so it
+must be valid SQL (for example `final=1, max_execution_time=300`). It's read from the Spark session configuration: set it with `spark.conf.set(...)`,
 because passing it as a DataFrame `.option()` has no effect. It applies to all reads in the session until you unset it.
 
 To scope the settings to a single read, set the configuration, force the action, then unset it:
@@ -1314,7 +1314,6 @@ df.write()
 | `option.clickhouse_setting_insert_deduplicate` | `0` | Turn off deduplication of identical inserted blocks. Retried inserts can then create duplicate rows |
 | `option.clickhouse_setting_max_insert_block_size` | `1048576` | Control the maximum block size for inserts |
 | `option.clickhouse_setting_max_execution_time` | `300` | Server-side limit on query execution time (seconds). The most reliable way to bound long or runaway reads |
-| `option.clickhouse_setting_session_timeout` | `60` | Extend the HTTP session timeout (seconds) |
 
 ## Timeout configuration {#timeout-configuration}
 
@@ -1363,7 +1362,6 @@ connector or the TCP layer does.
 | Catalog property | Default | Unit | What it controls |
 |---|---|---|---|
 | `option.clickhouse_setting_max_execution_time` | `0` (unlimited) | seconds | Server-side hard cap on query execution time. Useful to stop runaway reads from consuming server resources. Unlike `spark.clickhouse.client.queryTimeout`, the server enforces it while the query runs. |
-| `option.clickhouse_setting_session_timeout` | `60` | seconds | HTTP session lifetime on the server. |
 
 ## Supported data types {#supported-data-types}
 
@@ -2029,7 +2027,6 @@ ClickHouse Java client handles compression itself.
 | **Filter push-down** | Keep `WHERE` clauses on native ClickHouse types | String, numeric, and DateTime filters are pushed down. Complex expressions are evaluated in Spark. |
 | **Avoid many small partitions** | A coarse `PARTITION BY`, for example by month | Each ClickHouse partition becomes one Spark task and one query, even when the `WHERE` clause excludes every row in it, and each task has a fixed cost. In our read benchmark, a filter that matched 1 of 512 partitions still ran 512 tasks. |
 | **Parallel reads across shards** | `spark.clickhouse.read.distributed.convertLocal=true` (default) | Enables one Spark task per shard partition. Make sure all shard hosts are accessible. |
-| **Runtime filtering** | `spark.clickhouse.read.runtimeFilter.enabled=true` | Lets dynamic filters from broadcast joins reduce the data fetched. |
 
 ### Write performance {#write-performance}
 
@@ -2274,8 +2271,8 @@ run on the ClickHouse server instead of in Spark memory, which reduces the data 
 | **Filter predicates** | `SupportsPushDownFilters` | `WHERE` conditions using standard comparison operators, `IN`, `IS NULL`, `LIKE`, etc. Unsupported expressions fall back to Spark-side evaluation. |
 | **Limit** | `SupportsPushDownLimit` | `LIMIT N` is sent to ClickHouse, which prevents full table scans for small result sets. |
 | **Top-N** | `SupportsPushDownTopN` | `ORDER BY ... LIMIT N` is sent to ClickHouse. Controlled by `spark.clickhouse.read.pushdown.topN` (default `true`). See below. |
-| **Aggregations** | `SupportsPushDownAggregates` | `GROUP BY` + aggregate functions (`SUM`, `COUNT`, `MIN`, `MAX`) are executed in ClickHouse. |
-| **Runtime filters** | `SupportsRuntimeFiltering` | Dynamic filters produced during query execution (for example from broadcast joins) are applied at scan time. Must be enabled explicitly. |
+| **Aggregations** | `SupportsPushDownAggregates` | `GROUP BY` + aggregate functions (`SUM`, `COUNT`, `MIN`, `MAX`, and `AVG`, which Spark splits into `SUM` and `COUNT`) are executed in ClickHouse, one partial result per Spark task. |
+| **Runtime filters** | `SupportsRuntimeFiltering` | Lets Spark plan dynamic filters from joins on the scan. Off by default; see below. |
 
 **Top-N.** Each input partition runs its own local top-N, and Spark performs a final global merge across partitions.
 Push-down is all-or-nothing: if any sort key can't be translated to ClickHouse (for example multi-part column
@@ -2287,6 +2284,11 @@ On Spark 3.3 only bare column sort keys are pushed down.
 ```text
 spark.clickhouse.read.runtimeFilter.enabled   true
 ```
+
+Spark adds a runtime filter only when it estimates a benefit, and it often replaces the filter with `true` at
+execution. In our tests with 0.11.0, the runtime filters Spark planned didn't appear in the SQL sent to ClickHouse, so
+don't count on this setting to reduce the data fetched. Check `system.query_log` to see what your queries actually
+send.
 
 **Not pushed down.** Joins, and select-list expressions other than plain column references, always run in Spark.
 
