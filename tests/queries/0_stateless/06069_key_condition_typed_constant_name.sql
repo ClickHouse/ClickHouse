@@ -2,6 +2,10 @@
 -- that has the same spelling: `toUInt128(1)` and `'1'` are both spelled `'1'`, and `cityHash64` returns another value for each.
 -- Each query must return the same result as without the index.
 
+-- The test is about index analysis, so do not let the random settings split the ranges by the sorting key. The split
+-- calculates the key again in the time zone of the query, and it loses rows when it is not the time zone of the `INSERT`.
+SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
+
 DROP TABLE IF EXISTS t_pk;
 DROP TABLE IF EXISTS t_skip;
 
@@ -91,9 +95,6 @@ DROP TABLE t_pk;
 -- A `DateTime` without an explicit time zone is written in `session_timezone`, which can differ between the key and the query.
 -- https://github.com/ClickHouse/ClickHouse/pull/139025#discussion_r4873280692
 SET enable_named_columns_in_function_tuple = 0;
--- The split of the ranges by the sorting key calculates the key again in the time zone of the query, and it loses rows when it
--- is not the time zone of the `INSERT`. The test is about index analysis, so do not let the random settings split the ranges.
-SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
 SET session_timezone = 'UTC';
 CREATE TABLE t_tz(x UInt64) ENGINE = MergeTree ORDER BY cityHash64(toString(tuple(x, toDateTime(0)))) SETTINGS index_granularity = 1;
 INSERT INTO t_tz SELECT number FROM numbers(1000);
