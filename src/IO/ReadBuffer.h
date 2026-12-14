@@ -16,87 +16,28 @@ class ByteRangeSet;
 
 static constexpr auto DEFAULT_PREFETCH_PRIORITY = Priority{0};
 
-/** A simple abstract class for buffered data reading (char sequences) from somewhere.
-  * Unlike std::istream, it provides access to the internal buffer,
-  *  and also allows you to manually manage the position inside the buffer.
-  *
-  * Note! `char *`, not `const char *` is used
-  *  (so that you can take out the common code into BufferBase, and also so that you can fill the buffer in with new data).
-  * This causes inconveniences - for example, when using ReadBuffer to read from a chunk of memory const char *,
-  *  you have to use const_cast.
-  *
-  * Derived classes must implement the nextImpl() method.
-  */
-class ReadBuffer : public BufferBase
+/// The inline fast paths of `ReadBuffer`, in a class without virtual functions. It exists only as the base of a `ReadBuffer`.
+class ReadBufferFastPath : public BufferBase
 {
 public:
-    /** Creates a buffer and sets a piece of available data to read to zero size,
-      *  so that the next() function is called to load the new data portion into the buffer at the first try.
-      */
-    ReadBuffer(Position ptr, size_t size) : BufferBase(ptr, size, 0) { working_buffer.resize(0); }
-
-    /** Used when the buffer is already full of data that can be read.
-      *  (in this case, pass 0 as an offset)
-      */
-    ReadBuffer(Position ptr, size_t size, size_t offset) : BufferBase(ptr, size, offset) {}
-
-    // Copying the read buffers can be dangerous because they can hold a lot of
-    // memory or open files, so better to disable the copy constructor to prevent
-    // accidental copying.
-    ReadBuffer(const ReadBuffer &) = delete;
-
-    // FIXME: behavior differs greately from `BufferBase::set()` and it's very confusing.
-    void set(Position ptr, size_t size)
-    {
-        BufferBase::set(ptr, size, 0);
-        working_buffer.resize(0);
-    }
-
-    /// Whether this buffer's nextImpl honors the external-buffer pointer set via set() -- i.e.,
-    /// reads into the caller-provided memory. Defaults to false: a buffer is external-capable
-    /// only if it explicitly opts in by overriding this, so a buffer whose nextImpl ignores
-    /// set() is never read zero-copy. Callers that want zero-copy via set()+next() must check
-    /// this first.
-    [[nodiscard]] virtual bool supportsExternalBufferMode() const { return false; }
-
-    /** read next data and fill a buffer with it; set position to the beginning of the new data
-      * (but not necessarily to the beginning of working_buffer!);
-      * return `false` in case of end, `true` otherwise; throw an exception, if something is wrong;
-      *
-      * if an exception was thrown, is the ReadBuffer left in a usable state? this varies across implementations;
-      * can the caller retry next() after an exception, or call other methods? not recommended
-      */
-    bool next();
-
-    void cancel();
-
-    [[nodiscard]] bool isCanceled() const
-    {
-        return canceled;
-    }
+    ReadBufferFastPath(const ReadBufferFastPath &) = delete;
+    ReadBufferFastPath & operator=(const ReadBufferFastPath &) = delete;
 
     void nextIfAtEnd()
     {
         if (!hasPendingData())
-            next();
+            refill();
     }
 
-    virtual ~ReadBuffer() = default;
-
-    /// True if the whole input is already in the working buffer and will never be refilled
-    /// (e.g. ReadBufferFromMemory). Lets hot parsers take the no-copy path without an RTTI check.
-    [[nodiscard]] virtual bool isMemoryBuffer() const { return false; }
-
-    /** Unlike std::istream, it returns true if all data was read
-      *  (and not in case there was an attempt to read after the end).
-      * If at the moment the position is at the end of the buffer, it calls the next() method.
-      * That is, it has a side effect - if the buffer is over, then it updates it and set the position to the beginning.
-      *
-      * Try to read after the end should throw an exception.
-      */
+    /// Unlike std::istream, it returns true if all data was read
+    /// (and not in case there was an attempt to read after the end).
+    /// If at the moment the position is at the end of the buffer, it calls the next() method.
+    /// That is, it has a side effect - if the buffer is over, then it updates it and set the position to the beginning.
+    ///
+    /// Try to read after the end should throw an exception.
     bool ALWAYS_INLINE eof()
     {
-        return !hasPendingData() && !next();
+        return !hasPendingData() && !refill();
     }
 
     void ignore()
@@ -168,7 +109,7 @@ public:
         throwReadAfterEOF();
     }
 
-    /** Reads as many as there are, no more than n bytes. */
+    /// Reads as many as there are, no more than n bytes.
     [[nodiscard]] size_t read(char * to, size_t n)
     {
         size_t bytes_copied = 0;
@@ -184,9 +125,82 @@ public:
         return bytes_copied;
     }
 
-    /** Reads n bytes with read, if there are less - throws an exception. */
+    /// Reads n bytes with read, if there are less - throws an exception.
     void readStrict(char * to, size_t n);
     void readStrict(std::span<char> to) { readStrict(to.data(), to.size()); }
+
+protected:
+    NO_INLINE bool refill();
+
+    [[noreturn]] static void throwReadAfterEOF();
+
+private:
+    friend class ReadBuffer;
+
+    ReadBufferFastPath(Position ptr, size_t size, size_t offset) : BufferBase(ptr, size, offset) {}
+    ~ReadBufferFastPath() = default;
+};
+
+/// A simple abstract class for buffered data reading (char sequences) from somewhere.
+/// Unlike std::istream, it provides access to the internal buffer,
+/// and also allows you to manually manage the position inside the buffer.
+///
+/// Note! `char *`, not `const char *` is used
+/// (so that you can take out the common code into BufferBase, and also so that you can fill the buffer in with new data).
+/// This causes inconveniences - for example, when using ReadBuffer to read from a chunk of memory const char *,
+/// you have to use const_cast.
+///
+/// Derived classes must implement the nextImpl() method.
+class ReadBuffer : public ReadBufferFastPath
+{
+public:
+    /// Creates a buffer and sets a piece of available data to read to zero size,
+    /// so that the next() function is called to load the new data portion into the buffer at the first try.
+    ReadBuffer(Position ptr, size_t size) : ReadBufferFastPath(ptr, size, 0) { working_buffer.resize(0); }
+
+    /// Used when the buffer is already full of data that can be read.
+    /// (in this case, pass 0 as an offset)
+    ReadBuffer(Position ptr, size_t size, size_t offset) : ReadBufferFastPath(ptr, size, offset) {}
+
+    // Copying the read buffers can be dangerous because they can hold a lot of
+    // memory or open files, so better to disable the copy constructor to prevent
+    // accidental copying.
+    ReadBuffer(const ReadBuffer &) = delete;
+
+    // FIXME: behavior differs greately from `BufferBase::set()` and it's very confusing.
+    void set(Position ptr, size_t size)
+    {
+        BufferBase::set(ptr, size, 0);
+        working_buffer.resize(0);
+    }
+
+    /// Whether this buffer's nextImpl honors the external-buffer pointer set via set() -- i.e.,
+    /// reads into the caller-provided memory. Defaults to false: a buffer is external-capable
+    /// only if it explicitly opts in by overriding this, so a buffer whose nextImpl ignores
+    /// set() is never read zero-copy. Callers that want zero-copy via set()+next() must check
+    /// this first.
+    [[nodiscard]] virtual bool supportsExternalBufferMode() const { return false; }
+
+    /// read next data and fill a buffer with it; set position to the beginning of the new data
+    /// (but not necessarily to the beginning of working_buffer!);
+    /// return `false` in case of end, `true` otherwise; throw an exception, if something is wrong;
+    ///
+    /// if an exception was thrown, is the ReadBuffer left in a usable state? this varies across implementations;
+    /// can the caller retry next() after an exception, or call other methods? not recommended
+    bool next();
+
+    void cancel();
+
+    [[nodiscard]] bool isCanceled() const
+    {
+        return canceled;
+    }
+
+    virtual ~ReadBuffer() = default;
+
+    /// True if the whole input is already in the working buffer and will never be refilled
+    /// (e.g. ReadBufferFromMemory). Lets hot parsers take the no-copy path without an RTTI check.
+    [[nodiscard]] virtual bool isMemoryBuffer() const { return false; }
 
     /** A method that can be more efficiently implemented in derived classes, in the case of reading large enough blocks.
       * The implementation can read data directly into `to`, without superfluous copying, if in `to` there is enough space for work.
@@ -268,9 +282,7 @@ private:
       */
     virtual bool nextImpl() { return false; }
 
-    [[noreturn]] static void throwReadAfterEOF();
 };
-
 
 using ReadBufferPtr = std::shared_ptr<ReadBuffer>;
 using ReadBufferUniquePtr = std::unique_ptr<ReadBuffer>;

@@ -97,7 +97,7 @@ void SortCursorImpl::reset(const Columns & columns, const Block & block, UInt64 
         sort_columns.push_back(columns[column_number].get());
 
         if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(sort_columns.back()))
-            sort_value_columns.push_back(makeSortValueColumn(&nullable_column->getNestedColumn(), nullable_column->getNullMapData().data()));
+            sort_value_columns.push_back(makeSortValueColumn(&nullable_column->getNestedColumn(), nullable_column->getNullMapRawDataOrZeros()));
         else
             sort_value_columns.push_back(makeSortValueColumn(sort_columns.back(), nullptr));
 
