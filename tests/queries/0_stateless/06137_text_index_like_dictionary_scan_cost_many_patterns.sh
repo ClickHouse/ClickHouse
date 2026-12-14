@@ -5,6 +5,9 @@
 # patterns, against filtering the rows, which evaluates every pattern separately. With many patterns (more than the
 # automata budget covers, so the dictionary is scanned as a whole), the scan is cheaper than filtering the rows and must
 # not be skipped, also for a wide part, where the cost check knows the size of the column.
+# Every value is stored twice, so the rows take twice the bytes of the dictionary tokens: with a single copy, the
+# decoded tokens are about as large as the column (e.g. with `serialization_info_version = 'basic'`), and the cost
+# check is at its tipping point.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -15,7 +18,7 @@ DROP TABLE IF EXISTS tab;
 CREATE TABLE tab (id UInt64, body String, INDEX idx body TYPE text(tokenizer = array, dictionary_block_size = 128))
 ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granularity = 8192, index_granularity_bytes = '10Mi';
-INSERT INTO tab SELECT number, concat(if(number % 1000 = 0, 'service', 'unrelated'), toString(number), 'error') FROM numbers(100000);
+INSERT INTO tab SELECT number, concat(if(number % 1000 = 0, 'service', 'unrelated'), toString(number % 100000), 'error') FROM numbers(200000);
 OPTIMIZE TABLE tab FINAL;
 "
 
