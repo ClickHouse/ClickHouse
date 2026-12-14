@@ -5140,13 +5140,13 @@ Used in workload scheduling. The minimum amount of RAM reserved to be used for r
 If not enough memory is available to the workload, a query is prevented from starting and waits in pending state until the reservation can be fulfilled.
 A value of `0` means no reservation.
 This setting takes effect only if MEMORY RESERVATION resource is created.
-)", EXPERIMENTAL, \
+)", BETA, \
         {"26.7", 0, 0, "New setting to reserve memory for specific workload before starting a query."}) \
     DECLARE(UInt64, min_bytes_to_spill, 64_MiB, R"(
 Used in workload scheduling.
 The minimum amount of bytes to spill.
 This setting takes effect only if MEMORY RESERVATION resource is created.
-)", EXPERIMENTAL, \
+)", BETA, \
         {"26.10", 0, 64_MiB, "New setting for dynamic spilling via workloads."}) \
     DECLARE(UInt64, max_network_bandwidth, 0, R"(
 Limits the speed of the data exchange over the network in bytes per second. This setting applies to every query.
@@ -9005,7 +9005,7 @@ This is a query-construction setting applied by the engine on the parsed query (
 It shapes result-producing `SELECT` / `UNION` queries. For a write query (`INSERT … SELECT`, `CREATE … AS SELECT`) it takes effect only when the source `SELECT` carries it in its own `SETTINGS` clause; a value inherited from a profile or session, or set on the `INSERT` / `CREATE` statement itself, does not propagate into the source `SELECT` — the same non-propagation rule that applies to any other setting.
 
 <Danger>
-`filter` is **not** an access-control mechanism and must not be used as a substitute for [row-level security policies](/concepts/features/security/access-rights#row-policy-management) or the `additional_table_filters` setting. It only adds a `WHERE` over the wrapping subquery, so the underlying data is still read and processed before the filter is applied — a query can observe the filtered-out rows during processing (for example with `throwIf` to leak information through the error path). Use row-level security or `additional_table_filters` when the goal is to restrict which rows a user may access.
+`filter` is **not** an access-control mechanism and must not be used as a substitute for [row-level security policies](/concepts/features/security/access-rights#row-policy-management). It only adds a `WHERE` over the wrapping subquery, so the underlying data is still read and processed before the filter is applied: a query can observe the filtered-out rows during processing (for example with `throwIf` to leak information through the error path). Use row-level security when the goal is to restrict which rows a user may access.
 </Danger>
 )", 0, \
         {"26.8", "", "", "New setting to add a WHERE clause around a query."}) \
@@ -9556,6 +9556,13 @@ SETTINGS additional_table_filters = {'table_1': 'x != 2'}
 ```
 
 Filters keyed on a table read through a view with `SQL SECURITY DEFINER` or `NONE` are not applied inside the view.
+
+<Warning>
+`additional_table_filters` is not an access-control mechanism, even when a [settings constraint](/concepts/features/configuration/settings/constraints-on-settings) prevents users from changing it.
+Conditions of the query, such as `PREWHERE`, can be evaluated before this filter, so they can see the rows it excludes.
+For example, an exception from such a condition can show a value of an excluded row.
+To restrict which rows a user can read, use [row policies](/concepts/features/security/access-rights#row-policy-management).
+</Warning>
 )", 0) \
     DECLARE(String, additional_result_filter, "", R"(
 An additional filter expression to apply to the result of `SELECT` query.
@@ -10681,6 +10688,11 @@ Possible values:
 
 - `opaque`: ClickHouse reads the whole view, then applies your query's conditions to the result.
 - `key_lookup`: ClickHouse pushes conditions of the form `column = constant` or `column IN (constants)` into the view, if `column` is in the primary key or partition key of the underlying `MergeTree` table.
+- `transparent`: the view is read as before 26.10: your query's conditions, `ORDER BY ... LIMIT`, and other optimizations reach into the view, and `EXPLAIN` shows its plan. This is the value with `compatibility` set to a version before 26.10, so a server that pins `compatibility` keeps the performance it had before the upgrade.
+
+<Warning>
+With `transparent`, an expression in your query's conditions can be evaluated on the rows the view hides, and reveal them, for example through an exception message. Don't use it for views that hide rows from users who can write their own queries.
+</Warning>
 
 With `opaque`, `max_rows_to_read` and `max_bytes_to_read` count everything the view reads. Expressions in the view are also computed for rows your query would filter out, so a `CAST` of `NULL` to a non-`Nullable` type can fail.
 
@@ -10690,7 +10702,7 @@ With `opaque`, `max_rows_to_read` and `max_bytes_to_read` count everything the v
 `key_lookup` trades isolation for performance. A user can compare how much data their queries read to learn whether hidden rows contain a given key value. Don't use it if your key values are confidential.
 </Warning>
 
-Set this in the definer's settings. For a `SQL SECURITY NONE` view, set it in the default profile, or in the profile named by the `system_profile` server setting if it is set. The reader's value is ignored.
+Set this in the definer's settings. For a `SQL SECURITY NONE` view, set it in the default profile, or in the profile named by the `system_profile` server setting if it is set. The reader's value is ignored, and so is the reader's `compatibility`: only the `compatibility` of the definer's settings (or of the profile for a `SQL SECURITY NONE` view) selects `transparent`. A value set explicitly there wins over `compatibility`: with `compatibility = '26.8'` and `sql_security_view_isolation = 'opaque'`, the views stay sealed.
 
 ### Which views hide rows
 
@@ -10703,8 +10715,11 @@ Since 26.10, ClickHouse treats every normal `DEFINER` or `NONE` view as hiding r
 Since 26.10.5, a `DEFINER` view is also not treated as hiding rows when the definer queries it directly, with exactly their default roles, in an initial query (not one sent from another server), and with no row policy on the view and no authentication-method `GRANTS` limit.
 
 `SQL SECURITY INVOKER` views are never read this way, but the reader needs `SELECT` on the underlying tables.
+
+With `transparent`, no view is treated as hiding rows.
 )", 0, \
-        {"26.12", "opaque", "opaque", "New setting"}) \
+        {"26.12", "opaque", "opaque", "Added the value `transparent`, which reads the views as before 26.10. The setting itself is available since 26.10.26 and 26.11.14."}, \
+        {"26.10", "transparent", "opaque", "Views with `SQL SECURITY DEFINER` or `NONE` that hide rows are sealed since 26.10. With `compatibility` before 26.10 they are read as before, so that existing deployments keep their performance."}) \
     DECLARE(Bool, distributed_index_analysis, false, R"(
 Index analysis will be distributed across replicas.
 Beneficial for shared storage and huge amount of data in cluster.
@@ -11193,9 +11208,14 @@ Force the s3 endpoint style. Possible values: auto, virtual_hosted, path.
 When the query prioritization mechanism is employed (see setting `priority`), low-priority queries wait for higher-priority queries to finish. This setting specifies the duration of waiting.
 )", BETA, \
         {"25.4", 1000, 1000, "New setting."}) \
-    DECLARE(UInt64, iceberg_insert_max_rows_in_data_file, 1000000, R"(
+    DECLARE(UInt64, iceberg_insert_max_rows_in_data_file, 100'000'000'000, R"(
 Max rows of iceberg parquet data file on insert operation.
+
+The size of a data file is limited by `iceberg_insert_max_bytes_in_data_file`, so the default doesn't limit the number of rows.
+A lower value splits the data of an insert into more files, and a table into more files to open, to list in its manifests,
+and to merge by the compaction.
 )", 0, \
+        {"26.12", 1000000, 100'000'000'000, "The data files are limited by their size (`iceberg_insert_max_bytes_in_data_file`), not by the number of rows: with 1 million rows, a compressed data file of a wide table was ~37 MiB, and an insert of a few million rows wrote several small files."}, \
         {"25.9", 1000000, 1000000, "New setting."}) \
     DECLARE(UInt64, iceberg_insert_max_bytes_in_data_file, 512_MiB, R"(
 Max bytes of iceberg parquet data file on insert operation.
@@ -11984,6 +12004,16 @@ On server startup, prevent scheduling of refreshable materialized views, as if w
 Allow to create databases with `Engine = MaterializedPostgreSQL(...)`.
 )", EXPERIMENTAL | FEATURE_GATE, allow_experimental_database_materialized_postgresql, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_database_materialized_postgresql`."}) \
+    \
+    DECLARE(Bool, enable_database_overlay, false, R"(
+Allow to create databases with `Engine = Overlay(...)`.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting. The `Overlay` database engine was available without a setting in 26.10 and 26.11, and it is experimental now."}) \
+    \
+    DECLARE(Bool, enable_database_cluster, false, R"(
+Allow to create databases with `Engine = Cluster(...)`.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting. The `Cluster` database engine was available without a setting in 26.10 and 26.11, and it is experimental now."}) \
     \
     DECLARE(Bool, allow_nullable_tuple_in_extracted_subcolumns, true, R"(
 Controls whether extracted subcolumns of type `Tuple(...)` can be typed as `Nullable(Tuple(...))`.
