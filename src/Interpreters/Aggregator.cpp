@@ -1065,9 +1065,11 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
         {
             /// `key16` is not here: it is already a lookup table of 65536 cells with the key as it is, and the cells in use
             /// for keys in a narrow range are close to each other. Packing the keys into the table of 256 cells adds
-            /// a pass over the keys, and `addBatchLookupTable8` is slower than the main loop of the aggregation for
-            /// the aggregate functions with `add` of a medium size (`group_by_functions_with_medium_add`: `entropy`,
-            /// `groupArraySorted`, `quantileTiming` were 8% to 21% slower).
+            /// a pass over the keys, and what it gives depends on the aggregate function. With one function over such
+            /// a key, `sum`, `count` and `any` were faster by up to a tenth. `min` and `max` were slower by a seventh,
+            /// though they have `addBatchLookupTable8`. The functions without it, which add in the main loop of the
+            /// aggregation in both tables, were slower by up to 30% (`group_by_functions_with_medium_add`: `entropy`,
+            /// `groupArraySorted`, `quantileTiming`; also `sumIf`).
             case AggregatedDataVariants::Type::keys16:
             case AggregatedDataVariants::Type::key32:
             case AggregatedDataVariants::Type::key64:
