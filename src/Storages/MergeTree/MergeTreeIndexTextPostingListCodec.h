@@ -40,9 +40,9 @@ namespace ErrorCodes
 ///
 /// With scoring the per-row weights follow the Index Section of the segment, so a reader of the row ids alone
 /// stops before them. Segment layout:
-///   [header][row id blocks][Index Section][weights: min_dl_byte[], max_weight_minus_one[], weights blocks]
+///   [header][row id blocks][Index Section][weights: weights blocks, min_dl_byte[], max_weight_minus_one[]]
 /// The weights blocks are encoded by the codec that the scoring kind determines (see `createWeightsCodec`),
-/// and the per-block arrays before them are the block-max inputs of the scoring (see `PackedBlockMeta`).
+/// and the per-block arrays after them are the block-max inputs of the scoring (see `PackedBlockMeta`).
 ///
 /// Assumes that input row ids are strictly increasing.
 class SegmentedPostingListCodec
@@ -252,7 +252,7 @@ private:
     SegmentData readSegmentData(ReadBuffer & in, UInt64 max_cardinality, PaddedPODArray<char> & buffer);
 
     /// Reads the weights of the segment with `header`, with `in` positioned right after its row id blocks.
-    /// Steps over the Index Section and the per-block arrays, and returns the weights blocks.
+    /// Steps over the Index Section, reads the weights, and returns their blocks without the per-block arrays after them.
     /// The result may point into `buffer`, so the row id blocks must be decoded before.
     std::span<const std::byte> readWeightsData(ReadBuffer & in, const Header & header, PaddedPODArray<char> & buffer);
 
@@ -279,7 +279,7 @@ private:
     size_t total_row_ids = 0;
     /// Scoring kind of the weights stored with the row ids, `None` without weights.
     /// With scoring `serializeTo` also emits the per-segment header block-max bytes and, after the Index Section,
-    /// the per-block `min_dl_byte[]`/`max_weight_minus_one[]` arrays and the weights blocks.
+    /// the weights blocks and the per-block `min_dl_byte[]`/`max_weight_minus_one[]` arrays.
     TextIndexScoringKind scoring;
     /// Per-block payload codec (bitpacking). On encode it is fixed by the constructor; on decode it
     /// is created from the segment header. One instance is reused across all blocks of a single encode/decode call.

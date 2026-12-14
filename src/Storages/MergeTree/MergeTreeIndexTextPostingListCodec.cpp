@@ -350,7 +350,7 @@ std::span<const std::byte> SegmentedPostingListCodec::readWeightsData(ReadBuffer
         readVarUInt(value, in);
     }
 
-    /// The weights start with the arrays of the per-block `min_dl_byte` and `max_weight_minus_one`.
+    /// The weights end with the arrays of the per-block `min_dl_byte` and `max_weight_minus_one`.
     const UInt64 arrays_bytes = 2 * num_blocks;
     const UInt64 max_weights_bytes = arrays_bytes + num_blocks * weights_codec->maxBlockBytes();
 
@@ -362,7 +362,7 @@ std::span<const std::byte> SegmentedPostingListCodec::readWeightsData(ReadBuffer
     }
 
     const char * weights_data = readContiguousBytes(in, header.weights_bytes, buffer);
-    return std::span(reinterpret_cast<const std::byte *>(weights_data) + arrays_bytes, header.weights_bytes - arrays_bytes);
+    return std::span(reinterpret_cast<const std::byte *>(weights_data), header.weights_bytes - arrays_bytes);
 }
 
 void SegmentedPostingListCodec::decode(ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, PaddedPODArray<char> & buffer)
@@ -481,17 +481,17 @@ void SegmentedPostingListCodec::serializeTo(WriteBuffer & out, TokenPostingsInfo
             writeVarUInt(meta.relative_offset, out);
 
         /// When scoring is on, the weights follow the Index Section, so that a reader of the row ids alone stops before them:
-        /// the per-block block-max UB inputs as two raw `UInt8` arrays, `min_dl_byte[]` then `max_weight_minus_one[]`,
-        /// and then the weights blocks.
+        /// the weights blocks, and then the per-block block-max UB inputs as two raw `UInt8` arrays,
+        /// `min_dl_byte[]` then `max_weight_minus_one[]`.
         if (hasScoring())
         {
+            out.write(compressed_weights.data() + descriptor.compressed_weights_offset, descriptor.compressed_weights_size);
+
             for (const auto & meta : block_metas)
                 writeBinaryLittleEndian(meta.min_dl_byte, out);
 
             for (const auto & meta : block_metas)
                 writeBinaryLittleEndian(meta.max_weight_minus_one, out);
-
-            out.write(compressed_weights.data() + descriptor.compressed_weights_offset, descriptor.compressed_weights_size);
         }
     }
 }
