@@ -1,5 +1,4 @@
 #include <Storages/MergeTree/MergeTreePartition.h>
-#include <Formats/FormatSettings.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <IO/HashingWriteBuffer.h>
@@ -66,12 +65,6 @@ namespace
             hash.update(type);
             hash.update(x);
         }
-        void operator() (const UInt512 & x) const
-        {
-            UInt8 type = Field::Types::UInt512;
-            hash.update(type);
-            hash.update(x);
-        }
         void operator() (const Int64 & x) const
         {
             UInt8 type = Field::Types::Int64;
@@ -87,12 +80,6 @@ namespace
         void operator() (const Int256 & x) const
         {
             UInt8 type = Field::Types::Int256;
-            hash.update(type);
-            hash.update(x);
-        }
-        void operator() (const Int512 & x) const
-        {
-            UInt8 type = Field::Types::Int512;
             hash.update(type);
             hash.update(x);
         }
@@ -186,12 +173,6 @@ namespace
             hash.update(type);
             hash.update(x.getValue().value);
         }
-        void operator() (const DecimalField<Decimal512> & x) const
-        {
-            UInt8 type = Field::Types::Decimal512;
-            hash.update(type);
-            hash.update(x.getValue().value);
-        }
         void operator() (const AggregateFunctionStateData & x) const
         {
             UInt8 type = Field::Types::AggregateFunctionState;
@@ -210,13 +191,6 @@ namespace
             hash.update(result.size());
             hash.update(result.data(), result.size());
         }
-        void operator() (const NumberLiteral & x) const
-        {
-            UInt8 type = Field::Types::Number;
-            hash.update(type);
-            hash.update(x.value.size());
-            hash.update(x.value.data(), x.value.size());
-        }
         void operator() (const bool & x) const
         {
             UInt8 type = Field::Types::Bool;
@@ -224,25 +198,11 @@ namespace
             hash.update(x);
         }
     };
-
-}
-
-MergeTreePartition::MergeTreePartition(Row value_) : value(std::move(value_))
-{
-    /// During INSERT, partition values are extracted from columns via `column->get()`,
-    /// which produces UInt64 Fields for Bool columns (ColumnUInt8 → NearestFieldType → UInt64).
-    /// But the query path (ALTER TABLE DROP/DETACH/ATTACH PARTITION) uses `convertFieldToType`,
-    /// which faithfully produces Bool-typed Fields. Since `LegacyFieldVisitorHash` hashes
-    /// Bool (type tag 28) differently from UInt64 (type tag 1), partition IDs won't match.
-    /// We cannot change the INSERT path or the hash without breaking existing partition IDs on disk.
-    for (auto & field : value)
-        normalizeBoolFields(field);
 }
 
 String MergeTreePartition::getID(const MergeTreeData & storage) const
 {
-    auto storage_metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), false);
-    return getID(storage_metadata_snapshot->getPartitionKey().sample_block);
+    return getID(storage.getInMemoryMetadataPtr()->getPartitionKey().sample_block);
 }
 
 /// NOTE: This ID is used to create part names which are then persisted in ZK and as directory names on the file system.
@@ -349,7 +309,7 @@ std::optional<Row> MergeTreePartition::tryParseValueFromID(const String & partit
         {
             case DATE:
             {
-                UInt32 date_yyyymmdd = 0;
+                UInt32 date_yyyymmdd;
                 readText(date_yyyymmdd, buf);
                 constexpr UInt32 min_yyyymmdd = 10000000;
                 constexpr UInt32 max_yyyymmdd = 99999999;
@@ -363,14 +323,14 @@ std::optional<Row> MergeTreePartition::tryParseValueFromID(const String & partit
             }
             case UNSIGNED:
             {
-                UInt64 value = 0;
+                UInt64 value;
                 readText(value, buf);
                 res.emplace_back(value);
                 break;
             }
             case SIGNED:
             {
-                Int64 value = 0;
+                Int64 value;
                 readText(value, buf);
                 res.emplace_back(value);
                 break;
@@ -391,8 +351,9 @@ std::optional<Row> MergeTreePartition::tryParseValueFromID(const String & partit
     return res;
 }
 
-void MergeTreePartition::serializeText(const Block & partition_key_sample, WriteBuffer & out, const FormatSettings & format_settings) const
+void MergeTreePartition::serializeText(StorageMetadataPtr metadata_snapshot, WriteBuffer & out, const FormatSettings & format_settings) const
 {
+    const auto & partition_key_sample = metadata_snapshot->getPartitionKey().sample_block;
     size_t key_size = partition_key_sample.columns();
 
     // In some cases we create empty parts and then value is empty.
@@ -426,38 +387,13 @@ void MergeTreePartition::serializeText(const Block & partition_key_sample, Write
     }
 }
 
-String MergeTreePartition::serializeToString(const Block & partition_key_sample) const
+String MergeTreePartition::serializeToString(StorageMetadataPtr metadata_snapshot) const
 {
     static FormatSettings format_settings{};
 
     WriteBufferFromOwnString out;
-    serializeText(partition_key_sample, out, format_settings);
+    serializeText(metadata_snapshot, out, format_settings);
     return out.str();
-}
-
-String MergeTreePartition::serializeToString(const IMergeTreeDataPart & part) const
-{
-    PartitionKeySamples partition_key_samples;
-    return serializeToString(partition_key_samples.get(part));
-}
-
-const Block & PartitionKeySamples::get(const IMergeTreeDataPart & part)
-{
-    if (part.info.isPatch())
-    {
-        patch_sample = part.getMetadataSnapshot()->getPartitionKey().sample_block;
-        return patch_sample;
-    }
-
-    if (table != &part.storage)
-    {
-        auto context = part.storage.getContext();
-        const auto metadata = part.storage.getInMemoryMetadataPtr(context, false);
-        table_sample = MergeTreePartition::adjustPartitionKey(metadata, context).sample_block;
-        table = &part.storage;
-    }
-
-    return table_sample;
 }
 
 void MergeTreePartition::load(const IMergeTreeDataPart & part)
@@ -479,10 +415,10 @@ void MergeTreePartition::load(const IMergeTreeDataPart & part)
 
 std::unique_ptr<WriteBufferFromFileBase> MergeTreePartition::store(
     StorageMetadataPtr metadata_snapshot, ContextPtr storage_context,
-    IDataPartStorage & data_part_storage, MergeTreeDataPartChecksums & checksums, const WriteSettings & settings) const
+    IDataPartStorage & data_part_storage, MergeTreeDataPartChecksums & checksums) const
 {
     const auto & partition_key_sample = adjustPartitionKey(metadata_snapshot, storage_context).sample_block;
-    return store(partition_key_sample, data_part_storage, checksums, settings);
+    return store(partition_key_sample, data_part_storage, checksums, storage_context->getWriteSettings());
 }
 
 std::unique_ptr<WriteBufferFromFileBase> MergeTreePartition::store(const Block & partition_key_sample, IDataPartStorage & data_part_storage, MergeTreeDataPartChecksums & checksums, const WriteSettings & settings) const
@@ -494,7 +430,7 @@ std::unique_ptr<WriteBufferFromFileBase> MergeTreePartition::store(const Block &
     HashingWriteBuffer out_hashing(*out);
     for (size_t i = 0; i < value.size(); ++i)
     {
-        partition_key_sample.getByPosition(i).type->getDefaultSerialization()->serializeBinary(value[i], out_hashing, getDefaultFormatSettings());
+        partition_key_sample.getByPosition(i).type->getDefaultSerialization()->serializeBinary(value[i], out_hashing, {});
     }
 
     out_hashing.finalize();
@@ -558,7 +494,7 @@ KeyDescription MergeTreePartition::adjustPartitionKey(const StorageMetadataPtr &
     /// calculated according to previous version - `moduloLegacy`.
     if (KeyDescription::moduloToModuloLegacyRecursive(ast_copy))
     {
-        auto adjusted_partition_key = KeyDescription::getKeyFromAST(ast_copy, metadata_snapshot->columns, metadata_snapshot->virtuals, context);
+        auto adjusted_partition_key = KeyDescription::getKeyFromAST(ast_copy, metadata_snapshot->columns, context);
         return adjusted_partition_key;
     }
 
