@@ -25,6 +25,7 @@
 #include <Storages/StorageKeeperMap.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageReplicatedMergeTree.h>
+#include <Storages/StorageTableProxy.h>
 
 #include <algorithm>
 #include <optional>
@@ -494,11 +495,24 @@ bool findOwnersOfKeeperPath(
 
 }
 
+void loadTableThatKeepsNameInKeeper(const StoragePtr & table)
+{
+    const auto * stand_in = dynamic_cast<const StorageTableProxy *>(table.get());
+    if (!stand_in)
+        return;
+
+    /// The engine is taken from the definition: the table is loaded only if it is what this function is for.
+    const String & engine_name = stand_in->getEngineNameOfDefinition();
+    if (engine_name == "KeeperMap" || (engine_name.starts_with("Replicated") && engine_name.ends_with("MergeTree")))
+        stand_in->getNested();
+}
+
 void updateNameOfTableInKeeper(const StoragePtr & table)
 {
     try
     {
-        /// A table that is not loaded yet writes its name when it is started.
+        /// A table that keeps its name in Keeper is loaded before it is renamed, see `loadTableThatKeepsNameInKeeper`,
+        /// so a table that is not loaded has nothing to update.
         if (auto replicated_table = castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Skip))
             replicated_table->updateNameInKeeper();
         else if (auto keeper_map_table = castStorage<StorageKeeperMap>(table, DeferredTable::Skip))

@@ -1,0 +1,48 @@
+--- the tables are not loaded
+map	TableProxy
+plain	TableProxy
+replicated	TableProxy
+swap_map	TableProxy
+swap_replicated	TableProxy
+--- RENAME DATABASE: the tables that keep their names in Keeper are loaded and write the names
+map	KeeperMap
+plain	TableProxy
+replicated	ReplicatedMergeTree
+swap_map	KeeperMap
+swap_replicated	ReplicatedMergeTree
+default_lazy_renamed	map
+default_lazy_renamed	replicated
+default_lazy_renamed	swap_map
+default_lazy_renamed	swap_replicated
+--- the grant on the tables of the database with the name that it had
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+--- the grant on the tables of the database with the name that it has now
+copy_map
+copy_replicated
+--- RENAME TABLE: only the tables that are renamed are loaded
+new_map	KeeperMap
+new_replicated	ReplicatedMergeTree
+plain	TableProxy
+swap_map	TableProxy
+swap_replicated	TableProxy
+default_lazy_renamed	new_map
+default_lazy_renamed	new_replicated
+--- the grant on the names that the tables had
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+--- EXCHANGE TABLES: both tables are loaded, and the tables of the paths have the names without the grant
+new_map	KeeperMap
+new_replicated	ReplicatedMergeTree
+plain	TableProxy
+swap_map	KeeperMap
+swap_replicated	ReplicatedMergeTree
+default_lazy_renamed	swap_map
+default_lazy_renamed	swap_replicated
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+--- and the tables of the other paths have the names with the grant
+default_lazy_renamed	new_map
+default_lazy_renamed	new_replicated
+copy_map
+copy_replicated

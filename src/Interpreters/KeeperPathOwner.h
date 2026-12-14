@@ -117,6 +117,13 @@ struct KeeperPathClaim
 /// and of a `KeeperMap` table as it is written to the node that the table registers itself with.
 String formatKeeperPathOwner(KeeperPathKind kind, const String & database_name, const String & table_name);
 
+/// A table of a database with `lazy_load_tables` is not loaded until it is used, and only a table that is loaded can write
+/// its name to Keeper. So a table that keeps its name there is loaded before it is renamed, or before its database is:
+/// otherwise the name in Keeper would be the one that the table had before, for as long as nothing uses the table.
+/// It is called before anything is renamed, without the locks of the database: if the table cannot be loaded,
+/// the exception is thrown, and the table is not renamed. Other tables are left as they are.
+void loadTableThatKeepsNameInKeeper(const StoragePtr & table);
+
 /// Lets a table that keeps its name in its path in Keeper write the name that it has now. It is called after a rename
 /// of the table, without the locks of the database. It does not throw: the rename is done already. A replica
 /// that could not write its name does it when it is activated in the next session of Keeper, and a `KeeperMap` table

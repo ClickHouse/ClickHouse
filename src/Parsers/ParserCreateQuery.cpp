@@ -2116,7 +2116,7 @@ Applies to database engines that store table metadata on disk (e.g. `Atomic`, `O
 **Interaction with DDL operations:**
 
 - `SELECT`, `INSERT`, `ALTER`, `DROP` transparently trigger loading of the real table engine on first use.
-- `RENAME TABLE` works without triggering a load.
+- `RENAME TABLE` works without triggering a load, except for a table that keeps its name in Keeper (`Replicated*MergeTree`, `KeeperMap`): such a table is loaded to write the new name there. The same goes for the tables of a database that is renamed.
 - Once a table is loaded, it stays loaded for the lifetime of the server process.
 
 **Limitations:**

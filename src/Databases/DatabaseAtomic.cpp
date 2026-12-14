@@ -290,6 +290,14 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
     String old_metadata_path = getObjectMetadataPath(table_name);
     String new_metadata_path = to_database.getObjectMetadataPath(to_table_name);
 
+    /// A table that keeps its name in Keeper writes the new one after the rename, and it has to be loaded for it.
+    /// It is loaded here, before the locks of the databases, and before anything is renamed.
+    if (auto table_to_rename = tryGetTableNoWait(table_name))
+        loadTableThatKeepsNameInKeeper(table_to_rename);
+    if (exchange)
+        if (auto other_table_to_rename = other_db.tryGetTableNoWait(to_table_name))
+            loadTableThatKeepsNameInKeeper(other_table_to_rename);
+
     auto detach = [](DatabaseAtomic & db, const String & table_name_, bool has_symlink) TSA_REQUIRES(db.mutex)
     {
         auto it = db.table_name_to_path.find(table_name_);

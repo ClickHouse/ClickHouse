@@ -291,11 +291,18 @@ BlockIO InterpreterRenameQuery::executeToDatabase(const ASTRenameQuery &, const 
         /// Views from the same database are checked too: their stored query keeps the old database name.
         StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(*db, old_name, getContext(), /*is_drop_database*/ false);
 
+        /// The tables that keep their names in Keeper write the new ones after the rename, and a table has to be loaded
+        /// for it. The tables of a database with `lazy_load_tables` are not, so those of them that keep their names in Keeper
+        /// are loaded here, before anything is renamed: if one of them cannot be loaded, the database is not renamed.
+        /// The iterator waits for the tables that the server is still loading after its start.
+        for (auto iterator = db->getTablesIterator(getContext()); iterator->isValid(); iterator->next())
+            loadTableThatKeepsNameInKeeper(iterator->table());
+
         db->renameDatabase(getContext(), new_name);
 
         /// The tables that keep their names in Keeper write the new ones. It is a request to Keeper for every such table,
         /// so it is done here, without the mutex of the database.
-        for (auto iterator = db->getTablesIterator(getContext(), {}, /*skip_not_loaded=*/ true); iterator->isValid(); iterator->next())
+        for (auto iterator = db->getTablesIterator(getContext()); iterator->isValid(); iterator->next())
             updateNameOfTableInKeeper(iterator->table());
     }
 
