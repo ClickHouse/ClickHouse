@@ -76,6 +76,10 @@ OPTIMIZE TABLE t_merge_sorted_deferred_rows_vertical FINAL;
 SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 't_merge_sorted_deferred_rows_vertical' AND active;
 SELECT count(), cityHash64(groupArray(tuple(*))) FROM (SELECT * FROM t_merge_sorted_deferred_rows_vertical ORDER BY k);
 
+SYSTEM FLUSH LOGS part_log;
+SELECT DISTINCT merge_algorithm FROM system.part_log
+WHERE database = currentDatabase() AND table = 't_merge_sorted_deferred_rows_vertical' AND event_type = 'MergeParts';
+
 DROP TABLE t_merge_sorted_deferred_rows_vertical;
 
 DROP TABLE t_merge_sorted_deferred_rows;
