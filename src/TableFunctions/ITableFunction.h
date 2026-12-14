@@ -152,13 +152,12 @@ public:
     static void checkSourceAccessForURI(
         const ContextPtr & context, const AccessFlags & flags, AccessTypeObjects::Source source, const String & uri);
 
+    /// Whether this is a `*Cluster` table function (e.g. `s3Cluster`, `urlCluster`). Overridden by `ITableFunctionCluster`.
+    virtual bool isClusterFunction() const { return false; }
+
     virtual ~ITableFunction() = default;
 
 protected:
-    /// Whether this is a `*Cluster` table function (e.g. `s3Cluster`, `urlCluster`). Overridden by
-    /// `ITableFunctionCluster`. Protected so derived functions can branch on the cluster context.
-    virtual bool isClusterFunction() const { return false; }
-
     /// Set only for `INSERT INTO FUNCTION ... PARTITION BY`. Each partition's destination then comes from the data,
     /// so it needs its own write access check.
     ASTPtr partition_by;
