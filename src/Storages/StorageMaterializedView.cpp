@@ -29,6 +29,7 @@
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/QueryMetadataCache.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/TemporaryReplaceTableName.h>
 #include <Interpreters/getHeaderForProcessingStage.h>
 #include <Interpreters/getTableExpressions.h>
@@ -647,6 +648,24 @@ void StorageMaterializedView::readImpl(
                 "remotely. Define the policy on the underlying tables instead",
                 storage_id.getNameForLogs(), getStorageID().getNameForLogs());
 
+        auto unproducible_policy_column = [&]
+        {
+            return Exception(ErrorCodes::ACCESS_DENIED,
+                "Cannot apply the row policy of {} to a read through the materialized view {}: the policy uses a virtual column "
+                "of the table, directly or through an ALIAS column",
+                storage_id.getNameForLogs(), getStorageID().getNameForLogs());
+        };
+
+        /// `RowPolicyData` analyzes the policy against the target's columns, which do not include its virtual columns.
+        const auto & target_columns = target_metadata_snapshot->getColumns();
+        RequiredSourceColumnsVisitor::Data policy_columns;
+        RequiredSourceColumnsVisitor(policy_columns).visit(row_policy_filter->expression->clone());
+        for (const auto & name : policy_columns.requiredColumns())
+        {
+            if (target_metadata_snapshot->virtuals.has(name) && !target_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, name))
+                throw unproducible_policy_column();
+        }
+
         if (context->hasQueryContext())
         {
             for (const auto & row_policy : row_policy_filter->policies)
@@ -658,14 +677,10 @@ void StorageMaterializedView::readImpl(
 
         /// `RowPolicyData` keeps an `ALIAS` column that reads a virtual column (e.g. `concat(_table, ':', tenant)`):
         /// the target read cannot produce it, and above the read `_table` would name the view.
-        const auto & target_columns = target_metadata_snapshot->getColumns();
         for (size_t i = column_names.size(); i < target_column_names.size(); ++i)
         {
             if (!target_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, target_column_names[i]))
-                throw Exception(ErrorCodes::ACCESS_DENIED,
-                    "Cannot apply the row policy of {} to a read through the materialized view {}: the policy uses the column {}, "
-                    "which is not stored in the table",
-                    storage_id.getNameForLogs(), getStorageID().getNameForLogs(), backQuoteIfNeed(target_column_names[i]));
+                throw unproducible_policy_column();
         }
 
         src_table_query_info.optimize_trivial_count = false;

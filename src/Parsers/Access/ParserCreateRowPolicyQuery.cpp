@@ -486,7 +486,7 @@ A row policy filters rows where the data is actually read. An `Alias` table retu
 
 Since version 26.12, a materialized view applies the row policies of its target table to the rows it reads from it. They are combined with the policies of the view itself using a logical `AND`. Earlier versions do not apply the target table's policies to reads through the view.
 
-The policies are evaluated for the user that reads the target table: the definer for a view with `SQL SECURITY DEFINER`, as for an ordinary view. A view with `SQL SECURITY NONE` reads it with no user, so no policy of the target table applies. If the target table processes the query remotely, such as a `Distributed` table, queries to the view by users its policy applies to are rejected with an `ILLEGAL_PREWHERE` error.
+The policies are evaluated for the user that reads the target table: the definer for a view with `SQL SECURITY DEFINER`, as for an ordinary view. A view with `SQL SECURITY NONE` reads it with no user, so no policy of the target table applies. If the target table processes the query remotely, such as a `Distributed` table, queries to the view by users its policy applies to are rejected with an `ILLEGAL_PREWHERE` error. A policy that reads a virtual column of the target table, such as `_partition_id`, directly or through an `ALIAS` column, cannot be applied: queries to the view by users it applies to are rejected with an `ACCESS_DENIED` error.
 
 A `Buffer` table does **not** inherit the row policies of its destination table: the policy is written against the destination's schema. Define the policy on the `Buffer` table instead.
 

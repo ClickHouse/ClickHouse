@@ -30,8 +30,11 @@ SECRET_BOB
 Code: 182
 -- a policy with an IN subquery
 2
--- parallel replicas
+-- parallel replicas, read only by the replicas
 1
+1
+06186_parallel_replicas_0	1
+06186_parallel_replicas_1	1
 -- a policy on an ALIAS column
 2
 -- a policy on an ALIAS column that reads a virtual column
@@ -43,3 +46,6 @@ Code: 497
 -- a view with an inner table
 2	SECRET_BOB
 1
+-- a policy on a virtual column
+2
+Code: 497

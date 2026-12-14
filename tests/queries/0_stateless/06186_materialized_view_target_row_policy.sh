@@ -117,10 +117,18 @@ GRANT SELECT ON $db.mv4 TO $invoker;
 EOF
 as_invoker "SELECT id FROM $db.mv4 ORDER BY id"
 
-echo '-- parallel replicas'
-as_invoker "SELECT count() FROM $db.mv SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3,
-    cluster_for_parallel_replicas = 'parallel_replicas', parallel_replicas_for_non_replicated_merge_tree = 1,
-    parallel_replicas_allow_materialized_views = 1"
+echo '-- parallel replicas, read only by the replicas'
+for plan_based in 0 1; do
+    as_invoker "SELECT count() FROM $db.mv SETTINGS enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 0,
+        parallel_replicas_plan_based = $plan_based, parallel_replicas_local_plan = 0, max_parallel_replicas = 3,
+        cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+        parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_allow_materialized_views = 1,
+        log_comment = '06186_parallel_replicas_$plan_based'"
+done
+${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
+${CLICKHOUSE_CLIENT} --query "SELECT log_comment, ProfileEvents['ParallelReplicasUsedCount'] > 0 FROM system.query_log
+    WHERE event_date >= yesterday() AND current_database = currentDatabase() AND log_comment LIKE '06186_parallel_replicas_%'
+    AND type = 'QueryFinish' AND is_initial_query ORDER BY log_comment SETTINGS enable_parallel_replicas = 0"
 
 echo '-- a policy on an ALIAS column'
 ${CLICKHOUSE_CLIENT} <<EOF
@@ -168,6 +176,18 @@ ${CLICKHOUSE_CLIENT} --query "GRANT SELECT ON $db.mv9 TO $invoker"
 as_invoker "SELECT id, secret FROM $db.mv9 ORDER BY id"
 as_invoker "SELECT count() FROM $db.mv9 SETTINGS optimize_trivial_count_query = 1"
 
+echo '-- a policy on a virtual column'
+${CLICKHOUSE_CLIENT} <<EOF
+CREATE TABLE $db.t10 (id UInt64, owner String) ENGINE = MergeTree PARTITION BY id ORDER BY id;
+INSERT INTO $db.t10 VALUES (1, 'alice'), (2, 'bob'), (3, 'carol');
+GRANT SELECT ON $db.t10 TO $definer;
+CREATE ROW POLICY p_t10 ON $db.t10 USING _partition_id = '2' TO $definer;
+CREATE MATERIALIZED VIEW $db.mv10 TO $db.t10 DEFINER = $definer SQL SECURITY DEFINER AS SELECT id, owner FROM $db.src6;
+GRANT SELECT ON $db.mv10 TO $invoker;
+EOF
+as_definer "SELECT id FROM $db.t10 ORDER BY id"
+error_code as_invoker "SELECT id FROM $db.mv10 ORDER BY id"
+
 ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY p_inner ON $db.\`$inner\`"
 ${CLICKHOUSE_CLIENT} <<EOF
 DROP TABLE $db.mv;
@@ -176,11 +196,13 @@ DROP TABLE $db.mv6;
 DROP TABLE $db.mv7;
 DROP TABLE $db.mv8;
 DROP TABLE $db.mv9;
+DROP TABLE $db.mv10;
 DROP ROW POLICY p_target ON $db.target;
 DROP ROW POLICY p_t2 ON $db.t2;
 DROP ROW POLICY p_sub ON $db.t4;
 DROP ROW POLICY p_t6 ON $db.t6;
 DROP ROW POLICY p_t7 ON $db.t7;
 DROP ROW POLICY p_t8 ON $db.t8;
+DROP ROW POLICY p_t10 ON $db.t10;
 DROP USER $definer, $invoker;
 EOF
