@@ -11,6 +11,7 @@
 #include <Common/filesystemHelpers.h>
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
+#include <Storages/StorageFile.h>
 
 
 namespace DB
@@ -46,6 +47,7 @@ InputFormatErrorsLogger::InputFormatErrorsLogger(const ContextPtr & context) : m
 
     if (context->getApplicationType() == Context::ApplicationType::SERVER)
     {
+        StorageFile::checkAccessForWritingFiles(context);
         auto user_files_path = context->getUserFilesPath();
         errors_file_path = pathToGenericString(pathFromString(user_files_path) / pathFromString(path_in_setting));
         if (!fileOrSymlinkPathStartsWith(errors_file_path, user_files_path))
@@ -68,12 +70,12 @@ InputFormatErrorsLogger::InputFormatErrorsLogger(const ContextPtr & context) : m
     write_buf = std::make_shared<WriteBufferFromFile>(errors_file_path);
 
     header = Block{
-        {std::make_shared<DataTypeDateTime>(), "time"},
-        {std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "database"},
-        {std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "table"},
-        {std::make_shared<DataTypeUInt32>(), "offset"},
-        {std::make_shared<DataTypeString>(), "reason"},
-        {std::make_shared<DataTypeString>(), "raw_data"}};
+        {make_intrusive<DataTypeDateTime>(), "time"},
+        {make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "database"},
+        {make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "table"},
+        {make_intrusive<DataTypeUInt32>(), "offset"},
+        {make_intrusive<DataTypeString>(), "reason"},
+        {make_intrusive<DataTypeString>(), "raw_data"}};
     errors_columns = header.cloneEmptyColumns();
 
     writer = context->getOutputFormat(output_format, *write_buf, header);

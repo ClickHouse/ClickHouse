@@ -66,7 +66,7 @@ public:
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of argument of function {}",
                 column->getName(), getName());
 
-        const typename ColumnVector<UInt64>::Container & data = column_concrete->getData();
+        typename ColumnVector<UInt64>::ContainerView data = column_concrete->getData();
         return getResultColumn(data, input_rows_count);
     }
 

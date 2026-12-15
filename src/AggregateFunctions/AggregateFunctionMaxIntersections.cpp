@@ -86,8 +86,8 @@ public:
     static DataTypePtr createResultType(AggregateFunctionIntersectionsKind kind_)
     {
         if (kind_ == AggregateFunctionIntersectionsKind::Count)
-            return std::make_shared<DataTypeUInt64>();
-        return std::make_shared<DataTypeNumber<PointType>>();
+            return make_intrusive<DataTypeUInt64>();
+        return make_intrusive<DataTypeNumber<PointType>>();
     }
 
     /// MaxIntersectionsData::Allocator uses the arena
