@@ -63,6 +63,9 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
 "
 files_of s1
 
+# A table that is created before the file is there: a table over the file is not created, see below.
+$CLICKHOUSE_CLIENT --enable_kdb 1 -q "CREATE TABLE flat_b (b Int64) ENGINE = KDB('$DIR/flat')"
+
 # A table in a file with the columns `` and `b`, as kdb+ serializes it.
 printf '\xff\x01\x62\x00\x63\x0b\x00\x02\x00\x00\x00\x00b\x00\x00\x00\x02\x00\x00\x00' > "$DIR/flat"
 printf '\x07\x00\x02\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00' >> "$DIR/flat"
@@ -73,9 +76,10 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     DESCRIBE kdb('$DIR/flat'); -- { serverError INCORRECT_DATA }
     SELECT * FROM kdb('$DIR/flat'); -- { serverError INCORRECT_DATA }
     SELECT count() FROM kdb('$DIR/flat'); -- { serverError INCORRECT_DATA }
-    CREATE TABLE flat_b (b Int64) ENGINE = KDB('$DIR/flat');
     SELECT b FROM flat_b; -- { serverError INCORRECT_DATA }
     DROP TABLE flat_b;
+    -- The file is loaded to compare the columns of a new table with its columns.
+    CREATE TABLE flat_b (b Int64) ENGINE = KDB('$DIR/flat'); -- { serverError INCORRECT_DATA }
 "
 
 rm -rf "$DIR"

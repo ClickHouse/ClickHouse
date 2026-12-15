@@ -24,6 +24,10 @@ function checksum_of_files()
 
 $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT '--- The file tells the type';
+    -- These two are created before the kdb+ table has files. It gets other columns than they have,
+    -- and the queries to them tell that: a table with such columns is not created over a kdb+ table that exists.
+    CREATE TABLE more (h Int16, e Float32, d Date32, s LowCardinality(String), str String, arr Array(Int32), more Int64) ENGINE = KDB('$DIR/t');
+    CREATE TABLE other (h Int16, e Float32, d Date32, s LowCardinality(String), str String, other Array(Int32)) ENGINE = KDB('$DIR/t');
     CREATE TABLE t (h Int16, e Float32, d Date32, s LowCardinality(String), str String, arr Array(Int32)) ENGINE = KDB('$DIR/t');
     INSERT INTO t VALUES (1, 1.5, '2024-01-01', 'a', 'x', [1]);
 
@@ -60,9 +64,7 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     INSERT INTO FUNCTION kdb('$DIR/t') SELECT 1, 2, today(), 'a', 'x'; -- { serverError NUMBER_OF_COLUMNS_DOESNT_MATCH }
     CREATE TABLE fewer (h Int16, e Float32) ENGINE = KDB('$DIR/t');
     INSERT INTO fewer VALUES (1, 1); -- { serverError BAD_ARGUMENTS }
-    CREATE TABLE more (h Int16, e Float32, d Date32, s LowCardinality(String), str String, arr Array(Int32), more Int64) ENGINE = KDB('$DIR/t');
     INSERT INTO more VALUES (1, 1, '2024-01-01', 'a', 'x', [1], 1); -- { serverError BAD_ARGUMENTS }
-    CREATE TABLE other (h Int16, e Float32, d Date32, s LowCardinality(String), str String, other Array(Int32)) ENGINE = KDB('$DIR/t');
     INSERT INTO other VALUES (1, 1, '2024-01-01', 'a', 'x', [1]); -- { serverError BAD_ARGUMENTS }
     -- The name of a column is the name of a file.
     INSERT INTO FUNCTION kdb('$DIR/names') SELECT 1 AS \`a/b\`; -- { serverError BAD_ARGUMENTS }

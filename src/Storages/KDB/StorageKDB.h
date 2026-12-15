@@ -86,6 +86,7 @@ public:
     /// Checks what a new table with `PARTITION BY` has to have whatever files there are:
     /// the name of the table in the database and the column of the partitions.
     /// Checks the key of a new table with `ORDER BY`: its columns have an order in the files.
+    /// Checks the columns of a new table over files that exist: the files have columns with these names.
     void checkDefinitionOfNewTable(ContextPtr context) const;
 
 private:

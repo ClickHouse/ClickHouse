@@ -963,6 +963,47 @@ void StorageKDB::checkDefinitionOfNewTable(ContextPtr context) const
         }
     }
 
+    /// The columns of a table with files are columns that the files have: a table with another column would be created,
+    /// and then every query that reads this column would fail, and `SELECT *` is such a query.
+    /// Only the names are checked, and what the columns hold is not looked at: the table can be read with other types
+    /// of its columns, and a column that is not listed can be one that cannot be read.
+    if (location.exists)
+    {
+        Names names_in_files;
+        if (location.form == TableForm::Flat)
+        {
+            /// The file is loaded, as every query to the table loads it. Nothing is needed of its columns, so they are only listed.
+            FlatTable table = readFlatTable(location.path, [](const String &) { return FlatColumnRequest{}; });
+            for (const auto & column : table.columns)
+                names_in_files.push_back(column.name);
+        }
+        else
+        {
+            /// The column of the partitions is not a file: its values are the names of the directories of the partitions.
+            /// If the directories of the table have a column with its name, that column is not seen.
+            String column_of_partitions;
+            if (location.form == TableForm::Partitioned)
+            {
+                column_of_partitions = partitionColumnName(location.partition_kind);
+                names_in_files.push_back(column_of_partitions);
+            }
+            /// The latest partition tells the columns of a partitioned table, as it is in kdb+.
+            for (auto & name : readColumnNames(location.parts.back().path))
+                if (name != column_of_partitions)
+                    names_in_files.push_back(std::move(name));
+        }
+
+        SetWithMemoryTracking<String> columns_in_files(names_in_files.begin(), names_in_files.end());
+        for (const auto & name : columns.getNamesOfPhysical())
+            if (!columns_in_files.contains(name))
+                throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,
+                    "The kdb+ table in the {} {} does not have the column {}, so a table with this column cannot be created over it. "
+                    "It has the columns: {}",
+                    location.form == TableForm::Flat ? "file" : "directory",
+                    location.form == TableForm::Flat ? location.path : location.parts.back().path,
+                    name, fmt::join(names_in_files, ", "));
+    }
+
     /// The rest is what `write` requires of a table that it creates, so that a table that no `INSERT` can write is not created.
     /// A table with files can be read with other types of its columns, with any type of the column of its partitions
     /// and with only this column, so this is only for a table that does not exist yet: inserting into it is the only use it has.
@@ -1304,6 +1345,7 @@ The list of columns can be omitted if the kdb+ table exists: then the columns ar
 If the columns are listed:
 
 - The names of the columns have to be the names of the columns of the kdb+ table. To read, a subset of the columns can be listed, in any order. To insert, all columns of the kdb+ table have to be listed.
+- If the kdb+ table exists, a table with a column that it does not have is not created: the query fails with the error `NO_SUCH_COLUMN_IN_TABLE`, which lists the columns of the kdb+ table. The columns of a partitioned table are the columns of its latest partition and the column of the partitions. Only the names are compared, so the files of the columns are not opened; a table in one file is loaded for that. If the kdb+ table does not exist yet, or if its files are replaced after the table is created, a query that reads a column that the files do not have fails with the same error.
 - A column with a `DEFAULT` or a `MATERIALIZED` expression is a column of the kdb+ table as any other: its values are calculated by the query that inserts and written to the file of the column. A column with an `ALIAS` expression is not stored.
 - The types of the columns may differ from the types that correspond to the types in kdb+. A value is converted with the rules of [CAST](/reference/functions/regular-functions/type-conversion-functions#CAST). An integer that does not fit into the type of the file of a column is not inserted: the query fails. Neither is a string that is not a value of that type, such as `'abc'` or an empty string for a column of `int`: it is not written as a null. To write a null, insert `NULL`.
 - If a column is not [Nullable](/reference/data-types/nullable), a null of `short`, `int`, `long` and of the temporal types of kdb+ is read as the default value of the type of the column: a zero, an empty string, the first date of the type. In a column of a type that holds `NULL` without being `Nullable`, such as [Variant](/reference/data-types/variant), it is `NULL`. The nulls of the other types of kdb+ are values in ClickHouse (see [Nulls and infinities](#nulls-and-infinities)), and they are converted as these values: the null of `float` is `nan` in a column of `String`.

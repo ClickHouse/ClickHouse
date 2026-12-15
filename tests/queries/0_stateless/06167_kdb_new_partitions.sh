@@ -12,11 +12,13 @@ rm -rf "$DIR"
 
 $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT '--- A new partition gets the columns of the table';
+    -- It is created before the kdb+ table has files: a table with a column that the kdb+ table does not have
+    -- is not created over the files that exist.
+    CREATE TABLE more (date Date32, x Int64, y Int64, z Int64) ENGINE = KDB('$DIR/db', 't') PARTITION BY date;
     CREATE TABLE all_columns (date Date32, x Int64, y Int64) ENGINE = KDB('$DIR/db', 't') PARTITION BY date;
     INSERT INTO all_columns VALUES ('2024-01-01', 1, 2);
 
     CREATE TABLE fewer (date Date32, x Int64) ENGINE = KDB('$DIR/db', 't');
-    CREATE TABLE more (date Date32, x Int64, y Int64, z Int64) ENGINE = KDB('$DIR/db', 't');
     CREATE TABLE other_order (date Date32, y Int64, x Int64) ENGINE = KDB('$DIR/db', 't');
     INSERT INTO fewer VALUES ('2024-01-02', 3); -- { serverError BAD_ARGUMENTS }
     INSERT INTO more VALUES ('2024-01-02', 3, 4, 5); -- { serverError BAD_ARGUMENTS }

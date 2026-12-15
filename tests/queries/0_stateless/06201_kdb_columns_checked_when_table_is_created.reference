@@ -1,0 +1,30 @@
+--- A splayed table
+0
+0
+1
+2
+0	0	10
+1	1	11
+2	2	12
+does not have the column y, so a table with this column cannot be created over it. It has the columns: x, s.
+--- A partitioned table
+2024-01-01
+2024-01-02
+a	2024-01-01
+b	2024-01-02
+does not have the column y, so a table with this column cannot be created over it. It has the columns: date, x, s.
+--- The latest partition tells the columns
+2024-01-01	1
+2024-01-02	2
+2024-01-03	3
+30
+does not have the column s, so a table with this column cannot be created over it. It has the columns: date, x, extra.
+--- A table in one file
+3
+4
+5	1
+6	2
+does not have the column a, so a table with this column cannot be created over it. It has the columns: k, v.
+--- A table that is created before the files, and a table that is attached
+1
+1
