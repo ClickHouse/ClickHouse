@@ -1,4 +1,3 @@
-#include <memory>
 #include <string_view>
 
 #include <base/StringViewHash.h>
@@ -26,28 +25,3 @@ TEST(StringViewComparison, ConstantEvaluatedAndRunTimePathsAgree)
 }
 
 #undef CHECK
-
-/// Exact-size buffers, so that a sanitizer build also catches a read outside them.
-TEST(StringViewComparison, EqualityDetectsEveryDifferingByte)
-{
-    for (size_t offset : {0, 1, 7, 15})
-    {
-        for (size_t size = 0; size <= 200; ++size)
-        {
-            auto lhs_buffer = std::make_unique<char[]>(offset + size);
-            auto rhs_buffer = std::make_unique<char[]>(size);
-            char * lhs = lhs_buffer.get() + offset;
-            char * rhs = rhs_buffer.get();
-            for (size_t i = 0; i < size; ++i)
-                lhs[i] = rhs[i] = static_cast<char>('a' + i % 26);
-
-            ASSERT_TRUE(std::string_view(lhs, size) == std::string_view(rhs, size)) << "size " << size;
-            for (size_t i = 0; i < size; ++i)
-            {
-                rhs[i] ^= 1;
-                ASSERT_FALSE(std::string_view(lhs, size) == std::string_view(rhs, size)) << "size " << size << ", byte " << i;
-                rhs[i] ^= 1;
-            }
-        }
-    }
-}

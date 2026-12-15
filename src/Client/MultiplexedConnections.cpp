@@ -1,4 +1,3 @@
-#include <Common/Socket.h>
 #include <Client/MultiplexedConnections.h>
 
 #include <Client/scaleInteractiveDelayByFanout.h>
@@ -180,9 +179,7 @@ void MultiplexedConnections::sendQuery(
         if (!replica.connection)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "MultiplexedConnections: Internal error");
 
-        replica.server_revision = replica.connection->getServerRevision(timeouts);
-
-        if (replica.server_revision < DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD)
+        if (replica.connection->getServerRevision(timeouts) < DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD)
         {
             /// Disable two-level aggregation due to version incompatibility.
             modified_settings[Setting::group_by_two_level_threshold] = 0;
@@ -288,7 +285,7 @@ void MultiplexedConnections::disconnect()
     }
 }
 
-void MultiplexedConnections::sendCancel(bool no_wait)
+void MultiplexedConnections::sendCancel()
 {
     std::lock_guard lock(cancel_mutex);
 
@@ -298,11 +295,7 @@ void MultiplexedConnections::sendCancel(bool no_wait)
     for (ReplicaState & state : replica_states)
     {
         Connection * connection = state.connection;
-        if (connection == nullptr)
-            continue;
-        if (no_wait)
-            connection->sendCancelNoWait();
-        else
+        if (connection != nullptr)
             connection->sendCancel();
     }
 
@@ -443,8 +436,6 @@ Packet MultiplexedConnections::receivePacketUnlocked(AsyncCallback async_callbac
         throw;
     }
 
-    server_revision_of_last_packet = state.server_revision;
-
     switch (packet.type)
     {
         case Protocol::Server::TimezoneUpdate:
@@ -548,11 +539,11 @@ MultiplexedConnections::ReplicaState & MultiplexedConnections::getReplicaForRead
         size_t replica_state_number = 0;
         for (const auto & replica_state : replica_states)
         {
-            fd_to_replica_state_idx.emplace(Socket(replica_state.connection->socket->impl()->sockfd()).toDescriptor(), replica_state_number);
+            fd_to_replica_state_idx.emplace(replica_state.connection->socket->impl()->sockfd(), replica_state_number);
             ++replica_state_number;
         }
     }
-    return replica_states[fd_to_replica_state_idx.at(Socket(socket.impl()->sockfd()).toDescriptor())];
+    return replica_states[fd_to_replica_state_idx.at(socket.impl()->sockfd())];
 }
 
 void MultiplexedConnections::invalidateReplica(ReplicaState & state)

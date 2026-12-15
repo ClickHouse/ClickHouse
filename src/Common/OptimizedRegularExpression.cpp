@@ -669,9 +669,6 @@ namespace DB
 RegexpAnalysisResult OptimizedRegularExpression::analyze(std::string_view regexp_)
 try
 {
-    if (regexp_.size() > max_pattern_size)
-        return {};
-
     RegexpAnalysisResult r;
     Literals alternative_literals;
     Literal required_literal;
@@ -701,11 +698,6 @@ OptimizedRegularExpression::OptimizedRegularExpression(const std::string & regex
     /// Just three following options are supported
     if (options & (~(RE_CASELESS | RE_NO_CAPTURE | RE_DOT_NL)))
         throw DB::Exception(DB::ErrorCodes::CANNOT_COMPILE_REGEXP, "OptimizedRegularExpression: Unsupported option.");
-
-    if (regexp_.size() > max_pattern_size)
-        throw DB::Exception(DB::ErrorCodes::CANNOT_COMPILE_REGEXP,
-            "OptimizedRegularExpression: the regular expression is too large: {} bytes, the maximum is {} bytes",
-            regexp_.size(), max_pattern_size);
 
     RegexpAnalysisResult result = analyze(regexp_);
     required_substring = result.required_substring;
