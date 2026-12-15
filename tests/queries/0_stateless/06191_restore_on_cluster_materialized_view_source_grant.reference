@@ -11,6 +11,9 @@ grant SELECT ON default.secret
 grant SELECT ON default.r_src
 restored
 1
+--- a view with UNION ALL needs only SELECT on the columns that it reads, as without ON CLUSTER
+restored
+restored
 --- with SELECT on secret, the views are restored on the cluster
 restored
 restored

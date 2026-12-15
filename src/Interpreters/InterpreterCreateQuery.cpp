@@ -1909,7 +1909,11 @@ SharedHeader InterpreterCreateQuery::getMaterializedViewSampleBlock(const ASTCre
     if (create.refresh_strategy)
         context->setCurrentDatabaseUnchecked(create.getDatabase());
 
-    return InterpreterSelectQueryAnalyzer::getSampleBlock(create.select->clone(),
+    /// A definition read from a backup is not normalized yet, and the analyzer rejects a set operation that is not.
+    ASTPtr select = create.select->clone();
+    normalizeSetOperations(select, context);
+
+    return InterpreterSelectQueryAnalyzer::getSampleBlock(select,
         context,
         SelectQueryOptions{}.analyze().createView().checkSubqueryTableAccess());
 }

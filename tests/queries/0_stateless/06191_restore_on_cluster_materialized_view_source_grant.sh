@@ -30,6 +30,8 @@ GRANT SELECT, BACKUP ON ${db}.other TO ${user};
 GRANT BACKUP ON ${db}.mv TO ${user};
 GRANT BACKUP ON ${db}.mv2 TO ${user};
 GRANT BACKUP ON ${db}.rmv TO ${user};
+GRANT BACKUP ON ${db}.mvu TO ${user};
+GRANT SELECT(x) ON ${db}.cols TO ${user};
 GRANT SELECT, INSERT ON ${db}.sink TO ${user};
 GRANT SELECT ON ${db}.missing TO ${user};
 GRANT INSERT ON ${db}.r_src TO ${user};
@@ -37,7 +39,9 @@ CREATE TABLE ${db}.src (x UInt32) ENGINE = MergeTree ORDER BY x;
 CREATE TABLE ${db}.secret (x UInt32) ENGINE = MergeTree ORDER BY x;
 CREATE TABLE ${db}.other (x UInt32) ENGINE = MergeTree ORDER BY x;
 CREATE TABLE ${db}.sink (x UInt32) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE ${db}.cols (x UInt32, y UInt32) ENGINE = MergeTree ORDER BY x;
 CREATE MATERIALIZED VIEW ${db}.mv TO ${db}.sink AS SELECT x FROM ${db}.src;
+CREATE MATERIALIZED VIEW ${db}.mvu TO ${db}.sink AS SELECT x FROM ${db}.src UNION ALL SELECT x FROM ${db}.cols;
 CREATE MATERIALIZED VIEW ${db}.mv2 TO ${db}.sink AS SELECT s.x AS x FROM ${db}.src AS s INNER JOIN ${db}.other AS o ON s.x = o.x;
 -- APPEND: without it, the definer of the view needs SELECT on every table of the database of its target.
 CREATE MATERIALIZED VIEW ${db}.rmv REFRESH EVERY 1 YEAR APPEND TO ${db}.sink EMPTY
@@ -51,6 +55,7 @@ BACKUP TABLE ${db}.mv, TABLE ${db}.src AS ${db}.secret TO $(backup b1) FORMAT Nu
 BACKUP TABLE ${db}.mv2, TABLE ${db}.src AS ${db}.missing, TABLE ${db}.other AS ${db}.secret TO $(backup b2) FORMAT Null;
 BACKUP TABLE ${db}.rmv, TABLE ${db}.src AS ${db}.secret TO $(backup b3) FORMAT Null;
 BACKUP TABLE ${db}.src, TABLE ${db}.mv TO $(backup b0) FORMAT Null;
+BACKUP TABLE ${db}.mvu TO $(backup b4) FORMAT Null;
 "
 
 # Prints the grant that the query of the user lacks, or `restored`. The other arguments go to the client.
@@ -85,6 +90,10 @@ ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${db}.r_src TO ${user}"
 restore "RESTORE TABLE ${db}.src AS ${db}.r_src, TABLE ${db}.mv AS ${db}.r_mv_self ${cluster} FROM $(backup b0) FORMAT Null"
 ${CLICKHOUSE_CLIENT} --user "${user}" -q "SELECT count() FROM ${db}.r_src"
 
+echo '--- a view with UNION ALL needs only SELECT on the columns that it reads, as without ON CLUSTER'
+restore "RESTORE TABLE ${db}.mvu AS ${db}.r_union_local FROM $(backup b4) FORMAT Null"
+restore "RESTORE TABLE ${db}.mvu AS ${db}.r_union ${cluster} FROM $(backup b4) FORMAT Null"
+
 echo '--- with SELECT on secret, the views are restored on the cluster'
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${db}.secret TO ${user}"
 restore "RESTORE TABLE ${db}.mv AS ${db}.r_cluster_ok ${cluster} FROM $(backup b1) FORMAT Null"
@@ -98,13 +107,17 @@ ${CLICKHOUSE_CLIENT} --user "${user}" -q "SELECT count() FROM ${db}.sink WHERE x
 
 ${CLICKHOUSE_CLIENT} -q "
 DROP TABLE ${db}.r_cluster_ok;
+DROP TABLE ${db}.r_union;
+DROP TABLE ${db}.r_union_local;
 DROP TABLE ${db}.r_mv_self;
 DROP TABLE ${db}.r_src;
+DROP TABLE ${db}.mvu;
 DROP TABLE ${db}.rmv;
 DROP TABLE ${db}.mv2;
 DROP TABLE ${db}.mv;
 DROP TABLE ${db}.sink;
 DROP TABLE ${db}.other;
+DROP TABLE ${db}.cols;
 DROP TABLE ${db}.secret;
 DROP TABLE ${db}.src;
 DROP USER ${user};
