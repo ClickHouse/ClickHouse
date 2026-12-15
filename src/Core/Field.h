@@ -63,8 +63,8 @@ struct ObjectWithSource : public FieldVector
     using FieldVector::FieldVector;
     ObjectWithSource(Object object, String source);
 
-    const Object & getObject() const;
-    const String & getSource() const;
+    [[nodiscard]] const Object & getObject() const;
+    [[nodiscard]] const String & getSource() const;
 };
 /// NOLINTEND(modernize-type-traits)
 
