@@ -425,19 +425,28 @@ private:
 /// to the type of the column matches the elements of a named tuple by name. But the elements are inserted by position, whatever
 /// the aliases are, as when a row is calculated without a template. An argument inside `identity` gives no name to the element,
 /// while its alias stays visible to the rest of the expression.
-static void wrapAliasedArgumentsOfTupleIntoIdentity(ASTPtr & ast, const ContextPtr & context)
+///
+/// `identity` is not calculated at the analysis, so inside an argument that must be a constant (`inside_always_constant_argument`)
+/// the aliased argument is put inside `tupleElement(tuple(argument), 1)` instead: it gives no name to the element either, and it is
+/// folded into a constant.
+///
+/// `formatRow` names the fields of the row by the names of the tuples in its arguments (`names_reach_format_row`), so the
+/// tuples whose names reach the formatted row through other tuples, arrays and maps keep them. A tuple under any other
+/// function, e.g. `CAST`, gives no names to its elements, because they are not seen in the row, but would match by name.
+static void wrapAliasedArgumentsOfTupleIntoIdentity(
+    ASTPtr & ast, const ContextPtr & context, bool inside_always_constant_argument, bool names_reach_format_row)
 {
     auto * function = ast->as<ASTFunction>();
     if (!function || !function->arguments)
         return;
 
-    /// `formatRow` names the fields of the row by the arguments, so an `identity` inside them would change the result.
-    if (function->name == "formatRow" || function->name == "formatRowNoNewline")
-        return;
-
     auto & arguments = function->arguments->children;
 
-    /// An argument that must be a constant stays as it is, because `identity` is not calculated at the analysis.
+    bool is_format_row = function->name == "formatRow" || function->name == "formatRowNoNewline";
+    bool is_tuple = function->name == "tuple";
+    bool passes_names_to_format_row = is_format_row
+        || (names_reach_format_row && (is_tuple || function->name == "array" || function->name == "map"));
+
     ColumnNumbers always_constant_arguments;
     if (auto resolver = FunctionFactory::instance().tryGet(function->name, context))
         always_constant_arguments = resolver->getArgumentsThatAreAlwaysConstant();
@@ -449,15 +458,24 @@ static void wrapAliasedArgumentsOfTupleIntoIdentity(ASTPtr & ast, const ContextP
         /// The parameters of a lambda are not expressions, and the set of `IN` is a constant, in which the names mean nothing.
         if ((is_lambda && i == 0) || (is_in && i == 1))
             continue;
-        if (std::find(always_constant_arguments.begin(), always_constant_arguments.end(), i) != always_constant_arguments.end())
-            continue;
-        wrapAliasedArgumentsOfTupleIntoIdentity(arguments[i], context);
+        bool is_always_constant
+            = std::find(always_constant_arguments.begin(), always_constant_arguments.end(), i) != always_constant_arguments.end();
+        wrapAliasedArgumentsOfTupleIntoIdentity(
+            arguments[i], context, inside_always_constant_argument || is_always_constant, passes_names_to_format_row);
     }
 
-    if (function->name == "tuple")
+    if (is_tuple && !names_reach_format_row)
+    {
         for (auto & argument : arguments)
-            if (!argument->tryGetAlias().empty())
+        {
+            if (argument->tryGetAlias().empty())
+                continue;
+            if (inside_always_constant_argument)
+                argument = makeASTFunction("tupleElement", makeASTFunction("tuple", std::move(argument)), make_intrusive<ASTLiteral>(UInt64(1)));
+            else
                 argument = makeASTFunction("identity", std::move(argument));
+        }
+    }
 }
 
 
@@ -525,7 +543,7 @@ ConstantExpressionTemplate::TemplateStructure::TemplateStructure(LiteralsInfo & 
 
     /// After the `if` is replaced: the branch with an alias may become an argument of a tuple.
     if (context->getSettingsRef()[Setting::enable_named_columns_in_function_tuple])
-        wrapAliasedArgumentsOfTupleIntoIdentity(expression, context);
+        wrapAliasedArgumentsOfTupleIntoIdentity(expression, context, /*inside_always_constant_argument=*/ false, /*names_reach_format_row=*/ false);
 
     addNodesToCastResult(result_type, expression, null_as_default);
 
