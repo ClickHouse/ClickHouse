@@ -29,6 +29,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+    extern const int NO_COMMON_TYPE;
 }
 
 namespace
@@ -251,6 +252,53 @@ bool containsEnum(const DataTypePtr & type)
     return false;
 }
 
+/// The common type of the elements and the needles, but with the `Enum` types of the elements at any depth: the array is
+/// sorted by the values of the enum, and a conversion of the elements to `String` would not keep their order.
+DataTypePtr getCommonType(const DataTypePtr & elem, const DataTypePtr & needle)
+{
+    if (!containsEnum(elem))
+        return getLeastSupertype(DataTypes{elem, needle});
+
+    const DataTypePtr elem_not_nullable = removeNullable(elem);
+    const DataTypePtr needle_not_nullable = removeNullable(needle);
+    const auto * elem_array = typeid_cast<const DataTypeArray *>(elem_not_nullable.get());
+    const auto * elem_tuple = typeid_cast<const DataTypeTuple *>(elem_not_nullable.get());
+    const auto * elem_map = typeid_cast<const DataTypeMap *>(elem_not_nullable.get());
+    const auto * needle_array = typeid_cast<const DataTypeArray *>(needle_not_nullable.get());
+    const auto * needle_tuple = typeid_cast<const DataTypeTuple *>(needle_not_nullable.get());
+    const auto * needle_map = typeid_cast<const DataTypeMap *>(needle_not_nullable.get());
+
+    DataTypePtr common;
+    if (isEnum(elem_not_nullable) || isNothing(needle_not_nullable))
+    {
+        common = elem_not_nullable;
+    }
+    else if (elem_array && needle_array)
+    {
+        common = make_intrusive<DataTypeArray>(getCommonType(elem_array->getNestedType(), needle_array->getNestedType()));
+    }
+    else if (elem_tuple && needle_tuple && elem_tuple->getElements().size() == needle_tuple->getElements().size())
+    {
+        DataTypes elements;
+        for (size_t i = 0; i < elem_tuple->getElements().size(); ++i)
+            elements.push_back(getCommonType(elem_tuple->getElement(i), needle_tuple->getElement(i)));
+        common = elem_tuple->hasExplicitNames() ? make_intrusive<DataTypeTuple>(elements, elem_tuple->getElementNames())
+                                                : make_intrusive<DataTypeTuple>(elements);
+    }
+    else if (elem_map && needle_map)
+    {
+        common = make_intrusive<DataTypeMap>(
+            getCommonType(elem_map->getKeyType(), needle_map->getKeyType()),
+            getCommonType(elem_map->getValueType(), needle_map->getValueType()));
+    }
+    else
+    {
+        throw Exception(ErrorCodes::NO_COMMON_TYPE, "There is no common type for {} and {}", elem->getName(), needle->getName());
+    }
+
+    return elem->isNullable() || needle->isNullable() ? makeNullableSafe(common) : common;
+}
+
 /// Types to which the elements of the searched array and the needles are converted.
 struct SearchTypes
 {
@@ -292,12 +340,18 @@ SearchTypes getSearchTypes(const String & function_name, const DataTypePtr & arr
             array_type->getNestedType()->getName());
     }
 
-    /// The conversion of the elements to the common type must keep their order. The conversion of an `Enum` to `String`
-    /// does not, because the array is sorted by the values of the enum, so then the needles are converted to the enum.
     const DataTypePtr elem_not_nullable = removeNullable(elem);
-    const DataTypePtr common = containsEnum(elem_not_nullable)
-        ? elem_not_nullable
-        : getLeastSupertype(DataTypes{elem_not_nullable, removeNullable(needle)});
+    const DataTypePtr common = getCommonType(elem_not_nullable, removeNullable(needle));
+
+    /// The values of a `Variant` or `Dynamic` are ordered by their types first, so a needle of such a type would not be
+    /// compared with the elements by value.
+    if ((isVariant(common) || isDynamic(common)) && !common->equals(*elem_not_nullable))
+        throw Exception(
+            ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+            "Function {} cannot search for a value of type {} in an array of {}",
+            function_name,
+            x_type->getName(),
+            array_type->getNestedType()->getName());
 
     if (!common->isComparable())
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Function {} cannot compare values of type {}", function_name, common->getName());
@@ -320,6 +374,9 @@ public:
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    /// Not on the dictionary of a `LowCardinality` needle: its default value is converted to the type of the elements as
+    /// well, which can fail, and the result would be `LowCardinality`.
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {

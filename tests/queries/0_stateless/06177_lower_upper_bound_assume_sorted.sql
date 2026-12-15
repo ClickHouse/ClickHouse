@@ -23,9 +23,14 @@ SELECT lowerBoundAssumeSorted(arraySort([nan, 2., 1.]), [inf, nan]), upperBoundA
 
 -- The common type, and `Enum` compared by value rather than by name.
 SELECT upperBoundAssumeSorted([1::UInt8, 2, 200], [-5::Int64, 1000]), lowerBoundAssumeSorted(CAST(['b', 'a'], 'Array(Enum8(\'b\' = 1, \'a\' = 2))'), 'a'), lowerBoundAssumeSorted(CAST(['b', 'a', NULL], 'Array(Nullable(Enum8(\'b\' = 1, \'a\' = 2)))'), 'a');
-SELECT lowerBoundAssumeSorted(CAST([('b', 1), ('a', 1)], 'Array(Tuple(Enum8(\'b\' = 1, \'a\' = 2), UInt8))'), ('a', 1));
+SELECT lowerBoundAssumeSorted(CAST([('b', 1), ('a', 1)], 'Array(Tuple(Enum8(\'b\' = 1, \'a\' = 2), UInt8))'), ('a', 1)),
+    lowerBoundAssumeSorted(CAST([('a', 10), ('a', 200)], 'Array(Tuple(Enum8(\'a\' = 1), UInt8))'), ('a', 300::UInt16));
+
+-- A `LowCardinality` needle is not searched on its dictionary.
+SELECT lowerBoundAssumeSorted(CAST(['a', 'b'], 'Array(Enum8(\'a\' = 1, \'b\' = 2))'), toLowCardinality(materialize('b'))), toTypeName(lowerBoundAssumeSorted([1, 2, 3], toLowCardinality(2)));
 
 -- The needle is an element or an array of elements, by depth.
 SELECT lowerBoundAssumeSorted([[1], [1, 2], [3]], [1, 2]), lowerBoundAssumeSorted([[1], [1, 2], [3]], [[1, 2], [3]]);
 SELECT lowerBoundAssumeSorted([1, 2], [[1]]); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT lowerBoundAssumeSorted([1, 2], 'a'); -- { serverError NO_COMMON_TYPE }
+SELECT lowerBoundAssumeSorted([1, 2], 2::Dynamic); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
