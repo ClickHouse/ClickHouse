@@ -14,7 +14,6 @@
 #include <random>
 
 #include <base/noncopyable.h>
-#include <boost/heap/priority_queue.hpp>
 #include <pcg_random.hpp>
 
 #include <Poco/Event.h>
@@ -23,6 +22,7 @@
 #include <Common/ThreadPool_fwd.h>
 #include <Common/ThreadWithStackSize.h>
 #include <Common/Priority.h>
+#include <Common/StablePriorityQueue.h>
 #include <base/scope_guard.h>
 
 class JobWithPriority;
@@ -247,7 +247,7 @@ private:
     bool threads_remove_themselves = true;
     const bool shutdown_on_exception = true;
 
-    boost::heap::priority_queue<JobWithPriority,boost::heap::stable<true>> jobs;
+    StablePriorityQueue<JobWithPriority> jobs;
     typename ThreadFromThreadPool::ThreadList threads;
     std::exception_ptr first_exception;
     std::stack<OnDestroyCallback> on_destroy_callbacks;

@@ -3,7 +3,6 @@
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/ThreadPool_fwd.h>
 #include <IO/AsyncReadCounters.h>
-#include <boost/heap/priority_queue.hpp>
 #include <queue>
 
 namespace DB
