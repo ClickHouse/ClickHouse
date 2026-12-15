@@ -1,6 +1,8 @@
 -- `FlattenRedundantSubqueriesPass`: a subquery in `FROM` that passes all rows of its table expression through
 -- unchanged is removed, and the outer query reads the table expression directly.
 
+-- `FlattenRedundantSubqueriesPass` keeps the subqueries with `enable_parallel_replicas`, which the test runner randomizes.
+SET enable_parallel_replicas = 0;
 SET enable_analyzer = 1;
 SET optimize_flatten_redundant_subqueries = 1;
 

@@ -8,6 +8,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # far longer than the 1 s limit, so the query must fail during analysis, before it is planned.
 # The conversion keeps the conditions in hash tables, and the hash of a column includes
 # the subquery that the column is from.
+# `optimize_flatten_redundant_subqueries` is disabled, because it would remove the subquery.
 # The test used 10000 GROUP BY keys, and then 10000 aggregate functions with `optimize_syntax_fuse_functions` before.
 # The passes over them do not hash the subquery now.
 # The conditions are the columns themselves, and not comparisons: the resolution of 10000 functions
@@ -23,7 +24,7 @@ QUERY_ID="${CLICKHOUSE_DATABASE}_wide_group_by_$(random_str 10)"
 echo "CREATE TABLE wide ($COLS) ENGINE = Memory" | $CLICKHOUSE_CLIENT
 
 echo "SELECT count() FROM (SELECT * FROM wide) WHERE $CONDITIONS FORMAT Null
-    SETTINGS enable_analyzer = 1, convert_query_to_cnf = 1, max_execution_time = 1, timeout_overflow_mode = 'throw', log_queries = 1" \
+    SETTINGS enable_analyzer = 1, optimize_flatten_redundant_subqueries = 0, convert_query_to_cnf = 1, max_execution_time = 1, timeout_overflow_mode = 'throw', log_queries = 1" \
     | $CLICKHOUSE_CLIENT --query_id "$QUERY_ID" 2>&1 | grep -o -m1 TIMEOUT_EXCEEDED
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
