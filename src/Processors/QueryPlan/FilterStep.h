@@ -83,6 +83,10 @@ public:
 
     [[nodiscard]] UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const override;
 
+    [[nodiscard]] VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & needed) const override;
+    ReplacedColumns
+    replaceColumnsWithSubcolumns(const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced) override;
+
     [[nodiscard]] bool supportsDataflowStatisticsCollection() const override { return true; }
 
     /// Removes the outputs of a filter DAG at `unneeded_output_positions` of its output header, and says which input

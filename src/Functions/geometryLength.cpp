@@ -2,10 +2,8 @@
 #include <Functions/geometryConverters.h>
 #include <Functions/geometry.h>
 
-#include <boost/geometry/algorithms/for_each.hpp>
-#include <boost/geometry/algorithms/length.hpp>
-#include <boost/geometry/strategies/geographic/parameters.hpp>
-#include <boost/geometry/strategies/length/geographic.hpp>
+#include <Common/Geometry/Geodesic.h>
+#include <Common/Geometry/Measures.h>
 
 #include <cmath>
 #include <limits>
@@ -16,84 +14,79 @@ namespace DB
 namespace
 {
 
-/// Longitude and latitude in degrees on the WGS84 spheroid (the model of the Earth used by GPS),
-/// which is the default spheroid of Boost.Geometry.
-using GeographicPoint = boost::geometry::model::point<Float64, 2, boost::geometry::cs::geographic<boost::geometry::degree>>;
-
-template <typename Point, typename Geometry>
-Float64 linearLength(const Geometry & geometry)
+/// The length in meters of lines on the WGS84 spheroid (the model of the Earth used by GPS); the points are longitude and
+/// latitude in degrees. Karney's algorithm for geodesics, as in GeographicLib: accurate for any pair of points,
+/// including nearly antipodal ones, for which Vincenty's formulae may not converge.
+Float64 lengthOnSpheroid(std::span<const Geo::Part> lines)
 {
-    /// Karney's algorithm for geodesics, as in GeographicLib: accurate for any pair of points, including nearly antipodal ones,
-    /// for which Vincenty's formulae may not converge.
-    if constexpr (std::is_same_v<Point, GeographicPoint>)
+    /// A NaN or infinite coordinate, or a latitude outside [-90, 90], has no position on the spheroid, so the length is NaN,
+    /// as in GeographicLib.
+    bool all_valid = true;
+    bool needs_wrap = false;
+    size_t point_count = 0;
+    for (const Geo::Part & line : lines)
     {
-        /// A NaN or infinite coordinate, or a latitude outside [-90, 90], has no position on the spheroid, so the length is NaN,
-        /// as in GeographicLib. Karney's algorithm must not get a non-finite coordinate: it asserts that the coordinates are finite.
-        bool all_valid = true;
-        bool needs_wrap = false;
-        boost::geometry::for_each_point(geometry, [&](const GeographicPoint & point)
+        for (const Geo::Point & point : line.points())
         {
-            Float64 longitude = boost::geometry::get<0>(point);
-            all_valid = all_valid && std::isfinite(longitude) && std::abs(boost::geometry::get<1>(point)) <= 90;
-            needs_wrap = needs_wrap || std::abs(longitude) > 180;
-        });
-        if (!all_valid)
-            return std::numeric_limits<Float64>::quiet_NaN();
-
-        const auto strategy = boost::geometry::strategies::length::geographic<boost::geometry::strategy::karney>();
-        if (!needs_wrap)
-            return static_cast<Float64>(boost::geometry::length(geometry, strategy));
-
-        /// Boost converts longitudes to radians and back, which loses precision for large values,
-        /// so bring them to [-180, 180] first: `std::remainder` is exact.
-        Geometry wrapped = geometry;
-        boost::geometry::for_each_point(wrapped, [](GeographicPoint & point)
-        {
-            boost::geometry::set<0>(point, std::remainder(boost::geometry::get<0>(point), 360.0));
-        });
-        return static_cast<Float64>(boost::geometry::length(wrapped, strategy));
+            all_valid = all_valid && std::isfinite(point.x) && std::abs(point.y) <= 90;
+            needs_wrap = needs_wrap || std::abs(point.x) > 180;
+        }
+        point_count += line.size;
     }
-    else
-        return static_cast<Float64>(boost::geometry::length(geometry));
+    if (!all_valid)
+        return std::numeric_limits<Float64>::quiet_NaN();
+
+    if (!needs_wrap)
+        return Geo::geodesicLength(lines);
+
+    /// The conversion of longitudes to radians and back loses precision for large values,
+    /// so bring them to [-180, 180] first: `std::remainder` is exact.
+    Geo::Vector<Geo::Point> wrapped_points;
+    wrapped_points.reserve(point_count);
+    Geo::Vector<Geo::Part> wrapped_lines;
+    wrapped_lines.reserve(lines.size());
+    for (const Geo::Part & line : lines)
+    {
+        wrapped_lines.push_back(Geo::Part{wrapped_points.data() + wrapped_points.size(), line.size, false});
+        for (const Geo::Point & point : line.points())
+            wrapped_points.emplace_back(std::remainder(point.x, 360.0), point.y);
+    }
+    return Geo::geodesicLength(std::span<const Geo::Part>(wrapped_lines.data(), wrapped_lines.size()));
 }
 
 /// The length of the lines in a geometry, like `ST_Length`: points and areas have no length.
-template <typename Point>
+template <typename CoordinateSystem>
 struct LengthCalculator
 {
-    Float64 operator()(const Point &) { return 0; }
-
-    Float64 operator()(const MultiPoint<Point> &) { return 0; }
-
-    Float64 operator()(const LineString<Point> & object) { return linearLength<Point>(object); }
-
-    Float64 operator()(const MultiLineString<Point> & object) { return linearLength<Point>(object); }
-
-    /// An array of points without a type name is a `Ring`, so measure a ring as the line through its points,
-    /// as `LinearRing` in OGC. `boost::geometry::length` treats a ring as an area and returns 0 for it.
-    Float64 operator()(const Ring<Point> & object)
+    Float64 operator()(const Geo::GeometryView & geometry, GeometryKind kind)
     {
-        return linearLength<Point>(LineString<Point>(object.begin(), object.end()));
+        /// An array of points without a type name is a `Ring`, so measure a ring as the line through its points,
+        /// as `LinearRing` in OGC.
+        if (geometry.dimension != Geo::Dimension::Linear && kind != GeometryKind::Ring)
+            return 0;
+
+        if constexpr (std::is_same_v<CoordinateSystem, Geo::Geographic>)
+            return lengthOnSpheroid(geometry.parts);
+        else if (kind == GeometryKind::Ring)
+            return geometry.parts.empty() ? 0 : Geo::lineLength<CoordinateSystem>(geometry.parts.front().points());
+        else
+            return Geo::length<CoordinateSystem>(geometry);
     }
-
-    Float64 operator()(const Polygon<Point> &) { return 0; }
-
-    Float64 operator()(const MultiPolygon<Point> &) { return 0; }
 };
 
-template <typename Point>
-using FunctionGeometryLength = FunctionGeometry<Point, LengthCalculator<Point>>;
+template <typename CoordinateSystem>
+using FunctionGeometryLength = FunctionGeometry<CoordinateSystem, LengthCalculator<CoordinateSystem>>;
 
 }
 
 template <>
-const char * FunctionGeometryLength<CartesianPoint>::name = "lengthCartesian";
+const char * FunctionGeometryLength<Geo::Cartesian>::name = "lengthCartesian";
 
 template <>
-const char * FunctionGeometryLength<SphericalPoint>::name = "lengthSpherical";
+const char * FunctionGeometryLength<Geo::Spherical>::name = "lengthSpherical";
 
 template <>
-const char * FunctionGeometryLength<GeographicPoint>::name = "lengthSpheroid";
+const char * FunctionGeometryLength<Geo::Geographic>::name = "lengthSpheroid";
 
 REGISTER_FUNCTION(GeometryLength)
 {
@@ -136,7 +129,7 @@ Returns the length of a line on a plane: the sum of the Euclidean distances betw
             }
         };
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
-        factory.registerFunction<FunctionGeometryLength<CartesianPoint>>(documentation);
+        factory.registerFunction<FunctionGeometryLength<Geo::Cartesian>>(documentation);
     }
     {
         FunctionDocumentation::Description description = R"(
@@ -158,7 +151,7 @@ Multiply it by the mean radius of the Earth, 6371008.8 meters, for an approximat
             }
         };
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
-        factory.registerFunction<FunctionGeometryLength<SphericalPoint>>(documentation);
+        factory.registerFunction<FunctionGeometryLength<Geo::Spherical>>(documentation);
     }
     {
         FunctionDocumentation::Description description = R"(
@@ -182,10 +175,10 @@ If a coordinate is NaN or infinite, or a latitude is outside [-90, 90], the resu
             }
         };
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
-        factory.registerFunction<FunctionGeometryLength<GeographicPoint>>(documentation);
+        factory.registerFunction<FunctionGeometryLength<Geo::Geographic>>(documentation);
     }
 
-    factory.registerAlias("ST_Length", FunctionGeometryLength<CartesianPoint>::name);
+    factory.registerAlias("ST_Length", FunctionGeometryLength<Geo::Cartesian>::name);
 }
 
 }

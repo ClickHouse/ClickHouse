@@ -13,6 +13,11 @@
 
 using namespace DB;
 
+namespace DB::ErrorCodes
+{
+    extern const int RESOURCE_ACCESS_DENIED;
+}
+
 namespace CurrentMetrics
 {
     extern const Metric ConcurrencyControlPreempted;
@@ -27,6 +32,15 @@ void burnCPU(ResourceCost cpu_ns)
     while (clock_gettime_ns(CLOCK_THREAD_CPUTIME_ID) - start < static_cast<UInt64>(cpu_ns))
     {
     }
+}
+
+/// Checks that the scheduler thread still processes events
+bool schedulerIsAlive(TimeSharedScheduler & scheduler)
+{
+    auto processed = std::make_shared<std::promise<void>>();
+    auto future = processed->get_future();
+    scheduler.event_queue.enqueue([processed] { processed->set_value(); });
+    return future.wait_for(std::chrono::seconds(30)) == std::future_status::ready;
 }
 
 /// Waits until `predicate` holds, or gives up after a while, so a broken invariant fails the test instead of hanging it
@@ -86,6 +100,46 @@ TEST(SchedulerCPULeaseAllocation, FullPreemptionReturnsConsumedSlots)
         allocation->free(); // Wakes the master thread, so the test fails instead of hanging
     EXPECT_TRUE(resumed) << "the preempted master thread waits for a slot that its own query holds";
     EXPECT_EQ(master.get(), resumed);
+
+    allocation->free();
+    scheduler.stop();
+}
+
+/// Master and worker slots are requested from different queues, and the worker queue is purged (as if its workload got a child).
+/// Granting the master slot in the scheduler thread fails to enqueue the next (worker) request.
+/// The allocation must fail and the scheduler thread must keep running.
+TEST(SchedulerCPULeaseAllocation, GrantFailsAllocationIfNextQueueIsPurged)
+{
+    TimeSharedScheduler scheduler;
+    auto master_queue = std::make_shared<RequestQueue>(scheduler.event_queue, SchedulerNodeInfo{});
+    master_queue->basename = "master";
+    scheduler.attachChild(master_queue);
+    RequestQueue worker_queue(scheduler.event_queue, SchedulerNodeInfo{});
+    worker_queue.purgeQueue();
+    scheduler.start(ThreadName::TEST_SCHEDULER);
+
+    ResourceLink master_link;
+    master_link.queue = master_queue.get();
+    ResourceLink worker_link;
+    worker_link.queue = &worker_queue;
+    auto allocation = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 2, master_link, worker_link, CPULeaseSettings{});
+
+    bool failed = false;
+    for (auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30); !failed && std::chrono::steady_clock::now() < deadline;)
+    {
+        try
+        {
+            EXPECT_EQ(allocation->tryAcquire(), nullptr);
+            std::this_thread::yield();
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.code(), ErrorCodes::RESOURCE_ACCESS_DENIED);
+            failed = true;
+        }
+    }
+    EXPECT_TRUE(failed);
+    EXPECT_TRUE(schedulerIsAlive(scheduler));
 
     allocation->free();
     scheduler.stop();

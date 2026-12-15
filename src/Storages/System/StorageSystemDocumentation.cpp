@@ -1228,13 +1228,13 @@ ColumnsDescription StorageSystemDocumentation::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "The name of the entity, e.g. `domainWithoutWWW` or `MergeTree`."},
-        {"type", std::make_shared<DataTypeEnum8>(getTypeEnumValues()), "The kind of the entity, e.g. `Function` or `Table Engine`."},
-        {"description", std::make_shared<DataTypeString>(),
+        {"name", make_intrusive<DataTypeString>(), "The name of the entity, e.g. `domainWithoutWWW` or `MergeTree`."},
+        {"type", make_intrusive<DataTypeEnum8>(getTypeEnumValues()), "The kind of the entity, e.g. `Function` or `Table Engine`."},
+        {"description", make_intrusive<DataTypeString>(),
             "The reference documentation of the entity rendered as Markdown, assembled from the embedded documentation "
             "and including syntax, examples and other structured parts, if any. Website pages may add MDX-only preambles "
             "or guidance outside their generated bodies."},
-        {"source", std::make_shared<DataTypeString>(),
+        {"source", make_intrusive<DataTypeString>(),
             "The path to the source file where the entity's documentation is defined, relative to the repository root. "
             "Empty if the source location is unknown."},
     };
