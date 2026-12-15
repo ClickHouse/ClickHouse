@@ -17,7 +17,7 @@ CLIENT = shlex.split(os.environ["CLICKHOUSE_CLIENT"])
 
 
 def run_on_terminal(args, query):
-    """Runs the client with stdout and stderr on a pseudo-terminal of a fixed size and returns its output."""
+    """Runs the client with stdout and stderr on a pseudo-terminal of a fixed size and returns its output. Fails if the client fails."""
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
     # The switch is the last argument: it must not be lost there.
@@ -35,7 +35,10 @@ def run_on_terminal(args, query):
             break
         output.extend(data)
     os.close(master)
-    process.wait()
+    if process.wait() != 0:
+        raise RuntimeError(
+            "The client {} exited with code {}: {}".format(args, process.returncode, bytes(output).decode(errors="replace"))
+        )
     return bytes(output)
 
 
