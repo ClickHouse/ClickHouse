@@ -299,7 +299,7 @@ size_t tryUseVectorSearchWithVectorIndexFirstPass(QueryPlan::Node * parent_node,
     return no_layers_updated;
 }
 
-bool optimizeVectorSearchWithVectorIndexSecondPass(QueryPlan::Node & /*root*/, Stack & stack, QueryPlan::Nodes & /*nodes*/, const Optimization::ExtraSettings & settings)
+bool optimizeVectorSearchWithVectorIndexSecondPass(QueryPlan::Node & /*root*/, Stack & stack, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings)
 {
     /// QueryPlan::Node * node = parent_node;
 
@@ -700,7 +700,10 @@ bool optimizeVectorSearchWithVectorIndexSecondPass(QueryPlan::Node & /*root*/, S
         read_from_mergetree_step->disableQueryConditionCache();
 
     if (!vector_optimization_applied && settings.optimize_prewhere && filter_step)
-        optimizePrewhere(*filter_or_prewhere_node, settings.remove_unused_columns, false);
+    {
+        if (optimizePrewhere(*filter_or_prewhere_node, settings.remove_unused_columns, false) && settings.split_filter)
+            trySplitFilter(filter_or_prewhere_node, nodes, settings);
+    }
 
     return vector_optimization_applied;
 }

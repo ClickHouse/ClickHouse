@@ -180,35 +180,20 @@ bool constifyFilterColumnAfterPushDown(ActionsDAG & expression, const String & f
 }
 }
 
-static std::optional<ActionsDAG::ActionsForFilterPushDown> splitFilter(
-    QueryPlan::Node * parent_node,
-    bool step_changes_the_number_of_rows,
-    const Names & available_inputs,
-    ActionsDAG::PushDownIndexHints index_hints,
-    size_t child_idx = 0)
+std::optional<ActionsDAG::ActionsForFilterPushDown> splitFilterExpression(
+    FilterStep & filter, const std::function<std::optional<ActionsDAG::ActionsForFilterPushDown>(ActionsDAG &)> & split)
 {
-    QueryPlan::Node * child_node = parent_node->children.front();
-    checkChildrenSize(child_node, child_idx + 1);
-
-    auto & parent = parent_node->step;
-    auto & child = child_node->step;
-
-    auto * filter = assert_cast<FilterStep *>(parent.get());
-    auto & expression = filter->getExpression();
-    const auto & filter_column_name = filter->getFilterColumnName();
-    const bool removes_filter = filter->removesFilterColumn();
-
-    const auto & all_inputs = child->getInputHeaders()[child_idx]->getColumnsWithTypeAndName();
-    const bool allow_deterministic_functions = !step_changes_the_number_of_rows;
-    const bool is_filter_column_const_before = isFilterColumnConst(*filter);
+    auto & expression = filter.getExpression();
+    const auto & filter_column_name = filter.getFilterColumnName();
+    const bool removes_filter = filter.removesFilterColumn();
+    const bool is_filter_column_const_before = isFilterColumnConst(filter);
 
     /// Capture the original constant column value before push-down modifies the expression DAG.
     ColumnPtr original_filter_const_column;
     if (is_filter_column_const_before)
-        original_filter_const_column = filter->getOutputHeader()->getByName(filter_column_name).column;
+        original_filter_const_column = filter.getOutputHeader()->getByName(filter_column_name).column;
 
-    auto result = expression.splitActionsForFilterPushDown(
-        filter_column_name, removes_filter, available_inputs, all_inputs, allow_deterministic_functions, index_hints);
+    auto result = split(expression);
     if (result)
     {
         if (is_filter_column_const_before && !result->is_filter_const_after_push_down)
@@ -231,16 +216,40 @@ static std::optional<ActionsDAG::ActionsForFilterPushDown> splitFilter(
             /// causing a "Block structure mismatch" exception.
             if (!is_filter_column_const_before && !is_filter_const_after && !removes_filter)
             {
-                auto test_header = expression.updateHeader(*filter->getInputHeaders().front());
+                auto test_header = expression.updateHeader(*filter.getInputHeaders().front());
                 const auto * filter_col = test_header.findByName(filter_column_name);
                 if (filter_col && filter_col->column && isColumnConst(*filter_col->column))
                     is_filter_const_after = true;
             }
 
-            materializeFilterColumnIfNeededAfterPushDown(*filter, is_filter_column_const_before, is_filter_const_after);
+            materializeFilterColumnIfNeededAfterPushDown(filter, is_filter_column_const_before, is_filter_const_after);
         }
     }
     return result;
+}
+
+static std::optional<ActionsDAG::ActionsForFilterPushDown> splitFilter(
+    QueryPlan::Node * parent_node,
+    bool step_changes_the_number_of_rows,
+    const Names & available_inputs,
+    ActionsDAG::PushDownIndexHints index_hints,
+    size_t child_idx = 0)
+{
+    QueryPlan::Node * child_node = parent_node->children.front();
+    checkChildrenSize(child_node, child_idx + 1);
+
+    auto & parent = parent_node->step;
+    auto & child = child_node->step;
+
+    auto * filter = assert_cast<FilterStep *>(parent.get());
+    const auto & all_inputs = child->getInputHeaders()[child_idx]->getColumnsWithTypeAndName();
+    const bool allow_deterministic_functions = !step_changes_the_number_of_rows;
+
+    return splitFilterExpression(*filter, [&](ActionsDAG & expression)
+    {
+        return expression.splitActionsForFilterPushDown(
+            filter->getFilterColumnName(), filter->removesFilterColumn(), available_inputs, all_inputs, allow_deterministic_functions, index_hints);
+    });
 }
 
 static size_t addNewFilterStepOrThrow(

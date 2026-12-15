@@ -7,10 +7,39 @@
     <fill_query>INSERT INTO t_final_move_to_prewhere SELECT number, number % 1000, randomPrintableASCII(200), 1 FROM numbers_mt(5000000)</fill_query>
     <fill_query>INSERT INTO t_final_move_to_prewhere SELECT number, number % 1000, randomPrintableASCII(200), 2 FROM numbers_mt(2500000)</fill_query>
 
+    <create_query>
+        CREATE TABLE t_final_move_to_prewhere_dict_source (k String, c1 String, c2 String, c3 String, c4 String, c5 String, c6 String)
+        ENGINE = MergeTree ORDER BY k
+    </create_query>
+    <create_query>
+        CREATE DICTIONARY t_final_move_to_prewhere_dict (k String, c1 String, c2 String, c3 String, c4 String, c5 String, c6 String)
+        PRIMARY KEY k
+        SOURCE(CLICKHOUSE(DB 'default' TABLE 't_final_move_to_prewhere_dict_source'))
+        LIFETIME(0)
+        LAYOUT(COMPLEX_KEY_HASHED())
+    </create_query>
+    <create_query>
+        CREATE TABLE t_final_move_to_prewhere_coalescing (day Date, k LowCardinality(String), id String, t DateTime, u Nullable(DateTime), payload Nullable(String))
+        ENGINE = CoalescingMergeTree PARTITION BY toYYYYMM(day) ORDER BY (day, k, id)
+    </create_query>
+
+    <fill_query>INSERT INTO t_final_move_to_prewhere_dict_source SELECT 'a' || toString(number), 'x' || toString(number % 7), toString(cityHash64(number)), 'b.' || toString(number), 'n' || toString(number), if(number % 2 = 0, 'p1', 'p2'), if(number % 10 = 0, '-', 's' || toString(number % 5)) FROM numbers(140)</fill_query>
+    <fill_query>SYSTEM STOP MERGES t_final_move_to_prewhere_coalescing</fill_query>
+    <fill_query>INSERT INTO t_final_move_to_prewhere_coalescing SELECT toDate('2025-12-01') + number % 363, 'a' || toString(cityHash64(number, 1) % 140), toString(cityHash64(number)), toDateTime(toDate('2025-12-01') + number % 363) + number % 86400, toDateTime(toDate('2025-12-01') + number % 363) + number % 86000, repeat('t', 60) || toString(number) FROM numbers_mt(400000)</fill_query>
+    <fill_query>INSERT INTO t_final_move_to_prewhere_coalescing SELECT toDate('2025-12-01') + number % 363, 'a' || toString(cityHash64(number, 1) % 140), toString(cityHash64(number)), toDateTime(toDate('2025-12-01') + number % 363) + number % 86400, toDateTime(toDate('2025-12-01') + number % 363) + number % 86000, repeat('t', 60) || toString(number) FROM numbers_mt(333333, 400000)</fill_query>
+    <fill_query>INSERT INTO t_final_move_to_prewhere_coalescing SELECT toDate('2025-12-01') + number % 363, 'a' || toString(cityHash64(number, 1) % 140), toString(cityHash64(number)), toDateTime(toDate('2025-12-01') + number % 363) + number % 86400, toDateTime(toDate('2025-12-01') + number % 363) + number % 86000, repeat('t', 60) || toString(number) FROM numbers_mt(666666, 400000)</fill_query>
+
     <!-- m is not a primary index prefix, so only PREWHERE can skip the payload reads -->
     <query>SELECT sum(length(payload)) FROM t_final_move_to_prewhere FINAL WHERE m = 1 FORMAT Null</query>
     <query>SELECT sum(length(payload)) FROM t_final_move_to_prewhere FINAL WHERE m &lt; 10 FORMAT Null</query>
     <query>SELECT max(v) FROM t_final_move_to_prewhere FINAL WHERE k % 7 = 0 AND m = 1 FORMAT Null</query>
 
+    <!-- a sorting key condition that shares a dictGet tuple with the SELECT list, moved to PREWHERE before FINAL -->
+    <query>WITH dictGet('default.t_final_move_to_prewhere_dict', ('c1', 'c2', 'c3', 'c4', 'c5', 'c6'), k) AS g SELECT tupleElement(g, 'c6'), tupleElement(g, 'c5'), tupleElement(g, 'c4'), tupleElement(g, 'c3'), tupleElement(g, 'c2'), tupleElement(g, 'c1'), day, k, id, payload FROM t_final_move_to_prewhere_coalescing FINAL WHERE tupleElement(g, 'c6') NOT IN ('-', '') AND t >= '2026-11-15 00:00:00' AND u &lt; '2026-11-16 12:00:00' FORMAT Null</query>
+    <query>WITH dictGet('default.t_final_move_to_prewhere_dict', ('c1', 'c2', 'c3', 'c4', 'c5', 'c6'), k) AS g SELECT tupleElement(g, 'c6'), tupleElement(g, 'c5'), tupleElement(g, 'c4'), tupleElement(g, 'c3'), tupleElement(g, 'c2'), tupleElement(g, 'c1'), day, k, id, payload FROM t_final_move_to_prewhere_coalescing FINAL WHERE tupleElement(g, 'c6') NOT IN ('-', '') AND t >= '2026-11-15 00:00:00' AND u &lt; '2026-11-16 12:00:00' SETTINGS max_threads = 1 FORMAT Null</query>
+
     <drop_query>DROP TABLE IF EXISTS t_final_move_to_prewhere</drop_query>
+    <drop_query>DROP DICTIONARY IF EXISTS t_final_move_to_prewhere_dict</drop_query>
+    <drop_query>DROP TABLE IF EXISTS t_final_move_to_prewhere_coalescing</drop_query>
+    <drop_query>DROP TABLE IF EXISTS t_final_move_to_prewhere_dict_source</drop_query>
 </test>

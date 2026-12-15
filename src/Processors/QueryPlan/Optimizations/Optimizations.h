@@ -16,6 +16,7 @@ namespace DB
 {
 
 class AggregatingStep;
+class FilterStep;
 class JoinStepLogical;
 class QueryFoldedConstantsCache;
 class ReadFromMergeTree;
@@ -117,6 +118,7 @@ struct Optimization
         bool lower_array_join_function = false;
         bool enable_lazy_columns_replication = false;
         bool filter_push_down_below_limit_by = true;
+        bool split_filter = false;
     };
 
     using Function = size_t (*)(QueryPlan::Node *, QueryPlan::Nodes &, const ExtraSettings &);
@@ -372,11 +374,17 @@ void disableSpreadingSmallReadUnderFullSorting(QueryPlan::Node & node);
 void disableCompilationOverAtMostOneRow(QueryPlan::Node & root);
 /// `find_single_node_read` is set only while the probe plan of automatic parallel replicas is optimized: its reads have no
 /// index analysis of their own and take the one of the single-node read they stand for.
-void optimizePrewhere(
+/// Returns true if it left a `FilterStep` above a FINAL read that may compute nodes shared with the moved conditions;
+/// the caller splits it with `trySplitFilter`.
+bool optimizePrewhere(
     QueryPlan::Node & parent_node,
     bool remove_unused_columns,
     bool suppress_for_vector_search = true,
     const FindSingleNodeRead * find_single_node_read = nullptr);
+
+/// Splits the expression of `filter` with `split`, and keeps the filter column it outputs constant or full, as before.
+std::optional<ActionsDAG::ActionsForFilterPushDown> splitFilterExpression(
+    FilterStep & filter, const std::function<std::optional<ActionsDAG::ActionsForFilterPushDown>(ActionsDAG &)> & split);
 
 /// Makes the filter of the node the `PREWHERE` of the table read below it, merging it with the expressions and filters in between.
 /// Returns false if the read cannot execute the whole filter as `PREWHERE`, and the plan is not usable then.
