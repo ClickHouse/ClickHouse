@@ -152,7 +152,8 @@ size_t tryMergeFilters(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const 
         auto & child_actions = child_filter->getExpression();
         auto & parent_actions = parent_filter->getExpression();
 
-        if (child_actions.hasArrayJoin())
+        /// A stateful function of the parent filter must see only the rows that passed the child filter.
+        if (child_actions.hasArrayJoin() || parent_actions.hasStatefulFunctions())
             return 0;
 
         /// The merged filter is not always split back into its AND chain, so the upper filter could be evaluated on the rows

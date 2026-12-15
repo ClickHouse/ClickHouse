@@ -1,0 +1,166 @@
+---
+title: 'AIでダッシュボードを生成する'
+sidebarTitle: 'AIでダッシュボードを生成'
+description: '作成したいダッシュボードを自然言語で説明するだけで、ClickHouse オブザーバビリティがテレメトリーからダッシュボードを構築します。各ステップはAIノートブックに記録されるため、結果の根拠となるデータを確認できます。'
+doc_type: 'guide'
+keywords: ['ClickHouse Observability', 'dashboards', 'Text-to-Dashboard', 'AI', 'AI notebooks', 'generate dashboard', 'natural language', 'service overview']
+hidden: true
+custom_edit_url: null
+hide_advert: true
+---
+
+<Info>
+  **概要**
+
+  作成したいダッシュボードを自然言語で説明するだけで、ClickHouse オブザーバビリティが送信済みのテレメトリーからダッシュボードを構築します。AIはノートブック上で作業を進めるため、各ステップを開いて結果の根拠となるデータを確認できます。
+
+  所要時間: 約5分
+</Info>
+
+## 最初のダッシュボードを生成する理由 {#why-generate-your-first-dashboard}
+
+テレメトリーが届き始めたら、次のステップはダッシュボードの作成です。ダッシュボードがあれば、サービスが正常に稼働しているかどうかを 1 ページで確認できます。手作業で作成する場合は、まずスキーマを把握しなければなりません。どのカラムにサービス名が格納されているか、エラーがどのように記録されているか、どのスパンをリクエストとして数えるか、といった点です。
+
+[Text-to-Dashboard](/ja/clickstack/observability/text-to-dashboard) を使えば、この作業を任せられます。表示したい内容を記述するだけで、AI がデータを調べ、見つかった内容をもとにタイルを作成し、各タイルがデータを返すことをチェックしたうえで、開いて編集できるダッシュボードを保存します。
+
+この処理は [AIノートブック](/ja/clickstack/observability/notebooks) 内で行われます。スキーマの読み取りから完成したダッシュボードのテストまで、AI が実行する各ステップはタイルとして記録され、ステップを開くと返されたデータを確認できます。そのため、結果を利用する前に、AI がどのようにその結果に至ったかを検証できます。
+
+<Note>
+  **まだデータがありませんか?**
+
+  AI はサービス内のデータをもとにダッシュボードを作成します。まず [OpenTelemetry によるアプリケーションの計装](/ja/clickstack/managed-onboarding/instrument-application-serverless) から始めるか、[OpenTelemetry Collector の接続](/ja/clickstack/managed-onboarding/setting-up-your-opentelemetry-collector-serverless#send-sample-data) の説明に従ってサンプルデータをまとめて送信してください。
+</Note>
+
+## 前提条件 {#prerequisites}
+
+* テレメトリーを受信している ClickHouse オブザーバビリティのサービス。まだお持ちでない場合は、[Getting Started ガイド](/ja/clickstack/observability/getting-started)に従って作成してください。
+* チームで Generative AI が有効になっていること。この設定は、チーム管理者が **チーム設定** の **Generative AI** で行います。詳しくは [Generative AI の有効化](/ja/clickstack/observability/notebooks#enabling-generative-ai)を参照してください。
+* AIノートブックの使用とダッシュボードの作成が可能なロール。
+
+## ダッシュボードを生成する {#generate-a-dashboard}
+
+以下のスクリーンショットは、オンラインストアである OpenTelemetry demo アプリケーションを対象に実際に実行した一例です。お使いのサービスや数値は異なりますが、手順は同じです。
+
+<Steps>
+  <Step title="Generate with AI を開く" id="open-generate-with-ai">
+    サイドバーで **ダッシュボード** を選択します。**New Dashboard** を開き、**Generate with AI** を選択します。
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![New Dashboard メニューが開かれ、Saved Dashboard、Temporary Dashboard、Generate with AI が表示されている ダッシュボード ページ](/images/clickstack/getting-started/observability-ai-dashboard-menu.png)
+      </Frame>
+    </div>
+  </Step>
+
+  <Step title="ダッシュボードの内容を指示する" id="describe-the-dashboard">
+    同僚に頼むときと同じように、ダッシュボードに表示したい内容を伝えます。最初のダッシュボードであれば、サービスの概要を依頼するとよいでしょう。
+
+    ```text wrap
+    Create a dashboard that gives me a complete overview of my services. Include request volume, error rate, and p95 latency by service, and the most common errors.
+    ```
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![サービスの概要を求めるプロンプトと Generate dashboard ボタンが表示された Generate dashboard with AI ダイアログ](/images/clickstack/getting-started/observability-ai-dashboard-prompt.png)
+      </Frame>
+    </div>
+
+    テーブル名やカラム名を指定する必要はありません。AI はまずデータを調べ、その結果をもとにダッシュボードを構築します。依頼した内容がデータに含まれていない場合は、汎用的なタイルを作成するのではなく、その旨を通知します。
+
+    **Generate dashboard** を選択します。
+  </Step>
+
+  <Step title="ノートブックで AI の作業を確認する" id="follow-the-ai-in-the-notebook">
+    AIノートブックが開き、先頭にプロンプトが表示されます。AI の作業が進むにつれて、その下に各ステップが表示されます。この実行例では 5 つのステップがありました。
+
+    1. リクエストとエラーがどのように記録されているかを把握するため、トレースのスキーマとステータスコードの値を調査しました。
+    2. 最近トラフィックとエラーが発生しているサービスを確認しました。
+    3. サービス全体で最も多いエラーをプレビューしました。
+    4. ダッシュボードを保存しました。
+    5. 新しいダッシュボードのすべてのタイルを実行し、それぞれがデータを返すことを確認しました。
+
+    ノートブックの最後には **概要** が表示されます。ここには、ダッシュボードへのリンク、AI が使用したログソースの名前、各タイルとその算出方法の一覧、データに関する補足が含まれます。
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![プロンプト、AI が実行した 5 つのステップ、および Service Overview ダッシュボードへのリンクとタイル一覧を含む 概要 を表示した AIノートブック](/images/clickstack/getting-started/observability-ai-dashboard-notebook.png)
+      </Frame>
+    </div>
+
+    この例の 概要 では、Traces ログソースをもとに 6 つのタイルからなるダッシュボードが構築されたことが報告されています。対象は 13 のサービスで、すべてのタイルが直近 1 時間のデータを返しています。ダッシュボードはプロンプト送信から 35 秒後に保存されました。
+  </Step>
+
+  <Step title="ステップを開いて裏付けとなるデータを確認する" id="open-a-step">
+    データを返したステップには、タイトルの横に矢印が表示されます。これを選択すると、AI が参照したデータを確認できます。**Preview most common error groups across services** を開くと、AI がダッシュボードを構築する前に見つけたエラーが、サービス、操作、メッセージごとにグループ化されて表示されます。
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![1 つのステップを開き、サービス、スパン名、ステータスメッセージごとのエラー件数のテーブルと、その下の Restart from Here ボタンを表示した AIノートブック](/images/clickstack/getting-started/observability-ai-dashboard-notebook-step.png)
+      </Frame>
+    </div>
+
+    AI が意図しない方向に進んでいることがステップから分かった場合は、**Restart from Here** を選択すると、別のプロンプトでその時点から作業を再開できます。詳しくは[調査のブランチ作成](/ja/clickstack/observability/notebooks#branching)を参照してください。
+  </Step>
+
+  <Step title="ダッシュボードを開く" id="open-your-dashboard">
+    **概要** の先頭にあるリンクを選択します。この実行例では **Open the Service Overview dashboard** です。
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![サービスごとのリクエスト量、エラー率、p95 レイテンシ、時系列のエラーのチャート、サービス概要テーブル、および最も多いエラーのテーブルを含む、生成された Service Overview ダッシュボード](/images/clickstack/getting-started/observability-ai-dashboard-result.png)
+      </Frame>
+    </div>
+
+    この例のダッシュボードには 6 つのタイルがあります。
+
+    * サービスごとのリクエスト量、エラー率、p95 レイテンシ (チャート)
+    * サービスごとのエラーの推移 (積み上げ棒グラフ)
+    * サービスごとに 1 行の概要テーブル
+    * サービス、操作、メッセージごとの最も多いエラーのテーブル
+
+    AI は **Service** フィルタも追加しており、すべてのタイルを選択したサービスに絞り込めます。ダッシュボードはチームで共有できるように保存され、**ダッシュボード** からいつでも開けます。
+  </Step>
+</Steps>
+
+## 結果を確認して調整する {#check-and-refine-the-result}
+
+AI が生成したダッシュボードには、誤ったクエリや前提が含まれている可能性があります。意思決定に使用する前に、内容を確認してください。
+
+* **概要** の注記を確認してください。AI が置いた前提が記載されています。今回の実行では、**Most Common Errors** タイルが、ロードジェネレーターからのスパンも含め、エラーを持つすべてのスパンを集計している旨が記載されていました。
+* 各タイルのログソース、フィルタ、集約を確認し、時間範囲を変更してタイルが追従して更新されることを確かめてください。
+
+ダッシュボードを変更するには、ノートブックに戻って依頼します。AI は新しいダッシュボードを作成せず、同じダッシュボードを更新します。例:
+
+```text
+Leave the load-generator service out of the Most Common Errors tile.
+```
+
+この例では、AI がダッシュボードを取得し、対象のタイルだけを変更したうえで再実行し、結果を確認しました。
+
+[ダッシュボードのコントロール](/ja/clickstack/observability/features/dashboards/overview)を使って、タイルやレイアウトを手動で編集することもできます。
+
+### 次に試すプロンプト {#prompts-to-try-next}
+
+お使いのサービスのデータに合わせて、以下を調整してください。
+
+* `Create a dashboard for <service> with request volume, error rate, and p95 latency by endpoint.`
+* `Create a dashboard showing log volume over time, error counts by service, and the most frequent error messages.`
+* `Build a dashboard for failed payments. Show how often they happen, and break them down by service and error message.`
+
+スキーマから意味がわかりにくいフィールドは名前を明示し、データ内でエラーや失敗をどのように判別するかも記述してください。
+
+## うまくいかない場合 {#if-it-does-not-work}
+
+* **Generate with AI** が利用できない場合は、Generative AI が有効になっているか、またご自身のロールで AIノートブックの使用とダッシュボードの作成が許可されているかを、チーム管理者に確認してもらってください。
+* 要求した内容がデータに含まれていないと AI が回答した場合は、**検索** でデータが取り込まれていることを確認したうえで、プロンプト内でログソースまたはフィールドを明示してください。
+* タイルが空の場合は、時間範囲を広げてください。フィルタの条件が狭すぎることが原因でタイルが空になる場合もあります。
+* タイルの回答が意図した質問とずれている場合は、ノートブック内でその旨を伝えてください。対象とするサービスとフィールドを明示し、何をエラーとみなすかも伝えてください。
+
+## 次のステップ {#next-steps}
+
+* [Text-to-Dashboard](/ja/clickstack/observability/text-to-dashboard): ダッシュボード生成に関するリファレンスです。
+* [AIノートブック](/ja/clickstack/observability/notebooks): 同じノートブックで問題を調査し、独自のタイルを追加して、結果を共有できます。
+* [ダッシュボードと可視化](/ja/clickstack/observability/features/dashboards/overview): タイルの編集、フィルタの追加、ダッシュボードの整理を行えます。
+* [ダッシュボードテンプレート](/ja/clickstack/observability/features/dashboards/dashboard-templates): 一般的なインフラストラクチャやアプリケーション向けの構築済みダッシュボードを基に作業を始められます。
+* [アラート](/ja/clickstack/observability/features/alerts#dashboard-alerts): 新しいダッシュボードのチャートにアラートを設定できます。
+* [MCPサーバーを使用したAIエージェントの接続](/ja/clickstack/managed-onboarding/using-the-mcp-server-serverless): 普段お使いのエディタ内のエージェントに、データの調査やダッシュボードの構築を依頼できます。

@@ -31,8 +31,9 @@ public:
         UInt64 max_bytes_before_external_distinct = 0;
         double max_bytes_ratio_before_external_distinct = 0.;
 
-        /// Internal steps serialize these settings through `updatePlanSettings` even when spilling is
-        /// disabled. Defaults match the query settings, including the required nonzero buffer size.
+        /// Internal steps serialize these settings even when spilling is disabled. Defaults match the
+        /// query settings, including the required nonzero buffer size.
+        size_t max_external_merge_fan_in = 64;
         size_t min_free_disk_space = 0;
         String temporary_files_codec = "LZ4";
         UInt64 temporary_files_buffer_size = DBMS_DEFAULT_BUFFER_SIZE;
@@ -111,8 +112,15 @@ public:
     /// This affects only performance, so it is not serialized.
     void coalesceOutput() { coalesce_output = true; }
 
-    /// Never spill to disk: deduplicate in memory only.
-    void disableExternalDistinct() { external_distinct_disabled = true; }
+    /// The input rows are already distinct, so the step only enforces the limit on rows, with the rows it passes as the
+    /// set.
+    void skipDeduplication() { skip_deduplication = true; }
+    [[nodiscard]] bool isDeduplicationSkipped() const { return skip_deduplication; }
+
+    /// The step removes the duplicates of the join that executes `EXCEPT DISTINCT`, over all of its columns. It is needed
+    /// only when the join stays LEFT ANTI after optimization.
+    void markDeduplicatesExceptJoin() { deduplicates_except_join = true; }
+    [[nodiscard]] bool deduplicatesExceptJoin() const { return deduplicates_except_join; }
 
 private:
     void updateOutputHeader() override;
@@ -129,8 +137,12 @@ private:
     bool skip_stream_merging = false;
     bool parallel_distinct = false;
     bool preserve_input_order = false;
+    /// The step was read at step version 0, which predates `preserve_input_order`, so its unset flag does
+    /// not show that the order has no meaning. See `transformPipeline`.
+    bool input_order_unknown = false;
     bool coalesce_output = false;
-    bool external_distinct_disabled = false;
+    bool skip_deduplication = false;
+    bool deduplicates_except_join = false;
 };
 
 }
