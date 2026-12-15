@@ -12,6 +12,7 @@
 /// The SIMD code paths of this build: NEON on AArch64, SSE2 and up on x86-64 (check `__SSSE3__`, `__AVX2__` and the
 /// others for more). `defined(__SSE2__)` is not the same: PowerPC builds define it and emulate the SSE2 intrinsics.
 /// Always 0 or 1: test them with `#if`, so that `-Wundef` catches a file that does not include this one.
+/// NOLINTBEGIN(modernize-macro-to-enum): for `#if`, where an enum does not work.
 #if defined(__aarch64__) && defined(__ARM_NEON)
 #define CH_SIMD_ARM 1
 #else
@@ -23,6 +24,7 @@
 #else
 #define CH_SIMD_X86 0
 #endif
+/// NOLINTEND(modernize-macro-to-enum)
 
 /// Vector types and helpers on clang vector extensions, for code that compiles to SIMD instructions on every target
 /// without intrinsics: x86 (see `Common/TargetSpecific.h` for the dispatch), AArch64, PowerPC, s390x, RISC-V.
