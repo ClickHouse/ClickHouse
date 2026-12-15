@@ -27,6 +27,8 @@ namespace Setting
 {
     extern const SettingsAggregateFunctionInputFormat aggregate_function_input_format;
     extern const SettingsBool allow_simdjson;
+    extern const SettingsBool allow_special_bool_values_inside_variant;
+    extern const SettingsBool check_conversion_from_numbers_to_enum;
     extern const SettingsBool enable_extended_results_for_datetime_functions;
     extern const SettingsString bool_false_representation;
     extern const SettingsString bool_true_representation;
@@ -34,6 +36,7 @@ namespace Setting
     extern const SettingsBool date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands;
     extern const SettingsDateTimeInputFormat date_time_input_format;
     extern const SettingsDateTimeOutputFormat date_time_output_format;
+    extern const SettingsBool cast_ipv4_ipv6_default_on_conversion_error;
     extern const SettingsBool input_format_ipv4_default_on_conversion_error;
     extern const SettingsBool input_format_ipv6_default_on_conversion_error;
     extern const SettingsBool input_format_read_datetime_number_as_raw_value;
@@ -552,6 +555,8 @@ bool isParsedWithSetting(const FunctionResultSetting & setting, const IDataType 
     if (setting == FunctionResultSetting(Setting::date_time_input_format)
         || setting == FunctionResultSetting(Setting::cast_string_to_date_time_mode))
         return isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(type);
+    if (setting == FunctionResultSetting(Setting::cast_ipv4_ipv6_default_on_conversion_error))
+        return isIPv4(type) || isIPv6(type);
     if (setting == FunctionResultSetting(Setting::input_format_ipv4_default_on_conversion_error))
         return isIPv4(type);
     if (setting == FunctionResultSetting(Setting::input_format_ipv6_default_on_conversion_error))
@@ -606,7 +611,7 @@ bool conversionResultDependsOnSetting(
     static const FunctionResultSetting parsing_settings[] = {
         Setting::date_time_input_format, Setting::cast_string_to_date_time_mode, Setting::precise_float_parsing,
         Setting::input_format_ipv4_default_on_conversion_error, Setting::input_format_ipv6_default_on_conversion_error,
-        Setting::input_format_tsv_enum_as_number, Setting::input_format_read_datetime_number_as_raw_value,
+        Setting::cast_ipv4_ipv6_default_on_conversion_error, Setting::input_format_tsv_enum_as_number, Setting::input_format_read_datetime_number_as_raw_value,
         Setting::aggregate_function_input_format};
 
     /// The settings of writing a value as text.
@@ -664,6 +669,12 @@ bool conversionResultDependsOnSetting(
         return (has_type(from, [&](const IDataType & type) { return is_text(type) || may_hold_any(type); }) && has_type(to, is_bool))
             || (has_type(from, is_bool) && has_type(to, is_text));
     }
+    /// A number becomes an `Enum`, and a `Bool` is read inside a `Variant`.
+    if (setting == FunctionResultSetting(Setting::check_conversion_from_numbers_to_enum))
+        return has_type(to, [&](const IDataType & type) { return isEnum(type) || may_hold_any(type); })
+            && has_type(from, [&](const IDataType & type) { return isNumber(type) || may_hold_any(type); });
+    if (setting == FunctionResultSetting(Setting::allow_special_bool_values_inside_variant))
+        return has_type(to, may_hold_any);
     /// Only a `Date32` or a `DateTime64` gets a result of a wider type, e.g. `toStartOfMonth(d)` of a `Date` is the same.
     if (setting == FunctionResultSetting(Setting::enable_extended_results_for_datetime_functions))
         return has_type(from, [&](const IDataType & type) { return isDate32(type) || isDateTime64(type) || may_hold_any(type); });

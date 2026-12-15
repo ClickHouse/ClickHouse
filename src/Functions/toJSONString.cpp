@@ -1,5 +1,6 @@
 #include <Columns/ColumnString.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/TimezoneMixin.h>
 #include <DataTypes/TypeTree.h>
@@ -20,6 +21,8 @@ namespace Setting
     extern const SettingsDateTimeOutputFormat date_time_output_format;
     extern const SettingsIntervalOutputFormat interval_output_format;
     extern const SettingsTimezone session_timezone;
+    extern const SettingsString bool_true_representation;
+    extern const SettingsString bool_false_representation;
     extern const SettingsBool json_type_escape_dots_in_keys;
     extern const SettingsBool output_format_always_write_decimal_point_in_float_and_decimal;
     extern const SettingsBool output_format_decimal_trailing_zeros;
@@ -51,7 +54,7 @@ namespace
             Setting::output_format_json_skip_null_value_in_named_tuples, Setting::output_format_json_validate_utf8,
             Setting::output_format_json_map_as_array_of_tuples, Setting::output_format_json_pretty_print, Setting::date_time_output_format,
             Setting::date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands, Setting::interval_output_format,
-            Setting::output_format_decimal_trailing_zeros,
+            Setting::bool_true_representation, Setting::bool_false_representation, Setting::output_format_decimal_trailing_zeros,
             Setting::output_format_always_write_decimal_point_in_float_and_decimal, Setting::output_format_float_precision,
             Setting::output_format_trim_fixed_string, Setting::type_json_skip_null_typed_paths, Setting::json_type_escape_dots_in_keys,
             Setting::session_timezone};
@@ -82,12 +85,17 @@ namespace
                 return anyInTypeTree(*arguments[0], [&](const IDataType & type)
                     { return isDynamic(type) || isVariant(type) || isObject(type) || predicate(type); });
             };
+            /// An interval is written as its number.
             auto is_64bit_integer = [](const IDataType & type)
             {
                 const WhichDataType which(type);
-                return which.isInt64() || which.isUInt64() || which.isInt128() || which.isUInt128() || which.isInt256() || which.isUInt256();
+                if (which.isInterval())
+                    return true;
+                return which.isInt64() || which.isUInt64() || which.isInt128() || which.isUInt128() || which.isInt256() || which.isUInt256()
+                    || which.isInt512() || which.isUInt512();
             };
-            auto is_text = [](const IDataType & type) { return isStringOrFixedString(type) || isEnum(type); };
+            auto is_text = [](const IDataType & type)
+                { return isStringOrFixedString(type) || isEnum(type) || type.getTypeId() == TypeIndex::AggregateFunction; };
             auto is_composite = [](const IDataType & type) { return isArray(type) || isTuple(type) || isMap(type); };
 
             if (setting == FunctionResultSetting(Setting::session_timezone))
@@ -98,6 +106,14 @@ namespace
                 });
             if (setting == FunctionResultSetting(Setting::date_time_output_format))
                 return is([](const IDataType & type) { return isDateTime(type) || isDateTime64(type); });
+            /// `JSON` writes a `Bool` as `true` or `false`, but a key of a map as text with these spellings.
+            if (setting == FunctionResultSetting(Setting::bool_true_representation)
+                || setting == FunctionResultSetting(Setting::bool_false_representation))
+                return is([](const IDataType & type)
+                {
+                    const auto * map = typeid_cast<const DataTypeMap *>(&type);
+                    return map && anyInTypeTree(*map->getKeyType(), [](const IDataType & key) { return key.getName() == "Bool"; });
+                });
             if (setting == FunctionResultSetting(Setting::date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands))
                 return is([](const IDataType & type) { return isDateTime64(type) || isTime64(type); });
             if (setting == FunctionResultSetting(Setting::interval_output_format))

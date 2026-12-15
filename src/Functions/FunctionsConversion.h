@@ -4160,7 +4160,10 @@ public:
         if constexpr (std::is_same_v<Name, NameToString>)
             if (setting == FunctionResultSetting(Setting::session_timezone) && arguments.size() >= 2)
                 return false;
-        /// `toUnixTimestamp` returns a number, but parses text into a `DateTime` with the implicit time zone.
+        /// `toUnixTimestamp` returns a number, but parses text into a `DateTime` with the implicit time zone. A `DateTime` fits.
+        if constexpr (std::is_same_v<Name, NameToUnixTimestamp>)
+            if (setting == FunctionResultSetting(Setting::date_time_overflow_behavior) && isDateTime(removeNullable(removeLowCardinality(arguments[0]))))
+                return false;
         if constexpr (std::is_same_v<Name, NameToUnixTimestamp>)
             return conversionResultDependsOnSetting(setting, arguments[0], make_intrusive<DataTypeDateTime>(), /*creates_result_type=*/ false);
         else
