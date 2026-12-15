@@ -74,6 +74,13 @@ def column_uuid(node, table, column, database="default"):
     ).strip()
 
 
+def table_column_uuids(node, table, database="default"):
+    rows = node.query(
+        f"SELECT name, uuid FROM system.columns WHERE database = '{database}' AND table = '{table}' ORDER BY name"
+    ).strip().splitlines()
+    return dict(row.split("\t") for row in rows)
+
+
 @pytest.mark.parametrize(
     "node",
     [node_1, node_3],
@@ -272,14 +279,58 @@ def test_replicated_metadata_alter_keeps_uuid(started_cluster):
         "ENGINE = ReplicatedMergeTree('/clickhouse/tables/uuid_replicated', 'r2') ORDER BY tuple()"
     )
 
-    uuid_before = column_uuid(node_1, "uuid_replicated", "x")
-    assert uuid_before != "00000000-0000-0000-0000-000000000000"
+    uuid_before_1 = column_uuid(node_1, "uuid_replicated", "x")
+    uuid_before_2 = column_uuid(node_2, "uuid_replicated", "x")
+    assert uuid_before_1 != "00000000-0000-0000-0000-000000000000"
+    assert uuid_before_1 == uuid_before_2
 
-    node_1.query("ALTER TABLE uuid_replicated RENAME COLUMN x TO y SETTINGS alter_sync = 2")
-    node_2.query("SYSTEM SYNC REPLICA uuid_replicated")
+    # Rename from the second replica: the first replica must keep its own identity too.
+    node_2.query("ALTER TABLE uuid_replicated RENAME COLUMN x TO y SETTINGS alter_sync = 2")
+    node_1.query("SYSTEM SYNC REPLICA uuid_replicated")
 
-    assert column_uuid(node_1, "uuid_replicated", "y") == uuid_before
-    assert column_uuid(node_2, "uuid_replicated", "y") == uuid_before
+    assert column_uuid(node_1, "uuid_replicated", "y") == uuid_before_1
+    assert column_uuid(node_2, "uuid_replicated", "y") == uuid_before_2
+
+
+def test_replicated_memory_database_stays_nil(started_cluster):
+    """
+    A replica in a Memory database has no place to keep identities; a replicated metadata alter
+    must not import nonzero UUIDs into it.
+    """
+    keeper_path = "/clickhouse/tables/uuid_replicated_memory"
+    node_1.query("DROP TABLE IF EXISTS default.uuid_replicated_atomic SYNC")
+    node_2.query("DROP DATABASE IF EXISTS uuid_mem_db")
+    node_2.query("CREATE DATABASE uuid_mem_db ENGINE = Memory")
+    node_2.query("DROP TABLE IF EXISTS uuid_mem_db.uuid_replicated_memory SYNC")
+
+    node_1.query(
+        "CREATE TABLE uuid_replicated_atomic (x UInt8) "
+        f"ENGINE = ReplicatedMergeTree('{keeper_path}', 'r1') ORDER BY tuple()"
+    )
+    atomic_uuid = column_uuid(node_1, "uuid_replicated_atomic", "x")
+    assert atomic_uuid != "00000000-0000-0000-0000-000000000000"
+
+    node_2.query(
+        "CREATE TABLE uuid_mem_db.uuid_replicated_memory (x UInt8) "
+        f"ENGINE = ReplicatedMergeTree('{keeper_path}', 'r2') ORDER BY tuple()"
+    )
+    zero_uuids(node_2.query(
+        "SELECT uuid FROM system.columns WHERE database = 'uuid_mem_db' AND table = 'uuid_replicated_memory'"
+    ))
+
+    node_1.query("ALTER TABLE uuid_replicated_atomic ADD COLUMN y UInt8 SETTINGS alter_sync = 2")
+    node_2.query("SYSTEM SYNC REPLICA uuid_mem_db.uuid_replicated_memory")
+    zero_uuids(node_2.query(
+        "SELECT uuid FROM system.columns WHERE database = 'uuid_mem_db' AND table = 'uuid_replicated_memory'"
+    ))
+
+    node_1.query("ALTER TABLE uuid_replicated_atomic RENAME COLUMN y TO z SETTINGS alter_sync = 2")
+    node_2.query("SYSTEM SYNC REPLICA uuid_mem_db.uuid_replicated_memory")
+    zero_uuids(node_2.query(
+        "SELECT uuid FROM system.columns WHERE database = 'uuid_mem_db' AND table = 'uuid_replicated_memory'"
+    ))
+    assert column_uuid(node_1, "uuid_replicated_atomic", "x") == atomic_uuid
+    assert column_uuid(node_1, "uuid_replicated_atomic", "z") != "00000000-0000-0000-0000-000000000000"
 
 
 def test_on_cluster_alter_from_host_without_database(started_cluster):
@@ -589,6 +640,41 @@ def test_duplicate_column_uuid_rejected(started_cluster):
         )
     assert "Column UUID" in str(exc.value)
 
+    # A derived identity of a flattened Nested element must not collide with an explicit sibling identity.
+    node_1.query("DROP TABLE IF EXISTS uuid_nested_probe")
+    node_1.query(
+        f"CREATE TABLE uuid_nested_probe (n Nested(a UInt8) COLUMN_UUID '{explicit_uuid}') "
+        "ENGINE = MergeTree ORDER BY tuple()"
+    )
+    derived_uuid = column_uuid(node_1, "uuid_nested_probe", "n.a")
+    assert derived_uuid not in {"00000000-0000-0000-0000-000000000000", explicit_uuid}
+
+    node_1.query("DROP TABLE IF EXISTS uuid_duplicate_derived_create")
+    with pytest.raises(QueryRuntimeException) as exc:
+        node_1.query(
+            f"CREATE TABLE uuid_duplicate_derived_create (b UInt8 COLUMN_UUID '{derived_uuid}', "
+            f"n Nested(a UInt8) COLUMN_UUID '{explicit_uuid}') ENGINE = MergeTree ORDER BY tuple()"
+        )
+    assert "Column UUID" in str(exc.value)
+
+    node_1.query("DROP TABLE IF EXISTS uuid_duplicate_derived_alter")
+    node_1.query(
+        f"CREATE TABLE uuid_duplicate_derived_alter (b UInt8 COLUMN_UUID '{derived_uuid}') "
+        "ENGINE = MergeTree ORDER BY tuple()"
+    )
+    with pytest.raises(QueryRuntimeException) as exc:
+        node_1.query(
+            f"ALTER TABLE uuid_duplicate_derived_alter ADD COLUMN n Nested(a UInt8) COLUMN_UUID '{explicit_uuid}'"
+        )
+    assert "Column UUID" in str(exc.value)
+    assert column_uuid(node_1, "uuid_duplicate_derived_alter", "b") == derived_uuid
+    assert (
+        node_1.query(
+            "SELECT count() FROM system.columns WHERE table = 'uuid_duplicate_derived_alter' AND name = 'n.a'"
+        ).strip()
+        == "0"
+    )
+
     # Distinct explicit UUIDs keep working.
     node_1.query("DROP TABLE IF EXISTS uuid_distinct_create")
     node_1.query(
@@ -597,6 +683,53 @@ def test_duplicate_column_uuid_rejected(started_cluster):
     )
     assert column_uuid(node_1, "uuid_distinct_create", "a") == explicit_uuid
     assert column_uuid(node_1, "uuid_distinct_create", "b") == other_uuid
+
+
+def test_timeseries_columns_have_uuids(started_cluster):
+    """
+    `TimeSeries` re-normalizes its outer columns during construction; their UUIDs must survive
+    creation and a reload.
+    """
+    node_1.query("DROP TABLE IF EXISTS uuid_timeseries")
+    node_1.query("CREATE TABLE uuid_timeseries ENGINE = TimeSeries", settings={"enable_time_series_table": 1})
+    before = table_column_uuids(node_1, "uuid_timeseries")
+    assert before
+    assert all(uuid != "00000000-0000-0000-0000-000000000000" for uuid in before.values())
+
+    node_1.query("DETACH TABLE uuid_timeseries")
+    node_1.query("ATTACH TABLE uuid_timeseries", settings={"enable_time_series_table": 1})
+    after = table_column_uuids(node_1, "uuid_timeseries")
+    assert after == before
+
+
+def test_on_cluster_alter_replay_does_not_mint_uuids(started_cluster):
+    """
+    When the submitting host has the feature disabled and a replay host has it enabled, the replay
+    must not mint a random UUID for the added column on that host.
+    """
+    config = "/etc/clickhouse-server/config.d/enable_uuids_for_columns_is_true.xml"
+    node_1.query("DROP TABLE IF EXISTS uuid_replay_mint ON CLUSTER 'cluster'")
+    node_1.query(
+        "CREATE TABLE uuid_replay_mint ON CLUSTER 'cluster' (x UInt8) ENGINE = MergeTree ORDER BY tuple()"
+    )
+    x_uuid = column_uuid(node_1, "uuid_replay_mint", "x")
+    assert x_uuid != "00000000-0000-0000-0000-000000000000"
+
+    try:
+        node_1.exec_in_container(["bash", "-c", f"sed -i 's|true|false|' {config}"])
+        node_1.restart_clickhouse()
+        node_1.query(
+            "ALTER TABLE uuid_replay_mint ON CLUSTER 'cluster' ADD COLUMN y UInt8"
+        )
+    finally:
+        node_1.exec_in_container(["bash", "-c", f"sed -i 's|false|true|' {config}"])
+        node_1.restart_clickhouse()
+
+    uuids_1 = table_column_uuids(node_1, "uuid_replay_mint")
+    uuids_2 = table_column_uuids(node_2, "uuid_replay_mint")
+    assert uuids_1 == uuids_2
+    assert uuids_1["x"] == x_uuid
+    assert uuids_1["y"] == "00000000-0000-0000-0000-000000000000"
 
 
 def test_create_as_table_after_disabling(started_cluster):
