@@ -335,13 +335,18 @@ def test_minimum_tls_version():
     )
     assert "alert protocol version" in error, error
 
-    # The client's `requireTLSv1_1` and `requireTLSv1` lower its minimum; `requireTLSv1_1` still sets one.
+    # The client's `requireTLSv1_x` set a minimum, not an exact version; 9440 accepts only TLSv1.2.
     result = query_native_tls_at_seclevel0(9443, "client_tls1_1.xml")
     assert result == "1\n", result
     result = query_native_tls_at_seclevel0(9442, "client_tls1_1.xml")
     assert "alert protocol version" in result, result
     result = query_native_tls_at_seclevel0(9442, "client_tls1.xml")
     assert result == "1\n", result
+    for config in ("client_tls1.xml", "client_tls1_1.xml", "client_tls1_2.xml"):
+        result = query_native_tls_at_seclevel0(9440, config)
+        assert result == "1\n", (config, result)
+    result = query_native_tls_at_seclevel0(9443, "client_tls1_2.xml")
+    assert "alert protocol version" in result, result
 
 
 @pytest.mark.parametrize(
