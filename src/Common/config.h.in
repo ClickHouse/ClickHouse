@@ -29,7 +29,6 @@
 #cmakedefine01 USE_H3
 #cmakedefine01 USE_S2_GEOMETRY
 #cmakedefine01 USE_FASTOPS
-#cmakedefine01 USE_SQIDS
 #cmakedefine01 USE_BECH32
 #cmakedefine01 USE_IDNA
 #cmakedefine01 USE_NLP
@@ -40,7 +39,6 @@
 #cmakedefine01 USE_LIBURING
 #cmakedefine01 USE_SILK
 #cmakedefine01 USE_AVRO
-#cmakedefine01 USE_CAPNP
 #cmakedefine01 USE_PARQUET
 #cmakedefine01 USE_ORC
 #cmakedefine01 USE_ARROW

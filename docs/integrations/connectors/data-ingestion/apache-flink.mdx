@@ -16,7 +16,7 @@ import { ClickHouseSupportedBadge } from "/snippets/components/ClickHouseSupport
 
 This is the official [Apache Flink Sink Connector](https://github.com/ClickHouse/flink-connector-clickhouse) supported by ClickHouse. It is built using Flink's [AsyncSinkBase](https://cwiki.apache.org/confluence/display/FLINK/FLIP-171%3A+Async+Sink) and the official ClickHouse [java client](https://github.com/ClickHouse/clickhouse-java).
 
-The connector supports Apache Flink's DataStream API. Table API support is [planned for a future release](https://github.com/ClickHouse/flink-connector-clickhouse/issues/42).
+The connector supports Apache Flink's DataStream API and, from version 0.3.0, the Table API and Flink SQL (insert-only).
 
 ## Requirements {#requirements}
 
@@ -246,9 +246,143 @@ The following options come directly from Flink's `AsyncSinkBase`:
 | `maxTimeInBufferMS`    | The maximum time a record may stay in the sink before being flushed                                         | N/A           | Yes      |
 | `maxRecordSizeInBytes` | The maximum record size that the sink will accept, records larger than this will be automatically rejected  | N/A           | Yes      |
 
+## Using the Table API and Flink SQL {#using-the-table-api}
+
+The connector registers itself as the `clickhouse` SQL connector. Create a table with `'connector' = 'clickhouse'` and `INSERT INTO` it from Flink SQL, or use `TableDescriptor.forConnector("clickhouse")` from the Table API.
+
+The sink is insert-only. Append queries work, but the planner rejects update-producing queries (for example, a plain `GROUP BY` aggregation).
+
+<Note>
+The Table API / SQL sink requires connector version 0.3.0 or newer and ClickHouse 23.10 or newer.
+</Note>
+
+### Snippet {#table-api-snippet}
+
+```sql
+CREATE TABLE ch_events (
+    event_id   BIGINT NOT NULL,
+    amount     DECIMAL(18, 4) NOT NULL,
+    created_at TIMESTAMP(3) NOT NULL
+) WITH (
+    'connector' = 'clickhouse',
+    'url'       = 'http://localhost:8123',
+    'username'  = 'default',
+    'password'  = '',
+    'database'  = 'analytics',
+    'table'     = 'events'
+);
+
+INSERT INTO ch_events SELECT event_id, amount, created_at FROM kafka_src;
+```
+
+For a complete DDL and `INSERT INTO` example against a real ClickHouse server, see the [`ClickHouseTableApiIntegrationTests`](https://github.com/ClickHouse/flink-connector-clickhouse/blob/main/flink-connector-clickhouse-table/src/integrationTest/java/org/apache/flink/connector/clickhouse/table/ClickHouseTableApiIntegrationTests.java) integration test.
+
+### Schema validation {#table-api-schema-validation}
+
+At planning time, the connector reads the column types of the target ClickHouse table and validates the Flink schema against them. Typos, type mismatches and unsupported types fail at job submission with a precise message, instead of at the first flush.
+
+- Columns are matched **by name, case-sensitively**.
+- ClickHouse columns left out of the Flink schema get their `DEFAULT` expression, or the type's default value (`0`, `''`, empty) if they have none. The latter is logged as a warning at planning.
+- A nullable Flink column can only target a `Nullable(...)` ClickHouse column. In Flink SQL, columns and collection elements are nullable unless declared otherwise, so declare columns `NOT NULL` when the target column isn't `Nullable`.
+- An `INSERT INTO t (a, b)` column list is honored: omitted columns are left out of the insert, so ClickHouse applies their `DEFAULT`. This needs Flink 1.18 or newer. On Flink 1.17, a partial insert writes an explicit `NULL` into every omitted column.
+- `MATERIALIZED`, `ALIAS` and `EPHEMERAL` columns take no value from an insert. You can declare them in the Flink schema as long as every statement omits them through a column list. Declare them nullable, since Flink refuses to leave a `NOT NULL` column out of a column list.
+
+### Table API connector options {#table-api-connector-options}
+
+#### Connection options {#table-api-connection-options}
+
+| Option     | Description                    | Default | Required |
+|------------|--------------------------------|---------|----------|
+| `url`      | Fully qualified ClickHouse URL | N/A     | Yes      |
+| `username` | ClickHouse database username   | N/A     | Yes      |
+| `password` | ClickHouse database password   | `''`    | No       |
+| `database` | ClickHouse database name       | N/A     | Yes      |
+| `table`    | ClickHouse table name          | N/A     | Yes      |
+
+#### Batching and backpressure options {#table-api-batching-options}
+
+| Option                        | Description                                                                 | Default | DataStream equivalent |
+|-------------------------------|-----------------------------------------------------------------------------|---------|-----------------------|
+| `sink.buffer-flush.max-rows`  | Maximum number of records inserted in a single batch                        | `500`   | `maxBatchSize` |
+| `sink.buffer-flush.max-bytes` | Maximum size of a batch                                                     | `5mb`   | `maxBatchSizeInBytes` |
+| `sink.buffer-flush.interval`  | Maximum time a record may stay in the sink before being flushed             | `5s`    | `maxTimeInBufferMS` |
+| `sink.max-in-flight-requests` | Maximum number of in-flight requests before the sink applies backpressure   | `50`    | `maxInFlightRequests` |
+| `sink.max-buffered-requests`  | Maximum number of records buffered in the sink before backpressure applies  | `10000` | `maxBufferedRequests` |
+| `sink.record.max-bytes`       | Maximum record size; larger records are rejected                            | `1mb`   | `maxRecordSizeInBytes` |
+| `sink.parallelism`            | Parallelism of the sink operator                                            | Same as its input | `setParallelism(n)` |
+
+#### Reliability options {#table-api-reliability-options}
+
+| Option                        | Description                                                             | Default      | DataStream equivalent |
+|-------------------------------|-------------------------------------------------------------------------|--------------|-----------------------|
+| `sink.max-retries`            | Maximum number of retries for a failed batch; `-1` retries forever      | `-1`         | `ClickHouseClientConfig.setRetryPolicy()` |
+| `sink.batch-failure-strategy` | What to do when ClickHouse rejects a batch as unparseable data: `stop-flink` fails the job, `drop-batch` drops the batch. Other failures, including exhausted retries, always fail the job. | `stop-flink` | `ClickHouseClientConfig.setBatchFailureStrategy()` |
+
+#### Type and compatibility options {#table-api-type-options}
+
+| Option                              | Description | Default |
+|-------------------------------------|-------------|---------|
+| `sink.timezone`                     | Time zone in which `TIMESTAMP` (without time zone) wall-clock values are interpreted. Wall-clock times in a DST gap shift forward; ambiguous fall-back times take the earlier offset. | `UTC` |
+| `sink.ignore-unknown-flink-columns` | When `true`, Flink columns that don't exist in the ClickHouse table are dropped instead of failing the job. | `false` |
+| `sink.strict-numeric-mapping`       | When `true`, every numeric type pair whose values may not all fit the column is rejected at planning, instead of being range-checked per value at write time. Lossless widening stays allowed. | `false` |
+
+#### Passthrough options {#table-api-passthrough-options}
+
+- `clickhouse.client.<key>` options are forwarded to the [Java client](/integrations/language-clients/java/client#configuration). See [ClientConfigProperties.java](https://github.com/ClickHouse/clickhouse-java/blob/main/client-v2/src/main/java/com/clickhouse/client/api/ClientConfigProperties.java) for the available keys.
+- `clickhouse.server.<key>` options are sent as per-query [server settings](/reference/settings/session-settings).
+
+For example:
+
+```sql
+CREATE TABLE ch_events (
+    ...
+) WITH (
+    'connector' = 'clickhouse',
+    ...
+    'clickhouse.client.http_max_open_connections' = '5',
+    'clickhouse.server.insert_deduplicate'        = '1'
+);
+```
+
+The connector manages the following settings itself, and rejects them if you set them: `input_format_null_as_default`, `input_format_defaults_for_omitted_fields`, `input_format_binary_read_json_as_string` and the client option `async`.
+
+Flink `STRING` into a ClickHouse `JSON` column works out of the box: the connector enables the client's JSON-as-string mode automatically when a `JSON` column is mapped.
+
+### Table API type mapping {#table-api-type-mapping}
+
+Lossless widening is implicit. A pair that would round a value (`DOUBLE` into `Float32`, a narrower `Decimal` scale or timestamp precision) is rejected at planning. A pair whose values may not all fit the column (see the notes below) is accepted, and every value is checked at write time; an out-of-range value fails the job and names the column, value and range. With `'sink.strict-numeric-mapping' = 'true'`, the numeric pairs among them are rejected at planning instead. Any other pair fails at planning and names the column and both types.
+
+| Flink SQL type | ClickHouse column types | Notes |
+|---|---|---|
+| `BOOLEAN` | `Bool` | |
+| `TINYINT` / `SMALLINT` / `INT` / `BIGINT` | any `Int8..Int256` or `UInt8..UInt256` | A narrower or unsigned column is range-checked per record |
+| `DECIMAL(p, s)` | a `Decimal(p', s')` it fits; with `s = 0`, also any `Int8..Int256` / `UInt8..UInt256` whose digits cover `p` | Boundary precisions (`DECIMAL(19, 0)` → `Int64`, `DECIMAL(20, 0)` → `UInt64`) and unsigned targets are range-checked per record |
+| `FLOAT` | `Float32`, `Float64` | |
+| `DOUBLE` | `Float64` | `Float32` would round; `CAST` to `FLOAT` to round explicitly |
+| `CHAR` / `VARCHAR` / `STRING` | `String`, `FixedString(n)`, `UUID`, `JSON` | `FixedString` length is checked in UTF-8 bytes per record; `UUID` text is checked per record |
+| `DATE` | `Date`, `Date32` | Range-checked per record: `Date` 1970-01-01..2149-06-06, `Date32` 1900-01-01..2299-12-31 |
+| `TIMESTAMP(p)` / `TIMESTAMP_LTZ(p)` | `DateTime` (`p = 0`), `DateTime64(s >= p)` | Range-checked per record. Flink's default `TIMESTAMP` precision is 6, so declare `TIMESTAMP(3)` for `DateTime64(3)`. `TIMESTAMP` is a wall clock in `sink.timezone`; `TIMESTAMP_LTZ` is an instant |
+| `ARRAY<t>` | `Array(T)` | Nullable elements need `Array(Nullable(T))` |
+| `MAP<k, v>` | `Map(K, V)` | String, integer and decimal keys, except `UInt64`. Nullable values need `Map(K, Nullable(V))` |
+| `MULTISET<t>` | `Map(T, I)` for any integer `I` | Counts become the values. `Int8`, `Int16`, `UInt8` and `UInt16` are range-checked per record |
+| `ROW<...>` | `Tuple(...)` | Positional. Nullable fields need `Nullable` elements |
+
+- `LowCardinality` is transparent, and `SimpleAggregateFunction(f, T)` matches as `T` (top-level only).
+- Composite types (`ARRAY`, `MAP`, `MULTISET`, `ROW`) must be `NOT NULL`.
+- Top-level `Nullable(UInt8/16/32/64)` columns aren't supported yet ([#144](https://github.com/ClickHouse/flink-connector-clickhouse/issues/144)).
+- Unsupported Flink types: `BINARY`/`VARBINARY`, `TIME`, `TIMESTAMP WITH TIME ZONE`, `INTERVAL`.
+- Unsupported ClickHouse types: `Enum` ([#43](https://github.com/ClickHouse/flink-connector-clickhouse/issues/43)), `Variant` ([#60](https://github.com/ClickHouse/flink-connector-clickhouse/issues/60)), `Time` ([#91](https://github.com/ClickHouse/flink-connector-clickhouse/issues/91)), `IPv4`/`IPv6`, `Dynamic` and geo types. Leave such columns out of the Flink schema and let ClickHouse fill their defaults.
+
+### Notes for SQL users {#table-api-notes}
+
+- Operator names are generated by the planner (for example, `Sink: ch_events[3]`), which affects metric identifiers.
+- A compiled plan doesn't freeze the ClickHouse mapping: an `ALTER TABLE` between planning and execution fails at the first flush.
+- SQL gateways without network access to ClickHouse can deploy in application mode, where planning runs on the JobManager.
+- Delegation tokens are supported by the DataStream sink only; the Table API / SQL sink uses username and password.
+
 ## Supported data types {#supported-data-types}
 
-The table below provides a quick reference for converting data types when inserting from Flink into ClickHouse.
+The table below provides a quick reference for converting Java types when inserting from the DataStream API into ClickHouse. For Flink SQL types, see [Table API type mapping](#table-api-type-mapping).
 
 ### Inserting data from Flink into ClickHouse {#inserting-data-from-flink-into-clickhouse}
 
@@ -353,7 +487,7 @@ The connector exposes the following additional metrics on top of Flink's existin
 
 * The sink currently provides an at-least-once delivery guarantee. Work toward exactly-once semantics is being tracked [here](https://github.com/ClickHouse/flink-connector-clickhouse/issues/106).
 * The sink does not yet support a dead-letter queue (DLQ) for buffering unprocessable records. In the meantime, the connector will attempt to re-insert records that fail and drop them if unsuccessful. This feature is being tracked [here](https://github.com/ClickHouse/flink-connector-clickhouse/issues/105).
-* The sink does not yet support creation via Flink's Table API or Flink SQL. This feature is being tracked [here](https://github.com/ClickHouse/flink-connector-clickhouse/issues/42).
+* The Table API / SQL sink is insert-only: queries that produce updates or deletes are rejected by the planner.
 
 ## ClickHouse version compatibility and security {#compatibility-and-security}
 

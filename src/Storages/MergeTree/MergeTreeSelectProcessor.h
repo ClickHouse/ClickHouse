@@ -104,23 +104,22 @@ struct MergeTreeIndexBuildContext
     /// Set on a read by parallel replicas: a task evaluates the skip indexes over its own ranges instead
     /// of waiting for one thread to evaluate them over the whole part. The coordinator hands all threads of a replica
     /// pieces of the same part, so a build per part would run the evaluation of the parts one after another. Not with a
-    /// projection index: the projection part is sorted by its own key, so every task would read it whole. Only a task of
-    /// at least `min_marks_to_evaluate_skip_indexes_per_task` marks: a granule of an index spans several marks, and in a
-    /// smaller task most of the granules it reads would be read by other tasks too. See `PartEvaluatedPerTask` for a
-    /// smaller task.
+    /// projection index: the projection part is sorted by its own key, so every task would read it whole. With an index
+    /// whose granule spans several marks, only in parts whose first task has at least
+    /// `min_marks_to_evaluate_skip_indexes_per_task` marks: in a smaller task most of the granules it reads would be read
+    /// by other tasks too.
     bool evaluate_skip_indexes_per_task = false;
     size_t min_marks_to_evaluate_skip_indexes_per_task = 0;
 
-    /// With `min_marks_to_evaluate_skip_indexes_per_task`, for each part: the marks the tasks that evaluated the indexes
-    /// themselves have taken. The first smaller task of the part sets `rest` to the input over the marks of the part no
-    /// task has taken, and the result of the part is built over them, once; every later task of the part takes that
-    /// result. So no mark is evaluated twice, and a part whose first task is small is evaluated as a whole, as without
-    /// this. `rest` is shared, not copied, by the tasks: it can hold many ranges.
+    /// With `min_marks_to_evaluate_skip_indexes_per_task`, for each part: whether its tasks evaluate the indexes
+    /// themselves, decided by the first task of the part. Otherwise the result of the part is built once, over the
+    /// whole part, and every task of the part takes it. All tasks of a part but the last ones are about the same size,
+    /// so a decision per task would make the last ones build the result of the part in one thread, while the others
+    /// wait. A smaller task of a part evaluated per task evaluates its own ranges.
     struct PartEvaluatedPerTask
     {
-        std::mutex mutex;
-        MarkRanges taken;
-        std::shared_ptr<const SkipIndexReadInput> rest;
+        std::once_flag decided;
+        bool per_task = false;
     };
     /// By `part_index_in_query`: one entry per part of `read_ranges`, made before the read starts, so that the tasks look
     /// up their part without locking the map.
