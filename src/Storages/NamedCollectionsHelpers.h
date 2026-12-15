@@ -55,6 +55,7 @@ void checkNamedCollectionOverride(
 /// Checks the overrides of the stored keys in the source of a dictionary at its creation, attachment or restore.
 /// `config_prefix` is the source configuration "<dict_root>.source.<type>" (e.g. "dictionary.source.clickhouse").
 /// Every key is checked with `checkNamedCollectionOverride` in `context` with the `spec` of the source type.
+/// SQL added to the source over a collection that stores one of the `data_keys` of `spec` requires `SHOW NAMED COLLECTIONS SECRETS`.
 /// Does nothing if the source does not refer to an existing named collection. Does not register dependencies.
 void checkNamedCollectionOverridesInDictionarySource(
     const Poco::Util::AbstractConfiguration & config,
