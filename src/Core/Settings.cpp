@@ -10334,7 +10334,7 @@ Maximum time to wait for delta-kernel to load a snapshot of a Delta Lake table (
 The load runs on a separate thread and the query waits for it, so the wait is interrupted by `KILL QUERY` and `max_execution_time`,
 and fails with `TIMEOUT_EXCEEDED` once this timeout is exceeded. Value 0 means no timeout.
 )", 0, \
-        {"27.1", 600000, 600000, "New setting."}) \
+        {"27.1", 0, 600000, "New setting. A snapshot load used to be waited for without a limit."}) \
     DECLARE(Bool, delta_lake_throw_on_engine_predicate_error, false, R"(
 Enables throwing an exception if there was an error when analyzing scan predicate in delta-kernel.
 )", 0, \
