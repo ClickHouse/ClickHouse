@@ -467,7 +467,7 @@ bool RemoteTaskTracker::applyTaskUpdate(const String & unique_task_id, Distribut
 /// cache, so a cache it would not consult never takes entries.
 void RemoteTaskTracker::mergeQueryConditionCacheEntries(const RunningTaskInfo & task, const DistributedQueryTaskStatus & task_status)
 {
-    if (task_status.query_condition_cache_entries.empty())
+    if (!task_status.query_condition_cache_entries || task_status.query_condition_cache_entries->empty())
         return;
 
     const auto & settings = context->getSettingsRef();
@@ -482,7 +482,7 @@ void RemoteTaskTracker::mergeQueryConditionCacheEntries(const RunningTaskInfo & 
     /// would allocate it before evicting it, so `marks_count` from the wire must not size an allocation.
     const size_t max_marks_count = query_condition_cache->maxSizeInBytes() * 8;
     size_t merged = 0;
-    for (const auto & entry : task_status.query_condition_cache_entries)
+    for (const auto & entry : *task_status.query_condition_cache_entries)
     {
         if (entry.marks_count > max_marks_count)
             continue;
@@ -493,7 +493,7 @@ void RemoteTaskTracker::mergeQueryConditionCacheEntries(const RunningTaskInfo & 
     }
 
     LOG_TRACE(logger, "Merged {} of {} query condition cache entries ({} bytes) from task {}",
-        merged, task_status.query_condition_cache_entries.size(), task_status.query_condition_cache_payload_bytes, task.task_id);
+        merged, task_status.query_condition_cache_entries->size(), task_status.query_condition_cache_payload_bytes, task.task_id);
 }
 
 bool RemoteTaskTracker::isTerminalTaskStatus(const String & status)

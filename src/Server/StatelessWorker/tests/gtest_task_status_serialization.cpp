@@ -183,20 +183,21 @@ TEST(TaskStatusSerialization, QueryConditionCachePayloadRoundTrip)
 {
     auto in = makeStatus();
     in.logs = TaskLogsPayload{.begin_offset = 0, .dropped_total = 0, .rows = makeLogRows(1)};
-    in.query_condition_cache_entries.push_back(QueryConditionCacheDelta::Entry{
+    in.query_condition_cache_entries = std::make_shared<QueryConditionCacheDelta::Entries>(QueryConditionCacheDelta::Entries{{
         .table_id = UUIDHelpers::generateV4(),
         .part_name = "all_1_1_0",
         .condition_hash = 0xDEADBEEFCAFEull,
         .condition = "equals(v, 42)",
         .unmatched_marks = MarkRanges{{0, 3}, {7, 9}},
         .marks_count = 10,
-        .has_final_mark = true});
+        .has_final_mark = true}});
     auto out = deserialize(serialize(in));
     ASSERT_TRUE(out.logs.has_value());
     EXPECT_EQ(out.logs->rows.rows(), 1u);
-    ASSERT_EQ(out.query_condition_cache_entries.size(), 1u);
-    const auto & expected = in.query_condition_cache_entries.front();
-    const auto & entry = out.query_condition_cache_entries.front();
+    ASSERT_TRUE(out.query_condition_cache_entries);
+    ASSERT_EQ(out.query_condition_cache_entries->size(), 1u);
+    const auto & expected = in.query_condition_cache_entries->front();
+    const auto & entry = out.query_condition_cache_entries->front();
     EXPECT_EQ(entry.table_id, expected.table_id);
     EXPECT_EQ(entry.part_name, expected.part_name);
     EXPECT_EQ(entry.condition_hash, expected.condition_hash);
@@ -234,7 +235,7 @@ TEST(TaskStatusSerialization, QueryConditionCachePayloadRejectsInconsistentMarks
              make_entry({{0, 0}, {0, 0}, {0, 0}}, 2, false)}) /// more ranges than marks
     {
         auto in = makeStatus();
-        in.query_condition_cache_entries.push_back(bad);
+        in.query_condition_cache_entries = std::make_shared<QueryConditionCacheDelta::Entries>(QueryConditionCacheDelta::Entries{bad});
         try
         {
             deserialize(serialize(in));
@@ -248,8 +249,9 @@ TEST(TaskStatusSerialization, QueryConditionCachePayloadRejectsInconsistentMarks
 
     /// The edges are valid: an empty range, and a range ending at the last mark.
     auto in = makeStatus();
-    in.query_condition_cache_entries.push_back(make_entry({{4, 4}, {7, 10}}, 10, true));
-    EXPECT_EQ(deserialize(serialize(in)).query_condition_cache_entries.size(), 1u);
+    in.query_condition_cache_entries
+        = std::make_shared<QueryConditionCacheDelta::Entries>(QueryConditionCacheDelta::Entries{make_entry({{4, 4}, {7, 10}}, 10, true)});
+    EXPECT_EQ(deserialize(serialize(in)).query_condition_cache_entries->size(), 1u);
 }
 
 /// A logs payload without lines is still sent, so the coordinator sees the counters.

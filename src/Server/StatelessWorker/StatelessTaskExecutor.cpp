@@ -596,7 +596,7 @@ StatelessTaskExecutor::QueryStatuses StatelessTaskExecutor::getStatuses(const St
             else
             {
                 status.result = Result::TaskFinished;
-                /// Copied, not moved out: the status of an ended task is sent until the coordinator acknowledges it.
+                /// Shared, not moved out: the status of an ended task is sent until the coordinator acknowledges it.
                 if (task_state->query_condition_cache_delta)
                     status.query_condition_cache_entries = task_state->query_condition_cache_delta->getEntries();
             }

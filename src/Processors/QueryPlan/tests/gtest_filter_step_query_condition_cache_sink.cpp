@@ -113,7 +113,7 @@ Recorded run(FilterStep & step, const SharedHeader & header, const ContextPtr & 
 
     Recorded recorded;
     if (auto delta = std::dynamic_pointer_cast<QueryConditionCacheDelta>(sink))
-        recorded.sink_entries = delta->getEntries().size();
+        recorded.sink_entries = delta->getEntries()->size();
     recorded.global_entries = global_cache->dump().size();
     global_cache->clear();
     return recorded;
@@ -168,4 +168,30 @@ TEST(FilterStepQueryConditionCacheSink, PlanKeyNeverWritesToSharedCache)
     auto with_sink = run(*restored, header, context, std::make_shared<QueryConditionCacheDelta>());
     EXPECT_EQ(with_sink.sink_entries, 1u);
     EXPECT_EQ(with_sink.global_entries, 0u);
+}
+
+/// A filter writes once per partly filtered chunk, so the delta merges the writes of one part and condition.
+TEST(QueryConditionCacheDelta, MergesWritesOfOnePartAndCondition)
+{
+    const UUID table_id = UUIDHelpers::generateV4();
+    QueryConditionCacheDelta delta;
+    delta.write(table_id, "all_1_1_0", 1, "c1", MarkRanges{{5, 7}}, 10, false);
+    delta.write(table_id, "all_1_1_0", 1, "c1", MarkRanges{{0, 2}, {2, 3}}, 10, false);
+    delta.write(table_id, "all_1_1_0", 1, "c1", MarkRanges{{6, 9}}, 10, true);
+    delta.write(table_id, "all_1_1_0", 2, "c2", MarkRanges{{1, 2}}, 10, false);
+    delta.write(table_id, "all_2_2_0", 1, "c1", MarkRanges{{0, 1}}, 4, false);
+    /// Nothing skippable: not recorded.
+    delta.write(table_id, "all_3_3_0", 1, "c1", MarkRanges{}, 4, false);
+
+    auto entries = delta.getEntries();
+    ASSERT_EQ(entries->size(), 3u);
+    const auto & merged = entries->front();
+    EXPECT_EQ(merged.part_name, "all_1_1_0");
+    EXPECT_EQ(merged.condition_hash, 1u);
+    EXPECT_EQ(merged.unmatched_marks, (MarkRanges{{0, 3}, {5, 9}}));
+    EXPECT_TRUE(merged.has_final_mark);
+    EXPECT_EQ(merged.marks_count, 10u);
+
+    /// A resent status reuses the same entries.
+    EXPECT_EQ(delta.getEntries(), entries);
 }

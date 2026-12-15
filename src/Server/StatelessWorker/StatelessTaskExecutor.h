@@ -49,7 +49,7 @@ public:
         /// collects logs (see `setupTask`).
         std::optional<TaskLogsPayload> logs;
         /// Skippable marks found by the scans; set only for a finished task that collects them.
-        std::vector<QueryConditionCacheDelta::Entry> query_condition_cache_entries;
+        QueryConditionCacheDelta::EntriesPtr query_condition_cache_entries;
     };
 
     /// The error a task ended with.

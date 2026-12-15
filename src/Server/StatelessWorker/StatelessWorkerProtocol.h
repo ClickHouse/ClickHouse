@@ -64,8 +64,8 @@ struct DistributedQueryTaskStatus
     std::optional<TaskLogsPayload> logs;
 
     /// Skippable marks of a finished task, to merge into the coordinator's query condition cache.
-    /// Set only on the `Finished` status when the coordinator asked for them; empty otherwise.
-    std::vector<QueryConditionCacheDelta::Entry> query_condition_cache_entries;
+    /// Set only on the `Finished` status when the coordinator asked for them; null otherwise.
+    QueryConditionCacheDelta::EntriesPtr query_condition_cache_entries;
     /// Size of the received payload carrying them, for logging. Not written.
     size_t query_condition_cache_payload_bytes = 0;
 
@@ -94,9 +94,9 @@ void writeTaskLogsPayload(const TaskLogsPayload & logs, WriteBuffer & out);
 TaskLogsPayload readTaskLogsPayload(ReadBuffer & in);
 
 /// Serializes the query condition cache entries and frames them under `TASK_STATUS_PAYLOAD_QUERY_CONDITION_CACHE`.
-void writeQueryConditionCachePayloadFrame(WriteBuffer & out, const std::vector<QueryConditionCacheDelta::Entry> & entries);
+void writeQueryConditionCachePayloadFrame(WriteBuffer & out, const QueryConditionCacheDelta::Entries & entries);
 
-std::vector<QueryConditionCacheDelta::Entry> readQueryConditionCachePayload(ReadBuffer & in);
+QueryConditionCacheDelta::EntriesPtr readQueryConditionCachePayload(ReadBuffer & in);
 
 /// The body of a `get_statuses` request: the count, then the ids of the ended tasks whose final status the initiator has.
 void writeTaskIds(const Strings & task_ids, WriteBuffer & out);
