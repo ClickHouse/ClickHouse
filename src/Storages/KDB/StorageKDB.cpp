@@ -904,6 +904,11 @@ void StorageKDB::checkDefinitionOfNewTable(ContextPtr context) const
     /// What is wrong with the path or with the name of the table is found as every query to the table would find it.
     TableLocation location = locateTable(configuration);
 
+    /// The column of the partitions is what the files tell: a table that is told to have another one
+    /// would have a column that no query can read, and no `INSERT` could write to it.
+    if (configuration.requested_partition_kind)
+        checkRequestedPartitionKind(location, *configuration.requested_partition_kind);
+
     /// The key is the columns that the rows are in the order of in the files, so it is made of the columns that are files.
     Names key_columns = metadata->getSortingKeyColumns();
     const auto & reverse_flags = metadata->getSortingKey().reverse_flags;
@@ -1352,7 +1357,7 @@ CREATE TABLE trade (date Date32, sym LowCardinality(String), price Float64, size
 ENGINE = KDB('/db', 'trade') PARTITION BY date;
 ```
 
-A `CREATE TABLE` query with `PARTITION BY` is refused if it does not specify the name of the table, or if the table does not have the column of the partitions among the columns that it stores: nothing could be inserted into such a table. If the table does not exist on disk yet, it is also refused if the type of the column of the partitions is not one that an `INSERT` takes (see below), or if the table stores no other column. A table over the files that exist can be for reading, so it can declare the column of the partitions with another type, or only this column.
+A `CREATE TABLE` query with `PARTITION BY` is refused if it does not specify the name of the table, or if the table does not have the column of the partitions among the columns that it stores: nothing could be inserted into such a table. The column of the partitions is what the directories tell, so the query is also refused if the table exists on disk and it is not partitioned or its partitions are of another kind (a table in the partitions by `date` is not a table with `PARTITION BY month`), or if the table does not exist yet and the database has partitions of another kind. If the table does not exist on disk yet, it is also refused if the type of the column of the partitions is not one that an `INSERT` takes (see below), or if the table stores no other column. A table over the files that exist can be for reading, so it can declare the column of the partitions with another type, or only this column.
 
 A `CREATE TABLE` query finds the table as the queries to it do, so it is refused if the name of the table cannot be a name of a kdb+ table, or if the path is not a place for a table. If the table does not exist on disk yet, only an `INSERT` can use it, so the query is also refused if an `INSERT` could not create the table: a column has a type that is not stored in kdb+ tables or a name that cannot be the name of a file, the directory of the table has something that is not a table, or something on the way to the directory is not a directory (see "Inserting"). The directories of a partitioned table are in its partitions, so they are checked by the `INSERT` that creates them.
 

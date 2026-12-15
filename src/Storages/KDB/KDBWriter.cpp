@@ -677,6 +677,26 @@ void checkColumnsOfNewTable(const NamesAndTypesList & columns, const String & ta
     }
 }
 
+void checkRequestedPartitionKind(const TableLocation & location, PartitionKind requested_partition_kind)
+{
+    if (location.exists)
+    {
+        std::optional<PartitionKind> partition_kind;
+        if (location.form == TableForm::Partitioned)
+            partition_kind = location.partition_kind;
+
+        if (partition_kind != requested_partition_kind)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The kdb+ table is told to be partitioned by `{}`, and it is {}",
+                partitionColumnName(requested_partition_kind),
+                partition_kind ? fmt::format("partitioned by `{}`", partitionColumnName(*partition_kind)) : "not partitioned");
+    }
+    else if (location.database_partition_kind && location.database_partition_kind != requested_partition_kind)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The kdb+ table is told to be partitioned by `{}`, and the database {} is partitioned by `{}`",
+            partitionColumnName(requested_partition_kind), location.root, partitionColumnName(*location.database_partition_kind));
+}
+
 std::optional<PartitionKind> getPartitionKindForInsert(
     const TableLocation & location, const String & table_name, std::optional<PartitionKind> requested_partition_kind)
 {
@@ -690,21 +710,15 @@ std::optional<PartitionKind> getPartitionKindForInsert(
         if (location.form == TableForm::Partitioned)
             partition_kind = location.partition_kind;
 
-        if (requested_partition_kind && partition_kind != requested_partition_kind)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "The kdb+ table is told to be partitioned by `{}`, and it is {}",
-                partitionColumnName(*requested_partition_kind),
-                partition_kind ? fmt::format("partitioned by `{}`", partitionColumnName(*partition_kind)) : "not partitioned");
+        if (requested_partition_kind)
+            checkRequestedPartitionKind(location, *requested_partition_kind);
     }
     else if (requested_partition_kind)
     {
         if (table_name.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "To create a partitioned kdb+ table, specify the directory of the database and the name of the table");
-        if (location.database_partition_kind && location.database_partition_kind != requested_partition_kind)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "The kdb+ table is told to be partitioned by `{}`, and the database {} is partitioned by `{}`",
-                partitionColumnName(*requested_partition_kind), location.root, partitionColumnName(*location.database_partition_kind));
+        checkRequestedPartitionKind(location, *requested_partition_kind);
         partition_kind = requested_partition_kind;
     }
     return partition_kind;

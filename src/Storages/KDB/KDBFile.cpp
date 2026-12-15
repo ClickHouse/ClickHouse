@@ -164,18 +164,21 @@ std::optional<CompressedFileInfo> readCompressedFileInfo(int fd, const String & 
     if (num_blocks > (file_size - compressed_magic.size() - compressed_description_size) / 8)
         throw Exception(ErrorCodes::INCORRECT_DATA, "The compressed file {} has an incorrect number of blocks: {}", path, num_blocks);
 
-    size_t tail_size = compressed_description_size + 8 * num_blocks;
-    UInt64 tail_offset = file_size - tail_size;
-    PODArray<char> tail(tail_size);
-    readExact(fd, path, tail_offset, tail.data(), tail_size);
+    /// The end of the file: the description, the size and the codec of every block, the number of the blocks.
+    /// The number of the blocks is what the file tells, and a file can tell any number that fits in its size
+    /// (a file with holes takes no place for that), so the description is read and checked by itself first,
+    /// and the memory for the blocks is taken as they are read and found to be right.
+    UInt64 tail_offset = file_size - compressed_description_size - 8 * num_blocks;
+    char description[compressed_description_size - 8];
+    readExact(fd, path, tail_offset, description, sizeof(description));
 
     CompressedFileInfo info;
-    info.version = unalignedLoadLittleEndian<Int32>(tail.data());
-    UInt8 algorithm = static_cast<UInt8>(tail[4]);
-    info.params.level = static_cast<UInt8>(tail[5]);
-    info.uncompressed_size = unalignedLoadLittleEndian<UInt64>(tail.data() + 8);
-    UInt64 compressed_size = unalignedLoadLittleEndian<UInt64>(tail.data() + 16);
-    info.params.block_size = unalignedLoadLittleEndian<UInt64>(tail.data() + 24);
+    info.version = unalignedLoadLittleEndian<Int32>(description);
+    UInt8 algorithm = static_cast<UInt8>(description[4]);
+    info.params.level = static_cast<UInt8>(description[5]);
+    info.uncompressed_size = unalignedLoadLittleEndian<UInt64>(description + 8);
+    UInt64 compressed_size = unalignedLoadLittleEndian<UInt64>(description + 16);
+    info.params.block_size = unalignedLoadLittleEndian<UInt64>(description + 24);
 
     if (algorithm & algorithm_encrypted_flag)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The file {} is encrypted, which is not supported", path);
@@ -197,27 +200,38 @@ std::optional<CompressedFileInfo> readCompressedFileInfo(int fd, const String & 
             "The compressed file {} has {} blocks, while its content of {} bytes takes {} blocks of {} bytes",
             path, num_blocks, info.uncompressed_size, expected_blocks, block_size);
 
-    info.blocks.reserve(num_blocks);
+    /// The blocks take the file from its first bytes to its description.
+    if (compressed_size != tail_offset)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "The sizes of blocks of the compressed file {} do not match the size of the file", path);
+
+    constexpr UInt64 blocks_in_portion = 8192;
+    PODArray<char> portion;
     UInt64 offset = compressed_magic.size();
-    for (size_t i = 0; i < num_blocks; ++i)
+    for (UInt64 first = 0; first < num_blocks; first += blocks_in_portion)
     {
-        const char * entry = tail.data() + 32 + 8 * i;
-        CompressedBlock block;
-        block.offset = offset;
-        block.size = unalignedLoadLittleEndian<UInt32>(entry);
-        block.algorithm = unalignedLoadLittleEndian<UInt32>(entry + 4);
-        if (block.algorithm & algorithm_encrypted_flag)
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The file {} is encrypted, which is not supported", path);
-        /// Every block has content, and no codec keeps it in no bytes.
-        if (!block.size)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "The block {} of the compressed file {} is empty", i, path);
-        offset += block.size;
-        if (offset > tail_offset)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "The blocks of the compressed file {} do not fit in the file", path);
-        info.blocks.push_back(block);
+        size_t blocks_to_read = std::min(blocks_in_portion, num_blocks - first);
+        portion.resize(8 * blocks_to_read);
+        readExact(fd, path, tail_offset + sizeof(description) + 8 * first, portion.data(), portion.size());
+        for (size_t i = 0; i < blocks_to_read; ++i)
+        {
+            const char * entry = portion.data() + 8 * i;
+            CompressedBlock block;
+            block.offset = offset;
+            block.size = unalignedLoadLittleEndian<UInt32>(entry);
+            block.algorithm = unalignedLoadLittleEndian<UInt32>(entry + 4);
+            if (block.algorithm & algorithm_encrypted_flag)
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The file {} is encrypted, which is not supported", path);
+            /// Every block has content, and no codec keeps it in no bytes.
+            if (!block.size)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "The block {} of the compressed file {} is empty", first + i, path);
+            offset += block.size;
+            if (offset > tail_offset)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "The blocks of the compressed file {} do not fit in the file", path);
+            info.blocks.push_back(block);
+        }
     }
 
-    if (offset != tail_offset || compressed_size != offset)
+    if (offset != tail_offset)
         throw Exception(ErrorCodes::INCORRECT_DATA, "The sizes of blocks of the compressed file {} do not match the size of the file", path);
 
     return info;

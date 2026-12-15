@@ -81,6 +81,11 @@ struct ColumnFiles
 };
 
 
+/// Throws if what the table is told to be partitioned by (`PARTITION BY`) is not what its files tell,
+/// or, for a table that does not exist yet, not what the partitions of its database tell.
+/// A table with another column of partitions than its files have could be neither read nor written.
+void checkRequestedPartitionKind(const TableLocation & location, PartitionKind requested_partition_kind);
+
 /// How the table that an `INSERT` writes to is partitioned: as it is, if it exists, or as it is requested to be, if it is going to be created.
 /// Nothing, if it is not partitioned. Throws if the table cannot be written to or is not what is requested.
 std::optional<PartitionKind> getPartitionKindForInsert(
