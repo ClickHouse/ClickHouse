@@ -974,7 +974,7 @@ GRANT READ ON S3('s3://bar/.*') TO john
 ```
 
 For `AZURE`, the filter is matched against the URL of the blob, without the query.
-It is the storage account URL (for a connection string, its blob endpoint), then the container and the blob path.
+It is the storage account URL (for a connection string, its blob endpoint) with its scheme and host in lower case, then the container and the blob path.
 A port is part of the URL, and a `$`, as in the `$logs` container, has to be escaped in the filter.
 Since version 27.1, a filter that names only the blob path matches no blob.
 

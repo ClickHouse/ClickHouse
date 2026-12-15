@@ -68,6 +68,7 @@ function azure()
 ${CLICKHOUSE_CLIENT} --user "$user" -q "INSERT INTO FUNCTION $(azure "$url" devstoreaccount1 "$container" "$db/data/a.csv") SELECT 1"
 echo "granted location: $(${CLICKHOUSE_CLIENT} --user "$user" -q "SELECT x FROM $(azure "$url" devstoreaccount1 "$container" "$db/data/a.csv")")"
 echo "granted location, connection string: $(${CLICKHOUSE_CLIENT} --user "$user" -q "SELECT x FROM azureBlobStorage('$conn', '$container', '$db/data/a.csv', 'CSV', 'auto', 'x UInt8')")"
+echo "granted location, upper case scheme and host: $(${CLICKHOUSE_CLIENT} --user "$user" -q "SELECT x FROM $(azure "HTTP://LOCALHOST:10000/devstoreaccount1" devstoreaccount1 "$container" "$db/data/a.csv")")"
 echo "another container: $(check 'READ ON AZURE' "SELECT x FROM $(azure "$url" devstoreaccount1 "other-$container" "$db/data/a.csv")")"
 echo "another container, write: $(check 'WRITE ON AZURE' "INSERT INTO FUNCTION $(azure "$url" devstoreaccount1 "other-$container" "$db/data/a.csv") SELECT 1")"
 echo "another account: $(check 'READ ON AZURE' "SELECT x FROM $(azure "http://localhost:10000/otheraccount" otheraccount "$container" "$db/data/a.csv")")"

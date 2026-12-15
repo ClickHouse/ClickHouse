@@ -175,6 +175,14 @@ TEST(URIForAccessCheck, AzureSystemContainer)
         "http://localhost:10000/devstoreaccount1/$logs/a.tsv");
 }
 
+/// The scheme and the host are matched in lower case, the path as written.
+TEST(URIForAccessCheck, AzureUpperCaseHost)
+{
+    EXPECT_EQ(
+        DB::ITableFunction::getAzureURIForAccessCheck("HTTP://LOCALHOST:10000/devstoreaccount1/cont", "Data/A.tsv"),
+        "http://localhost:10000/devstoreaccount1/cont/Data/A.tsv");
+}
+
 /// A leading `/` in the blob path is an empty segment of the URL, so only the grant on the whole source passes.
 TEST(URIForAccessCheck, AzureLeadingSlash)
 {

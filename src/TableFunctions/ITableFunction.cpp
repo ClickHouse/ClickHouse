@@ -351,7 +351,11 @@ String ITableFunction::getAzureURIForAccessCheck(const String & container_url, c
     /// A blob path is a name, used as written, but its dot and empty segments, and `\` as a separator, may be resolved on access.
     if (blob_path.starts_with('/') || hasDotSegment(blob_path) || blob_path.contains("//") || blob_path.contains('\\'))
         return {};
-    return prefix + blob_path;
+    /// The scheme and the host are case-insensitive, so they are matched in lower case.
+    String uri = prefix + blob_path;
+    const size_t authority_end = uri.find('/', scheme_end + scheme_delimiter.size());
+    std::transform(uri.begin(), uri.begin() + authority_end, uri.begin(), toLowerIfAlphaASCII);
+    return uri;
 }
 
 void ITableFunction::checkSourceAccessForURI(

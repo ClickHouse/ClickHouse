@@ -1,5 +1,6 @@
 granted location: 1
 granted location, connection string: 1
+granted location, upper case scheme and host: 1
 another container: denied READ ON AZURE
 another container, write: denied WRITE ON AZURE
 another account: denied READ ON AZURE
