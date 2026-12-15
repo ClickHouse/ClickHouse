@@ -54,7 +54,10 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTQualifiedAsterisk.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/ASTSubquery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/IAST.h>
 #include <Parsers/IdentifierQuotingStyle.h>
 #include <Parsers/parseQuery.h>
@@ -95,6 +98,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
+#include <Interpreters/misc.h>
 #include <Interpreters/createBlockSelector.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/getClusterName.h>
@@ -1374,6 +1378,79 @@ static void stripInitiatorOnlySettingsFromQueryText(ASTInsertQuery & query)
 }
 
 
+namespace
+{
+
+/// The shard reads the source by its remote name, so a column written with the Distributed table's name
+/// is rewritten to the remote one. Table names in `IN` and nested subqueries keep their meaning.
+void renameSourceQualifiers(
+    ASTPtr & ast,
+    const DatabaseAndTableWithAlias & source,
+    const String & current_database,
+    const String & remote_database,
+    const String & remote_table)
+{
+    if (!ast || ast->as<ASTSubquery>() || ast->as<ASTTablesInSelectQuery>())
+        return;
+
+    const String & source_database = source.database.empty() ? current_database : source.database;
+
+    if (auto * qualified_asterisk = ast->as<ASTQualifiedAsterisk>())
+    {
+        const auto * qualifier = qualified_asterisk->qualifier ? qualified_asterisk->qualifier->as<ASTIdentifier>() : nullptr;
+        if (!qualifier)
+            return;
+        const auto & parts = qualifier->name_parts;
+        std::vector<String> renamed;
+        if (parts.size() == 1 && parts[0] == source.table)
+            renamed = {remote_table};
+        else if (parts.size() == 2 && parts[0] == source_database && parts[1] == source.table)
+            renamed = {remote_database, remote_table};
+        if (!renamed.empty())
+        {
+            ASTPtr new_qualifier = make_intrusive<ASTTableIdentifier>(std::move(renamed));
+            std::replace(qualified_asterisk->children.begin(), qualified_asterisk->children.end(), qualified_asterisk->qualifier, new_qualifier);
+            qualified_asterisk->qualifier = new_qualifier;
+        }
+        return;
+    }
+
+    if (const auto * identifier = ast->as<ASTIdentifier>())
+    {
+        if (ast->as<ASTTableIdentifier>())
+            return;
+        const auto & parts = identifier->name_parts;
+        std::vector<String> renamed;
+        if (parts.size() > 1 && parts[0] == source.table)
+            renamed = {remote_table};
+        else if (parts.size() > 2 && parts[0] == source_database && parts[1] == source.table)
+            renamed = {remote_database, remote_table};
+        else
+            return;
+        renamed.insert(renamed.end(), parts.begin() + (renamed.size()), parts.end());
+        auto new_identifier = make_intrusive<ASTIdentifier>(std::move(renamed));
+        new_identifier->setAlias(identifier->alias);
+        ast = new_identifier;
+        return;
+    }
+
+    const auto * function = ast->as<ASTFunction>();
+    bool is_in = function && functionIsInOrGlobalInOperator(function->name);
+    for (auto & child : ast->children)
+    {
+        if (is_in && child == function->arguments)
+        {
+            for (size_t i = 0; i < child->children.size(); ++i)
+                if (i == 0 || !child->children[i]->as<ASTIdentifier>())
+                    renameSourceQualifiers(child->children[i], source, current_database, remote_database, remote_table);
+        }
+        else
+            renameSourceQualifiers(child, source, current_database, remote_database, remote_table);
+    }
+}
+
+}
+
 std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistributedTables(const StorageDistributed & src_distributed, const ASTInsertQuery & query, ContextPtr local_context) const
 {
     const auto & settings = local_context->getSettingsRef();
@@ -1399,12 +1476,13 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
     else
     {
         new_select_query->replaceDatabaseAndTable(src_distributed.getRemoteDatabaseName(), src_distributed.getRemoteTableName());
-        /// Keep the name the query refers to the source by, unless the query gives it an alias.
         if (const auto * source = getTableExpression(*select, 0))
         {
             DatabaseAndTableWithAlias source_name(*source);
             if (source_name.alias.empty())
-                getTableExpression(*new_select_query, 0)->database_and_table_name->setAlias(source_name.table);
+                for (auto & child : new_select_query->children)
+                    renameSourceQualifiers(
+                        child, source_name, local_context->getCurrentDatabase(), src_distributed.getRemoteDatabaseName(), src_distributed.getRemoteTableName());
         }
         source_table_name_is_generated = true;
     }
