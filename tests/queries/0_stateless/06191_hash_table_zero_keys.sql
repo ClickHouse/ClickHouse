@@ -6,7 +6,7 @@ SET query_plan_join_swap_table = 'false';
 SET enable_join_runtime_filters = 0;
 SET max_bytes_ratio_before_external_join = 0;
 
-SET group_by_two_level_threshold = 0, group_by_two_level_threshold_bytes = 0, max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
+SET group_by_two_level_threshold = 0, group_by_two_level_threshold_bytes = 0, max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0, enable_adaptive_aggregator = 0;
 SELECT '-- GROUP BY, single-level';
 SELECT 'UInt32', count(), sum(c), sumIf(c, k = 0), sumIf(s, k = 0)
 FROM (SELECT toUInt32(number % 20000) AS k, count() AS c, sum(number) AS s FROM numbers_mt(200000) GROUP BY k);

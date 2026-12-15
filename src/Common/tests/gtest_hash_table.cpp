@@ -950,9 +950,8 @@ TEST(HashTableImplicitZero, WalkByHashPartition)
 
     const std::vector<UInt64> keys_of_partition_2 = walk(2);
     ASSERT_FALSE(keys_of_partition_2.empty());
-    for (UInt64 key = 0; key < num_keys; ++key)
-        if (map.hash(key) % num_partitions == 1)
-            map.find(key)->getMapped() = 0;
+    map.forEachCellWithHashIf(
+        [&](size_t hash_value) { return hash_value % num_partitions == 1; }, [](auto & cell, size_t) { cell.getMapped() = 0; });
     ASSERT_TRUE(walk(1).empty());
     ASSERT_EQ(walk(2), keys_of_partition_2);
 }
