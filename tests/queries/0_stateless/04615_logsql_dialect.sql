@@ -233,6 +233,15 @@ level:=warn | replace_regexp ('[0-9]+', '${0}x') at _msg limit 1 | fields _msg;
 level:=warn | replace ('dur=', '$1') at _msg | fields _msg;
 level:=warn | replace_regexp ('dur=([0-9]+)ms', `\1`) at _msg | fields _msg;
 
+-- Go replacement references consume Unicode letters and decimal digits.
+level:=warn | replace_regexp ('dur=([0-9]+)ms', '$é${1}') at _msg | fields _msg;
+level:=warn | replace_regexp ('dur=([0-9]+)ms', '$1é:end') at _msg | fields _msg;
+level:=warn | replace_regexp ('dur=([0-9]+)ms', '$٣${1}') at _msg | fields _msg;
+level:=warn | replace_regexp ('dur=([0-9]+)ms', '$Ⅳ${1}') at _msg | fields _msg;
+
+-- Go selects the participating group for duplicate names; reject ambiguous substitutions.
+level:=warn | replace_regexp ('(?P<word>user)|(?P<word>dur)', '$word!') at _msg | fields _msg; -- { serverError NOT_IMPLEMENTED }
+
 -- pack_json / pack_logfmt
 level:=error | pack_json fields (level, app) as packed | fields packed;
 level:=error | pack_logfmt fields (level, app) as packed | fields packed;

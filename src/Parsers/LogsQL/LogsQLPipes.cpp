@@ -18,10 +18,12 @@
 #include <Parsers/ASTWindowDefinition.h>
 #include <Parsers/SelectUnionMode.h>
 
+#include <Common/UTF8Helpers.h>
 #include <Common/re2.h>
 
 #include <Common/Exception.h>
 #include <Poco/String.h>
+#include <Poco/Unicode.h>
 
 #include <cctype>
 #include <charconv>
@@ -114,7 +116,7 @@ String trimText(const char * begin, const char * end)
 String translateRegexpReplacement(const String & replacement, const re2::RE2 & regexp)
 {
     String result;
-    const auto named_groups = regexp.NamedCapturingGroups();
+    const auto & named_groups = regexp.NamedCapturingGroups();
 
     for (size_t i = 0; i < replacement.size();)
     {
@@ -142,12 +144,19 @@ String translateRegexpReplacement(const String & replacement, const re2::RE2 & r
             ++begin;
 
         size_t end = begin;
-        while (end < replacement.size()
-            && ((replacement[end] >= '0' && replacement[end] <= '9')
-                || (replacement[end] >= 'A' && replacement[end] <= 'Z')
-                || (replacement[end] >= 'a' && replacement[end] <= 'z')
-                || replacement[end] == '_'))
-            ++end;
+        while (end < replacement.size())
+        {
+            const auto code_point = UTF8::convertUTF8ToCodePoint(replacement.data() + end, replacement.size() - end);
+            if (!code_point)
+                break;
+            Poco::Unicode::CharacterProperties properties;
+            Poco::Unicode::properties(*code_point, properties);
+            /// Go regexp names include Unicode letters and decimal digits, but not other numbers.
+            if (*code_point != '_' && properties.category != Poco::Unicode::UCP_LETTER
+                && properties.type != Poco::Unicode::UCP_DECIMAL_NUMBER)
+                break;
+            end += UTF8::seqLength(static_cast<UInt8>(replacement[end]));
+        }
 
         if (end == begin || (braced && (end == replacement.size() || replacement[end] != '}')))
         {
@@ -172,6 +181,15 @@ String translateRegexpReplacement(const String & replacement, const re2::RE2 & r
         else if (auto it = named_groups.find(name); it != named_groups.end())
         {
             group = it->second;
+            /// Go chooses the first participating capture, which cannot be known at parse time.
+            for (const auto & [index, group_name] : regexp.CapturingGroupNames())
+            {
+                if (index != group && group_name == name)
+                    throw Exception(
+                        ErrorCodes::NOT_IMPLEMENTED,
+                        "LogsQL regexp replacement cannot refer to duplicate capturing group name '{}'",
+                        name);
+            }
         }
 
         if (group < 0 || group > regexp.NumberOfCapturingGroups())
