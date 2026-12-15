@@ -1469,7 +1469,7 @@ SELECT toUUID('61f0c404-5cb3-11e7-907b-a6006ad3dba0') AS uuid
     FunctionDocumentation::Category category_toUUID = FunctionDocumentation::Category::TypeConversion;
     FunctionDocumentation documentation_toUUID = {description_toUUID, syntax_toUUID, arguments_toUUID, {}, returned_value_toUUID, examples_toUUID, introduced_in_toUUID, category_toUUID};
 
-    factory.registerFunction<detail::FunctionToUUID>(documentation_toUUID);
+    registerConversion<detail::FunctionToUUID>(factory, documentation_toUUID, ConversionResultKind::OverflowOnly);
 
     /// toIPv4 documentation
     FunctionDocumentation::Description description_toIPv4 = R"(
@@ -5001,17 +5001,17 @@ SELECT date + interval_to_year AS result
     FunctionDocumentation::Category category_toIntervalYear = FunctionDocumentation::Category::TypeConversion;
     FunctionDocumentation documentation_toIntervalYear = {description_toIntervalYear, syntax_toIntervalYear, arguments_toIntervalYear, {}, returned_value_toIntervalYear, examples_toIntervalYear, introduced_in_toIntervalYear, category_toIntervalYear};
 
-    factory.registerFunction<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalNanosecond, detail::PositiveMonotonicity>>(documentation_toIntervalNanosecond);
-    factory.registerFunction<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalMicrosecond, detail::PositiveMonotonicity>>(documentation_toIntervalMicrosecond);
-    factory.registerFunction<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalMillisecond, detail::PositiveMonotonicity>>(documentation_toIntervalMillisecond);
-    factory.registerFunction<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalSecond, detail::PositiveMonotonicity>>(documentation_toIntervalSecond);
-    factory.registerFunction<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalMinute, detail::PositiveMonotonicity>>(documentation_toIntervalMinute);
-    factory.registerFunction<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalHour, detail::PositiveMonotonicity>>(documentation_toIntervalHour);
-    factory.registerFunction<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalDay, detail::PositiveMonotonicity>>(documentation_toIntervalDay);
-    factory.registerFunction<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalWeek, detail::PositiveMonotonicity>>(documentation_toIntervalWeek);
-    factory.registerFunction<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalMonth, detail::PositiveMonotonicity>>(documentation_toIntervalMonth);
-    factory.registerFunction<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalQuarter, detail::PositiveMonotonicity>>(documentation_toIntervalQuarter);
-    factory.registerFunction<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalYear, detail::PositiveMonotonicity>>(documentation_toIntervalYear);
+    registerConversion<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalNanosecond, detail::PositiveMonotonicity>>(factory, documentation_toIntervalNanosecond, ConversionResultKind::OverflowOnly);
+    registerConversion<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalMicrosecond, detail::PositiveMonotonicity>>(factory, documentation_toIntervalMicrosecond, ConversionResultKind::OverflowOnly);
+    registerConversion<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalMillisecond, detail::PositiveMonotonicity>>(factory, documentation_toIntervalMillisecond, ConversionResultKind::OverflowOnly);
+    registerConversion<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalSecond, detail::PositiveMonotonicity>>(factory, documentation_toIntervalSecond, ConversionResultKind::OverflowOnly);
+    registerConversion<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalMinute, detail::PositiveMonotonicity>>(factory, documentation_toIntervalMinute, ConversionResultKind::OverflowOnly);
+    registerConversion<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalHour, detail::PositiveMonotonicity>>(factory, documentation_toIntervalHour, ConversionResultKind::OverflowOnly);
+    registerConversion<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalDay, detail::PositiveMonotonicity>>(factory, documentation_toIntervalDay, ConversionResultKind::OverflowOnly);
+    registerConversion<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalWeek, detail::PositiveMonotonicity>>(factory, documentation_toIntervalWeek, ConversionResultKind::OverflowOnly);
+    registerConversion<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalMonth, detail::PositiveMonotonicity>>(factory, documentation_toIntervalMonth, ConversionResultKind::OverflowOnly);
+    registerConversion<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalQuarter, detail::PositiveMonotonicity>>(factory, documentation_toIntervalQuarter, ConversionResultKind::OverflowOnly);
+    registerConversion<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalYear, detail::PositiveMonotonicity>>(factory, documentation_toIntervalYear, ConversionResultKind::OverflowOnly);
 }
 
 /// The functions of the 512-bit types are registered by a function of their own: `registerFunctionConversion`
@@ -5069,7 +5069,7 @@ toUInt512('512'):   512
     FunctionDocumentation::Category toUInt512_category = FunctionDocumentation::Category::TypeConversion;
     FunctionDocumentation toUInt512_documentation = {toUInt512_description, toUInt512_syntax, toUInt512_arguments, {}, toUInt512_returned_value, toUInt512_examples, toUInt512_introduced_in, toUInt512_category};
 
-    factory.registerFunction<detail::FunctionToUInt512>(toUInt512_documentation);
+    registerConversion<detail::FunctionToUInt512>(factory, toUInt512_documentation, ConversionResultKind::OverflowOnly);
 
     FunctionDocumentation::Description toInt512_description = R"(
 Converts an input value to a value of type [Int512](/reference/data-types/int-uint).
@@ -5122,7 +5122,7 @@ toInt512('-512'):   -512
     FunctionDocumentation::Category toInt512_category = FunctionDocumentation::Category::TypeConversion;
     FunctionDocumentation toInt512_documentation = {toInt512_description, toInt512_syntax, toInt512_arguments, {}, toInt512_returned_value, toInt512_examples, toInt512_introduced_in, toInt512_category};
 
-    factory.registerFunction<detail::FunctionToInt512>(toInt512_documentation);
+    registerConversion<detail::FunctionToInt512>(factory, toInt512_documentation, ConversionResultKind::OverflowOnly);
 
     FunctionDocumentation::Description description_toDecimal512 = R"(
 Converts an input value to a value of type [`Decimal(153, S)`](/reference/data-types/decimal) with scale of `S`. Throws an exception in case of an error.
@@ -5179,7 +5179,7 @@ type_c: Decimal(153, 3)
     FunctionDocumentation::Category category_toDecimal512 = FunctionDocumentation::Category::TypeConversion;
     FunctionDocumentation documentation_toDecimal512 = {description_toDecimal512, syntax_toDecimal512, arguments_toDecimal512, {}, returned_value_toDecimal512, examples_toDecimal512, introduced_in_toDecimal512, category_toDecimal512};
 
-    factory.registerFunction<detail::FunctionToDecimal512>(documentation_toDecimal512);
+    registerConversion<detail::FunctionToDecimal512>(factory, documentation_toDecimal512, ConversionResultKind::OverflowOnly);
 
     FunctionDocumentation::Description description_toUInt512OrZero = R"(
 Like [`toUInt512`](#toUInt512), this function converts an input value to a value of type [`UInt512`](/reference/data-types/int-uint) but returns `0` in case of an error.

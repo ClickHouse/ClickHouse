@@ -642,7 +642,7 @@ If no `default` value is passed then `0` is returned in case of an error.
 
     factory.registerFunction("toUInt512OrDefault", [](ContextPtr context)
         { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toUInt512OrDefault", make_intrusive<DataTypeUInt512>()); },
-        toUInt512OrDefault_documentation);
+        toUInt512OrDefault_documentation, FunctionFactory::Case::Sensitive, overflow_only_or_default);
 
     FunctionDocumentation::Description toInt8OrDefault_description = R"(
 Like [`toInt8`](#toInt8), this function converts an input value to a value of type [Int8](/reference/data-types/int-uint) but returns the default value in case of an error.
@@ -791,7 +791,7 @@ If no `default` value is passed then `0` is returned in case of an error.
 
     factory.registerFunction("toInt512OrDefault", [](ContextPtr context)
         { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toInt512OrDefault", make_intrusive<DataTypeInt512>()); },
-        toInt512OrDefault_documentation);
+        toInt512OrDefault_documentation, FunctionFactory::Case::Sensitive, overflow_only_or_default);
 
     FunctionDocumentation::Description toFloat32OrDefault_description = R"(
 Like [`toFloat32`](#toFloat32), this function converts an input value to a value of type [Float32](/reference/data-types/float) but returns the default value in case of an error.
@@ -1033,7 +1033,7 @@ If no `default` value is passed then `0` is returned in case of an error.
 
     factory.registerFunction("toDecimal512OrDefault", [](ContextPtr context)
         { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toDecimal512OrDefault", createDecimalMaxPrecision<Decimal512>(0)); },
-        toDecimal512OrDefault_documentation);
+        toDecimal512OrDefault_documentation, FunctionFactory::Case::Sensitive, overflow_only_or_default);
 
     FunctionDocumentation::Description toUUIDOrDefault_description = R"(
 Converts a String value to UUID type. If the conversion fails, returns a default UUID value instead of throwing an error.

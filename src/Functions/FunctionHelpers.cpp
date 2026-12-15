@@ -637,13 +637,18 @@ bool conversionResultDependsOnSetting(
 
     if (std::ranges::contains(inference_settings, setting))
         return has_type(to, [](const IDataType & type) { return isDynamic(type) || isVariant(type) || isObject(type); });
+    /// A value other than text becomes `JSON` through `JSON` text, e.g. `CAST(tuple(d) AS JSON)`.
+    const auto from_type = removeNullable(removeLowCardinality(from));
+    const bool written_as_json = has_type(to, [](const IDataType & type) { return isObject(type); }) && !isStringOrFixedString(from_type);
+
     if (std::ranges::contains(parsing_settings, setting))
-        return has_type(from, [&](const IDataType & type) { return is_text(type) || may_hold_any(type); })
+        return (written_as_json || has_type(from, [&](const IDataType & type) { return is_text(type) || may_hold_any(type); }))
             && has_type(to, [&](const IDataType & type) { return may_hold_any(type) || isParsedWithSetting(setting, type); });
     /// A `String` is not written again, e.g. by `JSONExtractRaw` of text. Each setting changes how values of some types are written.
     if (std::ranges::contains(writing_settings, setting))
     {
-        const auto from_type = removeNullable(removeLowCardinality(from));
+        if (written_as_json)
+            return has_type(from, [&](const IDataType & type) { return may_hold_any(type) || isWrittenWithSetting(setting, type); });
         if (!has_type(to, is_text) || isString(from_type))
             return false;
         /// A time is written in the simple format as text, and in `date_time_output_format` only inside a composite type, e.g.
@@ -673,7 +678,7 @@ bool conversionResultDependsOnSetting(
         return type->isNullable() || isDynamic(*type) || isVariant(*type);
     }
     if (std::ranges::contains(json_writing_settings, setting))
-        return has_type(from, may_hold_any) && has_type(to, is_text);
+        return written_as_json || (has_type(from, may_hold_any) && has_type(to, is_text));
     if (std::ranges::contains(json_settings, setting))
         return has_type(from, may_hold_any) || has_type(to, may_hold_any);
     /// Only a conversion to a date or a time can overflow its range.
@@ -750,7 +755,12 @@ bool comparisonResultDependsOnSetting(const FunctionResultSetting & setting, con
     if (setting == FunctionResultSetting(Setting::bool_true_representation)
         || setting == FunctionResultSetting(Setting::bool_false_representation))
     {
-        auto has_bool = [](const DataTypePtr & type) { return anyInTypeTree(*type, [](const IDataType & element) { return element.getName() == "Bool"; }); };
+        /// A `Dynamic`, `Variant` or `JSON` value can hold a `Bool`.
+        auto has_bool = [](const DataTypePtr & type)
+        {
+            return anyInTypeTree(*type, [](const IDataType & element)
+                { return element.getName() == "Bool" || isDynamic(element) || isVariant(element) || isObject(element); });
+        };
         auto has_text_or_any = [](const DataTypePtr & type)
         {
             return anyInTypeTree(*type, [](const IDataType & element)
