@@ -95,17 +95,23 @@ void appendSymbols(ColumnBuilder & builder, const Object & object, const SymbolS
         throw Exception(ErrorCodes::INCORRECT_DATA, "The file {} refers to a list of symbols with an incorrect name", path);
 
     SymbolDomainPtr domain = source.domains.get(pathToString(pathFromString(source.root) / object.enum_domain));
-    const ColumnString & names = domain->getNames();
     for (size_t i = 0; i < object.count; ++i)
     {
         Int32 index = unalignedLoadLittleEndian<Int32>(object.data.data() + i * 4);
         if (index == null_index_32)
+        {
             builder.appendString({});
-        else if (index < 0 || static_cast<size_t>(index) >= names.size())
+            continue;
+        }
+
+        /// The symbol could be appended to the file after the list was loaded.
+        if (index >= 0 && static_cast<size_t>(index) >= domain->size())
+            domain = source.domains.getWithAppendedSymbols(domain);
+
+        if (index < 0 || static_cast<size_t>(index) >= domain->size())
             throw Exception(ErrorCodes::INCORRECT_DATA,
                 "The file {} refers to the symbol {}, which the file {} does not have", path, index, domain->getPath());
-        else
-            builder.appendString(names.getDataAt(index));
+        builder.appendString(domain->getNames().getDataAt(index));
     }
 }
 
@@ -211,6 +217,22 @@ SymbolDomainPtr SymbolDomainCache::get(const String & path)
     auto domain = std::make_shared<SymbolDomain>(path);
     domains.emplace(path, domain);
     return domain;
+}
+
+SymbolDomainPtr SymbolDomainCache::getWithAppendedSymbols(const SymbolDomainPtr & domain)
+{
+    std::lock_guard lock(mutex);
+    auto it = domains.find(domain->getPath());
+    /// Another column or thread could have loaded them already.
+    if (it != domains.end() && it->second->size() > domain->size())
+        return it->second;
+
+    /// The list is shared by the columns and the threads that read it now, so it is not changed: it is loaded once more.
+    auto updated = std::make_shared<SymbolDomain>(domain->getPath());
+    if (updated->size() <= domain->size())
+        return domain;
+    domains[domain->getPath()] = updated;
+    return updated;
 }
 
 
@@ -499,7 +521,7 @@ ColumnPtr ColumnReader::makeEnumColumn(UInt64 count, std::string_view what, UInt
     loadSymbols();
 
     /// The dictionary of the result has only the symbols that the rows have.
-    const ColumnString & names = domain->getNames();
+    const ColumnString * names = &domain->getNames();
     UInt64 domain_size = domain_positions.size();
     auto keys = ColumnString::create();
     auto positions = ColumnUInt32::create(count);
@@ -536,6 +558,16 @@ ColumnPtr ColumnReader::makeEnumColumn(UInt64 count, std::string_view what, UInt
                 continue;
             }
 
+            if (index >= 0 && static_cast<UInt64>(index) >= domain_size)
+            {
+                /// The list of symbols is loaded once for a query, and the file only grows: the symbol could be appended to it
+                /// after that, by an `INSERT` or by kdb+, and the rows that were written later refer to it.
+                domain = domains.getWithAppendedSymbols(domain);
+                names = &domain->getNames();
+                domain_positions.resize_fill(domain->size());
+                domain_size = domain_positions.size();
+            }
+
             if (index < 0 || static_cast<UInt64>(index) >= domain_size)
                 throw Exception(ErrorCodes::INCORRECT_DATA,
                     "The {} {} of the column {} refers to the symbol {}, and the file {} has {} symbols",
@@ -544,7 +576,7 @@ ColumnPtr ColumnReader::makeEnumColumn(UInt64 count, std::string_view what, UInt
             UInt32 & position = domain_positions[index];
             if (!position)
             {
-                keys->insertFrom(names, index);
+                keys->insertFrom(*names, index);
                 position = static_cast<UInt32>(keys->size());
                 used_indices.push_back(index);
             }

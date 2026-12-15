@@ -23,6 +23,11 @@ class SymbolDomainCache
 public:
     SymbolDomainPtr get(const String & path);
 
+    /// The list as the file has it now, if the file has more symbols than `domain`, which was loaded before, and `domain` otherwise.
+    /// The file only grows: another query or kdb+ can append symbols to it while a query reads the table,
+    /// and the rows that were written after that refer to them.
+    SymbolDomainPtr getWithAppendedSymbols(const SymbolDomainPtr & domain);
+
 private:
     std::mutex mutex;
     UnorderedMapWithMemoryTracking<String, SymbolDomainPtr> domains;
