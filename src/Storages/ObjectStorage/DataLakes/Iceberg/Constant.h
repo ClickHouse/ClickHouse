@@ -31,6 +31,7 @@ DEFINE_ICEBERG_FIELD(int)
 DEFINE_ICEBERG_FIELD(manifest_path);
 DEFINE_ICEBERG_FIELD(map);
 DEFINE_ICEBERG_FIELD(name);
+DEFINE_ICEBERG_FIELD(names);
 DEFINE_ICEBERG_FIELD(required);
 DEFINE_ICEBERG_FIELD(schema);
 DEFINE_ICEBERG_FIELD(schemas);
@@ -128,6 +129,7 @@ DEFINE_ICEBERG_FIELD_ALIAS(total_records, total-records);
 DEFINE_ICEBERG_FIELD_ALIAS(total_files_size, total-files-size);
 DEFINE_ICEBERG_FIELD_ALIAS(refresh_cursor, clickhouse.refresh-cursor);
 DEFINE_ICEBERG_FIELD_ALIAS(manifest_list, manifest-list);
+DEFINE_ICEBERG_FIELD(manifests);
 DEFINE_ICEBERG_FIELD_ALIAS(timestamp_ms, timestamp-ms);
 DEFINE_ICEBERG_FIELD_ALIAS(last_updated_ms, last-updated-ms);
 DEFINE_ICEBERG_FIELD_ALIAS(last_column_id, last-column-id);
@@ -184,6 +186,7 @@ DEFINE_ICEBERG_FIELD_ALIAS(last_sequence_number, last-sequence-number);
 DEFINE_ICEBERG_FIELD_ALIAS(metadata_file, metadata-file);
 DEFINE_ICEBERG_FIELD_ALIAS(metadata_log, metadata-log);
 DEFINE_ICEBERG_FIELD_ALIAS(metadata_previous_versions_max, write.metadata.previous-versions-max);
+DEFINE_ICEBERG_FIELD_ALIAS(name_mapping_default, schema.name-mapping.default);
 DEFINE_ICEBERG_FIELD_ALIAS(partition_statistics, partition-statistics);
 DEFINE_ICEBERG_FIELD_ALIAS(statistics_path, statistics-path);
 DEFINE_ICEBERG_FIELD_ALIAS(metadata_file_size_in_bytes, file-size-in-bytes);
@@ -196,6 +199,10 @@ DEFINE_ICEBERG_FIELD_ALIAS(max_ref_age_ms, history.expire.max-ref-age-ms);
 DEFINE_ICEBERG_FIELD_ALIAS(ref_min_snapshots_to_keep, min-snapshots-to-keep);
 DEFINE_ICEBERG_FIELD_ALIAS(ref_max_snapshot_age_ms, max-snapshot-age-ms);
 DEFINE_ICEBERG_FIELD_ALIAS(ref_max_ref_age_ms, max-ref-age-ms);
+/// Table properties controlling the merge of manifests on append.
+DEFINE_ICEBERG_FIELD_ALIAS(manifest_merge_enabled, commit.manifest-merge.enabled);
+DEFINE_ICEBERG_FIELD_ALIAS(manifest_min_count_to_merge, commit.manifest.min-count-to-merge);
+DEFINE_ICEBERG_FIELD_ALIAS(manifest_target_size_bytes, commit.manifest.target-size-bytes);
 /// These are compound fields like `data_file.file_path`, we use prefix 'c_' to distinguish them.
 DEFINE_ICEBERG_FIELD_COMPOUND(data_file, file_path);
 DEFINE_ICEBERG_FIELD_COMPOUND(data_file, file_format);

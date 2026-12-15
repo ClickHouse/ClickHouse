@@ -9,6 +9,7 @@
 
 #include <Poco/Exception.h>
 #include <Poco/Logger.h>
+#include <Poco/Util/Application.h>
 
 #include <mysqlxx/Connection.h>
 #include <mysqlxx/SSLParams.h>
@@ -174,7 +175,6 @@ public:
          unsigned rw_timeout_ = MYSQLXX_DEFAULT_RW_TIMEOUT,
          unsigned default_connections_ = MYSQLXX_POOL_DEFAULT_START_CONNECTIONS,
          unsigned max_connections_ = MYSQLXX_POOL_DEFAULT_MAX_CONNECTIONS,
-         unsigned enable_local_infile_ = MYSQLXX_DEFAULT_ENABLE_LOCAL_INFILE,
          bool opt_reconnect_ = MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT,
          bool enable_compression_ = false);
 
@@ -185,8 +185,7 @@ public:
           user{other.user}, password{other.password},
           port{other.port}, socket{other.socket},
           connect_timeout{other.connect_timeout}, rw_timeout{other.rw_timeout},
-          ssl_params(other.ssl_params), resolved_ssl_paths(other.resolved_ssl_paths),
-          enable_local_infile{other.enable_local_infile}, opt_reconnect(other.opt_reconnect),
+          ssl_params(other.ssl_params), opt_reconnect(other.opt_reconnect),
           enable_compression{other.enable_compression}
     {}
 
@@ -246,11 +245,6 @@ private:
     unsigned connect_timeout;
     unsigned rw_timeout;
     SSLParams ssl_params;
-    /// `ssl_params` as paths, materializing the PEM contents into temporary files if there are any.
-    /// Shared by all connections of the pool and kept alive as long as the pool is: the client
-    /// library reads the files on every (re)connect.
-    ResolvedSSLPaths resolved_ssl_paths;
-    bool enable_local_infile;
     bool opt_reconnect;
     bool enable_compression;
 

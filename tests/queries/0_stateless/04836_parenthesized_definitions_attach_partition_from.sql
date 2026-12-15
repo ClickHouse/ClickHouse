@@ -34,10 +34,11 @@ INSERT INTO t_nested_parens_src VALUES (1, 2);
 ALTER TABLE t_nested_parens_dst ATTACH PARTITION 2 FROM t_nested_parens_src;
 SELECT * FROM t_nested_parens_dst;
 
--- Definitions that differ in more than the parentheses are still rejected.
+-- Definitions that differ in more than the parentheses are still different. `REPLACE PARTITION` requires
+-- the same partition key, while `ATTACH PARTITION FROM` accepts a more granular partition key of the source table.
 DROP TABLE IF EXISTS t_other_key;
 CREATE TABLE t_other_key (x UInt64, y UInt64) ENGINE = MergeTree PARTITION BY x + 2 ORDER BY y;
-ALTER TABLE t_other_key ATTACH PARTITION 2 FROM t_nested_parens_src; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_other_key REPLACE PARTITION 2 FROM t_nested_parens_src; -- { serverError BAD_ARGUMENTS }
 
 DROP TABLE IF EXISTS t_other_index;
 CREATE TABLE t_other_index (x UInt64, y UInt64, z UInt64,
