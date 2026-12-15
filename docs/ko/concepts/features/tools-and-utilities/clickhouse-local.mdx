@@ -264,13 +264,14 @@ $ ./clickhouse local --structure "table_structure" --input-format "format_of_inc
 
 ### 설정 파일 {#configuration-files}
 
-`clickhouse-local`은 동일한 호스트에 설치된 ClickHouse 서버의 구성을 사용하지 않습니다. 대신 자체 메인 설정 파일을 찾으며, 다음 중 가장 먼저 존재하는 파일을 사용합니다:
+`--config-file`을 전달하면 `clickhouse-local`은 해당 경로를 사용하며, 파일이 없으면 오류와 함께 종료됩니다.
 
-1. `--config-file`로 전달된 경로;
-2. `./config.xml`, `./config.yaml` 또는 `./config.yml`;
-3. `./clickhouse-local.xml`, `./clickhouse-local.yaml` 또는 `./clickhouse-local.yml`;
-4. `~/.clickhouse-local/config.xml`, `~/.clickhouse-local/config.yaml` 또는 `~/.clickhouse-local/config.yml`;
-5. `/etc/clickhouse-local/config.xml`, `/etc/clickhouse-local/config.yaml` 또는 `/etc/clickhouse-local/config.yml`.
+`--config-file`을 생략하면 `clickhouse-local`은 다음 순서로 검색하여 가장 먼저 찾은 설정 파일을 사용합니다:
+
+1. `./config.xml`, `./config.yaml` 또는 `./config.yml`
+2. `./clickhouse-local.xml`, `./clickhouse-local.yaml` 또는 `./clickhouse-local.yml`
+3. `~/.clickhouse-local/config.xml`, `~/.clickhouse-local/config.yaml` 또는 `~/.clickhouse-local/config.yml`
+4. `/etc/clickhouse-local/config.xml`, `/etc/clickhouse-local/config.yaml` 또는 `/etc/clickhouse-local/config.yml`
 
 `clickhouse-server`와 마찬가지로, 메인 설정 파일과 같은 위치에 있는 머지 디렉터리의 `.xml`, `.yaml`, `.yml`, `.conf` 파일이 해당 설정 파일로 머지됩니다. 즉, `config.xml`에는 `config.d`와 `conf.d`가, `clickhouse-local.yaml`에는 `clickhouse-local.d`와 `conf.d`가 머지되는 식입니다.
 
