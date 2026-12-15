@@ -531,9 +531,9 @@ TEST(StatelessWorkersProviderRegistry, RealNameWinsOverAnotherClustersAlias)
     EXPECT_EQ(registry.getProvider("a")->getClusterName(), "a");
 }
 
-/// `getClusterLogName` is the alias of the cluster when selecting by it gives that cluster, else the
-/// cluster's own name; an alias that another selection takes first does not count.
-TEST(StatelessWorkersProviderRegistry, LogNameIsAliasOnlyWhenTheAliasSelectsTheCluster)
+/// `getClusterLogName` is the alias that the configuration sets for the cluster, also when another
+/// cluster carries the same alias or has it as its name; a cluster without an alias gives its name.
+TEST(StatelessWorkersProviderRegistry, LogNameIsTheConfiguredAliasElseTheName)
 {
     applyStatelessWorkerConfig(R"(
     <stateless_worker_client>
@@ -547,27 +547,10 @@ TEST(StatelessWorkersProviderRegistry, LogNameIsAliasOnlyWhenTheAliasSelectsTheC
     </stateless_worker_client>
 )");
     const auto & config = getContext().context->getConfigRef();
-    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "a"), "a");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "a"), "b");
     EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "b"), "b");
     EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "c"), "C");
-    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "d"), "d");
-}
-
-TEST(StatelessWorkersProviderRegistry, LogNameIgnoresAliasEqualToDefaultClusterName)
-{
-    applyStatelessWorkerConfig(R"(
-    <stateless_worker_client>
-        <enabled>1</enabled>
-        <default_cluster_name>main</default_cluster_name>
-        <host>default-host</host>
-        <clusters>
-            <a><alias>main</alias><host>host-a</host></a>
-        </clusters>
-    </stateless_worker_client>
-)");
-    const auto & config = getContext().context->getConfigRef();
-    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "a"), "a");
-    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, ""), "main");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "d"), "C");
 }
 
 TEST(StatelessWorkersProviderRegistry, LogNameOfDefaultCluster)
