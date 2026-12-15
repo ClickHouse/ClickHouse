@@ -1543,7 +1543,12 @@ If both `input_format_allow_errors_num` and `input_format_allow_errors_ratio` ar
     DECLARE(String, input_format_record_errors_file_path, "", R"(
 Path of the file used to record errors while reading text formats (CSV, TSV).
 
-Since version 26.12, the server refuses it where the data is read without a user, for example:
+On the server, the file must be inside the `user_files` directory, and a relative path is resolved against it.
+
+Since version 26.12, a query that writes the file requires the `WRITE ON FILE` grant and is refused in readonly mode
+(`readonly` above 0, which every HTTP GET request implies), as for `rename_files_after_processing`.
+
+The server also refuses it where the data is read without a user, for example:
 
 - streaming engines (`Kafka`, `RabbitMQ`, `NATS`, `Pulsar`, `FileLog`) consuming in the background;
 - the sources of dictionaries;
