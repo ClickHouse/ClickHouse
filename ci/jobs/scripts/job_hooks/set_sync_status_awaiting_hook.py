@@ -5,7 +5,11 @@ from ci.praktika.result import Result
 
 # This status is a marker that the sync process can be started. We set it from
 # the `Style check` job because that job always runs for PRs, whereas the
-# `Code Review` job can be skipped.
+# `Code Review` job can be skipped, and as a post-hook so it is posted only after
+# the job's preliminary checks pass. It is wired only in the `PR` workflow: that
+# is the only workflow whose changes are synced to the private repository, so the
+# backport and merge-queue workflows reuse the shared `Style check` job config
+# without this hook.
 
 
 def main():
@@ -13,11 +17,11 @@ def main():
         print(f"Not applicable for repo [{Info().repo_name}], skipping")
         return
 
-    # Backport PRs are not synced to the private repository, so the sync marker
-    # must not appear on them. The `Style check` job runs in the `BackportPR`
-    # workflow too, hence the explicit exclusion here.
-    if Info().workflow_name == "BackportPR":
-        print(f"Not applicable for workflow [{Info().workflow_name}], skipping")
+    # Post-hooks run even when the job fails; do not advertise that the sync can
+    # be started if the `Style check` preliminary checks did not pass.
+    job_result = Result.from_fs(Info().job_name)
+    if not job_result.is_ok():
+        print(f"[{Info().job_name}] did not pass, skip setting [{SYNC}]")
         return
 
     statuses = GH.get_commit_statuses()
