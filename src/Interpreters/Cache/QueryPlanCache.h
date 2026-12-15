@@ -72,19 +72,31 @@ struct QueryPlanCacheColumnDependency
     bool operator==(const QueryPlanCacheColumnDependency & other) const = default;
 };
 
+/// A top-level table column recorded in `QueryPlanCacheStorageDependency::table_columns`.
+struct QueryPlanCacheTableColumn
+{
+    String name;
+    /// The full type of the column: a compound matcher such as `t.*` or `t.COLUMNS(...)` expands the
+    /// elements of a `Tuple` column, so a changed tuple layout changes the query result.
+    String type;
+    ColumnDefaultKind default_kind = ColumnDefaultKind::Default;
+
+    bool operator==(const QueryPlanCacheTableColumn & other) const = default;
+};
+
 /// Storage contract captured from every universalized `ReadFromTableStep`.
 struct QueryPlanCacheStorageDependency
 {
     String table_name;
     String engine_name;
     std::vector<QueryPlanCacheColumnDependency> columns;
-    /// Names and kinds of all table columns in declaration order for queries with a wildcard (see
-    /// `QueryPlanCacheLookupContext::has_wildcard`): the wildcard is expanded into a subset of them at
-    /// planning time, so an added, dropped, renamed or reordered column (or a changed column kind)
-    /// invalidates the entry. For other queries, only the table columns whose names occur among the
+    /// Names, types and kinds of all table columns in declaration order for queries with a wildcard (see
+    /// `QueryPlanCacheLookupContext::has_wildcard`): the wildcard is expanded into a subset of them (or
+    /// into the elements of a `Tuple` column) at planning time, so an added, dropped, renamed or reordered
+    /// column (or a changed column type or kind) invalidates the entry. For other queries, only the table columns whose names occur among the
     /// query identifiers (`QueryPlanCacheLookupContext::identifier_names`), so a new column that could
     /// change identifier resolution invalidates the entry, while an unrelated one does not.
-    std::vector<std::pair<String, ColumnDefaultKind>> table_columns;
+    std::vector<QueryPlanCacheTableColumn> table_columns;
     String sorting_key;
     String partition_key;
     String primary_key;
@@ -167,8 +179,8 @@ struct QueryPlanCacheEntryWeight
             weight += dependency.sampling_key.size();
             weight += dependency.sorting_key_reverse_flags.size();
             weight += dependency.constraints.size();
-            for (const auto & [name, _] : dependency.table_columns)
-                weight += name.size();
+            for (const auto & column : dependency.table_columns)
+                weight += column.name.size() + column.type.size();
             for (const auto & column : dependency.columns)
             {
                 weight += column.name.size();

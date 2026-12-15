@@ -222,7 +222,7 @@ std::optional<QueryPlanCacheStorageDependency> buildStorageDependency(
     for (const auto & column : metadata->columns)
     {
         if (lookup_context.has_wildcard || lookup_context.identifier_names.contains(column.name))
-            dependency.table_columns.emplace_back(column.name, column.default_desc.kind);
+            dependency.table_columns.push_back({column.name, column.type->getName(), column.default_desc.kind});
     }
 
     std::set<String> unique_names(column_names.begin(), column_names.end());
