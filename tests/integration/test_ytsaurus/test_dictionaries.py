@@ -1,8 +1,10 @@
+import os
 from uuid import uuid4
 
 import pytest
 
 from helpers.cluster import ClickHouseCluster, is_arm
+from helpers.mock_servers import start_mock_servers
 
 from .yt_helpers import YtsaurusURIHelper, YTsaurusCLI
 
@@ -75,10 +77,10 @@ def pagination_dictionary(started_cluster):
     name = f"yt_pagination_{uuid4().hex}"
     path = f"//tmp/{name}"
 
-    def create(columns, settings):
+    def create(columns, settings, proxy=yt_uri_helper.uri):
         instance.query(f"""
             CREATE DICTIONARY {name}({columns}) PRIMARY KEY id
-            SOURCE(YTSAURUS(http_proxy_urls '{yt_uri_helper.uri}' cypress_path '{path}'
+            SOURCE(YTSAURUS(http_proxy_urls '{proxy}' cypress_path '{path}'
                             oauth_token '{yt_uri_helper.token}' {settings}))
             LAYOUT(HASHED()) LIFETIME(0)
         """)
@@ -126,6 +128,53 @@ def test_yt_dictionary_pagination_reload(pagination_dictionary, table_kind, sett
     yt.write_table(path, '{"bucket":"a;]","k":0.9999999999999999,"id":1}', True)
     instance.query(f"SYSTEM RELOAD DICTIONARY {name}")
     assert instance.query(contents) == "1\ta;]\n2\ta;]\n3\ta;]\n"
+
+
+@pytest.fixture(scope="module")
+def pagination_proxy(started_cluster):
+    backend = f"{yt_uri_helper.host}:{yt_uri_helper.port}"
+    start_mock_servers(
+        started_cluster,
+        os.path.dirname(__file__),
+        [("pagination_proxy.py", "instance", 18080, [backend])],
+    )
+    return "http://127.0.0.1:18080"
+
+
+@pytest.mark.parametrize("ordered", [False, True], ids=["row_limit", "trim_rows"])
+def test_yt_dictionary_pagination_incomplete_page(
+    pagination_dictionary, pagination_proxy, ordered
+):
+    yt, name, path, create = pagination_dictionary
+    yt.create_table(
+        path,
+        '{"id":1,"v":10}{"id":2,"v":20}',
+        dynamic=True,
+        sorted_columns=() if ordered else ("id",),
+        schema={"id": "uint64", "v": "int32"},
+    )
+    create(
+        "id UInt64, v Int32",
+        "use_lock '0' enable_heavy_proxy_redirection '0' select_page_size '5'",
+        pagination_proxy,
+    )
+    contents = f"SELECT id, v FROM dictionary('{name}') ORDER BY id"
+    assert instance.query(contents) == "1\t10\n2\t20\n"
+
+    if ordered:
+        yt.exec(
+            f"""python3 -c 'import yt.wrapper as yt; yt.trim_rows("{path}", 0, 1)'"""
+        )
+    else:
+        yt.write_table(path, '{"id":1,"v":11}{"id":3,"v":30}{"id":4,"v":40}', True)
+        before = int(instance.count_in_log("excessive output"))
+
+    error = instance.query_and_get_error(f"SYSTEM RELOAD DICTIONARY {name}")
+    if ordered:
+        assert "Missing 1 rows from YTsaurus tablet 0" in error
+    else:
+        assert int(instance.count_in_log("excessive output")) > before
+    assert instance.query(contents) == "1\t10\n2\t20\n"
 
 
 @pytest.mark.parametrize(
