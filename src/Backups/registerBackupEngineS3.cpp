@@ -12,6 +12,7 @@
 #include <IO/Archives/ArchiveUtils.h>
 #include <IO/Archives/hasRegisteredArchiveFileExtension.h>
 #include <Interpreters/Context.h>
+#include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #include <filesystem>
 
@@ -71,7 +72,7 @@ void registerBackupEngineS3(BackupFactory & factory)
         String role_session_name;
         String external_id;
 
-        if (auto collection = params.backup_info.getNamedCollection(params.context))
+        if (auto collection = params.backup_info.getNamedCollection(params.context, s3DestinationKeys()))
         {
             s3_uri = collection->get<String>("url");
             access_key_id = collection->getOrDefault<String>("access_key_id", "");
@@ -81,13 +82,13 @@ void registerBackupEngineS3(BackupFactory & factory)
             external_id = collection->getOrDefault<String>("external_id", "");
 
             if (collection->has("filename"))
-                s3_uri = std::filesystem::path(s3_uri) / collection->get<String>("filename");
+                s3_uri = appendFilenameToNamedCollectionURL(s3_uri, collection->get<String>("filename"));
 
             if (args.size() > 1)
                 throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Backup S3 requires 1 or 2 arguments: named_collection, [filename]");
 
             if (args.size() == 1)
-                s3_uri = std::filesystem::path(s3_uri) / args[0].safeGet<String>();
+                s3_uri = appendFilenameToNamedCollectionURL(s3_uri, args[0].safeGet<String>());
         }
         else
         {

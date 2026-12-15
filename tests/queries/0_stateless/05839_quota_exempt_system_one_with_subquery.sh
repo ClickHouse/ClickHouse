@@ -53,9 +53,10 @@ check "IN table" "SELECT count() FROM system.one WHERE dummy IN ${T}"
 check "correlated subquery" "SELECT (SELECT count() FROM ${T} WHERE x = dummy) FROM system.one"
 check "UNION" "SELECT dummy FROM system.one UNION ALL SELECT x FROM ${T}"
 check "additional_table_filters" "SELECT dummy FROM system.one SETTINGS additional_table_filters = {'system.one': 'dummy IN (SELECT x FROM ${T})'}"
-check "additional_result_filter" "SELECT dummy FROM system.one SETTINGS additional_result_filter = 'dummy IN (SELECT x FROM ${T})'"
+# The old analyzer does not build the sets of an `IN` subquery in `additional_result_filter` (`Not-ready Set`), so use the analyzer.
+check "additional_result_filter" "SELECT dummy FROM system.one SETTINGS additional_result_filter = 'dummy IN (SELECT x FROM ${T})', enable_analyzer = 1"
 check "additional_table_filters, SQL UDF" "SELECT dummy FROM system.one SETTINGS additional_table_filters = {'system.one': '${F}(dummy)'}"
-check "additional_result_filter, SQL UDF" "SELECT dummy FROM system.one SETTINGS additional_result_filter = '${F}(dummy)'"
+check "additional_result_filter, SQL UDF" "SELECT dummy FROM system.one SETTINGS additional_result_filter = '${F}(dummy)', enable_analyzer = 1"
 check "SQL UDF taking the set as an argument" "SELECT dummy FROM system.one SETTINGS additional_table_filters = {'system.one': '${FS}(dummy, [0])'}"
 check "IN subquery over system.one" "SELECT 1 WHERE 1 IN (SELECT 1)"
 

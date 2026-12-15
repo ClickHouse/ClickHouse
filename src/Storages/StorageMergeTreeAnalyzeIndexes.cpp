@@ -14,6 +14,8 @@
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageMergeTreeAnalyzeIndexes.h>
 #include <Storages/StorageProxy.h>
+#include <Access/EnabledRowPolicies.h>
+#include <Access/Common/RowPolicyDefs.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/System/getQueriedColumnsMaskAndHeader.h>
@@ -29,6 +31,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
 }
 
@@ -332,6 +335,18 @@ void StorageMergeTreeAnalyzeIndexes::read(
     size_t num_streams)
 {
     context->checkAccess(AccessType::SELECT, source_table->getStorageID());
+
+    /// The indexes are analyzed for all the rows of the table, and a row policy cannot be applied to granules.
+    /// The ranges that are left for a predicate tell whether the table has rows that match it,
+    /// so a user could find out about the rows that a row policy hides, one predicate after another.
+    auto source_storage_id = source_table->getStorageID();
+    auto row_policy_filter = context->getRowPolicyFilter(
+        source_storage_id.getDatabaseName(), source_storage_id.getTableName(), RowPolicyFilterType::SELECT_FILTER);
+    if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "Cannot read from `mergeTreeAnalyzeIndexes` because a row policy is applied on table {}. "
+            "Analyzing the indexes could violate the row policy",
+            source_table->getStorageID().getNameForLogs());
 
     auto sample = storage_snapshot->metadata->getSampleBlock();
     auto [columns_mask, header] = getQueriedColumnsMaskAndHeader(sample, column_names);
