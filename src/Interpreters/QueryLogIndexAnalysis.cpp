@@ -35,7 +35,7 @@ using Stage = QueryLogIndexAnalysisStage::Type;
 
 DataTypePtr lowCardinalityString()
 {
-    return std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    return make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
 }
 
 /// A condition shows the constants the query compares the keys with, which may be anything the query has. String
@@ -112,9 +112,9 @@ const VectorWithMemoryTracking<TupleField> & tupleFields()
     static const VectorWithMemoryTracking<TupleField> fields = []
     {
         auto lc_string = lowCardinalityString();
-        auto uint32 = std::make_shared<DataTypeUInt32>();
-        auto uint64 = std::make_shared<DataTypeUInt64>();
-        auto type = std::make_shared<DataTypeEnum8>(
+        auto uint32 = make_intrusive<DataTypeUInt32>();
+        auto uint64 = make_intrusive<DataTypeUInt64>();
+        auto type = make_intrusive<DataTypeEnum8>(
             DataTypeEnum8::Values
             {
                 {"MinMax",               static_cast<Int8>(Stage::MinMax)},
@@ -150,14 +150,14 @@ const VectorWithMemoryTracking<TupleField> & tupleFields()
                 "the skip indexes on its keys, see `enable_join_runtime_filters_index_analysis`."},
             {"index_name", lc_string, "Name of the skip index. Empty for the other stages."},
             {"index_kind", lc_string, "Type of the skip index: `minmax`, `set`, `bloom_filter`, `ngrambf_v1`, `tokenbf_v1`, `text`, `vector_similarity`, ... Empty for the other stages."},
-            {"condition", std::make_shared<DataTypeString>(), "The condition the stage checked, as `EXPLAIN indexes = 1` shows it. String literals are replaced with `?`, and `query_masking_rules` are applied. Empty for the stages that have no condition of their own."},
-            {"used_keys", std::make_shared<DataTypeArray>(lc_string), "The key columns the condition of the primary key, the partition key or the `minmax` index of the partition key uses, and the columns of the statistics."},
+            {"condition", make_intrusive<DataTypeString>(), "The condition the stage checked, as `EXPLAIN indexes = 1` shows it. String literals are replaced with `?`, and `query_masking_rules` are applied. Empty for the stages that have no condition of their own."},
+            {"used_keys", make_intrusive<DataTypeArray>(lc_string), "The key columns the condition of the primary key, the partition key or the `minmax` index of the partition key uses, and the columns of the statistics."},
             {"search_algorithm", lc_string, "How the primary key found the ranges of a part: `binary search` or `generic exclusion search`. Empty for the other stages."},
             {"parts_before", uint64, "Parts the stage received. For a skip index, the parts that were left to it, as the indexes can run in a different order in each part."},
             {"parts_after", uint64, "Parts with granules left after the stage."},
             {"granules_before", uint64, "Granules (marks) the stage received."},
             {"granules_after", uint64, "Granules left after the stage."},
-            {"elapsed_us", std::make_shared<DataTypeNullable>(uint64), "Time the stage took, in microseconds, summed over the threads that ran it, so it can be larger than the duration of the query. NULL for the stages that are not timed: `MinMax`, `Partition`, `CombinedSkip`, `PrimaryKeyExpand` and `NonIntersectingSplit`."},
+            {"elapsed_us", make_intrusive<DataTypeNullable>(uint64), "Time the stage took, in microseconds, summed over the threads that ran it, so it can be larger than the duration of the query. NULL for the stages that are not timed: `MinMax`, `Partition`, `CombinedSkip`, `PrimaryKeyExpand` and `NonIntersectingSplit`."},
             {"threads", uint32, "Number of threads the analysis of the primary key and the skip indexes ran in. 0 for the other stages."},
         };
     }();
@@ -175,7 +175,7 @@ DataTypePtr QueryLogIndexAnalysisStage::getDataType()
         types.push_back(field.type);
         names.push_back(field.name);
     }
-    return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(types, names));
+    return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(types, names));
 }
 
 String QueryLogIndexAnalysisStage::getDescription()

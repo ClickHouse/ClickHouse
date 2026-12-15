@@ -24,7 +24,7 @@ class ASTIdentifier : public ASTWithAlias
 {
 public:
     explicit ASTIdentifier(const String & short_name, ASTPtr && name_param = {});
-    explicit ASTIdentifier(std::vector<String> && name_parts, bool special = false, ASTs && name_params = {});
+    explicit ASTIdentifier(Strings && name_parts, bool special = false, ASTs && name_params = {});
 
     /** Get the text that identifies this element. */
     String getID(char delim) const override { return "Identifier" + (delim + name()); }
@@ -58,7 +58,7 @@ public:
     boost::intrusive_ptr<ASTTableIdentifier> createTable() const;
 
     String full_name;
-    std::vector<String> name_parts;
+    Strings name_parts;
 
 protected:
     std::shared_ptr<IdentifierSemanticImpl> semantic; /// pimpl
@@ -83,7 +83,7 @@ public:
     explicit ASTTableIdentifier(const String & table_name, ASTs && name_params = {});
     explicit ASTTableIdentifier(const StorageID & table_id, ASTs && name_params = {});
     ASTTableIdentifier(const String & database_name, const String & table_name, ASTs && name_params = {});
-    explicit ASTTableIdentifier(std::vector<String> && name_parts_, ASTs && name_params = {});
+    explicit ASTTableIdentifier(Strings && name_parts_, ASTs && name_params = {});
 
     String getID(char delim) const override { return "TableIdentifier" + (delim + name()); }
     ASTPtr clone() const override;
