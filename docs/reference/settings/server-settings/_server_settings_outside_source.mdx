@@ -1197,7 +1197,7 @@ Add one `sha256` element per key. Its value is the SHA-256 of the DER-encoded `S
 openssl x509 -in ca.crt -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256
 ```
 
-The server and Keeper reload the list without a restart, like the certificates. An invalid entry is an error, and the previous list stays. Established connections are not checked again.
+The server and Keeper reload the list without a restart, like the certificates. An invalid entry is an error, and the previous list stays. Established connections and TLS sessions resumed from before the reload are not checked again. A restart ends them.
 
 `clickhouse-client`, `clickhouse-local` and the other programs that read the `openSSL` section of their configuration also read this list from it.
 
