@@ -145,8 +145,11 @@ public:
     void renameDependencies(const StorageID & from_table_id, const StorageID & to_table_id);
     std::vector<StorageID> getDependents(const String & collection_name) const;
 
-    /// The caller holds the dependency for the lifetime of the database, including while its definition is validated.
-    std::shared_ptr<const NamedCollectionDatabaseDependency> addDatabaseDependency(const String & collection_name, const String & database_name);
+    /// Register before validating the definition. If creation fails, the weak reference expires automatically.
+    /// On `DROP` or `DETACH`, unregister at shutdown even if a query still holds the database.
+    std::shared_ptr<const NamedCollectionDatabaseDependency>
+    addDatabaseDependency(const String & collection_name, const String & database_name);
+    void removeDatabaseDependency(const std::shared_ptr<const NamedCollectionDatabaseDependency> & dependency);
 
 protected:
     /// Not checked: only for the checked accessors above and for tests.

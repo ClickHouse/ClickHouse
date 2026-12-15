@@ -637,6 +637,13 @@ std::shared_ptr<const NamedCollectionDatabaseDependency> NamedCollectionFactory:
     return dependency;
 }
 
+void NamedCollectionFactory::removeDatabaseDependency(const std::shared_ptr<const NamedCollectionDatabaseDependency> & dependency)
+{
+    std::lock_guard lock(mutex);
+    /// A newly attached database can have the same name. Remove only this registration.
+    std::erase_if(database_dependencies, [&](const auto & entry) { return entry.lock() == dependency; });
+}
+
 void NamedCollectionFactory::removeDependencies(const StorageID & table_id)
 {
     std::lock_guard lock(mutex);

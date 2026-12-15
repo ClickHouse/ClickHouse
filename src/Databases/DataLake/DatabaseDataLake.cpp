@@ -2342,6 +2342,10 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
 void DatabaseDataLake::shutdown()
 {
     shutdownStatefulTables();
+
+    /// A snapshot of `system.databases` can keep this object alive after `DROP DATABASE` returns.
+    if (storage_credentials_collection)
+        NamedCollectionFactory::instance().removeDatabaseDependency(storage_credentials_collection);
 }
 
 void DatabaseDataLake::shutdownStatefulTables()
