@@ -14,6 +14,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 #include <DataTypes/FieldToDataType.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Planner/AnalyzeExpression.h>
 #include <Storages/ColumnsDescription.h>
@@ -77,7 +78,8 @@ const ActionsDAG * tryGetLambdaBody(const ActionsDAG::Node & node)
     return nullptr;
 }
 
-/// `function` built for the types of its arguments if all of them are literals, e.g. `toString(1)`, otherwise nullptr.
+/// `function` built for the types of its arguments if all of them are scalar literals, e.g. `toString(1)`, otherwise nullptr. The type
+/// of a composite literal can depend on settings, e.g. of `[1, 'x']` on `use_variant_as_common_type`.
 FunctionBasePtr tryBuildCallOfLiterals(const ASTFunction & function, const ContextPtr & context)
 {
     ColumnsWithTypeAndName arguments;
@@ -88,8 +90,21 @@ FunctionBasePtr tryBuildCallOfLiterals(const ASTFunction & function, const Conte
             const auto * literal = argument->as<ASTLiteral>();
             if (!literal)
                 return nullptr;
+            switch (literal->value.getType())
+            {
+                case Field::Types::Null:
+                case Field::Types::Array:
+                case Field::Types::Tuple:
+                case Field::Types::Map:
+                case Field::Types::Object:
+                case Field::Types::AggregateFunctionState:
+                case Field::Types::CustomType:
+                    return nullptr;
+                default:
+                    break;
+            }
             auto type = applyVisitor(FieldToDataType(), literal->value);
-            arguments.emplace_back(type->createColumnConst(1, literal->value), type, "");
+            arguments.emplace_back(type->createColumnConst(1, convertFieldToType(literal->value, *type)), type, "");
         }
     }
     return FunctionFactory::instance().get(function.name, context)->build(arguments);
