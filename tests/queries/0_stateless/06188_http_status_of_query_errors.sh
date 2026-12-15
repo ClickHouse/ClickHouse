@@ -30,27 +30,18 @@ status "${CLICKHOUSE_URL}" "CREATE TABLE t_06188 (x UInt8) ENGINE = Memory"
 status "${CLICKHOUSE_URL}" "CREATE TABLE t_06188 (x UInt8) ENGINE = Memory"
 status "${CLICKHOUSE_URL}" "DROP TABLE t_06188"
 
-user_quota="u_quota_06188_${CLICKHOUSE_DATABASE}"
 user_constraint="u_constraint_06188_${CLICKHOUSE_DATABASE}"
-quota="q_06188_${CLICKHOUSE_DATABASE}"
 profile="p_06188_${CLICKHOUSE_DATABASE}"
 
-${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS ${user_quota}, ${user_constraint}"
-${CLICKHOUSE_CLIENT} -q "DROP QUOTA IF EXISTS ${quota}"
+${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS ${user_constraint}"
 ${CLICKHOUSE_CLIENT} -q "DROP SETTINGS PROFILE IF EXISTS ${profile}"
-${CLICKHOUSE_CLIENT} -q "CREATE USER ${user_quota}, ${user_constraint} IDENTIFIED WITH no_password"
-${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${quota} FOR INTERVAL 1 hour MAX queries = 1 TO ${user_quota}"
+${CLICKHOUSE_CLIENT} -q "CREATE USER ${user_constraint} IDENTIFIED WITH no_password"
 ${CLICKHOUSE_CLIENT} -q "CREATE SETTINGS PROFILE ${profile} SETTINGS max_threads = 1 READONLY TO ${user_constraint}"
-
-echo "--- 429 Too Many Requests"
-status "${CLICKHOUSE_URL}&user=${user_quota}" "SELECT number FROM numbers(1) FORMAT Null"
-status "${CLICKHOUSE_URL}&user=${user_quota}" "SELECT number FROM numbers(1) FORMAT Null"
 
 echo "--- 400 for a setting outside the user's constraint"
 status "${CLICKHOUSE_URL}&user=${user_constraint}" "SELECT number FROM numbers(1) FORMAT Null SETTINGS max_threads = 2"
 
-${CLICKHOUSE_CLIENT} -q "DROP USER ${user_quota}, ${user_constraint}"
-${CLICKHOUSE_CLIENT} -q "DROP QUOTA ${quota}"
+${CLICKHOUSE_CLIENT} -q "DROP USER ${user_constraint}"
 ${CLICKHOUSE_CLIENT} -q "DROP SETTINGS PROFILE ${profile}"
 
 echo "--- unchanged"

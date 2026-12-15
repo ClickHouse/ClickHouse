@@ -857,13 +857,12 @@ The response code is set only when the error happens before the response starts,
 | `411 Length Required` | The request has no length: `HTTP_LENGTH_REQUIRED`. |
 | `413 Request Entity Too Large` | The query is too large: `QUERY_IS_TOO_LARGE`. |
 | `415 Unsupported Media Type` | The server does not accept the content type or the encoding of the request body: `UNSUPPORTED_MEDIA_TYPE`. |
-| `429 Too Many Requests` | A quota is exceeded: `QUOTA_EXCEEDED`. |
 | `500 Internal Server Error` | Any other error. |
 | `501 Not Implemented` | The query uses a feature that is not supported: `NOT_IMPLEMENTED`. |
 | `503 Service Unavailable` | A temporary condition on the server, such as a network timeout. A retry can succeed. For example, `SOCKET_TIMEOUT`, `CANNOT_SCHEDULE_TASK`. |
 
 Since version 27.1, more errors in the query return `400`, for example `ILLEGAL_TYPE_OF_ARGUMENT` and `NOT_AN_AGGREGATE`.
-The `409` and `429` response codes are also used since version 27.1.
+The `409` response code is also used since version 27.1.
 Before, these errors returned `500`.
 
 ## HTTP response codes caveats {#http_response_codes_caveats}

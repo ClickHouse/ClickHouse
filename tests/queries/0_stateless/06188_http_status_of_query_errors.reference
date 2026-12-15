@@ -8,9 +8,6 @@
 200
 409 57
 200
---- 429 Too Many Requests
-200
-429 201
 --- 400 for a setting outside the user's constraint
 400 452
 --- unchanged

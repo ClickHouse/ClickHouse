@@ -124,8 +124,6 @@ namespace ErrorCodes
     extern const int DICTIONARY_ALREADY_EXISTS;
     extern const int ACCESS_ENTITY_ALREADY_EXISTS;
     extern const int HANDLER_ALREADY_EXISTS;
-
-    extern const int QUOTA_EXCEEDED;
 }
 
 
@@ -199,10 +197,6 @@ Poco::Net::HTTPResponse::HTTPStatus exceptionCodeToHTTPStatus(int exception_code
         || exception_code == ErrorCodes::HANDLER_ALREADY_EXISTS)
     {
         return HTTPResponse::HTTP_CONFLICT;
-    }
-    if (exception_code == ErrorCodes::QUOTA_EXCEEDED)
-    {
-        return HTTPResponse::HTTP_TOO_MANY_REQUESTS;
     }
     if (exception_code == ErrorCodes::QUERY_IS_TOO_LARGE)
     {
