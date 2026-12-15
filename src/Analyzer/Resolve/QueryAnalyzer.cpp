@@ -297,22 +297,40 @@ const ColumnNode * getReadColumn(const QueryTreeNodePtr & node, String & column_
 
     if (function_node->getFunctionName() == "nested")
     {
-        const auto * field_names_node = arguments.size() >= 2 ? arguments[0]->as<ConstantNode>() : nullptr;
-        const auto * column_node = field_names_node ? arguments[1]->as<ColumnNode>() : nullptr;
-        if (!column_node || field_names_node->getValue().getType() != Field::Types::Array)
+        const auto * field_names_node = arguments.empty() ? nullptr : arguments[0]->as<ConstantNode>();
+        if (!field_names_node || field_names_node->getValue().getType() != Field::Types::Array)
             return nullptr;
 
         const auto & field_names = field_names_node->getValue().safeGet<Array>();
-        if (field_names.empty() || field_names[0].getType() != Field::Types::String)
+        if (field_names.empty() || arguments.size() != field_names.size() + 1)
             return nullptr;
 
-        String field_suffix = "." + field_names[0].safeGet<String>();
-        column_name = column_node->getColumnName();
-        if (!column_name.ends_with(field_suffix))
-            return nullptr;
+        /// Every array must be the column `<prefix>.<field>` of the same source, with one prefix.
+        const ColumnNode * first_column_node = nullptr;
+        String prefix;
+        for (size_t i = 0; i < field_names.size(); ++i)
+        {
+            const auto * column_node = arguments[i + 1]->as<ColumnNode>();
+            if (!column_node || field_names[i].getType() != Field::Types::String)
+                return nullptr;
 
-        column_name.resize(column_name.size() - field_suffix.size());
-        return column_node;
+            String field_suffix = "." + field_names[i].safeGet<String>();
+            const auto & name = column_node->getColumnName();
+            if (!name.ends_with(field_suffix))
+                return nullptr;
+
+            std::string_view column_prefix(name.data(), name.size() - field_suffix.size());
+            if (!first_column_node)
+            {
+                first_column_node = column_node;
+                prefix = column_prefix;
+            }
+            else if (column_prefix != prefix || column_node->getColumnSourceOrNull() != first_column_node->getColumnSourceOrNull())
+                return nullptr;
+        }
+
+        column_name = std::move(prefix);
+        return first_column_node;
     }
 
     return nullptr;

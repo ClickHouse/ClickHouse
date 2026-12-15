@@ -131,6 +131,12 @@ a.tup.x	b.tup.y
 b.n.x	n.y
 [7]	[2]
 [(2)]
+b.n.y	n
+[2]	[(1,99)]
+[99]
+[5]
+[3]
+[10]
 b.id	UInt8					
 b.id	UInt8					
 6

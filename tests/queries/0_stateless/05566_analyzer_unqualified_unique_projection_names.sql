@@ -125,6 +125,11 @@ SELECT s.n FROM (SELECT a.n.x, a.n.y, b.n FROM t_n AS a JOIN t_n2 AS b ON a.id =
 SELECT a.tup.x, b.tup.y FROM (SELECT CAST((5, 6), 'Tuple(x Int32, y Int32)') AS tup) AS a CROSS JOIN (SELECT CAST((7, 8), 'Tuple(x Int32, y Int32)') AS tup) AS b CROSS JOIN (SELECT 1 AS tup) AS c FORMAT TSVWithNames;
 SELECT b.`n.x`, [2] AS `n.y` FROM (SELECT [1] AS `n.x`) AS a CROSS JOIN (SELECT [7] AS `n.x`) AS b FORMAT TSVWithNames;
 SELECT s.n FROM (SELECT b.`n.x`, [2] AS `n.y` FROM (SELECT [1] AS `n.x`) AS a CROSS JOIN (SELECT [7] AS `n.x`) AS b) AS s;
+SELECT b.`n.y`, nested(['x', 'y'], b.`n.x`, [99]) AS n FROM (SELECT [0] AS `n.y`) AS a CROSS JOIN (SELECT [1] AS `n.x`, [2] AS `n.y`) AS b FORMAT TSVWithNames;
+SELECT s.n.y FROM (SELECT b.`n.y`, nested(['x', 'y'], b.`n.x`, [99]) AS n FROM (SELECT [0] AS `n.y`) AS a CROSS JOIN (SELECT [1] AS `n.x`, [2] AS `n.y`) AS b) AS s;
+SELECT s.n.y FROM (SELECT b.`n.y`, nested(['x', 'y'], b.`n.x`, a.`n.y`) AS n FROM (SELECT [5] AS `n.y`) AS a CROSS JOIN (SELECT [1] AS `n.x`, [2] AS `n.y`) AS b) AS s;
+SELECT s.n.y FROM (SELECT b.`n.y`, nested(['x', 'y'], b.`n.x`, b.`m.y`) AS n FROM (SELECT [5] AS `n.y`) AS a CROSS JOIN (SELECT [1] AS `n.x`, [2] AS `n.y`, [3] AS `m.y`) AS b) AS s;
+SELECT s.n.x FROM (SELECT b.`n.x`, nested(['y', 'x'], b.`n.y`, b.`n.y`) AS n FROM (SELECT [0] AS `n.x`) AS a CROSS JOIN (SELECT [1] AS `n.x`, [10] AS `n.y`) AS b) AS s;
 DESCRIBE (SELECT 7 AS `b.id`, b.id FROM (SELECT 5 AS id) AS a CROSS JOIN (SELECT 6 AS id) AS b);
 SELECT s.`b.id` FROM (SELECT 7 AS `b.id`, b.id FROM (SELECT 5 AS id) AS a CROSS JOIN (SELECT 6 AS id) AS b) AS s;
 
