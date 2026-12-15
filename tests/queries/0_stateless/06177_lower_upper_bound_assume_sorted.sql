@@ -1,8 +1,8 @@
 -- Lower and upper bounds with duplicates, below the minimum, and above the maximum.
 SELECT lowerBoundAssumeSorted([1, 3, 3, 5], [0, 3, 6]), upperBoundAssumeSorted([1, 3, 3, 5], [0, 3, 6]);
 
--- Equality with the lambda over each code path: scalar needles, sorted needles (galloping), unsorted needles (binary search),
--- for the typed comparison (numbers), and the comparison of `String` columns.
+-- Equality with the lambda for elements and needles of the same type: scalar needles, sorted needles (galloping),
+-- unsorted needles (binary search), for numbers and for `String`.
 WITH arraySort(arrayMap(i -> intHash32(i * 7 + number) % 50, range(number % 30))) AS arr,
     arrayMap(i -> intHash32(i * 13 + number) % 60, range(number % 20)) AS needles,
     arraySort(arrayMap(e -> toString(e), arr)) AS arr_s,
@@ -14,22 +14,24 @@ SELECT
     countIf(upperBoundAssumeSorted(arr_s, needles_s) != arrayMap(y -> arrayCount(e -> e <= y, arr_s), needles_s))
 FROM numbers(1000);
 
+-- Equality with the lambda for elements and needles of different types, compared by `less` and `lessOrEquals`:
+-- integers with fractions, unsigned integers with negative numbers, `FixedString` with `String`.
+WITH arraySort(arrayMap(i -> toInt64(intHash32(i * 7 + number) % 50), range(number % 30))) AS arr,
+    arrayMap(i -> (intHash32(i * 13 + number) % 60) / 4 - 2, range(number % 10)) AS needles,
+    arraySort(arrayMap(i -> toFixedString(substring(unhex('0061ff62'), 1 + intHash32(i * 7 + number) % 4, intHash32(i + number) % 3), 3), range(number % 12))) AS arr_fs,
+    arrayMap(i -> substring(unhex('0061ff6200'), 1 + intHash32(i * 13 + number) % 5, intHash32(i * 3 + number) % 4), range(number % 8)) AS needles_s
+SELECT
+    countIf(lowerBoundAssumeSorted(arr, needles) != arrayMap(y -> arrayCount(e -> e < y, arr), needles)),
+    countIf(upperBoundAssumeSorted(arrayMap(e -> toUInt64(e), arr), toInt8(needles[1])) != arrayCount(e -> e <= toInt8(needles[1]), arrayMap(e -> toUInt64(e), arr))),
+    countIf(lowerBoundAssumeSorted(arr_fs, needles_s) != arrayMap(y -> arrayCount(e -> e < y, arr_fs), needles_s))
+FROM numbers(1000);
+
 -- A constant array with a column of needles, and a constant array of needles with a column of arrays.
-SELECT groupArray(lowerBoundAssumeSorted([10, 20, 20, 30], number * 10)), groupArray(upperBoundAssumeSorted(range(number), [0, 2])) FROM numbers(4);
+SELECT groupArray(lowerBoundAssumeSorted([10, 20, 20, 30]::Array(UInt64), number * 10)), groupArray(upperBoundAssumeSorted(range(number), [0, 2]::Array(UInt64)))
+FROM numbers(4);
 
--- NaN and NULL are greater than any value, as in `arraySort`; NULL needles in an array of non-nullable elements.
-SELECT lowerBoundAssumeSorted(arraySort([nan, 2., 1.]), [inf, nan]), upperBoundAssumeSorted([1, 2, NULL], NULL), upperBoundAssumeSorted([1, 2, 3], [2, NULL]);
-
--- The common type, and `Enum` compared by value rather than by name.
-SELECT upperBoundAssumeSorted([1::UInt8, 2, 200], [-5::Int64, 1000]), lowerBoundAssumeSorted(CAST(['b', 'a'], 'Array(Enum8(\'b\' = 1, \'a\' = 2))'), 'a');
-SELECT lowerBoundAssumeSorted(CAST([('b', 1), ('a', 1)], 'Array(Tuple(Enum8(\'b\' = 1, \'a\' = 2), UInt8))'), ('a', 1)),
-    lowerBoundAssumeSorted(CAST([('a', 10), ('a', 200)], 'Array(Tuple(Enum8(\'a\' = 1), UInt8))'), ('a', 300::UInt16));
-SELECT lowerBoundAssumeSorted(CAST(['a', 'b'], 'Array(Enum8(\'a\' = 1, \'b\' = 2))'), 1.5),
-    lowerBoundAssumeSorted(CAST(['a', 'b'], 'Array(Enum8(\'a\' = 1, \'b\' = 2))'), CAST('z', 'Enum16(\'z\' = 257)')),
-    lowerBoundAssumeSorted(CAST([('a', 10), ('b', 20)], 'Array(Tuple(a Enum8(\'a\' = 1, \'b\' = 2), b UInt8))'), CAST((2, 20), 'Tuple(b UInt8, a UInt8)'));
-
--- A `FixedString` is compared with a `String` as if padded with zero bytes, as by `less`.
-SELECT lowerBoundAssumeSorted([toFixedString('a', 3)], unhex('610000')), upperBoundAssumeSorted([unhex('610000')], toFixedString('a', 3));
+-- A comparison with NULL or NaN is not true, for elements and for needles.
+SELECT lowerBoundAssumeSorted([1, 2, NULL], NULL), upperBoundAssumeSorted([1, 2, NULL], 5), upperBoundAssumeSorted(arraySort([nan, 2., 1.]), [inf, nan]);
 
 -- A `LowCardinality` needle is not searched on its dictionary.
 SELECT lowerBoundAssumeSorted(CAST(['a', 'b'], 'Array(Enum8(\'a\' = 1, \'b\' = 2))'), toLowCardinality(materialize('b'))), toTypeName(lowerBoundAssumeSorted([1, 2, 3], toLowCardinality(2)));
@@ -38,4 +40,3 @@ SELECT lowerBoundAssumeSorted(CAST(['a', 'b'], 'Array(Enum8(\'a\' = 1, \'b\' = 2
 SELECT lowerBoundAssumeSorted([[1], [1, 2], [3]], [1, 2]), lowerBoundAssumeSorted([[1], [1, 2], [3]], [[1, 2], [3]]);
 SELECT lowerBoundAssumeSorted([1, 2], [[1]]); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT lowerBoundAssumeSorted([1, 2], 'a'); -- { serverError NO_COMMON_TYPE }
-SELECT lowerBoundAssumeSorted([tuple(1::Int16)], tuple(1::Dynamic)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }

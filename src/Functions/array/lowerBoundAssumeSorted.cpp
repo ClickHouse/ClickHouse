@@ -5,24 +5,17 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
-#include <Core/CompareHelper.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/TypeTree.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/castColumn.h>
 #include <Common/FunctionDocumentation.h>
 #include <Common/assert_cast.h>
-#include <base/memcmpSmall.h>
 
-#include <algorithm>
 #include <ranges>
 
 
@@ -32,13 +25,15 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace
 {
 
-/// Comparators of the elements of the searched array with the needles. The indices are positions in the columns of the
-/// elements and of the needles. All of them follow the order of `arraySort`: NaN and NULL are greater than any value.
+/// Comparators of the elements of the searched array with the needles, for elements and needles of the same type, with
+/// the meaning of `less` and `lessOrEquals` for it. The indices are positions in the columns of the elements and of the
+/// needles.
 
 template <typename T>
 struct VectorCompare
@@ -46,9 +41,9 @@ struct VectorCompare
     const T * elems;
     const T * needles;
 
-    [[nodiscard]] bool elemLess(size_t i, size_t j) const { return CompareHelper<T>::less(elems[i], needles[j], 1); }
-    [[nodiscard]] bool needleLess(size_t j, size_t i) const { return CompareHelper<T>::less(needles[j], elems[i], 1); }
-    [[nodiscard]] bool needlesLess(size_t j, size_t k) const { return CompareHelper<T>::less(needles[j], needles[k], 1); }
+    [[nodiscard]] bool less(size_t i, size_t j) const { return elems[i] < needles[j]; }
+    [[nodiscard]] bool lessOrEquals(size_t i, size_t j) const { return elems[i] <= needles[j]; }
+    [[nodiscard]] bool needlesLessOrEquals(size_t j, size_t k) const { return needles[j] <= needles[k]; }
 };
 
 /// With a final column class, the calls of `compareAt` are not virtual.
@@ -58,30 +53,12 @@ struct ColumnCompare
     const Column & elems;
     const Column & needles;
 
-    [[nodiscard]] bool elemLess(size_t i, size_t j) const { return elems.compareAt(i, j, needles, 1) < 0; }
-    [[nodiscard]] bool needleLess(size_t j, size_t i) const { return needles.compareAt(j, i, elems, 1) < 0; }
-    [[nodiscard]] bool needlesLess(size_t j, size_t k) const { return needles.compareAt(j, k, needles, 1) < 0; }
+    [[nodiscard]] bool less(size_t i, size_t j) const { return elems.compareAt(i, j, needles, 1) < 0; }
+    [[nodiscard]] bool lessOrEquals(size_t i, size_t j) const { return elems.compareAt(i, j, needles, 1) <= 0; }
+    [[nodiscard]] bool needlesLessOrEquals(size_t j, size_t k) const { return needles.compareAt(j, k, needles, 1) <= 0; }
 };
 
-/// A `FixedString` converted to `String` loses its trailing zero bytes, so it is compared with a `String` as if the shorter
-/// one was padded with zero bytes, as by `less`.
-struct PaddedStringCompare
-{
-    const ColumnString & elems;
-    const ColumnString & needles;
-
-    static int compare(std::string_view lhs, std::string_view rhs)
-    {
-        return memcmpSmallLikeZeroPaddedAllowOverflow15(lhs.data(), lhs.size(), rhs.data(), rhs.size());
-    }
-
-    [[nodiscard]] bool elemLess(size_t i, size_t j) const { return compare(elems.getDataAt(i), needles.getDataAt(j)) < 0; }
-    [[nodiscard]] bool needleLess(size_t j, size_t i) const { return compare(needles.getDataAt(j), elems.getDataAt(i)) < 0; }
-    [[nodiscard]] bool needlesLess(size_t j, size_t k) const { return compare(needles.getDataAt(j), needles.getDataAt(k)) < 0; }
-};
-
-/// `Nullable` elements or needles, compared as `ColumnNullable::compareAt` with `null_direction_hint = 1` does, but with a
-/// comparator of the nested columns. A side without a null map is not nullable.
+/// A comparison with NULL is NULL, which is not true. A side without a null map is not nullable.
 template <typename Compare>
 struct NullableCompare
 {
@@ -92,9 +69,12 @@ struct NullableCompare
     [[nodiscard]] bool elemNull(size_t i) const { return elem_nulls && elem_nulls[i]; }
     [[nodiscard]] bool needleNull(size_t j) const { return needle_nulls && needle_nulls[j]; }
 
-    [[nodiscard]] bool elemLess(size_t i, size_t j) const { return !elemNull(i) && (needleNull(j) || inner.elemLess(i, j)); }
-    [[nodiscard]] bool needleLess(size_t j, size_t i) const { return !needleNull(j) && (elemNull(i) || inner.needleLess(j, i)); }
-    [[nodiscard]] bool needlesLess(size_t j, size_t k) const { return !needleNull(j) && (needleNull(k) || inner.needlesLess(j, k)); }
+    [[nodiscard]] bool less(size_t i, size_t j) const { return !elemNull(i) && !needleNull(j) && inner.less(i, j); }
+    [[nodiscard]] bool lessOrEquals(size_t i, size_t j) const { return !elemNull(i) && !needleNull(j) && inner.lessOrEquals(i, j); }
+    [[nodiscard]] bool needlesLessOrEquals(size_t j, size_t k) const
+    {
+        return !needleNull(j) && !needleNull(k) && inner.needlesLessOrEquals(j, k);
+    }
 };
 
 template <bool upper, typename Compare>
@@ -102,16 +82,16 @@ struct Bound
 {
     const Compare & compare;
 
-    /// Whether the element `i` goes before the position of the needle `j`.
+    /// Whether the element `i` is counted for the needle `j`.
     [[nodiscard]] bool before(size_t i, size_t j) const
     {
         if constexpr (upper)
-            return !compare.needleLess(j, i);
+            return compare.lessOrEquals(i, j);
         else
-            return compare.elemLess(i, j);
+            return compare.less(i, j);
     }
 
-    /// The first element in [lo, hi) that does not go before the needle `j`, or `hi`.
+    /// The first element in [lo, hi) that is not counted for the needle `j`, or `hi`.
     [[nodiscard]] size_t search(size_t lo, size_t hi, size_t j) const
     {
         size_t len = hi - lo;
@@ -158,25 +138,66 @@ struct ArrayRows
     [[nodiscard]] size_t end(size_t row) const { return offsets[is_const ? 0 : row]; }
 };
 
-template <bool upper, typename Compare>
-void searchScalars(const Compare & compare, ArrayRows arr, bool needle_is_const, PaddedPODArray<UInt64> & result)
+/// The arguments with the constant columns unwrapped: a constant array is not replicated to the number of rows.
+struct Arguments
 {
-    const Bound<upper, Compare> bound{compare};
-    for (size_t row = 0; row < result.size(); ++row)
+    const ColumnArray & arr;
+    ArrayRows arr_rows;
+    /// The needles: the column of `x`, or the elements of its arrays.
+    const IColumn & needles;
+    /// The arrays of needles if `x` is an array, otherwise nullptr.
+    const ColumnArray * needle_arrays;
+    bool x_is_const;
+
+    static Arguments unwrap(const ColumnPtr & arr_column, const ColumnPtr & x_column, bool needles_are_array)
     {
-        const size_t begin = arr.begin(row);
-        result[row] = bound.search(begin, arr.end(row), needle_is_const ? 0 : row) - begin;
+        const bool arr_is_const = isColumnConst(*arr_column);
+        const auto & arr = arr_is_const ? *checkAndGetColumnConstData<ColumnArray>(arr_column.get())
+                                        : assert_cast<const ColumnArray &>(*arr_column);
+        const bool x_is_const = isColumnConst(*x_column);
+        const IColumn & x = x_is_const ? assert_cast<const ColumnConst &>(*x_column).getDataColumn() : *x_column;
+        const ColumnArray * needle_arrays = needles_are_array ? &assert_cast<const ColumnArray &>(x) : nullptr;
+        return {arr, {arr.getOffsets(), arr_is_const}, needle_arrays ? needle_arrays->getData() : x, needle_arrays, x_is_const};
     }
-}
+
+    /// Calls `callback(begin, end, needle)` for each result: the range of elements and the position of the needle.
+    template <typename Callback>
+    void forEachNeedle(size_t rows, Callback && callback) const
+    {
+        for (size_t row = 0; row < rows; ++row)
+        {
+            const size_t begin = arr_rows.begin(row);
+            const size_t end = arr_rows.end(row);
+            if (needle_arrays)
+            {
+                const ArrayRows needle_rows{needle_arrays->getOffsets(), x_is_const};
+                for (size_t j = needle_rows.begin(row); j < needle_rows.end(row); ++j)
+                    callback(begin, end, j);
+            }
+            else
+            {
+                callback(begin, end, x_is_const ? 0 : row);
+            }
+        }
+    }
+};
 
 template <bool upper, typename Compare>
-void searchArrays(const Compare & compare, ArrayRows arr, ArrayRows needles, size_t rows, PaddedPODArray<UInt64> & result)
+void searchWithCompare(const Compare & compare, const Arguments & args, size_t rows, PaddedPODArray<UInt64> & result)
 {
     const Bound<upper, Compare> bound{compare};
+    if (!args.needle_arrays)
+    {
+        size_t out = 0;
+        args.forEachNeedle(rows, [&](size_t begin, size_t end, size_t j) { result[out++] = bound.search(begin, end, j) - begin; });
+        return;
+    }
+
+    const ArrayRows needles{args.needle_arrays->getOffsets(), args.x_is_const};
     const auto needles_are_sorted_in = [&](size_t row)
     {
         return std::ranges::is_sorted(
-            std::views::iota(needles.begin(row), needles.end(row)), [&](size_t j, size_t k) { return compare.needlesLess(j, k); });
+            std::views::iota(needles.begin(row), needles.end(row)), [&](size_t next, size_t prev) { return !compare.needlesLessOrEquals(prev, next); });
     };
     /// A constant array of needles is the same in every row.
     const bool const_needles_are_sorted = needles.is_const && rows > 0 && needles_are_sorted_in(0);
@@ -184,8 +205,8 @@ void searchArrays(const Compare & compare, ArrayRows arr, ArrayRows needles, siz
     size_t out = 0;
     for (size_t row = 0; row < rows; ++row)
     {
-        const size_t begin = arr.begin(row);
-        const size_t end = arr.end(row);
+        const size_t begin = args.arr_rows.begin(row);
+        const size_t end = args.arr_rows.end(row);
         const size_t needles_begin = needles.begin(row);
         const size_t needles_end = needles.end(row);
 
@@ -207,21 +228,16 @@ void searchArrays(const Compare & compare, ArrayRows arr, ArrayRows needles, siz
     }
 }
 
-/// Calls `callback` with the comparator for the elements and the needles, which are columns of the same type.
+/// Calls `callback` with the comparator for the elements and the needles, which are columns of the same type, and returns
+/// false if there is none for this type.
 template <typename Callback>
-void dispatchCompare(const IColumn & elems, const IColumn & needles, bool padded_strings, Callback && callback)
+bool dispatchCompare(const IColumn & elems, const IColumn & needles, Callback && callback)
 {
-    if (padded_strings)
-    {
-        callback(PaddedStringCompare{assert_cast<const ColumnString &>(elems), assert_cast<const ColumnString &>(needles)});
-        return;
-    }
-
 #define DISPATCH_VECTOR(COLUMN) \
     if (const auto * typed = checkAndGetColumn<COLUMN>(&elems)) \
     { \
         callback(VectorCompare<typename COLUMN::ValueType>{typed->getData().data(), assert_cast<const COLUMN &>(needles).getData().data()}); \
-        return; \
+        return true; \
     }
 #define DISPATCH_NUMERIC(TYPE) DISPATCH_VECTOR(ColumnVector<TYPE>)
 #define DISPATCH_DECIMAL(TYPE) DISPATCH_VECTOR(ColumnDecimal<TYPE>)
@@ -229,7 +245,7 @@ void dispatchCompare(const IColumn & elems, const IColumn & needles, bool padded
     if (const auto * typed = checkAndGetColumn<COLUMN>(&elems)) \
     { \
         callback(ColumnCompare<COLUMN>{*typed, assert_cast<const COLUMN &>(needles)}); \
-        return; \
+        return true; \
     }
 
     FOR_NUMERIC_TYPES(DISPATCH_NUMERIC)
@@ -248,7 +264,7 @@ void dispatchCompare(const IColumn & elems, const IColumn & needles, bool padded
 #undef DISPATCH_NUMERIC
 #undef DISPATCH_VECTOR
 
-    callback(ColumnCompare<IColumn>{elems, needles});
+    return false;
 }
 
 /// Returns the null map of a `Nullable` column and replaces the column by the nested one, or returns nullptr.
@@ -261,91 +277,84 @@ const UInt8 * unwrapNullable(const IColumn *& column)
     return nullable->getNullMapData().data();
 }
 
-/// The type of the values of an enum, or the type itself for other types.
-DataTypePtr enumValuesType(const DataTypePtr & type)
+/// Searches with the comparison function, `less` or `lessOrEquals`, for any types of the elements and the needles. All
+/// needles are searched at once: each round compares the middle elements of their remaining ranges with them in one call.
+void searchWithFunction(
+    const IFunctionBase & comparison,
+    const DataTypePtr & elem_type,
+    const DataTypePtr & needle_type,
+    const Arguments & args,
+    size_t rows,
+    PaddedPODArray<UInt64> & result)
 {
-    if (isEnum8(type))
-        return make_intrusive<DataTypeInt8>();
-    if (isEnum16(type))
-        return make_intrusive<DataTypeInt16>();
-    return type;
+    PaddedPODArray<UInt64> lo(result.size());
+    PaddedPODArray<UInt64> hi(result.size());
+    PaddedPODArray<UInt64> needle_positions(result.size());
+    PaddedPODArray<UInt64> active;
+    active.reserve(result.size());
+
+    size_t k = 0;
+    args.forEachNeedle(rows, [&](size_t begin, size_t end, size_t j)
+    {
+        result[k] = begin;
+        lo[k] = begin;
+        hi[k] = end;
+        needle_positions[k] = j;
+        if (begin < end)
+            active.push_back(k);
+        ++k;
+    });
+
+    const bool result_is_nothing = isNothing(removeNullable(comparison.getResultType()));
+    while (!active.empty())
+    {
+        auto middles = ColumnUInt64::create(active.size());
+        auto needle_indices = ColumnUInt64::create(active.size());
+        for (size_t a = 0; a < active.size(); ++a)
+        {
+            middles->getData()[a] = lo[active[a]] + (hi[active[a]] - lo[active[a]]) / 2;
+            needle_indices->getData()[a] = needle_positions[active[a]];
+        }
+
+        const ColumnsWithTypeAndName comparison_arguments{
+            {args.arr.getData().index(*middles, 0), elem_type, ""},
+            {args.needles.index(*needle_indices, 0), needle_type, ""},
+        };
+        const ColumnPtr compared
+            = comparison.execute(comparison_arguments, comparison.getResultType(), active.size(), /* dry_run = */ false)->convertToFullColumnIfConst();
+
+        /// NULL is not true, as for `Nullable(Nothing)` when a needle is NULL.
+        const IColumn * values = compared.get();
+        const UInt8 * nulls = unwrapNullable(values);
+        const auto * flags = checkAndGetColumn<ColumnUInt8>(values);
+        if (!flags && !result_is_nothing)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected column {} as the result of {}", values->getName(), comparison.getName());
+
+        size_t kept = 0;
+        for (size_t a = 0; a < active.size(); ++a)
+        {
+            const size_t needle = active[a];
+            const size_t middle = middles->getData()[a];
+            if (flags && flags->getData()[a] && !(nulls && nulls[a]))
+                lo[needle] = middle + 1;
+            else
+                hi[needle] = middle;
+            if (lo[needle] < hi[needle])
+                active[kept++] = needle;
+        }
+        active.resize(kept);
+    }
+
+    for (size_t i = 0; i < result.size(); ++i)
+        result[i] = lo[i] - result[i];
 }
 
-/// The common type of the elements and the needles, built from the common types of their nested types at every depth, so
-/// that the conversion of the elements keeps their order and the needles are compared with them by value:
-/// - the array is sorted by the values of an `Enum`, so a number or a value of another enum is compared with them, and
-///   other needles, such as names, are converted to the enum;
-/// - the values of a `Variant` or `Dynamic` are ordered by their types first, so such a type is an error if the elements
-///   do not have it;
-/// - tuples are compared by position, but a conversion to a tuple with names matches the elements by name, so the names
-///   of the elements are kept only if the needle has the same names or none.
-/// Only at the top level is a `FixedString` compared with a `String` with padding, see `PaddedStringCompare`.
-DataTypePtr getCommonType(const DataTypePtr & elem, const DataTypePtr & needle)
-{
-    const DataTypePtr elem_not_nullable = removeNullable(elem);
-    const DataTypePtr needle_not_nullable = removeNullable(needle);
-    const bool same_kind = elem_not_nullable->getTypeId() == needle_not_nullable->getTypeId();
-    const auto * elem_array = typeid_cast<const DataTypeArray *>(elem_not_nullable.get());
-    const auto * elem_tuple = typeid_cast<const DataTypeTuple *>(elem_not_nullable.get());
-    const auto * elem_map = typeid_cast<const DataTypeMap *>(elem_not_nullable.get());
-
-    DataTypePtr common;
-    if (isNothing(needle_not_nullable))
-    {
-        common = elem_not_nullable;
-    }
-    else if (isEnum(elem_not_nullable))
-    {
-        if (isNumber(needle_not_nullable) || (isEnum(needle_not_nullable) && !needle_not_nullable->equals(*elem_not_nullable)))
-            common = getLeastSupertype(DataTypes{enumValuesType(elem_not_nullable), enumValuesType(needle_not_nullable)});
-        else
-            common = elem_not_nullable;
-    }
-    else if (elem_array && same_kind)
-    {
-        const auto & needle_array = assert_cast<const DataTypeArray &>(*needle_not_nullable);
-        common = make_intrusive<DataTypeArray>(getCommonType(elem_array->getNestedType(), needle_array.getNestedType()));
-    }
-    else if (elem_tuple && same_kind && elem_tuple->getElements().size() == assert_cast<const DataTypeTuple &>(*needle_not_nullable).getElements().size())
-    {
-        const auto & needle_tuple = assert_cast<const DataTypeTuple &>(*needle_not_nullable);
-        DataTypes elements;
-        for (size_t i = 0; i < elem_tuple->getElements().size(); ++i)
-            elements.push_back(getCommonType(elem_tuple->getElement(i), needle_tuple.getElement(i)));
-        const bool same_names = !needle_tuple.hasExplicitNames() || needle_tuple.getElementNames() == elem_tuple->getElementNames();
-        common = elem_tuple->hasExplicitNames() && same_names ? make_intrusive<DataTypeTuple>(elements, elem_tuple->getElementNames())
-                                                              : make_intrusive<DataTypeTuple>(elements);
-    }
-    else if (elem_map && same_kind)
-    {
-        const auto & needle_map = assert_cast<const DataTypeMap &>(*needle_not_nullable);
-        common = make_intrusive<DataTypeMap>(
-            getCommonType(elem_map->getKeyType(), needle_map.getKeyType()),
-            getCommonType(elem_map->getValueType(), needle_map.getValueType()));
-    }
-    else
-    {
-        common = getLeastSupertype(DataTypes{elem_not_nullable, needle_not_nullable});
-        if (!common->equals(*elem_not_nullable)
-            && anyInTypeTree(*common, [](const IDataType & type) { return isVariant(type) || isDynamic(type); }))
-            throw Exception(
-                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "Values of type {} cannot be compared by value with values of type {}",
-                elem->getName(),
-                needle->getName());
-    }
-
-    return elem->isNullable() || needle->isNullable() ? makeNullableSafe(common) : common;
-}
-
-/// Types to which the elements of the searched array and the needles are converted.
+/// The types of the elements of the searched array and of the needles.
 struct SearchTypes
 {
     DataTypePtr elem;
     DataTypePtr needle;
     bool needles_are_array = false;
-    /// A `FixedString` on either side, converted to `String`.
-    bool padded_strings = false;
 };
 
 SearchTypes getSearchTypes(const String & function_name, const DataTypePtr & arr_type, const DataTypePtr & x_type)
@@ -358,42 +367,22 @@ SearchTypes getSearchTypes(const String & function_name, const DataTypePtr & arr
             function_name,
             arr_type->getName());
 
-    SearchTypes types;
-    const DataTypePtr elem = recursiveRemoveLowCardinality(array_type->getNestedType());
-    DataTypePtr needle = recursiveRemoveLowCardinality(x_type);
-
+    /// The needle is a value of the type of the elements or an array of such values, by the number of dimensions.
     const size_t elem_depth = array_type->getNumberOfDimensions() - 1;
-    const auto * needle_array_type = typeid_cast<const DataTypeArray *>(needle.get());
-    const size_t needle_depth = needle_array_type ? needle_array_type->getNumberOfDimensions() : 0;
-    if (needle_depth == elem_depth + 1)
-    {
-        types.needles_are_array = true;
-        needle = needle_array_type->getNestedType();
-    }
-    else if (needle_depth != elem_depth)
-    {
-        throw Exception(
-            ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-            "The second argument of function {} must be a value of the type of the elements of the first argument, or an array of "
-            "such values, got {} for an array of {}",
-            function_name,
-            x_type->getName(),
-            array_type->getNestedType()->getName());
-    }
+    const auto * x_array_type = typeid_cast<const DataTypeArray *>(recursiveRemoveLowCardinality(x_type).get());
+    const size_t x_depth = x_array_type ? x_array_type->getNumberOfDimensions() : 0;
+    if (x_depth == elem_depth + 1)
+        return {array_type->getNestedType(), assert_cast<const DataTypeArray &>(*x_type).getNestedType(), true};
+    if (x_depth == elem_depth)
+        return {array_type->getNestedType(), x_type, false};
 
-    const DataTypePtr elem_not_nullable = removeNullable(elem);
-    const DataTypePtr needle_not_nullable = removeNullable(needle);
-    const DataTypePtr common = getCommonType(elem_not_nullable, needle_not_nullable);
-
-    if (!common->isComparable())
-        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Function {} cannot compare values of type {}", function_name, common->getName());
-
-    /// Each side keeps its own nullability, so that the other one is not converted to `Nullable`. Nullable elements can
-    /// only be converted to a nullable type, while a NULL needle literal can be searched in an array of tuples.
-    types.elem = elem->isNullable() ? makeNullable(common) : common;
-    types.needle = needle->isNullable() ? makeNullableSafe(common) : common;
-    types.padded_strings = isString(common) && (isFixedString(elem_not_nullable) || isFixedString(needle_not_nullable));
-    return types;
+    throw Exception(
+        ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+        "The second argument of function {} must be a value of the type of the elements of the first argument, or an array of "
+        "such values, got {} for an array of {}",
+        function_name,
+        x_type->getName(),
+        array_type->getNestedType()->getName());
 }
 
 template <bool upper>
@@ -401,20 +390,27 @@ class FunctionBoundAssumeSorted : public IFunction
 {
 public:
     static constexpr auto name = upper ? "upperBoundAssumeSorted" : "lowerBoundAssumeSorted";
-    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionBoundAssumeSorted>(); }
+    static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionBoundAssumeSorted>(context); }
+
+    explicit FunctionBoundAssumeSorted(ContextPtr context)
+        : comparison_resolver(FunctionFactory::instance().get(upper ? "lessOrEquals" : "less", context))
+    {
+    }
 
     [[nodiscard]] String getName() const override { return name; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    /// The comparison with NULL decides, as for the other values.
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
-    /// Not on the dictionary of a `LowCardinality` needle: its default value is converted to the type of the elements as
-    /// well, which can fail, and the result would be `LowCardinality`.
+    /// The comparison function handles `LowCardinality`, and the result is a count, not a value of the dictionary.
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         const auto types = getSearchTypes(getName(), arguments[0], arguments[1]);
+        /// The same exception as from the comparison, if the elements and the needles cannot be compared.
+        comparison_resolver->getReturnType(comparisonArguments(types));
         DataTypePtr result = make_intrusive<DataTypeUInt64>();
         if (types.needles_are_array)
             result = make_intrusive<DataTypeArray>(result);
@@ -425,87 +421,100 @@ public:
     {
         const auto types = getSearchTypes(getName(), arguments[0].type, arguments[1].type);
 
-        /// A constant array stays constant, so it is converted once, and it is never replicated to the number of rows.
-        const ColumnPtr arr_holder = castColumn(arguments[0], make_intrusive<DataTypeArray>(types.elem));
-        const ColumnPtr x_holder
-            = castColumn(arguments[1], types.needles_are_array ? DataTypePtr(make_intrusive<DataTypeArray>(types.needle)) : types.needle);
+        /// The elements and the needles of the same type, apart from `LowCardinality` and `Nullable`, are compared directly.
+        ColumnPtr arr_column = arguments[0].column;
+        ColumnPtr x_column = arguments[1].column;
+        const DataTypePtr elem_type = recursiveRemoveLowCardinality(types.elem);
+        const DataTypePtr needle_type = recursiveRemoveLowCardinality(types.needle);
+        const bool same_types = removeNullable(elem_type)->equals(*removeNullable(needle_type));
+        if (same_types)
+        {
+            arr_column = castColumn(arguments[0], recursiveRemoveLowCardinality(arguments[0].type));
+            x_column = castColumn(arguments[1], recursiveRemoveLowCardinality(arguments[1].type));
+        }
 
-        const bool arr_is_const = isColumnConst(*arr_holder);
-        const auto & arr = arr_is_const ? *checkAndGetColumnConstData<ColumnArray>(arr_holder.get())
-                                        : assert_cast<const ColumnArray &>(*arr_holder);
-
-        const bool x_is_const = isColumnConst(*x_holder);
-        const IColumn & x = x_is_const ? assert_cast<const ColumnConst &>(*x_holder).getDataColumn() : *x_holder;
-        const ColumnArray * needle_arrays = types.needles_are_array ? &assert_cast<const ColumnArray &>(x) : nullptr;
-
-        const IColumn * elems = &arr.getData();
-        const IColumn * needles = needle_arrays ? &needle_arrays->getData() : &x;
-        const UInt8 * elem_nulls = unwrapNullable(elems);
-        const UInt8 * needle_nulls = unwrapNullable(needles);
-
-        const size_t needles_per_const_row = needle_arrays && x_is_const ? needle_arrays->getOffsets()[0] : 0;
+        const auto args = Arguments::unwrap(arr_column, x_column, types.needles_are_array);
         size_t result_size = input_rows_count;
-        if (needle_arrays)
-            result_size = x_is_const ? needles_per_const_row * input_rows_count : needles->size();
+        if (args.needle_arrays)
+            result_size = args.x_is_const ? args.needle_arrays->getOffsets()[0] * input_rows_count : args.needles.size();
 
         auto result = ColumnUInt64::create(result_size);
         auto & result_data = result->getData();
-        const ArrayRows arr_rows{arr.getOffsets(), arr_is_const};
 
-        auto search = [&](const auto & compare)
+        bool searched = false;
+        if (same_types)
         {
-            if (needle_arrays)
-                searchArrays<upper>(compare, arr_rows, ArrayRows{needle_arrays->getOffsets(), x_is_const}, input_rows_count, result_data);
-            else
-                searchScalars<upper>(compare, arr_rows, x_is_const, result_data);
-        };
+            const IColumn * elems = &args.arr.getData();
+            const IColumn * needles = &args.needles;
+            const UInt8 * elem_nulls = unwrapNullable(elems);
+            const UInt8 * needle_nulls = unwrapNullable(needles);
+            searched = dispatchCompare(*elems, *needles, [&](const auto & compare)
+            {
+                if (elem_nulls || needle_nulls)
+                    searchWithCompare<upper>(
+                        NullableCompare<std::decay_t<decltype(compare)>>{compare, elem_nulls, needle_nulls}, args, input_rows_count, result_data);
+                else
+                    searchWithCompare<upper>(compare, args, input_rows_count, result_data);
+            });
+        }
 
-        dispatchCompare(*elems, *needles, types.padded_strings, [&](const auto & compare)
+        if (!searched)
         {
-            if (elem_nulls || needle_nulls)
-                search(NullableCompare<std::decay_t<decltype(compare)>>{compare, elem_nulls, needle_nulls});
-            else
-                search(compare);
-        });
+            /// Without the conversion of `LowCardinality` above, if there was one.
+            const auto original_args = Arguments::unwrap(arguments[0].column, arguments[1].column, types.needles_are_array);
+            searchWithFunction(*comparison_resolver->build(comparisonArguments(types)), types.elem, types.needle, original_args, input_rows_count, result_data);
+        }
 
-        if (!needle_arrays)
+        if (!args.needle_arrays)
             return result;
 
-        if (!x_is_const)
-            return ColumnArray::create(std::move(result), needle_arrays->getOffsetsPtr());
+        if (!args.x_is_const)
+            return ColumnArray::create(std::move(result), args.needle_arrays->getOffsetsPtr());
 
+        const size_t needles_per_row = args.needle_arrays->getOffsets()[0];
         auto offsets = ColumnArray::ColumnOffsets::create(input_rows_count);
         auto & offsets_data = offsets->getData();
         for (size_t row = 0; row < input_rows_count; ++row)
-            offsets_data[row] = (row + 1) * needles_per_const_row;
+            offsets_data[row] = (row + 1) * needles_per_row;
         return ColumnArray::create(std::move(result), std::move(offsets));
+    }
+
+private:
+    FunctionOverloadResolverPtr comparison_resolver;
+
+    static ColumnsWithTypeAndName comparisonArguments(const SearchTypes & types)
+    {
+        return {{nullptr, types.elem, ""}, {nullptr, types.needle, ""}};
     }
 };
 
 FunctionDocumentation makeDocumentation(
-    const String & name, const String & relation, const String & position, FunctionDocumentation::Examples examples)
+    const String & name, const String & comparison, const String & position, FunctionDocumentation::Examples examples)
 {
     FunctionDocumentation::Description description = fmt::format(R"(
-Returns the number of elements of a sorted array that are {} `x`, which is the {} position where `x` can be
-inserted while keeping the array sorted. The result is between `0` and `length(arr)`.
+Returns the number of elements of a sorted array `arr` for which `e {0} x` is true, the same as
+`arrayCount(e -> e {0} x, arr)`, by binary search. This is the {1} position where `x` can be inserted while keeping the
+array sorted, between `0` and `length(arr)`.
 
-If `x` is an array, returns an array with the result for each of its elements. If the elements of `x` are sorted, they
-are all answered in one pass over `arr`.
+If `x` is an array, returns an array with the result for each of its elements. If they are sorted and have the type of
+the elements of `arr`, they are all answered in one pass over `arr`.
 
-The order is the order of `arraySort`: `NaN` and `NULL` are greater than any value.
+The elements and the needles are compared as by the comparison operator `{0}`. A comparison with `NULL` or `NaN` is not
+true, so `NULL` and `NaN` elements, which are at the end of a sorted array, are never counted, and the result for a
+`NULL` or `NaN` needle is `0`.
 
 <Note>
 The function assumes that `arr` is sorted in ascending order, as by `arraySort`. If it is not sorted, results are
 undefined.
 </Note>
-    )", relation, position);
+    )", comparison, position);
     FunctionDocumentation::Syntax syntax = name + "(arr, x)";
     FunctionDocumentation::Arguments arguments = {
         {"arr", "A sorted array.", {"Array(T)"}},
         {"x", "The value to search for, or an array of values to search for.", {"Any", "Array(T)"}},
     };
     FunctionDocumentation::ReturnedValue returned_value = {
-        fmt::format("The number of elements of `arr` that are {} `x`, or an array of such numbers if `x` is an array.", relation),
+        fmt::format("The number of elements `e` of `arr` for which `e {} x`, or an array of such numbers if `x` is an array.", comparison),
         {"UInt64", "Array(UInt64)"}};
     const FunctionDocumentation::IntroducedIn introduced_in = {26, 12};
     return {description, syntax, arguments, {}, returned_value, std::move(examples), introduced_in, FunctionDocumentation::Category::Array};
@@ -517,22 +526,22 @@ REGISTER_FUNCTION(BoundAssumeSorted)
 {
     factory.registerFunction<FunctionBoundAssumeSorted<false>>(makeDocumentation(
         "lowerBoundAssumeSorted",
-        "less than",
+        "<",
         "first",
         {
             {"Basic example", "SELECT lowerBoundAssumeSorted([1, 3, 3, 3, 4, 5], 3)", "1"},
             {"Array of values", "SELECT lowerBoundAssumeSorted([1, 3, 3, 3, 4, 5], [0, 3, 4, 10])", "[0,1,4,6]"},
-            {"NULL is greater than any value", "SELECT lowerBoundAssumeSorted([1, 2, NULL], NULL)", "2"},
+            {"Values of another type", "SELECT lowerBoundAssumeSorted([1, 3, 3, 3, 4, 5], 3.5)", "4"},
         }));
 
     factory.registerFunction<FunctionBoundAssumeSorted<true>>(makeDocumentation(
         "upperBoundAssumeSorted",
-        "less than or equal to",
+        "<=",
         "last",
         {
             {"Basic example", "SELECT upperBoundAssumeSorted([1, 3, 3, 3, 4, 5], 3)", "4"},
             {"Array of values", "SELECT upperBoundAssumeSorted([1, 3, 3, 3, 4, 5], [0, 3, 4, 10])", "[0,4,5,6]"},
-            {"NULL is greater than any value", "SELECT upperBoundAssumeSorted([1, 2, NULL], NULL)", "3"},
+            {"Values of another type", "SELECT upperBoundAssumeSorted([1, 3, 3, 3, 4, 5], 3.5)", "4"},
         }));
 }
 
