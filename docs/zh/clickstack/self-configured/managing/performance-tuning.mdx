@@ -799,15 +799,12 @@ SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1
 自动生成更精简的 WHERE 子句，无需
 修改应用程序 config。
 
-要在现有的日志表或链路追踪表上启用此优化：
-
-```sql
-ALTER TABLE otel_logs
-MODIFY SETTING enable_block_number_column = 1, enable_block_offset_column = 1
-```
-
-这些设置仅对 `ALTER` 之后写入的数据生效。现有的 parts 会继续
-使用原有的逐行查找方式，直到在合并过程中被重写为止。
+这两个设置只能在创建表时指定，无法通过 `ALTER TABLE ... MODIFY SETTING` 在现有表上
+更改：现有的
+parts 会保留写入时所带的列，因此其中的
+`(_block_number, _block_offset)` 对将无法保证唯一。要为现有的日志表或链路追踪表启用
+此优化，请创建一个同时启用这两个设置的新表，并使用 `INSERT ... SELECT` 将数据复制到新表中。
+对现有表唯一允许的更改是同时禁用这两个设置。
 
 ## 优化 5. 利用物化视图 {#exploiting-materialized-views}
 
