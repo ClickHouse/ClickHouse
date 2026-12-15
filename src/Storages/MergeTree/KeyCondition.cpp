@@ -6008,7 +6008,7 @@ static bool canCastFloatDecimalTupleElements(const DataTypePtr & key, const Data
     if (isFloat(key_type) && isColumnedAsDecimal(constant_type))
     {
         has_float_decimal_pair = true;
-        return WhichDataType(key_type).isFloat64() && isDecimal(constant_type);
+        return WhichDataType(key_type).isFloat64();
     }
 
     /// Several Decimal key values can compare equal to the same floating-point constant.
@@ -6143,8 +6143,8 @@ void KeyCondition::extractBinaryComparisonAtoms(
 
     if (isTuple(key_type))
     {
-        /// Tuple comparisons promote mixed `Decimal` and float elements to `Float64` at each position.
-        /// A `Decimal` constant can be cast to a `Float64` key element, provided the tuple cast preserves positions.
+        /// Tuple comparisons promote `Decimal`, `DateTime64` and `Time64` elements paired with floats to `Float64`.
+        /// Casting these constants to `Float64` key elements is safe if the tuple cast preserves positions.
         bool has_float_decimal_pair = false;
         const bool can_cast = canCastFloatDecimalTupleElements(key_type, constant_type, has_float_decimal_pair);
         if (has_float_decimal_pair && !can_cast)
