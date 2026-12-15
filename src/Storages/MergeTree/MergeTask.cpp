@@ -1657,9 +1657,9 @@ static bool keepsValueOfKeptRows(const QueryTreeNodePtr & node, const ColumnsDes
 {
     if (const auto * column = node->as<ColumnNode>())
     {
-        /// a part that lacks the column or stores another type gives values that an ALTER can change
+        /// the value must not depend on an ALTER or on how a merge lays out a dynamic structure
         const auto & name = column->getColumnName();
-        return !column->hasExpression() && columns.hasPhysical(name)
+        return !column->hasExpression() && columns.hasPhysical(name) && !column->getResultType()->hasDynamicStructure()
             && std::ranges::all_of(parts, [&](const auto & part)
             {
                 auto stored_column = part->tryGetColumn(name);

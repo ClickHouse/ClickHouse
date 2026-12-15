@@ -55,18 +55,20 @@ CREATE TABLE t_proj_filter_rebuilt
     version UInt64,
     a UInt64 ALIAS id % 2,
     t Tuple(x UInt64) ALIAS tuple(id % 2),
+    d Dynamic,
     PROJECTION p_alias (SELECT id, _part_offset WHERE a = 0 ORDER BY id),
     PROJECTION p_alias_subcolumn (SELECT id, _part_offset WHERE t.x = 0 ORDER BY id),
     PROJECTION p_offset (SELECT id, _part_offset, _part_offset + 1 AS next WHERE id >= 0 ORDER BY id),
     PROJECTION p_row_number (SELECT id, _part_offset WHERE rowNumberInBlock() >= 0 ORDER BY id),
     PROJECTION p_with (WITH rowNumberInBlock() AS version SELECT id, _part_offset WHERE version >= 0 ORDER BY id),
-    PROJECTION p_select_alias (SELECT _part_offset AS version, id WHERE version >= 0 ORDER BY id)
+    PROJECTION p_select_alias (SELECT _part_offset AS version, id WHERE version >= 0 ORDER BY id),
+    PROJECTION p_dynamic (SELECT id, _part_offset WHERE d IS NULL ORDER BY id)
 )
 ENGINE = ReplacingMergeTree(version) ORDER BY id
 SETTINGS index_granularity = 128, max_bytes_to_merge_at_max_space_in_pool = 1, merge_text_indexes_and_projections_on_delete_only_merges = 1, deduplicate_merge_projection_mode = 'rebuild';
 
-INSERT INTO t_proj_filter_rebuilt SELECT number, 1 FROM numbers(10000);
-INSERT INTO t_proj_filter_rebuilt SELECT number, 2 FROM numbers(0, 10000, 3);
+INSERT INTO t_proj_filter_rebuilt (id, version) SELECT number, 1 FROM numbers(10000);
+INSERT INTO t_proj_filter_rebuilt (id, version) SELECT number, 2 FROM numbers(0, 10000, 3);
 
 OPTIMIZE TABLE t_proj_filter_rebuilt FINAL;
 
@@ -77,6 +79,7 @@ SELECT count(), countIf(`plus(_part_offset, 1)` != _parent_part_offset + 1) FROM
 SELECT count() FROM mergeTreeProjection(currentDatabase(), t_proj_filter_rebuilt, p_row_number);
 SELECT count() FROM mergeTreeProjection(currentDatabase(), t_proj_filter_rebuilt, p_with);
 SELECT count() FROM mergeTreeProjection(currentDatabase(), t_proj_filter_rebuilt, p_select_alias);
+SELECT count() FROM mergeTreeProjection(currentDatabase(), t_proj_filter_rebuilt, p_dynamic);
 
 -- the parts do not store a, so its value there is computed on read
 CREATE TABLE t_proj_unstored_column
