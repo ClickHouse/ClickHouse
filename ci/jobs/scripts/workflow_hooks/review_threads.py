@@ -27,13 +27,26 @@ import re
 from ci.jobs.scripts.workflow_hooks.pr_labels_and_category import Labels
 from ci.praktika.gh import GH
 
-AI_REVIEW_BOT_LOGIN = "clickhouse-gh"
-# The app's REST login (issue comments, reviews): `<slug>[bot]`. The `[bot]`
-# brackets cannot be part of a user login and `type == "Bot"` excludes user
-# accounts, so matching both is what keeps a planted comment from impersonating
-# the review app. In GraphQL (`is_blocking_review_thread`) a Bot's login has no
-# suffix, so the plain `AI_REVIEW_BOT_LOGIN` is used there.
-AI_REVIEW_BOT_REST_LOGIN = f"{AI_REVIEW_BOT_LOGIN}[bot]"
+# The app that posts the AI review, per repository (lowercase keys). The public login is also in
+# `.github/workflows/rerun_on_review_threads.yml`, which runs only in the public repository.
+_AI_REVIEW_BOT_LOGINS = {
+    "clickhouse/clickhouse": "clickhouse-gh",
+    "clickhouse/clickhouse-private": "clickhouse-cloud-ci",
+}
+
+
+def ai_review_bot_login(repo) -> str:
+    """The review app's GraphQL `author.login` in `repo` (no `[bot]` suffix). Raises for an unknown repo."""
+    login = _AI_REVIEW_BOT_LOGINS.get(repo.lower())
+    if login is None:
+        raise RuntimeError(f"No AI review app is known for the repository {repo}")
+    return login
+
+
+def ai_review_bot_rest_login(repo) -> str:
+    """The review app's REST login and GraphQL `resolvedBy.login` in `repo`: `<slug>[bot]`.
+    Match it together with `type == "Bot"` so a user's comment cannot impersonate the app."""
+    return f"{ai_review_bot_login(repo)}[bot]"
 
 # The `post_updateable_comment` tag of the AI review section. It lives in praktika's
 # combined report comment; `native_jobs.py` reserves it with `None` (preserve) so the
@@ -61,12 +74,13 @@ def review_state_marker(diff_hash, verdict):
 NON_BLOCKING_THREAD_PATTERN = re.compile(r"^\s*(\[(P2|P3|Major|Minor|Nit)\]|Nit:)", re.IGNORECASE)
 
 
-def is_blocking_review_thread(thread) -> bool:
-    """Whether an unresolved review thread must be resolved before full CI and merge."""
+def is_blocking_review_thread(thread, bot_login) -> bool:
+    """Whether an unresolved review thread must be resolved before full CI and merge.
+    `bot_login` comes from `ai_review_bot_login`."""
     if thread["isResolved"]:
         return False
     first = (thread.get("comments", {}).get("nodes") or [{}])[0]
-    if (first.get("author") or {}).get("login") != AI_REVIEW_BOT_LOGIN:
+    if (first.get("author") or {}).get("login") != bot_login:
         return False
     return not NON_BLOCKING_THREAD_PATTERN.match(first.get("body") or "")
 
@@ -74,8 +88,9 @@ def is_blocking_review_thread(thread) -> bool:
 def get_unresolved_review_threads_count(pr, repo) -> int:
     """The number of unresolved blocking review threads on the PR (see
     `is_blocking_review_thread`). Raises on API failure."""
+    bot_login = ai_review_bot_login(repo)
     threads = GH.list_pr_review_threads(pr=pr, repo=repo)
-    return sum(1 for thread in threads if is_blocking_review_thread(thread))
+    return sum(1 for thread in threads if is_blocking_review_thread(thread, bot_login))
 
 
 def review_threads_gate_bypassed(labels) -> bool:
@@ -93,7 +108,7 @@ def fetch_review_state(info):
     """
     out = GH.get_output_with_retries(
         f"gh api repos/{info.repo_name}/issues/{info.pr_number}/comments --paginate "
-        f'--jq \'.[] | select(.user.type == "Bot" and .user.login == "{AI_REVIEW_BOT_REST_LOGIN}") | .body\'',
+        f'--jq \'.[] | select(.user.type == "Bot" and .user.login == "{ai_review_bot_rest_login(info.repo_name)}") | .body\'',
         verbose=True,
         strict=True,
     )
@@ -116,7 +131,7 @@ def fetch_review_section(info):
     or None if there is no review yet. Raises on API failure."""
     out = GH.get_output_with_retries(
         f"gh api repos/{info.repo_name}/issues/{info.pr_number}/comments --paginate "
-        f'--jq \'.[] | select(.user.type == "Bot" and .user.login == "{AI_REVIEW_BOT_REST_LOGIN}") | .body\'',
+        f'--jq \'.[] | select(.user.type == "Bot" and .user.login == "{ai_review_bot_rest_login(info.repo_name)}") | .body\'',
         verbose=True,
         strict=True,
     )
