@@ -5,6 +5,7 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/Utils.h>
 
 #include <Core/Settings.h>
 
@@ -147,6 +148,8 @@ public:
                 continue;
 
             ExpressionUsage expr_usage;
+            /// arrayJoin multiplies rows even when its result is unused
+            expr_usage.fully_used = hasFunctionNode(column_node->getExpression(), "arrayJoin");
 
             auto * function_node = column_node->getExpression()->as<FunctionNode>();
             /// names of several dimensions give an array of tuples: no element to prune
