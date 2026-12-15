@@ -1,3 +1,5 @@
+#include "config.h"
+
 #include <base/clickhouseGetEnv.h>
 #include <base/types.h>
 
@@ -70,6 +72,11 @@ static std::string getFormatNameFromEnv()
 extern "C" int LLVMFuzzerInitialize(const int * argc, char *** argv);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
+#if USE_VORTEX || USE_DWARF_PARSER
+/// Defined in the root package of the Rust workspace, `contrib/rust-contrib-workspace`.
+extern "C" void ch_rust_abort_on_panic();
+#endif
+
 // Helper function to parse settings from command line arguments
 static MapWithMemoryTracking<std::string, std::string> parseSettingsFromArgs(int argc, char ** argv)
 {
@@ -115,6 +122,12 @@ extern "C" int LLVMFuzzerInitialize(const int * argc, char *** argv)
     // If it's a merge coordinator don't initialize anything
     if (isMerge(*argc, *argv))
         return 0;
+
+#if USE_VORTEX || USE_DWARF_PARSER
+    /// The Rust readers turn a panic into an exception, and the fuzzer ignores exceptions. With the hook a panic aborts,
+    /// so the fuzzer reports it as a crash.
+    ch_rust_abort_on_panic();
+#endif
 
     getContext()->makeGlobalContext();
     /// The fuzzer must reach the expressions of `Values`.
