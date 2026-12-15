@@ -44,7 +44,8 @@ SETTINGS transform_null_in = {{ mode }};
 
 -- At nanosecond scale, the float nearest to a millisecond timestamp converts back to another nanosecond
 -- tick. That tick is the only one to match the float; its neighbor converts to the same float and does not.
-WITH toDateTime64(toFloat64(1767225600.123), 9, 'UTC') AS restored
+-- `toDateTime64` of the float gives 1767225600122999808 instead, about 99 ns away from it, which does not match.
+WITH fromUnixTimestamp64Nano(1767225600122999907, 'UTC') AS restored
 SELECT {{ mode }}, toUnixTimestamp64Nano(restored),
     (restored, 1) IN (SELECT toFloat64(1767225600.123), 1),
     (restored + INTERVAL 1 NANOSECOND, 1) IN (SELECT toFloat64(1767225600.123), 1),
