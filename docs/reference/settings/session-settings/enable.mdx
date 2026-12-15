@@ -80,6 +80,16 @@ the files that no other snapshot references. It also drops the metadata files re
 them, unless a transactional catalog writes the metadata of the table. The snapshots that a query on any replica is reading stay
 until a later run. Does nothing for a table of the format version 1.
 
+## enable_database_cluster {#enable_database_cluster}
+
+<ExperimentalBadge/>
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "New setting. The `Cluster` database engine was available without a setting in 26.10 and 26.11, and it is experimental now."}]}]}/>
+
+Allow to create databases with `Engine = Cluster(...)`.
+
 ## enable_database_hms_catalog {#enable_database_hms_catalog}
 
 <ExperimentalBadge/>
@@ -103,6 +113,16 @@ Allow database engine `DataLakeCatalog` with `catalog_type = 'hms'`
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Added an alias for setting `allow_experimental_database_materialized_postgresql`."}]}]}/>
 
 Allow to create databases with `Engine = MaterializedPostgreSQL(...)`.
+
+## enable_database_overlay {#enable_database_overlay}
+
+<ExperimentalBadge/>
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "New setting. The `Overlay` database engine was available without a setting in 26.10 and 26.11, and it is experimental now."}]}]}/>
+
+Allow to create databases with `Engine = Overlay(...)`.
 
 ## enable_database_paimon_rest_catalog {#enable_database_paimon_rest_catalog}
 
