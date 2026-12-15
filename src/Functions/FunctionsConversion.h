@@ -4126,10 +4126,12 @@ public:
     }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
-        /// Native integer casts are cheap enough to evaluate on the whole block.
+        /// Cheap numeric casts can run on the whole block. A float-to-integer cast can throw on `NaN` or infinity.
         if constexpr (IsDataTypeNumber<ToDataType> && !std::is_same_v<Name, NameToUnixTimestamp>)
         {
-            if (WhichDataType(TypeToTypeIndex<typename ToDataType::FieldType>).isNativeInteger() && isNativeInteger(*arguments[0].type))
+            constexpr WhichDataType to(TypeToTypeIndex<typename ToDataType::FieldType>);
+            const WhichDataType from(removeNullable(*arguments[0].type));
+            if ((to.isNativeInteger() && from.isNativeInteger()) || (to.isNativeFloat() && from.isNativeNumber()))
                 return false;
         }
 

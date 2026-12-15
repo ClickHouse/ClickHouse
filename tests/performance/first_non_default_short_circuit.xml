@@ -28,9 +28,19 @@
         FROM numbers(3000000)
     </query>
 
-    <!-- Cheap native integer casts in the second argument. -->
+    <!-- Masking half the rows costs more than these numeric conversions. -->
     <query>
         SELECT sum(firstNonDefault(toUInt32(number % 2), toUInt32(number % 3)))
+        FROM numbers(50000000)
+    </query>
+
+    <query>
+        SELECT sum(firstNonDefault(toUInt32(number % 2), toUInt32(toNullable(number % 3))))
+        FROM numbers(50000000)
+    </query>
+
+    <query>
+        SELECT sum(firstNonDefault(toFloat64(number % 2), toFloat64(number % 3)))
         FROM numbers(50000000)
     </query>
 
