@@ -1,5 +1,5 @@
 #include <Common/DequeWithMemoryTracking.h>
-#include <Processors/Streaming/CalibrateWatermarksProcessor.h>
+#include <Processors/Streaming/Watermarks/CalibrateWatermarksProcessor.h>
 #include <Processors/Streaming/Markers.h>
 
 #include <Processors/Port.h>

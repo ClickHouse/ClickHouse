@@ -1,4 +1,4 @@
-#include <Processors/Streaming/CalculateWatermarksTransform.h>
+#include <Processors/Streaming/Watermarks/CalculateWatermarksTransform.h>
 #include <Processors/Port.h>
 
 #include <Columns/ColumnDecimal.h>

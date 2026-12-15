@@ -1,4 +1,4 @@
-#include <Processors/Streaming/AssignTimeAttributeTransform.h>
+#include <Processors/Streaming/Watermarks/AssignTimeAttributeTransform.h>
 
 #include <Core/Block.h>
 #include <Core/Streaming/StreamColumns.h>
