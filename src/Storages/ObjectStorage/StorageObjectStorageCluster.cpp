@@ -45,6 +45,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
 }
@@ -312,14 +313,14 @@ void StorageObjectStorageCluster::truncate(
 bool StorageObjectStorageCluster::optimize(
     const ASTPtr & /*query*/,
     const StorageMetadataPtr & metadata_snapshot,
-    const ASTPtr & /*partition*/,
+    const ASTPtr & partition,
     bool /*final*/,
     bool deduplicate,
     const Names & /*deduplicate_by_columns*/,
     bool cleanup,
     ContextPtr context)
 {
-    StorageObjectStorage::checkOptimizeModifiers(deduplicate, cleanup, getName());
+    StorageObjectStorage::checkOptimizeModifiers(partition, deduplicate, cleanup, getName());
     return configuration->optimize(object_storage, metadata_snapshot, context, format_settings, catalog);
 }
 
@@ -436,6 +437,22 @@ std::optional<UInt64> StorageObjectStorageCluster::totalRowsInSnapshot(const Sto
     return configuration->totalRows(query_context, state);
 }
 
+std::optional<MinMaxCountStatistics>
+StorageObjectStorageCluster::getMinMaxCountStatistics(
+    const MinMaxCountColumns & columns, const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const
+{
+    if (!configuration->isDataLakeConfiguration())
+        return std::nullopt;
+
+    configuration->lazyInitializeIfNeeded(object_storage, query_context);
+
+    std::optional<DataLakeTableStateSnapshot> state;
+    if (storage_snapshot && storage_snapshot->metadata)
+        state = storage_snapshot->metadata->datalake_table_state;
+
+    return configuration->getMinMaxCountStatistics(columns, query_context, state);
+}
+
 std::optional<UInt64> StorageObjectStorageCluster::totalBytes(ContextPtr query_context) const
 {
     if (query_context->totalsWithoutStorageAccess())
@@ -447,6 +464,15 @@ std::optional<UInt64> StorageObjectStorageCluster::totalBytes(ContextPtr query_c
     return configuration->totalBytes(query_context);
 }
 
+bool StorageObjectStorageCluster::canSendToNodes(
+    const StorageObjectStorageConfiguration & configuration, const ContextPtr & context, const String & cluster_name)
+{
+    if (!configuration.isSourceAccessFiltered())
+        return true;
+    const auto cluster = cluster_name.empty() ? nullptr : context->tryGetCluster(cluster_name);
+    return cluster && !cluster->getSecret().empty();
+}
+
 void StorageObjectStorageCluster::updateQueryToSendIfNeeded(
     ASTPtr & query,
     const DB::StorageSnapshotPtr & storage_snapshot,
@@ -454,6 +480,12 @@ void StorageObjectStorageCluster::updateQueryToSendIfNeeded(
     const String & target_cluster_name,
     bool add_structure_and_format)
 {
+    if (!canSendToNodes(*configuration, context, target_cluster_name))
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "Not enough privileges. To execute this query, it's necessary to have the grant on the source without a filter: "
+            "the nodes of the cluster without an interserver secret read the table as the cluster user");
+
     auto * table_function = extractTableFunctionFromSelectQuery(query);
     if (!table_function)
         return;
@@ -595,6 +627,7 @@ RemoteQueryExecutor::Extension StorageObjectStorageCluster::getTaskIteratorExten
     ClusterPtr cluster,
     StorageMetadataPtr storage_metadata_snapshot) const
 {
+    checkWriteAccessIfErrorsAreRecorded(local_context);
     auto iterator = StorageObjectStorageSource::createFileIterator(
         configuration,
         configuration->getQuerySettings(local_context),

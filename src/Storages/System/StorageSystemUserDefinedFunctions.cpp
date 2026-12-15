@@ -31,9 +31,9 @@ ColumnsDescription StorageSystemUserDefinedFunctions::getColumnsDescription()
     return ColumnsDescription
     {
         // ===== System/Non-Config Fields (External Loader metadata) =====
-        {"name", std::make_shared<DataTypeString>(),
+        {"name", make_intrusive<DataTypeString>(),
             "UDF name."},
-        {"load_status", std::make_shared<DataTypeEnum8>(
+        {"load_status", make_intrusive<DataTypeEnum8>(
             DataTypeEnum8::Values{
                 {"Success", 0},
                 {"Failed", 1}
@@ -41,72 +41,72 @@ ColumnsDescription StorageSystemUserDefinedFunctions::getColumnsDescription()
             "Loading status. Possible values: "
             "Success — UDF loaded and ready to use, "
             "Failed — UDF failed to load (see field 'loading_error_message' for details)."},
-        {"loading_error_message", std::make_shared<DataTypeString>(),
+        {"loading_error_message", make_intrusive<DataTypeString>(),
             "Detailed error message when loading failed. Empty if loaded successfully."},
-        {"last_successful_update_time", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime>()),
+        {"last_successful_update_time", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime>()),
             "Timestamp of the last successful update. NULL if never succeeded."},
-        {"loading_duration_ms", std::make_shared<DataTypeUInt64>(),
+        {"loading_duration_ms", make_intrusive<DataTypeUInt64>(),
             "Time spent loading the UDF, in milliseconds."},
 
         // ===== UDF Configuration Fields (from XML config) =====
-        {"type", std::make_shared<DataTypeEnum8>(
+        {"type", make_intrusive<DataTypeEnum8>(
             DataTypeEnum8::Values{
                 {"executable", 0},
                 {"executable_pool", 1}
             }),
             "UDF type: 'executable' (single process) or 'executable_pool' (process pool)."},
-        {"command", std::make_shared<DataTypeString>(),
+        {"command", make_intrusive<DataTypeString>(),
             "Script or command to execute for this UDF."},
-        {"format", std::make_shared<DataTypeString>(),
+        {"format", make_intrusive<DataTypeString>(),
             "Data format for I/O (e.g., 'TabSeparated', 'JSONEachRow')."},
-        {"return_type", std::make_shared<DataTypeString>(),
+        {"return_type", make_intrusive<DataTypeString>(),
             "Function return type (e.g., 'String', 'UInt64')."},
-        {"return_name", std::make_shared<DataTypeString>(),
+        {"return_name", make_intrusive<DataTypeString>(),
             "Optional return value identifier. Empty if not configured."},
-        {"argument_types", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"argument_types", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "Array of argument types (e.g., ['String', 'UInt64'])."},
-        {"argument_names", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"argument_names", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "Array of argument names. Empty strings for unnamed arguments."},
-        {"max_command_execution_time", std::make_shared<DataTypeUInt64>(),
+        {"max_command_execution_time", make_intrusive<DataTypeUInt64>(),
             "Maximum seconds to process a data block. Only for 'executable_pool' type."},
-        {"command_termination_timeout", std::make_shared<DataTypeUInt64>(),
+        {"command_termination_timeout", make_intrusive<DataTypeUInt64>(),
             "Seconds before sending SIGTERM to command process."},
-        {"command_read_timeout", std::make_shared<DataTypeUInt64>(),
+        {"command_read_timeout", make_intrusive<DataTypeUInt64>(),
             "Milliseconds for reading from command stdout."},
-        {"command_write_timeout", std::make_shared<DataTypeUInt64>(),
+        {"command_write_timeout", make_intrusive<DataTypeUInt64>(),
             "Milliseconds for writing to command stdin."},
-        {"pool_size", std::make_shared<DataTypeUInt64>(),
+        {"pool_size", make_intrusive<DataTypeUInt64>(),
             "Number of command process instances. Only for 'executable_pool' type."},
-        {"send_chunk_header", std::make_shared<DataTypeUInt8>(),
+        {"send_chunk_header", make_intrusive<DataTypeUInt8>(),
             "Whether to send row count before each data chunk (boolean)."},
-        {"execute_direct", std::make_shared<DataTypeUInt8>(),
+        {"execute_direct", make_intrusive<DataTypeUInt8>(),
             "Whether to execute command directly (1) or via /bin/bash (0)."},
-        {"lifetime", std::make_shared<DataTypeUInt64>(),
+        {"lifetime", make_intrusive<DataTypeUInt64>(),
             "Reload interval in seconds. 0 means reload is disabled."},
-        {"deterministic", std::make_shared<DataTypeUInt8>(),
+        {"deterministic", make_intrusive<DataTypeUInt8>(),
             "Whether function returns the same result for the same arguments (boolean)."},
-        {"stderr_reaction", makeNullable(std::make_shared<DataTypeString>()),
+        {"stderr_reaction", makeNullable(make_intrusive<DataTypeString>()),
             "What is done with the command's stderr output: 'none', 'log', 'log_first', 'log_last' or 'throw'. "
             "`NULL` when no successfully loaded configuration is available."},
-        {"check_exit_code", makeNullable(std::make_shared<DataTypeUInt8>()),
+        {"check_exit_code", makeNullable(make_intrusive<DataTypeUInt8>()),
             "Whether the exit status of the command is held against the query (boolean). A non-zero "
             "exit code fails it. An `executable` command is waited for until it exits; an `executable_pool` "
             "worker that is discarded is waited for up to `command_termination_timeout` seconds, and one "
             "that has not exited by then fails the query and is signalled. "
             "`NULL` when no successfully loaded configuration is available."},
-        {"use_shared_memory", makeNullable(std::make_shared<DataTypeUInt8>()),
+        {"use_shared_memory", makeNullable(make_intrusive<DataTypeUInt8>()),
             "Whether the data is exchanged with the command through a shared-memory file instead of "
             "the `stdin`/`stdout` pipes (boolean). Linux only: a function that asks for it fails to load "
             "on other platforms. "
             "`NULL` when no successfully loaded configuration is available."},
-        {"shared_memory_size", makeNullable(std::make_shared<DataTypeUInt64>()),
+        {"shared_memory_size", makeNullable(make_intrusive<DataTypeUInt64>()),
             "Initial size in bytes of the shared-memory region. 0 when `use_shared_memory` is disabled. "
             "`NULL` when no successfully loaded configuration is available."},
-        {"shared_memory_max_size", makeNullable(std::make_shared<DataTypeUInt64>()),
+        {"shared_memory_max_size", makeNullable(make_intrusive<DataTypeUInt64>()),
             "Size in bytes the shared-memory region may grow to on demand. Equal to `shared_memory_size` "
             "when the region may not grow; 0 when `use_shared_memory` is disabled. "
             "`NULL` when no successfully loaded configuration is available."},
-        {"command_pipe_capacity", makeNullable(std::make_shared<DataTypeUInt64>()),
+        {"command_pipe_capacity", makeNullable(make_intrusive<DataTypeUInt64>()),
             "Capacity in bytes asked of the pipes to the command. 0 keeps the kernel's default. Linux only: "
             "elsewhere it has no effect. "
             "`NULL` when no successfully loaded configuration is available."}
