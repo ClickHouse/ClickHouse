@@ -750,13 +750,24 @@ private:
     /**
      * Estimate the encoded size in bits for a given set of parameters on a sample.
      */
-    static size_t
+    static ALWAYS_INLINE size_t
     estimateEncodedSize(const T * const source, const UInt32 float_count, const Float64 max_magnitude, const EncodingParams & params)
     {
+#if USE_X86_64_MULTITARGET_CODE
+        /// Faster than the bit trick below and exact for any values
+        if (isArchSupported(TargetArch::x86_64_v4))
+            return estimateEncodedSizeImpl_x86_64_v4(source, float_count, params);
+#endif
+
         const Float64 max_scaled = max_magnitude * ALPFloatUtils::EXPONENTS[params.exponent] * ALPFloatUtils::FRACTIONS[params.fraction];
         if (max_scaled < ALPFloatUtils::FAST_ENCODE_LIMIT)
             return estimateEncodedSizeFast(source, float_count, params);
 
+        return estimateEncodedSizeImpl(source, float_count, params);
+    }
+
+    static ALWAYS_INLINE size_t estimateEncodedSizeImpl(const T * const source, const UInt32 float_count, const EncodingParams & params)
+    {
         Int64 min = std::numeric_limits<Int64>::max();
         Int64 max = std::numeric_limits<Int64>::min();
         UInt32 exception_count = 0;
@@ -780,6 +791,15 @@ private:
         const size_t total_size = float_count * bits + exception_count * ((sizeof(UInt16) + sizeof(T)) * 8);
         return total_size;
     }
+
+#if USE_X86_64_MULTITARGET_CODE
+    /// `Float64` <-> `Int64` conversions don't vectorise on AVX2, so the loop is also compiled for AVX-512.
+    X86_64_V4_FUNCTION_SPECIFIC_ATTRIBUTE static size_t
+    estimateEncodedSizeImpl_x86_64_v4(const T * const source, const UInt32 float_count, const EncodingParams & params)
+    {
+        return estimateEncodedSizeImpl(source, float_count, params);
+    }
+#endif
 
     NO_SANITIZE_UNSIGNED_OVERFLOW
     static UInt8 calculateEncodeBits(const Int64 min_value, const Int64 max_value)
