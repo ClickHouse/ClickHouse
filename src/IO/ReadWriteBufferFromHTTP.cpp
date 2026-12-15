@@ -1,6 +1,8 @@
 #include <IO/ReadWriteBufferFromHTTP.h>
 
 #include <IO/HTTPCommon.h>
+#include <IO/ReadBufferFromString.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/parseHTTPDate.h>
 #include <Common/Base64.h>
@@ -8,6 +10,7 @@
 #include <Common/FailPoint.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/NetException.h>
+#include <Common/StringUtils.h>
 #include <Common/maskURIPassword.h>
 #include <Poco/Net/NetException.h>
 #include <Common/ProxyConfigurationResolverProvider.h>
@@ -82,6 +85,21 @@ Strings headerCredentialSecrets(const HTTPHeaderEntries & entries)
     for (const auto & [header, value] : entries)
         request.set(header, String(value));
     return requestCredentialSecrets(request);
+}
+
+bool matchesContentRange(std::string_view header, size_t begin, size_t end, size_t size)
+{
+    ReadBufferFromString in(header);
+    auto match_number = [&in](size_t expected)
+    {
+        size_t value = 0;
+        return !in.eof() && isNumericASCII(*in.position()) && tryReadIntText(value, in) && value == expected;
+    };
+
+    return checkStringCaseInsensitive("bytes ", in)
+        && match_number(begin) && checkChar('-', in)
+        && match_number(end) && checkChar('/', in)
+        && match_number(size) && in.eof();
 }
 
 }
@@ -773,12 +791,13 @@ std::unique_ptr<ReadBuffer> ReadWriteBufferFromHTTP::initialize()
 
         /// Both open-ended requests and ranges extending past EOF end at the last byte of the object.
         const auto end = std::min(range->end.value_or(size - 1), size - 1);
-        const auto expected = fmt::format("bytes {}-{}/{}", begin, end, size);
-        const bool valid_partial = partial && response.get("Content-Range", "") == expected;
+        const bool valid_partial = partial && matchesContentRange(response.get("Content-Range", ""), begin, end, size);
         const bool valid_whole = response.getStatus() == Poco::Net::HTTPResponse::HTTP_OK
             && begin == 0 && end == size - 1 && response.hasContentLength() && std::cmp_equal(response.getContentLength64(), size);
         if (!valid_partial && !valid_whole)
-            throw Exception(ErrorCodes::HTTP_RANGE_NOT_SATISFIABLE, "Object response does not match the requested range {}", expected);
+            throw Exception(
+                ErrorCodes::HTTP_RANGE_NOT_SATISFIABLE,
+                "Object response does not match the requested range bytes {}-{}/{}", begin, end, size);
     }
     else if (range && !partial)
     {
