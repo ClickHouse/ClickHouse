@@ -1444,6 +1444,7 @@ try
         {
             format_settings.pretty.squash_consecutive_ms = 0;
             format_settings.pretty.squash_max_wait_ms = 0;
+            format_settings.pretty.max_rows = std::numeric_limits<UInt64>::max();
         }
 
         if (!non_empty_appended_file.empty()
