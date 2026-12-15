@@ -5,6 +5,7 @@
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/Context.h>
+#include <Parsers/CommonParsers.h>
 #include <Parsers/TokenIterator.h>
 #include <Processors/Formats/Impl/ValuesBlockInputFormat.h>
 #include <Formats/FormatFactory.h>
@@ -497,6 +498,7 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
 
     bool expression_parsed = false;
     bool delimiter_found = false;
+    bool is_default = false;
     ASTPtr ast;
     std::optional<IParser::Pos> ti_start;
     LiteralTokenMap literal_token_map;
@@ -512,7 +514,16 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
         ti_start = IParser::Pos(
             *token_iterator, static_cast<unsigned>(settings[Setting::max_parser_depth]), static_cast<unsigned>(settings[Setting::max_parser_backtracks]));
 
-        expression_parsed = parser.parse(*token_iterator, ast, expected);
+        IParser::Pos after_default = *token_iterator;
+        if (ParserKeyword{Keyword::DEFAULT}.ignore(after_default, expected)
+            && (after_default->type == TokenType::Comma || after_default->type == TokenType::ClosingRoundBracket))
+        {
+            *token_iterator = after_default;
+            expression_parsed = true;
+            is_default = true;
+        }
+        else
+            expression_parsed = parser.parse(*token_iterator, ast, expected);
 
         /// The delimiter after the value ( ',' or ')' ) is considered part of the expression.
         if (is_last_column)
@@ -567,6 +578,14 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
             text_here());
 
     ++(*token_iterator);
+
+    if (is_default)
+    {
+        buf->position() = const_cast<char *>((*token_iterator)->begin);
+        type.insertDefaultInto(column);
+        parser_type_for_column[column_idx] = ParserType::Streaming;
+        return false;
+    }
 
     /** The data may be read with a context that has no user, so that nothing in it is checked against access rights:
       * this is how a streaming table engine consumes on its own and how a dictionary is loaded
