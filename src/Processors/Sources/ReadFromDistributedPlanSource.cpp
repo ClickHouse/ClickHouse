@@ -2,6 +2,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 #include <Processors/Chunk.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
@@ -13,6 +14,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int TIMEOUT_EXCEEDED;
+}
 
 void ReadFromDistributedPlanSource::cleanupLocked()
 {
@@ -121,6 +127,18 @@ void ReadFromDistributedPlanSource::onCancel() noexcept
     /// under the lock. Without active cleanup, cancellation is only seen on the next tryGenerate,
     /// which may never come once the pipeline is cancelled.
     cancellation->cancel();
+    try
+    {
+        /// Stopped by `max_execution_time`: record the timeout, as `tryGenerate` would, unless a failure is recorded (it, or the task
+        /// failure that outranks it, is the root cause). Not a kill's exception (`KILL QUERY`, the client's Cancel): a cancellation.
+        if (query_status && !cancellation->getFailure())
+            query_status->checkTimeLimit();
+    }
+    catch (...)
+    {
+        if (getCurrentExceptionCode() == ErrorCodes::TIMEOUT_EXCEEDED)
+            cancellation->recordCurrentException();
+    }
     try
     {
         /// Wake exchange waiters before taking the lock: the lock holder itself may be blocked

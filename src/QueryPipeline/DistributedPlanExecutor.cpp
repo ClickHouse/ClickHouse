@@ -7,13 +7,13 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <thread>
 #include <Common/scope_guard_safe.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/getMultipleKeysFromConfig.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/MapWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -2008,7 +2008,7 @@ protected:
                 return;
             auto task_info = task_it->second;
 
-            thread_pool.scheduleOrThrow([this, task, task_info]()
+            auto check_status = [this, task, task_info]()
                 {
                     try
                     {
@@ -2041,7 +2041,9 @@ protected:
                         /// recordFailure logs and stores the exception. Ok.
                         recordFailure(std::current_exception());
                     }
-                });
+                };
+            thread_pool.scheduleOrThrow(
+                std::move(check_status), Priority{}, /*wait_microseconds=*/ 0, /*propagate_opentelemetry_tracing_context=*/ false);
             ++in_flight_request_count;
         }
 
@@ -2323,7 +2325,7 @@ DistributedQueryPlanExecutor::DistributedQueryPlanExecutor(const UUID & unique_q
     for (const auto & [_, stage] : distributed_query_plan.stages)
         tasks_count += stage.tasks.size();
 
-    std::vector<String> edges; // STYLE_CHECK_ALLOW_STD_CONTAINERS: a few short strings, sorted and joined right away
+    VectorWithMemoryTracking<String> edges;
     for (const auto & [consumer, dependencies] : distributed_query_plan.stage_depends_on)
     {
         for (const auto & [producer, exchange_id] : dependencies)
@@ -2336,7 +2338,7 @@ DistributedQueryPlanExecutor::DistributedQueryPlanExecutor(const UUID & unique_q
     std::sort(edges.begin(), edges.end());
 
     execution_span.addAttribute("clickhouse.distributed.query_id", toString(unique_query_id));
-    execution_span.addAttribute("clickhouse.initial_query_id", context->getClientInfo().initial_query_id);
+    execution_span.addAttribute("clickhouse.initial_query_id", logicalQueryId(context->getClientInfo()));
     execution_span.addAttribute("clickhouse.distributed.stages", distributed_query_plan.stages.size());
     execution_span.addAttribute("clickhouse.distributed.tasks", tasks_count);
     execution_span.addAttribute("clickhouse.distributed.stage_dependencies", fmt::format("[{}]", fmt::join(edges, "; ")));
@@ -2376,7 +2378,7 @@ String DistributedQueryPlanExecutor::dependsOnAttribute(const String & stage_nam
     if (it == distributed_query_plan.stage_depends_on.end())
         return {};
 
-    std::vector<String> producers; // STYLE_CHECK_ALLOW_STD_CONTAINERS: a few short strings, sorted and joined right away
+    VectorWithMemoryTracking<String> producers;
     for (const auto & [producer, _] : it->second)
         producers.push_back(producer);
     std::sort(producers.begin(), producers.end());
@@ -2394,7 +2396,7 @@ UInt64 DistributedQueryPlanExecutor::startStageSpan(const String & stage_name, c
         return 0;
 
     /// The kinds of the exchanges the stage writes to, distinct and sorted; normally one.
-    std::set<std::string_view> kinds; // STYLE_CHECK_ALLOW_STD_CONTAINERS: at most two entries
+    SetWithMemoryTracking<std::string_view> kinds;
     for (const auto & task : stage.tasks)
     {
         for (const auto & output_stream : task.output_exchange_streams)
@@ -2410,7 +2412,7 @@ UInt64 DistributedQueryPlanExecutor::startStageSpan(const String & stage_name, c
     span->addAttribute("clickhouse.distributed.tasks", stage.tasks.size());
     span->addAttribute("clickhouse.distributed.filter_only", stage.filter_only ? 1 : 0);
     span->addAttribute("clickhouse.exchange.kind", fmt::format("{}", fmt::join(kinds, ", ")));
-    span->addAttribute("clickhouse.initial_query_id", context->getClientInfo().initial_query_id);
+    span->addAttribute("clickhouse.initial_query_id", logicalQueryId(context->getClientInfo()));
 
     const UInt64 span_id = span->getSpanId();
     stage_spans[stage_name] = std::move(span);
