@@ -35,7 +35,7 @@ TEST(SharedPartColumns, NonPoolableSerializationsAreNotShared)
 {
     NamesAndTypesList columns{
         {"id", DataTypeFactory::instance().get("UInt64")},
-        {"data", std::make_shared<NonPoolableDataType>()},
+        {"data", make_intrusive<NonPoolableDataType>()},
     };
 
     auto description = std::make_shared<const ColumnsDescription>(columns);
