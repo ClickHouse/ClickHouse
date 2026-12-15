@@ -91,3 +91,6 @@ reason:       Hypothetical projection no longer matches the table: column `x` wa
 With p_used_materialized (normal projection, hypothetical):
 status:       not_applicable
 reason:       Hypothetical projection no longer matches the table: column `x` was UInt64 ALIAS a + 1, now UInt64 ALIAS a + 2. Run CREATE HYPOTHETICAL PROJECTION again
+With p_used_ordinary (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `x` was UInt64 ALIAS a + 1, now UInt64 ALIAS a + 2. Run CREATE HYPOTHETICAL PROJECTION again

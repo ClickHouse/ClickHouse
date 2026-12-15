@@ -119,10 +119,12 @@ INSERT INTO t_used (a, b) SELECT number, number FROM numbers(100);
 CREATE HYPOTHETICAL PROJECTION p_used_list ON t_used (SELECT COLUMNS(a, b) REPLACE (x AS b) ORDER BY a);
 CREATE HYPOTHETICAL PROJECTION p_used_alias ON t_used (SELECT COLUMNS('^(a|al)$') REPLACE (x AS al) ORDER BY a);
 CREATE HYPOTHETICAL PROJECTION p_used_materialized ON t_used (SELECT COLUMNS('^(a|m)$') REPLACE (x AS m) ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_used_ordinary ON t_used (SELECT COLUMNS('^(a|b)$') REPLACE (x AS b) ORDER BY a);
 ALTER TABLE t_used MODIFY COLUMN x UInt64 ALIAS a + 2;
 SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_used ORDER BY a)
 WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';
 ALTER TABLE t_used ADD PROJECTION p_real (SELECT COLUMNS(a, b) REPLACE (x AS b) ORDER BY a);
 ALTER TABLE t_used ADD PROJECTION p_real2 (SELECT COLUMNS('^(a|al)$') REPLACE (x AS al) ORDER BY a);
 ALTER TABLE t_used ADD PROJECTION p_real3 (SELECT COLUMNS('^(a|m)$') REPLACE (x AS m) ORDER BY a);
+ALTER TABLE t_used ADD PROJECTION p_real4 (SELECT COLUMNS('^(a|b)$') REPLACE (x AS b) ORDER BY a);
 DROP TABLE t_used;
