@@ -928,6 +928,10 @@ Log properties can be omitted by commenting out the property. For example, if yo
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />The path to the log file.
 
+## logger.max_message_size {#logger.max_message_size}
+
+<SettingsInfoBlock type="UInt64" default_value="1048576" changeable_without_restart="No" />The maximum size in bytes of one log message, and of each argument of its format string. A longer one is cut: its head and tail are kept and the middle is replaced with a marker with the number of removed bytes. Sensitive data is masked before the cut. It is applied to all log outputs, `system.text_log` and the logs sent to clients. `0` means no limit.
+
 ## logger.rotation {#logger.rotation}
 
 <SettingsInfoBlock type="String" default_value="100M" changeable_without_restart="No" />Rotation policy: Controls when log files are rotated. Rotation can be based on size, time, or a combination of both. Examples: 100M, daily, 100M,daily. Once the log file exceeds the specified size or when the specified time interval is reached, it is renamed and archived, and a new log file is created.

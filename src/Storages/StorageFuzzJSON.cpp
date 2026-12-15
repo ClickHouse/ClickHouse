@@ -619,10 +619,10 @@ void StorageFuzzJSON::processNamedCollectionResult(Configuration & configuration
         configuration.random_seed = collection.get<UInt64>("random_seed");
 
     if (collection.has("reuse_output"))
-        configuration.should_reuse_output = static_cast<bool>(collection.get<UInt64>("reuse_output"));
+        configuration.should_reuse_output = collection.get<bool>("reuse_output");
 
     if (collection.has("malform_output"))
-        configuration.should_malform_output = static_cast<bool>(collection.get<UInt64>("malform_output"));
+        configuration.should_malform_output = collection.get<bool>("malform_output");
 
     if (collection.has("probability"))
     {
