@@ -51,7 +51,7 @@ namespace
 
 DataTypePtr lowCardinalityString()
 {
-    return std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    return make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
 }
 
 Field toField(const std::optional<UInt64> & value)
@@ -170,12 +170,12 @@ const VectorWithMemoryTracking<TupleField> & tupleFields()
     static const VectorWithMemoryTracking<TupleField> fields = []
     {
         auto lc_string = lowCardinalityString();
-        auto array_string = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
-        auto array_lc_string = std::make_shared<DataTypeArray>(lc_string);
-        auto nullable_uint64 = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
-        auto uint8 = std::make_shared<DataTypeUInt8>();
-        auto uint32 = std::make_shared<DataTypeUInt32>();
-        auto uint64 = std::make_shared<DataTypeUInt64>();
+        auto array_string = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
+        auto array_lc_string = make_intrusive<DataTypeArray>(lc_string);
+        auto nullable_uint64 = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>());
+        auto uint8 = make_intrusive<DataTypeUInt8>();
+        auto uint32 = make_intrusive<DataTypeUInt32>();
+        auto uint64 = make_intrusive<DataTypeUInt64>();
 
         return VectorWithMemoryTracking<TupleField>
         {
@@ -227,7 +227,7 @@ DataTypePtr QueryLogAggregation::getDataType()
         types.push_back(field.type);
         names.push_back(field.name);
     }
-    return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(types, names));
+    return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(types, names));
 }
 
 String QueryLogAggregation::getDescription()
