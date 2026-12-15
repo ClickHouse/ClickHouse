@@ -3492,6 +3492,8 @@ HashJoin::RoundPlan HashJoin::planRound(size_t keys, size_t bucket_cells_limit, 
             plan.arena_bytes,
             JoinSpillBudget::mul(
                 (waiting_rows > new_keys ? waiting_rows - new_keys : 0) / RowRefList::Batch::SLOTS, row_ref_list_node_bytes));
+        /// `keys` counts the keys of the earlier rounds too, whose nodes the table holds already. A waiting row adds at most one node.
+        plan.arena_bytes = std::min(plan.arena_bytes, JoinSpillBudget::mul(waiting_rows, row_ref_list_node_bytes));
     }
     if (state.copies_keys_to_arena && waiting_rows)
         plan.arena_bytes = JoinSpillBudget::add(
