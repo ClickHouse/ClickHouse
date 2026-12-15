@@ -208,6 +208,11 @@ bool tryEstimateEmpirical(
         result.empirical_unsupported_reason = budget.overShareReason(rows_planned, read_limit, "index windows");
         return false;
     }
+    if (budget.count_only)
+    {
+        ++budget.scans;
+        return false;
+    }
     if (!read_limits.check(
             total_rows_read, total_bytes_read, "rows or bytes to read", ErrorCodes::TOO_MANY_ROWS, ErrorCodes::TOO_MANY_BYTES))
     {

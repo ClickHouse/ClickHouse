@@ -26,9 +26,13 @@ struct WhatIfScanBudget
 {
     UInt64 rows_read = 0;
     UInt64 bytes_read = 0;
+    /// the candidates that scan, only they share the row limit
     size_t candidates = 1;
     /// the rows that the statement read before the estimates, which the candidates do not share
     UInt64 rows_before = 0;
+    /// the estimates stop where they would scan, and count in `scans` the ones that get there
+    bool count_only = false;
+    size_t scans = 0;
 
     /// the rows that the scan of one candidate may plan, 0 means no limit
     [[nodiscard]] UInt64 rowsShare(UInt64 max_rows_to_read) const

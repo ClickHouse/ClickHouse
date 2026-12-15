@@ -163,11 +163,11 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 ORDER BY event_time_microseconds DESC
 LIMIT 1;
 
--- the set reads 50 rows and each index 200, so the share of each is (200 - 50) / 2 rows, and with one index 200 - 50
+-- the set reads 50 rows and each index 200, so the share of each is (300 - 50) / 2 rows, and with one index 200 - 50
 SELECT '-- the reason names the rows that the statement read before the estimates';
 SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
 FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a IN (SELECT number FROM numbers(50)) AND b = 5 AND c = 3
-      SETTINGS max_rows_to_read = 200, rewrite_in_to_join = 0, merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
+      SETTINGS max_rows_to_read = 300, rewrite_in_to_join = 0, merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
 WHERE match(explain, '^(With |\\(combined)|^ +empirical_reason:');
 DROP HYPOTHETICAL INDEX idx_c ON t_limits;
 SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
@@ -215,6 +215,36 @@ FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'whatif_statement_read_limits_stop_at_limit'
 ORDER BY event_time_microseconds DESC
 LIMIT 1;
+
+-- idx_b scans 560 of 2400 marks, as when it is the only candidate
+SELECT '-- a candidate that is not applicable takes no share of max_rows_to_read';
+CREATE HYPOTHETICAL INDEX idx_a3 ON t_limits (a % 3) TYPE minmax GRANULARITY 1;
+CREATE HYPOTHETICAL PROJECTION p_ab ON t_limits (SELECT a, b ORDER BY b);
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a < 1400 AND b = 5 AND c = 3
+      SETTINGS max_rows_to_read = 6000, merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
+WHERE match(explain, '^With |^ +(status|empirical_status|sampled_marks):');
+DROP HYPOTHETICAL INDEX idx_a3 ON t_limits;
+DROP HYPOTHETICAL PROJECTION p_ab ON t_limits;
+
+-- the estimate of idx_b does not scan with a seek gap, so p_b samples 600 of 2400 marks, as when it is the only candidate
+SELECT '-- a candidate whose estimate does not scan takes no share of max_rows_to_read';
+CREATE HYPOTHETICAL PROJECTION p_b ON t_limits (SELECT a, b, c ORDER BY b);
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a < 1400 AND b = 5 AND c = 3
+      SETTINGS max_rows_to_read = 6000, merge_tree_min_rows_for_seek = 1, merge_tree_min_bytes_for_seek = 0)
+WHERE match(explain, '^With |^ +(status|empirical_status|sampled_marks):');
+DROP HYPOTHETICAL PROJECTION p_b ON t_limits;
+
+-- p_agg would sample its 24000 rows even with the whole limit, and an aggregate projection is not estimated from a sample,
+-- so idx_b scans 560 of 2400 marks, as when it is the only candidate
+SELECT '-- a candidate whose estimate would not scan as the only candidate takes no share of max_rows_to_read';
+CREATE HYPOTHETICAL PROJECTION p_agg ON t_limits (SELECT a, b, c, count() GROUP BY a, b, c);
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a, b, c, count() FROM t_limits WHERE a < 1400 AND b = 5 AND c = 3 GROUP BY a, b, c
+      SETTINGS max_rows_to_read = 6000, merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
+WHERE match(explain, '^With |^ +(status|empirical_status|sampled_marks):');
+DROP HYPOTHETICAL PROJECTION p_agg ON t_limits;
 
 DROP HYPOTHETICAL INDEX idx_b ON t_limits;
 DROP TABLE t_limits;

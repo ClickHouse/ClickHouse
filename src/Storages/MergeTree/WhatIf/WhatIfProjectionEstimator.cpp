@@ -1268,6 +1268,11 @@ bool tryEstimateProjection(
                                               "cannot show the number of groups of a part (see projection_scan_budget_rows)";
         return false;
     }
+    if (budget.count_only)
+    {
+        ++budget.scans;
+        return false;
+    }
 
     Stopwatch watch;
     Scenarios built;
@@ -1540,7 +1545,8 @@ WhatIfCandidateResult evaluateProjection(
         const auto & parts_to_scan = probe->outcome.parent_read;
         if (tryEstimateProjection(
                 result, *projection, filters_on_offsets, relaxing_setting, read_step, parts_to_scan,
-                settings.projection_scan_budget_rows, budget, weigh))
+                settings.projection_scan_budget_rows, budget, weigh)
+            || budget.count_only)
             return result;
         result.empirical_status = WhatIfCandidateResult::Unsupported;
     }
