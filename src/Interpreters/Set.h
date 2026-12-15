@@ -141,8 +141,10 @@ public:
     /** For columns of 'block', check belonging of corresponding rows to the set.
       * Return UInt8 column with the result.
       * A set in memory can spill to disk during the call, as described at `setSpillSettings`.
+      * With `compare_nulls = false`, as for `in`, an outer NULL in a key component is not a member even of a
+      * set that holds NULLs, such as a `Set` table.
       */
-    ColumnPtr execute(const ColumnsWithTypeAndName & columns, bool negative) const;
+    ColumnPtr execute(const ColumnsWithTypeAndName & columns, bool negative, bool compare_nulls = true) const;
 
     bool hasNull() const;
 
@@ -181,7 +183,8 @@ public:
     const SizeLimits limits;
 
     /** With `transform_null_in = 0`, an outer NULL in any key component excludes the row from the set
-      * and never matches on lookup. With `transform_null_in = 1`, NULLs match in nullable key components.
+      * and never matches on lookup. With `transform_null_in = 1`, NULLs match in nullable key components
+      * when the caller compares NULLs.
       * A NULL field inside a non-null tuple is part of that component's value in either mode.
       *
       * A more standard-compliant behavior would return NULL if the left-hand side is NULL and the set is not
@@ -267,7 +270,7 @@ private:
     /// and adds the rows that cannot be members of the set to `non_member_rows`: the NULLs that match
     /// nothing, the values that do not fit the key type, and the `DateTime64` values that the key type does
     /// not hold exactly.
-    ColumnPtr castToKeyType(const ColumnWithTypeAndName & column, size_t key, ColumnPtr & non_member_rows) const;
+    ColumnPtr castToKeyType(const ColumnWithTypeAndName & column, size_t key, ColumnPtr & non_member_rows, bool compare_nulls) const;
 
     template <typename Method>
     size_t insertFromBlockImpl(

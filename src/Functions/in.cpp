@@ -200,7 +200,7 @@ public:
         else
             columns_of_key_columns.emplace_back(left_arg);
 
-        auto res = set->execute(columns_of_key_columns, negative);
+        auto res = set->execute(columns_of_key_columns, negative, /*compare_nulls=*/ !null_is_skipped);
 
         if (left_is_const)
             return ColumnConst::create(std::move(res), input_rows_count);
