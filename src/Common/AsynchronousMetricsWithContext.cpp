@@ -11,7 +11,7 @@
 
 #include "config.h"
 
-#if USE_EMBEDDED_COMPILER
+#if USE_EXPRESSION_JIT
 #include <Interpreters/JIT/CompiledExpressionCache.h>
 #endif
 
@@ -68,7 +68,7 @@ void AsynchronousMetricsWithContext::updateEnvironmentImpl(AsynchronousMetricVal
                    "Number of async messages queued pending for logging, keyed by the logging channel name."};
     }
 
-#if USE_EMBEDDED_COMPILER
+#if USE_EXPRESSION_JIT
     /// Compiled-expression cache: configured limits (the current usage is exposed via the
     /// `CompiledExpressionCacheBytes` and `CompiledExpressionCacheCount` CurrentMetrics).
     /// Note: `CompiledExpressionCacheBytes` is the page-block capacity reserved by

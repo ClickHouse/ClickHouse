@@ -2,12 +2,13 @@
 
 #include "config.h"
 
-#if USE_EMBEDDED_COMPILER && USE_ASMJIT
+#if USE_ASMJIT
 
+#include <Core/ColumnNumbers.h>
 #include <Core/Types.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/JIT/CompileDAG.h>
-#include <Interpreters/JIT/compileFunction.h>
+#include <Interpreters/JIT/ColumnData.h>
 
 namespace DB
 {
@@ -21,7 +22,8 @@ class IFunctionBase;
   * and every iteration of the loop processes as many rows as the lanes of the widest type of the expression.
   *
   * Only numeric, non-`Nullable` types and a subset of functions are supported, see `isSupportedFunction`.
-  * The backend is chosen by the environment variable `CLICKHOUSE_EXPRESSION_JIT_BACKEND=asmjit`.
+  * Without LLVM it is the only backend. With LLVM, it is chosen by the environment variable
+  * `CLICKHOUSE_EXPRESSION_JIT_BACKEND=asmjit`.
   */
 namespace AsmJIT
 {
@@ -33,6 +35,9 @@ bool isSupportedType(const IDataType & type);
 
 /// Whether a value of `from` is converted to `to` as `x != 0`, which the cast of a node of `CompileDAG` does not do.
 bool isConversionToBool(const DataTypePtr & from, const DataTypePtr & to);
+
+/// The arguments of `function` that are not compiled, such as the name of the type of `CAST`.
+ColumnNumbers getArgumentsThatDontParticipateInCompilation(const IFunctionBase & function);
 
 /// Whether `function`, applied to arguments of `argument_types`, is compiled by `compile`.
 bool isSupportedFunction(const IFunctionBase & function, const DataTypes & argument_types);

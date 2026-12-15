@@ -343,7 +343,7 @@ static bool isAlwaysFalseByEmptySetImpl(const ActionsDAG::Node * node, AlwaysFal
 
     auto is_always_false = [&](const ActionsDAG::Node * child) { return isAlwaysFalseByEmptySet(child, checked); };
 
-#if USE_EMBEDDED_COMPILER
+#if USE_EXPRESSION_JIT
     if (node->is_function_compiled)
         return ActionsDAG::isCompiledAlwaysFalse(*node, is_always_false);
 #endif

@@ -2,7 +2,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
-#if USE_EMBEDDED_COMPILER
+#if USE_EXPRESSION_JIT
 
 #include <stack>
 
@@ -13,15 +13,23 @@
 #include <Columns/ColumnNullable.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/Native.h>
 
-#include <Interpreters/JIT/CHJIT.h>
-#include <Interpreters/JIT/AsmJITCompileDAG.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
+#include <Interpreters/JIT/callJITFunction.h>
+#include <Interpreters/JIT/ColumnData.h>
 #include <Interpreters/JIT/CompileDAG.h>
-#include <Interpreters/JIT/compileFunction.h>
 #include <Interpreters/JIT/CompiledExpressionCache.h>
+
+#if USE_EMBEDDED_COMPILER
+#include <DataTypes/Native.h>
+#include <Interpreters/JIT/CHJIT.h>
+#include <Interpreters/JIT/compileFunction.h>
+#endif
+
+#if USE_ASMJIT
+#include <Interpreters/JIT/AsmJITCompileDAG.h>
+#endif
 #include <Interpreters/ActionsDAG.h>
 
 namespace ProfileEvents
@@ -50,9 +58,11 @@ static bool useAsmJIT()
 
 namespace
 {
+#if USE_EMBEDDED_COMPILER
     std::mutex expression_jit_mutex;
     /// See `aggregator_jit_instance` in `Aggregator.cpp` for the rationale of `shared_ptr` ownership.
     std::shared_ptr<CHJIT> expression_jit_instance;
+#endif
 
     /// How many times each expression was seen, so it is compiled only after `min_count_to_compile_expression` uses.
     /// SLRU: expressions seen once (e.g. with distinct literals) are evicted before the ones seen more often.
@@ -67,6 +77,7 @@ namespace
     }
 }
 
+#if USE_EMBEDDED_COMPILER
 static std::shared_ptr<CHJIT> getJITInstancePtr()
 {
     std::lock_guard lock(expression_jit_mutex);
@@ -83,6 +94,7 @@ void resetExpressionJITInstance()
     }
     getExpressionCompileCounter().clear();
 }
+#endif
 
 static LoggerPtr getLogger()
 {
@@ -93,16 +105,19 @@ class CompiledFunctionHolder : public CompiledExpressionCacheEntry
 {
 public:
 
+#if USE_EMBEDDED_COMPILER
     explicit CompiledFunctionHolder(CompiledFunction compiled_function_, std::shared_ptr<CHJIT> jit_owner_)
         : CompiledExpressionCacheEntry(compiled_function_.compiled_module.size)
+        , function(compiled_function_.compiled_function)
         , compiled_function(compiled_function_)
         , jit_owner(std::move(jit_owner_))
     {}
+#endif
 
 #if USE_ASMJIT
     explicit CompiledFunctionHolder(AsmJIT::CompiledExpression asmjit_expression_)
         : CompiledExpressionCacheEntry(asmjit_expression_.code_size)
-        , compiled_function{.compiled_function = asmjit_expression_.function, .compiled_module = {}}
+        , function(asmjit_expression_.function)
         , asmjit_expression(asmjit_expression_)
     {}
 #endif
@@ -111,15 +126,14 @@ public:
     {
         try
         {
-#if USE_ASMJIT
-            if (!jit_owner)
-            {
-                AsmJIT::release(asmjit_expression);
-                return;
-            }
-#endif
+#if USE_EMBEDDED_COMPILER
             /// Use the JIT instance that compiled this module (see `CompiledAggregateFunctionsHolder`).
-            jit_owner->deleteCompiledModule(compiled_function.compiled_module);
+            if (jit_owner)
+                jit_owner->deleteCompiledModule(compiled_function.compiled_module);
+#endif
+#if USE_ASMJIT
+            AsmJIT::release(asmjit_expression);
+#endif
         }
         catch (...)
         {
@@ -127,10 +141,13 @@ public:
         }
     }
 
-    CompiledFunction compiled_function;
+    JITCompiledFunction function = nullptr;
 
 private:
+#if USE_EMBEDDED_COMPILER
+    CompiledFunction compiled_function;
     std::shared_ptr<CHJIT> jit_owner;
+#endif
 #if USE_ASMJIT
     AsmJIT::CompiledExpression asmjit_expression;
 #endif
@@ -154,8 +171,10 @@ public:
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
+#if USE_EMBEDDED_COMPILER
         if (!canBeNativeType(*result_type))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "LLVMExecutableFunction unexpected result type in: {}", result_type->getName());
+#endif
 
         auto result_column = result_type->createUninitializedColumnWithSize(input_rows_count);
 
@@ -173,7 +192,7 @@ public:
 
             columns[arguments.size()] = getMutableColumnData(result_column.get());
 
-            auto jit_compiled_function = compiled_function_holder->compiled_function.compiled_function;
+            auto jit_compiled_function = compiled_function_holder->function;
             callJITFunction(jit_compiled_function, input_rows_count, columns.data());
 
             #if defined(MEMORY_SANITIZER)
@@ -235,12 +254,14 @@ public:
         compiled_function_holder = compiled_function_holder_;
     }
 
+#if USE_EMBEDDED_COMPILER
     bool isCompilable() const override { return true; }
 
     llvm::Value * compile(llvm::IRBuilderBase & builder, const ValuesWithType & arguments) const override
     {
         return dag.compile(builder, arguments).value;
     }
+#endif
 
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
@@ -396,6 +417,7 @@ static FunctionBasePtr compile(
     }
 #endif
 
+#if USE_EMBEDDED_COMPILER
     if (auto * compilation_cache = CompiledExpressionCacheFactory::instance().tryGetCache())
     {
         auto [compiled_function_cache_entry, _] = compilation_cache->getOrSet(hash_key, [&] ()
@@ -419,15 +441,38 @@ static FunctionBasePtr compile(
     }
 
     return llvm_function;
+#else
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Expression {} cannot be compiled without a JIT backend", llvm_function->getName());
+#endif
 }
 
 static bool isCompilableConstant(const ActionsDAG::Node & node)
 {
-#if USE_ASMJIT
-    if (useAsmJIT() && !AsmJIT::isSupportedType(*node.result_type))
+    if (!node.column)
         return false;
+#if USE_ASMJIT
+    if (useAsmJIT())
+        return AsmJIT::isSupportedType(*node.result_type);
 #endif
-    return node.column && canBeNativeType(*node.result_type);
+#if USE_EMBEDDED_COMPILER
+    return canBeNativeType(*node.result_type);
+#else
+    return false;
+#endif
+}
+
+/// The arguments of `function` that are constants which the compiled code does not use, such as the type of `CAST`.
+static ColumnNumbers getArgumentsThatDontParticipateInCompilation(const IFunctionBase & function)
+{
+#if USE_ASMJIT
+    if (useAsmJIT())
+        return AsmJIT::getArgumentsThatDontParticipateInCompilation(function);
+#endif
+#if USE_EMBEDDED_COMPILER
+    return function.getArgumentsThatDontParticipateInCompilation(function.getArgumentTypes());
+#else
+    return {};
+#endif
 }
 
 static const ActionsDAG::Node * removeAliasIfNecessary(const ActionsDAG::Node * node)
@@ -459,13 +504,35 @@ static bool isCompilableFunction(const ActionsDAG::Node & node, const UnorderedS
         }
     }
 
+    const auto & argument_types = function.getArgumentTypes();
+    auto skip_arguments = getArgumentsThatDontParticipateInCompilation(function);
+
+#if USE_ASMJIT
+    if (useAsmJIT())
+    {
+        if (!AsmJIT::isSupportedType(*node.result_type) || !AsmJIT::isSupportedFunction(function, argument_types))
+            return false;
+        /// The same for a conversion of the result to `Bool`, see `AsmJIT::isSupportedFunction`.
+        if (AsmJIT::isConversionToBool(function.getResultType(), node.result_type))
+            return false;
+        /// Declared argument types can disagree with the children, see below.
+        for (size_t i = 0; i < node.children.size(); ++i)
+        {
+            if (std::find(skip_arguments.begin(), skip_arguments.end(), i) != skip_arguments.end())
+                continue;
+            if (!AsmJIT::isSupportedType(*removeAliasIfNecessary(node.children[i])->result_type))
+                return false;
+        }
+        return true;
+    }
+#endif
+
+#if USE_EMBEDDED_COMPILER
     if (!canBeNativeType(*function.getResultType()))
     {
         return false;
     }
 
-    const auto & argument_types = function.getArgumentTypes();
-    auto skip_arguments = function.getArgumentsThatDontParticipateInCompilation(argument_types);
     for (size_t i = 0; i < argument_types.size(); ++i)
     {
         if (std::find(skip_arguments.begin(), skip_arguments.end(), i) != skip_arguments.end())
@@ -486,25 +553,10 @@ static bool isCompilableFunction(const ActionsDAG::Node & node, const UnorderedS
         }
     }
 
-#if USE_ASMJIT
-    if (useAsmJIT())
-    {
-        if (!AsmJIT::isSupportedType(*node.result_type) || !AsmJIT::isSupportedFunction(function, argument_types))
-            return false;
-        /// The same for a conversion of the result to `Bool`, see `AsmJIT::isSupportedFunction`.
-        if (AsmJIT::isConversionToBool(function.getResultType(), node.result_type))
-            return false;
-        for (size_t i = 0; i < node.children.size(); ++i)
-        {
-            if (std::find(skip_arguments.begin(), skip_arguments.end(), i) != skip_arguments.end())
-                continue;
-            if (!AsmJIT::isSupportedType(*removeAliasIfNecessary(node.children[i])->result_type))
-                return false;
-        }
-    }
-#endif
-
     return function.isCompilable();
+#else
+    return false;
+#endif
 }
 
 CompileDAG getCompilableDAG(
@@ -566,7 +618,7 @@ CompileDAG getCompilableDAG(
         }
 
         const auto & function = *node->function_base;
-        auto skip_arguments = function.getArgumentsThatDontParticipateInCompilation(function.getArgumentTypes());
+        auto skip_arguments = getArgumentsThatDontParticipateInCompilation(function);
         while (frame.next_child_to_visit < node->children.size())
         {
             const auto & child = node->children[frame.next_child_to_visit];

@@ -1,6 +1,6 @@
 #include <Interpreters/JIT/AsmJITCompileDAG.h>
 
-#if USE_EMBEDDED_COMPILER && USE_ASMJIT
+#if USE_ASMJIT
 
 #include <Columns/ColumnConst.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
@@ -250,6 +250,24 @@ bool isSupportedFunctionImpl(const IFunctionBase & function, const DataTypes & a
             if (!isBoolLike(argument_types[i]))
                 return false;
         if (!isBoolLike(argument_types.back()))
+            return false;
+    }
+
+    /// Dates are not converted to numbers here: a conversion between a date and another type, or arithmetic on dates, is
+    /// not compiled, as by LLVM. A comparison of dates is checked by `comparisonType`.
+    if (!isComparison(*op))
+    {
+        const DataTypePtr & result_type = function.getResultType();
+        const size_t compiled_arguments = *op == Op::Cast ? 1 : argument_types.size();
+        for (size_t i = 0; i < compiled_arguments; ++i)
+        {
+            const bool is_condition = (*op == Op::If || *op == Op::MultiIf) && i % 2 == 0 && i + 1 < argument_types.size();
+            if (is_condition)
+                continue;
+            if ((isDateLike(*argument_types[i]) || isDateLike(*result_type)) && !argument_types[i]->equals(*result_type))
+                return false;
+        }
+        if (isDateLike(*result_type) && *op != Op::If && *op != Op::MultiIf && *op != Op::Cast && *op != Op::Convert)
             return false;
     }
 
@@ -1146,6 +1164,9 @@ JitRuntime & getRuntime()
 
 bool isEnabled()
 {
+#if !USE_EMBEDDED_COMPILER
+    return true;
+#endif
     static const bool enabled = []
     {
         const char * value = getenv("CLICKHOUSE_EXPRESSION_JIT_BACKEND"); // NOLINT(concurrency-mt-unsafe)
@@ -1162,6 +1183,14 @@ bool isConversionToBool(const DataTypePtr & from, const DataTypePtr & to)
 bool isSupportedType(const IDataType & type)
 {
     return toNumType(type).has_value();
+}
+
+ColumnNumbers getArgumentsThatDontParticipateInCompilation(const IFunctionBase & function)
+{
+    auto op = getOp(function.getName());
+    if (op && *op == Op::Cast)
+        return {1};
+    return {};
 }
 
 bool isSupportedFunction(const IFunctionBase & function, const DataTypes & argument_types)
