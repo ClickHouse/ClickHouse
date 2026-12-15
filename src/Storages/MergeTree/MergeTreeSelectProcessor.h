@@ -106,16 +106,18 @@ struct MergeTreeIndexBuildContext
     /// of waiting for one thread to evaluate them over the whole part. The coordinator hands all threads of a replica
     /// pieces of the same part, so a build per part would run the evaluation of the parts one after another. Only for
     /// plain skip indexes and no projection index. With an index whose granule spans several marks, only in parts whose
-    /// first task has at least `min_marks_to_evaluate_skip_indexes_per_task` marks: in a smaller task most of the
-    /// granules it reads would be read by other tasks too.
+    /// tasks have at least `min_marks_to_evaluate_skip_indexes_per_task` marks (see `PartEvaluatedPerTask`): in a smaller
+    /// task most of the granules it reads would be read by other tasks too.
     bool evaluate_skip_indexes_per_task = false;
     size_t min_marks_to_evaluate_skip_indexes_per_task = 0;
 
     /// With `min_marks_to_evaluate_skip_indexes_per_task`, for each part: whether its tasks evaluate the indexes
-    /// themselves, decided by the first task of the part. Otherwise the result of the part is built once, over the
-    /// whole part, and every task of the part takes it. All tasks of a part but the last ones are about the same size,
-    /// so a decision per task would make the last ones build the result of the part in one thread, while the others
-    /// wait. A smaller task of a part evaluated per task evaluates its own ranges.
+    /// themselves. Otherwise the result of the part is built once, over the whole part, and every task of the part takes
+    /// it. All tasks of a part but the last ones are about the same size, so the first task of the part decides: a
+    /// decision per task would make the last ones build the result of the part in one thread, while the others wait.
+    /// A read in order starts every part with smaller tasks, so its pool decides before the read when its later tasks
+    /// are large enough (`ReadFromMergeTree::setEvaluateSkipIndexesPerTask`). A smaller task of a part evaluated per
+    /// task evaluates its own ranges.
     struct PartEvaluatedPerTask
     {
         std::once_flag decided;

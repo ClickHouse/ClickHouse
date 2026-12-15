@@ -26,8 +26,8 @@ INSERT INTO t_skip_per_task SELECT number, if(number % 1000 = 7, 'error needle',
 INSERT INTO t_skip_per_task SELECT number, if(number % 1000 = 7, 'error needle', 'info plain') FROM numbers(12800, 12800);
 INSERT INTO t_skip_per_task SELECT number, if(number % 1000 = 7, 'error needle', 'info plain') FROM numbers(25600, 12800);
 
--- An index of `GRANULARITY 4`: a task of at least 32 marks evaluates it itself, a smaller one takes the result of the
--- part, so the tasks of one part can do either.
+-- An index of `GRANULARITY 4`: the tasks of a part evaluate it themselves if the first task of the part has at least 16
+-- marks, otherwise they take the result of the part.
 CREATE TABLE t_skip_per_task_coarse
 (
     id UInt64,
@@ -84,6 +84,14 @@ SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_in_order';
 SELECT arrayStringConcat(groupArray(toString(id)), ',')
 FROM (SELECT id FROM t_skip_per_task WHERE hasToken(msg, 'needle') ORDER BY id DESC LIMIT 100)
 SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_in_reverse_order';
+-- A read in order starts every part with tasks of 1, 2, 4... marks, but its later tasks are large enough for an index of
+-- `GRANULARITY 4`, so every task evaluates it over its own ranges.
+SELECT arrayStringConcat(groupArray(toString(id)), ',')
+FROM (SELECT id FROM t_skip_per_task_coarse WHERE hasToken(msg, 'needle') ORDER BY id LIMIT 100)
+SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_coarse_in_order';
+SELECT arrayStringConcat(groupArray(toString(id)), ',')
+FROM (SELECT id FROM t_skip_per_task_coarse WHERE hasToken(msg, 'needle') ORDER BY id DESC LIMIT 100)
+SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_coarse_in_reverse_order';
 -- An `OR` over two indexes keeps a partial result per mark of the task.
 SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle') OR id % 1000 BETWEEN 500 AND 509
 SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_or';
@@ -111,7 +119,8 @@ INNER JOIN
     SELECT query_id, log_comment
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
-        AND log_comment IN ('06138_tasks', '06138_parts', '06138_in_order', '06138_in_reverse_order', '06138_or', '06138_text')
+        AND log_comment IN ('06138_tasks', '06138_parts', '06138_in_order', '06138_in_reverse_order', '06138_coarse_in_order',
+            '06138_coarse_in_reverse_order', '06138_or', '06138_text')
 ) AS i ON q.initial_query_id = i.query_id
 WHERE q.event_date >= yesterday() AND q.type = 'QueryFinish'
 GROUP BY i.log_comment
