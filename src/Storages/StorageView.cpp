@@ -909,7 +909,12 @@ bool StorageView::isSealedOnlyForExplain(const StorageInMemoryMetadata & metadat
     if (metadata.sql_security_type != SQLSecurityType::DEFINER && metadata.sql_security_type != SQLSecurityType::NONE)
         return false;
 
-    if (isSealed(metadata, context) && !isReadByDefiner(metadata, context))
+    /// With `sql_security_view_isolation = 'transparent'` the definer keeps the plan visible, as before 26.10.
+    auto view_context = metadata.getSQLSecurityOverriddenContext(context);
+    if (getViewIsolation(*view_context) == SQLSecurityViewIsolation::UNSEALED)
+        return false;
+
+    if (isSealed(metadata, context, view_context) && !isReadByDefiner(metadata, context))
         return false;
 
     return !canSeeViewPlan(getStorageID(), metadata, context) && !canDisplaySecrets(context);
