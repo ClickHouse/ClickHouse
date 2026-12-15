@@ -17,7 +17,7 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <QueryPipeline/Pipe.h>
 
-#include <boost/algorithm/string/split.hpp>
+#include <Common/StringUtils.h>
 
 namespace DB
 {
@@ -122,7 +122,7 @@ YTsaurusStorageConfiguration StorageYTsaurus::processNamedCollectionResult(
     YTsaurusStorageConfiguration configuration{.settings = settings};
     configuration.settings.loadFromNamedCollection(named_collection);
 
-    boost::split(configuration.http_proxy_urls, named_collection.get<String>("http_proxy_urls"), [](char c) { return c == '|'; });
+    splitByPredicate(configuration.http_proxy_urls, named_collection.get<String>("http_proxy_urls"), [](char c) { return c == '|'; });
     configuration.cypress_path = named_collection.get<String>("cypress_path");
     configuration.oauth_token = named_collection.get<String>("oauth_token");
 
@@ -155,7 +155,7 @@ YTsaurusStorageConfiguration StorageYTsaurus::getConfiguration(ASTs engine_args,
         {
             engine_arg = evaluateConstantExpressionOrIdentifierAsLiteral(engine_arg, context);
         }
-        boost::split(configuration.http_proxy_urls, checkAndGetLiteralArgument<String>(engine_args[0], "http_proxy_urls"), [](char c) { return c == '|'; });
+        splitByPredicate(configuration.http_proxy_urls, checkAndGetLiteralArgument<String>(engine_args[0], "http_proxy_urls"), [](char c) { return c == '|'; });
         configuration.cypress_path = checkAndGetLiteralArgument<String>(engine_args[1], "cypress_path");
         configuration.oauth_token = checkAndGetLiteralArgument<String>(engine_args[2], "oauth_token");
     }

@@ -12,7 +12,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 
-#include <boost/algorithm/string.hpp>
+#include <Common/StringUtils.h>
 #include <cstddef>
 
 namespace DB
@@ -282,7 +282,7 @@ bool NamesAndTypesList::containsCaseInsensitive(const String & name) const
 {
     for (const NameAndTypePair & column : *this)
     {
-        if (boost::iequals(column.name, name))
+        if (equalsCaseInsensitive(column.name, name))
             return true;
     }
     return false;

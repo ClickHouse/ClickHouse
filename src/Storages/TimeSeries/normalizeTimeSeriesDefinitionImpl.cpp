@@ -41,7 +41,7 @@
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
 #include <Storages/TimeSeries/TimeSeriesIDGenerator.h>
 #include <base/EnumReflection.h>
-#include <boost/algorithm/string/replace.hpp>
+#include <Common/StringUtils.h>
 #include <algorithm>
 #include <ranges>
 #include <unordered_set>
@@ -1361,7 +1361,9 @@ namespace
             auto key_str = key->formatWithSecretsOneLine();
             if ((key_str == columns) || (key_str == fmt::format("({})", columns)) || (key_str == fmt::format("tuple({})", columns)))
                 return true;
-            String reversed_columns = boost::replace_all_copy(String{columns}, ", ", " DESC, ") + " DESC";
+            String reversed_columns{columns};
+            replaceAll(reversed_columns, ", ", " DESC, ");
+            reversed_columns += " DESC";
             return (key_str == reversed_columns) || (key_str == fmt::format("tuple({})", reversed_columns));
         };
 

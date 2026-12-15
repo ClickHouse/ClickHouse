@@ -40,7 +40,7 @@
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <fmt/format.h>
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
 
 
 namespace DB
@@ -178,7 +178,7 @@ bool nestedFieldsDiffer(
                 const auto read_field = read_fields->getObject(j);
                 if (read_field->getValue<Int32>("id") == field_id)
                     same_id = read_field;
-                else if (!same_name && boost::iequals(read_field->getValue<String>("name"), field_name))
+                else if (!same_name && equalsCaseInsensitive(read_field->getValue<String>("name"), field_name))
                     same_name = read_field;
             }
 
@@ -1514,7 +1514,7 @@ PaimonMetadata::FileSchemaMapping PaimonMetadata::getDataFileSchemaMapping(Int64
         /// Case-insensitively: the Parquet and ORC readers can match column names that way.
         else if (std::ranges::any_of(
                      read_schema.fields,
-                     [&](const DataField & field) { return field.id != field_id && boost::iequals(field.name, field_name); }))
+                     [&](const DataField & field) { return field.id != field_id && equalsCaseInsensitive(field.name, field_name); }))
             read_by_name_differs = true;
     }
 
@@ -1582,7 +1582,7 @@ PaimonMetadata::DataFilesToRead PaimonMetadata::collectFullScanDataFiles(
         auto has_option = [&](const char * key, const char * value)
         {
             auto it = read_schema.options.find(key);
-            return it != read_schema.options.end() && boost::iequals(it->second, value);
+            return it != read_schema.options.end() && equalsCaseInsensitive(it->second, value);
         };
         const bool allow_several_levels
             = has_option(PAIMON_DELETION_VECTORS_ENABLED, "true") || has_option(PAIMON_MERGE_ENGINE, PAIMON_MERGE_ENGINE_FIRST_ROW);

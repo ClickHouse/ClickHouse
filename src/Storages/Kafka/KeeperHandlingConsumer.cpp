@@ -2,7 +2,7 @@
 
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <boost/algorithm/string/join.hpp>
+#include <fmt/ranges.h>
 #include <pcg-random/pcg_random.hpp>
 #include <Common/DateLUT.h>
 #include <Common/FailPoint.h>
@@ -343,7 +343,7 @@ KeeperHandlingConsumer::getLockedTopicPartitions()
     already_locked_partitions_str.reserve(locked_partitions.size());
     for (const auto & already_locks : locked_partitions)
         already_locked_partitions_str.push_back(fmt::format("[{}:{}]", already_locks.topic, already_locks.partition_id));
-    LOG_INFO(log, "Already locked topic partitions are [{}]", boost::algorithm::join(already_locked_partitions_str, ", "));
+    LOG_INFO(log, "Already locked topic partitions are [{}]", fmt::join(already_locked_partitions_str, ", "));
 
     return {locked_partitions, getActiveReplicasInfo(lock_count_by_replica)};
 }
@@ -427,7 +427,7 @@ KeeperHandlingConsumer::getAvailableTopicPartitions(const TopicPartitionOffsets 
     available_topic_partitions_str.reserve(available_topic_partitions.size());
     for (const auto & available_partition : available_topic_partitions)
         available_topic_partitions_str.push_back(fmt::format("[{}:{}]", available_partition.topic, available_partition.partition_id));
-    LOG_INFO(log, "Topic partitions [{}] are available to lock", boost::algorithm::join(available_topic_partitions_str, ", "));
+    LOG_INFO(log, "Topic partitions [{}] are available to lock", fmt::join(available_topic_partitions_str, ", "));
 
     return {available_topic_partitions, get_locked_partitions_res.second};
 }

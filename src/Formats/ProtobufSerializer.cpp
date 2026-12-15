@@ -49,12 +49,12 @@
 #    include <Common/logger_useful.h>
 #    include <Common/quoteString.h>
 
-#    include <boost/algorithm/string.hpp>
 #    include <boost/container/flat_map.hpp>
 #    include <boost/container/flat_set.hpp>
 #    include <boost/numeric/conversion/cast.hpp>
 #    include <algorithm>
 #    include <memory>
+#    include <fmt/ranges.h>
 #    include <google/protobuf/descriptor.h>
 #    include <google/protobuf/descriptor.pb.h>
 
@@ -3549,7 +3549,7 @@ namespace
             {
                 throw Exception(ErrorCodes::NO_COLUMNS_SERIALIZED_TO_PROTOBUF_FIELDS,
                      "Not found matches between the names of the columns ({}) and the fields ({}) of the message {} in the protobuf schema",
-                     boost::algorithm::join(column_names, ", "), boost::algorithm::join(getFieldNames(message_descriptor), ", "),
+                     fmt::join(column_names, ", "), fmt::join(getFieldNames(message_descriptor), ", "),
                      quoteString(message_descriptor.full_name()));
             }
 
@@ -4437,8 +4437,8 @@ namespace
                             throw Exception(ErrorCodes::NO_COLUMNS_SERIALIZED_TO_PROTOBUF_FIELDS,
                                  "Not found matches between the names of the tuple's elements ({}) and the fields ({}) "
                                  "of the message {} in the protobuf schema",
-                                 boost::algorithm::join(tuple_data_type.getElementNames(), ", "),
-                                 boost::algorithm::join(getFieldNames(*field_descriptor.message_type()), ", "),
+                                 fmt::join(tuple_data_type.getElementNames(), ", "),
+                                 fmt::join(getFieldNames(*field_descriptor.message_type()), ", "),
                                  quoteString(field_descriptor.message_type()->full_name()));
                         }
 

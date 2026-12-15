@@ -9,9 +9,7 @@
 #include <Common/Exception.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 
-#include <boost/algorithm/string/classification.hpp>
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/trim.hpp>
+#include <Common/StringUtils.h>
 
 namespace DB
 {
@@ -33,11 +31,11 @@ VectorWithMemoryTracking<Int32> parseFieldIds(const String & setting, const Bloc
 
     VectorWithMemoryTracking<Int32> field_ids;
     VectorWithMemoryTracking<String> parts;
-    boost::split(parts, setting, boost::is_any_of(","));
+    splitByAnyOf(parts, setting, ",");
     UnorderedSetWithMemoryTracking<Int32> seen;
     for (auto & part : parts)
     {
-        boost::trim(part);
+        part = String(trimWhitespace(part));
         Int32 field_id = 0;
         if (!tryParse(field_id, part) || field_id <= 0)
             throw Exception(

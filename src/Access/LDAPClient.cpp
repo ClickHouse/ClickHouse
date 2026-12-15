@@ -5,7 +5,7 @@
 #include <Common/SipHash.h>
 
 #include <Poco/Logger.h>
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
 
 #include <mutex>
 #include <utility>
@@ -463,7 +463,7 @@ LDAPClient::SearchResults LDAPClient::search(const SearchParams & search_params)
             case LDAP_RES_SEARCH_ENTRY:
             {
                 // Extract DN separately, if the requested attribute is DN.
-                if (boost::iequals("dn", search_params.attribute))
+                if (equalsCaseInsensitive("dn", search_params.attribute))
                 {
                     BerElement * ber = nullptr;
 
@@ -504,7 +504,7 @@ LDAPClient::SearchResults LDAPClient::search(const SearchParams & search_params)
                         attr = nullptr;
                     });
 
-                    if (search_params.attribute.empty() || boost::iequals(attr, search_params.attribute))
+                    if (search_params.attribute.empty() || equalsCaseInsensitive(attr, search_params.attribute))
                     {
                         auto ** vals = ldap_get_values_len(handle, msg, attr);
                         if (vals)

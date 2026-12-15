@@ -8,9 +8,7 @@
 #include <Dictionaries/DictionaryStructure.h>
 #include <IO/WriteHelpers.h>
 
-#include <boost/algorithm/string/predicate.hpp>
-#include <boost/algorithm/string/trim.hpp>
-
+#include <algorithm>
 #include <ranges>
 
 
@@ -219,13 +217,22 @@ VectorWithMemoryTracking<String> CassandraDictionarySource::splitHosts(const Str
     VectorWithMemoryTracking<String> res;
     for (auto host : std::views::split(hosts, ','))
     {
-        String trimmed(std::string_view(host.begin(), host.end()));
-        boost::algorithm::trim(trimmed);
+        String trimmed(trimWhitespace(std::string_view(host.begin(), host.end())));
         if (trimmed.empty())
             throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Empty host in the list of Cassandra hosts: '{}'", hosts);
         res.push_back(std::move(trimmed));
     }
     return res;
+}
+
+static void trimWhitespaceLeft(String & str)
+{
+    str.erase(str.begin(), std::find_if_not(str.begin(), str.end(), isWhitespaceASCII));
+}
+
+static void trimWhitespaceRight(String & str)
+{
+    str.erase(std::find_if_not(str.rbegin(), str.rend(), isWhitespaceASCII).base(), str.end());
 }
 
 /// For a full load, the `{condition}` placeholder of a custom query has to be removed:
@@ -239,18 +246,18 @@ static String removeConditionPlaceholderFromCQL(const String & query)
 
     String prefix = query.substr(0, condition_position);
     String suffix = query.substr(condition_position + CONDITION_PLACEHOLDER_TO_REPLACE_VALUE.size());
-    boost::algorithm::trim_right(prefix);
-    boost::algorithm::trim_left(suffix);
+    trimWhitespaceRight(prefix);
+    trimWhitespaceLeft(suffix);
 
     auto ends_with_word = [](const String & str, std::string_view word)
     {
-        return boost::algorithm::iends_with(str, word)
+        return str.size() >= word.size() && equalsCaseInsensitive(std::string_view(str).substr(str.size() - word.size()), word)
             && (str.size() == word.size() || isWhitespaceASCII(str[str.size() - word.size() - 1]));
     };
 
     auto starts_with_word = [](const String & str, std::string_view word)
     {
-        return boost::algorithm::istarts_with(str, word)
+        return equalsCaseInsensitive(std::string_view(str).substr(0, word.size()), word)
             && (str.size() == word.size() || isWhitespaceASCII(str[word.size()]));
     };
 
@@ -273,8 +280,8 @@ static String removeConditionPlaceholderFromCQL(const String & query)
             CONDITION_PLACEHOLDER_TO_REPLACE_VALUE, query);
     }
 
-    boost::algorithm::trim_right(prefix);
-    boost::algorithm::trim_left(suffix);
+    trimWhitespaceRight(prefix);
+    trimWhitespaceLeft(suffix);
     if (suffix.empty() || suffix.starts_with(';'))
         return prefix + suffix;
     return prefix + ' ' + suffix;
@@ -324,7 +331,7 @@ void CassandraDictionarySource::maybeAllowFiltering(String & query) const
     if (!configuration.allow_filtering)
         return;
     /// The generated queries end with a semicolon, a custom query may not.
-    boost::algorithm::trim_right(query);
+    trimWhitespaceRight(query);
     if (query.ends_with(';'))
         query.pop_back();
     query += " ALLOW FILTERING;";

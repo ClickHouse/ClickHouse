@@ -1,6 +1,6 @@
 #include <Storages/ObjectStorage/HDFS/HDFSCommon.h>
 #include <Poco/URI.h>
-#include <boost/algorithm/string/replace.hpp>
+#include <Common/StringUtils.h>
 #include <Common/re2.h>
 
 #if USE_HDFS
@@ -96,7 +96,9 @@ void loadFromConfig(
             #endif // USE_KRB5
         }
 
-        configuration.set(boost::replace_all_copy(key, "_", "."), config.getString(key_path));
+        String hdfs_key = key;
+        replaceAll(hdfs_key, "_", ".");
+        configuration.set(hdfs_key, config.getString(key_path));
     }
 }
 

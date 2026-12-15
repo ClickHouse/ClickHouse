@@ -37,7 +37,7 @@
 #include <Common/typeid_cast.h>
 
 #include <Poco/AccessExpireCache.h>
-#include <boost/algorithm/string/join.hpp>
+#include <fmt/ranges.h>
 #include <base/pathToString.h>
 #include <filesystem>
 #include <mutex>
@@ -157,7 +157,7 @@ public:
             throw Exception(ErrorCodes::UNKNOWN_SETTING,
                             "Setting {} is neither a builtin setting nor started with the prefix '{}"
                             "' registered for user-defined settings",
-                            String{setting_name}, boost::algorithm::join(registered_prefixes, "' or '"));
+                            String{setting_name}, fmt::join(registered_prefixes, "' or '"));
         }
 
         throw Exception(ErrorCodes::UNKNOWN_SETTING, "Unknown setting '{}'", String{setting_name});

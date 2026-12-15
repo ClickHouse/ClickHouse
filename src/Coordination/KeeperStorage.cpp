@@ -4,7 +4,6 @@
 #include <IO/Operators.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteHelpers.h>
-#include <boost/algorithm/string.hpp>
 
 #include <Common/Base64.h>
 #include <Common/Exception.h>
@@ -1404,7 +1403,7 @@ UInt64 KeeperStorage::WatchInfoHash::operator()(WatchInfo info) const
 String KeeperStorage::generateDigest(const String & userdata)
 {
     std::vector<String> user_password;
-    boost::split(user_password, userdata, [](char character) { return character == ':'; });
+    splitByAnyOf(user_password, userdata, ":");
     return user_password[0] + ":" + base64Encode(encodeSHA1(userdata));
 }
 

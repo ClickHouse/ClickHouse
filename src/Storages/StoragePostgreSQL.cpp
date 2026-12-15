@@ -56,7 +56,7 @@
 
 #include <base/range.h>
 
-#include <boost/algorithm/string/join.hpp>
+#include <fmt/ranges.h>
 
 
 namespace DB
@@ -1322,8 +1322,8 @@ ColumnsDescription doQueryResultStructure(pqxx::connection & connection, const S
     }
 
     pqxx::result type_names{tx.exec(
-        "SELECT format_type(type_oid, type_mod) FROM unnest(ARRAY[" + boost::algorithm::join(oids, ",")
-        + "]::oid[], ARRAY[" + boost::algorithm::join(type_modifiers, ",")
+        "SELECT format_type(type_oid, type_mod) FROM unnest(ARRAY[" + fmt::format("{}", fmt::join(oids, ","))
+        + "]::oid[], ARRAY[" + fmt::format("{}", fmt::join(type_modifiers, ","))
         + "]::integer[]) WITH ORDINALITY AS t(type_oid, type_mod, ord) ORDER BY ord")};
 
     std::vector<String> resolved_types(num_columns);
@@ -1356,8 +1356,8 @@ ColumnsDescription doQueryResultStructure(pqxx::connection & connection, const S
             ndims_exprs.push_back("array_ndims(c" + std::to_string(i) + ")");
 
         pqxx::result ndims_result{tx.exec(
-            "SELECT " + boost::algorithm::join(ndims_exprs, ",") + " FROM (" + query + "\n) AS __subquery("
-            + boost::algorithm::join(alias_columns, ",") + ") LIMIT 1")};
+            "SELECT " + fmt::format("{}", fmt::join(ndims_exprs, ",")) + " FROM (" + query + "\n) AS __subquery("
+            + fmt::format("{}", fmt::join(alias_columns, ",")) + ") LIMIT 1")};
 
         if (!ndims_result.empty())
         {

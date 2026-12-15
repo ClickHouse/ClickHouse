@@ -10,7 +10,6 @@
 #include <algorithm>
 #include <functional>
 #include <filesystem>
-#include <boost/algorithm/string.hpp>
 #include <Poco/DOM/Text.h>
 #include <Poco/DOM/Attr.h>
 #include <Poco/DOM/Comment.h>
@@ -40,7 +39,7 @@
 #include <IO/BufferWithOwnMemory.h>
 #include <Compression/ICompressionCodec.h>
 #include <Compression/CompressionCodecEncrypted.h>
-#include <boost/algorithm/hex.hpp>
+#include <Common/Hex.h>
 #endif
 
 #define PREPROCESSED_SUFFIX "-preprocessed"
@@ -264,9 +263,8 @@ std::string ConfigProcessor::encryptValue(const std::string & codec_name, const 
     memory.resize(codec.getCompressedReserveSize(static_cast<UInt32>(value.size())));
     auto bytes_written = codec.compress(value.data(), static_cast<UInt32>(value.size()), memory.data());
     std::string encrypted_value(memory.data(), bytes_written);
-    std::string hex_value;
-    /// NOLINTNEXTLINE(clang-analyzer-core.StackAddressEscape)
-    boost::algorithm::hex(encrypted_value.begin(), encrypted_value.end(), std::back_inserter(hex_value));
+    std::string hex_value(encrypted_value.size() * 2, '\0');
+    hexString<false>(reinterpret_cast<UInt8 *>(hex_value.data()), encrypted_value.data(), encrypted_value.size());
     return hex_value;
 }
 
@@ -276,15 +274,8 @@ Poco::XML::XMLString ConfigProcessor::decryptValue(std::string_view codec_name, 
     CompressionCodecEncrypted codec(encryption_method);
 
     std::string encrypted_value;
-
-    try
-    {
-        boost::algorithm::unhex(value, std::back_inserter(encrypted_value));
-    }
-    catch (const std::exception &)
-    {
+    if (!tryUnhexString(value, encrypted_value))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot read encrypted text, check for valid characters [0-9a-fA-F] and length");
-    }
 
     Poco::XML::XMLString decrypted_value;
     decrypted_value.resize(codec.readDecompressedBlockSize(encrypted_value.data()));
@@ -794,7 +785,7 @@ ConfigProcessor::Files ConfigProcessor::getConfigMergeFiles(const std::string & 
             std::string extension = pathToString(path.extension());
             std::string base_name = pathToString(path.stem());
 
-            boost::algorithm::to_lower(extension);
+            toLowerASCII(extension);
 
             // Skip non-config and temporary files
             if (fs::is_regular_file(path)
@@ -825,7 +816,7 @@ XMLDocumentPtr ConfigProcessor::parseConfig(const std::string & config_path, Poc
 {
     fs::path p = pathFromString(config_path);
     std::string extension = pathToString(p.extension());
-    boost::algorithm::to_lower(extension);
+    toLowerASCII(extension);
 
     /// `parseXMLFile` hands the path to `Poco::XML::FileInput` as a narrow string, but that is fine
     /// even on Windows: it interprets a narrow path as UTF-8 and opens the file through the wide API.

@@ -1,7 +1,7 @@
 #include <Planner/ActionsChain.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 
-#include <boost/algorithm/string/join.hpp>
+#include <fmt/ranges.h>
 
 #include <Columns/ColumnConst.h>
 #include <Core/Field.h>
@@ -181,7 +181,7 @@ void ActionsChainStep::dump(WriteBuffer & buffer) const
 
     if (!child_required_output_columns_names.empty())
     {
-        buffer << "Child required output columns " << boost::join(child_required_output_columns_names, ", ");
+        buffer << "Child required output columns " << fmt::format("{}", fmt::join(child_required_output_columns_names, ", "));
         buffer << '\n';
     }
 }

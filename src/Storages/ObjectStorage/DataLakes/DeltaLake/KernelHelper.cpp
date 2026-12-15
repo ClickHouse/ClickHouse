@@ -22,8 +22,7 @@
 #include <filesystem>
 #include <ranges>
 
-#include <boost/algorithm/string/predicate.hpp>
-#include <boost/algorithm/string/replace.hpp>
+#include <Common/StringUtils.h>
 
 #if USE_AZURE_BLOB_STORAGE
 #include <Storages/ObjectStorage/Azure/Configuration.h>
@@ -98,7 +97,7 @@ void setBuilderOption(BuilderGuard & guard, const std::string & name, std::strin
 /// The kernel parses the location as a URL, where `#` would start a fragment.
 std::string escapeForKernelUrl(std::string path)
 {
-    boost::replace_all(path, "#", "%23");
+    replaceAll(path, "#", "%23");
     return path;
 }
 
@@ -242,13 +241,13 @@ public:
         bool request_payer = false;
         for (const auto & header : object_storage->getS3StorageClient()->getClientConfiguration().extra_headers)
         {
-            if (boost::iequals(header.name, "x-amz-server-side-encryption-customer-key"))
+            if (equalsCaseInsensitive(header.name, "x-amz-server-side-encryption-customer-key"))
             {
                 set_option("aws_server_side_encryption", "sse-c");
                 set_option("aws_sse_customer_key_base64", header.value);
                 has_sse_customer_key = true;
             }
-            else if (boost::iequals(header.name, "x-amz-request-payer") && boost::iequals(std::string_view(header.value), "requester"))
+            else if (equalsCaseInsensitive(header.name, "x-amz-request-payer") && equalsCaseInsensitive(std::string_view(header.value), "requester"))
             {
                 set_option("aws_request_payer", "true");
                 request_payer = true;

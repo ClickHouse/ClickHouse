@@ -7,7 +7,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <Parsers/ParserRegistry.h>
 
-#include <boost/algorithm/string/trim.hpp>
+#include <Common/StringUtils.h>
 
 namespace DB
 {
@@ -34,7 +34,7 @@ void StorageSystemStatements::fillData(MutableColumns & res_columns, ContextPtr,
             size_t i = 0;
             res_columns[i++]->insert(statement_name);
             res_columns[i++]->insert(documentation.syntaxAsString());
-            res_columns[i++]->insert(boost::algorithm::trim_copy(documentation.description));
+            res_columns[i++]->insert(String(trimWhitespace(documentation.description)));
             res_columns[i++]->insert(documentation.parent);
 
             Array related;

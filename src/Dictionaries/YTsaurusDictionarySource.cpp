@@ -12,8 +12,7 @@
 #include <Core/Settings.h>
 #include <Common/parseRemoteDescription.h>
 #include <Common/Throttler.h>
-
-#include <boost/algorithm/string/split.hpp>
+#include <Common/StringUtils.h>
 
 #endif
 
@@ -86,7 +85,7 @@ void registerDictionarySourceYTsaurus(DictionarySourceFactory & factory)
                 }
                 configuration->settings.set(key, config.getString(config_prefix + "." + key));
             }
-            boost::split(configuration->http_proxy_urls, config.getString(config_prefix + ".http_proxy_urls"), [](char c) { return c == '|'; });
+            splitByAnyOf(configuration->http_proxy_urls, config.getString(config_prefix + ".http_proxy_urls"), "|");
             configuration->cypress_path = config.getString(config_prefix + ".cypress_path");
             configuration->oauth_token = config.getString(config_prefix + ".oauth_token");
             if (config.has(config_prefix + ".ytsaurus_columns_description"))

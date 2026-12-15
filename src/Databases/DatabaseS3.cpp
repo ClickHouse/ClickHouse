@@ -24,7 +24,7 @@
 #include <Storages/ObjectStorage/S3/S3SecretArguments.h>
 #include <TableFunctions/TableFunctionFactory.h>
 
-#include <boost/algorithm/string.hpp>
+#include <Common/StringUtils.h>
 #include <filesystem>
 
 namespace fs = std::filesystem;
@@ -277,7 +277,7 @@ DatabaseS3::Configuration DatabaseS3::parseArguments(ASTs engine_args, ContextPt
         if (engine_args.size() == 2)
         {
             auto second_arg = checkAndGetLiteralArgument<String>(engine_args[1], "NOSIGN");
-            if (boost::iequals(second_arg, "NOSIGN"))
+            if (equalsCaseInsensitive(second_arg, "NOSIGN"))
                 result.no_sign_request = true;
             else
                 throw Exception::createRuntime(ErrorCodes::BAD_ARGUMENTS, error_message.c_str());
@@ -289,7 +289,7 @@ DatabaseS3::Configuration DatabaseS3::parseArguments(ASTs engine_args, ContextPt
             auto key_id = checkAndGetLiteralArgument<String>(engine_args[1], "access_key_id");
             auto secret_key = checkAndGetLiteralArgument<String>(engine_args[2], "secret_access_key");
 
-            if (key_id.empty() || secret_key.empty() || boost::iequals(key_id, "NOSIGN"))
+            if (key_id.empty() || secret_key.empty() || equalsCaseInsensitive(key_id, "NOSIGN"))
                 throw Exception::createRuntime(ErrorCodes::BAD_ARGUMENTS, error_message.c_str());
 
             result.access_key_id = key_id;
