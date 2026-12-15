@@ -141,7 +141,7 @@ constexpr std::string_view rotation_failed = "Log file rotation failed";
 /// The channel writes records formatted above it, for example JSON; it must not add lines of its own.
 std::string jsonRecord(std::string_view text)
 {
-    return fmt::format("{{\"message\":\"{}\"}}", text);
+    return fmt::format(R"({{"message":"{}"}})", text);
 }
 
 bool allLinesAreJsonRecords(const std::string & text)
