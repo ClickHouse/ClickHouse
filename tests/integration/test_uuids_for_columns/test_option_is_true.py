@@ -292,6 +292,40 @@ def test_replicated_metadata_alter_keeps_uuid(started_cluster):
     assert column_uuid(node_2, "uuid_replicated", "y") == uuid_before_2
 
 
+def test_replicated_rename_and_reuse_column_name(started_cluster):
+    """
+    Renaming a column and adding a new column with the old name in one ALTER keeps the renamed
+    column's identity and gives the new column a fresh one on every replica.
+    """
+    keeper_path = "/clickhouse/tables/uuid_replicated_reuse_name"
+    for node in (node_1, node_2):
+        node.query("DROP TABLE IF EXISTS uuid_replicated_reuse SYNC")
+
+    node_1.query(
+        "CREATE TABLE uuid_replicated_reuse (x UInt8) "
+        f"ENGINE = ReplicatedMergeTree('{keeper_path}', 'r1') ORDER BY tuple()"
+    )
+    node_2.query(
+        "CREATE TABLE uuid_replicated_reuse (x UInt8) "
+        f"ENGINE = ReplicatedMergeTree('{keeper_path}', 'r2') ORDER BY tuple()"
+    )
+    old_uuid = column_uuid(node_1, "uuid_replicated_reuse", "x")
+    assert old_uuid != "00000000-0000-0000-0000-000000000000"
+    assert column_uuid(node_2, "uuid_replicated_reuse", "x") == old_uuid
+
+    node_1.query(
+        "ALTER TABLE uuid_replicated_reuse RENAME COLUMN x TO y, ADD COLUMN x String SETTINGS alter_sync = 2"
+    )
+    node_2.query("SYSTEM SYNC REPLICA uuid_replicated_reuse")
+
+    uuids_1 = table_column_uuids(node_1, "uuid_replicated_reuse")
+    uuids_2 = table_column_uuids(node_2, "uuid_replicated_reuse")
+    assert uuids_1 == uuids_2
+    assert uuids_1["y"] == old_uuid
+    assert uuids_1["x"] != "00000000-0000-0000-0000-000000000000"
+    assert uuids_1["x"] != old_uuid
+
+
 def test_replicated_memory_database_stays_nil(started_cluster):
     """
     A replica in a Memory database has no place to keep identities; a replicated metadata alter
@@ -675,6 +709,23 @@ def test_duplicate_column_uuid_rejected(started_cluster):
         == "0"
     )
 
+    # Two Nested declarations in one ALTER cannot reuse the declared parent identity either.
+    node_1.query("DROP TABLE IF EXISTS uuid_duplicate_nested_adds")
+    node_1.query("CREATE TABLE uuid_duplicate_nested_adds (a UInt8) ENGINE = MergeTree ORDER BY tuple()")
+    with pytest.raises(QueryRuntimeException) as exc:
+        node_1.query(
+            f"ALTER TABLE uuid_duplicate_nested_adds "
+            f"ADD COLUMN n1 Nested(x UInt8) COLUMN_UUID '{other_uuid}', "
+            f"ADD COLUMN n2 Nested(y UInt8) COLUMN_UUID '{other_uuid}'"
+        )
+    assert "Column UUID" in str(exc.value)
+    assert (
+        node_1.query(
+            "SELECT count() FROM system.columns WHERE table = 'uuid_duplicate_nested_adds' AND name LIKE 'n%.%'"
+        ).strip()
+        == "0"
+    )
+
     # Distinct explicit UUIDs keep working.
     node_1.query("DROP TABLE IF EXISTS uuid_distinct_create")
     node_1.query(
@@ -712,6 +763,8 @@ def test_on_cluster_alter_replay_does_not_mint_uuids(started_cluster):
     node_1.query(
         "CREATE TABLE uuid_replay_mint ON CLUSTER 'cluster' (x UInt8) ENGINE = MergeTree ORDER BY tuple()"
     )
+    node_1.query("DROP TABLE IF EXISTS uuid_nil_owner SYNC")
+    node_2.query("DROP TABLE IF EXISTS uuid_nil_replica SYNC")
     x_uuid = column_uuid(node_1, "uuid_replay_mint", "x")
     assert x_uuid != "00000000-0000-0000-0000-000000000000"
 
@@ -720,6 +773,10 @@ def test_on_cluster_alter_replay_does_not_mint_uuids(started_cluster):
         node_1.restart_clickhouse()
         node_1.query(
             "ALTER TABLE uuid_replay_mint ON CLUSTER 'cluster' ADD COLUMN y UInt8"
+        )
+        node_1.query(
+            "CREATE TABLE uuid_nil_owner (x UInt8) "
+            "ENGINE = ReplicatedMergeTree('/clickhouse/tables/uuid_nil_owner', 'r1') ORDER BY tuple()"
         )
     finally:
         node_1.exec_in_container(["bash", "-c", f"sed -i 's|false|true|' {config}"])
@@ -730,6 +787,19 @@ def test_on_cluster_alter_replay_does_not_mint_uuids(started_cluster):
     assert uuids_1 == uuids_2
     assert uuids_1["x"] == x_uuid
     assert uuids_1["y"] == "00000000-0000-0000-0000-000000000000"
+
+    # A second replica created while the feature is enabled must adopt the empty identities of the
+    # existing schema, not keep the fresh local UUIDs generated for its CREATE query.
+    node_2.query(
+        "CREATE TABLE uuid_nil_replica (x UInt8) "
+        "ENGINE = ReplicatedMergeTree('/clickhouse/tables/uuid_nil_owner', 'r2') ORDER BY tuple()"
+    )
+    zero_uuids(node_1.query(
+        "SELECT uuid FROM system.columns WHERE database = 'default' AND table = 'uuid_nil_owner' AND name = 'x'"
+    ))
+    zero_uuids(node_2.query(
+        "SELECT uuid FROM system.columns WHERE database = 'default' AND table = 'uuid_nil_replica' AND name = 'x'"
+    ))
 
 
 def test_create_as_table_after_disabling(started_cluster):
