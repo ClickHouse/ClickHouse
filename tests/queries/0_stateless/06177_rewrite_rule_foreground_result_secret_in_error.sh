@@ -23,9 +23,17 @@ response=$($CLICKHOUSE_CURL -sS "${CLICKHOUSE_URL}&query_rules=${RULE}&query_id=
 echo "$response" | grep -o -m1 "CANNOT_PARSE_TEXT"
 echo "$response" | grep -c "secret_06177"
 
-$CLICKHOUSE_CLIENT -q "
-    SYSTEM FLUSH LOGS query_log;
+# The `query_log` entry is written after the HTTP response is sent, so wait for it.
+while clickhouse_test_time_left; do
+    logged=$($CLICKHOUSE_CLIENT -q "
+        SYSTEM FLUSH LOGS query_log;
+        SELECT count() FROM system.query_log WHERE current_database = currentDatabase() AND query_id = '${query_id}';
+    ")
+    [ "$logged" -gt 0 ] && break
+    sleep 0.1
+done
 
+$CLICKHOUSE_CLIENT -q "
     SELECT type, query, applied_rules = ['${RULE}']
     FROM system.query_log
     WHERE current_database = currentDatabase() AND query_id = '${query_id}';
