@@ -209,9 +209,12 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
         /// (whether it supports transactions, whether it is a `MergeTree`) from the target, which loads a target
         /// that a database with `lazy_load_tables` has not loaded yet. The right to truncate the target is checked
         /// only by `StorageAlias::truncate`, after that, so it is required here before the target is loaded.
+        /// With `no_access_check` (the alias stands in for the inner table of a materialized view) the caller has
+        /// authorized the operation on the alias itself, but not on its target.
         if (query.kind == ASTDropQuery::Kind::Truncate && table->as<StorageAlias>())
         {
-            context_->checkAccess(AccessType::TRUNCATE, table_id);
+            if (!query.no_access_check)
+                context_->checkAccess(AccessType::TRUNCATE, table_id);
             checkAccessBeforeLoadingLazyTable(table, table_id, context_, {AccessType::TRUNCATE});
         }
 
@@ -222,9 +225,11 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             /// to drop the table must not be able to load it.
             const auto check_access_before_loading = [&]
             {
+                if (query.no_access_check)
+                    return;
                 if (query.kind == ASTDropQuery::Kind::Truncate)
                     context_->checkAccess(AccessType::TRUNCATE, table_id);
-                else if (query.kind != ASTDropQuery::Kind::Drop || !query.no_access_check)
+                else
                     context_->checkAccess(drop_storage, table_id);
             };
             const StoragePtr storage_to_count = [&]
