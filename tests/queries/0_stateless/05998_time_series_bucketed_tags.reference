@@ -1,10 +1,10 @@
 -- a row of the tags table per time series and bucket, a partition per month
-cpu	1	0
 cpu	1	86400
-cpu	1	2678400
-cpu	2	0
-mixed	3	0
+cpu	1	172800
+cpu	1	2764800
+cpu	2	86400
 mixed	3	86400
+mixed	3	172800
 197001
 197002
 -- queries in one bucket, over two months, in a time range without samples
@@ -18,8 +18,8 @@ cpu	{'__name__':'cpu','instance':'1'}
 cpu	{'__name__':'cpu','instance':'2'}
 mixed	{'__name__':'mixed','instance':'3'}
 -- buckets of six hours and a partition per day
-0
 21600
-86400
+43200
+108000
 19700101
 19700102

@@ -218,9 +218,9 @@ JOIN 이후의 필터가 일치하지 않는 행 또는 일치하는 행에 대�
 
 두 `MergeTree` 테이블이 모두 조인 키에 대한 동일한 함수로 파티션되어 있으면 JOIN을 파티션 단위로 실행합니다. 예를 들어 두 테이블이 모두 `PARTITION BY toYYYYMM(date)`로 파티션되어 있고 `ON l.date = r.date`로 조인되는 경우가 이에 해당합니다. 이때 조인 키가 같은 행은 두 테이블에서 ID가 같은 파티션에 위치하므로, 키의 해시에 따라 행을 분산하지 않고 각 파티션 그룹을 별도의 스트림에서 전용의 작은 해시 테이블로 조인합니다. 결과 행(result rows)을 생성할 수 없는 파티션은 읽지 않습니다. 예를 들어 `INNER JOIN`에서는 한쪽 테이블에만 존재하는 파티션을 읽지 않습니다.
 
-파티션은 최대 `max_threads`개의 그룹으로 분할되며, 각 그룹은 하나의 스레드가 읽고 조인합니다. 따라서 읽어야 할 파티션 수가 `max_threads`보다 적으면 조인에 평소보다 적은 수의 스레드가 사용됩니다.
+읽어야 할 파티션 수가 `max_threads` 이상이면 파티션은 크기가 거의 같은 `max_threads`개의 그룹으로 분할되며, 각 그룹은 하나의 스레드가 읽고 조인합니다. 파티션 수가 이보다 적으면 각 파티션이 하나의 그룹이 되고, 스레드는 그룹 크기에 비례하여 그룹 간에 분배되며 각 그룹에는 최소 1개의 스레드가 할당됩니다. 이는 `Merge` 테이블의 스레드가 하위 테이블 간에 분배되는 방식과 같습니다. 테이블 간에 공통 파티션이 하나뿐인 조인은 평소와 같이 실행되지만, 나머지 파티션은 읽지 않습니다.
 
-디스크로 유출(spill)될 수 있는 조인(`max_bytes_before_external_join` 및 `max_bytes_ratio_before_external_join` 참조)은 그룹 단위로 디스크 유출을 수행합니다. 임계값은 그룹 간에 균등하게 분배되며, 각 그룹은 자신의 오른쪽 입력이 할당된 몫에 도달하면 외부 조인으로 전환하고, 나머지 그룹은 계속 메모리에서 처리됩니다. 그룹의 몫은 최소 1 MiB이며, 전체 임계값이 이보다 작으면 전체 임계값이 할당됩니다.
+디스크로 유출(spill)될 수 있는 조인(`max_bytes_before_external_join` 및 `max_bytes_ratio_before_external_join` 참조)은 그룹 단위로 디스크 유출을 수행합니다. 임계값은 각 그룹의 스레드 수에 비례하여 그룹 간에 분배되며, 각 그룹은 자신의 오른쪽 입력이 할당된 몫에 도달하면 외부 조인으로 전환하고, 나머지 그룹은 계속 메모리에서 처리됩니다. 그룹의 몫은 해당 그룹의 스레드당 최소 1 MiB이며, 전체 임계값이 이보다 작으면 전체 임계값이 할당됩니다.
 
 `hash` 및 `parallel_hash` 알고리즘과, 동등 조건으로 이루어진 단일 논리합 항을 갖는 `INNER`, `LEFT`, `RIGHT`, `FULL` 조인에서 지원됩니다. 파티션 키의 모든 원소는 조인 키인 단일 컬럼에 대한 함수여야 합니다. 다음과 같은 경우에는 적용되지 않습니다. 파티션 키가 floating-point 컬럼이나 시간대가 명시되지 않은 `DateTime`에 의존하거나 `Int8` 또는 `Int16` 컬럼에 함수를 적용하는 경우(파트가 기록된 시점에 해당 컬럼이 `Enum`이었을 수 있음), 그리고 파트에 할당된 파티션이 해당 파트의 값에 대해 현재 파티션 키가 산출하는 파티션과 일치하지 않는 파트를 포함한 테이블입니다. 이러한 상황은 파티션 키 열(Partition Key Column)에 대해 `ALTER TABLE ... MODIFY COLUMN`을 수행한 후 발생할 수 있습니다.
 
@@ -663,6 +663,24 @@ JOIN 연산에서 왼쪽 테이블(left table)을 순서대로 읽는 방식을 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "반대쪽을 읽지 않으며 보존되는 쪽의 모든 행을 정확히 한 번씩 출력하는 `LEFT` 또는 `RIGHT` `JOIN`을 제거하는 새로운 설정입니다."}]}]} />
 
 반대쪽의 컬럼을 하나도 읽지 않으며 보존되는 쪽의 모든 행을 정확히 한 번씩 출력하는 `LEFT` 또는 `RIGHT` `JOIN`을 제거합니다. 이러한 조인으로는 `ANY` 조인과, 반대쪽이 조인 키 기준으로 중복 없는 행만 갖는 조인이 있습니다. 후자의 예로는 조인 키에 `GROUP BY` 또는 `DISTINCT`를 적용한 서브쿼리나, 파티션 키(partition key)가 없고 조인 키가 `UNIQUE KEY`를 모두 포함하는 테이블이 있습니다. 이때 반대쪽은 전혀 읽지 않습니다.
+
+## query_plan_remove_unused_subcolumns {#query_plan_remove_unused_subcolumns}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "쿼리에서 컬럼의 서브컬럼 외에 다른 부분을 사용하지 않으면 전체 컬럼 대신 서브컬럼만 읽도록 하는 새로운 설정입니다."}]}]} />
+
+쿼리에서 컬럼의 서브컬럼 외에 다른 부분을 사용하지 않으면 전체 컬럼 대신 해당 서브컬럼만 읽는 쿼리 계획 수준 최적화(query-plan-level optimization)를 켜거나 끕니다. 예를 들어, `SELECT t.a FROM (SELECT * FROM tab)`은 `t.a`만 읽습니다.
+[query&#95;plan&#95;enable&#95;optimizations](/ko/reference/settings/session-settings/query-plan#query_plan_enable_optimizations) 설정이 1일 때만 적용됩니다.
+
+<Note>
+  이 설정은 개발자가 디버깅 용도로만 사용해야 하는 전문가 수준의 설정입니다. 향후 하위 호환성이 없는 방식으로 변경되거나 제거될 수 있습니다.
+</Note>
+
+가능한 값:
+
+* 0 - 비활성화
+* 1 - 활성화
 
 ## query_plan_replace_always_true_filter {#query_plan_replace_always_true_filter}
 
