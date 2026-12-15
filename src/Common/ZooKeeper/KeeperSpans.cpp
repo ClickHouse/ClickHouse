@@ -85,7 +85,8 @@ void ZooKeeperOpentelemetrySpans::maybeFinalizeImpl(
     maybe_span.span->status_message = error_message;
 
 #if USE_NURAFT
-    if (const auto keeper_dispatcher = getKeeperDispatcher())
+    const auto keeper_dispatcher = getKeeperDispatcher();
+    if (keeper_dispatcher && !keeper_dispatcher->getKeeperContext()->isShutdownCalled())
         attributes.emplace_back("raft.role", keeper_dispatcher->getRoleString());
 #endif
 
