@@ -84,6 +84,25 @@ $CLICKHOUSE_CLIENT -n -q "
     $(status b);
 " 2>&1 | grep -oE 'UNKNOWN_IDENTIFIER|hypothetical projection `p_c`|status: +applicable' | LC_ALL=C sort -u
 
+echo "--- a column that EXCEPT STRICT or REPLACE STRICT names becomes MATERIALIZED or ALIAS: the error of ADD PROJECTION ---"
+for select in "* EXCEPT STRICT b" "* REPLACE STRICT (a + 1 AS b)"; do
+    for kind in MATERIALIZED ALIAS; do
+        whatif=$($CLICKHOUSE_CLIENT -n -q "
+            SET optimize_use_projections = 1;
+            DROP TABLE IF EXISTS t; DROP TABLE IF EXISTS t_twin;
+            CREATE TABLE t (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS ${table_settings};
+            CREATE TABLE t_twin AS t;
+            INSERT INTO t SELECT number, number FROM numbers(1000);
+            CREATE HYPOTHETICAL PROJECTION p ON t (SELECT ${select} ORDER BY a);
+            ALTER TABLE t MODIFY COLUMN b UInt64 ${kind} a + 1 SETTINGS mutations_sync = 2;
+            ALTER TABLE t_twin MODIFY COLUMN b UInt64 ${kind} a + 1 SETTINGS mutations_sync = 2;
+            $(status a);
+        " 2>&1 | grep -m1 -oE '\([A-Z_]+\)|status: +applicable')
+        twin=$($CLICKHOUSE_CLIENT -q "ALTER TABLE t_twin ADD PROJECTION p (SELECT ${select} ORDER BY a)" 2>&1 | grep -m1 -oE '\([A-Z_]+\)')
+        echo "${select}, ${kind}: ${whatif}, twin: ${twin:-ok}"
+    done
+done
+
 echo "--- without SHOW COLUMNS an estimate with a hypothetical index is denied ---"
 user="u_06188_${CLICKHOUSE_DATABASE}"
 url="${CLICKHOUSE_URL}&user=${user}&session_id=sess_06188_${CLICKHOUSE_DATABASE}&session_timeout=60"
@@ -99,5 +118,13 @@ ${CLICKHOUSE_CURL} -sS "${url}" --data-binary "CREATE HYPOTHETICAL INDEX i_b ON 
 $CLICKHOUSE_CLIENT -q "REVOKE SHOW COLUMNS ON ${CLICKHOUSE_DATABASE}.t FROM ${user}"
 ${CLICKHOUSE_CURL} -sS "${url}" --data-binary "EXPLAIN WHATIF SELECT a FROM ${CLICKHOUSE_DATABASE}.t WHERE b = 42" \
     | grep -oE 'ACCESS_DENIED|SHOW COLUMNS|status: +applicable' | LC_ALL=C sort -u
+
+echo "--- without SELECT on a column of a hypothetical index the error does not say to drop the index ---"
+$CLICKHOUSE_CLIENT -n -q "
+    GRANT SHOW COLUMNS ON ${CLICKHOUSE_DATABASE}.t TO ${user};
+    REVOKE SELECT(b) ON ${CLICKHOUSE_DATABASE}.t FROM ${user};
+"
+${CLICKHOUSE_CURL} -sS "${url}" --data-binary "EXPLAIN WHATIF SELECT a FROM ${CLICKHOUSE_DATABASE}.t WHERE a = 42" \
+    | grep -oE 'ACCESS_DENIED|Drop it|status: +applicable' | LC_ALL=C sort -u
 
 $CLICKHOUSE_CLIENT -q "DROP USER ${user}; DROP TABLE t; DROP TABLE IF EXISTS t_twin;"

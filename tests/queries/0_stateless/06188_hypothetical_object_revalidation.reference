@@ -27,6 +27,13 @@ hypothetical index `i_c`
 --- a dropped column that the projection reads: the error names the projection ---
 UNKNOWN_IDENTIFIER
 hypothetical projection `p_c`
+--- a column that EXCEPT STRICT or REPLACE STRICT names becomes MATERIALIZED or ALIAS: the error of ADD PROJECTION ---
+* EXCEPT STRICT b, MATERIALIZED: (BAD_ARGUMENTS), twin: (BAD_ARGUMENTS)
+* EXCEPT STRICT b, ALIAS: (BAD_ARGUMENTS), twin: (BAD_ARGUMENTS)
+* REPLACE STRICT (a + 1 AS b), MATERIALIZED: (BAD_ARGUMENTS), twin: (BAD_ARGUMENTS)
+* REPLACE STRICT (a + 1 AS b), ALIAS: (BAD_ARGUMENTS), twin: (BAD_ARGUMENTS)
 --- without SHOW COLUMNS an estimate with a hypothetical index is denied ---
 ACCESS_DENIED
 SHOW COLUMNS
+--- without SELECT on a column of a hypothetical index the error does not say to drop the index ---
+ACCESS_DENIED
