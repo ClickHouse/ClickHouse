@@ -108,6 +108,11 @@ UUID ASTColumnDeclaration::getUUID() const
     return UUIDHelpers::Nil;
 }
 
+bool ASTColumnDeclaration::hasUUID() const
+{
+    return findUUIDLiteralIndex(children).has_value();
+}
+
 void ASTColumnDeclaration::setUUID(UUID uuid)
 {
     if (uuid == UUIDHelpers::Nil)
@@ -116,6 +121,11 @@ void ASTColumnDeclaration::setUUID(UUID uuid)
         return;
     }
 
+    setUUIDClause(uuid);
+}
+
+void ASTColumnDeclaration::setUUIDClause(UUID uuid)
+{
     if (auto index = findUUIDLiteralIndex(children))
     {
         children[*index]->as<ASTLiteral &>().value = Field(uuid);
@@ -168,8 +178,8 @@ ASTPtr ASTColumnDeclaration::clone() const
         res->setTTL(node->clone());
     if (auto node = getCollation())
         res->setCollation(node->clone());
-    if (UUID column_uuid = getUUID(); column_uuid != UUIDHelpers::Nil)
-        res->setUUID(column_uuid);
+    if (hasUUID())
+        res->setUUIDClause(getUUID());
 
     return res;
 }
@@ -276,9 +286,9 @@ void ASTColumnDeclaration::formatImpl(WriteBuffer & ostr, const FormatSettings &
         ostr << ')';
     }
 
-    if (UUID column_uuid = getUUID(); column_uuid != UUIDHelpers::Nil)
+    if (hasUUID())
     {
-        ostr << ' '  << "COLUMN_UUID"  << ' ' << quoteString(toString(column_uuid));
+        ostr << ' '  << "COLUMN_UUID"  << ' ' << quoteString(toString(getUUID()));
     }
 }
 
@@ -296,8 +306,8 @@ void ASTColumnDeclaration::writeJSON(WriteBuffer & out) const
     w.writeBool("ephemeral_default", ephemeral_default);
     w.writeBool("primary_key_specifier", primary_key_specifier);
 
-    if (UUID column_uuid = getUUID(); column_uuid != UUIDHelpers::Nil)
-        w.writeString("uuid", toString(column_uuid));
+    if (hasUUID())
+        w.writeString("uuid", toString(getUUID()));
 
     w.writeChild("data_type", getType());
     w.writeChild("default_expression", getDefaultExpression());
@@ -379,7 +389,7 @@ void ASTColumnDeclaration::readJSON(const Poco::JSON::Object & json)
     setCollation(r.readChildOfType<ASTCollation>("collation"));
 
     if (r.has("uuid"))
-        setUUID(parseFromString<UUID>(r.getString("uuid")));
+        setUUIDClause(parseFromString<UUID>(r.getString("uuid")));
 }
 
 void ASTColumnDeclaration::forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f)

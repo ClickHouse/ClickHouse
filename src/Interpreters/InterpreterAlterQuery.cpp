@@ -785,10 +785,16 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 
             /// An explicit `COLUMN_UUID` while the feature is off is a user mistake, but the internal form of
             /// the query (a DDL replay from a host where the feature is on) is accepted and applied as is.
-            if (col_decl.getUUID() != UUIDHelpers::Nil && !enable_column_uuids && !getContext()->isDDLOrOnClusterInternal())
+            if (col_decl.hasUUID() && !enable_column_uuids && !getContext()->isDDLOrOnClusterInternal())
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
                     "Column UUIDs are disabled on this server by the `enable_uuids_for_columns` setting");
+
+            if (col_decl.hasUUID() && col_decl.getUUID() == UUIDHelpers::Nil && !getContext()->isDDLOrOnClusterInternal())
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "COLUMN_UUID cannot be the nil UUID for column {}",
+                    backQuote(col_decl.name));
 
             /// Mint the identity only on the submitting host: a replay of a logged ALTER must keep the
             /// UUID the query carries (or none, if the initiator had the feature off), otherwise every

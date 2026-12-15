@@ -492,7 +492,7 @@ bool IParserColumnDeclaration<NameParser>::parseImpl(Pos & pos, ASTPtr & node, E
 
     /// Set last: the identity is a child, and appending it last keeps the canonical child order.
     if (column_uuid)
-        column_declaration->setUUID(*column_uuid);
+        column_declaration->setUUIDClause(*column_uuid);
 
     return true;
 }

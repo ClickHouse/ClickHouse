@@ -289,6 +289,12 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
             command.comment = ast_comment.value.safeGet<String>();
         }
 
+        if (ast_col_decl.hasUUID() && ast_col_decl.getUUID() == UUIDHelpers::Nil)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "COLUMN_UUID cannot be the nil UUID for column {}",
+                backQuote(ast_col_decl.name));
+
         if (UUID column_uuid = ast_col_decl.getUUID(); column_uuid != UUIDHelpers::Nil)
             command.uuid = column_uuid;
 
@@ -338,7 +344,7 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
         const auto & ast_col_decl = command_ast->col_decl->as<ASTColumnDeclaration &>();
         checkColumnDeclarationIsSupportedByAlter(ast_col_decl, "MODIFY COLUMN");
 
-        if (ast_col_decl.getUUID() != UUIDHelpers::Nil)
+        if (ast_col_decl.hasUUID())
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "Cannot change the UUID of a column: `COLUMN_UUID` is only accepted in `ALTER TABLE ... ADD COLUMN`, "

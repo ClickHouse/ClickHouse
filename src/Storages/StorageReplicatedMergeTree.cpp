@@ -1485,8 +1485,19 @@ void StorageReplicatedMergeTree::createReplicaAttempt(const StorageMetadataPtr &
     LOG_DEBUG(log, "Creating replica {}", replica_path);
 
     const String local_metadata = ReplicatedMergeTreeTableMetadata(*this, metadata_snapshot).toString();
-    const String local_columns = metadata_snapshot->getColumns().toString(
-        /*include_comments=*/ true, /*include_codecs=*/ true, /*include_column_uuids=*/ true);
+    String local_columns;
+    auto database = DatabaseCatalog::instance().tryGetDatabase(getStorageID().database_name);
+    const bool database_supports_uuids = database && database->getUUID() != UUIDHelpers::Nil;
+    if (!database_supports_uuids && zookeeper->tryGet(zkutil::joinZooKeeperPath(zookeeper_path, "columns"), local_columns))
+    {
+        /// The per-replica `/columns` node is a recovery source for other replicas, so it carries the
+        /// shared identities even when this database cannot keep them in its local metadata.
+    }
+    else
+    {
+        local_columns = metadata_snapshot->getColumns().toString(
+            /*include_comments=*/ true, /*include_codecs=*/ true, /*include_column_uuids=*/ true);
+    }
     const String local_metadata_version = toString(metadata_snapshot->getMetadataVersion());
     const String creator_info = toString(getStorageID().uuid) + "|" + toString(ServerUUID::get());
 
@@ -7284,9 +7295,11 @@ bool StorageReplicatedMergeTree::executeMetadataAlter(const StorageReplicatedMer
         const bool database_supports_uuids = database->getUUID() != UUIDHelpers::Nil;
 
         /// All replicas share column identities, so the altering replica's completed schema is
-        /// authoritative. A database without support for identities must never store one.
+        /// authoritative. A database without support for identities must never store one locally,
+        /// but its per-replica `/columns` node must keep the shared identities for replica recovery.
+        ColumnsDescription columns_for_local = columns_from_entry;
         if (!database_supports_uuids)
-            columns_from_entry.resetColumnUUIDs();
+            columns_for_local.resetColumnUUIDs();
 
         /// If metadata nodes have changed, we will update table structure locally.
         Coordination::Requests requests;
@@ -7321,7 +7334,7 @@ bool StorageReplicatedMergeTree::executeMetadataAlter(const StorageReplicatedMer
 
         const auto table_metadata = ReplicatedMergeTreeTableMetadata(*this, current_metadata);
         auto metadata_diff = table_metadata.checkAndFindDiff(metadata_from_entry, current_metadata->columns, current_metadata->virtuals, getStorageID().getNameForLogs(), getContext());
-        setTableStructure(table_id, alter_context, std::move(columns_from_entry), metadata_diff, entry.alter_version);
+        setTableStructure(table_id, alter_context, std::move(columns_for_local), metadata_diff, entry.alter_version);
 
         auto applied_metadata_snapshot = getInMemoryMetadataPtr(getContext(), true);
         LOG_INFO(log, "Applied changes to the metadata of the table. Current metadata version: {}", applied_metadata_snapshot->getMetadataVersion());

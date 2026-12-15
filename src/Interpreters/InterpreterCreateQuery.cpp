@@ -2981,11 +2981,28 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         for (const auto & child : create.columns_list->columns->children)
         {
             const auto & column = child->as<const ASTColumnDeclaration &>();
-            if (column.getUUID() != UUIDHelpers::Nil)
+            if (column.hasUUID())
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
                     "Column UUIDs are disabled on this server by the `enable_uuids_for_columns` setting, "
                     "cannot specify `COLUMN_UUID` for column {}",
+                    backQuote(column.name));
+        }
+    }
+
+    /// An explicit nil `COLUMN_UUID` is not the same as an absent clause: reject it rather than
+    /// silently treating it as a request to generate a fresh identity.
+    if (!create.isTemporary() && create.columns_list && create.columns_list->columns
+        && isFreshDefinition(mode) && !is_restore_from_backup
+        && !getContext()->isDDLOrOnClusterInternal() && !create.has_attach_from_path)
+    {
+        for (const auto & child : create.columns_list->columns->children)
+        {
+            const auto & column = child->as<const ASTColumnDeclaration &>();
+            if (column.hasUUID() && column.getUUID() == UUIDHelpers::Nil)
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "COLUMN_UUID cannot be the nil UUID for column {}",
                     backQuote(column.name));
         }
     }
