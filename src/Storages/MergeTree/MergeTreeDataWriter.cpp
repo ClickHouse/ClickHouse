@@ -219,7 +219,7 @@ void updateTTLInfoValue(MergeTreeDataPartTTLInfo & ttl_info, time_t value, bool 
 template <bool with_where, typename TTLType, typename WhereColumnType, typename ValueExtractor>
 void updateTTLInfo(
     MergeTreeDataPartTTLInfo & ttl_info,
-    const PaddedPODArray<TTLType> & ttl_data,
+    PaddedSpan<const TTLType> ttl_data,
     const WhereColumnType * where_column,
     bool zero_ttl_never_expires,
     ValueExtractor && value_extractor)
@@ -396,7 +396,7 @@ void updateTTL(
         ttl_infos.updatePartMinMaxTTL(ttl_info);
 }
 
-void addSubcolumnsFromSortingKeyAndSkipIndicesExpression(const ExpressionActionsPtr & expr, Block & block)
+void addSubcolumnsFromSortingKeyAndSkipIndicesExpression(const ExpressionActionsPtr & expr, Block & block, const ColumnsDescription & table_columns)
 {
     /// Iterate over required columns in the expression and check if block doesn't have this column.
     /// It can happen only if required column is a actually a subcolumn of some column in the block.
@@ -405,7 +405,7 @@ void addSubcolumnsFromSortingKeyAndSkipIndicesExpression(const ExpressionActions
     for (const auto & required_column : expr->getRequiredColumns())
     {
         if (!block.has(required_column))
-            block.insert(block.getSubcolumnByName(required_column));
+            block.insert(table_columns.getSubcolumnFromBlock(block, required_column));
     }
 }
 
@@ -645,7 +645,7 @@ Block MergeTreeDataWriter::mergeBlock(
     for (const auto * column_name : {&merging_params.sign_column, &merging_params.version_column, &merging_params.is_deleted_column})
     {
         if (!column_name->empty() && !block.has(*column_name))
-            block.insert(block.getSubcolumnByName(*column_name));
+            block.insert(metadata_snapshot->getColumns().getSubcolumnFromBlock(block, *column_name));
     }
 
     SharedHeader header = std::make_shared<const Block>(std::move(block));
@@ -875,7 +875,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     /// Do not write _block_number and _block_offset for 0-level parts: block number is not known on this step.
     const auto minmax_columns = MergeTreeData::getMinMaxColumns(*metadata_snapshot, data_settings, MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY);
     auto minmax_idx = std::make_shared<IMergeTreeDataPart::MinMaxIndex>();
-    minmax_idx->update(block, minmax_columns);
+    minmax_idx->update(block, minmax_columns, metadata_snapshot->getColumns());
 
     const bool optimize_on_insert = !isPatchPartitionId(partition_id)
         && global_settings[Setting::optimize_on_insert]
@@ -907,7 +907,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     if (metadata_snapshot->hasSortingKey() || metadata_snapshot->hasSecondaryIndices())
     {
         auto expr = data.getSortingKeyAndSkipIndicesExpression(metadata_snapshot, indices, is_computed_before_merge);
-        addSubcolumnsFromSortingKeyAndSkipIndicesExpression(expr, block);
+        addSubcolumnsFromSortingKeyAndSkipIndicesExpression(expr, block, metadata_snapshot->getColumns());
         expr->execute(block);
     }
 
@@ -967,7 +967,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
         /// The merge may drop rows, so the min/max index of the part is computed again from the merged rows.
         /// Otherwise it may hold values of no stored row, and it is used to answer queries such as `max` of a column.
         minmax_idx = std::make_shared<IMergeTreeDataPart::MinMaxIndex>();
-        minmax_idx->update(block, minmax_columns);
+        minmax_idx->update(block, minmax_columns, metadata_snapshot->getColumns());
     }
 
     if (expr_after_merge)
@@ -982,7 +982,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
             if (block.has(required_column) && !table_columns.hasPhysical(required_column)
                 && table_columns.hasSubcolumn(GetColumnsOptions::AllPhysical, required_column))
                 block.erase(required_column);
-        addSubcolumnsFromSortingKeyAndSkipIndicesExpression(expr_after_merge, block);
+        addSubcolumnsFromSortingKeyAndSkipIndicesExpression(expr_after_merge, block, metadata_snapshot->getColumns());
         expr_after_merge->execute(block);
     }
 
@@ -1265,38 +1265,37 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
                     log, "Spent {} ms calculating projection {} for the part {}", watch.elapsed() / 1000, projection.name, new_data_part->name);
             }
 
-            if (projection_block.rows())
+            /// A projection part is written even when no row passes the projection's `WHERE`:
+            /// merges require all source parts to have the same set of projection parts.
+            auto proj_temp_part
+                = writeProjectionPart(data, projection_block, projection, new_data_part.get(), compression_codec, /*merge_is_needed=*/false, context);
+            new_data_part->addProjectionPart(projection.name, std::move(proj_temp_part->part));
+
+            if (global_settings[Setting::finalize_projection_parts_synchronously])
             {
-                auto proj_temp_part
-                    = writeProjectionPart(data, projection_block, projection, new_data_part.get(), compression_codec, /*merge_is_needed=*/false, context);
-                new_data_part->addProjectionPart(projection.name, std::move(proj_temp_part->part));
-
-                if (global_settings[Setting::finalize_projection_parts_synchronously])
+                /// Finish each projection stream's finalizer immediately to release
+                /// output stream memory (writer buffers, S3 write buffers, etc.).
+                /// We cannot call proj_temp_part->finalize() here because the part
+                /// has already been moved to new_data_part above. The projection
+                /// part's precommitTransaction() will be handled later by the main
+                /// temp_part->finalize() which iterates part->getProjectionParts().
+                for (auto & stream : proj_temp_part->streams)
                 {
-                    /// Finish each projection stream's finalizer immediately to release
-                    /// output stream memory (writer buffers, S3 write buffers, etc.).
-                    /// We cannot call proj_temp_part->finalize() here because the part
-                    /// has already been moved to new_data_part above. The projection
-                    /// part's precommitTransaction() will be handled later by the main
-                    /// temp_part->finalize() which iterates part->getProjectionParts().
-                    for (auto & stream : proj_temp_part->streams)
-                    {
-                        stream.finalizer.finish();
+                    stream.finalizer.finish();
 
-                        /// The stream does not outlive this iteration, so its marks are taken now.
-                        auto marks = stream.stream->releaseCachedMarks();
-                        auto index_marks = stream.stream->releaseCachedIndexMarks();
-                        if (!marks.empty() || !index_marks.empty())
-                            temp_part->released_projection_marks.push_back({projection.name, std::move(marks), std::move(index_marks)});
-                    }
+                    /// The stream does not outlive this iteration, so its marks are taken now.
+                    auto marks = stream.stream->releaseCachedMarks();
+                    auto index_marks = stream.stream->releaseCachedIndexMarks();
+                    if (!marks.empty() || !index_marks.empty())
+                        temp_part->released_projection_marks.push_back({projection.name, std::move(marks), std::move(index_marks)});
                 }
-                else
+            }
+            else
+            {
+                for (auto & stream : proj_temp_part->streams)
                 {
-                    for (auto & stream : proj_temp_part->streams)
-                    {
-                        stream.projection_name = projection.name;
-                        temp_part->streams.emplace_back(std::move(stream));
-                    }
+                    stream.projection_name = projection.name;
+                    temp_part->streams.emplace_back(std::move(stream));
                 }
             }
         }
@@ -1330,6 +1329,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeProjectionPartImpl(
     const ProjectionDescription & projection,
     CompressionCodecPtr compression_codec,
     MergeTreeIndices indices,
+    const WriteSettings & write_settings,
     bool merge_is_needed,
     bool try_adaptive_codec,
     ContextPtr context,
@@ -1385,7 +1385,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeProjectionPartImpl(
     if (metadata_snapshot->hasSortingKey() || metadata_snapshot->hasSecondaryIndices())
     {
         auto expr = data.getSortingKeyAndSkipIndicesExpression(metadata_snapshot, {});
-        addSubcolumnsFromSortingKeyAndSkipIndicesExpression(expr, block);
+        addSubcolumnsFromSortingKeyAndSkipIndicesExpression(expr, block, metadata_snapshot->getColumns());
         expr->execute(block);
     }
 
@@ -1489,8 +1489,8 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeProjectionPartImpl(
         /// single one is installed as the projection of the resulting part by renaming, so it is a part of what
         /// replicas compare. Projections written on insert are not compared - other replicas fetch them.
         is_temp
-            ? getWriteSettingsForMergeOrMutation(data.getContext()->getWriteSettings(), data.supportsReplication())
-            : data.getContext()->getWriteSettings(),
+            ? getWriteSettingsForMergeOrMutation(write_settings, data.supportsReplication())
+            : write_settings,
         static_cast<WrittenOffsetSubstreams *>(nullptr),
         try_adaptive_codec,
         /// A separate instance: `<name>.proj/` is its own part directory.
@@ -1537,6 +1537,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeProjectionPart(
         projection,
         std::move(compression_codec),
         std::move(indices),
+        context->getWriteSettings(),
         merge_is_needed,
         /*try_adaptive_codec=*/ false,
         context);
@@ -1574,6 +1575,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempProjectionPart(
         projection,
         std::move(compression_codec),
         std::move(indices),
+        context->getWriteSettings(),
         /*merge_is_needed=*/ true,
         /*try_adaptive_codec=*/ !is_explicit_recompression,
         context,
