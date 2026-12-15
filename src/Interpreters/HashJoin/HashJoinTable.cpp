@@ -71,7 +71,7 @@ constexpr std::array<UInt64, 4> sketch_secret{0xbe4ba423396cfeb8ULL, 0x1cad21f72
 /// 32 bytes sums the folded 128-bit products of its pairs of words, each word mixed with a word of the secret, and ends as XXH3
 /// does. A string key takes XXH3.
 template <typename Key>
-ALWAYS_INLINE UInt64 sketchHash(const Key & key)
+ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW UInt64 sketchHash(const Key & key)
 {
     if constexpr (std::unsigned_integral<Key>)
         return joinKeySketchHash(key);
