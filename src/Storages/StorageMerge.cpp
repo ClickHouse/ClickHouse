@@ -1726,12 +1726,14 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 /// (e.g. storage->read, getQueryProcessingStage) sees the correct table identity,
                 /// even though the shared query_tree internally still references the representative table.
                 const auto & storage_lock = std::get<2>(table);
-                auto replacement_table_expression = std::make_shared<TableNode>(storage, storage_lock, nested_storage_snapshot);
+                /// The node has the name the table was found by: the query of a child is printed from it and analyzed again.
+                auto replacement_table_expression = std::make_shared<TableNode>(
+                    storage, StorageID(std::get<0>(table), std::get<3>(table), storage->getStorageID().uuid), storage_lock, nested_storage_snapshot);
                 replacement_table_expression->setAlias(modified_query_info.table_expression->getAlias());
                 if (query_info.table_expression_modifiers)
                     replacement_table_expression->setTableExpressionModifiers(*query_info.table_expression_modifiers);
                 modified_query_info.table_expression = replacement_table_expression;
-                modified_query_info.storage_id = StorageID(std::get<0>(table), std::get<3>(table));
+                modified_query_info.storage_id = replacement_table_expression->getStorageID();
                 if (modified_query_info.planner_context)
                 {
                     /// Create a fresh PlannerContext for this table (just like getModifiedQueryInfo does)
@@ -2088,7 +2090,9 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
 
     if (modified_query_info.table_expression)
     {
-        auto replacement_table_expression = std::make_shared<TableNode>(storage, storage_lock, storage_snapshot_);
+        /// The node has the name the table was found by: the query of a child is printed from it and analyzed again.
+        auto replacement_table_expression = std::make_shared<TableNode>(
+            storage, StorageID(database_name, table_name, current_storage_id.uuid), storage_lock, storage_snapshot_);
         replacement_table_expression->setAlias(modified_query_info.table_expression->getAlias());
         if (query_info.table_expression_modifiers)
             replacement_table_expression->setTableExpressionModifiers(*query_info.table_expression_modifiers);
@@ -2106,7 +2110,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             required_column_names,
             select_only_required_columns);
         modified_query_info.table_expression = replacement_table_expression;
-        modified_query_info.storage_id = StorageID(database_name, table_name);
+        modified_query_info.storage_id = replacement_table_expression->getStorageID();
         modified_query_info.planner_context->getOrCreateTableExpressionData(replacement_table_expression);
 
         auto get_column_options = GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(storage_snapshot_->storage.supportsSubcolumns()).withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
