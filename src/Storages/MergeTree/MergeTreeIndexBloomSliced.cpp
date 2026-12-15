@@ -2671,10 +2671,7 @@ MergeTreeIndexBloomSliced::MergeTreeIndexBloomSliced(
 
 MergeTreeIndexSubstreams MergeTreeIndexBloomSliced::getSubstreams() const
 {
-    return {
-        {MergeTreeIndexSubstream::Type::Regular, "", ".idx"},
-        {MergeTreeIndexSubstream::Type::BloomSlicedIndexBitmaps, ".bsb", ".idx"},
-    };
+    return bloomSlicedIndexPotentialSubstreams();
 }
 
 MergeTreeIndexFormat MergeTreeIndexBloomSliced::getPhysicalFormat(
@@ -2709,6 +2706,15 @@ MergeTreeIndexPtr bloomSlicedIndexCreator(StorageMetadataPtr metadata_snapshot, 
     auto parsed = parseAndValidate(index);
     parsed.params.index_granularity_rows = settings[MergeTreeSetting::index_granularity];
     return std::make_shared<MergeTreeIndexBloomSliced>(std::move(metadata_snapshot), index, parsed.params, std::move(parsed.tokenizer));
+}
+
+MergeTreeIndexSubstreams bloomSlicedIndexPotentialSubstreams()
+{
+    /// Every version of the index writes both substreams.
+    return {
+        {MergeTreeIndexSubstream::Type::Regular, "", ".idx"},
+        {MergeTreeIndexSubstream::Type::BloomSlicedIndexBitmaps, ".bsb", ".idx"},
+    };
 }
 
 void bloomSlicedIndexValidator(const IndexDescription & index, bool, const MergeTreeSettings & settings)
