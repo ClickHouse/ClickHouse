@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-fasttest, no-shared-merge-tree, no-random-detach
+# Tags: zookeeper, no-fasttest, no-shared-merge-tree, no-random-detach
 # no-fasttest: Waiting for failed mutations is slow: https://github.com/ClickHouse/ClickHouse/issues/67936
 # no-shared-merge-tree: kill mutation looks different, implemented another test
 # Tag no-random-detach: the `ALTER TABLE replicated_mutation_table UPDATE` runs in the background (`&`); the reattach

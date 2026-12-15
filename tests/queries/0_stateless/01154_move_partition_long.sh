@@ -116,7 +116,7 @@ function drop_part_thread()
     done
 }
 
-TIMEOUT=40
+TIMEOUT=10
 
 insert_thread src &
 insert_thread src &
