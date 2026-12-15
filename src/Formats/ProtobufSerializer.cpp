@@ -3803,9 +3803,10 @@ namespace
 
             used_column_indices.clear();
             used_column_indices.reserve(num_columns);
-            std::vector<size_t> used_column_indices_sorted_container;
+            VectorWithMemoryTracking<size_t> used_column_indices_sorted_container;
             used_column_indices_sorted_container.reserve(num_columns);
-            std::flat_set<size_t> used_column_indices_sorted(std::sorted_unique, std::move(used_column_indices_sorted_container));
+            std::flat_set<size_t, std::less<size_t>, VectorWithMemoryTracking<size_t>> used_column_indices_sorted(
+                std::sorted_unique, std::move(used_column_indices_sorted_container));
             size_t sequential_column_index = 0;
 
             auto add_field_serializer = [&](std::string_view column_name_,
