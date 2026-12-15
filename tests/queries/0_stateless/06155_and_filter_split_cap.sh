@@ -41,3 +41,19 @@ $CLICKHOUSE_CLIENT --query "
     SELECT count() FROM numbers(1000000) WHERE ${atoms}number % 2 > 1${products}
     SETTINGS max_threads = 1, max_block_size = 65536, query_plan_filter_push_down = 0, query_plan_merge_filters = 1,
         compile_expressions = 0, max_memory_usage = 50000000"
+
+# With reordering, the cheap last condition is split before the sixteen heavy `like` after the first eight,
+# so the heavy conditions run only on the rows it selects. Print the position of its filter.
+atoms=$(seq 11 18 | sed 's/.*/number % & < 20 AND /' | tr -d '\n')
+likes=$(seq 0 15 | sed "s/.*/s LIKE '%&%' AND /" | tr -d '\n')
+$CLICKHOUSE_CLIENT --query "
+    CREATE TABLE t_and_split (number UInt64, s String) ENGINE = Memory;
+    SELECT number FROM (
+        SELECT rowNumberInAllBlocks() + 1 AS number, explain FROM (
+            EXPLAIN actions = 1, compact = 1, pretty = 0
+            SELECT number FROM t_and_split WHERE ${atoms}${likes}number % 3 = 0
+            SETTINGS query_plan_merge_filters = 1, query_plan_filter_push_down = 0, optimize_move_to_prewhere = 0,
+                short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 1)
+        WHERE explain LIKE '%AND column%')
+    WHERE explain LIKE '%equals(modulo(%';
+    DROP TABLE t_and_split;"

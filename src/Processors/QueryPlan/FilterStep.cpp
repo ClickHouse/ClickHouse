@@ -496,6 +496,40 @@ static ActionsAndName splitAndFilterGroup(ActionsDAG & dag, const ActionsDAG::No
     return ActionsAndName{std::move(split_result.first), std::move(name)};
 }
 
+/// With `reorder`, `trySplitSingleAndFilter` may split an atom before the heavy atoms in front of it.
+/// Returns how many leading atoms, at most `limit`, it would split one by one in the written order,
+/// so that grouping them does not change the order of evaluation.
+static size_t countAtomsSplitInWrittenOrder(const ActionsDAG::NodeRawConstPtrs & atoms, size_t limit)
+{
+    /// The scan in `trySplitSingleAndFilter` passes over such atoms looking for an atom to move in front of them.
+    auto is_passed_over = [](const ActionsDAG::Node * atom)
+    {
+        return !canBeMovedToTheFrontOfAndChain(atom) && isHeavyAndChainAtom(atom) && !hasOrderSensitiveFunctions(atom);
+    };
+
+    size_t i = 0;
+    while (i < limit && i < atoms.size())
+    {
+        if (!is_passed_over(atoms[i]))
+        {
+            ++i;
+            continue;
+        }
+
+        size_t next = i + 1;
+        while (next < atoms.size() && is_passed_over(atoms[next]))
+            ++next;
+
+        /// The atom after the heavy ones would be split before them.
+        if (next < atoms.size() && canBeMovedToTheFrontOfAndChain(atoms[next]))
+            return i;
+
+        i = next;
+    }
+
+    return std::min(i, limit);
+}
+
 static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters(ActionsDAG & dag, const std::string & filter_name, bool reorder)
 {
     /// Each split copies the remaining DAG, so splitting every condition takes quadratic time.
@@ -527,8 +561,8 @@ static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters
             }
             else
             {
-                atoms.resize(max_atoms_per_filter);
-                if (canEvaluateAndAtomsTogether(atoms))
+                atoms.resize(reorder ? countAtomsSplitInWrittenOrder(atoms, max_atoms_per_filter) : max_atoms_per_filter);
+                if (atoms.size() > 1 && canEvaluateAndAtomsTogether(atoms))
                 {
                     res.push_back(splitAndFilterGroup(dag, atoms));
                     continue;
