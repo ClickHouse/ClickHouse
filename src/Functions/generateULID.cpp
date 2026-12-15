@@ -65,9 +65,7 @@ public:
         vec_res.resize(input_rows_count * ULID_LENGTH);
 
         ULID::Generator generator;
-
-        for (size_t offset = 0, size = vec_res.size(); offset < size; offset += ULID_LENGTH)
-            generator.generate(reinterpret_cast<char *>(&vec_res[offset]));
+        generator.generate(reinterpret_cast<char *>(vec_res.data()), input_rows_count);
 
         return col_res;
     }
