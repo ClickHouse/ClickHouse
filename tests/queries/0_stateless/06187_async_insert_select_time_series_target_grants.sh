@@ -23,10 +23,11 @@ run_insert()
 {
     local label=$1
     local metric_name=$2
+    local wait_for_async_insert=$3
     local output
     # `async_insert_max_data_size` is set so that a randomized small value cannot change the route.
     output=$($CLIENT --user "${user}" --query_id "${qid_prefix}_${label}" \
-        --async_insert 1 --async_insert_select_as_async_insert 1 --wait_for_async_insert 0 \
+        --async_insert 1 --async_insert_select_as_async_insert 1 --wait_for_async_insert "${wait_for_async_insert}" \
         --async_insert_max_data_size 10485760 --deduplicate_insert_select enable_when_possible \
         -q "INSERT INTO ts (metric_name, tags, samples)
             SELECT '${metric_name}', map('job', 'api'), [(toDateTime64('2026-01-01 00:00:00', 3, 'UTC'), 1.0)]" 2>&1)
@@ -60,19 +61,21 @@ grant_targets()
 }
 
 # No grant on the target tables: the denial reaches the client although `wait_for_async_insert = 0`.
-run_insert no_target_grants denied
+run_insert no_target_grants denied 0
 
 # A table-level grant on the samples target only: one target granted is not enough, all of them are checked.
 grant_targets '.inner%.samples.%' table
-run_insert some_target_grants partially_granted
+run_insert some_target_grants partially_granted 0
 
 # Column-level grants on every column of every target table: synchronous, and the insert succeeds.
 grant_targets '.inner%' columns
-run_insert column_grants by_column
+run_insert column_grants by_column 0
 
 # Table-level grants on each target table by name: the insert takes the asynchronous insert queue route.
+# It waits for the flush: `SYSTEM FLUSH ASYNC INSERT QUEUE ts` does not wait for a batch the queue's own
+# timeout has already started to flush, so with `wait_for_async_insert = 0` the row could be read too early.
 grant_targets '.inner%' table
-run_insert table_grants by_table
+run_insert table_grants by_table 1
 
 $CLIENT -q "SYSTEM FLUSH LOGS query_log"
 echo "-- route of each query"

@@ -26,9 +26,9 @@ run_case()
 $CLIENT -q "DROP TABLE IF EXISTS ts"
 $CLIENT -q "CREATE TABLE ts ENGINE = TimeSeries"
 
-# A single small block goes through the queue, waited for or not.
+# A single small block goes through the queue. Every case waits for its flush: `SYSTEM FLUSH ASYNC INSERT QUEUE ts`
+# does not wait for a batch the queue's own timeout has already started to flush, so the data could be read too early.
 QUERY="INSERT INTO ts $columns $row" run_case queued_wait --wait_for_async_insert 1
-QUERY="INSERT INTO ts $columns $row" run_case queued_nowait --wait_for_async_insert 0
 
 # A result of several blocks falls back to the synchronous route. `max_block_size` is set in the query, so a randomized session value doesn't override it.
 QUERY="INSERT INTO ts $columns SELECT 'up', map('job', toString(number)), [(toDateTime64('2026-01-01 00:00:00', 3, 'UTC'), 1.0)] FROM numbers(3) SETTINGS max_block_size = 1" \
