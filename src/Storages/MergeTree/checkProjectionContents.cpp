@@ -360,7 +360,7 @@ std::optional<String> findNondeterministicFunctionInCalculation(
     for (const auto & name : projection.required_columns)
         source.insert(parent_header.getByName(name).cloneEmpty());
     if (projection.with_parent_part_offset)
-        source.insert({ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "_part_offset"});
+        source.insert({ColumnUInt64::create(), make_intrusive<DataTypeUInt64>(), "_part_offset"});
 
     ProjectionPlanner planner(projection.query_ast, projection.createQuerySource(table_metadata), createContextForStoredDefinition(context));
     auto plan = projection.type == ProjectionDescription::Type::Aggregate
