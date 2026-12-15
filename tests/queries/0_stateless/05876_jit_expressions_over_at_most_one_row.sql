@@ -18,6 +18,10 @@ SELECT sum(number) * 3 + 1, avg(number) + 2 FROM numbers(1000) GROUP BY number %
     SETTINGS compile_expressions = 1, min_count_to_compile_expression = 0, log_comment = '05876_keys' FORMAT Null;
 SELECT v * 3 + 1 FROM (SELECT groupArray(number) AS arr FROM numbers(1000)) ARRAY JOIN arr AS v
     SETTINGS compile_expressions = 1, min_count_to_compile_expression = 0, log_comment = '05876_array_join' FORMAT Null;
+-- The `arrayJoin` stays in the expression step directly above the aggregation.
+SELECT arrayJoin(arr) * 3 + 1 FROM (SELECT groupArray(number) AS arr FROM numbers(1000))
+    SETTINGS compile_expressions = 1, min_count_to_compile_expression = 0, query_plan_lower_array_join_function = 0,
+    log_comment = '05876_array_join_function' FORMAT Null;
 -- The subquery runs once per outer row.
 SELECT t.n, l.s, l.a FROM (SELECT number AS n FROM numbers(100)) AS t
     LEFT JOIN LATERAL (SELECT sum(number) * 3 + 1 AS s, avg(number) + 2 AS a FROM numbers(10) WHERE number = t.n) AS l ON true

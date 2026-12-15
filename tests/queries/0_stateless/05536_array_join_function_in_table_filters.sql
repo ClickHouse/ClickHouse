@@ -1,5 +1,7 @@
 -- arrayJoin in additional_table_filters is planned as an ARRAY JOIN step
 
+SET query_plan_lower_array_join_function = 1;
+SET legacy_array_join_function_nondeterministic_evaluation = 0;
 SET max_threads = 1;
 
 DROP TABLE IF EXISTS t_aj_filter;

@@ -22,12 +22,12 @@ SELECT count() FROM t_aj_index ARRAY JOIN tags AS t WHERE t IN ('tag_42') SETTIN
 SELECT count() FROM t_aj_index ARRAY JOIN tags AS t WHERE t IN ('tag_42') SETTINGS use_skip_indexes = 0;
 
 -- the lowered function form keeps its pruning
-SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_aj_index WHERE arrayJoin(tags) = 'tag_42') WHERE explain ILIKE '%Granules: 2/13%';
-SELECT count() FROM t_aj_index WHERE arrayJoin(tags) = 'tag_42';
+SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_aj_index WHERE arrayJoin(tags) = 'tag_42' SETTINGS query_plan_lower_array_join_function = 1) WHERE explain ILIKE '%Granules: 2/13%';
+SELECT count() FROM t_aj_index WHERE arrayJoin(tags) = 'tag_42' SETTINGS query_plan_lower_array_join_function = 1;
 
 -- a passenger conjunct pushed below the join must not hide the element one from the index
 SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_aj_index ARRAY JOIN tags AS t WHERE t IN ('tag_42') AND id > 40) WHERE explain ILIKE '%Granules: 2/13%';
-SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_aj_index WHERE arrayJoin(tags) = 'tag_42' AND id > 40) WHERE explain ILIKE '%Granules: 2/13%';
+SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_aj_index WHERE arrayJoin(tags) = 'tag_42' AND id > 40 SETTINGS query_plan_lower_array_join_function = 1) WHERE explain ILIKE '%Granules: 2/13%';
 SELECT count() FROM t_aj_index ARRAY JOIN tags AS t WHERE t IN ('tag_42') AND id > 40;
 
 -- LEFT pads empty arrays with defaults, so the index works only when the filter rejects the default
@@ -37,4 +37,4 @@ SELECT count() FROM (EXPLAIN indexes = 1 SELECT count() FROM t_aj_index LEFT ARR
 DROP TABLE t_aj_index;
 
 -- the LIMIT must not reach the source: the first 90 arrays are empty
-SELECT count() FROM (SELECT arrayJoin(if(number < 90, [], [number])) FROM numbers(100) LIMIT 3);
+SELECT count() FROM (SELECT arrayJoin(if(number < 90, [], [number])) FROM numbers(100) LIMIT 3) SETTINGS query_plan_lower_array_join_function = 1;

@@ -22,12 +22,13 @@ INSERT INTO aj_r SELECT number FROM numbers(1000);
 SELECT 'arrayJoin, empty input', countIf(explain ILIKE '%Join: aj_r%'), countIf(explain ILIKE '%Join: s%')
 FROM (EXPLAIN actions = 1, keep_logical_steps = 1
     SELECT count() FROM (SELECT arrayJoin(arr) AS k FROM aj_l WHERE id > 1000) AS s INNER JOIN aj_r ON aj_r.id = s.k
-)
+    SETTINGS query_plan_lower_array_join_function = 0)
 WHERE explain ILIKE '%Join:%';
 
 SELECT 'lowered arrayJoin, empty input, LEFT JOIN', countIf(explain ILIKE '%Join: aj_r%'), countIf(explain ILIKE '%Join: s%')
 FROM (EXPLAIN actions = 1, keep_logical_steps = 1
-    SELECT count() FROM (SELECT arrayJoin(arr) AS k FROM aj_l WHERE id > 1000) AS s LEFT JOIN aj_r ON aj_r.id = s.k)
+    SELECT count() FROM (SELECT arrayJoin(arr) AS k FROM aj_l WHERE id > 1000) AS s LEFT JOIN aj_r ON aj_r.id = s.k
+    SETTINGS query_plan_lower_array_join_function = 1)
 WHERE explain ILIKE '%Join:%';
 
 SELECT 'ARRAY JOIN, empty input', countIf(explain ILIKE '%Join: aj_r%'), countIf(explain ILIKE '%Join: s%')
@@ -38,14 +39,15 @@ WHERE explain ILIKE '%Join:%';
 -- 5 input rows are estimated as 500 rows, fewer than the 1000 rows of `aj_r`.
 SELECT 'lowered arrayJoin, 5 rows', countIf(explain ILIKE '%Join: aj_r%'), countIf(explain ILIKE '%Join: s%')
 FROM (EXPLAIN actions = 1, keep_logical_steps = 1
-    SELECT count() FROM (SELECT arrayJoin(arr) AS k FROM aj_s) AS s INNER JOIN aj_r ON aj_r.id = s.k)
+    SELECT count() FROM (SELECT arrayJoin(arr) AS k FROM aj_s) AS s INNER JOIN aj_r ON aj_r.id = s.k
+    SETTINGS query_plan_lower_array_join_function = 1)
 WHERE explain ILIKE '%Join:%';
 
 -- 100 input rows are estimated as 10000 rows (2000 in fact), more than the 1000 rows of `aj_r`.
 SELECT 'arrayJoin, 100 rows', countIf(explain ILIKE '%Join: aj_r%'), countIf(explain ILIKE '%Join: s%')
 FROM (EXPLAIN actions = 1, keep_logical_steps = 1
     SELECT count() FROM (SELECT arrayJoin(arr) AS k FROM aj_l) AS s INNER JOIN aj_r ON aj_r.id = s.k
-)
+    SETTINGS query_plan_lower_array_join_function = 0)
 WHERE explain ILIKE '%Join:%';
 
 SELECT 'ARRAY JOIN, 100 rows', countIf(explain ILIKE '%Join: aj_r%'), countIf(explain ILIKE '%Join: s%')
@@ -74,7 +76,7 @@ WHERE explain ILIKE '%Join:%';
 SELECT 'arrayJoin, filter', countIf(explain ILIKE '%Join: aj_r%'), countIf(explain ILIKE '%Join: s%'), countIf(explain ILIKE '%s[no_stats~?]%')
 FROM (EXPLAIN actions = 1, keep_logical_steps = 1
     SELECT count() FROM aj_r INNER JOIN (SELECT id FROM (SELECT id, arrayJoin(arr) AS k FROM aj_l) WHERE k = 5) AS s ON aj_r.id = s.id
-    SETTINGS query_plan_merge_expressions = 0)
+    SETTINGS query_plan_lower_array_join_function = 0, query_plan_merge_expressions = 0)
 WHERE explain ILIKE '%Join:%';
 
 -- A filter on the elements of an empty input keeps its estimate of 0 rows.

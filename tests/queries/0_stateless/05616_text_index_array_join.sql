@@ -33,6 +33,9 @@ SELECT count() FROM (EXPLAIN indexes = 1 SELECT id FROM t_text_aj WHERE arrayJoi
 SELECT count() FROM (EXPLAIN indexes = 1 SELECT id FROM t_text_aj WHERE arrayJoin(ids) IN (SELECT arrayJoin([NULL, '7'])) SETTINGS transform_null_in = 1) WHERE explain ILIKE '%Name: idx%';
 
 SELECT '-- the index does not replace the element filter by a row filter';
-SELECT count() FROM t_text_aj WHERE arrayJoin(ids) = '7' SETTINGS query_plan_direct_read_from_text_index = 1;
+SELECT groupArray(x) FROM (SELECT arrayJoin(ids) AS x FROM t_text_aj WHERE x = '7') SETTINGS query_plan_lower_array_join_function = 0, query_plan_direct_read_from_text_index = 1;
+SELECT groupArray(x) FROM (SELECT arrayJoin(ids) AS x FROM t_text_aj WHERE x IN ('7', '130') ORDER BY x) SETTINGS query_plan_lower_array_join_function = 0, query_plan_direct_read_from_text_index = 1;
+SELECT count() FROM t_text_aj WHERE arrayJoin(ids) = '7' SETTINGS query_plan_lower_array_join_function = 0, query_plan_direct_read_from_text_index = 1;
+SELECT count() FROM t_text_aj WHERE arrayJoin(ids) = '7' SETTINGS query_plan_lower_array_join_function = 1, query_plan_direct_read_from_text_index = 1;
 
 DROP TABLE t_text_aj;
