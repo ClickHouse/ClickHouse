@@ -997,13 +997,14 @@ In ClickHouse Cloud, by default, passwords must meet the following complexity re
     ```
 
     The length of the password is limited to 72 characters with this method.
+    The password cannot contain a zero byte.
     The bcrypt work factor parameter, which defines the amount of computations and time needed to compute the hash and verify the password, can be modified in the server configuration:
 
     ```xml
     <bcrypt_workfactor>12</bcrypt_workfactor>
     ```
 
-    The work factor must be between 4 and 31, with a default value of 12.
+    The work factor must be between 4 and 31, with a default value of 12. It must not be greater than the server setting `max_bcrypt_workfactor`, 16 by default, which also limits the work factor of hashes given with `bcrypt_hash`.
 
 <Warning>
    For applications with high-frequency authentication,
