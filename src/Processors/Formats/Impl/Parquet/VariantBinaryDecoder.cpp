@@ -1377,7 +1377,7 @@ bool tryInsertObjectLikeValueIntoTypedColumn(
                     if (auto typed_it = typed_paths.find(child_path); typed_it != typed_paths.end())
                     {
                         auto single_value = info.column->cut(info.row, 1);
-                        auto casted = castColumn({std::move(single_value), nested_dynamic_type, "__parquet_variant_value"}, typed_it->second);
+                        auto casted = castColumn({single_value, nested_dynamic_type, "__parquet_variant_value"}, typed_it->second);
                         object_column.getTypedPaths().at(child_path)->insertFrom(*casted->convertToFullColumnIfConst(), 0);
                         continue;
                     }
