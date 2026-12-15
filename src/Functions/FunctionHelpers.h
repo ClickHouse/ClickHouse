@@ -252,8 +252,8 @@ void checkIntegerArgumentFitsInt64(const IColumn & column, std::string_view func
 bool integerArgumentMayHoldUnusedValuesOutsideInt64(const ColumnsWithTypeAndName & arguments);
 
 /// Returns an integer argument column (or a constant of one) that `IColumn::getInt` reads without wrapping around: a
-/// UInt64 or wider integer column becomes an Int64 column, each value outside the Int64 range replaced by the nearest
-/// bound. Any other column is returned as is.
+/// wider integer column, or a UInt64 column with a value of 2^63 or more, becomes an Int64 column, each value outside
+/// the Int64 range replaced by the nearest bound. Any other column is returned as is.
 ColumnPtr clampIntegerColumnToInt64(const ColumnPtr & column);
 
 /// The same for `IColumn::getUInt`: an unsigned integer column wider than UInt64 becomes a UInt64 column, each value

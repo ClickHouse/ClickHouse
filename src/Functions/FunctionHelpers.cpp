@@ -689,13 +689,19 @@ bool integerArgumentMayHoldUnusedValuesOutsideInt64(const ColumnsWithTypeAndName
 
 /// Empty if `column` is not a `ColumnVector<From>`.
 template <typename To, typename From>
-static ColumnPtr tryClampIntegerColumn(const IColumn * column)
+static ColumnPtr tryClampIntegerColumn(const ColumnPtr & column)
 {
-    const auto * column_from = typeid_cast<const ColumnVector<From> *>(column);
+    const auto * column_from = typeid_cast<const ColumnVector<From> *>(column.get());
     if (!column_from)
         return nullptr;
 
     const auto & data = column_from->getData();
+    if constexpr (std::is_same_v<To, Int64> && std::is_same_v<From, UInt64>)
+    {
+        if (!findValueAboveInt64(data))
+            return column;
+    }
+
     auto result = ColumnVector<To>::create(data.size());
     auto & result_data = result->getData();
     for (size_t i = 0; i < data.size(); ++i)
@@ -721,7 +727,7 @@ static ColumnPtr clampIntegerColumn(const ColumnPtr & column)
     }
 
     ColumnPtr clamped;
-    (void)((clamped = tryClampIntegerColumn<To, Froms>(column.get())) || ...);
+    (void)((clamped = tryClampIntegerColumn<To, Froms>(column)) || ...);
     return clamped ? clamped : column;
 }
 
