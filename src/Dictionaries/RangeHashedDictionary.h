@@ -136,8 +136,8 @@ namespace impl
         }
 
     private:
-        size_t size() const { return static_cast<size_t>(end - begin) / sizeof(ColumnValue); }
-        size_t written() const { return static_cast<size_t>(pos - begin) / sizeof(ColumnValue); }
+        [[nodiscard]] size_t size() const { return static_cast<size_t>(end - begin) / sizeof(ColumnValue); }
+        [[nodiscard]] size_t written() const { return static_cast<size_t>(pos - begin) / sizeof(ColumnValue); }
 
         char * begin;
         char * pos;
