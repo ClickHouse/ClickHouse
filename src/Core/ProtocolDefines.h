@@ -388,7 +388,7 @@ static constexpr auto DBMS_MAX_PASSWORD_COMPLEXITY_RULES = 256;
 static constexpr auto DBMS_MAX_HELLO_STRING_SIZE = 4096;
 
 /// Upper bound on the part of an interserver `Query` packet before the query text. A server reads it before
-/// it checks the hash of the cluster secret. An initiator sends a few KiB here, and it checks the bound too.
+/// it checks the hash of the cluster secret. An initiator sends a few KiB here.
 static constexpr auto DBMS_MAX_INTERSERVER_QUERY_HEADER_SIZE = 4 * 1024 * 1024;
 
 static constexpr auto DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V2 = 54462;

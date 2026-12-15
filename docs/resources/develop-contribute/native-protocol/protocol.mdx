@@ -665,7 +665,7 @@ The Query field 4 (`auth_hash`) is **not** the shared cluster secret on the wire
 
 The hash covers the query text, which comes after it, so the server reads the whole Query packet before it can verify the hash. Until then, the server only copies the bytes of the fields, and it closes the connection without a reply if the packet breaks one of these rules:
 
-- The fields before the query text (`query_id`, ClientInfo, the settings, `external_roles`, `auth_hash`, `stage` and `compression`) take at most 4 MiB together. An initiator refuses to send a larger Query packet with a `LIMIT_EXCEEDED` error.
+- The fields before the query text (`query_id`, ClientInfo, the settings, `external_roles`, `auth_hash`, `stage` and `compression`) take at most 4 MiB together.
 - The parameters list is empty, a single `VarUInt 0`: an initiator substitutes the query parameters into the query text.
 
 The server parses the values of the settings only after the hash is verified.
