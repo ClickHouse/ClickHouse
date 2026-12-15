@@ -103,6 +103,10 @@ TEST(UsersConfigGrants, AllowDatabasesKeepsAccessSettings)
     EXPECT_TRUE(access.isGranted(AccessType::CREATE_NAMED_COLLECTION, "nc"));
     EXPECT_TRUE(access.isGranted(AccessType::SHOW_NAMED_COLLECTIONS_SECRETS, "nc"));
     EXPECT_TRUE(access.isGranted(AccessType::SELECT, "db", "t"));
+    EXPECT_TRUE(access.hasGrantOption(AccessType::CREATE_USER, "u"));
+    EXPECT_TRUE(access.hasGrantOption(AccessType::CREATE_NAMED_COLLECTION, "nc"));
+    EXPECT_TRUE(access.hasGrantOption(AccessType::SHOW_NAMED_COLLECTIONS_SECRETS, "nc"));
+    EXPECT_TRUE(access.hasGrantOption(AccessType::SELECT, "db", "t"));
     EXPECT_FALSE(access.isGranted(AccessType::SELECT, "other", "t"));
     EXPECT_FALSE(access.isGranted(AccessType::CREATE_ROW_POLICY, "other", "t"));
 }
