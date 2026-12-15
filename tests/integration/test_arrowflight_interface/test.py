@@ -1040,6 +1040,7 @@ def test_ticket_and_poll_descriptor_not_usable_by_other_user():
         assert error.value.code() == grpc.StatusCode.NOT_FOUND
         with pytest.raises(pa.lib.ArrowKeyError, match="Poll descriptor .* not found"):
             other.get_schema(descriptor, other_options)
+        assert new_client.get_schema(descriptor, new_options).schema.names == ["id"]
 
         while poll.flight_descriptor is not None:
             poll = owner_sql.poll_flight_info(poll.flight_descriptor)
