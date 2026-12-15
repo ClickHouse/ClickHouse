@@ -1371,8 +1371,12 @@ void ColumnNullable::applyNullMapImpl(NullMapView map, size_t offset)
         return;
 
     /// The null map is modified in place, so it must not be in the memory of another column (see `slice`).
-    getNullMapColumn().copyBorrowedMemory();
-    NullMap & arr = getNullMapData();
+    /// `map` can refer to the borrowed memory of this null map (for example, if the column is applied to itself):
+    /// keep that memory alive until the function returns.
+    ColumnUInt8 & null_map_column = getNullMapColumn();
+    BorrowedMemoryHolderPtr keep_borrowed_memory = null_map_column.getData().getBorrowedMemoryHolder();
+    null_map_column.copyBorrowedMemory();
+    NullMap & arr = null_map_column.getData();
 
     if (offset + map.size() != arr.size())
         throw Exception(

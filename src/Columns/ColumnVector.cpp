@@ -1014,6 +1014,8 @@ void ColumnVector<T>::filter(IColumn::FilterView filt)
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filter_size, size);
 
     /// The values are moved in place, so they must not be in the memory of another column (see `slice`).
+    /// `filt` can refer to the borrowed memory of this column: keep that memory alive until the function returns.
+    BorrowedMemoryHolderPtr keep_borrowed_memory = data.getBorrowedMemoryHolder();
     data.makeOwned();
 
     const UInt8 * filt_pos = filt.data();
@@ -1069,6 +1071,8 @@ void ColumnVector<T>::applyZeroMap(IColumn::FilterView filt, bool inverted)
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), size);
 
     /// The values are modified in place.
+    /// `filt` can refer to the borrowed memory of this column: keep that memory alive until the function returns.
+    BorrowedMemoryHolderPtr keep_borrowed_memory = data.getBorrowedMemoryHolder();
     data.makeOwned();
 
     const UInt8 * filt_pos = filt.data();

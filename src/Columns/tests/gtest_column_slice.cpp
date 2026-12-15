@@ -460,3 +460,52 @@ TEST(ColumnSlice, RefersToTheMemoryOfTheSource)
         EXPECT_TRUE(equalColumns(*prefix, *source->cut(0, 20)));
     }
 }
+
+/// An in-place method can get a view of the borrowed memory of the column itself as its argument.
+/// The memory stays alive until the method returns, also when the column is its only holder.
+TEST(ColumnSlice, InPlaceMethodsWithTheirOwnMemoryAsArgument)
+{
+    auto make_mask = []
+    {
+        auto column = ColumnUInt8::create();
+        for (size_t i = 0; i < num_rows; ++i)
+            column->insertValue(static_cast<UInt8>(i % 3 == 0 ? 0 : i));
+        return column;
+    };
+
+    /// A slice of a column that is gone: the slice is the only holder of the memory it refers to.
+    auto make_slice = [](ColumnPtr source)
+    {
+        ColumnPtr slice = source->slice(10, 60);
+        source.reset();
+        return slice;
+    };
+
+    {
+        ColumnPtr slice = make_slice(make_mask());
+        auto & column = assert_cast<ColumnUInt8 &>(slice->assumeMutableRef());
+        ASSERT_TRUE(column.refersToBorrowedMemory());
+        const auto & mask = std::as_const(column).getData();
+        auto expected = copyOf(*column.filter(mask, -1));
+        column.filter(mask);
+        ASSERT_TRUE(equalColumns(column, *expected));
+    }
+
+    {
+        ColumnPtr slice = make_slice(make_mask());
+        auto & column = assert_cast<ColumnUInt8 &>(slice->assumeMutableRef());
+        ASSERT_TRUE(column.refersToBorrowedMemory());
+        auto expected = copyOf(column);
+        column.applyZeroMap(std::as_const(column).getData(), true);
+        ASSERT_TRUE(equalColumns(column, *expected));
+    }
+
+    {
+        ColumnPtr slice = make_slice(ColumnNullable::create(ColumnUInt64::create(num_rows, 1), make_mask()));
+        auto & nullable = assert_cast<ColumnNullable &>(slice->assumeMutableRef());
+        ASSERT_TRUE(std::as_const(nullable).tryGetNullMapColumn()->refersToBorrowedMemory());
+        auto expected = copyOf(nullable);
+        nullable.applyNullMap(std::as_const(nullable));
+        ASSERT_TRUE(equalColumns(nullable, *expected));
+    }
+}

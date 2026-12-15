@@ -396,6 +396,8 @@ void filterArraysImplInPlace(
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), size);
 
     /// The elements and the offsets are moved in place, so they must not be in memory that the arrays do not own.
+    /// `filt` can refer to the borrowed memory of the elements: keep that memory alive until the function returns.
+    BorrowedMemoryHolderPtr keep_borrowed_elems = elems.getBorrowedMemoryHolder();
     elems.makeOwned();
     offsets.makeOwned();
 
