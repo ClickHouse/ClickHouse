@@ -7,7 +7,7 @@ SELECT 'Date32', toDateTime('2024-01-01 12:34:56', 'UTC') IN (SELECT toDate32('2
 SELECT 'time zone', toDateTime('2024-01-01 00:00:00', 'Asia/Tokyo') IN (SELECT toDate('2024-01-01')), toDateTime('2024-01-01 09:00:00', 'Asia/Tokyo') IN (SELECT toDate('2024-01-01'));
 SELECT 'time zone Date32', toDateTime('2024-01-01 00:00:00', 'Asia/Tokyo') IN (SELECT toDate32('2024-01-01')), toDateTime('2024-01-01 09:00:00', 'Asia/Tokyo') IN (SELECT toDate32('2024-01-01'));
 SELECT 'time zone Time', toDateTime('1970-01-01 12:34:56', 'America/New_York') IN (SELECT toTime('12:34:56'));
-SELECT 'Time', toDateTime('2024-01-01 12:34:56', 'UTC') IN (SELECT toTime('12:34:56')), toDateTime('1970-01-01 12:34:56', 'UTC') IN (SELECT toTime('12:34:56')), toDateTime('2024-01-01 12:34:56', 'UTC') IN (SELECT toTime64('12:34:56', 3));
+SELECT 'Time', toDateTime('2024-01-01 12:34:56', 'UTC') IN (SELECT toTime('12:34:56')), toDateTime('1970-01-01 12:34:56', 'UTC') IN (SELECT toTime('12:34:56')), toDateTime('2024-01-01 12:34:56', 'UTC') IN (SELECT toTime64('12:34:56', 3)), toDateTime('1970-01-01 12:34:56', 'UTC') IN (SELECT toTime64('12:34:56', 3));
 SELECT 'exact', toDateTime('2024-01-01 12:34:56', 'UTC') IN (SELECT toDateTime64('2024-01-01 12:34:56', 3, 'UTC')), toDateTime('2024-01-01 12:34:56', 'UTC') IN (SELECT toDateTime('2024-01-01 21:34:56', 'Asia/Tokyo'));
 
 DROP TABLE IF EXISTS t_datetime_in_date;
