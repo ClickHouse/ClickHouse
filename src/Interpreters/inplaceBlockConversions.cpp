@@ -147,17 +147,90 @@ void addDefaultRequiredExpressionsRecursively(
 
         /// This column is required, but doesn't have default expression, so lets use "default default"
         const auto & column = columns.get(required_column_name);
-        auto default_value = column.type->getDefault();
-        ASTPtr expr = make_intrusive<ASTLiteral>(default_value);
+        ASTPtr expr = makeASTFunction("defaultValueOfTypeName", make_intrusive<ASTLiteral>(column.type->getName()));
         if (is_column_in_query && convert_null_to_default)
-        {
-            /// We should CAST default value to required type, otherwise the result of ifNull function can be different type.
-            auto cast_expr = makeASTFunction("_CAST", std::move(expr), make_intrusive<ASTLiteral>(columns.get(required_column_name).type->getName()));
-            expr = makeASTFunction("ifNull", make_intrusive<ASTIdentifier>(required_column_name), std::move(cast_expr));
-        }
+            expr = makeASTFunction("ifNull", make_intrusive<ASTIdentifier>(required_column_name), std::move(expr));
         default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
         added_columns.emplace(required_column_name);
     }
+    else if (auto column_in_storage = columns.tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), required_column_name);
+             column_in_storage && column_in_storage->isSubcolumn())
+    {
+        /// A subcolumn has no default of its own, it is taken from its column.
+        addDefaultRequiredExpressionsRecursively(
+            block, column_in_storage->getNameInStorage(), column_in_storage->getTypeInStorage(),
+            columns, default_expr_list_accum, added_columns, /*null_as_default=*/ false);
+    }
+}
+
+/// An alias defined inside a lambda is visible in that lambda only.
+void collectAliases(const IAST & ast, NameSet & aliases)
+{
+    checkStackSize();
+
+    if (auto alias = ast.tryGetAlias(); !alias.empty())
+        aliases.insert(std::move(alias));
+    if (const auto * function = ast.as<ASTFunction>(); function && function->name == "lambda")
+        return;
+    for (const auto & child : ast.children)
+        collectAliases(*child, aliases);
+}
+
+/// The analyzer looks a compound identifier up among aliases by its first part only, so an identifier that the table
+/// resolves to a column with a compound name that the list provides as an alias, or to its subcolumn, gets that name
+/// as its first part. A lambda argument or an alias that the same expression defines shadows it.
+void bindCompoundNamesToAliases(
+    IAST & ast, const ColumnsDescription & columns, const NameSet & compound_aliases, NameSet & shadowing_names)
+{
+    checkStackSize();
+
+    if (auto * identifier = ast.as<ASTIdentifier>())
+    {
+        auto & parts = identifier->name_parts;
+        if (parts.size() < 2 || shadowing_names.contains(parts.front()))
+            return;
+
+        auto column = columns.tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), identifier->name());
+        if (!column || !compound_aliases.contains(column->getNameInStorage()))
+            return;
+
+        String prefix = parts.front();
+        for (size_t i = 1; i < parts.size(); ++i)
+        {
+            prefix += '.';
+            prefix += parts[i];
+            if (prefix == column->getNameInStorage())
+            {
+                parts.erase(parts.begin() + 1, parts.begin() + i + 1);
+                parts.front() = std::move(prefix);
+                return;
+            }
+        }
+        return;
+    }
+
+    if (const auto * function = ast.as<ASTFunction>(); function && function->name == "lambda")
+    {
+        const auto & body = function->arguments->children[1];
+        NameSet lambda_names;
+        for (const auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
+            lambda_names.insert(name);
+        collectAliases(*body, lambda_names);
+
+        Names added;
+        for (const auto & name : lambda_names)
+            if (shadowing_names.insert(name).second)
+                added.push_back(name);
+
+        bindCompoundNamesToAliases(*body, columns, compound_aliases, shadowing_names);
+
+        for (const auto & name : added)
+            shadowing_names.erase(name);
+        return;
+    }
+
+    for (const auto & child : ast.children)
+        bindCompoundNamesToAliases(*child, columns, compound_aliases, shadowing_names);
 }
 
 
@@ -171,6 +244,21 @@ ASTPtr defaultRequiredExpressions(const Block & block, const NamesAndTypesList &
 
     if (default_expr_list->children.empty())
         return nullptr;
+
+    NameSet compound_aliases;
+    for (const auto & expr : default_expr_list->children)
+        if (!Nested::splitName(expr->tryGetAlias()).second.empty())
+            compound_aliases.insert(expr->tryGetAlias());
+
+    if (!compound_aliases.empty())
+    {
+        for (const auto & expr : default_expr_list->children)
+        {
+            NameSet shadowing_names;
+            collectAliases(*expr, shadowing_names);
+            bindCompoundNamesToAliases(*expr, columns, compound_aliases, shadowing_names);
+        }
+    }
 
     return default_expr_list;
 }
