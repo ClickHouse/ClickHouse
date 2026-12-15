@@ -49,8 +49,7 @@ struct QueryDAG
 {
     std::optional<ActionsDAG> dag;
     const ActionsDAG::Node * filter_node = nullptr;
-    /// The number of the collected filters. If there are several, `filter_node` is their conjunction: the function
-    /// `and` with an argument for every filter, in the order the steps apply them.
+    /// The number of the collected filters; if several, `filter_node` is `and` of them, one argument each, in step order.
     size_t num_filters = 0;
     /// The combined value of `optimize_constant_columns_after_filter` of the collected filters,
     /// to be set on a `FilterStep` that replaces them.

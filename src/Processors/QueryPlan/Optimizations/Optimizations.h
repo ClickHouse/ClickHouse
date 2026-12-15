@@ -144,8 +144,7 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
 /// Split FilterStep into chain `ExpressionStep -> FilterStep`, where FilterStep contains minimal number of nodes.
 size_t trySplitFilter(QueryPlan::Node * node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &);
 
-/// The same for the FilterStep `node`, also if its DAG has stateful functions: for a filter whose other outputs are
-/// computed after it in the original plan, so that moving them after the filter does not change the rows they see.
+/// The same, also with stateful functions: only for a filter whose other outputs the source plan computes after it.
 size_t splitFilterFromOtherOutputs(QueryPlan::Node * node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &);
 
 /// Replace chain `ExpressionStep -> ExpressionStep` to single ExpressionStep

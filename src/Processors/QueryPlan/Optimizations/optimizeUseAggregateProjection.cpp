@@ -567,8 +567,7 @@ struct AggregateProjectionCandidate : public ProjectionCandidate
     /// (residual is empty), so the DAG has no filter column.
     bool has_filter = false;
 
-    /// The number of the source filters that the filter of `dag` joins with `and`, as `QueryDAG::num_filters`;
-    /// 1 for a residual of them.
+    /// As `QueryDAG::num_filters`; 1 for a residual of the source filters.
     size_t num_filters = 0;
 };
 
@@ -1305,8 +1304,7 @@ static Block makeBlockFromStatistics(
     return block;
 }
 
-/// The filter of `node` is the conjunction of `num_filters` source filters, one per argument. Applies them one after
-/// another, in their order, as the source does, so that a filter sees only the rows that the filters before it return.
+/// Replaces the conjunction of `num_filters` source filters in the filter of `node` with one FilterStep per filter.
 static void applySourceFiltersOneAfterAnother(QueryPlan::Node & node, size_t num_filters, QueryPlan::Nodes & nodes)
 {
     auto & filter_step = typeid_cast<FilterStep &>(*node.step);
@@ -1947,7 +1945,6 @@ UseProjectionsResult optimizeUseAggregateProjections(
 
         if (candidates.has_filter && best_candidate->has_filter)
         {
-            /// As in the source: the expressions after the filters, and the filters one after another.
             QueryPlan::Node * filter_node = splitFilterFromOtherOutputs(aggregate_projection_node, nodes, extra_settings)
                 ? aggregate_projection_node->children.front()
                 : aggregate_projection_node;
