@@ -104,6 +104,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
     extern const int TOO_LARGE_ARRAY_SIZE;
+    extern const int LIMIT_EXCEEDED;
 }
 
 Connection::~Connection()
@@ -1155,6 +1156,7 @@ void Connection::sendQuery(
         checkCanSendOverClusterSecret(*client_info);
 
     writeVarUInt(Protocol::Client::Query, *out);
+    const size_t query_header_begin = out->count();
     writeStringBinary(query_id, *out);
 
     /// Client info.
@@ -1271,6 +1273,13 @@ void Connection::sendQuery(
 
     writeVarUInt(stage, *out);
     writeVarUInt(static_cast<bool>(compression), *out);
+
+    /// The server closes the connection without a reply when this part is too large, so fail with a clear error.
+    if (!cluster_secret.empty() && out->count() - query_header_begin > DBMS_MAX_INTERSERVER_QUERY_HEADER_SIZE)
+        throw Exception(ErrorCodes::LIMIT_EXCEEDED,
+            "Cannot send the query to {} over the cluster secret: the query id, the client info and the settings "
+            "take {} bytes, and the maximum is {} bytes",
+            getDescription(), out->count() - query_header_begin, DBMS_MAX_INTERSERVER_QUERY_HEADER_SIZE);
 
     writeStringBinary(query, *out);
 
