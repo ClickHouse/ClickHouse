@@ -4,8 +4,6 @@
       "group": "ClickHouse guides",
       "pages": [
         "ar/guides/clickhouse/index",
-        "ar/guides/clickhouse/kusto-query-language",
-        "ar/guides/clickhouse/logsql",
         {
           "group": "Data formats",
           "pages": [
@@ -224,8 +222,7 @@
                 "ar/guides/use-cases/data-warehousing/biglake-catalog"
               ]
             },
-            "ar/guides/use-cases/data-warehousing/support-matrix",
-            "ar/guides/use-cases/data-warehousing/iceberg-feature-support"
+            "ar/guides/use-cases/data-warehousing/support-matrix"
           ]
         },
         {
@@ -234,8 +231,6 @@
             "ar/guides/use-cases/ai-ml/index",
             "ar/guides/use-cases/ai-ml/vector-search",
             "ar/guides/use-cases/ai-ml/ai-powered-sql-generation",
-            "ar/guides/use-cases/ai-ml/import-langfuse-trace-data",
-            "ar/guides/use-cases/ai-ml/loom",
             {
               "group": "Data exploration",
               "pages": [
@@ -281,5 +276,6 @@
       ]
     }
   ],
+  "icon": "/images/icons/icon-guides.svg",
   "item": "Guides"
 }

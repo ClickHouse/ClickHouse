@@ -19,12 +19,13 @@
 #include <Planner/PlannerContext.h>
 #include <Planner/CollectTableExpressionData.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/addTypeConversionToAST.h>
+#include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/RenameColumnVisitor.h>
 #include <Interpreters/inplaceBlockConversions.h>
+#include <Interpreters/InterpreterSelectWithUnionQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/QueryConstructionSettings.h>
@@ -47,12 +48,10 @@
 #include <Parsers/ASTSQLSecurity.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/StorageFactory.h>
-#include <Storages/SubcolumnCodecs.h>
 #include <Storages/IndicesDescription.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
-#include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
 #include <Common/typeid_cast.h>
 #include <Common/quoteString.h>
 #include <Common/randomSeed.h>
@@ -60,16 +59,19 @@
 #include <ranges>
 #include <vector>
 
+#if CLICKHOUSE_CLOUD
+#include <Interpreters/SharedDatabaseCatalog.h>
+#endif
+
 namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_experimental_analyzer;
     extern const SettingsBool enable_json_lazy_type_hints;
     extern const SettingsBool allow_metadata_only_named_tuple_alter;
-    extern const SettingsBool allow_reserved_column_names;
     extern const SettingsBool allow_statistics;
     extern const SettingsBool allow_suspicious_ttl_expressions;
-    extern const SettingsBool enable_subcolumn_codecs;
     extern const SettingsBool flatten_nested;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_parser_backtracks;
@@ -89,7 +91,6 @@ namespace ErrorCodes
     extern const int ALTER_OF_COLUMN_IS_FORBIDDEN;
     extern const int ILLEGAL_SYNTAX_FOR_DATA_TYPE;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace MergeTreeSetting
@@ -107,17 +108,11 @@ namespace MergeTreeSetting
 namespace
 {
 
-/// Whether the two names name one setting: a `MergeTree` or a `DataLakeStorageSettings` setting can have several names.
+/// Whether the two names name one setting: a `MergeTree` setting can have two names.
 bool isSameSetting(const String & left, const String & right)
 {
     auto resolve = [](const String & name)
-    {
-        if (MergeTreeSettings::hasBuiltin(name))
-            return MergeTreeSettings::resolveName(name);
-        if (DataLakeStorageSettings::hasBuiltin(name))
-            return DataLakeStorageSettings::resolveName(name);
-        return std::string_view(name);
-    };
+    { return MergeTreeSettings::hasBuiltin(name) ? MergeTreeSettings::resolveName(name) : std::string_view(name); };
     return resolve(left) == resolve(right);
 }
 
@@ -168,16 +163,11 @@ void refreshSettingsDerivedMetadata(
         return;
 
     MergeTreeSettings effective_settings = *settings_defaults;
-    SettingsChanges builtin_changes;
-    const auto settings_changes_ast = metadata.getSettingsChanges();
-    for (const auto & change : settings_changes_ast->as<ASTSetQuery &>().changes)
+    for (const auto & change : metadata.settings_changes->as<ASTSetQuery &>().changes)
     {
         if (MergeTreeSettings::hasBuiltin(change.name))
-            builtin_changes.push_back(change);
+            effective_settings.applyChange(change, context, /*is_loading_from_existing_metadata=*/true);
     }
-    /// Only the implicit-index settings below are read here, and this runs before the statement is
-    /// known to be allowed, so the `disk` setting is left unresolved rather than creating the disk.
-    effective_settings.applyChangesLeavingDiskUnresolved(builtin_changes);
 
     metadata.add_minmax_index_for_numeric_columns = effective_settings[MergeTreeSetting::add_minmax_index_for_numeric_columns];
     metadata.add_minmax_index_for_string_columns = effective_settings[MergeTreeSetting::add_minmax_index_for_string_columns];
@@ -223,8 +213,7 @@ DataTypePtr tryCreateAddToEnumType(const ASTPtr & type_ast, bool is_enum16)
     if (!type_ast || !type_ast->as<ASTExpressionList>())
          return {};
 
-    /// A copy, because `createEnumAdd` numbers the implicit elements in place and `prepare` can run again on this command.
-    return createEnumAdd(type_ast->clone(), is_enum16);
+    return createEnumAdd(type_ast, is_enum16);
 }
 
 /// Apply the trailing `NULL` / `NOT NULL` column modifier, mirroring the logic in
@@ -356,7 +345,6 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
         {
             command.default_kind = toColumnDefaultKind(ast_col_decl.default_specifier);
             command.default_expression = ast_col_decl.getDefaultExpression();
-            command.ephemeral_default = ast_col_decl.ephemeral_default;
         }
 
         if (ast_col_decl.getComment())
@@ -653,7 +641,6 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
         command.ast = command_ast->clone();
         command.type = AlterCommand::MODIFY_SETTING;
         parseSettingsChangesAndResets(command_ast->settings_changes->as<ASTSetQuery &>(), command.settings_changes, command.settings_resets);
-        command.on_local_group = command_ast->on_local_group;
         return command;
     }
     if (command_ast->type == ASTAlterCommand::MODIFY_DATABASE_SETTING)
@@ -684,7 +671,6 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
             if (!insertion.second)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate setting name {}", backQuote(identifier.name()));
         }
-        command.on_local_group = command_ast->on_local_group;
         return command;
     }
     if (command_ast->type == ASTAlterCommand::MODIFY_QUERY)
@@ -792,7 +778,6 @@ std::optional<AlterCommand> AlterCommand::extractSettingsResets()
     AlterCommand reset_command;
     reset_command.ast = ast;
     reset_command.type = RESET_SETTING;
-    reset_command.on_local_group = on_local_group;
     reset_command.settings_resets = std::move(settings_resets);
     settings_resets.clear();
     return reset_command;
@@ -807,22 +792,8 @@ void AlterCommand::apply(
     const MergeTreeSettings * settings_defaults) const
 {
     /// Helper function for column existence check with IF EXISTS
-    auto should_skip_column_operation = [&](const String & name) -> bool {
-        return if_exists && !metadata.columns.has(name);
-    };
-
-    /// validate() screens these column names too, but against a model that tracks only ADD/DROP/MODIFY/RENAME
-    /// COLUMN - not MODIFY QUERY, which replaces a materialized view's columns with its new query's output.
-    auto skip_absent_column_or_fail = [&](std::string_view action, const String & name) -> bool
-    {
-        if (should_skip_column_operation(name))
-            return true;
-        if (metadata.columns.has(name))
-            return false;
-
-        auto message = PreformattedMessage::create("Wrong column name. Cannot find column {} to {}", backQuote(name), action);
-        metadata.columns.appendHintsMessage(message.text, name);
-        throw Exception(std::move(message), ErrorCodes::NOT_FOUND_COLUMN_IN_BLOCK);
+    auto should_skip_column_operation = [&]() -> bool {
+        return if_exists && !metadata.columns.has(column_name);
     };
 
     if (type == ADD_COLUMN)
@@ -874,52 +845,22 @@ void AlterCommand::apply(
     }
     else if (type == DROP_COLUMN)
     {
-        /// The table keeps the virtual columns, and so their implicit indices.
-        if (isClearOfBlockColumns(metadata))
-            return;
-
         metadata.dropImplicitIndicesForColumn(column_name);
 
         /// Otherwise just clear data on disk
         if (!clear && !partition)
         {
-            if (should_skip_column_operation(column_name))
+            if (should_skip_column_operation())
                 return;
             metadata.columns.remove(column_name);
         }
     }
     else if (type == MODIFY_COLUMN)
     {
-        /// `prepare` resolves a subcolumn against the columns before the ALTER. A subcolumn of a column that a previous
-        /// command of the same ALTER adds or changes the type of is resolved here, against the columns so far.
-        String target_column = column_name;
-        String target_subcolumn = subcolumn_name;
-        if (target_subcolumn.empty() && !metadata.columns.has(column_name))
-        {
-            if (auto subcolumn = metadata.columns.tryGetSubcolumn(column_name))
-            {
-                target_column = subcolumn->getNameInStorage();
-                target_subcolumn = subcolumn->getSubcolumnName();
-            }
-        }
-
-        if (skip_absent_column_or_fail("modify", target_column))
+        if (should_skip_column_operation())
             return;
-        metadata.columns.modify(target_column, after_column, first, [&](ColumnDescription & column)
+        metadata.columns.modify(column_name, after_column, first, [&](ColumnDescription & column)
         {
-            /// The result is validated by `validateColumnCodecs` after all commands are applied.
-            if (!target_subcolumn.empty())
-            {
-                if (to_remove == RemoveProperty::CODEC)
-                    column.subcolumn_codecs.erase(target_subcolumn);
-                else if (to_remove == RemoveProperty::NO_PROPERTY && codec)
-                    column.subcolumn_codecs.set(target_subcolumn, codec);
-                else
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Only CODEC can be modified or removed for subcolumn {} of column {}",
-                        backQuote(target_subcolumn), backQuote(target_column));
-                return;
-            }
-
             if (to_remove == RemoveProperty::DEFAULT
                 || to_remove == RemoveProperty::MATERIALIZED
                 || to_remove == RemoveProperty::ALIAS)
@@ -993,7 +934,6 @@ void AlterCommand::apply(
                 {
                     column.default_desc.kind = default_kind;
                     column.default_desc.expression = default_expression;
-                    column.default_desc.ephemeral_default = ephemeral_default;
                 }
             }
         });
@@ -1036,7 +976,7 @@ void AlterCommand::apply(
     }
     else if (type == COMMENT_COLUMN)
     {
-        if (skip_absent_column_or_fail("comment", column_name))
+        if (should_skip_column_operation())
             return;
 
         metadata.columns.modify(column_name,
@@ -1106,8 +1046,7 @@ void AlterCommand::apply(
         metadata.secondary_indices.emplace(
             insert_it,
             IndexDescription::getIndexFromAST(
-                index_decl, metadata.columns, /* is_implicitly_created */ false, metadata.escape_index_filenames, context,
-                /* validate_expressions = */ !isSecondaryDDLReplay(context)));
+                index_decl, metadata.columns, /* is_implicitly_created */ false, metadata.escape_index_filenames, context));
     }
     else if (type == DROP_INDEX)
     {
@@ -1287,9 +1226,8 @@ void AlterCommand::apply(
                 "Use DROP PROJECTION and ADD PROJECTION to change the query",
                 projection_name);
 
-        /// Intentionally not a mutation: the new settings apply lazily, to projection parts written
-        /// by future inserts and merges. `MATERIALIZE PROJECTION` does not rebuild a projection that
-        /// a part already has, so existing data picks up the new settings only when its parts are merged.
+        /// Intentionally not a mutation because the new settings apply lazily
+        /// to parts written by future inserts and merges; `MATERIALIZE PROJECTION` forces a rebuild.
         metadata.projections.replace(std::move(new_projection));
     }
     else if (type == DROP_PROJECTION)
@@ -1315,17 +1253,31 @@ void AlterCommand::apply(
     {
         metadata.select = SelectQueryDescription::getSelectQueryFromASTForMatView(select, metadata.refresh != nullptr, context);
 
-        SharedHeader as_select_sample = InterpreterSelectQueryAnalyzer::getSampleBlock(
-            select->clone(), context, SelectQueryOptions().allowCompoundTableIdentifierQualification(false));
+#if CLICKHOUSE_CLOUD
+        /// For Shared Catalog on secondary replicas very likely we don't have the settings used to run the SELECT on the initiator.
+        /// Because of that we can fail, or the resulting columns can be different from the original ones.
+        /// So we return early and set the columns ourselves, if they differ.
+        if (context->getClientInfo().is_shared_catalog_internal && !SharedDatabaseCatalog::isInitialQuery(context))
+            return;
+#endif
 
-        /// A comment, unlike the other column attributes, stays valid for any type the new query gives the column.
-        ColumnsDescription new_columns;
-        for (const auto & column : as_select_sample->getNamesAndTypesList())
+        SharedHeader as_select_sample;
+
+        if (context->getSettingsRef()[Setting::allow_experimental_analyzer])
         {
-            const auto * previous_column = metadata.columns.tryGet(column.name);
-            new_columns.add(ColumnDescription(column.name, column.type, previous_column ? previous_column->comment : String{}));
+            as_select_sample = InterpreterSelectQueryAnalyzer::getSampleBlock(select->clone(), context);
         }
-        metadata.columns = std::move(new_columns);
+        else
+        {
+            /// For refreshable materialized views, allow parameterized views in the query.
+            /// This prevents the old analyzer from trying to execute table functions during analysis.
+            as_select_sample = InterpreterSelectWithUnionQuery::getSampleBlock(select->clone(),
+                context,
+                false /* is_subquery */,
+                metadata.refresh != nullptr /* is_create_parameterized_view */);
+        }
+
+        metadata.columns = ColumnsDescription(as_select_sample->getNamesAndTypesList());
     }
     else if (type == MODIFY_REFRESH)
     {
@@ -1333,15 +1285,14 @@ void AlterCommand::apply(
     }
     else if (type == MODIFY_SETTING)
     {
-        auto settings_changes_ast = metadata.getSettingsChanges();
-        if (!settings_changes_ast)
+        if (!metadata.settings_changes)
         {
             auto changes = make_intrusive<ASTSetQuery>();
             changes->is_standalone = false;
-            settings_changes_ast = std::move(changes);
+            metadata.settings_changes = std::move(changes);
         }
 
-        auto & settings_from_storage = settings_changes_ast->as<ASTSetQuery &>().changes;
+        auto & settings_from_storage = metadata.settings_changes->as<ASTSetQuery &>().changes;
         resetSettings(settings_from_storage, settings_resets);
 
         for (const auto & change : settings_changes)
@@ -1364,70 +1315,52 @@ void AlterCommand::apply(
                 std::remove_if(it + 1, settings_from_storage.end(), same_setting), settings_from_storage.end());
         }
 
-        metadata.setSettingsChanges(settings_changes_ast);
         refreshSettingsDerivedMetadata(metadata, settings_defaults, context);
     }
     else if (type == RESET_SETTING)
     {
-        if (!metadata.hasSettingsChanges())
+        if (!metadata.settings_changes)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot reset settings, because table does not have settings changes");
 
-        auto settings_changes_ast = metadata.getSettingsChanges();
-        resetSettings(settings_changes_ast->as<ASTSetQuery &>().changes, settings_resets);
-        metadata.setSettingsChanges(settings_changes_ast);
+        resetSettings(metadata.settings_changes->as<ASTSetQuery &>().changes, settings_resets);
         refreshSettingsDerivedMetadata(metadata, settings_defaults, context);
     }
     else if (type == RENAME_COLUMN)
     {
-        if (should_skip_column_operation(column_name))
+        if (should_skip_column_operation())
             return;
         metadata.columns.rename(column_name, rename_to);
         RenameColumnData rename_data{column_name, rename_to};
-        RenameColumnData key_rename_data{column_name, rename_to, /*rename_subcolumns=*/true, &metadata.columns};
-
-        /// A rename that changes what a name inside a lambda refers to is refused. A query that runs again a DDL that
-        /// its initiator has committed does not check it: the initiator has accepted the query, maybe with a version
-        /// that did not have the check, and the replica has to store the same expressions as the initiator.
-        const bool is_secondary_replay = isSecondaryDDLReplay(context);
-        auto rename_in = [&](ASTPtr & expression, RenameColumnData & data)
-        {
-            if (is_secondary_replay)
-                RenameColumnVisitor(data).visit(expression);
-            else
-                renameColumnInStoredExpression(expression, data);
-        };
+        RenameColumnVisitor rename_visitor(rename_data);
         for (const auto & column : metadata.columns)
         {
             metadata.columns.modify(column.name, [&](ColumnDescription & column_to_modify)
             {
                 if (column_to_modify.default_desc.expression)
-                    rename_in(column_to_modify.default_desc.expression, rename_data);
+                    rename_visitor.visit(column_to_modify.default_desc.expression);
                 if (column_to_modify.ttl)
-                    rename_in(column_to_modify.ttl, rename_data);
+                    rename_visitor.visit(column_to_modify.ttl);
             });
         }
         if (metadata.table_ttl.definition_ast)
-            rename_in(metadata.table_ttl.definition_ast, rename_data);
+            rename_visitor.visit(metadata.table_ttl.definition_ast);
 
         auto constraints_data = metadata.constraints.getConstraints();
         for (auto & constraint : constraints_data)
-            rename_in(constraint, rename_data);
+            rename_visitor.visit(constraint);
         metadata.constraints = ConstraintsDescription(constraints_data);
 
         if (metadata.isSortingKeyDefined())
-            rename_in(metadata.sorting_key.definition_ast, key_rename_data);
+            rename_visitor.visit(metadata.sorting_key.definition_ast);
 
         if (metadata.isPrimaryKeyDefined())
-            rename_in(metadata.primary_key.definition_ast, key_rename_data);
+            rename_visitor.visit(metadata.primary_key.definition_ast);
 
         if (metadata.isSamplingKeyDefined())
-            rename_in(metadata.sampling_key.definition_ast, key_rename_data);
+            rename_visitor.visit(metadata.sampling_key.definition_ast);
 
         if (metadata.isPartitionKeyDefined())
-            rename_in(metadata.partition_key.definition_ast, key_rename_data);
-
-        if (metadata.secondary_indices.has(IMPLICITLY_ADDED_MINMAX_INDEX_PREFIX + rename_to))
-            metadata.dropImplicitIndicesForColumn(column_name);
+            rename_visitor.visit(metadata.partition_key.definition_ast);
 
         for (auto & index : metadata.secondary_indices)
         {
@@ -1443,7 +1376,7 @@ void AlterCommand::apply(
                     index.column_names = {rename_to};
             }
             else
-                rename_in(index.definition_ast, rename_data);
+                rename_visitor.visit(index.definition_ast);
         }
     }
     else if (type == MODIFY_SQL_SECURITY)
@@ -1724,8 +1657,7 @@ MutationStageDecision AlterCommand::getMutationStageDecision(
 
     if (type == DROP_COLUMN)
     {
-        decision.requires_mutation = metadata.columns.hasColumnOrNested(GetColumnsOptions::AllPhysical, column_name)
-            || isClearOfBlockColumns(metadata);
+        decision.requires_mutation = metadata.columns.hasColumnOrNested(GetColumnsOptions::AllPhysical, column_name);
         return decision;
     }
 
@@ -1795,11 +1727,6 @@ bool AlterCommand::isRemovingProperty() const
     return to_remove != RemoveProperty::NO_PROPERTY;
 }
 
-bool AlterCommand::isClearOfBlockColumns(const StorageInMemoryMetadata & metadata) const
-{
-    return type == DROP_COLUMN && clear && DB::isClearOfBlockColumns(column_name, metadata);
-}
-
 bool AlterCommand::isDropOrRename() const
 {
     return type == Type::DROP_COLUMN
@@ -1867,7 +1794,6 @@ std::optional<MutationCommand> AlterCommand::tryConvertToMutationCommand(Storage
     }
 
     result.ast_text = ast->formatWithSecretsOneLine();
-    result.has_partition = isCommandScopedToPartitions(ast->as<const ASTAlterCommand &>());
     const auto & settings = context->getSettingsRef();
     result.max_parser_depth = settings[Setting::max_parser_depth];
     result.max_parser_backtracks = settings[Setting::max_parser_backtracks];
@@ -1939,75 +1865,47 @@ void AlterCommands::apply(
             command.apply(metadata_copy, context, share_nested_offsets, &metadata.columns, settings_defaults);
     }
 
-    const bool columns_changed = metadata_copy.columns != metadata.columns;
-
-    /// Keys must be what CREATE and a reload resolve in the global context (parts persist their types),
-    /// so a session setting must not decide them here either.
-    ContextPtr key_context = context->getGlobalContext();
-    if (context->isAnalyzingBackgroundExpressions())
-    {
-        auto background_key_context = Context::createCopy(key_context);
-        background_key_context->setAnalyzingBackgroundExpressions(true);
-        key_context = background_key_context;
-    }
-
     /// Changes in columns may lead to changes in keys expression.
-    metadata_copy.sorting_key.recalculateWithNewAST(metadata_copy.sorting_key.definition_ast, metadata_copy.columns, metadata_copy.virtuals, key_context);
+    metadata_copy.sorting_key.recalculateWithNewAST(metadata_copy.sorting_key.definition_ast, metadata_copy.columns, metadata_copy.virtuals, context);
     if (metadata_copy.primary_key.definition_ast != nullptr)
     {
         metadata_copy.primary_key = KeyDescription::getPrimaryKeyFromAST(
-            metadata_copy.primary_key.definition_ast, metadata_copy.sorting_key, metadata_copy.columns, metadata_copy.virtuals, key_context);
+            metadata_copy.primary_key.definition_ast, metadata_copy.sorting_key, metadata_copy.columns, metadata_copy.virtuals, context);
     }
     else
     {
-        metadata_copy.primary_key = KeyDescription::getKeyFromAST(metadata_copy.sorting_key.definition_ast, metadata_copy.columns, metadata_copy.virtuals, key_context);
+        metadata_copy.primary_key = KeyDescription::getKeyFromAST(metadata_copy.sorting_key.definition_ast, metadata_copy.columns, metadata_copy.virtuals, context);
         metadata_copy.primary_key.definition_ast = nullptr;
     }
 
     /// And in partition key expression
     if (metadata_copy.partition_key.definition_ast != nullptr)
-        metadata_copy.partition_key.recalculateWithNewAST(metadata_copy.partition_key.definition_ast, metadata_copy.columns, metadata_copy.virtuals, key_context);
-
-    /// Derived inputs and types can change even when the partition key output structure does not.
-    if (metadata_copy.minmax_count_projection && columns_changed)
     {
-        auto minmax_columns = metadata_copy.getColumnsRequiredForPartitionKey();
-        auto partition_key = metadata_copy.partition_key.expression_list_ast->clone();
-        FunctionNameNormalizer::visit(partition_key.get());
-        metadata_copy.minmax_count_projection.emplace(ProjectionDescription::getMinMaxCountProjection(
-            metadata_copy.columns, partition_key, minmax_columns, metadata_copy.primary_key, metadata_copy.sorting_key, &metadata_copy.partition_key, key_context));
+        metadata_copy.partition_key.recalculateWithNewAST(metadata_copy.partition_key.definition_ast, metadata_copy.columns, metadata_copy.virtuals, context);
+
+        /// If partition key expression is changed, we also need to rebuild minmax_count_projection
+        if (metadata.minmax_count_projection && !blocksHaveEqualStructure(metadata_copy.partition_key.sample_block, metadata.partition_key.sample_block))
+        {
+            auto minmax_columns = metadata_copy.getColumnsRequiredForPartitionKey();
+            auto partition_key = metadata_copy.partition_key.expression_list_ast->clone();
+            FunctionNameNormalizer::visit(partition_key.get());
+            metadata_copy.minmax_count_projection.emplace(ProjectionDescription::getMinMaxCountProjection(
+                metadata_copy.columns, partition_key, minmax_columns, metadata_copy.primary_key, &metadata_copy.partition_key, context));
+        }
     }
 
     // /// And in sample key expression
     if (metadata_copy.sampling_key.definition_ast != nullptr)
-        metadata_copy.sampling_key.recalculateWithNewAST(metadata_copy.sampling_key.definition_ast, metadata_copy.columns, metadata_copy.virtuals, key_context);
+        metadata_copy.sampling_key.recalculateWithNewAST(metadata_copy.sampling_key.definition_ast, metadata_copy.columns, metadata_copy.virtuals, context);
 
     /// Changes in columns may lead to changes in secondary indices
     const ColumnsDescription columns_with_virtuals = metadata_copy.getColumnsWithVirtuals();
-    /// The resolved index type is persisted, so it must be the type a fresh reload resolves: analyse it
-    /// in the global context, not in the session that happens to issue the `ALTER`.
-    const ContextPtr index_context = context->getGlobalContext();
-    const bool is_secondary_ddl_replay = isSecondaryDDLReplay(context);
     for (auto & index : metadata_copy.secondary_indices)
     {
         try
         {
-            /// Existing indices are rebuilt because the column layout changed, not because the user
-            /// redefined them, so an unrelated `ALTER` must not start failing on grandfathered metadata.
-            /// But if this `ALTER` changed an `ALIAS` column the index expands through, the expanded
-            /// expression is fresh user input and must pass the same checks as a new definition. Compare
-            /// before compiling: the compilation builds the sets of `IN`, so an unvalidated `x IN table`
-            /// in a changed alias would already read that table. A secondary replay of a committed `Replicated`
-            /// database entry was already validated by its initiator (possibly an older server), so it is exempt.
-            auto expanded_expression_list = IndexDescription::getExpandedExpressionList(index.definition_ast, columns_with_virtuals, index_context);
-            const bool validate_expressions = !is_secondary_ddl_replay
-                && (!index.expression_list_ast || !expanded_expression_list
-                    || expanded_expression_list->getTreeHash(/* ignore_aliases = */ false)
-                        != index.expression_list_ast->getTreeHash(/* ignore_aliases = */ false));
-
             index = IndexDescription::getIndexFromAST(
-                index.definition_ast, columns_with_virtuals, index.isImplicitlyCreated(), index.escape_filenames, index_context,
-                validate_expressions);
+                index.definition_ast, columns_with_virtuals, index.isImplicitlyCreated(), index.escape_filenames, context);
         }
         catch (const Exception & exception)
         {
@@ -2046,35 +1944,22 @@ void AlterCommands::apply(
             throw Exception(exception.code(), "Cannot apply ALTER because it breaks projection {}: {}", projection.name, exception.message());
         }
     }
-    for (const auto & definition_ast : metadata_copy.projections.getUnavailableDefinitions())
-        new_projections.addUnavailable(definition_ast->clone());
     metadata_copy.projections = std::move(new_projections);
 
     /// Changes in columns may lead to changes in TTL expressions.
     auto column_ttl_asts = metadata_copy.columns.getColumnTTLs();
-    /// Columns that get a TTL from this `ALTER`. The TTL of any other column is a stored definition, even if a rename in
-    /// this `ALTER` changes its name or the names it reads.
-    NameSet columns_with_fresh_ttl;
-    for (const AlterCommand & command : *this)
-        if (!command.ignore && command.ttl && (command.type == AlterCommand::ADD_COLUMN || command.type == AlterCommand::MODIFY_COLUMN))
-            columns_with_fresh_ttl.insert(command.column_name);
     metadata_copy.column_ttls_by_name.clear();
     for (const auto & [name, ast] : column_ttl_asts)
     {
         try
         {
-            /// A column TTL that this `ALTER` does not define is a stored definition: it was checked against the settings of
-            /// the query that defined it, so the aggregates in it are not checked against the settings of this query
-            /// (`IAggregateFunction::checkAllowedBySettings`). A column TTL has no `RECOMPRESS`, so nothing else is trusted.
-            const bool is_stored_definition = !columns_with_fresh_ttl.contains(name);
             auto new_ttl_entry = TTLDescription::getTTLFromAST(
                 ast,
                 metadata_copy.columns,
                 context,
                 metadata_copy.primary_key,
                 context->getSettingsRef()[Setting::allow_suspicious_ttl_expressions] ? TTLValidationMode::SkipValidation
-                                                                                     : TTLValidationMode::Validate,
-                /*trust_recompression_codec=*/ is_stored_definition);
+                                                                                     : TTLValidationMode::Validate);
             metadata_copy.column_ttls_by_name[name] = new_ttl_entry;
         }
         catch (const Exception & exception)
@@ -2084,33 +1969,17 @@ void AlterCommands::apply(
         }
     }
 
-    /// Changes in columns may make their codecs invalid.
-    if (columns_changed)
-    {
-        try
-        {
-            validateColumnCodecs(metadata_copy.columns, CodecValidationSettings::trusted());
-        }
-        catch (const Exception & exception)
-        {
-            throw Exception(exception.code(), "Cannot apply ALTER because the codecs of a column would become invalid: {}", exception.message());
-        }
-    }
-
     if (metadata_copy.table_ttl.definition_ast != nullptr)
     {
         try
         {
-            /// A codec of `RECOMPRESS` that this `ALTER` defines was checked against the settings of the query when its
-            /// `MODIFY TTL` command was applied; one that was already stored is trusted, as an unchanged column `CODEC` is.
             metadata_copy.table_ttl = TTLTableDescription::getTTLForTableFromAST(
                 metadata_copy.table_ttl.definition_ast,
                 metadata_copy.columns,
                 context,
                 metadata_copy.primary_key,
                 context->getSettingsRef()[Setting::allow_suspicious_ttl_expressions] ? TTLValidationMode::SkipValidation
-                                                                                     : TTLValidationMode::Validate,
-                /*trust_recompression_codec=*/ true);
+                                                                                     : TTLValidationMode::Validate);
         }
         catch (const Exception & exception)
         {
@@ -2142,16 +2011,6 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
         bool has_column = columns.has(command.column_name) || (share_nested_offsets && columns.hasNested(command.column_name));
         if (command.type == AlterCommand::MODIFY_COLUMN)
         {
-            if (!has_column)
-            {
-                if (auto subcolumn = columns.tryGetSubcolumn(command.column_name))
-                {
-                    command.column_name = subcolumn->getNameInStorage();
-                    command.subcolumn_name = subcolumn->getSubcolumnName();
-                    has_column = true;
-                }
-            }
-
             if (!has_column && command.if_exists)
                 command.ignore = true;
 
@@ -2273,7 +2132,7 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
                 || command.type == AlterCommand::COMMENT_COLUMN
                 || command.type == AlterCommand::RENAME_COLUMN)
         {
-            if (!has_column && command.if_exists && !command.isClearOfBlockColumns(metadata))
+            if (!has_column && command.if_exists)
                 command.ignore = true;
         }
         else if (command.type == AlterCommand::MODIFY_ORDER_BY)
@@ -2287,93 +2146,18 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
 }
 
 
-/// The advice appended to a "cannot remove <kind>" error, chosen per kind because `REMOVE` does not
-/// accept every one of them. Deliberately a `switch` with no `default`, so that a new
-/// `ColumnDefaultKind` is a compile error here rather than a sentence naming a syntax that does not
-/// exist: that is how `defaultKindToGetKind` in `ColumnsDescription.cpp` was kept correct when
-/// `Ephemeral` was added, while this message was not.
-static String removePropertyHint(ColumnDefaultKind kind, const String & column_name)
-{
-    switch (kind)
-    {
-        case ColumnDefaultKind::Default:
-        case ColumnDefaultKind::Materialized:
-        case ColumnDefaultKind::Alias:
-            /// `ParserAlterQuery` accepts exactly these three of the four kinds after `REMOVE`.
-            return "Use REMOVE " + toString(kind) + " to delete it";
-        case ColumnDefaultKind::Ephemeral:
-            /// There is no `REMOVE EPHEMERAL`, and nothing for it to strip: an `EPHEMERAL` column is
-            /// neither stored nor readable, it exists only as an input to other columns' default
-            /// expressions at `INSERT` time. Name the two operations that do exist instead.
-            return "EPHEMERAL is not removable as a property: use DROP COLUMN " + backQuote(column_name)
-                + " to delete the column, or MODIFY COLUMN to replace it with a DEFAULT, MATERIALIZED or ALIAS expression";
-    }
-    throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid ColumnDefaultKind");
-}
-
-namespace
-{
-
-/// `MODIFY COLUMN <subcolumn> CODEC(...)` and `MODIFY COLUMN <subcolumn> REMOVE CODEC` are the only commands for a subcolumn.
-void validateSubcolumnCodecCommand(
-    const AlterCommand & command, const NameAndTypePair & subcolumn, const ColumnsDescription & columns, const StoragePtr & table, const ContextPtr & context)
-{
-    const bool only_codec = !command.data_type && !command.default_expression && !command.comment && !command.ttl
-        && command.settings_changes.empty() && command.settings_resets.empty() && !command.column_statistics_decl
-        && !command.add_enum_values && command.after_column.empty() && !command.first
-        && (command.to_remove == AlterCommand::RemoveProperty::NO_PROPERTY || command.to_remove == AlterCommand::RemoveProperty::CODEC)
-        && (command.codec || command.to_remove == AlterCommand::RemoveProperty::CODEC);
-    if (!only_codec)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Only CODEC can be modified or removed for subcolumn {} of column {}",
-            backQuote(subcolumn.getSubcolumnName()), backQuote(subcolumn.getNameInStorage()));
-
-    if (!table->supportsSubcolumnCodecs())
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Engine {} doesn't support codecs for subcolumns", table->getName());
-
-    if (command.to_remove == AlterCommand::RemoveProperty::CODEC)
-    {
-        if (!columns.get(subcolumn.getNameInStorage()).subcolumn_codecs.contains(subcolumn.getSubcolumnName()))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Subcolumn {} doesn't have CODEC, cannot remove it", backQuote(command.column_name));
-        return;
-    }
-
-    if (!context->getSettingsRef()[Setting::enable_subcolumn_codecs])
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Subcolumn codecs are experimental. Set enable_subcolumn_codecs = 1 to use them");
-
-    CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
-        command.codec, subcolumn.type, CodecValidationSettings(context->getSettingsRef()));
-}
-
-}
-
 void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
 {
-    /// `ON LOCAL GROUP` commands change only the runtime overrides, the storage checks them in `prepareLocalGroupSettings`.
-    if (anyOnLocalGroup())
-    {
-        if (!table->supportsLocalGroupSettings())
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "`ON LOCAL GROUP` is only supported for `SharedMergeTree` tables and refreshable materialized views in `Shared` databases");
-        return;
-    }
-
-    /// Load the table before taking its metadata: a table that is not loaded yet has no virtual columns.
-    const auto table_merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load);
-    const bool reject_reserved_names = (table_merge_tree || table->isMergeTree())
-        && !context->getSettingsRef()[Setting::allow_reserved_column_names] && !isSecondaryDDLReplay(context);
-
     const auto metadata = table->getInMemoryMetadataPtr(context, false);
     const auto virtuals = metadata->virtuals;
 
     bool share_nested = true;
-    if (table_merge_tree)
-        share_nested = (*table_merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
+    if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
+        share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
 
     auto all_columns = metadata->columns;
-    /// Default expressions that the query defines for added/modified columns
+    /// Default expression for all added/modified columns
     ASTPtr default_expr_list = make_intrusive<ASTExpressionList>();
-    /// Existing default expressions of the columns whose type the query modifies
-    ASTPtr stored_default_expr_list = make_intrusive<ASTExpressionList>();
     /// Columns whose default is evaluated at insert time (DEFAULT, MATERIALIZED); their expressions
     /// must not reference virtual columns. An external-target (`TO`) materialized view forwards inserts
     /// to its target using the target metadata and never evaluates its own column defaults, so a default
@@ -2385,8 +2169,13 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     if (const auto * mv = dynamic_cast<const StorageMaterializedView *>(table.get()))
         defaults_evaluated_at_insert_time = mv->hasInnerTable();
     NameSet modified_columns;
-    NameSet cleared_columns;
     NameSet renamed_columns;
+    /// The constraint names the table has, followed through the adds and drops of this same `ALTER`
+    /// - `apply()` runs the commands one after another - so that a command is screened below only when
+    /// it will really install a declaration.
+    NameSet constraint_names;
+    for (const auto & constraint : metadata->constraints.getConstraints())
+        constraint_names.insert(constraint->as<const ASTConstraintDeclaration &>().name);
     const CodecValidationSettings codec_validation_settings(context->getSettingsRef());
     for (size_t i = 0; i < size(); ++i)
     {
@@ -2398,11 +2187,26 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         /// A constraint expression is evaluated per block and read by block row, so an `arrayJoin` inside
         /// it would check a row against another row's value, or read past the end of a shorter column.
         /// `MODIFY CONSTRAINT` replaces the stored declaration in place, so it installs a new expression
-        /// just like `ADD CONSTRAINT` does. Screened wherever the expression is stated, whether or not
-        /// `apply()` goes on to install it, so that the answer does not depend on the name being taken.
-        if ((command.type == AlterCommand::ADD_CONSTRAINT || command.type == AlterCommand::MODIFY_CONSTRAINT)
-            && command.constraint_decl)
-            ConstraintsDescription({command.constraint_decl}).checkExpressionsPreserveRowCount();
+        /// just like `ADD CONSTRAINT` does.
+        ///
+        /// Only a declaration that `apply()` will really install is screened. An
+        /// `ADD CONSTRAINT IF NOT EXISTS` of a name that is taken, and a `MODIFY CONSTRAINT` of a name
+        /// that is not there, install nothing, so they keep meaning what they meant before this check
+        /// existed - the same way a no-op `ADD COLUMN IF NOT EXISTS` skips the validation of its column
+        /// below, and the way a missing name is reported by `apply()` rather than pre-empted here.
+        if (command.type == AlterCommand::ADD_CONSTRAINT)
+        {
+            if (command.constraint_decl && !(command.if_not_exists && constraint_names.contains(command.constraint_name)))
+                ConstraintsDescription({command.constraint_decl}).checkExpressionsPreserveRowCount();
+            constraint_names.insert(command.constraint_name);
+        }
+        else if (command.type == AlterCommand::MODIFY_CONSTRAINT)
+        {
+            if (command.constraint_decl && constraint_names.contains(command.constraint_name))
+                ConstraintsDescription({command.constraint_decl}).checkExpressionsPreserveRowCount();
+        }
+        else if (command.type == AlterCommand::DROP_CONSTRAINT)
+            constraint_names.erase(command.constraint_name);
 
         /// `column_statistics_decl` covers the column-declaration spelling
         /// `ALTER TABLE t ADD/MODIFY COLUMN c UInt64 STATISTICS(...)`, which must honor the same
@@ -2417,15 +2221,6 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         /// doesn't depend on how the same logical alter is spelled.
         if (command.column_statistics_decl != nullptr && !table->supportsStatistics())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Engine {} doesn't support statistics", table->getName());
-
-        /// Reject a `CHECK` constraint that can never be evaluated before it gets into the metadata.
-        /// The companion row-count check (`checkExpressionsPreserveRowCount`) runs earlier in this loop.
-        /// Only on the initiating execution: a secondary replay of a committed `Replicated` database entry
-        /// (e.g. one accepted by an older server during a rolling upgrade) must not fail on it, like the
-        /// fresh-definition check of `CREATE TABLE`.
-        if ((command.type == AlterCommand::ADD_CONSTRAINT || command.type == AlterCommand::MODIFY_CONSTRAINT)
-            && !isSecondaryDDLReplay(context))
-            ConstraintsDescription::validateNoSubqueries({command.constraint_decl}, context);
 
         const auto & column_name = command.column_name;
         if (command.type == AlterCommand::ADD_COLUMN)
@@ -2444,7 +2239,6 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                                 "Data type have to be specified for column {} to add", backQuote(column_name));
 
             validateDataType(command.data_type, DataTypeValidationSettings(context->getSettingsRef()));
-            validateAggregateFunctionTypes(command.data_type, context->getSettingsRef());
             checkAllTypesAreAllowedInTable(NamesAndTypesList{{command.column_name, command.data_type}});
 
             if (virtuals.tryGet(column_name, VirtualsKind::Persistent, VirtualsMaterializationPlace::All))
@@ -2455,12 +2249,6 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 && virtuals.tryGet(column_name, VirtualsKind::Ephemeral, VirtualsMaterializationPlace::All))
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN,
                     "Cannot add ephemeral column {}: it conflicts with a virtual column of the same name",
-                    backQuote(column_name));
-
-            if (reject_reserved_names && virtuals.has(column_name))
-                throw Exception(ErrorCodes::ILLEGAL_COLUMN,
-                    "Cannot add column {}: this column name is reserved for a virtual column. "
-                    "Use another name or enable the setting `allow_reserved_column_names`",
                     backQuote(column_name));
 
             if (command.codec)
@@ -2482,16 +2270,6 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         {
             if (!all_columns.has(column_name))
             {
-                if (auto subcolumn = all_columns.tryGetSubcolumn(column_name))
-                {
-                    if (renamed_columns.contains(subcolumn->getNameInStorage()))
-                        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot rename and modify the same column {} "
-                                                                     "in a single ALTER query", backQuote(subcolumn->getNameInStorage()));
-                    validateSubcolumnCodecCommand(command, *subcolumn, all_columns, table, context);
-                    modified_columns.emplace(subcolumn->getNameInStorage());
-                    continue;
-                }
-
                 if (!command.if_exists)
                 {
                     throw Exception(ErrorCodes::NOT_FOUND_COLUMN_IN_BLOCK, "Wrong column. Cannot find column {} to modify{}",
@@ -2531,25 +2309,22 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 {
                     throw Exception(
                         ErrorCodes::BAD_ARGUMENTS,
-                        "Cannot remove DEFAULT from column {}, because column default type is {}. {}",
-                        backQuote(column_name), toString(column_default->kind),
-                        removePropertyHint(column_default->kind, column_name));
+                        "Cannot remove DEFAULT from column {}, because column default type is {}. Use REMOVE {} to delete it",
+                            backQuote(column_name), toString(column_default->kind), toString(column_default->kind));
                 }
                 if (command.to_remove == AlterCommand::RemoveProperty::MATERIALIZED && column_default->kind != ColumnDefaultKind::Materialized)
                 {
                     throw Exception(
                         ErrorCodes::BAD_ARGUMENTS,
-                        "Cannot remove MATERIALIZED from column {}, because column default type is {}. {}",
-                        backQuote(column_name), toString(column_default->kind),
-                        removePropertyHint(column_default->kind, column_name));
+                        "Cannot remove MATERIALIZED from column {}, because column default type is {}. Use REMOVE {} to delete it",
+                        backQuote(column_name), toString(column_default->kind), toString(column_default->kind));
                 }
                 if (command.to_remove == AlterCommand::RemoveProperty::ALIAS && column_default->kind != ColumnDefaultKind::Alias)
                 {
                     throw Exception(
                         ErrorCodes::BAD_ARGUMENTS,
-                        "Cannot remove ALIAS from column {}, because column default type is {}. {}",
-                        backQuote(column_name), toString(column_default->kind),
-                        removePropertyHint(column_default->kind, column_name));
+                        "Cannot remove ALIAS from column {}, because column default type is {}. Use REMOVE {} to delete it",
+                        backQuote(column_name), toString(column_default->kind), toString(column_default->kind));
                 }
             }
 
@@ -2560,11 +2335,10 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             if (command.data_type)
             {
                 validateDataType(command.data_type, DataTypeValidationSettings(context->getSettingsRef()));
-                validateAggregateFunctionTypes(command.data_type, context->getSettingsRef());
                 checkAllTypesAreAllowedInTable(NamesAndTypesList{{command.column_name, command.data_type}});
 
-                /// Later commands of the same ALTER, such as a codec for a subcolumn of the new type, see the new type.
-                all_columns.modify(column_name, [&](ColumnDescription & column) { column.type = command.data_type; });
+                const GetColumnsOptions options(GetColumnsOptions::All);
+                const auto old_data_type = all_columns.getColumn(options, column_name).type;
             }
 
             if (command.isRemovingProperty())
@@ -2609,22 +2383,14 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         }
         else if (command.type == AlterCommand::DROP_COLUMN)
         {
-            if (command.isClearOfBlockColumns(*metadata))
-            {
-                /// Nothing to check: the columns stay in the table, the mutation only removes them from the parts.
-            }
-            else if (all_columns.has(command.column_name) || (share_nested && all_columns.hasNested(command.column_name)))
+            if (all_columns.has(command.column_name) || (share_nested && all_columns.hasNested(command.column_name)))
             {
                 if (!command.clear) /// CLEAR column is Ok even if there are dependencies.
                 {
                     /// Check if we are going to DROP a column that some other columns depend on.
+                    if (context->getSettingsRef()[Setting::allow_experimental_analyzer])
                     {
                         auto execution_context = Context::createCopy(context);
-                        /// Column defaults are stored SQL: read table names in them as written.
-                        execution_context->setAllowCompoundTableIdentifierQualification(false);
-                        /// They were checked against the settings of the query that defined them, the aggregates in them are not
-                        /// checked against the settings of this query (`IAggregateFunction::checkAllowedBySettings`).
-                        markContextForStoredDefinition(execution_context);
                         auto dummy_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, all_columns);
                         auto fake_table_expression = std::make_shared<TableNode>(dummy_storage, execution_context);
                         for (const ColumnDescription & column : all_columns)
@@ -2649,11 +2415,26 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                             }
                         }
                     }
+                    else
+                    {
+                        for (const ColumnDescription & column : all_columns)
+                        {
+                            if (const auto & default_expression = column.default_desc.expression)
+                            {
+                                ASTPtr query = default_expression->clone();
+                                auto syntax_result = TreeRewriter(context).analyze(query, all_columns.getAll());
+                                const auto actions = ExpressionAnalyzer(query, syntax_result, context).getActions(true);
+                                for (const auto & required_column : actions->getRequiredColumns())
+                                {
+                                    auto column_name_and_type = all_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, required_column);
+                                    if (column_name_and_type && column_name_and_type->getNameInStorage() == command.column_name)
+                                        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot drop column {}, because column {} depends on it", backQuote(command.column_name), backQuote(column.name));
+                                }
+                            }
+                        }
+                    }
                 }
-                if (command.clear)
-                    cleared_columns.emplace(command.column_name);
-                if (!command.clear && !command.partition)
-                    all_columns.remove(command.column_name);
+                all_columns.remove(command.column_name);
             }
             else if (!command.if_exists)
             {
@@ -2678,7 +2459,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         }
         else if (command.type == AlterCommand::RESET_SETTING)
         {
-            if (!metadata->hasSettingsChanges())
+            if (metadata->settings_changes == nullptr)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot alter settings, because table engine doesn't support settings changes");
         }
         else if (command.type == AlterCommand::RENAME_COLUMN)
@@ -2734,16 +2515,6 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     "Cannot rename ephemeral column to {}: it conflicts with a virtual column of the same name",
                     backQuote(command.rename_to));
 
-            if (reject_reserved_names && virtuals.has(command.rename_to))
-                throw Exception(ErrorCodes::ILLEGAL_COLUMN,
-                    "Cannot rename to {}: this column name is reserved for a virtual column. "
-                    "Use another name or enable the setting `allow_reserved_column_names`",
-                    backQuote(command.rename_to));
-
-            if (cleared_columns.contains(command.column_name))
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot rename and clear the same column {} "
-                                                             "in a single ALTER query", backQuote(command.column_name));
-
             if (modified_columns.contains(column_name))
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot rename and modify the same column {} "
                                                              "in a single ALTER query", backQuote(column_name));
@@ -2769,8 +2540,6 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 if (from_nested_table_name != to_nested_table_name)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot rename column from one nested name to another");
                 all_columns.rename(command.column_name, command.rename_to);
-                renamed_columns.emplace(command.column_name);
-                renamed_columns.emplace(command.rename_to);
             }
             else if (!from_nested && !to_nested)
             {
@@ -2817,12 +2586,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 const auto & final_column_name = column_name;
                 const auto tmp_column_name = final_column_name + "_tmp_alter" + toString(randomSeed());
 
-                /// The conversion holds its own copy of the default expression rather than referring to the
-                /// alias of the expression below, for the reason explained in `getDefaultExpressionInfoInto`:
-                /// referring to it made every error inside the default expression surface as a failure to
-                /// resolve a synthetic name the user has never seen.
                 default_expr_list->children.emplace_back(setAlias(
-                    addTypeConversionToAST(command.default_expression->clone(), data_type_ptr->getName()),
+                    addTypeConversionToAST(make_intrusive<ASTIdentifier>(tmp_column_name), data_type_ptr->getName()),
                     final_column_name));
 
                 default_expr_list->children.emplace_back(setAlias(command.default_expression->clone(), tmp_column_name));
@@ -2845,11 +2610,10 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 const auto tmp_column_name = final_column_name + "_tmp_alter" + toString(randomSeed());
                 const auto data_type_ptr = command.data_type;
 
-                stored_default_expr_list->children.emplace_back(setAlias(
-                    addTypeConversionToAST(column_in_table.default_desc.expression->clone(), data_type_ptr->getName()),
-                    final_column_name));
+                default_expr_list->children.emplace_back(setAlias(
+                    addTypeConversionToAST(make_intrusive<ASTIdentifier>(tmp_column_name), data_type_ptr->getName()), final_column_name));
 
-                stored_default_expr_list->children.emplace_back(setAlias(column_in_table.default_desc.expression->clone(), tmp_column_name));
+                default_expr_list->children.emplace_back(setAlias(column_in_table.default_desc.expression->clone(), tmp_column_name));
 
                 if (defaults_evaluated_at_insert_time
                     && (column_in_table.default_desc.kind == ColumnDefaultKind::Default || column_in_table.default_desc.kind == ColumnDefaultKind::Materialized))
@@ -2865,14 +2629,6 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot DROP or CLEAR all columns");
 
     validateColumnsDefaultsAndGetSampleBlock(default_expr_list, all_columns.getAll(), context, insert_time_default_columns);
-
-    /// The existing defaults were checked against the settings of the query that defined them, so the aggregates in them are
-    /// not checked against the codec settings of this query (`IAggregateFunction::checkAllowedBySettings`).
-    if (!stored_default_expr_list->children.empty())
-    {
-        auto stored_defaults_context = createContextForStoredDefinition(context);
-        validateColumnsDefaultsAndGetSampleBlock(stored_default_expr_list, all_columns.getAll(), stored_defaults_context, insert_time_default_columns);
-    }
 
     /// A replica replaying the `ALTER` of a Replicated database does not repeat the check.
     auto txn = context->getZooKeeperMetadataTransaction();
@@ -2898,32 +2654,6 @@ bool AlterCommands::areNonReplicatedAlterCommands() const
 bool AlterCommands::isSettingsAlter() const
 {
     return std::all_of(begin(), end(), [](const AlterCommand & c) { return c.isSettingsAlter(); });
-}
-
-bool AlterCommands::anyOnLocalGroup() const
-{
-    return std::ranges::any_of(*this, &AlterCommand::on_local_group);
-}
-
-void AlterCommands::applySettingsCommands(SettingsChanges & changes) const
-{
-    for (const auto & command : *this)
-    {
-        /// The resets first, as within one command.
-        std::erase_if(changes, [&](const SettingChange & change)
-        {
-            return std::ranges::any_of(command.settings_resets, [&](const String & name) { return isSameSetting(change.name, name); });
-        });
-
-        for (const auto & change : command.settings_changes)
-        {
-            auto it = std::ranges::find_if(changes, [&](const SettingChange & existing) { return isSameSetting(existing.name, change.name); });
-            if (it != changes.end())
-                *it = change;
-            else
-                changes.push_back(change);
-        }
-    }
 }
 
 bool AlterCommands::isCommentAlter() const
@@ -2972,7 +2702,6 @@ MutationCommands AlterCommands::getMutationCommands(StorageInMemoryMetadata meta
                 .max_parser_depth = max_parser_depth,
                 .max_parser_backtracks = max_parser_backtracks,
                 .type = MutationCommand::Type::ALTER_WITHOUT_MUTATION,
-                .has_partition = isCommandScopedToPartitions(alter_cmd.ast->as<const ASTAlterCommand &>()),
             });
         }
     }
