@@ -538,6 +538,12 @@ public:
         LOG_DEBUG(log(), "Handling Prometheus HTTP API query request from {}", request.get("User-Agent", ""));
         chassert(config().type == PrometheusRequestHandlerConfig::Type::Query
             || config().type == PrometheusRequestHandlerConfig::Type::APIv1);
+
+        /// Classified before the context is made, so that `getSettingsFromParams` can skip a path this server doesn't serve.
+        /// Use the decoded path without the query string (matching APIv1Impl::getImpl) so a
+        /// percent-encoded label name in ".../label/<name>/values" is read correctly.
+        current_label_name.reset();
+        current_endpoint = getEndpoint(Poco::URI(request.getURI()).getPath(), current_label_name);
     }
 
     bool isSettingLikeParameter(const String & name) override
@@ -559,6 +565,10 @@ public:
 
     [[nodiscard]] SettingsChanges getSettingsFromParams() const override
     {
+        /// A path this server doesn't serve is reported as not found, so its parameters are neither used nor validated.
+        if (!isServedEndpoint(current_endpoint))
+            return {};
+
         SettingsChanges changes;
         if (hasParamValue("nocache", true))
             changes.push_back({"use_query_cache", false});
@@ -591,7 +601,6 @@ public:
 
     void handlingRequestWithContext(HTTPServerRequest & request, HTTPServerResponse & response) override
     {
-        const String & uri = request.getURI();
         /// This endpoint accepts user/password (and other secrets) as query-string parameters via
         /// authenticateUserByHTTP, so the URI must be masked before it reaches the logs.
         LOG_DEBUG(log(), "Processing Prometheus HTTP API query request: method={}, uri={}", request.getMethod(), parent().getURIForLogging(request));
@@ -603,13 +612,9 @@ public:
             [&out = parent().getOutputStream(response), &request_context = context](const Progress & progress)
             { out.onProgress(progress, request_context); });
 
-        /// Dispatch by the trailing path segment only (e.g. "/query_range", "/query"), so the same
-        /// endpoint works both bare ("/api/v1/query") and behind a configured prefix ("/prefix/api/v1/query").
-        /// Use the decoded path without the query string (matching APIv1Impl::getImpl) so a
-        /// percent-encoded label name in ".../label/<name>/values" is read correctly.
-        const String uri_path = Poco::URI(uri).getPath();
-        std::optional<String> label_name;
-        const Endpoint endpoint = getEndpoint(uri_path, label_name);
+        /// The endpoint was determined in `beforeHandlingRequest`.
+        const Endpoint endpoint = current_endpoint;
+        const std::optional<String> & label_name = current_label_name;
 
         /// Only the endpoints that read time series need the TimeSeries table, so a path this server doesn't serve
         /// is reported as not found rather than as a missing or unconfigured table. A failed table lookup goes to
@@ -622,7 +627,7 @@ public:
         {
             /// A path this server doesn't serve is reported as not found before the parameters are validated,
             /// so that the response doesn't depend on parameters that would be meaningless for it anyway.
-            if (endpoint == Endpoint::ParseQuery || endpoint == Endpoint::Unknown)
+            if (!isServedEndpoint(endpoint))
             {
                 setResponseCompression(request, response);
                 /// Like /format_query, the parse_query endpoint would only parse the PromQL expression, so it never
@@ -846,6 +851,12 @@ private:
         return Endpoint::Unknown;
     }
 
+    /// Whether this server serves the endpoint at all; the others are reported as not found.
+    static bool isServedEndpoint(Endpoint endpoint)
+    {
+        return endpoint != Endpoint::ParseQuery && endpoint != Endpoint::Unknown;
+    }
+
     /// Whether the endpoint reads time series and so needs the TimeSeries table.
     static bool endpointNeedsTable(Endpoint endpoint)
     {
@@ -866,6 +877,13 @@ private:
                 return false;
         }
     }
+
+    /// The endpoint of the current request, determined in `beforeHandlingRequest`.
+    /// Dispatch is by the trailing path segment only (e.g. "/query_range", "/query"), so the same
+    /// endpoint works both bare ("/api/v1/query") and behind a configured prefix ("/prefix/api/v1/query").
+    Endpoint current_endpoint = Endpoint::Unknown;
+    /// For the label values endpoint, the label name taken from the path.
+    std::optional<String> current_label_name;
 
     /// Compresses the response with a method from the Accept-Encoding header, like the HTTP interface does.
     void setResponseCompression(const HTTPServerRequest & request, HTTPServerResponse & response)

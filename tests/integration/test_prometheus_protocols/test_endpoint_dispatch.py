@@ -100,6 +100,9 @@ def test_parse_query_is_reported_as_not_implemented():
         ("/status/runtimeinfo", {"extra_label": "job=x"}),
         ("/parse_query", {"query": "up", "dedup": "true"}),
         ("/no_such_endpoint", {"partial_response": "true"}),
+        # Invalid values of the parameters mapped to settings aren't validated for these paths either.
+        ("/no_such_endpoint", {"partial_response": "invalid"}),
+        ("/parse_query", {"query": "up", "nocache": "invalid"}),
     ],
 )
 def test_unserved_endpoint_is_not_found_regardless_of_unsupported_parameters(
