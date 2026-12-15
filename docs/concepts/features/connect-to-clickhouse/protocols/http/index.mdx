@@ -78,7 +78,8 @@ The size of the URL is limited to 1 MiB by default, this can be changed with the
 </Note>
 
 If successful, you receive the 200 response code and the result in the response body.
-If an error occurs, you receive the 500 response code and an error description text in the response body.
+If an error occurs, you receive an error description text in the response body.
+The response code depends on the error, see [HTTP response codes of errors](#http-error-response-codes).
 
 Requests using GET are 'readonly'. This means that for queries that modify data, you can only use the POST method. 
 You can send the query itself either in the POST body or in the URL parameter. Let's look at some examples.
@@ -838,6 +839,31 @@ curl -sS "http://localhost:8123?role=my_role&role=my_other_role" --data-binary "
 In this case, `?role=my_role&role=my_other_role` works similarly to executing `SET ROLE my_role, my_other_role` before the statement.
 
 The `role` query parameter is not affected by the `access_control_improvements.readonly_restricts_set_role` server setting, which refuses only the `SET ROLE` and `SET DEFAULT ROLE` statements.
+
+## HTTP response codes of errors {#http-error-response-codes}
+
+The response code of an error depends on its ClickHouse error code.
+If the error occurs before ClickHouse finishes sending the response headers, the `X-ClickHouse-Exception-Code` response header contains the ClickHouse error code.
+The response code is set only when the error happens before the response starts, see [HTTP response codes caveats](#http_response_codes_caveats).
+
+| Response code | Errors |
+|---------------|--------|
+| `400 Bad Request` | An error in the query: a syntax error, a wrong type or number of arguments, a wrong use of an aggregate function, a value that cannot be parsed or converted, a division by zero, or a wrong setting value. For example, `SYNTAX_ERROR`, `ILLEGAL_TYPE_OF_ARGUMENT`, `NOT_AN_AGGREGATE`, `CANNOT_PARSE_TEXT`, `ILLEGAL_DIVISION`. |
+| `401 Unauthorized` | The user has to give a password: `REQUIRED_PASSWORD`. |
+| `403 Forbidden` | The user is unknown, the password is wrong, or access is denied. For example, `AUTHENTICATION_FAILED`, `ACCESS_DENIED`. |
+| `404 Not Found` | The query names an object that does not exist, such as a table, a database, a function or a setting. For example, `UNKNOWN_TABLE`, `UNKNOWN_FUNCTION`. |
+| `408 Request Time-out` | The query has run longer than its time limit: `TIMEOUT_EXCEEDED`. |
+| `409 Conflict` | The table, database, dictionary, access entity (such as a user or a role) or HTTP handler to create already exists. For example, `TABLE_ALREADY_EXISTS`. |
+| `411 Length Required` | The request has no length: `HTTP_LENGTH_REQUIRED`. |
+| `413 Request Entity Too Large` | An `ALTER` would make the metadata of a table larger than `max_query_size`, or a Kusto query is larger than `max_query_size`: `QUERY_IS_TOO_LARGE`. An SQL query larger than `max_query_size` is a `SYNTAX_ERROR` and returns `400`. |
+| `415 Unsupported Media Type` | The server does not accept the content type or the encoding of the request body: `UNSUPPORTED_MEDIA_TYPE`. |
+| `500 Internal Server Error` | Any other error. |
+| `501 Not Implemented` | The query uses a feature that is not supported: `NOT_IMPLEMENTED`. |
+| `503 Service Unavailable` | A temporary condition on the server, such as a network timeout. A retry can succeed. For example, `SOCKET_TIMEOUT`, `CANNOT_SCHEDULE_TASK`. |
+
+Since version 27.1, more errors in the query return `400`, for example `ILLEGAL_TYPE_OF_ARGUMENT` and `NOT_AN_AGGREGATE`.
+The `409` response code is also used since version 27.1.
+Before, these errors returned `500`.
 
 ## HTTP response codes caveats {#http_response_codes_caveats}
 
