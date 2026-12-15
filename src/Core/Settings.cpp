@@ -11814,7 +11814,7 @@ Allows using the experimental `SimpleReplicatedMergeTree` family of table engine
 The setting is required by every query that creates a table with such an engine from a definition that is given to the query: `CREATE`, `RESTORE`, and `ATTACH` with a full definition of the table. Without the setting, such a query throws an exception with the `SUPPORT_IS_DISABLED` code.
 The tables that already exist do not need the setting: they are loaded at the startup of the server, and they are attached by `ATTACH TABLE` without a definition.
 )", EXPERIMENTAL, \
-        {"26.12", false, false, "New setting to enable the experimental `SimpleReplicatedMergeTree` table engines."}) \
+        {"27.1", false, false, "New setting to enable the experimental `SimpleReplicatedMergeTree` table engines."}) \
     DECLARE(Bool, replace_replicated_merge_tree_with_simple_replicated_merge_tree, false, R"(
 Create the tables of the `Replicated*MergeTree` family of table engines with the corresponding experimental `SimpleReplicated*MergeTree` table engine: `ReplicatedMergeTree` is replaced with `SimpleReplicatedMergeTree`, `ReplicatedReplacingMergeTree` is replaced with `SimpleReplicatedReplacingMergeTree`, and so on. The arguments of the table engine remain the same. The setting affects only `CREATE` queries, the existing tables are not changed. The engines of the inner tables of `TimeSeries` tables are not replaced.
 
@@ -11822,7 +11822,7 @@ A table whose engine is replaced by the setting is created without the `enable_s
 
 It is intended for testing the `SimpleReplicatedMergeTree` family of table engines with the tests of `ReplicatedMergeTree`.
 )", EXPERIMENTAL, \
-        {"26.12", false, false, "New setting to create `ReplicatedMergeTree` tables with the experimental `SimpleReplicatedMergeTree` table engines, for testing."}) \
+        {"27.1", false, false, "New setting to create `ReplicatedMergeTree` tables with the experimental `SimpleReplicatedMergeTree` table engines, for testing."}) \
     DECLARE(Bool, enable_t64_codec_mask_variants, false, R"(
 Allows using the experimental `byte_mask` and `bit_mask` variants of the `T64` compression codec.
 )", EXPERIMENTAL, \
