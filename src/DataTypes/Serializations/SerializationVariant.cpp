@@ -14,6 +14,7 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/NullableUtils.h>
+#include <DataTypes/TypeTree.h>
 #include <Columns/ColumnVariant.h>
 
 #include <IO/ReadBuffer.h>
@@ -1097,19 +1098,7 @@ std::tuple<size_t, size_t, size_t> getTypeTextDeserializePriority(const DataType
 
 bool hasTimeType(const IDataType & type)
 {
-    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&type))
-        return hasTimeType(*nullable_type->getNestedType());
-    if (const auto * lc_type = typeid_cast<const DataTypeLowCardinality *>(&type))
-        return hasTimeType(*lc_type->getDictionaryType());
-    if (const auto * array_type = typeid_cast<const DataTypeArray *>(&type))
-        return hasTimeType(*array_type->getNestedType());
-    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type))
-        return std::ranges::any_of(tuple_type->getElements(), [](const DataTypePtr & element) { return hasTimeType(*element); });
-    if (const auto * map_type = typeid_cast<const DataTypeMap *>(&type))
-        return hasTimeType(*map_type->getKeyType()) || hasTimeType(*map_type->getValueType());
-    if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(&type))
-        return std::ranges::any_of(variant_type->getVariants(), [](const DataTypePtr & variant) { return hasTimeType(*variant); });
-    return WhichDataType(type).isTimeOrTime64();
+    return anyInTypeTree(type, [](const IDataType & t) { return WhichDataType(t).isTimeOrTime64(); });
 }
 
 }
