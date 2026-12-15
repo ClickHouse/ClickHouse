@@ -30,13 +30,22 @@ $CLICKHOUSE_CLIENT -m -q "SET ast_fuzzer_runs = 0, ignore_drop_queries_probabili
 $CLICKHOUSE_CLIENT -m -q "SET ast_fuzzer_runs = 0; SELECT dictGet('d_complex', 'value', tuple(toString(number))) FROM numbers(10) FORMAT Null" 2>&1 | grep -o -m1 'TIMEOUT_EXCEEDED'
 $CLICKHOUSE_CLIENT -m -q "SET ast_fuzzer_runs = 0, ignore_drop_queries_probability = 0; DROP DICTIONARY d_complex"
 
+source_queries="
+    event_date >= yesterday() AND has(databases, currentDatabase()) AND query_kind = 'Select' AND type != 'QueryStart'
+    AND (has(tables, currentDatabase() || '.src_simple') OR has(tables, currentDatabase() || '.src_complex'))"
+
+# A concurrent `system.dictionaries` query can hold a dropped dictionary, then its update stops when that query ends.
+for _ in {1..120}; do
+    finished=$($CLICKHOUSE_CLIENT -m -q "SET ast_fuzzer_runs = 0; SYSTEM FLUSH LOGS query_log; SELECT count() FROM system.query_log WHERE $source_queries")
+    [[ "$finished" -ge 2 ]] && break
+    sleep 0.5
+done
+
 # The source query of each update was stopped by the drop, before the source returned all its rows.
 $CLICKHOUSE_CLIENT -m -q "
     SET ast_fuzzer_runs = 0;
-    SYSTEM FLUSH LOGS query_log;
-    SELECT if(has(tables, currentDatabase() || '.src_simple'), 'simple', 'complex'), type, exception_code
+    SELECT if(has(tables, currentDatabase() || '.src_simple'), 'simple', 'complex') AS dictionary, type, exception_code
     FROM system.query_log
-    WHERE event_date >= yesterday() AND has(databases, currentDatabase()) AND query_kind = 'Select' AND type != 'QueryStart'
-        AND (has(tables, currentDatabase() || '.src_simple') OR has(tables, currentDatabase() || '.src_complex'))
-    ORDER BY event_time_microseconds;
+    WHERE $source_queries
+    ORDER BY dictionary DESC;
 "
