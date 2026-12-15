@@ -69,9 +69,7 @@ namespace DB
 ///       "recent samples" table counts from the end of the bucket, and the default partition keys of the inner tables take
 ///       the time one second before it: `toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)` for "samples" and "tags",
 ///       `toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5))` for "recent samples".
-///  15 - The setting `samples_downsampling_periods` was introduced: levels of the form `offset:interval` become
-///       `TTL ... GROUP BY` rules of the inner "samples" table that keep the last float sample and the last histogram sample
-///       of each interval (see the function `timeSeriesDownsampleSortedArray`).
+///  15 - The setting `samples_downsampling_periods`, which adds `TTL ... GROUP BY` rules to the inner "samples" table.
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.
@@ -144,11 +142,8 @@ namespace TimeSeriesVersion
     /// The buckets of the earlier versions include their start, stored in the column `bucket`.
     constexpr UInt64 MIN_WITH_END_INCLUSIVE_BUCKETS = 14;
 
-    /// The first version with the `samples_downsampling_periods` setting (see the version history above).
-    /// A table of an earlier version must not have the setting: an older server wouldn't understand it.
-    /// The rules generated for the setting reduce the `histograms` column too, so the version stores the histogram samples.
-    /// They keep the last sample of each `(k * interval, (k + 1) * interval]`, so the version has end-inclusive buckets:
-    /// each interval lies in one row.
+    /// The first version with the `samples_downsampling_periods` setting. The setting needs the `histograms` column
+    /// and end-inclusive buckets, which put each interval in one row.
     constexpr UInt64 MIN_WITH_SAMPLES_DOWNSAMPLING = 15;
 
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.

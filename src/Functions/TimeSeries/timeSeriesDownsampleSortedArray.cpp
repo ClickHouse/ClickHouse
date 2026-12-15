@@ -37,11 +37,9 @@ namespace
     Int64 toTicks(DateTime64 timestamp) { return timestamp.value; }
 }
 
-/// `timeSeriesDownsampleSortedArray(sorted_samples, interval)` keeps the last sample of each interval
-/// `(k * interval, (k + 1) * interval]` counted from the Unix epoch, as the deduplication of VictoriaMetrics does:
+/// Keeps the last sample of each interval `(k * interval, (k + 1) * interval]` counted from the Unix epoch,
+/// as the deduplication of VictoriaMetrics does, see
 /// https://github.com/VictoriaMetrics/VictoriaMetrics/blob/eeff96204e1a26f5a797f8b4523fa2ec30ccfd96/lib/storage/dedup.go#L35-L41
-/// The samples are passed as for `timeSeriesSliceSortedArray`.
-/// The `TTL` rules generated for the `samples_downsampling_periods` setting of a `TimeSeries` table use it.
 class FunctionTimeSeriesDownsampleSortedArray final : public IFunction
 {
 public:
@@ -79,10 +77,10 @@ public:
         if (!arguments[1].column || !isColumnConst(*arguments[1].column))
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Argument #2 (interval) of function {} must be a constant", name);
 
-        /// A wrong interval is reported when the query is analyzed.
+        /// Rejects a wrong interval before the execution.
         getIntervalInTicks(arguments[1], timestamp_type);
 
-        /// The result has no `SimpleAggregateFunction` wrapper which the `samples` and `histograms` columns have.
+        /// Without the `SimpleAggregateFunction` wrapper of the `samples` and `histograms` columns.
         if (tuple_type->hasExplicitNames())
             return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(tuple_type->getElements(), tuple_type->getElementNames()));
         return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(tuple_type->getElements()));
@@ -110,7 +108,6 @@ public:
     }
 
 private:
-    /// Converts the interval from seconds to the units of the timestamps.
     static Int64 getIntervalInTicks(const ColumnWithTypeAndName & interval, const DataTypePtr & timestamp_type)
     {
         const Int64 seconds = isUInt64(interval.type)
@@ -126,7 +123,6 @@ private:
         return interval_ticks;
     }
 
-    /// `samples_column_ptr` is a `ColumnArray`, it's returned as is if no sample is removed.
     template <typename TimestampColumnType>
     static ColumnPtr executeForTimestampType(
         const ColumnPtr & samples_column_ptr,
@@ -144,13 +140,11 @@ private:
         const auto & source_tuples = samples_column.getData();
         const auto & offsets = samples_column.getOffsets();
 
-        /// The first and the last tick of the interval of a timestamp. The division is done only when a sample leaves
-        /// the interval of the previous one, as in VictoriaMetrics.
+        /// The first and the last tick of the interval of a timestamp.
         auto interval_bounds = [interval_ticks](Int64 ticks)
         {
-            /// `k + 1`: the division rounds towards zero, which is up for a negative timestamp.
+            /// `ceil(ticks / interval_ticks)`, while the division rounds towards zero.
             const Int64 end = ticks / interval_ticks + static_cast<Int64>((ticks > 0) && (ticks % interval_ticks != 0));
-            /// The bounds are clamped to `Int64`: only the interval of a timestamp next to its limits goes beyond them.
             Int64 first = 0;
             Int64 last = 0;
             if (common::mulOverflow(end, interval_ticks, last))
@@ -165,7 +159,7 @@ private:
             return std::pair{first, last};
         };
 
-        /// A sample is kept if the next sample of the array belongs to another interval, or there is no next sample.
+        /// A sample is kept if the next sample is in another interval or there is none.
         IColumn::Filter filter(source_tuples.size());
 
         auto res_offsets = ColumnArray::ColumnOffsets::create();
@@ -195,7 +189,6 @@ private:
             res_offsets_data.push_back(res_size);
         }
 
-        /// Nothing is removed: the result is the source column.
         if (res_size == source_tuples.size())
             return samples_column_ptr;
 
@@ -211,8 +204,7 @@ private:
         return ColumnArray::create(res_tuples, std::move(res_offsets));
     }
 
-    /// Whether the samples are the histogram tuples, as `TimeSeriesHistogramsColumns::tryGetTimestampType` checks.
-    /// The rules of a `TimeSeries` table call the function for every row, so the elements are compared instead of building the type.
+    /// The check of `TimeSeriesHistogramsColumns::tryGetTimestampType` without building the types on every call.
     static bool isHistogramsTuple(const DataTypeTuple & tuple_type)
     {
         const auto & payload_type = assert_cast<const DataTypeTuple &>(*TimeSeriesHistogramsColumns::getPayloadTupleType());
@@ -234,8 +226,8 @@ private:
         return true;
     }
 
-    /// Detects again the hint of every kept sample whose predecessor was removed, as `timeSeriesGroupArray` does for a sample
-    /// whose predecessor changes. `histograms` holds the kept samples, `filter` and `offsets` describe the source arrays.
+    /// Detects the counter reset hint again for each kept sample whose predecessor was removed, as `timeSeriesGroupArray` does.
+    /// `histograms` holds the kept samples, `filter` and `offsets` belong to the source arrays.
     static void updateCounterResetHints(
         ColumnTuple & histograms, const IColumn::Filter & filter, ColumnArray::OffsetsView offsets, size_t input_rows_count)
     {

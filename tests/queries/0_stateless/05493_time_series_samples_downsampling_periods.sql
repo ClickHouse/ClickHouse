@@ -140,6 +140,20 @@ SELECT countSubstrings(engine_full, 'GROUP BY'), countSubstrings(engine_full, 't
 FROM system.tables WHERE database = currentDatabase() AND name LIKE '.inner\_id.samples.%';
 DROP TABLE ts;
 
+SELECT '-- a declared primary key (bucket, id) gets the rules grouped in its order, a copy keeps one copy of them';
+
+CREATE TABLE ts ENGINE = TimeSeries
+SETTINGS samples_bucket_step_seconds = 60, recent_samples_ttl_seconds = 0, samples_downsampling_periods = '1s:20s'
+SAMPLES INNER ENGINE = AggregatingMergeTree ORDER BY (bucket, id);
+INSERT INTO ts (metric_name, tags, samples) SELECT 'm', map(), arrayMap(i -> (toDateTime64(i, 3), toFloat64(i)), range(1, 61));
+OPTIMIZE TABLE ts FINAL;
+SELECT arrayMap(x -> toUnixTimestamp(x.timestamp), samples) FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts);
+CREATE TABLE ts_copy AS ts;
+SELECT count(), countIf((countSubstrings(engine_full, 'GROUP BY bucket, id') = 1) AND (countSubstrings(engine_full, 'GROUP BY') = 1))
+FROM system.tables WHERE database = currentDatabase() AND name LIKE '.inner\_id.samples.%';
+DROP TABLE ts_copy;
+DROP TABLE ts;
+
 SELECT '-- the recent samples table is not reduced, the setting cannot be altered';
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 864000, samples_downsampling_periods = '30d:5m';
 SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LIKE '.inner\_id.recentsamples.%' AND engine_full LIKE '%GROUP BY%';
@@ -159,3 +173,5 @@ CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '4d:5m'; -- { serverError INVALID_SETTING_VALUE }
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d:5m'
 SAMPLES INNER ENGINE = AggregatingMergeTree TTL toDateTime(bucket) + toIntervalDay(365) GROUP BY id, bucket SET min_time = min(min_time); -- { serverError INCORRECT_QUERY }
+CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d:5m'
+SAMPLES INNER ENGINE = AggregatingMergeTree ORDER BY id; -- { serverError INCORRECT_QUERY }

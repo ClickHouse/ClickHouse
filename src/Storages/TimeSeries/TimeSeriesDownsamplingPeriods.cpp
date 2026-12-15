@@ -20,17 +20,25 @@ namespace
 
 UInt64 parseDurationSeconds(std::string_view text, std::string_view level_text)
 {
-    /// Parsed in milliseconds: a duration which is not a whole number of seconds is rejected, not truncated.
+    /// Parsed in milliseconds, the precision of the durations in PromQL and VictoriaMetrics, so that a duration with
+    /// milliseconds is rejected instead of truncated to whole seconds.
+    constexpr UInt32 milliseconds_scale = 3;
+    constexpr Int64 milliseconds_per_second = 1000;
+
     PrometheusQueryParsingUtil::DurationType duration;
     String error;
-    if (!PrometheusQueryParsingUtil::tryParseDuration(text, /*duration_scale=*/ 3, duration, &error))
+    if (!PrometheusQueryParsingUtil::tryParseDuration(text, milliseconds_scale, duration, &error))
         throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
             "Cannot parse duration '{}' in level '{}' of `samples_downsampling_periods`: {}", text, level_text, error);
 
-    const Int64 seconds = duration.value / 1000;
-    if (duration.value % 1000 != 0 || seconds > std::numeric_limits<UInt32>::max())
+    if (duration.value % milliseconds_per_second != 0)
         throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
-            "Duration '{}' in level '{}' of `samples_downsampling_periods` must be a whole number of seconds in the range [1s, {}s]",
+            "Duration '{}' in level '{}' of `samples_downsampling_periods` must be a whole number of seconds", text, level_text);
+
+    const Int64 seconds = duration.value / milliseconds_per_second;
+    if (seconds > std::numeric_limits<UInt32>::max())
+        throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
+            "Duration '{}' in level '{}' of `samples_downsampling_periods` is too long, the maximum is {}s",
             text, level_text, std::numeric_limits<UInt32>::max());
 
     return static_cast<UInt64>(seconds);

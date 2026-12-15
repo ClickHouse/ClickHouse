@@ -34,6 +34,9 @@ AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) O
 1
 -- a definition which holds the generated rules already, as on another replica, keeps one copy of them
 1	1
+-- a declared primary key (bucket, id) gets the rules grouped in its order, a copy keeps one copy of them
+[20,40,60]
+2	2
 -- the recent samples table is not reduced, the setting cannot be altered
 0
 -- invalid values

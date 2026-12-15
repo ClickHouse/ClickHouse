@@ -761,35 +761,36 @@ namespace
         return makeASTOperator("plus", std::move(time), makeASTFunction("toIntervalSecond", make_intrusive<ASTLiteral>(ttl_seconds)));
     }
 
-    /// The expression of `SET <column> = ...` of a downsampling TTL rule: the samples of the group merged by `timeSeriesGroupArray`
-    /// and reduced to the last sample of each interval.
-    ASTPtr makeDownsampledSamplesExpression(std::string_view column_name, UInt64 interval_seconds)
+    /// Whether a key consists of the specified columns. A tuple is written as `(a, b)`, or as `tuple(a, b)`
+    /// by some older versions, and a single column is written without a tuple.
+    /// A key with every column reversed, `tuple(a DESC, b DESC)`, is the same key written with the setting
+    /// `force_primary_key_reverse_order`.
+    bool keyEquals(const IAST * key, std::string_view columns)
     {
-        return makeASTFunction("timeSeriesDownsampleSortedArray",
-            makeASTFunction("timeSeriesGroupArray", make_intrusive<ASTIdentifier>(String{column_name})),
-            make_intrusive<ASTLiteral>(interval_seconds));
+        if (!key)
+            return false;
+        auto key_str = key->formatWithSecretsOneLine();
+        if ((key_str == columns) || (key_str == fmt::format("({})", columns)) || (key_str == fmt::format("tuple({})", columns)))
+            return true;
+        String reversed_columns = boost::replace_all_copy(String{columns}, ", ", " DESC, ") + " DESC";
+        return (key_str == reversed_columns) || (key_str == fmt::format("tuple({})", reversed_columns));
     }
 
-    /// The TTL expression of a downsampling rule: a row holds the samples of (bucket - bucket_step, bucket], so it expires
-    /// when all of them are older than the offset, like a row of the recent samples table.
-    /// `toDateTime64` keeps the range of the buckets for any type of the timestamps.
-    ASTPtr makeDownsamplingTTLExpression(UInt64 offset_seconds)
+    /// `PRIMARY KEY`, or `ORDER BY` if it is not declared.
+    const IAST * getPrimaryKey(const ASTStorage & inner_engine)
     {
-        return makeASTOperator("plus",
-            makeASTFunction("toDateTime64", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket),
-                make_intrusive<ASTLiteral>(static_cast<UInt64>(0)), make_intrusive<ASTLiteral>(String{"UTC"})),
-            makeASTFunction("toIntervalSecond", make_intrusive<ASTLiteral>(offset_seconds)));
+        return inner_engine.primary_key ? inner_engine.primary_key : inner_engine.order_by;
     }
 
-    /// The TTL rules generated for the `samples_downsampling_periods` setting, one `GROUP BY` rule per level, or nothing
-    /// if the setting is empty. A rule groups by the whole sorting key `(id, bucket)`, so a row is rewritten in place.
-    ASTs getSamplesDownsamplingTTLRulesFromSettings(const TimeSeriesSettings & settings)
+    /// One `TTL ... GROUP BY` rule per level of `samples_downsampling_periods`, or nothing if the setting is empty.
+    /// A rule groups by the primary key, `(id, bucket)` or `(bucket, id)`, so each row is rewritten on its own.
+    ASTs getSamplesDownsamplingTTLRulesFromSettings(const TimeSeriesSettings & settings, const ASTStorage & inner_engine)
     {
         const auto periods = TimeSeriesDownsamplingPeriods::parse(settings[TimeSeriesSetting::samples_downsampling_periods].value);
         if (periods.levels.empty())
             return {};
 
-        auto assignment = [](std::string_view column_name, ASTPtr expression)
+        auto set_column = [](std::string_view column_name, ASTPtr expression)
         {
             auto result = make_intrusive<ASTAssignment>();
             result->column_name = String{column_name};
@@ -797,24 +798,48 @@ namespace
             return result;
         };
 
+        auto downsampled = [](std::string_view column_name, UInt64 interval_seconds)
+        {
+            return makeASTFunction("timeSeriesDownsampleSortedArray",
+                makeASTFunction("timeSeriesGroupArray", make_intrusive<ASTIdentifier>(String{column_name})),
+                make_intrusive<ASTLiteral>(interval_seconds));
+        };
+
+        /// `bucket` is the end of a row, so a row expires when all its samples are older than the offset.
+        auto expires_at = [](UInt64 offset_seconds)
+        {
+            auto bucket = makeASTFunction("toDateTime64",
+                make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket),
+                make_intrusive<ASTLiteral>(static_cast<UInt64>(0)),
+                make_intrusive<ASTLiteral>(String{"UTC"}));
+            auto offset = makeASTFunction("toIntervalSecond", make_intrusive<ASTLiteral>(offset_seconds));
+            return makeASTOperator("plus", std::move(bucket), std::move(offset));
+        };
+
+        const bool bucket_first = keyEquals(getPrimaryKey(inner_engine),
+            fmt::format("{}, {}", TimeSeriesColumnNames::Bucket, TimeSeriesColumnNames::ID));
+
         ASTs rules;
         for (const auto & level : periods.levels)
         {
-            auto ttl_element = make_intrusive<ASTTTLElement>(TTLMode::GROUP_BY, DataDestinationType::DELETE, "", /*if_exists=*/ false);
-            ttl_element->setTTL(makeDownsamplingTTLExpression(level.offset_seconds));
+            auto ttl_element = make_intrusive<ASTTTLElement>();
+            ttl_element->mode = TTLMode::GROUP_BY;
+            ttl_element->setTTL(expires_at(level.offset_seconds));
 
             ASTs keys;
             keys.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
             keys.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket));
+            if (bucket_first)
+                std::swap(keys[0], keys[1]);
 
             ASTs assignments;
-            assignments.push_back(assignment(TimeSeriesColumnNames::Samples,
-                makeDownsampledSamplesExpression(TimeSeriesColumnNames::Samples, level.interval_seconds)));
-            assignments.push_back(assignment(TimeSeriesColumnNames::Histograms,
-                makeDownsampledSamplesExpression(TimeSeriesColumnNames::Histograms, level.interval_seconds)));
-            assignments.push_back(assignment(TimeSeriesColumnNames::MinTime,
+            assignments.push_back(set_column(TimeSeriesColumnNames::Samples,
+                downsampled(TimeSeriesColumnNames::Samples, level.interval_seconds)));
+            assignments.push_back(set_column(TimeSeriesColumnNames::Histograms,
+                downsampled(TimeSeriesColumnNames::Histograms, level.interval_seconds)));
+            assignments.push_back(set_column(TimeSeriesColumnNames::MinTime,
                 makeASTFunction("min", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MinTime))));
-            assignments.push_back(assignment(TimeSeriesColumnNames::MaxTime,
+            assignments.push_back(set_column(TimeSeriesColumnNames::MaxTime,
                 makeASTFunction("max", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MaxTime))));
 
             ttl_element->setGroupBy(std::move(keys), std::move(assignments));
@@ -823,7 +848,7 @@ namespace
         return rules;
     }
 
-    /// Removes the rules of a TTL clause written the same as one of `rules`.
+    /// Removes from `ttl_rules` the rules written the same as one of `rules`.
     void removeTTLRules(ASTs & ttl_rules, const ASTs & rules)
     {
         auto is_one_of_rules = [&](const ASTPtr & ttl_rule)
@@ -943,7 +968,7 @@ namespace
         if (new_version < TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS)
             old_settings.removeSetting("native_histogram_bucket_limit");
 
-        /// The same for the `samples_downsampling_periods` setting, which exists from version MIN_WITH_SAMPLES_DOWNSAMPLING.
+        /// The same for `samples_downsampling_periods`.
         if (new_version < TimeSeriesVersion::MIN_WITH_SAMPLES_DOWNSAMPLING)
             old_settings.removeSetting("samples_downsampling_periods");
 
@@ -1430,22 +1455,7 @@ namespace
     {
         const bool is_version_0 = (settings[TimeSeriesSetting::version] == 0);
 
-        /// Whether a key consists of the specified columns. A tuple is written as `(a, b)`, or as `tuple(a, b)`
-        /// by some older versions, and a single column is written without a tuple.
-        /// A key with every column reversed, `tuple(a DESC, b DESC)`, is the same key written with the setting
-        /// `force_primary_key_reverse_order`.
-        auto key_equals = [](const IAST * key, std::string_view columns)
-        {
-            if (!key)
-                return false;
-            auto key_str = key->formatWithSecretsOneLine();
-            if ((key_str == columns) || (key_str == fmt::format("({})", columns)) || (key_str == fmt::format("tuple({})", columns)))
-                return true;
-            String reversed_columns = boost::replace_all_copy(String{columns}, ", ", " DESC, ") + " DESC";
-            return (key_str == reversed_columns) || (key_str == fmt::format("tuple({})", reversed_columns));
-        };
-
-        auto sorting_key_equals = [&](std::string_view columns) { return key_equals(inner_engine.order_by, columns); };
+        auto sorting_key_equals = [&](std::string_view columns) { return keyEquals(inner_engine.order_by, columns); };
 
         auto partitioning_equals = [&](std::string_view expression)
         {
@@ -1520,8 +1530,8 @@ namespace
                         if (partitioning_equals(expected_partition_by))
                             inner_engine.reset(inner_engine.partition_by);
 
-                        /// The rules and the setting generated for `samples_downsampling_periods`; the declared rules of the TTL are kept.
-                        if (const auto downsampling_rules = getSamplesDownsamplingTTLRulesFromSettings(settings); !downsampling_rules.empty())
+                        /// The rules and the setting generated for `samples_downsampling_periods`.
+                        if (const auto downsampling_rules = getSamplesDownsamplingTTLRulesFromSettings(settings, inner_engine); !downsampling_rules.empty())
                         {
                             if (inner_engine.ttl_table)
                             {
@@ -1561,7 +1571,7 @@ namespace
                 /// A table with a row per time bucket has `bucket` as the first column of both keys.
                 const bool bucketed = settings.hasBucketedTags();
                 bool primary_key_is_generated = !inner_engine.primary_key
-                    || key_equals(inner_engine.primary_key, bucketed ? "bucket, metric_name" : "metric_name");
+                    || keyEquals(inner_engine.primary_key, bucketed ? "bucket, metric_name" : "metric_name");
 
                 /// The generated sorting key contains `min_time` and `max_time` if they are stored in the tags table but not aggregated.
                 /// Version 0 tables were also generated with the short key regardless of these settings.
@@ -2312,11 +2322,20 @@ namespace
                         set_partition_by(getDefaultSamplesPartitionKey(settings[TimeSeriesSetting::version]));
                     }
 
-                    /// The levels become `GROUP BY` rules added to the declared TTL (e.g. a rule deleting old rows); a declared `GROUP BY`
-                    /// rule is rejected, it would rewrite the same rows. The rules generated earlier are replaced: a definition
-                    /// is normalized again with them in place, e.g. on another replica.
-                    if (const auto downsampling_rules = getSamplesDownsamplingTTLRulesFromSettings(settings); !downsampling_rules.empty())
+                    /// The rules are added to the declared TTL. A declared `GROUP BY` rule would rewrite the same rows, so it is rejected.
+                    /// The rules generated earlier are removed first, because another replica normalizes the definition again.
+                    if (const auto downsampling_rules = getSamplesDownsamplingTTLRulesFromSettings(settings, inner_engine); !downsampling_rules.empty())
                     {
+                        /// MergeTree requires `GROUP BY` to be a prefix of the primary key, and a group is one row only for the whole key.
+                        const IAST * primary_key = getPrimaryKey(inner_engine);
+                        const String id_first = fmt::format("{}, {}", TimeSeriesColumnNames::ID, TimeSeriesColumnNames::Bucket);
+                        const String bucket_first = fmt::format("{}, {}", TimeSeriesColumnNames::Bucket, TimeSeriesColumnNames::ID);
+                        if (!keyEquals(primary_key, id_first) && !keyEquals(primary_key, bucket_first))
+                            throw Exception(ErrorCodes::INCORRECT_QUERY,
+                                "{}: The primary key of the inner samples table must be `({})` or `({})` "
+                                "with the `samples_downsampling_periods` setting, got `{}`",
+                                table_id.getNameForLogs(), id_first, bucket_first, primary_key ? primary_key->formatWithSecretsOneLine() : "");
+
                         auto ttl = make_intrusive<ASTExpressionList>();
                         if (inner_engine.ttl_table)
                             ttl->children = inner_engine.ttl_table->children;
@@ -2336,9 +2355,7 @@ namespace
                         inner_engine.setOrReplace(inner_engine.ttl_table, ttl);
                         changed = true;
 
-                        /// The rows of a part expire one after another: with this setting a `TTL` merge takes the part once
-                        /// per level, when all its rows have expired for it, instead of every `merge_with_ttl_timeout`.
-                        /// A declared value is kept.
+                        /// A part is rewritten once per level, when all its rows have expired, not every `merge_with_ttl_timeout`.
                         if (!has_engine_setting("ttl_group_by_only_fully_expired_parts"))
                             set_engine_setting("ttl_group_by_only_fully_expired_parts", 1);
                     }
