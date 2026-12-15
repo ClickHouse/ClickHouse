@@ -53,6 +53,7 @@ class ConstantExpressionTemplate : boost::noncopyable
 
         VectorWithMemoryTracking<SpecialParserType> special_parser;
         bool null_as_default;
+        UInt64 hash = 0;
     };
 
 public:
@@ -76,6 +77,8 @@ public:
                                                      ContextPtr context,
                                                      bool * found_in_cache = nullptr,
                                                      const String & salt = {});
+
+        [[nodiscard]] bool contains(const ConstantExpressionTemplate & expression_template) const;
     };
 
     explicit ConstantExpressionTemplate(const TemplateStructurePtr & structure_)
@@ -84,7 +87,8 @@ public:
     /// Read expression from istr, assert it has the same structure and the same types of literals (template matches)
     /// and parse literals into temporary columns
     bool parseExpression(
-        ReadBuffer & istr, const TokenIterator & token_iterator, const FormatSettings & format_settings, const Settings & settings);
+        ReadBuffer & istr, const TokenIterator & token_iterator, const FormatSettings & format_settings, const Settings & settings,
+        bool match_fresh_deduction = false);
 
     /// Evaluate batch of expressions were parsed using template.
     /// If template was deduced with null_as_default == true, set bits in nulls for NULL values in column_idx, starting from offset.
@@ -98,10 +102,12 @@ private:
         const TokenIterator & token_iterator,
         const FormatSettings & format_settings,
         size_t & cur_column,
-        const Settings & settings);
+        const Settings & settings,
+        bool match_fresh_deduction);
     NO_SANITIZE_UNSIGNED_OVERFLOW
     bool parseLiteralAndAssertType(
-        ReadBuffer & istr, const TokenIterator & token_iterator, const IDataType * type, size_t column_idx, const Settings & settings);
+        ReadBuffer & istr, const TokenIterator & token_iterator, const IDataType * type, size_t column_idx, const Settings & settings,
+        bool match_fresh_deduction, TokenIterator & lexed);
 
     TemplateStructurePtr structure;
     MutableColumns columns;
