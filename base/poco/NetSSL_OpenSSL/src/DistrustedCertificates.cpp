@@ -149,6 +149,11 @@ void loadDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config, 
 			throw SSLException("Configuration error: unknown element " + prefix + "." + name + ", expected 'sha256'");
 
 		const std::string value = Poco::trim(config.getString(prefix + "." + name));
+
+		/// Not substituted yet: the server reads `from_zk` after its first connection to ZooKeeper, then loads the list itself.
+		if (value.empty() && only_if_not_loaded && config.has(prefix + "." + name + "[@from_zk]"))
+			continue;
+
 		std::optional<SPKIHash> hash = parseSPKIHash(value);
 		if (!hash)
 			throw SSLException("Configuration error: " + prefix + "." + name + " must be the SHA-256 of a DER-encoded "

@@ -168,6 +168,8 @@ TEST(DistrustedCertificates, FromConfiguration)
              "<sha256>376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01g</sha256>",
              "<sha256>37:6a:1a:70:82:a5:93:dc:cc:20:d5:61:d1:19:e9:ab:8d:30:f1:1c:c3:21:d0:a3:7f:a4:1f:0d:f2:84:e0:1c</sha256>",
              "<sha265>376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01c</sha265>",
+             /// A `from_zk` substitution that did not happen, e.g. because the node does not exist.
+             R"(<sha256 from_zk="/missing_node"/>)",
              "376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01c"})
     {
         EXPECT_THROW(load(invalid), Poco::Net::SSLException) << invalid;

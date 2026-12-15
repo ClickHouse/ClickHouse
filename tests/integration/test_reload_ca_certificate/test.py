@@ -46,6 +46,11 @@ keeper_nodes = [
     cluster.add_instance(f"node{i}", main_configs=[f"configs/keeper{i}.xml", "configs/ssl_with_default_cas.xml"] + CERT_FILES) for i in (1, 2, 3)
 ]
 
+# Uses the embedded Keeper of node1 as its ZooKeeper, over TLS.
+node_with_secure_zookeeper = cluster.add_instance(
+    "node_with_secure_zookeeper", main_configs=["configs/ssl.xml", "configs/zookeeper_secure.xml"] + CERT_FILES, stay_alive=True
+)
+
 
 @pytest.fixture(scope="module")
 def started_cluster():
@@ -353,3 +358,22 @@ def test_distrusted_public_keys(started_cluster):
     finally:
         node.exec_in_container(["rm", "-f", DISTRUSTED_KEYS_CONFIG, client_config])
         node.query("SYSTEM RELOAD CONFIG")
+
+
+def test_distrusted_public_keys_from_zookeeper(started_cluster):
+    """A `from_zk` entry is not substituted yet when the server first connects to ZooKeeper over TLS: the startup must not reject it."""
+    instance = node_with_secure_zookeeper
+    # The HTTPS port of `node` serves cert1 issued by ca1.
+    query = "SELECT * FROM url('https://node:8443/?query=SELECT%201', 'TSV', 'x UInt8', headers('Connection'='close'))"
+    assert instance.query(query) == "1\n"
+
+    instance.query(f"INSERT INTO system.zookeeper (name, path, value) VALUES ('distrusted_key', '/', '{spki_sha256('ca1')}')")
+    content = '<clickhouse><openSSL><distrustedPublicKeys><sha256 from_zk="/distrusted_key"/></distrustedPublicKeys></openSSL></clickhouse>'
+    instance.exec_in_container(["bash", "-c", f"echo '{content}' > {DISTRUSTED_KEYS_CONFIG}"])
+    try:
+        instance.restart_clickhouse()
+        error = instance.query_and_get_error(query, settings={"http_max_tries": 1})
+        assert "certificate verify failed" in error, error
+    finally:
+        instance.exec_in_container(["rm", "-f", DISTRUSTED_KEYS_CONFIG])
+        instance.restart_clickhouse()
