@@ -42,6 +42,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int NOT_IMPLEMENTED;
     extern const int SUPPORT_IS_DISABLED;
+    extern const int ACCESS_DENIED;
 }
 
 namespace
@@ -96,6 +97,15 @@ bool StorageAlias::isDeclaredTargetGranted(ContextPtr query_context, AccessType 
         return access->isGranted(access_type, target_database, target_table);
 
     return access->isGranted(access_type, target_database, target_table, column_name);
+}
+
+void StorageAlias::checkTargetGrantedIfAlias(
+    const StoragePtr & storage, const ContextPtr & query_context, AccessType access_type, const StorageID & table_id)
+{
+    if (const auto * alias = storage ? storage->as<StorageAlias>() : nullptr;
+        alias && !alias->isTargetTableGranted(query_context, access_type, {}))
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED, "Not enough privileges to access the table that {} points to", table_id.getNameForLogs());
 }
 
 NameSet StorageAlias::filterColumnsGrantedThroughChain(
