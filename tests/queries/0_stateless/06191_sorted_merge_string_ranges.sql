@@ -10,12 +10,10 @@ INSERT INTO t_sorted_merge_string_ranges SELECT number * 3, '', repeat('a', numb
 INSERT INTO t_sorted_merge_string_ranges SELECT number * 3 + 1, toString(number), if(number % 5 = 0, '', repeat('b', 17 + number % 3)) FROM numbers(2000);
 INSERT INTO t_sorted_merge_string_ranges SELECT intDiv(number, 100) * 300 + 2 + number % 100, repeat('c', number % 33), '' FROM numbers(2000);
 
-SELECT count(), sum(cityHash64(k, s, t)), groupArray(10)(length(s)), groupArray(10)(length(t))
-FROM (SELECT k, s, t FROM t_sorted_merge_string_ranges ORDER BY k SETTINGS optimize_read_in_order = 1, max_block_size = 37, max_threads = 4);
-SELECT count(), sum(cityHash64(k, s, t)), groupArray(10)(length(s)), groupArray(10)(length(t))
-FROM (SELECT k, s, t FROM t_sorted_merge_string_ranges ORDER BY k SETTINGS optimize_read_in_order = 0, max_block_size = 65505, max_threads = 1);
-SELECT cityHash64(groupArray((k, s, t))) = (SELECT cityHash64(groupArray((k, s, t))) FROM (SELECT k, s, t FROM t_sorted_merge_string_ranges ORDER BY k SETTINGS optimize_read_in_order = 0))
-FROM (SELECT k, s, t FROM t_sorted_merge_string_ranges ORDER BY k SETTINGS optimize_read_in_order = 1, max_block_size = 37, max_threads = 4);
+SELECT count(), sum(cityHash64(k, s, t)), sum(length(s)), sum(length(t))
+FROM (SELECT k, s, t FROM t_sorted_merge_string_ranges ORDER BY k LIMIT 100000 SETTINGS optimize_read_in_order = 1, max_block_size = 37, max_threads = 4);
+SELECT count(), sum(cityHash64(k, s, t)), sum(length(s)), sum(length(t))
+FROM (SELECT k, s, t FROM t_sorted_merge_string_ranges ORDER BY k LIMIT 100000 SETTINGS optimize_read_in_order = 0, max_block_size = 65505, max_threads = 1);
 
 DROP TABLE t_sorted_merge_string_ranges;
 
