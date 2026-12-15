@@ -103,6 +103,9 @@ struct BaseSettingsHelpers
     static void writeFlags(Flags flags, WriteBuffer & out);
     static UInt64 readFlags(ReadBuffer & in);
 
+    /// Read a sequence written by `BaseSettings::write` up to its end, without parsing the values.
+    static UnparsedSettingsChanges readUnparsed(ReadBuffer & in);
+
 private:
     /// For logging the summary of unknown settings instead of logging each one separately.
     /// Defined out of line: a definition in the header gives every shared object its own copy.
@@ -337,6 +340,10 @@ public:
     /// Read settings written by `write`.
     /// With `skip_invalid_values`, a non-important setting whose value is rejected keeps its default instead of failing the read.
     void read(ReadBuffer & in, bool skip_invalid_values = false);
+
+    /// The second half of `read`: parse the values of a sequence read by `BaseSettingsHelpers::readUnparsed`
+    /// and replace the settings with them.
+    void applyUnparsed(const UnparsedSettingsChanges & changes, bool skip_invalid_values = false);
 
     /// Write only changed settings in binary format.
     /// Used for serialization of object storage settings (`S3Settings`, `DataLakeStorageSettings`),
@@ -852,44 +859,40 @@ void BaseSettings<TTraits>::readBinary(ReadBuffer & in)
 template <typename TTraits>
 void BaseSettings<TTraits>::read(ReadBuffer & in, bool skip_invalid_values)
 {
+    applyUnparsed(BaseSettingsHelpers::readUnparsed(in), skip_invalid_values);
+}
+
+template <typename TTraits>
+void BaseSettings<TTraits>::applyUnparsed(const UnparsedSettingsChanges & changes, bool skip_invalid_values)
+{
     resetToDefault();
     const auto & accessor = Traits::Accessor::instance();
-    size_t num_settings = 0;
-    while (true)
+    for (const auto & change : changes)
     {
-        String read_name = BaseSettingsHelpers::readName(in);
-        if (read_name.empty() /* empty string is a marker of the end of settings */)
-            break;
-
-        if (++num_settings > MAX_SETTINGS_IN_A_SEQUENCE)
-            BaseSettingsHelpers::throwTooManySettings("settings");
-
-        std::string_view name = TTraits::resolveName(read_name);
+        std::string_view name = TTraits::resolveName(change.name);
         size_t index = accessor.find(name);
 
         using Flags = BaseSettingsHelpers::Flags;
-        UInt64 flags = BaseSettingsHelpers::readFlags(in);
-        bool is_important = (flags & Flags::IMPORTANT);
-        bool is_custom = (flags & Flags::CUSTOM);
+        bool is_important = (change.flags & Flags::IMPORTANT);
+        bool is_custom = (change.flags & Flags::CUSTOM);
 
         if (is_custom && Traits::allow_custom_settings && index == static_cast<size_t>(-1))
         {
-            getCustomSetting(read_name).parseFromString(BaseSettingsHelpers::readString(in));
+            getCustomSetting(change.name).parseFromString(change.value);
         }
         else if (index != static_cast<size_t>(-1))
         {
             if (is_custom)
             {
                 SettingFieldCustom temp;
-                temp.parseFromString(BaseSettingsHelpers::readString(in));
+                temp.parseFromString(change.value);
                 accessor.setValue(*this, index, static_cast<Field>(temp));
             }
             else
             {
-                String value = BaseSettingsHelpers::readString(in);
                 try
                 {
-                    accessor.setValueString(*this, index, value);
+                    accessor.setValueString(*this, index, change.value);
                 }
                 catch (const Exception & e)
                 {
@@ -907,7 +910,6 @@ void BaseSettings<TTraits>::read(ReadBuffer & in, bool skip_invalid_values)
         else
         {
             BaseSettingsHelpers::warningSettingNotFound(name);
-            BaseSettingsHelpers::readString(in);
         }
     }
     BaseSettingsHelpers::flushWarnings();

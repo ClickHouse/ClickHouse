@@ -58,6 +58,25 @@ UInt64 BaseSettingsHelpers::readFlags(ReadBuffer & in)
     return res;
 }
 
+UnparsedSettingsChanges BaseSettingsHelpers::readUnparsed(ReadBuffer & in)
+{
+    UnparsedSettingsChanges changes;
+    while (true)
+    {
+        String name = readName(in);
+        if (name.empty()) /// An empty name marks the end of the sequence.
+            break;
+
+        if (changes.size() >= MAX_SETTINGS_IN_A_SEQUENCE)
+            throwTooManySettings("settings");
+
+        UInt64 flags = readFlags(in);
+        String value = readString(in);
+        changes.push_back({std::move(name), flags, std::move(value)});
+    }
+    return changes;
+}
+
 SettingsTierType BaseSettingsHelpers::getTier(UInt64 flags)
 {
     int8_t tier = static_cast<int8_t>(flags & Flags::TIER);
