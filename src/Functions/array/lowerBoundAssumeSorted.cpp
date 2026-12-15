@@ -11,6 +11,7 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/TypeTree.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
@@ -19,8 +20,10 @@
 #include <Interpreters/castColumn.h>
 #include <Common/FunctionDocumentation.h>
 #include <Common/assert_cast.h>
+#include <base/memcmpSmall.h>
 
 #include <algorithm>
+#include <ranges>
 
 
 namespace DB
@@ -29,7 +32,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
-    extern const int NO_COMMON_TYPE;
 }
 
 namespace
@@ -61,28 +63,21 @@ struct ColumnCompare
     [[nodiscard]] bool needlesLess(size_t j, size_t k) const { return needles.compareAt(j, k, needles, 1) < 0; }
 };
 
-/// Compares strings as if the shorter one was padded with zero bytes, which is how `FixedString` and `String` are compared.
-int comparePadded(std::string_view lhs, std::string_view rhs)
-{
-    const size_t common_size = std::min(lhs.size(), rhs.size());
-    if (const int res = lhs.substr(0, common_size).compare(rhs.substr(0, common_size)))
-        return res;
-    if (lhs.find_first_not_of('\0', common_size) != std::string_view::npos)
-        return 1;
-    if (rhs.find_first_not_of('\0', common_size) != std::string_view::npos)
-        return -1;
-    return 0;
-}
-
-/// A `FixedString` converted to `String` loses its trailing zero bytes, so it is compared with a `String` with padding.
+/// A `FixedString` converted to `String` loses its trailing zero bytes, so it is compared with a `String` as if the shorter
+/// one was padded with zero bytes, as by `less`.
 struct PaddedStringCompare
 {
     const ColumnString & elems;
     const ColumnString & needles;
 
-    [[nodiscard]] bool elemLess(size_t i, size_t j) const { return comparePadded(elems.getDataAt(i), needles.getDataAt(j)) < 0; }
-    [[nodiscard]] bool needleLess(size_t j, size_t i) const { return comparePadded(needles.getDataAt(j), elems.getDataAt(i)) < 0; }
-    [[nodiscard]] bool needlesLess(size_t j, size_t k) const { return comparePadded(needles.getDataAt(j), needles.getDataAt(k)) < 0; }
+    static int compare(std::string_view lhs, std::string_view rhs)
+    {
+        return memcmpSmallLikeZeroPaddedAllowOverflow15(lhs.data(), lhs.size(), rhs.data(), rhs.size());
+    }
+
+    [[nodiscard]] bool elemLess(size_t i, size_t j) const { return compare(elems.getDataAt(i), needles.getDataAt(j)) < 0; }
+    [[nodiscard]] bool needleLess(size_t j, size_t i) const { return compare(needles.getDataAt(j), elems.getDataAt(i)) < 0; }
+    [[nodiscard]] bool needlesLess(size_t j, size_t k) const { return compare(needles.getDataAt(j), needles.getDataAt(k)) < 0; }
 };
 
 /// `Nullable` elements or needles, compared as `ColumnNullable::compareAt` with `null_direction_hint = 1` does, but with a
@@ -178,6 +173,14 @@ template <bool upper, typename Compare>
 void searchArrays(const Compare & compare, ArrayRows arr, ArrayRows needles, size_t rows, PaddedPODArray<UInt64> & result)
 {
     const Bound<upper, Compare> bound{compare};
+    const auto needles_are_sorted_in = [&](size_t row)
+    {
+        return std::ranges::is_sorted(
+            std::views::iota(needles.begin(row), needles.end(row)), [&](size_t j, size_t k) { return compare.needlesLess(j, k); });
+    };
+    /// A constant array of needles is the same in every row.
+    const bool const_needles_are_sorted = needles.is_const && rows > 0 && needles_are_sorted_in(0);
+
     size_t out = 0;
     for (size_t row = 0; row < rows; ++row)
     {
@@ -186,17 +189,7 @@ void searchArrays(const Compare & compare, ArrayRows arr, ArrayRows needles, siz
         const size_t needles_begin = needles.begin(row);
         const size_t needles_end = needles.end(row);
 
-        bool needles_are_sorted = true;
-        for (size_t j = needles_begin + 1; j < needles_end; ++j)
-        {
-            if (compare.needlesLess(j, j - 1))
-            {
-                needles_are_sorted = false;
-                break;
-            }
-        }
-
-        if (needles_are_sorted)
+        if (needles.is_const ? const_needles_are_sorted : needles_are_sorted_in(row))
         {
             /// The position of each needle is not before the position of the previous one.
             size_t pos = begin;
@@ -268,24 +261,6 @@ const UInt8 * unwrapNullable(const IColumn *& column)
     return nullable->getNullMapData().data();
 }
 
-/// Whether the type or any of its nested types satisfies `predicate`.
-template <typename Predicate>
-bool containsType(const DataTypePtr & type, const Predicate & predicate)
-{
-    const DataTypePtr not_nullable = removeNullable(type);
-    if (predicate(not_nullable))
-        return true;
-
-    const auto contains = [&](const DataTypePtr & nested) { return containsType(nested, predicate); };
-    if (const auto * array = typeid_cast<const DataTypeArray *>(not_nullable.get()))
-        return contains(array->getNestedType());
-    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(not_nullable.get()))
-        return std::ranges::any_of(tuple->getElements(), contains);
-    if (const auto * map = typeid_cast<const DataTypeMap *>(not_nullable.get()))
-        return contains(map->getKeyType()) || contains(map->getValueType());
-    return false;
-}
-
 /// The type of the values of an enum, or the type itself for other types.
 DataTypePtr enumValuesType(const DataTypePtr & type)
 {
@@ -296,21 +271,23 @@ DataTypePtr enumValuesType(const DataTypePtr & type)
     return type;
 }
 
-/// The common type of the elements and the needles, except for the `Enum` types of the elements at any depth: the array is
-/// sorted by the values of the enum, and a conversion of the elements to `String` would not keep their order.
+/// The common type of the elements and the needles, built from the common types of their nested types at every depth, so
+/// that the conversion of the elements keeps their order and the needles are compared with them by value:
+/// - the array is sorted by the values of an `Enum`, so a number or a value of another enum is compared with them, and
+///   other needles, such as names, are converted to the enum;
+/// - the values of a `Variant` or `Dynamic` are ordered by their types first, so such a type is an error if the elements
+///   do not have it;
+/// - tuples are compared by position, but a conversion to a tuple with names matches the elements by name, so the names
+///   of the elements are kept only if the needle has the same names or none.
+/// Only at the top level is a `FixedString` compared with a `String` with padding, see `PaddedStringCompare`.
 DataTypePtr getCommonType(const DataTypePtr & elem, const DataTypePtr & needle)
 {
-    if (!containsType(elem, [](const DataTypePtr & type) { return isEnum(type); }))
-        return getLeastSupertype(DataTypes{elem, needle});
-
     const DataTypePtr elem_not_nullable = removeNullable(elem);
     const DataTypePtr needle_not_nullable = removeNullable(needle);
+    const bool same_kind = elem_not_nullable->getTypeId() == needle_not_nullable->getTypeId();
     const auto * elem_array = typeid_cast<const DataTypeArray *>(elem_not_nullable.get());
     const auto * elem_tuple = typeid_cast<const DataTypeTuple *>(elem_not_nullable.get());
     const auto * elem_map = typeid_cast<const DataTypeMap *>(elem_not_nullable.get());
-    const auto * needle_array = typeid_cast<const DataTypeArray *>(needle_not_nullable.get());
-    const auto * needle_tuple = typeid_cast<const DataTypeTuple *>(needle_not_nullable.get());
-    const auto * needle_map = typeid_cast<const DataTypeMap *>(needle_not_nullable.get());
 
     DataTypePtr common;
     if (isNothing(needle_not_nullable))
@@ -319,36 +296,43 @@ DataTypePtr getCommonType(const DataTypePtr & elem, const DataTypePtr & needle)
     }
     else if (isEnum(elem_not_nullable))
     {
-        /// A number or a value of another enum is compared with the values of the enum, and other needles, such as names,
-        /// are converted to the enum.
         if (isNumber(needle_not_nullable) || (isEnum(needle_not_nullable) && !needle_not_nullable->equals(*elem_not_nullable)))
             common = getLeastSupertype(DataTypes{enumValuesType(elem_not_nullable), enumValuesType(needle_not_nullable)});
         else
             common = elem_not_nullable;
     }
-    else if (elem_array && needle_array)
+    else if (elem_array && same_kind)
     {
-        common = make_intrusive<DataTypeArray>(getCommonType(elem_array->getNestedType(), needle_array->getNestedType()));
+        const auto & needle_array = assert_cast<const DataTypeArray &>(*needle_not_nullable);
+        common = make_intrusive<DataTypeArray>(getCommonType(elem_array->getNestedType(), needle_array.getNestedType()));
     }
-    else if (elem_tuple && needle_tuple && elem_tuple->getElements().size() == needle_tuple->getElements().size())
+    else if (elem_tuple && same_kind && elem_tuple->getElements().size() == assert_cast<const DataTypeTuple &>(*needle_not_nullable).getElements().size())
     {
+        const auto & needle_tuple = assert_cast<const DataTypeTuple &>(*needle_not_nullable);
         DataTypes elements;
         for (size_t i = 0; i < elem_tuple->getElements().size(); ++i)
-            elements.push_back(getCommonType(elem_tuple->getElement(i), needle_tuple->getElement(i)));
-        /// Tuples are compared by position, but a conversion to a tuple with names matches the elements by name.
-        const bool same_names = !needle_tuple->hasExplicitNames() || needle_tuple->getElementNames() == elem_tuple->getElementNames();
+            elements.push_back(getCommonType(elem_tuple->getElement(i), needle_tuple.getElement(i)));
+        const bool same_names = !needle_tuple.hasExplicitNames() || needle_tuple.getElementNames() == elem_tuple->getElementNames();
         common = elem_tuple->hasExplicitNames() && same_names ? make_intrusive<DataTypeTuple>(elements, elem_tuple->getElementNames())
                                                               : make_intrusive<DataTypeTuple>(elements);
     }
-    else if (elem_map && needle_map)
+    else if (elem_map && same_kind)
     {
+        const auto & needle_map = assert_cast<const DataTypeMap &>(*needle_not_nullable);
         common = make_intrusive<DataTypeMap>(
-            getCommonType(elem_map->getKeyType(), needle_map->getKeyType()),
-            getCommonType(elem_map->getValueType(), needle_map->getValueType()));
+            getCommonType(elem_map->getKeyType(), needle_map.getKeyType()),
+            getCommonType(elem_map->getValueType(), needle_map.getValueType()));
     }
     else
     {
-        throw Exception(ErrorCodes::NO_COMMON_TYPE, "There is no common type for {} and {}", elem->getName(), needle->getName());
+        common = getLeastSupertype(DataTypes{elem_not_nullable, needle_not_nullable});
+        if (!common->equals(*elem_not_nullable)
+            && anyInTypeTree(*common, [](const IDataType & type) { return isVariant(type) || isDynamic(type); }))
+            throw Exception(
+                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "Values of type {} cannot be compared by value with values of type {}",
+                elem->getName(),
+                needle->getName());
     }
 
     return elem->isNullable() || needle->isNullable() ? makeNullableSafe(common) : common;
@@ -360,7 +344,7 @@ struct SearchTypes
     DataTypePtr elem;
     DataTypePtr needle;
     bool needles_are_array = false;
-    /// One of a `FixedString` and a `String`, converted to `String`.
+    /// A `FixedString` on either side, converted to `String`.
     bool padded_strings = false;
 };
 
@@ -398,25 +382,17 @@ SearchTypes getSearchTypes(const String & function_name, const DataTypePtr & arr
     }
 
     const DataTypePtr elem_not_nullable = removeNullable(elem);
-    const DataTypePtr common = getCommonType(elem_not_nullable, removeNullable(needle));
-
-    /// The values of a `Variant` or `Dynamic` are ordered by their types first, so a needle that brings such a type, at any
-    /// depth, would not be compared with the elements by value.
-    if (!common->equals(*elem_not_nullable) && containsType(common, [](const DataTypePtr & type) { return isVariant(type) || isDynamic(type); }))
-        throw Exception(
-            ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-            "Function {} cannot search for a value of type {} in an array of {}",
-            function_name,
-            x_type->getName(),
-            array_type->getNestedType()->getName());
+    const DataTypePtr needle_not_nullable = removeNullable(needle);
+    const DataTypePtr common = getCommonType(elem_not_nullable, needle_not_nullable);
 
     if (!common->isComparable())
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Function {} cannot compare values of type {}", function_name, common->getName());
 
-    /// Each side keeps its own nullability, so that the other one is not converted to `Nullable`.
+    /// Each side keeps its own nullability, so that the other one is not converted to `Nullable`. Nullable elements can
+    /// only be converted to a nullable type, while a NULL needle literal can be searched in an array of tuples.
     types.elem = elem->isNullable() ? makeNullable(common) : common;
     types.needle = needle->isNullable() ? makeNullableSafe(common) : common;
-    types.padded_strings = isString(common) && (isFixedString(elem_not_nullable) || isFixedString(removeNullable(needle)));
+    types.padded_strings = isString(common) && (isFixedString(elem_not_nullable) || isFixedString(needle_not_nullable));
     return types;
 }
 
