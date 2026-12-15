@@ -19,31 +19,41 @@ doc_type: 'reference'
 
 مثال:
 
-```sql
+```sql title="Query"
 SELECT
     toTypeName(toLowCardinality('') AS val) AS source_type,
     toTypeName(toString(val)) AS to_type_result_type,
     toTypeName(CAST(val, 'String')) AS cast_result_type
+```
 
+```text title="Response"
 ┌─source_type────────────┬─to_type_result_type────┬─cast_result_type─┐
 │ LowCardinality(String) │ LowCardinality(String) │ String           │
 └────────────────────────┴────────────────────────┴──────────────────┘
+```
 
+```sql title="Query"
 SELECT
     toTypeName(toNullable('') AS val) AS source_type,
     toTypeName(toString(val)) AS to_type_result_type,
     toTypeName(CAST(val, 'String')) AS cast_result_type
+```
 
+```text title="Response"
 ┌─source_type──────┬─to_type_result_type─┬─cast_result_type─┐
 │ Nullable(String) │ Nullable(String)    │ String           │
 └──────────────────┴─────────────────────┴──────────────────┘
+```
 
+```sql title="Query"
 SELECT
     toTypeName(toNullable('') AS val) AS source_type,
     toTypeName(toString(val)) AS to_type_result_type,
     toTypeName(CAST(val, 'String')) AS cast_result_type
 SETTINGS cast_keep_nullable = 1
+```
 
+```text title="Response"
 ┌─source_type──────┬─to_type_result_type─┬─cast_result_type─┐
 │ Nullable(String) │ Nullable(String)    │ Nullable(String) │
 └──────────────────┴─────────────────────┴──────────────────┘
@@ -119,6 +129,50 @@ LIMIT 10
 يحوّل قيمة إلى نوع البيانات المحدد.
 وعلى خلاف الدالة reinterpret، تحاول CAST إنتاج القيمة نفسها في النوع الهدف.
 إذا لم يكن ذلك ممكنًا، يُرفَع استثناء.
+
+تُزيل `CAST` الغلاف `LowCardinality`. وفي المقابل، تحتفظ به الدوال `to<Type>`.
+كما تحتفظ الدوال `to<Type>` بالغلاف `Nullable`. أما `CAST` فتُزيل `Nullable` افتراضيًا، لكنها
+تحتفظ به عند تفعيل الإعداد [`cast_keep_nullable`](/ar/reference/settings/session-settings/cast#cast_keep_nullable).
+
+```sql title="Query"
+SELECT
+    toTypeName(toLowCardinality('') AS val) AS source_type,
+    toTypeName(toString(val)) AS to_type_result_type,
+    toTypeName(CAST(val, 'String')) AS cast_result_type
+```
+
+```text title="Response"
+┌─source_type────────────┬─to_type_result_type────┬─cast_result_type─┐
+│ LowCardinality(String) │ LowCardinality(String) │ String           │
+└────────────────────────┴────────────────────────┴──────────────────┘
+```
+
+```sql title="Query"
+SELECT
+    toTypeName(toNullable('') AS val) AS source_type,
+    toTypeName(toString(val)) AS to_type_result_type,
+    toTypeName(CAST(val, 'String')) AS cast_result_type
+```
+
+```text title="Response"
+┌─source_type──────┬─to_type_result_type─┬─cast_result_type─┐
+│ Nullable(String) │ Nullable(String)    │ String           │
+└──────────────────┴─────────────────────┴──────────────────┘
+```
+
+```sql title="Query"
+SELECT
+    toTypeName(toNullable('') AS val) AS source_type,
+    toTypeName(toString(val)) AS to_type_result_type,
+    toTypeName(CAST(val, 'String')) AS cast_result_type
+SETTINGS cast_keep_nullable = 1
+```
+
+```text title="Response"
+┌─source_type──────┬─to_type_result_type─┬─cast_result_type─┐
+│ Nullable(String) │ Nullable(String)    │ Nullable(String) │
+└──────────────────┴─────────────────────┴──────────────────┘
+```
 
 عندما تُكتب `x` في صورة عدد وتكون `T` من نوع `Decimal` أو نوع عدد صحيح يزيد عرضه على 64 بت، تُقرأ أرقام
 العدد مباشرةً باستخدام `T`، فلا تُفقد الدقة أثناء التحويل. ولولا ذلك، لقرأت
@@ -281,11 +335,16 @@ SELECT accurateCast('123.45', 'Float64')
 
 أُضيفت في: v21.1.0
 
-تُحوِّل قيمة إلى نوع البيانات المحدد.
+تُحوِّل قيمة إلى نوع البيانات المحدد.
 تشبه [`accurateCast`](#accurateCast)، لكنها تُرجع قيمة افتراضية بدلًا من إثارة استثناء إذا تعذّر إجراء التحويل بدقة.
 
 إذا جرى توفير قيمة افتراضية باعتبارها الوسيط الثاني، فيجب أن تكون من النوع الهدف.
-إذا لم تُوفَّر قيمة افتراضية، تُستخدم القيمة الافتراضية للنوع الهدف.
+إذا لم تُوفَّر قيمة افتراضية، تُستخدم القيمة الافتراضية للنوع الهدف.
+
+تُحوَّل القيم الموجودة داخل `Array` أو `Map`، كما في نوع مستهدف مثل `Nullable(Tuple(Array(UInt8)))`، بالطريقة نفسها المتبعة في [`accurateCast`](#accurateCast).
+وإذا تعذّر تحويل قيمة كهذه، يُطرح استثناء بدلًا من إرجاع القيمة الافتراضية.
+أما إذا كان نوع العنصر يقبل `NULL`، مثل `Nullable(UInt8)` أو `LowCardinality(Nullable(FixedString(2)))` أو `Variant(UInt8)`، فتُحوَّل القيمة عندئذٍ كما في `accurateCastOrNull(value, element_type)`.
+ولا يأخذ العنصر من النوع `DateTime` أو `DateTime64` الذي لا يحدد منطقة زمنية المنطقةَ الزمنية لقيمة المصدر، خلافًا للنوع المستهدف في المستوى الأعلى.
 
 **الصياغة**
 
@@ -301,7 +360,7 @@ accurateCastOrDefault(x, T[, default_value])
 
 **القيمة المُعادة**
 
-تُعاد القيمة المحوَّلة إلى نوع البيانات الهدف، أو القيمة الافتراضية إذا لم يكن التحويل ممكنًا. [`Any`](/ar/reference/data-types/index)
+تُعاد القيمة المحوَّلة إلى نوع البيانات الهدف، أو القيمة الافتراضية إذا لم يكن التحويل ممكنًا. [`Any`](/ar/reference/data-types/index)
 
 **أمثلة**
 
@@ -343,20 +402,27 @@ SELECT accurateCastOrDefault('abc', 'UInt32')
 
 ## accurateCastOrNull {#accurateCastOrNull}
 
-قُدِّمت في: v1.1.0
+أُضيف في: v1.1.0
 
 تحوّل قيمة إلى نوع البيانات المحدد.
 وهي تشبه [`accurateCast`](#accurateCast)، لكنها تُرجع `NULL` بدلًا من طرح استثناء إذا تعذّر إجراء التحويل بدقة.
 
 تجمع هذه الدالة بين أمان [`accurateCast`](#accurateCast) والمعالجة السلسة للأخطاء.
 
-**الصياغة**
+تُحوَّل القيم الموجودة داخل `Array` أو `Map`، كما في نوع الهدف `Nullable(Tuple(Array(UInt8)))`، بالطريقة نفسها المتبعة في [`accurateCast`](#accurateCast).
+وإذا تعذّر تحويل قيمة من هذا القبيل، يُطرح استثناء.
+أما إذا كان نوع العنصر يقبل `NULL`، مثل `Nullable(UInt8)` أو `LowCardinality(Nullable(FixedString(2)))` أو `Variant(UInt8)`، فتُحوَّل القيمة بدلًا من ذلك كما في `accurateCastOrNull(value, element_type)`.
+وخلافًا لنوع الهدف في المستوى الأعلى، فإن العنصر من النوع `DateTime` أو `DateTime64` الذي لا يحدد منطقة زمنية لا يأخذ المنطقةَ الزمنية لقيمة المصدر.
+
+الصيغة `TRY_CAST(x AS T)`، المستخدمة في لهجات SQL الخاصة بـ Trino وSpark وSnowflake وSQL Server، تكافئ `accurateCastOrNull(x, 'T')`.
+
+**الصيغة**
 
 ```sql
 accurateCastOrNull(x, T)
 ```
 
-**المعاملات**
+**الوسيطات**
 
 * `x` — قيمة مطلوب تحويلها. [`Any`](/ar/reference/data-types/index)
 * `T` — اسم نوع البيانات الهدف. [`String`](/ar/reference/data-types/string)
@@ -2277,6 +2343,45 @@ SELECT
 └─────┴───────────────┴─────┴─────────────────┘
 ```
 
+## reinterpretAsInt512 {#reinterpretAsInt512}
+
+أُضيف في: v26.12.0
+
+يعيد تفسير قيمة الإدخال على أنها قيمة من النوع Int512.
+على عكس [`CAST`](#CAST)، لا تحاول هذه الدالة الحفاظ على القيمة الأصلية، فإذا تعذّر على النوع المستهدف تمثيل نوع الإدخال، تكون المخرجات غير معرّفة.
+
+**الصيغة**
+
+```sql
+reinterpretAsInt512(x)
+```
+
+**الوسيطات**
+
+* `x` — القيمة المراد إعادة تفسيرها بوصفها Int512. [`(U)Int*`](/ar/reference/data-types/int-uint) أو [`Float*`](/ar/reference/data-types/float) أو [`Date`](/ar/reference/data-types/date) أو [`DateTime`](/ar/reference/data-types/datetime) أو [`UUID`](/ar/reference/data-types/uuid) أو [`String`](/ar/reference/data-types/string) أو [`FixedString`](/ar/reference/data-types/fixedstring)
+
+**القيمة المُعادة**
+
+تُعيد قيمة `x` بعد إعادة تفسيرها. [`Int512`](/ar/reference/data-types/int-uint)
+
+**أمثلة**
+
+**مثال على الاستخدام**
+
+```sql title=Query
+SELECT
+    toInt128(257) AS x,
+    toTypeName(x),
+    reinterpretAsInt512(x) AS res,
+    toTypeName(res)
+```
+
+```response title=Response
+┌───x─┬─toTypeName(x)─┬─res─┬─toTypeName(res)─┐
+│ 257 │ Int128        │ 257 │ Int512          │
+└─────┴───────────────┴─────┴─────────────────┘
+```
+
 ## reinterpretAsInt64 {#reinterpretAsInt64}
 
 تم تقديمه في: v1.1.0
@@ -2562,6 +2667,45 @@ SELECT
 └─────┴───────────────┴─────┴─────────────────┘
 ```
 
+## reinterpretAsUInt512 {#reinterpretAsUInt512}
+
+أُضيف في: v26.12.0
+
+يعيد تفسير قيمة الإدخال على أنها قيمة من النوع UInt512.
+على عكس [`CAST`](#CAST)، لا تحاول الدالة الحفاظ على القيمة الأصلية؛ فإذا لم يكن النوع المستهدف قادرًا على تمثيل نوع الإدخال، تكون المخرجات غير معرّفة.
+
+**الصيغة**
+
+```sql
+reinterpretAsUInt512(x)
+```
+
+**الوسيطات**
+
+* `x` — القيمة المراد إعادة تفسيرها بوصفها UInt512. [`(U)Int*`](/ar/reference/data-types/int-uint) أو [`Float*`](/ar/reference/data-types/float) أو [`Date`](/ar/reference/data-types/date) أو [`DateTime`](/ar/reference/data-types/datetime) أو [`UUID`](/ar/reference/data-types/uuid) أو [`String`](/ar/reference/data-types/string) أو [`FixedString`](/ar/reference/data-types/fixedstring)
+
+**القيمة المُعادة**
+
+تُعيد القيمة `x` بعد إعادة تفسيرها. [`UInt512`](/ar/reference/data-types/int-uint)
+
+**أمثلة**
+
+**مثال على الاستخدام**
+
+```sql title=Query
+SELECT
+    toUInt128(257) AS x,
+    toTypeName(x),
+    reinterpretAsUInt512(x) AS res,
+    toTypeName(res)
+```
+
+```response title=Response
+┌───x─┬─toTypeName(x)─┬─res─┬─toTypeName(res)─┐
+│ 257 │ UInt128       │ 257 │ UInt512         │
+└─────┴───────────────┴─────┴─────────────────┘
+```
+
 ## reinterpretAsUInt64 {#reinterpretAsUInt64}
 
 أُضيفت في: v1.1.0
@@ -2724,17 +2868,17 @@ toBFloat16('42.7'):            42.5
 
 أُضيفت في: v1.1.0
 
-تحوِّل قيمة إدخال من نوع String إلى قيمة من النوع BFloat16.
-إذا كانت السلسلة النصية لا تمثِّل قيمة عددية بفاصلة عائمة، فتعيد الدالة NULL.
+تحوِّل قيمة إدخال من نوع String إلى قيمة من النوع BFloat16.
+إذا كانت السلسلة النصية لا تمثِّل قيمة عددية بفاصلة عائمة، فتعيد الدالة NULL.
 
 الوسيطات المدعومة:
 
-* التمثيلات النصية للقيم الرقمية.
+* التمثيلات النصية للقيم العددية.
 
 الوسيطات غير المدعومة (تعيد `NULL`):
 
 * التمثيلات النصية للقيم الثنائية والسداسية العشرية.
-* القيم الرقمية.
+* القيم العددية.
 
 <Note>
   تسمح الدالة بفقدان الدقة بصمت أثناء التحويل من التمثيل النصي.
@@ -2745,7 +2889,7 @@ toBFloat16('42.7'):            42.5
 * [`toBFloat16`](#toBFloat16).
 * [`toBFloat16OrZero`](#toBFloat16OrZero).
 
-**البنية**
+**الصيغة**
 
 ```sql
 toBFloat16OrNull(x)
@@ -2753,7 +2897,7 @@ toBFloat16OrNull(x)
 
 **الوسيطات**
 
-* `x` — تمثيل نصي لرقم. [`String`](/ar/reference/data-types/string)
+* `x` — التمثيل النصي لعدد. [`String`](/ar/reference/data-types/string)
 
 **القيمة المُعادة**
 
@@ -2874,18 +3018,19 @@ toBool('FALSE'):         false
 
 ## toDate {#toDate}
 
-أُضيف في: v1.1.0
+أُضيف: v1.1.0
 
 يحوّل قيمة مُدخلة إلى النوع [`Date`](/ar/reference/data-types/date).
 يدعم التحويل من الأنواع String وFixedString وDateTime أو من الأنواع الرقمية.
+تخضع القيم العددية الواقعة خارج نطاق النوع للإعداد [`date_time_overflow_behavior`](/ar/reference/settings/formats/date-time#date_time_overflow_behavior): ففي الوضع الافتراضي `ignore` وفي الوضع `saturate` تُقيَّد القيم بحدود النطاق، أما في الوضع `throw` فيُطرح استثناء.
 
-**البنية**
+**الصيغة**
 
 ```sql
 toDate(x)
 ```
 
-**المعاملات**
+**الوسيطات**
 
 * `x` — قيمة الإدخال المطلوب تحويلها. [`String`](/ar/reference/data-types/string) أو [`FixedString`](/ar/reference/data-types/fixedstring) أو [`DateTime`](/ar/reference/data-types/datetime) أو [`(U)Int*`](/ar/reference/data-types/int-uint) أو [`Float*`](/ar/reference/data-types/float)
 
@@ -2927,19 +3072,20 @@ SELECT toDate(20297)
 
 ## toDate32 {#toDate32}
 
-أُضيف في: v21.9.0
+أُضيف: v21.9.0
 
 يحوّل الوسيطة إلى نوع البيانات [Date32](/ar/reference/data-types/date32).
 إذا كانت القيمة خارج النطاق `[0000-01-01, 9999-12-31]`، فإن `toDate32` يعيد القيم الحدّية التي يدعمها [Date32](/ar/reference/data-types/date32).
 إذا كانت الوسيطة من النوع [`Date`](/ar/reference/data-types/date)، فتُؤخذ حدودها في الاعتبار.
+تخضع القيم العددية الواقعة خارج نطاق النوع للإعداد [`date_time_overflow_behavior`](/ar/reference/settings/formats/date-time#date_time_overflow_behavior): ففي الوضع الافتراضي `ignore` وفي الوضع `saturate` تُقيَّد القيم بحدود النطاق، أما في الوضع `throw` فيُطرح استثناء.
 
-**البنية**
+**الصيغة**
 
 ```sql
 toDate32(expr)
 ```
 
-**وسيط**
+**وسيطات**
 
 * `expr` — القيمة المراد تحويلها. [`String`](/ar/reference/data-types/string) أو [`UInt32`](/ar/reference/data-types/int-uint) أو [`Date`](/ar/reference/data-types/date)
 
@@ -3236,10 +3382,12 @@ SELECT toDateOrZero('2025-12-30'), toDateOrZero('')
 يحوّل قيمة مُدخلة إلى النوع [DateTime](/ar/reference/data-types/datetime).
 
 <Note>
-  إذا كانت `expr` رقمًا، فسيُفسَّر على أنه عدد الثواني منذ بداية حقبة Unix (أي كـ طابع زمني لـ Unix).
-  إذا كانت `expr` من النوع [String](/ar/reference/data-types/string)، فقد تُفسَّر على أنها طابع زمني لـ Unix أو على أنها تمثيل نصي لتاريخ أو لتاريخ مع وقت.
-  لذلك، يُعطَّل صراحةً تحليل التمثيلات النصية للأرقام القصيرة (حتى 4 أرقام) بسبب الالتباس؛ فعلى سبيل المثال، قد تكون السلسلة `'1999'` سنةً (تمثيلًا نصيًا غير مكتمل لـ Date / DateTime) أو طابع زمني لـ Unix. ويُسمح بالسلاسل الرقمية الأطول.
+  إذا كانت `expr` رقمًا، فسيُفسَّر على أنه عدد الثواني منذ بداية حقبة Unix (أي كـ الطابع الزمني ليونكس).
+  إذا كانت `expr` من النوع [String](/ar/reference/data-types/string)، فقد تُفسَّر على أنها الطابع الزمني ليونكس أو على أنها تمثيل نصي لتاريخ أو لتاريخ مع وقت.
+  لذلك، يُعطَّل صراحةً تحليل التمثيلات النصية للأرقام القصيرة (حتى 4 أرقام) بسبب الالتباس؛ فعلى سبيل المثال، قد تكون السلسلة `'1999'` سنةً (تمثيلًا نصيًا غير مكتمل لـ Date / DateTime) أو الطابع الزمني ليونكس. ويُسمح بالسلاسل الرقمية الأطول.
 </Note>
+
+تخضع القيم العددية الواقعة خارج نطاق النوع (من `1970-01-01 00:00:00` إلى `2106-02-07 06:28:15`) للإعداد [`date_time_overflow_behavior`](/ar/reference/settings/formats/date-time#date_time_overflow_behavior): ففي الوضع الافتراضي `ignore` وفي الوضع `saturate` تُقيَّد بحدود النطاق، أما في الوضع `throw` فيُطرح استثناء.
 
 إذا كانت `expr` قيمة من النوع [Time](/ar/reference/data-types/time) أو [Time64](/ar/reference/data-types/time64)، فسيُفسَّر على أنه عدد الثواني منذ بداية حقبة Unix: ويُقرَّب الجزء الكسري من `Time64` نزولًا نحو سالب اللانهاية، أما القيم الواقعة خارج نطاق `DateTime` فتتبع الإعداد `date_time_overflow_behavior`.
 
@@ -3281,8 +3429,8 @@ toDateTime(1735689600, 'UTC'):     2025-01-01 00:00:00
 يحوّل قيمة الإدخال إلى النوع `DateTime`.
 يدعم التحويل من `String` أو `FixedString` أو `Date` أو `Date32` أو `Time` أو `Time64` أو `DateTime` أو `DateTime64` أو الأنواع الرقمية (`(U)Int8` أو `(U)Int16` أو `(U)Int32` أو `(U)Int64` أو `(U)Int128` أو `(U)Int256` أو `BFloat16` أو `Float32` أو `Float64`). لا تُدعم قيم `Decimal` وتؤدي إلى استثناء.
 `DateTime32` اسم مستعار لـ `DateTime` ويدعم التواريخ من `1970-01-01 00:00:00` إلى `2106-02-07 06:28:15`.
-عند التحويل من سلسلة أو من أحد الأنواع الرقمية القابلة للإشباع المذكورة أعلاه، تُقيَّد القيم الواقعة خارج هذا النطاق بحدوده. لا يمكن تحويل قيم الفاصلة العائمة غير المنتهية (`NaN` و`inf` و`-inf`) وتؤدي إلى استثناء.
-تتبع التحويلات من أنواع التاريخ والوقت الأخرى، مثل `Date32` أو `DateTime64` أو `Time` أو `Time64`، الإعداد `date_time_overflow_behavior`: فقد ينتج عن وضع `ignore` الافتراضي قيم ملتفة، بينما يقيّد `saturate` القيم بحدود النطاق، ويطرح `throw` استثناءً. تُقرَّب قيم `Time64` أولاً نزولاً نحو ما لا نهاية السالبة إلى ثوانٍ كاملة.
+عند التحويل من سلسلة، تُقيَّد القيم الواقعة خارج هذا النطاق بحدوده.
+تتبع التحويلات من الأنواع الرقمية المذكورة أعلاه ومن أنواع التاريخ والوقت الأخرى، مثل `Date32` أو `DateTime64` أو `Time` أو `Time64`، الإعداد [`date_time_overflow_behavior`](/ar/reference/settings/formats/date-time#date_time_overflow_behavior): فوضع `ignore` الافتراضي يقيّد القيم الرقمية بحدود النطاق، لكنه قد ينتج قيمًا ملتفة عند التحويل من مصادر التاريخ والوقت، بينما يقيّد `saturate` القيم بحدود النطاق، ويطرح `throw` استثناءً. تُقرَّب قيم `Time64` أولاً نزولاً نحو ما لا نهاية السالبة إلى ثوانٍ كاملة. لا يمكن تحويل قيم الفاصلة العائمة غير المنتهية (`NaN` و`inf` و`-inf`) وتؤدي إلى استثناء.
 
 **الصيغة**
 
@@ -3313,7 +3461,7 @@ SELECT toDateTime32('2025-01-01 00:00:00') AS value, toTypeName(value);
 └─────────────────────┴───────────────────┘
 ```
 
-**من طابع زمني لـ Unix**
+**من الطابع الزمني ليونكس**
 
 ```sql title=Query
 SELECT toDateTime32(1735689600, 'UTC') AS value, toTypeName(value);
@@ -3342,6 +3490,7 @@ SELECT toDateTime32('2025-01-01 00:00:00', 'Asia/Istanbul') AS value, toTypeName
 أُضيف في: v20.1.0
 
 يحوّل قيمة الإدخال إلى قيمة من النوع [`DateTime64`](/ar/reference/data-types/datetime64).
+تخضع القيم العددية الواقعة خارج نطاق النوع للإعداد [`date_time_overflow_behavior`](/ar/reference/settings/formats/date-time#date_time_overflow_behavior): ففي الوضع الافتراضي `ignore` وفي الوضع `saturate` تُقيَّد القيم عند حدود النطاق (آخر tick قابل للتمثيل وفق قيمة `scale` المطلوبة)، أما في الوضع `throw` فيُطرح استثناء.
 
 **الصيغة**
 
@@ -4302,6 +4451,226 @@ SELECT toDecimal32OrZero('42.7', 2), toDecimal32OrZero('invalid', 2)
 ┌─toDecimal32OrZero('42.7', 2)─┬─toDecimal32OrZero('invalid', 2)─┐
 │                         42.7 │                               0 │
 └──────────────────────────────┴─────────────────────────────────┘
+```
+
+## toDecimal512 {#toDecimal512}
+
+أُضيف في: v26.12.0
+
+يحوّل قيمة الإدخال إلى قيمة من النوع [`Decimal(153, S)`](/ar/reference/data-types/decimal) بعدد منازل عشرية `S`. يرفع استثناء في حال حدوث خطأ.
+
+الوسيطات المدعومة:
+
+* قيم أو تمثيلات نصية من النوع (U)Int*.
+* قيم أو تمثيلات نصية من النوع Float*.
+
+الوسائط غير المدعومة:
+
+* قيم أو تمثيلات نصية لقيم Float* ‏`NaN` و`Inf` (غير حساس لحالة الأحرف).
+* التمثيلات النصية للقيم الثنائية والست عشرية، مثل `SELECT toDecimal512('0xc0fe', 1);`.
+
+<Note>
+  قد يحدث تجاوز السعة إذا تخطّت قيمة `expr` حدود `Decimal512`:`(-1*10^(153 - S), 1*10^(153 - S))`.
+  تُحذف الأرقام الزائدة في الجزء الكسري (دون تقريب).
+  أما الأرقام الزائدة في الجزء الصحيح فتؤدي إلى استثناء.
+</Note>
+
+<Warning>
+  تحذف عمليات التحويل الأرقام الزائدة، وقد تعمل بطريقة غير متوقعة عند التعامل مع مدخلات Float32/Float64، لأن العمليات تُنفَّذ باستخدام تعليمات الفاصلة العائمة.
+  على سبيل المثال: `toDecimal512(1.15, 2)` يساوي `1.14` لأن ناتج 1.15 * 100 بالفاصلة العائمة هو 114.99.
+  يمكنك استخدام مدخل من نوع String كي تُنفَّذ العمليات باستخدام نوع العدد الصحيح الأساسي: `toDecimal512('1.15', 2) = 1.15`
+</Warning>
+
+**الصيغة**
+
+```sql
+toDecimal512(expr, S)
+```
+
+**الوسيطات**
+
+* `expr` — تعبير يُرجع عددًا أو تمثيلًا نصيًا لعدد. [`Expression`](/ar/reference/data-types/special-data-types/expression)
+* `S` — معامل المقياس، وتتراوح قيمته بين 0 و153، ويحدد عدد الأرقام المسموح بها في الجزء الكسري من العدد. [`UInt8`](/ar/reference/data-types/int-uint)
+
+**القيمة المُعادة**
+
+تُرجع قيمة من النوع `Decimal(153, S)`. [`Decimal512(S)`](/ar/reference/data-types/decimal)
+
+**أمثلة**
+
+**مثال على الاستخدام**
+
+```sql title=Query
+SELECT
+    toDecimal512(99, 1) AS a, toTypeName(a) AS type_a,
+    toDecimal512(99.67, 2) AS b, toTypeName(b) AS type_b,
+    toDecimal512('99.67', 3) AS c, toTypeName(c) AS type_c
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+a:      99
+type_a: Decimal(153, 1)
+b:      99.67
+type_b: Decimal(153, 2)
+c:      99.67
+type_c: Decimal(153, 3)
+```
+
+## toDecimal512OrDefault {#toDecimal512OrDefault}
+
+أُضيف في: v26.12.0
+
+على غرار [`toDecimal512`](#toDecimal512)، تحوّل هذه الدالة قيمة الإدخال إلى قيمة من النوع [Decimal(153, S)](/ar/reference/data-types/decimal)، لكنها تُعيد القيمة الافتراضية في حال حدوث error.
+وإذا لم تُمرَّر قيمة `default`، فستُعاد القيمة `0` في حال حدوث error.
+
+**الصيغة**
+
+```sql
+toDecimal512OrDefault(expr, S[, default])
+```
+
+**الوسيطات**
+
+* `expr` — التمثيل النصي لعدد. [`String`](/ar/reference/data-types/string)
+* `S` — معامل المقياس، وقيمته بين 0 و153، ويحدد عدد الأرقام المسموح بها في الجزء الكسري من العدد. [`UInt8`](/ar/reference/data-types/int-uint)
+* `default` — اختياري. القيمة الافتراضية التي تُعاد إذا فشل التحليل النحوي إلى النوع Decimal512(S). [`Decimal512(S)`](/ar/reference/data-types/decimal)
+
+**القيمة المعادة**
+
+قيمة من النوع Decimal(153, S) في حال نجاح التحويل، وإلا فتُعاد القيمة الافتراضية إن مُرِّرت، أو 0 إن لم تُمرَّر. [`Decimal512(S)`](/ar/reference/data-types/decimal)
+
+**أمثلة**
+
+**تحويل ناجح**
+
+```sql title=Query
+SELECT toDecimal512OrDefault(toString(1/42), 153)
+```
+
+```response title=Response
+0.023809523809523808
+```
+
+**تعذّر التحويل**
+
+```sql title=Query
+SELECT toDecimal512OrDefault('Inf', 0, CAST('-1', 'Decimal512(0)'))
+```
+
+```response title=Response
+-1
+```
+
+## toDecimal512OrNull {#toDecimal512OrNull}
+
+أُضيف في: v26.12.0
+
+يحوّل قيمة الإدخال إلى قيمة من النوع [`Decimal(153, S)`](/ar/reference/data-types/decimal)، لكنه يُرجع `NULL` في حال حدوث error.
+يشبه [`toDecimal512`](#toDecimal512)، لكنه يُرجع `NULL` بدلًا من إطلاق استثناء عند حدوث أخطاء التحويل.
+
+الوسيطات المدعومة:
+
+* التمثيلات النصية من النوع (U)Int*.
+* التمثيلات النصية من النوع Float*.
+
+الوسائط غير المدعومة (تُرجع `NULL`):
+
+* التمثيلات النصية لقيم Float*‏ `NaN` و`Inf` (غير حساس لحالة الأحرف).
+* التمثيلات النصية للقيم الثنائية والست عشرية.
+* القيم التي تتجاوز حدود `Decimal512`: `(-1 * 10^(153 - S), 1 * 10^(153 - S))`.
+
+انظر أيضًا:
+
+* [`toDecimal512`](#toDecimal512).
+* [`toDecimal512OrZero`](#toDecimal512OrZero).
+* [`toDecimal512OrDefault`](#toDecimal512OrDefault).
+
+**الصيغة**
+
+```sql
+toDecimal512OrNull(expr, S)
+```
+
+**الوسيطات**
+
+* `expr` — التمثيل النصي لعدد. [`String`](/ar/reference/data-types/string)
+* `S` — معامل المقياس، وقيمته بين 0 و153، ويحدد عدد الأرقام المسموح بها في الجزء الكسري من العدد. [`UInt8`](/ar/reference/data-types/int-uint)
+
+**القيمة المُعادة**
+
+تُعيد قيمة من النوع Decimal(153, S) في حال النجاح، وإلا فتُعيد `NULL`. [`Decimal512(S)`](/ar/reference/data-types/decimal) أو [`NULL`](/ar/reference/syntax#null)
+
+**أمثلة**
+
+**مثال على الاستخدام**
+
+```sql title=Query
+SELECT toDecimal512OrNull('42.7', 2), toDecimal512OrNull('invalid', 2)
+```
+
+```response title=Response
+┌─toDecimal512OrNull('42.7', 2)─┬─toDecimal512OrNull('invalid', 2)─┐
+│                          42.7 │                             ᴺᵁᴸᴸ │
+└───────────────────────────────┴──────────────────────────────────┘
+```
+
+## toDecimal512OrZero {#toDecimal512OrZero}
+
+أُضيف في: v26.12.0
+
+تحوّل قيمة الإدخال إلى قيمة من النوع [Decimal(153, S)](/ar/reference/data-types/decimal)، لكنها تُعيد `0` في حال حدوث خطأ.
+تشبه [`toDecimal512`](#toDecimal512)، لكنها تُعيد `0` بدلًا من إطلاق استثناء عند حدوث أخطاء التحويل.
+
+الوسيطات المدعومة:
+
+* التمثيلات النصية من النوع (U)Int*.
+* التمثيلات النصية من النوع Float*.
+
+الوسائط غير المدعومة (تُعيد `0`):
+
+* التمثيلات النصية لقيم Float* ‏`NaN` و`Inf` (غير حساسة لحالة الأحرف).
+* التمثيلات النصية للقيم الثنائية والست عشرية.
+
+<Note>
+  إذا تجاوزت قيمة الإدخال حدود `Decimal512`:`(-1*10^(153 - S), 1*10^(153 - S))`، تُعيد الدالة `0`.
+</Note>
+
+انظر أيضًا:
+
+* [`toDecimal512`](#toDecimal512).
+* [`toDecimal512OrNull`](#toDecimal512OrNull).
+* [`toDecimal512OrDefault`](#toDecimal512OrDefault).
+
+**الصيغة**
+
+```sql
+toDecimal512OrZero(expr, S)
+```
+
+**الوسيطات**
+
+* `expr` — التمثيل النصي لعدد. [`String`](/ar/reference/data-types/string)
+* `S` — معامل المقياس، وهو قيمة بين 0 و153 تحدد عدد الأرقام المسموح بها في الجزء الكسري من العدد. [`UInt8`](/ar/reference/data-types/int-uint)
+
+**القيمة المعادة**
+
+تُعيد قيمة من النوع Decimal(153, S) عند نجاح التحويل، وإلا فتُعيد `0`. [`Decimal512(S)`](/ar/reference/data-types/decimal)
+
+**أمثلة**
+
+**مثال على الاستخدام**
+
+```sql title=Query
+SELECT toDecimal512OrZero('42.7', 2), toDecimal512OrZero('invalid', 2)
+```
+
+```response title=Response
+┌─toDecimal512OrZero('42.7', 2)─┬─toDecimal512OrZero('invalid', 2)─┐
+│                          42.7 │                                0 │
+└───────────────────────────────┴──────────────────────────────────┘
 ```
 
 ## toDecimal64 {#toDecimal64}
@@ -5920,6 +6289,220 @@ toInt32OrZero('32'):  32
 toInt32OrZero('abc'): 0
 ```
 
+## toInt512 {#toInt512}
+
+أُضيف في: v26.12.0
+
+تحوّل قيمة الإدخال إلى قيمة من النوع [Int512](/ar/reference/data-types/int-uint).
+تُطلق استثناءً في حال حدوث خطأ.
+تستخدم الدالة التقريب نحو الصفر، أي أنها تحذف خانات الأرقام بعد الفاصل العشري.
+
+الوسيطات المدعومة:
+
+* القيم أو التمثيلات النصية من النوع (U)Int*.
+* القيم من النوع Float*.
+
+الوسائط غير المدعومة:
+
+* التمثيلات النصية لقيم Float*، بما في ذلك `NaN` و`Inf`.
+* التمثيلات النصية للقيم الثنائية والست عشرية، مثل `SELECT toInt512('0xc0fe');`.
+
+<Note>
+  إذا تعذّر تمثيل قيمة الإدخال ضمن حدود Int512، فستتجاوز النتيجة الحد الأعلى أو الأدنى للنطاق العددي.
+  ولا يُعدّ ذلك خطأً.
+</Note>
+
+انظر أيضًا:
+
+* [`toInt512OrZero`](#toInt512OrZero).
+* [`toInt512OrNull`](#toInt512OrNull).
+* [`toInt512OrDefault`](#toInt512OrDefault).
+
+**الصيغة**
+
+```sql
+toInt512(expr)
+```
+
+**الوسيطات**
+
+* `expr` — تعبير يُرجع عددًا أو تمثيلًا نصيًا لعدد. [`Expression`](/ar/reference/data-types/special-data-types/expression)
+
+**القيمة المُعادة**
+
+يُرجع قيمة عدد صحيح بحجم 512 بت. [`Int512`](/ar/reference/data-types/int-uint)
+
+**أمثلة**
+
+**مثال على الاستخدام**
+
+```sql title=Query
+SELECT
+    toInt512(-512),
+    toInt512(-512.512),
+    toInt512('-512')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toInt512(-512):     -512
+toInt512(-512.512): -512
+toInt512('-512'):   -512
+```
+
+## toInt512OrDefault {#toInt512OrDefault}
+
+أُضيف في: v26.12.0
+
+على غرار [`toInt512`](#toInt512)، تحوّل هذه الدالة قيمة الإدخال إلى قيمة من النوع [Int512](/ar/reference/data-types/int-uint)، لكنها تُعيد القيمة الافتراضية في حال حدوث error.
+إذا لم تُمرَّر قيمة `default`، فستُعاد القيمة `0` في حال حدوث error.
+
+**الصيغة**
+
+```sql
+toInt512OrDefault(expr[, default])
+```
+
+**الوسيطات**
+
+* `expr` — تعبير يُرجع عددًا أو تمثيلًا نصيًا لعدد. [`String`](/ar/reference/data-types/string) أو [`(U)Int*`](/ar/reference/data-types/int-uint) أو [`Float*`](/ar/reference/data-types/float)
+* `default` — اختياري. القيمة الافتراضية التي تُعاد إذا لم ينجح التحليل. [`Int512`](/ar/reference/data-types/int-uint)
+
+**القيمة المعادة**
+
+تُرجع قيمة من النوع Int512 عند نجاح التحويل، وإلا فتُرجع القيمة الافتراضية إن مُرِّرت، أو 0 إن لم تُمرَّر. [`Int512`](/ar/reference/data-types/int-uint)
+
+**أمثلة**
+
+**تحويل ناجح**
+
+```sql title=Query
+SELECT toInt512OrDefault('-512', CAST('-1', 'Int512'))
+```
+
+```response title=Response
+-512
+```
+
+**تعذّر التحويل**
+
+```sql title=Query
+SELECT toInt512OrDefault('abc', CAST('-1', 'Int512'))
+```
+
+```response title=Response
+-1
+```
+
+## toInt512OrNull {#toInt512OrNull}
+
+أُضيف في: v26.12.0
+
+على غرار [`toInt512`](#toInt512)، تحوّل هذه الدالة قيمة الإدخال إلى قيمة من النوع [Int512](/ar/reference/data-types/int-uint)، لكنها تُعيد `NULL` في حال حدوث error.
+
+الوسيطات المدعومة:
+
+* التمثيلات النصية لقيم (U)Int*.
+
+الوسائط غير المدعومة (تُعيد `NULL`):
+
+* التمثيلات النصية لقيم Float*، بما في ذلك `NaN` و`Inf`.
+* التمثيلات النصية للقيم الثنائية والست عشرية، مثل `SELECT toInt512OrNull('0xc0fe');`.
+
+<Note>
+  إذا تعذّر تمثيل قيمة الإدخال ضمن حدود النوع [Int512](/ar/reference/data-types/int-uint)، يحدث overflow أو underflow في النتيجة.
+  ولا يُعدّ ذلك error.
+</Note>
+
+انظر أيضًا:
+
+* [`toInt512`](#toInt512).
+* [`toInt512OrZero`](#toInt512OrZero).
+* [`toInt512OrDefault`](#toInt512OrDefault).
+
+**الصيغة**
+
+```sql
+toInt512OrNull(x)
+```
+
+**الوسيطات**
+
+* `x` — التمثيل النصي لعدد. [`String`](/ar/reference/data-types/string)
+
+**القيمة المُعادة**
+
+تُعيد قيمة من النوع Int512، أو `NULL` إذا لم ينجح التحويل. [`Int512`](/ar/reference/data-types/int-uint) أو [`NULL`](/ar/reference/syntax#null)
+
+**أمثلة**
+
+**مثال على الاستخدام**
+
+```sql title=Query
+SELECT
+    toInt512OrNull('-512'),
+    toInt512OrNull('abc')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toInt512OrNull('-512'): -512
+toInt512OrNull('abc'):  ᴺᵁᴸᴸ
+```
+
+## toInt512OrZero {#toInt512OrZero}
+
+أُضيف في: v26.12.0
+
+يحوّل قيمة الإدخال إلى النوع [Int512](/ar/reference/data-types/int-uint)، لكنه يُعيد `0` في حال حدوث خطأ.
+تعمل مثل [`toInt512`](#toInt512)، لكنها تُعيد `0` بدلًا من إطلاق استثناء.
+
+انظر أيضًا:
+
+* [`toInt512`](#toInt512).
+* [`toInt512OrNull`](#toInt512OrNull).
+* [`toInt512OrDefault`](#toInt512OrDefault).
+
+**الصيغة**
+
+```sql
+toInt512OrZero(x)
+```
+
+**الوسيطات**
+
+* `x` — التمثيل النصي لعدد. [`String`](/ar/reference/data-types/string)
+
+**القيمة المُعادة**
+
+تُعيد قيمة الإدخال بعد تحويلها، أو `0` إذا فشل التحويل. [`Int512`](/ar/reference/data-types/int-uint)
+
+**أمثلة**
+
+**مثال على الاستخدام**
+
+```sql title=Query
+SELECT toInt512OrZero('123')
+```
+
+```response title=Response
+123
+```
+
+**عند تعذّر التحويل يُعاد صفر**
+
+```sql title=Query
+SELECT toInt512OrZero('abc')
+```
+
+```response title=Response
+0
+```
+
 ## toInt64 {#toInt64}
 
 أُضيف في: v1.1.0
@@ -6978,7 +7561,7 @@ SELECT
 
 يحوّل قيمة الإدخال إلى النوع [Time](/ar/reference/data-types/time).
 يدعم التحويل من String وFixedString وDateTime وDateTime64 وTime64 أو من الأنواع الرقمية التي تمثل عدد الثواني منذ منتصف الليل.
-تُقيَّد القيم الرقمية الواقعة خارج نطاق النوع (`-999:59:59` إلى `999:59:59`، أي `-3599999` إلى `3599999` ثانية) بحدود النطاق، ولا يمكن تحويل قيم الفاصلة العائمة غير المنتهية (`NaN` و`inf` و`-inf`) وينتج عن ذلك استثناء.
+تخضع القيم الرقمية الواقعة خارج نطاق النوع (`-999:59:59` إلى `999:59:59`، أي `-3599999` إلى `3599999` ثانية) للإعداد [`date_time_overflow_behavior`](/ar/reference/settings/formats/date-time#date_time_overflow_behavior): ففي الوضع الافتراضي `ignore` وفي الوضع `saturate` تُقيَّد بحدود النطاق، أما في الوضع `throw` فيُطرح استثناء. ولا يمكن تحويل قيم الفاصلة العائمة غير المنتهية (`NaN` و`inf` و`-inf`) وينتج عن ذلك استثناء.
 تُقرَّب قيم `Time64` نزولًا نحو اللانهاية السالبة إلى ثوانٍ كاملة وتُقيَّد بالنطاق نفسه.
 
 <Note title="`toTime` القديم">
@@ -7050,8 +7633,9 @@ SELECT toTime(toDateTime(52225, 'UTC'))
 يحوّل قيمة الإدخال إلى النوع [Time64](/ar/reference/data-types/time64).
 يدعم التحويل من String وFixedString وDateTime64 أو من الأنواع الرقمية التي تمثل الثواني منذ منتصف الليل.
 يوفّر دقة أقل من الثانية لقيم الوقت، حتى `scale` من الخانات الكسرية.
+تخضع القيم العددية الواقعة خارج نطاق النوع (من `-999:59:59.999999999` إلى `999:59:59.999999999`) للإعداد [`date_time_overflow_behavior`](/ar/reference/settings/formats/date-time#date_time_overflow_behavior): ففي الوضع الافتراضي `ignore` وفي الوضع `saturate` تُقيَّد هذه القيم بحدود النطاق، أما في الوضع `throw` فيُطرح استثناء.
 
-**الصياغة**
+**الصيغة**
 
 ```sql
 toTime64(x, scale)
@@ -7064,7 +7648,7 @@ toTime64(x, scale)
 
 **القيمة المعادة**
 
-تُرجِع القيمة المحوَّلة بالدقة `scale` المطلوبة. [`Time64`](/ar/reference/data-types/time64)
+تُرجِع القيمة المحوَّلة بالدقة `scale` المطلوبة. [`Time64`](/ar/reference/data-types/time64)
 
 **أمثلة**
 
@@ -8156,6 +8740,229 @@ Row 1:
 ──────
 toUInt32OrZero('32'):  32
 toUInt32OrZero('abc'): 0
+```
+
+## toUInt512 {#toUInt512}
+
+أُضيف في: v26.12.0
+
+تحوّل قيمة الإدخال إلى قيمة من النوع UInt512.
+ترفع استثناءً في حال حدوث خطأ.
+تستخدم الدالة التقريب نحو الصفر، أي أنها تقتطع خانات الأرقام بعد الفاصل العشري.
+
+الوسيطات المدعومة:
+
+* القيم أو التمثيلات النصية من النوع (U)Int*.
+* القيم من النوع Float*.
+
+الوسائط غير المدعومة:
+
+* التمثيلات النصية لقيم Float*‎، بما في ذلك `NaN` و`Inf`.
+* التمثيلات النصية للقيم الثنائية والست عشرية، مثل `SELECT toUInt512('0xc0fe');`.
+
+<Note>
+  إذا تعذّر تمثيل قيمة الإدخال ضمن حدود UInt512، فإن النتيجة تتجاوز الحد الأعلى أو الأدنى للنطاق العددي.
+  ولا يُعدّ ذلك خطأً.
+</Note>
+
+انظر أيضًا:
+
+* [`toUInt512OrZero`](#toUInt512OrZero).
+* [`toUInt512OrNull`](#toUInt512OrNull).
+* [`toUInt512OrDefault`](#toUInt512OrDefault).
+
+**الصيغة**
+
+```sql
+toUInt512(expr)
+```
+
+**الوسيطات**
+
+* `expr` — تعبير يُرجع عددًا أو تمثيلًا نصيًا لعدد. [`Expression`](/ar/reference/data-types/special-data-types/expression)
+
+**القيمة المُعادة**
+
+تُرجع قيمة عدد صحيح غير موقّع بحجم 512 بت. [`UInt512`](/ar/reference/data-types/int-uint)
+
+**أمثلة**
+
+**مثال على الاستخدام**
+
+```sql title=Query
+SELECT
+    toUInt512(512),
+    toUInt512(512.512),
+    toUInt512('512')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toUInt512(512):     512
+toUInt512(512.512): 512
+toUInt512('512'):   512
+```
+
+## toUInt512OrDefault {#toUInt512OrDefault}
+
+أُضيف في: v26.12.0
+
+على غرار [`toUInt512`](#toUInt512)، تحوّل هذه الدالة قيمة الإدخال إلى قيمة من النوع [UInt512](/ar/reference/data-types/int-uint)، لكنها تُعيد القيمة الافتراضية في حال حدوث error.
+وإذا لم تُمرَّر قيمة `default`، فإنها تُعيد `0` في حال حدوث error.
+
+**الصيغة**
+
+```sql
+toUInt512OrDefault(expr[, default])
+```
+
+**الوسيطات**
+
+* `expr` — تعبير يُرجع عددًا أو تمثيلًا نصيًا لعدد. [`String`](/ar/reference/data-types/string) أو [`(U)Int*`](/ar/reference/data-types/int-uint) أو [`Float*`](/ar/reference/data-types/float)
+* `default` — اختياري. القيمة الافتراضية التي تُعاد إذا لم ينجح التحليل. [`UInt512`](/ar/reference/data-types/int-uint)
+
+**القيمة المُعادة**
+
+تُرجع قيمة من النوع UInt512 عند نجاح التحويل، وإلا فتُرجع القيمة الافتراضية إن مُرِّرت، أو 0 إن لم تُمرَّر. [`UInt512`](/ar/reference/data-types/int-uint)
+
+**أمثلة**
+
+**تحويل ناجح**
+
+```sql title=Query
+SELECT toUInt512OrDefault('512', CAST('0', 'UInt512'))
+```
+
+```response title=Response
+512
+```
+
+**تعذّر التحويل**
+
+```sql title=Query
+SELECT toUInt512OrDefault('abc', CAST('0', 'UInt512'))
+```
+
+```response title=Response
+0
+```
+
+## toUInt512OrNull {#toUInt512OrNull}
+
+أُضيف في: v26.12.0
+
+على غرار [`toUInt512`](#toUInt512)، تحوّل هذه الدالة قيمة الإدخال إلى قيمة من النوع [`UInt512`](/ar/reference/data-types/int-uint)، لكنها تُعيد `NULL` في حال حدوث error.
+
+الوسيطات المدعومة:
+
+* التمثيلات النصية للأنواع (U)Int*.
+
+الوسائط غير المدعومة (تُعيد `NULL`):
+
+* تمثيلات نصية لقيم Float*، بما في ذلك `NaN` و`Inf`.
+* التمثيلات النصية للقيم الثنائية والست عشرية، مثل `SELECT toUInt512OrNull('0xc0fe');`.
+
+<Note>
+  إذا تعذّر تمثيل قيمة الإدخال ضمن حدود النوع [`UInt512`](/ar/reference/data-types/int-uint)، يحدث overflow أو underflow في النتيجة.
+  ولا يُعدّ ذلك error.
+</Note>
+
+انظر أيضًا:
+
+* [`toUInt512`](#toUInt512).
+* [`toUInt512OrZero`](#toUInt512OrZero).
+* [`toUInt512OrDefault`](#toUInt512OrDefault).
+
+**الصيغة**
+
+```sql
+toUInt512OrNull(x)
+```
+
+**الوسيطات**
+
+* `x` — التمثيل النصي لعدد. [`String`](/ar/reference/data-types/string)
+
+**القيمة المُعادة**
+
+تُعيد قيمة من النوع UInt512، أو `NULL` إذا لم ينجح التحويل. [`UInt512`](/ar/reference/data-types/int-uint) أو [`NULL`](/ar/reference/syntax#null)
+
+**أمثلة**
+
+**مثال على الاستخدام**
+
+```sql title=Query
+SELECT
+    toUInt512OrNull('512'),
+    toUInt512OrNull('abc')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toUInt512OrNull('512'): 512
+toUInt512OrNull('abc'): ᴺᵁᴸᴸ
+```
+
+## toUInt512OrZero {#toUInt512OrZero}
+
+أُضيف في: v26.12.0
+
+على غرار [`toUInt512`](#toUInt512)، تحوّل هذه الدالة قيمة الإدخال إلى قيمة من النوع [`UInt512`](/ar/reference/data-types/int-uint)، لكنها تُعيد `0` في حال حدوث error.
+
+الوسيطات المدعومة:
+
+* التمثيلات النصية لـ (U)Int*.
+
+الوسائط غير المدعومة (تُعيد `0`):
+
+* التمثيلات النصية لقيم Float*، بما في ذلك `NaN` و`Inf`.
+* التمثيلات النصية للقيم الثنائية والست عشرية، مثل `SELECT toUInt512OrZero('0xc0fe');`.
+
+<Note>
+  إذا تعذّر تمثيل قيمة الإدخال ضمن حدود [`UInt512`](/ar/reference/data-types/int-uint)، فسيحدث overflow أو underflow في النتيجة.
+  ولا يُعدّ ذلك error.
+</Note>
+
+انظر أيضًا:
+
+* [`toUInt512`](#toUInt512).
+* [`toUInt512OrNull`](#toUInt512OrNull).
+* [`toUInt512OrDefault`](#toUInt512OrDefault).
+
+**الصيغة**
+
+```sql
+toUInt512OrZero(x)
+```
+
+**الوسيطات**
+
+* `x` — التمثيل النصي لعدد. [`String`](/ar/reference/data-types/string)
+
+**القيمة المُعادة**
+
+تُعيد قيمة من النوع UInt512، أو `0` إذا لم ينجح التحويل. [`UInt512`](/ar/reference/data-types/int-uint)
+
+**أمثلة**
+
+**مثال على الاستخدام**
+
+```sql title=Query
+SELECT
+    toUInt512OrZero('512'),
+    toUInt512OrZero('abc')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toUInt512OrZero('512'): 512
+toUInt512OrZero('abc'): 0
 ```
 
 ## toUInt64 {#toUInt64}

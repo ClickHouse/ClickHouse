@@ -31,6 +31,9 @@
 
 #if defined(OS_LINUX)
 #include <sys/syscall.h>
+#elif defined(OS_WINDOWS)
+#include <Poco/UnWindows.h>
+#include <bcrypt.h>
 #else
 #include <sys/random.h>
 #endif
@@ -58,6 +61,9 @@ UInt64 hideAllocationAddress(UInt64 ptr)
         /// Old glibc (e.g. the ppc64le sysroot) has no `getentropy`, so call `getrandom` directly.
         if (::syscall(SYS_getrandom, words.data(), sizeof(words), 0) != static_cast<ssize_t>(sizeof(words)))
             throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot getrandom");
+#elif defined(OS_WINDOWS)
+        if (const NTSTATUS status = ::BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(words.data()), sizeof(words), BCRYPT_USE_SYSTEM_PREFERRED_RNG); status != 0)
+            throw Exception(ErrorCodes::SYSTEM_ERROR, "Cannot BCryptGenRandom, status: {}", static_cast<Int64>(status));
 #else
         if (::getentropy(words.data(), sizeof(words)) != 0)
             throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot getentropy");
@@ -88,11 +94,11 @@ const TraceDataType::Values TraceLogElement::trace_values =
     {"MemoryLargeAllocation", static_cast<UInt8>(TraceType::MemoryLargeAllocation)},
 };
 
-static_assert(TraceSender::MEMORY_CONTEXT_UNKNOWN == -1);
+static_assert(TRACE_MEMORY_CONTEXT_UNKNOWN == -1);
 using ContextDataType = TraceLogElement::ContextDataType;
 const ContextDataType::Values TraceLogElement::context_values =
 {
-    {"Unknown", static_cast<Int8>(TraceSender::MEMORY_CONTEXT_UNKNOWN)},
+    {"Unknown", TRACE_MEMORY_CONTEXT_UNKNOWN},
     {"Global", static_cast<Int8>(VariableContext::Global)},
     {"User", static_cast<Int8>(VariableContext::User)},
     {"Process", static_cast<Int8>(VariableContext::Process)},
@@ -103,7 +109,7 @@ const ContextDataType::Values TraceLogElement::context_values =
 
 ColumnsDescription TraceLogElement::getColumnsDescription()
 {
-    DataTypePtr symbolized_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()));
+    DataTypePtr symbolized_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()));
 
     constexpr std::string_view context_description =
         "`Unknown` context is not defined for this trace_type. "
@@ -113,7 +119,7 @@ ColumnsDescription TraceLogElement::getColumnsDescription()
         "`Thread` represents thread (thread of particular process) context. "
         "`Max` this is a special value means that memory tracker is not blocked (for blocked_context column). ";
 
-    auto entry_type_enum = std::make_shared<DataTypeEnum8> (
+    auto entry_type_enum = make_intrusive<DataTypeEnum8> (
         DataTypeEnum8::Values
         {
             {"Entry", static_cast<Int8>(Instrumentation::EntryType::ENTRY)},
@@ -122,15 +128,15 @@ ColumnsDescription TraceLogElement::getColumnsDescription()
 
     return ColumnsDescription
     {
-        {"hostname", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Hostname of the server executing the query."},
-        {"clickhouse_version", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Version of the ClickHouse server that produced the row."},
-        {"system_processor", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."},
-        {"event_date", std::make_shared<DataTypeDate>(), "Date of sampling moment."},
-        {"event_time", std::make_shared<DataTypeDateTime>(), "Timestamp of the sampling moment."},
-        {"event_time_microseconds", std::make_shared<DataTypeDateTime64>(6), "Timestamp of the sampling moment with microseconds precision."},
-        {"timestamp_ns", std::make_shared<DataTypeUInt64>(), "Timestamp of the sampling moment in nanoseconds."},
-        {"revision", std::make_shared<DataTypeUInt32>(), "ClickHouse server build revision. When connecting to the server by `clickhouse-client`, you see a string similar to `Connected to ClickHouse server version 19.18.1.`. This field contains the `revision`, but not the `version` of a server."},
-        {"trace_type", std::make_shared<TraceDataType>(trace_values), "Trace type: "
+        {"hostname", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Hostname of the server executing the query."},
+        {"clickhouse_version", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Version of the ClickHouse server that produced the row."},
+        {"system_processor", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."},
+        {"event_date", make_intrusive<DataTypeDate>(), "Date of sampling moment."},
+        {"event_time", make_intrusive<DataTypeDateTime>(), "Timestamp of the sampling moment."},
+        {"event_time_microseconds", make_intrusive<DataTypeDateTime64>(6), "Timestamp of the sampling moment with microseconds precision."},
+        {"timestamp_ns", make_intrusive<DataTypeUInt64>(), "Timestamp of the sampling moment in nanoseconds."},
+        {"revision", make_intrusive<DataTypeUInt32>(), "ClickHouse server build revision. When connecting to the server by `clickhouse-client`, you see a string similar to `Connected to ClickHouse server version 19.18.1.`. This field contains the `revision`, but not the `version` of a server."},
+        {"trace_type", make_intrusive<TraceDataType>(trace_values), "Trace type: "
             "`Real` represents collecting stack traces by wall-clock time. "
             "`CPU` represents collecting stack traces by CPU time. "
             "`Memory` represents collecting allocations and deallocations when memory allocation exceeds the subsequent watermark. "
@@ -142,28 +148,28 @@ ColumnsDescription TraceLogElement::getColumnsDescription()
             "`Instrumentation` represents traces collected by the instrumentation performed through XRay."
             " `MemoryLargeAllocation` represents a single charge to the global memory tracker whose size reached `min_allocation_size_to_log_stack_trace`; such a trace is also written to the server log (for ClickHouse developers only)."
         },
-        {"cpu_id", std::make_shared<DataTypeUInt64>(), "CPU identifier."},
-        {"thread_id", std::make_shared<DataTypeUInt64>(), "Thread identifier."},
-        {"thread_name", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Thread name."},
-        {"query_id", std::make_shared<DataTypeString>(), "Query identifier that can be used to get details about a query that was running from the query_log system table."},
-        {"trace", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()), "Stack trace at the moment of sampling. "
-            "On ELF platforms except FreeBSD, addresses inside the main ClickHouse binary are stored as physical file offsets, "
+        {"cpu_id", make_intrusive<DataTypeUInt64>(), "CPU identifier."},
+        {"thread_id", make_intrusive<DataTypeUInt64>(), "Thread identifier."},
+        {"thread_name", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Thread name."},
+        {"query_id", make_intrusive<DataTypeString>(), "Query identifier that can be used to get details about a query that was running from the query_log system table."},
+        {"trace", make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>()), "Stack trace at the moment of sampling. "
+            "Except on FreeBSD, addresses inside the main ClickHouse binary are stored as physical file offsets, "
             "and frames outside it (shared libraries, JIT code) are stored as 0."},
-        {"size", std::make_shared<DataTypeInt64>(), "For the memory trace types is a size in bytes: the allocated size for Memory and MemoryAllocatedWithoutCheck; "
+        {"size", make_intrusive<DataTypeInt64>(), "For the memory trace types is a size in bytes: the allocated size for Memory and MemoryAllocatedWithoutCheck; "
             "the allocated size, negated on a deallocation, for MemorySample and JemallocSample; the new peak of the tracker for MemoryPeak; "
             "the size of the charge to the global memory tracker for MemoryLargeAllocation. For other trace types is 0."},
-        {"ptr", std::make_shared<DataTypeUInt64>(), "An identifier of the allocated chunk, the same for its allocation and deallocation during one run of the server. It is not the address of the chunk, which is not published."},
-        {"memory_context", std::make_shared<ContextDataType>(context_values), fmt::format("Memory Tracker context (only for Memory, MemoryPeak and MemoryLargeAllocation): {}", context_description)},
-        {"memory_blocked_context", std::make_shared<ContextDataType>(context_values), fmt::format("Context for which memory tracker is blocked (for ClickHouse developers only): {}", context_description)},
-        {"event", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "For trace type ProfileEvent is the name of updated profile event, for other trace types is an empty string."},
-        {"increment", std::make_shared<DataTypeInt64>(), "For trace type ProfileEvent is the amount of increment of profile event, for other trace types is 0."},
+        {"ptr", make_intrusive<DataTypeUInt64>(), "An identifier of the allocated chunk, the same for its allocation and deallocation during one run of the server. It is not the address of the chunk, which is not published."},
+        {"memory_context", make_intrusive<ContextDataType>(context_values), fmt::format("Memory Tracker context (only for Memory, MemoryPeak and MemoryLargeAllocation): {}", context_description)},
+        {"memory_blocked_context", make_intrusive<ContextDataType>(context_values), fmt::format("Context for which memory tracker is blocked (for ClickHouse developers only): {}", context_description)},
+        {"event", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "For trace type ProfileEvent is the name of updated profile event, for other trace types is an empty string."},
+        {"increment", make_intrusive<DataTypeInt64>(), "For trace type ProfileEvent is the amount of increment of profile event, for other trace types is 0."},
         {"symbols", symbolized_type, "If the symbolization is enabled, contains demangled symbol names, corresponding to the `trace`. Symbolization can be enabled or disabled in the `symbolize` setting under `trace_log` in the server configuration file; the setting applies to profiler-collected trace types, while rows with the `Instrumentation` trace type are symbolized regardless of it. Symbolization is supported on ELF platforms (such as Linux) and macOS; on FreeBSD this column is always empty."},
         {"lines", symbolized_type, "If the symbolization is enabled, contains strings with file names with line numbers, corresponding to the `trace`. The `symbolize` setting applies to profiler-collected trace types, while rows with the `Instrumentation` trace type are symbolized regardless of it. Symbolization is supported on ELF platforms (such as Linux) and macOS; on FreeBSD this column is always empty. Source locations are best-effort: they require debug info (a `.dSYM` bundle on macOS) and are resolved for whichever loaded object (the main ClickHouse binary or a shared library) contains the frame's address; unresolved frames have empty entries."},
-        {"function_id", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt32>()), "For trace type Instrumentation, ID assigned to the function in xray_instr_map section of elf-binary."},
-        {"function_name", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "For trace type Instrumentation, name of the instrumented function."},
-        {"handler", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "For trace type Instrumentation, handler of the instrumented function."},
-        {"entry_type", std::make_shared<DataTypeNullable>(entry_type_enum), "For trace type Instrumentation, entry type of the instrumented function."},
-        {"duration_nanoseconds", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()), "For trace type Instrumentation, time the function was running for in nanoseconds."},
+        {"function_id", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt32>()), "For trace type Instrumentation, ID assigned to the function in xray_instr_map section of elf-binary."},
+        {"function_name", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "For trace type Instrumentation, name of the instrumented function."},
+        {"handler", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "For trace type Instrumentation, handler of the instrumented function."},
+        {"entry_type", make_intrusive<DataTypeNullable>(entry_type_enum), "For trace type Instrumentation, entry type of the instrumented function."},
+        {"duration_nanoseconds", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()), "For trace type Instrumentation, time the function was running for in nanoseconds."},
     };
 }
 
@@ -171,11 +177,11 @@ NamesAndAliases TraceLogElement::getNamesAndAliases()
 {
     String build_id_hex;
 #if (defined(__ELF__) && !defined(OS_FREEBSD)) || defined(OS_DARWIN)
-    build_id_hex = SymbolIndex::instance().getBuildIDHex();
+    build_id_hex = SymbolIndex::getSelfBuildIDHex();
 #endif
     return
     {
-        {"build_id", std::make_shared<DataTypeString>(), "\'" + build_id_hex + "\'"},
+        {"build_id", make_intrusive<DataTypeString>(), "\'" + build_id_hex + "\'"},
     };
 }
 
@@ -213,11 +219,11 @@ void TraceLogElement::appendToBlock(MutableColumns & columns) const
     if (memory_context.has_value())
         typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(static_cast<Int8>(memory_context.value()));
     else
-        typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(static_cast<Int8>(TraceSender::MEMORY_CONTEXT_UNKNOWN));
+        typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(TRACE_MEMORY_CONTEXT_UNKNOWN);
     if (memory_blocked_context.has_value())
         typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(static_cast<Int8>(memory_blocked_context.value()));
     else
-        typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(static_cast<Int8>(TraceSender::MEMORY_CONTEXT_UNKNOWN));
+        typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(TRACE_MEMORY_CONTEXT_UNKNOWN);
 
     if (event != ProfileEvents::end())
     {
