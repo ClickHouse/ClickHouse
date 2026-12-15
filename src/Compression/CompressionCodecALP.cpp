@@ -279,6 +279,10 @@ struct ALPFloatUtils
 
     static constexpr Float64 ROUND_MAGIC = (1ull << 51) + (1ull << 52);
 
+    /// For |x| < 2^51: `round(x) = bits(x + ROUND_MAGIC) - bits(ROUND_MAGIC)`, as doubles in [2^52, 2^53] are spaced by 1.
+    /// Avoids the `Float64` -> `Int64` conversion, which has no SIMD form before AVX-512.
+    static constexpr Float64 FAST_ENCODE_LIMIT = 1ull << 51;
+
     /// d = round(v * 10^e * 10^-f)
     static ALWAYS_INLINE Int64 encodeValue(Float32 value, UInt8 exponent, UInt8 fraction)
     {
@@ -415,6 +419,8 @@ public:
     }
 
 private:
+    using Unsigned = ALPFloatTraits<T>::Unsigned;
+
     struct EncodingParams
     {
         UInt8 exponent;
@@ -566,6 +572,7 @@ private:
         const UInt32 sample_step = std::max(float_count / sample_count, 1u);
         for (UInt32 i = 0; i < sample_count; ++i)
             sample[i] = unalignedLoadLittleEndian<T>(&source[i * sample_step * sizeof(T)]);
+        const Float64 sample_max_magnitude = maxMagnitude(sample, sample_count);
 
         EncodingParams best_params = {0, 0};
         size_t best_size = std::numeric_limits<size_t>::max();
@@ -573,7 +580,7 @@ private:
 
         for (const auto & params : param_candidates)
         {
-            const size_t estimated_size = estimateEncodedSize(sample, sample_count, params);
+            const size_t estimated_size = estimateEncodedSize(sample, sample_count, sample_max_magnitude, params);
             if (estimated_size < best_size)
             {
                 best_size = estimated_size;
@@ -624,6 +631,7 @@ private:
 
             for (UInt32 j = 0; j < sample_float_count; ++j, sample_pos += sizeof(T))
                 sample[j] = unalignedLoadLittleEndian<T>(sample_pos);
+            const Float64 sample_max_magnitude = maxMagnitude(sample, sample_float_count);
 
             Estimation best_estimation = {{0, 0}, 0};
             size_t sample_best_size = std::numeric_limits<size_t>::max();
@@ -633,7 +641,7 @@ private:
                 for (UInt8 fraction = 0; fraction <= exponent; ++fraction)
                 {
                     const Estimation estimation{{exponent, fraction}, 1};
-                    const size_t estimated_size = estimateEncodedSize(sample, sample_float_count, estimation.params);
+                    const size_t estimated_size = estimateEncodedSize(sample, sample_float_count, sample_max_magnitude, estimation.params);
 
                     if (estimated_size < sample_best_size)
                     {
@@ -685,11 +693,70 @@ private:
         return true;
     }
 
+    /// NaN is skipped
+    static Float64 maxMagnitude(const T * const source, const UInt32 float_count)
+    {
+        Float64 max_magnitude = 0;
+        for (UInt32 i = 0; i < float_count; ++i)
+            max_magnitude = std::max(max_magnitude, std::fabs(static_cast<Float64>(source[i])));
+        return max_magnitude;
+    }
+
+    /**
+     * The same estimate as `estimateEncodedSize`, without `Float64` <-> `Int64` conversions and branches.
+     * Exact only if |v * 10^e * 10^-f| < 2^51 for every value that is not NaN.
+     */
+    static size_t estimateEncodedSizeFast(const T * const source, const UInt32 float_count, const EncodingParams & params)
+    {
+        const Float64 encode_exponent = ALPFloatUtils::EXPONENTS[params.exponent];
+        const Float64 encode_fraction = ALPFloatUtils::FRACTIONS[params.fraction];
+        const Float64 decode_exponent = ALPFloatUtils::EXPONENTS[params.fraction];
+        const Float64 decode_fraction = ALPFloatUtils::FRACTIONS[params.exponent];
+
+        chassert(float_count <= ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS);
+        chassert(maxMagnitude(source, float_count) * encode_exponent * encode_fraction < ALPFloatUtils::FAST_ENCODE_LIMIT);
+
+        Int64 encoded[ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS];
+        Int64 is_exception[ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS];
+
+        for (UInt32 i = 0; i < float_count; ++i)
+        {
+            const T value = source[i];
+            const Float64 scaled = static_cast<Float64>(value) * encode_exponent * encode_fraction;
+            const Float64 shifted = scaled + ALPFloatUtils::ROUND_MAGIC;
+            const T value_dec = static_cast<T>((shifted - ALPFloatUtils::ROUND_MAGIC) * decode_exponent * decode_fraction);
+
+            encoded[i] = std::bit_cast<Int64>(shifted) - std::bit_cast<Int64>(ALPFloatUtils::ROUND_MAGIC);
+
+            /// NaN decodes to NaN and -0.0 to +0.0: both are exceptions, so the values are compared both ways
+            is_exception[i] = (value != value_dec) | (std::bit_cast<Unsigned>(value) != std::bit_cast<Unsigned>(value_dec));
+        }
+
+        /// An exception is replaced with the identity of min/max, so that the loop has no branches
+        Int64 min = std::numeric_limits<Int64>::max();
+        Int64 max = std::numeric_limits<Int64>::min();
+        UInt32 exception_count = 0;
+        for (UInt32 i = 0; i < float_count; ++i)
+        {
+            min = std::min(min, is_exception[i] ? std::numeric_limits<Int64>::max() : encoded[i]);
+            max = std::max(max, is_exception[i] ? std::numeric_limits<Int64>::min() : encoded[i]);
+            exception_count += is_exception[i] != 0;
+        }
+
+        const UInt8 bits = calculateEncodeBits(min, max);
+        return float_count * bits + exception_count * ((sizeof(UInt16) + sizeof(T)) * 8);
+    }
+
     /**
      * Estimate the encoded size in bits for a given set of parameters on a sample.
      */
-    static size_t estimateEncodedSize(const T * const source, const UInt32 float_count, const EncodingParams & params)
+    static size_t
+    estimateEncodedSize(const T * const source, const UInt32 float_count, const Float64 max_magnitude, const EncodingParams & params)
     {
+        const Float64 max_scaled = max_magnitude * ALPFloatUtils::EXPONENTS[params.exponent] * ALPFloatUtils::FRACTIONS[params.fraction];
+        if (max_scaled < ALPFloatUtils::FAST_ENCODE_LIMIT)
+            return estimateEncodedSizeFast(source, float_count, params);
+
         Int64 min = std::numeric_limits<Int64>::max();
         Int64 max = std::numeric_limits<Int64>::min();
         UInt32 exception_count = 0;
@@ -1095,7 +1162,8 @@ private:
             dict_params.left_parts[i] = best_params.left_part_freq[i < dict_params.dict_size ? i : 0].second;
     }
 
-    static DictParamsCandidate estimateDictParamsCandidate(const Unsigned * const sorted_sample, const UInt32 float_count, const UInt8 left_bits)
+    static DictParamsCandidate
+    estimateDictParamsCandidate(const Unsigned * const sorted_sample, const UInt32 float_count, const UInt8 left_bits)
     {
         DictParamsCandidate params{.left_bits = left_bits, .left_part_freq = {}, .estimated_size = std::numeric_limits<double>::max()};
         UInt8 right_bits = ALPUtils<T>::calcRdRightBits(left_bits);
