@@ -895,6 +895,7 @@ struct ImplXxHash64
     using uint128_t = CityHash_v1_0_2::uint128;
 
     static auto apply(const char * s, const size_t len) { return XXH_INLINE_XXH64(s, len, 0); }
+    static ALWAYS_INLINE UInt64 applyPadded(const char * s, const size_t len) { [[clang::always_inline]] return XXH_INLINE_XXH64(s, len, 0); }
 
     /*
        With current implementation with more than 1 arguments it will give the results
@@ -923,6 +924,7 @@ struct ImplXxHash64Spark
     static constexpr Int64 custom_null_hash = 42; /// (3)
 
     static auto apply(const char * s, const size_t len) { return XXH_INLINE_XXH64(s, len, 42); }
+    static ALWAYS_INLINE UInt64 applyPadded(const char * s, const size_t len) { [[clang::always_inline]] return XXH_INLINE_XXH64(s, len, 42); }
 
     static Int64 combineHashes(UInt64 /*h1*/, UInt64 /*h2*/)
     {
@@ -940,6 +942,7 @@ struct ImplXXH3
     using uint128_t = CityHash_v1_0_2::uint128;
 
     static auto apply(const char * s, const size_t len) { return XXH_INLINE_XXH3_64bits(s, len); }
+    static ALWAYS_INLINE UInt64 applyPadded(const char * s, const size_t len) { [[clang::always_inline]] return XXH_INLINE_XXH3_64bits(s, len); }
 
     /*
        With current implementation with more than 1 arguments it will give the results
@@ -2182,7 +2185,7 @@ public:
     }
 
     /// For data that is followed by at least 7 readable bytes, such as a value of a padded column.
-    static ToType applyPadded(const KeyType & key, const char * begin, size_t size)
+    static ALWAYS_INLINE ToType applyPadded(const KeyType & key, const char * begin, size_t size)
     {
         if constexpr (!Keyed && requires { Impl::applyPadded(begin, size); })
             return Impl::applyPadded(begin, size);
