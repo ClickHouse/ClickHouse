@@ -70,7 +70,7 @@ SETTINGS paimon_incremental_read = 1, paimon_keeper_path = '${K}', paimon_replic
 # Park a read on its collected batch, with its processing lock held.
 park_read() {
     ${CLICKHOUSE_CLIENT} -q "SYSTEM ENABLE FAILPOINT ${FP}"
-    ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM paimon_lock_release" > "${OUT}" 2>&1 &
+    ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM paimon_lock_release SETTINGS use_query_cache = 0" > "${OUT}" 2>&1 &
     READER=$!
     ${CLICKHOUSE_CLIENT} --max_execution_time 120 -q "SYSTEM WAIT FAILPOINT ${FP} PAUSE"
 }
@@ -87,7 +87,8 @@ resume_read() {
 lock_state() {
     ${CLICKHOUSE_CLIENT} -q "
         SELECT if(count() = 0, 'absent', any(value)) FROM system.zookeeper
-        WHERE path = '${K}' AND name = 'processing_lock'"
+        WHERE path = '${K}' AND name = 'processing_lock'
+        SETTINGS use_query_cache = 0"
 }
 
 # Keeper reaped the ephemeral lock of an expired session.
@@ -111,6 +112,8 @@ resume_read
 echo "retokened ${ERR} $(lock_state)"
 ${CLICKHOUSE_KEEPER_CLIENT} -q "rm '${LOCK}'"
 
-# The cursor was never advanced, so the snapshot is still delivered in full, exactly once.
-echo "undisturbed $(${CLICKHOUSE_CLIENT} -q "SELECT count() FROM paimon_lock_release")"
-echo "consumed $(${CLICKHOUSE_CLIENT} -q "SELECT count() FROM paimon_lock_release")"
+# The cursor was never advanced, so the snapshot is still delivered in full, exactly once. These
+# two reads are the same query with different results by design, so the query cache is pinned off
+# (it is on in the cache-enabled stress runs); every read above pins it off for the same reason.
+echo "undisturbed $(${CLICKHOUSE_CLIENT} -q "SELECT count() FROM paimon_lock_release SETTINGS use_query_cache = 0")"
+echo "consumed $(${CLICKHOUSE_CLIENT} -q "SELECT count() FROM paimon_lock_release SETTINGS use_query_cache = 0")"
