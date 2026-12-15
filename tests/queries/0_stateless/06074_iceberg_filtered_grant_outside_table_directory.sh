@@ -59,6 +59,8 @@ create_table()
         INSERT INTO t_$1 VALUES ('$1', length('$1'));"
 }
 
+# The setup stops at its first failed step: the reads below would read the files that it did not write.
+set -e -o pipefail
 create_table secret secret
 create_table own mine/own
 create_table wpath mine/wpath
@@ -94,8 +96,9 @@ for s in m['snapshots']:
 # A copy that keeps the location, UUID and manifest list of `secret`, with that manifest list copied in: its paths
 # resolve inside its own directory, where the files that its manifest list names are not manifests.
 read_object "secret/metadata/$manifest_list" | write_object "mine/reloc/metadata/$manifest_list"
-for manifest in $($CLICKHOUSE_CLIENT -q "SELECT replaceRegexpOne(manifest_path, '.*/', '')
-    FROM s3(s3_conn, filename = '$DIR/secret/metadata/$manifest_list', format = Avro, structure = 'manifest_path String')"); do
+manifests=$($CLICKHOUSE_CLIENT -q "SELECT replaceRegexpOne(manifest_path, '.*/', '')
+    FROM s3(s3_conn, filename = '$DIR/secret/metadata/$manifest_list', format = Avro, structure = 'manifest_path String')")
+for manifest in $manifests; do
     echo 'not a manifest' | write_object "mine/reloc/metadata/$manifest"
 done
 edit_metadata secret mine/reloc v1.metadata.json "
@@ -145,6 +148,7 @@ $CLICKHOUSE_CLIENT -q "
     CREATE USER ${user}_rel;
     GRANT CREATE TEMPORARY TABLE ON *.* TO ${user}_rel;
     GRANT READ ON FILE('$DIR/mine/.*') TO ${user}_rel;"
+set +e +o pipefail
 as_user() { run --user "$user" "$@"; }
 f() { echo "icebergS3('$URL/mine/$1/', 'test', 'testtest')"; }
 fs() { echo "icebergS3('$URL/mine/$1/', 'test', 'testtest', 'Parquet', 's String, n Int64')"; }
