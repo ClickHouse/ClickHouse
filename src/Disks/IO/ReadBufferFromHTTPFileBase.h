@@ -34,7 +34,7 @@ protected:
     /// Call `startReading` with a lazily initialized HTTP buffer. The first read
     /// happens here so a mirror can be selected using the actual requested range.
     [[nodiscard]] virtual bool openAndReadFirstBlock() = 0;
-    [[nodiscard]] bool startReading(std::unique_ptr<ReadWriteBufferFromHTTP> reader);
+    [[nodiscard]] bool startReading(std::unique_ptr<ReadWriteBufferFromHTTP> reader, bool require_exact_range = false);
 
     const ReadSettings read_settings;
     const bool use_external_buffer;

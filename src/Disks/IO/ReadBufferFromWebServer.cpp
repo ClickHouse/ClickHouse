@@ -22,23 +22,10 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-namespace
-{
-
-std::optional<size_t> getKnownFileSize(size_t file_size)
-{
-    if (file_size == StoredObject::UnknownSize)
-        return std::nullopt;
-
-    return file_size;
-}
-
-}
-
 ReadBufferFromWebServer::ReadBufferFromWebServer(
     const String & url_,
     ContextPtr context_,
-    size_t file_size_,
+    std::optional<size_t> file_size_,
     const ReadSettings & settings_,
     bool use_external_buffer_,
     size_t read_until_position_,
@@ -61,7 +48,7 @@ ReadBufferFromWebServer::ReadBufferFromWebServer(
 ReadBufferFromWebServer::ReadBufferFromWebServer(
     std::vector<String> urls_,
     ContextPtr context_,
-    size_t file_size_,
+    std::optional<size_t> file_size_,
     const ReadSettings & settings_,
     bool use_external_buffer_,
     size_t read_until_position_,
@@ -69,7 +56,8 @@ ReadBufferFromWebServer::ReadBufferFromWebServer(
     String expected_etag_,
     bool follow_redirects_)
     : ReadBufferFromHTTPFileBase(
-        getKnownFileSize(file_size_), settings_, use_external_buffer_, read_until_position_ ? std::optional(read_until_position_) : std::nullopt)
+        file_size_ == StoredObject::UnknownSize ? std::nullopt : file_size_,
+        settings_, use_external_buffer_, read_until_position_ ? std::optional(read_until_position_) : std::nullopt)
     , context(std::move(context_))
     , urls(std::move(urls_))
     , current_url(urls.empty() ? "" : urls.front())

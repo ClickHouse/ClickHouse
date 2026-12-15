@@ -22,8 +22,10 @@ ReadBufferFromHTTPFileBase::ReadBufferFromHTTPFileBase(
 
 ReadBufferFromHTTPFileBase::~ReadBufferFromHTTPFileBase() = default;
 
-bool ReadBufferFromHTTPFileBase::startReading(std::unique_ptr<ReadWriteBufferFromHTTP> reader)
+bool ReadBufferFromHTTPFileBase::startReading(std::unique_ptr<ReadWriteBufferFromHTTP> reader, bool require_exact_range)
 {
+    if (file_size)
+        reader->setExpectedRangeObjectSize(*file_size, require_exact_range);
     if (const auto offset = getFileOffsetOfBufferEnd())
         reader->seek(offset, SEEK_SET);
     if (read_until_position)

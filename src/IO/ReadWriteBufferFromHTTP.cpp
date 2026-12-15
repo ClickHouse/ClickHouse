@@ -761,9 +761,27 @@ std::unique_ptr<ReadBuffer> ReadWriteBufferFromHTTP::initialize()
 
     auto result = callWithRedirects(response, method, range);
 
-    if (range.has_value() && response.getStatus() != Poco::Net::HTTPResponse::HTTPStatus::HTTP_PARTIAL_CONTENT)
+    /// Some servers ignore `Range` and return `200 OK`. Unless the caller requires an exact range, this is
+    /// safe at offset zero. At any other offset we would have to download and discard all preceding bytes.
+    const bool partial = response.getStatus() == Poco::Net::HTTPResponse::HTTP_PARTIAL_CONTENT;
+    if (range && expected_range_object_size && (partial || require_exact_range))
     {
-        /// Having `200 OK` instead of `206 Partial Content` is acceptable in case we retried with range.begin == 0.
+        const auto size = *expected_range_object_size;
+        const auto begin = *range->begin;
+        if (begin >= size)
+            throw Exception(ErrorCodes::HTTP_RANGE_NOT_SATISFIABLE, "Range starts at {} outside an object of size {}", begin, size);
+
+        /// Both open-ended requests and ranges extending past EOF end at the last byte of the object.
+        const auto end = std::min(range->end.value_or(size - 1), size - 1);
+        const auto expected = fmt::format("bytes {}-{}/{}", begin, end, size);
+        const bool valid_partial = partial && response.get("Content-Range", "") == expected;
+        const bool valid_whole = response.getStatus() == Poco::Net::HTTPResponse::HTTP_OK
+            && begin == 0 && end == size - 1 && response.hasContentLength() && std::cmp_equal(response.getContentLength64(), size);
+        if (!valid_partial && !valid_whole)
+            throw Exception(ErrorCodes::HTTP_RANGE_NOT_SATISFIABLE, "Object response does not match the requested range {}", expected);
+    }
+    else if (range && !partial)
+    {
         if (getOffset() != 0)
         {
             /// Retry 200 OK

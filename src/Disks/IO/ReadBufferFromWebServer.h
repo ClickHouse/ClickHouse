@@ -21,7 +21,7 @@ public:
     explicit ReadBufferFromWebServer(
         const String & url_,
         ContextPtr context_,
-        size_t file_size_,
+        std::optional<size_t> file_size_ = std::nullopt,
         const ReadSettings & settings_ = {},
         bool use_external_buffer_ = false,
         size_t read_until_position = 0,
@@ -32,7 +32,7 @@ public:
     explicit ReadBufferFromWebServer(
         std::vector<String> urls_,
         ContextPtr context_,
-        size_t file_size_,
+        std::optional<size_t> file_size_ = std::nullopt,
         const ReadSettings & settings_ = {},
         bool use_external_buffer_ = false,
         size_t read_until_position = 0,
