@@ -3,6 +3,8 @@
 #include <QueryPipeline/Pipe.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
 
+#include <functional>
+
 namespace DB
 {
 /** Internal temporary storage for table function input(...)
@@ -21,6 +23,11 @@ public:
     /// A table will read from this stream.
     void setPipe(Pipe pipe_);
 
+    /// A table will read from the stream that `factory` creates when the query pipeline is built.
+    /// The format of the data sent with the query may read the data when it is created, so creating it
+    /// after the checks of the query lets the query fail before the data is requested from the client.
+    void setPipeFactory(std::function<Pipe()> factory);
+
     /// A source reading the blocks of data sent by the client, with the input callbacks of the query context.
     /// The input must be initialized with `Context::initializeInput` before.
     static Pipe createInputFromClient(ContextPtr query_context, SharedHeader header);
@@ -37,6 +44,7 @@ public:
 
 private:
     Pipe pipe;
+    std::function<Pipe()> pipe_factory;
     bool was_pipe_initialized = false;
     bool was_pipe_used = false;
     bool is_input_initialized = false;

@@ -3471,10 +3471,20 @@ static BlockIO executeQueryImpl(
                     auto & input_storage = dynamic_cast<StorageInput &>(*storage);
                     auto input_metadata_snapshot = input_storage.getInMemoryMetadataPtr(context, false);
 
-                    auto pipe = getSourceFromASTInsertQuery(
-                        out_ast, true, input_metadata_snapshot->getSampleBlock(), context, input_function);
-
-                    input_storage.setPipe(std::move(pipe));
+                    /// The input format is created when the pipeline is built, after `InterpreterInsertQuery` checked the
+                    /// target table and the access rights: creating a format can read the data (e.g. to decide whether
+                    /// parallel parsing is possible), and the client must not be asked for the data of a rejected query.
+                    /// The copy of the query owns the buffer with the data, so it does not depend on `insert_query->tail`.
+                    auto input_ast = out_ast->clone();
+                    input_ast->as<ASTInsertQuery &>().tail = std::move(insert_query->tail);
+                    input_storage.setPipeFactory(
+                        [input_ast, input_function, header = input_metadata_snapshot->getSampleBlock(), weak_context = ContextWeakPtr(context)]
+                        {
+                            auto query_context = weak_context.lock();
+                            if (!query_context)
+                                throw Exception(ErrorCodes::LOGICAL_ERROR, "The context of the query is destroyed before its input is read");
+                            return getSourceFromASTInsertQuery(input_ast, true, header, query_context, input_function);
+                        });
                 }
             }
 
