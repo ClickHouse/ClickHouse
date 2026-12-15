@@ -579,16 +579,31 @@ private:
                 /// Explicit aliases and bare group keys keep their names even if another
                 /// expression with the same default name comes before them.
                 SetWithMemoryTracking<String> reserved_names;
+                const auto reserve_referenced_names = [&](const ASTPtr & expression)
+                {
+                    ASTs pending{expression};
+                    while (!pending.empty())
+                    {
+                        ASTPtr node = std::move(pending.back());
+                        pending.pop_back();
+                        if (const auto * identifier = node->as<ASTIdentifier>())
+                            reserved_names.insert(identifier->shortName());
+                        for (const auto & child : node->children)
+                            pending.push_back(child);
+                    }
+                };
                 for (const auto & named : op.by_expressions)
                 {
+                    reserve_referenced_names(named.expression);
                     if (!named.alias.empty())
                         reserved_names.insert(named.alias);
-                    else if (const auto * identifier = named.expression->as<ASTIdentifier>())
-                        reserved_names.insert(identifier->shortName());
                 }
                 for (const auto & named : op.expressions)
+                {
+                    reserve_referenced_names(named.expression);
                     if (!named.alias.empty())
                         reserved_names.insert(named.alias);
+                }
 
                 SetWithMemoryTracking<String> output_names;
                 const auto unique_default_name = [&](const String & base)

@@ -28,4 +28,21 @@ datatable(x: long) [1, 2, 3]
 | summarize sum(x + 1), sum_1 = sum(x + 2), sum_ = sum(x)
 | project sum_2, sum_, sum_1;
 
+
+-- A generated alias must not hide a source column used in another aggregate.
+datatable(x: long, sum_x1: long) [1, 10, 2, 20]
+| summarize sum(x), sum(x), sum(sum_x1)
+| project sum_x, sum_x2, sum_sum_x1;
+
+-- Reserve identifiers nested in aggregate expressions too.
+datatable(x: long, sum_x1: long) [1, 10, 2, 20]
+| summarize sum(x), sum(x), sum(sum_x1 + 1)
+| project sum_x, sum_x2, sum_;
+
+-- A computed grouping key must not hide a column read by an aggregate.
+datatable(x: long, x1: long) [1, 10, 2, 20]
+| summarize sum(x1) by x, x - 1
+| sort by x asc
+| project x, x2, sum_x1;
+
 SET dialect = 'clickhouse';
