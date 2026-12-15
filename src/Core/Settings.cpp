@@ -8861,7 +8861,7 @@ Does not apply to:
 AMAC prefetches hash table cells regardless of `enable_software_prefetch_in_join`.
 For `INNER ANY JOIN` with an additional `ON` filter, `enable_software_prefetch_in_join` still controls whether to prefetch match flags after filtering.
 )", 0, \
-        {"26.12", "off", "auto", "New setting to control AMAC for hash join lookups."}) \
+        {"27.1", "off", "auto", "New setting to control AMAC for hash join lookups."}) \
     DECLARE(Bool, enable_software_prefetch_in_join, true, R"(
 Enable use of software prefetch in hash join probe phase to hide memory access latency for large hash tables.
 )", 0, \
