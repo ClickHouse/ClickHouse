@@ -7925,7 +7925,7 @@ Rewrite `has` functions to `IN` when the first argument is a constant array. For
     DECLARE(Bool, optimize_dictget_tuple_element, true, R"(
 Rewrite `tupleElement(dictGet('dict', ('a', 'b', 'c'), key), 2)` into `dictGet('dict', 'b', key)` to avoid fetching unnecessary dictionary attributes. Supports positional (`.1`, `.2`, ...) and named (`.b`) access, and also applies to `dictGetOrDefault` when the default argument is a constant tuple or a `tuple(...)` of constants.
 )", 0, \
-        {"26.5", false, true, "Rewrite tupleElement(dictGet(..., tuple_of_attrs, ...), N) into a single-attribute dictGet call."}) \
+        {"27.1", false, true, "Rewrite tupleElement(dictGet(..., tuple_of_attrs, ...), N) into a single-attribute dictGet call."}) \
     DECLARE(Bool, optimize_flatten_redundant_subqueries, true, R"(
 Remove a subquery in `FROM` that passes every row of its table expression through unchanged, so that the outer query reads the table expression directly. For example, `SELECT x FROM (SELECT a AS x, b FROM t) WHERE b > 0` is executed as `SELECT a AS x FROM t WHERE b > 0`, and the optimizations of the outer query apply to the table `t`.
 
