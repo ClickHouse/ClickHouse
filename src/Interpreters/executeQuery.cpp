@@ -3369,7 +3369,11 @@ static BlockIO executeQueryImpl(
             }
 
             if (auto * insert_query = out_ast->as<ASTInsertQuery>())
+            {
+                if (flags.reject_insert_returning && insert_query->returning)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "INSERT ... RETURNING is not supported with the formatted data encoding");
                 insert_query->tail = std::move(istr);
+            }
 
             if (const auto * query_with_table_output = dynamic_cast<const ASTQueryWithTableAndOutput *>(out_ast.get()))
             {

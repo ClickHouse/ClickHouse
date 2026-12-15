@@ -359,10 +359,13 @@ def main():
     query(s, "SELECT * FROM input('x UInt64') FORMAT CSV")
     # The checks of the query precede the request of the data, also when the input format reads the data on creation
     # (`JSONEachRow` with parallel parsing looks for a prefix).
-    for target in ("nonexistent_table", "{} (x)".format(table)):
-        text = "INSERT INTO {} SELECT * FROM input('x UInt64') FORMAT JSONEachRow".format(target)
+    for text, readonly in (
+        ("INSERT INTO nonexistent_table SELECT * FROM input('x UInt64') FORMAT JSONEachRow", "1"),
+        ("INSERT INTO {} (x) SELECT * FROM input('x UInt64') FORMAT JSONEachRow".format(table), "1"),
+        ("INSERT INTO {} (x) RETURNING (SELECT x) FORMAT JSONEachRow".format(table), "0"),
+    ):
         print(text)
-        sendQuery(s, text, settings={"max_threads": "4", "input_format_parallel_parsing": "1", "readonly": "1"})
+        sendQuery(s, text, settings={"max_threads": "4", "input_format_parallel_parsing": "1", "readonly": readonly})
         if receiveResponse(s, until=("EndOfStream", "FormattedDataRequest")) == "FormattedDataRequest":
             sendFormattedData(s, b"")
             receiveResponse(s)

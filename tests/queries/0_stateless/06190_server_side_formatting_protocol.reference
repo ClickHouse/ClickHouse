@@ -66,6 +66,8 @@ INSERT INTO nonexistent_table SELECT * FROM input('x UInt64') FORMAT JSONEachRow
   error 60
 INSERT INTO t_formatted (x) SELECT * FROM input('x UInt64') FORMAT JSONEachRow
   error 164
+INSERT INTO t_formatted (x) RETURNING (SELECT x) FORMAT JSONEachRow
+  error 48
 SELECT 'the connection is usable' FORMAT CSV
   ResultFormat CSV (text/csv; charset=UTF-8; header=absent)
   data: "the connection is usable"\n

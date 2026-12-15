@@ -1183,15 +1183,15 @@ void TCPHandler::runImpl()
                 formatted_input = std::make_unique<ReadBufferFromFormattedData>(
                     [this, &query_state](Memory<> & data) { return receiveFormattedInput(*query_state, data); });
 
-            /// Processing Query
-            std::tie(query_state->parsed_query, query_state->io) = executeQuery(
-                query_state->query, query_state->query_context, QueryFlags{}, query_state->stage, /*result_details=*/ nullptr, std::move(formatted_input));
-
             /// The result of `INSERT ... RETURNING` is sent while the data is received, so the data and the result would be
             /// read and written under the same `callback_mutex` by different threads, which would deadlock on full socket buffers.
-            if (query_state->data_encoding == Protocol::DataEncoding::Formatted)
-                if (const auto * insert_query = query_state->parsed_query->as<ASTInsertQuery>(); insert_query && insert_query->returning)
-                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "INSERT ... RETURNING is not supported with the formatted data encoding");
+            /// The query is rejected before its input format is created, so the client is not asked for the data.
+            QueryFlags query_flags;
+            query_flags.reject_insert_returning = query_state->data_encoding == Protocol::DataEncoding::Formatted;
+
+            /// Processing Query
+            std::tie(query_state->parsed_query, query_state->io) = executeQuery(
+                query_state->query, query_state->query_context, query_flags, query_state->stage, /*result_details=*/ nullptr, std::move(formatted_input));
 
             after_check_cancelled.restart();
             after_send_progress.restart();
