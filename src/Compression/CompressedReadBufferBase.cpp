@@ -6,6 +6,7 @@
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Exception.h>
+#include <Common/assert_cast.h>
 #include <base/demangle.h>
 #include <Common/Hex.h>
 #include <base/unaligned.h>
@@ -436,7 +437,8 @@ bool CompressedReadBufferBase::tryGetFSSTEncodedBlock(
             return false;
 
         readHeaderAndGetCodec(compressed_buffer, size_decompressed, codec, allow_different_codecs, external_data, refuse_gated_codecs);
-        CompressionCodecMultiple::decompressAllStagesButFirst(data, static_cast<UInt32>(data_size), buffer, error_code);
+        /// `readHeaderAndGetCodec` passed the flags of this buffer to the codec, which checks the stages and passes the flags to them.
+        assert_cast<const CompressionCodecMultiple &>(*codec).decompressAllStagesButFirst(data, static_cast<UInt32>(data_size), buffer);
 
         /// `decompressAllStagesButFirst` checked that the block is long enough for the header.
         const UInt32 inner_size_compressed = unalignedLoadLittleEndian<UInt32>(&buffer[1]);

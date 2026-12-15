@@ -28,8 +28,9 @@ public:
     /// Decompresses all the stages of a block but the first one (the first codec applied when compressing):
     /// `source` is the compressed data of a block of this codec, without the block header, and `result` receives
     /// the block of the first stage, with its header. Returns the method byte of the first stage.
-    /// Throws an exception with `error_code` on malformed data.
-    static uint8_t decompressAllStagesButFirst(const char * source, UInt32 source_size, PODArray<char> & result, int error_code);
+    /// Like `doDecompressData`, checks that no stage is gated and passes the decompression flags of this codec to the nested ones.
+    /// Throws an exception with the decompression error code of this codec on malformed data.
+    uint8_t decompressAllStagesButFirst(const char * source, UInt32 source_size, PODArray<char> & result) const;
 
     /// The pipeline stages, in application order (the generic-compression stage, if any, is among them).
     [[nodiscard]] std::span<const CompressionCodecPtr> getCodecs() const { return codecs ? *codecs : std::span<const CompressionCodecPtr>{}; }

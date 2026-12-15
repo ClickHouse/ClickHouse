@@ -295,8 +295,12 @@ UInt32 CompressionCodecMultiple::doDecompressData(const char * source, UInt32 so
     return decompressed_size;
 }
 
-uint8_t CompressionCodecMultiple::decompressAllStagesButFirst(const char * source, UInt32 source_size, PODArray<char> & result, int error_code)
+uint8_t CompressionCodecMultiple::decompressAllStagesButFirst(const char * source, UInt32 source_size, PODArray<char> & result) const
 {
+    checkStackSize();
+
+    const int error_code = decompression_error_code;
+
     if (source_size < 1 || !source[0])
         throw Exception(error_code, "Wrong compression methods list");
 
@@ -304,6 +308,10 @@ uint8_t CompressionCodecMultiple::decompressAllStagesButFirst(const char * sourc
     if (static_cast<UInt32>(compression_methods_size) + 1 > source_size)
         throw Exception(error_code, "Wrong compression methods list: header claims {} codecs but compressed data is only {} bytes",
             static_cast<UInt32>(compression_methods_size), source_size);
+
+    /// The first stage is not decompressed here, but the caller decodes its data, so it is checked as well.
+    for (int idx = compression_methods_size - 1; idx >= 0; --idx)
+        CompressionCodecFactory::instance().checkMethodByteIsNotGated(static_cast<UInt8>(source[idx + 1]), /* allow_gated */ !refuse_gated_codecs);
 
     const char * input = source + compression_methods_size + 1;
     UInt32 input_size = source_size - compression_methods_size - 1;
@@ -315,6 +323,7 @@ uint8_t CompressionCodecMultiple::decompressAllStagesButFirst(const char * sourc
     for (int idx = compression_methods_size - 1; idx >= 1; --idx)
     {
         const auto codec = CompressionCodecFactory::instance().get(static_cast<UInt8>(source[idx + 1]));
+        copyDecompressionFlagsTo(*codec);
         const UInt32 additional_size_at_the_end_of_buffer = codec->getAdditionalSizeAtTheEndOfBuffer();
 
         if (input_size < COMPRESSED_BLOCK_HEADER_SIZE)
