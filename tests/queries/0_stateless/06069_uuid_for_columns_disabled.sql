@@ -15,8 +15,9 @@ ALTER TABLE t_uuid_for_columns_disabled ADD COLUMN value String;
 
 ALTER TABLE t_uuid_for_columns_disabled MODIFY COLUMN value String COLUMN_UUID '22222222-2222-2222-2222-222222222222'; -- { serverError BAD_ARGUMENTS }
 
--- The stored definition carries no `COLUMN_UUID` clause.
-SELECT 'COLUMN_UUID' NOT IN (SELECT create_table_query FROM system.tables WHERE database = currentDatabase() AND table = 't_uuid_for_columns_disabled');
+-- The rendered definition carries no `COLUMN_UUID` clause (the stored metadata is checked by the
+-- restart integration test).
+SELECT count() FROM system.tables WHERE database = currentDatabase() AND table = 't_uuid_for_columns_disabled' AND position(create_table_query, 'COLUMN_UUID') = 0;
 
 DROP TABLE t_uuid_for_columns_disabled;
 

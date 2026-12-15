@@ -326,6 +326,37 @@ def test_replicated_rename_and_reuse_column_name(started_cluster):
     assert uuids_1["x"] != old_uuid
 
 
+def test_replicated_rename_chain_keeps_identities(started_cluster):
+    """
+    Sequential renames must move each identity with its column; renaming into another column's old
+    name must not assign the old local identity to the incoming column.
+    """
+    keeper_path = "/clickhouse/tables/uuid_replicated_rename_chain"
+    first_uuid = "11111111-2222-3333-4444-555555555551"
+    second_uuid = "11111111-2222-3333-4444-555555555552"
+    for node in (node_1, node_2):
+        node.query("DROP TABLE IF EXISTS uuid_replicated_chain SYNC")
+
+    node_1.query(
+        f"CREATE TABLE uuid_replicated_chain (x UInt8 COLUMN_UUID '{first_uuid}', z UInt8 COLUMN_UUID '{second_uuid}') "
+        f"ENGINE = ReplicatedMergeTree('{keeper_path}', 'r1') ORDER BY tuple()"
+    )
+    node_2.query(
+        f"CREATE TABLE uuid_replicated_chain (x UInt8 COLUMN_UUID '{first_uuid}', z UInt8 COLUMN_UUID '{second_uuid}') "
+        f"ENGINE = ReplicatedMergeTree('{keeper_path}', 'r2') ORDER BY tuple()"
+    )
+
+    node_1.query(
+        "ALTER TABLE uuid_replicated_chain "
+        "RENAME COLUMN x TO y, RENAME COLUMN z TO x SETTINGS alter_sync = 2"
+    )
+    node_2.query("SYSTEM SYNC REPLICA uuid_replicated_chain")
+
+    expected = {"x": second_uuid, "y": first_uuid}
+    assert table_column_uuids(node_1, "uuid_replicated_chain") == expected
+    assert table_column_uuids(node_2, "uuid_replicated_chain") == expected
+
+
 def test_replicated_memory_database_stays_nil(started_cluster):
     """
     A replica in a Memory database has no place to keep identities; a replicated metadata alter
@@ -363,8 +394,36 @@ def test_replicated_memory_database_stays_nil(started_cluster):
     zero_uuids(node_2.query(
         "SELECT uuid FROM system.columns WHERE database = 'uuid_mem_db' AND table = 'uuid_replicated_memory'"
     ))
+    z_uuid = column_uuid(node_1, "uuid_replicated_atomic", "z")
     assert column_uuid(node_1, "uuid_replicated_atomic", "x") == atomic_uuid
-    assert column_uuid(node_1, "uuid_replicated_atomic", "z") != "00000000-0000-0000-0000-000000000000"
+    assert z_uuid != "00000000-0000-0000-0000-000000000000"
+
+    # An unrelated ALTER submitted on the Memory replica must not erase the existing shared
+    # identities on the Atomic replica; the new column stays without an identity.
+    node_2.query(
+        "ALTER TABLE uuid_mem_db.uuid_replicated_memory ADD COLUMN from_memory UInt8 SETTINGS alter_sync = 2"
+    )
+    node_1.query("SYSTEM SYNC REPLICA uuid_replicated_atomic")
+    atomic_uuids = table_column_uuids(node_1, "uuid_replicated_atomic")
+    assert atomic_uuids["x"] == atomic_uuid
+    assert atomic_uuids["z"] == z_uuid
+    assert atomic_uuids["from_memory"] == "00000000-0000-0000-0000-000000000000"
+    zero_uuids(node_2.query(
+        "SELECT uuid FROM system.columns WHERE database = 'uuid_mem_db' AND table = 'uuid_replicated_memory'"
+    ))
+
+    # Renaming on the Memory replica still carries the shared identity to the Atomic replica.
+    node_2.query(
+        "ALTER TABLE uuid_mem_db.uuid_replicated_memory RENAME COLUMN z TO w SETTINGS alter_sync = 2"
+    )
+    node_1.query("SYSTEM SYNC REPLICA uuid_replicated_atomic")
+    atomic_uuids = table_column_uuids(node_1, "uuid_replicated_atomic")
+    assert atomic_uuids["x"] == atomic_uuid
+    assert atomic_uuids["w"] == z_uuid
+    assert "z" not in atomic_uuids
+    zero_uuids(node_2.query(
+        "SELECT uuid FROM system.columns WHERE database = 'uuid_mem_db' AND table = 'uuid_replicated_memory'"
+    ))
 
 
 def test_on_cluster_alter_from_host_without_database(started_cluster):
@@ -518,6 +577,40 @@ def test_backup_restore_keeps_uuid(started_cluster):
     node_1.query("RESTORE TABLE uuid_backup FROM Disk('backups', 'uuid_backup.zip')")
 
     assert column_uuid(node_1, "uuid_backup", "x") == uuid_before
+
+
+def test_backup_restore_memory_first_replica_keeps_nil(started_cluster):
+    """
+    When the first replica is in a Memory database, the shared schema has no column UUIDs. A second
+    Atomic replica must not publish locally generated UUIDs, and a backup must keep nil identities.
+    """
+    keeper_path = "/clickhouse/tables/uuid_backup_memory_first"
+    node_1.query("DROP TABLE IF EXISTS default.uuid_backup_atomic_nil SYNC")
+    node_2.query("DROP DATABASE IF EXISTS uuid_backup_mem_db")
+    node_2.query("CREATE DATABASE uuid_backup_mem_db ENGINE = Memory")
+    node_2.query("DROP TABLE IF EXISTS uuid_backup_mem_db.uuid_backup_mem SYNC")
+
+    node_2.query(
+        "CREATE TABLE uuid_backup_mem_db.uuid_backup_mem (x UInt8) "
+        f"ENGINE = ReplicatedMergeTree('{keeper_path}', 'r1') ORDER BY tuple()"
+    )
+    node_1.query(
+        "CREATE TABLE uuid_backup_atomic_nil (x UInt8) "
+        f"ENGINE = ReplicatedMergeTree('{keeper_path}', 'r2') ORDER BY tuple()"
+    )
+    zero_uuids(node_1.query(
+        "SELECT uuid FROM system.columns WHERE database = 'default' AND table = 'uuid_backup_atomic_nil'"
+    ))
+
+    node_1.query("BACKUP TABLE uuid_backup_atomic_nil TO Disk('backups', 'uuid_backup_nil.zip')")
+    node_1.query("DROP TABLE uuid_backup_atomic_nil SYNC")
+    node_2.query("DROP TABLE uuid_backup_mem_db.uuid_backup_mem SYNC")
+    node_1.query("RESTORE TABLE uuid_backup_atomic_nil FROM Disk('backups', 'uuid_backup_nil.zip')")
+
+    zero_uuids(node_1.query(
+        "SELECT uuid FROM system.columns WHERE database = 'default' AND table = 'uuid_backup_atomic_nil'"
+    ))
+    node_1.query("DROP TABLE uuid_backup_atomic_nil SYNC")
 
 
 def test_attach_table_function_keeps_uuid(started_cluster):
@@ -749,8 +842,12 @@ def test_timeseries_columns_have_uuids(started_cluster):
 
     node_1.query("DETACH TABLE uuid_timeseries")
     node_1.query("ATTACH TABLE uuid_timeseries", settings={"enable_time_series_table": 1})
-    after = table_column_uuids(node_1, "uuid_timeseries")
-    assert after == before
+    after_attach = table_column_uuids(node_1, "uuid_timeseries")
+    assert after_attach == before
+
+    node_1.restart_clickhouse()
+    after_restart = table_column_uuids(node_1, "uuid_timeseries")
+    assert after_restart == before
 
 
 def test_on_cluster_alter_replay_does_not_mint_uuids(started_cluster):
