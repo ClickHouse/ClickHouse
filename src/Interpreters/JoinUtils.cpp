@@ -816,12 +816,9 @@ void splitAdditionalColumns(const Names & key_names, const Block & sample_block,
     }
 }
 
-template <Fn<size_t(size_t)> Sharder>
-static Blocks scatterBlockByHashImpl(const Strings & key_columns_names, Block block, size_t num_shards, Sharder sharder)
+static PaddedPODArray<UInt32> hashKeysForScatter(const Strings & key_columns_names, const Block & block)
 {
     size_t num_rows = block.rows();
-    size_t num_cols = block.columns();
-
     PaddedPODArray<UInt32> hash(num_rows, WEAK_HASH32_INITIAL_VALUE);
     for (const auto & key_name : key_columns_names)
     {
@@ -829,6 +826,24 @@ static Blocks scatterBlockByHashImpl(const Strings & key_columns_names, Block bl
         ColumnPtr key_col = replaceNegativeZeros(materializeColumn(block, key_name));
         key_col->computeHashInto(0, num_rows, hash.data(), false);
     }
+    return hash;
+}
+
+std::optional<UInt32> oneScatterHash(const Strings & key_columns_names, const Block & block)
+{
+    const auto hash = hashKeysForScatter(key_columns_names, block);
+    chassert(!hash.empty());
+    if (!std::ranges::all_of(hash, [first = hash[0]](UInt32 row_hash) { return row_hash == first; }))
+        return std::nullopt;
+    return hash[0];
+}
+
+template <Fn<size_t(size_t)> Sharder>
+static Blocks scatterBlockByHashImpl(const Strings & key_columns_names, Block block, size_t num_shards, Sharder sharder)
+{
+    size_t num_cols = block.columns();
+
+    const auto hash = hashKeysForScatter(key_columns_names, block);
     auto selector = hashToSelector(hash, sharder);
 
     Blocks result;

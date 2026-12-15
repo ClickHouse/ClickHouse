@@ -51,6 +51,50 @@ SELECT 'one key and NULL keys, split', toFloat64(extract(explain, 'rehashes ([0-
 WHERE explain LIKE '%rehashes%'
 SETTINGS max_threads = 1, grace_hash_join_initial_buckets = 1;
 
+-- With two key columns, or rows that the `ON` filter rejects, the rows without a key can share one scatter hash with each
+-- other and with a key. Such a bucket is not split, while rows without a key that differ in another key part still split.
+SELECT 'NULL and a constant key part', count(), sum(r.v)
+FROM (SELECT toNullable(toUInt64(0)) AS a, toUInt64(0) AS b) AS l
+FULL JOIN (SELECT CAST(NULL AS Nullable(UInt64)) AS a, toUInt64(0) AS b, number AS v FROM numbers(1000000)) AS r USING (a, b)
+SETTINGS max_threads = 1, grace_hash_join_initial_buckets = 1, grace_hash_join_max_buckets = 64;
+
+SELECT 'NULL and a constant key part, rehashes', toFloat64(extract(explain, 'rehashes ([0-9.]+)')) FROM
+(
+    EXPLAIN ANALYZE
+    SELECT count() FROM (SELECT toNullable(toUInt64(0)) AS a, toUInt64(0) AS b) AS l
+    FULL JOIN (SELECT CAST(NULL AS Nullable(UInt64)) AS a, toUInt64(0) AS b, number AS v FROM numbers(1000000)) AS r USING (a, b)
+)
+WHERE explain LIKE '%rehashes%'
+SETTINGS max_threads = 1, grace_hash_join_initial_buckets = 1, grace_hash_join_max_buckets = 64;
+
+SELECT 'one key, rows rejected by the ON filter', count(), sum(r.v)
+FROM (SELECT toUInt64(0) AS a) AS l
+FULL JOIN (SELECT toUInt64(0) AS a, number AS v FROM numbers(1000000)) AS r ON l.a = r.a AND r.v % 2 = 0
+SETTINGS max_threads = 1, grace_hash_join_initial_buckets = 1, grace_hash_join_max_buckets = 64;
+
+SELECT 'one key, rows rejected by the ON filter, rehashes', toFloat64(extract(explain, 'rehashes ([0-9.]+)')) FROM
+(
+    EXPLAIN ANALYZE
+    SELECT count() FROM (SELECT toUInt64(0) AS a) AS l
+    FULL JOIN (SELECT toUInt64(0) AS a, number AS v FROM numbers(1000000)) AS r ON l.a = r.a AND r.v % 2 = 0
+)
+WHERE explain LIKE '%rehashes%'
+SETTINGS max_threads = 1, grace_hash_join_initial_buckets = 1, grace_hash_join_max_buckets = 64;
+
+SELECT 'NULL and distinct key parts', count(), sum(r.v)
+FROM (SELECT toNullable(toUInt64(0)) AS a, toUInt64(0) AS b) AS l
+FULL JOIN (SELECT CAST(NULL AS Nullable(UInt64)) AS a, number AS b, number AS v FROM numbers(1000000)) AS r USING (a, b)
+SETTINGS max_threads = 1, grace_hash_join_initial_buckets = 1, grace_hash_join_max_buckets = 64;
+
+SELECT 'NULL and distinct key parts, split', toFloat64(extract(explain, 'rehashes ([0-9.]+)')) > 0 FROM
+(
+    EXPLAIN ANALYZE
+    SELECT count() FROM (SELECT toNullable(toUInt64(0)) AS a, toUInt64(0) AS b) AS l
+    FULL JOIN (SELECT CAST(NULL AS Nullable(UInt64)) AS a, number AS b, number AS v FROM numbers(1000000)) AS r USING (a, b)
+)
+WHERE explain LIKE '%rehashes%'
+SETTINGS max_threads = 1, grace_hash_join_initial_buckets = 1, grace_hash_join_max_buckets = 64;
+
 -- The parallel query loaded a bucket with several streams.
 SYSTEM FLUSH LOGS query_log;
 SELECT 'parallel layout', ProfileEvents['HashJoinBuiltWithParallelLayout'] > 0 FROM system.query_log

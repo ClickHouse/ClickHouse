@@ -1106,6 +1106,7 @@ void GraceHashJoin::startInMemoryJoin(size_t bucket_index, size_t parallel_strea
     hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_index), parallel_streams);
     empty_join_bytes = hash_join->getEmptyJoinBytes();
     hash_join_has_rows_without_keys = false;
+    bucket_scatter_hash.store(no_scatter_hash, std::memory_order_relaxed);
     bucket_build_step_open = false;
     bucket_sealed = false;
 }
@@ -1152,8 +1153,23 @@ bool GraceHashJoin::hasRightRowsWithoutKeys(const Block & block) const
 
 void GraceHashJoin::noteRightRowsWithoutKeys(const Block & block)
 {
+    if (all_right_rows_have_keys || block.rows() == 0)
+        return;
     if (!hash_join_has_rows_without_keys && hasRightRowsWithoutKeys(block))
         hash_join_has_rows_without_keys = true;
+    if (rows_without_keys_share_scatter_hash)
+        return;
+
+    UInt64 state = bucket_scatter_hash.load(std::memory_order_relaxed);
+    if (state == mixed_scatter_hashes)
+        return;
+    const auto block_hash = JoinCommon::oneScatterHash(right_key_names, block);
+    const UInt64 block_state = block_hash ? *block_hash : mixed_scatter_hashes;
+    while (state != block_state && state != mixed_scatter_hashes
+           && !bucket_scatter_hash.compare_exchange_weak(
+               state, state == no_scatter_hash ? block_state : mixed_scatter_hashes, std::memory_order_relaxed))
+    {
+    }
 }
 
 bool GraceHashJoin::canForceRepartition() const
@@ -1197,7 +1213,11 @@ bool GraceHashJoin::inMemoryRowsCanSplit() const
     if (!hash_join)
         return false;
     const size_t keys = hash_join->getKeyCountEstimate();
-    return keys > 1 || (hash_join_has_rows_without_keys && (keys == 1 || !rows_without_keys_share_scatter_hash));
+    if (keys > 1 || !hash_join_has_rows_without_keys)
+        return keys > 1;
+    if (rows_without_keys_share_scatter_hash)
+        return keys == 1;
+    return bucket_scatter_hash.load(std::memory_order_relaxed) == mixed_scatter_hashes;
 }
 
 bool GraceHashJoin::bucketChecksLimits() const

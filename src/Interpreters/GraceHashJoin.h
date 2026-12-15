@@ -16,6 +16,7 @@
 #include <base/defines.h>
 
 #include <exception>
+#include <limits>
 #include <mutex>
 
 namespace DB
@@ -215,7 +216,8 @@ private:
     /// Whether a split can separate the rows of the bucket in memory. The key estimate can trail the newest rows, but it never
     /// counts one key twice. Caller holds `hash_join_mutex`, or `load_mutex` during a parallel load.
     bool inMemoryRowsCanSplit() const;
-    /// Sets `hash_join_has_rows_without_keys` if `block` has a row without a key. Call it for each block before `hash_join` takes it.
+    /// Sets `hash_join_has_rows_without_keys` if `block` has a row without a key, and updates `bucket_scatter_hash`. Call it for
+    /// each block before `hash_join` takes it.
     void noteRightRowsWithoutKeys(const Block & block);
 
     /// Whether the bucket in memory must split: a split can separate its rows and helps, and the spill budget is exhausted or,
@@ -300,6 +302,12 @@ private:
     /// row added before. The streams of such a load read it under the shared lock to choose their spill check: a stale
     /// value only delays a split.
     std::atomic<bool> hash_join_has_rows_without_keys = false;
+    /// The scatter hash that every row of `hash_join` has: `no_scatter_hash` while it is empty, `mixed_scatter_hashes` once it
+    /// holds rows of two hashes. Kept only if a right row can lack a key and `rows_without_keys_share_scatter_hash` is false:
+    /// such rows can share one hash with each other and with a key. Atomic for the same reason as the flag above.
+    static constexpr UInt64 no_scatter_hash = std::numeric_limits<UInt64>::max();
+    static constexpr UInt64 mixed_scatter_hashes = no_scatter_hash - 1;
+    std::atomic<UInt64> bucket_scatter_hash{no_scatter_hash};
     /// True once the current bucket's `HashJoin` is sealed for probing, forbidding mid-probe repartition. Under `hash_join_mutex`.
     bool bucket_sealed = false;
     /// A round or a split on `hash_join` threw. Written under `hash_join_mutex`, the error before the flag.
