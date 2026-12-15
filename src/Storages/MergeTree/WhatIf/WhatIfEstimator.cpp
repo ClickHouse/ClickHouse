@@ -542,7 +542,6 @@ WhatIfResult estimateHypotheticalObjects(
     const auto & store = context->getHypotheticalObjectStore();
     auto hypo_indexes = store.getForTable(data.getStorageID());
     const auto hypo_projections = store.getProjectionsForTable(data.getStorageID());
-    /// the read limits of the query apply to the statement, and its candidates share the row limit
     WhatIfScanBudget scan_budget{.candidates = std::max<size_t>(1, hypo_indexes.size() + hypo_projections.size())};
 
     String blanket_not_applicable_reason;

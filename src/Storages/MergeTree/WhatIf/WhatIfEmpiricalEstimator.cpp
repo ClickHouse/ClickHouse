@@ -164,7 +164,6 @@ bool tryEstimateEmpirical(
         limit_settings[Setting::max_rows_to_read],
         limit_settings[Setting::max_bytes_to_read],
         limit_settings[Setting::read_overflow_mode]);
-    /// the counters of the statement, shared by all its scans
     UInt64 & total_rows_read = budget.rows_read;
     UInt64 & total_bytes_read = budget.bytes_read;
 
@@ -209,7 +208,6 @@ bool tryEstimateEmpirical(
         result.empirical_unsupported_reason = budget.overShareReason(rows_planned, read_limit, "index windows");
         return false;
     }
-    /// an earlier scan of the statement reached a read limit, so read nothing
     if (!read_limits.check(
             total_rows_read, total_bytes_read, "rows or bytes to read", ErrorCodes::TOO_MANY_ROWS, ErrorCodes::TOO_MANY_BYTES))
     {

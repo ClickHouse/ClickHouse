@@ -979,11 +979,9 @@ bool buildScenarios(
     /// check read limits by hand
     const SizeLimits read_limits(
         query_settings[Setting::max_rows_to_read], query_settings[Setting::max_bytes_to_read], query_settings[Setting::read_overflow_mode]);
-    /// the counters of the statement, shared by all its scans
     UInt64 & total_rows_read = budget.rows_read;
     UInt64 & total_bytes_read = budget.bytes_read;
 
-    /// an earlier scan of the statement reached a read limit, so any read would go past it
     if ((read_limits.max_rows && total_rows_read >= read_limits.max_rows)
         || (read_limits.max_bytes && total_bytes_read >= read_limits.max_bytes))
     {
