@@ -456,8 +456,9 @@ public:
     /// Sets new configurations for all the objects.
     void setConfiguration(const std::function<ObjectConfigsPtr()> & read_configs)
     {
-        /// Objects removed from the configuration are destroyed after `mutex` and `config_mutex` are unlocked.
-        std::vector<LoadablePtr> removed_objects;
+        /// Objects removed from the configuration, collected before the removal loop so that the loop does not allocate.
+        /// They are destroyed after `mutex` and `config_mutex` are unlocked.
+        std::vector<std::pair<String, LoadablePtr>> removed;
         std::lock_guard config_lock{config_mutex};
         auto new_configs = read_configs();
 
@@ -473,15 +474,12 @@ public:
         if (configs && (configs->counter >= new_configs->counter))
             return;
 
-        configs = new_configs;
-
-        std::vector<String> removed_names;
         for (auto & [name, info] : infos)
         {
             auto new_config_it = new_configs->configs_by_name.find(name);
             if (new_config_it == new_configs->configs_by_name.end())
             {
-                removed_names.emplace_back(name);
+                removed.emplace_back(name, info.object);
             }
             else
             {
@@ -525,7 +523,7 @@ public:
         }
 
         /// Remove from the map those objects which were removed from the configuration.
-        for (const String & name : removed_names)
+        for (const auto & [name, _] : removed)
         {
             if (auto it = infos.find(name); it != infos.end())
             {
@@ -533,10 +531,12 @@ public:
                 if (info.loaded() || info.isLoading())
                     LOG_TRACE(log, "Unloading '{}' because its configuration has been removed or detached", name);
                 cancelLoading(info);
-                removed_objects.push_back(std::move(info.object));
                 infos.erase(it);
             }
         }
+
+        /// Assigned only after the changes are applied, so a call that threw is not skipped when retried.
+        configs = new_configs;
 
         /// Maybe we have just added new objects which require to be loaded
         /// or maybe we have just removed object which were been loaded,
