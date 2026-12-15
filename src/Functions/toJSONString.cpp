@@ -1,6 +1,9 @@
 #include <Columns/ColumnString.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/TimezoneMixin.h>
+#include <DataTypes/TypeTree.h>
+#include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
@@ -68,6 +71,26 @@ namespace
         void updateHash(SipHash & hash) const override { hash.update(format_settings_hash); }
 
         [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+
+        /// `session_timezone` writes only a time without an explicit time zone, and the spellings of `Bool` only a `Bool`. A `Dynamic`,
+        /// `Variant` or `JSON` value can hold either.
+        [[nodiscard]] bool resultDependsOnSetting(
+            const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+        {
+            if (arguments.empty())
+                return true;
+            auto may_hold_any = [](const IDataType & type) { return isDynamic(type) || isVariant(type) || isObject(type); };
+            if (setting == FunctionResultSetting(Setting::session_timezone))
+                return anyInTypeTree(*arguments[0], [&](const IDataType & type)
+                {
+                    const auto * time_zone = dynamic_cast<const TimezoneMixin *>(&type);
+                    return may_hold_any(type) || (time_zone && !time_zone->hasExplicitTimeZone());
+                });
+            if (setting == FunctionResultSetting(Setting::bool_true_representation)
+                || setting == FunctionResultSetting(Setting::bool_false_representation))
+                return anyInTypeTree(*arguments[0], [&](const IDataType & type) { return may_hold_any(type) || type.getName() == "Bool"; });
+            return true;
+        }
 
         [[nodiscard]] String getSignatureString() const override
         {

@@ -1,5 +1,6 @@
 #pragma once
 #include <Core/Settings.h>
+#include <Functions/FunctionHelpers.h>
 #include <Functions/IFunctionDateOrDateTime.h>
 #include <Interpreters/Context.h>
 
@@ -52,6 +53,13 @@ public:
         return
             "(Date | Date32) -> Date"
             " OR (DateTime | DateTime64, [const tz String]) -> Date";
+    }
+
+    /// Only a `Date32` or a `DateTime64` argument gets a wider result with `enable_extended_results_for_datetime_functions`.
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
+    {
+        return arguments.empty() || conversionResultDependsOnSetting(setting, arguments[0], result_type, /*creates_result_type=*/ false);
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override

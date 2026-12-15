@@ -26,6 +26,8 @@ namespace DB
 namespace Setting
 {
     extern const SettingsAggregateFunctionInputFormat aggregate_function_input_format;
+    extern const SettingsBool allow_simdjson;
+    extern const SettingsBool enable_extended_results_for_datetime_functions;
     extern const SettingsString bool_false_representation;
     extern const SettingsString bool_true_representation;
     extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
@@ -540,6 +542,27 @@ NullPresence getNullPresense(const ColumnsWithTypeAndName & args)
 namespace
 {
 
+/// Whether text is parsed into a value of `type` with one of the parsing settings of `conversionResultDependsOnSetting`.
+bool isParsedWithSetting(const FunctionResultSetting & setting, const IDataType & type)
+{
+    if (setting == FunctionResultSetting(Setting::precise_float_parsing))
+        return isFloat(type);
+    if (setting == FunctionResultSetting(Setting::input_format_read_datetime_number_as_raw_value))
+        return isDateTime(type) || isDateTime64(type);
+    if (setting == FunctionResultSetting(Setting::date_time_input_format)
+        || setting == FunctionResultSetting(Setting::cast_string_to_date_time_mode))
+        return isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(type);
+    if (setting == FunctionResultSetting(Setting::input_format_ipv4_default_on_conversion_error))
+        return isIPv4(type);
+    if (setting == FunctionResultSetting(Setting::input_format_ipv6_default_on_conversion_error))
+        return isIPv6(type);
+    if (setting == FunctionResultSetting(Setting::input_format_tsv_enum_as_number))
+        return isEnum(type);
+    if (setting == FunctionResultSetting(Setting::aggregate_function_input_format))
+        return type.getTypeId() == TypeIndex::AggregateFunction;
+    return true;
+}
+
 /// Whether a value of `type` is written as text with one of `TEXT_WRITING_RESULT_SETTINGS`.
 bool isWrittenWithSetting(const FunctionResultSetting & setting, const IDataType & type)
 {
@@ -615,7 +638,8 @@ bool conversionResultDependsOnSetting(
     if (std::ranges::contains(inference_settings, setting))
         return has_type(to, [](const IDataType & type) { return isDynamic(type) || isVariant(type) || isObject(type); });
     if (std::ranges::contains(parsing_settings, setting))
-        return has_type(from, [&](const IDataType & type) { return is_text(type) || may_hold_any(type); });
+        return has_type(from, [&](const IDataType & type) { return is_text(type) || may_hold_any(type); })
+            && has_type(to, [&](const IDataType & type) { return may_hold_any(type) || isParsedWithSetting(setting, type); });
     /// A `String` is not written again, e.g. by `JSONExtractRaw` of text. Each setting changes how values of some types are written.
     if (std::ranges::contains(writing_settings, setting))
     {
@@ -628,8 +652,20 @@ bool conversionResultDependsOnSetting(
             return false;
         return has_type(from, [&](const IDataType & type) { return may_hold_any(type) || isWrittenWithSetting(setting, type); });
     }
+    /// Text is parsed into a `Bool`, and a `Bool` is written as text.
     if (std::ranges::contains(bool_settings, setting))
-        return has_type(from, [&](const IDataType & type) { return is_text(type) || may_hold_any(type); }) || has_type(to, is_text);
+    {
+        auto is_bool = [&](const IDataType & type) { return may_hold_any(type) || type.getName() == "Bool"; };
+        return (has_type(from, [&](const IDataType & type) { return is_text(type) || may_hold_any(type); }) && has_type(to, is_bool))
+            || (has_type(from, is_bool) && has_type(to, is_text));
+    }
+    /// Only a `Date32` or a `DateTime64` gets a result of a wider type, e.g. `toStartOfMonth(d)` of a `Date` is the same.
+    if (setting == FunctionResultSetting(Setting::enable_extended_results_for_datetime_functions))
+        return has_type(from, [&](const IDataType & type) { return isDate32(type) || isDateTime64(type) || may_hold_any(type); });
+    /// Text is parsed into a `JSON` value by the parser of `allow_simdjson`, and the parsers differ, e.g. on a too large integer.
+    if (setting == FunctionResultSetting(Setting::allow_simdjson))
+        return has_type(to, [](const IDataType & type) { return isObject(type); })
+            && has_type(from, [&](const IDataType & type) { return is_text(type) || may_hold_any(type); });
     /// The result of `CAST` keeps the `Nullable` of the argument, and of the other conversions the `NULL` of a `Dynamic` or `Variant`.
     if (setting == FunctionResultSetting(Setting::cast_keep_nullable))
     {

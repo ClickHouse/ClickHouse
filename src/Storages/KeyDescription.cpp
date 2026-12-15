@@ -84,15 +84,28 @@ void collectResultSettings(
 
     VectorWithMemoryTracking<const ActionsDAG::Node *> enclosing;
     /// `lambda_body`: the nodes of the body of the lambda around `ast_node`, if any. A call there has no node in `dag`.
-    auto visit = [&](this auto & self, const IAST & ast_node, const NodesByName * lambda_body) -> void
+    /// `at_position`: the node in the same position under the node of the parent, for a call whose name differs from the AST, e.g.
+    /// with a constant inside, which the analyzer names by its type.
+    auto visit = [&](this auto & self, const IAST & ast_node, const NodesByName * lambda_body, const ActionsDAG::Node * at_position) -> void
     {
         const auto * function = ast_node.as<ASTFunction>();
         const ActionsDAG::Node * call = nullptr;
+        /// An output is renamed to its name in the AST by an alias.
+        auto skip_aliases = [](const ActionsDAG::Node * dag_node)
+        {
+            while (dag_node && dag_node->type == ActionsDAG::ActionType::ALIAS)
+                dag_node = dag_node->children.front();
+            return dag_node;
+        };
+        at_position = skip_aliases(at_position);
         if (function)
         {
             const NodesByName & scope = lambda_body ? *lambda_body : nodes;
             if (auto it = scope.find(function->getColumnName()); it != scope.end())
-                call = it->second;
+                call = skip_aliases(it->second);
+            else if (at_position && at_position->type == ActionsDAG::ActionType::FUNCTION && at_position->function_base
+                && at_position->function_base->getName() == function->name)
+                call = at_position;
         }
         const ActionsDAG::Node * node = lambda_body ? nullptr : call;
         if (node)
@@ -124,6 +137,7 @@ void collectResultSettings(
         if (function && function->arguments)
         {
             const auto & arguments = function->arguments->children;
+            const bool same_arity = call && call->type == ActionsDAG::ActionType::FUNCTION && call->children.size() == arguments.size();
             for (size_t i = 0; i < arguments.size(); ++i)
             {
                 const auto * argument = arguments[i]->as<ASTFunction>();
@@ -135,25 +149,26 @@ void collectResultSettings(
                         ? tryGetLambdaBody(*call->children[i])
                         : nullptr;
                     const NodesByName body_nodes = body ? getNodesByName(*body) : NodesByName{};
+                    const ActionsDAG::Node * body_result = body && body->getOutputs().size() == 1 ? body->getOutputs().front() : nullptr;
                     if (argument->arguments && argument->arguments->children.size() == 2)
-                        self(*argument->arguments->children[1], &body_nodes);
+                        self(*argument->arguments->children[1], &body_nodes, body_result);
                 }
                 else
                 {
-                    self(*arguments[i], lambda_body);
+                    self(*arguments[i], lambda_body, same_arity ? call->children[i] : nullptr);
                 }
             }
         }
         else
         {
             for (const auto & child : ast_node.children)
-                self(*child, lambda_body);
+                self(*child, lambda_body, nullptr);
         }
 
         if (node)
             enclosing.pop_back();
     };
-    visit(ast, nullptr);
+    visit(ast, nullptr, nullptr);
 }
 
 void collectResultSettings(const IAST & ast, const ActionsDAG & dag, const Settings & settings, SettingsChanges & result_settings)

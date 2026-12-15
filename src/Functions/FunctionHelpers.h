@@ -221,8 +221,10 @@ struct FunctionResultSetting;
 
 /// For `resultDependsOnSetting` of a function that converts a value of type `from` to `to` (a `Dynamic`, `Variant` or `JSON` value
 /// counts as any type, since it holds one at runtime):
-/// - the settings of parsing text apply only when `from` has text, of writing text only when `to` has text, and the spellings of
-///   `Bool` when either has text;
+/// - the settings of parsing text apply only when `from` has text and `to` a type they parse, e.g. `precise_float_parsing` a float,
+///   of writing text only when `to` has text, and the spellings of `Bool` when text becomes a `Bool` or a `Bool` becomes text;
+/// - `allow_simdjson` applies only when text becomes `JSON`, and `enable_extended_results_for_datetime_functions` only when
+///   `from` has a `Date32` or a `DateTime64`;
 /// - the settings of `JSON` apply only when either has `JSON`, of writing `JSON` as text only when `from` has `JSON` and `to` has
 ///   text, and of type inference only when `to` has a `Dynamic`, `Variant` or `JSON`;
 /// - `session_timezone` applies when a `DateTime` or `DateTime64` without an explicit time zone is written as text, when a type is

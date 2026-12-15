@@ -1,5 +1,6 @@
 #pragma once
 #include <Core/Settings.h>
+#include <Functions/FunctionHelpers.h>
 #include <Functions/IFunctionCustomWeek.h>
 #include <Interpreters/Context.h>
 
@@ -48,6 +49,13 @@ public:
         return "(Date | Date32 | DateTime | DateTime64 | String) -> Date"
                " OR (Date | Date32 | DateTime | DateTime64 | String, const UInt8) -> Date"
                " OR (Date | Date32 | DateTime | DateTime64 | String, const UInt8, const String) -> Date";
+    }
+
+    /// Only a `Date32` or a `DateTime64` argument gets a wider result with `enable_extended_results_for_datetime_functions`.
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
+    {
+        return arguments.empty() || conversionResultDependsOnSetting(setting, arguments[0], result_type, /*creates_result_type=*/ false);
     }
 
     /// The declarative signature above is documentation-only: the exact result type is not
