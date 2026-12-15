@@ -326,6 +326,48 @@ def test_replicated_rename_and_reuse_column_name(started_cluster):
     assert uuids_1["x"] != old_uuid
 
 
+def test_replicated_drop_dotted_column_preserves_nested_uuid(started_cluster):
+    """
+    With `share_nested_offsets = 0`, `n` and `n.a` are independent. Dropping exact `n` from a Memory
+    replica must keep the identity of `n.a`, including when `n` is added and dropped in one ALTER.
+    """
+    keeper_path = "/clickhouse/tables/uuid_replicated_dotted"
+    uuid_n = "33333333-3333-3333-3333-333333333331"
+    uuid_na = "33333333-3333-3333-3333-333333333332"
+    node_1.query("DROP TABLE IF EXISTS default.uuid_dotted_atomic SYNC")
+    node_2.query("DROP DATABASE IF EXISTS uuid_dotted_mem_db")
+    node_2.query("CREATE DATABASE uuid_dotted_mem_db ENGINE = Memory")
+    node_2.query("DROP TABLE IF EXISTS uuid_dotted_mem_db.uuid_dotted_memory SYNC")
+
+    node_1.query(
+        f"CREATE TABLE uuid_dotted_atomic (n UInt8 COLUMN_UUID '{uuid_n}', `n.a` UInt8 COLUMN_UUID '{uuid_na}') "
+        f"ENGINE = ReplicatedMergeTree('{keeper_path}', 'r1') ORDER BY tuple() SETTINGS share_nested_offsets = 0"
+    )
+    node_2.query(
+        "CREATE TABLE uuid_dotted_mem_db.uuid_dotted_memory (n UInt8, `n.a` UInt8) "
+        f"ENGINE = ReplicatedMergeTree('{keeper_path}', 'r2') ORDER BY tuple() SETTINGS share_nested_offsets = 0"
+    )
+
+    node_2.query(
+        "ALTER TABLE uuid_dotted_mem_db.uuid_dotted_memory DROP COLUMN n SETTINGS alter_sync = 2"
+    )
+    node_1.query("SYSTEM SYNC REPLICA uuid_dotted_atomic")
+    assert table_column_uuids(node_1, "uuid_dotted_atomic") == {"n.a": uuid_na}
+    zero_uuids(node_2.query(
+        "SELECT uuid FROM system.columns WHERE database = 'uuid_dotted_mem_db' AND table = 'uuid_dotted_memory'"
+    ))
+
+    # Track an exact column added earlier in the same ALTER when deciding what DROP removes.
+    node_2.query(
+        "ALTER TABLE uuid_dotted_mem_db.uuid_dotted_memory ADD COLUMN n UInt8, DROP COLUMN n SETTINGS alter_sync = 2"
+    )
+    node_1.query("SYSTEM SYNC REPLICA uuid_dotted_atomic")
+    assert table_column_uuids(node_1, "uuid_dotted_atomic") == {"n.a": uuid_na}
+    zero_uuids(node_2.query(
+        "SELECT uuid FROM system.columns WHERE database = 'uuid_dotted_mem_db' AND table = 'uuid_dotted_memory'"
+    ))
+
+
 def test_replicated_rename_chain_keeps_identities(started_cluster):
     """
     Sequential renames must move each identity with its column; renaming into another column's old
