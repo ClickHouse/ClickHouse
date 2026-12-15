@@ -783,6 +783,13 @@ void executeQuery(
         /// The requirement is set for each shard separately (see `getStreamingCursorContextForShard`): a shard with a
         /// single replica is always read from it, so its table does not have to be replicated.
     }
+    else if (new_context->getSettingsRef()[Setting::report_streaming_cursor])
+    {
+        /// A read without STREAM in the query of a shard that reports its cursor (e.g. in a view over a `Distributed`
+        /// table): its shards make an ordinary read and have no cursor to report.
+        new_context->setSetting("report_streaming_cursor", false);
+        new_context->setSetting("streaming_cursor_requires_replica_independent_table", false);
+    }
 
     /// A serialized query plan (`ReadFromTableStep`, `ReadFromTableFunctionStep`) does not keep the settings of STREAM,
     /// so the shard would make an ordinary snapshot read. Send the query text to the shards instead.
