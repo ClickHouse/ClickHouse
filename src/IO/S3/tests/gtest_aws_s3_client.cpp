@@ -983,6 +983,28 @@ TEST(IOTestAwsS3Client, ErrorDocumentWithSuccessfulStatusIsAnError)
     EXPECT_EQ(copy_outcome->etag, "\"copy-etag\"");
 }
 
+/// The FIPS variant of a region asks for the FIPS endpoints of AWS: a custom endpoint must not quietly drop that.
+TEST(IOTestAwsS3Client, FIPSRegionWithCustomEndpointIsRejected)
+{
+    for (const char * region : {"us-east-1-fips", "fips-us-east-1"})
+    {
+        TestPocoHTTPServer http;
+        DB::S3::URI uri(http.getUrl() + "/bucket/key");
+        auto client = makeTestClient(uri, "", {}, /*is_s3express_bucket=*/ false, [&](DB::S3::PocoHTTPClientConfiguration & configuration)
+        {
+            configuration.force_region = region;
+        });
+
+        DB::S3::HeadObjectRequest request;
+        request.bucket = uri.bucket;
+        request.key = uri.key;
+        auto outcome = client->headObject(request);
+        ASSERT_FALSE(outcome.has_value()) << region;
+        EXPECT_EQ(outcome.error().code, "ENDPOINT_RESOLUTION_FAILURE") << region;
+        EXPECT_TRUE(http.getLastRequestHeader().empty()) << region;
+    }
+}
+
 TEST(IOTestAwsS3Client, DetectRegionFromS3ExpressEndpoint)
 {
     DB::RemoteHostFilter remote_host_filter;

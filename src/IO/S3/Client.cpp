@@ -688,6 +688,12 @@ Outcome<Client::RequestTarget> Client::resolveRequestTarget(
     /// but the requests are signed for the region itself.
     const auto [unqualified_region, is_fips_region] = AWS::splitFIPSRegion(region);
 
+    /// The FIPS endpoints are the ones of AWS: a custom endpoint would silently drop the restriction.
+    if (has_custom_endpoint && is_fips_region)
+        return std::unexpected(makeEndpointResolutionError(fmt::format(
+            "A custom endpoint ({}) cannot be used with the FIPS endpoints, which are asked for by the FIPS region ({})",
+            endpoint, region)));
+
     if (isS3ExpressBucketName(bucket))
     {
         /// A directory bucket is always addressed by the name of the host, whatever the addressing style is,
