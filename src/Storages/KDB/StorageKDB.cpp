@@ -89,10 +89,11 @@ ColumnPtr makePartitionColumn(PartitionKind kind, Int64 value, size_t rows)
 /// What the sources of a query that reads a splayed or a partitioned table share.
 struct ReadState
 {
+    /// The rows of a block: they are of one part, and they are not always next to each other.
     struct Task
     {
         size_t part = 0;
-        UInt64 offset = 0;
+        RowRanges ranges;
         UInt64 rows = 0;
     };
 
@@ -138,12 +139,21 @@ struct ReadState
                 current_ranges.push_back({0, rows});
         }
 
-        RowRange & range = current_ranges[current_range];
+        /// A block takes the rows of as many ranges as it has room for: a block for every range of a few rows
+        /// would take longer than the rows of it.
         Task task;
         task.part = current_part;
-        task.offset = range.begin;
-        task.rows = std::min<UInt64>(max_block_size, range.end - range.begin);
-        range.begin += task.rows;
+        while (task.rows < max_block_size && current_range < current_ranges.size())
+        {
+            RowRange & range = current_ranges[current_range];
+            UInt64 rows = std::min<UInt64>(max_block_size - task.rows, range.end - range.begin);
+            if (rows)
+                task.ranges.push_back({range.begin, range.begin + rows});
+            task.rows += rows;
+            range.begin += rows;
+            if (range.begin == range.end)
+                ++current_range;
+        }
         return task;
     }
 
@@ -217,14 +227,34 @@ protected:
                 reader = std::make_unique<ColumnReader>(
                     pathToString(pathFromString(part.path) / column.name), state->location.root, state->domains, tryGetKindForDataType(column.type));
 
-            columns.push_back(convertColumn(
-                reader->read(task->offset, task->rows, state->max_repeated_objects_size), reader->getKind(), column.type));
+            columns.push_back(convertColumn(readRanges(*reader, *task), reader->getKind(), column.type));
         }
 
         return Chunk(std::move(columns), task->rows);
     }
 
 private:
+    /// The rows of a block, as they are in the file of a column.
+    ColumnPtr readRanges(ColumnReader & reader, const ReadState::Task & task) const
+    {
+        const auto & ranges = task.ranges;
+        if (ranges.size() == 1)
+            return reader.read(ranges.front().begin, task.rows, state->max_repeated_objects_size);
+
+        MutableColumnPtr res;
+        for (const auto & range : ranges)
+        {
+            ColumnPtr rows = reader.read(range.begin, range.end - range.begin, state->max_repeated_objects_size);
+            if (!res)
+            {
+                res = rows->cloneEmpty();
+                res->reserve(task.rows);
+            }
+            res->insertRangeFrom(*rows, 0, rows->size());
+        }
+        return res;
+    }
+
     std::shared_ptr<ReadState> state;
     std::optional<size_t> open_part;
     SetWithMemoryTracking<String> part_columns;
@@ -1040,7 +1070,7 @@ An `INSERT` appends rows to the files of the columns, and creates the table, the
 - The files of a column keep their format: a table that was written by an old version of kdb+ stays readable by it. New tables are written in the format of kdb+ 3.6 and newer versions.
 - A new partition of a table is written like its latest partition. A column of symbols is enumerated over the same list of symbols, which can be another file than `sym`, and a column that is in a format of kdb+ before 3.6 there (an enumeration with indices of 32 bits, lists with their values in one file) gets the same format. A partition with a column in such a format cannot be created compressed.
 - The attribute `s#` of a column stays if its values do not decrease with the new rows, as it does in kdb+. Otherwise it is removed, and the attributes `u#`, `p#` and `g#` of the columns that have rows appended are always removed, with their indices, because the new rows can break them. Set them again in kdb+ if needed.
-- Rows cannot be appended to a compressed column whose attribute has to be removed (`u#`, `p#`, `g#`, and `s#` if the new values break the order), to a compressed column in the format of kdb+ before 3.6, to a column that is stored as a serialized list, and to a table in one file. Rows are not appended to a file of a column that does not end where its last row ends either, such as a file that was cut in the middle of a row.
+- Rows cannot be appended to a compressed column whose attribute has to be removed (`u#`, `p#`, `g#`, and `s#` if the new values break the order), to a compressed column in the format of kdb+ before 3.6, to a column that is stored as a serialized list, and to a table in one file. Rows are not appended to a file of a column that does not end where its last row ends either: a file that was cut in the middle of a row is neither appended to nor read.
 - A table with a key gets the rows of every block in the order of the key, and only the rows that are not before its last row: see [Sorted tables](#sorted-tables).
 - A block of rows is written to all its partitions or to none. The columns of the block are converted and checked for all partitions before the files are changed, so the usual reasons of a failure, such as a value that cannot be converted or the limit of memory, leave the table as it was, with the attributes of its columns: the files and the directories that the block created are removed, and so is a list of symbols that it created. Only the new symbols stay in a list of symbols that was there before, where no row refers to them: a list of symbols only grows, as it does in kdb+, because another program can refer to its symbols at any time. But an `INSERT` is not atomic: the blocks that were written before a failure stay. If writing itself fails in the middle of a block, ClickHouse cuts the files back, in the partitions of the block that were already written as well; this can fail too, and the attributes with an index (`u#`, `p#`, `g#`) of the columns that were already written are not brought back.
 - If the server is stopped in the middle of an `INSERT` that creates a table or a partition, the directory of the table can stay with files of columns and without the file `.d`. It is not a table: the queries that read the other partitions do not see it, and an `INSERT` there fails until the directory is removed. The files are not synced to the disk, so after a failure of the machine the last tables that were written can be incomplete.
@@ -1053,6 +1083,7 @@ An `INSERT` appends rows to the files of the columns, and creates the table, the
 - If a column has the attribute `s#` or `p#`, or the table has a key, only the rows that the conditions of the query can hold for are read: see [Sorted tables](#sorted-tables).
 - A table is read by several threads, and the rows of different parts of it come in any order. Use `ORDER BY`, or [max_threads](/reference/settings/session-settings/max-threads#max_threads) `= 1` to get the rows in the order of the table.
 - kdb+ appends to a list in a file without changing the number of the items in the header of the file: the lists of symbols and the logs of a tickerplant are such files. So in a file with a serialized list, what follows the items of the list is more items of it, and they are read. What follows an object of another kind, such as a table in one file, is not a part of it: the file is incorrect, and the query fails.
+- The rows of a column go up to the end of its file, unless an index of an attribute follows them. A file that ends in the middle of a row was cut, or something was added to it: a query that reads this column fails, and so does every query to the table if it is the first column, which tells the number of the rows. The same holds for the file of the values of a column of lists in the format of kdb+ before 3.6.
 - The files that kdb+ 3 and 4 and KDB-X write are read, compressed or not. The files in the format of kdb+ 2 are not supported, and an enumeration in the format of kdb+ before 3.6 is supported only if the name of its list of symbols is short, as `sym` is.
 
 ## Sorted tables {#sorted-tables}
@@ -1066,6 +1097,7 @@ A query reads only the rows that its conditions can hold for:
 - In a column with `s#`, the rows are searched for by halving: the values of the first and of the last row of a range tell what is between them. The search stops at ranges of 8192 rows, which are read as a whole.
 - In a column with `p#`, the conditions on the column are calculated for the value of every group, and the rows of the groups that they hold for are read. The conditions can be any expressions of the column.
 - The conditions on several columns leave the rows that all of them leave.
+- If not more than 512 rows are between two ranges of rows that are left, these rows are read as well: this takes less time than to skip them. So a column with `p#` and many groups of a few rows does not make a query slower.
 
 This is done in every partition of a table, for compressed files as well, by the `KDB` table engine and by the `kdb` table function. The conditions are still checked for the rows that are read, so the result of a query is the same with and without the attributes.
 
@@ -1074,7 +1106,7 @@ This is done in every partition of a table, for compressed files as well, by the
 - The nulls of kdb+ are the first in the order. If the column is not `Nullable`, they are read as other values, such as zeros, which are elsewhere in the order: the rows around the nulls are read as well then, so these values are found.
 - The symbols are in the order of the bytes of their text.
 
-The attributes are a promise of the program that wrote the files. ClickHouse checks the index of `p#`, and it checks the order of the rows that it looks at during a search: if the index is not what kdb+ writes, or these rows are not in the order, the query fails. It does not look at the other rows, so a column that has `s#` and is not sorted can give a result without some of its rows. The setting [use_kdb_sort_order](/reference/settings/session-settings/use#use_kdb_sort_order) `= 0` reads all rows of the partitions of a query, without the attributes and without the key.
+The attributes are a promise of the program that wrote the files. ClickHouse checks the form of the index of `p#` (the number of its groups, and that they follow each other from the first row to the last one), and it checks the order of the rows that it looks at during a search: if the index is not what kdb+ writes, or these rows are not in the order, the query fails. It does not look at the other rows, and it does not compare the values of the groups in the index with the rows: that takes reading the whole column, which is what the attributes are there to avoid. So a column that has `s#` and is not sorted, or a column with `p#` whose rows are not what its index tells, can give a result without some of its rows. The setting [use_kdb_sort_order](/reference/settings/session-settings/use#use_kdb_sort_order) `= 0` reads all rows of the partitions of a query, without the attributes and without the key.
 
 ### `ORDER BY` {#order-by}
 
@@ -1094,7 +1126,7 @@ When rows are inserted into a table with a key:
 When the table is read, the key is used in the partitions where the file of its first column has an attribute that certifies the order:
 
 - With `s#`, the rows are searched for by the conditions on the first columns of the key together: on `sym` and `time` in the table above.
-- With `p#`, the groups of the first column are chosen by the conditions on it, and the rows are searched for in every group by the conditions on the next columns of the key. This is how the tables that kdb+ writes are usually laid out.
+- With `p#`, the groups of the first column are chosen by the conditions on it, and the rows are searched for in every group of more than 8192 rows by the conditions on the next columns of the key; a smaller group is read as a whole. This is how the tables that kdb+ writes are usually laid out.
 - Without an attribute, the key is not used, and all rows of the partition are read: rows can be appended by the `kdb` table function, by a table without the key, and by kdb+, and the attribute is what tells that the order was not broken. An `INSERT` of rows that are not in the order of the first column removes `s#`.
 
 For the files that another program wrote, the key is a promise of the one who declares it: that in every group of equal values of the first columns of the key, the values of the next one do not decrease. As with the attributes, the query fails if the rows that a search looks at are not in the order.

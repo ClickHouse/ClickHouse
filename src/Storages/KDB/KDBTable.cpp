@@ -188,7 +188,8 @@ TableLocation locateTable(
         }
         else if (fs::is_directory(status))
         {
-            if (fs::exists(path / columns_file_name, ec))
+            /// Only a file is the list of the columns: a directory with this name is something else in the directory.
+            if (fs::is_regular_file(path / columns_file_name, ec))
             {
                 res.exists = true;
                 res.form = TableForm::Splayed;
@@ -222,7 +223,7 @@ TableLocation locateTable(
         res.form = TableForm::Flat;
         return res;
     }
-    if (fs::is_directory(status) && fs::exists(direct_path / columns_file_name, ec))
+    if (fs::is_directory(status) && fs::is_regular_file(direct_path / columns_file_name, ec))
     {
         res.exists = true;
         res.form = TableForm::Splayed;

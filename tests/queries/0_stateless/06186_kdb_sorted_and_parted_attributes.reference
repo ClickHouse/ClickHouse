@@ -18,6 +18,18 @@ ZZZ	10000
 100	40500	40599
 10	9995	59999
 60	0	50009
+--- Only the groups of more than 8192 rows are searched: a smaller group is read as a whole
+20	0	20309
+2	300	20000	20299
+9	50	20650	20699
+0
+--- Many groups of a few rows: a block takes the rows of many of them
+40000	2383980000	0	297
+40000	2383980000	0	297
+40000	2383980000	0	297
+1200	65519400	7	299
+60000	3587970000	0	298
+60000	3587970000	0	298
 --- p# in every partition of a table
 2024-01-02	9000	0	8999
 2024-01-03	12000	10500	22499

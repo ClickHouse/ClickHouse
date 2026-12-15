@@ -382,6 +382,11 @@ ColumnReader::ColumnReader(const String & path_, const String & root_, SymbolDom
         {
             kind = {info.type, 1};
             companion.emplace(path + "#");
+            /// The file of the values has nothing but the values.
+            if (size_t value_size = valueSize(kind.type); companion->size() % value_size)
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "The file {} ends in the middle of a value: it has {} bytes, and a value takes {} bytes",
+                    companion->getPath(), companion->size(), value_size);
             break;
         }
         case ColumnLayout::AnyMap:

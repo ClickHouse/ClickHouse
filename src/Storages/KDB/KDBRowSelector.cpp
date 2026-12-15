@@ -47,6 +47,10 @@ namespace
 /// A look at a row is a read of a small piece of a file, so the rows are not searched down to one.
 constexpr UInt64 max_rows_without_search = 8192;
 
+/// The rows between two ranges of rows to read are read as well if they are not more than this many:
+/// to start reading at another place of every file takes as long as reading this many rows.
+constexpr UInt64 max_rows_between_ranges = 512;
+
 /// True if the row of a column that is read from a file is a null of kdb+.
 bool isNull(const IColumn & column, size_t row)
 {
@@ -86,6 +90,20 @@ void addRange(RowRanges & ranges, UInt64 begin, UInt64 end)
         ranges.back().end = end;
     else
         ranges.push_back({begin, end});
+}
+
+/// A column with the attribute `p#` can have as many groups as rows, so the conditions can leave a range for every few rows.
+RowRanges joinCloseRanges(const RowRanges & ranges)
+{
+    RowRanges res;
+    for (const auto & range : ranges)
+    {
+        if (!res.empty() && range.begin - res.back().end <= max_rows_between_ranges)
+            res.back().end = range.end;
+        else
+            res.push_back(range);
+    }
+    return res;
 }
 
 /// A column that the rows of a table are in the order of, alone or after other such columns.
@@ -502,7 +520,19 @@ RowRanges RowSelector::select(const String & table_path, const String & root, Sy
                     const KeyCondition & condition = *key_conditions_in_group[key.size() - 1];
                     OrderSearch search(condition, std::move(key), table_path, std::move(what));
                     for (size_t group : groups)
-                        search.run(std::min(index->starts[group], rows), std::min(index->starts[group + 1], rows), selected);
+                    {
+                        UInt64 begin = std::min(index->starts[group], rows);
+                        UInt64 end = std::min(index->starts[group + 1], rows);
+                        if (begin == end)
+                            continue;
+
+                        /// A group of so few rows that a search reads all of them anyway is not looked at: a look at a row
+                        /// takes as long as reading hundreds of rows, and a column can have as many groups as rows.
+                        if (end - begin <= max_rows_without_search)
+                            addRange(selected, begin, end);
+                        else
+                            search.run(begin, end, selected);
+                    }
                 }
                 else
                 {
@@ -550,6 +580,8 @@ RowRanges RowSelector::select(const String & table_path, const String & root, Sy
             }
         }
     }
+
+    ranges = joinCloseRanges(ranges);
 
     UInt64 selected_rows = 0;
     for (const auto & range : ranges)

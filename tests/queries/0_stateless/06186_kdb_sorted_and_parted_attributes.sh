@@ -112,6 +112,21 @@ write('db/ints/.d', symbols(['k', 'id']))
 write('db/ints/k', column(6, 'i', repeat(values, sizes), attribute=3) + parted_index(4 * 20001, 6, 'i', values, sizes, hash_table=b''))
 write('db/ints/id', column(7, 'q', range(20001)))
 
+# p# on a column of long with a large group and two small ones. In every group, `seq` is sorted.
+values = [5, 2, 9]
+sizes = [20000, 300, 400]
+write('db/mixed/.d', symbols(['k', 'seq', 'id']))
+write('db/mixed/k', column(7, 'q', repeat(values, sizes), attribute=3) + parted_index(8 * 20700, 7, 'q', values, sizes))
+write('db/mixed/seq', column(7, 'q', list(range(20000)) + list(range(1000, 1300)) + list(range(400))))
+write('db/mixed/id', column(7, 'q', range(20700)))
+
+# p# on a column with many groups of a few rows, in no order of their values.
+values = [(7 * i) % 300 for i in range(300)]
+sizes = [400] * 300
+write('db/many/.d', symbols(['k', 'id']))
+write('db/many/k', column(7, 'q', repeat(values, sizes), attribute=3) + parted_index(8 * 120000, 7, 'q', values, sizes))
+write('db/many/id', column(7, 'q', range(120000)))
+
 # s# on columns of several types. The nulls are the first rows, and the symbols are in the order of their text.
 rows = 60000
 sorted_names = [NULL_LONG] + [names.index(name) for name in ['AAA', 'BBB', 'CCC', 'KKK', 'MMM', 'ZZZ']]
@@ -169,6 +184,23 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 --max_threads 1 -q "
     SELECT count(), min(id), max(id) FROM trades WHERE seq < 20 SETTINGS max_rows_to_read = 30000, use_kdb_sort_order = 0; -- { serverError TOO_MANY_ROWS }
     -- Without the key, the order of the second column is not known.
     SELECT count() FROM kdb('$DIR/db', 'trades') WHERE sym = 'KKK' AND seq BETWEEN 1000 AND 1198 SETTINGS max_rows_to_read = 5000; -- { serverError TOO_MANY_ROWS }
+
+    SELECT '--- Only the groups of more than 8192 rows are searched: a smaller group is read as a whole';
+    CREATE TABLE mixed (k Int64, seq Int64, id Int64) ENGINE = KDB('$DIR/db', 'mixed') ORDER BY (k, seq);
+    SELECT count(), min(id), max(id) FROM mixed WHERE seq < 10 SETTINGS max_rows_to_read = 5700;
+    SELECT count(), min(id), max(id) FROM mixed WHERE seq < 10 SETTINGS max_rows_to_read = 5700, use_kdb_sort_order = 0; -- { serverError TOO_MANY_ROWS }
+    SELECT k, count(), min(id), max(id) FROM mixed WHERE seq >= 350 AND k != 5 GROUP BY k ORDER BY k SETTINGS max_rows_to_read = 700;
+    SELECT count() FROM mixed WHERE k = 2 AND seq < 1000 SETTINGS max_rows_to_read = 300;
+
+    SELECT '--- Many groups of a few rows: a block takes the rows of many of them';
+    SELECT count(), sum(id), min(k), max(k) FROM kdb('$DIR/db', 'many') WHERE k % 3 = 0 SETTINGS max_rows_to_read = 40000;
+    SELECT count() FROM kdb('$DIR/db', 'many') WHERE k % 3 = 0 SETTINGS max_rows_to_read = 40000, use_kdb_sort_order = 0; -- { serverError TOO_MANY_ROWS }
+    SELECT count(), sum(id), min(k), max(k) FROM kdb('$DIR/db', 'many') WHERE k % 3 = 0 SETTINGS use_kdb_sort_order = 0;
+    SELECT count(), sum(id), min(k), max(k) FROM kdb('$DIR/db', 'many') WHERE k % 3 = 0 SETTINGS max_rows_to_read = 40000, max_block_size = 1000, max_threads = 4;
+    SELECT count(), sum(id), min(k), max(k) FROM kdb('$DIR/db', 'many') WHERE k IN (7, 150, 299) SETTINGS max_rows_to_read = 1200, max_block_size = 37;
+    -- The groups that are left are close to each other: the rows between them are read as well, and the conditions drop them.
+    SELECT count(), sum(id), min(k), max(k) FROM kdb('$DIR/db', 'many') WHERE k % 2 = 0;
+    SELECT count(), sum(id), min(k), max(k) FROM kdb('$DIR/db', 'many') WHERE k % 2 = 0 SETTINGS use_kdb_sort_order = 0;
 
     SELECT '--- p# in every partition of a table';
     SELECT date, count(), min(id), max(id) FROM kdb('$DIR/db', 'quotes') WHERE sym = 'AAA' GROUP BY date ORDER BY date SETTINGS max_rows_to_read = 21000;

@@ -865,7 +865,7 @@ void TableWriter::finish()
 
     std::lock_guard lock(write_mutex);
     refreshLocation();
-    if (!fs::exists(pathFromString(location.path) / columns_file_name))
+    if (!fs::is_regular_file(pathFromString(location.path) / columns_file_name))
         appendToTables({location.path}, {materializeBlock(header.cloneEmpty())});
 }
 
@@ -1024,7 +1024,9 @@ void TableWriter::appendToTables(const VectorWithMemoryTracking<String> & table_
 void TableWriter::prepareAppend(TableAppend & append, const String & table_path, const Block & block)
 {
     append.directory = pathFromString(table_path);
-    append.is_new_table = !fs::exists(append.directory / columns_file_name);
+    /// A table has the file with the names of its columns. Something else with this name is refused as what a directory
+    /// for a new table must not have.
+    append.is_new_table = !fs::is_regular_file(append.directory / columns_file_name);
 
     UInt64 old_rows = 0;
     if (append.is_new_table)

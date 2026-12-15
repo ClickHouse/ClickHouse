@@ -2,7 +2,8 @@
 
 # Rows are appended to the end of the file of a column. A file that does not end where its last row ends
 # (it was cut in the middle of a row, or it has something after its rows) is not appended to:
-# the new rows would be read from a wrong place.
+# the new rows would be read from a wrong place. It is not read either: a part of the column is lost,
+# and the rows before it are not the column.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -16,6 +17,7 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     INSERT INTO FUNCTION kdb('$DIR/t') SELECT number AS a, toLowCardinality(toString(number)) AS s, [number] AS l FROM numbers(3);
 "
 cp -r "$DIR/t" "$DIR/good"
+$CLICKHOUSE_CLIENT --enable_kdb 1 -q "CREATE TABLE cut (a UInt64, s LowCardinality(String), l Array(UInt64)) ENGINE = KDB('$DIR/t')"
 
 function sizes()
 {
@@ -34,9 +36,14 @@ function check()
     sizes
     $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
         INSERT INTO FUNCTION kdb('$DIR/t') VALUES (3, '3', [3]); -- { serverError INCORRECT_DATA }
-        -- The rows that are there are read as before.
-        SELECT count(), sum(a), groupArray(s), groupArray(l) FROM (SELECT * FROM kdb('$DIR/t') ORDER BY a);
+        SELECT count(), sum(a), groupArray(s), groupArray(l) FROM (SELECT * FROM kdb('$DIR/t') ORDER BY a); -- { serverError INCORRECT_DATA }
+        SELECT count() FROM cut WHERE NOT ignore($1); -- { serverError INCORRECT_DATA }
     "
+    # The other columns are read, if the number of the rows of the table is known: it is the number of the rows of the first column.
+    if [ "$1" != a ]
+    then
+        $CLICKHOUSE_CLIENT --enable_kdb 1 -q "SELECT count(), sum(a) FROM cut"
+    fi
     sizes
     cp "$DIR/good/$1" "$DIR/t/$1"
 }

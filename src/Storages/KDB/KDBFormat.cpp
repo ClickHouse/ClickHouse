@@ -31,7 +31,8 @@ constexpr size_t old_enum_attribute_offset = 11;
 
 UInt64 countRows(const FileReader & file, const ColumnFileInfo & info)
 {
-    UInt64 capacity = (file.size() - info.data_offset) / info.item_size;
+    UInt64 size = file.size() - info.data_offset;
+    UInt64 capacity = size / info.item_size;
     if (info.attribute == Attribute::Unique || info.attribute == Attribute::Parted || info.attribute == Attribute::Grouped)
     {
         /// An index follows the items, so only the header tells where they end.
@@ -41,6 +42,13 @@ UInt64 countRows(const FileReader & file, const ColumnFileInfo & info)
                 file.getPath(), info.header_count, capacity);
         return info.header_count;
     }
+
+    /// The rows go up to the end of the file. A file that ends in the middle of a row was cut, or something was added to it:
+    /// the rows before it are not taken for the table, because a part of the table is lost.
+    if (size % info.item_size)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "The file {} ends in the middle of a row: it has {} bytes after its header, and a row takes {} bytes",
+            file.getPath(), size, static_cast<UInt32>(info.item_size));
     return capacity;
 }
 
