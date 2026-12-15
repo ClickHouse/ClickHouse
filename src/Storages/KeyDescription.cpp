@@ -145,17 +145,17 @@ void collectResultSettings(
         if (node)
             enclosing.push_back(node);
 
-        /// A conditional without a node was folded, and a call without a node in its branches may be unreachable and dropped
-        /// without building it, e.g. `if(1, 'a', toDateTime())`. They count nothing.
+        /// A conditional without a node was folded into one of its branches and counts nothing.
         const bool conditional = function && (function->name == "if" || function->name == "multiIf");
-        if (function && !enclosing.empty() && !((conditional || conditional_depth > 0) && !call))
+        if (function && !enclosing.empty() && !(conditional && !call))
         {
             const IFunctionBase * built = call && call->type == ActionsDAG::ActionType::FUNCTION ? call->function_base.get() : nullptr;
             const auto * registered_by_name = FunctionFactory::instance().tryGetResultSettings(function->name);
             /// A call folded into a constant has no node to ask. With only literal arguments it is built again, as the analyzer
-            /// built it to fold it, and otherwise all its declared settings count.
+            /// built it to fold it, and otherwise all its declared settings count. Not in a branch of a conditional, which can be
+            /// unreachable and invalid, e.g. `if(1, 'a', toDateTime())`.
             FunctionBasePtr folded;
-            if (!built && registered_by_name)
+            if (!built && registered_by_name && conditional_depth == 0)
             {
                 folded = tryBuildCallOfLiterals(*function, context);
                 built = folded.get();

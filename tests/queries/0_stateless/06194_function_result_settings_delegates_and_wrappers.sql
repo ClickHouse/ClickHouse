@@ -14,13 +14,23 @@ DROP TABLE IF EXISTS t_folded_float_array;
 DROP TABLE IF EXISTS t_parse_explicit_zone;
 DROP TABLE IF EXISTS t_date_diff_explicit_zone;
 DROP TABLE IF EXISTS t_tuple_of_expression;
-DROP TABLE IF EXISTS t_unreachable_branch;
 DROP TABLE IF EXISTS t_unix_timestamp_explicit_zone;
 DROP TABLE IF EXISTS t_point_in_polygon;
 DROP TABLE IF EXISTS t_json_comparison;
 DROP TABLE IF EXISTS t_json_bool;
 DROP TABLE IF EXISTS t_json_int;
 DROP TABLE IF EXISTS t_map_as_tuples;
+DROP TABLE IF EXISTS t_folded_conditional_key;
+DROP TABLE IF EXISTS t_json_comparison_parser;
+DROP TABLE IF EXISTS t_json_comparison_duplicates;
+DROP TABLE IF EXISTS t_sample_folded_conditional;
+DROP TABLE IF EXISTS t_fixed_string_to_string;
+DROP TABLE IF EXISTS t_float_to_string;
+DROP TABLE IF EXISTS t_map_as_object;
+DROP TABLE IF EXISTS t_format_query_from_json;
+DROP TABLE IF EXISTS t_json_int_date_time_mode;
+DROP TABLE IF EXISTS t_split_by_regexp_zero_limit;
+DROP TABLE IF EXISTS t_divide_exact;
 
 SET session_timezone = 'UTC', date_time_output_format = 'simple', allow_simdjson = 1, output_format_values_escape_quote_with_quote = 0;
 
@@ -100,9 +110,6 @@ SETTINGS force_primary_key = 1, enable_named_columns_in_function_tuple = 1;
 
 SET session_timezone = 'UTC', json_type_escape_dots_in_keys = 0, output_format_json_map_as_array_of_tuples = 1;
 
-CREATE TABLE t_unreachable_branch (x UInt32, s String) ENGINE = MergeTree ORDER BY (x + if(1, 1, locate('x', s)))
-SETTINGS index_granularity = 1;
-INSERT INTO t_unreachable_branch VALUES (1, 'xyz'), (2, 'yyy');
 CREATE TABLE t_unix_timestamp_explicit_zone (s String) ENGINE = MergeTree ORDER BY toUnixTimestamp(s, 'UTC');
 INSERT INTO t_unix_timestamp_explicit_zone VALUES ('2024-01-01 00:00:00');
 CREATE TABLE t_point_in_polygon (x Int64, y Int64) ENGINE = MergeTree ORDER BY pointInPolygon((x, y), [(0, 0), (0, 10), (10, 0)])
@@ -125,10 +132,6 @@ SELECT 'map as tuples expected', count() FROM t_map_as_tuples WHERE toJSONString
 SETTINGS output_format_json_named_tuples_as_objects = 0, use_primary_key = 0;
 SELECT 'map as tuples', count() FROM t_map_as_tuples WHERE toJSONString(m) = '[[1,null]]' SETTINGS output_format_json_named_tuples_as_objects = 0;
 
-SELECT 'unreachable branch', count() FROM t_unreachable_branch WHERE x = 1
-SETTINGS force_primary_key = 1, function_locate_has_mysql_compatible_argument_order = 0;
-SELECT 'conditional with an invalid branch in another time zone', count() FROM t_conditional_with_invalid_branch WHERE s = 'a'
-SETTINGS force_primary_key = 1, session_timezone = 'Pacific/Kiritimati';
 SELECT 'unix timestamp with an explicit zone', count() FROM t_unix_timestamp_explicit_zone WHERE toUnixTimestamp(s, 'UTC') = 1704067200
 SETTINGS force_primary_key = 1, session_timezone = 'Asia/Tokyo';
 SELECT 'point in polygon', count() FROM t_point_in_polygon WHERE pointInPolygon((x, y), [(0, 0), (0, 10), (10, 0)]) = 1
@@ -137,6 +140,70 @@ SELECT 'json bool', count() FROM t_json_bool WHERE JSONExtractBool(s, 'a') = 1 S
 SELECT 'json int', count() FROM t_json_int WHERE JSONExtract(s, 'a', 'Int64') = 1
 SETTINGS force_primary_key = 1, json_extract_named_tuples_as_objects = 0;
 SELECT 'null before a constant of another type', splitByChar(NULL, 'abc', 'oops'), toUTCTimestamp(NULL, 42);
+
+SET session_timezone = 'UTC', allow_simdjson = 1, type_json_allow_duplicated_key_with_literal_and_nested_object = 1,
+    output_format_json_map_as_array_of_tuples = 0;
+
+CREATE TABLE t_folded_conditional_key (dt DateTime)
+ENGINE = MergeTree ORDER BY concat('k', if(1, toString([toTimezone(dt, concat('', ''))]), toDateTime())) SETTINGS index_granularity = 1;
+INSERT INTO t_folded_conditional_key SELECT toDateTime(1704067200 + number * 3600, 'UTC') FROM numbers(48);
+CREATE TABLE t_json_comparison_parser (j JSON, INDEX idx 17 + equals(j, '{"a":18446744073709551616}') TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_json_comparison_parser VALUES ('{"a":1.8446744073709552e19}');
+CREATE TABLE t_json_comparison_duplicates (j JSON, INDEX idx 17 + equals(j, '{"a":1.5,"a":{"b":2.5}}') TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_json_comparison_duplicates VALUES ('{"a":1.5}');
+CREATE TABLE t_sample_folded_conditional (s String) ENGINE = MergeTree
+ORDER BY cityHash64(s, if(locate('x', 'abcx') = 4, 'a', 'b')) SAMPLE BY cityHash64(s, if(locate('x', 'abcx') = 4, 'a', 'b'))
+SETTINGS index_granularity = 1;
+INSERT INTO t_sample_folded_conditional SELECT toString(number) FROM numbers(100);
+CREATE TABLE t_fixed_string_to_string (s FixedString(4)) ENGINE = MergeTree ORDER BY toString(s);
+INSERT INTO t_fixed_string_to_string VALUES ('a'), ('b');
+CREATE TABLE t_float_to_string (f Float64) ENGINE = MergeTree ORDER BY toString(f);
+INSERT INTO t_float_to_string VALUES (1.23456789012345);
+CREATE TABLE t_map_as_object (m Map(UInt8, UInt8)) ENGINE = MergeTree ORDER BY toJSONString(m);
+INSERT INTO t_map_as_object VALUES (map(1, 2));
+CREATE TABLE t_format_query_from_json (s String) ENGINE = MergeTree ORDER BY formatQueryFromJSON(s);
+INSERT INTO t_format_query_from_json SELECT parseQueryToJSON('SELECT 1');
+CREATE TABLE t_json_int_date_time_mode (s String) ENGINE = MergeTree ORDER BY JSONExtract(s, 'a', 'Int64');
+INSERT INTO t_json_int_date_time_mode VALUES ('{"a":1}');
+CREATE TABLE t_split_by_regexp_zero_limit (s String) ENGINE = MergeTree ORDER BY splitByRegexp('[,;]', s, 0);
+INSERT INTO t_split_by_regexp_zero_limit VALUES ('a,b;c');
+CREATE TABLE t_divide_exact (n UInt64) ENGINE = MergeTree ORDER BY divideExact(n, 2);
+INSERT INTO t_divide_exact VALUES (4), (8);
+
+SELECT 'folded conditional expected', count() FROM t_folded_conditional_key WHERE dt = toDateTime(1704067200, 'UTC')
+SETTINGS session_timezone = 'Pacific/Kiritimati', use_primary_key = 0;
+SELECT 'folded conditional', count() FROM t_folded_conditional_key WHERE dt = toDateTime(1704067200, 'UTC')
+SETTINGS session_timezone = 'Pacific/Kiritimati';
+SELECT 'json comparison parser expected', count() FROM t_json_comparison_parser WHERE 17 + equals(j, '{"a":18446744073709551616}') = 18
+SETTINGS allow_simdjson = 0, use_skip_indexes = 0;
+SELECT 'json comparison parser', count() FROM t_json_comparison_parser WHERE 17 + equals(j, '{"a":18446744073709551616}') = 18
+SETTINGS allow_simdjson = 0;
+SELECT 'json comparison duplicates expected', count() FROM t_json_comparison_duplicates
+WHERE 17 + equals(j, '{"a":1.5,"a":{"b":2.5}}') = 18
+SETTINGS type_json_allow_duplicated_key_with_literal_and_nested_object = 0, type_json_skip_duplicated_paths = 1, use_skip_indexes = 0;
+SELECT 'json comparison duplicates', count() FROM t_json_comparison_duplicates WHERE 17 + equals(j, '{"a":1.5,"a":{"b":2.5}}') = 18
+SETTINGS type_json_allow_duplicated_key_with_literal_and_nested_object = 0, type_json_skip_duplicated_paths = 1;
+SELECT 'sample of a folded conditional expected', count() FROM t_sample_folded_conditional
+WHERE cityHash64(s, if(locate('x', 'abcx') = 4, 'a', 'b')) < 9223372036854775808
+SETTINGS function_locate_has_mysql_compatible_argument_order = 0, use_primary_key = 0;
+SELECT 'sample of a folded conditional', count() FROM t_sample_folded_conditional SAMPLE 0.5
+SETTINGS function_locate_has_mysql_compatible_argument_order = 0;
+
+SELECT 'fixed string to string', count() FROM t_fixed_string_to_string WHERE toString(s) = 'a'
+SETTINGS force_primary_key = 1, output_format_trim_fixed_string = 1;
+SELECT 'float to string', count() FROM t_float_to_string WHERE toString(f) = '1.23456789012345'
+SETTINGS force_primary_key = 1, output_format_float_precision = 3;
+SELECT 'map as object', count() FROM t_map_as_object WHERE toJSONString(m) = '{"1":2}'
+SETTINGS force_primary_key = 1, output_format_json_named_tuples_as_objects = 0;
+SELECT 'format query from json', count() FROM t_format_query_from_json WHERE formatQueryFromJSON(s) = 'SELECT 1'
+SETTINGS force_primary_key = 1, max_parser_depth = 200;
+SELECT 'json int with a date time mode', count() FROM t_json_int_date_time_mode WHERE JSONExtract(s, 'a', 'Int64') = 1
+SETTINGS force_primary_key = 1, json_extract_use_cast_string_to_date_time_mode = 0;
+SELECT 'split by regexp with a zero limit', count() FROM t_split_by_regexp_zero_limit WHERE splitByRegexp('[,;]', s, 0) = ['a', 'b', 'c']
+SETTINGS force_primary_key = 1, splitby_max_substrings_includes_remaining_string = 1;
+SELECT 'divide exact', count() FROM t_divide_exact WHERE divideExact(n, 2) = 2 SETTINGS force_primary_key = 1, decimal_check_overflow = 0;
 
 DROP TABLE t_concat_one_argument;
 DROP TABLE t_tuple_to_json_parser;
@@ -149,10 +216,20 @@ DROP TABLE t_folded_float_array;
 DROP TABLE t_parse_explicit_zone;
 DROP TABLE t_date_diff_explicit_zone;
 DROP TABLE t_tuple_of_expression;
-DROP TABLE t_unreachable_branch;
 DROP TABLE t_unix_timestamp_explicit_zone;
 DROP TABLE t_point_in_polygon;
 DROP TABLE t_json_comparison;
 DROP TABLE t_json_bool;
 DROP TABLE t_json_int;
 DROP TABLE t_map_as_tuples;
+DROP TABLE t_folded_conditional_key;
+DROP TABLE t_json_comparison_parser;
+DROP TABLE t_json_comparison_duplicates;
+DROP TABLE t_sample_folded_conditional;
+DROP TABLE t_fixed_string_to_string;
+DROP TABLE t_float_to_string;
+DROP TABLE t_map_as_object;
+DROP TABLE t_format_query_from_json;
+DROP TABLE t_json_int_date_time_mode;
+DROP TABLE t_split_by_regexp_zero_limit;
+DROP TABLE t_divide_exact;

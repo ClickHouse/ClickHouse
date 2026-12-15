@@ -251,6 +251,13 @@ public:
                                                                 Setting::max_query_size,
                                                                 Setting::max_parser_depth,
                                                                 Setting::max_parser_backtracks};
+    /// Only the form with the original query parses SQL.
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & /*setting*/, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        return arguments.size() >= 2;
+    }
+
     static FunctionPtr create(ContextPtr context)
     {
         return std::make_shared<FunctionFormatQueryFromJSON>(context);

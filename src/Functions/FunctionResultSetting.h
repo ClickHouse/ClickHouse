@@ -89,7 +89,21 @@ struct CapturedResultSettings
     M(Bool, input_format_read_datetime_number_as_raw_value) \
     M(Bool, json_type_escape_dots_in_keys) \
     M(Bool, type_json_use_partial_match_to_skip_paths_by_regexp) \
-    M(Bool, input_format_json_try_infer_numbers_from_strings)
+    M(Bool, input_format_json_try_infer_numbers_from_strings) \
+    M(Bool, allow_simdjson) \
+    M(Bool, type_json_skip_duplicated_paths) \
+    M(Bool, type_json_allow_duplicated_key_with_literal_and_nested_object) \
+    M(Bool, type_json_skip_duplicate_key_detection) \
+    M(Bool, type_json_skip_null_typed_paths) \
+    M(Bool, type_json_skip_invalid_typed_paths) \
+    M(UInt64, input_format_json_max_depth) \
+    M(Bool, input_format_try_infer_integers) \
+    M(Bool, input_format_try_infer_dates) \
+    M(Bool, input_format_try_infer_datetimes) \
+    M(Bool, input_format_try_infer_datetimes_only_datetime64) \
+    M(Bool, input_format_try_infer_exponent_floats) \
+    M(Bool, input_format_try_infer_variants) \
+    JSON_INFERENCE_RESULT_SETTINGS(M)
 
 /// More settings of inferring the type of a value from `JSON` text, for a `Dynamic`, `Variant` or `JSON` result. See
 /// `conversionResultDependsOnSetting`.

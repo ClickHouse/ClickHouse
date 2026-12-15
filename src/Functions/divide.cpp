@@ -87,6 +87,11 @@ public:
     {
         return implementation->getResultType();
     }
+    [[nodiscard]] bool resultDependsOnSetting(const FunctionResultSetting & setting) const override
+    {
+        return implementation->resultDependsOnSetting(setting);
+    }
+
     void updateHashImpl(SipHash & hash) const override
     {
         implementation->updateHash(hash);

@@ -27,6 +27,13 @@ public:
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
+    /// Asked for the settings of `concat`, which delegates to it.
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & /*setting*/, const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const override
+    {
+        return false;
+    }
+
     [[nodiscard]] String getSignatureString() const override
     {
         return "(T1 : Tuple, ...) -> concatTuples(T1, ...)";

@@ -146,7 +146,7 @@ namespace
             /// A map is written through named tuples with `output_format_json_map_as_array_of_tuples`.
             if (setting == FunctionResultSetting(Setting::output_format_json_named_tuples_as_objects)
                 || setting == FunctionResultSetting(Setting::output_format_json_skip_null_value_in_named_tuples))
-                return is([](const IDataType & type) { return isTuple(type) || isMap(type); });
+                return is([&](const IDataType & type) { return isTuple(type) || (isMap(type) && format_settings.json.write_map_as_array_of_tuples); });
             if (setting == FunctionResultSetting(Setting::output_format_json_map_as_array_of_tuples))
                 return is([](const IDataType & type) { return isMap(type); });
             if (setting == FunctionResultSetting(Setting::type_json_skip_null_typed_paths)

@@ -69,6 +69,18 @@ public:
     {
     }
 
+    /// The arguments with only their constant columns, for `constant_arguments_`, if `function` uses them.
+    static ColumnsWithTypeAndName constantArguments(const IFunction & function, const ColumnsWithTypeAndName & arguments)
+    {
+        ColumnsWithTypeAndName result;
+        if (function.resultSettingsDependOnConstants())
+        {
+            for (const auto & argument : arguments)
+                result.emplace_back(argument.column && isColumnConst(*argument.column) ? argument.column : nullptr, argument.type, argument.name);
+        }
+        return result;
+    }
+
     String getName() const override { return function->getName(); }
 
     bool isEqual(const IFunctionBase & rhs) const override
@@ -258,15 +270,9 @@ public:
         for (size_t i = 0; i < arguments.size(); ++i)
             data_types[i] = arguments[i].type;
 
-        ColumnsWithTypeAndName constant_arguments;
-        if (function->resultSettingsDependOnConstants())
-        {
-            for (const auto & argument : arguments)
-                constant_arguments.emplace_back(
-                    argument.column && isColumnConst(*argument.column) ? argument.column : nullptr, argument.type, argument.name);
-        }
         return std::make_unique<FunctionToFunctionBaseAdaptor>(
-            function, data_types, result_type, /*built_by_generic_resolver=*/ true, std::move(constant_arguments));
+            function, data_types, result_type, /*built_by_generic_resolver=*/ true,
+            FunctionToFunctionBaseAdaptor::constantArguments(*function, arguments));
     }
 
     void getLambdaArgumentTypesImpl(DataTypes & arguments) const override { function->getLambdaArgumentTypes(arguments); }

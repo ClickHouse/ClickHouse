@@ -662,6 +662,13 @@ bool conversionResultDependsOnSetting(
         /// `toString([dt])`.
         if (setting == FunctionResultSetting(Setting::date_time_output_format) && (isDateTime(from_type) || isDateTime64(from_type)))
             return false;
+        /// A float, a decimal or a `FixedString` is written by its own conversion, e.g. `toString(f)` with all digits.
+        if ((setting == FunctionResultSetting(Setting::output_format_float_precision)
+             || setting == FunctionResultSetting(Setting::output_format_always_write_decimal_point_in_float_and_decimal)
+             || setting == FunctionResultSetting(Setting::output_format_decimal_trailing_zeros)
+             || setting == FunctionResultSetting(Setting::output_format_trim_fixed_string))
+            && (isFloat(from_type) || isDecimal(from_type) || isFixedString(from_type)))
+            return false;
         return has_type(from, [&](const IDataType & type) { return may_hold_any(type) || isWrittenWithSetting(setting, type); });
     }
     /// Text is parsed into a `Bool`, and a `Bool` is written as text.

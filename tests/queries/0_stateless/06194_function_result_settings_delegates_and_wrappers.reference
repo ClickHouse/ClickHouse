@@ -22,10 +22,23 @@ json comparison expected	1
 json comparison	1
 map as tuples expected	1
 map as tuples	1
-unreachable branch	1
-conditional with an invalid branch in another time zone	1
 unix timestamp with an explicit zone	1
 point in polygon	1
 json bool	1
 json int	1
 null before a constant of another type	\N	\N
+folded conditional expected	1
+folded conditional	1
+json comparison parser expected	1
+json comparison parser	1
+json comparison duplicates expected	1
+json comparison duplicates	1
+sample of a folded conditional expected	45
+sample of a folded conditional	45
+fixed string to string	1
+float to string	1
+map as object	1
+format query from json	1
+json int with a date time mode	1
+split by regexp with a zero limit	1
+divide exact	1

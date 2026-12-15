@@ -182,7 +182,7 @@ public:
         return std::make_unique<FunctionToFunctionBaseAdaptor>(
             split_by_regexp,
             DataTypes{std::from_range_t{}, arguments | std::views::transform([](auto & elem) { return elem.type; })},
-            return_type);
+            return_type, /*built_by_generic_resolver=*/ false, FunctionToFunctionBaseAdaptor::constantArguments(*split_by_regexp, arguments));
     }
 
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override

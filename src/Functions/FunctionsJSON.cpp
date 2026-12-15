@@ -849,6 +849,9 @@ public:
                 && anyInTypeTree(*getResultType(), [&](const IDataType & type)
                     { return (isNumber(type) && !isWrittenAsBool(type)) || isDecimal(type) || may_hold_any(type); });
         }
+        if (setting == FunctionResultSetting(Setting::json_extract_use_cast_string_to_date_time_mode))
+            return anyInTypeTree(*getResultType(), [](const IDataType & type)
+                { return isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(type) || isDynamic(type) || isVariant(type) || isObject(type); });
         if (setting == FunctionResultSetting(Setting::json_extract_named_tuples_as_objects))
             return anyInTypeTree(*getResultType(), [](const IDataType & type)
                 { return isTuple(type) || isDynamic(type) || isVariant(type) || isObject(type); });
