@@ -851,7 +851,7 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
             /// result: Same, and no two tasks are given the same slot
             /// In any case we have a try {} catch (...) around runner usage, so exceptions will call runner.waitForAllToFinish() first
             /// Thus the order of destruction of the variables is not important
-            runner.enqueueAndKeepTrack([remote_path = std::move(directory.remote_path), object_path = std::move(directory.object_path), metadata = std::move(directory.metadata), files_are_prelisted, is_read_only_disk, &markers_to_resolve, &check_still_writer_to_resolve, &tombstones, &malformed_markers, &throw_malformed_marker, &result = results[i], &log, &settings, this]
+            runner.enqueueAndKeepTrack([remote_path = std::move(directory.remote_path), object_path = std::move(directory.object_path), metadata = std::move(directory.metadata), files_are_prelisted, is_read_only_disk, &markers_to_resolve, &owners_of_markers, &check_still_writer_to_resolve, &tombstones, &malformed_markers, &throw_malformed_marker, &result = results[i], &log, &settings, this]
             {
                 DB::setThreadName(ThreadName::PLAIN_REWRITABLE_META_LOAD);
 
@@ -942,8 +942,18 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
                             check_still_writer_to_resolve(removed_name.value());
                             /// The explicit file list, if any, is kept: it is the only record of the files of the directory.
                             DirectoryRemoteInfo directory_info{.remote_path = remote_path, .etag = {}, .last_modified = 0, .files = files, .has_explicit_file_list = has_explicit_file_list};
+                            /// For a removal under a path that other servers write to (its marker has an owner), the lease
+                            /// can be lost between the check above and the moment the write reaches the object storage, and
+                            /// the next writer may restore the directory and rename it again in the meantime. So the write is
+                            /// conditional on the object being the one that was listed and read above (a change after the
+                            /// listing fails the condition as well). If the condition fails, the load fails, and the marker
+                            /// is left for the current writer. A marker without an owner is resolved only by the initial load
+                            /// of the only server that writes to the storage, so nothing races with that write.
+                            auto write_settings = getWriteSettings();
+                            if (owners_of_markers.contains(removed_name.value()))
+                                write_settings.object_storage_write_if_match = metadata->etag;
                             auto write_buf = object_storage->writeObject(
-                                object, WriteMode::Rewrite, /*object_attributes*/ std::nullopt, /*buf_size*/ 128, getWriteSettings());
+                                object, WriteMode::Rewrite, /*object_attributes*/ std::nullopt, /*buf_size*/ 128, write_settings);
                             writeString(serializePrefixPath(original_local_path, directory_info), *write_buf);
                             write_buf->finalize();
                         }
