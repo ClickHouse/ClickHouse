@@ -384,22 +384,25 @@ THINLTO_CACHE_ANCESTORS = 10
 
 
 def thinlto_cache_name(release_type, official):
-    """The S3 name of a ThinLTO cache. Official builds keep debug info, so their entries never match a PR build's."""
+    """The S3 name of a ThinLTO cache: one per build type and flavor, because entries are keyed on the compile flags.
+    Official builds keep debug info, so their entries never match those of a build without it."""
     return f"{release_type}_official" if official else release_type
 
 
-def uses_thinlto_cache(info, cmake_cmd, release_type, official):
+def uses_thinlto_cache(info, cmake_cmd, release_type, official, is_private):
     """Whether this build links with the ThinLTO cache shared through S3.
 
-    PR builds into master and the performance reference builds, which build master with the PR flags, share one cache per release type.
-    Official master `amd_release` builds keep a cache of their own. Official `arm_release` builds link without one: the
-    "Build profile diff" check (`CHECK_NAME` in build_profile_diff_job.py) needs every function of their link in the trace.
+    Every ThinLTO build of master and of the PRs into it does, with the cache of its own build type and flavor
+    (`thinlto_cache_name`). Only master builds publish. PR builds without debug info read the cache of the performance
+    reference builds, which build master with the PR flags. Private PR builds are official builds and read the cache
+    of the master builds.
     """
     if info.is_local_run or "-DENABLE_THINLTO=1" not in cmake_cmd:
         return False
-    if official and release_type != BuildTypes.AMD_RELEASE:
-        return False
-    if release_type not in PERFORMANCE_REFERENCE_TO_RELEASE.values():
+    # The "Build profile diff" check (`CHECK_NAME` in build_profile_diff_job.py) compares with the link trace of this
+    # build, which has no events for the functions taken from a cache. Private CI does not run the check.
+    is_profile_diff_baseline = official and not is_private and release_type == BuildTypes.ARM_RELEASE
+    if is_profile_diff_baseline:
         return False
     branch = info.base_branch if info.pr_number > 0 else info.git_branch
     return branch == Settings.MAIN_BRANCH
@@ -542,7 +545,8 @@ def main():
     is_private = (
         "PRIVATE_BUILDS_TO_CMAKE" in vars() or "PRIVATE_BUILDS_TO_CMAKE" in globals()
     )
-    official = info.pr_number == 0 and not reference_build
+    # Private PR builds are built like the master ones: they are deployed to staging and share the ThinLTO cache of master.
+    official = (info.pr_number == 0 or is_private) and not reference_build
     cmake_cmd += flavor_cmake_options(
         cmake_cmd,
         official=official,
@@ -556,7 +560,7 @@ def main():
     use_pgo = release_type in (BuildTypes.AMD_RELEASE, BuildTypes.ARM_RELEASE) and os.path.isfile(pgo_profile)
     use_bolt = release_type in (BuildTypes.AMD_RELEASE, BuildTypes.ARM_RELEASE) and os.path.isfile(bolt_profile) and os.path.getsize(bolt_profile) > 0
 
-    thinlto_cache = uses_thinlto_cache(info, cmake_cmd, release_type, official)
+    thinlto_cache = uses_thinlto_cache(info, cmake_cmd, release_type, official, is_private)
     thinlto_cache_download = thinlto_cache_unpack = None
     if thinlto_cache:
         # Only the links read the cache: it is downloaded during the checkout and unpacked during cmake.
