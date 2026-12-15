@@ -30,3 +30,15 @@ WITH number + 1 AS a0, a0 + a0 AS a1, a1 + a1 AS a2, a2 + a2 AS a3, a3 + a3 AS a
 SELECT a6 + 0, a6 + 1, a6 + 2, a6 + 3, a6 + 4, a6 + 5, a6 + 6, a6 + 7, a6 + 8, a6 + 9 FROM numbers(1) FORMAT Null; -- { serverError BAD_ARGUMENTS }
 WITH number + 1 AS a0, a0 + a0 AS a1, a1 + a1 AS a2, a2 + a2 AS a3, a3 + a3 AS a4, a4 + a4 AS a5, a5 + a5 AS a6
 SELECT a6 + 0 FROM numbers(1);
+
+SELECT 'the source expressions of constants are not counted for the whole query';
+SET max_expanded_ast_elements = 1000;
+SELECT 1 AS a0, a0 + 1 AS a1, a1 + 1 AS a2, a2 + 1 AS a3, a3 + 1 AS a4, a4 + 1 AS a5, a5 + 1 AS a6, a6 + 1 AS a7, a7 + 1 AS a8, a8 + 1 AS a9, a9 + 1 AS a10, a10 + 1 AS a11, a11 + 1 AS a12, a12 + 1 AS a13, a13 + 1 AS a14, a14 + 1 AS a15, a15 + 1 AS a16, a16 + 1 AS a17, a17 + 1 AS a18, a18 + 1 AS a19, a19 + 1 AS a20, a20 + 1 AS a21, a21 + 1 AS a22, a22 + 1 AS a23, a23 + 1 AS a24, a24 + 1 AS a25, a25 + 1 AS a26, a26 + 1 AS a27, a27 + 1 AS a28, a28 + 1 AS a29, a29 + 1 AS a30;
+
+SELECT 'the default expressions of a table are not counted together';
+SET max_expanded_ast_elements = 1000;
+DROP TABLE IF EXISTS t_default_chain;
+CREATE TABLE t_default_chain (c0 UInt64, c1 UInt64 DEFAULT c0 + 1, c2 UInt64 DEFAULT c1 + 1, c3 UInt64 DEFAULT c2 + 1, c4 UInt64 DEFAULT c3 + 1, c5 UInt64 DEFAULT c4 + 1, c6 UInt64 DEFAULT c5 + 1, c7 UInt64 DEFAULT c6 + 1, c8 UInt64 DEFAULT c7 + 1, c9 UInt64 DEFAULT c8 + 1, c10 UInt64 DEFAULT c9 + 1, c11 UInt64 DEFAULT c10 + 1, c12 UInt64 DEFAULT c11 + 1, c13 UInt64 DEFAULT c12 + 1, c14 UInt64 DEFAULT c13 + 1, c15 UInt64 DEFAULT c14 + 1, c16 UInt64 DEFAULT c15 + 1, c17 UInt64 DEFAULT c16 + 1, c18 UInt64 DEFAULT c17 + 1, c19 UInt64 DEFAULT c18 + 1, c20 UInt64 DEFAULT c19 + 1, c21 UInt64 DEFAULT c20 + 1, c22 UInt64 DEFAULT c21 + 1, c23 UInt64 DEFAULT c22 + 1, c24 UInt64 DEFAULT c23 + 1, c25 UInt64 DEFAULT c24 + 1, c26 UInt64 DEFAULT c25 + 1, c27 UInt64 DEFAULT c26 + 1, c28 UInt64 DEFAULT c27 + 1, c29 UInt64 DEFAULT c28 + 1, c30 UInt64 DEFAULT c29 + 1) ENGINE = Memory;
+INSERT INTO t_default_chain (c0) VALUES (10);
+SELECT c30 FROM t_default_chain;
+DROP TABLE t_default_chain;
