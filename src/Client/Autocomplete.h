@@ -10,6 +10,7 @@
 #include <Client/ConnectionParameters.h>
 #include <Client/IServerConnection.h>
 #include <Common/ThreadWithStackSize.h>
+#include <Core/ProtocolDefines.h>
 #include <IO/ConnectionTimeouts.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
@@ -26,8 +27,8 @@ struct Settings;
 
 /// Predictive autocomplete for the interactive client: seeds a Markov model from the user's recent
 /// query history (loaded in the background) and updates it with every query that finishes in this
-/// session, then predicts the next tokens for the line being typed. It is a separate, opt-in source
-/// layered on top of the static `Suggest` dictionary that drives Tab completion and inline hints.
+/// session, then predicts the next tokens for the line being typed. It is a separate source, on by
+/// default, layered on top of the static `Suggest` dictionary that drives Tab completion and inline hints.
 class Autocomplete : boost::noncopyable
 {
 public:
@@ -35,13 +36,26 @@ public:
 
     ~Autocomplete()
     {
+        /// The client is leaving, and it does not wait for a history that it will not use.
+        stop_requested = true;
         if (loading_thread.joinable())
             loading_thread.join();
     }
 
+    /// The history is read from `system.user_query_log`, which the servers have since version 26.8.
+    /// They speak this revision of the protocol or a newer one, while the servers of version 26.7
+    /// and older speak an older one. The client does not ask such a server for the history, because
+    /// the query can only fail there (see `startWithoutHistory`).
+    static constexpr UInt64 MIN_SERVER_REVISION = DBMS_MIN_REVISION_WITH_HTTP_HANDLER_IN_CLIENT_INFO;
+
     /// Seed the model from the query history in a background thread, through a connection of its own.
     template <typename ConnectionType>
     void load(ContextPtr context, const ConnectionParameters & connection_parameters);
+
+    /// Start with an empty model, without reading the history: for a server that does not have it
+    /// (see `MIN_SERVER_REVISION`). The model learns the queries of this session, as it does when
+    /// the history is unavailable for another reason.
+    void startWithoutHistory();
 
     /// Seed the model from the query history through an already established connection,
     /// synchronously. Errors are reported to `error_stream` (inside the embedded client, `std::cerr`
@@ -88,8 +102,10 @@ public:
     static std::string_view withoutInsertData(std::string_view query, const IAST & parsed_query);
 
 private:
-    /// Reads the history through `connection` into `history`, oldest query first.
-    void fetch(
+    /// Reads the history through `connection` into `history`, oldest query first. Returns false if
+    /// it was stopped because the client is leaving (see `stop_requested`): the query is cancelled
+    /// then, and `history` is not complete.
+    [[nodiscard]] bool fetch(
         IServerConnection & connection,
         const ConnectionTimeouts & timeouts,
         const ClientInfo & client_info,
@@ -126,6 +142,12 @@ private:
     using LoadingThread = std::thread;
 #endif
     LoadingThread loading_thread;
+
+    /// Set when the client is leaving. The model is on by default, so every interactive session
+    /// reads the history, and on a server with a large query log this takes a while: the background
+    /// loader checks this flag while it waits for the server and cancels the query, so that the exit
+    /// of the client is not delayed by a history that nobody needs anymore.
+    std::atomic<bool> stop_requested{false};
 
     std::atomic<int> last_error{-1};
 

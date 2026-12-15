@@ -212,6 +212,12 @@ public:
 
     S3::URI getURI() const { return uri; }
     S3Settings getS3Settings() const { return *s3_settings.get(); }
+    const S3Capabilities & getS3Capabilities() const { return s3_capabilities; }
+
+    /// Return S3 request settings + S3 auth settings
+    /// S3 auth settings contain temporary credentials from ClickHouse client, not the
+    /// original Auth settings.
+    std::unique_ptr<S3Settings> getS3SettingsForExternalClients() const;
     [[nodiscard]] std::shared_ptr<const S3Settings> tryGetS3StorageSettings() const override { return std::make_shared<const S3Settings>(*s3_settings.get()); }
 
     ObjectStoragePtr cloneImpl() const override;
