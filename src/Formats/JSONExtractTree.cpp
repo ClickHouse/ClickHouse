@@ -822,7 +822,7 @@ public:
         {
             if (insert_settings.parse_date_time_strings_as_schema_inference)
             {
-                if (!tryInferDateFromString(data, date))
+                if (!tryInferDateFromString(data, date, DateLUT::instance()))
                 {
                     error = fmt::format("cannot parse Date value here: {}", data);
                     return false;
@@ -1270,7 +1270,8 @@ template <typename JSONParser>
 class Time64Node : public JSONExtractTreeNode<JSONParser>
 {
 public:
-    explicit Time64Node(const DataTypeTime64 & time64_type) : scale(time64_type.getScale())
+    explicit Time64Node(const DataTypeTime64 & time64_type)
+        : scale(time64_type.getScale()), max_ticks(maxTicksForTime64(time64_type.getScaleMultiplier().value))
     {
     }
 
@@ -1327,6 +1328,12 @@ public:
                     error = fmt::format("cannot read Time64 value from JSON element: {}", jsonElementToStringForError<JSONParser>(element, format_settings));
                     return false;
             }
+
+            if (value.value < -max_ticks || value.value > max_ticks)
+            {
+                error = fmt::format("value {} is out of bounds of type Time64", jsonElementToStringForError<JSONParser>(element, format_settings));
+                return false;
+            }
         }
 
         assert_cast<ColumnTime64 &>(column).insert(value);
@@ -1346,6 +1353,7 @@ public:
 
 private:
     UInt32 scale;
+    Int64 max_ticks;
 };
 
 template <typename JSONParser, typename Type>
@@ -2128,7 +2136,7 @@ public:
                     if (auto it = variant_info.variant_name_to_discriminator.find("Date"); it != variant_info.variant_name_to_discriminator.end())
                     {
                         DayNum date;
-                        if (tryInferDateFromString(data, date))
+                        if (tryInferDateFromString(data, date, timeZoneForSchemaInference(format_settings)))
                         {
                             insertValueIntoDynamicVariant<ColumnDate, DayNum>(variant_info, variant_column, date, "Date");
                             return true;
@@ -2807,7 +2815,7 @@ private:
         if (inferScalar(element, format_settings, scalar)
             && !(scalar.kind == ScalarKind::String && format_settings.json.try_infer_numbers_from_strings))
         {
-            encodeDataType(getScalarType(scalar.kind), buf);
+            writeString(getEncodedScalarType(scalar.kind), buf);
             writeScalarValue(buf, element, scalar);
             return true;
         }
@@ -2921,7 +2929,7 @@ private:
             {
                 std::string_view data = element.getString();
                 bool is_datetime64 = false;
-                if (format_settings.try_infer_dates && tryInferDateFromString(data, scalar.date))
+                if (format_settings.try_infer_dates && tryInferDateFromString(data, scalar.date, timeZoneForSchemaInference(format_settings)))
                     scalar.kind = ScalarKind::Date;
                 else if (format_settings.try_infer_datetimes && tryInferDateTimeOrDateTime64FromString(
                              data, format_settings, timeZoneForSchemaInference(format_settings), utc_time_zone_for_schema_inference,
@@ -2940,6 +2948,19 @@ private:
     {
         static const String names[] = {"Bool", "Int64", "UInt64", "Float64", "String", "Date", "DateTime", "DateTime64(9)"};
         return getDataTypesCache().getType(names[static_cast<size_t>(kind)]);
+    }
+
+    /// The types carry no time zone, so their binary encoding does not depend on the query.
+    [[nodiscard]] static std::string_view getEncodedScalarType(ScalarKind kind)
+    {
+        static const auto encoded = []
+        {
+            std::array<String, static_cast<size_t>(ScalarKind::DateTime64) + 1> result;
+            for (size_t i = 0; i < result.size(); ++i)
+                result[i] = encodeDataType(getScalarType(static_cast<ScalarKind>(i)));
+            return result;
+        }();
+        return encoded[static_cast<size_t>(kind)];
     }
 
     void writeScalarValue(WriteBuffer & buf, const typename JSONParser::Element & element, const InferredScalar & scalar) const
