@@ -538,8 +538,7 @@ static ContextMutablePtr updateSettingsAndClientInfoForCluster(const Cluster & c
     if (context->canUseOffsetParallelReplicas())
         new_settings[Setting::serialize_query_plan] = false;
 
-    /// A shipped plan reads through a step that cannot carry `additional_table_filters` into the read, where they must
-    /// run before the conditions of the read, so the shards plan the query themselves.
+    /// A shipped plan cannot carry `additional_table_filters` into the read, so the shards plan the query themselves.
     if (!new_settings[Setting::additional_table_filters].value.empty())
         new_settings[Setting::serialize_query_plan] = false;
 

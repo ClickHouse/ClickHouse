@@ -2581,8 +2581,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                         "PREWHERE is not supported for the view {} with a row policy or `additional_table_filters`",
                         storage->getStorageID().getNameForLogs());
 
-                /// `additional_table_filters` run inside the read as a separate step after the row policy, so that the
-                /// conditions of the read never see the rows they exclude, and they never see the rows the policy excludes.
+                /// The read runs the row policy, then `additional_table_filters`, then its own conditions, each as a separate step.
                 bool additional_filters_in_read = false;
                 if (table_expression_query_info.additional_filter_ast && !select_query_options.build_logical_plan
                     && !row_policy_filter_not_pushed)

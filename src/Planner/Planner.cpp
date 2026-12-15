@@ -1101,9 +1101,8 @@ void Planner::buildPlanForQueryNode()
     /// but on followers the rewritten `SELECT` uses fully qualified names and the follower's current
     /// database is the initiator's user-default DB, so the filter match is unreliable. Rather than
     /// patch the match (which differs case by case), disable the combination on the analyzer path.
-    /// A logical plan shipped with `serialize_query_plan` cannot carry the filters into the read, where they must run
-    /// before the conditions of the read, so it does not help either. Plan-based parallel replicas ship the read
-    /// itself with the filters in it, so the check is skipped there.
+    /// A logical plan shipped with `serialize_query_plan` cannot carry the filters into the read, so it does not help.
+    /// Plan-based parallel replicas ship the read with the filters in it, so the check is skipped there.
     if (query_context->canUseParallelReplicasOnInitiator()
         && !settings[Setting::parallel_replicas_plan_based]
         && !settings[Setting::additional_table_filters].value.empty())

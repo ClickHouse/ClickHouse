@@ -490,8 +490,7 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
     if ((filter_step && hasRowDependentFunctions(filter_step->getExpression())) || hasRowDependentFilters(*reading_step))
         return;
 
-    /// The reads built below apply the row-level filter as one step, so `additional_table_filters` would see the rows
-    /// the row policy removes.
+    /// The reads built below apply the row-level filter as one step, which would merge the policy and its next step.
     if (const auto & row_level_filter = reading_step->getRowLevelFilter(); row_level_filter && row_level_filter->row_policy_step)
         return;
 

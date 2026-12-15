@@ -198,8 +198,7 @@ bool QueryDAG::buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & 
     {
         if (const auto & row_level_filter = reading->getRowLevelFilter())
         {
-            /// The projection read applies all the conditions as one PREWHERE: then `additional_table_filters` could see
-            /// the rows the row policy removes, and another condition the rows `additional_table_filters` removes.
+            /// The projection read applies all the conditions as one PREWHERE, which loses the order of the steps.
             if (row_level_filter->row_policy_step)
                 return false;
             if (row_level_filter->has_additional_table_filters)

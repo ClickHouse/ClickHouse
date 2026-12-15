@@ -2432,7 +2432,6 @@ ReadFromMerge::ChildPlan ReadFromMerge::createPlanForTable(
         if (row_policy_data_opt)
         {
             /// The forwarded filter is the `Merge` table's own row policy, its `additional_table_filters`, or both.
-            /// The child's policy goes before the `additional_table_filters`, together with the `Merge` table's policy.
             const auto & forwarded = modified_query_info.row_level_filter;
             FilterDAGInfoPtr forwarded_policy;
             FilterDAGInfoPtr forwarded_additional_filters;
