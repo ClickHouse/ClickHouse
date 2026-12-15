@@ -108,6 +108,7 @@ void registerOutputFormatPostgreSQLWire(FormatFactory & factory);
 void registerOutputFormatPrometheus(FormatFactory & factory);
 void registerOutputFormatSQLInsert(FormatFactory & factory);
 void registerOutputFormatPNG(FormatFactory & factory);
+void registerOutputFormatChart(FormatFactory & factory);
 void registerOutputFormatHash(FormatFactory & factory);
 
 /// Input only formats.
@@ -289,6 +290,7 @@ void registerFormats()
     registerOutputFormatPrometheus(factory);
     registerOutputFormatSQLInsert(factory);
     registerOutputFormatPNG(factory);
+    registerOutputFormatChart(factory);
     registerOutputFormatHash(factory);
 
     registerInputFormatRegexp(factory);

@@ -711,10 +711,13 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     if (!(*global_ctx->data_settings)[MergeTreeSetting::persist_ttl_merge_times])
     {
         new_part_ttl_infos.delete_ttl_applied_at = 0;
+        new_part_ttl_infos.group_by_ttl_applied_at = 0;
         new_part_ttl_infos.recompression_ttl_applied_at = 0;
     }
     else if (global_ctx->future_part->merge_type == MergeType::TTLDelete && ctx->need_remove_expired_values)
         new_part_ttl_infos.delete_ttl_applied_at = std::max(new_part_ttl_infos.delete_ttl_applied_at, global_ctx->time_of_merge);
+    else if (global_ctx->future_part->merge_type == MergeType::TTLGroupBy && ctx->need_remove_expired_values)
+        new_part_ttl_infos.group_by_ttl_applied_at = std::max(new_part_ttl_infos.group_by_ttl_applied_at, global_ctx->time_of_merge);
     else if (global_ctx->future_part->merge_type == MergeType::TTLRecompress)
         new_part_ttl_infos.recompression_ttl_applied_at = std::max(new_part_ttl_infos.recompression_ttl_applied_at, global_ctx->time_of_merge);
 
@@ -2049,6 +2052,10 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::finalizeProjections() const
         auto squashed_chunk = Squashing::squash(
             projection_squash_plan.flush(),
             projection_squash_plan.getHeader());
+
+        /// No row passed the projection's filter: write an empty projection part, so the merged part keeps the projection.
+        if (!squashed_chunk && !ctx->projection_parts.contains(projection.name))
+            squashed_chunk = Chunk(projection_squash_plan.getHeader()->cloneEmptyColumns(), 0);
 
         if (squashed_chunk)
         {
