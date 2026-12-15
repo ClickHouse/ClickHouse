@@ -3,6 +3,7 @@
 #include <Interpreters/SetSerialization.h>
 #include <boost/functional/hash.hpp>
 
+#include <algorithm>
 #include <limits>
 #include <optional>
 #include <ranges>
@@ -479,21 +480,37 @@ static bool canEvaluateAndAtomsTogether(const ActionsDAG::NodeRawConstPtrs & ato
     return allReachableNodes(atoms, [](const ActionsDAG::Node * node) { return canEvaluateOnDiscardedRows(*node); });
 }
 
-/// Split the atoms to a separate DAG that filters by their conjunction.
-static ActionsAndName splitAndFilterGroup(ActionsDAG & dag, const ActionsDAG::NodeRawConstPtrs & atoms)
+/// Split on the conjunction so its arguments can stay lazy unless another output needs them.
+static ActionsAndName splitAndFilterGroup(
+    ActionsDAG & dag, const ActionsDAG::Node & output, ActionsDAG::NodeRawConstPtrs arguments, const ActionsDAG::NodeRawConstPtrs & atoms)
 {
-    auto split_result = dag.split(UnorderedSetWithMemoryTracking<const ActionsDAG::Node *>(atoms.begin(), atoms.end()), true, true);
-    dag = std::move(split_result.second);
+    const auto resolver = createInternalFunctionAndOverloadResolver();
+    const auto & group = dag.addFunction(resolver, atoms, {});
 
-    ActionsDAG::NodeRawConstPtrs arguments;
-    arguments.reserve(atoms.size());
-    for (const auto * atom : atoms)
-        arguments.push_back(split_result.split_nodes_mapping.at(atom));
+    /// Replace only the selected occurrences, keeping inputs from earlier splits and constants in order.
+    size_t next = 0;
+    for (auto & argument : arguments)
+    {
+        if (next == atoms.size())
+            break;
+        if (argument == atoms[next])
+        {
+            argument = next == 0 ? &group : nullptr;
+            ++next;
+        }
+    }
+    chassert(next == atoms.size());
+    std::erase(arguments, nullptr);
 
-    const auto & conjunction = split_result.first.addFunction(createInternalFunctionAndOverloadResolver(), std::move(arguments), {});
-    split_result.first.getOutputs().emplace(split_result.first.getOutputs().begin(), &conjunction);
-    auto name = conjunction.result_name;
-    return ActionsAndName{std::move(split_result.first), std::move(name)};
+    const auto & filter = dag.addFunction(resolver, std::move(arguments), output.result_name);
+    /// Regrouping `Bool` with a nullable argument can change the declared result type.
+    const bool same_type = filter.result_type->getName() == output.result_type->getName();
+    if (same_type)
+        std::ranges::replace(dag.getOutputs(), &output, &filter);
+
+    /// `split` visits even unreachable nodes. Drop the obsolete conjunction before splitting.
+    dag.removeUnusedActions(/*allow_remove_inputs=*/false, /*allow_constant_folding=*/false);
+    return splitSingleAndFilter(dag, same_type ? &group : atoms.front());
 }
 
 /// With `reorder`, `trySplitSingleAndFilter` may split an atom before the heavy atoms in front of it.
@@ -544,14 +561,16 @@ static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters
     {
         if (res.size() >= max_single_atom_filters)
         {
-            const auto * filter = &dag.findInOutputs(filter_name);
+            const auto & output = dag.findInOutputs(filter_name);
+            const auto * filter = &output;
             while (filter->type == ActionsDAG::ActionType::ALIAS)
                 filter = filter->children.at(0);
 
             if (filter->type != ActionsDAG::ActionType::FUNCTION || filter->function_base->getName() != FunctionAnd::name)
                 break;
 
-            auto atoms = ActionsDAG::extractConjunctionAtomsInWrittenOrder(filter);
+            auto arguments = ActionsDAG::extractConjunctionAtomsInWrittenOrder(filter);
+            auto atoms = arguments;
             std::erase_if(atoms, isTrivialSubtree);
 
             if (atoms.size() <= max_atoms_per_filter)
@@ -564,7 +583,7 @@ static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters
                 atoms.resize(reorder ? countAtomsSplitInWrittenOrder(atoms, max_atoms_per_filter) : max_atoms_per_filter);
                 if (atoms.size() > 1 && canEvaluateAndAtomsTogether(atoms))
                 {
-                    res.push_back(splitAndFilterGroup(dag, atoms));
+                    res.push_back(splitAndFilterGroup(dag, output, std::move(arguments), atoms));
                     continue;
                 }
             }
