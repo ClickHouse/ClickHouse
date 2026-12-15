@@ -57,6 +57,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         auto codec = DB::getCompressionCodecLZ4(static_cast<int>(p->level));
 
         size_t output_buffer_size = p->decompressed_size % 65536;
+        /// `ICompressionCodec::decompress` rejects a zero decompressed size before it reaches the codec.
+        if (output_buffer_size == 0)
+            return 0;
         size -= sizeof(AuxiliaryRandomData);
         size -= LZ4::ADDITIONAL_BYTES_AT_END_OF_BUFFER;
         data += sizeof(AuxiliaryRandomData) / sizeof(uint8_t);

@@ -477,16 +477,18 @@ static constexpr auto DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT = 54498
 /// of the connection that the initial query came through, in `ClientInfo`.
 static constexpr auto DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO = 54499;
 
+/// Preserve empty strings in unlimited `groupConcat` states with a non-empty separator.
+static constexpr auto DBMS_MIN_REVISION_WITH_GROUP_CONCAT_EMPTY_STRING = 54501;
+
 /// The `Query` packet carries the data encoding of the query (`Protocol::DataEncoding`). With `Formatted`, the server
 /// sends the result of the query encoded in an output format (`ResultFormat` and `FormattedData` packets) instead of
 /// `Native` blocks, and the client sends the data of an `INSERT` encoded in an input format (`FormattedData` packets)
 /// when the server asks for it with a `FormattedDataRequest` packet.
-static constexpr auto DBMS_MIN_PROTOCOL_VERSION_WITH_FORMATTED_DATA = 54501;
+static constexpr auto DBMS_MIN_PROTOCOL_VERSION_WITH_FORMATTED_DATA = 54502;
 
 /// The maximum size of the payload of a `FormattedData` packet. Senders split the data into packets of about
 /// `DBMS_DEFAULT_BUFFER_SIZE` bytes; the limit only protects the receiver from a peer that announces a huge packet.
 static constexpr auto DBMS_MAX_FORMATTED_DATA_PACKET_SIZE = 64ULL * 1024 * 1024;
-
 
 /// Version of ClickHouse TCP protocol.
 ///
@@ -495,7 +497,7 @@ static constexpr auto DBMS_MAX_FORMATTED_DATA_PACKET_SIZE = 64ULL * 1024 * 1024;
 /// NOTE: DBMS_TCP_PROTOCOL_VERSION has nothing common with VERSION_REVISION,
 /// later is just a number for server version (one number instead of commit SHA)
 /// for simplicity (sometimes it may be more convenient in some use cases).
-static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54501;
+static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54502;
 
 /// The `Native` revision of exchange data, its temporary files and runtime filter sets in a distributed plan. Fixed, so a bump of
 /// `DBMS_TCP_PROTOCOL_VERSION` does not change them. Before raising it, see the rules above
