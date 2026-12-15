@@ -473,6 +473,11 @@ struct Reader
 
         /// Initially `filter` is based only on column index, then it's updated after running prewhere.
         RowSet filter;
+        /// `filter.rows_pass` before the filter steps (the TopN filter, the row-level filter and `PREWHERE`): the rows
+        /// that are read, reported as read even if these steps filter them out (see
+        /// `ReadManager::ReadResult::virtual_rows_read`). Fewer than `filter.rows_total` with lazy materialization,
+        /// which reads only the requested rows.
+        size_t rows_pass_before_prewhere = 0;
 
         VectorWithMemoryTracking<ColumnSubchunk> columns;
         BlockMissingValues block_missing_values;
@@ -876,6 +881,9 @@ struct Reader
     Chunk formChunk(const RowGroup & row_group, RowSubgroup & row_subgroup);
     /// The compressed bytes of the columns read, for `num_rows` rows of the row group.
     size_t approxBytesRead(const RowGroup & row_group, size_t num_rows) const;
+    /// The same, but only for the columns that the filter steps up to `last_step` (counted from 1) read: what a row
+    /// subgroup in which these steps dropped every row has read.
+    size_t approxBytesReadByFilterSteps(const RowGroup & row_group, size_t num_rows, size_t last_step) const;
 
     /// Serves every column of `sample_block` read from the file from the columns cache in every row group; false if a chunk is missing.
     bool serveFromColumnsCacheOnly();
