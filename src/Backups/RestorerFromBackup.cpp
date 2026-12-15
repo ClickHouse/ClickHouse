@@ -665,7 +665,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 }
             }
 
-            /// A host may create the view without the user, so the initiator checks the tables its query reads, as a local restore does.
+            /// The hosts may create the view without a user, so the initiator checks the tables that its query reads.
             if (mode == Mode::CHECK_ACCESS_ONLY && create.select && create.is_materialized_view
                 && restore_settings.create_table != RestoreTableCreationMode::kMustExist && !database_skipped)
                 InterpreterCreateQuery::checkAccessForTablesOfMaterializedView(table_info.create_table_query, context);
