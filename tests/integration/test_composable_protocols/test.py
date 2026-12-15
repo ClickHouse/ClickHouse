@@ -348,6 +348,16 @@ def test_minimum_tls_version():
     result = query_native_tls_at_seclevel0(9443, "client_tls1_2.xml")
     assert "alert protocol version" in result, result
 
+    # Every client minimum also allows TLSv1.3: 9444 and 8446 accept only TLSv1.3.
+    for config in ("client_tls1.xml", "client_tls1_1.xml", "client_tls1_2.xml"):
+        result = query_native_tls_at_seclevel0(9444, config)
+        assert result == "1\n", (config, result)
+    result = server.query(
+        "SELECT * FROM url('https://127.0.0.1:8446/?query=SELECT%201', TSV, 'x UInt8') "
+        "SETTINGS http_max_tries = 1"
+    )
+    assert result == "1\n", result
+
 
 @pytest.mark.parametrize(
     "port, version",
