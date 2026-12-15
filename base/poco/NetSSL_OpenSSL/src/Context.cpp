@@ -364,8 +364,7 @@ static int poco_load_embedded_certificates(SSL_CTX * ctx, Context::CAPaths & caP
 
 void Context::init(const Params& params)
 {
-	/// The first context of the program loads `openSSL.distrustedPublicKeys`, unless the program has loaded it itself.
-	/// Without an application (library use) only an explicit load applies.
+	/// `appConfig` throws without an application (library use): then only an explicit load applies.
 	Poco::Util::AbstractConfiguration * config = nullptr;
 	try
 	{

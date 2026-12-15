@@ -41,7 +41,6 @@ namespace
 		return -1;
 	}
 
-	/// Exactly 64 hexadecimal digits, in either case.
 	constexpr std::optional<SPKIHash> parseSPKIHash(std::string_view hex)
 	{
 		SPKIHash result{};
