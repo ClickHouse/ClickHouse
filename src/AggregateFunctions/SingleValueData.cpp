@@ -178,14 +178,6 @@ void SingleValueDataFixed<T>::insertResultInto(IColumn & to, const DataTypePtr &
 }
 
 template <typename T>
-void SingleValueDataFixed<T>::read(ReadBuffer & buf, const ISerialization &, const DataTypePtr &, Arena *)
-{
-    readBinary(has_value, buf);
-    if (has())
-        readBinaryLittleEndian(value, buf);
-}
-
-template <typename T>
 bool SingleValueDataFixed<T>::isEqualTo(const IColumn & column, size_t index) const
 {
     return has() && assert_cast<const ColVecType &>(column).getData()[index] == value;
@@ -1093,6 +1085,7 @@ void SingleValueDataFixed<T>::compileMaxMerge(
 #define DISPATCH(TYPE) template struct SingleValueDataFixed<TYPE>;
 
 FOR_SINGLE_VALUE_NUMERIC_TYPES(DISPATCH)
+FOR_SINGLE_VALUE_WIDE_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
 
 
