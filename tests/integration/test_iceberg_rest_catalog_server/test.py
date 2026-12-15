@@ -20,6 +20,7 @@ from pyiceberg.types import LongType, NestedField, StringType
 
 from helpers.cluster import ClickHouseCluster
 from helpers.config_cluster import minio_access_key, minio_secret_key
+from helpers.s3_tools import minio_user
 from test_storage_s3.test_sts import run_s3_mocks
 
 cluster = ClickHouseCluster(__file__)
@@ -57,7 +58,7 @@ node_aux = cluster.add_instance(
     with_zookeeper=True,
 )
 
-# Mock STS. It hands out the MinIO credentials when the session name and external id match.
+# Mock STS. It hands out the keys of `minio_user` when the session name and external id match.
 sts = cluster.add_instance(
     name="sts.amazonaws.com",
     hostname="sts.amazonaws.com",
@@ -100,6 +101,9 @@ DEFAULT_SCHEMA = {
 
 
 keeper = None
+# Keys that the mock STS hands out. The fixture sets them.
+sts_access_key = None
+sts_secret_key = None
 
 
 def wait_catalog_ready(timeout=60, instance=None):
@@ -144,22 +148,25 @@ def keeper_store_root(keeper_parent=KEEPER_PARENT):
 
 @pytest.fixture(scope="module")
 def started_cluster():
-    global keeper
+    global keeper, sts_access_key, sts_secret_key
     try:
         cluster.start()
-        run_s3_mocks(cluster, [ROLE_SESSION_NAME, EXTERNAL_ID])
-        # One Keeper session for the whole module. It reconnects on its own if Keeper restarts.
-        keeper = cluster.get_kazoo_client("zoo1")
-        keeper.ensure_path("/aux_root")
-        if not cluster.minio_client.bucket_exists(BUCKET):
-            cluster.minio_client.make_bucket(BUCKET)
-        wait_catalog_ready()
-        wait_catalog_ready(instance=node_aux)
-        # The first warehouse of each node. The catalog parent node does not exist in Keeper yet.
-        create_warehouse("my_warehouse", BASE_LOCATION)
-        # A bucket root with a trailing slash as the base location.
-        create_warehouse("my_warehouse", f"s3://{BUCKET}/", instance=node_aux)
-        yield cluster
+        # The server logs vended keys on debug builds, and the MinIO root password must not reach the logs.
+        # So the mock STS hands out the keys of a separate MinIO user.
+        with minio_user(cluster, ["s3:*"]) as (sts_access_key, sts_secret_key):
+            run_s3_mocks(cluster, [ROLE_SESSION_NAME, EXTERNAL_ID, sts_access_key, sts_secret_key])
+            # One Keeper session for the whole module. It reconnects on its own if Keeper restarts.
+            keeper = cluster.get_kazoo_client("zoo1")
+            keeper.ensure_path("/aux_root")
+            if not cluster.minio_client.bucket_exists(BUCKET):
+                cluster.minio_client.make_bucket(BUCKET)
+            wait_catalog_ready()
+            wait_catalog_ready(instance=node_aux)
+            # The first warehouse of each node. The catalog parent node does not exist in Keeper yet.
+            create_warehouse("my_warehouse", BASE_LOCATION)
+            # A bucket root with a trailing slash as the base location.
+            create_warehouse("my_warehouse", f"s3://{BUCKET}/", instance=node_aux)
+            yield cluster
     finally:
         if keeper is not None:
             keeper.stop()
@@ -441,7 +448,6 @@ def load_pyiceberg_catalog():
     )
 
 
-# `vended_credentials = 0` is needed to avoid logging the MinIO password on debug builds.
 def create_database_query():
     token = base64.b64encode(":".join(DEFAULT_AUTH).encode()).decode()
     return f"""
@@ -1043,17 +1049,15 @@ def test_clickhouse_rest_catalog_client_location_not_a_uri(started_cluster):
         node.query("DROP DATABASE IF EXISTS rest_client_location_db")
 
 
-def clickhouse_catalog_database_query(name):
+# The database takes storage keys from the catalog, because `vended_credentials` is on by default.
+def clickhouse_catalog_database_query(name, extra_settings=""):
     return f"""
         DROP DATABASE IF EXISTS {name};
         SET allow_experimental_database_iceberg = 1;
         CREATE DATABASE {name}
         ENGINE = DataLakeCatalog
         SETTINGS catalog_type = 'clickhouse', warehouse = 'my_warehouse',
-            storage_endpoint = 'http://minio1:9001/{BUCKET}',
-            vended_credentials = 0,
-            aws_access_key_id = '{minio_access_key}',
-            aws_secret_access_key = '{minio_secret_key}'
+            storage_endpoint = 'http://minio1:9001/{BUCKET}'{extra_settings}
         """
 
 
@@ -1084,6 +1088,28 @@ def test_clickhouse_catalog_type(started_cluster):
 
         node.query(f"DROP TABLE {db}.`{ns}.created`")
         assert not table_exists(ns, "created")
+    finally:
+        node.query(f"DROP DATABASE IF EXISTS {db}")
+
+
+def test_clickhouse_catalog_type_static_credentials(started_cluster):
+    """With `vended_credentials = 0`, a database with `catalog_type = 'clickhouse'` uses storage keys from its settings."""
+    ns = f"chstatic_{uuid.uuid4().hex[:8]}"
+    create_namespace([ns])
+    create_table(ns, "events")
+    db = "ch_catalog_static_db"
+    table = f"{db}.`{ns}.events`"
+
+    static_credentials = f"""
+        , vended_credentials = 0,
+        aws_access_key_id = '{minio_access_key}',
+        aws_secret_access_key = '{minio_secret_key}'
+    """
+    node.query(clickhouse_catalog_database_query(db, static_credentials))
+    try:
+        assert node.query(f"SELECT count() FROM {table}") == "0\n"
+        node.query(f"INSERT INTO {table} SETTINGS allow_insert_into_iceberg = 1 VALUES (1, 'a'), (2, 'b')")
+        assert node.query(f"SELECT id, name FROM {table} ORDER BY id") == "1\ta\n2\tb\n"
     finally:
         node.query(f"DROP DATABASE IF EXISTS {db}")
 
@@ -2849,9 +2875,9 @@ VENDING_HEADERS = {"X-Iceberg-Access-Delegation": "vended-credentials"}
 
 def assert_vended_credentials(result):
     config = result["config"]
-    # The mock STS hands out the MinIO keys.
-    assert config["s3.access-key-id"] == minio_access_key
-    assert config["s3.secret-access-key"] == minio_secret_key
+    # The mock STS hands out the keys of `minio_user`.
+    assert config["s3.access-key-id"] == sts_access_key
+    assert config["s3.secret-access-key"] == sts_secret_key
     current_time_ms = time.time() * 1000
     assert int(config["s3.session-token-expires-at-ms"]) > current_time_ms
     # The credentials are for the table location.

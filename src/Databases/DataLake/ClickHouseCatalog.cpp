@@ -9,6 +9,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Poco/Net/HTTPRequest.h>
 
+#include <algorithm>
 #include <sstream>
 
 namespace DB::ErrorCodes
@@ -41,10 +42,11 @@ ClickHouseCatalog::ClickHouseCatalog(
     state.set(std::make_unique<const CatalogState>(std::move(initial_state)));
 }
 
-String ClickHouseCatalog::callService(const String & method, const Poco::URI & uri, const String & body) const
+String ClickHouseCatalog::callService(const String & method, const Poco::URI & uri, const String & body, bool vend_credentials) const
 {
     /// ClickHouse checks grants on the database for the user of each query. So catalog checks no user for these requests.
-    const auto response = service->handleInternalRequest({.method = method, .uri = uri.getPathAndQuery(), .body = body});
+    const auto response = service->handleInternalRequest(
+        {.method = method, .uri = uri.getPathAndQuery(), .body = body, .vend_credentials = vend_credentials});
 
     /// With real HTTP, an error status arrives as `HTTPException`. `RestCatalog` catches it, for example 404 means a missing table.
     /// Throw the same exception for an error status from the service.
@@ -64,7 +66,7 @@ std::unique_ptr<DB::ReadBuffer> ClickHouseCatalog::createReadBuffer(
     const CatalogState & catalog_state,
     const std::string & endpoint,
     const Poco::URI::QueryParameters & params,
-    const DB::HTTPHeaderEntries & /* headers */,
+    const DB::HTTPHeaderEntries & headers,
     const std::optional<DB::HTTPHeaderEntries> & /* auth_headers */) const
 {
     /// Skip URL encoding. Catalog expects encoded names, like `foo%2Fbar`.
@@ -72,7 +74,12 @@ std::unique_ptr<DB::ReadBuffer> ClickHouseCatalog::createReadBuffer(
     if (!params.empty())
         uri.setQueryParameters(params);
 
-    return std::make_unique<DB::ReadBufferFromOwnString>(callService(Poco::Net::HTTPRequest::HTTP_GET, uri, /* body */ {}));
+    /// `RestCatalog` asks for storage credentials with this header. Service takes a flag instead.
+    const bool vend_credentials = std::ranges::any_of(
+        headers, [](const auto & header) { return header.name == "X-Iceberg-Access-Delegation"; });
+
+    return std::make_unique<DB::ReadBufferFromOwnString>(
+        callService(Poco::Net::HTTPRequest::HTTP_GET, uri, /* body */ {}, vend_credentials));
 }
 
 String ClickHouseCatalog::sendRequest(
@@ -91,7 +98,8 @@ String ClickHouseCatalog::sendRequest(
     /// Skip URL encoding. Catalog expects encoded names, like `foo%2Fbar`.
     Poco::URI uri(endpoint, /* enable_url_encoding */ false);
 
-    auto response = callService(method, uri, body);
+    /// `RestCatalog` takes storage credentials only from load table, which goes through `createReadBuffer`.
+    auto response = callService(method, uri, body, /* vend_credentials */ false);
     return ignore_result ? String{} : response;
 }
 

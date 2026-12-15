@@ -54,7 +54,7 @@ private:
         bool allow_retries) const override;
 
     /// Runs one request in catalog service and returns response body.
-    String callService(const String & method, const Poco::URI & uri, const String & body) const;
+    String callService(const String & method, const Poco::URI & uri, const String & body, bool vend_credentials) const;
 
     const DB::IcebergRESTCatalogServicePtr service;
 };
