@@ -684,7 +684,7 @@ struct SortingInputOrder
 
 /// Whether a match that requires the key above the minimum of its type (`negate` maps the minimum to itself) can be wrong for
 /// `reading`. It is proven only for an ascending first key column: there the first index value of every part is its smallest value.
-/// Parallel replicas plan with their own snapshots of the parts, and the types wider than `Int64` are not checked.
+/// Parallel replicas plan with their own snapshots of the parts.
 bool canWrapAtTypeMinimum(const MatchedTrees::Match & match, size_t key_position, int reverse_indicator, const ReadFromMergeTree * reading)
 {
     const bool requires_check = match.monotonicity && match.monotonicity->requires_key_above_type_minimum;
