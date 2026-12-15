@@ -51,7 +51,7 @@ if [ "$inner_uuid" != "00000000-0000-0000-0000-000000000000" ]; then
 fi
 $CLICKHOUSE_CLIENT -q "DROP TABLE \`$inner_name\` SYNC"
 # The server warns about an explicit UUID when the database of the test is `Replicated`.
-$CLICKHOUSE_CLIENT --send_logs_level=none --database_replicated_allow_explicit_uuid 1 -q "CREATE TABLE \`$inner_name\` $uuid_clause ENGINE = Alias(currentDatabase(), 'victim')"
+$CLICKHOUSE_CLIENT --send_logs_level=none --database_replicated_allow_explicit_uuid 1 --allow_experimental_alias_table_engine 1 -q "CREATE TABLE \`$inner_name\` $uuid_clause ENGINE = Alias(currentDatabase(), 'victim')"
 
 echo "--- the user has no grant on the target of the alias"
 result -q "TRUNCATE TABLE victim"
