@@ -598,6 +598,11 @@ public:
 
         response.setContentType("application/json");
 
+        /// `X-ClickHouse-Summary` is built from the progress passed to the output buffer.
+        context->setProgressCallback(
+            [&out = parent().getOutputStream(response), &request_context = context](const Progress & progress)
+            { out.onProgress(progress, request_context); });
+
         /// Dispatch by the trailing path segment only (e.g. "/query_range", "/query"), so the same
         /// endpoint works both bare ("/api/v1/query") and behind a configured prefix ("/prefix/api/v1/query").
         /// Use the decoded path without the query string (matching APIv1Impl::getImpl) so a
