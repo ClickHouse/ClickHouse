@@ -13,6 +13,7 @@
 #include <Common/filesystemHelpers.h>
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
+#include <Storages/StorageFile.h>
 
 
 namespace DB
@@ -48,6 +49,8 @@ InputFormatErrorsLogger::InputFormatErrorsLogger(const ContextPtr & context) : m
 
     if (context->getApplicationType() == Context::ApplicationType::SERVER)
     {
+        StorageFile::checkAccessForWritingFiles(context);
+
         /// `WriteBufferFromFile` requires a local-filesystem destination, but
         /// `user_files_policy` may resolve `user_files_path` to a non-local disk
         /// root (e.g. `s3_plain`) whose `getPath()` is a virtual marker. Reject
