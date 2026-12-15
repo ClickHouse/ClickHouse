@@ -221,6 +221,17 @@ NO_INLINE BuildResult insertKeys(Map & map, KeyGetter & key_getter, const Insert
                     result.all_values_unique = false;
                 }
             }
+            else if constexpr (CountJoinMaps<Maps>)
+            {
+                if (emplace_result.isInserted())
+                {
+                    if constexpr (std::is_same_v<Mapped, RowRefWithCount>)
+                        new (&emplace_result.getMapped()) RowRefWithCount{RowRef(block_no, ind), 0};
+                    else
+                        new (&emplace_result.getMapped()) RowCount{};
+                }
+                ++emplace_result.getMapped().remaining;
+            }
             else
             {
                 /// A set map holds no reference to a right row, so there is nothing to do beyond adding the key.
@@ -228,11 +239,12 @@ NO_INLINE BuildResult insertKeys(Map & map, KeyGetter & key_getter, const Insert
                 static_assert(SetJoinMaps<Maps>);
             }
         });
-    if constexpr (std::is_same_v<Maps, HashJoin::MapsOne> || SetJoinMaps<Maps>)
+    /// A count map with a ref refers to the row of each new key, so its block has to be kept.
+    if constexpr (std::is_same_v<Maps, HashJoin::MapsOne> || SetJoinMaps<Maps> || std::is_same_v<Maps, HashJoin::MapsCountWithRef>)
         result.is_inserted |= new_keys != 0;
     /// NULL keys are not inserted into the hash table; their block is kept for RIGHT and FULL joins. A set map is never used by
-    /// one of those.
-    if constexpr (!SetJoinMaps<Maps>)
+    /// one of those, and the keys of a count map are never NULL.
+    if constexpr (!SetJoinMaps<Maps> && !CountJoinMaps<Maps>)
         result.is_inserted |= skipped_null_key;
     return result;
 }
@@ -316,7 +328,10 @@ BuildResult HashJoinTable::insertTyped(
     SCOPE_EXIT({ add_bytes(arena.allocatedBytes() - arena_bytes_before); });
 
     BuildResult result;
-    if constexpr (!SetJoinMaps<Maps>)
+    /// A count map keeps every block that another algorithm may take back, because each of its rows adds to a count.
+    if constexpr (CountJoinMaps<Maps>)
+        result.is_inserted = settings.must_keep_right_blocks;
+    else if constexpr (!SetJoinMaps<Maps>)
         result.is_inserted = !std::is_same_v<Maps, HashJoin::MapsOne>;
 
     auto insert_slot = [&](size_t slot)

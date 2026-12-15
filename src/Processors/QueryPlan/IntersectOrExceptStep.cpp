@@ -71,9 +71,10 @@ static SharedHeader checkHeaders(const SharedHeaders & input_headers)
 }
 
 IntersectOrExceptStep::IntersectOrExceptStep(
-    SharedHeaders input_headers_, Operator operator_, size_t max_threads_)
+    SharedHeaders input_headers_, Operator operator_, size_t max_threads_, ContextPtr join_rewrite_context_)
     : current_operator(operator_)
     , max_threads(max_threads_)
+    , join_rewrite_context(std::move(join_rewrite_context_))
 {
     updateInputHeaders(std::move(input_headers_));
 }
@@ -179,7 +180,8 @@ QueryPlanStepPtr IntersectOrExceptStep::deserialize(Deserialization & ctx)
     /// `UNKNOWN` is a member of the enum but not a valid operator, reject it too.
     if (!current_operator || *current_operator == Operator::UNKNOWN)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected intersect/except operator value {}", static_cast<UInt32>(operator_value));
-    return std::make_unique<IntersectOrExceptStep>(ctx.input_headers, *current_operator, /*max_threads_=*/0);
+    /// A worker runs the plan the initiator chose.
+    return std::make_unique<IntersectOrExceptStep>(ctx.input_headers, *current_operator, /*max_threads_=*/0, /*join_rewrite_context_=*/nullptr);
 }
 
 void registerIntersectOrExceptStep(QueryPlanStepRegistry & registry);

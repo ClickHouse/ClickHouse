@@ -11,7 +11,7 @@
 namespace DB
 {
 
-/// MapsTemplate is one of MapsOne, MapsAll, MapsAsof and MapsSet
+/// MapsTemplate is one of MapsOne, MapsAll, MapsAsof, MapsSet, MapsCount and MapsCountWithRef
 template <JoinKind KIND, JoinStrictness STRICTNESS, typename MapsTemplate>
 class HashJoinMethods
 {
@@ -21,7 +21,8 @@ public:
         ScatteredBlock block,
         const Block & block_with_columns_to_add,
         JoinProbe::LeftBlockState & left_block_state,
-        bool is_join_get = false);
+        bool is_join_get = false,
+        SetOperationProbeState * probe_state = nullptr);
 
 private:
     /// Cut first num_rows rows from block in place and returns block with remaining rows
@@ -68,6 +69,9 @@ extern template class HashJoinMethods<JoinKind::Right, JoinStrictness::All, Hash
 extern template class HashJoinMethods<JoinKind::Right, JoinStrictness::Semi, HashJoin::MapsAll>;
 extern template class HashJoinMethods<JoinKind::Right, JoinStrictness::Anti, HashJoin::MapsAll>;
 extern template class HashJoinMethods<JoinKind::Right, JoinStrictness::Anti, HashJoin::MapsOne>;
+extern template class HashJoinMethods<JoinKind::Inner, JoinStrictness::Any, HashJoin::MapsCount>;
+extern template class HashJoinMethods<JoinKind::Left, JoinStrictness::Anti, HashJoin::MapsCount>;
+extern template class HashJoinMethods<JoinKind::Right, JoinStrictness::Anti, HashJoin::MapsCountWithRef>;
 extern template class HashJoinMethods<JoinKind::Right, JoinStrictness::Asof, HashJoin::MapsAsof>;
 
 extern template class HashJoinMethods<JoinKind::Inner, JoinStrictness::RightAny, HashJoin::MapsOne>;

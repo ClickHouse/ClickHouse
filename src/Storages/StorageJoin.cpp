@@ -839,8 +839,8 @@ protected:
                 {
                     /// `StorageJoin` reads the right rows back out of the maps, so it never stores them
                     /// in a map that keeps none.
-                    if constexpr (SetJoinMaps<Maps>)
-                        throw Exception(ErrorCodes::LOGICAL_ERROR, "StorageJoin cannot read rows from a set map");
+                    if constexpr (SetJoinMaps<Maps> || CountJoinMaps<Maps>)
+                        throw Exception(ErrorCodes::LOGICAL_ERROR, "StorageJoin cannot read rows from a set or count map");
                     else
                         chunk = createChunk<kind, strictness, Maps>();
                 }))

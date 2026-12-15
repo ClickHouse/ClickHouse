@@ -158,7 +158,8 @@ void InterpreterSelectIntersectExceptQuery::buildQueryPlan(QueryPlan & query_pla
     auto step = std::make_unique<IntersectOrExceptStep>(
         std::move(headers),
         final_operator,
-        getEffectiveMaxThreads(*context));
+        getEffectiveMaxThreads(*context),
+        /*join_rewrite_context_=*/nullptr);
     query_plan.unitePlans(std::move(step), std::move(plans));
 
     const auto & query = query_ptr->as<ASTSelectIntersectExceptQuery &>();

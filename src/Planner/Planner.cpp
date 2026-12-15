@@ -43,6 +43,7 @@
 #include <Processors/QueryPlan/NegativeLimitStep.h>
 #include <Processors/QueryPlan/OffsetStep.h>
 #include <Processors/QueryPlan/ShuffleStep.h>
+#include <Processors/QueryPlan/SetOperationJoin.h>
 #include <Processors/QueryPlan/NegativeOffsetStep.h>
 #include <Processors/QueryPlan/BypassExtremesSteps.h>
 #include <Processors/QueryPlan/ExtremesStep.h>
@@ -710,52 +711,18 @@ static QueryPlan buildIntersectOrExceptDistinctAsJoin(
 {
     chassert(query_plans.size() == 2);
 
-    const auto & settings = query_context->getSettingsRef();
-    const bool is_intersect = union_mode == SelectUnionMode::INTERSECT_DISTINCT;
-    const size_t num_columns = header.columns();
-
-    /// The join addresses columns by name, and both arms have the names of the union header, possibly repeated.
     for (size_t arm = 0; arm < 2; ++arm)
-        renameColumnsByPosition(*query_plans[arm], header, [arm](size_t i) { return fmt::format("__set_operation_{}_{}", arm, i); });
-
-    const auto & left_header = query_plans[0]->getCurrentHeader();
-    const auto & right_header = query_plans[1]->getCurrentHeader();
-
-    JoinExpressionActions join_expression_actions(*left_header, *right_header);
-    VectorWithMemoryTracking<JoinActionRef> predicates;
-    predicates.reserve(num_columns);
-    std::vector<const ActionsDAG::Node *> output_nodes;
-    output_nodes.reserve(num_columns);
-    for (size_t i = 0; i < num_columns; ++i)
     {
-        auto left = join_expression_actions.findNode(left_header->getByPosition(i).name, /*is_input=*/ true);
-        auto right = join_expression_actions.findNode(right_header->getByPosition(i).name, /*is_input=*/ true);
-        predicates.push_back(JoinActionRef::transform({left, right}, JoinActionRef::AddFunction(JoinConditionOperator::NullSafeEquals)));
-        output_nodes.push_back(left.getNode());
+        auto & plan = *query_plans[arm];
+        const auto arm_header = plan.getCurrentHeader();
+        plan.addStep(std::make_unique<ExpressionStep>(arm_header, makeSetOperationArmRenaming(*arm_header, arm)));
     }
-    join_expression_actions.getActionsDAG()->getOutputs() = output_nodes;
 
-    /// EXCEPT is LEFT ANTI built on the right arm, so the left arm streams, as in the set-operation step. The optimizer
-    /// may swap the sides to RIGHT ANTI when the left arm is the smaller one.
-    JoinOperator join_operator(
-        is_intersect ? JoinKind::Inner : JoinKind::Left,
-        is_intersect ? JoinStrictness::Any : JoinStrictness::Anti,
-        JoinLocality::Unspecified,
-        std::move(predicates));
-    join_operator.set_operation = is_intersect ? JoinSetOperation::IntersectDistinct : JoinSetOperation::ExceptDistinct;
-
-    auto join_step = std::make_unique<JoinStepLogical>(
-        left_header,
-        right_header,
-        std::move(join_operator),
-        std::move(join_expression_actions),
-        std::move(output_nodes),
-        JoinSettings(settings, query_context->getJoinAnalyzeMode()),
-        SortingStep::Settings(settings));
-    if (is_intersect)
-        join_step->setStepDescription("INTERSECT DISTINCT");
-    else
-        join_step->setStepDescription("EXCEPT DISTINCT");
+    auto join_step = makeSetOperationJoin(
+        union_mode == SelectUnionMode::INTERSECT_DISTINCT ? JoinSetOperation::IntersectDistinct : JoinSetOperation::ExceptDistinct,
+        query_plans[0]->getCurrentHeader(),
+        query_plans[1]->getCurrentHeader(),
+        query_context);
 
     QueryPlan result;
     result.unitePlans(std::move(join_step), std::move(query_plans));
@@ -914,7 +881,7 @@ void Planner::buildPlanForUnionNode()
             intersect_or_except_operator = IntersectOrExceptStep::Operator::EXCEPT_DISTINCT;
 
         auto union_step
-            = std::make_unique<IntersectOrExceptStep>(std::move(query_plans_headers), intersect_or_except_operator, max_threads);
+            = std::make_unique<IntersectOrExceptStep>(std::move(query_plans_headers), intersect_or_except_operator, max_threads, query_context);
         query_plan.unitePlans(std::move(union_step), std::move(query_plans));
     }
 

@@ -1,4 +1,5 @@
 #pragma once
+#include <Interpreters/Context_fwd.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Parsers/ASTSelectIntersectExceptQuery.h>
 
@@ -12,12 +13,15 @@ public:
     using Operator = ASTSelectIntersectExceptQuery::Operator;
 
     /// max_threads is used to limit the number of threads for result pipeline.
-    IntersectOrExceptStep(SharedHeaders input_headers_, Operator operator_, size_t max_threads_ = 0);
+    /// The settings of `join_rewrite_context_` decide whether the optimizer runs `INTERSECT ALL` or `EXCEPT ALL` as a
+    /// join; without it, the optimizer keeps the step.
+    IntersectOrExceptStep(SharedHeaders input_headers_, Operator operator_, size_t max_threads_, ContextPtr join_rewrite_context_);
 
     [[nodiscard]] String getName() const override { return "IntersectOrExcept"; }
 
     [[nodiscard]] Operator getOperator() const { return current_operator; }
     [[nodiscard]] size_t getMaxThreads() const { return max_threads; }
+    [[nodiscard]] const ContextPtr & getJoinRewriteContext() const { return join_rewrite_context; }
 
     QueryPipelineBuilderPtr updatePipeline(QueryPipelineBuilders pipelines, const BuildQueryPipelineSettings & settings) override;
 
@@ -34,6 +38,7 @@ private:
 
     Operator current_operator;
     size_t max_threads;
+    ContextPtr join_rewrite_context;
 };
 
 }

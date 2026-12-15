@@ -1671,7 +1671,7 @@ static size_t tryPushDownOverIntersectOrExceptStep(QueryPlan::Node * parent_node
     ///                          - Something
 
     child = std::make_unique<IntersectOrExceptStep>(
-        input_headers, intersect_or_except->getOperator(), intersect_or_except->getMaxThreads());
+        input_headers, intersect_or_except->getOperator(), intersect_or_except->getMaxThreads(), intersect_or_except->getJoinRewriteContext());
 
     std::swap(parent, child);
     std::swap(parent_node->children, child_node->children);

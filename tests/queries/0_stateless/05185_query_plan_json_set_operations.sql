@@ -15,6 +15,8 @@
 -- told by the decline trace that they are not `SELECT` queries. This test is what would notice.
 
 SET log_query_plans = 1;
+-- Otherwise `INTERSECT` and `EXCEPT`, which mean their `ALL` variants by default, run as a join without the counted step.
+SET rewrite_intersect_except_all_to_join = 0;
 
 SELECT number FROM numbers(10) INTERSECT SELECT number FROM numbers(5)
     SETTINGS log_comment = '05185_intersect' FORMAT Null;
