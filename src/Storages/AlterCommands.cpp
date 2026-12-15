@@ -2615,6 +2615,25 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         backQuote(column_name));
             }
 
+            /// Later commands of the same `ALTER`, such as a type change that checks the default, see the column as `apply` leaves it.
+            if (command.to_remove == AlterCommand::RemoveProperty::DEFAULT
+                || command.to_remove == AlterCommand::RemoveProperty::MATERIALIZED
+                || command.to_remove == AlterCommand::RemoveProperty::ALIAS)
+            {
+                all_columns.modify(column_name, [](ColumnDescription & column) { column.default_desc = ColumnDefault{}; });
+            }
+            else if (command.default_expression)
+            {
+                all_columns.modify(
+                    column_name,
+                    [&command](ColumnDescription & column)
+                    {
+                        column.default_desc.kind = command.default_kind;
+                        column.default_desc.expression = command.default_expression;
+                        column.default_desc.ephemeral_default = command.ephemeral_default;
+                    });
+            }
+
             modified_columns.emplace(column_name);
         }
         else if (command.type == AlterCommand::DROP_COLUMN)

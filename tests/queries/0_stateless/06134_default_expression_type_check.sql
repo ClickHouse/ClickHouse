@@ -62,6 +62,41 @@ ALTER TABLE t_44150_modify MODIFY COLUMN s UInt64;
 INSERT INTO t_44150_modify (vector) VALUES ([1, 2, 3]);
 SELECT s FROM t_44150_modify;
 
+-- A later command of the same `ALTER` sees the default as the earlier ones leave it: a type change checks the default
+-- the column has at that point, not the one stored before the `ALTER`.
+-- A removed default leaves nothing to check.
+CREATE TABLE t_44150_remove (v Array(Float32), b String DEFAULT v) ENGINE = MergeTree ORDER BY tuple();
+ALTER TABLE t_44150_remove MODIFY COLUMN b REMOVE DEFAULT, MODIFY COLUMN b Float32;
+INSERT INTO t_44150_remove (v) VALUES ([1]);
+SELECT b FROM t_44150_remove;
+
+-- A replaced default is checked instead of the old one: here it is accepted ...
+CREATE TABLE t_44150_replace (v Array(Float32), b String DEFAULT v) ENGINE = MergeTree ORDER BY tuple();
+ALTER TABLE t_44150_replace MODIFY COLUMN b DEFAULT v[1], MODIFY COLUMN b Float32;
+INSERT INTO t_44150_replace (v) VALUES ([1]);
+SELECT b FROM t_44150_replace;
+
+-- ... and here rejected, although the old default converts.
+CREATE TABLE t_44150_reverse (v Array(Float32), b String DEFAULT '1') ENGINE = MergeTree ORDER BY tuple();
+ALTER TABLE t_44150_reverse MODIFY COLUMN b DEFAULT v, MODIFY COLUMN b Float32; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+
+-- `MATERIALIZED` and `ALIAS` are removed the same way.
+CREATE TABLE t_44150_remove_materialized (v Array(Float32), b String MATERIALIZED v) ENGINE = MergeTree ORDER BY tuple();
+ALTER TABLE t_44150_remove_materialized MODIFY COLUMN b REMOVE MATERIALIZED, MODIFY COLUMN b Float32;
+INSERT INTO t_44150_remove_materialized (v) VALUES ([1]);
+SELECT b FROM t_44150_remove_materialized;
+
+CREATE TABLE t_44150_remove_alias (v Array(Float32), b String ALIAS v) ENGINE = MergeTree ORDER BY tuple();
+ALTER TABLE t_44150_remove_alias MODIFY COLUMN b REMOVE ALIAS, MODIFY COLUMN b Float32;
+INSERT INTO t_44150_remove_alias (v) VALUES ([1]);
+SELECT b FROM t_44150_remove_alias;
+
+-- The same for `DROP COLUMN`: a column is dropped if no default reads it once the earlier commands are applied.
+CREATE TABLE t_44150_drop (v Array(Float32), w Array(Float32), b String DEFAULT v, e String DEFAULT '1') ENGINE = MergeTree ORDER BY tuple();
+ALTER TABLE t_44150_drop MODIFY COLUMN b REMOVE DEFAULT, DROP COLUMN v;
+ALTER TABLE t_44150_drop MODIFY COLUMN e DEFAULT toString(w), DROP COLUMN w; -- { serverError ILLEGAL_COLUMN }
+SELECT groupArray(name) FROM (SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 't_44150_drop' ORDER BY name);
+
 -- An impossible conversion nested in a composite type is found only when the conversion is executed.
 CREATE TABLE t_44150_nested (src Tuple(Array(Float32)), dst Tuple(Float32) DEFAULT src) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
@@ -164,6 +199,12 @@ SELECT vector16 FROM t_44150_sphere;
 DROP TABLE t_44150;
 DROP TABLE t_44150_str;
 DROP TABLE t_44150_modify;
+DROP TABLE t_44150_remove;
+DROP TABLE t_44150_replace;
+DROP TABLE t_44150_reverse;
+DROP TABLE t_44150_remove_materialized;
+DROP TABLE t_44150_remove_alias;
+DROP TABLE t_44150_drop;
 DROP TABLE t_44150_nested;
 DROP TABLE t_44150_alter;
 DROP TABLE t_44150_safe;
