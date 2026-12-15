@@ -3134,6 +3134,8 @@ struct MutationContext
     String mrk_extension;
 
     std::vector<ProjectionDescriptionRawPtr> projections_to_build;
+    /// projections that only lose the rows that a lightweight delete removes
+    std::vector<ProjectionDescriptionRawPtr> projections_to_filter;
     IMergeTreeDataPart::MinMaxIndexPtr minmax_idx;
     NamesAndTypesList minmax_idx_columns{};
 
@@ -3210,6 +3212,39 @@ struct MutationContext
 
 using MutationContextPtr = std::shared_ptr<MutationContext>;
 
+/// merges one projection part without the rows whose parent rows the mutation deleted
+class FilterProjectionPartTask final : public MergeProjectionsIndexesTask
+{
+public:
+    FilterProjectionPartTask(MergeTaskPtr merge_task_, String projection_name_, MergeTreeData::MutableDataPartPtr new_data_part_)
+        : merge_task(std::move(merge_task_))
+        , projection_name(std::move(projection_name_))
+        , new_data_part(std::move(new_data_part_))
+    {
+    }
+
+    bool executeStep() override
+    {
+        if (merge_task->execute())
+            return true;
+
+        auto part = merge_task->takeResultPart();
+        part->getDataPartStorage().commitTransaction();
+        new_data_part->addProjectionPart(part->name, std::move(part));
+        return false;
+    }
+
+    void addToChecksums(MergeTreeDataPartChecksums &) override {}
+    MutableDataPartsVector extractTemporaryParts() override { return {}; }
+    [[nodiscard]] String getProjectionName() const override { return projection_name; }
+    void cancel() noexcept override { merge_task->cancel(); }
+
+private:
+    MergeTaskPtr merge_task;
+    String projection_name;
+    MergeTreeData::MutableDataPartPtr new_data_part;
+};
+
 // This class is responsible for:
 // 1. get projection pipeline and a sink to write parts
 // 2. build an executor that can write block to the input stream (actually we can write through it to generate as many parts as possible)
@@ -3279,6 +3314,8 @@ public:
     {
         if (temporary_text_index_storage)
             tryUndoTransaction(*temporary_text_index_storage);
+        for (const auto & task : merge_subtasks)
+            task->cancel();
         tryCleanupTemporaryFiles();
     }
 
@@ -3323,6 +3360,8 @@ private:
     /// Post-calculate squash: accumulates calculated projection blocks before writing
     /// temporary projection parts.
     std::vector<Squashing> projection_squashes;
+    /// rows that the lightweight delete keeps
+    std::shared_ptr<MergedPartOffsetsWithDrops> kept_rows;
     const ProjectionsDescription & projections;
 
     MutableDataPartStoragePtr temporary_text_index_storage;
@@ -3373,10 +3412,15 @@ void PartMergerWriter::prepare()
             settings[Setting::min_insert_block_size_bytes]);
     }
 
+    if (!ctx->projections_to_filter.empty())
+        kept_rows = std::make_shared<MergedPartOffsetsWithDrops>(std::vector<UInt64>{ctx->source_part->rows_count}, /*rows_keep_offsets_=*/ true);
+
     {
         auto * elem = (*ctx->mutate_entry)->ptr();
         std::lock_guard lock(elem->projection_introspection_mutex);
         for (const auto * projection : ctx->projections_to_build)
+            elem->projections_pending.push_back(projection->name);
+        for (const auto * projection : ctx->projections_to_filter)
             elem->projections_pending.push_back(projection->name);
     }
 
@@ -3421,6 +3465,20 @@ bool PartMergerWriter::mutateOriginalPartAndPrepareProjections()
             existing_rows_count += MutationHelpers::getExistingRowsCount(cur_block);
 
         UInt64 starting_offset = (*ctx->mutate_entry)->rows_written;
+        if (kept_rows)
+        {
+            /// the mutation reads every row in order, so this is the offset in the part
+            auto row_exists_column = cur_block.getByName(RowExistsColumn::name).column->convertToFullColumnIfConst();
+            const auto & row_exists = assert_cast<const ColumnUInt8 &>(*row_exists_column).getData();
+            PaddedPODArray<UInt64> kept_offsets;
+            for (size_t row = 0; row < row_exists.size(); ++row)
+                if (row_exists[row])
+                    kept_offsets.push_back(starting_offset + row);
+
+            PaddedPODArray<UInt64> part_indexes(kept_offsets.size(), 0);
+            kept_rows->insert(part_indexes.begin(), part_indexes.end(), kept_offsets.begin());
+        }
+
         if (!ctx->projections_to_build.empty())
         {
             /// Build a slim block containing only the columns required by at least one
@@ -3598,6 +3656,47 @@ void PartMergerWriter::finalizeTempProjectionsAndIndexes()
 
         if (squashed_chunk)
             writeTempProjectionPart(i, std::move(squashed_chunk));
+    }
+
+    if (kept_rows)
+    {
+        kept_rows->flush();
+
+        for (const auto * projection : ctx->projections_to_filter)
+        {
+            auto projection_future_part = std::make_shared<FutureMergedMutatedPart>();
+            projection_future_part->assign({ctx->source_part->getProjectionParts().at(projection->name)}, /*patch_parts_=*/ {}, projection);
+            projection_future_part->name = projection->name;
+            projection_future_part->part_info = MergeListElement::FAKE_RESULT_PART_FOR_PROJECTION;
+
+            MergeTreeData::MergingParams projection_merging_params;
+            projection_merging_params.mode = MergeTreeData::MergingParams::Ordinary;
+
+            auto merge_task = std::make_shared<MergeTask>(
+                projection_future_part,
+                projection->metadata,
+                ctx->mutate_entry,
+                std::make_unique<MergeListElement>((*ctx->mutate_entry)->table_id, projection_future_part, ctx->context),
+                ctx->time_of_mutation,
+                ctx->context,
+                *ctx->holder,
+                ctx->space_reservation,
+                /*deduplicate_=*/ false,
+                Names{},
+                /*cleanup_=*/ false,
+                projection_merging_params,
+                projection,
+                ctx->new_data_part.get(),
+                kept_rows,
+                ".proj",
+                NO_TRANSACTION_PTR,
+                ctx->data,
+                ctx->mutator,
+                &ctx->mutator->merges_blocker,
+                &ctx->mutator->ttl_merges_blocker);
+
+            merge_subtasks.push_back(std::make_unique<FilterProjectionPartTask>(std::move(merge_task), projection->name, ctx->new_data_part));
+        }
     }
 
     for (auto && [projection_name, temporary_projection_parts] : projection_parts)
@@ -4033,7 +4132,8 @@ private:
                 || (!is_per_file_compatible_part_storage
                     && (ctx->source_part->hasProjection(projection.name) || ctx->source_part->hasUnloadedProjection(projection.name))
                     && !ctx->source_part->hasBrokenProjection(projection.name)))
-                && !lightweight_delete_drop;
+                && !lightweight_delete_drop
+                && !std::ranges::contains(ctx->projections_to_filter, &projection);
 
             if (need_recalculate)
             {
@@ -5738,7 +5838,21 @@ bool MutateTask::prepare()
                 if (!ctx->source_part->hasProjection(projection.name) && !ctx->source_part->hasUnloadedProjection(projection.name))
                     continue;
 
-                ctx->materialized_projections.insert(projection.name);
+                /// its rows point to parent rows, so it is enough to drop the rows of the deleted ones
+                const bool follows_parent_rows = projection.with_parent_part_offset
+                    && !projection.with_block_number && !projection.with_block_offset && !projection.where_clause_ast
+                    && ctx->source_part->hasProjection(projection.name) && !ctx->source_part->hasBrokenProjection(projection.name)
+                    && !ctx->materialized_projections.contains(projection.name)
+                    /// a part that was written for another description of the projection is built again
+                    && std::ranges::all_of(projection.metadata->getColumns().getAllPhysical(), [&](const auto & column)
+                    {
+                        return ctx->source_part->getProjectionParts().at(projection.name)->tryGetColumn(column.name).has_value();
+                    });
+
+                if (follows_parent_rows)
+                    ctx->projections_to_filter.push_back(&projection);
+                else
+                    ctx->materialized_projections.insert(projection.name);
             }
         }
     }
@@ -5891,7 +6005,11 @@ bool MutateTask::prepare()
             if (ctx->clears_block_columns)
                 std::erase_if(ctx->projections_to_recalc, [](const auto * projection) { return MutationHelpers::usesBlockColumns(*projection); });
 
+            for (const auto * projection : ctx->projections_to_filter)
+                ctx->projections_to_recalc.erase(projection);
+
             projections_to_skip.assign(ctx->projections_to_recalc.begin(), ctx->projections_to_recalc.end());
+            projections_to_skip.append_range(ctx->projections_to_filter);
         }
         else
         {

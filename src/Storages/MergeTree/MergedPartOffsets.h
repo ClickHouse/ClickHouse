@@ -362,8 +362,10 @@ class MergedPartOffsetsWithDrops final : public IMergedPartOffsets
 {
 public:
     /// Per-part numbers of source rows are required to record the rows dropped after each part's last surviving row.
-    explicit MergedPartOffsetsWithDrops(std::vector<UInt64> source_part_rows_)
+    /// with rows_keep_offsets a kept row stays at its offset, as a lightweight delete does
+    explicit MergedPartOffsetsWithDrops(std::vector<UInt64> source_part_rows_, bool rows_keep_offsets_ = false)
         : IMergedPartOffsets(source_part_rows_.size())
+        , rows_keep_offsets(rows_keep_offsets_)
         , source_part_rows(std::move(source_part_rows_))
         , next_part_offsets(source_part_rows.size())
         , dropped_values(source_part_rows.size())
@@ -412,8 +414,9 @@ public:
                 ++num_dropped;
             }
 
-            offset_map.insert((num_rows << 1) | 1);
-            dropped_value = (num_rows + 1) << 1;
+            UInt64 new_offset = rows_keep_offsets ? part_offset : num_rows;
+            offset_map.insert((new_offset << 1) | 1);
+            dropped_value = (new_offset + 1) << 1;
             ++next_offset;
             ++surviving_rows[part_index];
             ++num_rows;
@@ -496,6 +499,7 @@ public:
     }
 
 private:
+    bool rows_keep_offsets;
     std::vector<UInt64> source_part_rows;   /// Number of source rows per part
     std::vector<UInt64> next_part_offsets;  /// Next expected source offset per part
     std::vector<UInt64> dropped_values;     /// Encoded value for dropped rows per part
