@@ -15,6 +15,7 @@
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <base/range.h>
 #include <base/scope_guard.h>
+#include <base/simd_intrinsics.h>
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/qvm/vec_traits.hpp>
 #include <fmt/ranges.h>
@@ -1719,9 +1720,8 @@ inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, con
  *
  * Do not replace this with `_pdep_u64`: it is microcoded on AMD Zen 1 and Zen 2, where it is slower than the scalar loop.
  *
- * The shuffle has no portable spelling: `__builtin_shufflevector` needs constant indices, and a per-lane
- * `source[control[i]]` loop becomes `pshufb` only in isolation, never `tbl`. As a fallback, that loop is ~2x slower
- * than the scalar loop (the table layout also assumes little-endian).
+ * The shuffle is `SIMD::shuffleBytes` (`pshufb` or `tbl`). Other targets keep the scalar loop: a per-lane
+ * `source[control[i]]` loop in place of the shuffle is ~2x slower (the table layout also assumes little-endian).
  *
  * Both filters are `PaddedPODArray`, so loading 16 bytes at `second_begin` is safe near the end.
  */
@@ -1740,9 +1740,6 @@ static constexpr auto combine_filters_expand_table = []
 
 inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, const UInt8 * second_begin)
 {
-    using UInt8x16 = UInt8 __attribute__((vector_size(16)));
-    using UInt64x2 = UInt64 __attribute__((vector_size(16)));
-
     while (first_begin + 64 <= first_end)
     {
         UInt64 mask = bytes64MaskToBits64Mask(first_begin);
@@ -1756,13 +1753,8 @@ inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, con
                 combine_filters_expand_table[high] + static_cast<UInt64>(std::popcount(low)) * 0x0101010101010101ULL};
 
             UInt8x16 source;
-            memcpy(&source, second_begin, sizeof(source));
-#if defined(__SSSE3__)
-            auto result = _mm_shuffle_epi8(std::bit_cast<__m128i>(source), std::bit_cast<__m128i>(control));
-#else
-            auto result = vqtbl1q_u8(std::bit_cast<uint8x16_t>(source), std::bit_cast<uint8x16_t>(control));
-#endif
-            memcpy(first_begin, &result, sizeof(result));
+            SIMD::load(source, second_begin);
+            SIMD::store(first_begin, SIMD::shuffleBytes(source, __builtin_bit_cast(UInt8x16, control)));
 
             first_begin += 16;
             second_begin += std::popcount(mask & 0xFFFF);

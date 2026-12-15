@@ -26,6 +26,7 @@
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveMissCombiner.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
 #include <Interpreters/Aggregator.h>
+#include <Interpreters/KeyRunsWindow.h>
 #include <base/sort.h>
 
 namespace ProfileEvents
@@ -515,9 +516,6 @@ namespace
     /// room that the batch keeps follows the records it stages, not the rows of the block.
     constexpr size_t adaptive_bypassed_chunk_rows = 4096;
 
-    /// A window has 64 rows: `runEndsInWindow` marks its run ends in a `UInt64`, one bit per row.
-    constexpr size_t key_runs_window_rows = 64;
-
     /// A window with at most this many runs is taken run by run: finding the runs and taking each run once
     /// costs less than taking every row. Near the limit both cost about the same, and switching between them
     /// costs more, so the next window is looked at only after a window with at most
@@ -527,31 +525,6 @@ namespace
 
     /// The most rows taken one by one before the runs are looked for again.
     constexpr size_t adaptive_max_rows_without_key_runs = 64 * key_runs_window_rows;
-
-    /// Sets bit `i` when the keys of rows `i` and `i + 1` of a window differ, and always the bit of its last
-    /// row. The caller guarantees that `keys` holds 65 keys: the window's rows and the row after it. A `bool`
-    /// vector's lanes are its bits in lane order only on little-endian targets, as in
-    /// `bytes64MaskToBits64Mask`.
-    template <typename Key>
-    ALWAYS_INLINE UInt64 runEndsInWindow(const Key * keys)
-    {
-        static constexpr size_t lanes = 32 / sizeof(Key);
-        using Keys = Key __attribute__((ext_vector_type(lanes)));
-        using Lanes = bool __attribute__((ext_vector_type(lanes)));
-        static_assert(sizeof(Lanes) == 1 && std::endian::native == std::endian::little);
-
-        UInt64 run_ends = 0;
-        for (size_t i = 0; i < key_runs_window_rows; i += lanes)
-        {
-            Keys current;
-            Keys next;
-            memcpy(&current, keys + i, sizeof(current));
-            memcpy(&next, keys + i + 1, sizeof(next));
-            const Lanes differs = __builtin_convertvector(current ^ next, Lanes);
-            run_ends |= static_cast<UInt64>(std::bit_cast<UInt8>(differs) & ((1U << lanes) - 1)) << i;
-        }
-        return run_ends | (1ULL << (key_runs_window_rows - 1));
-    }
 
     /// Whether the rows from `row_begin` to `row_end` come in runs of equal keys, as sorted or clustered data
     /// has them: at most `adaptive_max_key_runs_to_continue` runs a window on average in four windows spread
