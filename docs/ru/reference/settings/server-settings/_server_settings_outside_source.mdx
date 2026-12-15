@@ -139,6 +139,19 @@ title: Настройки сервера вне Source
   высоких вычислительных затрат bcrypt при высоких коэффициентах сложности.
 </Warning>
 
+## max_bcrypt_workfactor {#max_bcrypt_workfactor}
+
+Максимальный коэффициент трудоёмкости хешей bcrypt, допустимый в `CREATE USER` и `ALTER USER`, — как для хеша, заданного через `bcrypt_hash`, так и для хеша, вычисленного из `bcrypt_password` с учётом [`bcrypt_workfactor`](#bcrypt_workfactor).
+Проверка пароля требует `2^workfactor` итераций, поэтому эта настройка ограничивает стоимость каждой попытки аутентификации пользователя. Оператор, превышающий это значение, завершается с ошибкой `BAD_ARGUMENTS`.
+Уже сохранённые пользователи, а также пользователи, определённые в `users.xml`, не проверяются.
+Значение должно находиться в диапазоне от 4 до 31.
+
+* **Значение по умолчанию:** `16`
+
+```xml
+<max_bcrypt_workfactor>16</max_bcrypt_workfactor>
+```
+
 ## table_engines_require_grant {#table_engines_require_grant}
 
 <CloudNotSupportedBadge />

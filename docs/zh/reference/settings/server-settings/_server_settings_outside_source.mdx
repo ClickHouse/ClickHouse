@@ -139,6 +139,19 @@ title: 源代码之外的服务器设置
   计算开销较大，请考虑改用其他身份验证方式。
 </Warning>
 
+## max_bcrypt_workfactor {#max_bcrypt_workfactor}
+
+`CREATE USER` 和 `ALTER USER` 所接受的 bcrypt 哈希值的最大工作因子。该限制既适用于通过 `bcrypt_hash` 直接指定的哈希值，也适用于根据 `bcrypt_password` 并结合 [`bcrypt_workfactor`](#bcrypt_workfactor) 计算得到的哈希值。
+校验一次密码需要进行 `2^workfactor` 次迭代，因此该设置限定了该用户每次身份验证尝试的开销上限。超出该值的语句会失败，并返回 `BAD_ARGUMENTS` 错误。
+已存储的用户以及在 `users.xml` 中定义的用户不会接受此项检查。
+该值必须介于 4 到 31 之间。
+
+* **默认值：** `16`
+
+```xml
+<max_bcrypt_workfactor>16</max_bcrypt_workfactor>
+```
+
 ## table_engines_require_grant {#table_engines_require_grant}
 
 <CloudNotSupportedBadge />

@@ -139,6 +139,19 @@ El factor de trabajo define la cantidad de cálculos y el tiempo necesarios para
   costo computacional de bcrypt con factores de trabajo más altos.
 </Warning>
 
+## max_bcrypt_workfactor {#max_bcrypt_workfactor}
+
+El factor de trabajo máximo de los hash de bcrypt que aceptan `CREATE USER` y `ALTER USER`, tanto para un hash proporcionado con `bcrypt_hash` como para un hash calculado a partir de `bcrypt_password` con [`bcrypt_workfactor`](#bcrypt_workfactor).
+Verificar una contraseña requiere `2^workfactor` iteraciones, por lo que este valor limita el coste de cada intento de autenticación del usuario. Una sentencia que lo supere falla con `BAD_ARGUMENTS`.
+Los usuarios ya almacenados y los definidos en `users.xml` no se comprueban.
+El valor debe estar entre 4 y 31.
+
+* **Valor predeterminado:** `16`
+
+```xml
+<max_bcrypt_workfactor>16</max_bcrypt_workfactor>
+```
+
 ## table_engines_require_grant {#table_engines_require_grant}
 
 <CloudNotSupportedBadge />

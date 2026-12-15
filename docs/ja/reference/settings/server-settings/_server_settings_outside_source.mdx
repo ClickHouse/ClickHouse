@@ -139,6 +139,19 @@ ClickHouse Cloud のデプロイでは、デフォルトで有効です。
   別の認証方式を検討してください。
 </Warning>
 
+## max_bcrypt_workfactor {#max_bcrypt_workfactor}
+
+`CREATE USER` および `ALTER USER` で受け付ける bcrypt ハッシュのワークファクターの最大値です。`bcrypt_hash` で指定されたハッシュと、[`bcrypt_workfactor`](#bcrypt_workfactor) を使用して `bcrypt_password` から計算されたハッシュの両方に適用されます。
+パスワードの検証には `2^workfactor` 回の反復処理が必要となるため、この設定により、そのユーザーに対する各認証試行のコストに上限が設けられます。この値を超えるステートメントは `BAD_ARGUMENTS` エラーで失敗します。
+保存済みのユーザー、および `users.xml` で定義されたユーザーはチェックの対象外です。
+値は 4 から 31 の範囲で指定する必要があります。
+
+* **デフォルト:** `16`
+
+```xml
+<max_bcrypt_workfactor>16</max_bcrypt_workfactor>
+```
+
 ## table_engines_require_grant {#table_engines_require_grant}
 
 <CloudNotSupportedBadge />

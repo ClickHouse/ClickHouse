@@ -139,6 +139,19 @@ title: إعدادات الخادم خارج Source
   العبء الحوسبي لـ bcrypt عند استخدام قيم مرتفعة لعامل العمل.
 </Warning>
 
+## max_bcrypt_workfactor {#max_bcrypt_workfactor}
+
+القيمة القصوى لمعامل العمل في تجزئات bcrypt التي تقبلها العبارتان `CREATE USER` و`ALTER USER`، سواء للتجزئة المُمرَّرة عبر `bcrypt_hash` أو للتجزئة المحسوبة من `bcrypt_password` باستخدام [`bcrypt_workfactor`](#bcrypt_workfactor).
+يتطلب التحقق من كلمة المرور `2^workfactor` من التكرارات، ولذلك يضع هذا الإعداد حدًّا أعلى لتكلفة كل محاولة مصادقة للمستخدم. وتفشل أي عبارة تتجاوز هذه القيمة مع الخطأ `BAD_ARGUMENTS`.
+لا يُطبَّق هذا الفحص على المستخدمين المخزَّنين مسبقًا، ولا على المستخدمين المعرَّفين في `users.xml`.
+يجب أن تكون القيمة بين 4 و31.
+
+* **القيمة الافتراضية:** `16`
+
+```xml
+<max_bcrypt_workfactor>16</max_bcrypt_workfactor>
+```
+
 ## table_engines_require_grant {#table_engines_require_grant}
 
 <CloudNotSupportedBadge />

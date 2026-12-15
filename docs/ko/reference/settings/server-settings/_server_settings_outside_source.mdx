@@ -139,6 +139,19 @@ ClickHouse Cloud 배포에서는 기본적으로 활성화됩니다.
   다른 인증 메서드를 고려하십시오.
 </Warning>
 
+## max_bcrypt_workfactor {#max_bcrypt_workfactor}
+
+`CREATE USER` 및 `ALTER USER`에서 허용하는 bcrypt 해시의 최대 작업 계수입니다. 이 제한은 `bcrypt_hash`로 지정한 해시와 [`bcrypt_workfactor`](#bcrypt_workfactor)를 사용해 `bcrypt_password`로부터 계산한 해시 모두에 적용됩니다.
+비밀번호를 검증하려면 `2^workfactor`회의 반복 연산이 필요하므로, 이 설정은 해당 사용자의 모든 인증 시도에 드는 비용의 상한을 정합니다. 이 값을 초과하는 SQL 문은 `BAD_ARGUMENTS` 오류와 함께 실패합니다.
+이미 저장된 사용자와 `users.xml`에 정의된 사용자는 검사하지 않습니다.
+값은 4에서 31 사이여야 합니다.
+
+* **기본값:** `16`
+
+```xml
+<max_bcrypt_workfactor>16</max_bcrypt_workfactor>
+```
+
 ## table_engines_require_grant {#table_engines_require_grant}
 
 <CloudNotSupportedBadge />

@@ -139,6 +139,19 @@ Le facteur de coût définit la quantité de calculs et le temps nécessaires po
   surcoût de calcul de bcrypt avec des facteurs de coût élevés.
 </Warning>
 
+## max_bcrypt_workfactor {#max_bcrypt_workfactor}
+
+Facteur de travail maximal des valeurs de hachage bcrypt acceptées par `CREATE USER` et `ALTER USER`, aussi bien pour une valeur de hachage fournie avec `bcrypt_hash` que pour une valeur de hachage calculée à partir de `bcrypt_password` avec [`bcrypt_workfactor`](#bcrypt_workfactor).
+La vérification d&#39;un mot de passe coûte `2^workfactor` itérations : ce paramètre plafonne donc le coût de chaque tentative d&#39;authentification pour l&#39;utilisateur. Un statement qui le dépasse échoue avec l&#39;erreur `BAD_ARGUMENTS`.
+Les utilisateurs déjà stockés, ainsi que ceux définis dans `users.xml`, ne sont pas vérifiés.
+La valeur doit être comprise entre 4 et 31.
+
+* **Valeur par défaut :** `16`
+
+```xml
+<max_bcrypt_workfactor>16</max_bcrypt_workfactor>
+```
+
 ## table_engines_require_grant {#table_engines_require_grant}
 
 <CloudNotSupportedBadge />
