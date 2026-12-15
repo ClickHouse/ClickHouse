@@ -177,6 +177,10 @@ public:
 
     virtual size_t getApproxBytesReadForChunk() const { return 0; }
 
+    /// Number of rows skipped because of `input_format_allow_errors_num` / `input_format_allow_errors_ratio`
+    /// since the last `resetParser`.
+    virtual size_t getNumSkippedRowsWithErrors() const { return 0; }
+
     /// Query parameters make sense only for the Values format, where the data may contain expressions.
     virtual void setQueryParameters(const NameToNameMap & /*parameters*/) {}
 

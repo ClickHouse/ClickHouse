@@ -43,6 +43,7 @@ ColumnsDescription StorageSystemKafkaConsumers::getColumnsDescription()
         {"exceptions.text", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Text of 10 most recent exceptions."},
         {"last_poll_time", make_intrusive<DataTypeDateTime>(), "Timestamp of the most recent poll."},
         {"num_messages_read", make_intrusive<DataTypeUInt64>(), "Number of messages read by the consumer."},
+        {"num_messages_skipped", make_intrusive<DataTypeUInt64>(), "Number of broken messages skipped by the consumer because of `kafka_skip_broken_messages`. For formats with several rows per message, every skipped row is counted."},
         {"last_commit_time", make_intrusive<DataTypeDateTime>(), "Timestamp of the most recent poll."},
         {"num_commits", make_intrusive<DataTypeUInt64>(), "Total number of commits for the consumer."},
         {"last_rebalance_time", make_intrusive<DataTypeDateTime>(), "Timestamp of the most recent Kafka rebalance."},
@@ -85,6 +86,7 @@ void StorageSystemKafkaConsumers::fillData(MutableColumns & res_columns, Context
     auto & exceptions_text_offset = assert_cast<ColumnArray &>(*res_columns[index++]).getOffsets();
     auto & last_poll_time = assert_cast<ColumnDateTime &>(*res_columns[index++]);
     auto & num_messages_read = assert_cast<ColumnUInt64 &>(*res_columns[index++]);
+    auto & num_messages_skipped = assert_cast<ColumnUInt64 &>(*res_columns[index++]);
     auto & last_commit_time = assert_cast<ColumnDateTime &>(*res_columns[index++]);
     auto & num_commits = assert_cast<ColumnUInt64 &>(*res_columns[index++]);
     auto & last_rebalance_time = assert_cast<ColumnDateTime &>(*res_columns[index++]);
@@ -225,6 +227,7 @@ void StorageSystemKafkaConsumers::fillData(MutableColumns & res_columns, Context
 
             last_poll_time.insert(consumer_stat.last_poll_time);
             num_messages_read.insert(consumer_stat.num_messages_read);
+            num_messages_skipped.insert(consumer_stat.num_messages_skipped);
             last_commit_time.insert(consumer_stat.last_commit_timestamp);
             num_commits.insert(consumer_stat.num_commits);
             last_rebalance_time.insert(consumer_stat.last_rebalance_timestamp);

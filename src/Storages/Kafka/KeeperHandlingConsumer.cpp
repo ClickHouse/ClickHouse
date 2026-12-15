@@ -986,6 +986,7 @@ StorageKafkaUtils::ConsumerStatistics KeeperHandlingConsumer::getStat() const
         .assignments = std::move(assignments),
         .last_poll_time = last_poll_timestamp.load(),
         .num_messages_read = consumer_stat.num_messages_read,
+        .num_messages_skipped = consumer_stat.num_messages_skipped,
         .last_commit_timestamp = last_commit_timestamp.load(),
         .last_rebalance_timestamp = 0,
         .num_commits = num_commits.load(),

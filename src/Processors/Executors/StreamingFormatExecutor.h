@@ -56,6 +56,10 @@ public:
     /// Sets query parameters for input format if applicable.
     void setQueryParameters(const NameToNameMap & parameters);
 
+    /// Number of rows that the format skipped because of `input_format_allow_errors_num` /
+    /// `input_format_allow_errors_ratio` during the last successful `execute` call.
+    size_t getLastNumSkippedRowsWithErrors() const { return last_num_skipped_rows_with_errors; }
+
 private:
     size_t execute(size_t num_bytes);
     void createFormat();
@@ -78,6 +82,7 @@ private:
     size_t total_bytes;
     size_t total_chunks;
     bool try_preallocate = true;
+    size_t last_num_skipped_rows_with_errors = 0;
 };
 
 }
