@@ -1219,6 +1219,35 @@ Chunk ObjectStorageQueueSource::generate()
 
 void ObjectStorageQueueSource::onFinish() { parser_shared_resources->finishStream(); }
 
+bool ObjectStorageQueueSource::failedFilesReachedCommitLimit() const
+{
+    /// A failed file does not count as processed, so the commit limits that are checked after a
+    /// processed file do not end a batch of failed files. Without a bound, a backlog of files that
+    /// all fail before the first row (for example, files without a strong `ETag` read with
+    /// deduplication) would be held in a single batch, with an exception message for each of them.
+    /// End the batch normally instead: the failed files are committed as failed along with the
+    /// processed ones.
+    if (commit_settings.max_processed_files_before_commit
+        && processed_files.size() >= commit_settings.max_processed_files_before_commit)
+    {
+        LOG_DEBUG(log, "Number of max files before commit reached with failed files "
+                  "(files in batch: {}, processed files: {}, time: {:.3f})",
+                  processed_files.size(), progress->processed_files.load(), progress->elapsed_time.elapsedSeconds());
+        return true;
+    }
+
+    if (commit_settings.max_processing_time_sec_before_commit
+        && progress->elapsed_time.elapsedSeconds() >= static_cast<double>(commit_settings.max_processing_time_sec_before_commit))
+    {
+        LOG_DEBUG(log, "Max processing time before commit reached with failed files "
+                  "(files in batch: {}, processed files: {}, time: {:.3f})",
+                  processed_files.size(), progress->processed_files.load(), progress->elapsed_time.elapsedSeconds());
+        return true;
+    }
+
+    return false;
+}
+
 Chunk ObjectStorageQueueSource::generateImpl()
 {
     while (true)
@@ -1412,6 +1441,8 @@ Chunk ObjectStorageQueueSource::generateImpl()
                     /// Continue processing; the failed file is committed along with the processed ones.
                     reader = {};
                     progress->processed_files -= 1;
+                    if (failedFilesReachedCommitLimit())
+                        return {};
                     continue;
                 }
             }
@@ -1532,6 +1563,8 @@ Chunk ObjectStorageQueueSource::generateImpl()
                 /// This failed file will be committed along with processed files.
                 reader = {};
                 progress->processed_files -= 1;
+                if (failedFilesReachedCommitLimit())
+                    return {};
                 continue;
             }
         }

@@ -265,6 +265,7 @@ public:
 
 private:
     Chunk generateImpl();
+    bool failedFilesReachedCommitLimit() const;
     /// Log to system.s3(azure)_queue_log.
     void appendLogElement(
         const FileMetadataPtr & file_metadata_,
