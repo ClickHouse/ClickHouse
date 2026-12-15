@@ -56,8 +56,10 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT date, count(), sum(x) FROM t GROUP BY date ORDER BY date;
     DESCRIBE kdb('$DIR/db/2024.01.03/t') SETTINGS describe_compact_output = 1 FORMAT TSV;
 "
+# The message is printed up to its last words: what follows them depends on the way of the insert
+# (an asynchronous insert adds the name of the step that waited for it).
 $CLICKHOUSE_CLIENT --enable_kdb 1 -q "INSERT INTO t VALUES ('2024-01-02', 100)" 2>&1 \
-    | grep -o -m 1 "it has a file of the column .*" | sed "s/ *(BAD_ARGUMENTS).*//"
+    | grep -o -m 1 "it has a file of the column .* than the other columns of the table"
 
 # A partition whose table lists nothing but this column.
 mkdir -p "$DIR/db/2024.01.04/t"
