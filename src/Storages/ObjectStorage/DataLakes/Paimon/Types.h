@@ -1,23 +1,20 @@
 #pragma once
 
-#include <charconv>
 #include <memory>
 #include <utility>
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeDate32.h>
+#include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime64.h>
-#include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeDecimalBase.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTime.h>
-#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <base/types.h>
-#include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/Logger.h>
@@ -82,10 +79,9 @@ enum class RootDataType
 
 struct DataType
 {
-    RootDataType root_type{};
+    RootDataType root_type;
     String raw_type;
     DataTypePtr clickhouse_data_type;
-    UInt32 time_precision = 0;
     static DataType parse(const Poco::JSON::Object::Ptr & json_object, const String & key)
     {
         DataType type;
@@ -121,14 +117,6 @@ struct DataType
                 {
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "not found precision: {}", type_);
                 }
-                auto parse_number = [&type_](const char * first, const char * last)
-                {
-                    size_t value = 0;
-                    auto [ptr, ec] = std::from_chars(first, last, value);
-                    if (ec != std::errc{} || ptr != last)
-                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "precision is out of range: {}", type_);
-                    return value;
-                };
                 std::vector<size_t> precision_infos;
                 String precision_str = type_.substr(start + 1, end - start - 1);
                 const char * token_start = nullptr;
@@ -155,7 +143,7 @@ struct DataType
                     {
                         if (token_start && p > token_start)
                         {
-                            precision_infos.emplace_back(parse_number(token_start, p));
+                            precision_infos.emplace_back(std::stoul(String(token_start, p - token_start)));
                             LOG_TEST(&Poco::Logger::get("parse_precision"), "precision_infos back {}", precision_infos.back());
                             token_start = nullptr;
                         }
@@ -163,10 +151,8 @@ struct DataType
                 }
                 if (token_start && p > token_start)
                 {
-                    precision_infos.emplace_back(parse_number(token_start, p));
+                    precision_infos.emplace_back(std::stoul(String(token_start, p - token_start)));
                 }
-                if (precision_infos.empty())
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "not found precision: {}", type_);
                 return precision_infos;
             };
 
@@ -178,10 +164,7 @@ struct DataType
             if (real_type == "BOOLEAN")
             {
                 type.root_type = RootDataType::BOOLEAN;
-                /// `Bool` is `UInt8` with a custom name, so it only exists in the factory. Reporting
-                /// `Int8` here would render the values as `0`/`1` and make a Paimon `BOOLEAN`
-                /// indistinguishable from a Paimon `TINYINT`.
-                type.clickhouse_data_type = DataTypeFactory::instance().get("Bool");
+                type.clickhouse_data_type = std::make_shared<DataTypeInt8>();
             }
             else if (real_type == "STRING" || real_type.starts_with("VARCHAR"))
             {
@@ -226,13 +209,12 @@ struct DataType
             else if (real_type == "DATE")
             {
                 type.root_type = RootDataType::DATE;
-                type.clickhouse_data_type = std::make_shared<DataTypeDate32>();
+                type.clickhouse_data_type = std::make_shared<DataTypeDate>();
             }
             else if (real_type.starts_with("TIME") && !real_type.starts_with("TIMESTAMP"))
             {
                 type.root_type = RootDataType::TIME_WITHOUT_TIME_ZONE;
                 type.clickhouse_data_type = std::make_shared<DataTypeInt64>();
-                type.time_precision = has_precision(real_type) ? static_cast<UInt32>(parse_precision(real_type)[0]) : 0;
             }
             else if (real_type.starts_with("TIMESTAMP"))
             {
@@ -281,12 +263,18 @@ struct DataType
             auto inner_json_object = json_object->getObject(key);
             String inner_type = inner_json_object->getValue<String>("type");
             // check nullable
-            const String real_type = check_and_remove_nullable(inner_type).second;
+            auto result = check_and_remove_nullable(inner_type);
+            bool nullable = result.first;
+            const String & real_type = result.second;
             if (real_type == "ARRAY")
             {
                 type.root_type = RootDataType::ARRAY;
                 auto nested_type = parse(inner_json_object, "element");
                 type.clickhouse_data_type = std::make_shared<DataTypeArray>(nested_type.clickhouse_data_type);
+                if (nullable)
+                {
+                    type.clickhouse_data_type = std::make_shared<DataTypeNullable>(type.clickhouse_data_type);
+                }
             }
             else if (real_type == "MAP")
             {
@@ -294,29 +282,15 @@ struct DataType
                 auto key_type = parse(inner_json_object, "key");
                 auto value_type = parse(inner_json_object, "value");
                 type.clickhouse_data_type = std::make_shared<DataTypeMap>(key_type.clickhouse_data_type, value_type.clickhouse_data_type);
-            }
-            else if (real_type == "ROW")
-            {
-                type.root_type = RootDataType::ROW;
-                const auto fields = inner_json_object->getArray("fields");
-                DataTypes element_types;
-                Strings element_names;
-                element_types.reserve(fields->size());
-                element_names.reserve(fields->size());
-                for (unsigned i = 0; i < fields->size(); ++i)
+                if (nullable)
                 {
-                    const auto field = fields->getObject(i);
-                    element_names.push_back(field->getValue<String>("name"));
-                    element_types.push_back(parse(field, "type").clickhouse_data_type);
+                    type.clickhouse_data_type = std::make_shared<DataTypeNullable>(type.clickhouse_data_type);
                 }
-                type.clickhouse_data_type = std::make_shared<DataTypeTuple>(element_types, element_names);
             }
             else
             {
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported Paimon type: {}", real_type);
+                throw Exception();
             }
-            /// A nullable composite is not wrapped in Nullable, as in Iceberg and Delta Lake: a NULL ARRAY or
-            /// MAP is read as an empty one and a NULL ROW as a tuple of the fields' default values.
             return type;
         }
     }

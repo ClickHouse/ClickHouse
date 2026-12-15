@@ -12,6 +12,7 @@ namespace DB
 {
     namespace ErrorCodes
     {
+        extern const int TYPE_MISMATCH;
         extern const int LOGICAL_ERROR;
         extern const int NUMBER_OF_COLUMNS_DOESNT_MATCH;
         extern const int INTERNAL_REDIS_ERROR;
@@ -21,27 +22,14 @@ namespace DB
 
     RedisSource::RedisSource(
         RedisConnectionPtr connection_,
-        RedisKeys keys_,
+        const RedisArray & keys_,
+        const RedisStorageType & storage_type_,
         SharedHeader sample_block,
         size_t max_block_size_)
-        : ISource(std::make_shared<const Block>(sample_block->cloneEmpty()))
+        : ISource(sample_block)
         , connection(std::move(connection_))
-        , keys(std::move(keys_))
-        , storage_type(RedisStorageType::SIMPLE)
-        , max_block_size{max_block_size_}
-    {
-        description.init(*sample_block);
-    }
-
-    RedisSource::RedisSource(
-        RedisConnectionPtr connection_,
-        RedisHashMapKeys hash_map_keys_,
-        SharedHeader sample_block,
-        size_t max_block_size_)
-        : ISource(std::make_shared<const Block>(sample_block->cloneEmpty()))
-        , connection(std::move(connection_))
-        , hash_map_keys(std::move(hash_map_keys_))
-        , storage_type(RedisStorageType::HASH_MAP)
+        , keys(keys_)
+        , storage_type(storage_type_)
         , max_block_size{max_block_size_}
     {
         description.init(*sample_block);
@@ -59,8 +47,12 @@ namespace DB
             assert_cast<ColumnVector<T> &>(column).insertValue(parse<T>(string_value));
         }
 
-        void insertValue(IColumn & column, const ValueType type, const String & string_value)
+        void insertValue(IColumn & column, const ValueType type, const Poco::Redis::BulkString & bulk_string)
         {
+            if (bulk_string.isNull())
+                throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected not Null String");
+
+            const String & string_value = bulk_string.value();
             switch (type)
             {
                 case ValueType::vtUInt8:
@@ -123,8 +115,7 @@ namespace DB
 
     Chunk RedisSource::generate()
     {
-        const size_t num_keys = storage_type == RedisStorageType::HASH_MAP ? hash_map_keys.size() : keys.size();
-        if (description.sample_block.rows() == 0 || cursor >= num_keys)
+        if (keys.isNull() || description.sample_block.rows() == 0 || cursor >= keys.size())
             all_read = true;
 
         if (all_read)
@@ -151,9 +142,9 @@ namespace DB
         if (storage_type == RedisStorageType::HASH_MAP)
         {
             size_t num_rows = 0;
-            for (; cursor < hash_map_keys.size(); ++cursor)
+            for (; cursor < keys.size(); ++cursor)
             {
-                const auto & keys_array = hash_map_keys[cursor];
+                const auto & keys_array = keys.get<RedisArray>(cursor);
                 if (keys_array.size() < 2)
                 {
                     throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -164,29 +155,28 @@ namespace DB
                 if (num_rows + keys_array.size() - 1 > max_block_size)
                     break;
 
-                RedisCommand command_for_values("HMGET");
+                Poco::Redis::Command command_for_values("HMGET");
                 for (const auto & elem : keys_array)
-                    command_for_values.add(elem);
+                    command_for_values.addRedisType(elem);
 
-                const RedisReply reply = connection->client->execute(command_for_values);
-                const auto & values = reply.getArray();
+                auto values = connection->client->execute<RedisArray>(command_for_values);
 
                 if (keys_array.size() != values.size() + 1) // 'HMGET' primary_key secondary_keys
                     throw Exception(ErrorCodes::NUMBER_OF_COLUMNS_DOESNT_MATCH,
                         "Inconsistent sizes of keys and values in Redis request");
 
-                const auto & primary_key = keys_array[0];
+                const auto & primary_key = keys_array.get<RedisBulkString>(0);
                 for (size_t i = 0; i < values.size(); ++i)
                 {
-                    const auto & secondary_key = keys_array[i + 1];
-                    const auto & value = values[i];
+                    const auto & secondary_key = keys_array.get<RedisBulkString>(i + 1);
+                    const auto & value = values.get<RedisBulkString>(i);
 
                     /// null string means 'no value for requested key'
-                    if (!value.isNilBulkString())
+                    if (!value.isNull())
                     {
                         insert_value_by_idx(0, primary_key);
                         insert_value_by_idx(1, secondary_key);
-                        insert_value_by_idx(2, value.getBulkString());
+                        insert_value_by_idx(2, value);
                         ++num_rows;
                     }
                 }
@@ -194,28 +184,27 @@ namespace DB
         }
         else
         {
-            RedisCommand command_for_values("MGET");
+            Poco::Redis::Command command_for_values("MGET");
 
             size_t need_values = std::min(max_block_size, keys.size() - cursor);
             for (size_t i = 0; i < need_values; ++i)
-                command_for_values.add(keys[cursor + i]);
+                command_for_values.add(keys.get<RedisBulkString>(cursor + i));
 
-            const RedisReply reply = connection->client->execute(command_for_values);
-            const auto & values = reply.getArray();
+            auto values = connection->client->execute<RedisArray>(command_for_values);
             if (values.size() != need_values)
                 throw Exception(ErrorCodes::INTERNAL_REDIS_ERROR,
                     "Inconsistent sizes of keys and values in Redis request");
 
             for (size_t i = 0; i < values.size(); ++i)
             {
-                const auto & key = keys[cursor + i];
-                const auto & value = values[i];
+                const auto & key = keys.get<RedisBulkString>(cursor + i);
+                const auto & value = values.get<RedisBulkString>(i);
 
                 /// Null string means 'no value for requested key'
-                if (!value.isNilBulkString())
+                if (!value.isNull())
                 {
                     insert_value_by_idx(0, key);
-                    insert_value_by_idx(1, value.getBulkString());
+                    insert_value_by_idx(1, value);
                 }
             }
             cursor += need_values;

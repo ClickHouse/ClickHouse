@@ -23,9 +23,6 @@
 
 #include <filesystem>
 #include <unordered_set>
-#include <Common/MapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -57,10 +54,10 @@ void checkCapnProtoSchemaNestingDepth(const String & schema_directory, const Str
 {
     const std::filesystem::path root = schema_directory;
 
-    VectorWithMemoryTracking<std::filesystem::path> to_visit;
+    std::vector<std::filesystem::path> to_visit;
     to_visit.push_back(root / schema_path);
 
-    UnorderedSetWithMemoryTracking<String> visited;
+    std::unordered_set<String> visited;
 
     while (!to_visit.empty())
     {
@@ -194,7 +191,7 @@ capnp::StructSchema CapnProtoSchemaParser::getMessageSchema(const FormatSchemaIn
     capnp::ParsedSchema schema;
     try
     {
-        int fd = 0;
+        int fd;
         KJ_SYSCALL(fd = open(schema_info.schemaDirectory().data(), O_RDONLY)); // NOLINT(bugprone-suspicious-semicolon)
         auto schema_dir = kj::newDiskDirectory(kj::OsFileHandle(fd));
         schema = impl.parseFromDirectory(*schema_dir, kj::Path::parse(schema_info.schemaPath()), {});
@@ -241,7 +238,7 @@ String getCapnProtoFullTypeName(const capnp::Type & type)
 {
     checkStackSize();
 
-    static const MapWithMemoryTracking<capnp::schema::Type::Which, String> capnp_simple_type_names =
+    static const std::map<capnp::schema::Type::Which, String> capnp_simple_type_names =
     {
         {capnp::schema::Type::Which::BOOL, "Bool"},
         {capnp::schema::Type::Which::VOID, "Void"},
@@ -268,12 +265,12 @@ String getCapnProtoFullTypeName(const capnp::Type & type)
             auto struct_schema = type.asStruct();
 
             auto non_union_fields = struct_schema.getNonUnionFields();
-            VectorWithMemoryTracking<String> non_union_field_names;
+            std::vector<String> non_union_field_names;
             for (auto nested_field : non_union_fields)
                 non_union_field_names.push_back(String(nested_field.getProto().getName()) + " " + getCapnProtoFullTypeName(nested_field.getType()));
 
             auto union_fields = struct_schema.getUnionFields();
-            VectorWithMemoryTracking<String> union_field_names;
+            std::vector<String> union_field_names;
             for (auto nested_field : union_fields)
                 union_field_names.push_back(String(nested_field.getProto().getName()) + " " + getCapnProtoFullTypeName(nested_field.getType()));
 
@@ -319,7 +316,7 @@ namespace
     template <typename ValueType>
     DataTypePtr getEnumDataTypeFromEnumerants(const capnp::EnumSchema::EnumerantList & enumerants)
     {
-        typename EnumValues<ValueType>::Values values;
+        std::vector<std::pair<String, ValueType>> values;
         for (auto enumerant : enumerants)
             values.emplace_back(enumerant.getProto().getName(), ValueType(enumerant.getOrdinal()));
         return std::make_shared<DataTypeEnum<ValueType>>(std::move(values));

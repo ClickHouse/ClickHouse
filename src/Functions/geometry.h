@@ -4,18 +4,21 @@
 #include <Functions/geometryConverters.h>
 
 #include <base/EnumReflection.h>
+#include <boost/geometry.hpp>
+#include <boost/geometry/geometries/point_xy.hpp>
 
-#include <Columns/ColumnVariant.h>
+#include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
+#include <Columns/ColumnVariant.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Functions/FunctionHelpers.h>
+#include <Core/Field.h>
 #include <base/types.h>
+#include <DataTypes/DataTypeVariant.h>
+#include <Functions/FunctionHelpers.h>
 
 #include <memory>
-#include <optional>
 
 namespace DB
 {
@@ -26,7 +29,74 @@ namespace ErrorCodes
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
-/// Must match the global discriminators of the Geometry Variant type.
+template <typename Point>
+Point getPointFromField(const Field & field)
+{
+    const auto & point = field.safeGet<Tuple>();
+    auto x = point.at(0).safeGet<Float64>();
+    auto y = point.at(1).safeGet<Float64>();
+    return {x, y};
+}
+
+template <typename Point>
+LineString<Point> getLineStringFromField(const Field & field)
+{
+    LineString<Point> linestring;
+    const auto & array = field.safeGet<Array>();
+    for (const auto & tuple : array)
+        linestring.push_back(getPointFromField<Point>(tuple));
+    return linestring;
+}
+
+template <typename Point>
+Ring<Point> getRingFromField(const Field & field)
+{
+    Ring<Point> ring;
+    const auto & array = field.safeGet<Array>();
+    for (const auto & tuple : array)
+        ring.push_back(getPointFromField<Point>(tuple));
+    return ring;
+}
+
+template <typename Point>
+MultiLineString<Point> getMultiLineStringFromField(const Field & field)
+{
+    MultiLineString<Point> multilinestring;
+    const auto & array = field.safeGet<Array>();
+    for (const auto & tuple : array)
+        multilinestring.push_back(getLineStringFromField<Point>(tuple));
+    return multilinestring;
+}
+
+template <typename Point>
+Polygon<Point> getPolygonFromField(const Field & field)
+{
+    Polygon<Point> polygon;
+    const auto & array = field.safeGet<Array>();
+    std::vector<Ring<Point>> rings_outer;
+    Ring<Point> ring_inner;
+
+    for (size_t i = 0; i < array.size(); ++i)
+    {
+        const auto & ring = array.at(i);
+        if (i == 0)
+            polygon.outer() = getRingFromField<Point>(ring);
+        else
+            polygon.inners().push_back(getRingFromField<Point>(ring));
+    }
+    return polygon;
+}
+
+template <typename Point>
+MultiPolygon<Point> getMultiPolygonFromField(const Field & field)
+{
+    MultiPolygon<Point> polygon;
+    const auto & array = field.safeGet<Array>();
+    for (const auto & tuple : array)
+        polygon.push_back(getPolygonFromField<Point>(tuple));
+    return polygon;
+}
+
 enum class GeometryColumnType
 {
     Linestring = 0,
@@ -35,25 +105,8 @@ enum class GeometryColumnType
     Point = 3,
     Polygon = 4,
     Ring = 5,
-    MultiPoint = 6,
     Null = 255
 };
-
-inline GeometryKind toGeometryKind(GeometryColumnType type)
-{
-    switch (type)
-    {
-        case GeometryColumnType::Linestring: return GeometryKind::LineString;
-        case GeometryColumnType::MultiLinestring: return GeometryKind::MultiLineString;
-        case GeometryColumnType::MultiPolygon: return GeometryKind::MultiPolygon;
-        case GeometryColumnType::Point: return GeometryKind::Point;
-        case GeometryColumnType::Polygon: return GeometryKind::Polygon;
-        case GeometryColumnType::Ring: return GeometryKind::Ring;
-        case GeometryColumnType::MultiPoint: return GeometryKind::MultiPoint;
-        case GeometryColumnType::Null: break;
-    }
-    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown type of geometry {}", static_cast<Int32>(type));
-}
 
 /// Tries to determine the geometry column type from a DataType.
 /// Works for both custom-named types (like "Polygon") and base types
@@ -65,7 +118,6 @@ inline std::optional<GeometryColumnType> getGeometryColumnTypeFromDataType(const
 
     /// Check custom type names first.
     if (type_name == "Point") return GeometryColumnType::Point;
-    if (type_name == "MultiPoint") return GeometryColumnType::MultiPoint;
     if (type_name == "Ring") return GeometryColumnType::Ring;
     if (type_name == "LineString") return GeometryColumnType::Linestring;
     if (type_name == "Polygon") return GeometryColumnType::Polygon;
@@ -127,10 +179,8 @@ template <> struct magic_enum::customize::enum_range<DB::GeometryColumnType>
 namespace DB
 {
 
-/// A function of one geometry that returns a number, such as its area.
-/// `FunctionToCalculate` is called with the geometry of a row and its kind: `Float64 operator()(const Geo::GeometryView &, GeometryKind)`.
-template <typename CoordinateSystem, typename FunctionToCalculate>
-class FunctionGeometry final : public IFunction
+template <typename Point, typename FunctionToCalculate>
+class FunctionGeometry : public IFunction
 {
 public:
     static const char * name;
@@ -142,41 +192,22 @@ public:
         return std::make_shared<FunctionGeometry>();
     }
 
-    [[nodiscard]] String getName() const override
+    String getName() const override
     {
         return name;
     }
 
-    [[nodiscard]] bool isVariadic() const override
+    bool isVariadic() const override
     {
         return false;
     }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override
+    size_t getNumberOfArguments() const override
     {
         return 1;
     }
 
-    /// Declarative signature — covers `areaCartesian`, `areaSpherical`,
-    /// `perimeterCartesian`, `perimeterSpherical`: a single geometry-typed
-    /// argument, a `Float64` result.
-    [[nodiscard]] String getSignatureString() const override
-    {
-        return "(Any) -> Float64";
-    }
-
-    /// The `(Any)` signature is documentation-only: the DSL cannot express "must be a Geometry
-    /// (or a custom Variant) type", so keep the legacy `getReturnTypeImpl(DataTypes)` authoritative
-    /// to reject non-geometry arguments at analysis time instead of failing later in execution.
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
-    {
-        DataTypes data_types(arguments.size());
-        for (size_t i = 0; i < arguments.size(); ++i)
-            data_types[i] = arguments[i].type;
-        return getReturnTypeImpl(data_types);
-    }
-
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         if (arguments[0]->getName() != "Geometry" && !getGeometryColumnTypeFromDataType(arguments[0]))
         {
@@ -186,58 +217,36 @@ public:
         return std::make_shared<DataTypeFloat64>();
     }
 
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
         return std::make_shared<DataTypeFloat64>();
     }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     /// Geometry functions work with the Geometry type directly which is a Variant with custom name,
     /// and not with individual variant alternatives. So, don't use default implementation.
-    [[nodiscard]] bool useDefaultImplementationForVariant() const override { return false; }
+    bool useDefaultImplementationForVariant() const override { return false; }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         auto res_column = ColumnFloat64::create();
         auto & res_data = res_column->getData();
-        res_data.resize(input_rows_count);
-
-        /// The coordinates are not checked: the result for a NaN or an infinite coordinate is up to the function.
-        const bool check_finite = false;
+        res_data.reserve(input_rows_count);
 
         const auto * column_variant = typeid_cast<const ColumnVariant *>(arguments.front().column.get());
         if (column_variant)
         {
             /// Geometry (Variant) type path.
-            /// GeometryColumnType matches the global discriminators of the Geometry Variant, while the local
-            /// order can differ (e.g. after a variant-to-variant conversion), so map local to global per row.
-            /// Every alternative is a column of its own with only the rows of this alternative:
-            /// its geometries are prepared when the first row of the alternative is met.
-            constexpr size_t num_kinds = 7;
-            std::optional<ColumnGeometries> geometries_by_type[num_kinds];
-
+            Field field;
+            const auto & descriptors = column_variant->getLocalDiscriminators();
             for (size_t i = 0; i < input_rows_count; ++i)
             {
-                auto global_discr = column_variant->globalDiscriminatorAt(i);
-                auto type = magic_enum::enum_cast<GeometryColumnType>(global_discr);
+                column_variant->get(i, field);
+                auto type = magic_enum::enum_cast<GeometryColumnType>(descriptors[i]);
                 if (!type)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown type of geometry {}", static_cast<Int32>(global_discr));
-
-                if (*type == GeometryColumnType::Null)
-                {
-                    res_data[i] = 0;
-                    continue;
-                }
-
-                const GeometryKind kind = toGeometryKind(*type);
-                auto & geometries = geometries_by_type[static_cast<size_t>(*type)];
-                if (!geometries)
-                {
-                    const ColumnPtr & variant = column_variant->getVariantPtrByGlobalDiscriminator(global_discr);
-                    geometries.emplace(variant, kind, RingCorrection::None, variant->size(), check_finite);
-                }
-                res_data[i] = FunctionToCalculate()(geometries->get(column_variant->offsetAt(i)), kind);
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown type of geometry {}", static_cast<Int32>(descriptors[i]));
+                processField(field, *type, res_data);
             }
         }
         else
@@ -248,16 +257,69 @@ public:
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                     "First argument of function {} should be Geometry, got {}", getName(), arguments.front().type->getName());
 
-            const GeometryKind kind = toGeometryKind(*geo_type);
-            ColumnGeometries geometries(arguments.front().column, kind, RingCorrection::None, input_rows_count, check_finite);
+            Field field;
             for (size_t i = 0; i < input_rows_count; ++i)
-                res_data[i] = FunctionToCalculate()(geometries.get(i), kind);
+            {
+                arguments.front().column->get(i, field);
+                processField(field, *geo_type, res_data);
+            }
         }
 
         return res_column;
     }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override
+private:
+    void processField(const Field & field, GeometryColumnType type, PaddedPODArray<Float64> & res_data) const
+    {
+        switch (type)
+        {
+            case GeometryColumnType::Linestring:
+            {
+                LineString<Point> linestring = getLineStringFromField<Point>(field);
+                res_data.push_back(FunctionToCalculate()(linestring));
+                break;
+            }
+            case GeometryColumnType::MultiLinestring:
+            {
+                MultiLineString<Point> multilinestring = getMultiLineStringFromField<Point>(field);
+                res_data.push_back(FunctionToCalculate()(multilinestring));
+                break;
+            }
+            case GeometryColumnType::MultiPolygon:
+            {
+                MultiPolygon<Point> multipolygon = getMultiPolygonFromField<Point>(field);
+                res_data.push_back(FunctionToCalculate()(multipolygon));
+                break;
+            }
+            case GeometryColumnType::Point:
+            {
+                Point point = getPointFromField<Point>(field);
+                res_data.push_back(FunctionToCalculate()(point));
+                break;
+            }
+            case GeometryColumnType::Polygon:
+            {
+                Polygon<Point> polygon = getPolygonFromField<Point>(field);
+                res_data.push_back(FunctionToCalculate()(polygon));
+                break;
+            }
+            case GeometryColumnType::Ring:
+            {
+                Ring<Point> ring = getRingFromField<Point>(field);
+                res_data.push_back(FunctionToCalculate()(ring));
+                break;
+            }
+            case GeometryColumnType::Null:
+            {
+                res_data.push_back(0);
+                break;
+            }
+        }
+    }
+
+public:
+
+    bool useDefaultImplementationForConstants() const override
     {
         return true;
     }

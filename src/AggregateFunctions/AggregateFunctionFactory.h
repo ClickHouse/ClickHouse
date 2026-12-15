@@ -4,8 +4,6 @@
 #include <Parsers/NullsAction.h>
 #include <Common/FunctionDocumentation.h>
 #include <Common/IFactoryWithAliases.h>
-#include <Common/VectorWithMemoryTracking.h>
-#include <Core/Names.h>
 
 #include <functional>
 #include <memory>
@@ -23,7 +21,7 @@ class Context;
 class IDataType;
 
 using DataTypePtr = std::shared_ptr<const IDataType>;
-using DataTypes = VectorWithMemoryTracking<DataTypePtr>;
+using DataTypes = std::vector<DataTypePtr>; // STYLE_CHECK_ALLOW_STD_CONTAINERS
 
 class ASTFunction;
 
@@ -84,41 +82,13 @@ public:
         AggregateFunctionProperties & out_properties) const;
 
     /// Get properties if the aggregate function exists.
-    [[nodiscard]] std::optional<AggregateFunctionProperties> tryGetProperties(String name, NullsAction action) const;
+    std::optional<AggregateFunctionProperties> tryGetProperties(String name, NullsAction action) const;
 
-    /// The properties of the function called with the arguments of these types, the same as `get` returns for it.
-    /// They differ from the properties by the name for the function `merge`, also under combinators: it has the properties
-    /// of the function of the states that it merges, or of all such functions under a combinator with several nested
-    /// functions (`mergeTuple`).
-    [[nodiscard]] std::optional<AggregateFunctionProperties>
-    tryGetProperties(const String & name, NullsAction action, const DataTypes & argument_types) const;
+    bool isAggregateFunctionName(const String & name) const;
 
-    /// If the function is called with a single argument that is a state of the same function (`AggregateFunction(...)`),
-    /// returns the name of the function that merges the states, which is the name with the -Merge combinator:
-    /// `sumMerge` for `sum(state)`, and `sumMergeIf` for `sumIf(state, cond)`, where the nested function gets the state.
-    /// Under a combinator with several nested functions, every nested function must get a state of the function:
-    /// `sumMergeTuple` for `sumTuple((state1, state2))`.
-    /// Otherwise, returns nothing: the function is not called with a state, or it is a state of another function.
-    ///
-    /// It is for the functions written in a query, if the states are merged implicitly there. It is not for the functions
-    /// in the names of data types: `AggregateFunction(any, AggregateFunction(any, String))` is the function `any` of states.
-    [[nodiscard]] std::optional<String>
-    tryGetNameWithMergeOfStates(const String & name, NullsAction action, const DataTypes & argument_types) const;
-
-    [[nodiscard]] bool isAggregateFunctionName(const String & name) const;
-
-    [[nodiscard]] FunctionDocumentation getDocumentation(const String & name) const;
+    FunctionDocumentation getDocumentation(const String & name) const;
 
 private:
-    /// The argument types after the conversion of the `Variant` arguments that the function, or the outermost combinator,
-    /// does not support according to `AggregateFunctionProperties::variant_arguments_conversion` and `VariantArgumentsOfNestedFunction`.
-    /// Every such argument is converted to `Nullable` of the least common supertype of its alternatives by `AggregateFunctionVariantAdapter`,
-    /// also inside an argument of a combinator like -ForEach (`Array(Variant(...))`). Returns an empty vector if nothing is converted.
-    /// If `including_nested` is true, the arguments that are converted by the nested function of a combinator
-    /// with `VariantArgumentsOfNestedFunction::Forwarded` are included as well.
-    [[nodiscard]] DataTypes getVariantArgumentsConversion(
-        const String & name, NullsAction action, const DataTypes & argument_types, bool including_nested) const;
-
     AggregateFunctionPtr getImpl(
         const String & name,
         NullsAction action,
@@ -127,39 +97,8 @@ private:
         AggregateFunctionProperties & out_properties,
         bool has_null_arguments) const;
 
-    /// An aggregate function that gets a state as its single argument: the function itself, or the function nested in it
-    /// under combinators, such as `sum` in `sumIf(state, cond)`.
-    struct FunctionOfState
-    {
-        /// The name of the function without the combinators below.
-        String name;
-        /// The combinators applied to the function, as they are written in the name.
-        String combinators;
-        /// The types of the states, `DataTypeAggregateFunction`. There is one state, or one state for every nested function
-        /// of a combinator with several nested functions (ex: the elements of the tuple of -Tuple).
-        DataTypes state_types;
-    };
-
-    /// Goes from the function `name` to the functions nested in it under combinators, and returns the first function
-    /// that gets a state as its single argument and for which `predicate(name, state_type)` is true.
-    /// Under a combinator with several nested functions (-Tuple), every nested function must be such a function.
-    /// The function nested in -Merge is called with the arguments of the function of the state instead of the arguments
-    /// of the function `name`, and the search continues into it only if `through_merge`.
-    template <typename Predicate>
-    std::optional<FunctionOfState> tryFindFunctionOfState(
-        const String & name, NullsAction action, const DataTypes & argument_types, bool through_merge, Predicate && predicate) const;
-
-    template <typename Predicate>
-    std::optional<FunctionOfState> tryFindFunctionOfStateImpl(
-        const String & name, NullsAction action, DataTypes types, bool through_merge, Predicate & predicate) const;
-
-    /// The name under which the function `name` with `action` is registered, with the aliases resolved and the case normalized,
-    /// also under the combinator suffixes. It is the name that the created function returns from `IAggregateFunction::getName`,
-    /// if the function follows this convention. Returns the name as is if the function is unknown.
-    [[nodiscard]] String getCanonicalName(const String & name, NullsAction action) const;
-
     using AggregateFunctions = std::unordered_map<String, Value>; // STYLE_CHECK_ALLOW_STD_CONTAINERS
-    using ActionMap = NameToNameMap;
+    using ActionMap = std::unordered_map<String, String>; // STYLE_CHECK_ALLOW_STD_CONTAINERS
 
     AggregateFunctions aggregate_functions;
     /// Mapping from functions with `RESPECT NULLS` modifier to actual aggregate function names
@@ -167,21 +106,16 @@ private:
     ActionMap respect_nulls;
     /// Same as above for `IGNORE NULLS` modifier
     ActionMap ignore_nulls;
-    [[nodiscard]] const AggregateFunctionWithProperties * getAssociatedFunctionByNullsAction(const String & name, NullsAction action) const;
-    /// Name-only variant: the registered name that `name` resolves to under `action` (see the definition).
-    [[nodiscard]] String getAssociatedNameByNullsAction(const String & name, NullsAction action) const;
-    /// Helper for the above: adjusts a name that still carries combinator suffixes (strip the suffix,
-    /// adjust the nested name for `action`, re-append). Returns nothing for base function names.
-    [[nodiscard]] std::optional<String> getAssociatedNameUnderCombinatorSuffix(const String & name, NullsAction action) const;
+    std::optional<AggregateFunctionWithProperties> getAssociatedFunctionByNullsAction(const String & name, NullsAction action) const;
 
     /// Case insensitive aggregate functions will be additionally added here with lowercased name.
     AggregateFunctions case_insensitive_aggregate_functions;
 
-    [[nodiscard]] const AggregateFunctions & getMap() const override { return aggregate_functions; }
+    const AggregateFunctions & getMap() const override { return aggregate_functions; }
 
-    [[nodiscard]] const AggregateFunctions & getCaseInsensitiveMap() const override { return case_insensitive_aggregate_functions; }
+    const AggregateFunctions & getCaseInsensitiveMap() const override { return case_insensitive_aggregate_functions; }
 
-    [[nodiscard]] String getFactoryName() const override { return "AggregateFunctionFactory"; }
+    String getFactoryName() const override { return "AggregateFunctionFactory"; }
 
 };
 

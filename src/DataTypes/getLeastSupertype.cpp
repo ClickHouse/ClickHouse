@@ -103,8 +103,6 @@ DataTypePtr getNumericType(const TypeIndexSet & types)
             maximize(max_bits_of_unsigned_integer, 128);
         else if (type == TypeIndex::UInt256)
             maximize(max_bits_of_unsigned_integer, 256);
-        else if (type == TypeIndex::UInt512)
-            maximize(max_bits_of_unsigned_integer, 512);
         else if (type == TypeIndex::Int8 || type == TypeIndex::Enum8)
             maximize(max_bits_of_signed_integer, 8);
         else if (type == TypeIndex::Int16 || type == TypeIndex::Enum16)
@@ -117,8 +115,6 @@ DataTypePtr getNumericType(const TypeIndexSet & types)
             maximize(max_bits_of_signed_integer, 128);
         else if (type == TypeIndex::Int256)
             maximize(max_bits_of_signed_integer, 256);
-        else if (type == TypeIndex::Int512)
-            maximize(max_bits_of_signed_integer, 512);
         else if (type == TypeIndex::BFloat16)
             maximize(max_mantissa_bits_of_floating, 8);
         else if (type == TypeIndex::Float32)
@@ -138,10 +134,6 @@ DataTypePtr getNumericType(const TypeIndexSet & types)
         /// Example, common of Int32, UInt32 = Int64.
 
         size_t min_bit_width_of_integer = std::max(max_bits_of_signed_integer, max_bits_of_unsigned_integer);
-
-        /// The 512-bit integers are a common type only of themselves and of narrower integers, and never a promotion
-        /// of the 256-bit ones: `Int256` and `UInt256` have no common type, as it was before the 512-bit integers existed.
-        const bool has_512_bit_integer = min_bit_width_of_integer == 512;
 
         /// If unsigned is not covered by signed.
         if (max_bits_of_signed_integer && max_bits_of_unsigned_integer >= max_bits_of_signed_integer)
@@ -189,8 +181,6 @@ DataTypePtr getNumericType(const TypeIndexSet & types)
                 return std::make_shared<DataTypeInt128>();
             if (min_bit_width_of_integer <= 256)
                 return std::make_shared<DataTypeInt256>();
-            if (min_bit_width_of_integer <= 512 && has_512_bit_integer)
-                return std::make_shared<DataTypeInt512>();
             return throwOrReturn<on_error>(
                 types,
                 " because some of them are signed integers and some are unsigned integers,"
@@ -212,8 +202,6 @@ DataTypePtr getNumericType(const TypeIndexSet & types)
                 return std::make_shared<DataTypeUInt128>();
             if (min_bit_width_of_integer <= 256)
                 return std::make_shared<DataTypeUInt256>();
-            if (min_bit_width_of_integer <= 512 && has_512_bit_integer)
-                return std::make_shared<DataTypeUInt512>();
             return throwOrReturn<on_error>(
                 types,
                 " but as all data types are unsigned integers, we must have found maximum unsigned integer type",
@@ -264,7 +252,7 @@ DataTypePtr findSmallestIntervalSuperType(const DataTypes &types, TypeIndexSet &
     {
         if (const auto * interval_type = typeid_cast<const DataTypeInterval *>(type.get()))
         {
-            const IntervalKind::Kind current_interval = interval_type->getKind();
+            auto current_interval = interval_type->getKind().kind;
             if (current_interval > IntervalKind::Kind::Week)
                 is_higher_interval = true;
             if (current_interval < min_interval)
@@ -294,7 +282,6 @@ DataTypePtr getLeastSuperTypeForTuple(const DataTypes & types)
     Strings element_names;
     size_t element_size = 0;
     std::vector<DataTypes> element_types;
-    bool initialized = false;
 
     bool have_nullable = false;
 
@@ -312,7 +299,7 @@ DataTypePtr getLeastSuperTypeForTuple(const DataTypes & types)
         if (const auto * type_tuple = typeid_cast<const DataTypeTuple *>(unwrapped_type))
         {
             const auto & current_elements = type_tuple->getElements();
-            if (!initialized)
+            if (element_types.empty())
             {
                 element_size = current_elements.size();
                 element_types.resize(element_size);
@@ -320,7 +307,6 @@ DataTypePtr getLeastSuperTypeForTuple(const DataTypes & types)
                     element_types[i].reserve(types.size());
                 if (type_tuple->hasExplicitNames())
                     element_names = type_tuple->getElementNames();
-                initialized = true;
             }
 
             if (element_size != type_tuple->getElements().size())
@@ -631,8 +617,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
             /// - typed paths: intersection by path name with type promotion
             /// - paths to skip / path regexps to skip: intersection using sorted sets
             /// - max_dynamic_paths / max_dynamic_types: take the maximum
-            auto merged_typed_paths = first.getTypedPaths();
-            std::unordered_set<String> merged_shared_typed_paths = first.getSharedTypedPaths();
+            std::unordered_map<String, DataTypePtr> merged_typed_paths = first.getTypedPaths();
             std::set<String> merged_paths_to_skip(first.getPathsToSkip().begin(), first.getPathsToSkip().end());
             std::set<String> merged_regexps_to_skip(first.getPathRegexpsToSkip().begin(), first.getPathRegexpsToSkip().end());
             size_t merged_max_dynamic_paths = first.getMaxDynamicPaths();
@@ -647,7 +632,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
 
                 /// Typed paths intersection with type promotion.
                 const auto & current_typed_paths = current.getTypedPaths();
-                DataTypeObject::TypedPathsMap new_merged;
+                std::unordered_map<String, DataTypePtr> new_merged;
                 for (auto & [path, type] : merged_typed_paths)
                 {
                     auto it = current_typed_paths.find(path);
@@ -661,9 +646,6 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
                     new_merged.emplace(path, std::move(common_type));
                 }
                 merged_typed_paths = std::move(new_merged);
-
-                /// A path stays SHARED only if it is SHARED in every type, like the other intersections.
-                std::erase_if(merged_shared_typed_paths, [&](const String & path) { return !current.isSharedTypedPath(path); });
 
                 /// Paths to skip intersection.
                 std::set<String> skip_set(current.getPathsToSkip().begin(), current.getPathsToSkip().end());
@@ -687,17 +669,13 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
                 merged_max_dynamic_types = std::max(merged_max_dynamic_types, current.getMaxDynamicTypes());
             }
 
-            /// A dropped typed path takes its SHARED mark with it.
-            std::erase_if(merged_shared_typed_paths, [&](const String & path) { return !merged_typed_paths.contains(path); });
-
             return std::make_shared<DataTypeObject>(
                 schema_format,
                 std::move(merged_typed_paths),
                 std::unordered_set<String>(merged_paths_to_skip.begin(), merged_paths_to_skip.end()),
                 std::vector<String>(merged_regexps_to_skip.begin(), merged_regexps_to_skip.end()),
                 merged_max_dynamic_paths,
-                merged_max_dynamic_types,
-                std::move(merged_shared_typed_paths));
+                merged_max_dynamic_types);
         }
     }
 
@@ -790,7 +768,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
             /// Time/Time64 mixed with only Date/Date32 (no DateTime): also promote to DateTime/DateTime64.
             /// From here on, the result is always DateTime or DateTime64.
 
-            if (!have_datetime64 && !have_date32 && !have_time64 && !have_time)
+            if (!have_datetime64 && !have_date32 && !have_time64)
             {
                 for (const auto & type : types)
                 {
@@ -858,11 +836,10 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
         size_t have_decimal64 = type_ids.count(TypeIndex::Decimal64);
         size_t have_decimal128 = type_ids.count(TypeIndex::Decimal128);
         size_t have_decimal256 = type_ids.count(TypeIndex::Decimal256);
-        size_t have_decimal512 = type_ids.count(TypeIndex::Decimal512);
 
-        if (have_decimal32 || have_decimal64 || have_decimal128 || have_decimal256 || have_decimal512)
+        if (have_decimal32 || have_decimal64 || have_decimal128 || have_decimal256)
         {
-            size_t num_supported = have_decimal32 + have_decimal64 + have_decimal128 + have_decimal256 + have_decimal512;
+            size_t num_supported = have_decimal32 + have_decimal64 + have_decimal128 + have_decimal256;
 
             std::array<TypeIndex, 8> int_ids = {TypeIndex::Int8, TypeIndex::UInt8, TypeIndex::Int16, TypeIndex::UInt16,
                                                 TypeIndex::Int32, TypeIndex::UInt32, TypeIndex::Int64, TypeIndex::UInt64};
@@ -886,8 +863,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
                 if (type_id != TypeIndex::Decimal32
                     && type_id != TypeIndex::Decimal64
                     && type_id != TypeIndex::Decimal128
-                    && type_id != TypeIndex::Decimal256
-                    && type_id != TypeIndex::Decimal512)
+                    && type_id != TypeIndex::Decimal256)
                 {
                     continue;
                 }
@@ -906,19 +882,11 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
                     min_precision = DataTypeDecimal<Decimal64>::maxPrecision();
             }
 
-            /// `Decimal512` is a common type only when it is among the types: narrower decimals are not promoted to it,
-            /// so that their common type stays what it was before `Decimal512` existed.
-            const size_t max_precision = have_decimal512
-                ? DataTypeDecimal<Decimal512>::maxPrecision()
-                : DataTypeDecimal<Decimal256>::maxPrecision();
-
-            if (min_precision > max_precision)
+            if (min_precision > DataTypeDecimal<Decimal256>::maxPrecision())
                 return throwOrReturn<on_error>(types, "because the least supertype is Decimal("
                                 + toString(min_precision) + ',' + toString(max_scale) + ')',
                                 ErrorCodes::NO_COMMON_TYPE);
 
-            if (have_decimal512)
-                return std::make_shared<DataTypeDecimal<Decimal512>>(DataTypeDecimal<Decimal512>::maxPrecision(), max_scale);
             if (have_decimal256 || min_precision > DataTypeDecimal<Decimal128>::maxPrecision())
                 return std::make_shared<DataTypeDecimal<Decimal256>>(DataTypeDecimal<Decimal256>::maxPrecision(), max_scale);
             if (have_decimal128 || min_precision > DataTypeDecimal<Decimal64>::maxPrecision())
@@ -986,108 +954,9 @@ DataTypePtr getLeastSupertypeOrVariant(const DataTypes & types)
     return getLeastSupertype<LeastSupertypeOnError::Variant>(types);
 }
 
-namespace
-{
-/// Opt-in lossy fallback used when there is no lossless common type for a set of
-/// numeric branches (e.g. Decimal + Float64, or Int64 + Float64). It promotes to
-/// Float64, matching binary arithmetic promotion, so the result can be aggregated
-/// instead of becoming a Variant. Returns nullptr when the promotion does not apply
-/// (some branch is not numeric, or none of them is floating point - in the latter
-/// case there is no obvious lossy numeric supertype).
-DataTypePtr tryGetLossyNumericSupertype(const DataTypes & types)
-{
-    bool has_float = false;
-    bool has_nullable = false;
-    /// Mirror the regular resolver's LowCardinality rule: all non-NULL branches
-    /// LowCardinality -> LowCardinality result; a mix drops it. Otherwise the wrapper
-    /// is silently lost, which corrupts array/map metadata (see 02354_array_lowcardinality).
-    bool all_low_cardinality = true;
-    for (const auto & type : types)
-    {
-        if (canContainNull(*type))
-            has_nullable = true;
-        /// Must run before the onlyNull() skip: the regular resolver's LowCardinality phase
-        /// precedes its Nullable phase, so a bare NULL counts as a non-LowCardinality branch
-        /// and drops the wrapper.
-        if (!typeid_cast<const DataTypeLowCardinality *>(type.get()))
-            all_low_cardinality = false;
-        /// Skip NULL-only branches (a bare NULL literal is Nullable(Nothing)), mirroring the
-        /// lossless resolver: multiIf(c1, NULL, c2, toDecimal64(1, 2), 0.) then reaches the
-        /// fallback as [Decimal, Float64] and promotes to Nullable(Float64) rather than a Variant.
-        if (type->onlyNull())
-            continue;
-        const auto bare_type = removeLowCardinalityAndNullable(type);
-        if (!isNumber(bare_type))
-            return nullptr;
-        if (isFloat(bare_type))
-            has_float = true;
-    }
-
-    if (!has_float)
-        return nullptr;
-
-    DataTypePtr result = std::make_shared<DataTypeFloat64>();
-    if (has_nullable)
-        result = makeNullable(result);
-    /// LowCardinality wraps Nullable (never the reverse), matching the regular resolver.
-    if (all_low_cardinality)
-        result = std::make_shared<DataTypeLowCardinality>(result);
-    return result;
-}
-}
-
-DataTypePtr getLeastSupertype(const DataTypes & types, bool allow_lossy_numeric)
-{
-    /// A lossless common type always wins over the lossy fallback.
-    if (auto common_type = getLeastSupertype<LeastSupertypeOnError::Null>(types))
-        return common_type;
-    if (allow_lossy_numeric)
-        if (auto lossy_type = tryGetLossyNumericSupertype(types))
-            return lossy_type;
-    return getLeastSupertype<LeastSupertypeOnError::Throw>(types);
-}
-
-DataTypePtr getLeastSupertypeOrVariant(const DataTypes & types, bool allow_lossy_numeric)
-{
-    if (auto common_type = getLeastSupertype<LeastSupertypeOnError::Null>(types))
-        return common_type;
-    if (allow_lossy_numeric)
-        if (auto lossy_type = tryGetLossyNumericSupertype(types))
-            return lossy_type;
-    return getLeastSupertype<LeastSupertypeOnError::Variant>(types);
-}
-
-String getNumericVariantSupertypeHint(const DataTypePtr & type)
-{
-    const auto * variant_type = typeid_cast<const DataTypeVariant *>(removeLowCardinalityAndNullable(type).get());
-    if (!variant_type)
-        return {};
-
-    /// Only suggest the setting when enabling it would actually replace the Variant with a
-    /// numeric supertype. Mirror the fallback eligibility (all numeric, at least one float):
-    /// integer-only sets such as Variant(Int64, UInt64) stay a Variant even with the setting on,
-    /// so pointing users at it there would be misleading.
-    if (!tryGetLossyNumericSupertype(variant_type->getVariants()))
-        return {};
-
-    /// Only the result type is visible here, not whether it was inferred (setting applies) or
-    /// stored/cast (it does not), so the wording stays conditional.
-    return ". If it is the inferred common type of if/multiIf/coalesce/ifNull/array/map over numeric "
-           "arguments, enable setting 'allow_lossy_numeric_supertype' to use a numeric supertype instead";
-}
-
 DataTypePtr tryGetLeastSupertype(const DataTypes & types)
 {
     return getLeastSupertype<LeastSupertypeOnError::Null>(types);
-}
-
-template<>
-DataTypePtr getLeastSupertype<LeastSupertypeOnError::Dynamic>(const DataTypes & types)
-{
-    auto common_type = getLeastSupertype<LeastSupertypeOnError::Null>(types);
-    if (common_type)
-        return common_type;
-    return std::make_shared<DataTypeDynamic>();
 }
 
 template <LeastSupertypeOnError on_error>
