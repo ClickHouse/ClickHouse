@@ -110,3 +110,19 @@ WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reas
 ALTER TABLE t_kinds ADD PROJECTION p_real (SELECT COLUMNS('^(a|e)$') REPLACE (c + 1 AS e) ORDER BY a);
 ALTER TABLE t_kinds ADD PROJECTION p_real2 (SELECT COLUMNS('^(a|al)$') REPLACE (c + 1 AS al) ORDER BY a); -- { serverError UNKNOWN_IDENTIFIER }
 DROP TABLE t_kinds;
+
+SELECT 'an applied replacement that reads only an ALIAS column stays bound';
+DROP TABLE IF EXISTS t_used;
+CREATE TABLE t_used (a UInt64, b UInt64, al UInt64 ALIAS a, m UInt64 MATERIALIZED a, x UInt64 ALIAS a + 1) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 10, index_granularity_bytes = 0, add_minmax_index_for_numeric_columns = 0;
+INSERT INTO t_used (a, b) SELECT number, number FROM numbers(100);
+CREATE HYPOTHETICAL PROJECTION p_used_list ON t_used (SELECT COLUMNS(a, b) REPLACE (x AS b) ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_used_alias ON t_used (SELECT COLUMNS('^(a|al)$') REPLACE (x AS al) ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_used_materialized ON t_used (SELECT COLUMNS('^(a|m)$') REPLACE (x AS m) ORDER BY a);
+ALTER TABLE t_used MODIFY COLUMN x UInt64 ALIAS a + 2;
+SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_used ORDER BY a)
+WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';
+ALTER TABLE t_used ADD PROJECTION p_real (SELECT COLUMNS(a, b) REPLACE (x AS b) ORDER BY a);
+ALTER TABLE t_used ADD PROJECTION p_real2 (SELECT COLUMNS('^(a|al)$') REPLACE (x AS al) ORDER BY a);
+ALTER TABLE t_used ADD PROJECTION p_real3 (SELECT COLUMNS('^(a|m)$') REPLACE (x AS m) ORDER BY a);
+DROP TABLE t_used;

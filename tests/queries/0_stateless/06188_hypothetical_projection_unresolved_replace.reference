@@ -81,3 +81,13 @@ status:       applicable
 With p_regexp_alias (normal projection, hypothetical):
 status:       not_applicable
 reason:       Hypothetical projection no longer matches the table: column `c` was UInt64, now absent. Run CREATE HYPOTHETICAL PROJECTION again
+an applied replacement that reads only an ALIAS column stays bound
+With p_used_list (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `x` was UInt64 ALIAS a + 1, now UInt64 ALIAS a + 2. Run CREATE HYPOTHETICAL PROJECTION again
+With p_used_alias (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `x` was UInt64 ALIAS a + 1, now UInt64 ALIAS a + 2. Run CREATE HYPOTHETICAL PROJECTION again
+With p_used_materialized (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `x` was UInt64 ALIAS a + 1, now UInt64 ALIAS a + 2. Run CREATE HYPOTHETICAL PROJECTION again
