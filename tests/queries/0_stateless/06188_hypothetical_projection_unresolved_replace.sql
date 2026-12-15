@@ -84,3 +84,15 @@ WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reas
 ALTER TABLE t_count ADD PROJECTION p_real (SELECT a, count(* REPLACE (c + 1 AS b)) GROUP BY a);
 ALTER TABLE t_count ADD PROJECTION p_real2 (SELECT a, countDistinct(* REPLACE (c + 1 AS b)) GROUP BY a); -- { serverError UNKNOWN_IDENTIFIER }
 DROP TABLE t_count;
+
+SELECT 'a regexp target that names a subcolumn';
+DROP TABLE IF EXISTS t_subcolumn;
+CREATE TABLE t_subcolumn (a Tuple(x UInt64), c UInt64) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 10, index_granularity_bytes = 0, add_minmax_index_for_numeric_columns = 0;
+INSERT INTO t_subcolumn SELECT tuple(number), number FROM numbers(100);
+CREATE HYPOTHETICAL PROJECTION p_regexp_subcolumn ON t_subcolumn (SELECT COLUMNS('^(a|a\\.x)$') REPLACE (c + 1 AS `a.x`) ORDER BY a);
+ALTER TABLE t_subcolumn DROP COLUMN c;
+SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_subcolumn ORDER BY a)
+WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';
+ALTER TABLE t_subcolumn ADD PROJECTION p_real (SELECT COLUMNS('^(a|a\\.x)$') REPLACE (c + 1 AS `a.x`) ORDER BY a);
+DROP TABLE t_subcolumn;

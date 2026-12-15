@@ -72,3 +72,6 @@ status:       applicable
 With p_count_distinct (aggregate projection, hypothetical):
 status:       not_applicable
 reason:       Hypothetical projection no longer matches the table: column `c` was UInt64, now absent. Run CREATE HYPOTHETICAL PROJECTION again
+a regexp target that names a subcolumn
+With p_regexp_subcolumn (normal projection, hypothetical):
+status:       applicable

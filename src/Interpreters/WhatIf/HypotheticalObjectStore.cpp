@@ -291,7 +291,7 @@ void collectUnresolved(
             for (const auto & replacement : transformers->children[i]->children)
             {
                 const auto & name = replacement->as<ASTColumnsReplaceTransformer::Replacement &>().name;
-                if (!matcher.isMatchingColumn(name) || (regexp && !describeColumn(name, columns))
+                if (!matcher.isMatchingColumn(name) || (regexp && !columns.has(name))
                     || matcher.findDiscardingTransformer(name) != nodes[i].get())
                     unresolved.insert(replacement.get());
             }
