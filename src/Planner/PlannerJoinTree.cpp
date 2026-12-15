@@ -1549,12 +1549,6 @@ void pushOrderByIntoView(
     if (view && view->isQueryTableFunctionArgument())
         return;
 
-    /// A sealed view not read by its definer hides rows from the outer query. The pushed-down `ORDER BY ... LIMIT` would run
-    /// below that boundary, so the amount of data read would depend on the rows the view hides.
-    if (view && view->isSealed(*storage_snapshot->metadata, query_context)
-        && !view->isReadByDefiner(*storage_snapshot->metadata, query_context))
-        return;
-
     /// `SAMPLE` / `FINAL` applied to the view in the outer query (e.g.
     /// `SELECT id FROM v FINAL ORDER BY ts DESC LIMIT 10`) select which rows the
     /// view exposes: `SAMPLE` restricts it to a pseudo-random subset and `FINAL`
@@ -1799,6 +1793,14 @@ void pushOrderByIntoView(
     try
     {
         auto view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(query_context);
+
+        /// A sealed view not read by its definer hides rows from the outer query. The pushed-down `ORDER BY ... LIMIT` would run
+        /// below that boundary, so the amount of data read would depend on the rows the view hides.
+        /// Checked here and not earlier, to build the context of the view once: all the checks above are cheap.
+        if (view && view->isSealed(*storage_snapshot->metadata, query_context, view_context)
+            && !view->isReadByDefiner(*storage_snapshot->metadata, query_context))
+            return;
+
         /// As in `getViewContext`: only the query of a table function such as `view` is not a stored definition.
         view_context->setAllowCompoundTableIdentifierQualification(view && view->isQueryTableFunctionArgument());
 
@@ -2603,6 +2605,9 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 /// legacy unset case it is just a copy of query_context. Stays equal to
                 /// query_context whenever the pushdown does not apply.
                 ContextPtr effective_context = query_context;
+                /// The context of a `SQL SECURITY NONE` view that the pushdown reads with. It is the query context of
+                /// `effective_context`, which is a copy of it and refers to it only weakly, so the plan has to own it.
+                ContextPtr none_view_context;
                 /// Only push down when the view is the sole table expression of the outer query.
                 /// The pushdown ships the whole outer query to shards (replacing the view with the
                 /// inlined body over the shard-local table), which is only meaningful when "the outer
@@ -2650,8 +2655,17 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     auto underlying_dist = view->tryGetUnderlyingDistributed(storage_snapshot, query_context);
                     if (underlying_dist)
                     {
-                        /// Only an `INVOKER` view gets here: a `DEFINER` or `NONE` view is sealed and
-                        /// `tryGetUnderlyingDistributed` rejects it, so the pushdown runs as the invoker.
+                        /// A `DEFINER` view never gets here, and a `NONE` view only when it is not sealed, that is
+                        /// with `sql_security_view_isolation = 'transparent'` (see `tryGetUnderlyingDistributed`).
+                        /// The query of a `NONE` view runs with a context without a user, built by
+                        /// `getSQLSecurityOverriddenContext`, so the invoker's row policies do not apply to the
+                        /// underlying `Distributed` table. Use the same context here to match `StorageView::readImpl`,
+                        /// which uses it for both the inner interpreter and the inner storage read.
+                        if (view_sql_security && *view_sql_security == SQLSecurityType::NONE)
+                        {
+                            none_view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(query_context);
+                            inner_context = none_view_context;
+                        }
 
                         /// Suppress the pushdown when it would move an expression from the coordinator
                         /// onto the shards that is unsafe to evaluate per-shard:
@@ -3157,6 +3171,9 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             max_block_size,
                             max_streams);
                     }
+
+                    if (none_view_context)
+                        query_plan.addInterpreterContext(none_view_context);
                 }
 
                 /// query_plan can be empty if there is nothing to read
