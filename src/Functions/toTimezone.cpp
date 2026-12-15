@@ -78,9 +78,9 @@ public:
     /// An empty or a non-constant time zone gives a result without an explicit time zone, which is in the time zone of the session.
     [[nodiscard]] bool resultDependsOnSetting(const FunctionResultSetting & setting) const override
     {
-        if (!(setting == FunctionResultSetting(Setting::session_timezone)))
+        if (setting != FunctionResultSetting(Setting::session_timezone))
             return true;
-        const auto * time_zone = dynamic_cast<const TimezoneMixin *>(removeNullable(removeLowCardinality(return_type)).get());
+        const auto * time_zone = dynamic_cast<const TimezoneMixin *>(removeLowCardinalityAndNullable(return_type).get());
         return !time_zone || !time_zone->hasExplicitTimeZone();
     }
 

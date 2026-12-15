@@ -29,7 +29,7 @@ public:
     [[nodiscard]] bool resultDependsOnSetting(
         const FunctionResultSetting & /*setting*/, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
     {
-        return !arguments.empty() && arguments.size() < 3 && isStringOrFixedString(removeNullable(removeLowCardinality(arguments[0])));
+        return !arguments.empty() && arguments.size() < 3 && isStringOrFixedString(removeLowCardinalityAndNullable(arguments[0]));
     }
 
     [[nodiscard]] String getSignatureString() const override

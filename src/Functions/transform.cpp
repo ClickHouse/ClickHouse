@@ -20,7 +20,6 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
-#include <DataTypes/TimezoneMixin.h>
 #include <DataTypes/TypeTree.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionResultSetting.h>
@@ -112,7 +111,7 @@ namespace
         [[nodiscard]] bool resultDependsOnSetting(
             const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
         {
-            if (!(setting == FunctionResultSetting(Setting::session_timezone)))
+            if (setting != FunctionResultSetting(Setting::session_timezone))
                 return true;
             auto any_has = [&](const std::function<bool(const IDataType &)> & predicate)
             {
@@ -120,11 +119,7 @@ namespace
                     || std::ranges::any_of(arguments, [&](const DataTypePtr & type) { return anyInTypeTree(*type, predicate); });
             };
             return any_has([](const IDataType & type) { return isDateOrDate32(type); })
-                && any_has([](const IDataType & type)
-                    {
-                        const auto * time_zone = dynamic_cast<const TimezoneMixin *>(&type);
-                        return time_zone && !time_zone->hasExplicitTimeZone();
-                    });
+                && any_has(hasImplicitTimeZone);
         }
 
         String getName() const override { return name; }

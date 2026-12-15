@@ -1034,15 +1034,16 @@ void IFunctionOverloadResolver::attachResultSettings(const FunctionBasePtr & bas
     if (base->getResultSettingsHash() != 0)
         return;
 
+    /// Settings at their defaults are not hashed: the hash is only compared for equality.
     const auto & registered = *captured_result_settings->registered;
     SipHash hash;
     bool any_applies = false;
-    for (size_t i = 0; i < registered.settings.size(); ++i)
+    for (const auto & [i, value] : captured_result_settings->changed)
     {
         if (base->resultDependsOnSetting(registered.settings[i]))
         {
             hash.update(i);
-            applyVisitor(FieldVisitorHash(hash), captured_result_settings->values[i]);
+            applyVisitor(FieldVisitorHash(hash), value);
             any_applies = true;
         }
     }

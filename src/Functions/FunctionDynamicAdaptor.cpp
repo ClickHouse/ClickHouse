@@ -28,7 +28,7 @@ namespace Setting
 
 bool FunctionBaseDynamicAdaptor::resultDependsOnSetting(const FunctionResultSetting & setting) const
 {
-    return !(setting == FunctionResultSetting(Setting::session_timezone));
+    return setting != FunctionResultSetting(Setting::session_timezone);
 }
 
 namespace ErrorCodes

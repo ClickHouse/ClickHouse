@@ -7,8 +7,8 @@
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeVariant.h>
-#include <DataTypes/TimezoneMixin.h>
 #include <DataTypes/TypeTree.h>
+#include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionResultSetting.h>
 #include <Functions/FunctionVariantAdaptor.h>
 #include <Functions/TypeMismatchStrictness.h>
@@ -29,13 +29,9 @@ namespace Setting
 
 bool FunctionBaseVariantAdaptor::resultDependsOnSetting(const FunctionResultSetting & setting) const
 {
-    if (!(setting == FunctionResultSetting(Setting::session_timezone)))
+    if (setting != FunctionResultSetting(Setting::session_timezone))
         return true;
-    auto has_date_or_implicit_time_zone = [](const IDataType & type)
-    {
-        const auto * time_zone = dynamic_cast<const TimezoneMixin *>(&type);
-        return isDateOrDate32(type) || (time_zone && !time_zone->hasExplicitTimeZone());
-    };
+    auto has_date_or_implicit_time_zone = [](const IDataType & type) { return isDateOrDate32(type) || hasImplicitTimeZone(type); };
     return std::ranges::any_of(arguments, [&](const DataTypePtr & type) { return anyInTypeTree(*type, has_date_or_implicit_time_zone); });
 }
 

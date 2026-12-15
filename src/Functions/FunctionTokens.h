@@ -88,21 +88,13 @@ public:
 
     /// `splitby_max_substrings_includes_remaining_string` applies only with the optional `max_substrings` after the string, which
     /// is no limit when it is 0.
-    [[nodiscard]] bool resultDependsOnSetting(
-        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
-    {
-        if (setting == FunctionResultSetting(Setting::splitby_max_substrings_includes_remaining_string))
-            return arguments.size() > Generator::strings_argument_position + 1;
-        return true;
-    }
-
     [[nodiscard]] bool resultSettingsDependOnConstants() const override { return true; }
 
     [[nodiscard]] bool resultDependsOnSettingOfConstants(
         const FunctionResultSetting & setting, const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/) const override
     {
         constexpr size_t max_substrings_position = Generator::strings_argument_position + 1;
-        if (!(setting == FunctionResultSetting(Setting::splitby_max_substrings_includes_remaining_string)))
+        if (setting != FunctionResultSetting(Setting::splitby_max_substrings_includes_remaining_string))
             return true;
         if (arguments.size() <= max_substrings_position)
             return false;

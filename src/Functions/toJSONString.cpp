@@ -3,7 +3,6 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/TimezoneMixin.h>
 #include <DataTypes/TypeTree.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
@@ -83,7 +82,7 @@ namespace
             auto is = [&](auto && predicate)
             {
                 return anyInTypeTree(*arguments[0], [&](const IDataType & type)
-                    { return isDynamic(type) || isVariant(type) || isObject(type) || predicate(type); });
+                    { return mayHoldAnyType(type) || predicate(type); });
             };
             /// An interval is written as its number.
             auto is_64bit_integer = [](const IDataType & type)
@@ -98,11 +97,7 @@ namespace
                 { return isStringOrFixedString(type) || isEnum(type) || type.getTypeId() == TypeIndex::AggregateFunction; };
 
             if (setting == FunctionResultSetting(Setting::session_timezone))
-                return is([](const IDataType & type)
-                {
-                    const auto * time_zone = dynamic_cast<const TimezoneMixin *>(&type);
-                    return time_zone && !time_zone->hasExplicitTimeZone();
-                });
+                return is(hasImplicitTimeZone);
             if (setting == FunctionResultSetting(Setting::date_time_output_format))
                 return is([](const IDataType & type) { return isDateTime(type) || isDateTime64(type); });
             /// `JSON` writes a `Bool` as `true` or `false`, but a key of a map as text with these spellings.
@@ -128,7 +123,7 @@ namespace
             /// Like `is`, but not for the keys of a map written as an object, which are always quoted text.
             auto is_value = [&](this auto & self, const IDataType & type, auto && predicate) -> bool
             {
-                if (isDynamic(type) || isVariant(type) || isObject(type) || predicate(type))
+                if (mayHoldAnyType(type) || predicate(type))
                     return true;
                 if (const auto * map = typeid_cast<const DataTypeMap *>(&type); map && !format_settings.json.write_map_as_array_of_tuples)
                     return self(*map->getValueType(), predicate);

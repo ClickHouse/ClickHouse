@@ -88,6 +88,7 @@ void FunctionFactory::registerResultSettings(const std::string & name, FunctionR
     auto function = functions.find(name);
     chassert(function != functions.end());
 
+    static const Settings default_settings;
     RegisteredResultSettings entry;
     entry.settings.assign(settings.begin(), settings.end());
     for (const auto & setting : settings)
@@ -97,6 +98,7 @@ void FunctionFactory::registerResultSettings(const std::string & name, FunctionR
             throw Exception(ErrorCodes::LOGICAL_ERROR, "FunctionFactory: the result setting '{}' of the function '{}' is repeated",
                 Settings::getNameOfBuiltin(index), name);
         entry.indices.push_back(index);
+        entry.defaults.push_back(default_settings.getByIndex(index));
         entry.names.emplace_back(Settings::getNameOfBuiltin(index));
     }
 
@@ -219,17 +221,27 @@ FunctionOverloadResolverPtr FunctionFactory::tryGetImpl(
     {
         res->setFactoryHandle(canonical_creator);
 
-        if (auto settings_it = result_settings_by_creator.find(canonical_creator); settings_it != result_settings_by_creator.end())
+        /// A function created without a context uses the defaults of the settings.
+        auto settings_it = result_settings_by_creator.find(canonical_creator);
+        if (context && settings_it != result_settings_by_creator.end())
         {
-            /// A function created without a context uses the defaults of the settings.
-            static const Settings default_settings;
-            const auto & settings = context ? context->getSettingsRef() : default_settings;
-            auto captured = std::make_shared<CapturedResultSettings>();
-            captured->registered = settings_it->second;
-            captured->values.reserve(settings_it->second->indices.size());
-            for (size_t index : settings_it->second->indices)
-                captured->values.push_back(settings.getByIndex(index));
-            res->setCapturedResultSettings(std::move(captured));
+            const auto & registered = *settings_it->second;
+            const auto & settings = context->getSettingsRef();
+            std::shared_ptr<CapturedResultSettings> captured;
+            for (size_t i = 0; i < registered.indices.size(); ++i)
+            {
+                Field value = settings.getByIndex(registered.indices[i]);
+                if (value == registered.defaults[i])
+                    continue;
+                if (!captured)
+                {
+                    captured = std::make_shared<CapturedResultSettings>();
+                    captured->registered = &registered;
+                }
+                captured->changed.emplace_back(i, std::move(value));
+            }
+            if (captured)
+                res->setCapturedResultSettings(std::move(captured));
         }
     }
 

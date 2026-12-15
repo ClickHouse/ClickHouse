@@ -47,6 +47,13 @@ public:
         secret_arguments.emplace(Function::name, std::move(secret_arguments_));
     }
 
+    /// With explicit result settings instead of `Function::result_settings`.
+    template <typename Function>
+    void registerFunction(FunctionDocumentation documentation, Case case_sensitiveness, FunctionResultSettings result_settings_)
+    {
+        registerFunction(Function::name, &Function::create, std::move(documentation), case_sensitiveness, result_settings_);
+    }
+
     /// This function is used by YQL - innovative transactional DBMS that depends on ClickHouse by source code.
     [[nodiscard]] Strings getAllNames() const;
 

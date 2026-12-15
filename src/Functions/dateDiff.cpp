@@ -369,10 +369,7 @@ public:
                     return false;
             }
         }
-        DataTypes types;
-        for (const auto & argument : arguments)
-            types.push_back(argument.type);
-        return resultDependsOnSetting(setting, types, result_type);
+        return IFunction::resultDependsOnSettingOfConstants(setting, arguments, result_type);
     }
 
     [[nodiscard]] bool isVariadic() const override { return true; }

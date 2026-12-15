@@ -74,10 +74,11 @@ const ActionsDAG * tryGetLambdaBody(const ActionsDAG::Node & node)
             function = column_function->getFunction().get();
     }
 
+    /// As built, before compiled expressions replace its calls.
     if (const auto * capture = typeid_cast<const FunctionCapture *>(function))
-        return &capture->getAcionsDAG();
+        return &capture->getActionsDAGForSemanticAnalysis();
     if (const auto * expression = typeid_cast<const FunctionExpression *>(function))
-        return &expression->getAcionsDAG();
+        return &expression->getActionsDAGForSemanticAnalysis();
     return nullptr;
 }
 

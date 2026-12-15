@@ -1008,7 +1008,7 @@ public:
     [[nodiscard]] bool resultDependsOnSetting(
         const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
     {
-        if (!(setting == FunctionResultSetting(Setting::session_timezone)))
+        if (setting != FunctionResultSetting(Setting::session_timezone))
             return true;
         if (arguments.empty())
             return true;

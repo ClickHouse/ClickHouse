@@ -39,13 +39,14 @@ struct RegisteredResultSettings
     Names names;
     /// For `Settings::getByIndex`: creating a function must not look up the names.
     VectorWithMemoryTracking<size_t> indices;
+    VectorWithMemoryTracking<Field> defaults;
 };
 
-/// The values of the settings of `registered` when the function was created, in the same order.
+/// The settings of `registered` that differed from their defaults when the function was created, by position.
 struct CapturedResultSettings
 {
     const RegisteredResultSettings * registered = nullptr;
-    VectorWithMemoryTracking<Field> values;
+    VectorWithMemoryTracking<std::pair<size_t, Field>> changed;
 };
 
 }

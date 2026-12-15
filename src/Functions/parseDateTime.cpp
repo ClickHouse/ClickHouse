@@ -743,7 +743,7 @@ namespace
         [[nodiscard]] bool resultDependsOnSettingOfConstants(
             const FunctionResultSetting & setting, const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/) const override
         {
-            if (!(setting == FunctionResultSetting(Setting::session_timezone)) || arguments.size() < 3 || !arguments[2].column)
+            if (setting != FunctionResultSetting(Setting::session_timezone) || arguments.size() < 3 || !arguments[2].column)
                 return true;
             const Field time_zone = (*arguments[2].column)[0];
             if (time_zone.getType() != Field::Types::String || time_zone.safeGet<String>().empty())
