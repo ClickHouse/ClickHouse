@@ -682,6 +682,24 @@ struct SortingInputOrder
     std::optional<ActionsDAG> virtual_row_conversion{};
 };
 
+/// Whether a match that requires the key above the minimum of its type (`negate` maps the minimum to itself) can be wrong for
+/// `reading`. It is proven only for an ascending first key column: there the first index value of every part is its smallest value.
+/// Parallel replicas plan with their own snapshots of the parts, and the types wider than `Int64` are not checked.
+bool canWrapAtTypeMinimum(const MatchedTrees::Match & match, size_t key_position, int reverse_indicator, const ReadFromMergeTree * reading)
+{
+    const bool requires_check = match.monotonicity && match.monotonicity->requires_key_above_type_minimum;
+    if (!requires_check || key_position != 0 || reverse_indicator != 1 || !reading || reading->isParallelReadingFromReplicas())
+        return requires_check;
+    const size_t size
+        = removeLowCardinalityAndNullable(reading->getStorageMetadata()->getSortingKey().data_types.at(0))->getSizeOfValueInMemory();
+    return size > sizeof(Int64) || std::ranges::any_of(reading->getParts(), [&](const RangesInDataPart & part)
+    {
+        const auto index = part.data_part->getIndex();
+        return index->empty() || index->front()->empty() || index->front()->isNullAt(0)
+            || index->front()->getInt(0) == (std::numeric_limits<Int64>::min() >> (64 - 8 * size));
+    });
+}
+
 /// For the case when the order of keys is important (ORDER BY keys).
 SortingInputOrder buildInputOrderFromSortDescription(
     const FixedColumns & fixed_columns,
@@ -689,7 +707,8 @@ SortingInputOrder buildInputOrderFromSortDescription(
     const SortDescription & description,
     const KeyDescription & sorting_key,
     const Names & pk_column_names,
-    size_t limit)
+    size_t limit,
+    const ReadFromMergeTree * reading = nullptr)
 {
     //std::cerr << "------- buildInputOrderInfo " << std::endl;
     SortDescription order_key_prefix_descr;
@@ -816,7 +835,7 @@ SortingInputOrder buildInputOrderFromSortDescription(
 
             //std::cerr << "====== Finding match for " << sort_column_node->result_name << ' ' << static_cast<const void *>(sort_column_node) << std::endl;
 
-            if (match.node && match.node == sort_column_node)
+            if (match.node && match.node == sort_column_node && !canWrapAtTypeMinimum(match, next_sort_key, reverse_indicator, reading))
             {
                 //std::cerr << "====== Found direct match" << std::endl;
 
@@ -1027,7 +1046,8 @@ InputOrder buildInputOrderFromUnorderedKeys(
     const Names & unordered_keys,
     const ActionsDAG & sorting_key_dag,
     const Names & sorting_key_columns,
-    const std::vector<bool> & sorting_key_reverse_flags) // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `KeyDescription::reverse_flags` is std::vector
+    const std::vector<bool> & sorting_key_reverse_flags, // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `KeyDescription::reverse_flags` is std::vector
+    const ReadFromMergeTree * reading = nullptr)
 {
     MatchedTrees::Matches matches;
     FixedColumns fixed_key_columns;
@@ -1150,7 +1170,8 @@ InputOrder buildInputOrderFromUnorderedKeys(
             if (match && match->node)
                 group_by_key_it = not_matched_keys.find(group_by_key_node->result_name);
 
-            if (match && match->node && group_by_key_it != not_matched_keys.end())
+            if (match && match->node && group_by_key_it != not_matched_keys.end()
+                && !canWrapAtTypeMinimum(*match, next_sort_key, reverse_indicator, reading))
             {
                 //std::cerr << "====== Found direct match" << std::endl;
 
@@ -1233,7 +1254,7 @@ SortingInputOrder buildInputOrderFromSortDescription(
         dag, description,
         sorting_key,
         pk_column_names,
-        limit);
+        limit, reading);
 }
 
 SortingInputOrder buildInputOrderFromSortDescription(
@@ -1381,7 +1402,7 @@ InputOrder buildInputOrderFromUnorderedKeys(
     return buildInputOrderFromUnorderedKeys(
         fixed_columns,
         dag, unordered_keys,
-        sorting_key.expression->getActionsDAG(), sorting_key_columns, sorting_key.reverse_flags);
+        sorting_key.expression->getActionsDAG(), sorting_key_columns, sorting_key.reverse_flags, reading);
 }
 
 InputOrder buildInputOrderFromUnorderedKeys(

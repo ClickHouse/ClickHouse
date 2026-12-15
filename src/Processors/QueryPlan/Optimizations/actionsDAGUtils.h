@@ -100,6 +100,8 @@ struct MatchedTrees
     {
         int direction = 1;
         bool strict = true;
+        /// `negate` of the key itself is monotonic only if the key holds no minimum of its signed integer type.
+        bool requires_key_above_type_minimum = false;
         const Match * child_match = nullptr;
         const ActionsDAG::Node * child_node = nullptr;
     };

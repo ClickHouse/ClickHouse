@@ -39,6 +39,8 @@ static bool hasNullConstantArgument(const ActionsDAG::Node & node)
 
 using InputNameMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_view>;
 
+static bool canOverflowAtMinimum(const DataTypePtr & argument_type, const DataTypePtr & result_type);
+
 static MatchedTrees::Matches matchTreesImpl(
     const ActionsDAG::NodeRawConstPtrs & inner_dag,
     const ActionsDAG & outer_dag,
@@ -441,11 +443,18 @@ static MatchedTrees::Matches matchTreesImpl(
                         if (child_match.node)
                         {
                             auto info = frame.node->function_base->getMonotonicityForRange(*monotonic_child->result_type, {}, {});
-                            if (info.is_monotonic)
+                            /// `intDiv` and `divide` by a constant are monotonic on the whole range, so they cannot wrap
+                            /// (`intDiv(MIN, -1)` throws).
+                            const bool can_wrap = !info.is_positive && !info.is_always_monotonic
+                                && canOverflowAtMinimum(monotonic_child->result_type, frame.node->result_type);
+                            /// The reader can check the minimum of the key itself, not of an expression of it such as `x + 1`.
+                            if (info.is_monotonic && !(can_wrap && child_match.monotonicity))
                             {
                                 MatchedTrees::Monotonicity monotonicity;
                                 monotonicity.direction *= info.is_positive ? 1 : -1;
                                 monotonicity.strict = info.is_strict && !hasNullConstantArgument(*frame.node);
+                                monotonicity.requires_key_above_type_minimum
+                                    = can_wrap || (child_match.monotonicity && child_match.monotonicity->requires_key_above_type_minimum);
                                 monotonicity.child_match = &child_match;
                                 monotonicity.child_node = monotonic_child;
 
