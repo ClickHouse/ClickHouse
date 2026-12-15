@@ -2,6 +2,7 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
 #include <Columns/MaskOperations.h>
@@ -40,7 +41,10 @@ namespace
 void markNonDefaultRows(const IColumn & column, PaddedPODArray<UInt8> & non_default)
 {
     /// `ColumnAggregateFunction` lacks `getIndicesOfNonDefaultRows` and has no default rows.
-    if (column.getNumberOfDefaultRows() == 0)
+    const auto defaults = column.getNumberOfDefaultRows();
+    if (defaults == column.size())
+        return;
+    if (defaults == 0)
     {
         std::fill(non_default.begin(), non_default.end(), 1);
         return;
@@ -63,14 +67,14 @@ void markNonDefaultEnumRows(const IColumn & column, const EnumType & type, Padde
 /// The default of an `Enum` is its first value, not 0; elsewhere `isDefaultAt` decides, as for a whole column.
 void markNonDefaultRows(const IColumn & column, const IDataType & type, PaddedPODArray<UInt8> & non_default)
 {
-    if (type.isDefaultInsertTrivial())
-        markNonDefaultRows(column, non_default);
-    else if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type))
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type))
     {
         const auto & tuple_column = assert_cast<const ColumnTuple &>(column);
         for (size_t i = 0; i < tuple_type->getElements().size(); ++i)
             markNonDefaultRows(tuple_column.getColumn(i), *tuple_type->getElement(i), non_default);
     }
+    else if (type.isDefaultInsertTrivial())
+        markNonDefaultRows(column, non_default);
     else if (const auto * object_type = typeid_cast<const DataTypeObject *>(&type))
     {
         const auto & object_column = assert_cast<const ColumnObject &>(column);
@@ -160,57 +164,97 @@ ColumnPtr executeLazyNumbers(ColumnsWithTypeAndName & arguments, const DataTypeP
     return result;
 }
 
-struct FirstNonDefaultRows
+void selectRows(IColumn & result, const IColumn & first, const IColumn & second, const IColumn::Filter & use_second)
 {
-    size_t argument = 0;
-    IColumn::Offsets indices;
+    /// All tuple elements use the same mask, so each can use its column's bulk insertion.
+    if (auto * tuple = typeid_cast<ColumnTuple *>(&result))
+    {
+        const auto & left = assert_cast<const ColumnTuple &>(first);
+        const auto & right = assert_cast<const ColumnTuple &>(second);
+        for (size_t i = 0; i < tuple->tupleSize(); ++i)
+            selectRows(tuple->getColumn(i), left.getColumn(i), right.getColumn(i), use_second);
+        tuple->addSize(use_second.size());
+    }
+    else
+        result.insertFromEither(second, false, first, false, use_second);
+}
+
+struct LazyRows
+{
+    IColumn::Filter use_second;
+    /// At most 1024 arguments. The argument count denotes the result type's default.
+    PaddedPODArray<UInt16> source;
 };
 
-FirstNonDefaultRows executeLazyArguments(ColumnsWithTypeAndName & arguments, size_t last_lazy_argument, size_t input_rows_count)
+LazyRows executeLazyArguments(ColumnsWithTypeAndName & arguments, const IDataType & result_type, size_t rows)
 {
-    executeColumnIfNeeded(arguments.front());
-
-    FirstNonDefaultRows first;
+    LazyRows selected;
     IColumn::Filter unresolved;
-    IColumn::Offsets later_non_default_rows;
-    size_t unresolved_rows = input_rows_count;
-    for (size_t i = 0; i < last_lazy_argument; ++i)
+    IColumn::Filter non_default;
+    const size_t count = arguments.size();
+    /// If the last argument has the result type, even its default is the correct result.
+    const bool take_last = arguments.back().type->equals(result_type);
+    for (size_t i = 0; i < count; ++i)
     {
-        /// Only rows where every preceding argument is default need the next argument.
-        const auto probe = getDefaultRowsProbe(arguments[i]);
-        const auto num_defaults = probe->getNumberOfDefaultRows();
-        if (num_defaults != 0 && num_defaults != input_rows_count)
-        {
-            const bool first_mixed_argument = unresolved.empty();
-            if (first_mixed_argument)
-                unresolved.resize_fill(input_rows_count, 1);
+        auto & argument = arguments[i];
+        if (unresolved.empty())
+            executeColumnIfNeeded(argument);
+        else
+            maskedExecute(argument, unresolved);
 
-            /// Reuse the first mixed argument's row indices when assembling the result.
-            auto & non_default_rows = first_mixed_argument ? first.indices : later_non_default_rows;
-            non_default_rows.clear();
-            probe->getIndicesOfNonDefaultRows(non_default_rows, 0, 0);
-            for (const auto row : non_default_rows)
-            {
-                unresolved_rows -= unresolved[row];
-                unresolved[row] = 0;
-            }
-        }
-        else if (num_defaults == input_rows_count && unresolved.empty())
-            ++first.argument;
-
-        if (num_defaults == 0 || unresolved_rows == 0)
+        if (take_last && i + 1 == count)
         {
-            arguments.resize(i + 1);
-            return first;
+            if (unresolved.empty())
+                arguments = {argument};
+            else if (count == 2)
+                selected.use_second = std::move(unresolved);
+            break;
         }
+
+        non_default.resize(rows);
+        std::fill(non_default.begin(), non_default.end(), 0);
+        const auto column = argument.type->isDefaultInsertTrivial() && !isTuple(*argument.type)
+            ? argument.column : argument.column->convertToFullIfWrapped();
+        markNonDefaultRows(*column, *argument.type, non_default);
 
         if (unresolved.empty())
-            executeColumnIfNeeded(arguments[i + 1]);
-        else
-            maskedExecute(arguments[i + 1], unresolved);
-    }
+        {
+            const size_t num_non_default = countBytesInFilter(non_default);
+            if (num_non_default == 0)
+                continue;
+            if (num_non_default == rows)
+            {
+                arguments = {argument};
+                break;
+            }
+            if (count == 2 && take_last)
+            {
+                unresolved.swap(non_default);
+                for (auto & value : unresolved)
+                    value = !value;
+                continue;
+            }
 
-    return first;
+            unresolved.resize_fill(rows, 1);
+            selected.source.resize_fill(rows, static_cast<UInt16>(take_last ? count - 1 : count));
+        }
+
+        /// Record the winning argument while computing the mask for the next one.
+        size_t remaining = 0;
+        for (size_t row = 0; row < rows; ++row)
+        {
+            if (unresolved[row] && non_default[row])
+                selected.source[row] = static_cast<UInt16>(i);
+            unresolved[row] &= !non_default[row];
+            remaining += unresolved[row];
+        }
+        if (remaining == 0)
+        {
+            arguments.resize(i + 1);
+            break;
+        }
+    }
+    return selected;
 }
 
 /// Implements the function which takes a set of arguments and
@@ -276,7 +320,7 @@ public:
     {
         const auto last_lazy_argument = checkShortCircuitArguments(input_arguments);
         ColumnsWithTypeAndName evaluated;
-        FirstNonDefaultRows first_rows;
+        LazyRows selected;
         if (last_lazy_argument >= 0)
         {
             if (input_rows_count == 0)
@@ -301,7 +345,7 @@ public:
                 return result;
             }
 
-            first_rows = executeLazyArguments(evaluated, static_cast<size_t>(last_lazy_argument), input_rows_count);
+            selected = executeLazyArguments(evaluated, *result_type, input_rows_count);
         }
 
         const auto & arguments = last_lazy_argument >= 0 ? evaluated : input_arguments;
@@ -335,6 +379,33 @@ public:
         if (input_rows_count == 0)
             return result_col;
 
+        if (!selected.use_second.empty())
+        {
+            selectRows(*result_col, *casted_columns[0], *casted_columns[1], selected.use_second);
+            return result_col;
+        }
+
+        const bool trivial_result_default = result_type->isDefaultInsertTrivial();
+        if (last_lazy_argument >= 0)
+        {
+            if (selected.source.empty())
+            {
+                result_type->insertManyDefaultsInto(*result_col, input_rows_count);
+                return result_col;
+            }
+            result_col->reserve(input_rows_count);
+            for (size_t row = 0; row < input_rows_count; ++row)
+            {
+                if (selected.source[row] < num_columns)
+                    result_col->insertFrom(*casted_columns[selected.source[row]], row);
+                else if (trivial_result_default)
+                    result_col->insertDefault();
+                else
+                    result_type->insertDefaultInto(*result_col);
+            }
+            return result_col;
+        }
+
         /// A value is "falsey" if it is the default of the ORIGINAL argument's type (NULL for Nullable).
         VectorWithMemoryTracking<ColumnPtr> default_probes(num_columns);
         auto get_default_probe = [&](size_t arg_idx) -> const IColumn &
@@ -344,8 +415,8 @@ public:
             return *default_probes[arg_idx];
         };
 
-        auto & [first, non_default_rows] = first_rows;
-        for (; non_default_rows.empty() && first < num_columns; ++first)
+        size_t first = 0;
+        for (; first < num_columns; ++first)
         {
             size_t num_defaults = get_default_probe(first).getNumberOfDefaultRows();
             if (num_defaults == 0)
@@ -354,7 +425,6 @@ public:
                 break;
         }
 
-        const bool trivial_result_default = result_type->isDefaultInsertTrivial();
         if (first == num_columns)
         {
             if (trivial_result_default)
@@ -365,8 +435,8 @@ public:
         }
 
         /// Only `ColumnAggregateFunction` lacks `getIndicesOfNonDefaultRows`, and it has no default rows.
-        if (non_default_rows.empty())
-            get_default_probe(first).getIndicesOfNonDefaultRows(non_default_rows, 0, 0);
+        IColumn::Offsets non_default_rows;
+        get_default_probe(first).getIndicesOfNonDefaultRows(non_default_rows, 0, 0);
 
         result_col->reserve(input_rows_count);
         VectorWithMemoryTracking<const IColumn *> probe_columns(num_columns, nullptr);
