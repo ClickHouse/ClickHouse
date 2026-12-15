@@ -1275,6 +1275,10 @@ void registerStorageKDB(StorageFactory & factory)
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                 "The `KDB` table engine is experimental. Set the setting `enable_kdb` to enable it");
 
+        /// Before the files are looked at: a table without a list of columns takes the columns from the files, and what is wrong
+        /// with them would be told instead of this. The files of another replica are other files.
+        throwIfUnreplicatedTableDataNotAllowed(args);
+
         if (args.storage_def->primary_key || args.storage_def->sample_by)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "The `KDB` table engine does not support PRIMARY KEY and SAMPLE BY. The order of the rows of a table is told by ORDER BY");
@@ -1358,6 +1362,8 @@ If the columns are listed:
 `ORDER BY` tells the columns that the rows of the table are in the order of: see [Sorted tables](#sorted-tables). `PRIMARY KEY` and `SAMPLE BY` are not supported.
 
 The files do not belong to the table of ClickHouse: `DROP TABLE` does not remove them, and several tables can be created over the same files.
+
+The files are in a directory of one server, and ClickHouse does not replicate them. In a database with the [Replicated](/reference/engines/database-engines/replicated) engine, every replica reads and writes the files that it has at the path, so the same table can have other rows on another replica, or no files at all. If the setting [database_replicated_allow_only_replicated_engine](/reference/settings/session-settings/database-replicated#database_replicated_allow_only_replicated_engine) is set, such a database does not take a `KDB` table, with a list of columns or without it, or a table that is created with `CREATE TABLE ... AS kdb(...)`: the query fails before the files are looked at.
 
 ## Tables on disk {#tables-on-disk}
 

@@ -38,6 +38,10 @@ public:
     bool needStructureHint() const override { return true; }
     void setStructureHint(const ColumnsDescription & structure_hint_) override { structure_hint = structure_hint_; }
 
+    /// A table that is created with `CREATE TABLE ... AS kdb(...)` is over the files of this server, like a `KDB` table.
+    /// See `StorageKDB::hasUnreplicatedTableDataOnDisk`.
+    bool hasUnreplicatedTableDataOnDisk() const override { return true; }
+
 private:
     StoragePtr executeImpl(
         const ASTPtr & ast_function, ContextPtr context,

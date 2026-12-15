@@ -58,6 +58,12 @@ public:
 
     [[nodiscard]] bool supportsPartitionBy() const override { return true; }
 
+    /// The files of a table are in a directory of the server, and nothing replicates them: another replica of a `Replicated`
+    /// database has other files there, or none. So such a database does not take the table
+    /// if `database_replicated_allow_only_replicated_engine` is set. It is not `storesDataOnDisk`: the files are not
+    /// in the directory of the table in the server, and they are not removed or moved with the table.
+    [[nodiscard]] bool hasUnreplicatedTableDataOnDisk() const override { return true; }
+
     /// The sources of a query calculate `PREWHERE` and the filter of a row policy, and read the other columns
     /// only for the rows that pass.
     [[nodiscard]] bool supportsPrewhere() const override { return true; }
