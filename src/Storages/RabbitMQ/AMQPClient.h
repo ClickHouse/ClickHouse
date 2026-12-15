@@ -110,9 +110,9 @@ struct TLSSettings
     String client_cert_pem;
     String client_key_pem;
 
-    bool hasCA() const { return !ca_file.empty() || !ca_pem.empty(); }
-    bool hasClientCertificate() const { return !client_cert_file.empty() || !client_cert_pem.empty(); }
-    bool hasClientKey() const { return !client_key_file.empty() || !client_key_pem.empty(); }
+    [[nodiscard]] bool hasCA() const { return !ca_file.empty() || !ca_pem.empty(); }
+    [[nodiscard]] bool hasClientCertificate() const { return !client_cert_file.empty() || !client_cert_pem.empty(); }
+    [[nodiscard]] bool hasClientKey() const { return !client_key_file.empty() || !client_key_pem.empty(); }
 };
 
 /// Checks that the credentials of the TLS settings can be loaded. Throws `BAD_ARGUMENTS`.
