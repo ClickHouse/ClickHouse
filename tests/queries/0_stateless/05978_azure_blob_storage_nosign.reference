@@ -1,0 +1,18 @@
+--- signatures
+x	UInt8
+x	UInt16
+x	UInt32
+--- table function
+7
+7
+--- no credentials in the environment
+7
+--- cluster
+7
+7
+--- table engine
+AzureBlobStorage(\'http://localhost:10000/devstoreaccount1\', \'CONTAINER\', \'f.csv\', \'NOSIGN\', \'CSV\')
+7
+--- named collection
+7
+--- invalid
