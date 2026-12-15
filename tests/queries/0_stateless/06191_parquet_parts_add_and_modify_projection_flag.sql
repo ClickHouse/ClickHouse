@@ -7,7 +7,8 @@
 DROP TABLE IF EXISTS t_parquet_add_modify;
 
 SET allow_experimental_parquet_parts = 0;
-CREATE TABLE t_parquet_add_modify (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE t_parquet_add_modify (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000;
 
 ALTER TABLE t_parquet_add_modify
     ADD PROJECTION p (SELECT k, v ORDER BY v),
