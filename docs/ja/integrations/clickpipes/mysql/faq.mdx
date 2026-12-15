@@ -122,6 +122,22 @@ MySQL に接続すると、`x509: certificate is not valid for any names` や `x
 
 4. **証明書の検証をスキップする** - セルフホストの MySQL または MariaDB では、デフォルト構成で自己署名証明書が作成されますが、ClickPipes ではこれを検証できません ([MySQL](https://dev.mysql.com/doc/refman/8.4/en/creating-ssl-rsa-files-using-mysql.html#creating-ssl-rsa-files-using-mysql-automatic)、[MariaDB](https://mariadb.com/kb/en/securing-connections-for-client-and-server/#enabling-tls-for-mariadb-server)) 。この証明書を使用すると通信中のデータは暗号化されますが、サーバーのなりすましリスクがあります。本番環境では適切に署名された証明書の使用を推奨しますが、この方法は一時的なインスタンスでのテストや、レガシーなインフラストラクチャへの接続には便利です。
 
+### 初期ロードの進捗タイムアウトでパイプが失敗したのはなぜですか？ {#initial-load-progress-timeout}
+
+72 時間以内に完了したパーティションが 1 つもない場合、初期ロードはこのエラーで失敗します。
+
+MySQL ClickPipe は、並列初期ロードの際に [パーティションキー カラム](/ja/integrations/clickpipes/mysql/parallel-initial-load#key-mysql-snapshot) に基づいてテーブルをパーティションに分割します。デフォルトでは主キーの最初のカラムが使用され、ClickPipes はその最小値から最大値までの範囲を等幅のパーティションに分割します。初期ロードの進捗がタイムアウトした場合は、次の原因が考えられないか確認してください。
+
+* ソースデータベースが行を返すのに時間がかかっている。読み取りがスロットリングされていないか確認してください。
+* パーティションキー カラムの値に大きなギャップや外れ値があり、少数のパーティションに行の大半が集中している。
+* 複合主キーの最初のカラムの異なる値が少ない (テナント ID など)。
+* テーブルに主キーがない、またはパーティションキー カラムの型を ClickPipes がパーティション分割できないため、ClickPipes が単一パーティションでのスナップショットにフォールバックしている。
+* テーブルで、索引が作成されていないカスタムのパーティションキー カラムを使用している。
+
+後半の 4 つの原因については、テーブル選択コンポーネントで別のパーティションキー カラムを選択することで解消できます。値が均等に分布し、索引が作成された整数、`TIMESTAMP`、または `DATETIME` のカラムを選択してください。
+
+原因を解消したら、[ClickPipe を再同期](/ja/integrations/clickpipes/mysql/resync)してください。初期ロード処理が最初からやり直されます。
+
 ### スキーマ変更に対応していますか？ {#do-you-support-schema-changes}
 
 詳細については、[ClickPipes for MySQL: スキーマ変更の伝播サポート](/ja/integrations/clickpipes/mysql/schema-changes) ページを参照してください。

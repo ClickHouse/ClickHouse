@@ -454,6 +454,21 @@ ClickHouse에서 OOM이 발생하는 흔한 원인 중 하나는 서비스 크�
 
 이 문제를 해결하려면 ClickPipes UI에서 resync를 트리거할 수 있습니다. 그러면 초기 적재 프로세스가 처음부터 다시 시작됩니다.
 
+### ClickPipe가 초기 적재(initial load) 진행 상황 타임아웃으로 실패했습니다. 어떻게 해야 합니까? {#initial-load-progress-timeout}
+
+72시간 이내에 완료되는 파티션이 하나도 없으면 초기 적재가 이 오류와 함께 실패합니다.
+
+Postgres ClickPipe는 기본적으로 병렬 초기 적재 중에 [CTID](/ko/integrations/clickpipes/postgres/parallel-initial-load#ctid-pg-snapshot)를 기준으로 테이블을 파티션으로 나누고, 테이블을 동일한 크기의 블록 범위로 분할합니다. 초기 적재 진행 상황 타임아웃이 발생하면 다음 원인을 확인하십시오.
+
+* 원본 데이터베이스의 행(rows) 반환 속도가 느린 경우입니다. 읽기가 스로틀링되고 있지 않은지 확인하십시오.
+* 테이블에 데드 로우(dead row)가 많아 CTID 파티션의 크기가 고르지 않은 경우입니다.
+* 소스가 Postgres 13 이하 버전이거나, 테이블이 압축된 TimescaleDB 하이퍼테이블인 경우입니다. ClickPipes는 이러한 테이블을 CTID 기준으로 파티셔닝할 수 없으므로 단일 파티션 스냅샷으로 폴백합니다.
+* 테이블이 인덱스가 없는 사용자 정의 파티션 키(partition key)를 사용하는 경우입니다.
+
+마지막 세 가지 원인은 테이블 선택기에서 사용자 정의 파티션 키 열(Partition Key Column)을 선택하여 해결할 수 있습니다. 이 컬럼은 인덱스가 있는 정수(integer) 또는 타임스탬프 컬럼이어야 합니다.
+
+원인을 해결한 후 [ClickPipe를 resync](/ko/integrations/clickpipes/postgres/resync)하십시오. 그러면 초기 적재 프로세스가 처음부터 다시 시작됩니다.
+
 <div id="what-happens-if-i-drop-a-publication-in-postgres">
   ### Postgres에서 publication을 삭제하면 어떻게 되나요? {#what-happens-if-i-drop-a-publication-in-postgres}
 </div>

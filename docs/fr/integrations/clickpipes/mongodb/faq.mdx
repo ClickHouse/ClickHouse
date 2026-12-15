@@ -72,6 +72,17 @@ Pour résoudre ce problème :
 2. Réduisez le nombre de curseurs que les autres charges de travail maintiennent ouverts. Par exemple, fermez les curseurs dès que l’application n’en a plus besoin.
 3. Si votre charge de travail nécessite davantage de curseurs, passez l’instance à une classe d’instance supérieure.
 
+### Comment gérer un délai d’attente dépassé pour la progression du chargement initial ? {#initial-load-progress-timeout}
+
+Le chargement initial échoue avec cette erreur si aucune partition ne se termine dans un délai de 72 heures.
+
+Le MongoDB ClickPipe partitionne toujours une collection selon le champ `_id` lors du chargement initial parallèle. Par défaut, ClickPipes échantillonne la collection et la divise en partitions en fonction de la distribution des valeurs `_id` échantillonnées. Si la progression du chargement initial expire, vérifiez les causes possibles suivantes :
+
+* La base de données source renvoie lentement les documents. Vérifiez que les lectures ne sont pas bridées.
+* Le champ `_id` est d’un type que ClickPipes ne peut pas partitionner ; ClickPipes se rabat donc sur un snapshot à partition unique. Contactez notre équipe d’assistance à l’adresse [db-integrations-support@clickhouse.com](mailto:db-integrations-support@clickhouse.com).
+
+Une fois la cause corrigée, [lancez une resynchronisation du ClickPipe](/fr/integrations/clickpipes/mongodb/resync). Le processus de chargement initial reprendra alors depuis le début.
+
 ### Comment la réplication est-elle gérée ? {#how-is-replication-managed}
 
 Nous utilisons l’API native Change Streams de MongoDB pour suivre les modifications de la base de données. L’API Change Streams fournit un flux reprenable de modifications de la base de données en s’appuyant sur l’oplog (journal des opérations) de MongoDB. ClickPipe utilise les jetons de reprise de MongoDB pour suivre la position dans l’oplog et garantir que chaque modification est répliquée dans ClickHouse.

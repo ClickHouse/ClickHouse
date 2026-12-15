@@ -122,6 +122,22 @@ Você tem várias opções para resolver esses problemas:
 
 4. **Ignore a verificação do certificado** - Para MySQL ou MariaDB self-hosted, cujas configurações padrão provisionam um certificado autoassinado que não conseguimos validar ([MySQL](https://dev.mysql.com/doc/refman/8.4/en/creating-ssl-rsa-files-using-mysql.html#creating-ssl-rsa-files-using-mysql-automatic), [MariaDB](https://mariadb.com/kb/en/securing-connections-for-client-and-server/#enabling-tls-for-mariadb-server)). Confiar nesse certificado criptografa os dados em trânsito, mas traz o risco de falsificação de identidade do servidor. Recomendamos certificados devidamente assinados para ambientes de produção, mas essa opção é útil para testes em uma instância isolada ou para conexão com infraestrutura legada.
 
+### Por que meu pipe falhou com um tempo limite de progresso da carga inicial? {#initial-load-progress-timeout}
+
+A carga inicial falha com esse erro se nenhuma partição for concluída em 72 horas.
+
+Durante a carga inicial paralela, o ClickPipe do MySQL particiona uma tabela pela sua [coluna da chave de partição](/pt-BR/integrations/clickpipes/mysql/parallel-initial-load#key-mysql-snapshot). Por padrão, essa é a primeira coluna da chave primária, e o ClickPipes divide o intervalo entre o menor e o maior valor dessa coluna em partições de mesma largura. Se o progresso da carga inicial atingir o tempo limite, verifique as seguintes causas:
+
+* O banco de dados de origem demora para retornar as linhas. Verifique se as leituras não estão com taxa limitada.
+* Os valores da coluna da chave de partição têm grandes lacunas ou valores atípicos, de modo que poucas partições concentram a maior parte das linhas.
+* A primeira coluna de uma chave primária composta tem poucos valores distintos, como um ID do locatário.
+* A tabela não tem chave primária, ou a coluna da chave de partição é de um tipo que o ClickPipes não consegue particionar. Nesse caso, o ClickPipes recorre a uma alternativa: um snapshot com uma única partição.
+* A tabela usa uma coluna da chave de partição personalizada que não está indexada.
+
+Para resolver as quatro últimas causas, selecione outra coluna da chave de partição no seletor de tabelas. A coluna deve ser uma coluna indexada do tipo inteiro, `TIMESTAMP` ou `DATETIME`, com valores distribuídos uniformemente.
+
+Depois de resolver a causa, [ressincronize o ClickPipe](/pt-BR/integrations/clickpipes/mysql/resync). Isso reiniciará o processo de carga inicial desde o começo.
+
 ### Há suporte a alterações de esquema? {#do-you-support-schema-changes}
 
 Consulte a página [ClickPipes for MySQL: suporte à propagação de alterações de esquema](/pt-BR/integrations/clickpipes/mysql/schema-changes) para mais informações.

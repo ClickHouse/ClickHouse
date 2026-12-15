@@ -456,6 +456,21 @@ Se recomienda no realizar operaciones disruptivas, como actualizaciones o reinic
 
 Para resolver este problema, puede iniciar una resincronización desde la UI de ClickPipes. Esto reiniciará el proceso de carga inicial desde el principio.
 
+### Mi ClickPipe falló por un tiempo de espera de progreso de la carga inicial. ¿Qué debo hacer? {#initial-load-progress-timeout}
+
+La carga inicial falla con este error si ninguna partición se completa en un plazo de 72 horas.
+
+De forma predeterminada, el ClickPipe de Postgres particiona una tabla por [CTID](/es/integrations/clickpipes/postgres/parallel-initial-load#ctid-pg-snapshot) durante la carga inicial en paralelo y divide la tabla en rangos de bloques del mismo tamaño. Si se agota el tiempo de espera del progreso de la carga inicial, compruebe si se da alguna de estas causas:
+
+* La base de datos de origen tarda en devolver filas. Verifique que las lecturas no estén limitadas.
+* La tabla tiene muchas filas muertas, lo que hace que las particiones por CTID queden desequilibradas.
+* El origen ejecuta Postgres 13 o una versión anterior, o la tabla es una hipertabla de TimescaleDB comprimida. ClickPipes no puede particionar estas tablas por CTID, por lo que recurre a una alternativa: una instantánea de una sola partición.
+* La tabla usa una clave de partición personalizada que no está indexada.
+
+Para resolver las tres últimas causas, seleccione una columna de clave de partición personalizada en el selector de tablas. Debe ser una columna indexada de tipo integer o de marca de tiempo.
+
+Una vez resuelta la causa, [resincronice el ClickPipe](/es/integrations/clickpipes/postgres/resync). Esto reiniciará el proceso de carga inicial desde el principio.
+
 <div id="what-happens-if-i-drop-a-publication-in-postgres">
   ### ¿Qué sucede si elimino una publicación en Postgres? {#what-happens-if-i-drop-a-publication-in-postgres}
 </div>

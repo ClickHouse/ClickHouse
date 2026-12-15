@@ -140,6 +140,22 @@ are prohibited while --require_secure_transport=ON.
 
 4. **跳过证书验证** - 适用于 self-hosted MySQL 或 MariaDB，它们的默认配置会预配我们无法验证的自签名证书 ([MySQL](https://dev.mysql.com/doc/refman/8.4/en/creating-ssl-rsa-files-using-mysql.html#creating-ssl-rsa-files-using-mysql-automatic)、[MariaDB](https://mariadb.com/kb/en/securing-connections-for-client-and-server/#enabling-tls-for-mariadb-server)) 。依赖此类证书可以加密传输中的数据，但也会带来服务器冒充的风险。我们建议在生产环境中使用正确签发的证书，不过对于一次性实例测试或连接到旧有基础设施，此选项仍然很有用。
 
+### 为什么我的管道因初始加载进度超时而失败？ {#initial-load-progress-timeout}
+
+如果 72 小时内没有任何分区完成，初始加载就会因此错误而失败。
+
+在并行初始加载期间，MySQL ClickPipe 会按表的[分区键列](/zh/integrations/clickpipes/mysql/parallel-initial-load#key-mysql-snapshot)对表进行分区。默认情况下，分区键列为主键的第一列，ClickPipes 会将该列最小值与最大值之间的范围拆分为若干等宽分区。如果初始加载进度超时，请排查以下可能原因：
+
+* 源数据库返回行的速度较慢。请确认读取未被限流。
+* 分区键列的值存在较大的空缺或离群值，导致少数分区包含了大部分行。
+* 复合主键的第一列不同值较少，例如租户 ID。
+* 表没有主键，或者分区键列的类型不支持 ClickPipes 分区，导致 ClickPipes 回退为单分区快照。
+* 表使用了未建立索引的自定义分区键列。
+
+对于后四种原因，可在表选择器中改选其他分区键列来解决。该列应为已建立索引的整数、`TIMESTAMP` 或 `DATETIME` 列，且值分布均匀。
+
+解决问题后，请[重新同步该 ClickPipe](/zh/integrations/clickpipes/mysql/resync)。这会从头重新开始初始加载过程。
+
 <div id="do-you-support-schema-changes">
   ### 是否支持 schema 变更？ {#do-you-support-schema-changes}
 </div>

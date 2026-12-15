@@ -454,6 +454,21 @@ ClickHouse で OOM が発生する一般的な原因の 1 つは、サービス�
 
 この問題を解決するには、ClickPipes UI から再同期をトリガーできます。これにより、初期ロードは最初からやり直されます。
 
+### ClickPipe が初期ロードの進捗タイムアウトで失敗しました。どうすればよいですか？ {#initial-load-progress-timeout}
+
+72 時間以内に完了するパーティションが 1 つもない場合、初期ロードはこのエラーで失敗します。
+
+デフォルトでは、Postgres ClickPipe は並列初期ロードの際に [CTID](/ja/integrations/clickpipes/postgres/parallel-initial-load#ctid-pg-snapshot) に基づいてテーブルをパーティション化し、同じサイズのブロック範囲に分割します。初期ロードの進捗がタイムアウトした場合は、次の原因に該当しないか確認してください。
+
+* ソースデータベースから行が返されるのが遅い。読み取りがスロットリングされていないことを確認してください。
+* テーブルに多数のデッド行が含まれているため、CTID パーティションに偏りが生じている。
+* ソースが Postgres 13 以前で稼働している、またはテーブルが圧縮済みの TimescaleDB ハイパーテーブルである。ClickPipes はこれらのテーブルを CTID でパーティション化できないため、単一パーティションのスナップショットにフォールバックします。
+* テーブルで、索引が作成されていないカスタムパーティションキーを使用している。
+
+後半の 3 つの原因を解決するには、テーブル選択コンポーネントでカスタムのパーティションキー カラムを選択してください。このカラムには、索引が作成された整数カラムまたはタイムスタンプカラムを指定する必要があります。
+
+原因を解決したら、[ClickPipe を再同期](/ja/integrations/clickpipes/postgres/resync)してください。初期ロード処理が最初からやり直されます。
+
 <div id="what-happens-if-i-drop-a-publication-in-postgres">
   ### Postgres でパブリケーションを削除するとどうなりますか？ {#what-happens-if-i-drop-a-publication-in-postgres}
 </div>

@@ -72,6 +72,17 @@ Para resolver esse problema:
 2. Reduza o número de cursores que outras cargas de trabalho mantêm abertos. Por exemplo, feche os cursores quando a aplicação não precisar mais deles.
 3. Se sua carga de trabalho precisar de mais cursores, escale a instância para uma classe de instância maior.
 
+### Como lidar com o tempo limite de progresso da carga inicial? {#initial-load-progress-timeout}
+
+A carga inicial falha com este erro se nenhuma partição for concluída em 72 horas.
+
+O MongoDB ClickPipe sempre particiona uma coleção pelo campo `_id` durante a carga inicial paralela. Por padrão, o ClickPipes extrai uma amostra da coleção e a divide em partições com base na distribuição dos valores de `_id` amostrados. Se o progresso da carga inicial atingir o tempo limite, verifique as seguintes causas:
+
+* O banco de dados de origem está demorando para retornar documentos. Verifique se as leituras não estão com taxa limitada.
+* O campo `_id` tem um tipo que o ClickPipes não consegue particionar e, por isso, o ClickPipes recorre a uma alternativa: um snapshot com uma única partição. Entre em contato com nossa equipe de suporte pelo e-mail [db-integrations-support@clickhouse.com](mailto:db-integrations-support@clickhouse.com).
+
+Depois de resolver a causa, [ressincronize o ClickPipe](/pt-BR/integrations/clickpipes/mongodb/resync). Isso reiniciará o processo de carga inicial do zero.
+
 ### Como a replicação é gerenciada? {#how-is-replication-managed}
 
 Usamos a API nativa de Change Streams do MongoDB para rastrear alterações no banco de dados. A API de Change Streams fornece um fluxo de alterações no banco de dados que pode ser retomado, aproveitando o oplog (log de operações) do MongoDB. O ClickPipe usa os tokens de retomada do MongoDB para rastrear a posição no oplog e garantir que cada alteração seja replicada para o ClickHouse.

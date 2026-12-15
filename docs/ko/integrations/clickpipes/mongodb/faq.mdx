@@ -72,6 +72,17 @@ ClickPipe는 변경 스트림(Change Stream)을 읽을 때 커서를 사용합�
 2. 다른 워크로드가 열어 두는 커서 수를 줄이십시오. 예를 들어 애플리케이션에서 더 이상 사용하지 않는 커서는 닫으십시오.
 3. 워크로드에 더 많은 커서가 필요하다면 인스턴스를 더 큰 인스턴스 클래스로 확장하십시오.
 
+### 초기 적재(initial load) 진행 상황 타임아웃은 어떻게 처리합니까? {#initial-load-progress-timeout}
+
+72시간 이내에 완료되는 파티션이 하나도 없으면 초기 적재가 이 오류와 함께 실패합니다.
+
+MongoDB ClickPipe는 병렬 초기 적재 시 항상 `_id` 필드를 기준으로 컬렉션(collection)을 파티셔닝합니다. 기본적으로 ClickPipes는 컬렉션을 샘플링한 다음, 샘플링된 `_id` 값의 분포에 따라 컬렉션을 여러 파티션으로 분할합니다. 초기 적재 진행 상황에서 타임아웃이 발생하면 다음 원인을 확인하십시오.
+
+* 원본 데이터베이스가 문서를 느리게 반환하는 경우: 읽기가 스로틀링되고 있지 않은지 확인하십시오.
+* `_id` 필드가 ClickPipes에서 파티셔닝할 수 없는 유형이어서 ClickPipes가 단일 파티션 스냅샷으로 폴백하는 경우: 지원팀([db-integrations-support@clickhouse.com](mailto:db-integrations-support@clickhouse.com))에 문의하십시오.
+
+원인을 해결한 후 [ClickPipe를 resync](/ko/integrations/clickpipes/mongodb/resync)하십시오. 그러면 초기 적재 프로세스가 처음부터 다시 시작됩니다.
+
 ### 복제는 어떻게 관리되나요? {#how-is-replication-managed}
 
 데이터베이스의 변경 사항을 추적하기 위해 MongoDB의 네이티브 Change Streams API를 사용합니다. Change Streams API는 MongoDB의 oplog(operations log)를 활용해 데이터베이스 변경 사항을 재개 가능한 스트림 형태로 제공합니다. ClickPipe는 MongoDB의 resume token을 사용해 oplog 내 위치를 추적하고, 모든 변경 사항이 ClickHouse에 복제되도록 보장합니다.

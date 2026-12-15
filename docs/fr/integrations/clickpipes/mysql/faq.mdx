@@ -122,6 +122,22 @@ Vous disposez de plusieurs options pour résoudre ces problèmes :
 
 4. **Ignorer la vérification du certificat** - Pour les déploiements MySQL ou MariaDB auto-hébergés, dont les configurations par défaut génèrent un certificat auto-signé que nous ne pouvons pas valider ([MySQL](https://dev.mysql.com/doc/refman/8.4/en/creating-ssl-rsa-files-using-mysql.html#creating-ssl-rsa-files-using-mysql-automatic), [MariaDB](https://mariadb.com/kb/en/securing-connections-for-client-and-server/#enabling-tls-for-mariadb-server)). S’appuyer sur ce certificat chiffre les données en transit, mais présente un risque d’usurpation d’identité du serveur. Nous recommandons des certificats correctement signés pour les environnements de production, mais cette option est utile pour des tests sur une instance ponctuelle ou pour se connecter à une infrastructure legacy.
 
+### Pourquoi mon pipeline d’ingestion a-t-il échoué en raison d’un délai d’attente dépassé pour la progression du chargement initial ? {#initial-load-progress-timeout}
+
+Le chargement initial échoue avec cette erreur si aucune partition ne se termine dans un délai de 72 heures.
+
+Lors du chargement initial parallèle, le ClickPipe MySQL partitionne une table selon sa [colonne de clé de partition](/fr/integrations/clickpipes/mysql/parallel-initial-load#key-mysql-snapshot). Par défaut, il s’agit de la première colonne de la clé primaire, et ClickPipes découpe la plage comprise entre sa plus petite et sa plus grande valeur en partitions de largeur égale. Si la progression du chargement initial dépasse le délai d’attente, vérifiez les causes suivantes :
+
+* La base de données source met du temps à renvoyer les lignes. Vérifiez que les lectures ne sont pas bridées.
+* Les valeurs de la colonne de clé de partition présentent de grandes lacunes ou des valeurs aberrantes, si bien que quelques partitions contiennent la majorité des lignes.
+* La première colonne d’une clé primaire composite comporte peu de valeurs distinctes, par exemple un identifiant du locataire.
+* La table n’a pas de clé primaire, ou la colonne de clé de partition est d’un type que ClickPipes ne peut pas partitionner ; ClickPipes se rabat alors sur un snapshot à partition unique.
+* La table utilise une colonne de clé de partition personnalisée qui n’est pas indexée.
+
+Pour remédier aux quatre dernières causes, sélectionnez une autre colonne de clé de partition dans le sélecteur de tables. Il doit s’agir d’une colonne indexée de type integer, `TIMESTAMP` ou `DATETIME`, dont les valeurs sont uniformément réparties.
+
+Une fois la cause résolue, [lancez une resynchronisation du ClickPipe](/fr/integrations/clickpipes/mysql/resync). Le processus de chargement initial reprendra alors depuis le début.
+
 ### Prenez-vous en charge les modifications de schéma ? {#do-you-support-schema-changes}
 
 Veuillez consulter la page [ClickPipes for MySQL: prise en charge de la propagation des modifications de schéma](/fr/integrations/clickpipes/mysql/schema-changes) pour plus d’informations.

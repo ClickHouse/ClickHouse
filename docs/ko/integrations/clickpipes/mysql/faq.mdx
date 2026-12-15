@@ -138,6 +138,22 @@ MySQL에 연결할 때 `x509: certificate is not valid for any names` 또는 `x5
 
 4. **인증서 검증 건너뛰기** - 기본 구성에서 검증할 수 없는 자체 서명 인증서를 프로비저닝하는 자체 호스팅 MySQL 또는 MariaDB에 유용합니다([MySQL](https://dev.mysql.com/doc/refman/8.4/en/creating-ssl-rsa-files-using-mysql.html#creating-ssl-rsa-files-using-mysql-automatic), [MariaDB](https://mariadb.com/kb/en/securing-connections-for-client-and-server/#enabling-tls-for-mariadb-server)). 이 인증서를 사용하면 전송 중 데이터는 암호화되지만 서버 가장 위험이 있습니다. 운영 환경에서는 올바르게 서명된 인증서를 권장하지만, 이 옵션은 단발성 인스턴스에서 테스트하거나 레거시 인프라에 연결할 때 유용합니다.
 
+### 초기 적재(initial load) 진행 상황 타임아웃으로 파이프가 실패한 이유는 무엇입니까? {#initial-load-progress-timeout}
+
+72시간 이내에 완료되는 파티션이 하나도 없으면 초기 적재가 이 오류와 함께 실패합니다.
+
+MySQL ClickPipe는 병렬 초기 적재 중에 [파티션 키 열(Partition Key Column)](/ko/integrations/clickpipes/mysql/parallel-initial-load#key-mysql-snapshot)을 기준으로 테이블을 파티션으로 나눕니다. 기본적으로 이 컬럼은 프라이머리 키의 첫 번째 컬럼이며, ClickPipes는 해당 컬럼의 최솟값과 최댓값 사이의 범위를 동일한 너비의 파티션으로 분할합니다. 초기 적재 진행 상황 타임아웃이 발생하면 다음 원인을 확인하십시오.
+
+* 원본 데이터베이스의 행 반환 속도가 느립니다. 읽기가 스로틀링되고 있지 않은지 확인하십시오.
+* 파티션 키 열의 값에 큰 데이터 공백이나 이상치가 있어 대부분의 행이 소수의 파티션에 몰려 있습니다.
+* 복합 프라이머리 키의 첫 번째 컬럼에 고유 값(distinct values)이 적습니다(예: 테넌트 ID).
+* 테이블에 프라이머리 키가 없거나 파티션 키 열이 ClickPipes에서 파티션으로 나눌 수 없는 유형이어서, ClickPipes가 단일 파티션 스냅샷으로 폴백합니다.
+* 테이블이 인덱스가 없는 사용자 정의 파티션 키 열을 사용합니다.
+
+마지막 4가지 원인은 테이블 선택기에서 다른 파티션 키 열을 선택하여 해결할 수 있습니다. 이때 선택하는 컬럼은 값이 고르게 분포되어 있고 인덱스가 있는 정수(integer), `TIMESTAMP` 또는 `DATETIME` 컬럼이어야 합니다.
+
+원인을 해결한 후 [ClickPipe를 resync](/ko/integrations/clickpipes/mysql/resync)하십시오. 그러면 초기 적재 프로세스가 처음부터 다시 시작됩니다.
+
 <div id="do-you-support-schema-changes">
   ### 스키마 변경도 지원합니까? {#do-you-support-schema-changes}
 </div>

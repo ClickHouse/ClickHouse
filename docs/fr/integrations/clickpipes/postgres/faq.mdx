@@ -456,6 +456,21 @@ Nous vous recommandons de ne pas effectuer d’opérations perturbatrices, comme
 
 Pour résoudre ce problème, vous pouvez déclencher une resynchronisation depuis l’interface utilisateur de ClickPipes. Cela relancera le processus de chargement initial depuis le début.
 
+### Mon ClickPipe a échoué avec un délai d’attente dépassé pour la progression du chargement initial. Que faire ? {#initial-load-progress-timeout}
+
+Le chargement initial échoue avec cette erreur si aucune partition ne se termine dans un délai de 72 heures.
+
+Par défaut, le ClickPipe Postgres partitionne une table par [CTID](/fr/integrations/clickpipes/postgres/parallel-initial-load#ctid-pg-snapshot) lors du chargement initial parallèle et la divise en plages de blocs de taille égale. Si la progression du chargement initial dépasse le délai d’attente, recherchez les causes suivantes :
+
+* La base de données source renvoie les lignes lentement. Vérifiez que les lectures ne sont pas bridées.
+* La table contient de nombreuses lignes mortes, ce qui déséquilibre les partitions CTID.
+* La source exécute Postgres 13 ou une version antérieure, ou la table est une hypertable TimescaleDB compressée. ClickPipes ne pouvant pas partitionner ces tables par CTID, il se rabat sur un snapshot à partition unique.
+* La table utilise une clé de partition personnalisée qui n’est pas indexée.
+
+Pour remédier aux trois dernières causes, sélectionnez une colonne de clé de partition personnalisée dans le sélecteur de tables. Il doit s’agir d’une colonne indexée de type integer ou timestamp.
+
+Une fois la cause corrigée, [resynchronisez le ClickPipe](/fr/integrations/clickpipes/postgres/resync). Le processus de chargement initial reprendra alors depuis le début.
+
 <div id="what-happens-if-i-drop-a-publication-in-postgres">
   ### Que se passe-t-il si je supprime une publication dans Postgres ? {#what-happens-if-i-drop-a-publication-in-postgres}
 </div>

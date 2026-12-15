@@ -454,6 +454,21 @@ ClickHouse 出现 OOM 的一个常见原因是你的服务规格过小。这意�
 
 要解决此问题，您可以在 ClickPipes UI 中触发重新同步。这会从头开始重新执行初始加载过程。
 
+### 我的 ClickPipe 因初始加载进度超时而失败，该怎么办？ {#initial-load-progress-timeout}
+
+如果 72 小时内没有任何分区完成，初始加载就会因该错误而失败。
+
+默认情况下，Postgres ClickPipe 在并行初始加载期间会按 [CTID](/zh/integrations/clickpipes/postgres/parallel-initial-load#ctid-pg-snapshot) 对表进行分区，将表拆分为大小相等的块范围。如果初始加载进度超时，请排查以下原因：
+
+* 源数据库返回行的速度较慢。请确认读取操作未被限流。
+* 表中存在大量死行，导致 CTID 分区不均匀。
+* 源数据库运行的是 Postgres 13 或更早版本，或者该表是已压缩的 TimescaleDB 超表。ClickPipes 无法按 CTID 对这类表进行分区，因此会回退为单分区快照。
+* 表使用的自定义分区键未建立索引。
+
+对于后三种原因，可在表选择器中选择一个自定义分区键列来解决。该列应为已建立索引的整数列或时间戳列。
+
+解决问题后，请[重新同步 ClickPipe](/zh/integrations/clickpipes/postgres/resync)。这会从头开始重新执行初始加载。
+
 <div id="what-happens-if-i-drop-a-publication-in-postgres">
   ### 如果我在 Postgres 中删除了 publication，会发生什么？ {#what-happens-if-i-drop-a-publication-in-postgres}
 </div>

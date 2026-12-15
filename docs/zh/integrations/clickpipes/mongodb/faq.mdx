@@ -72,6 +72,17 @@ ClickPipe 需要使用一个游标来读取变更流。如果实例上的其他�
 2. 减少其他工作负载持续打开的游标数量。例如，在应用程序不再需要游标时及时将其关闭。
 3. 如果您的工作负载确实需要更多游标，请将实例升级到更大的实例类型。
 
+### 如何处理初始加载进度超时？ {#initial-load-progress-timeout}
+
+如果 72 小时内没有任何分区完成，初始加载将失败并报出此错误。
+
+在并行初始加载期间，MongoDB ClickPipe 始终按 `_id` 字段对集合进行分区。默认情况下，ClickPipes 会对集合进行采样，并根据采样所得 `_id` 值的分布将集合拆分为多个分区。如果初始加载进度超时，请排查以下原因：
+
+* 源数据库返回文档的速度较慢。请确认读取操作未被限流。
+* `_id` 字段的类型不支持 ClickPipes 分区，因此 ClickPipes 回退为单分区快照。请发送邮件至 [db-integrations-support@clickhouse.com](mailto:db-integrations-support@clickhouse.com) 联系我们的支持团队。
+
+解决问题后，请[重新同步该 ClickPipe](/zh/integrations/clickpipes/mongodb/resync)。初始加载过程将从头开始重新执行。
+
 ### 如何管理复制？ {#how-is-replication-managed}
 
 我们使用 MongoDB 原生的 Change Streams API 来跟踪数据库中的更改。Change Streams API 利用 MongoDB 的 oplog (操作日志) 提供可恢复的数据变更流。ClickPipe 使用 MongoDB 的恢复令牌来跟踪 oplog 中的位置，并确保每一项更改都被复制到 ClickHouse。
