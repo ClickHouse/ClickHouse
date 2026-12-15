@@ -3801,11 +3801,6 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
             if (auto * engine_args = getEngineArgsFromCreateQuery(create_query))
                 res->addInferredEngineArgsToCreateQuery(*engine_args, getContext());
         }
-
-        /// Some engines rebuild their column descriptions while they are constructed (e.g. `TimeSeries`
-        /// normalizes the outer columns again), so publish the identities from the final definition for
-        /// every storage, not only for table functions.
-        publishColumnUUIDs(*res, properties.columns, getContext());
     }
 
     /// The storage has the final identities: a replicated replica joining an existing schema adopts the

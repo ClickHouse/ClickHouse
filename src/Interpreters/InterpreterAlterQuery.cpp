@@ -774,6 +774,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         const bool database_is_known = database != nullptr;
         const bool database_supports_uuids = database_is_known && database->getUUID() != UUIDHelpers::Nil;
 
+        std::map<UUID, String> declared_add_uuids;
         for (auto & child : alter.command_list->children)
         {
             auto * command_ast = child->as<ASTAlterCommand>();
@@ -803,6 +804,19 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
             /// the hosts that actually own the table.
             if (!is_initiator && database_is_known && !database_supports_uuids)
                 col_decl.resetUUID();
+
+            /// A `Nested` declaration's identity is not stored itself once flattened, so check duplicate
+            /// declarations here as well, consistently with `CREATE`.
+            if (!getContext()->isDDLOrOnClusterInternal())
+            {
+                const UUID column_uuid = col_decl.getUUID();
+                if (column_uuid != UUIDHelpers::Nil
+                    && !declared_add_uuids.try_emplace(column_uuid, col_decl.name).second)
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "Column UUID {} is used by both columns {} and {}: a column UUID has to be unique inside a table",
+                        toString(column_uuid), backQuote(declared_add_uuids[column_uuid]), backQuote(col_decl.name));
+            }
         }
     }
 
