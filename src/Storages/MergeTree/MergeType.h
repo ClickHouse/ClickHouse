@@ -21,17 +21,6 @@ enum class MergeType : uint8_t
     TTLRecompress = 3,
     /// Merge assigned to drop parts completely
     TTLDrop = 4,
-    /// Merge assigned to aggregate rows by a `GROUP BY` TTL
-    TTLGroupBy = 5,
-};
-
-/// Specification of merge in terms of part coverage.
-enum class MergeCoverage : uint8_t
-{
-    /// Continuous by block numbers parts
-    PartitionSegment = 1,
-    /// All parts in partition
-    FullPartition = 2,
 };
 
 /// Check parsed merge_type from raw int and get enum value.
