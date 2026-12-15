@@ -18,9 +18,6 @@ public:
 
     static ColumnsDescription getColumnsDescription();
 
-    /// Whether the user of the context can read every macro, not only the public ones.
-    static bool canReadAllMacros(const ContextPtr & context);
-
 protected:
     using IStorageSystemOneBlock::IStorageSystemOneBlock;
 

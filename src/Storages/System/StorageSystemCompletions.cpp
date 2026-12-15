@@ -25,7 +25,6 @@
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/System/StorageSystemCompletions.h>
-#include <Storages/System/StorageSystemMacros.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/Exception.h>
 #include <Common/Macros.h>
@@ -321,7 +320,7 @@ static void fillDataWithMacros(MutableColumns & res_columns, const ContextPtr & 
         return;
 
     const auto & macros = context->getMacros();
-    const bool can_read_all = StorageSystemMacros::canReadAllMacros(context);
+    const bool can_read_all = context->canReadAllMacros();
     for (const auto & [macro_name, _] : macros->getMacroMap())
     {
         if (!can_read_all && !macros->isPublic(macro_name))

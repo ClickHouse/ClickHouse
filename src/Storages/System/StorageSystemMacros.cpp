@@ -3,7 +3,6 @@
 #include <Core/ColumnsWithTypeAndName.h>
 #include <DataTypes/DataTypeString.h>
 #include <Core/NamesAndTypes.h>
-#include <Access/ContextAccess.h>
 #include <Common/Macros.h>
 #include <Interpreters/Context.h>
 #include <Storages/System/StorageSystemMacros.h>
@@ -11,11 +10,6 @@
 
 namespace DB
 {
-
-bool StorageSystemMacros::canReadAllMacros(const ContextPtr & context)
-{
-    return context->getAccess()->isSelectGrantedWithoutPublicSystemTables("macros", {"macro", "substitution"});
-}
 
 ColumnsDescription StorageSystemMacros::getColumnsDescription()
 {
@@ -29,7 +23,7 @@ ColumnsDescription StorageSystemMacros::getColumnsDescription()
 void StorageSystemMacros::fillData(MutableColumns & res_columns, ContextPtr context, const ActionsDAG::Node *, std::vector<UInt8>) const
 {
     auto macros = context->getMacros();
-    const bool can_read_all = canReadAllMacros(context);
+    const bool can_read_all = context->canReadAllMacros();
 
     for (const auto & macro : macros->getMacroMap())
     {

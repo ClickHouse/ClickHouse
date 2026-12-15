@@ -1439,6 +1439,8 @@ public:
     void setHTTPCombinedFilter(const String & filter);
 
     MultiVersion<Macros>::Version getMacros() const;
+    /// Whether the user can read every macro, not only the public ones.
+    bool canReadAllMacros() const;
     void setMacros(std::unique_ptr<Macros> && macros);
 
     bool displaySecretsInShowAndSelect() const;

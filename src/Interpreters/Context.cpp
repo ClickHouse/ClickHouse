@@ -4726,6 +4726,11 @@ MultiVersion<Macros>::Version Context::getMacros() const
     return shared->macros.get();
 }
 
+bool Context::canReadAllMacros() const
+{
+    return getAccess()->isSelectGrantedWithoutPublicSystemTables("macros", {"macro", "substitution"});
+}
+
 void Context::setMacros(std::unique_ptr<Macros> && macros)
 {
     shared->macros.set(std::move(macros));
