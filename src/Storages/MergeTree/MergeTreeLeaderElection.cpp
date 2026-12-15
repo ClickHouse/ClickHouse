@@ -262,10 +262,21 @@ bool MergeTreeLeaderElection::isLeaderAndWritable() const
     /// Take one state snapshot. A concurrent loss publishes `Follower` with one
     /// atomic exchange, so the admission gate cannot combine a stale leader bit
     /// with a stale writable bit from another atomic variable.
+    ///
+    /// The writable state and the freshness of the lease must also belong to one leadership epoch: between the
+    /// first read of the state and `isLeader`, this epoch can be lost and a new takeover can begin, and `isLeader`
+    /// accepts the `LeaderSyncing` state of that takeover. A takeover increments the epoch before it publishes
+    /// `LeaderSyncing` (see `run`), so the state is read again after `isLeader`, together with the epoch read
+    /// before the first one. A renewal keeps the epoch and the state, so it does not reject writes.
+    const UInt64 epoch = leadership_epoch.load(std::memory_order_acquire);
     if (leadership_state.load(std::memory_order_acquire) != LeadershipState::LeaderWritable)
         return false;
 
-    return isLeader();
+    if (!isLeader())
+        return false;
+
+    return leadership_state.load(std::memory_order_acquire) == LeadershipState::LeaderWritable
+        && leadership_epoch.load(std::memory_order_acquire) == epoch;
 }
 
 void MergeTreeLeaderElection::assertIsLeaderAndWritable() const
