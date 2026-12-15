@@ -1195,9 +1195,9 @@ SELECT * FROM system.build_options LIMIT 5
 
 ```text
 ┌─name─────────────┬─value─┐
+│ USE_AWS_S3       │ 1     │
 │ USE_BROTLI       │ 1     │
 │ USE_BZIP2        │ 1     │
-│ USE_CAPNP        │ 1     │
 │ USE_CASSANDRA    │ 1     │
 │ USE_DATASKETCHES │ 1     │
 └──────────────────┴───────┘

@@ -71,7 +71,7 @@ DataTypePtr tryInferDateOrDateTimeFromString(std::string_view field, const Forma
 /// Try to parse IPv4 or IPv6 value from a string.
 DataTypePtr tryInferIPv4OrIPv6FromString(std::string_view field, const FormatSettings & settings);
 
-bool tryInferDateFromString(std::string_view field, DayNum & date);
+bool tryInferDateFromString(std::string_view field, DayNum & date, const DateLUTImpl & time_zone);
 bool tryInferDateTimeFromString(std::string_view field, time_t & date_time, const FormatSettings & settings, const DateLUTImpl & time_zone, const DateLUTImpl & utc_time_zone);
 bool tryInferDateTime64FromString(std::string_view field, DateTime64 & date_time, const FormatSettings & settings, const DateLUTImpl & time_zone, const DateLUTImpl & utc_time_zone, UInt32 scale = 9);
 

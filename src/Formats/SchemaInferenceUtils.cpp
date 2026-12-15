@@ -822,7 +822,7 @@ namespace
     template <bool is_json>
     DataTypePtr tryInferDataTypeForSingleFieldImpl(ReadBuffer & buf, const FormatSettings & settings, JSONInferenceInfo * json_info, size_t depth = 1);
 
-    bool tryInferDate(std::string_view field, DayNum & date)
+    bool tryInferDate(std::string_view field, DayNum & date, const DateLUTImpl & time_zone)
     {
         /// Minimum length of Date text representation is 8 (YYYY-M-D) and maximum is 10 (YYYY-MM-DD)
         if (field.size() < 8 || field.size() > 10)
@@ -835,7 +835,7 @@ namespace
             return false;
 
         ReadBufferFromString buf(field);
-        return tryReadDateText(date, buf, DateLUT::instance(), /*allowed_delimiters=*/"-/:", /*saturate_on_overflow=*/false) && buf.eof();
+        return tryReadDateText(date, buf, time_zone, /*allowed_delimiters=*/"-/:", /*saturate_on_overflow=*/false) && buf.eof();
     }
 
     bool fastCheckForInvalidDateTimeOrDateTime64(std::string_view field)
@@ -1783,7 +1783,7 @@ DataTypePtr tryInferDateOrDateTimeFromString(std::string_view field, const Forma
     if (settings.try_infer_dates)
     {
         DayNum tmp;
-        if (tryInferDate(field, tmp))
+        if (tryInferDate(field, tmp, time_zone))
             return make_intrusive<DataTypeDate>();
     }
 
@@ -1817,9 +1817,9 @@ DataTypePtr tryInferIPv4OrIPv6FromString(std::string_view field, const FormatSet
     return nullptr;
 }
 
-bool tryInferDateFromString(std::string_view field, DayNum & date)
+bool tryInferDateFromString(std::string_view field, DayNum & date, const DateLUTImpl & time_zone)
 {
-    return tryInferDate(field, date);
+    return tryInferDate(field, date, time_zone);
 }
 
 bool tryInferDateTimeFromString(std::string_view field, time_t & date_time, const FormatSettings & settings, const DateLUTImpl & time_zone, const DateLUTImpl & utc_time_zone)

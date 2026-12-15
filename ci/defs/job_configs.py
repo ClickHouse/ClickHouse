@@ -1044,8 +1044,15 @@ class JobConfigs:
             runs_on=RunnerLabels.AMD_LARGE,
             requires=[ArtifactNames.CH_AMD_MSAN],
         ),
+        # The `amd_debug` flaky check runs in the configuration of the `amd_debug, ParallelReplicas, s3 storage`
+        # jobs, always with the plain profile and never with the automatic one (see `functional_tests.py`).
+        # Those jobs run a changed test once, so a test that fails there one time in ten passes in the
+        # pull request and fails on `master`. The plain configuration is repeated by the `amd_release` flaky
+        # check and by the three sanitizer ones, whose builds check the same assertions as the debug build.
+        # Tests that the configuration skips (`zookeeper`, `shard`, `no-parallel-replicas`, `no-s3-storage`)
+        # are repeated by those four jobs only.
         Job.ParamSet(
-            parameter="amd_debug, flaky check",
+            parameter="amd_debug, ParallelReplicas, s3 storage, flaky check",
             runs_on=RunnerLabels.AMD_MEDIUM,
             requires=[ArtifactNames.CH_AMD_DEBUG],
         ),
@@ -2403,7 +2410,7 @@ class JobConfigs:
     )
     docker_server = Job.Config(
         name=JobNames.DOCKER_SERVER,
-        runs_on=RunnerLabels.AMD_TINY,
+        runs_on=RunnerLabels.AMD_SMALL_CI_SERVICE,
         # --apt-mirror-region points apt at the in-region AWS Ubuntu mirror; the
         # runners are in us-east-1, where Canonical's mirrors are often unreachable.
         command="python3 ./ci/jobs/docker_server.py --tag-type head --allow-build-reuse --apt-mirror-region us-east-1",
@@ -2421,7 +2428,7 @@ class JobConfigs:
     )
     docker_keeper = Job.Config(
         name=JobNames.DOCKER_KEEPER,
-        runs_on=RunnerLabels.AMD_TINY,
+        runs_on=RunnerLabels.AMD_SMALL_CI_SERVICE,
         # --apt-mirror-region points apt at the in-region AWS Ubuntu mirror; the
         # runners are in us-east-1, where Canonical's mirrors are often unreachable.
         command="python3 ./ci/jobs/docker_server.py --tag-type head --allow-build-reuse --apt-mirror-region us-east-1",
