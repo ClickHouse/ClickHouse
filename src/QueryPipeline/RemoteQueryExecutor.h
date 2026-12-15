@@ -68,8 +68,7 @@ public:
         /// parallel replicas, whose connection checks no table, and for a distributed `INSERT SELECT`, whose replicas need
         /// the source and the target table.
         bool skip_replica_that_cannot_read_table = false;
-        /// Set by the caller to the lowest cluster function protocol version of the replicas it connected to, before the
-        /// first task is requested. Null if the task iterator does not split files.
+        /// Lowest cluster function protocol version of the connected replicas, stored before the first task request.
         std::shared_ptr<std::atomic<UInt64>> min_worker_cluster_function_protocol_version = nullptr;
     };
 

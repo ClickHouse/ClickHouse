@@ -266,7 +266,6 @@ ObjectInfos ObjectIteratorSplitByBuckets::splitToBuckets(const ObjectInfoPtr & o
         file_bucket_infos = splitter->splitToBuckets(bucket_size, *buffer, object, format_settings, getContext());
     }
 
-    /// One bucket holds the whole file.
     if (!has_cache_entry && file_bucket_infos.size() == 1)
         return {object_info};
 

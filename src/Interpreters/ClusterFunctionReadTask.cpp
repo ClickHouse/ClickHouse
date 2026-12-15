@@ -103,7 +103,7 @@ void ClusterFunctionReadTaskResponse::serialize(WriteBuffer & out, size_t worker
     auto protocol_version
         = std::min(static_cast<UInt64>(worker_protocol_version), static_cast<UInt64>(DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION));
 
-    /// Fail closed: an older worker keeps the row count and the query condition cache per file, so it must not read a part of one.
+    /// An older worker keeps the row count and the query condition cache per file, so it must not read a part of one.
     if (file_bucket_info && protocol_version < DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_FILE_BUCKET_BYTE_RANGE)
         throw Exception(
             ErrorCodes::UNKNOWN_PROTOCOL,

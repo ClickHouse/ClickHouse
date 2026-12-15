@@ -285,7 +285,6 @@ private:
     StorageID storage_id;
     FormatFilterInfoPtr format_filter_info;
     QueryConditionCachePtr query_condition_cache;
-    /// The lowest cluster function protocol version of the workers; files are split only if all of them read byte ranges.
     const std::shared_ptr<const std::atomic<UInt64>> min_worker_protocol_version;
 
     std::mutex mutex;
