@@ -20,6 +20,15 @@ struct FilterDAGOutputPruningResult
 /// Can the atom be evaluated before the atoms that precede it in the AND chain? See the definition.
 bool canBeMovedToTheFrontOfAndChain(const ActionsDAG::Node * node);
 
+struct ActionsAndName
+{
+    ActionsDAG dag;
+    std::string name;
+};
+
+/// Splits `filter_node` off `dag` into a DAG that computes it as its first output, and leaves `dag` with it as an input.
+ActionsAndName splitSingleAndFilter(ActionsDAG & dag, const ActionsDAG::Node * filter_node);
+
 /// Implements WHERE, HAVING operations. See FilterTransform.
 class FilterStep : public ITransformingStep
 {

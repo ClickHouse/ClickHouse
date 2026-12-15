@@ -1,5 +1,6 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/assert_cast.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -48,12 +49,18 @@ size_t trySplitFilter(QueryPlan::Node * node, QueryPlan::Nodes & nodes, const Op
     if (!filter_step)
         return 0;
 
+    /// Do not split if there are function like runningDifference.
+    if (filter_step->getExpression().hasStatefulFunctions())
+        return 0;
+
+    return splitFilterFromOtherOutputs(node, nodes, settings);
+}
+
+size_t splitFilterFromOtherOutputs(QueryPlan::Node * node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings)
+{
+    auto * filter_step = assert_cast<FilterStep *>(node->step.get());
     const auto & expr = filter_step->getExpression();
     const std::string & filter_column_name = filter_step->getFilterColumnName();
-
-    /// Do not split if there are function like runningDifference.
-    if (expr.hasStatefulFunctions())
-        return 0;
 
     const auto * filter_dag_node = expr.tryFindInOutputs(filter_column_name);
 
