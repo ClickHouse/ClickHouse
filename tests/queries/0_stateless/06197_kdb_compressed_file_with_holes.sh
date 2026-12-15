@@ -8,7 +8,9 @@
 # so a block that is larger than any codec makes it is refused when the file is opened.
 # The files here are of 8 GiB (one is of 2 GiB) with a few bytes that are not holes, and the queries have a limit
 # of memory of 1 GB, so the memory of what such a file tells would be an error of another kind.
-# A file of more blocks than a portion has is read as well.
+# A file of more blocks than a portion has is read as well. It is made here byte by byte, with the blocks stored
+# as they are: the inserts of one server into kdb+ tables are done one after another, so an `INSERT` of millions
+# of rows in small blocks would hold up the inserts of the tests that run at the same time.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -22,10 +24,27 @@ python3 - "$DIR" <<'EOF'
 import os
 import struct
 import sys
+from array import array
 
 root = sys.argv[1]
 size = 8 << 30
 block_size = 4096
+
+# A column of 4200000 numbers, compressed in 8204 blocks of 4096 bytes that are stored as they are (the codec 0):
+# the header of a column (its type, the attribute `s#` and the number of its rows), then the values.
+# The values are in order, so a query reads the rows that it asks for, and not all of the file.
+rows = 4200000
+values = array('q', range(rows))
+if sys.byteorder == 'big':
+    values.byteswap()
+content = b'\xfe\x20\x07\x01\x00\x00\x00\x00' + struct.pack('<q', rows) + values.tobytes()
+sizes_of_blocks = [min(block_size, len(content) - offset) for offset in range(0, len(content), block_size)]
+os.makedirs(os.path.join(root, 'many'))
+with open(os.path.join(root, 'many', 'x'), 'wb') as f:
+    f.write(b'kxzipped' + content
+        + struct.pack('<iBBxxQQQ', 3, 0, 0, len(content), 8 + len(content), block_size)
+        + b''.join(struct.pack('<II', size_of_block, 0) for size_of_block in sizes_of_blocks)
+        + struct.pack('<Q', len(sizes_of_blocks)))
 
 # The names of the columns of a table with the column `x`, as kdb+ serializes them.
 names_of_columns = b'\xff\x01\x0b\x00' + struct.pack('<i', 1) + b'x\0'
@@ -66,15 +85,17 @@ for kind in ['nothing', 'description', 'entries', 'block']:
     with_holes(kind + '/x/x', kind)
     with open(os.path.join(root, kind + '/x/.d'), 'wb') as f:
         f.write(names_of_columns)
+
+with open(os.path.join(root, 'many', '.d'), 'wb') as f:
+    f.write(names_of_columns)
 EOF
 
 queries="
     SELECT '--- A file of more blocks than are read at once';
-    INSERT INTO FUNCTION kdb('$DIR/many', SETTINGS compression_method = 'lz4', compression_block_size = 4096)
-        SELECT toInt64(number) AS x FROM numbers(4200000);
-    SELECT count(), sum(x), min(x), max(x) FROM kdb('$DIR/many');
-    -- The block 8192 begins with the row 4194302.
-    SELECT x FROM kdb('$DIR/many') WHERE x IN (0, 4194301, 4194302, 4194303, 4199999) ORDER BY x;
+    -- The block 8192, the first one of the second portion, begins with the row 4194302.
+    SELECT count() FROM kdb('$DIR/many');
+    SELECT count(), sum(x), min(x), max(x) FROM kdb('$DIR/many') WHERE x BETWEEN 4190000 AND 4199999 SETTINGS max_rows_to_read = 100000;
+    SELECT x FROM kdb('$DIR/many') WHERE x IN (0, 4194301, 4194302, 4194303, 4199999) ORDER BY x SETTINGS max_rows_to_read = 100000;
 "
 for kind in nothing description entries block
 do
