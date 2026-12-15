@@ -365,7 +365,7 @@ static void logQuery(const String & query, ContextPtr context, bool internal, Qu
         String comment = context->getSettingsRef()[Setting::log_comment];
         size_t max_query_size = context->getSettingsRef()[Setting::max_query_size];
 
-        if (comment.size() > max_query_size)
+        if (max_query_size != 0 && comment.size() > max_query_size)
             comment.resize(max_query_size);
 
         if (!comment.empty())
@@ -3187,7 +3187,7 @@ static BlockIO executeQueryImpl(
     {
         /// Anyway log the query.
         if (query.empty())
-            query.assign(begin, std::min(static_cast<size_t>(end - begin), max_query_size));
+            query.assign(begin, max_query_size ? std::min(static_cast<size_t>(end - begin), max_query_size) : static_cast<size_t>(end - begin));
 
         /// The secrets are hidden in the logged text of a query that has failed here
         /// the same way as in the text of a query that goes on, as far as it is possible.
