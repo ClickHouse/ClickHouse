@@ -101,9 +101,10 @@ public:
     [[nodiscard]] UInt64 rows() const { return num_rows; }
     [[nodiscard]] const ColumnKind & getKind() const { return kind; }
 
-    /// Finds the list of symbols of an enumeration. It is found when the first rows are read otherwise, so that the columns
-    /// of a table can be told without it. A source of a query calls this for every column that the query takes:
-    /// a list of symbols that is not there fails the query whatever rows it reads.
+    /// Finds the list of symbols of an enumeration, or the names of the symbols of a column of lists. They are found when
+    /// the first rows are read otherwise, so that the columns of a table can be told without them. A source of a query
+    /// calls this for every column that the query takes: a list of symbols that is not there, or a file that is not
+    /// a list of symbols, fails the query whatever rows it reads.
     void loadSymbols();
     /// False if the content of the column does not tell the kind: it is a column of lists, and all of them are empty.
     [[nodiscard]] bool isKindTold() const { return kind_is_told; }
@@ -173,13 +174,17 @@ private:
 
     /// The file with `#` appended to the name: the values of the lists or the objects of the rows.
     std::optional<FileReader> companion;
-    /// The symbols of the objects of the rows: the file with `##` appended to the name.
-    std::optional<SymbolDomain> arena_symbols;
+    /// The symbols of the objects of the rows: the file with `##` appended to the name. The kind of the column is told
+    /// without them, so they are loaded by `loadSymbols`, once for all readers of the column: every thread of a query
+    /// has its own reader.
+    SymbolDomainPtr arena_symbols;
     /// How many bytes the objects of the rows that are being read can still take, if it is limited. See `appendArenaObject`.
     std::optional<UInt64> arena_budget;
 
     SymbolDomainPtr domain;
-    /// The position of a symbol in the dictionary of the column that is being read, plus one.
+    /// The position of a symbol in the dictionary of the column that is being read, plus one, by the number of the symbol.
+    /// The list of symbols is the one of the database, and every thread of a query has a reader of every column,
+    /// so the array is made only if the list is not much longer than the rows that are read at once. See `makeEnumColumn`.
     PaddedPODArray<UInt32> domain_positions;
 
     /// The whole column of the `Serialized` layout: the content of the file until the column is made out of it.

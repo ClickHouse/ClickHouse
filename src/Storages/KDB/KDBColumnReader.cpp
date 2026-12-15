@@ -5,6 +5,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
+#include <Common/HashTable/HashMap.h>
 #include <Common/NaNUtils.h>
 #include <Common/assert_cast.h>
 #include <DataTypes/DataTypeArray.h>
@@ -53,6 +54,10 @@ constexpr UInt8 arena_atom_base = 0x7F;
 
 /// The position of the null symbol in a serialized enumeration.
 constexpr Int32 null_index_32 = std::numeric_limits<Int32>::min();
+
+/// An array of the positions of all symbols of a list takes 4 bytes for a symbol. It is made if the list has
+/// not more than this number of symbols for a row that is read at once. See `ColumnReader::makeEnumColumn`.
+constexpr UInt64 max_symbols_per_row_for_array_of_positions = 16;
 
 [[noreturn]] void throwKindMismatch(const String & path, UInt8 type, bool is_atom, const ColumnKind & kind, size_t level)
 {
@@ -420,9 +425,6 @@ ColumnReader::ColumnReader(const String & path_, const String & root_, SymbolDom
             if (static_cast<UInt8>(head[0]) != 0xFD || head[1] != 0x20)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "The file {} has an incorrect header", companion->getPath());
 
-            if (fs::exists(pathFromString(path + "##")))
-                arena_symbols.emplace(path + "##");
-
             /// The first row that has a type tells the kind, wherever it is: the rows before it can be empty lists without a type,
             /// and they are read as the empty lists of that kind. An empty vector has a type, so a column of strings
             /// or of arrays of numbers is told by its first row, whatever it is, and only a column of empty lists without a type
@@ -509,11 +511,20 @@ ColumnPtr ColumnReader::readEnum(UInt64 offset, UInt64 count)
 
 void ColumnReader::loadSymbols()
 {
+    if (info.layout == ColumnLayout::AnyMap)
+    {
+        /// The names of the symbols of the lists are a file of the column. It is loaded as a whole, once for all readers
+        /// of the column. It has the symbols of the rows that are read: the number of them is known by now,
+        /// and the file only grows.
+        if (!arena_symbols && fs::exists(pathFromString(path + "##")))
+            arena_symbols = domains.get(path + "##");
+        return;
+    }
+
     if (info.layout != ColumnLayout::Enum || domain)
         return;
 
     domain = domains.get(pathToString(pathFromString(root) / info.enum_domain));
-    domain_positions.resize_fill(domain->size());
 }
 
 ColumnPtr ColumnReader::makeEnumColumn(UInt64 count, std::string_view what, UInt64 first)
@@ -522,12 +533,21 @@ ColumnPtr ColumnReader::makeEnumColumn(UInt64 count, std::string_view what, UInt
 
     /// The dictionary of the result has only the symbols that the rows have.
     const ColumnString * names = &domain->getNames();
-    UInt64 domain_size = domain_positions.size();
+    UInt64 domain_size = domain->size();
     auto keys = ColumnString::create();
     auto positions = ColumnUInt32::create(count);
     auto & positions_data = positions->getData();
-    PODArray<UInt64> used_indices;
     std::optional<UInt32> null_position;
+
+    /// The position of a symbol in the dictionary is found by the number of the symbol: in an array for all symbols
+    /// of the list, or in a hash table of the symbols of these rows. The array is faster, and it takes memory by the size
+    /// of the list, in every reader. So it is made if the list is not much longer than the rows, and then it is kept
+    /// for the next rows: a reader takes memory by what it reads, and not by the size of the list of the database.
+    bool use_array = !domain_positions.empty() || domain_size <= count * max_symbols_per_row_for_array_of_positions;
+    if (use_array && domain_positions.size() < domain_size)
+        domain_positions.resize_fill(domain_size);
+    PODArray<UInt64> used_indices;
+    HashMap<UInt64, UInt32> positions_of_symbols;
 
     try
     {
@@ -564,8 +584,9 @@ ColumnPtr ColumnReader::makeEnumColumn(UInt64 count, std::string_view what, UInt
                 /// after that, by an `INSERT` or by kdb+, and the rows that were written later refer to it.
                 domain = domains.getWithAppendedSymbols(domain);
                 names = &domain->getNames();
-                domain_positions.resize_fill(domain->size());
-                domain_size = domain_positions.size();
+                domain_size = domain->size();
+                if (use_array)
+                    domain_positions.resize_fill(domain_size);
             }
 
             if (index < 0 || static_cast<UInt64>(index) >= domain_size)
@@ -573,12 +594,13 @@ ColumnPtr ColumnReader::makeEnumColumn(UInt64 count, std::string_view what, UInt
                     "The {} {} of the column {} refers to the symbol {}, and the file {} has {} symbols",
                     what, first + i, path, index, domain->getPath(), domain_size);
 
-            UInt32 & position = domain_positions[index];
+            UInt32 & position = use_array ? domain_positions[index] : positions_of_symbols[index];
             if (!position)
             {
                 keys->insertFrom(*names, index);
                 position = static_cast<UInt32>(keys->size());
-                used_indices.push_back(index);
+                if (use_array)
+                    used_indices.push_back(index);
             }
             positions_data[i] = position - 1;
         }
@@ -824,6 +846,10 @@ std::string_view ColumnReader::getArenaSymbol(const char * index_data)
 {
     /// A symbol of an object is the number of a name in the file with `##` appended to the name of the column.
     Int32 index = unalignedLoadLittleEndian<Int32>(index_data);
+
+    if (!arena_symbols)
+        loadSymbols();
+
     if (!arena_symbols || index < 0 || static_cast<size_t>(index) >= arena_symbols->size())
         throw Exception(ErrorCodes::INCORRECT_DATA,
             "A row of the column {} refers to the symbol {}, which the file {}## does not have", path, index, path);
