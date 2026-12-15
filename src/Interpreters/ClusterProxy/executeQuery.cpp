@@ -373,6 +373,7 @@ static ContextMutablePtr updateSettingsAndClientInfoForCluster(const Cluster & c
     const Settings & settings,
     const StorageID & main_table,
     ASTPtr additional_filter_ast,
+    std::optional<size_t> additional_filter_position,
     LoggerPtr log,
     const DistributedSettings * distributed_settings)
 {
@@ -475,7 +476,11 @@ static ContextMutablePtr updateSettingsAndClientInfoForCluster(const Cluster & c
         Tuple tuple;
         tuple.push_back(main_table.getShortName());
         tuple.push_back(additional_filter_ast->formatWithSecretsOneLine());
-        new_settings[Setting::additional_table_filters].value.push_back(std::move(tuple));
+        /// Right after the entry it is translated from: the first entry that matches a table is used, so a later
+        /// entry for the remote table cannot replace it.
+        auto & filters = new_settings[Setting::additional_table_filters].value;
+        size_t position = additional_filter_position ? std::min(*additional_filter_position + 1, filters.size()) : filters.size();
+        filters.insert(filters.begin() + position, std::move(tuple));
     }
 
     if (context->canUseTaskBasedParallelReplicas() && is_remote_function)
@@ -545,6 +550,7 @@ ContextMutablePtr updateSettingsForCluster(const Cluster & cluster, ContextPtr c
         settings,
         main_table,
         /* additional_filter_ast= */ {},
+        /* additional_filter_position= */ {},
         /* log= */ {},
         /* distributed_settings= */ {});
 }
@@ -608,7 +614,7 @@ void executeQuery(
 
     auto cluster = query_info.getCluster();
     auto new_context = updateSettingsAndClientInfoForCluster(*cluster, is_remote_function, context,
-        settings, main_table, query_info.additional_filter_ast, log, &distributed_settings);
+        settings, main_table, query_info.additional_filter_ast, query_info.additional_filter_position, log, &distributed_settings);
     if (context->getSettingsRef()[Setting::allow_experimental_parallel_reading_from_replicas].value
         && context->getSettingsRef()[Setting::allow_experimental_parallel_reading_from_replicas].value
            != new_context->getSettingsRef()[Setting::allow_experimental_parallel_reading_from_replicas].value)

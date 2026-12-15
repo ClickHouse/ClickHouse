@@ -176,6 +176,8 @@ struct SelectQueryInfo
 
     /// This is an additional filer applied to current table.
     ASTPtr additional_filter_ast;
+    /// The position of the entry of `additional_table_filters` that `additional_filter_ast` is parsed from.
+    std::optional<size_t> additional_filter_position;
 
     /// It is needed for PK analysis based on row_level_policy and additional_filters.
     ASTs filter_asts;

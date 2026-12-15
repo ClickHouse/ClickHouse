@@ -78,4 +78,17 @@ $CLICKHOUSE_CLIENT -q "
 ${CLICKHOUSE_CLIENT_BINARY} --host "$CLICKHOUSE_HOST" --port "$CLICKHOUSE_PORT_TCP" --database "$db" --user "$ro_atf" -q "SELECT k FROM dist ORDER BY k"
 $CLICKHOUSE_CLIENT -q "DROP USER $ro_atf"
 
+echo "-- the remote user reads a Distributed table over a table it cannot read: an entry for that table does not cancel its own filter"
+ro_dist="ro_dist_${db}"
+$CLICKHOUSE_CLIENT -q "
+    DROP USER IF EXISTS $ro_dist;
+    CREATE USER $ro_dist IDENTIFIED WITH no_password
+        SETTINGS readonly = 1, prefer_localhost_replica = 0, serialize_query_plan = 0, additional_table_filters = '{''$db.dist2'':''k = 1''}' CONST;
+    CREATE TABLE dist2 AS t ENGINE = Distributed(test_shard_localhost, $db, t);
+    GRANT SELECT ON $db.dist2 TO $ro_dist;"
+for entry in "'t': '1'" "'$db.t': '1'" "'$db.t': 'k = 2'"; do
+    $CLICKHOUSE_CLIENT -q "SELECT arraySort(groupArray(k)) FROM remote('127.0.0.2', $db.dist2, '$ro_dist', '') SETTINGS serialize_query_plan = 0, additional_table_filters = {'$db.dist2': 'k = 1', $entry}"
+done
+$CLICKHOUSE_CLIENT -q "DROP USER $ro_dist"
+
 $CLICKHOUSE_CLIENT -q "DROP USER $ro, $pinned, $ro_final, $prof"

@@ -28,3 +28,7 @@ Setting additional_table_filters should not be changed
 -- a readonly user with additional_table_filters in its profile reads a Distributed table, the shards run the query as the same user
 1
 1
+-- the remote user reads a Distributed table over a table it cannot read: an entry for that table does not cancel its own filter
+[1]
+[1]
+[1]
