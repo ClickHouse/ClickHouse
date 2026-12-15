@@ -51,6 +51,12 @@ void BinaryRowOutputFormat::writePrefix()
     }
 }
 
+void BinaryRowOutputFormat::write(const Columns & columns, size_t row_num)
+{
+    for (size_t i = 0; i < num_columns; ++i)
+        writeField(*columns[i], *serializations[i], row_num);
+}
+
 void BinaryRowOutputFormat::writeField(const IColumn & column, const ISerialization & serialization, size_t row_num)
 {
     serialization.serializeBinary(column, row_num, out, format_settings);
