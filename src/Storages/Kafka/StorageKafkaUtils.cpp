@@ -121,6 +121,7 @@ void registerStorageKafka(StorageFactory & factory)
         auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
             args.getLocalContext(),
+            /*destination_keys=*/ {"kafka_broker_list", "kafka.sasl.oauthbearer.token.endpoint.url"},
             /*throw_unknown_collection=*/ true,
             /*complex_args=*/ nullptr,
             &args.table_id,
