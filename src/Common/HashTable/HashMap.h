@@ -182,8 +182,7 @@ struct HashMapCellWithSavedHash : public HashMapCell<Key, TMapped, Hash, TState>
 
 /// The cell of a map whose occupied cells never hold a zero mapped value, as a state pointer or a join row reference.
 /// A zero mapped value marks an empty cell, as in `FixedHashMapImplicitZeroCell`, so the zero key is stored like any other.
-/// The cell of an inserted key stays empty until the caller sets its mapped value, so set it right after `emplace`.
-/// In the Robin Hood mode a table left with such a cell can only be destroyed or cleared.
+/// Set the mapped value right after `emplace`; a Robin Hood table left with the cell still empty can only be destroyed or cleared.
 template <typename BaseCell>
 struct ImplicitZeroHashMapCell : public BaseCell
 {
