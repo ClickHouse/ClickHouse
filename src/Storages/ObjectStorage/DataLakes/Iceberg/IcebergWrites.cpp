@@ -419,6 +419,8 @@ IcebergWriteSession::IcebergWriteSession(
 {
     /// Once per insert, whatever the number of its sinks is.
     readLatestMetadata();
+    /// A commit can advance the version hint, so the source grant is checked for it before anything is written.
+    (void)path_resolver->resolve(filename_generator.generateVersionHint());
 }
 
 void IcebergWriteSession::readLatestMetadata()
@@ -443,12 +445,14 @@ void IcebergWriteSession::readLatestMetadata()
         log.get(),
         persistent_table_components.table_uuid,
         persistent_table_components.metadata_compression_method,
-        /* ignore_metadata_pointer_overrides */ true);
+        /* ignore_metadata_pointer_overrides */ true,
+        [this](const String & path) { path_resolver->checkAccess(path); });
     base_catalog_metadata_location = std::move(catalog_metadata_location);
 
     if (is_retry)
         LOG_DEBUG(log, "Rereading metadata file {} with version {}", metadata_path, last_version);
 
+    path_resolver->checkAccess(metadata_path);
     metadata = deepCopy(getMetadataJSONObject(
         metadata_path,
         object_storage,
@@ -571,7 +575,8 @@ void IcebergWriteSession::readLatestMetadata()
             "Iceberg table metadata has no partition spec matching default-spec-id {}",
             partition_spec_id);
 
-    write_column_sketches = shouldWriteIcebergTableStatisticsNdv(context, catalog);
+    write_column_sketches
+        = shouldWriteIcebergTableStatisticsNdv(context, catalog) && canWriteIcebergTableStatisticsNdvOnCurrentSnapshot(metadata);
 }
 
 IcebergWriteSession::~IcebergWriteSession()
@@ -697,12 +702,12 @@ void IcebergStorageSink::consume(Chunk & chunk)
     if (isCancelled() || !chunk.hasRows())
         return;
 
-    if (column_sketches)
-        column_sketches->update(chunk.getColumns());
-
-    /// The partitions and the bounds must describe the stored values.
+    /// The partitions, the bounds and the sketches must describe the stored values.
     if (Poco::toUpper(session->getWriteFormat()) == "ORC")
         ORC::replaceTimestampsStoredAsEpoch(chunk);
+
+    if (column_sketches)
+        column_sketches->update(chunk.getColumns());
 
     size_t start_columns_size = chunk.getNumColumns();
     if (!sort_description.column_names.empty())
@@ -1474,7 +1479,9 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                     log.get(),
                     persistent_table_components.table_uuid,
                     persistent_table_components.metadata_compression_method,
-                    /* ignore_metadata_pointer_overrides */ true);
+                    /* ignore_metadata_pointer_overrides */ true,
+                    [this](const String & path) { path_resolver->checkAccess(path); });
+                path_resolver->checkAccess(latest.path);
                 return getMetadataJSONObject(latest.path, object_storage, nullptr, context, log, latest.compression_method, std::nullopt);
             };
 
