@@ -59,7 +59,7 @@ void CalibrateWatermarksProcessor::handleInputUpdate(InputPort * input, InputSta
     if (!input->hasData())
         return;
 
-    Chunk chunk = input->pull();
+    Chunk chunk = input->pull(/*set_not_needed=*/true);
 
     if (chunk.getChunkInfos().has<IdleMarker>())
     {
