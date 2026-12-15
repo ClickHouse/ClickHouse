@@ -48,6 +48,7 @@
 #include <Common/setThreadName.h>
 
 #include <Parsers/ASTColumnsMatcher.h>
+#include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -97,6 +98,7 @@
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/Context.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/misc.h>
@@ -1384,8 +1386,9 @@ static void stripInitiatorOnlySettingsFromQueryText(ASTInsertQuery & query)
 namespace
 {
 
-/// Whether the query names the source table as a qualifier (`src.x`, `db.src.x`, `src.*`, `db.src.COLUMNS(...)`).
-/// The shard reads the source by its remote name, so such a qualifier would not resolve there.
+/// Whether the query names the source table as a qualifier (`src.x`, `db.src.x`, `src.*`, `db.src.COLUMNS(...)`),
+/// also inside the body of a SQL user defined function. The shard reads the source by its remote name,
+/// so such a qualifier would not resolve there, with or without an alias on the source.
 bool hasSourceQualifier(const ASTPtr & ast, const String & database, const String & table)
 {
     if (!ast)
@@ -1393,29 +1396,48 @@ bool hasSourceQualifier(const ASTPtr & ast, const String & database, const Strin
 
     auto is_qualifier = [&](const std::vector<String> & parts, size_t min_extra_parts)
     {
-        return (parts.size() >= 1 + min_extra_parts && parts[0] == table)
-            || (parts.size() >= 2 + min_extra_parts && parts[0] == database && parts[1] == table);
+        String prefix;
+        for (size_t i = 0; i + min_extra_parts < parts.size(); ++i)
+        {
+            prefix += (i ? "." : "") + parts[i];
+            if (prefix == table || prefix == database + "." + table)
+                return true;
+        }
+        return false;
+    };
+
+    auto has_qualifier = [&](const ASTPtr & qualifier_ast)
+    {
+        const auto * qualifier = qualifier_ast ? qualifier_ast->as<ASTIdentifier>() : nullptr;
+        return qualifier && is_qualifier(qualifier->name_parts, 0);
     };
 
     if (const auto * asterisk = ast->as<ASTQualifiedAsterisk>())
     {
-        if (const auto * qualifier = asterisk->qualifier ? asterisk->qualifier->as<ASTIdentifier>() : nullptr)
-            return is_qualifier(qualifier->name_parts, 0);
+        if (has_qualifier(asterisk->qualifier))
+            return true;
     }
     else if (const auto * regexp_matcher = ast->as<ASTQualifiedColumnsRegexpMatcher>())
     {
-        if (const auto * qualifier = regexp_matcher->qualifier ? regexp_matcher->qualifier->as<ASTIdentifier>() : nullptr)
-            return is_qualifier(qualifier->name_parts, 0);
+        if (has_qualifier(regexp_matcher->qualifier))
+            return true;
     }
     else if (const auto * list_matcher = ast->as<ASTQualifiedColumnsListMatcher>())
     {
-        if (const auto * qualifier = list_matcher->qualifier ? list_matcher->qualifier->as<ASTIdentifier>() : nullptr)
-            return is_qualifier(qualifier->name_parts, 0);
+        if (has_qualifier(list_matcher->qualifier))
+            return true;
     }
     else if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && !ast->as<ASTTableIdentifier>())
     {
         if (is_qualifier(identifier->name_parts, 1))
             return true;
+    }
+    else if (const auto * function = ast->as<ASTFunction>())
+    {
+        if (auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(function->name))
+            if (const auto * create_function = user_defined_function->as<ASTCreateSQLFunctionQuery>();
+                create_function && hasSourceQualifier(create_function->function_core, database, table))
+                return true;
     }
 
     return std::any_of(ast->children.begin(), ast->children.end(), [&](const ASTPtr & child) { return hasSourceQualifier(child, database, table); });
@@ -1437,6 +1459,19 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
     auto new_select_query = boost::dynamic_pointer_cast<ASTSelectQuery>(select->clone());
     select_with_union_query->list_of_selects->children.push_back(new_select_query);
 
+    if (const auto * source = getTableExpression(*select, 0))
+    {
+        const DatabaseAndTableWithAlias source_name(*source);
+        /// A qualifier naming the Distributed table does not exist on the shard, so run the query without the parallel mode.
+        /// A column named like the table keeps the parallel mode, where such a qualifier already resolved to that column.
+        if (!src_distributed.getInMemoryMetadataPtr()->getColumns().has(source_name.table)
+            && hasSourceQualifier(
+                select->clone(),
+                source_name.database.empty() ? local_context->getCurrentDatabase() : source_name.database,
+                source_name.table))
+            return {};
+    }
+
     if (src_distributed.remote_table_function_ptr)
     {
         /// A table function has no name, so it takes the one the query refers to the source by.
@@ -1448,17 +1483,6 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
     else
     {
         new_select_query->replaceDatabaseAndTable(src_distributed.getRemoteDatabaseName(), src_distributed.getRemoteTableName());
-        if (const auto * source = getTableExpression(*select, 0))
-        {
-            DatabaseAndTableWithAlias source_name(*source);
-            /// A qualifier naming the Distributed table does not exist on the shard, so run the query without the parallel mode.
-            if (source_name.alias.empty()
-                && hasSourceQualifier(
-                    new_select_query,
-                    source_name.database.empty() ? local_context->getCurrentDatabase() : source_name.database,
-                    source_name.table))
-                return {};
-        }
         source_table_name_is_generated = true;
     }
 

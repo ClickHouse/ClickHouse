@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: distributed
+# Tags: distributed, no-parallel
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -11,6 +11,7 @@ $CLICKHOUSE_CLIENT -q "
     CREATE TABLE src_dist (x UInt64, arr Array(UInt64)) ENGINE = Remote('127.0.0.1', currentDatabase(), src_local);
     CREATE TABLE dst_dist (x UInt64) ENGINE = Remote('127.0.0.1', currentDatabase(), dst_local);
     INSERT INTO src_local VALUES (1, [1, 2]), (2, [2, 3]), (3, [3]);
+    CREATE FUNCTION ${CLICKHOUSE_DATABASE}_source_x AS () -> src_dist.x;
 "
 
 queries=(
@@ -21,6 +22,10 @@ queries=(
     "SELECT $CLICKHOUSE_DATABASE.src_dist.* EXCEPT (arr) FROM $CLICKHOUSE_DATABASE.src_dist WHERE x < 3"
     "SELECT src_dist.COLUMNS('^x\$') FROM src_dist WHERE x = 2"
     "SELECT z FROM src_dist ARRAY JOIN src_dist.arr AS z"
+    "SELECT src_dist.x FROM src_dist AS s"
+    "SELECT $CLICKHOUSE_DATABASE.src_dist.x FROM $CLICKHOUSE_DATABASE.src_dist AS s"
+    "SELECT t.* EXCEPT (arr) REPLACE (src_dist.x + 10 AS x) FROM src_dist AS t"
+    "SELECT ${CLICKHOUSE_DATABASE}_source_x() FROM src_dist"
     "SELECT src_dist.x + arraySum(arrayMap(src_dist -> src_dist + 10, [toUInt64(1)])) FROM src_dist"
 )
 
@@ -48,7 +53,22 @@ do
     $CLICKHOUSE_CLIENT -q "TRUNCATE TABLE dst_local"
 done
 
+# A column named like the source table keeps the parallel mode when the destination has no sharding key
 $CLICKHOUSE_CLIENT -q "
+    CREATE TABLE multi_src_local (x UInt64, multi_src_dist Tuple(x UInt64)) ENGINE = Memory;
+    CREATE TABLE multi_src_dist AS multi_src_local ENGINE = Remote('127.0.0.1,127.0.0.1', currentDatabase(), multi_src_local);
+    CREATE TABLE multi_dst_dist AS dst_local ENGINE = Remote('127.0.0.1,127.0.0.1', currentDatabase(), dst_local);
+    INSERT INTO multi_src_local VALUES (1, tuple(42)), (2, tuple(43));
+"
+
+$CLICKHOUSE_CLIENT -q "INSERT INTO multi_dst_dist SELECT multi_src_dist.x FROM multi_src_dist SETTINGS parallel_distributed_insert_select = 2, prefer_localhost_replica = 0, distributed_foreground_insert = 1"
+$CLICKHOUSE_CLIENT -q "SELECT arraySort(groupArray(x)) FROM dst_local"
+
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE multi_dst_dist;
+    DROP TABLE multi_src_dist;
+    DROP TABLE multi_src_local;
+    DROP FUNCTION ${CLICKHOUSE_DATABASE}_source_x;
     DROP TABLE tpl_dist;
     DROP TABLE tpl_local;
     DROP TABLE src_dist;
