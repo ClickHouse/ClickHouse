@@ -12,6 +12,7 @@
 #include <Common/Exception.h>
 #include <Common/checkStackSize.h>
 
+#include <algorithm>
 #include <unordered_map>
 
 namespace DB
@@ -210,6 +211,17 @@ void addAvroType(
     parq::FieldRepetitionType::type repetition,
     const String & enclosing_namespace);
 
+/// `null` is written as a name or as an object.
+bool isAvroNull(const Poco::Dynamic::Var & type)
+{
+    if (type.isString())
+        return type.extract<String>() == "null";
+    if (type.type() != typeid(Poco::JSON::Object::Ptr))
+        return false;
+    const auto inner_type = type.extract<Poco::JSON::Object::Ptr>()->get("type");
+    return inner_type.isString() && inner_type.extract<String>() == "null";
+}
+
 void addAvroRecord(
     ParquetSchemaOfAvro & schema,
     const Poco::JSON::Object::Ptr & definition,
@@ -222,11 +234,16 @@ void addAvroRecord(
     if (!fields)
         throw unsupportedAvroType(schema, "a record without fields");
 
+    /// Hudi's Avro writer skips record fields of type `null`.
+    const auto is_written
+        = [](const Poco::Dynamic::Var & field) { return !isAvroNull(field.extract<Poco::JSON::Object::Ptr>()->get("type")); };
     const auto first_element = schema.elements.size();
     namedType(schema, full_name) = {};
-    addElement(schema, name, repetition).__set_num_children(static_cast<Int32>(fields->size()));
+    addElement(schema, name, repetition).__set_num_children(static_cast<Int32>(std::ranges::count_if(*fields, is_written)));
     for (const auto & field : *fields)
     {
+        if (!is_written(field))
+            continue;
         const auto & field_definition = field.extract<Poco::JSON::Object::Ptr>();
         addAvroType(
             schema,
@@ -269,17 +286,6 @@ void addAvroMap(
     addElement(schema, "key_value", parq::FieldRepetitionType::REPEATED).__set_num_children(2);
     addAvroType(schema, Poco::Dynamic::Var(String("string")), "key", parq::FieldRepetitionType::REQUIRED, enclosing_namespace);
     addAvroType(schema, definition->get("values"), "value", parq::FieldRepetitionType::REQUIRED, enclosing_namespace);
-}
-
-/// `null` is written as a name or as an object.
-bool isAvroNull(const Poco::Dynamic::Var & type)
-{
-    if (type.isString())
-        return type.extract<String>() == "null";
-    if (type.type() != typeid(Poco::JSON::Object::Ptr))
-        return false;
-    const auto inner_type = type.extract<Poco::JSON::Object::Ptr>()->get("type");
-    return inner_type.isString() && inner_type.extract<String>() == "null";
 }
 
 /// A union of one type and `null` is this type, optional.
@@ -379,7 +385,8 @@ void addAvroTypeByName(
         addAvroPrimitive(schema, type, *physical_type, nullptr, name, repetition);
         return;
     }
-    /// `null` is a primitive type too, so it never refers to a type named `null`. It is not supported outside a union.
+    /// `null` is a primitive type too, so it never refers to a type named `null`. It is supported only in a union and as the
+    /// type of a record field, which is skipped.
     if (type == "null")
         throw unsupportedAvroType(schema, "the type 'null'");
 

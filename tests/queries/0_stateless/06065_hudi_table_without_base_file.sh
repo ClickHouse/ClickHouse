@@ -150,6 +150,11 @@ echo "A union with null is the same type whether null is a name or an object"
 created null_forms "hoodie.table.create.schema=$(schema '{"name":"as_name","type":["null","long"]}' '{"name":"as_object","type":[{"type":"null"},"long"]}')\n"
 describe null_forms
 
+echo "A field of type null has no column, as the Avro writer of Hudi does not write it"
+# `null` alone is the primitive type, even when a type is named `null`.
+created null_alone 'hoodie.table.create.schema={"type":"record","name":"t","namespace":"shop","fields":[{"name":"a","type":{"type":"fixed","name":"null","size":4}},{"name":"b","type":"null"},{"name":"c","type":{"type":"null"}}]}\n'
+describe null_alone
+
 echo "A union of one type without null is a group with this type as member0, as the Avro writer of Hudi writes it"
 created union_of_one "hoodie.table.create.schema=$(schema '{"name":"one","type":["long"]}')\n"
 describe union_of_one
@@ -170,9 +175,8 @@ created recursive 'hoodie.table.create.schema={"type":"record","name":"node","fi
 describe recursive 2>&1 | grep -o "NOT_IMPLEMENTED" | head -1
 created nanos "hoodie.table.create.schema=$(schema '{"name":"at","type":{"type":"long","logicalType":"timestamp-nanos"}}')\n"
 describe nanos 2>&1 | grep -o "NOT_IMPLEMENTED" | head -1
-# `null` alone is the primitive type, even when a type is named `null`.
-created null_alone 'hoodie.table.create.schema={"type":"record","name":"t","namespace":"shop","fields":[{"name":"a","type":{"type":"fixed","name":"null","size":4}},{"name":"b","type":"null"}]}\n'
-describe null_alone 2>&1 | grep -o "NOT_IMPLEMENTED" | head -1
+created null_items 'hoodie.table.create.schema={"type":"record","name":"t","namespace":"shop","fields":[{"name":"a","type":{"type":"fixed","name":"null","size":4}},{"name":"c","type":{"type":"array","items":"null"}}]}\n'
+describe null_items 2>&1 | grep -o "NOT_IMPLEMENTED" | head -1
 created malformed 'hoodie.table.create.schema=not a schema\n'
 describe malformed 2>&1 | grep -o "INCORRECT_DATA" | head -1
 
