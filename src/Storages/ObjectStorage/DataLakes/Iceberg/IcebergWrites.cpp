@@ -1153,9 +1153,11 @@ IcebergStorageSink::IcebergStorageSink(
         log.get(),
         persistent_table_components.table_uuid,
         persistent_table_components.metadata_compression_method,
-        /* ignore_metadata_pointer_overrides */ true);
+        /* ignore_metadata_pointer_overrides */ true,
+        [this](const String & path) { persistent_table_components.path_resolver.checkAccess(path); });
     base_catalog_metadata_location = std::move(catalog_metadata_location);
 
+    persistent_table_components.path_resolver.checkAccess(metadata_path);
     metadata = getMetadataJSONObject(
         metadata_path,
         object_storage,
@@ -1170,6 +1172,8 @@ IcebergStorageSink::IcebergStorageSink(
         (catalog != nullptr && catalog->isTransactional()), metadata_compression_method, write_format);
 
     filename_generator.setVersion(last_version + 1);
+    /// A commit can advance the version hint, so the source grant is checked for it before anything is written.
+    (void)persistent_table_components.path_resolver.resolve(filename_generator.generateVersionHint());
 
     if (metadata->has(Iceberg::f_properties))
     {
@@ -1483,10 +1487,12 @@ bool IcebergStorageSink::initializeMetadata()
                 getLogger("IcebergWrites").get(),
                 persistent_table_components.table_uuid,
                 persistent_table_components.metadata_compression_method,
-                /* ignore_metadata_pointer_overrides */ true);
+                /* ignore_metadata_pointer_overrides */ true,
+                [this](const String & path) { persistent_table_components.path_resolver.checkAccess(path); });
             base_catalog_metadata_location = std::move(catalog_metadata_location);
 
             LOG_DEBUG(log, "Rereading metadata file {} with version {}", metadata_path, last_version);
+            persistent_table_components.path_resolver.checkAccess(metadata_path);
 
             metadata_compression_method = compression_method;
             filename_generator.setVersion(last_version + 1);
