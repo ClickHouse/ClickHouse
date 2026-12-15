@@ -122,11 +122,10 @@ ColumnPtr executeLazyNumbers(ColumnsWithTypeAndName & arguments, const DataTypeP
         const auto column = castColumn(argument, argument.type->isNullable() ? result_type : number_type)->convertToFullIfWrapped();
         const auto * nullable = typeid_cast<const ColumnNullable *>(column.get());
         const auto & values = assert_cast<const ColumnVector<T> &>(nullable ? nullable->getNestedColumn() : *column);
-        const auto * nulls = nullable ? nullable->getNullMapData().data() : nullptr;
         remaining = 0;
         for (size_t row = 0; row < rows; ++row)
         {
-            const bool is_default = nulls ? nulls[row] != 0 : values.isDefaultAt(row);
+            const bool is_default = nullable ? nullable->isNullAt(row) : values.isDefaultAt(row);
             if (mask[row] && !is_default)
                 data[row] = values.getData()[row];
             mask[row] &= is_default;
