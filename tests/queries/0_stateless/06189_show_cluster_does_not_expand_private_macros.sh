@@ -26,4 +26,10 @@ echo "private macro with the grant on system.macros"
 $CLICKHOUSE_CLIENT -q "GRANT SELECT ON system.macros TO ${user}"
 show_cluster "SHOW CLUSTER '{test}'"
 
-$CLICKHOUSE_CLIENT -q "DROP USER ${user}"
+echo "private and public macro with a row policy on system.macros"
+policy="policy_${CLICKHOUSE_DATABASE}"
+$CLICKHOUSE_CLIENT -q "CREATE ROW POLICY ${policy} ON system.macros USING 0 TO ${user}"
+show_cluster "SHOW CLUSTER '{test}'"
+show_cluster "SHOW CLUSTER '{shard}'"
+
+$CLICKHOUSE_CLIENT -q "DROP ROW POLICY ${policy} ON system.macros; DROP USER ${user}"

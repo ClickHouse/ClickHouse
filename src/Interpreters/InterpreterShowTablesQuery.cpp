@@ -1,4 +1,5 @@
 #include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeString.h>
 #include <IO/Operators.h>
@@ -91,20 +92,26 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
         rewritten_query
             << "SELECT cluster, shard_num, replica_num, host_name, host_address, port FROM system.clusters";
 
-        /// The expanded name is in the query text, which is logged before the access checks, and in the result. So a user
-        /// who cannot read every macro gets only the public ones expanded.
+        /// The expanded name is in the query text, which is logged before the access checks, and in the result. So the
+        /// macros are expanded only as far as the user can read them: like `getMacro`, none while a row policy applies.
         auto macros = getContext()->getMacros();
         String cluster_name_expanded;
-        if (getContext()->canReadAllMacros())
+        const bool row_policy_applies = getContext()->getAccess()->doRowPoliciesHideRows(DatabaseCatalog::SYSTEM_DATABASE, "macros");
+        if (!row_policy_applies && getContext()->canReadAllMacros())
         {
             cluster_name_expanded = macros->expand(query.cluster_str);
         }
         else
         {
             Macros::MacroMap public_macros;
-            for (const auto & name : macros->getPublicMacros())
-                if (auto value = macros->tryGetValue(name))
-                    public_macros.emplace(name, std::move(*value));
+            if (!row_policy_applies)
+            {
+                for (const auto & name : macros->getPublicMacros())
+                {
+                    if (auto value = macros->tryGetValue(name))
+                        public_macros.emplace(name, std::move(*value));
+                }
+            }
             cluster_name_expanded = Macros(std::move(public_macros)).expand(query.cluster_str);
         }
 
