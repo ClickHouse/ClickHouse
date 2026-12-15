@@ -4126,13 +4126,21 @@ bool ReadFromMergeTree::isRowPolicyDeferredAfterFinal() const
     if (!isQueryWithFinal() || !query_info.row_level_filter)
         return false;
 
-    if (!context->getSettingsRef()[Setting::apply_row_policy_after_final])
+    /// additional_table_filters are a condition of the query, applied after FINAL like a WHERE.
+    if (!context->getSettingsRef()[Setting::apply_row_policy_after_final] && !query_info.row_level_filter->has_additional_table_filters)
         return false;
 
     NameSet sorting_key_set = getSortingKeyNamesSafeBeforeFinal(storage_snapshot);
 
-    const auto * filter_output = &query_info.row_level_filter->actions.findInOutputs(
-        query_info.row_level_filter->column_name);
+    /// With the setting disabled the row policy stays before FINAL unless additional_table_filters must go after it.
+    std::optional<FilterDAGInfo> additional_filters_step;
+    const FilterDAGInfo * filter = query_info.row_level_filter.get();
+    if (!context->getSettingsRef()[Setting::apply_row_policy_after_final] && filter->row_policy_step)
+    {
+        additional_filters_step = std::move(getRowLevelFilterSteps(*filter).back());
+        filter = &*additional_filters_step;
+    }
+    const auto * filter_output = &filter->actions.findInOutputs(filter->column_name);
 
     /// Safe to apply before FINAL only if the policy is Sorting-Key-only (verdict
     /// is the same for every row of a dedup group) and deterministic
@@ -5733,13 +5741,7 @@ QueryPlanStepPtr ReadFromMergeTree::clone() const
     if (query_info_copy.prewhere_info)
         query_info_copy.prewhere_info = std::make_shared<PrewhereInfo>(query_info_copy.prewhere_info->clone());
     if (query_info_copy.row_level_filter)
-    {
-        auto row_level_filter_copy = std::make_shared<FilterDAGInfo>();
-        row_level_filter_copy->actions = query_info_copy.row_level_filter->actions.clone();
-        row_level_filter_copy->column_name = query_info_copy.row_level_filter->column_name;
-        row_level_filter_copy->do_remove_column = query_info_copy.row_level_filter->do_remove_column;
-        query_info_copy.row_level_filter = std::move(row_level_filter_copy);
-    }
+        query_info_copy.row_level_filter = std::make_shared<FilterDAGInfo>(query_info_copy.row_level_filter->clone());
 
     auto cloned_step = std::make_unique<ReadFromMergeTree>(
         prepared_parts,
@@ -5778,11 +5780,7 @@ QueryPlanStepPtr ReadFromMergeTree::clone() const
     /// before deduplication and return rows a newer version should have replaced.
     if (deferred_row_level_filter)
     {
-        auto deferred_row_level_filter_copy = std::make_shared<FilterDAGInfo>();
-        deferred_row_level_filter_copy->actions = deferred_row_level_filter->actions.clone();
-        deferred_row_level_filter_copy->column_name = deferred_row_level_filter->column_name;
-        deferred_row_level_filter_copy->do_remove_column = deferred_row_level_filter->do_remove_column;
-        cloned_step->deferred_row_level_filter = std::move(deferred_row_level_filter_copy);
+        cloned_step->deferred_row_level_filter = std::make_shared<FilterDAGInfo>(deferred_row_level_filter->clone());
     }
     cloned_step->deferred_prewhere_info = deferred_prewhere_info;
     /// Carry over the TopK marker: without it the clone would use the unsalted query condition cache key.
@@ -7288,10 +7286,8 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     };
 
     if (deferred_row_level_filter)
-        add_deferred_filter(
-            deferred_row_level_filter->actions.clone(),
-            deferred_row_level_filter->column_name,
-            deferred_row_level_filter->do_remove_column);
+        for (auto & row_level_step : getRowLevelFilterSteps(*deferred_row_level_filter))
+            add_deferred_filter(std::move(row_level_step.actions), row_level_step.column_name, row_level_step.do_remove_column);
 
     /// apply deferred PREWHERE after row policy
     if (deferred_prewhere_info)
@@ -7459,31 +7455,37 @@ void ReadFromMergeTree::describeActions(FormatSettings & format_settings) const
 
     if (query_info.row_level_filter)
     {
-        const auto pretty_expression = format_settings.pretty
-            ? QueryPlanFormat::formatColumnPretty(query_info.row_level_filter->column_name, format_settings.pretty_names)
-            : String{};
-
-        if (!format_settings.pretty || !pretty_expression.empty())
+        auto row_level_steps = getRowLevelFilterSteps(*query_info.row_level_filter);
+        for (size_t step_index = 0; step_index < row_level_steps.size(); ++step_index)
         {
-            format_settings.out << prefix << "Row level filter" << '\n';
-            format_settings.out << prefix << "Row level filter column: "
-                                << (format_settings.pretty ? pretty_expression : query_info.row_level_filter->column_name);
-            if (!format_settings.pretty && query_info.row_level_filter->do_remove_column)
-                format_settings.out << " (removed)";
-            format_settings.out << '\n';
-        }
+            const auto & row_level_step = row_level_steps[step_index];
+            const String title = row_level_steps.size() > 1 && step_index == 0 ? "Row level filter (row policy)" : "Row level filter";
+            const auto pretty_expression = format_settings.pretty
+                ? QueryPlanFormat::formatColumnPretty(row_level_step.column_name, format_settings.pretty_names)
+                : String{};
 
-        if (format_settings.pretty)
-        {
-            const auto annotation = QueryPlanFormat::getColumnAnnotation(query_info.row_level_filter->column_name, format_settings);
-            if (!annotation.empty())
-                format_settings.out << prefix << annotation << '\n';
-        }
+            if (!format_settings.pretty || !pretty_expression.empty())
+            {
+                format_settings.out << prefix << title << '\n';
+                format_settings.out << prefix << title << " column: "
+                                    << (format_settings.pretty ? pretty_expression : row_level_step.column_name);
+                if (!format_settings.pretty && row_level_step.do_remove_column)
+                    format_settings.out << " (removed)";
+                format_settings.out << '\n';
+            }
 
-        if (!format_settings.compact)
-        {
-            auto expression = std::make_shared<ExpressionActions>(query_info.row_level_filter->actions.clone());
-            expression->describeActions(format_settings.out, prefix);
+            if (format_settings.pretty)
+            {
+                const auto annotation = QueryPlanFormat::getColumnAnnotation(row_level_step.column_name, format_settings);
+                if (!annotation.empty())
+                    format_settings.out << prefix << annotation << '\n';
+            }
+
+            if (!format_settings.compact)
+            {
+                auto expression = std::make_shared<ExpressionActions>(row_level_step.actions.clone());
+                expression->describeActions(format_settings.out, prefix);
+            }
         }
     }
 
@@ -7492,12 +7494,19 @@ void ReadFromMergeTree::describeActions(FormatSettings & format_settings) const
         format_settings.out << prefix << "Deferred filters (applied after FINAL)" << '\n';
         if (deferred_row_level_filter)
         {
-            format_settings.out << prefix << "  Deferred row level filter column: "
-                                << QueryPlanFormat::formatColumnPretty(deferred_row_level_filter->column_name, format_settings.pretty_names)
-                                << '\n';
-            const auto annotation = QueryPlanFormat::getColumnAnnotation(deferred_row_level_filter->column_name, format_settings);
-            if (!annotation.empty())
-                format_settings.out << prefix << "  " << annotation << '\n';
+            auto row_level_steps = getRowLevelFilterSteps(*deferred_row_level_filter);
+            for (size_t step_index = 0; step_index < row_level_steps.size(); ++step_index)
+            {
+                const auto & row_level_step = row_level_steps[step_index];
+                const String title = row_level_steps.size() > 1 && step_index == 0
+                    ? "Deferred row level filter (row policy)" : "Deferred row level filter";
+                format_settings.out << prefix << "  " << title << " column: "
+                                    << QueryPlanFormat::formatColumnPretty(row_level_step.column_name, format_settings.pretty_names)
+                                    << '\n';
+                const auto annotation = QueryPlanFormat::getColumnAnnotation(row_level_step.column_name, format_settings);
+                if (!annotation.empty())
+                    format_settings.out << prefix << "  " << annotation << '\n';
+            }
         }
         if (deferred_prewhere_info)
         {
@@ -7555,12 +7564,18 @@ void ReadFromMergeTree::describeActions(JSONBuilder::JSONMap & map) const
 
     if (query_info.row_level_filter)
     {
-        std::unique_ptr<JSONBuilder::JSONMap> row_level_filter_map = std::make_unique<JSONBuilder::JSONMap>();
-        row_level_filter_map->add("Row level filter column", query_info.row_level_filter->column_name);
-        auto expression = std::make_shared<ExpressionActions>(query_info.row_level_filter->actions.clone());
-        row_level_filter_map->add("Row level filter expression", expression->toTree());
+        auto row_level_steps = getRowLevelFilterSteps(*query_info.row_level_filter);
+        for (size_t step_index = 0; step_index < row_level_steps.size(); ++step_index)
+        {
+            const auto & row_level_step = row_level_steps[step_index];
+            const String title = row_level_steps.size() > 1 && step_index == 0 ? "Row level filter (row policy)" : "Row level filter";
+            std::unique_ptr<JSONBuilder::JSONMap> row_level_filter_map = std::make_unique<JSONBuilder::JSONMap>();
+            row_level_filter_map->add(title + " column", row_level_step.column_name);
+            auto expression = std::make_shared<ExpressionActions>(row_level_step.actions.clone());
+            row_level_filter_map->add(title + " expression", expression->toTree());
 
-        prewhere_info_map->add("Row level filter", std::move(row_level_filter_map));
+            prewhere_info_map->add(title, std::move(row_level_filter_map));
+        }
     }
 
     if (prewhere_info_map)
@@ -7570,7 +7585,14 @@ void ReadFromMergeTree::describeActions(JSONBuilder::JSONMap & map) const
     {
         auto deferred_map = std::make_unique<JSONBuilder::JSONMap>();
         if (deferred_row_level_filter)
-            deferred_map->add("Deferred row level filter column", deferred_row_level_filter->column_name);
+        {
+            auto row_level_steps = getRowLevelFilterSteps(*deferred_row_level_filter);
+            for (size_t step_index = 0; step_index < row_level_steps.size(); ++step_index)
+                deferred_map->add(
+                    row_level_steps.size() > 1 && step_index == 0 ? "Deferred row level filter (row policy) column"
+                                                                  : "Deferred row level filter column",
+                    row_level_steps[step_index].column_name);
+        }
         if (deferred_prewhere_info)
             deferred_map->add("Deferred prewhere filter column", deferred_prewhere_info->prewhere_column_name);
         map.add("Deferred filters (applied after FINAL)", std::move(deferred_map));
@@ -8815,6 +8837,15 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
         flags |= 64;
     }
 
+    /// A peer below step version 2 would run the row policy and `additional_table_filters` as one step, or treat
+    /// `additional_table_filters` as a row policy.
+    const auto & row_level_filter = query_info.row_level_filter;
+    if (row_level_filter && (row_level_filter->row_policy_step || row_level_filter->has_additional_table_filters) && ctx.step_version < 2)
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "A ReadFromMergeTree step that applies additional_table_filters requires query plan serialization version >= {} "
+            "(ReadFromMergeTree step version 2), but the peer only supports version {}; all nodes must be upgraded",
+            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER_STEPS, ctx.version);
+
     writeIntBinary(flags, ctx.out);
     if (table_expression_modifiers && table_expression_modifiers->hasSampleSizeRatio())
         serializeRational(*table_expression_modifiers->getSampleSizeRatio(), ctx.out);
@@ -8822,8 +8853,21 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
     if (table_expression_modifiers && table_expression_modifiers->hasSampleOffsetRatio())
         serializeRational(*table_expression_modifiers->getSampleOffsetRatio(), ctx.out);
 
-    if (query_info.row_level_filter)
-        query_info.row_level_filter->serialize(ctx);
+    if (row_level_filter)
+    {
+        row_level_filter->serialize(ctx);
+        if (ctx.step_version >= 2)
+        {
+            UInt8 row_level_filter_flags = 0;
+            if (row_level_filter->row_policy_step)
+                row_level_filter_flags |= 1;
+            if (row_level_filter->has_additional_table_filters)
+                row_level_filter_flags |= 2;
+            writeIntBinary(row_level_filter_flags, ctx.out);
+            if (row_level_filter->row_policy_step)
+                row_level_filter->row_policy_step->serialize(ctx);
+        }
+    }
 
     if (query_info.prewhere_info)
         query_info.prewhere_info->serialize(ctx);
@@ -8945,7 +8989,17 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     query_info.storage_limits = std::move(storage_limits);
 
     if (has_row_level_filter)
+    {
         query_info.row_level_filter = std::make_shared<FilterDAGInfo>(FilterDAGInfo::deserialize(ctx));
+        if (ctx.step_version >= 2)
+        {
+            UInt8 row_level_filter_flags = 0;
+            readIntBinary(row_level_filter_flags, ctx.in);
+            if (row_level_filter_flags & 1)
+                query_info.row_level_filter->row_policy_step = std::make_shared<const FilterDAGInfo>(FilterDAGInfo::deserialize(ctx));
+            query_info.row_level_filter->has_additional_table_filters = row_level_filter_flags & 2;
+        }
+    }
     if (has_prewhere_info)
         query_info.prewhere_info = std::make_shared<PrewhereInfo>(PrewhereInfo::deserialize(ctx));
 
@@ -9102,10 +9156,13 @@ void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry);
 void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry)
 {
     /// Version 1 carries the `allow_query_condition_cache` flag bit (bit 64 of the flags byte).
+    /// Version 2 carries the row policy step and the `additional_table_filters` flag of the row-level filter.
     registry.registerStep(
         "ReadFromMergeTree",
         ReadFromMergeTree::deserialize,
-        {{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG}});
+        {{0, 0},
+         {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG},
+         {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER_STEPS}});
 }
 
 }

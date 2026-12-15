@@ -67,12 +67,36 @@ struct FilterDAGInfo
     ActionsDAG actions;
     String column_name;
     bool do_remove_column = false;
+    /// The row policy alone, executed as a separate step before the rest of `actions`, which also include it.
+    std::shared_ptr<const FilterDAGInfo> row_policy_step = {};
+    /// `actions` include `additional_table_filters`.
+    bool has_additional_table_filters = false;
+
+    [[nodiscard]] FilterDAGInfo clone() const;
 
     [[nodiscard]] std::string dump() const;
 
     void serialize(QueryPlanStepSerialization & ctx) const;
     static FilterDAGInfo deserialize(QueryPlanStepDeserialization & ctx);
 };
+
+/// The steps that execute a row-level filter, in order: `row_policy_step`, then `actions` with the
+/// policy replaced by a constant, so the policy is evaluated once and the rest never sees the rows it removes.
+std::vector<FilterDAGInfo> getRowLevelFilterSteps(const FilterDAGInfo & filter);
+
+/// The conjunction of two row-level filters, `first` executed first. `first_filter_column_name` is the
+/// unique name of `first`'s filter inside the conjunction, the column name of the step made by `makeRowPolicyStep`.
+struct CombinedRowLevelFilters
+{
+    FilterDAGInfo filter;
+    String first_filter_column_name;
+};
+
+CombinedRowLevelFilters combineRowLevelFilters(
+    const FilterDAGInfo & first, const FilterDAGInfo & second, const NamesAndTypesList & table_columns, bool pass_through_all_inputs);
+
+/// The step that executes only the filter of `policy`, under the name `column_name`.
+std::shared_ptr<const FilterDAGInfo> makeRowPolicyStep(const FilterDAGInfo & policy, const String & column_name);
 
 struct InputOrderInfo
 {

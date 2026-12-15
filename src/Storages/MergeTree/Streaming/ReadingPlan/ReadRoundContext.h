@@ -15,7 +15,7 @@ struct ReadRoundContext
     const MergeTreeData & storage;
     const SelectQueryInfo query_info;
     const StreamSettings stream_settings;
-    const std::optional<FilterDAGInfo> row_level_filter;
+    const std::vector<FilterDAGInfo> row_level_filter_steps;
     const std::optional<FilterDAGInfo> prewhere_filter;
     const ContextPtr context;
     const Names columns_to_read;

@@ -2211,6 +2211,9 @@ When the policy is deferred this way, PREWHERE is deferred with it so that the p
 When disabled, row policies are applied before FINAL, which can cause different results when the policy
 filters out rows that should be used for deduplication in ReplacingMergeTree or similar engines.
 
+Since version 27.1, `additional_table_filters` over a column not in `ORDER BY` are applied after FINAL whatever this
+setting says, and a row policy of the same table is applied with them.
+
 If the row policy expression is deterministic and depends only on non-floating-point columns in ORDER BY, it will still be
 applied before FINAL as an optimization, since such filtering cannot affect the deduplication result. A value computed
 once for the whole query, such as `currentUser()`, `now()` or the set of `IN (subquery)`, does not prevent this

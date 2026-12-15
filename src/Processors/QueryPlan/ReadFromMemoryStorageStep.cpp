@@ -1207,13 +1207,13 @@ MemorySourceFilterPtr ReadFromMemoryStorageStep::makeSourceFilter(const NamesAnd
     /// on the rows the policy hides.
     if (query_info.row_level_filter)
     {
-        const auto & row_level_filter = *query_info.row_level_filter;
-        result->steps.push_back({
-            .actions = std::make_shared<ExpressionActions>(row_level_filter.actions.clone(), actions_settings),
-            .filter_column_name = row_level_filter.column_name,
-            .remove_filter_column = row_level_filter.do_remove_column,
-            .input_columns = {},
-        });
+        for (auto & row_level_step : getRowLevelFilterSteps(*query_info.row_level_filter))
+            result->steps.push_back({
+                .actions = std::make_shared<ExpressionActions>(std::move(row_level_step.actions), actions_settings),
+                .filter_column_name = row_level_step.column_name,
+                .remove_filter_column = row_level_step.do_remove_column,
+                .input_columns = {},
+            });
     }
 
     if (query_info.prewhere_info)

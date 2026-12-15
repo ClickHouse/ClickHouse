@@ -201,11 +201,7 @@ static std::optional<QueryPlan> createNonIntersectingPlan(
             }
             if (non_final_query_info.row_level_filter)
             {
-                const auto & original = *non_final_query_info.row_level_filter;
-                auto cloned_row_level = std::make_shared<FilterDAGInfo>();
-                cloned_row_level->actions = original.actions.clone();
-                cloned_row_level->column_name = original.column_name;
-                cloned_row_level->do_remove_column = original.do_remove_column;
+                auto cloned_row_level = std::make_shared<FilterDAGInfo>(non_final_query_info.row_level_filter->clone());
                 exposed |= exposeInputAsDAGOutput(cloned_row_level->actions, merging_params.is_deleted_column);
                 non_final_query_info.row_level_filter = std::move(cloned_row_level);
             }
@@ -494,6 +490,11 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
     if ((filter_step && hasRowDependentFunctions(filter_step->getExpression())) || hasRowDependentFilters(*reading_step))
         return;
 
+    /// The reads built below apply the row-level filter as one step, so `additional_table_filters` would see the rows
+    /// the row policy removes.
+    if (const auto & row_level_filter = reading_step->getRowLevelFilter(); row_level_filter && row_level_filter->row_policy_step)
+        return;
+
     const auto & metadata_snapshot = reading_step->getStorageMetadata();
     const auto & primary_key = metadata_snapshot->getPrimaryKey();
 
@@ -679,6 +680,7 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
             fixed->actions = cloneFilterSubDAG(set_query_info.row_level_filter->actions, set_query_info.row_level_filter->column_name);
             exposeNodesAsDAGOutputs(fixed->actions, filter_derived_inputs);
             fixed->column_name = set_query_info.row_level_filter->column_name;
+            fixed->has_additional_table_filters = set_query_info.row_level_filter->has_additional_table_filters;
             /// Same reasoning as `remove_prewhere_column` above: keep the row-level-filter column
             /// when the copied WHERE still consumes it, checking all of the WHERE's inputs.
             fixed->do_remove_column = !filter_all_inputs.contains(fixed->column_name);

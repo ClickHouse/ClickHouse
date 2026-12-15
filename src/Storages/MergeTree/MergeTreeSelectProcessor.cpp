@@ -439,19 +439,22 @@ PrewhereExprInfo MergeTreeSelectProcessor::getPrewhereActions(
 
     if (row_level_filter)
     {
-        PrewhereExprStep row_level_filter_step
+        for (auto & row_level_step : getRowLevelFilterSteps(*row_level_filter))
         {
-            .type = PrewhereExprStep::Filter,
-            .actions = std::make_shared<ExpressionActions>(row_level_filter->actions.clone(), actions_settings),
-            .filter_column_name = row_level_filter->column_name,
-            .remove_filter_column = row_level_filter->do_remove_column,
-            .need_filter = true,
-            .perform_alter_conversions = true,
-            .columns_overwritten_by_chain = {},
-            .mutation_version = std::nullopt,
-        };
+            PrewhereExprStep row_level_filter_step
+            {
+                .type = PrewhereExprStep::Filter,
+                .actions = std::make_shared<ExpressionActions>(std::move(row_level_step.actions), actions_settings),
+                .filter_column_name = row_level_step.column_name,
+                .remove_filter_column = row_level_step.do_remove_column,
+                .need_filter = true,
+                .perform_alter_conversions = true,
+                .columns_overwritten_by_chain = {},
+                .mutation_version = std::nullopt,
+            };
 
-        prewhere_actions.steps.emplace_back(std::make_shared<PrewhereExprStep>(std::move(row_level_filter_step)));
+            prewhere_actions.steps.emplace_back(std::make_shared<PrewhereExprStep>(std::move(row_level_filter_step)));
+        }
     }
 
     if (prewhere_info &&

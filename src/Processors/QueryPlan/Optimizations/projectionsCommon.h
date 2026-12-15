@@ -55,6 +55,8 @@ struct QueryDAG
     bool build(QueryPlan::Node & node);
 
 private:
+    bool reads_additional_table_filters = false;
+
     bool buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & filter_nodes);
     void appendExpression(const ActionsDAG & expression);
     void appendDescription(const IQueryPlanStep & step);

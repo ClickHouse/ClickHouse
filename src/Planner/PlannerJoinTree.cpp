@@ -1391,6 +1391,25 @@ std::optional<FilterDAGInfo> buildAdditionalFiltersIfNeeded(
     return filter_info;
 }
 
+bool canApplyAdditionalTableFiltersInRead(const IStorage & storage, const StorageSnapshotPtr & storage_snapshot, const ActionsDAG & actions)
+{
+    /// The read cannot change the number of rows, which `arrayJoin` does.
+    if (actions.hasArrayJoin())
+        return false;
+
+    const auto & metadata = storage_snapshot->metadata;
+    const auto required_columns = actions.getRequiredColumnsNames();
+    for (const auto & name : required_columns)
+    {
+        /// `StorageWithCommonVirtualColumns` adds these after the read.
+        if (metadata->isVirtualColumn(name)
+            && metadata->virtuals.tryGet(name, VirtualsKind::Ephemeral, VirtualsMaterializationPlace::Plan))
+            return false;
+    }
+
+    return canPushDownRowPolicyFilter(storage, metadata->getColumns(), required_columns);
+}
+
 UInt64 mainQueryNodeBlockSizeByLimit(const SelectQueryInfo & select_query_info)
 {
     // Since we support negative limit, query node field could potentially be Int64 implying negative value.
@@ -2506,7 +2525,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 if (table_expression_query_info.additional_filter_ast)
                 {
                     if (auto additional_filters_info_temp
-                        = buildAdditionalFiltersIfNeeded(table_expression_query_info, prewhere_info, planner_context))
+                        = buildAdditionalFiltersIfNeeded(table_expression_query_info, nullptr, planner_context))
                     {
                         for (const auto * input : additional_filters_info_temp->actions.getInputs())
                             row_policy_required_names.insert(input->result_name);
@@ -2527,7 +2546,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     /// The policy of a view is a filter above its plan, so the condition would see the rows that the policy hides.
                     if (is_prewhere_on_view)
                         throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
-                            "PREWHERE is not supported for the view {} with a row policy", storage->getStorageID().getNameForLogs());
+                            "PREWHERE is not supported for the view {} with a row policy or `additional_table_filters`",
+                            storage->getStorageID().getNameForLogs());
 
                     table_expression_data.setRowLevelFilterActions(row_policy_filter_info->actions.clone());
 
@@ -2552,6 +2572,42 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     {
                         where_filters.emplace_back(std::move(*row_policy_filter_info), makeDescription("Row-level security filter"));
                         row_policy_filter_not_pushed = true;
+                    }
+                }
+
+                /// Like the policy of a view, `additional_table_filters` of a view are a filter above its plan.
+                if (is_prewhere_on_view && table_expression_query_info.additional_filter_ast)
+                    throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
+                        "PREWHERE is not supported for the view {} with a row policy or `additional_table_filters`",
+                        storage->getStorageID().getNameForLogs());
+
+                /// `additional_table_filters` run inside the read as a separate step after the row policy, so that the
+                /// conditions of the read never see the rows they exclude, and they never see the rows the policy excludes.
+                bool additional_filters_in_read = false;
+                if (table_expression_query_info.additional_filter_ast && !select_query_options.build_logical_plan
+                    && !row_policy_filter_not_pushed)
+                {
+                    auto additional_filters_info = buildAdditionalFiltersIfNeeded(table_expression_query_info, nullptr, planner_context);
+                    if (additional_filters_info
+                        && canApplyAdditionalTableFiltersInRead(*storage, storage_snapshot, additional_filters_info->actions))
+                    {
+                        appendSetsFromActionsDAG(additional_filters_info->actions, useful_sets);
+                        if (row_level_filter)
+                        {
+                            auto combined = combineRowLevelFilters(
+                                *row_level_filter, *additional_filters_info, storage_snapshot->metadata->getColumns().getAll(),
+                                /*pass_through_all_inputs=*/ false);
+                            combined.filter.row_policy_step = makeRowPolicyStep(*row_level_filter, combined.first_filter_column_name);
+                            combined.filter.has_additional_table_filters = true;
+                            row_level_filter = std::make_shared<FilterDAGInfo>(std::move(combined.filter));
+                        }
+                        else
+                        {
+                            additional_filters_info->has_additional_table_filters = true;
+                            row_level_filter = std::make_shared<FilterDAGInfo>(std::move(*additional_filters_info));
+                        }
+                        table_expression_data.setRowLevelFilterActions(row_level_filter->actions.clone());
+                        additional_filters_in_read = true;
                     }
                 }
 
@@ -2586,10 +2642,13 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     }
                 }
 
-                if (auto additional_filters_info = buildAdditionalFiltersIfNeeded(table_expression_query_info, prewhere_info, planner_context))
+                if (!additional_filters_in_read)
                 {
-                    appendSetsFromActionsDAG(additional_filters_info->actions, useful_sets);
-                    where_filters.emplace_back(std::move(*additional_filters_info), makeDescription("additional filter"));
+                    if (auto additional_filters_info = buildAdditionalFiltersIfNeeded(table_expression_query_info, prewhere_info, planner_context))
+                    {
+                        appendSetsFromActionsDAG(additional_filters_info->actions, useful_sets);
+                        where_filters.emplace_back(std::move(*additional_filters_info), makeDescription("additional filter"));
+                    }
                 }
 
                 /// For trivial views over Distributed tables, inline the view body and use the

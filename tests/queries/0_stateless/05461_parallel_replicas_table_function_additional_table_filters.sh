@@ -6,7 +6,8 @@
 # `serialize_query_plan`, and a replica matches `additional_table_filters` against its own current
 # database, which is not the initiator's. A filter keyed by the short name of the samples table matches
 # here and not on the replicas, so such a read must not be distributed: otherwise the replicas return the
-# rows the filter excludes.
+# rows the filter excludes. The query-based parallel replicas refuse `additional_table_filters`, also with
+# `serialize_query_plan`.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -35,7 +36,7 @@ for local_plan in 0 1; do
         $query SETTINGS enable_parallel_replicas = 2, max_parallel_replicas = 3, cluster_for_parallel_replicas = 'parallel_replicas',
             parallel_replicas_for_non_replicated_merge_tree = 1, automatic_parallel_replicas_mode = 0, enable_analyzer = 1,
             serialize_query_plan = 1, parallel_replicas_local_plan = $local_plan, parallel_replicas_plan_based = 0;
-    "
+    " 2>&1 | grep -o -m1 -E '^[0-9]+[[:space:]]+[0-9]+$|SUPPORT_IS_DISABLED'
 done
 
 # The filters set only for the subquery that reads, so the query around it is the one that gets distributed.
@@ -46,7 +47,7 @@ for local_plan in 0 1; do
         SETTINGS enable_parallel_replicas = 2, max_parallel_replicas = 3, cluster_for_parallel_replicas = 'parallel_replicas',
             parallel_replicas_for_non_replicated_merge_tree = 1, automatic_parallel_replicas_mode = 0, enable_analyzer = 1,
             serialize_query_plan = 1, parallel_replicas_local_plan = $local_plan, parallel_replicas_plan_based = 0;
-    "
+    " 2>&1 | grep -o -m1 -E '^[0-9]+[[:space:]]+[0-9]+$|SUPPORT_IS_DISABLED'
 done
 
 # The filters set only for the other side of a join: the query text sent to the replicas is the whole join.
@@ -71,7 +72,7 @@ for plan_based in 0 1; do
             parallel_replicas_for_non_replicated_merge_tree = 1, automatic_parallel_replicas_mode = 0, enable_analyzer = 1,
             serialize_query_plan = 1, parallel_replicas_local_plan = 0, parallel_replicas_prefer_local_join = 1,
             enable_materialized_cte = 1, parallel_replicas_plan_based = $plan_based;
-    "
+    " 2>&1 | grep -o -m1 -E '^[0-9]+[[:space:]]+[0-9]+$|SUPPORT_IS_DISABLED'
 done
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE rhs"

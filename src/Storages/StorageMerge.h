@@ -361,6 +361,8 @@ private:
         bool forget_aggregation_buckets = false;
         /// Set when the child's plan applies the child's row policy itself (interpreter plan, or the read's row-level filter).
         bool applies_row_policy = false;
+        /// `additional_table_filters` of the `Merge` table, applied after a child's row policy that the read cannot apply.
+        FilterDAGInfoPtr additional_filters_after_row_policy = {};
     };
 
     /// Answer of `getExpandableReads`, unset until it is asked for. The parallel-replicas pass asks first

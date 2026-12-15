@@ -114,12 +114,15 @@ FilterDAGInfo makeReadRoundFilter(const ActionsDAG & actions, const String & col
     return filter;
 }
 
-std::optional<FilterDAGInfo> makeReadRoundRowLevelFilter(const FilterDAGInfoPtr & info, const StreamSettings & stream_settings, const MergeTreeData & storage, const ContextPtr & context)
+std::vector<FilterDAGInfo> makeReadRoundRowLevelFilterSteps(const FilterDAGInfoPtr & info, const StreamSettings & stream_settings, const MergeTreeData & storage, const ContextPtr & context)
 {
+    std::vector<FilterDAGInfo> steps;
     if (!info)
-        return std::nullopt;
+        return steps;
 
-    return makeReadRoundFilter(info->actions, info->column_name, info->do_remove_column, stream_settings, storage, context);
+    for (const auto & step : getRowLevelFilterSteps(*info))
+        steps.push_back(makeReadRoundFilter(step.actions, step.column_name, step.do_remove_column, stream_settings, storage, context));
+    return steps;
 }
 
 std::optional<FilterDAGInfo> makeReadRoundPrewhereFilter(const PrewhereInfoPtr & info, const StreamSettings & stream_settings, const MergeTreeData & storage, const ContextPtr & context)
@@ -130,17 +133,22 @@ std::optional<FilterDAGInfo> makeReadRoundPrewhereFilter(const PrewhereInfoPtr &
     return makeReadRoundFilter(info->prewhere_actions, info->prewhere_column_name, info->remove_prewhere_column, stream_settings, storage, context);
 }
 
-Names makeColumnsToRead(Names columns, const std::optional<FilterDAGInfo> & row_level_filter, const std::optional<FilterDAGInfo> & prewhere_filter)
+Names makeColumnsToRead(Names columns, const std::vector<FilterDAGInfo> & row_level_filter_steps, const std::optional<FilterDAGInfo> & prewhere_filter)
 {
     for (const auto & aux_name : {PartitionIdColumn::name, BlockNumberColumn::name, BlockOffsetColumn::name})
         if (!std::ranges::contains(columns, aux_name))
             columns.push_back(aux_name);
 
-    for (const auto * filter : {&row_level_filter, &prewhere_filter})
-        if (filter->has_value())
-            for (const auto & source_column : (*filter)->actions.getRequiredColumnsNames())
-                if (!std::ranges::contains(columns, source_column))
-                    columns.push_back(source_column);
+    auto add_source_columns = [&](const FilterDAGInfo & filter)
+    {
+        for (const auto & source_column : filter.actions.getRequiredColumnsNames())
+            if (!std::ranges::contains(columns, source_column))
+                columns.push_back(source_column);
+    };
+    for (const auto & step : row_level_filter_steps)
+        add_source_columns(step);
+    if (prewhere_filter)
+        add_source_columns(*prewhere_filter);
 
     return columns;
 }
@@ -177,9 +185,9 @@ ReadRoundContext makeReadRoundContext(
 {
     const auto & stream_settings = *query_info.table_expression_modifiers->getStreamSettings();
 
-    auto row_level_filter = makeReadRoundRowLevelFilter(query_info.row_level_filter, stream_settings, storage, context);
+    auto row_level_filter_steps = makeReadRoundRowLevelFilterSteps(query_info.row_level_filter, stream_settings, storage, context);
     auto prewhere_filter = makeReadRoundPrewhereFilter(query_info.prewhere_info, stream_settings, storage, context);
-    auto columns_to_read = makeColumnsToRead(std::move(user_requested_columns), row_level_filter, prewhere_filter);
+    auto columns_to_read = makeColumnsToRead(std::move(user_requested_columns), row_level_filter_steps, prewhere_filter);
 
     const auto storage_metadata = storage.getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/false);
     const auto * projection = chooseCommitOrderProjection(*storage_metadata, columns_to_read);
@@ -188,7 +196,7 @@ ReadRoundContext makeReadRoundContext(
         .storage = storage,
         .query_info = makeStreamingSelectQueryInfo(query_info),
         .stream_settings = stream_settings,
-        .row_level_filter = std::move(row_level_filter),
+        .row_level_filter_steps = std::move(row_level_filter_steps),
         .prewhere_filter = std::move(prewhere_filter),
         .context = makeStreamingContext(std::move(context), projection),
         .columns_to_read = std::move(columns_to_read),
