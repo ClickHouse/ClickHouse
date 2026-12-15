@@ -14,6 +14,12 @@ ResultRows: 1000
 Join: dim[10000] ⋈ sel[10]
 ResultRows: 100
 1005
+dim is reduced by a join, the other table has no key in its range
+Join: far[100000] ⋈ (dim[10000] ⋈ sel[10])
+ResultRows: 1000
+Join: dim[10000] ⋈ sel[10]
+ResultRows: 100
+0
 fact is reduced by a join
 Join: fact[100000] ⋈ pick[10] ⋈ dim[10]
 ResultRows: 2

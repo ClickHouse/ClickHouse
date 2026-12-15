@@ -234,6 +234,9 @@ inline ColumnDistinctValues distinctValuesInJoinInput(
 
     const double width = values.range_max - values.range_min + 1;
     const double overlap = std::min(values.range_max, other.max) - std::max(values.range_min, other.min) + 1;
+    /// The ranges have no common value, so no row has a match: the limit would only raise the estimate.
+    if (overlap <= 0)
+        return values;
     const double keys_in_range = std::ceil(static_cast<double>(*values.ndv) * std::clamp(overlap / width, 0.0, 1.0));
 
     const UInt64 limit = std::max({*input_rows, static_cast<UInt64>(keys_in_range), UInt64(1)});
