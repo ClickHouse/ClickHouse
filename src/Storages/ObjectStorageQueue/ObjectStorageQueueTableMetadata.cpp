@@ -7,7 +7,6 @@
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueMetadata.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueuePostProcessor.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
-#include <Storages/ColumnsDescription.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/SipHash.h>
 
@@ -47,14 +46,12 @@ namespace
             return ObjectStorageQueueMode::ORDERED;
         if (mode == "unordered")
             return ObjectStorageQueueMode::UNORDERED;
-        if (mode == "exclusive")
-            return ObjectStorageQueueMode::EXCLUSIVE;
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected ObjectStorageQueue mode: {}", mode);
     }
 
     void validateMode(const std::string & mode)
     {
-        if (mode != "ordered" && mode != "unordered" && mode != "exclusive")
+        if (mode != "ordered" && mode != "unordered")
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected ObjectStorageQueue mode: {}", mode);
     }
 }
@@ -245,27 +242,19 @@ String ObjectStorageQueueTableMetadata::Source::getHash() const
 
 void ObjectStorageQueueTableMetadata::adjustFromKeeper(const ObjectStorageQueueTableMetadata & from_zk)
 {
-    auto log = getLogger("ObjectStorageQueueTableMetadata");
     if (processing_threads_num != from_zk.processing_threads_num)
     {
-        const auto message = PreformattedMessage::create(
+        auto log = getLogger("ObjectStorageQueueTableMetadata");
+        const std::string message = fmt::format(
             "Using `processing_threads_num` from keeper: {} (local: {})",
             from_zk.processing_threads_num.load(), processing_threads_num.load());
 
         if (processing_threads_num_changed)
-            LOG_WARNING(log, message);
+            LOG_WARNING(log, "{}", message);
         else
-            LOG_TRACE(log, message);
+            LOG_TRACE(log, "{}", message);
 
         processing_threads_num = from_zk.processing_threads_num.load();
-    }
-
-    /// `ALTER TABLE ... MODIFY SETTING buckets` of any table on the `keeper_path` migrates a queue with at most one
-    /// bucket in Keeper, so the definition of such a queue may lag the `buckets` stored in Keeper.
-    if (modeFromString(mode) == ObjectStorageQueueMode::ORDERED && buckets != from_zk.buckets && getBucketsNum() <= 1)
-    {
-        LOG_WARNING(log, "Using `buckets` from keeper: {} (local: {})", from_zk.buckets.load(), buckets.load());
-        buckets = from_zk.buckets.load();
     }
 }
 
@@ -382,12 +371,7 @@ void ObjectStorageQueueTableMetadata::checkImmutableFieldsEquals(const ObjectSto
         }
     }
 
-    /// Different versions serialize the same columns to a different text: the redundant parentheses
-    /// the user has written around a column `DEFAULT`, `CODEC` or `TTL` expression were kept by some
-    /// versions and are suppressed now (`IAST::FormatSettings::ignore_redundant_parentheses`),
-    /// so when the texts differ, compare the columns structurally before rejecting.
-    if (columns != from_zk.columns
-        && ColumnsDescription::parse(columns) != ColumnsDescription::parse(from_zk.columns))
+    if (columns != from_zk.columns)
         throw Exception(
             ErrorCodes::METADATA_MISMATCH,
             "Existing table metadata in ZooKeeper differs in columns. "

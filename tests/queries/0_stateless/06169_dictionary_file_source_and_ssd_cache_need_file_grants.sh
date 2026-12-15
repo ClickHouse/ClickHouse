@@ -61,8 +61,12 @@ ${CLICKHOUSE_CLIENT} -m --query "
     GRANT CREATE DICTIONARY ON ${cluster_db}.* TO ${user};
     GRANT CLUSTER ON *.* TO ${user};
     GRANT SELECT ON ${db}.src TO ${user};
-    GRANT READ ON DISK TO ${user};
 "
+# Reading a `Disk(...)` backup location needs `READ ON DISK` only where that source exists: on a branch without it
+# the location is not checked, and the grant would be a syntax error.
+if [ "$(${CLICKHOUSE_CLIENT} --query "SELECT count() FROM system.privileges WHERE privilege = 'DISK'")" != "0" ]; then
+    ${CLICKHOUSE_CLIENT} --query "GRANT READ ON DISK TO ${user}"
+fi
 
 # Prints the label and the missing grant only if the query is refused for that grant, and never prints the output.
 function denied()
