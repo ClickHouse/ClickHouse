@@ -93,13 +93,19 @@ struct RuntimeHashStatisticsContext
     /// whatever was originally stamped into `cache_keys` during the pre-reorder walk.
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> raw_hashes;
     StatsCollectingParams params;
+    bool runtime_filters_enabled = false;
+    /// The key of the join tree, see `calculateJoinTreeQueryKey`.
+    UInt64 query_key = 0;
 
-    RuntimeHashStatisticsContext(const QueryPlanOptimizationSettings & optimization_settings, const QueryPlan::Node & root_node)
+    RuntimeHashStatisticsContext(
+        const QueryPlanOptimizationSettings & optimization_settings, const QueryPlan::Node & root_node, UInt64 query_key_)
         : params{
             /*key_=*/0,
             /*enable=*/ optimization_settings.collect_hash_table_stats_during_joins,
             optimization_settings.max_entries_for_hash_table_stats,
             optimization_settings.max_size_to_preallocate_for_joins}
+        , runtime_filters_enabled(optimization_settings.enable_join_runtime_filters)
+        , query_key(query_key_)
     {
         if (optimization_settings.collect_hash_table_stats_during_joins)
         {
@@ -124,11 +130,31 @@ struct RuntimeHashStatisticsContext
         return 0;
     }
 
+    /// The key of the sizes of the input `node` of `key` that a runtime filter built outside it reduced in this join tree.
+    static UInt64 queryCacheKey(UInt64 key, UInt64 query_key, const QueryPlan::Node & node)
+    {
+        if (!key || !query_key)
+            return 0;
+        const UInt64 pushed_down_filters_key = calculatePushedDownFiltersKey(node);
+        if (!pushed_down_filters_key)
+            return 0;
+        SipHash hash;
+        hash.update("reduced in join tree");
+        hash.update(key);
+        hash.update(query_key);
+        hash.update(pushed_down_filters_key);
+        return hash.get64();
+    }
+
     std::optional<size_t> getCachedHint(const QueryPlan::Node * node)
     {
         if (auto cache_key = getCachedKey(node))
         {
             auto & hash_table_stats = getHashTablesStatistics<HashJoinEntry>();
+            /// With runtime filters, this join tree's last size if a runtime filter reduced it; else the last unreduced size.
+            if (auto query_cache_key = runtime_filters_enabled ? queryCacheKey(cache_key, query_key, *node) : 0)
+                if (auto hint = hash_table_stats.getSizeHint(params.setKey(query_cache_key)))
+                    return hint->source_rows;
             if (auto hint = hash_table_stats.getSizeHint(params.setKey(cache_key)))
                 return hint->source_rows;
         }
@@ -150,6 +176,7 @@ struct RuntimeHashStatisticsContext
     {
         UInt64 right_key = 0;
         UInt64 output_key = 0;
+        UInt64 query_right_key = 0;
     };
 
     DerivedJoinCacheKeys deriveCacheKeysForNewJoin(
@@ -197,7 +224,7 @@ struct RuntimeHashStatisticsContext
             condition.getNode()->updateHash(output_hash);
         }
 
-        return {right_key, raw_new ? output_hash.get64() : 0};
+        return {right_key, raw_new ? output_hash.get64() : 0, queryCacheKey(right_key, query_key, *right_child_node)};
     }
 };
 
@@ -350,9 +377,10 @@ struct QueryGraphBuilder
             const QueryPlanOptimizationSettings & optimization_settings_,
             const QueryPlan::Node & root_node,
             const JoinSettings & join_settings_,
-            const SortingStep::Settings & sorting_settings_)
+            const SortingStep::Settings & sorting_settings_,
+            UInt64 query_key)
             : optimization_settings(optimization_settings_)
-            , statistics_context(optimization_settings_, root_node)
+            , statistics_context(optimization_settings_, root_node, query_key)
             , join_settings(join_settings_)
             , sorting_settings(sorting_settings_)
             , effective_randomize_seed(optimization_settings_.query_plan_optimize_join_order_randomize)
@@ -370,8 +398,8 @@ struct QueryGraphBuilder
         : context(std::move(context_)) {}
 
     QueryGraphBuilder(const QueryPlanOptimizationSettings & optimization_settings_, const QueryPlan::Node & root_node,
-                      const JoinSettings & join_settings_, const SortingStep::Settings & sorting_settings_)
-        : context(std::make_shared<BuilderContext>(optimization_settings_, root_node, join_settings_, sorting_settings_))
+                      const JoinSettings & join_settings_, const SortingStep::Settings & sorting_settings_, UInt64 query_key)
+        : context(std::make_shared<BuilderContext>(optimization_settings_, root_node, join_settings_, sorting_settings_, query_key))
     {}
 
     [[nodiscard]] bool hasCompatibleSettings(const JoinStepLogical & join_step) const
@@ -445,7 +473,12 @@ static void uniteGraphs(QueryGraphBuilder & lhs, QueryGraphBuilder rhs)
 
 void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, QueryPlan::Nodes & nodes, int join_steps_limit);
 
-void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
+void optimizeJoinLogicalImpl(
+    JoinStepLogical * join_step,
+    QueryPlan::Node & node,
+    QueryPlan::Nodes & nodes,
+    const QueryPlanOptimizationSettings & optimization_settings,
+    UInt64 query_key);
 
 constexpr bool isInnerOrCross(JoinKind kind)
 {
@@ -636,7 +669,8 @@ static size_t addChildQueryGraph(
                 return count;
             }
             /// Optimize child subplan before continuing to get size estimation
-            optimizeJoinLogicalImpl(child_join_step, *join_node, nodes, graph.context->optimization_settings);
+            optimizeJoinLogicalImpl(
+                child_join_step, *join_node, nodes, graph.context->optimization_settings, graph.context->statistics_context.query_key);
         }
     }
 
@@ -652,7 +686,8 @@ static size_t addChildQueryGraph(
         auto * child_join_step = typeid_cast<JoinStepLogical *>(child_node->step.get());
         if (child_join_step && !child_join_step->isOptimized())
         {
-            optimizeJoinLogicalImpl(child_join_step, *child_node, nodes, graph.context->optimization_settings);
+            optimizeJoinLogicalImpl(
+                child_join_step, *child_node, nodes, graph.context->optimization_settings, graph.context->statistics_context.query_key);
         }
     }
 
@@ -679,7 +714,7 @@ static size_t addChildQueryGraph(
         stats = getRandomizedStats(seed, graph.relation_stats.size(), stats.table_name, *node->step->getOutputHeader());
 
     LOG_TRACE(getLogger("optimizeJoin"), "Estimated statistics{} for {} {}",
-        num_rows_from_cache.has_value() ? " (from cache)" : "",
+        stats.source == RowEstimateSource::HashTableCache ? " (from cache)" : "",
         node->step->getName(), dumpRelationStatsForLogs(stats));
     graph.relation_stats.push_back(stats);
     return 1;
@@ -1645,6 +1680,8 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
                 join_step->setRightHashTableCacheKey(join_cache_keys.right_key);
             if (join_cache_keys.output_key)
                 join_step->setJoinOutputCacheKey(join_cache_keys.output_key);
+            if (join_cache_keys.query_right_key)
+                join_step->setQueryRightHashTableCacheKey(join_cache_keys.query_right_key);
 
             new_node.step = std::move(join_step);
             new_node.children = {left_child_node, right_child_node};
@@ -1879,7 +1916,8 @@ void markJoinInputsSortedByKey(QueryPlan::Node & node)
     }
 }
 
-void optimizeJoinLogical(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings)
+void optimizeJoinLogical(
+    QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings, UInt64 query_key)
 {
     auto * join_step = typeid_cast<JoinStepLogical *>(node.step.get());
     if (!join_step || join_step->isOptimized())
@@ -1889,10 +1927,15 @@ void optimizeJoinLogical(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const
         throw Exception(ErrorCodes::LOGICAL_ERROR, "JoinStepLogical should have exactly 2 children, but has {}", node.children.size());
 
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::JoinOptimizeMicroseconds);
-    optimizeJoinLogicalImpl(join_step, node, nodes, optimization_settings);
+    optimizeJoinLogicalImpl(join_step, node, nodes, optimization_settings, query_key);
 }
 
-void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings)
+void optimizeJoinLogicalImpl(
+    JoinStepLogical * join_step,
+    QueryPlan::Node & node,
+    QueryPlan::Nodes & nodes,
+    const QueryPlanOptimizationSettings & optimization_settings,
+    UInt64 query_key)
 {
     for (auto * child : node.children)
     {
@@ -1955,7 +1998,8 @@ void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node
         return;
     }
 
-    QueryGraphBuilder query_graph_builder(optimization_settings, node, join_step->getJoinSettings(), join_step->getSortingSettings());
+    QueryGraphBuilder query_graph_builder(
+        optimization_settings, node, join_step->getJoinSettings(), join_step->getSortingSettings(), query_key);
     query_graph_builder.context->stats_hint = join_step->getTableStatsHint();
     query_graph_builder.context->allow_semi_anti_flattening = reorder_semi_anti;
 

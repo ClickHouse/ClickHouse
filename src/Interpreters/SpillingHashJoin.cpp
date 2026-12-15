@@ -383,6 +383,9 @@ void SpillingHashJoin::waitForHalvingHelpers()
 
 void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill_immediately)
 {
+    /// Every block from here on goes to the external join, so the inner join may never see one.
+    hash_join->markBuildStarted();
+
     /// The target is pinned at plan time: MergeJoin when the plan requires the left stream's row
     /// order (the pipeline was then built without the delayed-block transforms GraceHashJoin
     /// needs), GraceHashJoin otherwise. Everything but the target join creation is the same.

@@ -215,6 +215,9 @@ public:
 
     ~HashJoin() override;
 
+    /// The build of this join has started: a block reached it or a wrapper that may divert blocks to another algorithm.
+    void markBuildStarted() { build_started.store(true, std::memory_order_relaxed); }
+
     std::string getName() const override { return "HashJoin"; }
 
     std::string getAlgorithm() const override { return toString(JoinAlgorithm::HASH); }
@@ -843,6 +846,7 @@ private:
     bool shared_runtime_filters_publish_attempted = false;
 
     const HashJoinStatsCollectingParams stats_collecting_params;
+    std::atomic<bool> build_started = false;
     bool build_phase_finished = false;
 
     std::atomic<size_t> probe_rows{0};

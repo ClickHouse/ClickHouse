@@ -266,6 +266,10 @@ public:
     [[nodiscard]] UInt64 getRightHashTableCacheKey() const { return right_hash_table_cache_key; }
     void setRightHashTableCacheKey(UInt64 right_hash_table_cache_key_) { right_hash_table_cache_key = right_hash_table_cache_key_; }
 
+    /// The key of the sizes of the right input that a runtime filter built outside it reduced in this join tree.
+    [[nodiscard]] UInt64 getQueryRightHashTableCacheKey() const { return query_right_hash_table_cache_key; }
+    void setQueryRightHashTableCacheKey(UInt64 key) { query_right_hash_table_cache_key = key; }
+
     [[nodiscard]] UInt64 getJoinOutputCacheKey() const { return join_output_cache_key; }
     void setJoinOutputCacheKey(UInt64 join_output_cache_key_) { join_output_cache_key = join_output_cache_key_; }
 
@@ -346,6 +350,7 @@ protected:
     /// rather than column statistics (because `use_statistics` is enabled but statistics are missing).
     bool imprecise_estimate = false;
     UInt64 right_hash_table_cache_key = 0;
+    UInt64 query_right_hash_table_cache_key = 0;
     UInt64 join_output_cache_key = 0;
 
     RelationEstimateInfo left_relation;
