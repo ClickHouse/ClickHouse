@@ -15,14 +15,18 @@
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <fmt/format.h>
 
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/ColumnVariant.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <Functions/CastOverloadResolver.h>
 
 #include <Parsers/ASTExpressionList.h>
@@ -790,6 +794,54 @@ static std::optional<NarrowedProbe> narrowWiderFixedStrings(const ColumnWithType
             misfit[row] = !memoryIsZero(value, to_n, from_n);
         }
         return NarrowedProbe{{std::move(narrowed), target_type, probe.name}, std::move(misfit_rows)};
+    }
+
+    if (const auto * probe_variant = typeid_cast<const DataTypeVariant *>(probe_type.get()))
+    {
+        const auto & variant_column = assert_cast<const ColumnVariant &>(*column);
+        DataTypes alternatives = probe_variant->getVariants();
+        Columns variants(variant_column.getVariants().begin(), variant_column.getVariants().end());
+        /// Both indexed by the local discriminator.
+        Columns variant_misfit_rows(variants.size());
+        VectorWithMemoryTracking<const UInt8 *> variant_misfit(variants.size(), nullptr);
+        bool narrowed_any = false;
+        for (size_t global = 0; global < alternatives.size(); ++global)
+        {
+            const auto local = variant_column.localDiscriminatorByGlobal(static_cast<ColumnVariant::Discriminator>(global));
+            auto narrowed = narrowWiderFixedStrings({variants[local], alternatives[global], probe.name}, target_type);
+            if (!narrowed)
+                continue;
+            variants[local] = std::move(narrowed->probe.column);
+            alternatives[global] = std::move(narrowed->probe.type);
+            variant_misfit_rows[local] = std::move(narrowed->misfit_rows);
+            variant_misfit[local] = assert_cast<const ColumnUInt8 &>(*variant_misfit_rows[local]).getData().data();
+            narrowed_any = true;
+        }
+        if (!narrowed_any)
+            return {};
+        /// The discriminators stay as they are, so the alternatives keep their order and must keep distinct names.
+        UnorderedSetWithMemoryTracking<String> names;
+        for (const auto & alternative : alternatives)
+        {
+            if (!names.insert(alternative->getName()).second)
+                return {};
+        }
+
+        const auto local_discriminators = variant_column.getLocalDiscriminators();
+        const auto offsets = variant_column.getOffsets();
+        auto misfit_rows = ColumnUInt8::create(column->size(), static_cast<UInt8>(0));
+        auto & misfit = misfit_rows->getData();
+        for (size_t row = 0; row < misfit.size(); ++row)
+        {
+            const auto local = local_discriminators[row];
+            if (local != ColumnVariant::NULL_DISCRIMINATOR && variant_misfit[local])
+                misfit[row] = variant_misfit[local][offsets[row]];
+        }
+        auto narrowed_column = ColumnVariant::create(
+            variant_column.getLocalDiscriminatorsPtr(), variant_column.getOffsetsPtr(), variants,
+            variant_column.getLocalToGlobalDiscriminatorsMapping());
+        auto narrowed_type = make_intrusive<DataTypeVariant>(alternatives, DataTypeVariant::FixedDiscriminatorOrder{});
+        return NarrowedProbe{{std::move(narrowed_column), std::move(narrowed_type), probe.name}, std::move(misfit_rows)};
     }
 
     const auto * probe_tuple = typeid_cast<const DataTypeTuple *>(probe_type.get());

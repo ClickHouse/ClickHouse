@@ -30,6 +30,17 @@ SELECT tuple(toFixedString('a', 8), 1) IN (SELECT tuple(toLowCardinality(toFixed
 SELECT tuple(toFixedString('abcdx', 8), 1) IN (SELECT tuple(toLowCardinality(toFixedString('abcd', 4)), 1));
 SELECT CAST((toFixedString('a', 8), 1), 'Tuple(s FixedString(8), n UInt8)') IN (SELECT CAST((toFixedString('a', 4), 1), 'Tuple(s FixedString(4), n UInt8)'));
 
+-- Variant: `nullIn` and tuple elements get no default implementation for Variant.
+SELECT CAST(toFixedString('a', 8), 'Variant(FixedString(8), UInt64)') IN (SELECT toFixedString('a', 4)) SETTINGS transform_null_in = 1;
+SELECT CAST(toFixedString('abcdx', 8), 'Variant(FixedString(8), UInt64)') IN (SELECT toFixedString('abcd', 4)) SETTINGS transform_null_in = 1;
+SELECT tuple(CAST(toFixedString('a', 8), 'Variant(FixedString(8), UInt64)'), 1) IN (SELECT tuple(toFixedString('a', 4), 1));
+SELECT tuple(CAST(toFixedString('abcdx', 8), 'Variant(FixedString(8), UInt64)'), 1) IN (SELECT tuple(toFixedString('abcd', 4), 1));
+SELECT groupArray(v IN (SELECT arrayJoin([toFixedString('a', 4), toFixedString('b', 4)])))
+FROM (SELECT arrayJoin([1::UInt64::Variant(FixedString(8), UInt64), NULL, toFixedString(concat('a', repeat('\0', 6), 'x'), 8), toFixedString('a', 8), toFixedString('b', 8)]) AS v)
+SETTINGS transform_null_in = 1;
+SELECT CAST(NULL, 'Variant(FixedString(8), UInt64)') IN (SELECT CAST(NULL AS Nullable(FixedString(4)))) SETTINGS transform_null_in = 1;
+SELECT CAST(toFixedString('a', 8), 'Variant(FixedString(4), FixedString(8))') IN (SELECT toFixedString('a', 4)) FORMAT Null SETTINGS transform_null_in = 1, allow_suspicious_variant_types = 1;
+
 -- A narrower value against a wider set already matched.
 SELECT toFixedString('a', 4) IN (SELECT toFixedString('a', 8));
 
