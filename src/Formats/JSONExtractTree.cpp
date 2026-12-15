@@ -2510,10 +2510,7 @@ public:
         }
 
         for (auto & [_, dynamic_column] : column_object.getDynamicPathsPtrs())
-        {
-            if (dynamic_column->size() == prev_size)
-                dynamic_column->insertDefault();
-        }
+            dynamic_column->insertDefaultIfSizeIs(prev_size);
 
         return true;
     }
