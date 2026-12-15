@@ -695,21 +695,45 @@ void collectFreeNames(
         }
         /// The aliases of lambda functions and of other expressions are bound first, so that an alias of an identifier
         /// with the name of another alias of the scope knows whether it is a function, like `f AS g` with `(x -> 1) AS f` in the same scope.
+        std::vector<const IQueryTreeNode *> identifier_aliases;
         for (const auto * aliased_node : scope_aliases)
         {
-            if (aliased_node->getNodeType() != QueryTreeNodeType::IDENTIFIER)
+            if (aliased_node->getNodeType() == QueryTreeNodeType::IDENTIFIER)
+            {
+                identifier_aliases.push_back(aliased_node);
+            }
+            else
             {
                 bound.enterAliasScope(*aliased_node);
                 bound.aliased_nodes.insert(aliased_node);
             }
         }
-        for (const auto * aliased_node : scope_aliases)
+        /// The aliases of identifiers are visible in the whole scope, so a chain of them can refer forward, like `h AS g`
+        /// before `f AS h` with `(y -> 7) AS f`. The aliases whose identifiers are functions are bound until none is left,
+        /// so that the order of the definitions does not matter, and then the others are bound as values.
+        for (bool bound_function_alias = true; bound_function_alias;)
         {
-            if (aliased_node->getNodeType() == QueryTreeNodeType::IDENTIFIER)
+            bound_function_alias = false;
+            for (auto it = identifier_aliases.begin(); it != identifier_aliases.end();)
             {
-                bound.enterAliasScope(*aliased_node);
-                bound.aliased_nodes.insert(aliased_node);
+                const auto & identifier = (*it)->as<const IdentifierNode &>().getIdentifier();
+                if (identifier.isShort() && bound.hasFunction(identifier.getFullName()))
+                {
+                    bound.enterAliasScope(**it);
+                    bound.aliased_nodes.insert(*it);
+                    it = identifier_aliases.erase(it);
+                    bound_function_alias = true;
+                }
+                else
+                {
+                    ++it;
+                }
             }
+        }
+        for (const auto * aliased_node : identifier_aliases)
+        {
+            bound.enterAliasScope(*aliased_node);
+            bound.aliased_nodes.insert(aliased_node);
         }
 
         if (lambda)
