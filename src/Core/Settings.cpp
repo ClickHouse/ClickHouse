@@ -10260,7 +10260,7 @@ Possible values:
 
 With `ON CLUSTER`, every host checks that the definer of the new table exists, so the query fails with `UNKNOWN_USER` on a host that doesn't have that user. This happens, for example, when the user is defined only in the `users.xml` of the host that runs the query. To avoid it, keep the users in replicated access storage or define them on every host, specify a `DEFINER` that exists on every host, or set the setting to `INVOKER` or `NONE`.
 )", 0, \
-        {"26.12", "DEFINER", "DEFINER", "New setting."}) \
+        {"27.1", "DEFINER", "DEFINER", "New setting."}) \
     DECLARE(String, default_view_definer, "CURRENT_USER", R"(
 Allows to set default `DEFINER` option while creating a view. [More about SQL security](/reference/statements/create/view#sql_security).
 
