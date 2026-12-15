@@ -2424,7 +2424,10 @@ void ReadFromURL::initializePipeline(QueryPipelineBuilder & pipeline, const Buil
     auto pipe = Pipe::unitePipes(std::move(pipes));
     const bool parallelize_output = settings[Setting::parallelize_output_from_storages];
     /// `max_num_streams` is a read-parallelism request, not a thread budget.
-    const size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
+    size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
+    /// A read that only counts rows passes on chunks without values (see `readsOnlyRowCount`): more streams would only start threads.
+    if (count_in_one_chunk)
+        resize_to = std::min(resize_to, pipe.numOutputPorts());
     if (parallelize_output && storage->parallelizeOutputAfterReading(context))
         resizeOutputAfterReading(pipe, resize_to, /* keep_streams = */ need_only_count, build_settings.min_outstreams_per_resize_after_split);
 

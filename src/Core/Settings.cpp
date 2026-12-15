@@ -1382,7 +1382,7 @@ Possible values:
 Cloud default value: `0`.
 
 <Note>
-`alter_sync` applies to `ALTER` queries on `MergeTree`-family tables. Values `2` and `3` wait for replicas only on `ReplicatedMergeTree` and `SharedMergeTree` tables.
+`alter_sync` applies to `ALTER` queries on `MergeTree`-family tables. Values `2` and `3` wait for replicas only on `ReplicatedMergeTree` and `SharedMergeTree` tables. On `SharedMergeTree`, `REPLACE PARTITION`, `ATTACH PARTITION ... FROM` and `MOVE PARTITION ... TO TABLE` don't wait for other replicas at any value. See [`ALTER` and mutation visibility](/products/cloud/features/infrastructure/shared-merge-tree#alter-and-mutation-visibility).
 </Note>
 )", 0, replication_alter_partitions_sync) \
     DECLARE(Int64, replication_wait_for_inactive_replica_timeout, 120, R"(
@@ -11083,7 +11083,7 @@ predicate for the target side.
         {"26.1", false, true, "Enabled this optimization."}, \
         {"25.10", false, false, "New setting."}) \
     DECLARE(Bool, shared_merge_tree_sync_parts_on_partition_operations, true, R"(
-Automatically synchronize set of data parts after MOVE|REPLACE|ATTACH partition operations in SMT tables. Cloud only
+After `MOVE`, `REPLACE` or `ATTACH` partition operations on `SharedMergeTree` tables, makes the replica that ran the operation reload its set of data parts from ClickHouse Keeper. Other replicas still pick up the change asynchronously. Only available in ClickHouse Cloud.
 )", 0, \
         {"24.12", 1, 1, "New setting. By default parts are always synchronized"}) \
     DECLARE(String, implicit_table_at_top_level, "", R"(
