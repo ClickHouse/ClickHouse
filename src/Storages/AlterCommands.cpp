@@ -881,6 +881,19 @@ void AlterCommand::apply(
                 metadata.columns.add(col, after_column, first);
         }
 
+        /// A UUID identifies one column inside the table, so an `ADD COLUMN` cannot reuse an existing one.
+        if (uuid != UUIDHelpers::Nil)
+        {
+            for (const auto & existing : metadata.columns)
+            {
+                if (metadata.columns.getUUID(existing.name) == uuid)
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "Column UUID {} is already used by column {}, cannot use it for column {}",
+                        toString(uuid), backQuote(existing.name), backQuote(column_name));
+            }
+        }
+
         /// `flattenNested` turns one `Nested` declaration into several physical columns; each of them gets
         /// an identity of its own, derived from the parent, so that every host applying the same
         /// `ON CLUSTER`/replicated ALTER computes the same one.

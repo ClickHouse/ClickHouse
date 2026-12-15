@@ -2990,6 +2990,29 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         }
     }
 
+    /// A UUID identifies one column, so a table cannot give the same `COLUMN_UUID` to two of its columns.
+    /// Checked on the declarations the user wrote only: stored metadata and backups stay loadable even if
+    /// they carry a duplicate. A `Nested` declaration's UUID counts as well, before its elements are flattened.
+    if (!create.isTemporary() && create.columns_list && create.columns_list->columns
+        && isFreshDefinition(mode) && !is_restore_from_backup
+        && !getContext()->isDDLOrOnClusterInternal() && !create.has_attach_from_path)
+    {
+        std::map<UUID, String> columns_by_uuid;
+        for (const auto & child : create.columns_list->columns->children)
+        {
+            const auto & column = child->as<const ASTColumnDeclaration &>();
+            const UUID column_uuid = column.getUUID();
+            if (column_uuid == UUIDHelpers::Nil)
+                continue;
+
+            if (auto [it, inserted] = columns_by_uuid.try_emplace(column_uuid, column.name); !inserted)
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Column UUID {} is used by both columns {} and {}: a column UUID has to be unique inside a table",
+                    toString(column_uuid), backQuote(it->second), backQuote(column.name));
+        }
+    }
+
     /// A host that merely dispatches an `ON CLUSTER` statement does not own the table: its own database
     /// engine need not match the engines of the hosts that do, so it must neither drop the identities
     /// (the workers may keep them) nor rely on the local database to decide whether to mint them.
