@@ -12581,7 +12581,7 @@ Allow to create, alter, and add projections to `MergeTree` tables with data part
 the table settings `min_bytes_for_parquet_part`, `min_rows_for_parquet_part`, or `min_level_for_parquet_part`
 (also in the settings of a projection) to a non-zero value. Existing tables keep working without this setting.
 )", EXPERIMENTAL | FEATURE_GATE, \
-        {"26.12", false, false, "New setting to enable the experimental `Parquet` format of data parts in `MergeTree` tables."}) \
+        {"27.1", false, false, "New setting to enable the experimental `Parquet` format of data parts in `MergeTree` tables."}) \
     DECLARE(Bool, allow_experimental_gpu_aggregation, false, R"(
 Compute a `GROUP BY` over a `MergeTree` table on a CUDA GPU: the compressed blocks of the columns are sent to the device,
 which decompresses them, evaluates the `PREWHERE`, computes the aggregated expressions and groups the rows, and only the
