@@ -1127,7 +1127,7 @@ ASTPtr makeCollectionColumns(const std::string & database, const std::string & c
       * a space and its type, which no argument of another type is.
       */
     auto tuple_element_names = makeASTFunction(
-        "extractAll", column_element(3), makeLiteral(Field(String(R"re((?:Tuple\(|, )(`(?:[^`\\]|\\.)*`|[A-Za-z_][A-Za-z0-9_]*) )re"))));
+        "extractAll", column_element(3), makeLiteral(Field(String(R"re((?:Tuple\(|,[ ])(`(?:[^`\\]|\\.)*`|[A-Za-z_][A-Za-z0-9_]*)[ ])re"))));
     auto lambda = makeASTFunction(
         "lambda",
         makeASTFunction("tuple", make_intrusive<ASTIdentifier>("__mongo_column")),
