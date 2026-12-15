@@ -75,7 +75,8 @@ TEST(Dup2FileDescriptors, StaleTargetWithFreeKernelDescriptor)
     ASSERT_EQ(stale, ::dup2(other.write_fd, stale)) << errno;
     EXPECT_EQ(kernel_fd, DB::toKernelFileDescriptor(stale));
     EXPECT_EQ(0, ::fcntl(stale, F_GETFD));
-    EXPECT_EQ(1, ::write(stale, "x", 1));
+    /// Fatal: a failed write would leave the following read blocked on an empty pipe.
+    ASSERT_EQ(1, ::write(stale, "x", 1)) << errno;
     char c = 0;
     EXPECT_EQ(1, ::read(other.read_fd, &c, 1));
     EXPECT_EQ('x', c);
@@ -116,7 +117,7 @@ TEST(Dup2FileDescriptors, StaleTargetWithTakenKernelDescriptor)
 
     /// `current` still refers to the read end of `other`.
     EXPECT_EQ(kernel_fd, DB::toKernelFileDescriptor(current));
-    EXPECT_EQ(1, ::write(other.write_fd, "x", 1));
+    ASSERT_EQ(1, ::write(other.write_fd, "x", 1)) << errno;
     char c = 0;
     EXPECT_EQ(1, ::read(current, &c, 1));
     EXPECT_EQ('x', c);
