@@ -806,7 +806,9 @@ struct AnalyzedFile
     /// The top-level table columns present in the file, by field id, and whether each is a group (a struct, list or map)
     /// rather than a leaf in the file.
     std::unordered_map<Int64, bool> top_level_is_group_by_field_id;
-    /// A column of the table has no field id in the file, so that a reader needs the name mapping to find it.
+    /// No column of the file has a field id, so that a reader finds its columns by the name mapping. A reader ignores the
+    /// mapping for a file with field ids, even if some of its columns have none: such a column that is not in the table
+    /// is not read, and one that is would be rejected by `findFieldNode`.
     bool lacks_field_ids = false;
 };
 
@@ -1023,7 +1025,6 @@ struct NestedTypeCheckContext
     const FieldNamesById & field_names;
     bool file_has_field_ids = false;
     bool allow_missing_columns = false;
-    bool lacks_field_ids = false;
 };
 
 /// A primitive table column is checked by its column path with the leaves of the file, so a group of the file with
@@ -1053,8 +1054,6 @@ void checkNestedParquetType(
             "add_files: column '{}' of file {} has the parquet field id {}, but the table column of that path has the Iceberg "
             "field id {}",
             path, check.registration_path, *node.field_id, field_id);
-    if (!node.field_id)
-        check.lacks_field_ids = true;
     /// The null counts of the leaves do not tell a null struct, list or map from a null descendant, nor, inside a list or a
     /// map, a null element from a null ancestor. So a required group anywhere, and a required field inside a list or a map,
     /// must be required in the file. A required primitive outside of lists and maps is checked by its null counts instead.
@@ -1318,10 +1317,6 @@ AnalyzedFile analyzeFile(
 
     for (size_t leaf = 0; leaf < leaf_columns.size(); ++leaf)
     {
-        /// Also a leaf that no table column matched: the name mapping may be the reason, and it is checked for every
-        /// file that a reader resolves through it.
-        if (!schema_info.leaf_field_ids[leaf])
-            result.lacks_field_ids = true;
         if (!leaf_table_field_ids[leaf])
             continue;
         const Int32 field_id = *leaf_table_field_ids[leaf];
@@ -1370,8 +1365,7 @@ AnalyzedFile analyzeFile(
         }
         checkNestedParquetType(type_var, field_id, required, *node, name, /* inside_collection */ false, nested_check);
     }
-    if (nested_check.lacks_field_ids)
-        result.lacks_field_ids = true;
+    result.lacks_field_ids = !schema_info.has_field_ids;
 
     std::unordered_map<Int32, Int64> column_sizes;
     std::unordered_map<Int32, Int64> value_counts;
