@@ -137,15 +137,6 @@ bool mergeTreeReadCanBeShipped(const ReadFromMergeTree & read)
     if (typeid_cast<const StorageFromMergeTreeProjection *>(&read.getStorageSnapshot()->storage))
         return false;
 
-    /// Top-K filtering puts an internal `__topKFilter` function into the read's PREWHERE and shares a runtime
-    /// `TopKThresholdTracker` with the sorting step. The function is created on demand and is not registered
-    /// in `FunctionFactory`, so a replica deserializing the fragment fails with `Unknown function
-    /// __topKFilter`. Keeping such a read local is what `tryOptimizeTopK` does for `make_distributed_plan`,
-    /// except that the decision has to be made here: enabling plan-based parallel replicas does not by itself
-    /// mean the plan gets shipped, so suppressing Top-K up front would lose it for queries that stay local.
-    if (read.isSelectedForTopKFilterOptimization())
-        return false;
-
     /// Direct read from a text index (`query_plan_direct_read_from_text_index`) rewrites the text-search
     /// functions of the read's PREWHERE into `__text_index_*` virtual columns, which only this read's
     /// index read tasks materialize. `ReadFromMergeTree::serialize` does not carry that task map, so a
@@ -178,21 +169,8 @@ static bool mergeTreeReadCanBeCoordinated(const ReadFromMergeTree & read)
     /// `createParallelReplicasPlan` checks the read's context, where the planner may have disabled parallel replicas.
     /// Only a coordinated read has to pass it: a read which is only shipped, like the broadcast side of a join or the
     /// read of an `IN` set, is executed whole by every replica.
-    if (!mergeTreeReadCanBeShipped(read) || !ClusterProxy::canUseParallelReplicasOnInitiator(read.getContext()))
-        return false;
-
-    /// The functions over time series tags share the tags collector of the query context: `timeSeriesStoreTags` stores
-    /// the tags of a series, and the others look them up by the series id or group. A plan fragment does not carry that
-    /// state, so a replica looking up tags stored on another server fails with `Unknown identifier`. Such a function takes
-    /// the collector when it is built, before the plan is optimized, so a query that has one is not distributed until
-    /// the tags travel with the data: https://github.com/ClickHouse/ClickHouse/issues/136090.
-    const auto & context = read.getContext();
-    if (context->hasQueryContext() && context->getQueryContext()->hasTimeSeriesTagsCollector())
-    {
-        LOG_DEBUG(getLogger("ApplyParallelReplicas"), "Keeping the read of {} local: the query uses time series tags", read.getStorageID().getNameForLogs());
-        return false;
-    }
-    return true;
+    /// It also keeps a query that uses time series tags local, see `ClusterProxy::queryUsesTimeSeriesTags`.
+    return mergeTreeReadCanBeShipped(read) && ClusterProxy::canUseParallelReplicasOnInitiator(read.getContext());
 }
 
 /// The broadcast side of a shipped join is executed in full by every replica, so its MergeTree reads must
@@ -825,7 +803,7 @@ private:
         if (plan_fragment->getCurrentHeader()->columns() == 0)
         {
             auto adding_dummy = ActionsDAG::makeAddingConstantColumnActions(
-                String(fragment_dummy_result_name), std::make_shared<DataTypeUInt8>(), Field(0));
+                String(fragment_dummy_result_name), make_intrusive<DataTypeUInt8>(), Field(0));
             auto dummy_step = std::make_unique<ExpressionStep>(plan_fragment->getCurrentHeader(), std::move(adding_dummy));
             dummy_step->setStepDescription("Materialize dummy column of a distributed plan fragment");
             plan_fragment->addStep(std::move(dummy_step));

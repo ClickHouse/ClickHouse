@@ -194,16 +194,10 @@ namespace
                 return view && view->isParameterizedView();
             };
 
-            auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(func->name, query_context);
+            auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(func->name, func->isCompoundName(), query_context);
             StoragePtr storage;
             if (!table_name.empty())
                 storage = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, query_context);
-            /// A view whose own name has a dot: `` `v.x`(...) ``.
-            if (!is_parameterized_view(storage) && !func->isCompoundName() && table_name != func->name)
-            {
-                table_name = func->name;
-                storage = DatabaseCatalog::instance().tryGetTable({query_context->getCurrentDatabase(), table_name}, query_context);
-            }
             if (!is_parameterized_view(storage))
                 return;
 
@@ -541,11 +535,11 @@ Block InterpreterExplainQuery::getSampleBlock(const ASTExplainQuery::ExplainKind
     if (kind == ASTExplainQuery::ExplainKind::QueryEstimates)
     {
         auto cols = NamesAndTypes{
-            {"database", std::make_shared<DataTypeString>()},
-            {"table", std::make_shared<DataTypeString>()},
-            {"parts", std::make_shared<DataTypeUInt64>()},
-            {"rows", std::make_shared<DataTypeUInt64>()},
-            {"marks", std::make_shared<DataTypeUInt64>()},
+            {"database", make_intrusive<DataTypeString>()},
+            {"table", make_intrusive<DataTypeString>()},
+            {"parts", make_intrusive<DataTypeUInt64>()},
+            {"rows", make_intrusive<DataTypeUInt64>()},
+            {"marks", make_intrusive<DataTypeUInt64>()},
         };
         return Block({
             {cols[0].type->createColumn(), cols[0].type, cols[0].name},
@@ -559,7 +553,7 @@ Block InterpreterExplainQuery::getSampleBlock(const ASTExplainQuery::ExplainKind
     Block res;
     ColumnWithTypeAndName col;
     col.name = "explain";
-    col.type = std::make_shared<DataTypeString>();
+    col.type = make_intrusive<DataTypeString>();
     col.column = col.type->createColumn();
     res.insert(col);
     return res;
@@ -1113,7 +1107,9 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
     if (ast.getKind() != ASTExplainQuery::Analyze)
     {
-        explain_query_context->setSetting("use_skip_indexes_on_data_read", false);
+        /// `EXPLAIN WHATIF` turns the setting off only for its baseline plan: the optimizer weighs a projection as the query runs
+        if (ast.getKind() != ASTExplainQuery::WhatIf)
+            explain_query_context->setSetting("use_skip_indexes_on_data_read", false);
         explain_query_context->setSetting("use_query_condition_cache", false);
     }
 

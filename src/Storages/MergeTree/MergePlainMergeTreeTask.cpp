@@ -32,9 +32,48 @@ namespace ErrorCodes
 }
 
 
+MergePlainMergeTreeTask::MergePlainMergeTreeTask(
+    StorageMergeTree & storage_,
+    StorageMetadataPtr metadata_snapshot_,
+    bool deduplicate_,
+    Names deduplicate_by_columns_,
+    bool cleanup_,
+    MergeMutateSelectedEntryPtr merge_mutate_entry_,
+    TableLockHolder table_lock_holder_,
+    IExecutableTask::TaskResultCallback & task_result_callback_,
+    ThreadGroupPtr query_thread_group_)
+    : storage(storage_)
+    , metadata_snapshot(std::move(metadata_snapshot_))
+    , deduplicate(deduplicate_)
+    , deduplicate_by_columns(std::move(deduplicate_by_columns_))
+    , cleanup(cleanup_)
+    , merge_mutate_entry(std::move(merge_mutate_entry_))
+    , table_lock_holder(std::move(table_lock_holder_))
+    , future_part(merge_mutate_entry->future_part)
+    , task_result_callback(task_result_callback_)
+{
+    for (auto & item : future_part->parts)
+        priority.value += item->getBytesOnDisk();
+
+    task_context = createTaskContext();
+    thread_group = ThreadGroup::createForMergeMutate(task_context, std::move(query_thread_group_));
+
+    merge_list_entry = storage.getContext()->getMergeList().insert(
+        storage.getStorageID(),
+        future_part,
+        task_context,
+        thread_group);
+    (*merge_list_entry)->setAssigned();
+}
+
 StorageID MergePlainMergeTreeTask::getStorageID() const
 {
     return storage.getStorageID();
+}
+
+void MergePlainMergeTreeTask::setWaitingForPoolSlot(bool waiting) noexcept
+{
+    (*merge_list_entry)->setWaitingForPoolSlot(waiting);
 }
 
 void MergePlainMergeTreeTask::onCompleted()
@@ -46,12 +85,6 @@ void MergePlainMergeTreeTask::onCompleted()
 bool MergePlainMergeTreeTask::executeStep()
 {
     auto component_guard = Coordination::setCurrentComponent("MergePlainMergeTreeTask::executeStep");
-
-    if (!thread_group)
-    {
-        task_context = createTaskContext();
-        thread_group = ThreadGroup::createForMergeMutate(task_context, std::move(query_thread_group));
-    }
 
     /// Make out memory tracker a parent of current thread memory tracker
     ThreadGroupSwitcher switcher(thread_group, ThreadName::MERGE_MUTATE, /*allow_existing_group*/ true);
@@ -98,7 +131,6 @@ bool MergePlainMergeTreeTask::executeStep()
 
 void MergePlainMergeTreeTask::prepare()
 {
-    future_part = merge_mutate_entry->future_part;
     stopwatch_ptr = std::make_unique<Stopwatch>();
 
     /// Reads and commits under its own transaction, which replaces the one a background merge was selected under.
@@ -109,11 +141,8 @@ void MergePlainMergeTreeTask::prepare()
         txn = txn_holder.getTransaction();
     }
 
-    merge_list_entry = storage.getContext()->getMergeList().insert(
-        storage.getStorageID(),
-        future_part,
-        task_context,
-        thread_group);
+    /// The merge has been listed in `system.merges` since it was assigned; its execution starts now.
+    (*merge_list_entry)->onExecutionStart();
 
     storage.writePartLog(
         PartLogElement::MERGE_PARTS_START, {}, 0,
@@ -248,7 +277,8 @@ ContextMutablePtr MergePlainMergeTreeTask::createTaskContext() const
 {
     auto context = Context::createCopy(storage.getContext()->getBackgroundContext());
     context->makeQueryContextForMerge(*storage.getSettings());
-    auto query_id = getQueryId();
+    /// Called from the constructor, hence the qualified name.
+    auto query_id = MergePlainMergeTreeTask::getQueryId();
     context->setCurrentQueryId(query_id);
     return context;
 }

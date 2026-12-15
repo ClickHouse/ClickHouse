@@ -42,6 +42,16 @@ import SettingsInfoBlock from "/snippets/zh/components/SettingsInfoBlock/Setting
   值为 `0` 表示使用所有 CPU 核心。
 </Note>
 
+## max_cache_dictionary_update_thread_pool_size {#max_cache_dictionary_update_thread_pool_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="1000" changeable_without_restart="No" />
+
+用于更新 `cache` 类布局 (`cache`、`complex_key_cache`、`ssd_cache`、`complex_key_ssd_cache`) 字典的线程总数上限。所有此类字典共享这些线程。字典仅在向其数据源请求键时才会占用线程，单个字典的线程上限由布局的 `max_threads_for_updates` 参数指定。
+
+当所有线程都处于忙碌状态时，如果某个字典已有正在运行的更新，新请求将交由该更新处理。如果字典没有正在运行的更新，则会等待可用线程，最长等待时间由布局的 `update_queue_push_timeout_milliseconds` 指定。超时后，该查找以及该字典队列中的其他请求均会失败，并返回错误 `CANNOT_SCHEDULE_TASK`。通过 `allow_read_expired_keys` 读取已过期键的查找也不例外。
+
+修改此设置需要重启服务端。
+
 ## max_connections {#max_connections}
 
 <SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />服务器最大连接数。
