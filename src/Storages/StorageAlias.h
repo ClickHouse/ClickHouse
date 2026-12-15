@@ -291,7 +291,7 @@ public:
     }
 
     /// Whether the target is in an external database that owns its tables (`PostgreSQL`, `MySQL`, `Remote`, ...).
-    /// Such a table is never an `Alias` and holds no action lock, and looking it up may contact another server.
+    /// Such a table is never an `Alias`, and looking it up may contact another server.
     bool isTargetInExternalDatabase() const;
 
     ActionLock getActionLock(StorageActionBlockType type) override

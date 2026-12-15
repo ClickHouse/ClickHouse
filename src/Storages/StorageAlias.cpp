@@ -128,7 +128,6 @@ NameSet StorageAlias::filterColumnsGrantedThroughChain(
         /// reach, and every name in the chain is authorized.
         if (!authorized.emplace(alias->target_database, alias->target_table).second)
             break;
-        /// A table of such a database is never an `Alias`.
         if (alias->isTargetInExternalDatabase())
             break;
 
