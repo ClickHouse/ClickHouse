@@ -57,7 +57,11 @@ def test_strict_insert_block_limits_without_mv_deduplication(started_cluster):
         additional_settings={"keeper_path": keeper_path},
     )
     generate_random_files(
-        started_cluster, files_path, files_to_generate, start_ind=0, row_num=rows_per_file
+        started_cluster,
+        files_path,
+        files_to_generate,
+        start_ind=0,
+        row_num=rows_per_file,
     )
     create_mv(node, table_name, dst_table_name)
 
