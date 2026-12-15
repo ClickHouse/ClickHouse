@@ -7,7 +7,7 @@ CREATE TABLE t_mat_ttl_subcolumn_key
 (
     a UInt64,
     ver UInt64,
-    c DateTime MATERIALIZED toDateTime(2000000000),
+    c DateTime MATERIALIZED toDateTime(4000000000),
     y UInt64 TTL c + INTERVAL 1 SECOND,
     d DateTime,
     flags Tuple(del UInt8, other UInt64) TTL d + INTERVAL 1 SECOND
@@ -29,7 +29,7 @@ DROP TABLE IF EXISTS t_mat_ttl_recompress;
 CREATE TABLE t_mat_ttl_recompress
 (
     id UInt64,
-    c DateTime MATERIALIZED toDateTime(2000000000),
+    c DateTime MATERIALIZED toDateTime(4000000000),
     y UInt64 TTL c + INTERVAL 1 SECOND,
     d DateTime
 )
@@ -38,7 +38,7 @@ TTL d + INTERVAL 1 DAY RECOMPRESS CODEC(LZ4)
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
 SYSTEM STOP TTL MERGES t_mat_ttl_recompress;
-INSERT INTO t_mat_ttl_recompress (id, y, d) VALUES (1, 100, toDateTime(2000000000));
+INSERT INTO t_mat_ttl_recompress (id, y, d) VALUES (1, 100, toDateTime(4000000000));
 ALTER TABLE t_mat_ttl_recompress MATERIALIZE COLUMN c SETTINGS mutations_sync = 2;
 SELECT 'recompress', id, toUnixTimestamp(c), y, toUnixTimestamp(d) FROM t_mat_ttl_recompress;
 DROP TABLE t_mat_ttl_recompress;
@@ -50,7 +50,7 @@ CREATE TABLE t_mat_ttl_default_alias
     id UInt64,
     u UInt64,
     a UInt64 ALIAS u + 10,
-    c DateTime MATERIALIZED toDateTime(2000000000),
+    c DateTime MATERIALIZED toDateTime(4000000000),
     y UInt64 DEFAULT a + 1 TTL c + INTERVAL 1 SECOND
 )
 ENGINE = MergeTree ORDER BY id
@@ -70,7 +70,7 @@ CREATE TABLE t_mat_ttl_default_alias_compact
     id UInt64,
     u UInt64,
     a UInt64 ALIAS u + 10,
-    c DateTime MATERIALIZED toDateTime(2000000000),
+    c DateTime MATERIALIZED toDateTime(4000000000),
     y UInt64 DEFAULT a + 1 TTL c + INTERVAL 1 SECOND
 )
 ENGINE = MergeTree ORDER BY id

@@ -8,7 +8,7 @@ CREATE TABLE t_mat_indep_ttl_projection
 (
     a UInt64,
     b String,
-    c DateTime MATERIALIZED toDateTime(2000000000),
+    c DateTime MATERIALIZED toDateTime(4000000000),
     y UInt64 TTL c + INTERVAL 1 SECOND,
     d DateTime,
     z UInt64 TTL d + INTERVAL 1 SECOND,
@@ -28,7 +28,7 @@ CREATE TABLE t_mat_indep_ttl_projection
 (
     a UInt64,
     b String,
-    c DateTime MATERIALIZED toDateTime(2000000000),
+    c DateTime MATERIALIZED toDateTime(4000000000),
     y UInt64 TTL c + INTERVAL 1 SECOND,
     d DateTime,
     z UInt64 TTL d + INTERVAL 1 SECOND,
@@ -51,7 +51,7 @@ CREATE TABLE t_mat_indep_ttl_is_deleted
 (
     a UInt64,
     ver UInt64,
-    c DateTime MATERIALIZED toDateTime(2000000000),
+    c DateTime MATERIALIZED toDateTime(4000000000),
     y UInt64 TTL c + INTERVAL 1 SECOND,
     d DateTime,
     del UInt8 TTL d + INTERVAL 1 SECOND
@@ -71,7 +71,7 @@ CREATE TABLE t_mat_rows_ttl_version
 (
     a UInt64,
     ver UInt64,
-    c DateTime MATERIALIZED toDateTime(2000000000)
+    c DateTime MATERIALIZED toDateTime(4000000000)
 )
 ENGINE = ReplacingMergeTree(ver) ORDER BY a TTL c + INTERVAL 1 DAY;
 

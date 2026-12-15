@@ -12,7 +12,7 @@
 -- shared mutation machinery (UPDATE of `c` leaves it equally stale), so it is refused.
 DROP TABLE IF EXISTS t_mat_ttl_index_expr;
 CREATE TABLE t_mat_ttl_index_expr
-    (a UInt64, c DateTime MATERIALIZED toDateTime(2000000000),
+    (a UInt64, c DateTime MATERIALIZED toDateTime(4000000000),
      y UInt64 TTL c + INTERVAL 1 SECOND,
      INDEX idx_ay (a + y) TYPE minmax GRANULARITY 1)
     ENGINE = MergeTree() ORDER BY a SETTINGS index_granularity = 1;
@@ -25,7 +25,7 @@ DROP TABLE t_mat_ttl_index_expr;
 -- column. Also refused.
 DROP TABLE IF EXISTS t_mat_ttl_index_expr_single;
 CREATE TABLE t_mat_ttl_index_expr_single
-    (a UInt64, c DateTime MATERIALIZED toDateTime(2000000000),
+    (a UInt64, c DateTime MATERIALIZED toDateTime(4000000000),
      y UInt64 TTL c + INTERVAL 1 SECOND,
      INDEX idx_ye (y + 1) TYPE minmax GRANULARITY 1)
     ENGINE = MergeTree() ORDER BY a SETTINGS index_granularity = 1;
@@ -40,7 +40,7 @@ DROP TABLE t_mat_ttl_index_expr_single;
 -- the row still has `y = 0`, and a query forced through the index finds it (a stale index would prune it).
 DROP TABLE IF EXISTS t_mat_ttl_index_plain_multi;
 CREATE TABLE t_mat_ttl_index_plain_multi
-    (a UInt64, c DateTime MATERIALIZED toDateTime(2000000000),
+    (a UInt64, c DateTime MATERIALIZED toDateTime(4000000000),
      y UInt64 TTL c + INTERVAL 1 SECOND,
      INDEX idx_a_y (a, y) TYPE minmax GRANULARITY 1)
     ENGINE = MergeTree() ORDER BY a SETTINGS index_granularity = 1;
@@ -61,7 +61,7 @@ DROP TABLE t_mat_ttl_index_plain_multi;
 -- columns anyway).
 DROP TABLE IF EXISTS t_mat_ttl_proj_sibling;
 CREATE TABLE t_mat_ttl_proj_sibling
-    (a UInt64, b String, c DateTime MATERIALIZED toDateTime(2000000000),
+    (a UInt64, b String, c DateTime MATERIALIZED toDateTime(4000000000),
      y UInt64 TTL c + INTERVAL 1 SECOND,
      PROJECTION p (SELECT a, y ORDER BY a))
     ENGINE = MergeTree() ORDER BY b SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
@@ -78,7 +78,7 @@ DROP TABLE t_mat_ttl_proj_sibling;
 -- is rebuilt from the reset value, so a query forced through it for `y = 0` still finds the row.
 DROP TABLE IF EXISTS t_mat_ttl_index_plain_multi_wide;
 CREATE TABLE t_mat_ttl_index_plain_multi_wide
-    (a UInt64, c DateTime MATERIALIZED toDateTime(2000000000),
+    (a UInt64, c DateTime MATERIALIZED toDateTime(4000000000),
      y UInt64 TTL c + INTERVAL 1 SECOND,
      INDEX idx_a_y (a, y) TYPE minmax GRANULARITY 1)
     ENGINE = MergeTree() ORDER BY a SETTINGS index_granularity = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
@@ -94,7 +94,7 @@ DROP TABLE t_mat_ttl_index_plain_multi_wide;
 -- projection would report the pre-reset 300), confirming the projection is rebuilt from the reset block.
 DROP TABLE IF EXISTS t_mat_ttl_proj_agg_sibling;
 CREATE TABLE t_mat_ttl_proj_agg_sibling
-    (a UInt64, c DateTime MATERIALIZED toDateTime(2000000000),
+    (a UInt64, c DateTime MATERIALIZED toDateTime(4000000000),
      y UInt64 TTL c + INTERVAL 1 SECOND,
      PROJECTION p (SELECT a, sum(y) GROUP BY a))
     ENGINE = MergeTree() ORDER BY a SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
@@ -129,7 +129,7 @@ DROP TABLE t_mat_dep_is_deleted;
 -- (Case 19) checks have already passed. Refused up front.
 DROP TABLE IF EXISTS t_mat_ttl_sign;
 CREATE TABLE t_mat_ttl_sign
-    (a Int, c DateTime MATERIALIZED toDateTime(2000000000), sign Int8 TTL c + INTERVAL 1 SECOND)
+    (a Int, c DateTime MATERIALIZED toDateTime(4000000000), sign Int8 TTL c + INTERVAL 1 SECOND)
     ENGINE = CollapsingMergeTree(sign) ORDER BY a;
 INSERT INTO t_mat_ttl_sign (a, sign) VALUES (1, 1);
 ALTER TABLE t_mat_ttl_sign MATERIALIZE COLUMN c; -- { serverError CANNOT_UPDATE_COLUMN }
@@ -138,7 +138,7 @@ DROP TABLE t_mat_ttl_sign;
 -- Case 38: Same as Case 37, with the is_deleted column as the TTL target.
 DROP TABLE IF EXISTS t_mat_ttl_is_deleted;
 CREATE TABLE t_mat_ttl_is_deleted
-    (a Int, ver UInt32, c DateTime MATERIALIZED toDateTime(2000000000), d UInt8 TTL c + INTERVAL 1 SECOND)
+    (a Int, ver UInt32, c DateTime MATERIALIZED toDateTime(4000000000), d UInt8 TTL c + INTERVAL 1 SECOND)
     ENGINE = ReplacingMergeTree(ver, d) ORDER BY a;
 INSERT INTO t_mat_ttl_is_deleted (a, ver) VALUES (1, 1);
 ALTER TABLE t_mat_ttl_is_deleted MATERIALIZE COLUMN c; -- { serverError CANNOT_UPDATE_COLUMN }

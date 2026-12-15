@@ -8,7 +8,7 @@ CREATE TABLE t_mat_ttl_default_ephemeral
 (
     id UInt64,
     e UInt64 EPHEMERAL 7,
-    c DateTime MATERIALIZED toDateTime(2000000000),
+    c DateTime MATERIALIZED toDateTime(4000000000),
     y UInt64 DEFAULT e + 1 TTL c + INTERVAL 1 SECOND
 )
 ENGINE = MergeTree ORDER BY id
@@ -33,7 +33,7 @@ CREATE TABLE t_mat_ttl_default_ephemeral_alias
     id UInt64,
     e UInt64 EPHEMERAL 7,
     a UInt64 ALIAS e + 10,
-    c DateTime MATERIALIZED toDateTime(2000000000),
+    c DateTime MATERIALIZED toDateTime(4000000000),
     y UInt64 DEFAULT a + 1 TTL c + INTERVAL 1 SECOND
 )
 ENGINE = MergeTree ORDER BY id;

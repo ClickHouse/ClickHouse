@@ -185,10 +185,10 @@ DROP TABLE t_mat_dep_index;
 -- matches the current (recomputed) c2 value; with a stale (hardlinked) ttl.txt it would not.
 -- Both the old and the new bounds are far in the future so no row is ever expired/deleted.
 DROP TABLE IF EXISTS t_mat_ttl_recalc;
-CREATE TABLE t_mat_ttl_recalc (a Int, c2 DateTime MATERIALIZED toDateTime(1800000000 + a))
+CREATE TABLE t_mat_ttl_recalc (a Int, c2 DateTime MATERIALIZED toDateTime(3800000000 + a))
     ENGINE = MergeTree() ORDER BY a TTL c2 + INTERVAL 1 DAY;
 INSERT INTO t_mat_ttl_recalc (a) VALUES (1);
-ALTER TABLE t_mat_ttl_recalc MODIFY COLUMN c2 DateTime MATERIALIZED toDateTime(1900000000 + a);
+ALTER TABLE t_mat_ttl_recalc MODIFY COLUMN c2 DateTime MATERIALIZED toDateTime(3900000000 + a);
 ALTER TABLE t_mat_ttl_recalc MATERIALIZE COLUMN c2 SETTINGS mutations_sync = 2;
 SELECT delete_ttl_info_min = (SELECT c2 + INTERVAL 1 DAY FROM t_mat_ttl_recalc LIMIT 1)
     FROM system.parts WHERE table = 't_mat_ttl_recalc' AND active AND database = currentDatabase();

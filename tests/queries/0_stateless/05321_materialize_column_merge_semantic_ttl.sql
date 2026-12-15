@@ -33,7 +33,7 @@ DROP TABLE t_mat_dep_sign;
 -- fail-close approach used for key columns — the command is refused rather than leaving stale
 -- ttl_infos copied from the source part.
 DROP TABLE IF EXISTS t_mat_ttl_subcolumn;
-CREATE TABLE t_mat_ttl_subcolumn (a Int, t Tuple(k DateTime, v UInt64) MATERIALIZED (toDateTime(1800000000 + a), 0))
+CREATE TABLE t_mat_ttl_subcolumn (a Int, t Tuple(k DateTime, v UInt64) MATERIALIZED (toDateTime(3800000000 + a), 0))
     ENGINE = MergeTree() ORDER BY a TTL t.k + INTERVAL 1 DAY;
 INSERT INTO t_mat_ttl_subcolumn (a) VALUES (1);
 ALTER TABLE t_mat_ttl_subcolumn MATERIALIZE COLUMN t; -- { serverError CANNOT_UPDATE_COLUMN }
@@ -51,7 +51,7 @@ SET allow_experimental_json_type = 1;
 SET allow_suspicious_ttl_expressions = 1;
 DROP TABLE IF EXISTS t_mat_ttl_dynamic_subcolumn;
 CREATE TABLE t_mat_ttl_dynamic_subcolumn
-    (a Int, j JSON MATERIALIZED CAST(concat('{"d":"', toString(toDateTime(1800000000 + a)), '"}'), 'JSON'))
+    (a Int, j JSON MATERIALIZED CAST(concat('{"d":"', toString(toDateTime(3800000000 + a)), '"}'), 'JSON'))
     ENGINE = MergeTree() ORDER BY a TTL j.d::DateTime + INTERVAL 1 DAY;
 INSERT INTO t_mat_ttl_dynamic_subcolumn (a) VALUES (1);
 ALTER TABLE t_mat_ttl_dynamic_subcolumn MATERIALIZE COLUMN j; -- { serverError CANNOT_UPDATE_COLUMN }
@@ -117,7 +117,7 @@ DROP TABLE t_mat_ttl_index_subcolumn;
 -- new value 0 still finds the row (a stale, hardlinked index would prune it away and return 0).
 DROP TABLE IF EXISTS t_mat_ttl_index_full;
 CREATE TABLE t_mat_ttl_index_full
-    (a UInt64, c DateTime MATERIALIZED toDateTime(2000000000),
+    (a UInt64, c DateTime MATERIALIZED toDateTime(4000000000),
      y UInt64 TTL c + INTERVAL 1 SECOND,
      INDEX idx_y y TYPE minmax GRANULARITY 1)
     ENGINE = MergeTree() ORDER BY a SETTINGS index_granularity = 1;
