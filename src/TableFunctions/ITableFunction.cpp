@@ -126,7 +126,7 @@ StoragePtr ITableFunction::execute(const ASTPtr & ast_function, ContextPtr conte
     {
         storage = executeImpl(ast_function, context, table_name, std::move(cached_columns), is_insert_query);
     }
-    else if (hasStaticStructure() && cached_columns == getActualTableStructure(context, is_insert_query))
+    else if (hasStaticStructure() && cached_columns == getActualTableStructure(context_to_use, is_insert_query))
     {
         storage = executeImpl(ast_function, context_to_use, table_name, std::move(cached_columns), is_insert_query);
     }
@@ -273,6 +273,15 @@ std::pair<String, String> getSourceAccessSubjects(AccessTypeObjects::Source sour
         return {uri, escapeGlobCharacters(uri)};
     }
 
+    /// An Arrow Flight endpoint is the gRPC target `host:port`, used as written. gRPC decodes `%` escapes and ends the host at
+    /// `?`, so only the characters of a host name, an IP address and a port give a subject.
+    if (source == AccessTypeObjects::Source::ARROW_FLIGHT)
+    {
+        if (!std::ranges::all_of(uri, [](char c) { return isAlphaNumericASCII(c) || std::string_view("-._:[]").contains(c); }))
+            return {};
+        return {uri, uri};
+    }
+
     /// A fragment is never part of the accessed location.
     if (uri.contains('#'))
         return {};
@@ -314,9 +323,7 @@ std::pair<String, String> getSourceAccessSubjects(AccessTypeObjects::Source sour
     return {std::move(as_written), std::move(escaped)};
 }
 
-}
-
-void ITableFunction::checkSourceAccessForURI(
+bool isSourceAccessGrantedForURI(
     const ContextPtr & context, const AccessFlags & flags, AccessTypeObjects::Source source, const String & uri)
 {
     const auto access = context->getAccess();
@@ -325,7 +332,24 @@ void ITableFunction::checkSourceAccessForURI(
     /// Globs expand after the check, so they must match as written and escaped: `.` in `report.csv` matches `*`, not its expansion.
     if (subject != escaped_subject && !access->isGrantedWithFilter(flags, source_name, escaped_subject))
         subject.clear();
-    access->checkAccessWithFilter(flags, source_name, subject);
+    return access->isGrantedWithFilter(flags, source_name, subject);
+}
+
+}
+
+void ITableFunction::checkSourceAccessForURI(
+    const ContextPtr & context, const AccessFlags & flags, AccessTypeObjects::Source source, const String & uri)
+{
+    if (!isSourceAccessGrantedForURI(context, flags, source, uri))
+        context->getAccess()->checkAccess(flags, toStringSource(source));
+}
+
+bool ITableFunction::isSourceAccessGranted(ContextPtr context, bool is_insert_query) const
+{
+    const auto access_object = getSourceAccessObject();
+    return !access_object
+        || isSourceAccessGrantedForURI(
+            context, is_insert_query ? AccessType::WRITE : AccessType::READ, *access_object, String(getFunctionURI()));
 }
 
 void ITableFunction::appendNamedArgumentIndexes(

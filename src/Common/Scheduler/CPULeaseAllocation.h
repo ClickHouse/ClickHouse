@@ -200,10 +200,10 @@ private:
     /// Registers an additional leased thread and returns its thread_num
     size_t upscale();
 
-    /// Unregisters specified thread from leased set
-    /// If shutdown is true, ConcurrencyControlDownscales profile event is not incremented
-    /// (shutdown-induced termination is normal, not resource contention)
-    void downscale(size_t thread_num, bool shutdown = false);
+    /// Unregisters specified thread from leased set.
+    /// ConcurrencyControlDownscales counts only a thread stopped because its preemption wait timed out:
+    /// a thread stopped by shutdown, or releasing its lease when it is done, is not resource contention.
+    void downscale(size_t thread_num, bool preemption_timed_out);
 
     /// Preempted thread set management
     void setPreempted(size_t thread_num);
@@ -228,6 +228,7 @@ private:
 
     /// Resource request failed.
     void failed(const std::exception_ptr & ptr);
+    void failImpl(std::unique_lock<std::mutex> & lock, const std::exception_ptr & ptr);
 
     /// Grant a slot and enqueue another resource request if necessary.
     void grant();
@@ -360,8 +361,8 @@ private:
     ///  - from 0 up to `max_threads` requests in "consuming" state (i.e. allocated by the scheduler);
     ///  - 0 or 1 request in "enqueued" state (i.e. sent to the scheduler, but not yet granted);
     /// RATIONALE:
-    /// The scheduler works with is a ResourceRequest. Old non-preemptive `CPUSlotsAllocation` has one-to-one mapping with a CPU slot.
-    /// But `CPULeaseAllocation` interact with the scheduler more intensively. Every consumed quantum (10ms) is reported to the scheduler.
+    /// The scheduler works with ResourceRequest objects. `CPULeaseAllocation` interacts with the scheduler intensively:
+    /// every consumed quantum (10ms) is reported to the scheduler.
     /// We want interaction to be as reactive as possible to minimize scheduling latencies.
     /// So instead of having one request for every thread, we have a chain (cyclic buffer) of requests.
     /// Newly granted requests are added to the `head`, while current consumption of ALL threads goes to the `tail` request.

@@ -275,7 +275,6 @@ possible_properties = {
         0.2, 0.2, 500, 10000, allow_unlimited=False
     ),
     "cpu_slot_parking": true_false_lambda,
-    "cpu_slot_preemption": true_false_lambda,
     "cpu_slot_preemption_timeout_ms": threshold_generator(
         0.2, 0.2, 0, 5000, allow_unlimited=False
     ),
@@ -304,7 +303,6 @@ possible_properties = {
     "disk_connections_soft_limit": threshold_generator(0.2, 0.2, 0, 10000),
     "disk_connections_store_limit": threshold_generator(0.2, 0.2, 0, 20000),
     "disk_connections_warn_limit": threshold_generator(0.2, 0.2, 0, 15000),
-    "disk_transaction_wait_for_blob_removal": true_false_lambda,
     "display_secrets_in_show_and_select": true_false_lambda,
     "distributed_cache_apply_throttling_settings_from_client": true_false_lambda,
     "distributed_cache_keep_up_free_connections_ratio": threshold_generator(
@@ -715,7 +713,6 @@ possible_properties = {
     "use_separate_cache_arena": true_false_lambda,
     "use_shared_merge_tree_log_pipeline": true_false_lambda,  # Cloud setting
     "user_profile_events_per_cpu": true_false_lambda,
-    "validate_tcp_client_information": true_false_lambda,
     "vector_similarity_index_cache_max_entries": threshold_generator(0.2, 0.2, 0, 1024),
     "vector_similarity_index_cache_policy": lambda: random.choice(["LRU", "SLRU", "SIEVE"]),
     "vector_similarity_index_cache_size": threshold_generator(0.2, 0.2, 0, 5368709120),
@@ -944,7 +941,6 @@ object_storage_disk_properties = {
         "threads_count": no_zero_threads_lambda,
     },
     "copy_object_thread_pool_size": no_zero_threads_lambda,
-    "wait_for_blob_removal": true_false_lambda,
 }
 
 
@@ -1328,7 +1324,6 @@ class ClusterPropertiesGroup(PropertiesGroup):
         cluster: ClickHouseCluster,
         is_private_binary: bool,
     ):
-        # remote_server_config = ET.SubElement(root, "remote_servers")
         existing_nodes = [f"node{i}" for i in range(0, len(args.replica_values))]
 
         # Remove default clusters
@@ -1735,11 +1730,6 @@ class DiskPropertiesGroup(PropertiesGroup):
                     lma_xml = tmp_disk_xml.find("load_metadata_asynchronously")
                     if lma_xml is not None:
                         tmp_disk_xml.remove(lma_xml)
-            # elif number_policies > 0 and next_opt <= 70: the disks must be local
-            #    tmp_policy_xml = ET.SubElement(root, "tmp_policy")
-            #    tmp_policy_xml.text = (
-            #        f"policy{random.choice(range(0, number_policies))}"
-            #    )
             else:
                 tmp_path_xml = ET.SubElement(top_root, "tmp_path")
                 tmp_path_xml.text = "/var/lib/clickhouse/tmp/"
@@ -1795,7 +1785,6 @@ class CachePropertiesGroup(PropertiesGroup):
         cluster: ClickHouseCluster,
         is_private_binary: bool,
     ):
-        # filesystem_caches_config = ET.SubElement(root, "filesystem_caches")
         lower_bound, upper_bound = args.number_caches
         number_caches = random.randint(lower_bound, upper_bound)
         for i in range(0, number_caches):
@@ -2060,18 +2049,6 @@ class LogTablePropertiesGroup(PropertiesGroup):
             # Created only with this `schema_type`; the default ("bucketed") makes the section a no-op
             schema_type_xml = ET.SubElement(property_element, "schema_type")
             schema_type_xml.text = "transposed"
-        # Can't use this without the engine parameter?
-        # number_policies = 0
-        # storage_configuration_xml = top_root.find("storage_configuration")
-        # if storage_configuration_xml is not None:
-        #    policies_xml = storage_configuration_xml.find("policies")
-        #    if policies_xml is not None:
-        #        number_policies = len([c for c in policies_xml])
-        # if number_policies > 0 and random.randint(1, 100) <= 75:
-        #    policy_choices = [f"policy{i}" for i in range(0, number_policies)]
-        #    log_table_properties["storage_policy"] = lambda: random.choice(
-        #        policy_choices
-        #    )
         apply_properties_recursively(property_element, log_table_properties, 0)
         # max_size_rows (default 1048576) cannot be smaller than reserved_size_rows (default 8192)
         max_size_rows_xml = property_element.find("max_size_rows")

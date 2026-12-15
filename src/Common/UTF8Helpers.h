@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstring>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <base/types.h>
 #include <Common/BitHelpers.h>
 
@@ -132,11 +134,38 @@ constexpr bool isSurrogateCodePoint(UInt32 code_point)
     return code_point >= 0xD800 && code_point <= 0xDFFF;
 }
 
+/// A prefix of at most `max_size` bytes that does not split a UTF-8 character. Not greater than `value`.
+std::string_view truncateStringLowerBound(std::string_view value, size_t max_size);
+
+/// A string of about `max_size` bytes greater than `value` and every string with the same prefix:
+/// the last character of the truncated prefix is incremented. `std::nullopt` if there is no such string.
+std::optional<std::string> truncateStringUpperBound(std::string_view value, size_t max_size);
+
+
+/// An SGR ("Select Graphic Rendition") sequence: `ESC [`, then any number of the bytes `0`-`9`, `;` and `:`, then `m`.
+/// It only sets the colors and the style of the text after it. A longer one than this does not count.
+inline constexpr size_t max_sgr_sequence_size = 256;
+
+enum class SGRSequence
+{
+    None,
+    Incomplete,
+    Complete,
+};
+
+/// Whether `data` starts with an SGR sequence (`Complete`, its size in `sequence_size`), does not (`None`), or ends
+/// before it can tell and is shorter than `max_sgr_sequence_size` (`Incomplete`).
+SGRSequence matchSGRSequence(const UInt8 * data, size_t size, size_t & sequence_size) noexcept;
 
 /// returns UTF-8 wcswidth. Invalid sequence is treated as zero width character.
+/// A complete SGR sequence has zero width; any other `ESC` is a control of zero width, and the bytes after it are text.
 /// `prefix` is used to compute the `\t` width which extends the string before
 /// and include `\t` to the nearest longer length with multiple of eight.
 size_t computeWidth(const UInt8 * data, size_t size, size_t prefix = 0) noexcept;
+
+/// The number of terminal columns that one code point takes, as `computeWidth` counts it:
+/// zero for a combining or a non-printable one, two for a wide one (CJK, most emoji).
+size_t codePointWidth(UInt32 code_point) noexcept;
 
 
 /** Calculate the maximum number of bytes, so that substring of this size fits in 'limit' width.
