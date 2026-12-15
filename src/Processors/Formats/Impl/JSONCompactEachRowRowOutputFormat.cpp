@@ -21,7 +21,7 @@ JSONCompactEachRowRowOutputFormat::JSONCompactEachRowRowOutputFormat(WriteBuffer
     , with_names(with_names_)
     , with_types(with_types_)
 {
-    ostr = RowOutputFormatWithExceptionHandlerAdaptor::getWriteBufferPtr();
+    ostr = format_buffers.top();
 }
 
 
@@ -112,8 +112,8 @@ void JSONCompactEachRowRowOutputFormat::writeSuffix()
 
 void JSONCompactEachRowRowOutputFormat::resetFormatterImpl()
 {
-    RowOutputFormatWithExceptionHandlerAdaptor::resetFormatterImpl();
-    ostr = RowOutputFormatWithExceptionHandlerAdaptor::getWriteBufferPtr();
+    format_buffers.reset();
+    ostr = format_buffers.top();
 }
 
 void registerOutputFormatJSONCompactEachRow(FormatFactory & factory);
