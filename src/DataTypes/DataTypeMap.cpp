@@ -75,14 +75,14 @@ DataTypeMap::DataTypeMap(const DataTypes & elems_)
 
     assertKeyType();
 
-    nested = std::make_shared<DataTypeArray>(
-        std::make_shared<DataTypeTuple>(DataTypes{key_type, value_type}, Names{"keys", "values"}));
+    nested = make_intrusive<DataTypeArray>(
+        make_intrusive<DataTypeTuple>(DataTypes{key_type, value_type}, Names{"keys", "values"}));
 }
 
 DataTypeMap::DataTypeMap(const DataTypePtr & key_type_, const DataTypePtr & value_type_)
     : key_type(key_type_), value_type(value_type_)
-    , nested(std::make_shared<DataTypeArray>(
-        std::make_shared<DataTypeTuple>(DataTypes{key_type_, value_type_}, Names{"keys", "values"})))
+    , nested(make_intrusive<DataTypeArray>(
+        make_intrusive<DataTypeTuple>(DataTypes{key_type_, value_type_}, Names{"keys", "values"})))
 {
     assertKeyType();
 }
@@ -160,7 +160,7 @@ DataTypePtr DataTypeMap::getNestedTypeWithUnnamedTuple() const
 {
     const auto & from_array = assert_cast<const DataTypeArray &>(*nested);
     const auto & from_tuple = assert_cast<const DataTypeTuple &>(*from_array.getNestedType());
-    return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(from_tuple.getElements()));
+    return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(from_tuple.getElements()));
 }
 
 DataTypePtr DataTypeMap::getNestedDataType() const
@@ -176,7 +176,31 @@ void DataTypeMap::updateHashImpl(SipHash & hash) const
 
 DataTypePtr DataTypeMap::doCloneWithChildren(const DataTypes & new_children) const
 {
-    return std::make_shared<DataTypeMap>(new_children[0], new_children[1]);
+    return make_intrusive<DataTypeMap>(new_children[0], new_children[1]);
+}
+
+MutableColumnPtr DataTypeMap::tryParseSubcolumnKey(std::string_view subcolumn_name) const
+{
+    if (!subcolumn_name.starts_with(KEY_SUBCOLUMN_PREFIX))
+        return nullptr;
+
+    auto key_column = key_type->createColumn();
+    ReadBufferFromString buf(subcolumn_name.substr(KEY_SUBCOLUMN_PREFIX.size()));
+    try
+    {
+        key_type->getDefaultSerialization()->deserializeWholeText(*key_column, buf, getDefaultFormatSettings());
+    }
+    catch (...) // Ok: the name simply does not denote a key of this map
+    {
+        return nullptr;
+    }
+
+    return key_column;
+}
+
+bool DataTypeMap::canResolveDynamicSubcolumn(std::string_view subcolumn_name) const
+{
+    return tryParseSubcolumnKey(subcolumn_name) != nullptr;
 }
 
 /// Resolves a dynamic subcolumn like `map['key']` by parsing the key from the subcolumn name,
@@ -186,23 +210,8 @@ DataTypePtr DataTypeMap::doCloneWithChildren(const DataTypes & new_children) con
 std::unique_ptr<IDataType::SubcolumnInfo> DataTypeMap::getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t /*initial_array_level*/, bool throw_if_null) const
 {
     /// Only subcolumns of the form "key_<serialized_key>" are supported.
-    if (!subcolumn_name.starts_with(KEY_SUBCOLUMN_PREFIX))
-    {
-        if (throw_if_null)
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Type {} doesn't have subcolumn {}", getName(), subcolumn_name);
-        return nullptr;
-    }
-
-    /// Parse the key value from the subcolumn name.
-    std::string_view key_string = subcolumn_name.substr(KEY_SUBCOLUMN_PREFIX.size());
-    auto key_column = key_type->createColumn();
-    auto key_serialization = key_type->getDefaultSerialization();
-    ReadBufferFromString buf(key_string);
-    try
-    {
-        key_serialization->deserializeWholeText(*key_column, buf, getDefaultFormatSettings());
-    }
-    catch (...)
+    auto key_column = tryParseSubcolumnKey(subcolumn_name);
+    if (!key_column)
     {
         if (throw_if_null)
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Type {} doesn't have subcolumn {}", getName(), subcolumn_name);
@@ -256,7 +265,7 @@ static DataTypePtr create(const ASTPtr & arguments)
     for (const ASTPtr & child : arguments->children)
         nested_types.emplace_back(DataTypeFactory::instance().get(child));
 
-    return std::make_shared<DataTypeMap>(nested_types);
+    return make_intrusive<DataTypeMap>(nested_types);
 }
 
 

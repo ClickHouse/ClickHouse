@@ -154,7 +154,7 @@ private:
     /// Build L1 (`l1_entries`): the union of both sides ordered by the first
     /// condition so that any entry satisfies it with respect to all entries below.
     /// `encoded_keys` is the first condition's encoding (may be empty).
-    void buildL1(const std::array<SideValidity, 2> & validity, const PaddedPODArray<UInt64> & encoded_keys);
+    void buildL1(const std::array<SideValidity, 2> & validity, PaddedSpan<const UInt64> encoded_keys);
 
     /// Build L2 (`permutation`, `l2_keys_by_position`): L1 positions ordered by the second
     /// condition so that any entry satisfies it with respect to all entries after it.
