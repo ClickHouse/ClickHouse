@@ -126,7 +126,7 @@ void IcebergRESTCatalogWarehouseDefinition::validate()
     if (!base_location.starts_with("s3://"))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "'base_location' must be an s3:// URI");
 
-    if (credential.role_arn.empty())
+    if (!credential.usesServerIdentity() && credential.role_arn.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "'role_arn' is required");
 }
 
