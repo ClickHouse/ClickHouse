@@ -1589,8 +1589,7 @@ static bool readsDynamicStorageLayout(const ActionsDAG & dag)
     return false;
 }
 
-/// Whether the predicate of the filter reads a floating point value. A set operation matches `-0.` with `0.`
-/// (see `replaceNegativeZeros`), and a predicate such as `1 / x < 0` tells them apart.
+/// A set operation matches `-0.` with `0.`, but a predicate such as `1 / x < 0` tells them apart.
 static bool predicateReadsFloatingPointValue(const FilterStep & filter)
 {
     const auto * predicate = filter.getExpression().tryFindInOutputs(filter.getFilterColumnName());
