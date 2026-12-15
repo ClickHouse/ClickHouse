@@ -43,6 +43,7 @@ PollSession::PollSession(
     }
     catch (...)
     {
+        executor.reset();
         try { block_io.onException(); }
         catch (...) { tryLogCurrentException("PollSession: block_io.onException() failed during constructor rollback"); }
         throw;
@@ -67,11 +68,23 @@ bool PollSession::getNextBlock(Block & block)
     return true;
 }
 
-void PollSession::onFinish() { block_io.onFinish(); }
+void PollSession::onFinish()
+{
+    executor.reset();
+    block_io.onFinish();
+}
 
-void PollSession::onException() { block_io.onException(); }
+void PollSession::onException()
+{
+    executor.reset();
+    block_io.onException();
+}
 
-void PollSession::onCancelOrConnectionLoss() { block_io.onCancelOrConnectionLoss(); }
+void PollSession::onCancelOrConnectionLoss()
+{
+    executor.reset();
+    block_io.onCancelOrConnectionLoss();
+}
 
 }
 }

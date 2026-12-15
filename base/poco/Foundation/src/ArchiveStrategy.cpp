@@ -16,16 +16,108 @@
 #include "Poco/NumberFormatter.h"
 #include "Poco/File.h"
 #include "Poco/Path.h"
-#include "Poco/DeflatingStream.h"
-#include "Poco/StreamCopier.h"
+#include "Poco/Buffer.h"
 #include "Poco/Exception.h"
 #include "Poco/ActiveDispatcher.h"
 #include "Poco/ActiveMethod.h"
 #include "Poco/Void.h"
-#include "Poco/FileStream.h"
+#include "Poco/FileDescriptor.h"
+#include <cstring>
+#include <zlib.h>
 
 
 namespace Poco {
+
+
+namespace
+{
+	enum
+	{
+		GZIP_INPUT_SIZE  = 1024,
+		GZIP_OUTPUT_SIZE = 32768
+	};
+
+	bool gzipFile(FileDescriptor& in, FileDescriptor& out, Buffer<char>& inBuffer, Buffer<char>& outBuffer)
+		/// Compresses what is read from one file into the other one, in the gzip format.
+		/// Returns false if reading, compressing or writing fails.
+		///
+		/// The compressor gets the data in pieces of GZIP_INPUT_SIZE bytes and
+		/// an output buffer of GZIP_OUTPUT_SIZE bytes for each of them: the archive
+		/// has the same bytes as the one that the stream classes, which did this
+		/// before, made of the file.
+	{
+		z_stream zstr;
+		std::memset(&zstr, 0, sizeof(zstr));
+		if (deflateInit2(&zstr, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK)
+			return false;
+
+		struct Guard
+		{
+			z_stream& zstr;
+			~Guard() { deflateEnd(&zstr); }
+		} guard{zstr};
+
+		auto writeOutput = [&]()
+		{
+			std::size_t size = GZIP_OUTPUT_SIZE - zstr.avail_out;
+			std::size_t written;
+			if (size != 0 && !out.write(outBuffer.begin(), size, written))
+				return false;
+			zstr.next_out  = reinterpret_cast<unsigned char*>(outBuffer.begin());
+			zstr.avail_out = GZIP_OUTPUT_SIZE;
+			return true;
+		};
+
+		bool empty = true;
+		for (;;)
+		{
+			const Int64 n = in.read(inBuffer.begin(), inBuffer.size());
+			if (n < 0)
+				return false;
+
+			for (Int64 pos = 0; pos < n; pos += GZIP_INPUT_SIZE)
+			{
+				empty = false;
+				zstr.next_in   = reinterpret_cast<unsigned char*>(inBuffer.begin() + pos);
+				zstr.avail_in  = static_cast<unsigned>(n - pos < GZIP_INPUT_SIZE ? n - pos : GZIP_INPUT_SIZE);
+				zstr.next_out  = reinterpret_cast<unsigned char*>(outBuffer.begin());
+				zstr.avail_out = GZIP_OUTPUT_SIZE;
+				for (;;)
+				{
+					if (deflate(&zstr, Z_NO_FLUSH) != Z_OK)
+						return false;
+					if (zstr.avail_out == 0 && !writeOutput())
+						return false;
+					if (zstr.avail_in == 0)
+					{
+						if (!writeOutput())
+							return false;
+						break;
+					}
+				}
+			}
+
+			/// The end of the file.
+			if (static_cast<std::size_t>(n) < inBuffer.size())
+				break;
+		}
+
+		/// Nothing is written for an empty file.
+		if (empty)
+			return true;
+
+		for (;;)
+		{
+			const int rc = deflate(&zstr, Z_FINISH);
+			if (rc != Z_OK && rc != Z_STREAM_END)
+				return false;
+			if (!writeOutput())
+				return false;
+			if (rc == Z_STREAM_END)
+				return true;
+		}
+	}
+}
 
 
 //
@@ -52,25 +144,20 @@ protected:
 	{
 		std::string gzPath(path);
 		gzPath.append(".gz");
-		FileInputStream istr(path);
-		FileOutputStream ostr(gzPath);
-		try
-		{
-			DeflatingOutputStream deflater(ostr, DeflatingStreamBuf::STREAM_GZIP);
-			StreamCopier::copyStream(istr, deflater);
-			if (!deflater.good() || !ostr.good()) throw WriteFileException(gzPath);
-			deflater.close();
-			ostr.close();
-			istr.close();
-		}
-		catch (Poco::Exception&)
+		Buffer<char> inBuffer(8 * GZIP_INPUT_SIZE);
+		Buffer<char> outBuffer(GZIP_OUTPUT_SIZE);
+		FileDescriptor in(path, FileDescriptor::MODE_READ);
+		FileDescriptor out(gzPath, FileDescriptor::MODE_TRUNCATE);
+		if (!gzipFile(in, out, inBuffer, outBuffer))
 		{
 			// deflating failed - remove gz file and leave uncompressed log file
-			ostr.close();
+			out.close();
 			Poco::File gzf(gzPath);
 			gzf.remove();
 			return;
 		}
+		out.close();
+		in.close();
 		File f(path);
 		f.remove();
 		return;

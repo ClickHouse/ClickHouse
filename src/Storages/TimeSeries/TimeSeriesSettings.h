@@ -72,6 +72,10 @@ struct TimeSeriesSettings
     /// The tables of earlier versions store one row per time series.
     [[nodiscard]] bool hasBucketedTags() const;
 
+    /// Whether a time bucket is `(bucket - step, bucket]` with its end in the column `bucket`
+    /// (tables of version MIN_WITH_END_INCLUSIVE_BUCKETS or later, see TimeSeriesVersion.h).
+    [[nodiscard]] bool hasEndInclusiveBuckets() const;
+
     /// Whether the "tags" table stores the columns `min_time` and `max_time`: tables of earlier versions
     /// with the `store_min_time_and_max_time` setting enabled (see TimeSeriesVersion.h).
     [[nodiscard]] bool hasMinTimeAndMaxTimeInTagsTable() const;
