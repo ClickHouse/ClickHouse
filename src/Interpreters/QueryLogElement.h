@@ -100,7 +100,7 @@ struct QueryLogElement
     std::vector<String> used_join_strictness;
     std::set<String> spilled_to_disk;
 
-    /// Empty unless a distributed plan of the query ran on a Stateless Workers cluster that has a name to show.
+    /// Empty unless the query allocated workers from a Stateless Workers cluster that has a name to show.
     String stateless_worker_cluster;
 
     Int32 exception_code{}; // because ErrorCodes are int

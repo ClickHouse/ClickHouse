@@ -23,7 +23,6 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/CascadesParams.h>
 #include <Server/StatelessWorker/IStatelessWorkersProvider.h>
 #include <Server/StatelessWorker/StatelessWorkerAllocation.h>
-#include <Server/StatelessWorker/StatelessWorkersProviderRegistry.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <QueryPipeline/printPipeline.h>
@@ -59,7 +58,6 @@
 #include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
-#include <Interpreters/QueryExecutionCounters.h>
 #include <Interpreters/QuerySchedulingGroup.h>
 #include <Interpreters/ProcessorsProfileLog.h>
 #include <Interpreters/executeQuery.h>
@@ -1538,9 +1536,6 @@ public:
         for (const auto & [task_id, worker_index] : task_to_host_map->getTaskWorkerIndices())
             distinct_hosts.insert(task_to_host_map->getWorkerAddresses()[worker_index].host);
         ProfileEvents::increment(ProfileEvents::DistributedPlanHostsUsed, distinct_hosts.size());
-
-        context->getQueryContext()->getQueryExecutionCounters()->setStatelessWorkerCluster(
-            StatelessWorkersProviderRegistry::getClusterLogName(context->getConfigRef(), context->getStatelessWorkersProvider()->getClusterName()));
     }
 
     void cleanup() override
