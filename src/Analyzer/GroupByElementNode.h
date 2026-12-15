@@ -36,11 +36,6 @@ public:
         return cluster_distance;
     }
 
-    [[nodiscard]] QueryTreeNodeType getNodeType() const override
-    {
-        return QueryTreeNodeType::GROUP_BY_ELEMENT;
-    }
-
     void dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const override;
 
 protected:

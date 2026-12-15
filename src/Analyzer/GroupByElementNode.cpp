@@ -13,7 +13,7 @@ namespace DB
 {
 
 GroupByElementNode::GroupByElementNode(QueryTreeNodePtr expression_, bool with_cluster_, Float64 cluster_distance_)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::GROUP_BY_ELEMENT, children_size)
     , with_cluster(with_cluster_)
     , cluster_distance(cluster_distance_)
 {
