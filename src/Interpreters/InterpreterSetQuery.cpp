@@ -98,7 +98,7 @@ BlockIO InterpreterSetQuery::execute()
     /// An invalid value would fail every later HTTP query of the session.
     if (getContext()->getClientInfo().interface == ClientInfo::Interface::HTTP && changesHTTPResponseHeaders(ast))
     {
-        auto scratch_context = Context::createCopy(session_context);
+        auto scratch_context = Context::createCopy(getContext());
         scratch_context->applySettingsChanges(changes);
         scratch_context->resetSettingsToDefaultValue(ast.default_settings);
         QueryResultDetails result_details;

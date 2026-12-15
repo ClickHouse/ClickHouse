@@ -69,3 +69,14 @@ ${CLICKHOUSE_CURL} -sS "${user_session}" -d "SET http_response_headers = DEFAULT
 ${CLICKHOUSE_CURL} -sS "${user_session}" -d "SELECT 6"
 ${CLICKHOUSE_CLIENT} -q "DROP USER ${user}"
 ${CLICKHOUSE_CLIENT} -q "DROP SETTINGS PROFILE ${profile}"
+
+echo "A SET profile keeps valid headers and fails on an invalid URL value without taking effect:"
+rows_profile="${CLICKHOUSE_DATABASE}_03277_rows"
+${CLICKHOUSE_CLIENT} -q "CREATE SETTINGS PROFILE ${rows_profile} SETTINGS max_result_rows = 2000"
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}${session}" -d "SET http_response_headers = \$\${'X-Y':'z'}\$\$"
+${CLICKHOUSE_CURL} -sS -D - -o /dev/null "${CLICKHOUSE_URL}${session}" -d "SET profile = '${rows_profile}'" | grep -i '^X-Y:' | wc -l
+rows_session="${CLICKHOUSE_URL}&session_id=${CLICKHOUSE_DATABASE}_03277_rows"
+${CLICKHOUSE_CURL} -sS "${rows_session}" -d "SET max_result_rows = 1000"
+${CLICKHOUSE_CURL} -sS "${rows_session}&${invalid}" -d "SET profile = '${rows_profile}'" | grep -o -F 'BAD_ARGUMENTS'
+${CLICKHOUSE_CURL} -sS "${rows_session}" -d "SELECT getSetting('max_result_rows')"
+${CLICKHOUSE_CLIENT} -q "DROP SETTINGS PROFILE ${rows_profile}"

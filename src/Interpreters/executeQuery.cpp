@@ -3277,12 +3277,25 @@ static BlockIO executeQueryImpl(
                     context->setSetting("framing_output_format", String("None"));
             }
 
-            /// A `SET` that replaces the value is checked against the new value instead, so that it can repair
-            /// a session with an invalid one.
-            const auto * set_query = out_ast->as<ASTSetQuery>();
-            if (client_interface == ClientInfo::Interface::HTTP && !internal
-                && !(set_query && InterpreterSetQuery::changesHTTPResponseHeaders(*set_query)))
-                fillHTTPResponseHeaders(settings[Setting::http_response_headers].value, result_details);
+            if (client_interface == ClientInfo::Interface::HTTP && !internal)
+            {
+                const Map & headers = settings[Setting::http_response_headers].value;
+                /// A `SET` may repair an invalid value of the session: `InterpreterSetQuery` checks the new value.
+                const auto * set_query = out_ast->as<ASTSetQuery>();
+                const bool may_repair_session_value = set_query && InterpreterSetQuery::changesHTTPResponseHeaders(*set_query)
+                    && context->hasSessionContext()
+                    && headers == context->getSessionContext()->getSettingsRef()[Setting::http_response_headers].value;
+                try
+                {
+                    fillHTTPResponseHeaders(headers, result_details);
+                }
+                catch (const Exception & e)
+                {
+                    if (!may_repair_session_value || e.code() != ErrorCodes::BAD_ARGUMENTS)
+                        throw;
+                    result_details.additional_headers.clear();
+                }
+            }
 
             const bool run_query_in_background = settings[Setting::run_query_in_background].value;
 
