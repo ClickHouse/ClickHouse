@@ -110,8 +110,13 @@ struct RowRef
     [[nodiscard]] static ALWAYS_INLINE bool
     sortValuesEqual(const SortValueColumn & lhs, size_t lhs_row, const SortValueColumn & rhs, size_t rhs_row)
     {
-        if (lhs.values_type == TypeIndex::UInt64 && rhs.values_type == TypeIndex::UInt64 && !lhs.null_map)
-            return static_cast<const UInt64 *>(lhs.values)[lhs_row] == static_cast<const UInt64 *>(rhs.values)[rhs_row];
+        if (!lhs.null_map)
+        {
+            if (lhs.values_type == TypeIndex::UInt64 && rhs.values_type == TypeIndex::UInt64)
+                return static_cast<const UInt64 *>(lhs.values)[lhs_row] == static_cast<const UInt64 *>(rhs.values)[rhs_row];
+            if (!lhs.values)
+                return lhs.column->compareAt(lhs_row, rhs_row, *rhs.column, 1) == 0;
+        }
 
         return sortValuesEqualGeneric(lhs, lhs_row, rhs, rhs_row);
     }
