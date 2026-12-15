@@ -1094,13 +1094,13 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                 auto index_description
                     = IndexDescription::getIndexFromAST(index, columns, /* is_implicitly_created */ false, metadata.escape_index_filenames, context,
                     /* validate_expressions = */ check_aliases);
-                if (args.mode == LoadingStrictnessLevel::CREATE && !args.is_restore_from_backup && !is_stored_definition
+                if (is_fresh_definition && !args.is_restore_from_backup && !is_stored_definition
                     && index_description.type == "cuckoo_filter"
                     && !local_settings[Setting::allow_experimental_cuckoo_filter_index])
                     throw Exception(
                         ErrorCodes::SUPPORT_IS_DISABLED,
                         "Skip index type 'cuckoo_filter' is experimental. Enable setting 'allow_experimental_cuckoo_filter_index' to use it");
-                if (args.mode == LoadingStrictnessLevel::CREATE && !args.is_restore_from_backup && !is_stored_definition
+                if (is_fresh_definition && !args.is_restore_from_backup && !is_stored_definition
                     && index_description.type == "binary_fuse_filter"
                     && !local_settings[Setting::allow_experimental_binary_fuse_filter_index])
                     throw Exception(

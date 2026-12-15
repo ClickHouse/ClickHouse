@@ -1437,13 +1437,14 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
                 check_text_index_allowed(index_desc);
 
-                if (mode == LoadingStrictnessLevel::CREATE && !create.attach && !is_restore_from_backup
+                /// A full-definition `ATTACH` is fresh user input too, so it is checked like a `CREATE`.
+                if (isFreshDefinition(mode) && !is_restore_from_backup
                     && index_desc.type == "cuckoo_filter" && !getContext()->getSettingsRef()[Setting::allow_experimental_cuckoo_filter_index])
                     throw Exception(
                         ErrorCodes::SUPPORT_IS_DISABLED,
                         "Skip index type 'cuckoo_filter' is experimental. Enable setting 'allow_experimental_cuckoo_filter_index' to use it");
 
-                if (mode == LoadingStrictnessLevel::CREATE && !create.attach && !is_restore_from_backup
+                if (isFreshDefinition(mode) && !is_restore_from_backup
                     && index_desc.type == "binary_fuse_filter" && !getContext()->getSettingsRef()[Setting::allow_experimental_binary_fuse_filter_index])
                     throw Exception(
                         ErrorCodes::SUPPORT_IS_DISABLED,
