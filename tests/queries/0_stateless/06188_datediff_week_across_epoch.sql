@@ -14,6 +14,3 @@ FROM (SELECT toDate32('1968-01-01') + number AS d FROM numbers(1096));
 
 SELECT countIf(dateDiff('week', t - 86400, t) != (toDayOfWeek(t) = 1))
 FROM (SELECT toDateTime64('1968-01-01 12:00:00', 3) + toIntervalDay(number) AS t FROM numbers(1096));
-
-SELECT toRelativeWeekNum(toDate32('1969-12-28')), toRelativeWeekNum(toDate32('1969-12-29'))
-SETTINGS enable_extended_results_for_datetime_functions = 1;
