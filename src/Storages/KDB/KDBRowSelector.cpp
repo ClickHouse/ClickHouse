@@ -404,7 +404,8 @@ bool RowSelector::isUseful() const
     return !column_conditions.empty() || std::ranges::any_of(key_conditions, is_set) || std::ranges::any_of(key_conditions_in_group, is_set);
 }
 
-RowRanges RowSelector::select(const String & table_path, const String & root, SymbolDomainCache & domains, UInt64 rows) const
+RowRanges RowSelector::select(
+    const String & table_path, const String & column_of_partitions, const String & root, SymbolDomainCache & domains, UInt64 rows) const
 {
     RowRanges ranges;
     if (!rows)
@@ -413,7 +414,7 @@ RowRanges RowSelector::select(const String & table_path, const String & root, Sy
 
     /// A file that is not in the list of the columns of the table is not a column of it.
     SetWithMemoryTracking<String> table_columns;
-    for (auto & name : readColumnNames(table_path))
+    for (auto & name : readColumnNames(table_path, column_of_partitions))
         table_columns.insert(std::move(name));
 
     /// The reader of a column whose rows are values or symbols. Nothing for another column: its rows have no order.

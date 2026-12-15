@@ -222,10 +222,11 @@ struct ReadState
             current_ranges.clear();
 
             const String & path = location.parts[current_part].path;
-            UInt64 rows = countSplayedTableRows(path);
+            String column_of_partitions = location.getColumnOfPartitions();
+            UInt64 rows = countSplayedTableRows(path, column_of_partitions);
             current_part_rows = rows;
             if (row_selector)
-                current_ranges = row_selector->select(path, location.root, domains, rows);
+                current_ranges = row_selector->select(path, column_of_partitions, location.root, domains, rows);
             else if (rows)
                 current_ranges.push_back({0, rows});
         }
@@ -384,7 +385,7 @@ protected:
         {
             readers.clear();
             part_columns.clear();
-            for (auto & name : readColumnNames(part.path))
+            for (auto & name : readColumnNames(part.path, state->location.getColumnOfPartitions()))
                 part_columns.insert(std::move(name));
             open_part = task->part;
 
@@ -952,7 +953,8 @@ void StorageKDB::checkDefinitionOfNewTable(ContextPtr context) const
     {
         /// The files of the latest partition tell what the columns are, as they tell the columns of the table.
         SymbolDomainCache domains;
-        TableColumns table_columns = readSplayedTableColumns(location.parts.back().path, location.root, domains);
+        TableColumns table_columns = readSplayedTableColumns(
+            location.parts.back().path, location.root, domains, location.getColumnOfPartitions());
         for (const auto & name : key_columns)
         {
             auto it = std::find_if(table_columns.begin(), table_columns.end(), [&](const TableColumn & column) { return column.name == name; });
@@ -981,16 +983,12 @@ void StorageKDB::checkDefinitionOfNewTable(ContextPtr context) const
         {
             /// The column of the partitions is not a file: its values are the names of the directories of the partitions.
             /// If the directories of the table have a column with its name, that column is not seen.
-            String column_of_partitions;
-            if (location.form == TableForm::Partitioned)
-            {
-                column_of_partitions = partitionColumnName(location.partition_kind);
+            String column_of_partitions = location.getColumnOfPartitions();
+            if (!column_of_partitions.empty())
                 names_in_files.push_back(column_of_partitions);
-            }
             /// The latest partition tells the columns of a partitioned table, as it is in kdb+.
-            for (auto & name : readColumnNames(location.parts.back().path))
-                if (name != column_of_partitions)
-                    names_in_files.push_back(std::move(name));
+            for (auto & name : readColumnNames(location.parts.back().path, column_of_partitions))
+                names_in_files.push_back(std::move(name));
         }
 
         SetWithMemoryTracking<String> columns_in_files(names_in_files.begin(), names_in_files.end());
@@ -1135,23 +1133,18 @@ ColumnsDescription StorageKDB::getTableStructureFromData(
         case TableForm::Partitioned:
         {
             /// The columns of a partitioned table are the columns in its latest partition, as it is in kdb+.
+            /// If the directories of the table have a column with the name of the column of the partitions,
+            /// that column is not seen, and its file is not opened.
             SymbolDomainCache domains;
-            TableColumns table_columns = readSplayedTableColumns(location.parts.back().path, location.root, domains);
+            TableColumns table_columns = readSplayedTableColumns(
+                location.parts.back().path, location.root, domains, location.getColumnOfPartitions());
 
-            /// The column of the partitions is the first one. If the directories of the table have a column with its name,
-            /// that column is not seen.
-            String partition_column_name;
+            /// The column of the partitions is the first one.
             if (location.form == TableForm::Partitioned)
-            {
-                partition_column_name = partitionColumnName(location.partition_kind);
-                columns.emplace_back(partition_column_name, getPartitionDataType(location.partition_kind));
-            }
+                columns.emplace_back(partitionColumnName(location.partition_kind), getPartitionDataType(location.partition_kind));
 
             for (const auto & column : table_columns)
             {
-                if (column.name == partition_column_name)
-                    continue;
-
                 columns.emplace_back(column.name, getDataType(column.kind, make_nullable));
                 if (!column.kind_is_told)
                     columns_of_any_lists.insert(column.name);
@@ -1261,7 +1254,7 @@ std::optional<UInt64> StorageKDB::totalRows(ContextPtr) const
 
     UInt64 rows = 0;
     for (const auto & part : location.parts)
-        rows += countSplayedTableRows(part.path);
+        rows += countSplayedTableRows(part.path, location.getColumnOfPartitions());
     return rows;
 }
 
@@ -1395,6 +1388,8 @@ The value of the partition is not in the files. It is the first column of the ta
 | By number  | `int`   | `Int64`                                    |
 
 The conditions of a query on this column tell which partitions to read. The files of the other partitions are not opened.
+
+If the directory of the table in a partition lists a column with the name of the column of the partitions, that column is not a column of the table: its file is not read, it does not tell the number of the rows of the table, and its order is not used to skip rows. An `INSERT` into such a partition is refused, because it would not write to that file, and a new partition is written without it. The directory of the table in the partition can be read with all its columns as a table of its own: `kdb('/db/2024.01.01/trade')`.
 
 The columns of a partitioned table are the columns of its latest partition, as it is in kdb+. If a partition does not have a column that a query reads, the query fails.
 

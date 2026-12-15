@@ -821,7 +821,9 @@ void TableWriter::loadColumnsOfExistingPartitions()
 
     /// The last partition tells the columns of the table, as it does for kdb+ and for the queries that read.
     const String & last_partition_path = location.parts.back().path;
-    for (const auto & existing : readSplayedTableColumns(last_partition_path, location.root, domains))
+    /// A column of the directory with the name of the column of the partitions is not a column of the table,
+    /// so a new partition is written without it.
+    for (const auto & existing : readSplayedTableColumns(last_partition_path, location.root, domains, partitionColumnName(*partition_kind)))
     {
         existing_names.push_back(existing.name);
         /// A column of lists that are all empty does not tell what its lists are made of.
@@ -1067,7 +1069,18 @@ void TableWriter::prepareAppend(TableAppend & append, const String & table_path,
     }
     else
     {
-        append.names = readColumnNames(table_path);
+        /// The directory of a table in a partition can list a column with the name of the column of the partitions.
+        /// The queries do not see it (see `readColumnNames`), and nothing would be written to its file here,
+        /// so it would have fewer rows than the other columns after that.
+        String column_of_partitions = partition_kind ? String(partitionColumnName(*partition_kind)) : String();
+        append.names = readColumnNames(table_path, {});
+        if (!column_of_partitions.empty() && std::find(append.names.begin(), append.names.end(), column_of_partitions) != append.names.end())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Cannot insert into the kdb+ table {}: it has a file of the column `{}`, which is the column of the partitions. "
+                "The queries do not read this file, and an INSERT does not write to it, "
+                "so it would have fewer rows than the other columns of the table",
+                table_path, column_of_partitions);
+
         bool same_columns = append.names.size() == block.columns();
         for (const auto & name : append.names)
             same_columns = same_columns && block.has(name);
@@ -1076,7 +1089,7 @@ void TableWriter::prepareAppend(TableAppend & append, const String & table_path,
                 "Cannot insert into the kdb+ table {}: it has the columns ({}), and the columns to insert are ({}). "
                 "All columns of the table and nothing else have to be inserted",
                 table_path, fmt::join(append.names, ", "), fmt::join(block.getNames(), ", "));
-        old_rows = countSplayedTableRows(table_path);
+        old_rows = countSplayedTableRows(table_path, column_of_partitions);
     }
 
     /// A table with a key gets the rows of a block in the order of the key.

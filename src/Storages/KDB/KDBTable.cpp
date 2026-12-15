@@ -359,7 +359,7 @@ String getPathForNewPartition(const TableLocation & location, Int64 partition_va
     return pathToString(segment / partition_name / location.table_name);
 }
 
-Names readColumnNames(const String & table_path)
+Names readColumnNames(const String & table_path, const String & column_of_partitions)
 {
     String path = pathToString(pathFromString(table_path) / columns_file_name);
     Strings names = readSymbolsFile(path);
@@ -376,13 +376,23 @@ Names readColumnNames(const String & table_path)
         if (!unique_names.insert(name).second)
             throw Exception(ErrorCodes::INCORRECT_DATA, "The file {} lists the column {} twice", path, name);
     }
+
+    if (!column_of_partitions.empty())
+    {
+        std::erase(names, column_of_partitions);
+        if (names.empty())
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "The file {} lists no columns besides `{}`, which is the column of the partitions and not a column of the table",
+                path, column_of_partitions);
+    }
     return names;
 }
 
-TableColumns readSplayedTableColumns(const String & table_path, const String & root, SymbolDomainCache & domains)
+TableColumns readSplayedTableColumns(
+    const String & table_path, const String & root, SymbolDomainCache & domains, const String & column_of_partitions)
 {
     TableColumns res;
-    for (const auto & name : readColumnNames(table_path))
+    for (const auto & name : readColumnNames(table_path, column_of_partitions))
     {
         ColumnReader reader(pathToString(pathFromString(table_path) / name), root, domains, {});
         res.push_back({name, reader.getKind(), reader.isKindTold()});
@@ -390,9 +400,9 @@ TableColumns readSplayedTableColumns(const String & table_path, const String & r
     return res;
 }
 
-UInt64 countSplayedTableRows(const String & table_path)
+UInt64 countSplayedTableRows(const String & table_path, const String & column_of_partitions)
 {
-    Names names = readColumnNames(table_path);
+    Names names = readColumnNames(table_path, column_of_partitions);
     return countColumnRows(pathToString(pathFromString(table_path) / names.front()));
 }
 

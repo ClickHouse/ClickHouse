@@ -60,6 +60,13 @@ struct TableLocation
     Strings segments;
     /// The file of a flat table; the directory of a splayed table, also if it does not exist yet.
     String path;
+
+    /// The name of the column of the partitions of a partitioned table that has files, and nothing for another table.
+    /// See `readColumnNames`.
+    [[nodiscard]] String getColumnOfPartitions() const
+    {
+        return form == TableForm::Partitioned ? String(partitionColumnName(partition_kind)) : String();
+    }
 };
 
 /** Finds a table.
@@ -78,7 +85,11 @@ TableLocation locateTable(
 String getPathForNewPartition(const TableLocation & location, Int64 partition_value);
 
 /// Reads the names of columns of a splayed table from its file `.d`.
-Names readColumnNames(const String & table_path);
+/// `column_of_partitions` is the name of the column of the partitions if the table is in a partition of a partitioned table,
+/// and it is empty for another table. This column is not a file: its values are the names of the directories of the partitions.
+/// If the file lists a column with this name, that column is not a column of the table, and it is not in the result:
+/// the queries do not read its file, and it does not tell the number of the rows of the table.
+Names readColumnNames(const String & table_path, const String & column_of_partitions);
 
 struct TableColumn
 {
@@ -89,11 +100,13 @@ struct TableColumn
 };
 using TableColumns = VectorWithMemoryTracking<TableColumn>;
 
-/// What the columns of a splayed table hold.
-TableColumns readSplayedTableColumns(const String & table_path, const String & root, SymbolDomainCache & domains);
+/// What the columns of a splayed table hold. See `readColumnNames` about `column_of_partitions`.
+TableColumns readSplayedTableColumns(
+    const String & table_path, const String & root, SymbolDomainCache & domains, const String & column_of_partitions);
 
 /// The number of rows of a splayed table: of the first of its columns. What the column holds does not matter.
-UInt64 countSplayedTableRows(const String & table_path);
+/// See `readColumnNames` about `column_of_partitions`.
+UInt64 countSplayedTableRows(const String & table_path, const String & column_of_partitions);
 
 /// A flat table in memory. The columns have the types `getDataType(kind, true)`.
 struct FlatTable
