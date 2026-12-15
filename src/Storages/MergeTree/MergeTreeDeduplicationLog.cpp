@@ -571,10 +571,6 @@ void MergeTreeDeduplicationLog::dropPart(const MergeTreePartInfo & drop_part_inf
             "Cannot durably remove part {} from the deduplication log, because a previous durable removal failed",
             drop_part_info.getPartNameForLogs());
 
-    /// Reset only after everything is synced, so it remains set if anything below throws.
-    if (sync_to_disk)
-        durable_drop_failed = true;
-
     for (auto itr = deduplication_map.begin(); itr != deduplication_map.end(); /* no increment here, we erasing from map */)
     {
         const auto & part_info = itr->value;
@@ -585,6 +581,12 @@ void MergeTreeDeduplicationLog::dropPart(const MergeTreePartInfo & drop_part_inf
             /// The fence comes first because `prepareToWrite` can rotate, which finalizes and
             /// rewrites shared log files — a mutation a stale leader must not reach either.
             assertMayWriteSharedState(records_written_in_batch > 0 ? WriteStage::NextRecordOfBatch : WriteStage::FirstRecordOfBatch);
+
+            /// Set the flag only once the removal begins to change the log: a lease check that rejects the first
+            /// record throws before anything is written or removed from memory, so it must not block later durable
+            /// removals. It is reset only after everything is synced, so it remains set if anything below throws.
+            if (sync_to_disk)
+                durable_drop_failed = true;
 
             prepareToWrite();
 
