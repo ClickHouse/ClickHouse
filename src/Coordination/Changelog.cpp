@@ -4366,9 +4366,9 @@ void Changelog::finalizeChangelogsAfterRead(
         chassert(last_log_read_outcome != std::nullopt);
         chassert(!existing_changelogs.empty());
 
-        /// A file after the last file with records has none (a run that did not append, or a spare whose zeros were not cut). It is not
-        /// a gap of the log, and a rotation into an empty file that exists gets no prefilled spare. Removed in all the cases where the
-        /// writer starts: continues this file, or goes on in a new file.
+        /// A file after the last file with records has none (a run that did not append, or a spare that a crash left, cut to 0 bytes
+        /// above). It is not a gap of the log, and a rotation into an empty file that exists gets no prefilled spare. The empty ones are
+        /// removed in all the cases where the writer starts: continues this file, or goes on in a new file.
         removeEmptyLogsAfter(last_log_read_outcome->log_start_index);
 
         /// Continue to write into incomplete existing log if it didn't finish with error
