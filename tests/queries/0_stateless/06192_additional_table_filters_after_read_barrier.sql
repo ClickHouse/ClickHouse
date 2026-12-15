@@ -8,6 +8,7 @@ SET optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, use_query_c
 
 DROP ROW POLICY IF EXISTS p_06192_policy ON t_policy;
 DROP ROW POLICY IF EXISTS p_06192_alias ON t_alias_policy;
+DROP ROW POLICY IF EXISTS p_06192_set ON v_set_intersect;
 DROP TABLE IF EXISTS m;
 DROP TABLE IF EXISTS d;
 DROP TABLE IF EXISTS v;
@@ -20,6 +21,9 @@ DROP TABLE IF EXISTS t_view_base;
 DROP TABLE IF EXISTS t_alias_policy;
 DROP TABLE IF EXISTS t_alias_atf;
 DROP TABLE IF EXISTS t_proj;
+DROP TABLE IF EXISTS v_set_intersect;
+DROP TABLE IF EXISTS v_set_except;
+DROP TABLE IF EXISTS t_set_base;
 
 CREATE TABLE t (tenant String DEFAULT 'a', payload String) ENGINE = Memory;
 INSERT INTO t VALUES ('a', '5'), ('a', '20'), ('b', 'secret'), ('a', '30');
@@ -109,6 +113,22 @@ CREATE TABLE t_alias_atf (payload String, z UInt64 ALIAS lengthUTF8(payload)) EN
 INSERT INTO t_alias_atf VALUES ('5'), ('20'), ('secret'), ('30');
 SELECT 'filter reads alias', sum(z) FROM t_alias_atf SETTINGS additional_table_filters = {'t_alias_atf': 'z > 1'};
 
+-- INTERSECT and EXCEPT keep the filter after the read in every branch.
+CREATE TABLE t_set_base (tenant String, payload String) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_set_base VALUES ('a', '5'), ('a', '20'), ('b', 'secret'), ('a', '30');
+CREATE VIEW v_set_intersect AS SELECT tenant, payload FROM t_set_base INTERSECT SELECT tenant, payload FROM t_set_base;
+CREATE VIEW v_set_except AS SELECT tenant, payload FROM t_set_base EXCEPT SELECT tenant, payload FROM t_set_base WHERE payload = '5';
+SELECT 'intersect view', tenant, payload FROM v_set_intersect WHERE toUInt64(payload) > 10 ORDER BY payload
+SETTINGS short_circuit_function_evaluation = 'disable', enable_multiple_prewhere_read_steps = 0,
+    additional_table_filters = {'v_set_intersect': 'tenant = \'a\''};
+SELECT 'except view', tenant, payload FROM v_set_except WHERE toUInt64(payload) > 10 ORDER BY payload
+SETTINGS short_circuit_function_evaluation = 'disable', enable_multiple_prewhere_read_steps = 0,
+    additional_table_filters = {'v_set_except': 'tenant = \'a\''};
+CREATE ROW POLICY p_06192_set ON v_set_intersect USING tenant = 'a' TO ALL;
+SELECT 'intersect view policy', tenant, payload FROM v_set_intersect WHERE toUInt64(payload) > 10 ORDER BY payload
+SETTINGS short_circuit_function_evaluation = 'disable', enable_multiple_prewhere_read_steps = 0;
+DROP ROW POLICY p_06192_set ON v_set_intersect;
+
 DROP ROW POLICY p_06192_policy ON t_policy;
 DROP ROW POLICY p_06192_alias ON t_alias_policy;
 DROP TABLE m;
@@ -123,3 +143,6 @@ DROP TABLE t_view_base;
 DROP TABLE t_alias_policy;
 DROP TABLE t_alias_atf;
 DROP TABLE t_proj;
+DROP TABLE v_set_intersect;
+DROP TABLE v_set_except;
+DROP TABLE t_set_base;

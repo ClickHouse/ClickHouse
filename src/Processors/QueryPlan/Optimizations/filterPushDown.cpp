@@ -1695,6 +1695,8 @@ static size_t tryPushDownOverIntersectOrExceptStep(QueryPlan::Node * parent_node
             filter->getFilterColumnName(),
             filter->removesFilterColumn());
         new_filter->setOptimizeConstantColumnsAfterFilter(filter->getOptimizeConstantColumnsAfterFilter());
+        if (filter->isRowLevelFilterAfterRead())
+            new_filter->markAsRowLevelFilterAfterRead();
         filter_node.step = std::move(new_filter);
     }
 

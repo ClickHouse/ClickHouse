@@ -20,3 +20,9 @@ projection	30	1
 projection not used	0
 policy reads alias	10
 filter reads alias	10
+intersect view	a	20
+intersect view	a	30
+except view	a	20
+except view	a	30
+intersect view policy	a	20
+intersect view policy	a	30

@@ -59,7 +59,7 @@ public:
     /// Folds a plan-level salt into the already set condition hash (see `updateQueryConditionCache`).
     void saltConditionForQueryConditionCache(UInt64 salt);
 
-    /// The filter applies a row-level security filter that the read could not take (`SelectQueryInfo::row_level_filter_after_read`).
+    /// The filter applies a row policy or `additional_table_filters` that the read could not take (`SelectQueryInfo::row_level_filter_after_read`).
     void markAsRowLevelFilterAfterRead() { row_level_filter_after_read = true; }
     [[nodiscard]] bool isRowLevelFilterAfterRead() const { return row_level_filter_after_read; }
     /// The value of `optimize_constant_columns_after_filter` from the context the filter was planned in.

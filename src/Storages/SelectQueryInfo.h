@@ -209,7 +209,7 @@ struct SelectQueryInfo
     FilterDAGInfoPtr row_level_filter;
     PrewhereInfoPtr prewhere_info;
 
-    /// A row-level security filter the read could not take is applied after it: the read may evaluate only what is safe on the rows it rejects.
+    /// A row policy or `additional_table_filters` the read could not take is applied after it: the read may evaluate only what is safe on the rows it rejects.
     bool row_level_filter_after_read = false;
 
     /// If query has aggregate functions

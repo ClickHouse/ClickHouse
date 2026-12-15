@@ -676,12 +676,12 @@ void FilterStep::serialize(Serialization & ctx) const
         if (*optimize_constant_columns_after_filter)
             flags |= 4;
     }
-    /// Bit 4 marks a filter applying a row policy after the read.
+    /// Bit 4 marks a row policy or `additional_table_filters` filter applied after the read.
     if (row_level_filter_after_read)
     {
         if (ctx.step_version < 1)
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                "A Filter step applying a row policy after the read requires query plan serialization version >= {} "
+                "A Filter step applying a row policy or additional_table_filters after the read requires query plan serialization version >= {} "
                 "(Filter step version 1), but the peer only supports version {}; all nodes must be upgraded",
                 DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILTER_ROW_LEVEL_MARK, ctx.version);
         flags |= 8;
