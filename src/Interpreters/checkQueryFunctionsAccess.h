@@ -15,7 +15,7 @@ class ASTUpdateQuery;
 /// replicas do not run as the user.
 void checkQueryFunctionsAccess(const ASTCreateQuery & create, const ContextPtr & context);
 
-/// Same for the commands of `ALTER`. Skips the query of `MODIFY QUERY`: `checkModifyQueryAccess` analyzes it.
+/// Same for the commands of `ALTER`. Skips the query of `MODIFY QUERY`: `checkModifiedQueryPermissions` analyzes it.
 void checkQueryFunctionsAccess(const ASTAlterQuery & alter, const ContextPtr & context);
 
 /// Same for all the expressions of a lightweight `DELETE` or `UPDATE`, after UDF expansion in a copy.
