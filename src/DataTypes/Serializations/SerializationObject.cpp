@@ -836,8 +836,11 @@ ISerialization::DeserializeBinaryBulkStatePtr SerializationObject::deserializeOb
                 }
             }
 
-            /// Read statistics if needed.
-            if (settings.read_statistics)
+            /// In Wide parts the statistics are the last data in the structure stream, so skipped ones can be left unread.
+            /// In other layouts they are followed by other data and must be consumed.
+            using StatisticsMode = DeserializeBinaryBulkSettings::StatisticsMode;
+            if (settings.read_statistics == StatisticsMode::READ
+                || (settings.read_statistics == StatisticsMode::SKIP && settings.data_part_type != MergeTreeDataPartType::Wide))
             {
                 bool has_statistics = true;
                 /// In V3 version we have additional flag that indicates if we have statistics or not.
@@ -864,7 +867,8 @@ ISerialization::DeserializeBinaryBulkStatePtr SerializationObject::deserializeOb
                         readVarUInt(statistics.shared_data_paths_statistics[path], *structure_stream);
                     }
 
-                    structure_state->statistics = std::make_shared<const ColumnObject::Statistics>(std::move(statistics));
+                    if (settings.read_statistics == StatisticsMode::READ)
+                        structure_state->statistics = std::make_shared<const ColumnObject::Statistics>(std::move(statistics));
                 }
             }
         }

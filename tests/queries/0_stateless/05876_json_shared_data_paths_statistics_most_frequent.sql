@@ -63,7 +63,22 @@ SETTINGS max_dynamic_subcolumns_in_json_type_parsing = 0, max_block_size = 65536
 OPTIMIZE TABLE test_compact_limit FINAL;
 SELECT 'compact limit', arraySort(groupUniqArrayArray(JSONDynamicPaths(json))) FROM test_compact_limit;
 
+-- A query does not take the statistics of a Compact part, so `INSERT SELECT` builds them with the limit of the destination.
+DROP TABLE IF EXISTS test_compact_src;
+DROP TABLE IF EXISTS test_compact_dst;
+CREATE TABLE test_compact_src (json JSON(max_dynamic_paths = 3)) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000, object_shared_data_max_paths_in_statistics = 1;
+CREATE TABLE test_compact_dst (json JSON(max_dynamic_paths = 3)) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000, object_shared_data_max_paths_in_statistics = 3;
+
+INSERT INTO test_compact_src SELECT '{"a" : 1, "b" : 2, "c" : 3}' SETTINGS max_dynamic_subcolumns_in_json_type_parsing = 0;
+INSERT INTO test_compact_dst SELECT * FROM test_compact_src;
+OPTIMIZE TABLE test_compact_dst FINAL;
+SELECT 'compact insert select', arraySort(groupUniqArrayArray(JSONDynamicPaths(json))) FROM test_compact_dst;
+
 DROP TABLE test_wide;
 DROP TABLE test_compact;
 DROP TABLE test_overflow;
 DROP TABLE test_compact_limit;
+DROP TABLE test_compact_src;
+DROP TABLE test_compact_dst;

@@ -386,8 +386,14 @@ public:
         bool native_format = false;
         const FormatSettings * format_settings{};
 
-        /// Whether the stream contains statistics for `Dynamic`, `JSON`, and `Map`.
-        bool read_statistics = false;
+        /// Statistics of `Dynamic`, `JSON`, and `Map`.
+        enum class StatisticsMode
+        {
+            NONE, /// The stream contains no statistics.
+            SKIP, /// The stream contains statistics, but they are not needed.
+            READ, /// Read the statistics and attach them to the column.
+        };
+        StatisticsMode read_statistics = StatisticsMode::NONE;
         /// The maximum number of shared data paths in the statistics of Object that the reader's table uses, a default if not set.
         std::optional<size_t> object_shared_data_max_paths_in_statistics;
 
