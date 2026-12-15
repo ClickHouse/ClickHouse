@@ -1,4 +1,5 @@
 #include <Storages/System/StorageSystemProjectionPartsColumns.h>
+#include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
@@ -93,6 +94,11 @@ struct StorageSystemProjectionPartsColumns::ColumnsProcessingState : StorageProc
 StorageSystemPartsBase::StorageProcessingStatePtr StorageSystemProjectionPartsColumns::prepareStorage(
     ContextPtr context, const StoragesInfo & info, const std::vector<UInt8> & /*columns_mask*/)
 {
+    /// A projection part may be built by an older definition of the same projection, and every row describes
+    /// whole parts, which also hold the rows a row or masking policy hides.
+    if (!context->getAccess()->isGranted(AccessType::SHOW_COLUMNS, info.database, info.table) || info.hasRowOrMaskingPolicy(context))
+        return nullptr;
+
     auto state = std::make_unique<ColumnsProcessingState>();
     state->query_status = context->getProcessListElement();
 

@@ -81,9 +81,17 @@ The same filtering applies to other system tables that describe databases, table
 | `system.tables`, `system.detached_tables` | `SHOW TABLES` on the table |
 | `system.columns` | `SHOW COLUMNS` on the column |
 | `system.dictionaries` | `SHOW DICTIONARIES` on the dictionary |
-| `system.parts`, `system.parts_columns`, `system.projection_parts`, `system.projection_parts_columns`, `system.detached_parts`, `system.dropped_tables_parts` | `SHOW TABLES` on the table |
+| `system.parts`, `system.projection_parts`, `system.detached_parts`, `system.dropped_tables_parts` | `SHOW TABLES` on the table |
+| `system.parts_columns` | `SHOW COLUMNS` on the column |
+| `system.projection_parts_columns` | `SHOW COLUMNS` on all columns of the table |
 | `system.merges`, `system.moves`, `system.mutations`, `system.replicas`, `system.replication_queue`, `system.replicated_fetches`, `system.distribution_queue` | `SHOW TABLES` on the table |
 | `system.data_skipping_indices`, `system.projections` | `SHOW TABLES` on the table |
+
+`system.parts_columns` and `system.projection_parts_columns` show no rows of a table if a row policy limits which of its rows the user can read.
+
+In `system.parts_columns`, `estimates.*` are `NULL` unless the user can also `SELECT` the column. The `substreams`, `filenames` and `subcolumns` of a `JSON` or `Dynamic` column are empty in that case. `column_ttl_min` and `column_ttl_max` are `NULL` unless the user can `SELECT` the whole table.
+
+Before version 27.1, both tables showed all columns to a user with `SHOW TABLES`.
 
 `SHOW COLUMNS` implies `SHOW TABLES`, and `SHOW TABLES` or `SHOW DICTIONARIES` implies `SHOW DATABASES`. To make all metadata visible to a monitoring user, grant the whole group:
 

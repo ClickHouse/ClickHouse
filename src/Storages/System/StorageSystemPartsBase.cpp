@@ -23,6 +23,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/System/getQueriedColumnsMaskAndHeader.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Access/ContextAccess.h>
 #include <Databases/IDatabase.h>
 #include <Parsers/ASTIdentifier.h>
@@ -56,6 +57,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int LOGICAL_ERROR;
 }
 
@@ -256,6 +258,25 @@ StoragesInfo::getProjectionParts(MergeTreeData::DataPartStateVector & state, boo
     }
 
     return data->getProjectionPartsVectorForInternalUsage({State::Active}, &state, need_stop);
+}
+
+bool StoragesInfo::hasRowOrMaskingPolicy(const ContextPtr & context) const
+{
+    try
+    {
+        Exception::SuppressErrorCodesScope suppress_error_codes;
+        if (getEffectiveRowPolicyFilter(*data, context))
+            return true;
+    }
+    catch (Exception & e)
+    {
+        /// For example `throw_on_unmatched_row_policies` refuses a user none of the table's row policies is for.
+        if (e.code() == ErrorCodes::ACCESS_DENIED)
+            return true;
+        e.recordToSystemErrors();
+        throw;
+    }
+    return data->hasEnabledMaskingPolicies(context);
 }
 
 StoragesInfoStream::StoragesInfoStream(std::optional<ActionsDAG> filter_by_database, std::optional<ActionsDAG> filter_by_other_columns, ContextPtr context)
