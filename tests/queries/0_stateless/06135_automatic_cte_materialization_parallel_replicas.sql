@@ -3,6 +3,8 @@
 -- See https://github.com/ClickHouse/ClickHouse/issues/120179 for the same exception with an explicit `MATERIALIZED` CTE.
 
 SET enable_analyzer = 1;
+-- A `GROUP BY` over a `MergeTree` table that may be done in order is not materialized automatically.
+SET optimize_aggregation_in_order = 0;
 SET enable_materialized_cte = 0;
 SET enable_automatic_cte_materialization = 1;
 

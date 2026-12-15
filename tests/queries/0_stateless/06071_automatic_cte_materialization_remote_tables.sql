@@ -2,6 +2,8 @@
 -- a CTE reading a plain table is materialized, but not one reading a view with `WITH TOTALS` or a table function on the shards.
 
 SET enable_analyzer = 1;
+-- A `GROUP BY` over a `MergeTree` table that may be done in order is not materialized automatically.
+SET optimize_aggregation_in_order = 0;
 -- With parallel replicas, CTEs are not materialized automatically.
 SET enable_parallel_replicas = 0;
 SET enable_materialized_cte = 0;

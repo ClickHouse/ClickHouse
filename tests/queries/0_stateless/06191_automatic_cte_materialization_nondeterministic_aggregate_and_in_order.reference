@@ -1,0 +1,15 @@
+groupArraySample without a seed
+0
+0
+groupArraySample with a combinator
+0
+groupArraySample with a seed is merged
+1
+groupArraySample in a view
+0
+aggregation in order
+0
+without aggregation in order
+1
+aggregation in order does not apply to a table that is not MergeTree
+1

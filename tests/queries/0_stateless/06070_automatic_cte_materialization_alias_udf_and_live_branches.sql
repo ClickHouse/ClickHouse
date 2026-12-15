@@ -2,6 +2,8 @@
 -- a view through an `Alias` table or a SQL user-defined function, and when only some branches of the query read rows.
 
 SET enable_analyzer = 1;
+-- A `GROUP BY` over a `MergeTree` table that may be done in order is not materialized automatically.
+SET optimize_aggregation_in_order = 0;
 -- With parallel replicas, CTEs are not materialized automatically.
 SET enable_parallel_replicas = 0;
 SET enable_materialized_cte = 0;

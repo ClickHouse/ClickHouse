@@ -7058,7 +7058,8 @@ as if it was declared `AS MATERIALIZED`: it is executed once, stored in a tempor
 Only CTEs whose result is usually small compared to its input and expensive to recompute are materialized automatically:
 the subquery (or each branch of a `UNION`) must contain `GROUP BY` or an aggregate function, and must not use `WITH TOTALS`.
 `DISTINCT` and window functions alone do not make a CTE materialized: they can output rows as they read, so a reference that reads
-only a part of the result (e.g. with `LIMIT`) stops early.
+only a part of the result (e.g. with `LIMIT`) stops early. For the same reason, a CTE is not materialized if its `GROUP BY` reads a `MergeTree` table
+and may be done in order of its sorting key (`optimize_aggregation_in_order`).
 A CTE declared as `AS NOT MATERIALIZED` is never materialized. A CTE is also inlined at each reference
 if its subquery is correlated or resolves differently at different references, if the totals of a nested query are propagated to its result,
 if a reference is filtered (`WHERE`, `PREWHERE`) by a column that is a key of its `GROUP BY` or a column of its `SELECT DISTINCT`
