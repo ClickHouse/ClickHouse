@@ -130,8 +130,8 @@ bool TableSchema::isKeyColumn(std::string_view name) const
 
 String TableSchema::getReasonKeyCannotIdentifyRows(const Strings & columns_of_key) const
 {
-    /// The values of an `ENUM` and of a `SET` are strings in ClickHouse. With an empty string among the values of the type
-    /// two different values of MySQL are the same string: the empty value and the value which is not of the list
+    /// The values of an `ENUM` and of a `SET` are strings in ClickHouse. With an empty string among the values of the type,
+    /// or with a value which is twice among them, two different values of MySQL are the same string: the empty value and the value which is not of the list
     /// (the number zero) for an `ENUM`, the empty set and the set of the empty value for a `SET`. In a column
     /// of the key they would be one row.
     for (const auto & name : columns_of_key)
@@ -143,6 +143,16 @@ String TableSchema::getReasonKeyCannotIdentifyRows(const Strings & columns_of_ke
             return fmt::format(
                 "the column {} of the key of the table has the type {} with an empty string among its values: "
                 "different values of such a column are the same string, so the rows cannot be told apart", column->name, column->type.toString());
+
+        /// MySQL accepts the same value twice in the list when the mode is not strict (with a warning). The two members
+        /// are different values in MySQL (different numbers of an `ENUM`, different bits of a `SET`), but the same string.
+        const auto & values = column->type.values;
+        for (size_t i = 0; i < values.size(); ++i)
+            if (std::find(values.begin() + i + 1, values.end(), values[i]) != values.end())
+                return fmt::format(
+                    "the column {} of the key of the table has the type {} with the value {} twice among its values: "
+                    "different values of such a column are the same string, so the rows cannot be told apart",
+                    column->name, column->type.toString(), values[i]);
     }
 
     return {};

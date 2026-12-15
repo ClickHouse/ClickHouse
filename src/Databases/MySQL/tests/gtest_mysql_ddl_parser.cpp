@@ -468,6 +468,15 @@ TEST(MySQLDDLParser, CreateTable)
         const auto schema = create("CREATE TABLE t (id INT NOT NULL UNIQUE, e ENUM('x', '  ') PRIMARY KEY)");
         EXPECT_EQ(schema.key_name, "id");
     }
+    /// The same value twice among the values of an `ENUM` or a `SET` (MySQL accepts it when the mode is not strict).
+    {
+        const auto schema = create("CREATE TABLE t (id INT NOT NULL UNIQUE, e ENUM('a', 'a') PRIMARY KEY)");
+        EXPECT_EQ(schema.key_name, "id");
+    }
+    {
+        const auto schema = create("CREATE TABLE t (s SET('a', 'b', 'a') PRIMARY KEY, v INT)");
+        EXPECT_FALSE(schema.getReasonKeyCannotIdentifyRows(schema.key_columns).empty());
+    }
     /// If no key can, it is the first one, and the reason is told about it.
     {
         const auto schema = create("CREATE TABLE t (id INT, e ENUM('', 'x') NOT NULL, UNIQUE KEY bad (e), UNIQUE KEY nullable_key (id))");
