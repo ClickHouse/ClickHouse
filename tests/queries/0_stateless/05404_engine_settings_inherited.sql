@@ -43,10 +43,13 @@ ORDER BY engine_name;
 -- No `MergeTree` row is inherited: they match `system.merge_tree_settings`.
 SELECT countIf(inherited) FROM system.engine_settings WHERE endsWith(engine_name, 'MergeTree');
 
--- `Set`, `Hive` and `FileLog` do not list the format settings they never read; `FileLog` lists only the header detection.
+-- `Set` and `Hive` do not list the format settings they never read.
 SELECT count() FROM system.engine_settings WHERE engine_name = 'Set' AND name LIKE '%format%';
 SELECT count() FROM system.engine_settings WHERE engine_name = 'Hive' AND name LIKE '%format%';
-SELECT count() FROM system.engine_settings WHERE engine_name = 'FileLog' AND name LIKE '%format%' AND name NOT LIKE '%detect\_header';
+
+-- `FileLog` applies the format settings a table states, so it lists them; one it does not state is inherited.
+SELECT name, value, changed, inherited FROM system.engine_settings
+WHERE engine_name = 'FileLog' AND name IN ('format_csv_delimiter', 'input_format_skip_unknown_fields') ORDER BY name;
 
 -- `YTsaurus` does not list the settings only the YTsaurus dictionary sources take, which the table engine rejects.
 SELECT count() > 0, countIf(name IN ('lookup_throttler_max_requests_per_second', 'lookup_max_rows_per_query'))
