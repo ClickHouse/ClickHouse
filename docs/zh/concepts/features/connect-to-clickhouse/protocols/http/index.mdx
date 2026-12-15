@@ -77,7 +77,8 @@ Ok.
 </Note>
 
 如果成功，您将收到 200 响应码，结果包含在响应体中。
-如果发生错误，您将收到 500 响应码，响应体中包含错误描述文本。
+如果发生错误，您将在响应体中收到错误描述文本。
+响应码取决于具体错误，请参阅 [错误的 HTTP 响应码](#http-error-response-codes)。
 
 使用 GET 的请求为 &#39;readonly&#39;。这意味着对于修改数据的查询，只能使用 POST 方法。
 查询本身既可以放在 POST 请求正文中发送，也可以放在 URL 参数中发送。下面来看一些示例。
@@ -835,6 +836,31 @@ curl -sS "http://localhost:8123?role=my_role&role=my_other_role" --data-binary "
 在这种情况下，`?role=my_role&role=my_other_role` 的效果类似于在执行该语句之前先执行 `SET ROLE my_role, my_other_role`。
 
 `role` 查询参数不受 `access_control_improvements.readonly_restricts_set_role` 服务器设置的影响，该设置只会拒绝 `SET ROLE` 和 `SET DEFAULT ROLE` 语句。
+
+## 错误的 HTTP 响应码 {#http-error-response-codes}
+
+错误的响应码取决于其 ClickHouse 错误代码。
+如果错误发生在 ClickHouse 发送完响应头之前，则 `X-ClickHouse-Exception-Code` 响应头中会包含该 ClickHouse 错误代码。
+只有当错误发生在响应开始之前时，才会设置响应码，参见 [HTTP 响应码注意事项](#http_response_codes_caveats)。
+
+| 响应码                            | 错误                                                                                                                                                           |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `400 Bad Request`              | 查询有误：语法错误、参数类型错误或参数数量错误、聚合函数使用不当、值无法解析或转换、除以零，或设置值错误。例如 `SYNTAX_ERROR`、`ILLEGAL_TYPE_OF_ARGUMENT`、`NOT_AN_AGGREGATE`、`CANNOT_PARSE_TEXT`、`ILLEGAL_DIVISION`。 |
+| `401 Unauthorized`             | 用户必须提供密码：`REQUIRED_PASSWORD`。                                                                                                                                |
+| `403 Forbidden`                | 用户不存在、密码错误或访问被拒绝。例如 `AUTHENTICATION_FAILED`、`ACCESS_DENIED`。                                                                                                 |
+| `404 Not Found`                | 查询引用了不存在的对象，例如表、数据库、函数或设置。例如 `UNKNOWN_TABLE`、`UNKNOWN_FUNCTION`。                                                                                             |
+| `408 Request Time-out`         | 查询运行时间超出了时间限制：`TIMEOUT_EXCEEDED`。                                                                                                                            |
+| `409 Conflict`                 | 要创建的表、数据库、字典、访问实体 (例如用户或角色) 或 HTTP 处理程序已存在。例如 `TABLE_ALREADY_EXISTS`。                                                                                        |
+| `411 Length Required`          | 请求未指定长度：`HTTP_LENGTH_REQUIRED`。                                                                                                                              |
+| `413 Request Entity Too Large` | `ALTER` 会使表的元数据大小超过 `max_query_size`，或 Kusto 查询大小超过 `max_query_size`：`QUERY_IS_TOO_LARGE`。大小超过 `max_query_size` 的 SQL 查询属于 `SYNTAX_ERROR`，返回 `400`。          |
+| `415 Unsupported Media Type`   | 服务器不接受请求体的内容类型或编码：`UNSUPPORTED_MEDIA_TYPE`。                                                                                                                  |
+| `500 Internal Server Error`    | 其他所有错误。                                                                                                                                                      |
+| `501 Not Implemented`          | 查询使用了不支持的功能：`NOT_IMPLEMENTED`。                                                                                                                               |
+| `503 Service Unavailable`      | 服务器出现临时状况，例如网络超时。重试可能会成功。例如 `SOCKET_TIMEOUT`、`CANNOT_SCHEDULE_TASK`。                                                                                         |
+
+自 27.1 版本起，更多查询错误会返回 `400`，例如 `ILLEGAL_TYPE_OF_ARGUMENT` 和 `NOT_AN_AGGREGATE`。
+`409` 响应码同样自 27.1 版本起启用。
+在此之前，这些错误均返回 `500`。
 
 ## HTTP 响应码注意事项 {#http_response_codes_caveats}
 

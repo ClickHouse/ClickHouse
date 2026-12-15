@@ -337,6 +337,32 @@ Com `FORMAT Native` (revisão `0`), o mesmo bloco de resultado não tem `BlockIn
 
 (Um resultado com zero linhas, como um bloco contendo apenas o cabeçalho, não gera nenhum byte com `FORMAT Native`: esse formato de saída não emite blocos vazios.)
 
+### Layout das colunas de `NativeWithDefaults` {#native-with-defaults}
+
+O formato de entrada `NativeWithDefaults` lê os mesmos blocos que a entrada `FORMAT Native` (revisão `0`), com dois campos adicionais em cada coluna, entre o tipo e os dados. Esses campos permitem que quem grava os dados marque linhas individuais para receber o valor default da coluna de destino — sua expressão `DEFAULT` ou o valor default do seu tipo — em vez de enviar um valor. O formato é exclusivamente de entrada: o ClickHouse nunca o grava, e ele não aparece no protocolo TCP nativo.
+
+| # | Campo                     | Tipo                                     | Condição               | Descrição                                                                                                                                |
+| - | ------------------------- | ---------------------------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| 1 | name                      | String                                   | sempre                 | Como no [Layout de serialização da coluna](#column-wire-layout)                                                                          |
+| 2 | type                      | String *ou* codificação binária de tipos | sempre                 | Como no [Layout de serialização da coluna](#column-wire-layout)                                                                          |
+| 3 | has&#95;defaults&#95;mask | UInt8                                    | sempre                 | `0` = todas as linhas têm valor, `1` = em seguida vem uma máscara de defaults. Outros valores são rejeitados com `INCORRECT_DATA`.       |
+| 4 | defaults&#95;mask         | UInt8 × `num_rows`                       | quando o campo 3 = `1` | Um byte por linha. Um byte diferente de zero indica que a linha recebe o valor default.                                                  |
+| 5 | data                      | bytes                                    | sempre                 | Os valores das linhas cujo byte de máscara é zero, na ordem das linhas, dispostos como o `data` de uma coluna com esse número de linhas. |
+
+Diferentemente do mapa de nulos de [`Nullable`](#nullable), a máscara de defaults não tem nenhum valor de marcador de posição associado: uma coluna cuja máscara tem `K` bytes diferentes de zero contém `num_rows − K` valores. Quando nenhuma linha tem valor, `data` fica vazio, sem o prefixo de estado de um [tipo versionado](#versioned-types). Uma coluna com `has_defaults_mask = 0` equivale a uma coluna `Native` de revisão `0` com um byte `0x00` extra após o tipo.
+
+Uma coluna `Nullable(UInt32)` chamada `x` com as três linhas `DEFAULT`, `NULL` e `7`:
+
+```text
+01 "x"                  Column.name = "x"
+10 "Nullable(UInt32)"   Column.type = "Nullable(UInt32)"
+01                      Column.has_defaults_mask = 1
+01 00 00                Column.defaults_mask: row 0 takes the default
+01 00                   Column.data: null map of the 2 values
+00 00 00 00             Column.data: first value, NULL
+07 00 00 00             Column.data: second value = 7
+```
+
 ## Revisão do protocolo e o formato Native {#protocol-revision}
 
 Um fluxo de bytes Native é definido, acima de tudo, pela **revisão do protocolo** usada pelo componente de gravação e pelo leitor. A revisão não aparece em lugar nenhum nos próprios bytes — não existe campo de revisão no wire —, mas ainda assim determina se vários recursos aparecem ou não. Por isso, um decodificador precisa saber em qual revisão uma carga útil foi gravada antes de conseguir interpretá-la. Como a revisão não está no stream, o leitor e o componente de gravação precisam chegar a um acordo sobre ela de alguma outra forma.

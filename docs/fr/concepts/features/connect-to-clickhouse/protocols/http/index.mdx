@@ -77,7 +77,8 @@ Il existe trois façons d’exécuter des requêtes via HTTP/HTTPS :
 </Note>
 
 En cas de succès, vous recevez le code de réponse 200 et l’ensemble de résultats dans le corps de la réponse.
-En cas d’erreur, vous recevez le code de réponse 500 et un texte décrivant l’erreur dans le corps de la réponse.
+En cas d’erreur, vous recevez un texte décrivant l’erreur dans le corps de la réponse.
+Le code de réponse dépend de l’erreur ; voir [Codes de réponse HTTP des erreurs](#http-error-response-codes).
 
 Les requêtes GET sont en mode &#39;readonly&#39;. Autrement dit, pour les requêtes qui modifient des données, seule la méthode POST peut être utilisée.
 Vous pouvez envoyer la requête elle-même soit dans le corps de la requête POST, soit dans le paramètre d’URL. Voyons quelques exemples.
@@ -840,6 +841,31 @@ curl -sS "http://localhost:8123?role=my_role&role=my_other_role" --data-binary "
 Dans ce cas, `?role=my_role&role=my_other_role` produit un effet similaire à l’exécution de `SET ROLE my_role, my_other_role` avant le statement.
 
 Le paramètre de requête `role` n’est pas affecté par le paramètre du serveur `access_control_improvements.readonly_restricts_set_role`, qui interdit uniquement les statements `SET ROLE` et `SET DEFAULT ROLE`.
+
+## Codes de réponse HTTP des erreurs {#http-error-response-codes}
+
+Le code de réponse d’une erreur dépend de son code d’erreur ClickHouse.
+Si l’erreur se produit avant que ClickHouse ait fini d’envoyer les en-têtes de réponse, l’en-tête de réponse `X-ClickHouse-Exception-Code` contient le code d’erreur ClickHouse.
+Le code de réponse n’est défini que si l’erreur survient avant le début de la réponse ; voir [Mises en garde concernant les codes de réponse HTTP](#http_response_codes_caveats).
+
+| Code de réponse                | Erreurs                                                                                                                                                                                                                                                                                                                                                               |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `400 Bad Request`              | Une erreur dans la requête : erreur de syntaxe, type ou nombre d’arguments incorrect, mauvaise utilisation d’une fonction d’agrégation, valeur qui ne peut pas être analysée ou convertie, division par zéro ou valeur de paramètre incorrecte. Par exemple, `SYNTAX_ERROR`, `ILLEGAL_TYPE_OF_ARGUMENT`, `NOT_AN_AGGREGATE`, `CANNOT_PARSE_TEXT`, `ILLEGAL_DIVISION`. |
+| `401 Unauthorized`             | L’utilisateur doit fournir un mot de passe : `REQUIRED_PASSWORD`.                                                                                                                                                                                                                                                                                                     |
+| `403 Forbidden`                | L’utilisateur est inconnu, le mot de passe est incorrect ou l’accès est refusé. Par exemple, `AUTHENTICATION_FAILED`, `ACCESS_DENIED`.                                                                                                                                                                                                                                |
+| `404 Not Found`                | La requête fait référence à un objet inexistant, comme une table, une base de données, une fonction ou un paramètre. Par exemple, `UNKNOWN_TABLE`, `UNKNOWN_FUNCTION`.                                                                                                                                                                                                |
+| `408 Request Time-out`         | L’exécution de la requête a dépassé sa limite de temps : `TIMEOUT_EXCEEDED`.                                                                                                                                                                                                                                                                                          |
+| `409 Conflict`                 | La table, la base de données, le dictionnaire, l’entité d’accès (comme un utilisateur ou un rôle) ou le gestionnaire HTTP à créer existe déjà. Par exemple, `TABLE_ALREADY_EXISTS`.                                                                                                                                                                                   |
+| `411 Length Required`          | La longueur de la requête n’est pas indiquée : `HTTP_LENGTH_REQUIRED`.                                                                                                                                                                                                                                                                                                |
+| `413 Request Entity Too Large` | Un `ALTER` rendrait les métadonnées d’une table plus volumineuses que `max_query_size`, ou une requête Kusto dépasse `max_query_size` : `QUERY_IS_TOO_LARGE`. Une requête SQL dépassant `max_query_size` constitue une `SYNTAX_ERROR` et renvoie `400`.                                                                                                               |
+| `415 Unsupported Media Type`   | Le serveur n’accepte pas le type de contenu ou l’encodage du corps de la requête : `UNSUPPORTED_MEDIA_TYPE`.                                                                                                                                                                                                                                                          |
+| `500 Internal Server Error`    | Toute autre erreur.                                                                                                                                                                                                                                                                                                                                                   |
+| `501 Not Implemented`          | La requête utilise une fonctionnalité non prise en charge : `NOT_IMPLEMENTED`.                                                                                                                                                                                                                                                                                        |
+| `503 Service Unavailable`      | Un problème temporaire sur le serveur, comme un délai d’attente réseau dépassé. Une nouvelle tentative peut réussir. Par exemple, `SOCKET_TIMEOUT`, `CANNOT_SCHEDULE_TASK`.                                                                                                                                                                                           |
+
+Depuis la version 27.1, davantage d’erreurs dans la requête renvoient `400`, par exemple `ILLEGAL_TYPE_OF_ARGUMENT` et `NOT_AN_AGGREGATE`.
+Le code de réponse `409` est également utilisé depuis la version 27.1.
+Auparavant, ces erreurs renvoyaient `500`.
 
 ## Mises en garde concernant les codes de réponse HTTP {#http_response_codes_caveats}
 

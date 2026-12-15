@@ -41,7 +41,7 @@ ClickPipes 역방향 Private Endpoint는 다음 AWS PrivateLink 방식 중 하�
 ### VPC 리소스 {#vpc-resource}
 
 <Info>
-  리전 간 연결은 지원되지 않습니다.
+  cross-region 연결은 지원되지 않습니다.
 </Info>
 
 [PrivateLink](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-access-resources.html)를 사용하면 ClickPipes에서 VPC 리소스에 액세스할 수 있습니다. 이 방식에서는 데이터 소스 앞에 로드 밸런서를 설정할 필요가 없습니다.
@@ -52,11 +52,73 @@ RDS 클러스터에서 데이터를 수집하는 Postgres CDC에 권장되는 �
 
 VPC 리소스와 함께 PrivateLink를 설정하려면 다음을 수행하십시오.
 
-1. 리소스 게이트웨이 생성
-2. 리소스 구성 생성
-3. 리소스 공유 생성
+1. 보안 그룹 구성
+2. 리소스 게이트웨이 생성
+3. 리소스 구성 생성
+4. 리소스 공유 생성
 
 <Steps>
+  <Step title="보안 그룹 구성" id="configure-security-groups">
+    ClickPipes의 트래픽은 ClickPipes → 리소스 게이트웨이 → 데이터베이스의 두 단계를 거쳐 데이터베이스에 도달합니다.
+    리소스 게이트웨이는 자체 네트워크 인터페이스에서 데이터베이스로 새 연결을 열기 때문에, 데이터베이스는 ClickPipes가 아닌 리소스 게이트웨이의 IP 주소를 소스로 인식합니다.
+    이 연결은 두 개의 보안 그룹에서 검사하며, 두 보안 그룹 모두 연결을 허용해야 합니다.
+
+    | 보안 그룹           | 방향    | 프로토콜 및 포트       | 대상 또는 소스                              |
+    | --------------- | ----- | --------------- | ------------------------------------- |
+    | 리소스 게이트웨이 보안 그룹 | 아웃바운드 | TCP `<DB_PORT>` | 데이터베이스 보안 그룹 또는 데이터베이스 서브넷 CIDR       |
+    | 데이터베이스 보안 그룹    | 인바운드  | TCP `<DB_PORT>` | 리소스 게이트웨이 보안 그룹 또는 리소스 게이트웨이 서브넷 CIDR |
+
+    `<DB_PORT>`는 데이터베이스가 수신 대기하는 포트입니다. 예를 들어 Postgres는 `5432`, MySQL은 `3306`, MongoDB는 `27017`입니다.
+    보안 그룹은 상태 유지형(stateful)이므로 응답 트래픽에 대한 규칙은 필요하지 않습니다.
+
+    <Note>
+      리소스 게이트웨이의 보안 그룹은 리소스 게이트웨이에서 리소스로 나가는 아웃바운드 트래픽만 제어합니다. ClickPipes를 위해 이 보안 그룹에 인바운드 규칙을 추가할 필요는 없습니다.
+      새로 만든 보안 그룹은 기본적으로 모든 아웃바운드 트래픽을 허용합니다. 이 규칙을 그대로 두면 리소스 게이트웨이가 이미 데이터베이스에 접근할 수 있습니다. 접근을 제한하려면 이 규칙을 위의 아웃바운드 규칙으로 대체하십시오.
+      자세한 내용은 [AWS 문서](https://docs.aws.amazon.com/vpc/latest/privatelink/resource-gateway.html#resource-gateway-security-groups)를 참조하십시오.
+    </Note>
+
+    보안 그룹은 [AWS 콘솔](https://docs.aws.amazon.com/vpc/latest/userguide/creating-security-groups.html)에서 구성하거나 다음 명령어로 구성할 수 있습니다.
+
+    리소스 게이트웨이용 보안 그룹을 생성합니다.
+
+    ```bash
+    aws ec2 create-security-group \
+        --vpc-id <VPC_ID> \
+        --group-name <RESOURCE_GATEWAY_SG_NAME> \
+        --description "ClickPipes resource gateway"
+    ```
+
+    출력에는 다음 단계에서 필요한 보안 그룹 ID가 포함됩니다.
+
+    리소스 게이트웨이에서 데이터베이스로 나가는 아웃바운드 트래픽을 허용하십시오:
+
+    ```bash
+    aws ec2 authorize-security-group-egress \
+        --group-id <RESOURCE_GATEWAY_SG_ID> \
+        --ip-permissions 'IpProtocol=tcp,FromPort=<DB_PORT>,ToPort=<DB_PORT>,UserIdGroupPairs=[{GroupId=<DB_SG_ID>}]'
+    ```
+
+    리소스 게이트웨이에서 데이터베이스로 향하는 인바운드 트래픽을 허용하세요:
+
+    ```bash
+    aws ec2 authorize-security-group-ingress \
+        --group-id <DB_SG_ID> \
+        --protocol tcp \
+        --port <DB_PORT> \
+        --source-group <RESOURCE_GATEWAY_SG_ID>
+    ```
+
+    <Note>
+      리소스 게이트웨이(resource gateway) 또는 데이터베이스 서브넷에서 사용자 정의 네트워크 접근 제어 목록(ACLs)을 사용하는 경우, 해당 ACL에서도 이 트래픽을 허용해야 합니다.
+      네트워크 ACL은 상태 비저장 방식이므로 데이터베이스 서브넷에서 인바운드 TCP `<DB_PORT>`를 허용하고, 반환 트래픽을 위해 아웃바운드 TCP `1024-65535`도 허용하십시오.
+    </Note>
+
+    <Tip>
+      VPC 리소스를 사용하는 ClickPipe가 `dial error: timeout` 오류로 실패하면 두 보안 그룹을 모두 확인하십시오.
+      리소스 게이트웨이 보안 그룹에서 `<DB_PORT>`를 허용하는 것만으로는 충분하지 않습니다. 데이터베이스 보안 그룹에서도 리소스 게이트웨이에서 들어오는 인바운드 트래픽을 허용해야 합니다.
+    </Tip>
+  </Step>
+
   <Step title="리소스 게이트웨이 만들기" id="create-resource-gateway">
     리소스 게이트웨이는 VPC에서 지정한 리소스로 향하는 트래픽을 수신하는 지점입니다.
 
@@ -68,13 +130,13 @@ VPC 리소스와 함께 PrivateLink를 설정하려면 다음을 수행하십시
       이 요구 사항을 충족하지 않으면 Reverse Private Endpoint가 실패 상태로 전환됩니다.
     </Note>
 
-    [AWS 콘솔](https://docs.aws.amazon.com/vpc/latest/privatelink/create-resource-gateway.html) 또는 다음 명령어를 사용하여 리소스 게이트웨이를 생성할 수 있습니다:
+    [AWS 콘솔](https://docs.aws.amazon.com/vpc/latest/privatelink/create-resource-gateway.html)에서 생성하거나, [이전 단계](#configure-security-groups)에서 만든 리소스 게이트웨이 보안 그룹을 사용하여 다음 명령어로 리소스 게이트웨이를 생성할 수 있습니다:
 
     ```bash
     aws vpc-lattice create-resource-gateway \
         --vpc-identifier <VPC_ID> \
         --subnet-ids <SUBNET_IDS> \
-        --security-group-ids <SG_IDs> \
+        --security-group-ids <RESOURCE_GATEWAY_SG_ID> \
         --name <RESOURCE_GATEWAY_NAME>
     ```
 
@@ -153,8 +215,8 @@ VPC 리소스와 함께 PrivateLink를 설정하려면 다음을 수행하십시
     이제 VPC 리소스를 사용하여 [Reverse private endpoint가 있는 ClickPipe를 생성](#creating-clickpipe)할 준비가 되었습니다. 다음을 수행하십시오.
 
     * `VPC endpoint type`을 `VPC Resource`로 설정합니다.
-    * `Resource configuration ID`를 2단계에서 생성한 Resource-Configuration의 ID로 설정합니다.
-    * `Resource share ARN`을 3단계에서 생성한 Resource-Share의 ARN으로 설정합니다.
+    * `Resource configuration ID`를 3단계에서 생성한 Resource-Configuration의 ID로 설정합니다.
+    * `Resource share ARN`을 4단계에서 생성한 Resource-Share의 ARN으로 설정합니다.
 
     VPC 리소스를 사용하는 PrivateLink에 대한 자세한 내용은 [AWS 설명서](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-access-resources.html)를 참조하십시오.
   </Step>

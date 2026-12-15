@@ -335,6 +335,32 @@ revision `0`으로 기록되는 `Native` 파일에도 이 변형이 포함되지
 
 (헤더만 있는 블록처럼 행이 0개인 결과는 `FORMAT Native`로 출력할 때 바이트를 전혀 생성하지 않습니다. 이 출력 형식은 빈 블록을 내보내지 않기 때문입니다.)
 
+### `NativeWithDefaults` 컬럼 레이아웃(layout) {#native-with-defaults}
+
+`NativeWithDefaults` 입력 형식은 `FORMAT Native` 입력(revision `0`)과 동일한 블록(blocks)을 읽되, 모든 컬럼의 타입과 데이터 사이에 두 개의 필드가 추가됩니다. writer는 이 필드를 사용해 값을 보내는 대신 개별 행이 대상 컬럼의 기본값, 즉 해당 컬럼의 `DEFAULT` 표현식 또는 해당 타입의 기본값을 사용하도록 표시할 수 있습니다. 이 포맷은 입력 전용입니다. ClickHouse는 이 포맷으로 데이터를 쓰지 않으며, 네이티브 TCP 프로토콜에서도 사용되지 않습니다.
+
+| # | 필드                        | 유형                      | 조건             | 설명                                                                            |
+| - | ------------------------- | ----------------------- | -------------- | ----------------------------------------------------------------------------- |
+| 1 | name                      | String                  | 항상             | [컬럼 전송 데이터 레이아웃(Column wire layout)](#column-wire-layout)과 동일                     |
+| 2 | type                      | String *또는* 바이너리 타입 인코딩 | 항상             | [컬럼 전송 데이터 레이아웃(Column wire layout)](#column-wire-layout)과 동일                     |
+| 3 | has&#95;defaults&#95;mask | UInt8                   | 항상             | `0` = 모든 행에 값이 있음, `1` = 뒤에 기본값 마스크가 이어짐. 그 외의 값은 `INCORRECT_DATA` 오류로 거부됩니다. |
+| 4 | defaults&#95;mask         | UInt8 × `num_rows`      | 필드 3 = `1`인 경우 | 행당 1바이트입니다. 0이 아닌 바이트는 해당 행이 기본값을 사용함을 의미합니다.                                 |
+| 5 | data                      | 바이트                     | 항상             | 마스크 바이트가 0인 행의 값을 행 순서대로 담으며, 해당 개수의 행을 가진 컬럼의 `data`와 같은 방식으로 배치됩니다.         |
+
+[`Nullable`](#nullable)의 널 맵(null map)과 달리, 기본값 마스크에 해당하는 행에는 플레이스홀더 값이 들어가지 않습니다. 마스크에 0이 아닌 바이트가 `K`개 있는 컬럼은 `num_rows − K`개의 값을 담습니다. 값이 있는 행이 하나도 없으면 `data`는 비어 있으며, [버전이 명시된 타입](#versioned-types)의 상태 접두사도 포함되지 않습니다. `has_defaults_mask = 0`인 컬럼은 타입 뒤에 `0x00` 바이트 하나가 추가된 revision-`0` `Native` 컬럼입니다.
+
+`DEFAULT`, `NULL`, `7`의 세 행을 가진 `Nullable(UInt32)` 타입의 `x` 컬럼은 다음과 같습니다.
+
+```text
+01 "x"                  Column.name = "x"
+10 "Nullable(UInt32)"   Column.type = "Nullable(UInt32)"
+01                      Column.has_defaults_mask = 1
+01 00 00                Column.defaults_mask: row 0 takes the default
+01 00                   Column.data: null map of the 2 values
+00 00 00 00             Column.data: first value, NULL
+07 00 00 00             Column.data: second value = 7
+```
+
 ## 프로토콜 revision과 Native 형식 {#protocol-revision}
 
 Native 바이트 스트림의 구조를 가장 크게 좌우하는 것은 해당 스트림의 writer와 리더가 사용하는 **프로토콜 revision**입니다. revision은 바이트 자체 어디에도 들어 있지 않습니다. 즉, wire 상에는 revision 필드가 없습니다. 그럼에도 revision에 따라 일부 기능이 스트림에 나타나는지 여부 자체가 결정됩니다. 따라서 디코더는 payload를 파싱하기 전에 해당 payload가 어떤 revision으로 작성되었는지 알고 있어야 합니다. revision이 스트림에 포함되지 않으므로, 리더와 writer는 별도의 방법으로 revision을 맞춰야 합니다.

@@ -2,14 +2,14 @@
   "group": "Bring Your Own Cloud",
   "pages": [
     {
-      "group": "Overview",
+      "group": "概述",
       "pages": [
         "zh/products/cloud/guides/infrastructure/deployment-options/byoc/overview",
         "zh/products/bring-your-own-cloud/overview/architecture"
       ]
     },
     {
-      "group": "Configuration",
+      "group": "配置",
       "pages": [
         "zh/products/bring-your-own-cloud/configuration/configurations",
         "zh/products/bring-your-own-cloud/configuration/connect",
@@ -17,18 +17,18 @@
       ]
     },
     {
-      "group": "Onboarding",
+      "group": "引导",
       "pages": [
         "zh/products/bring-your-own-cloud/onboarding/standard",
         {
-          "group": "Customization",
+          "group": "自定义",
           "pages": [
             "zh/products/bring-your-own-cloud/onboarding/customization-aws",
             "zh/products/bring-your-own-cloud/onboarding/customization-gcp"
           ]
         },
         {
-          "group": "Network",
+          "group": "网络",
           "pages": [
             "zh/products/bring-your-own-cloud/onboarding/network",
             "zh/products/bring-your-own-cloud/onboarding/network-aws",
@@ -40,11 +40,11 @@
       ]
     },
     {
-      "group": "Reference",
+      "group": "参考文档",
       "pages": [
         "zh/products/bring-your-own-cloud/reference/network-security",
         {
-          "group": "Privilege",
+          "group": "权限",
           "root": "zh/products/bring-your-own-cloud/reference/privilege",
           "pages": [
             "zh/products/bring-your-own-cloud/reference/privilege-aws",
@@ -60,7 +60,7 @@
         "zh/products/bring-your-own-cloud/reference/encryption",
         "zh/products/bring-your-own-cloud/reference/faq",
         {
-          "group": "Connector Mode",
+          "group": "连接器模式",
           "hidden": true,
           "tag": "Preview",
           "pages": [

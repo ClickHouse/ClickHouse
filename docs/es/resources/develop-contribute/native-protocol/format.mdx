@@ -337,6 +337,32 @@ Con `FORMAT Native` (revisión `0`), el mismo bloque de resultados no incluye `B
 
 (Un resultado sin filas, como un bloque que solo contiene el encabezado, no produce ningún byte con `FORMAT Native`, ya que el formato de salida no emite bloques vacíos).
 
+### Disposición de columnas de `NativeWithDefaults` {#native-with-defaults}
+
+El formato de entrada `NativeWithDefaults` lee los mismos bloques que la entrada `FORMAT Native` (revisión `0`), pero añade dos campos a cada columna entre el tipo y los datos. Estos campos permiten que un escritor marque filas individuales para que tomen el valor predeterminado de la columna de destino —su expresión `DEFAULT` o el valor predeterminado de su tipo— en lugar de enviar un valor. Se trata de un formato exclusivamente de entrada: ClickHouse nunca lo escribe y no aparece en el protocolo TCP nativo.
+
+| # | Campo                     | Tipo                                     | Condición               | Descripción                                                                                                                                                     |
+| - | ------------------------- | ---------------------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1 | name                      | String                                   | siempre                 | Igual que en la [disposición en formato wire de la columna](#column-wire-layout)                                                                                |
+| 2 | type                      | String *o* codificación binaria de tipos | siempre                 | Igual que en la [disposición en formato wire de la columna](#column-wire-layout)                                                                                |
+| 3 | has&#95;defaults&#95;mask | UInt8                                    | siempre                 | `0` = todas las filas tienen un valor, `1` = a continuación viene una máscara de valores predeterminados. Cualquier otro valor se rechaza con `INCORRECT_DATA`. |
+| 4 | defaults&#95;mask         | UInt8 × `num_rows`                       | cuando el campo 3 = `1` | Un byte por fila. Un byte distinto de cero indica que la fila toma el valor predeterminado.                                                                     |
+| 5 | data                      | bytes                                    | siempre                 | Los valores de las filas cuyo byte de máscara es cero, en orden de fila, dispuestos igual que el `data` de una columna con ese número de filas.                 |
+
+A diferencia del mapa de valores nulos de [`Nullable`](#nullable), la máscara de valores predeterminados no reserva ningún valor de marcador de posición: una columna cuya máscara tiene `K` bytes distintos de cero contiene `num_rows − K` valores. Cuando ninguna fila tiene valor, `data` está vacío, sin el prefijo de estado de un [tipo versionado](#versioned-types). Una columna con `has_defaults_mask = 0` equivale a una columna `Native` de revisión `0` con un byte `0x00` adicional después del tipo.
+
+Una columna `Nullable(UInt32)` llamada `x` con las tres filas `DEFAULT`, `NULL` y `7`:
+
+```text
+01 "x"                  Column.name = "x"
+10 "Nullable(UInt32)"   Column.type = "Nullable(UInt32)"
+01                      Column.has_defaults_mask = 1
+01 00 00                Column.defaults_mask: row 0 takes the default
+01 00                   Column.data: null map of the 2 values
+00 00 00 00             Column.data: first value, NULL
+07 00 00 00             Column.data: second value = 7
+```
+
 ## Revisión del protocolo y el formato Native {#protocol-revision}
 
 Lo que más determina la estructura de un stream de bytes Native es la **revisión del protocolo** con la que operan su escritor y su lector. La revisión no figura en ninguna parte de los propios bytes (no existe ningún campo de revisión en el wire), pero aun así decide si varias funcionalidades aparecen o no. Por ello, un decodificador necesita saber con qué revisión se escribió una carga útil antes de poder analizarla. Como la revisión no está en el stream, el lector y el escritor deben acordarla por otra vía.
