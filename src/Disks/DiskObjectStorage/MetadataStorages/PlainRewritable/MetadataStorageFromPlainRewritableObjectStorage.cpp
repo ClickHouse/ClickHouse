@@ -2040,11 +2040,15 @@ void MetadataStorageFromPlainRewritableObjectStorage::snapshotWriteTask()
         return;
 
     /// A state that could not be published is tried again, and the changes that happened during the write are written
-    /// after the next delay.
+    /// after the next delay. Without a delay, the changes are written at once by `onLayoutChanged`, so the writer is
+    /// still dirty here only when its state could not be published (e.g. the previous write with an unknown outcome turned
+    /// out to be replaced by another server, and a file without the state was written): nothing else schedules the task then.
     if (base_unknown)
         snapshot_write_task->scheduleAfter(retry_period_ms, /*overwrite=*/ false);
     else if (snapshot_settings.write_delay_ms > 0)
         snapshot_write_task->scheduleAfter(snapshot_settings.write_delay_ms, /*overwrite=*/ false);
+    else
+        snapshot_write_task->scheduleAfter(SNAPSHOT_WRITE_RETRY_DELAY_MS, /*overwrite=*/ false);
 }
 
 MetadataStorageFromPlainRewritableObjectStorage::MetadataStorageFromPlainRewritableObjectStorage(
