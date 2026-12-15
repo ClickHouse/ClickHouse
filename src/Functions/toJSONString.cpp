@@ -30,7 +30,6 @@ namespace Setting
     extern const SettingsBool output_format_json_escape_forward_slashes;
     extern const SettingsBool output_format_json_map_as_array_of_tuples;
     extern const SettingsBool output_format_json_named_tuples_as_objects;
-    extern const SettingsBool output_format_json_pretty_print;
     extern const SettingsBool output_format_json_quote_64bit_floats;
     extern const SettingsBool output_format_json_quote_64bit_integers;
     extern const SettingsBool output_format_json_quote_decimals;
@@ -52,7 +51,7 @@ namespace
             Setting::output_format_json_quote_denormals, Setting::output_format_json_quote_decimals,
             Setting::output_format_json_escape_forward_slashes, Setting::output_format_json_named_tuples_as_objects,
             Setting::output_format_json_skip_null_value_in_named_tuples, Setting::output_format_json_validate_utf8,
-            Setting::output_format_json_map_as_array_of_tuples, Setting::output_format_json_pretty_print, Setting::date_time_output_format,
+            Setting::output_format_json_map_as_array_of_tuples, Setting::date_time_output_format,
             Setting::date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands, Setting::interval_output_format,
             Setting::bool_true_representation, Setting::bool_false_representation, Setting::output_format_decimal_trailing_zeros,
             Setting::output_format_always_write_decimal_point_in_float_and_decimal, Setting::output_format_float_precision,
@@ -96,7 +95,6 @@ namespace
             };
             auto is_text = [](const IDataType & type)
                 { return isStringOrFixedString(type) || isEnum(type) || type.getTypeId() == TypeIndex::AggregateFunction; };
-            auto is_composite = [](const IDataType & type) { return isArray(type) || isTuple(type) || isMap(type); };
 
             if (setting == FunctionResultSetting(Setting::session_timezone))
                 return is([](const IDataType & type)
@@ -141,8 +139,6 @@ namespace
                 return is([](const IDataType & type) { return isTuple(type); });
             if (setting == FunctionResultSetting(Setting::output_format_json_map_as_array_of_tuples))
                 return is([](const IDataType & type) { return isMap(type); });
-            if (setting == FunctionResultSetting(Setting::output_format_json_pretty_print))
-                return is(is_composite);
             if (setting == FunctionResultSetting(Setting::type_json_skip_null_typed_paths)
                 || setting == FunctionResultSetting(Setting::json_type_escape_dots_in_keys))
                 return is([](const IDataType &) { return false; });

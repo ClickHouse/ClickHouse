@@ -33,6 +33,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeObject.h>
+#include <DataTypes/TypeTree.h>
 
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
@@ -837,6 +838,17 @@ public:
         if (setting == FunctionResultSetting(Setting::input_format_json_max_depth)
             && isStringOrFixedString(removeNullable(removeLowCardinality(arguments[0]))))
             return true;
+        /// Values are written as raw text without escaping forward slashes.
+        if (setting == FunctionResultSetting(Setting::output_format_json_escape_forward_slashes))
+            return false;
+        /// A number in quotes is parsed as a float also into an integer or a decimal, e.g. `JSONExtractInt('"1.25e2"')`.
+        if (setting == FunctionResultSetting(Setting::precise_float_parsing))
+        {
+            auto may_hold_any = [](const IDataType & type) { return isDynamic(type) || isVariant(type) || isObject(type); };
+            return anyInTypeTree(*arguments[0], [&](const IDataType & type) { return isStringOrFixedString(type) || may_hold_any(type); })
+                && anyInTypeTree(*getResultType(), [&](const IDataType & type)
+                    { return isNumber(type) || isDecimal(type) || may_hold_any(type); });
+        }
         return conversionResultDependsOnSetting(setting, arguments[0], getResultType());
     }
 

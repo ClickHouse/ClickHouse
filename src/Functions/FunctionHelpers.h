@@ -261,6 +261,10 @@ bool commonTypeResultDependsOnSetting(const FunctionResultSetting & setting, con
 /// always applies.
 bool dateResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & arguments);
 
+/// For `resultDependsOnSetting` of a function that writes its arguments as text with the default format settings, e.g. `concat`:
+/// only `session_timezone` applies, when an argument has a time without an explicit time zone.
+bool defaultTextResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & arguments);
+
 bool isDecimalOrNullableDecimal(const DataTypePtr & type);
 bool isLowCardinalityType(const IDataType & type);
 /// Returns true if any of the argument types is or contains LowCardinality

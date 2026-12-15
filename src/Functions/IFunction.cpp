@@ -1032,7 +1032,10 @@ void IFunctionOverloadResolver::attachResultSettings(const FunctionBasePtr & bas
 
     const auto & registered = *captured_result_settings->registered;
     SipHash hash;
-    bool any_applies = false;
+    /// Keep the hash of a function that this one delegates to, e.g. `concat` of one argument is `toString`.
+    const UInt128 delegate_hash = base->getResultSettingsHash();
+    hash.update(delegate_hash);
+    bool any_applies = delegate_hash != 0;
     for (size_t i = 0; i < registered.settings.size(); ++i)
     {
         if (base->resultDependsOnSetting(registered.settings[i]))

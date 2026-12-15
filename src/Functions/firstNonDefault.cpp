@@ -8,7 +8,10 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/getLeastSupertype.h>
 
+#include <Core/Settings.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/IFunction.h>
 
 #include <Interpreters/castColumn.h>
@@ -20,6 +23,11 @@
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsTimezone session_timezone;
+}
+
 
 namespace ErrorCodes
 {
@@ -101,6 +109,14 @@ class FunctionFirstNonDefault final : public IFunction
 {
 public:
     static constexpr auto name = "firstNonDefault";
+    /// `session_timezone`: the common type of a `Date32` and a `DateTime` is a `DateTime64` in the time zone of the session.
+    static constexpr FunctionResultSetting result_settings[] = {Setting::session_timezone};
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
+    {
+        return commonTypeResultDependsOnSetting(setting, arguments, result_type);
+    }
 
     static FunctionPtr create(ContextPtr)
     {

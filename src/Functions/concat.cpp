@@ -1,9 +1,11 @@
 #include <Columns/ColumnString.h>
 #include <Formats/FormatSettings.h>
 #include <Columns/ColumnStringHelpers.h>
+#include <Core/Settings.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/GatherUtils/Algorithms.h>
 #include <Functions/GatherUtils/Sinks.h>
@@ -17,6 +19,11 @@
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsTimezone session_timezone;
+}
+
 
 using namespace GatherUtils;
 
@@ -41,6 +48,12 @@ public:
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
     [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return injective; }
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        return defaultTextResultDependsOnSetting(setting, arguments);
+    }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
@@ -199,6 +212,8 @@ class ConcatOverloadResolver final : public IFunctionOverloadResolver
 {
 public:
     static constexpr auto name = "concat";
+    /// `session_timezone`: a time without an explicit time zone is written as text in the time zone of the session.
+    static constexpr FunctionResultSetting result_settings[] = {Setting::session_timezone};
     static FunctionOverloadResolverPtr create(ContextPtr context) { return std::make_unique<ConcatOverloadResolver>(context); }
 
     explicit ConcatOverloadResolver(ContextPtr context_)
@@ -331,7 +346,8 @@ SELECT concatAssumeInjective(key1, key2) AS key, sum(value) FROM key_val GROUP B
     FunctionDocumentation documentation_injective = {description_injective, syntax_injective, arguments_injective, {}, returned_value_injective, examples_injective, introduced_in, category};
 
     factory.registerFunction<ConcatOverloadResolver>(documentation, FunctionFactory::Case::Insensitive);
-    factory.registerFunction("concatAssumeInjective", [](ContextPtr ctx){ return ConcatImpl::create(ctx, "concatAssumeInjective", true); }, documentation_injective);
+    factory.registerFunction("concatAssumeInjective", [](ContextPtr ctx){ return ConcatImpl::create(ctx, "concatAssumeInjective", true); }, documentation_injective,
+        FunctionFactory::Case::Sensitive, ConcatOverloadResolver::result_settings);
 }
 
 }

@@ -755,6 +755,19 @@ public:
         return true;
     }
 
+    /// Whether `resultDependsOnSettingOfConstants` is used: the function is then given its constant arguments, e.g. a limit of 0.
+    [[nodiscard]] virtual bool resultSettingsDependOnConstants() const { return false; }
+
+    /// `resultDependsOnSetting` with the arguments of the call; only the constant ones have a column.
+    [[nodiscard]] virtual bool resultDependsOnSettingOfConstants(
+        const FunctionResultSetting & setting, const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
+    {
+        DataTypes types;
+        for (const auto & argument : arguments)
+            types.push_back(argument.type);
+        return resultDependsOnSetting(setting, types, result_type);
+    }
+
     /// (Does `result_type` always come from a corresponding `getReturnTypeImpl` call?
     ///  No: FunctionCast::prepareRemoveNullable does something complicated and ends up not respecting
     ///  getReturnTypeImpl sometimes; I didn't understand it. This only applies to conversion functions,

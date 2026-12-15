@@ -55,6 +55,17 @@ namespace
 
         [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
 
+        [[nodiscard]] bool resultSettingsDependOnConstants() const override { return true; }
+
+        /// Only an empty time zone argument is the time zone of the session.
+        [[nodiscard]] bool resultDependsOnSettingOfConstants(
+            const FunctionResultSetting & setting, const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/) const override
+        {
+            if (!(setting == FunctionResultSetting(Setting::session_timezone)) || arguments.size() < 2 || !arguments[1].column)
+                return true;
+            return assert_cast<const ColumnConst &>(*arguments[1].column).getValue<String>().empty();
+        }
+
         [[nodiscard]] String getSignatureString() const override
         {
             return

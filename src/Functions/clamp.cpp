@@ -3,6 +3,8 @@
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionResultSetting.h>
+#include <Core/Settings.h>
 #include <Functions/castTypeToEither.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -11,6 +13,11 @@
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsTimezone session_timezone;
+}
+
 
 namespace ErrorCodes
 {
@@ -23,6 +30,14 @@ class FunctionClamp final : public IFunction
 
 public:
     static constexpr auto name = "clamp";
+    /// `session_timezone`: the common type of a `Date32` and a `DateTime` is a `DateTime64` in the time zone of the session.
+    static constexpr FunctionResultSetting result_settings[] = {Setting::session_timezone};
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
+    {
+        return commonTypeResultDependsOnSetting(setting, arguments, result_type);
+    }
 
     [[nodiscard]] String getName() const override { return name; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 3; }

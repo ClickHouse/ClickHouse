@@ -28,6 +28,7 @@ namespace Setting
     extern const SettingsAggregateFunctionInputFormat aggregate_function_input_format;
     extern const SettingsBool allow_simdjson;
     extern const SettingsBool allow_special_bool_values_inside_variant;
+    extern const SettingsBool input_format_null_as_default;
     extern const SettingsBool check_conversion_from_numbers_to_enum;
     extern const SettingsBool enable_extended_results_for_datetime_functions;
     extern const SettingsString bool_false_representation;
@@ -669,6 +670,10 @@ bool conversionResultDependsOnSetting(
         return (has_type(from, [&](const IDataType & type) { return is_text(type) || may_hold_any(type); }) && has_type(to, is_bool))
             || (has_type(from, is_bool) && has_type(to, is_text));
     }
+    /// A `null` inside text parsed into an array, a tuple or a map becomes the default value, e.g. `CAST('[null]' AS Array(UInt64))`.
+    if (setting == FunctionResultSetting(Setting::input_format_null_as_default))
+        return (written_as_json || has_type(from, [&](const IDataType & type) { return is_text(type) || may_hold_any(type); }))
+            && has_type(to, [&](const IDataType & type) { return isArray(type) || isTuple(type) || isMap(type) || may_hold_any(type); });
     /// A number becomes an `Enum`, and a `Bool` is read inside a `Variant`.
     if (setting == FunctionResultSetting(Setting::check_conversion_from_numbers_to_enum))
         return has_type(to, [&](const IDataType & type) { return isEnum(type) || may_hold_any(type); })
@@ -842,6 +847,18 @@ bool dateResultDependsOnSetting(const FunctionResultSetting & setting, const Dat
     if (!(setting == FunctionResultSetting(Setting::session_timezone)))
         return true;
     return std::ranges::any_of(arguments, [](const DataTypePtr & type) { return isDateOrDate32(removeLowCardinalityAndNullable(type)); });
+}
+
+bool defaultTextResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & arguments)
+{
+    if (!(setting == FunctionResultSetting(Setting::session_timezone)))
+        return false;
+    auto has_implicit_time_zone = [](const IDataType & type)
+    {
+        const auto * time_zone = dynamic_cast<const TimezoneMixin *>(&type);
+        return time_zone && !time_zone->hasExplicitTimeZone();
+    };
+    return std::ranges::any_of(arguments, [&](const DataTypePtr & type) { return anyInTypeTree(*type, has_implicit_time_zone); });
 }
 
 bool isDecimalOrNullableDecimal(const DataTypePtr & type)
