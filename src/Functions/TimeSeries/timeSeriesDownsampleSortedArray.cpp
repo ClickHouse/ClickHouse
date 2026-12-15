@@ -32,12 +32,6 @@ namespace ErrorCodes
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
-namespace
-{
-    Int64 toTicks(UInt32 timestamp) { return static_cast<Int64>(timestamp); }
-    Int64 toTicks(DateTime64 timestamp) { return timestamp.value; }
-}
-
 /// Keeps the last sample of each interval `(k * interval, (k + 1) * interval]` counted from the Unix epoch.
 class FunctionTimeSeriesDownsampleSortedArray final : public IFunction
 {
@@ -172,10 +166,11 @@ private:
             const size_t end = offsets[i];
             if (begin < end)
             {
-                auto [interval_start, interval_end] = get_interval(toTicks(timestamps_data[begin]));
+                /// The timestamps and `interval_ticks` are in the units of the timestamp type, e.g. milliseconds for `DateTime64(3)`.
+                auto [interval_start, interval_end] = get_interval(static_cast<Int64>(timestamps_data[begin]));
                 for (size_t j = begin; j + 1 < end; ++j)
                 {
-                    const Int64 next = toTicks(timestamps_data[j + 1]);
+                    const Int64 next = static_cast<Int64>(timestamps_data[j + 1]);
                     const bool keep = (next <= interval_start) || (next > interval_end);
                     filter[j] = keep;
                     res_size += keep;
@@ -276,12 +271,12 @@ The `TTL` rules generated for the `samples_downsampling_periods` setting of a `T
     {
         "Usage example",
         R"(
-SELECT timeSeriesDownsampleSortedArray([(100, 1.), (110, 2.), (119, 3.), (120, 4.), (130, 5.)]::Array(Tuple(UInt32, Float64)), 20) AS result
+SELECT timeSeriesDownsampleSortedArray([(1502, 65.), (1509, 66.), (1512, 67.), (1515, 68.), (1520, 69.)]::Array(Tuple(UInt32, Float64)), 12) AS result
         )",
         R"(
-┌─result────────────────────┐
-│ [(100,1),(120,4),(130,5)] │
-└───────────────────────────┘
+┌─result────────────────┐
+│ [(1512,67),(1520,69)] │
+└───────────────────────┘
         )"
     }
     };
