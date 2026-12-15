@@ -40,6 +40,9 @@ void rejectProjections(
 /// Max blocks for sequential consistency reading from replicated table.
 PartitionIdToMaxBlockPtr getMaxAddedBlocks(ReadFromMergeTree * reading);
 
+/// Whether `node` of a query filter is the constant that the literal `literal` of a projection `WHERE` gives.
+bool isConstantOfLiteral(const ActionsDAG::Node & node, const Field & literal);
+
 /// This is a common DAG which is a merge of DAGs from Filter and Expression steps chain.
 /// Additionally, for all the Filter steps, we collect filter conditions into filter_nodes.
 struct QueryDAG
@@ -49,12 +52,15 @@ struct QueryDAG
     /// The combined value of `optimize_constant_columns_after_filter` of the collected filters,
     /// to be set on a `FilterStep` that replaces them.
     std::optional<bool> optimize_constant_columns_after_filter;
+    /// The descriptions of the collected steps, combined as merging the steps combines them, for a step that replaces them.
+    String description;
 
     bool build(QueryPlan::Node & node);
 
 private:
     bool buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & filter_nodes);
     void appendExpression(const ActionsDAG & expression);
+    void appendDescription(const IQueryPlanStep & step);
 };
 
 struct ProjectionCandidate

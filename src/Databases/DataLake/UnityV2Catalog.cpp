@@ -17,6 +17,7 @@
 #include <Common/checkStackSize.h>
 #include <IO/Operators.h>
 #include <IO/WriteHelpers.h>
+#include <IO/parseURI.h>
 #include <sstream>
 #include <Core/NamesAndTypes.h>
 #include <Core/UUID.h>
@@ -197,11 +198,11 @@ AccessToken UnityV2Catalog::retrieveAccessToken() const
     Poco::URI url;
     if (oauth_server_uri.empty())
     {
-        url = Poco::URI(base_url_str);
+        url = DB::parseURI(base_url_str);
         url.setPathEtc("/oidc/v1/token");
     }
     else
-        url = Poco::URI(oauth_server_uri);
+        url = DB::parseURI(oauth_server_uri);
 
     return requestOAuthToken(getContext(), url, getOAuthRequestParams());
 }
@@ -322,7 +323,7 @@ bool UnityV2Catalog::empty() const
     auto all_schemas = getSchemas("");
     for (const auto & schema : all_schemas)
     {
-        if (!getTablesForSchema(schema, 1).empty())
+        if (!getTablesForSchemaIfExists(schema, 1).empty())
             return false;
     }
     return true;
@@ -334,7 +335,7 @@ CatalogTables UnityV2Catalog::getTables() const
     auto all_schemas = getSchemas("");
     for (const auto & schema : all_schemas)
     {
-        auto schema_tables = getTablesForSchema(schema);
+        auto schema_tables = getTablesForSchemaIfExists(schema);
         result.insert(result.end(), schema_tables.begin(), schema_tables.end());
     }
     return result;
@@ -348,7 +349,7 @@ DataLake::ICatalog::Namespaces UnityV2Catalog::getNamespaces() const
 
 CatalogTables UnityV2Catalog::listTablesInNamespaceDirect(const std::string & namespace_name) const
 {
-    return getTablesForSchema(namespace_name);
+    return getTablesForSchemaIfExists(namespace_name);
 }
 
 bool UnityV2Catalog::existsTable(const std::string & schema_name, const std::string & table_name) const
@@ -374,20 +375,47 @@ bool UnityV2Catalog::existsTable(const std::string & schema_name, const std::str
     }
 }
 
-void UnityV2Catalog::checkNamespaceExists(const std::string & schema_name) const
+bool UnityV2Catalog::schemaExists(const std::string & schema_name) const
 {
     try
     {
-        getJSONRequest(std::filesystem::path{SCHEMAS_ENDPOINT} / fmt::format("{}.{}", warehouse, schema_name));
+        (void)getJSONRequest(std::filesystem::path{SCHEMAS_ENDPOINT} / fmt::format("{}.{}", warehouse, schema_name));
+        return true;
     }
     catch (const DB::HTTPException & e)
     {
         if (e.getHTTPStatus() == Poco::Net::HTTPResponse::HTTP_NOT_FOUND)
-            throw DB::Exception(
-                DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
-                "DeltaLake catalog `{}` has no schema `{}` (or the catalog itself does not exist)",
-                warehouse, schema_name);
+            return false;
         throw;
+    }
+}
+
+void UnityV2Catalog::checkNamespaceExists(const std::string & schema_name) const
+{
+    if (!schemaExists(schema_name))
+        throw DB::Exception(
+            DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+            "DeltaLake catalog `{}` has no schema `{}` (or the catalog itself does not exist)",
+            warehouse, schema_name);
+}
+
+CatalogTables UnityV2Catalog::getTablesForSchemaIfExists(const std::string & schema, size_t limit) const
+{
+    try
+    {
+        return getTablesForSchema(schema, limit);
+    }
+    catch (const DB::HTTPException & e)
+    {
+        /// Another client may drop a schema between it being listed and its tables being listed, and
+        /// in a shared catalog that must not fail the whole `SHOW TABLES` / `system.tables`. A 404 does
+        /// not say what is missing (see `existsTable`), so probe the schema: if it is still there, the
+        /// 404 means something else and keeps propagating.
+        if (e.getHTTPStatus() != Poco::Net::HTTPResponse::HTTP_NOT_FOUND || schemaExists(schema))
+            throw;
+
+        LOG_DEBUG(log, "Unity schema {}.{} disappeared while listing its tables: {}", warehouse, schema, e.displayText());
+        return {};
     }
 }
 
@@ -916,6 +944,7 @@ CatalogTables UnityV2Catalog::getTablesForSchema(const std::string & schema, siz
     params.push_back({"max_results", DB::toString(limit)});
 
     CatalogTables tables;
+    std::unordered_set<String> seen_tokens;
     do
     {
         String json_str;
@@ -965,6 +994,7 @@ CatalogTables UnityV2Catalog::getTablesForSchema(const std::string & schema, siz
                 auto continuation_token = object->get("next_page_token").extract<String>();
                 if (continuation_token.empty())
                     break;
+                checkUnityPageTokenIsNew(seen_tokens, continuation_token, fmt::format("the tables of schema `{}.{}`", warehouse, schema));
 
                 if (params.size() == 4)
                     params.pop_back();
@@ -991,6 +1021,7 @@ ICatalog::Namespaces UnityV2Catalog::getSchemas(const std::string & base_prefix,
     params.push_back({"catalog_name", warehouse});
 
     ICatalog::Namespaces schemas;
+    std::unordered_set<String> seen_tokens;
     do
     {
         String json_str;
@@ -1011,7 +1042,8 @@ ICatalog::Namespaces UnityV2Catalog::getSchemas(const std::string & base_prefix,
                 for (size_t i = 0; i < schemas_object->size(); ++i)
                 {
                     auto schema_info = schemas_object->get(static_cast<int>(i)).extract<Poco::JSON::Object::Ptr>();
-                    chassert(schema_info->get("catalog_name").extract<String>() == warehouse);
+                    if (!isUnitySchemaOfCatalog(schema_info, warehouse))
+                        continue;
                     auto schema_name = parseFullSchemaName(schema_info->get("full_name").extract<String>());
 
                     if (schema_name.schema_name.starts_with(base_prefix))
@@ -1030,6 +1062,7 @@ ICatalog::Namespaces UnityV2Catalog::getSchemas(const std::string & base_prefix,
                 auto continuation_token = object->get("next_page_token").extract<String>();
                 if (continuation_token.empty())
                     break;
+                checkUnityPageTokenIsNew(seen_tokens, continuation_token, fmt::format("the schemas of catalog `{}`", warehouse));
 
                 if (params.size() == 2)
                     params.pop_back();

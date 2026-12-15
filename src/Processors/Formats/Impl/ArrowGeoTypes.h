@@ -2,17 +2,14 @@
 
 #include <Common/WKB.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Columns/IColumn_fwd.h>
+#include <DataTypes/IDataType_fwd.h>
 
 #include <Poco/Dynamic/Var.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 #include <base/types.h>
-
-#if USE_ARROW_LIBRARY
-#    include <arrow/util/key_value_metadata.h>
-#    include <arrow/array/array_binary.h>
-#endif
 
 namespace DB
 {
@@ -57,10 +54,6 @@ struct GeoColumnMetadata
     };
     std::optional<BboxCovering> covering_bbox;
 };
-
-#if USE_ARROW_LIBRARY
-const std::string * extractGeoMetadata(std::shared_ptr<const arrow::KeyValueMetadata> metadata);
-#endif
 
 UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> parseGeoMetadataEncoding(const std::string * geo_json_str);
 
