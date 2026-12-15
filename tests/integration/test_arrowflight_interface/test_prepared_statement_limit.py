@@ -23,8 +23,14 @@ node = cluster.add_instance(
 )
 
 
-def get_client(username=None, password=None):
-    session_id = ''.join(random.choices(string.ascii_letters + string.digits, k=16))
+def random_session_id():
+    return ''.join(random.choices(string.ascii_letters + string.digits, k=16))
+
+
+def get_client(username=None, password=None, session_id=None):
+    """`session_id=None` opens a new session, `session_id=""` makes session-less calls."""
+    if session_id is None:
+        session_id = random_session_id()
     return FlightSQLClient(
         host=node.ip_address,
         port=8888,
@@ -32,7 +38,7 @@ def get_client(username=None, password=None):
         disable_server_verification=True,
         username=username,
         password=password,
-        metadata={'x-clickhouse-session-id': session_id},
+        metadata={'x-clickhouse-session-id': session_id} if session_id else {},
         features={'metadata-reflection': 'true'},
     )
 
@@ -154,23 +160,26 @@ def test_prepared_statement_not_accessible_by_other_user():
     stmt.close()
 
 
-def test_prepared_statement_of_dropped_user_not_accessible_by_recreated_user():
-    """A user created again with the name of a dropped user cannot use its prepared statements, and they do not count toward its limit."""
+@pytest.mark.parametrize("with_session", [True, False], ids=["session", "sessionless"])
+def test_prepared_statement_of_dropped_user_not_accessible_by_recreated_user(with_session):
+    """A user created again with the name of a dropped user cannot use its prepared statements, and they do not count toward its limit.
+    Both users send the same session ID, or none."""
+    session_id = random_session_id() if with_session else ""
     node.query("CREATE USER OR REPLACE ps_dropped IDENTIFIED BY 'p1'")
     try:
-        old_client = get_client("ps_dropped", "p1")
+        old_client = get_client("ps_dropped", "p1", session_id)
         stmts = [old_client.prepare(f"SELECT ? + {i}") for i in range(3)]  # the limit of 3
         stmts[0].bind_parameters(pa.record_batch([pa.array([1], type=pa.int32())], names=["0"]))
         assert old_client.execute(stmts[0]).column(0).to_pylist() == [1]
 
         node.query("DROP USER ps_dropped")
         node.query("CREATE USER ps_dropped IDENTIFIED BY 'p2'")
-        new_client = get_client("ps_dropped", "p2")
+        new_client = get_client("ps_dropped", "p2", session_id)
         stolen = PreparedStatement(new_client, stmts[0].handle, None, None)
 
         with pytest.raises(pa.lib.ArrowKeyError, match="Prepared statement handle not found"):
             new_client.execute(stolen)
-        with pytest.raises((pa.lib.ArrowException, flight.FlightError), match="Prepared statement handle not found"):
+        with pytest.raises(pa.lib.ArrowKeyError, match="Prepared statement handle not found"):
             stolen.bind_parameters(pa.record_batch([pa.array([5], type=pa.int32())], names=["0"]))
 
         own = [new_client.prepare(f"SELECT {i}") for i in range(3)]
@@ -181,20 +190,24 @@ def test_prepared_statement_of_dropped_user_not_accessible_by_recreated_user():
         node.query("DROP USER IF EXISTS ps_dropped")
 
 
-def test_prepared_statement_stays_with_renamed_user():
-    """After `ALTER USER ... RENAME TO`, the renamed user keeps its prepared statements, and a new user with the old name cannot use or close them."""
+@pytest.mark.parametrize("with_session", [True, False], ids=["session", "sessionless"])
+def test_prepared_statement_stays_with_renamed_user(with_session):
+    """After `ALTER USER ... RENAME TO`, the renamed user keeps its prepared statements, and a new user with the old name cannot use or close them.
+    All clients send the same session ID, or none, so that close-all of the new user looks at the statement."""
+    session_id = random_session_id() if with_session else ""
     node.query("CREATE USER OR REPLACE ps_renamed IDENTIFIED BY 'p1'")
     try:
-        stmt = get_client("ps_renamed", "p1").prepare("SELECT 42")
+        stmt = get_client("ps_renamed", "p1", session_id).prepare("SELECT 42")
         node.query("ALTER USER ps_renamed RENAME TO ps_renamed_new")
         node.query("CREATE USER ps_renamed IDENTIFIED BY 'p2'")
 
-        other = get_client("ps_renamed", "p2")
+        other = get_client("ps_renamed", "p2", session_id)
         with pytest.raises(pa.lib.ArrowKeyError, match="Prepared statement handle not found"):
             other.execute(stmt)
         other.close_prepared_statement(stmt.handle)  # ignored: not the owner
+        other.close_all_prepared_statements()  # closes only its own statements
 
-        renamed = get_client("ps_renamed_new", "p1")
+        renamed = get_client("ps_renamed_new", "p1", session_id)
         assert renamed.execute(stmt).column(0).to_pylist() == [42]
         renamed.close_prepared_statement(stmt.handle)
         with pytest.raises(pa.lib.ArrowKeyError, match="Prepared statement handle not found"):

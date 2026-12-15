@@ -550,10 +550,10 @@ String CallsData::generatePreparedStatementHandle()
     return PREPARED_STATEMENT_HANDLE_PREFIX + toString(UUIDHelpers::generateV4());
 }
 
-Result<String> CallsData::createPreparedStatement(PreparedStatementInfo info, const String & session_id, std::optional<Duration> session_timeout)
+Result<String> CallsData::createPreparedStatement(PreparedStatementInfo info, const UUID & user_id, const String & session_id, std::optional<Duration> session_timeout)
 {
     String handle = generatePreparedStatementHandle();
-    LOG_DEBUG(log, "Creating prepared statement {} for user {}", handle, info.username);
+    LOG_DEBUG(log, "Creating prepared statement {} for user {} ({})", handle, info.username, user_id);
     auto shared_info = std::make_shared<PreparedStatementInfo>(std::move(info));
     std::optional<Timestamp> expiration_time;
     if (use_session_timeout_for_ps_lifetime && session_timeout)
@@ -566,12 +566,12 @@ Result<String> CallsData::createPreparedStatement(PreparedStatementInfo info, co
     if (max_prepared_statements_per_user > 0)
     {
         auto & by_user = prep_statements.get<ByUserID>();
-        if (by_user.count(shared_info->user_id) >= max_prepared_statements_per_user)
+        if (by_user.count(user_id) >= max_prepared_statements_per_user)
             return Status::CapacityError(
                 "Too many prepared statements for user ", shared_info->username,
                 " (limit: ", std::to_string(max_prepared_statements_per_user), ")");
     }
-    prep_statements.emplace(PreparedStatementEntry{handle, session_id, shared_info->user_id, entry_expiration, std::move(shared_info)});
+    prep_statements.emplace(PreparedStatementEntry{handle, session_id, user_id, entry_expiration, std::move(shared_info)});
     if (expiration_time)
         updateNextExpirationTime();
     return handle;
@@ -621,7 +621,7 @@ void CallsData::closePreparedStatement(const String & handle, const UUID & user_
     if (it->user_id != user_id)
         return;
     bool had_expiration = (it->expiration_time != Timestamp::max());
-    LOG_DEBUG(log, "Closing prepared statement {} for user {}", handle, it->info->username);
+    LOG_DEBUG(log, "Closing prepared statement {} for user {} ({})", handle, it->info->username, user_id);
     by_handle.erase(it);
     if (had_expiration)
         updateNextExpirationTime();
@@ -641,7 +641,7 @@ void CallsData::closeAllPreparedStatements(const UUID & user_id, const String & 
         {
             if (it->user_id == user_id)
             {
-                LOG_DEBUG(log, "Closing prepared statement {} (close-all for user={}, session={})", it->handle, it->info->username, session_id);
+                LOG_DEBUG(log, "Closing prepared statement {} (close-all for user={} ({}), session={})", it->handle, it->info->username, user_id, session_id);
                 it = by_session.erase(it);
                 any_erased = true;
             }
@@ -658,7 +658,7 @@ void CallsData::closeAllPreparedStatements(const UUID & user_id, const String & 
         {
             if (it->session_id.empty())
             {
-                LOG_DEBUG(log, "Closing prepared statement {} (close-all for user={}, session={})", it->handle, it->info->username, session_id);
+                LOG_DEBUG(log, "Closing prepared statement {} (close-all for user={} ({}), session={})", it->handle, it->info->username, user_id, session_id);
                 it = by_user.erase(it);
                 any_erased = true;
             }

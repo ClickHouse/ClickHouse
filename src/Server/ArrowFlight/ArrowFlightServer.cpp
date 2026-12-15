@@ -1752,7 +1752,6 @@ Status ArrowFlightServer::doAction(const AuthMiddleware & auth, const protocol::
         /// Validate syntax and infer result schema by executing the substituted query up to schema stage.
         ArrowFlight::PreparedStatementInfo info;
         info.query_parts = std::move(query_parts);
-        info.user_id = auth.getUserID();
         info.username = auth.getUsername();
 
         auto query_context = session->makeQueryContext();
@@ -1813,7 +1812,7 @@ Status ArrowFlightServer::doAction(const AuthMiddleware & auth, const protocol::
         if (calls_data->usesSessionTimeoutForPsLifetime() && auth.getSessionTimeout().count() > 0)
             session_timeout_for_ps = std::chrono::duration_cast<ArrowFlight::Duration>(auth.getSessionTimeout());
 
-        FLIGHT_ASSIGN_OR_RAISE(auto handle, calls_data->createPreparedStatement(std::move(info), auth.getSessionId(), session_timeout_for_ps))
+        FLIGHT_ASSIGN_OR_RAISE(auto handle, calls_data->createPreparedStatement(std::move(info), auth.getUserID(), auth.getSessionId(), session_timeout_for_ps))
 
         /// Build the protobuf result.
         protocol::sql::ActionCreatePreparedStatementResult result;
@@ -1853,8 +1852,8 @@ Status ArrowFlightServer::doAction(const AuthMiddleware & auth, const protocol::
         if (handle.empty())
         {
             const auto & sid = auth.getSessionId();
-            LOG_DEBUG(log, "ClosePreparedStatement request: closing all statements for user={}, session={}",
-                auth.getUsername(), sid.empty() ? "(none)" : sid);
+            LOG_DEBUG(log, "ClosePreparedStatement request: closing all statements for user={} ({}), session={}",
+                auth.getUsername(), auth.getUserID(), sid.empty() ? "(none)" : sid);
             calls_data->closeAllPreparedStatements(auth.getUserID(), sid);
         }
         else

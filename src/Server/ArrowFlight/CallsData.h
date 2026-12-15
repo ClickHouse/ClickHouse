@@ -133,8 +133,7 @@ struct PreparedStatementInfo
     /// For "SELECT ? + ?" this is ["SELECT ", " + ", ""].
     /// The number of parameters equals query_parts.size() - 1.
     std::vector<String> query_parts;
-    /// The user who created this prepared statement; the ID owns it, the name is for messages.
-    UUID user_id;
+    /// The name of the user who created this prepared statement, for messages.
     String username;
     /// Schema of the result set (may be nullptr for non-SELECT queries).
     /// The schema of the result, serialized as Arrow Flight does, when it is known.
@@ -212,12 +211,12 @@ public:
 
     void stopWaitingNextExpirationTime();
 
-    /// Creates a prepared statement and returns its opaque handle.
+    /// Creates a prepared statement owned by user_id and returns its opaque handle.
     /// If session_id is non-empty, the prepared statement is associated with
     /// that session and will be cleaned up when the session closes.
     /// If session_timeout is provided and use_session_timeout_for_ps_lifetime is true,
     /// it overrides prepared_statements_lifetime for expiration.
-    [[nodiscard]] Result<String> createPreparedStatement(PreparedStatementInfo info, const String & session_id = {}, std::optional<Duration> session_timeout = {});
+    [[nodiscard]] Result<String> createPreparedStatement(PreparedStatementInfo info, const UUID & user_id, const String & session_id = {}, std::optional<Duration> session_timeout = {});
 
     /// Returns a snapshot copy of a prepared statement's info by handle.
     /// Checks that the caller is the owner.
