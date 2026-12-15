@@ -404,10 +404,6 @@ void optimizeLimitForAggregationInOrder(QueryPlan::Node & root);
 void useShuffleForOrderByRand(QueryPlan::Node & node);
 void optimizeLimitByInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void pushLimitByIntoSort(const Stack & stack, bool push_down_limit);
-/// Descends from `node` through order-preserving steps to the reading step below it and marks that
-/// read as preferring multiple streams, so `PrefetchingConcatProcessor` does not collapse the
-/// per-stream pipeline into a single stream and serialize per-stream work above the read.
-void preferMultipleStreamsForReadingBelow(QueryPlan::Node * node);
 void optimizeAggregationPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void optimizeLimitByPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void optimizeDistinctPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
@@ -490,6 +486,10 @@ void applyOrder(const QueryPlanOptimizationSettings & optimization_settings, Que
 /// A separate tree traverse that propagates the stream-disjointness property (no two output streams
 /// carry the same key value).
 void applyStreamDisjointness(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root);
+
+/// Tells a sorting that merges streams read in order that they are consecutive ranges of one data part, if the
+/// `ReadFromMergeTree` below it reads one part and the steps between them keep every stream. Then the sorting concatenates them.
+void useConcatForReadInOrderOfSinglePart(QueryPlan::Node & node);
 
 /// Lets an offset based parallel replicas read use several replicas of a shard only if no consumer needs stream order.
 void allowReadingShardsFromSeveralReplicas(QueryPlan::Node & root);

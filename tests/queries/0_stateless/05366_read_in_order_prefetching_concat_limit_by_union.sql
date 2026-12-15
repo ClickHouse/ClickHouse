@@ -1,9 +1,9 @@
 -- Tags: no-random-settings, no-random-merge-tree-settings
 -- An `ORDER BY ... LIMIT BY ...` over a `UNION ALL` attaches the per-stream
 -- `LimitBySortedStreamTransform` pre-filter above the union, and every union branch is read in
--- order. The opt-out from `PrefetchingConcatProcessor` must reach the reads of all branches,
--- otherwise each branch collapses its single-part read into one stream and serializes the
--- per-stream pre-filter that the opt-out protects.
+-- order. No branch may collapse its single-part read into one stream below the pre-filter,
+-- which would serialize it: the streams of a union are merged, not concatenated by
+-- `PrefetchingConcatProcessor`.
 --
 -- As in `04656_read_in_order_prefetching_concat_limit_by_prefix`, the pipeline shape depends on
 -- many `MergeTree` and query-plan settings, so randomization is disabled and the relevant ones are pinned.
