@@ -255,10 +255,10 @@ ISO WKB and EWKB inputs with `Z`, `M`, or `ZM` coordinates are accepted. Only X 
     {
         "Usage example",
         R"(
-SELECT toTypeName(readWKBPoint(unhex('0101000000333333333333f33f3333333333330b40')));
+SELECT readWKBPoint(unhex('0101000000333333333333f33f3333333333330b40'));
         )",
         R"(
-Point
+(1.2,3.4)
         )"
     }
     };
