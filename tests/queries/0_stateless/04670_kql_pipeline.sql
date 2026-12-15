@@ -49,6 +49,13 @@ datatable (V:long) [1, 2, 3] | summarize avg(V), min(V), max(V);
 -- A filter after summarize applies to the aggregate, like HAVING.
 datatable (K:string, V:long) ['a', 1, 'a', 2, 'b', 3] | summarize T = sum(V) by K | where T > 2 | sort by K asc;
 
+print '-- arg_max / arg_min --';
+datatable (Score:long, Label:string) [1, 'z', 2, 'a']
+| summarize max_label = arg_max(Score, Label), min_label = arg_min(Score, Label);
+datatable (G:string, Score:long, Label:string) ['x', 1, 'z', 'x', 2, 'a', 'y', 10, 'b', 'y', 3, 'x']
+| summarize max_label = arg_max(Score, Label), min_label = arg_min(Score, Label) by G
+| sort by G asc;
+
 print '-- distinct / count --';
 datatable (N:long) [1, 1, 2] | distinct N | sort by N asc;
 datatable (N:long) [1, 1, 2] | count;
