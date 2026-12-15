@@ -12,6 +12,8 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PositionDeleteTransform.h>
 
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergDataObjectInfo.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/DataFileMinMaxStatistics.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Common/Exception.h>
 
 #include <IO/ReadHelpers.h>
@@ -85,6 +87,37 @@ IcebergDataObjectInfo::IcebergDataObjectInfo(
 IcebergDataObjectInfo::IcebergDataObjectInfo(const RelativePathWithMetadata & path_)
     : ObjectInfo(path_)
 {
+}
+
+void IcebergDataObjectInfo::setManifestEntryForStatistics(
+    Iceberg::ProcessedManifestFileEntryPtr manifest_entry_,
+    std::shared_ptr<Iceberg::IcebergSchemaProcessor> schema_processor_,
+    std::shared_ptr<const IcebergNameMapping> name_mapping_)
+{
+    manifest_entry = std::move(manifest_entry_);
+    schema_processor = std::move(schema_processor_);
+    name_mapping = std::move(name_mapping_);
+}
+
+std::optional<MinMaxCountStatistics> IcebergDataObjectInfo::getMinMaxCountStatisticsFromManifest(const MinMaxCountColumns & columns) const
+{
+    if (!manifest_entry || !schema_processor)
+        return {};
+
+    auto requested_columns = Iceberg::getRequestedMinMaxCountColumns(columns, *schema_processor, info.schema_id_relevant_to_iterator);
+    if (!requested_columns)
+        return {};
+
+    std::optional<UnorderedSetWithMemoryTracking<Int64>> unbound_field_ids;
+    if (name_mapping && !requested_columns->empty())
+    {
+        if (!schema_processor->hasClickHouseTableSchemaById(manifest_entry->resolved_schema_id))
+            return {};
+        unbound_field_ids = schema_processor->getFieldIdsUnboundByNameMapping(*name_mapping, manifest_entry->resolved_schema_id);
+    }
+
+    return Iceberg::getDataFileMinMaxCountStatistics(
+        *manifest_entry, *schema_processor, *requested_columns, unbound_field_ids ? &*unbound_field_ids : nullptr);
 }
 
 IcebergDataObjectInfo::IcebergDataObjectInfo(const RelativePathWithMetadata & path_, const Iceberg::IcebergObjectSerializableInfo & info_)
