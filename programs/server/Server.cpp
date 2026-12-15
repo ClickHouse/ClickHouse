@@ -190,6 +190,7 @@
 #endif
 
 #if USE_SSL
+#    include <Poco/Net/DistrustedCertificates.h>
 #    include <Poco/Net/SecureServerSocket.h>
 #    include <Server/CertificateReloader.h>
 #    include <Server/ACME/Client.h>
@@ -2864,6 +2865,11 @@ try
                     reload_server_settings[ServerSetting::streaming_exchange_sndbuf],
                     reload_server_settings[ServerSetting::streaming_exchange_rcvbuf]);
             }
+
+#if USE_SSL
+            /// Before `config().replace`: an invalid entry rejects the reload.
+            Poco::Net::loadDistrustedPublicKeys(*reload_config);
+#endif
 
             config().replace("default", loaded_config, PRIO_DEFAULT, true);
 
