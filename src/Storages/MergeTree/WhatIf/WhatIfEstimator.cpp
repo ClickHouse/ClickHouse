@@ -127,28 +127,8 @@ std::shared_ptr<MergeTreeData> tryResolveSingleMergeTree(const QueryTreeNodePtr 
     return result;
 }
 
-/// the metadata that the plans of the statement read the table with
-StorageMetadataPtr getPlannedMetadata(const QueryTreeNodePtr & query_tree, const MergeTreeData & data, const ContextPtr & context)
+StorageMetadataPtr getCurrentMetadata(const MergeTreeData & data, const ContextPtr & context)
 {
-    const auto root = std::static_pointer_cast<ITableExpressionNode>(query_tree);
-    for (const auto & node : extractTableExpressions(root, /* add_array_join = */ false, /* recursive = */ true))
-    {
-        StoragePtr storage;
-        StorageSnapshotPtr snapshot;
-        if (const auto * table = node->as<TableNode>())
-        {
-            storage = table->getStorage();
-            snapshot = table->getStorageSnapshot();
-        }
-        else if (const auto * table_function = node->as<TableFunctionNode>())
-        {
-            storage = table_function->getStorage();
-            snapshot = table_function->getStorageSnapshot();
-        }
-        if (snapshot && castStorage<MergeTreeData>(storage, DeferredTable::Load).get() == &data)
-            return snapshot->metadata;
-    }
-    /// a read outside the join tree, such as one only in an `IN` subquery or through a view
     const auto metadata = data.getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
     return StorageMetadataPtr(metadata);
 }
@@ -494,8 +474,8 @@ WhatIfResult estimateHypotheticalObjects(
 
         if (const auto mt = tryResolveSingleMergeTree(analyzed_query))
         {
-            const auto objects = validateHypotheticalObjects(
-                context->getHypotheticalObjectStore(), *mt, getPlannedMetadata(analyzed_query, *mt, context), context);
+            const auto objects
+                = validateHypotheticalObjects(context->getHypotheticalObjectStore(), *mt, getCurrentMetadata(*mt, context), context);
 
             /// Empty table -> ReadNothing, report a zero baseline
             if (mt->getActivePartsCount() == 0)
@@ -540,8 +520,6 @@ WhatIfResult estimateHypotheticalObjects(
 
     auto * read_step = read_steps[0];
     const auto & data = read_step->getMergeTreeData();
-    const auto objects = validateHypotheticalObjects(
-        context->getHypotheticalObjectStore(), data, getPlannedMetadata(analyzed_query, data, context), context);
 
     /// TODO(yariks5s): FINAL prevents skip indexes from pruning granules (the merge needs every
     /// granule), so a hypothetical index can't help. Report not_applicable
@@ -568,6 +546,13 @@ WhatIfResult estimateHypotheticalObjects(
     if (!analysis_ptr)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "EXPLAIN WHATIF: query analysis result is not available");
     const auto & analysis = *analysis_ptr;
+
+    /// the candidates scan with the read step's metadata; a read served from a projection carries the projection's and scans nothing
+    const auto objects = validateHypotheticalObjects(
+        context->getHypotheticalObjectStore(),
+        data,
+        analysis.readFromProjection() ? getCurrentMetadata(data, context) : read_step->getStorageMetadata(),
+        context);
 
     const RangesInDataParts & baseline_parts = analysis.parts_with_ranges;
 
