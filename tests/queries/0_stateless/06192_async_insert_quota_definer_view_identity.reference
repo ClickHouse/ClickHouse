@@ -1,0 +1,7 @@
+--- KEYED BY forwarded_ip_address
+10.0.0.1	1
+10.0.0.2	2
+--- KEYED BY normalized_query_hash
+INSERT INTO src_hash VALUES	1
+INSERT INTO src_hash (x) VALUES	2
+rows:	6
