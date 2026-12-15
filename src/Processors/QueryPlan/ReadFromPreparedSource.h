@@ -53,4 +53,7 @@ private:
 /// with the row level filter and the `PREWHERE` of `query_info` applied to it.
 void addEmptySourceToQueryPlan(QueryPlan & query_plan, const Block & source_header, const SelectQueryInfo & query_info);
 
+/// Throws INCORRECT_DATA unless `header` is a single UInt8 column, the only column a `system.one` source produces.
+void checkSystemOneHeader(const Block & header, std::string_view step_name);
+
 }
