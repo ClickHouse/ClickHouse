@@ -1098,14 +1098,16 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
     const char * s = buf.position();
     const char * buf_end = buf.buffer().end();
 
-    /// Look at most at hhh:mm:ss. If more bytes are in the buffer, the whole value is there.
+    /// A value can be split only by the end of a buffer that has at most hhh:mm:ss left. In-memory buffers hold the whole value.
     const char * token_end = s;
-    const char * scan_end = s + std::min<size_t>(buf_end - s, 9);
-    while (token_end < scan_end && (isNumericASCII(*token_end) || isSymbolIn(*token_end, allowed_time_delimiters)))
-        ++token_end;
+    if (buf_end - s <= 9 && !buf.isMemoryBuffer())
+    {
+        while (token_end < buf_end && (isNumericASCII(*token_end) || isSymbolIn(*token_end, allowed_time_delimiters)))
+            ++token_end;
+    }
 
     /// The value may continue in the next buffer, so copy it and parse the copy.
-    if (token_end == buf_end && !buf.isMemoryBuffer())
+    if (token_end == buf_end)
     {
         /// Look ahead past the buffer end, then consume only what the value takes, as if it were all in the buffer.
         if (auto * peekable = dynamic_cast<PeekableReadBuffer *>(&buf))
