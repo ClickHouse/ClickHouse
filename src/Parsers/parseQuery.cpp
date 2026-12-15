@@ -107,17 +107,16 @@ void writeQueryWithHighlightedErrorPositions(
 }
 
 
-/** The query is quoted in the error message in two ways.
-  *
-  * With `hilite`, the message is for the terminal of the user who has typed the query,
-  * and the whole query is shown as it is, with the place of the error highlighted.
-  *
-  * Without it, the message is for anyone: it is written to the server log, to `system.query_log`, to `system.errors`,
-  * and whatever has sent the query writes it down as well. A part of the query that begins at the place of the error
-  * is shown in it, and this part was not parsed, so it is unknown what is secret there: a query with a typo before
-  * `IDENTIFIED BY 'password'` is no less likely than any other. So what is likely to be a secret is hidden,
-  * see `hideSecretsInUnparsedQuery`. The position of the error is still in the message.
-  */
+/// The query is quoted in the error message in two ways.
+///
+/// With `hilite`, the message is for the terminal of the user who has typed the query,
+/// and the whole query is shown as it is, with the place of the error highlighted.
+///
+/// Without it, the message is for anyone: it is written to the server log, to `system.query_log`, to `system.errors`,
+/// and whatever has sent the query writes it down as well. A part of the query that begins at the place of the error
+/// is shown in it, and this part was not parsed, so it is unknown what is secret there: a query with a typo before
+/// `IDENTIFIED BY 'password'` is no less likely than any other. So what is likely to be a secret is hidden,
+/// see `hideSecretsInUnparsedQuery`. The position of the error is still in the message.
 struct QuotedQuery
 {
     const char * begin;

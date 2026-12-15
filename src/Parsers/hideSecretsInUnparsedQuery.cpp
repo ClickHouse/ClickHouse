@@ -57,15 +57,14 @@ bool isWordOrQuoted(TokenType type)
         || type == TokenType::Error || isQuoted(type);
 }
 
-/** Tells, from the tokens of a text one after another, if the quotes of the text do not pair the way
-  * the author of the text meant them to, so that what the lexer takes for string literals is not what
-  * the author wrote as string literals:
-  *
-  * - a quote, a heredoc or a multiline comment is not closed;
-  * - a word touches a quote: `'Alice, 'qwerty') -- it's` has a quote missing after `Alice` and an even number of quotes,
-  *   and the lexer makes of it the string literal `'Alice, '`, the word `qwerty` and the string literal `') -- it'`.
-  *   A query has punctuation or whitespace next to a quote.
-  */
+/// Tells, from the tokens of a text one after another, if the quotes of the text do not pair the way
+/// the author of the text meant them to, so that what the lexer takes for string literals is not what
+/// the author wrote as string literals:
+///
+/// - a quote, a heredoc or a multiline comment is not closed;
+/// - a word touches a quote: `'Alice, 'qwerty') -- it's` has a quote missing after `Alice` and an even number of quotes,
+///   and the lexer makes of it the string literal `'Alice, '`, the word `qwerty` and the string literal `') -- it'`.
+///   A query has punctuation or whitespace next to a quote.
 class QuotePairing
 {
 public:
@@ -342,13 +341,12 @@ bool carriesValue(TokenType type, bool is_formatted_query)
         || type == TokenType::QuotedIdentifier || (type == TokenType::BareWord && !is_formatted_query);
 }
 
-/** What a token means, regardless of how it is written, so that a token of the query can be compared with a token
-  * of the text that the query is formatted to: `'a''b'`, `'a\'b'` and `$$a'b$$` are the same string,
-  * `0x10` and `16` are the same number.
-  *
-  * A name is the same as a string literal with this text. A value can be written as a name in some places
-  * (`PASSWORD qwerty` in the source of a dictionary), and it is formatted with quotes then, as every name is here.
-  */
+/// What a token means, regardless of how it is written, so that a token of the query can be compared with a token
+/// of the text that the query is formatted to: `'a''b'`, `'a\'b'` and `$$a'b$$` are the same string,
+/// `0x10` and `16` are the same number.
+///
+/// A name is the same as a string literal with this text. A value can be written as a name in some places
+/// (`PASSWORD qwerty` in the source of a dictionary), and it is formatted with quotes then, as every name is here.
 String valueOfToken(const Token & token)
 {
     if (token.type != TokenType::BareWord)
@@ -378,16 +376,15 @@ String valueOfToken(const Token & token)
     return "string " + String(token.begin, token.end);
 }
 
-/** What a query with secrets shows and what it hides when it is formatted for logging.
-  *
-  * The AST does not tell which of its nodes are secret: every node hides its own secrets while it is formatted
-  * (`ASTFunction` asks the engine about its arguments, `ASTAuthenticationData` hides a password, and so on).
-  * So the AST is formatted with the secrets and without them, and the values that are in the first text
-  * and are not in the second one are the secrets. It does not depend on what kinds of secrets there are.
-  *
-  * Only the values are compared, not the keywords: a query that sets a password is formatted without
-  * the whole `BY 'qwerty'`, and it is not `BY` that is secret there.
-  */
+/// What a query with secrets shows and what it hides when it is formatted for logging.
+///
+/// The AST does not tell which of its nodes are secret: every node hides its own secrets while it is formatted
+/// (`ASTFunction` asks the engine about its arguments, `ASTAuthenticationData` hides a password, and so on).
+/// So the AST is formatted with the secrets and without them, and the values that are in the first text
+/// and are not in the second one are the secrets. It does not depend on what kinds of secrets there are.
+///
+/// Only the values are compared, not the keywords: a query that sets a password is formatted without
+/// the whole `BY 'qwerty'`, and it is not `BY` that is secret there.
 struct ValuesOfFormattedQuery
 {
     /// The values that are hidden, and whether a token of the query has this value.

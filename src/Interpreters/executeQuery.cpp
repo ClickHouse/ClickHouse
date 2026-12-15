@@ -570,12 +570,11 @@ static String httpRequestURLForLogging(const ContextPtr & context)
     return String(stripQueryAndFragment(url));
 }
 
-/** The text for the logs of a query that has no AST, because it is not parsed.
-  *
-  * If it is SQL with a syntax error, the part of it before the error is parsed, to hide in this part exactly
-  * what is hidden in a query without a syntax error. Everything that is likely to be a secret is hidden
-  * in the rest of it, and in a query that is not parsed for another reason or is written in another dialect.
-  */
+/// The text for the logs of a query that has no AST, because it is not parsed.
+///
+/// If it is SQL with a syntax error, the part of it before the error is parsed, to hide in this part exactly
+/// what is hidden in a query without a syntax error. Everything that is likely to be a secret is hidden
+/// in the rest of it, and in a query that is not parsed for another reason or is written in another dialect.
 static String hideSecretsInQueryThatIsNotParsed(
     const String & query,
     bool is_sql_with_syntax_error,
