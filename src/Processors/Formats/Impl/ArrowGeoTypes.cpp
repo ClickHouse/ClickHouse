@@ -3,6 +3,7 @@
 #include <bit>
 #include <cstring>
 #include <IO/ReadBuffer.h>
+#include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <base/types.h>
 #include <Common/Exception.h>

@@ -703,6 +703,38 @@ private:
 }
 
 
+bool parseWKTCoordinate(std::string_view token, Float64 & value)
+{
+    if (token.empty())
+        return false;
+
+    /// The same acceptance as `Reader::readCoordinate` and `Reader::readOtherNumber` for a whole token.
+    const char * token_end = token.data() + token.size();
+    const char * number_begin = token.data();
+    if (*number_begin == '+' && number_begin + 1 != token_end && startsNumber(number_begin[1]))
+        ++number_begin;
+
+    const char * first_digit = number_begin;
+    if (*first_digit == '-')
+        ++first_digit;
+
+    if (first_digit != token_end && startsNumber(*first_digit))
+    {
+        auto [parsed_end, error] = fast_float::from_chars(number_begin, token_end, value, fast_float::chars_format::general);
+        if (parsed_end == token_end)
+        {
+            if (error != std::errc())
+                return false;
+            if (std::fabs(value) >= MIN_NORMAL || value == 0)
+                return true;
+            /// Subnormal numbers are accepted only if no bits are lost.
+            return isEqualToSubnormal(token, value);
+        }
+    }
+
+    return parseSpecialNumber(token, value);
+}
+
 bool readWKT(std::string_view wkt, Point & point)
 {
     Reader reader(wkt);

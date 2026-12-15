@@ -1,8 +1,7 @@
 #pragma once
 
 #include <Common/Exception.h>
-#include <IO/ReadBufferFromString.h>
-#include <IO/ReadHelpers.h>
+#include <Common/Geometry/WKT.h>
 #include <boost/algorithm/string/predicate.hpp>
 
 #include <optional>
@@ -81,9 +80,9 @@ inline std::optional<std::string> normalizeWKTDimensions(std::string_view wkt, b
             const size_t number_start = pos;
             while (pos < wkt.size() && !isWKTSeparator(wkt[pos]) && wkt[pos] != '(' && wkt[pos] != ')' && wkt[pos] != ',')
                 ++pos;
-            ReadBufferFromString number(wkt.substr(number_start, pos - number_start));
+            /// The same syntax of a number as in `Geo::readWKT`, including hexadecimal numbers, infinities and NaN.
             Float64 value = 0;
-            if (!tryReadFloatTextPrecise(value, number) || !number.eof())
+            if (!Geo::parseWKTCoordinate(wkt.substr(number_start, pos - number_start), value))
                 throw Exception(
                     ErrorCodes::CANNOT_PARSE_TEXT, "Cannot parse WKT coordinate: {}", wkt.substr(number_start, pos - number_start));
             if (ordinate == 1)

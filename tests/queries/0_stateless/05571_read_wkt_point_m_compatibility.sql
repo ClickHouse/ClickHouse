@@ -44,3 +44,9 @@ SELECT readWKTMultiLineString('MULTILINESTRING M ((1 2,3 4),(5 6,7 8))'), readWK
 SELECT readWKTMultiLineString('MULTILINESTRING M ((1 2 9,3 4 9),(5 6 9,7 8 9))'), readWKT('MULTILINESTRING M ((1 2 9,3 4 9),(5 6 9,7 8 9))');
 SELECT readWKTMultiPolygon('MULTIPOLYGON M (((0 0,10 0,10 10,0 0)))'), readWKT('MULTIPOLYGON M (((0 0,10 0,10 10,0 0)))');
 SELECT readWKTMultiPolygon('MULTIPOLYGON M (((0 0 9,10 0 9,10 10 9,0 0 9)))'), readWKT('MULTIPOLYGON M (((0 0 9,10 0 9,10 10 9,0 0 9)))');
+
+-- The coordinates have the same syntax as in WKT without a dimension tag, including hexadecimal numbers.
+SELECT readWKTPoint('POINT M (0x1p0 0x1p1)'), readWKT('POINT M (0x1p0 0x1p1)');
+SELECT readWKTLineString('LINESTRING M (0x1p0 0x1p1,0x1p2 0x1p3)'), readWKT('LINESTRING M (0x1p0 0x1p1,0x1p2 0x1p3)');
+SELECT readWKTPoint('POINT Z (0x1p0 +2 0x1p4)'), readWKTPoint('POINT ZM (1 2 inf nan)');
+SELECT readWKTPoint('POINT Z (1 2 1e400)'); -- { serverError CANNOT_PARSE_TEXT }
