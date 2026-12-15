@@ -39,6 +39,8 @@ namespace YTsaurusSetting
 {
     extern const YTsaurusSettingsBool encode_utf8;
     extern const YTsaurusSettingsBool enable_heavy_proxy_redirection;
+    extern const YTsaurusSettingsUInt64Auto input_row_limit;
+    extern const YTsaurusSettingsUInt64Auto output_row_limit;
     extern const YTsaurusSettingsUInt64 select_page_size;
 }
 
@@ -49,6 +51,10 @@ void YTsaurusStorageConfiguration::validate() const
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Empty `cypress_path` is passed to the YTsaurus data source");
     if (!std::in_range<Int64>(settings[YTsaurusSetting::select_page_size].value))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "YTsaurus setting `select_page_size` must fit in Int64");
+    if (!std::in_range<Int64>(settings[YTsaurusSetting::input_row_limit].valueOr(0)))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "YTsaurus setting `input_row_limit` must fit in Int64");
+    if (!std::in_range<Int64>(settings[YTsaurusSetting::output_row_limit].valueOr(0)))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "YTsaurus setting `output_row_limit` must fit in Int64");
 }
 
 StorageYTsaurus::StorageYTsaurus(

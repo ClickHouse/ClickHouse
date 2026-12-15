@@ -112,9 +112,11 @@ struct YTsaurusGetTabletInfosQuery : public YTsaurusGetQuery
 
 struct YTsaurusSelectRowsOptions
 {
-    std::optional<UInt64> timestamp;
-    String query_suffix;
-    String yson_parameters;
+    std::optional<UInt64> input_row_limit;
+    std::optional<UInt64> output_row_limit;
+    std::optional<UInt64> timestamp = std::nullopt;
+    String query_suffix{};
+    String yson_parameters{};
 };
 
 // https://ytsaurus.tech/docs/en/api/commands#select_rows
@@ -146,11 +148,16 @@ struct YTsaurusSelectRowsQuery : public IYTsaurusHeavyQuery
 
     [[nodiscard]] QueryParameters getQueryParameters() const override
     {
-        QueryParameters parameters{{.name = "query", .value = constructQuery()}};
-        if (!options.query_suffix.empty())
-            parameters.push_back({.name = "fail_on_incomplete_result", .value = "true"});
+        QueryParameters parameters{
+            {.name = "query", .value = constructQuery()},
+            {.name = "fail_on_incomplete_result", .value = "true"},
+        };
         if (options.timestamp)
             parameters.push_back({.name = "timestamp", .value = std::to_string(*options.timestamp)});
+        if (options.input_row_limit)
+            parameters.push_back({.name = "input_row_limit", .value = std::to_string(*options.input_row_limit)});
+        if (options.output_row_limit)
+            parameters.push_back({.name = "output_row_limit", .value = std::to_string(*options.output_row_limit)});
         return parameters;
     }
     String table_path;

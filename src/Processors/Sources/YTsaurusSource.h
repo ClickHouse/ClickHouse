@@ -74,6 +74,7 @@ public:
         const UInt64 & max_block_size_,
         bool format_skip_unknown_columns_,
         std::optional<String> select_rows_columns_,
+        const YTsaurusSelectRowsOptions & select_rows_options_,
         UInt64 page_size,
         YTsaurusClient::PaginationInfo * pagination_table,
         YTsaurusTableLockPtr table_lock_);
@@ -85,7 +86,6 @@ private:
     struct Pagination
     {
         const UInt64 page_size;
-        YTsaurusSelectRowsOptions options;
         UInt64 rows_left = 0;
         String key;
         String order_by_limit;
@@ -105,6 +105,7 @@ private:
     FormatSettings format_settings;
     std::unique_ptr<Pagination> pagination;
     std::optional<String> select_rows_columns;
+    YTsaurusSelectRowsOptions select_rows_options;
     YTsaurusTableLockPtr table_lock;
     ReadBufferPtr read_buffer;
     std::unique_ptr<JSONEachRowRowInputFormat> json_row_format;

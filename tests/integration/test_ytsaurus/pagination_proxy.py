@@ -17,7 +17,6 @@ class PaginationProxy(BaseHTTPRequestHandler):
         if self.path.startswith("/api/v3/select_rows?"):
             if "fail_on_incomplete_result=true" not in self.path:
                 return self.send_error(400, "Expected fail_on_incomplete_result=true")
-            self.path += "&output_row_limit=3"
         with closing(HTTPConnection(sys.argv[2], timeout=30)) as yt:
             yt.request("GET", self.path, headers=dict(self.headers))
             response = yt.getresponse()
@@ -26,6 +25,13 @@ class PaginationProxy(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.path.startswith("/api/v4/get_tablet_infos?"):
             return self.send_error(404)
+        # Read the entire request so ClickHouse finishes writing before we close the connection.
+        if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+            while size := int(self.rfile.readline(), 16):
+                self.rfile.read(size + 2)
+            self.rfile.readline()
+        else:
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
         # Replay the tablet range captured before `trim_rows`.
         self.reply(200, b'{"tablets":[{"trimmed_row_count":0,"total_row_count":2}]}')
 

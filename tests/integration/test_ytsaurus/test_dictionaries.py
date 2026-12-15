@@ -116,10 +116,9 @@ def test_yt_dictionary_pagination_reload(pagination_dictionary, table_kind, sett
     )
     create("id UInt64, bucket String", f"select_page_size '1' {settings}")
     if table_kind == "shadow":
-        message = "has been already used"
-        before = int(instance.count_in_log(message))
-        instance.query_and_get_error(f"SYSTEM RELOAD DICTIONARY {name}")
-        assert int(instance.count_in_log(message)) > before
+        assert "has been already used" in instance.query_and_get_error(
+            f"SYSTEM RELOAD DICTIONARY {name}"
+        )
         return
     contents = f"SELECT id, bucket FROM dictionary('{name}') ORDER BY id"
     assert instance.query(contents) == "2\ta;]\n3\ta;]\n"
@@ -150,7 +149,10 @@ def test_yt_dictionary_pagination_incomplete_page(
         sorted_columns=() if ordered else ("id",),
         schema={"id": "uint64", "v": "int32"},
     )
-    settings = "use_lock '0' enable_heavy_proxy_redirection '0' select_page_size '5'"
+    settings = (
+        "use_lock '0' enable_heavy_proxy_redirection '0' "
+        "select_page_size '5' output_row_limit '3'"
+    )
     create("id UInt64, v Int32", settings, pagination_proxy)
     contents = f"SELECT id, v FROM dictionary('{name}') ORDER BY id"
     assert instance.query(contents) == "1\t10\n2\t20\n"
@@ -159,13 +161,12 @@ def test_yt_dictionary_pagination_incomplete_page(
         yt.exec(f"yt trim-rows {path} 0 1")
     else:
         yt.write_table(path, '{"id":1,"v":11}{"id":3,"v":30}{"id":4,"v":40}', True)
-        before = int(instance.count_in_log("excessive output"))
 
     error = instance.query_and_get_error(f"SYSTEM RELOAD DICTIONARY {name}")
     if ordered:
         assert "Missing 1 rows from YTsaurus tablet 0" in error
     else:
-        assert int(instance.count_in_log("excessive output")) > before
+        assert "excessive output" in error
     assert instance.query(contents) == "1\t10\n2\t20\n"
 
 
@@ -191,6 +192,46 @@ def test_yt_dictionary_pagination_unsupported_key(
     error = instance.query_and_get_error(f"SYSTEM RELOAD DICTIONARY {name}")
     assert "requires scalar key columns, but column k has type" in error
     assert f'"{expected_type}"' in error
+
+
+@pytest.mark.parametrize(
+    ("setting", "expected_error"),
+    [("input_row_limit", "excessive input"), ("output_row_limit", "excessive output")],
+)
+def test_yt_dictionary_select_row_limits(started_cluster, setting, expected_error):
+    yt = YTsaurusCLI(started_cluster, instance, yt_uri_helper.host, yt_uri_helper.port)
+    name = f"yt_dict_{setting}"
+    path = f"//tmp/{name}"
+    yt.create_table(
+        path,
+        '{"id":1,"value":10}',
+        dynamic=True,
+        sorted_columns=("id",),
+        schema={"id": "uint64", "value": "int32"},
+    )
+    try:
+        instance.query(f"""
+            CREATE DICTIONARY {name}(id UInt64, value Int32) PRIMARY KEY id
+            SOURCE(YTSAURUS(
+                http_proxy_urls '{yt_uri_helper.uri}' cypress_path '{path}'
+                oauth_token '{yt_uri_helper.token}' {setting} '2'
+            ))
+            LAYOUT(HASHED()) LIFETIME(0)
+        """)
+        contents = f"SELECT id, value FROM dictionary('{name}') ORDER BY id"
+        assert instance.query(contents) == "1\t10\n"
+
+        yt.write_table(
+            path,
+            '{"id":1,"value":11}{"id":2,"value":20}{"id":3,"value":30}',
+            dynamic=True,
+        )
+        error = instance.query_and_get_error(f"SYSTEM RELOAD DICTIONARY {name}")
+        assert expected_error in error
+        assert instance.query(contents) == "1\t10\n"
+    finally:
+        instance.query(f"DROP DICTIONARY IF EXISTS {name}")
+        yt.remove_table(path)
 
 
 @pytest.mark.parametrize(

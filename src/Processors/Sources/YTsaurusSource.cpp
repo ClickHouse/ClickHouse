@@ -39,6 +39,8 @@ namespace YTsaurusSetting
     extern const YTsaurusSettingsUInt64 max_streams;
     extern const YTsaurusSettingsUInt64 lookup_max_rows_per_query;
     extern const YTsaurusSettingsUInt64 select_page_size;
+    extern const YTsaurusSettingsUInt64Auto input_row_limit;
+    extern const YTsaurusSettingsUInt64Auto output_row_limit;
 }
 
 YTsaurusTableSourceStaticTable::YTsaurusTableSourceStaticTable(
@@ -110,10 +112,10 @@ bool YTsaurusTableSourceDynamicTableSelect::preparePage(Pagination & page)
     if (!page.key.empty())
     {
         page.rows_left = page.page_size;
-        auto & suffix = page.options.query_suffix;
+        auto & suffix = select_rows_options.query_suffix;
         suffix.clear();
         if (!page.cursor.empty())
-            suffix = fmt::format(" WHERE ({}) > {}", page.key, cursorTuple(page.cursor, page.options.yson_parameters));
+            suffix = fmt::format(" WHERE ({}) > {}", page.key, cursorTuple(page.cursor, select_rows_options.yson_parameters));
         suffix += page.order_by_limit;
         return true;
     }
@@ -125,7 +127,7 @@ bool YTsaurusTableSourceDynamicTableSelect::preparePage(Pagination & page)
             continue;
         page.rows_left = std::min(page.page_size, tablet.end - tablet.begin);
         /// Bind the system columns here so a projection alias cannot change the range.
-        page.options.query_suffix = fmt::format(
+        select_rows_options.query_suffix = fmt::format(
             " WHERE ([$tablet_index] AS [$tablet_index]) = {} AND ([$row_index] AS [$row_index]) >= {} AND [$row_index] < {}",
             page.tablet_index, tablet.begin, tablet.begin + page.rows_left);
         return true;
@@ -150,6 +152,7 @@ YTsaurusTableSourceDynamicTableSelect::YTsaurusTableSourceDynamicTableSelect(
     const UInt64 & max_block_size_,
     bool format_skip_unknown_columns_,
     std::optional<String> select_rows_columns_,
+    const YTsaurusSelectRowsOptions & select_rows_options_,
     UInt64 page_size,
     YTsaurusClient::PaginationInfo * pagination_table,
     YTsaurusTableLockPtr table_lock_)
@@ -160,6 +163,7 @@ YTsaurusTableSourceDynamicTableSelect::YTsaurusTableSourceDynamicTableSelect(
     , max_block_size(max_block_size_)
     , format_settings({.skip_unknown_fields = format_skip_unknown_columns_})
     , select_rows_columns(std::move(select_rows_columns_))
+    , select_rows_options(select_rows_options_)
     , table_lock(table_lock_)
 {
     format_settings.json.read_map_as_array_of_tuples = true;
@@ -178,7 +182,7 @@ YTsaurusTableSourceDynamicTableSelect::YTsaurusTableSourceDynamicTableSelect(
 
     pagination = std::make_unique<Pagination>(page_size);
     pagination->tablets = std::move(pagination_table->tablets);
-    pagination->options.timestamp = pagination_table->timestamp;
+    select_rows_options.timestamp = pagination_table->timestamp;
     if (pagination_table->key_columns.empty())
         return;
     if (Poco::trim(*select_rows_columns) == "*")
@@ -206,12 +210,10 @@ Chunk YTsaurusTableSourceDynamicTableSelect::readChunk()
 {
     if (!json_row_format)
     {
-        if (pagination)
-            read_buffer = client->selectRows(cypress_path, *select_rows_columns, pagination->options);
-        else if (select_rows_columns)
-            read_buffer = client->selectRows(cypress_path, *select_rows_columns);
+        if (select_rows_columns)
+            read_buffer = client->selectRows(cypress_path, *select_rows_columns, select_rows_options);
         else
-            read_buffer = client->selectRows(cypress_path, sample_block->getColumnsWithTypeAndName());
+            read_buffer = client->selectRows(cypress_path, sample_block->getColumnsWithTypeAndName(), select_rows_options);
 
         json_row_format = std::make_unique<JSONEachRowRowInputFormat>(
             *read_buffer.get(), sample_block, IRowInputFormat::Params({.max_block_size_rows = max_block_size}), format_settings, false);
@@ -424,6 +426,9 @@ Pipe createPipeForDynamicTable(
             max_block_size,
             skip_unknown_columns,
             source_options.select_rows_columns,
+            YTsaurusSelectRowsOptions{
+                .input_row_limit = source_options.settings[YTsaurusSetting::input_row_limit].valueOrNullopt(),
+                .output_row_limit = source_options.settings[YTsaurusSetting::output_row_limit].valueOrNullopt()},
             source_options.settings[YTsaurusSetting::select_page_size],
             pagination_table,
             source_options.table_lock));
