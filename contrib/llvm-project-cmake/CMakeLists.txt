@@ -10,6 +10,7 @@ else()
 endif()
 
 option (ENABLE_EMBEDDED_COMPILER "Enable JIT compilation" ${ENABLE_EMBEDDED_COMPILER_DEFAULT})
+option (LLVM_TRIM_FOR_JIT "Leave out the parts of LLVM that the JIT never runs" ON)
 option (ENABLE_BLAKE3 "Enable BLAKE3 function" ${ENABLE_LIBRARIES})
 
 if (ENABLE_GPU AND NOT ENABLE_EMBEDDED_COMPILER)
@@ -113,10 +114,16 @@ else()
     add_compile_definitions(BLAKE3_NO_AVX512 BLAKE3_NO_AVX2 BLAKE3_NO_SSE41 BLAKE3_NO_SSE2)
 endif()
 
-# The source lists leave out the files that nothing in ClickHouse links (found by the symbols that the
-# objects of the aarch64 and x86_64 builds reference). If a new use needs one, put it back into its list.
+# The GPU engine compiles expressions into PTX at run time, see `src/GPU/GPUJIT.h`.
+if (ENABLE_GPU AND ENABLE_EMBEDDED_COMPILER)
+    set (LLVM_ENABLE_NVPTX 1)
+    include(${LLVM_CMAKE_DIR}/sources/LLVMNVPTX.cmake)
+else()
+    set (LLVM_ENABLE_NVPTX 0)
+endif()
 
-# Include source file lists
+# The common lists contain the sources used by the trimmed X86 and AArch64 builds.
+# Other backends and the untrimmed JIT add their own dependencies in the same lists.
 include(${LLVM_CMAKE_DIR}/sources/LLVMDemangle.cmake)
 include(${LLVM_CMAKE_DIR}/sources/LLVMSupport.cmake)
 include(${LLVM_CMAKE_DIR}/sources/LLVMTableGen.cmake)
@@ -184,14 +191,6 @@ endif()
 
 if (ENABLE_XRAY)
     include(${LLVM_CMAKE_DIR}/sources/LLVMXRay.cmake)
-endif()
-
-# The GPU engine compiles expressions into PTX at run time, see `src/GPU/GPUJIT.h`.
-if (ENABLE_GPU AND ENABLE_EMBEDDED_COMPILER)
-    set (LLVM_ENABLE_NVPTX 1)
-    include(${LLVM_CMAKE_DIR}/sources/LLVMNVPTX.cmake)
-else()
-    set (LLVM_ENABLE_NVPTX 0)
 endif()
 
 #
@@ -339,7 +338,6 @@ set(LLVM_COMPILE_DEFINITIONS
 # - `LLVM_DISABLE_ASM_PRINTING`: the instruction printer, the assembly streamer and the assembly parser.
 #   The GPU engine compiles to PTX, which is text, so it keeps them.
 # Turn the option off to print the assembly of the compiled code (`PRINT_ASSEMBLY` in `CHJIT.cpp`).
-option (LLVM_TRIM_FOR_JIT "Leave out the parts of LLVM that the JIT never runs" ON)
 if (LLVM_TRIM_FOR_JIT)
     list (APPEND LLVM_COMPILE_DEFINITIONS
         LLVM_DISABLE_GLOBAL_ISEL

@@ -143,3 +143,8 @@ set(LLVMSUPPORT_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Support/BLAKE3/blake3_portable.c
     ${LLVM_SOURCE_DIR}/lib/Support/BLAKE3/blake3_neon.c
 )
+
+# Used by the CodeView writer.
+if (NOT LLVM_TRIM_FOR_JIT)
+    list(APPEND LLVMSUPPORT_SOURCES ${LLVM_SOURCE_DIR}/lib/Support/BinaryStreamWriter.cpp)
+endif()

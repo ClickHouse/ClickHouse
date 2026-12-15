@@ -63,3 +63,16 @@ set(LLVMMC_SOURCES
     ${LLVM_SOURCE_DIR}/lib/MC/WinCOFFObjectWriter.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/XCOFFObjectWriter.cpp
 )
+
+# The PowerPC backend registers the XCOFF streamer even on Linux.
+if (ARCH_PPC64LE)
+    list(APPEND LLVMMC_SOURCES
+        ${LLVM_SOURCE_DIR}/lib/MC/MCXCOFFObjectTargetWriter.cpp
+        ${LLVM_SOURCE_DIR}/lib/MC/MCXCOFFStreamer.cpp
+    )
+endif()
+
+# The SystemZ assembler info factory supports both ELF and GOFF.
+if (ARCH_S390X)
+    list(APPEND LLVMMC_SOURCES ${LLVM_SOURCE_DIR}/lib/MC/MCAsmInfoGOFF.cpp)
+endif()
