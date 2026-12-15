@@ -26,7 +26,9 @@ pin="--enable_parallel_replicas 0 --use_query_condition_cache 0 --optimize_read_
 function cleanup()
 {
     ${CLICKHOUSE_CLIENT} --query "
-        DROP ROW POLICY IF EXISTS policy_${db} ON $db.v_policy; DROP VIEW IF EXISTS $db.vd;
+        DROP ROW POLICY IF EXISTS policy_${db} ON $db.v_policy;
+        DROP VIEW IF EXISTS $db.probe_HIDDEN; DROP VIEW IF EXISTS $db.probe_zzz; DROP VIEW IF EXISTS $db.probe_order;
+        DROP VIEW IF EXISTS $db.vv; DROP VIEW IF EXISTS $db.direct; DROP VIEW IF EXISTS $db.vda; DROP VIEW IF EXISTS $db.vd;
         DROP USER IF EXISTS $reader, $definer; DROP ROLE IF EXISTS $role"
 }
 trap cleanup EXIT
@@ -153,3 +155,69 @@ ${CLICKHOUSE_CLIENT} --user "$definer" --password "$full_password" --query "SET 
 echo "--- analyzer_inline_views does not inline the view, which is still read in order"
 ${CLICKHOUSE_CLIENT} $pin --analyzer_inline_views 1 --query "
     SELECT countIf(explain ILIKE '%ReadFromSealedView%'), countIf(explain ILIKE '%InReverseOrder%') > 0 FROM (EXPLAIN actions = 1 $query)"
+
+# The body of a DEFINER view runs as its definer, so a view it reads with the same definer would pass the identity checks.
+${CLICKHOUSE_CLIENT} <<EOF
+GRANT SELECT ON $db.t TO $definer;
+CREATE VIEW $db.vda DEFINER = $definer SQL SECURITY DEFINER AS SELECT k, ts, v FROM $db.t WHERE k = 'a';
+CREATE VIEW $db.vv DEFINER = $definer SQL SECURITY DEFINER AS SELECT owner, secret FROM $db.vd;
+GRANT SELECT ON $db.vda TO $definer;
+GRANT SELECT ON $db.vv TO $definer;
+GRANT SELECT ON $db.vd TO $reader;
+GRANT SELECT ON $db.vda TO $reader;
+GRANT SET DEFINER ON $definer TO $reader;
+GRANT CREATE VIEW ON $db.* TO $reader;
+GRANT SELECT ON $db.probe_HIDDEN TO $reader;
+GRANT SELECT ON $db.probe_zzz TO $reader;
+GRANT SELECT ON $db.probe_order TO $reader;
+EOF
+
+function same_read_rows()
+{
+    ${CLICKHOUSE_CLIENT} --query "
+        SYSTEM FLUSH LOGS query_log;
+        SELECT count(), min(read_rows) = max(read_rows) FROM system.query_log
+        WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND event_date >= yesterday() AND is_initial_query
+          AND log_comment = '$1'"
+}
+
+echo "--- SET DEFINER does not let a user create a view over a table the user cannot read"
+${CLICKHOUSE_CLIENT} --user "$reader" --query "
+    CREATE VIEW $db.direct DEFINER = $definer SQL SECURITY DEFINER AS SELECT * FROM $db.secrets" 2>&1 \
+    | grep -q "ON ${db}.secrets. (ACCESS_DENIED)" && echo "denied: SELECT on the table"
+
+echo "--- the definer reads its view directly, transparently"
+for secret in HIDDEN zzz; do
+    ${CLICKHOUSE_CLIENT} $pin --user "$definer" --password "$full_password" --log_comment "05616_own_direct_${db}_$run" \
+        --query "SELECT count() FROM $db.vd WHERE secret = '$secret'"
+done
+same_read_rows "05616_own_direct_${db}_$run"
+
+echo "--- a DEFINER view with the same definer, created by another user, reads it sealed"
+for secret in HIDDEN zzz; do
+    ${CLICKHOUSE_CLIENT} --user "$reader" --query "
+        CREATE VIEW $db.probe_$secret DEFINER = $definer SQL SECURITY DEFINER AS SELECT count() FROM $db.vd WHERE secret = '$secret'"
+    ${CLICKHOUSE_CLIENT} $pin --user "$reader" --log_comment "05616_nested_${db}_$run" --query "SELECT * FROM $db.probe_$secret"
+done
+same_read_rows "05616_nested_${db}_$run"
+
+echo "--- the ORDER BY ... LIMIT of such a view is not pushed into the view it reads"
+order_pin="$pin --exact_rows_before_limit 0 --prefer_column_name_to_alias 0 --extremes 0"
+${CLICKHOUSE_CLIENT} --user "$reader" --query "
+    CREATE VIEW $db.probe_order DEFINER = $definer SQL SECURITY DEFINER AS SELECT k, ts, v FROM $db.vda ORDER BY ts DESC LIMIT 5"
+${CLICKHOUSE_CLIENT} $order_pin --user "$definer" --password "$full_password" --log_comment "05616_own_order_${db}_$run" \
+    --query "SELECT k, ts, v FROM $db.vda ORDER BY ts DESC LIMIT 5 FORMAT Null"
+${CLICKHOUSE_CLIENT} $order_pin --user "$reader" --log_comment "05616_nested_order_${db}_$run" --query "SELECT * FROM $db.probe_order FORMAT Null"
+${CLICKHOUSE_CLIENT} --query "
+    SYSTEM FLUSH LOGS query_log;
+    SELECT if(log_comment LIKE '05616_own_order_%', 'definer directly', 'reader through a view'), read_rows < 5000 FROM system.query_log
+    WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND event_date >= yesterday() AND is_initial_query
+      AND log_comment IN ('05616_own_order_${db}_$run', '05616_nested_order_${db}_$run')
+    ORDER BY log_comment DESC"
+
+echo "--- in the definer's own DEFINER view over its DEFINER view, the inner view is read sealed"
+for secret in HIDDEN zzz; do
+    ${CLICKHOUSE_CLIENT} $pin --user "$definer" --password "$full_password" --log_comment "05616_own_nested_${db}_$run" \
+        --query "SELECT count() FROM $db.vv WHERE secret = '$secret'"
+done
+same_read_rows "05616_own_nested_${db}_$run"

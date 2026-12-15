@@ -40,3 +40,20 @@ through a Distributed table	1
 1
 --- analyzer_inline_views does not inline the view, which is still read in order
 0	1
+--- SET DEFINER does not let a user create a view over a table the user cannot read
+denied: SELECT on the table
+--- the definer reads its view directly, transparently
+0
+0
+2	0
+--- a DEFINER view with the same definer, created by another user, reads it sealed
+0
+0
+2	1
+--- the ORDER BY ... LIMIT of such a view is not pushed into the view it reads
+definer directly	1
+reader through a view	0
+--- in the definer's own DEFINER view over its DEFINER view, the inner view is read sealed
+0
+0
+2	1
