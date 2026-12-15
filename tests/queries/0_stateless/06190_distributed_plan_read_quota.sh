@@ -3,7 +3,8 @@
 # no-fasttest: the arm on workers needs the stateless worker configuration (tests/config/config.d/distributed_query.xml).
 
 # With `make_distributed_plan`, the rows and bytes that the tasks of a query read are charged to the `read_rows` and
-# `read_bytes` quotas of the user, whether the tasks run on workers or in-process.
+# `read_bytes` quotas of the user, whether the tasks run on workers or in-process. The rows that the tasks hand each other
+# through exchanges are not charged again.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -36,7 +37,7 @@ do
     $CLICKHOUSE_CLIENT --query "CREATE QUOTA $quota FOR INTERVAL 1 YEAR TRACKING ONLY TO $user"
     $CLICKHOUSE_CLIENT --user "$user" --query "$query SETTINGS $settings"
     $CLICKHOUSE_CLIENT --query "
-        SELECT read_rows BETWEEN 100000 AND 100999, read_bytes >= 800000
+        SELECT read_rows, read_bytes
         FROM system.quotas_usage WHERE quota_name = '$quota'"
     $CLICKHOUSE_CLIENT --query "DROP QUOTA $quota"
 

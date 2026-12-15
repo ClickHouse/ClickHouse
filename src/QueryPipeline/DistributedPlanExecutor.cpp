@@ -481,8 +481,9 @@ private:
     class SourceFromInMemoryExchange final : public ISource
     {
     public:
+        /// The task that sent the rows read them, so they are not counted as read again.
         SourceFromInMemoryExchange(SharedHeader header_, InMemoryExchangePtr exchange_)
-            : ISource(header_)
+            : ISource(header_, false)
             , exchange(std::move(exchange_))
         {
         }
