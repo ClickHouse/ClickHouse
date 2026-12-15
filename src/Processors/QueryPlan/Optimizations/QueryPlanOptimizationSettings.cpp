@@ -156,7 +156,6 @@ namespace Setting
     extern const SettingsBool automatic_parallel_replicas_remember_boundary;
     extern const SettingsUInt64 automatic_parallel_replicas_undecided_retry_after_executions;
     extern const SettingsUInt64 automatic_parallel_replicas_mode;
-    extern const SettingsUInt64 merge_tree_min_bytes_per_task_for_remote_reading;
     extern const SettingsBool automatic_parallel_replicas_ignore_thresholds;
     extern const SettingsUInt64 automatic_parallel_replicas_min_bytes_per_replica_thread;
     extern const SettingsString cluster_for_parallel_replicas;
@@ -523,9 +522,6 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     /// The hash is read only when the mode is on.
     if (automatic_parallel_replicas_mode)
         parallel_replicas_boundary_settings_hash = parallelReplicasBoundarySettingsHash(from);
-
-    // It doesn't have to be equal to this setting, it just appears to be a better value than hardcoded 2Mi
-    min_bytes_per_task_for_reading = from[Setting::merge_tree_min_bytes_per_task_for_remote_reading];
 }
 
 QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
@@ -541,6 +537,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
         distributed_group_by_top_k = from->getSettingsRef()[Setting::distributed_group_by_top_k];
     distributed_plan_local_object = from->getDistributedPlanLocalObject();
     max_parallel_replicas = from->getSettingsRef()[Setting::max_parallel_replicas];
+    query_folded_constants = from->getQueryFoldedConstantsCache();
     if (auto cluster_name = from->getSettingsRef()[Setting::cluster_for_parallel_replicas].value; !cluster_name.empty())
     {
         if (auto cluster = from->tryGetCluster(cluster_name))
