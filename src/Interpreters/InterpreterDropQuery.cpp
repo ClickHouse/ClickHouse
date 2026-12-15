@@ -577,6 +577,12 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
     getContext()->onQueryExecutionStarted();
     if (!truncate && database->hasReplicationThread())
     {
+        /// An initial query executing a replicated DDL entry holds a ZooKeeperMetadataTransaction, so its digest assertion
+        /// is not covered by the drop-time exemption in DatabaseReplicated::checkDigestValid. Let it finish before the
+        /// detach below empties the table map. `stopReplication` joins only the entries of the worker's own threads.
+        if (db_replicated)
+            db_replicated->stopAndWaitForInitialQueries();
+
         try
         {
             database->stopReplication();
@@ -592,11 +598,6 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
                 getLogger("InterpreterDropQuery"),
                 fmt::format("Failed to stop replication of database {} before dropping it", backQuoteIfNeed(database_name)));
         }
-
-        /// An executing replicated DDL entry holds a ZooKeeperMetadataTransaction, so its digest assertion is
-        /// not covered by the drop-time exemption in DatabaseReplicated::checkDigestValid. Let it finish before
-        /// the detach below empties the table map. The detach only try-locks this mutex, so do not hold it there.
-        auto in_flight_ddl_drain = DatabaseCatalog::instance().getExclusiveDDLGuardForDatabase(database_name);
     }
 
     if (database->shouldBeEmptyOnDetach())

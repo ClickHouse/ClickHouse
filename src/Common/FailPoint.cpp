@@ -599,7 +599,6 @@ namespace DB
     PAUSEABLE_ONCE(intersect_or_except_transform_pause) \
     PAUSEABLE_ONCE(intersect_or_except_transform_counts_pause) \
     REGULAR(host_resolvers_pool_drop_cache_during_resolve) \
-    PAUSEABLE_ONCE(database_replicated_pause_before_commit_create_table) \
     REGULAR(aggregate_function_state_transfer_throw) \
     REGULAR(aggregate_function_state_transfer_throw_after_child) \
     REGULAR(marks_loader_hold_task_until_canceled) \
