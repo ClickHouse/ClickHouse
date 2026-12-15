@@ -973,7 +973,8 @@ ColumnsDescription doQueryResultStructure(
     /// Wrap the query in a derived table and run it with `LIMIT 0` to obtain the result columns metadata
     /// without fetching any rows. The wrapping mirrors how the data is read later (see buildQueryForExternalDatabaseSubquery),
     /// so the inferred column names match the names referenced when reading.
-    const auto limited_select = "SELECT * FROM (" + select_query + ") AS __subquery LIMIT 0";
+    const auto limited_select
+        = buildQueryForExternalDatabaseSubquery(select_query, {}, IdentifierQuotingStyle::BackticksMySQLRemote) + " LIMIT 0";
     auto connection = pool_.get();
     auto query = connection->query(limited_select);
     auto query_result = query.use();

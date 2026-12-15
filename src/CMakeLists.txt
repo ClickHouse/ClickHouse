@@ -386,6 +386,15 @@ if (SANITIZE STREQUAL "address,undefined")
         PROPERTIES COMPILE_FLAGS "-fno-sanitize=pointer-overflow")
 endif ()
 
+# The vector code compares vectors of 16 bytes, which `-maltivec` treats as AltiVec vectors: GCC semantics, without the
+# deprecated default.
+if (ARCH_PPC64LE)
+    set_source_files_properties(
+        ${CMAKE_CURRENT_SOURCE_DIR}/Common/Base64Codec.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Common/isValidUTF8.cpp
+        PROPERTIES COMPILE_FLAGS "-faltivec-src-compat=gcc")
+endif ()
+
 add_library (clickhouse_malloc OBJECT Common/malloc.cpp)
 set_source_files_properties(Common/malloc.cpp PROPERTIES COMPILE_FLAGS "-fno-builtin")
 if (TARGET ch_contrib::jemalloc)
@@ -430,6 +439,7 @@ add_object_library(clickhouse_core Core)
 list (APPEND dbms_sources Common/ExceptionExt.cpp)
 
 add_object_library(clickhouse_core_mysql Core/MySQL)
+add_object_library(clickhouse_core_time_series Core/TimeSeries)
 add_object_library(clickhouse_querypipeline QueryPipeline)
 add_object_library(clickhouse_datatypes DataTypes)
 add_object_library(clickhouse_datatypes_serializations DataTypes/Serializations)
@@ -982,10 +992,6 @@ endif()
 
 if (TARGET ch_contrib::bzip2)
     target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::bzip2)
-endif()
-
-if (TARGET ch_contrib::simdutf)
-    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::simdutf)
 endif()
 
 if (TARGET ch_contrib::libarchive)
