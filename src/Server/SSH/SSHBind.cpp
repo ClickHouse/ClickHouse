@@ -51,7 +51,11 @@ void SSHBind::setHostKey(const std::string & key_path)
         throw DB::Exception(
             DB::ErrorCodes::SSH_EXCEPTION, "Failed setting host key {} in sshbind: cannot read the file: {}", key_path, errnoToString());
 
-    throw DB::Exception(DB::ErrorCodes::SSH_EXCEPTION, "Failed setting host key {} in sshbind: the file is not a valid private key", key_path);
+    /// libssh logs the exact reason only at the trace level.
+    throw DB::Exception(
+        DB::ErrorCodes::SSH_EXCEPTION,
+        "Failed setting host key {} in sshbind: the file cannot be loaded as a private key (invalid, encrypted or unsupported format)",
+        key_path);
 }
 
 void SSHBind::setBanner(const std::string & banner)
