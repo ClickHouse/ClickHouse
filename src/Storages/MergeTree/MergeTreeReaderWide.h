@@ -383,8 +383,10 @@ private:
     /// Per stripe of the range, `ColumnsCache::releasedFills` as of its last lookup.
     std::vector<UInt64> stripes_released_fills_seen;
 
-    /// Running average over the reads of this reader, 0 before the first one.
-    double read_nanoseconds_per_value = 0;
+    /// Running averages of the time and of the values of the reads of this reader, 0 before the first one,
+    /// see `ColumnsCache::readNanosecondsPerValue`.
+    double read_nanoseconds_average = 0;
+    double read_values_average = 0;
 
     /// Look the stripes up again after other readers wrote them.
     void refreshColumnsCacheStripes(size_t first_stripe, size_t end_stripe);

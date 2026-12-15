@@ -514,8 +514,12 @@ ColumnsCacheFillClaims MergeTreeReaderWide::claimColumnsCacheFills(
     for (const auto & key : needed)
         values += index_granularity.getRowsCountInRange(
             std::max(first_mark, stripes.firstMark(key.stripe)), std::min(end_mark, stripes.endMark(key.stripe, marks_in_part)));
-    const double ns_per_value = read_nanoseconds_per_value > 0 ? read_nanoseconds_per_value : columns_cache->readNanosecondsPerValue();
-    std::optional<UInt64> max_wait_ns = static_cast<UInt64>(ColumnsCache::MAX_WAIT_TO_READ_RATIO * ns_per_value * static_cast<double>(values));
+    const double ns_per_value = read_nanoseconds_average > 0 && read_values_average > 0
+        ? read_nanoseconds_average / read_values_average
+        : columns_cache->readNanosecondsPerValue();
+    std::optional<UInt64> max_wait_ns = static_cast<UInt64>(std::min(
+        ColumnsCache::MAX_WAIT_TO_READ_RATIO * ns_per_value * static_cast<double>(values),
+        static_cast<double>(ColumnsCache::MAX_FILL_WAIT_NANOSECONDS)));
     fiu_do_on(FailPoints::columns_cache_reader_unbounded_fill_wait, { max_wait_ns.reset(); });
 
     /// Nothing is claimed yet: a reader never waits while it holds claims.
@@ -879,9 +883,11 @@ size_t MergeTreeReaderWide::readRowsWithColumnsCache(size_t max_rows_to_read, Mu
             /// For the bound on waits for fills, see `claimColumnsCacheFills`.
             if (fill_waits_possible && disk_columns && rows_from_disk)
             {
-                const double sample = static_cast<double>(read_watch.elapsedNanoseconds()) / static_cast<double>(rows_from_disk * disk_columns);
-                read_nanoseconds_per_value = updateRunningAverage(read_nanoseconds_per_value, sample, 4);
-                columns_cache->recordRead(sample);
+                const auto nanoseconds = static_cast<double>(read_watch.elapsedNanoseconds());
+                const auto values_read = static_cast<double>(rows_from_disk * disk_columns);
+                read_nanoseconds_average = updateRunningAverage(read_nanoseconds_average, nanoseconds, 4);
+                read_values_average = updateRunningAverage(read_values_average, values_read, 4);
+                columns_cache->recordRead(nanoseconds, values_read);
             }
 
             /// The rows of the run are what the columns served from the cache hold, or, without

@@ -323,12 +323,17 @@ public:
     /// Not less: with oversubscribed CPUs, waiters that give up early read the data again and slow down
     /// every other read.
     static constexpr double MAX_WAIT_TO_READ_RATIO = 4;
+    /// And never longer than this: the estimate extrapolates from reads that can be dominated by a fixed
+    /// latency (a remote disk), and a claimant can be stuck far longer than any read takes.
+    static constexpr UInt64 MAX_FILL_WAIT_NANOSECONDS = 1'000'000'000;
     static void waitForFills(const std::vector<ColumnsCacheFillPtr> & fills, std::optional<UInt64> max_wait_ns);
 
-    /// Average over all readers, for a reader that has not measured its own reads yet.
+    /// Average over all readers, for a reader that has not measured its own reads yet. The averages of
+    /// the time and of the values of the reads rather than of their ratio, so that small reads, whose
+    /// time is mostly a fixed latency, do not count as much as large ones.
     static constexpr double DEFAULT_READ_NANOSECONDS_PER_VALUE = 1.0;
     [[nodiscard]] double readNanosecondsPerValue() const;
-    void recordRead(double nanoseconds_per_value);
+    void recordRead(double nanoseconds, double values);
 
     /// Whether a stripe that is not in the cache should be written to it. Nothing is written
     /// while the cache is shrunk to nothing by `autoResize`: the copy would be rejected anyway.
@@ -456,7 +461,8 @@ private:
     std::atomic<size_t> claimed_keys{0};
 
     /// Updated without a lock: a lost update only delays the average. Own cache line: every reader writes it.
-    alignas(64) std::atomic<double> read_nanoseconds_per_value{0.0};
+    alignas(64) std::atomic<double> read_nanoseconds_average{0.0};
+    std::atomic<double> read_values_average{0.0};
 
     void releaseFills(ColumnsCacheFillClaims & claims);
 

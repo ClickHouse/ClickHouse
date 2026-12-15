@@ -742,14 +742,17 @@ void ColumnsCache::waitForFills(const std::vector<ColumnsCacheFillPtr> & fills_t
 
 double ColumnsCache::readNanosecondsPerValue() const
 {
-    const double value = read_nanoseconds_per_value.load(std::memory_order_relaxed);
-    return value > 0 ? value : DEFAULT_READ_NANOSECONDS_PER_VALUE;
+    const double nanoseconds = read_nanoseconds_average.load(std::memory_order_relaxed);
+    const double values = read_values_average.load(std::memory_order_relaxed);
+    return nanoseconds > 0 && values > 0 ? nanoseconds / values : DEFAULT_READ_NANOSECONDS_PER_VALUE;
 }
 
-void ColumnsCache::recordRead(double nanoseconds_per_value)
+void ColumnsCache::recordRead(double nanoseconds, double values)
 {
-    read_nanoseconds_per_value.store(
-        updateRunningAverage(read_nanoseconds_per_value.load(std::memory_order_relaxed), nanoseconds_per_value, 16), std::memory_order_relaxed);
+    read_nanoseconds_average.store(
+        updateRunningAverage(read_nanoseconds_average.load(std::memory_order_relaxed), nanoseconds, 16), std::memory_order_relaxed);
+    read_values_average.store(
+        updateRunningAverage(read_values_average.load(std::memory_order_relaxed), values, 16), std::memory_order_relaxed);
 }
 
 ColumnsCacheFillClaims::ColumnsCacheFillClaims(ColumnsCacheFillClaims && other) noexcept
