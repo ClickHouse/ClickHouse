@@ -1,0 +1,88 @@
+-- { echo }
+-- A DEFAULT expression reads a subcolumn that the column's type in an old part does not have.
+
+DROP TABLE IF EXISTS t_pending_compact;
+DROP TABLE IF EXISTS t_pending_wide;
+DROP TABLE IF EXISTS t_metadata_only;
+DROP TABLE IF EXISTS t_null;
+DROP TABLE IF EXISTS t_variant;
+DROP TABLE IF EXISTS t_marker;
+
+-- A Tuple element added by a MODIFY COLUMN whose mutation has not run yet.
+CREATE TABLE t_pending_compact (a UInt64, tp Tuple(p UInt64)) ENGINE = MergeTree ORDER BY a SETTINGS min_bytes_for_wide_part = 10000000000;
+CREATE TABLE t_pending_wide (a UInt64, tp Tuple(p UInt64)) ENGINE = MergeTree ORDER BY a SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+INSERT INTO t_pending_compact VALUES (1, (4)), (2, (5));
+INSERT INTO t_pending_wide VALUES (1, (4)), (2, (5));
+SYSTEM STOP MERGES t_pending_compact;
+SYSTEM STOP MERGES t_pending_wide;
+ALTER TABLE t_pending_compact MODIFY COLUMN tp Tuple(p UInt64, r UInt64) SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_pending_wide MODIFY COLUMN tp Tuple(p UInt64, r UInt64) SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_pending_compact ADD COLUMN e UInt64 DEFAULT tp.r + 10;
+ALTER TABLE t_pending_wide ADD COLUMN e UInt64 DEFAULT tp.r + 10;
+SELECT DISTINCT table, part_type FROM system.parts WHERE database = currentDatabase() AND table LIKE 't_pending_%' AND active ORDER BY table;
+SELECT DISTINCT table, type FROM system.parts_columns WHERE database = currentDatabase() AND table LIKE 't_pending_%' AND column = 'tp' AND active ORDER BY table;
+
+SELECT a, tp.r FROM t_pending_compact ORDER BY a;
+SELECT a, e FROM t_pending_compact ORDER BY a;
+SELECT a, tp.r, e FROM t_pending_compact ORDER BY a;
+SELECT a FROM t_pending_compact PREWHERE e = 10 ORDER BY a;
+SELECT a, e FROM t_pending_compact PREWHERE tp.p = 4 ORDER BY a;
+SELECT a, e FROM t_pending_compact WHERE e = 10 ORDER BY a;
+SELECT a, e FROM t_pending_compact ORDER BY tp.p DESC LIMIT 1 SETTINGS query_plan_optimize_lazy_materialization = 1;
+
+SELECT a, tp.r FROM t_pending_wide ORDER BY a;
+SELECT a, e FROM t_pending_wide ORDER BY a;
+SELECT a, tp.r, e FROM t_pending_wide ORDER BY a;
+SELECT a FROM t_pending_wide PREWHERE e = 10 ORDER BY a;
+SELECT a, e FROM t_pending_wide PREWHERE tp.p = 4 ORDER BY a;
+SELECT a, e FROM t_pending_wide WHERE e = 10 ORDER BY a;
+SELECT a, e FROM t_pending_wide ORDER BY tp.p DESC LIMIT 1 SETTINGS query_plan_optimize_lazy_materialization = 1;
+
+-- With allow_metadata_only_named_tuple_alter old parts keep the old type until they are merged.
+CREATE TABLE t_metadata_only (a UInt64, tp Tuple(p UInt64)) ENGINE = MergeTree ORDER BY a;
+SYSTEM STOP MERGES t_metadata_only;
+INSERT INTO t_metadata_only VALUES (1, (4));
+INSERT INTO t_metadata_only VALUES (2, (5));
+ALTER TABLE t_metadata_only MODIFY COLUMN tp Tuple(p UInt64, r UInt64) SETTINGS allow_metadata_only_named_tuple_alter = 1;
+ALTER TABLE t_metadata_only ADD COLUMN e UInt64 DEFAULT tp.r + 10;
+SELECT type, count() FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_metadata_only' AND column = 'tp' AND active GROUP BY type;
+SELECT a, e FROM t_metadata_only ORDER BY a;
+SYSTEM START MERGES t_metadata_only;
+OPTIMIZE TABLE t_metadata_only FINAL;
+SELECT a, e FROM t_metadata_only ORDER BY a;
+SELECT type, count() FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_metadata_only' AND column = 'tp' AND active GROUP BY type;
+
+-- The null map of a column that becomes Nullable.
+CREATE TABLE t_null (a UInt64, x UInt64) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_null VALUES (1, 5);
+SYSTEM STOP MERGES t_null;
+ALTER TABLE t_null MODIFY COLUMN x Nullable(UInt64) SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_null ADD COLUMN d UInt8 DEFAULT x.null;
+SELECT type FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_null' AND column = 'x' AND active;
+SELECT a, x, d FROM t_null;
+
+-- A Variant that gains an alternative.
+CREATE TABLE t_variant (a UInt64, v Variant(UInt64)) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_variant VALUES (1, 5);
+SYSTEM STOP MERGES t_variant;
+ALTER TABLE t_variant MODIFY COLUMN v Variant(UInt64, String) SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_variant ADD COLUMN d UInt8 DEFAULT isNull(v.String);
+SELECT type FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_variant' AND column = 'v' AND active;
+SELECT a, v, d FROM t_variant;
+
+-- A column that the part does not hold (skip_empty_columns_on_insert), with the old type in its marker.
+CREATE TABLE t_marker (c0 UInt64, x Nullable(Tuple(a UInt64))) ENGINE = MergeTree ORDER BY c0
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns', enable_block_number_column = 0, enable_block_offset_column = 0;
+SYSTEM STOP MERGES t_marker;
+INSERT INTO t_marker VALUES (1, NULL), (2, NULL);
+ALTER TABLE t_marker MODIFY COLUMN x Nullable(Tuple(a UInt64, b UInt64)) SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_marker ADD COLUMN z UInt64 DEFAULT ifNull(x.b, 7) + 1;
+SELECT count() FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_marker' AND column = 'x' AND active;
+SELECT c0, z FROM t_marker ORDER BY c0;
+
+DROP TABLE t_pending_compact;
+DROP TABLE t_pending_wide;
+DROP TABLE t_metadata_only;
+DROP TABLE t_null;
+DROP TABLE t_variant;
+DROP TABLE t_marker;
