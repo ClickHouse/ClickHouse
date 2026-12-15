@@ -292,9 +292,12 @@ public:
 
     /// For a storage whose state in memory is built by listing an object storage that other servers write to
     /// (see `refresh`): a moment of the steady clock of this server that is not later than the start of the listing
-    /// the current state was built from. Everything another server had committed to the object storage before that
-    /// moment is in the state; a `refresh` that was skipped or failed does not move it. `std::nullopt` if the state
-    /// was not built this way, so nothing is known about its age.
+    /// the current state was built from. Every directory another server had created, renamed or removed in the object
+    /// storage before that moment is in the state; a `refresh` that was skipped or failed does not move it. The files
+    /// of a directory that existed before may be older than that: an incremental `refresh` keeps them when the directory
+    /// itself was not rewritten. So the time describes the set of directories (e.g. the data parts of a `MergeTree`
+    /// table, each of which is a directory of its own), not the files inside them. `std::nullopt` if the state was not
+    /// built this way, so nothing is known about its age.
     [[nodiscard]] virtual std::optional<std::chrono::steady_clock::time_point> getListedStateTime() const { return std::nullopt; }
 
     virtual ~IMetadataStorage() = default;
