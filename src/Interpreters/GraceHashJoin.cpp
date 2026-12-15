@@ -557,6 +557,7 @@ GraceHashJoin::GraceHashJoin(
     /// Nothing is inserted yet. `HashJoin` allocates its maps in its constructor (`dataMapInit`), so this is the
     /// initial buffer that every unreserved bucket starts with. Its arena allocates lazily and grows with the data.
     empty_build_bytes = hash_join->getTotalByteCount();
+    max_reserved_bytes_per_key = hash_join->getMaxReservedBytesPerKey();
 
     if (!GraceHashJoin::isSupported(table_join))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "GraceHashJoin is not supported for this join type");
@@ -724,6 +725,32 @@ size_t GraceHashJoin::estimateBuildBytes(size_t logical_bytes) const
     if (estimate >= static_cast<double>(max_estimate))
         return max_estimate;
     return static_cast<size_t>(estimate);
+}
+
+size_t GraceHashJoin::delayedBucketReserve(size_t prev_keys, const FileBucket & bucket) const
+{
+    /// Without a reserve, the table of every loaded bucket grows from its initial buffer and rehashes at each step.
+    /// A reserve is only an estimate, so it takes the smallest of three bounds and can only be too small:
+    ///  - The key count of the preceding table: a measured value. It keeps a bucket of a few keys with many rows
+    ///    from a reserve by its row count. The preceding leaf can be much larger than this one, hence the next bound.
+    ///  - The planned row count of this leaf: it does not hold more keys than rows.
+    ///  - The byte budget below.
+    size_t keys = std::min(prev_keys, bucket.plannedRightSize().first);
+    if (!keys)
+        return 0;
+
+    /// The reserved buffer must not make an empty table look like an overflow (see `hasMemoryOverflow`), and it must fit
+    /// under the hard cap together with the buckets that are already accounted (see `checkSizeLimits`).
+    size_t budget_bytes = std::numeric_limits<size_t>::max();
+    if (external_join_threshold > 0)
+        budget_bytes = (external_join_threshold - 1) / 2;
+    if (const size_t max_bytes = table_join->sizeLimits().max_bytes)
+    {
+        const size_t accounted_bytes = accounted_right_bytes.load();
+        budget_bytes = std::min(budget_bytes, max_bytes > accounted_bytes ? max_bytes - accounted_bytes : 0);
+    }
+    budget_bytes = budget_bytes > empty_build_bytes ? budget_bytes - empty_build_bytes : 0;
+    return std::min(keys, budget_bytes / max_reserved_bytes_per_key);
 }
 
 void GraceHashJoin::updateBuildAmplification(size_t build_bytes, bool before_split)
@@ -1301,11 +1328,13 @@ bool GraceHashJoin::startNextBucket(size_t num_streams)
     reading_delayed_buckets = true;
     size_t bucket_idx = current_bucket->idx;
 
+    size_t prev_keys = 0;
     if (hash_join)
     {
         stats.foldIn(*hash_join);
+        prev_keys = hash_join->getTotalRowCount();
         /// This bucket is about to be released, so its share of the hard cap has to survive it.
-        accounted_right_rows += hash_join->getTotalRowCount();
+        accounted_right_rows += prev_keys;
         accounted_right_bytes += hash_join->getTotalByteCount();
     }
 
@@ -1333,11 +1362,13 @@ bool GraceHashJoin::startNextBucket(size_t num_streams)
             && !table_join->legacyJoinSizeLimitsTriggerSpilling() && table_join->sizeLimits().max_bytes == 0
             && table_join->hashJoinLayout() == HashJoinLayout::PARALLEL
             && table_join->preferParallelHashLayout(HashJoinLayout::PARALLEL, {}, 0);
+        const size_t reserve_keys = delayedBucketReserve(prev_keys, *buckets[bucket_idx]);
         {
             std::lock_guard hash_join_lock(hash_join_mutex);
             current_bucket = buckets[bucket_idx].get();
-            /// The preceding leaf can be much larger than this one, so do not reserve its full table here.
-            hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_idx), 0, parallel ? load_streams : 0);
+            /// Only the one-level table is reserved. The check below is about the size of an empty two-level table, and
+            /// its replacement must not reserve a buffer while that table is still allocated.
+            hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_idx), parallel ? 0 : reserve_keys, parallel ? load_streams : 0);
             hash_join_has_rows_without_keys = false;
             if (parallel && external_join_threshold > 0 && hash_join->getTotalByteCount() * 4 > external_join_threshold)
             {

@@ -200,6 +200,9 @@ private:
     bool hasSpilledBucketOverflow(size_t rows, size_t logical_bytes) const;
     /// Estimated memory of a hash table built from `logical_bytes`, see `build_amplification`.
     size_t estimateBuildBytes(size_t logical_bytes) const;
+    /// Number of keys to reserve in the hash table of a spilled bucket that is about to be loaded. `prev_keys` is the
+    /// key count of the table that was in memory before it.
+    size_t delayedBucketReserve(size_t prev_keys, const FileBucket & bucket) const;
     /// Measure growth at a split, or discount duplicate input that the resident table did not retain.
     void updateBuildAmplification(size_t build_bytes, bool before_split) TSA_REQUIRES(hash_join_mutex);
 
@@ -263,6 +266,8 @@ private:
     Block hash_join_sample_block;
     /// `HashJoin::getTotalByteCount` of an empty unreserved join, measured once in the constructor.
     size_t empty_build_bytes = 0;
+    /// `HashJoin::getMaxReservedBytesPerKey`, measured once in the constructor: every bucket has the same key type.
+    size_t max_reserved_bytes_per_key = 0;
     mutable std::mutex hash_join_mutex;
     /// Taken shared by the inserts of a bucket that several streams load together, and
     /// exclusively, before hash_join_mutex, by whatever splits the bucket meanwhile.
