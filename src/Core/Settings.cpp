@@ -8562,10 +8562,6 @@ This is an expert-level setting which should only be used for debugging by devel
 </Note>
 )", 0, \
         {"26.9", false, true, "New optimization to fuse a filter on ARRAY JOINed columns into the ARRAY JOIN step, enabled by default."}) \
-    DECLARE(Bool, legacy_array_join_function_nondeterministic_evaluation, false, R"(
-How non-deterministic and block-dependent functions next to the `arrayJoin` function are evaluated. By default `rand()` gives a different value on every output row and `runningDifference` or `neighbor` see the blocks of the expansion, like with the `ARRAY JOIN` clause. Enable to get the behavior of older versions: the `arrayJoin` function is then calculated inside the expression that contains it, and not as an `ARRAY JOIN` step of the query plan.
-)", 0, \
-        {"26.10", true, false, "Non-deterministic and block-dependent functions next to the `arrayJoin` function are evaluated like with the `ARRAY JOIN` clause."}) \
     DECLARE(Bool, query_plan_filter_push_down, true, R"(
 Toggles a query-plan-level optimization which moves filters down in the execution plan.
 Only takes effect if setting [query_plan_enable_optimizations](#query_plan_enable_optimizations) is 1.
@@ -12911,9 +12907,12 @@ grouping lanes on the device as there are readers, up to eight.
         {"26.12", false, false, "Obsolete setting: replaced by the named collection key `allow_insecure_endpoint`."}, \
         {"26.8", true, false, "AI functions now reject insecure (http) endpoints to remote hosts by default."}) \
     MAKE_OBSOLETE(M, Bool, query_plan_lower_array_join_function, true, \
-        {"27.1", true, true, "Obsolete: the `arrayJoin` function always runs as an `ARRAY JOIN` step of the query plan, unless `legacy_array_join_function_nondeterministic_evaluation` is enabled."}, \
+        {"27.1", true, true, "Obsolete: the `arrayJoin` function always runs as an `ARRAY JOIN` step of the query plan."}, \
         {"26.10", false, true, "Enable query_plan_lower_array_join_function by default."}, \
-        {"26.9", false, false, "New optimization to lower an arrayJoin function into a real ARRAY JOIN step; disabled by default."})
+        {"26.9", false, false, "New optimization to lower an arrayJoin function into a real ARRAY JOIN step; disabled by default."}) \
+    MAKE_OBSOLETE(M, Bool, legacy_array_join_function_nondeterministic_evaluation, false, \
+        {"27.1", false, false, "Obsolete: non-deterministic and block-dependent functions next to the `arrayJoin` function are always evaluated like with the `ARRAY JOIN` clause."}, \
+        {"26.10", true, false, "Non-deterministic and block-dependent functions next to the `arrayJoin` function are evaluated like with the `ARRAY JOIN` clause."})
     /** The section above is for obsolete settings. Do not add anything there. */
 #endif /// __CLION_IDE__
 
