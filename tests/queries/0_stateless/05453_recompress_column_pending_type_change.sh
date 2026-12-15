@@ -32,6 +32,22 @@ wait_for_mutations()
         WHERE database = currentDatabase() AND table = '$table' AND NOT is_done"
 }
 
+# With `alter_sync = 0` the `MODIFY COLUMN` may be applied to the table metadata after the query returns
+# (e.g. in a `Replicated` database). Wait until it is visible, so the recompression runs while the type
+# change is pending, which is the case under test.
+wait_for_column_type()
+{
+    local table=$1 column=$2 type=$3
+    for _ in {1..600}
+    do
+        current=$(${CLICKHOUSE_CLIENT} --query "
+            SELECT type FROM system.columns
+            WHERE database = currentDatabase() AND table = '$table' AND name = '$column'")
+        if [[ "$current" == "$type" ]]; then break; fi
+        sleep 0.1
+    done
+}
+
 # 1. In-place recompression of a column whose type is changed by a pending `MODIFY COLUMN`.
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE t_recompress_type_codec (k UInt64, v Float64 CODEC(NONE))
@@ -41,6 +57,7 @@ ${CLICKHOUSE_CLIENT} --query "INSERT INTO t_recompress_type_codec SELECT number,
 ${CLICKHOUSE_CLIENT} --query "SYSTEM STOP MERGES t_recompress_type_codec"
 ${CLICKHOUSE_CLIENT} --mutations_sync 0 --query "ALTER TABLE t_recompress_type_codec RECOMPRESS COLUMN v"
 ${CLICKHOUSE_CLIENT} --alter_sync 0 --mutations_sync 0 --query "ALTER TABLE t_recompress_type_codec MODIFY COLUMN v UInt64 CODEC(T64)"
+wait_for_column_type t_recompress_type_codec v UInt64
 ${CLICKHOUSE_CLIENT} --query "SYSTEM START MERGES t_recompress_type_codec"
 wait_for_mutations t_recompress_type_codec
 
@@ -60,6 +77,7 @@ ${CLICKHOUSE_CLIENT} --query "INSERT INTO t_recompress_type_index VALUES (1, 1, 
 ${CLICKHOUSE_CLIENT} --query "SYSTEM STOP MERGES t_recompress_type_index"
 ${CLICKHOUSE_CLIENT} --mutations_sync 0 --query "ALTER TABLE t_recompress_type_index RECOMPRESS COLUMN x"
 ${CLICKHOUSE_CLIENT} --alter_sync 0 --mutations_sync 0 --query "ALTER TABLE t_recompress_type_index MODIFY COLUMN y UInt64"
+wait_for_column_type t_recompress_type_index y UInt64
 ${CLICKHOUSE_CLIENT} --query "SYSTEM START MERGES t_recompress_type_index"
 wait_for_mutations t_recompress_type_index
 
