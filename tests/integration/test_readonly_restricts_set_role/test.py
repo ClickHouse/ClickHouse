@@ -4,8 +4,9 @@ from helpers.cluster import ClickHouseCluster
 
 cluster = ClickHouseCluster(__file__)
 
-# Every instance gets a copy of the production `config.xml`, which sets both elements explicitly, so `node_on`
-# removes them to run at the defaults an upgraded deployment has, and `node_off` disables them.
+# Every instance gets a copy of the production `config.xml`, which sets both elements explicitly: `node_default` keeps
+# it as it is, `node_on` removes both elements to run at the defaults an upgraded deployment has, and `node_off`
+# disables them.
 node_on = cluster.add_instance(
     "node_on",
     main_configs=[
@@ -20,6 +21,7 @@ node_off = cluster.add_instance(
         "configs/throw_on_ambiguous_user_or_role_names_disabled.xml",
     ],
 )
+node_default = cluster.add_instance("node_default")
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -27,7 +29,7 @@ def started_cluster():
     try:
         cluster.start()
 
-        for node in (node_on, node_off):
+        for node in (node_on, node_off, node_default):
             node.query(
                 "CREATE ROLE ro_role, other_role;"
                 "CREATE USER probe IDENTIFIED WITH plaintext_password BY 'x';"
@@ -191,3 +193,19 @@ def test_ambiguous_name_allowed_when_disabled():
         )
     finally:
         node_off.query("DROP USER amb_name; DROP ROLE amb_name")
+
+
+def test_set_role_refused_with_production_config():
+    _, error = as_probe(node_default, "SET ROLE other_role", 1)
+    assert "READONLY" in error
+
+
+def test_ambiguous_name_refused_with_production_config():
+    node_default.query("CREATE USER amb_name; CREATE ROLE amb_name")
+    try:
+        error = node_default.query_and_get_error(
+            "GRANT SELECT ON system.one TO amb_name"
+        )
+        assert "BAD_ARGUMENTS" in error and "is ambiguous" in error
+    finally:
+        node_default.query("DROP USER amb_name; DROP ROLE amb_name")
