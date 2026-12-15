@@ -1,0 +1,8 @@
+x2	UInt8					
+z	UInt8	DEFAULT	x2 + 1			
+a2	UInt8					
+b	UInt32	DEFAULT	a2			
+a2	UInt8					
+b	UInt32	DEFAULT	a2			
+a2	UInt8					
+b	UInt16	DEFAULT	a2 + 1			

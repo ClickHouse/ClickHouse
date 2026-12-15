@@ -123,6 +123,32 @@ bool isSameSetting(const String & left, const String & right)
     return resolve(left) == resolve(right);
 }
 
+/// A rename that changes what a name inside a lambda refers to is refused. A query that runs again a DDL that
+/// its initiator has committed does not check it: the initiator has accepted the query, maybe with a version
+/// that did not have the check, and the replica has to store the same expressions as the initiator.
+void renameColumnInTableExpression(ASTPtr & expression, RenameColumnData & data, bool is_secondary_replay)
+{
+    if (is_secondary_replay)
+        RenameColumnVisitor(data).visit(expression);
+    else
+        renameColumnInStoredExpression(expression, data);
+}
+
+/// Renames the column in the default and the TTL of each column.
+void renameColumnInColumnExpressions(ColumnsDescription & columns, RenameColumnData & data, bool is_secondary_replay)
+{
+    for (const auto & column : columns)
+    {
+        columns.modify(column.name, [&](ColumnDescription & column_to_modify)
+        {
+            if (column_to_modify.default_desc.expression)
+                renameColumnInTableExpression(column_to_modify.default_desc.expression, data, is_secondary_replay);
+            if (column_to_modify.ttl)
+                renameColumnInTableExpression(column_to_modify.ttl, data, is_secondary_replay);
+        });
+    }
+}
+
 /// Removes the settings with the given names from the `SETTINGS` clause of a table definition.
 void resetSettings(SettingsChanges & settings_from_storage, const std::set<String> & settings_resets)
 {
@@ -1387,27 +1413,12 @@ void AlterCommand::apply(
         RenameColumnData rename_data{column_name, rename_to};
         RenameColumnData key_rename_data{column_name, rename_to, /*rename_subcolumns=*/true, &metadata.columns};
 
-        /// A rename that changes what a name inside a lambda refers to is refused. A query that runs again a DDL that
-        /// its initiator has committed does not check it: the initiator has accepted the query, maybe with a version
-        /// that did not have the check, and the replica has to store the same expressions as the initiator.
         const bool is_secondary_replay = isSecondaryDDLReplay(context);
         auto rename_in = [&](ASTPtr & expression, RenameColumnData & data)
         {
-            if (is_secondary_replay)
-                RenameColumnVisitor(data).visit(expression);
-            else
-                renameColumnInStoredExpression(expression, data);
+            renameColumnInTableExpression(expression, data, is_secondary_replay);
         };
-        for (const auto & column : metadata.columns)
-        {
-            metadata.columns.modify(column.name, [&](ColumnDescription & column_to_modify)
-            {
-                if (column_to_modify.default_desc.expression)
-                    rename_in(column_to_modify.default_desc.expression, rename_data);
-                if (column_to_modify.ttl)
-                    rename_in(column_to_modify.ttl, rename_data);
-            });
-        }
+        renameColumnInColumnExpressions(metadata.columns, rename_data, is_secondary_replay);
         if (metadata.table_ttl.definition_ast)
             rename_in(metadata.table_ttl.definition_ast, rename_data);
 
@@ -2817,6 +2828,14 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             {
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot rename column from nested struct to normal column and vice versa");
             }
+
+            /// The checks after the loop analyse the defaults against the renamed columns.
+            RenameColumnData rename_data{command.column_name, command.rename_to};
+            const bool is_secondary_replay = isSecondaryDDLReplay(context);
+            renameColumnInColumnExpressions(all_columns, rename_data, is_secondary_replay);
+            for (const auto & list : {default_expr_list, stored_default_expr_list, background_default_expr_list})
+                for (auto & expression : list->children)
+                    renameColumnInTableExpression(expression, rename_data, is_secondary_replay);
         }
         else if (command.type == AlterCommand::REMOVE_TTL && !metadata->hasAnyTableTTL())
         {
