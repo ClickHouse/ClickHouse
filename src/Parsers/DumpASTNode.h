@@ -7,7 +7,6 @@
 #include <Parsers/IAST.h>
 
 #include <unordered_map>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -93,7 +92,7 @@ class DumpASTNodeInDotFormat
 {
 public:
     /// Sequential node ids, so that a node shared by several parents keeps one id.
-    using NodeIds = UnorderedMapWithMemoryTracking<const IAST *, size_t>;
+    using NodeIds = std::unordered_map<const IAST *, size_t>;
 
     DumpASTNodeInDotFormat(const IAST & ast_, WriteBuffer * ostr_, NodeIds & node_ids_, bool root_ = true, const char * label_ = nullptr)
         : ast(ast_), ostr(ostr_), node_ids(node_ids_), root(root_), label(label_)

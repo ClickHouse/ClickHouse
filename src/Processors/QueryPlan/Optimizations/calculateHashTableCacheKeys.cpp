@@ -1,4 +1,3 @@
-#include <algorithm>
 #include <unordered_map>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/ListWithMemoryTracking.h>
@@ -6,13 +5,11 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 
 #include <Analyzer/TableFunctionNode.h>
-#include <Client/ConnectionPool.h>
 #include <Core/Block.h>
 #include <Core/Joins.h>
 #include <Core/ProtocolDefines.h>
 #include <IO/SipHashingWriteBuffer.h>
 #include <IO/WriteHelpers.h>
-#include <Parsers/IAST.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/SetSerialization.h>
 #include <Interpreters/TableJoin.h>
@@ -24,12 +21,10 @@
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
-#include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/IStorage.h>
-#include <Storages/StorageValues.h>
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -40,14 +35,6 @@ using namespace DB;
 namespace
 {
 
-/// `StorageValues` holds data that exists only for the query reading it, e.g. the block inserted into
-/// the source table of a materialized view: the same plan reads other rows on every execution.
-bool readsQueryLocalData(const IQueryPlanStep & step)
-{
-    const auto * read = typeid_cast<const ReadFromStorageStep *>(&step);
-    return read && typeid_cast<const StorageValues *>(read->getStorage().get());
-}
-
 UInt64 calculateHashFromStep(const ReadFromParallelRemoteReplicasStep & source)
 {
     SipHash hash;
@@ -56,30 +43,7 @@ UInt64 calculateHashFromStep(const ReadFromParallelRemoteReplicasStep & source)
     return hash.get64();
 }
 
-/// The servers a remote read queries with their default databases, and the queries it sends them: its tables, filters and columns.
-UInt64 calculateHashFromStep(const ReadFromRemote & source)
-{
-    SipHash hash;
-    hash.update(source.getSerializationName());
-    for (const auto & shard : source.getShards())
-    {
-        hash.update(shard.shard_info.per_replica_pools.size());
-        for (const auto & pool : shard.shard_info.per_replica_pools)
-        {
-            hash.update(pool->getHost().size());
-            hash.update(pool->getHost());
-            hash.update(pool->getPort());
-            hash.update(pool->getDefaultDatabase().size());
-            hash.update(pool->getDefaultDatabase());
-        }
-        if (shard.query)
-            shard.query->updateTreeHash(hash, /*ignore_aliases=*/true);
-    }
-    return hash.get64();
-}
-
-UInt64 calculateHashFromStep(
-    const SourceStepWithFilter & read, bool for_autopr_plan_matching, const QueryFoldedConstantsCache * folded_constants)
+UInt64 calculateHashFromStep(const SourceStepWithFilter & read, bool for_autopr_plan_matching)
 {
     SipHash hash;
     /// `SipHash::update` of a string mixes in its bytes and nothing else, so a sequence of strings
@@ -150,12 +114,7 @@ UInt64 calculateHashFromStep(
         row_level_filter->actions.updateHash(hash, /*build_independent=*/false, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false, for_autopr_plan_matching);
     if (const auto & dag = read.getPrewhereInfo())
         dag->prewhere_actions.updateHash(
-            hash,
-            /*build_independent=*/true,
-            /*input_header=*/nullptr,
-            /*with_variable_size_constant_values=*/false,
-            for_autopr_plan_matching,
-            folded_constants);
+            hash, /*build_independent=*/true, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false, for_autopr_plan_matching);
     return hash.get64();
 }
 
@@ -216,8 +175,7 @@ std::optional<VectorWithMemoryTracking<size_t>> pureColumnPermutation(const Acti
     return result;
 }
 
-UInt64 calculateHashFromStep(
-    const ITransformingStep & transform, bool for_autopr_plan_matching, const QueryFoldedConstantsCache * folded_constants)
+UInt64 calculateHashFromStep(const ITransformingStep & transform, bool for_autopr_plan_matching)
 {
     /// A row-preserving step is transparent for the cache key (contributes nothing) ONLY if it also
     /// leaves the output byte layout unchanged - see `isByteTransparentTransform`. The cache stores
@@ -255,8 +213,7 @@ UInt64 calculateHashFromStep(
                 /// A computing step: hash what it computes, which is the same whether or not a rename was merged into it.
                 SipHash computed_hash;
                 computed_hash.update("computed columns");
-                computed_hash.update(expression->getExpression().getComputedOutputsHash(
-                    *transform.getInputHeaders().front(), for_autopr_plan_matching, folded_constants));
+                computed_hash.update(expression->getExpression().getComputedOutputsHash(*transform.getInputHeaders().front(), for_autopr_plan_matching));
                 return computed_hash.get64();
             }
         }
@@ -272,7 +229,6 @@ UInt64 calculateHashFromStep(
     SipHashingWriteBuffer wbuf(hash);
     SerializedSetsRegistry registry;
     registry.for_cache_key = true;
-    registry.folded_constants = folded_constants;
     registry.for_autopr_plan_matching = for_autopr_plan_matching;
     /// The bytes are hashed in-process by the same binary that wrote them and never reach another
     /// node, so the version to write with is simply the one this binary speaks. Leaving it at the
@@ -440,8 +396,7 @@ void calculateHashTableCacheKeys(
     const QueryPlan::Node & root,
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & cache_keys,
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & raw_hashes,
-    bool for_autopr_plan_matching,
-    const QueryFoldedConstantsCache * folded_constants)
+    bool for_autopr_plan_matching)
 {
     struct Frame
     {
@@ -449,15 +404,6 @@ void calculateHashTableCacheKeys(
         size_t next_child = 0;
         // Hash state which steps should update with their own hashes
         SipHash hash{};
-    };
-
-    /// A zero raw hash marks a sub-plan over query-local data: no `HashTablesStatistics` entry (sizes measured
-    /// by earlier joins, not table or column statistics) is kept for it. `cache_keys` are not affected.
-    const auto raw_hash_or_none = [&raw_hashes](const QueryPlan::Node & plan_node, UInt64 raw) -> UInt64
-    {
-        const bool query_local = readsQueryLocalData(*plan_node.step)
-            || std::ranges::any_of(plan_node.children, [&raw_hashes](const auto * child) { return raw_hashes.at(child) == 0; });
-        return query_local ? 0 : raw;
     };
 
     // We use addresses of `left` and `right`, so they should be stable
@@ -501,7 +447,7 @@ void calculateHashTableCacheKeys(
                     frame.hash.update(cache_keys[node.children.at(0)]);
                     frame.hash.update(cache_keys[node.children.at(1)]);
                     const auto raw = frame.hash.get64();
-                    raw_hashes[&node] = raw_hash_or_none(node, raw);
+                    raw_hashes[&node] = raw;
                     cache_keys[&node] = raw;
 
                     stack.pop_back();
@@ -613,12 +559,7 @@ void calculateHashTableCacheKeys(
                 for (const auto & column : *node.children.at(1)->step->getOutputHeader())
                     joined_header.insert(column);
                 mixed->getActionsDAG().updateHash(
-                    frame.hash,
-                    /*build_independent=*/true,
-                    &joined_header,
-                    /*with_variable_size_constant_values=*/false,
-                    for_autopr_plan_matching,
-                    folded_constants);
+                    frame.hash, /*build_independent=*/true, &joined_header, /*with_variable_size_constant_values=*/false, for_autopr_plan_matching);
             }
             /// Mix in the join's output column TYPES. The join produces its `required_output` columns
             /// directly, so two joins over the same inputs/keys that project a different number/types of
@@ -691,18 +632,12 @@ void calculateHashTableCacheKeys(
 
         if (const auto * source = dynamic_cast<const ReadFromParallelRemoteReplicasStep *>(node.step.get()))
             frame.hash.update(calculateHashFromStep(*source));
-        else if (const auto * remote = typeid_cast<const ReadFromRemote *>(node.step.get()))
-        {
-            /// Plan matching pairs the steps of two plans of one query, so it does not need to tell remote reads apart.
-            if (!for_autopr_plan_matching)
-                frame.hash.update(calculateHashFromStep(*remote));
-        }
         else if (const auto * read = dynamic_cast<const SourceStepWithFilter *>(node.step.get()))
-            frame.hash.update(calculateHashFromStep(*read, for_autopr_plan_matching, folded_constants));
+            frame.hash.update(calculateHashFromStep(*read, for_autopr_plan_matching));
         else if (const auto * transform = dynamic_cast<const ITransformingStep *>(node.step.get()))
         {
             // Completely ignore the ignored steps (i.e. the ones for which we return 0)
-            if (auto hash = calculateHashFromStep(*transform, for_autopr_plan_matching, folded_constants))
+            if (auto hash = calculateHashFromStep(*transform, for_autopr_plan_matching))
                 frame.hash.update(hash);
         }
 
@@ -734,7 +669,7 @@ void calculateHashTableCacheKeys(
         else
         {
             const auto raw = frame.hash.get64();
-            raw_hashes[&node] = raw_hash_or_none(node, raw);
+            raw_hashes[&node] = raw;
             cache_keys[&node] = raw;
         }
 
@@ -745,19 +680,17 @@ void calculateHashTableCacheKeys(
 static void calculateHashTableCacheKeys(
     const QueryPlan::Node & root,
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & cache_keys,
-    bool for_autopr_plan_matching,
-    const QueryFoldedConstantsCache * folded_constants)
+    bool for_autopr_plan_matching)
 {
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> raw_hashes;
-    calculateHashTableCacheKeys(root, cache_keys, raw_hashes, for_autopr_plan_matching, folded_constants);
+    calculateHashTableCacheKeys(root, cache_keys, raw_hashes, for_autopr_plan_matching);
 }
 
 UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64>
-calculateHashTableCacheKeys(
-    const QueryPlan::Node & root, bool for_autopr_plan_matching, const QueryFoldedConstantsCache * folded_constants)
+calculateHashTableCacheKeys(const QueryPlan::Node & root, bool for_autopr_plan_matching)
 {
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> cache_keys;
-    calculateHashTableCacheKeys(root, cache_keys, for_autopr_plan_matching, folded_constants);
+    calculateHashTableCacheKeys(root, cache_keys, for_autopr_plan_matching);
     return cache_keys;
 }
 

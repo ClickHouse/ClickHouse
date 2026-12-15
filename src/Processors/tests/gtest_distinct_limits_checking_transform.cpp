@@ -22,7 +22,7 @@ struct TestChunkInfo : ChunkInfoCloneable<TestChunkInfo>
 
 SharedHeader makeHeader()
 {
-    return std::make_shared<const Block>(Block{ColumnWithTypeAndName(ColumnUInt64::create(), DB::make_intrusive<DataTypeUInt64>(), "k")});
+    return std::make_shared<const Block>(Block{ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "k")});
 }
 
 Chunk makeChunk(UInt64 value)
@@ -229,7 +229,7 @@ TEST(DistinctLimitsCheckingTransform, CountsConstantKeysWithoutSetAllocations)
     ConnectedLimit limit(1, SizeLimits(1, 0, OverflowMode::BREAK));
     const ColumnPtr constant = ColumnConst::create(ColumnUInt64::create(1, UInt64(7)), 4);
     const auto header
-        = std::make_shared<const Block>(Block{ColumnWithTypeAndName(constant->cloneEmpty(), DB::make_intrusive<DataTypeUInt64>(), "k")});
+        = std::make_shared<const Block>(Block{ColumnWithTypeAndName(constant->cloneEmpty(), std::make_shared<DataTypeUInt64>(), "k")});
     DistinctTransform distinct(header, {}, 0, Names{"k"}, false, false, /*max_bytes_before_pass_through_=*/ 0, limit.shared_set_bytes);
     Chunk chunk(Columns{constant}, 4);
     static_cast<ISimpleTransform &>(distinct).transform(chunk);
@@ -395,7 +395,7 @@ TEST(DistinctLimitsCheckingTransform, PendingChunksRetainMemoryLimitSnapshots)
 
 TEST(DistinctLimitsCheckingTransform, DuplicateOnlyChunksEnforceByteLimits)
 {
-    const auto type = DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>());
+    const auto type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
     const auto header = std::make_shared<const Block>(Block{ColumnWithTypeAndName(type, "k")});
     auto dictionary = type->createColumn();
     for (size_t i = 0; i < 200000; ++i)
@@ -440,7 +440,7 @@ TEST(DistinctLimitsCheckingTransform, DuplicateOnlyChunksEnforceByteLimits)
 
 TEST(DistinctLimitsCheckingTransform, LowCardinalityMemoryCanDecrease)
 {
-    const auto type = DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>());
+    const auto type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
     const auto header = std::make_shared<const Block>(Block{ColumnWithTypeAndName(type, "k")});
     auto dictionary = type->createColumn();
     for (size_t i = 0; i < 200000; ++i)
