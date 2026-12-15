@@ -1212,7 +1212,7 @@ public:
         if constexpr (may_be_out_of_lut_range<DateOrTime>)
             if (unlikely(isOutOfLUTRange(v)))
             {
-                /// The in-range formula below, in day-number space.
+                /// The in-range formula below, with the day number computed without the LUT.
                 const Int64 day_index = outOfRangeDayIndex(v);
                 const UInt8 day_of_week = outOfRangeValues(v).day_of_week;
                 const Int64 shifted = day_index + (8 - day_of_week) - daynum_offset_epoch;
