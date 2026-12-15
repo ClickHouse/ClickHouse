@@ -89,11 +89,17 @@ function reset(server) {
     element('url').value = server;
 }
 
-/// Records the SQL text and the response of every request the page sends.
+/// Records the SQL text, the bound parameters and the response of every request the page sends.
 async function recordingFetch(url, options) {
     const response = await fetch(url, options);
     const text = await response.text();
-    state.requests.push({ sql: new URL(url).searchParams.get('query') || '', status: response.status, text });
+    const parsed = new URL(url).searchParams;
+    state.requests.push({
+        sql: parsed.get('query') || '',
+        params: Object.fromEntries([...parsed].filter(([k]) => k.startsWith('param_'))),
+        status: response.status,
+        text,
+    });
     return new Response(text, { status: response.status, statusText: response.statusText });
 }
 
@@ -155,8 +161,13 @@ async function profileScenario(scenario, server, queryId) {
 
     const time = /id="flamegraph-time" value="([^"]*)"/.exec(profileHtml);
     ok &= check(scenario, 'the time of the flame graph is filled in', !!time, true);
-    element('flamegraph-time').value = time ? decodeEntities(time[1]) : '';
+    const timeValue = time ? decodeEntities(time[1]) : '';
+    element('flamegraph-time').value = timeValue;
     await vm.runInContext('getQueryCollapsedProfile()', sandbox);
+    const flame = state.requests[state.requests.length - 1];
+    ok &= check(scenario, 'the time is not in the SQL text of the flame graph query',
+        !flame || timeValue === '' || flame.sql.includes(timeValue), false);
+    ok &= check(scenario, 'the time is sent as param_time', !!flame && flame.params.param_time === timeValue, true);
     const card = element('query-flamegraph-result');
     const cardHtml = card.innerHTML;
     ok &= check(scenario, 'the collapsed profile card is shown', cardHtml.includes('Profile Output (Collapsed)'), true);
