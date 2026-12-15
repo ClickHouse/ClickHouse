@@ -28,7 +28,6 @@ namespace DB
 
 class Pipe;
 class ParallelReadingExtension;
-class MergeTreeReadPoolParallelReplicasInOrder;
 
 using MergeTreeReadTaskCallback = std::function<std::optional<ParallelReadResponse>(ParallelReadRequest)>;
 
@@ -990,13 +989,8 @@ private:
         PoolSettings pool_settings);
 
     /// Sets `MergeTreeIndexBuildContext::evaluate_skip_indexes_per_task` for a pool of parallel replicas, if
-    /// `parallel_replicas_evaluate_skip_indexes_per_task` allows it for this read. `in_order_pool` is `pool` if it is the
-    /// pool of a split of a read in order. Returns whether every task of the pool evaluates the indexes over its own
-    /// ranges without the analysis of a text index over its part, so that the pool needs no analyzed ranges.
-    bool setEvaluateSkipIndexesPerTask(
-        const MergeTreeIndexBuildContextPtr & index_build_context,
-        const MergeTreeReadPoolBase & pool,
-        const MergeTreeReadPoolParallelReplicasInOrder * in_order_pool = nullptr) const;
+    /// `parallel_replicas_evaluate_skip_indexes_per_task` allows it for this read, and returns whether it does.
+    bool setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildContextPtr & index_build_context) const;
 
     Pipe readInOrder(
         RangesInDataParts parts_with_ranges,

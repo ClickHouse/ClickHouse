@@ -85,13 +85,14 @@ SELECT arrayStringConcat(groupArray(toString(id)), ',')
 FROM (SELECT id FROM t_skip_per_task WHERE hasToken(msg, 'needle') ORDER BY id DESC LIMIT 100)
 SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_in_reverse_order';
 -- A read in order starts every part with tasks of 1, 2, 4... marks, but its later tasks are large enough for an index of
--- `GRANULARITY 4`, so every task evaluates it over its own ranges.
+-- `GRANULARITY 4`, so every task evaluates it over its own ranges. On a remote disk the later tasks are of
+-- `merge_tree_min_read_task_size` marks.
 SELECT arrayStringConcat(groupArray(toString(id)), ',')
 FROM (SELECT id FROM t_skip_per_task_coarse WHERE hasToken(msg, 'needle') ORDER BY id LIMIT 100)
-SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_coarse_in_order';
+SETTINGS use_indexes_refiner_in_read_pools = 0, merge_tree_min_read_task_size = 32, log_comment = '06138_coarse_in_order';
 SELECT arrayStringConcat(groupArray(toString(id)), ',')
 FROM (SELECT id FROM t_skip_per_task_coarse WHERE hasToken(msg, 'needle') ORDER BY id DESC LIMIT 100)
-SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_coarse_in_reverse_order';
+SETTINGS use_indexes_refiner_in_read_pools = 0, merge_tree_min_read_task_size = 32, log_comment = '06138_coarse_in_reverse_order';
 -- An `OR` over two indexes keeps a partial result per mark of the task.
 SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle') OR id % 1000 BETWEEN 500 AND 509
 SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_or';

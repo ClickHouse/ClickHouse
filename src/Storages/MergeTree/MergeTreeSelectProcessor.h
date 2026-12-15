@@ -116,8 +116,8 @@ struct MergeTreeIndexBuildContext
     /// it. All tasks of a part but the last ones are about the same size, so the first task of the part decides: a
     /// decision per task would make the last ones build the result of the part in one thread, while the others wait.
     /// A read in order starts every part with smaller tasks, so its pool decides before the read when its later tasks
-    /// are large enough (`ReadFromMergeTree::setEvaluateSkipIndexesPerTask`). A smaller task of a part evaluated per
-    /// task evaluates its own ranges.
+    /// are large enough (`setPartsEvaluatedPerTask`). A smaller task of a part evaluated per task evaluates its own
+    /// ranges.
     struct PartEvaluatedPerTask
     {
         std::once_flag decided;
@@ -164,6 +164,14 @@ struct MergeTreeIndexBuildContext
         PartRemainingMarks part_remaining_marks_);
 
     [[nodiscard]] MergeTreeIndexReadResultPtr getPreparedIndexReadResult(const MergeTreeReadTask & task) const;
+
+    /// Decides before the read that the tasks of `parts` evaluate the indexes over their own ranges, for the parts in
+    /// `parts_evaluated_per_task` no task has decided for yet.
+    void setPartsEvaluatedPerTask(const RangesInDataParts & parts);
+
+    /// With a text index, adds the parts of `infos` that are not there yet to `text_index_parts`, so that their tasks
+    /// share the analysis of the text index over the ranges of the part.
+    void addTextIndexParts(const std::vector<MergeTreeReadTaskInfoPtr> & infos);
 
     /// Replaces the whole-part ranges the skip indexes of a part are evaluated over with the analyzed ones. Later calls
     /// for the same part extend them: an in-order read splits a part between streams that share this context, and each

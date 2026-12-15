@@ -172,6 +172,31 @@ void MergeTreeIndexBuildContext::addAnalyzedReadRanges(size_t part_index, const 
     part_ranges = std::move(merged);
 }
 
+void MergeTreeIndexBuildContext::setPartsEvaluatedPerTask(const RangesInDataParts & parts)
+{
+    for (const auto & part : parts)
+    {
+        auto it = parts_evaluated_per_task.find(part.part_index_in_query);
+        if (it != parts_evaluated_per_task.end())
+            std::call_once(it->second->decided, [&] { it->second->per_task = true; });
+    }
+}
+
+void MergeTreeIndexBuildContext::addTextIndexParts(const std::vector<MergeTreeReadTaskInfoPtr> & infos)
+{
+    if (!index_reader_pool->hasTextIndex())
+        return;
+
+    for (const auto & info : infos)
+    {
+        if (!read_ranges.contains(info->part_index_in_query) || text_index_parts.contains(info->part_index_in_query))
+            continue;
+        text_index_parts.emplace(info->part_index_in_query, TextIndexPart{std::make_unique<TextIndexGranulesOfPart>(), info});
+        text_index_parts_order.push_back(info->part_index_in_query);
+    }
+    std::ranges::sort(text_index_parts_order);
+}
+
 void MergeTreeIndexBuildContext::prepareTextIndexGranules(size_t part_index, const StorageMetadataPtr & metadata_snapshot) const
 {
     /// The caller holds the mutex of the part.
