@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstring>
 #include <string>
+#include <string_view>
 
 #include <base/types.h>
 #include <Common/CacheLine.h>
@@ -373,4 +374,22 @@ inline void hexString(UInt8 * output, const void * data, size_t size)
 inline void unHexString(UInt8 * output, const UInt8 * input, size_t raw_size)
 {
     DB::decodeHexString(reinterpret_cast<uint8_t *>(output), reinterpret_cast<const uint8_t *>(input), raw_size);
+}
+
+/// Converts a hex string into binary representation, appending the bytes to `output`.
+/// Returns false if `hex` has an odd length or a character other than [0-9a-fA-F],
+/// which is the input that `boost::algorithm::unhex` rejects. `output` is unspecified then.
+template <typename Container>
+bool tryUnhexString(std::string_view hex, Container & output)
+{
+    auto is_hex_digit = [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); };
+    if (hex.size() % 2 != 0)
+        return false;
+    for (size_t i = 0; i < hex.size(); i += 2)
+    {
+        if (!is_hex_digit(hex[i]) || !is_hex_digit(hex[i + 1]))
+            return false;
+        output.push_back(static_cast<typename Container::value_type>(unhex2(&hex[i])));
+    }
+    return true;
 }

@@ -3,7 +3,6 @@
 #if USE_SSL
 #include <Common/Exception.h>
 #include <Common/Hex.h>
-#include <boost/algorithm/hex.hpp>
 
 #if CLICKHOUSE_CLOUD
 #include <Core/KMS.h>
@@ -32,14 +31,10 @@ namespace
 
     String unhexKey(const String & hex)
     {
-        try
-        {
-            return boost::algorithm::unhex(hex);
-        }
-        catch (const std::exception &)
-        {
+        String key;
+        if (!tryUnhexString(hex, key))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot read key_hex, check for valid characters [0-9a-fA-F] and length");
-        }
+        return key;
     }
 
     struct Key
