@@ -130,7 +130,10 @@ StatelessTaskExecutor::StatelessTaskExecutor(size_t max_threads, size_t max_free
         CurrentMetrics::StatelessWorkerThreadsScheduled,
         max_threads, max_free_threads, queue_size)
 {
-    expiry_thread.emplace([this]
+    /// The expiry thread runs until shutdown, so it must take one of the slots for the long-lived threads of the
+    /// global pool and a worker right away: otherwise a finite thread (a loader job, a query helper) could be
+    /// accepted into a queue that no worker would ever drain.
+    expiry_thread.emplace(ThreadFromGlobalPoolScheduleMode::FailIfNoWorker, [this]
     {
         setThreadName(ThreadName::STATELESS_WORKER_QUERY_EXPIRY);
         std::unique_lock lock(expiry_mutex);
