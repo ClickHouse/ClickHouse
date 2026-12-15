@@ -13,6 +13,7 @@
         "zh/resources/develop-contribute/build/build",
         "zh/resources/develop-contribute/build/build-osx",
         "zh/resources/develop-contribute/build/build-cross-osx",
+        "zh/resources/develop-contribute/build/build-cross-windows",
         "zh/resources/develop-contribute/build/build-cross-arm",
         "zh/resources/develop-contribute/build/build-cross-riscv",
         "zh/resources/develop-contribute/build/build-cross-s390x",

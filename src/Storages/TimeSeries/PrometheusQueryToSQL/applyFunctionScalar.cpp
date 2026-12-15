@@ -26,6 +26,7 @@ SQLQueryPiece applyFunctionScalar(
     auto res = argument;
     res.node = function_node;
     res.type = ResultType::SCALAR;
+    res.metric_name_count = MetricNameCount::ZERO;
 
     switch (argument.store_method)
     {

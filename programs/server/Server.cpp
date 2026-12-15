@@ -1,3 +1,4 @@
+#include <base/clickhouseGetEnv.h>
 #include <base/pathToString.h>
 #include <Server.h>
 #include <Common/CurrentThread.h>
@@ -62,6 +63,8 @@
 #include <Common/ThreadStatus.h>
 #include <Common/Silk/FiberScheduler.h>
 #include <Common/getMappedArea.h>
+#include <Common/setThreadName.h>
+#include <Common/ThreadPool.h>
 #include <Common/SignalHandlers.h>
 #include <Common/remapExecutable.h>
 #include <Common/FilesystemIsolation.h>
@@ -125,6 +128,7 @@
 #include <Functions/registerFunctions.h>
 #include <Parsers/registerParsers.h>
 #include <TableFunctions/registerTableFunctions.h>
+#include <Formats/FormatSchemaInfo.h>
 #include <Formats/registerFormats.h>
 #include <Storages/registerStorages.h>
 #include <Databases/registerDatabases.h>
@@ -150,6 +154,7 @@
 #include <Server/CloudPlacementInfo.h>
 #include <Server/DistributedQuery/ExchangeConnections.h>
 #include <Server/DistributedQuery/ExchangeServer.h>
+#include <QueryPipeline/DistributedQueryTemporaryFilesRemover.h>
 #include <Server/HTTP/HTTPServer.h>
 #include <Server/HTTP/HTTPServerConnectionFactory.h>
 #include <Server/StatelessWorker/StatelessWorkerEndpoint.h>
@@ -292,6 +297,8 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 disk_connections_rcvbuf;
     extern const ServerSettingsUInt64 disk_connections_sndbuf;
     extern const ServerSettingsUInt64 streaming_exchange_rcvbuf;
+    extern const ServerSettingsUInt64 distributed_query_temporary_files_remover_threads;
+    extern const ServerSettingsUInt64 distributed_query_temporary_files_remover_max_pending_files;
     extern const ServerSettingsUInt64 streaming_exchange_sndbuf;
     extern const ServerSettingsBool dns_allow_resolve_names_to_ipv4;
     extern const ServerSettingsBool dns_allow_resolve_names_to_ipv6;
@@ -422,6 +429,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 min_allocation_size_to_log_stack_trace;
     extern const ServerSettingsUInt64 min_allocation_size_to_throw_on_memory_limit;
     extern const ServerSettingsUInt64 mmap_cache_size;
+    extern const ServerSettingsUInt64 format_schema_cache_max_entries;
     extern const ServerSettingsString mutation_workload;
     extern const ServerSettingsString query_condition_cache_policy;
     extern const ServerSettingsUInt64 query_condition_cache_size;
@@ -453,8 +461,8 @@ namespace ServerSetting
     extern const ServerSettingsBool throw_on_unknown_workload;
     extern const ServerSettingsBool workloads_respect_server_cpu_limit;
     extern const ServerSettingsBool workloads_respect_server_memory_limit;
+    extern const ServerSettingsDouble workloads_server_memory_to_spill_ratio;
     extern const ServerSettingsBool implicit_default_workload;
-    extern const ServerSettingsBool cpu_slot_preemption;
     extern const ServerSettingsUInt64 cpu_slot_quantum_ns;
     extern const ServerSettingsUInt64 cpu_slot_preemption_timeout_ms;
     extern const ServerSettingsBool cpu_slot_parking;
@@ -481,6 +489,8 @@ namespace ServerSetting
     extern const ServerSettingsNonZeroUInt64 ai_function_max_thread_pool_size;
     extern const ServerSettingsUInt64 ai_function_max_thread_pool_free_size;
     extern const ServerSettingsUInt64 ai_function_thread_pool_queue_size;
+    extern const ServerSettingsUInt64 ai_call_result_cache_size;
+    extern const ServerSettingsUInt64 ai_call_result_cache_ttl;
     extern const ServerSettingsUInt64 page_cache_history_window_ms;
     extern const ServerSettingsString page_cache_policy;
     extern const ServerSettingsDouble page_cache_size_ratio;
@@ -606,8 +616,6 @@ namespace ProfileEvents
     extern const Event InterfacePostgreSQLReceiveBytes;
 }
 
-namespace fs = std::filesystem;
-
 int mainEntryClickHouseServer(int argc, char ** argv);
 int mainEntryClickHouseServer(int argc, char ** argv)
 {
@@ -618,7 +626,7 @@ int mainEntryClickHouseServer(int argc, char ** argv)
     /// Can be overridden by environment variable (cannot use server config at this moment).
     if (argc > 0)
     {
-        const char * env_watchdog = getenv("CLICKHOUSE_WATCHDOG_ENABLE"); // NOLINT(concurrency-mt-unsafe)
+        const char * env_watchdog = clickhouseGetEnv("CLICKHOUSE_WATCHDOG_ENABLE");
         if (env_watchdog)
         {
             if (0 == strcmp(env_watchdog, "1"))
@@ -2405,6 +2413,12 @@ try
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "ExchangeServer is not supported on this platform");
     #endif
 
+    DistributedQueryTemporaryFilesRemover::instance().start(
+        server_settings[ServerSetting::distributed_query_temporary_files_remover_threads],
+        server_settings[ServerSetting::distributed_query_temporary_files_remover_max_pending_files]);
+    /// Runs after the wait for the queries, so the remover gets the temporary files of all of them.
+    SCOPE_EXIT({ DistributedQueryTemporaryFilesRemover::instance().shutdown(std::chrono::seconds(10)); });
+
     /// Set up caches.
 
     JemallocCacheArena::setEnabled(server_settings[ServerSetting::use_separate_cache_arena]);
@@ -2635,6 +2649,14 @@ try
         LOG_INFO(log, "Lowered query condition cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(query_condition_cache_size));
     }
     global_context->setQueryConditionCache(query_condition_cache_policy, query_condition_cache_size, query_condition_cache_size_ratio);
+
+    size_t ai_call_result_cache_size = server_settings[ServerSetting::ai_call_result_cache_size];
+    if (ai_call_result_cache_size > max_cache_size)
+    {
+        ai_call_result_cache_size = max_cache_size;
+        LOG_INFO(log, "Lowered AI call result cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(ai_call_result_cache_size));
+    }
+    global_context->setAICallResultCache(ai_call_result_cache_size, server_settings[ServerSetting::ai_call_result_cache_ttl]);
 
     String encryption_header_cache_policy = server_settings[ServerSetting::encryption_header_cache_policy];
     size_t encryption_header_cache_size = server_settings[ServerSetting::encryption_header_cache_size];
@@ -3158,7 +3180,6 @@ try
             global_context->setMutationWorkload(new_server_settings[ServerSetting::mutation_workload]);
             global_context->setThrowOnUnknownWorkload(new_server_settings[ServerSetting::throw_on_unknown_workload]);
             global_context->setCPUSlotPreemption(
-                new_server_settings[ServerSetting::cpu_slot_preemption],
                 new_server_settings[ServerSetting::cpu_slot_quantum_ns],
                 new_server_settings[ServerSetting::cpu_slot_preemption_timeout_ms]);
             global_context->setCPUSlotParking(new_server_settings[ServerSetting::cpu_slot_parking]);
@@ -3201,7 +3222,18 @@ try
                     implicit_entities_config.cpu_slots = static_cast<Int64>(concurrent_threads_soft_limit);
                 if (implicit_entities_config.respect_memory_limit && max_server_memory_usage != 0)
                     implicit_entities_config.memory_bytes = static_cast<Int64>(max_server_memory_usage);
-                global_context->getWorkloadEntityStoragePtr()->updateImplicitEntities(implicit_entities_config);
+                implicit_entities_config.memory_to_spill_ratio = new_server_settings[ServerSetting::workloads_server_memory_to_spill_ratio];
+                try
+                {
+                    global_context->getWorkloadEntityStoragePtr()->updateImplicitEntities(implicit_entities_config);
+                }
+                catch (...)
+                {
+                    if (initial_loading)
+                        throw;
+                    if (!workload_entities_exception)
+                        workload_entities_exception = std::current_exception();
+                }
             }
 
             if (!initial_loading)
@@ -3223,6 +3255,8 @@ try
             }
 
             global_context->updateStorageConfiguration(config());
+            /// The object storage for the temporary files of distributed queries is created again from the new config.
+            global_context->resetDistributedQueryTemporaryFilesStorage();
             global_context->updateInterserverCredentials(config());
 
             {
@@ -3253,6 +3287,7 @@ try
                 global_context->updateMMappedFileCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateQueryResultCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateQueryConditionCacheConfiguration(config(), max_cache_size_in_bytes);
+                global_context->updateAICallResultCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateEncryptionHeaderCacheConfiguration(config(), max_cache_size_in_bytes);
 #if USE_GPU
                 global_context->updateGPUKernelCacheConfiguration(new_server_settings);
@@ -3719,6 +3754,7 @@ try
         ? fs::path(getCanonicalPath(String(format_schema_path_setting.value), path_str)) : path / "format_schemas/");
     global_context->setFormatSchemaPath(pathToGenericString(format_schema_path));
     fs::create_directories(format_schema_path);
+    FormatSchemaInfo::setCacheMaxEntries(server_settings[ServerSetting::format_schema_cache_max_entries]);
 
     /// Set the path for google proto files
     if (server_settings[ServerSetting::google_protos_path].changed)
@@ -4277,6 +4313,47 @@ try
             global_context->setServerCompletelyStarted();
             LOG_INFO(log, "Ready for connections.");
         }
+
+#if defined(OS_LINUX)
+        /// With `quick_startup` nothing reads the code at startup (the `mlock` and the integrity check are skipped), so the
+        /// first queries fault it in a little at a time, one disk read per fault, and wait for every read in turn.
+        /// So ask the kernel to read all the code into the page cache in the background. It sends many reads at once.
+        /// One `MADV_WILLNEED` reads at most the readahead window of the device (`force_page_cache_ra` in
+        /// https://github.com/torvalds/linux/blob/master/mm/readahead.c), so ask in steps not larger than the default window.
+        /// The calls block while the queue of the device is full, so they run in their own thread.
+        std::atomic<bool> stop_code_readahead = false;
+        std::optional<ThreadFromGlobalPool> code_readahead;
+        SCOPE_EXIT({
+            stop_code_readahead = true;
+            if (code_readahead)
+                code_readahead->join();
+        });
+        if (quick_startup)
+        {
+            code_readahead.emplace([&stop_code_readahead, log]
+            {
+                DB::setThreadName(ThreadName::CODE_READAHEAD);
+                try
+                {
+                    auto [addr, len] = getMappedArea(reinterpret_cast<void *>(mainEntryClickHouseServer));
+                    constexpr size_t step = 128 * 1024;
+                    for (size_t offset = 0; offset < len && !stop_code_readahead; offset += step)
+                    {
+                        if (0 != madvise(static_cast<char *>(addr) + offset, std::min(step, len - offset), MADV_WILLNEED))
+                        {
+                            LOG_WARNING(log, "Cannot read the code into the page cache: {}", errnoToString());
+                            return;
+                        }
+                    }
+                    LOG_DEBUG(log, "Asked to read the code ({}) into the page cache", ReadableSize(len));
+                }
+                catch (...)
+                {
+                    tryLogCurrentException(log, "Cannot read the code into the page cache");
+                }
+            });
+        }
+#endif
 
         startup_watch.stop();
         ProfileEvents::increment(ProfileEvents::ServerStartupMilliseconds, startup_watch.elapsedMilliseconds());
