@@ -17,6 +17,9 @@ SELECT throwIf(1, 'echo K06191_AT_END_05'), encrypt('aes-128-ecb', toString(1), 
 SELECT encrypt('aes-128-cbc', 'x', 'K06191_MIXED_006', unhex('00112233445566778899aabbccddeeff')), encrypt('aes-128-ecb', 'x', 'K06191_AFTER_007'), throwIf(1, 'echo K06191_MIXED_006 K06191_AFTER_007'); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 -- At the end of the query, with a call on a literal among the hidden arguments and a value hidden after it.
 SELECT throwIf(1, 'echo K06191_NESTED_08 K06191_LAST_0009'), encrypt('aes-128-cbc', 'x', concat('K06191_NESTED_08'), 'K06191_LAST_0009'); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+-- An identifier with a quote among the hidden arguments, first and after a literal.
+SELECT encrypt('aes-128-ecb', `d'ata`, 'K06191_QUOTED_10'), throwIf(1, 'echo K06191_QUOTED_10') FROM (SELECT 'plaintext' AS `d'ata`); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+SELECT encrypt('aes-128-cbc', 'x', `k'ey`, 'K06191_QUOTED_11'), throwIf(1, 'echo K06191_QUOTED_11') FROM (SELECT '0123456789abcdef' AS `k'ey`); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 -- A numeric value of a secret setting, which the error quotes.
 CREATE TABLE t_nats_06191 (x String) ENGINE = NATS SETTINGS nats_url = 'localhost:4222', nats_password = 5566778899001122, nats_subjects = 's', nats_format = 'TSV'; -- { serverError BAD_GET }
 

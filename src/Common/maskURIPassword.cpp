@@ -643,11 +643,24 @@ Strings collectHiddenValues(std::string_view unmasked, std::string_view masked)
         add(value);
         size_t literal_begin = 0;
         bool has_quotes = false;
+        char identifier_quote = 0;
         for (size_t k = 0; k < value.size(); ++k)
         {
             if (value[k] == '\\')
             {
                 ++k;
+                continue;
+            }
+            /// A quote inside a quoted identifier, like the one of `d'ata`, does not start a literal.
+            if (identifier_quote)
+            {
+                if (value[k] == identifier_quote)
+                    identifier_quote = 0;
+                continue;
+            }
+            if (!in_literal && (value[k] == '`' || value[k] == '"'))
+            {
+                identifier_quote = value[k];
                 continue;
             }
             if (value[k] != '\'')
