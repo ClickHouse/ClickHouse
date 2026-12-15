@@ -1701,7 +1701,11 @@ void MySQLReplicationHandler::alterNestedTable(
     /// every step is done only if it is not done yet.
     auto get_columns = [&]
     {
+        /// The table can be detached permanently between the steps: it is detached at once, and it is
+        /// removed from the replication when the commands are processed.
         auto current_table = tryGetNestedTable(table);
+        if (!current_table)
+            throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "The table {}.{} does not exist", getDatabaseName(), table);
         auto metadata = current_table->getInMemoryMetadataPtr(getContext(), false);
         return metadata->getColumns();
     };

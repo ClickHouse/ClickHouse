@@ -1499,6 +1499,13 @@ void MySQLReplicationHandler::applyAlterTable(
         }
         catch (const Exception & e)
         {
+            /// A query has detached the table permanently between the steps: it is forgotten when the commands are processed.
+            if (isTableRemoved(table))
+            {
+                LOG_INFO(log, "The change of the table {} is not applied: the table is detached permanently", table);
+                return;
+            }
+
             markTableBroken(table, fmt::format(
                 "the change of the table cannot be applied to the table in ClickHouse: {}. The statement: {}", e.message(), query));
             return;
