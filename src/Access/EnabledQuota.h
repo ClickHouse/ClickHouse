@@ -5,7 +5,7 @@
 #include <Common/ProfileEvents.h>
 #include <Core/UUID.h>
 #include <Poco/Net/IPAddress.h>
-#include <boost/container/flat_set.hpp>
+#include <flat_set>
 #include <base/noncopyable.h>
 #include <boost/smart_ptr/atomic_shared_ptr.hpp>
 #include <atomic>
@@ -31,7 +31,7 @@ public:
     {
         UUID user_id;
         String user_name;
-        boost::container::flat_set<UUID> enabled_roles;
+        std::flat_set<UUID> enabled_roles;
         Poco::Net::IPAddress client_address;
         String forwarded_address;
         String client_key;

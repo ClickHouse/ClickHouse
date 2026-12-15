@@ -3,7 +3,7 @@
 #include <Parsers/Access/ASTRowPolicyName.h>
 #include <Common/quoteString.h>
 #include <IO/Operators.h>
-#include <boost/container/flat_set.hpp>
+#include <flat_set>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <algorithm>
@@ -35,7 +35,7 @@ namespace
     }
 
 
-    void formatForClause(const boost::container::flat_set<std::string_view> & commands, const String & filter, const String & check, bool alter, WriteBuffer & ostr, const IAST::FormatSettings &)
+    void formatForClause(const std::flat_set<std::string_view> & commands, const String & filter, const String & check, bool alter, WriteBuffer & ostr, const IAST::FormatSettings &)
     {
         ostr << " FOR ";
         bool need_comma = false;
@@ -65,8 +65,8 @@ namespace
             temp_buf.restart();
         }
 
-        boost::container::flat_set<std::string_view> commands;
-        boost::container::flat_set<RowPolicyFilterType> seen_types;
+        std::flat_set<std::string_view> commands;
+        std::flat_set<RowPolicyFilterType> seen_types;
         String filter;
         String check;
 

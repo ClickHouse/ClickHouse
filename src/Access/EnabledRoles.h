@@ -3,7 +3,7 @@
 #include <Core/UUID.h>
 #include <base/scope_guard.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <boost/container/flat_set.hpp>
+#include <flat_set>
 #include <functional>
 #include <list>
 #include <memory>
@@ -20,8 +20,8 @@ class EnabledRoles
 public:
     struct Params
     {
-        boost::container::flat_set<UUID> current_roles;
-        boost::container::flat_set<UUID> current_roles_with_admin_option;
+        std::flat_set<UUID> current_roles;
+        std::flat_set<UUID> current_roles_with_admin_option;
 
         [[nodiscard]] auto toTuple() const { return std::tie(current_roles, current_roles_with_admin_option); }
         friend bool operator ==(const Params & lhs, const Params & rhs) { return lhs.toTuple() == rhs.toTuple(); }

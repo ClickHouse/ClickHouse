@@ -3,7 +3,7 @@
 #include <Access/EnabledRolesInfo.h>
 #include <Access/resolveEffectiveSettings.h>
 #include <Access/AccessControl.h>
-#include <boost/container/flat_set.hpp>
+#include <flat_set>
 #include <base/FnTraits.h>
 #include <Common/Exception.h>
 #include <Common/Logger.h>
@@ -33,15 +33,15 @@ RoleCache::~RoleCache() = default;
 std::shared_ptr<const EnabledRoles>
 RoleCache::getEnabledRoles(const std::vector<UUID> & roles, const std::vector<UUID> & roles_with_admin_option)
 {
-    auto role_set = boost::container::flat_set<UUID>(roles.begin(), roles.end());
-    auto role_with_admin_option_set = boost::container::flat_set<UUID>(roles_with_admin_option.begin(), roles_with_admin_option.end());
+    auto role_set = std::flat_set<UUID>(roles.begin(), roles.end());
+    auto role_with_admin_option_set = std::flat_set<UUID>(roles_with_admin_option.begin(), roles_with_admin_option.end());
 
     return getEnabledRoles(std::move(role_set), std::move(role_with_admin_option_set));
 }
 
 
 std::shared_ptr<const EnabledRoles>
-RoleCache::getEnabledRoles(boost::container::flat_set<UUID> roles, boost::container::flat_set<UUID> roles_with_admin_option)
+RoleCache::getEnabledRoles(std::flat_set<UUID> roles, std::flat_set<UUID> roles_with_admin_option)
 {
     std::lock_guard lock{mutex};
     ensureSubscribed();

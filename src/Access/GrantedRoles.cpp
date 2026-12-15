@@ -75,7 +75,7 @@ std::vector<UUID> GrantedRoles::findGranted(const std::vector<UUID> & ids) const
     return res;
 }
 
-std::vector<UUID> GrantedRoles::findGranted(const boost::container::flat_set<UUID> & ids) const
+std::vector<UUID> GrantedRoles::findGranted(const std::flat_set<UUID> & ids) const
 {
     std::vector<UUID> res;
     res.reserve(ids.size());
@@ -106,7 +106,7 @@ std::vector<UUID> GrantedRoles::findGrantedWithAdminOption(const std::vector<UUI
     return res;
 }
 
-std::vector<UUID> GrantedRoles::findGrantedWithAdminOption(const boost::container::flat_set<UUID> & ids) const
+std::vector<UUID> GrantedRoles::findGrantedWithAdminOption(const std::flat_set<UUID> & ids) const
 {
     std::vector<UUID> res;
     res.reserve(ids.size());
@@ -159,12 +159,8 @@ void GrantedRoles::makeUnion(const GrantedRoles & other)
 
 void GrantedRoles::makeIntersection(const GrantedRoles & other)
 {
-    roles.erase(std::remove_if(roles.begin(), roles.end(), [&other](const UUID & id) { return !other.roles.contains(id); }), roles.end()); // NOLINT
-
-    roles_with_admin_option.erase(std::remove_if(roles_with_admin_option.begin(), roles_with_admin_option.end(), [&other](const UUID & id) // NOLINT
-    {
-        return !other.roles_with_admin_option.contains(id);
-    }), roles_with_admin_option.end());
+    std::erase_if(roles, [&other](const UUID & id) { return !other.roles.contains(id); });
+    std::erase_if(roles_with_admin_option, [&other](const UUID & id) { return !other.roles_with_admin_option.contains(id); });
 }
 
 std::vector<UUID> GrantedRoles::findDependencies() const

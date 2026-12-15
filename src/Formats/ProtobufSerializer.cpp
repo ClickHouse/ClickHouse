@@ -49,8 +49,8 @@
 #    include <Common/logger_useful.h>
 #    include <Common/quoteString.h>
 
-#    include <boost/container/flat_map.hpp>
-#    include <boost/container/flat_set.hpp>
+#    include <flat_map>
+#    include <flat_set>
 #    include <boost/numeric/conversion/cast.hpp>
 #    include <algorithm>
 #    include <memory>
@@ -1263,11 +1263,16 @@ namespace
             };
 
             auto iless = [](std::string_view s1, std::string_view s2) { return ColumnNameWithProtobufFieldNameComparator::less(s1, s2); };
-            boost::container::flat_map<std::string_view, int, decltype(iless)> string_to_protobuf_enum_value_map;
-            typename decltype(string_to_protobuf_enum_value_map)::sequence_type string_to_protobuf_enum_value_seq;
+            std::flat_map<std::string_view, int, decltype(iless)> string_to_protobuf_enum_value_map;
+            typename decltype(string_to_protobuf_enum_value_map)::key_container_type string_to_protobuf_enum_value_keys;
+            typename decltype(string_to_protobuf_enum_value_map)::mapped_container_type string_to_protobuf_enum_value_values;
             for (int i : collections::range(enum_descriptor.value_count()))
-                string_to_protobuf_enum_value_seq.emplace_back(enum_descriptor.value(i)->name(), enum_descriptor.value(i)->number());
-            string_to_protobuf_enum_value_map.adopt_sequence(std::move(string_to_protobuf_enum_value_seq));
+            {
+                string_to_protobuf_enum_value_keys.emplace_back(enum_descriptor.value(i)->name());
+                string_to_protobuf_enum_value_values.emplace_back(enum_descriptor.value(i)->number());
+            }
+            string_to_protobuf_enum_value_map = decltype(string_to_protobuf_enum_value_map)(
+                std::move(string_to_protobuf_enum_value_keys), std::move(string_to_protobuf_enum_value_values), iless);
 
             VectorWithMemoryTracking<NumberType> not_found_by_name_values;
             not_found_by_name_values.reserve(enum_data_type->getValues().size());
@@ -3794,12 +3799,13 @@ namespace
             SCOPE_EXIT({ --message_nesting_depth; });
 
             VectorWithMemoryTracking<ProtobufSerializerMessage::FieldDesc> field_descs;
-            boost::container::flat_map<const FieldDescriptor *, std::string_view> field_descriptors_in_use;
+            std::flat_map<const FieldDescriptor *, std::string_view> field_descriptors_in_use;
 
             used_column_indices.clear();
             used_column_indices.reserve(num_columns);
-            boost::container::flat_set<size_t> used_column_indices_sorted;
-            used_column_indices_sorted.reserve(num_columns);
+            std::vector<size_t> used_column_indices_sorted_container;
+            used_column_indices_sorted_container.reserve(num_columns);
+            std::flat_set<size_t> used_column_indices_sorted(std::sorted_unique, std::move(used_column_indices_sorted_container));
             size_t sequential_column_index = 0;
 
             auto add_field_serializer = [&](std::string_view column_name_,

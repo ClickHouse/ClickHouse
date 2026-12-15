@@ -2,7 +2,7 @@
 
 #include <Access/MemoryAccessStorage.h>
 #include <Common/ThreadPool_fwd.h>
-#include <boost/container/flat_set.hpp>
+#include <flat_set>
 
 
 namespace DB
@@ -81,7 +81,7 @@ private:
 
     String directory_path;
 
-    boost::container::flat_set<AccessEntityType> types_of_lists_to_write TSA_GUARDED_BY(mutex);
+    std::flat_set<AccessEntityType> types_of_lists_to_write TSA_GUARDED_BY(mutex);
 
     /// Whether writing of the list files has been failed since the recent restart of the server.
     bool failed_to_write_lists TSA_GUARDED_BY(mutex) = false;
