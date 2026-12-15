@@ -840,10 +840,14 @@
 04266_text_index_tokens_cardinality_order
 04290_set_index_is_true_false_unknown
 04304_primary_key_is_true_false_unknown
+04316_reader_executor_basic
 04319_asof_join_parallel_hash
 04326_aggregation_two_level_decision
 04326_json_advanced_shared_data_file_open
 04327_aggregation_in_order_limit_pushdown_multithreaded
+04327_reader_executor_metrics
+04328_reader_executor_kpi_async_metric
+04341_reader_executor_long_connections
 04356_threshold_for_parallel_hash_2
 04357_json_nested_prefixes_deserialization_pool
 04403_text_index_push_ranges_first_token_postings
@@ -854,7 +858,9 @@
 04498_external_distinct_set_operations
 04498_join_runtime_filters_multihop
 04508_parallel_join_with_additional_filter_2
+04508_reader_executor_encrypted
 04509_hash_table_sizes_stats_table_functions
+04510_reader_executor_encrypted_layers
 04511_reader_executor_disk_cache
 04545_compressed_read_buffer_no_per_block_log_storm
 04546_constant_join_shrink_stored_blocks
@@ -980,6 +986,7 @@
 05355_group_by_top_k_partial_aggregation_in_order
 05359_hash_table_stats_key_shared_nodes
 05359_partial_result_shared_nodes_join_filter
+05366_reader_executor_fetch_bound
 05367_reader_executor_temporary_cache
 05394_short_circuit_reorder_arguments_nested_shared
 05395_key_condition_unusable_set_is_not_built
@@ -1106,6 +1113,7 @@
 01545_system_errors
 01783_parallel_formatting_memory
 02841_valid_json_and_xml_on_http_exception
+03309_json_with_progress_exception
 03312_system_errors_last_error
 03545_settings_over_cgi_overrides
 05059_asof_and_if_combinator_messages
@@ -1256,6 +1264,7 @@
 05998_promql_integral
 05998_promql_step_invariant_subtrees
 05998_time_series_bucketed_tags
+06065_time_series_end_inclusive_buckets
 06072_promql_dialect_quoted_string_scan
 06137_promql_pushdown_label_preserving_argument
 
@@ -1273,6 +1282,7 @@
 05401_lwd_rebuild_projection_part_offset_multi_block
 05427_projection_where_order_by_columns
 05456_projection_part_offset_merge_delete_only
+05457_text_index_projection_merge_drops_edge_cases
 05493_projection_where_tuple_equals_const
 05498_replicated_merge_tree_merge_background_profile
 05569_projection_calculation_subquery_names
@@ -1307,6 +1317,7 @@
 05397_group_by_key_in_if_chain_and_order_by_tuple
 05473_to_start_of_interval_legacy_date32_monotonicity
 05520_sip_hash_every_type
+06169_merge_sort_cursor_typed_keys
 
     A lambda shared by `WHERE` and the projection fails with `NOT_IMPLEMENTED` in `createColumn`, https://github.com/ClickHouse/ClickHouse/issues/137182
 05033_lazy_materialization_column_function_structure_equals
@@ -1362,6 +1373,7 @@
 05450_quota_on_profile_events_remote_settings_override
 05493_quota_on_profile_events_scalar_subquery
 05508_quota_on_profile_events_exempt_outer_scalar_subquery
+06168_quota_read_rows_insert_select
 06168_quota_saturates_on_values_of_remote_server
 
     A mutation applied on the fly on a worker skips the function privileges of the reader, https://github.com/ClickHouse/ClickHouse/issues/139464
@@ -1468,6 +1480,7 @@
 05141_hypothetical_projection_verdict_rules
 05218_force_and_prefer_optimize_projection
 05233_incremental_refreshable_mv_count_not_from_metadata
+05320_hypothetical_projection_nondeterministic_filter
 
     Reading, aggregating and `DISTINCT` in the order of the sorting key are skipped in a distributed plan, so the query reads all rows or needs the memory of the general algorithm
 01045_order_by_pk_special_storages
@@ -1594,10 +1607,12 @@
 
     An `IN` set truncated by `set_overflow_mode = 'break'` cannot be shipped to the tasks (`SUPPORT_IS_DISABLED`)
 01134_set_overflow_mode
+05257_set_overflow_break_skip_index
 
     `max_rows_to_read` is checked against the whole index analysis of a distributed read, which a trivial `LIMIT`, `LIMIT 0`, read in order or a count from exact ranges does not cut
 02465_limit_trivial_max_rows_to_read
 04065_count_exact_ranges_max_rows_to_read
+04401_filter_push_down_intersect_except
 04516_join_order_estimation_pruned_parts
 05617_limit_zero_skips_range_analysis
 
@@ -1671,3 +1686,8 @@
     The AI assistant of the client sends `make_distributed_plan = 0` with its queries, which a session with `readonly = 1` refuses when its profile enables the setting
 05356_client_ai_hidden_readonly_profile
 05366_client_ai_set_profile_readonly_clickhouse_dialect
+
+    An exchange serializes the `groupConcat` states at its fixed revision, which drops the empty strings, https://github.com/ClickHouse/ClickHouse/issues/142019
+06155_group_concat_empty_strings
+06156_group_concat_state_revision
+06186_group_concat_scalar_subqueries

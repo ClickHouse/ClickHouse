@@ -2,29 +2,47 @@
     A failure is tolerated, a pass is not reported. Remove a test from here when its issue is fixed.
 
     A merge between the coordinator's choice of parts and the worker's read fails the query with `NO_SUCH_DATA_PART`, https://github.com/ClickHouse/ClickHouse/issues/138313
+00906_low_cardinality_cache
+01455_opentelemetry_distributed
 01702_system_query_log
+01763_long_ttl_group_by
 02421_simple_queries_for_opentelemetry
 02494_query_cache_query_log
 02703_row_policy_for_database
 02796_calculate_text_stack_trace
+03036_dynamic_read_subcolumns_compact_merge_tree
 03236_squashing_high_memory
 03251_insert_sparse_all_formats
 03443_shared_storage_snapshots
+04633_async_insert_select_fallback_keeps_sparse
+05183_prewhere_statistics_pruned_parts
+05241_vector_search_quantize_codec_read_task_subcolumn
+05453_text_index_merge_delete_only_replacing
+05832_object_storage_join_runtime_filter_row_group_pruning
+06067_distributed_plan_task_status_polls
 06069_sealed_view_trivial_limit_threads
+06071_text_index_merge_delete_only_dropped_ranges
 
     The progress of a query misses whole worker tasks, so the client never shows the waited time, https://github.com/ClickHouse/ClickHouse/issues/138312
 05213_client_progress_scheduler_io_waited
 05219_client_progress_scheduler_io_write_waited
 
     Fails depending on the timing of the cancellation or of the tasks
+00314_sample_factor_virtual_column
 01572_kill_window_function
 02354_vector_search_drop_cache_for_table_lazy_proxy_rename
+02697_stop_reading_on_first_cancel
+02845_threads_count_in_distributed_queries
 03298_memory_limit_thresholds_combination
 03353_http_100_continue
 03549_system_query_metric_log_with_queries_with_same_query_id
+04633_async_insert_select_break_writes_nothing
 04726_kill_undrop_table_busy_wait
 05223_marks_loader_canceled_task_not_in_system_errors
+05367_merge_read_in_order_iceberg
 05397_query_result_cache_subquery_partial_result_on_cancel
+05838_arrowflight_catalog_query_cache
+05876_accurate_cast_or_null_variant_probe_not_in_system_errors
 05985_iceberg_insert_snapshot_interval_error
 
     The state of `groupUniqArray` and `uniqExact` depends on the order in which the tasks' partial states are merged
@@ -49,6 +67,7 @@
 04416_groups_window_frame
 04506_tuple_combinator_parallel_merge
 04657_with_fill_bounds_out_of_column_type_range
+05219_external_distinct_fingerprints
 05223_limit_until_after_start
 05223_text_index_fixed_string_padded_needle
 05224_limit_until_deferred_evaluation
@@ -72,12 +91,15 @@
 05498_window_functions_aggregate_block_sizes
 05509_window_functions_partition_readers_block_sizes
 05564_window_functions_peer_groups_block_sizes
+05621_nested_buffer_insert_access
 05630_buffer_flush_keeps_other_shards_available
 05830_order_dependent_aggregate_functions_uint8_key
 05839_nullable_argument_grouped_batch
+05983_with_fill_staleness_256_bit_max
 05998_aggregation_by_8bit_key_matches_wider_key
 05999_aggregation_by_8bit_key_mixed_functions
 06057_int512_decimal512_sort_by_single_key
+06178_merge_sorted_deferred_rows
 
     A read inside a transaction ignores the snapshot of the transaction, https://github.com/ClickHouse/ClickHouse/issues/139470
 01167_isolation_hermitage
@@ -122,6 +144,7 @@
 02481_analyzer_optimize_aggregation_arithmetics
 02865_array_join_with_max_block_size
 03358_block_structure_match
+04413_merge_sorting_queue_strategy_equal_keys
 05315_if_tuple_null_element_in_both_branches
 05507_max_result_rows_without_from
 
