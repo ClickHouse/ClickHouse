@@ -477,8 +477,11 @@ static constexpr auto DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT = 54498
 /// of the connection that the initial query came through, in `ClientInfo`.
 static constexpr auto DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO = 54499;
 
+/// Preserve empty strings in unlimited `groupConcat` states with a non-empty separator.
+static constexpr auto DBMS_MIN_REVISION_WITH_GROUP_CONCAT_EMPTY_STRING = 54501;
+
 /// Append `query`, `code_name` and `query_id` to `Exception` packets after the handshake.
-static constexpr auto DBMS_MIN_REVISION_WITH_EXCEPTION_QUERY_INFO = 54501;
+static constexpr auto DBMS_MIN_REVISION_WITH_EXCEPTION_QUERY_INFO = 54502;
 
 /// Version of ClickHouse TCP protocol.
 ///
@@ -487,7 +490,7 @@ static constexpr auto DBMS_MIN_REVISION_WITH_EXCEPTION_QUERY_INFO = 54501;
 /// NOTE: DBMS_TCP_PROTOCOL_VERSION has nothing common with VERSION_REVISION,
 /// later is just a number for server version (one number instead of commit SHA)
 /// for simplicity (sometimes it may be more convenient in some use cases).
-static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54501;
+static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54502;
 
 /// The `Native` revision of exchange data, its temporary files and runtime filter sets in a distributed plan. Fixed, so a bump of
 /// `DBMS_TCP_PROTOCOL_VERSION` does not change them. Before raising it, see the rules above
