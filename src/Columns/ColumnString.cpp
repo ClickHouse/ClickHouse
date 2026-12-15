@@ -1037,8 +1037,7 @@ size_t ColumnString::getEqualRangeEndAssumeSorted(size_t begin, size_t end, int 
     /// Compare length first then bytes if needed.
     const size_t ref_size = sizeAt(begin);
     const UInt8 * ref_data = chars.data() + offsetAt(begin);
-    auto equals = [&](size_t i)
-    { return sizeAt(i) == ref_size && 0 == memcmpSmallAllowOverflow15(chars.data() + offsetAt(i), ref_data, ref_size); };
+    auto equals = [&](size_t i) { return memequalSmallAllowOverflow15(chars.data() + offsetAt(i), sizeAt(i), ref_data, ref_size); };
 
     /// A string comparison reads offsets and bytes, which is relatively expensive, so keep the linear probe short.
     static constexpr size_t linear_probe = 8;

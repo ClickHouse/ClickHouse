@@ -34,6 +34,7 @@
 #include <Interpreters/Context_fwd.h>
 #include "config.h"
 
+
 #if USE_AZURE_BLOB_STORAGE
 
 #include <azure/core/credentials/credentials.hpp>
@@ -42,11 +43,17 @@
 #include <azure/identity/workload_identity_credential.hpp>
 #include <azure/identity/client_secret_credential.hpp>
 
+namespace DB
+{
+class ReadBuffer;
+}
+
 namespace DB::AzureBlobStorage
 {
 
 class ContainerClientWrapper;
 using ContainerClient = ContainerClientWrapper;
+struct ConnectionParams;
 
 class StaticCredential : public Azure::Core::Credentials::TokenCredential
 {
@@ -169,6 +176,9 @@ struct ObjectMetadata
     String content_cache_namespace{};
     ObjectAttributes tags;
     ObjectAttributes attributes;
+
+    void deserialize(ReadBuffer & in);
+    void serialize(WriteBuffer & out);
 
     /// `etag` may be used as a content-cache key (filesystem cache, page cache, Parquet
     /// metadata cache) only when it is present and a strong content identifier. A weak
@@ -424,7 +434,24 @@ public:
         return tryGetObjectMetadata(object.getPath(), with_tags);
     }
 
-    /// Read single object
+    /// Read single object.
+    ///
+    /// `use_external_buffer`: when true, the caller will supply the buffer's
+    /// working memory via `BufferBase::set(begin, size)` after construction.
+    /// The returned buffer must not allocate its own memory, and the caller
+    /// must keep that memory alive until the buffer is destroyed. When false,
+    /// the buffer allocates and owns its working memory.
+    ///
+    /// `restrict_seek`: a one-way promise from the caller — "I will not call
+    /// `seek()` after the first read." When true, the implementation may
+    /// exploit that promise (e.g. `ReadBufferFromS3` / `ReadBufferFromAzureBlobStorage`
+    /// drop rewind state and throw on any later seek). Storages that can always
+    /// seek cheaply (local, web, HDFS) ignore the flag. When false, every
+    /// implementation supports seek after reads.
+    ///
+    /// Currently set true only by callers that own seeks at a higher level and
+    /// recreate the inner reader instead of seeking it — `ReadBufferFromRemoteFSGather`
+    /// and the distributed-cache S3/Azure connection-info wrappers.
     virtual std::unique_ptr<ReadBufferFromFileBase> readObject( /// NOLINT
         const StoredObject & object,
         const ReadSettings & read_settings,
