@@ -71,16 +71,15 @@ $CLICKHOUSE_CLIENT --user "${user}" --multiquery --query "
     SELECT dictGet(dict_collection_name, 'v', 1);" 2>&1 | grep -o -F 'There is no named collection `${dictionary.comment}`' | head -1
 
 echo '--- An argument that overrides a key of a named collection'
-# The user may use the collection but may not see its secrets, and a reference to them is not a way to read them.
-# The dictionary is in an `Atomic` database, because in a `Replicated` one any key besides `NAME` requires
-# `SHOW NAMED COLLECTIONS SECRETS` (`dictionaries_named_collection_overrides_on_other_hosts_require_secrets`).
+# An argument that overrides a key requires the grant to see the secrets, and even then a reference to them is not a way to read them.
+# The dictionary is in an `Atomic` database, so that it is created on this server only.
 $CLICKHOUSE_CLIENT --multiquery --query "
     CREATE USER ${source_user} IDENTIFIED WITH plaintext_password BY 'The text of the password';
     CREATE NAMED COLLECTION ${nc_secret} AS
         host = 'localhost', port = ${CLICKHOUSE_PORT_TCP}, user = '${source_user}',
         password = 'The text of the password', db = 'system';
     CREATE DATABASE ${db_atomic} ENGINE = Atomic;
-    GRANT NAMED COLLECTION ON ${nc_secret} TO ${user};
+    GRANT NAMED COLLECTION, SHOW NAMED COLLECTIONS SECRETS ON ${nc_secret} TO ${user};
     GRANT CREATE DICTIONARY, DROP DICTIONARY, dictGet ON ${db_atomic}.* TO ${user};"
 $CLICKHOUSE_CLIENT --user "${user}" --multiquery --query "
     CREATE DICTIONARY ${db_atomic}.dict_override (k UInt64, v String) PRIMARY KEY k
