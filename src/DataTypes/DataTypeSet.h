@@ -17,7 +17,7 @@ public:
     const char * getFamilyName() const override { return "Set"; }
 
     TypeIndex getTypeId() const override { return TypeIndex::Set; }
-    bool equals(const IDataType & rhs) const override { return typeidEquals(typeid(rhs), typeid(*this)); }
+    bool equals(const IDataType & rhs) const override { return typeid(rhs) == typeid(*this); }
     bool isParametric() const override { return true; }
 
     // Used for expressions analysis.

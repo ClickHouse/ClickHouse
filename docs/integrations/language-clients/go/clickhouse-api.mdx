@@ -235,103 +235,42 @@ Finally, note the ability to pass a `Context` to the `Query` and `QueryRow` meth
 
 ## Async insert {#async-insert}
 
-With [async insert](https://clickhouse.com/docs/concepts/features/operations/insert/asyncinserts), the server keeps the data of many small inserts in a buffer and writes them together. Two server settings control it:
-
-* [`async_insert`](/reference/settings/session-settings#async_insert): `1` enables async insert. `0` disables it.
-* [`wait_for_async_insert`](/reference/settings/session-settings#wait_for_async_insert): `1` makes the server send the response after it writes the data. `0` makes the server send the response when it receives the data.
-
-Set these settings with `WithSettings`. They apply to `Exec` and to batches from `PrepareBatch`, on the Native and HTTP protocols.
+Asynchronous inserts are supported through the Async method. This allows the user to specify whether the client should wait for the server to complete the insert or respond once the data has been received. This effectively controls the parameter [wait_for_async_insert](/reference/settings/session-settings/wait-for#wait_for_async_insert).
 
 ```go
-ctx := clickhouse.Context(context.Background(), clickhouse.WithSettings(clickhouse.Settings{
-    "async_insert":          1,
-    "wait_for_async_insert": 1,
-}))
-for i := 0; i < 100; i++ {
-    if err := conn.Exec(ctx, `INSERT INTO example VALUES (?, ?, [1, 2, 3, 4, 5, 6, 7, 8, 9], now())`,
-        i, "Golang SQL database driver"); err != nil {
-        return err
-    }
-}
-```
-
-[Full Example](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/async_native.go)
-
-If `wait_for_async_insert` is `0`, the insert is fast, but the client does not get insert errors. Look for errors in `system.asynchronous_insert_log`.
-
-### Async insert with a batch {#async-insert-batch}
-
-A batch uses only the context that you give to `PrepareBatch`. `Send` sends the batch with the settings from that context.
-
-```go
-ctx := clickhouse.Context(context.Background(), clickhouse.WithSettings(clickhouse.Settings{
-    "async_insert":          1,
-    "wait_for_async_insert": 1,
-}))
-batch, err := conn.PrepareBatch(ctx, "INSERT INTO example") // the settings must be on this context
+conn, err := GetNativeConnection(nil, nil, nil)
 if err != nil {
     return err
 }
+ctx := context.Background()
+if err := clickhouse_tests.CheckMinServerServerVersion(conn, 21, 12, 0); err != nil {
+    return nil
+}
+defer func() {
+    conn.Exec(ctx, "DROP TABLE example")
+}()
+conn.Exec(ctx, `DROP TABLE IF EXISTS example`)
+const ddl = `
+    CREATE TABLE example (
+            Col1 UInt64
+        , Col2 String
+        , Col3 Array(UInt8)
+        , Col4 DateTime
+    ) ENGINE = Memory
+`
+if err := conn.Exec(ctx, ddl); err != nil {
+    return err
+}
 for i := 0; i < 100; i++ {
-    if err := batch.Append(uint64(i), "Golang SQL database driver", []uint8{1, 2, 3, 4, 5, 6, 7, 8, 9}, time.Now()); err != nil {
+    if err := conn.AsyncInsert(ctx, fmt.Sprintf(`INSERT INTO example VALUES (
+        %d, '%s', [1, 2, 3, 4, 5, 6, 7, 8, 9], now()
+    )`, i, "Golang SQL database driver"), false); err != nil {
         return err
     }
 }
-return batch.Send()
 ```
 
-[Full Example](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/async_native.go)
-
-### Async insert is the default on ClickHouse 26.2 and later {#async-insert-default}
-
-ClickHouse 26.2 and later set `async_insert=1` and `wait_for_async_insert=1` by default. Thus the server does not write an `INSERT` immediately. It keeps the data in a buffer for at least `async_insert_busy_timeout_min_ms` (50 ms by default). If inserts arrive frequently, the server increases this time up to `async_insert_busy_timeout_max_ms` (200 ms by default). Then it writes the buffer and sends the response.
-
-With a low insert rate, each `INSERT` takes 50 ms or more. This occurs on the Native and HTTP protocols and with all clients. The delay occurs one time for each `INSERT`, not for each row.
-
-If you send one row in each `Exec` call, one goroutine can do only approximately 5 to 20 inserts each second. To prevent this, do one of these steps:
-
-* Send many rows in one `INSERT` with `PrepareBatch`.
-* Disable async insert for the query:
-
-    ```go
-    ctx := clickhouse.Context(context.Background(), clickhouse.WithSettings(clickhouse.Settings{
-        "async_insert": 0,
-    }))
-    if err := conn.Exec(ctx, "INSERT INTO example VALUES (1)"); err != nil {
-        return err
-    }
-    ```
-
-    To disable async insert for all queries, set `"async_insert": 0` in `Options.Settings`.
-* Set `wait_for_async_insert` to `0`. The insert is fast, but the client does not get insert errors.
-
-### `WithAsync` and `AsyncInsert` are deprecated {#async-insert-deprecated}
-
-`WithAsync`, `WithStdAsync` and `Conn.AsyncInsert` are deprecated. They will be removed in the next major version. They only set the two settings above, and `WithAsync(false)` does not disable async insert. It sets `async_insert=1` and `wait_for_async_insert=0`, so the client does not get insert errors.
-
-| Deprecated | Replacement |
-|---|---|
-| `WithAsync(true)` | `WithSettings(clickhouse.Settings{"async_insert": 1, "wait_for_async_insert": 1})`. On ClickHouse 26.2 and later with the default server settings, you can remove it. |
-| `WithAsync(false)`, `WithStdAsync(false)` | `WithSettings(clickhouse.Settings{"async_insert": 1, "wait_for_async_insert": 0})` |
-| `conn.AsyncInsert(ctx, query, wait)` | `conn.Exec(ctx, query)` with the settings above on `ctx` |
-| No replacement before: disable async insert | `WithSettings(clickhouse.Settings{"async_insert": 0})` |
-
-`WithSettings` replaces the settings of an earlier `WithSettings`. It does not merge them. If you already use `WithSettings`, add the async insert settings to the same `Settings` map. If you use two `WithSettings` options, the server does not get the settings of the first one:
-
-```go
-// Incorrect: the second WithSettings removes async_insert and wait_for_async_insert.
-ctx = clickhouse.Context(ctx,
-    clickhouse.WithSettings(clickhouse.Settings{"async_insert": 1, "wait_for_async_insert": 1}),
-    clickhouse.WithSettings(clickhouse.Settings{"log_comment": "import"}),
-)
-
-// Correct: all settings are in one map.
-ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
-    "async_insert":          1,
-    "wait_for_async_insert": 1,
-    "log_comment":           "import",
-}))
-```
+[Full Example](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/async.go)
 
 ## Columnar insert {#columnar-insert}
 
@@ -442,67 +381,6 @@ for i := 0; i < 1_000; i++ {
 ```
 
 [Full Example](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/append_struct.go)
-
-## Server-side query parameters {#server-side-query-parameters}
-
-ClickHouse server-side query parameters use typed placeholders in the form `{name:Type}`. The query and parameter values are sent separately, so parameter values are not interpolated into the SQL text.
-
-For the ClickHouse API, pass parameters through the query context:
-
-```go
-ctx := clickhouse.Context(context.Background(),
-    clickhouse.WithParameters(clickhouse.Parameters{
-        "user_id": "12345",
-        "message": `line 1\nline 2`,
-    }),
-)
-
-row := conn.QueryRow(ctx, `
-    SELECT *
-    FROM events
-    WHERE user_id = {user_id:UInt64}
-      AND message = {message:String}`)
-```
-
-You can also supply values with `clickhouse.Named`:
-
-```go
-row := conn.QueryRow(context.Background(),
-    "SELECT {user_id:UInt64}, {message:String}",
-    clickhouse.Named("user_id", uint64(12345)),
-    clickhouse.Named("message", `line 1\nline 2`),
-)
-```
-
-Server-side query parameters require ClickHouse 22.8 or later. `clickhouse.Named` also works with the client-side `@name` binding syntax; it is the placeholder in the query (`{name:Type}` or `@name`) that selects the mechanism.
-
-### String values and escape sequences {#query-parameter-escaping}
-
-How a string value is interpreted depends on how you supply it.
-
-**`clickhouse.Named` (or `sql.Named`) with a `string`/`*string` or `[]byte`/`*[]byte` value** treats the Go value as the literal parameter value. The driver escapes control characters automatically, so the value round-trips byte-for-byte on both protocols. An actual newline or tab in the value is fine:
-
-```go
-row := conn.QueryRow(context.Background(),
-    "SELECT {s:String}",
-    clickhouse.Named("s", "line 1\nline 2"), // literal newline — round-trips
-)
-```
-
-**`clickhouse.Parameters` / `WithParameters`** always contains already-serialized parameter text in ClickHouse's `Escaped` format. It is not auto-escaped. ClickHouse decodes backslash escape sequences while parsing the parameter: `\n` (newline), `\t` (tab), `\r` (carriage return), `\0` (null byte), and `\\` (a literal backslash). `\N` is the whole-value `NULL` marker for nullable types.
-
-Go processes interpreted string literals (`"..."`) before clickhouse-go sees them, while raw string literals (`` `...` ``) preserve backslashes. For `Parameters`, write the parameter text as follows:
-
-| Value received by ClickHouse | Go raw string literal | Go interpreted string literal |
-|---|---|---|
-| Newline and tab | `` `line 1\nline 2\tend` `` | `"line 1\\nline 2\\tend"` |
-| Literal `\n` and `\t` text | `` `line 1\\nline 2\\tend` `` | `"line 1\\\\nline 2\\\\tend"` |
-
-Do not use `"line 1\nline 2"` or `"column 1\tcolumn 2"` when constructing `Parameters`. Those Go literals already contain an actual newline or tab. In ClickHouse's `Escaped` format, actual newline and tab bytes delimit fields, so the server rejects the parameter because it was not parsed completely. Use `Named` instead when you want a Go string treated as a literal value.
-
-Parameter values are not SQL literals: for a top-level `String` via `Named`, pass the value without SQL quotes — use `hello`, not `'hello'`, because those quote characters would become part of the value. Composite types still use their text syntax, for example `['a', 'b']` for an `Array(String)`, which you may also pass through `Named` as long as the text contains no backslash escapes or raw control characters. If the composite text needs `\'` escape sequences for nested string values, pass it through `Parameters` instead.
-
-[Full native API example](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/query_parameters.go)
 
 ## Parameter binding {#parameter-binding}
 
@@ -625,7 +503,7 @@ if err = conn.QueryRow(ctx, "SELECT sleep(3)").Scan(); err == nil {
 ctx, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 defer cancel()
 if err := conn.Ping(ctx); err == nil {
-    return fmt.Errorf("expected deadline exceeded")
+    return fmt.Errorf("expected deadline exceeeded")
 }
 
 // set a query id to assist tracing queries in logs e.g. see system.query_log

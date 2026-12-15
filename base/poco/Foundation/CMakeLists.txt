@@ -33,12 +33,14 @@ set (SRCS
     src/ASCIIEncoding.cpp
     src/AsyncChannel.cpp
     src/AtomicCounter.cpp
-    src/Base64.cpp
+    src/Base64Decoder.cpp
+    src/Base64Encoder.cpp
     src/BinaryReader.cpp
     src/BinaryWriter.cpp
     src/Bugcheck.cpp
     src/ByteOrder.cpp
     src/Channel.cpp
+    src/Checksum.cpp
     src/Clock.cpp
     src/CompressedLogFile.cpp
     src/Condition.cpp
@@ -49,8 +51,12 @@ set (SRCS
     src/DateTimeFormat.cpp
     src/DateTimeFormatter.cpp
     src/DateTimeParser.cpp
+    src/Debugger.cpp
     src/DeflatingStream.cpp
+    src/DigestEngine.cpp
+    src/DigestStream.cpp
     src/DirectoryIterator.cpp
+    src/DirectoryIteratorStrategy.cpp
     src/Environment.cpp
     src/Error.cpp
     src/ErrorHandler.cpp
@@ -58,14 +64,21 @@ set (SRCS
     src/EventArgs.cpp
     src/EventChannel.cpp
     src/Exception.cpp
+    src/FIFOBufferStream.cpp
     src/File.cpp
     src/FileChannel.cpp
     src/FileStream.cpp
+    src/FileStreamFactory.cpp
     src/Format.cpp
     src/Formatter.cpp
     src/FormattingChannel.cpp
     src/FPEnvironment.cpp
     src/Glob.cpp
+    src/Hash.cpp
+    src/HashStatistic.cpp
+    src/HexBinaryDecoder.cpp
+    src/HexBinaryEncoder.cpp
+    src/InflatingStream.cpp
     src/JSONString.cpp
     src/LineEndingConverter.cpp
     src/LocalDateTime.cpp
@@ -73,11 +86,13 @@ set (SRCS
     src/Logger.cpp
     src/LoggingFactory.cpp
     src/LoggingRegistry.cpp
+    src/MD5Engine.cpp
     src/MemoryStream.cpp
     src/Message.cpp
     src/Mutex.cpp
     src/NamedEvent.cpp
-    src/NoDumpAllocator.cpp
+    src/NamedMutex.cpp
+    src/NestedDiagnosticContext.cpp
     src/Notification.cpp
     src/NotificationCenter.cpp
     src/NotificationQueue.cpp
@@ -90,6 +105,7 @@ set (SRCS
     src/PatternFormatter.cpp
     src/Pipe.cpp
     src/PipeImpl.cpp
+    src/PriorityNotificationQueue.cpp
     src/Process.cpp
     src/PurgeStrategy.cpp
     src/Random.cpp
@@ -100,20 +116,35 @@ set (SRCS
     src/Runnable.cpp
     src/RWLock.cpp
     src/Semaphore.cpp
+    src/SHA1Engine.cpp
+    src/SharedLibrary.cpp
+    src/SharedMemory.cpp
     src/SignalHandler.cpp
     src/SimpleFileChannel.cpp
+    src/SortedDirectoryIterator.cpp
     src/SplitterChannel.cpp
     src/Stopwatch.cpp
     src/StreamChannel.cpp
+    src/StreamConverter.cpp
     src/StreamCopier.cpp
     src/String.cpp
     src/StringTokenizer.cpp
+    src/SyslogChannel.cpp
+    src/Task.cpp
+    src/TaskManager.cpp
+    src/TaskNotification.cpp
+    src/TeeStream.cpp
     src/TemporaryFile.cpp
+    src/TextBufferIterator.cpp
     src/TextConverter.cpp
     src/TextEncoding.cpp
     src/TextIterator.cpp
     src/Thread.cpp
     src/ThreadLocal.cpp
+    src/ThreadPool.cpp
+    src/ThreadTarget.cpp
+    src/TimedNotificationQueue.cpp
+    src/Timer.cpp
     src/Timespan.cpp
     src/Timestamp.cpp
     src/Timezone.cpp
@@ -121,6 +152,8 @@ set (SRCS
     src/Unicode.cpp
     src/UnicodeConverter.cpp
     src/URI.cpp
+    src/URIStreamFactory.cpp
+    src/URIStreamOpener.cpp
     src/UTF16Encoding.cpp
     src/UTF32Encoding.cpp
     src/UTF8Encoding.cpp
@@ -132,13 +165,6 @@ set (SRCS
     src/VarIterator.cpp
     src/Void.cpp
 )
-
-if (NOT OS_WINDOWS)
-    # Wraps syslog(3). Upstream Poco builds it on Unix only, and `LoggingFactory` registers
-    # the channel under the same condition; Windows has no equivalent (upstream offers
-    # `EventLogChannel` instead, which this fork does not carry).
-    list (APPEND SRCS src/SyslogChannel.cpp)
-endif ()
 
 add_library (_poco_foundation ${SRCS})
 add_library (Poco::Foundation ALIAS _poco_foundation)
@@ -185,21 +211,11 @@ target_compile_definitions (_poco_foundation
         POCO_UNBUNDLED_ZLIB
     PUBLIC
         POCO_ENABLE_CPP11
+        POCO_OS_FAMILY_UNIX
 )
 
-if (OS_WINDOWS)
-    # `POCO_WIN32_UTF8` selects Poco's `*_WIN32U` implementations, which take and return UTF-8
-    # and convert to UTF-16 at the Win32 boundary. Without it Poco would use the `*_WIN32`
-    # variants, which pass byte strings to the `*A` Win32 entry points and so mangle any path
-    # or environment value outside the active code page. We only carry the UTF-8 variants.
-    target_compile_definitions (_poco_foundation PUBLIC POCO_OS_FAMILY_WINDOWS POCO_WIN32_UTF8)
-else ()
-    target_compile_definitions (_poco_foundation PUBLIC POCO_OS_FAMILY_UNIX)
-endif ()
-
 target_include_directories (_poco_foundation SYSTEM PUBLIC "include")
-# For <base/clickhouseGetEnv.h>, the only way to read the environment (the header does not need the `common` library).
-target_include_directories (_poco_foundation PRIVATE "${ClickHouse_SOURCE_DIR}/base")
+target_link_libraries (_poco_foundation PRIVATE clickhouse_common_io)
 
 target_link_libraries (_poco_foundation
     PRIVATE
