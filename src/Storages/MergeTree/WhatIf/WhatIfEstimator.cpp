@@ -148,7 +148,7 @@ StorageMetadataPtr getPlannedMetadata(const QueryTreeNodePtr & query_tree, const
         if (snapshot && castStorage<MergeTreeData>(storage, DeferredTable::Load).get() == &data)
             return snapshot->metadata;
     }
-    /// a table read through another engine, such as `Merge`, has no table expression of its own
+    /// a read outside the join tree, such as one only in an `IN` subquery or through a view
     const auto metadata = data.getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
     return StorageMetadataPtr(metadata);
 }
