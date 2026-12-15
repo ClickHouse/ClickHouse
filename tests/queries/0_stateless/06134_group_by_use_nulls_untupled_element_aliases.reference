@@ -242,3 +242,16 @@ a qualified matcher of an alias of a tuple whose element has a nested lambda wit
 3
 4
 7
+a qualified matcher of an alias of a tuple whose element passes a lambda that uses a name bound around the matcher to a higher-order function
+10
+10
+10
+30
+10
+10
+10
+30
+10
+10
+10
+30

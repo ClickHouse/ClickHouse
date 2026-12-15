@@ -41,3 +41,11 @@ SELECT COLUMNS('a|b') APPLY sum FROM (SELECT number AS a, number + 1 AS b FROM n
 SELECT 'columns of a joined table';
 SELECT t1.* APPLY sum FROM (SELECT number AS a FROM numbers(3)) AS t1 LEFT JOIN (SELECT number + 1 AS a FROM numbers(3)) AS t2 USING (a) GROUP BY a WITH ROLLUP ORDER BY ALL SETTINGS join_use_nulls = 1;
 SELECT t2.* APPLY sum FROM (SELECT number AS a FROM numbers(3)) AS t1 LEFT JOIN (SELECT number + 1 AS a, number AS c FROM numbers(3)) AS t2 USING (a) GROUP BY a, c WITH ROLLUP ORDER BY ALL SETTINGS join_use_nulls = 1;
+
+SELECT 'a transformer that discards the matched expression before an aggregate one';
+WITH tuple(toUInt64(if(isNullable(number), '1', 'invalid'))) AS t SELECT t.* REPLACE (number AS `1`) APPLY sum FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH tuple(toUInt64(if(isNullable(number), '1', 'invalid'))) AS t SELECT t.* REPLACE (number AS `1`) APPLY sum FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL;
+WITH tuple(toUInt64(if(isNullable(number), '1', 'invalid'))) AS t SELECT t.* REPLACE (number AS `1`) APPLY sum FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+WITH tuple(toUInt64(if(isNullable(number), '1', 'invalid'))) AS t SELECT t.* APPLY (x -> number) APPLY sum FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+SELECT * REPLACE (number + 1 AS number) APPLY (x -> argMax(x, number)) FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH (y -> x) AS h SELECT * APPLY (x -> h(1)) APPLY sum FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;

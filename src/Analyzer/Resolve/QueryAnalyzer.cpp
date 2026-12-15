@@ -3674,13 +3674,41 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 
         if (can_have_other_types_before_aggregation)
         {
-            resolve_node_before_aggregation = [&](size_t /*argument_index*/) -> QueryTreeNodePtr
+            resolve_node_before_aggregation = [&, matched_node_after_aggregation = node](size_t /*argument_index*/) -> QueryTreeNodePtr
             {
                 BeforeAggregationGuard guard(scope);
 
                 /// The column already has its projection name, so this does not take `_subquery_N` names.
                 auto saved_subquery_counter = subquery_counter;
                 SCOPE_EXIT({ subquery_counter = saved_subquery_counter; });
+
+                /** A transformer that discards the column, `REPLACE` or an `APPLY` of a lambda that ignores its argument,
+                  * makes the column as it is before the aggregation unneeded, so it is not resolved there: it can be valid
+                  * only after the aggregation.
+                  *
+                  * WITH tuple(toUInt64(if(isNullable(number), '1', 'invalid'))) AS t SELECT t.* REPLACE (number AS `1`) APPLY sum
+                  * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+                  *
+                  * The replay starts from the last such transformer, and the column after the aggregation stands for its input.
+                  */
+                size_t first_replayed_transformer = applied_transformers.size();
+                while (first_replayed_transformer > 0
+                    && !columnTransformerDiscardsColumn(applied_transformers[first_replayed_transformer - 1], scope))
+                    --first_replayed_transformer;
+
+                if (first_replayed_transformer > 0)
+                {
+                    auto node_before_aggregation = matched_node_after_aggregation;
+                    for (size_t i = first_replayed_transformer - 1; i < applied_transformers.size(); ++i)
+                    {
+                        resolveColumnTransformer(applied_transformers[i], column_name, node_before_aggregation, scope);
+
+                        /// The transformer that uses the result was reached, so the list has one node, see below.
+                        if (const auto * node_list = node_before_aggregation->as<ListNode>())
+                            node_before_aggregation = node_list->getNodes().at(0);
+                    }
+                    return node_before_aggregation;
+                }
 
                 if (!matched_nodes_before_aggregation)
                     matched_nodes_before_aggregation = resolve_matched_expression_nodes();

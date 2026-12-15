@@ -111,3 +111,28 @@ columns of a joined table
 3	1
 \N	\N
 \N	\N
+a transformer that discards the matched expression before an aggregate one
+0
+1
+2
+3
+0
+1
+2
+3
+0
+1
+2
+3
+0
+1
+2
+3
+1
+2
+3
+3
+0
+1
+2
+3

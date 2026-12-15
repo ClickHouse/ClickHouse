@@ -10,6 +10,7 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/JoinNode.h>
+#include <Analyzer/ColumnTransformers.h>
 #include <Analyzer/LambdaNode.h>
 #include <Analyzer/MatcherNode.h>
 #include <Analyzer/TableNode.h>
@@ -1697,6 +1698,41 @@ bool isExpressionResolvedTheSameInInnerScope(
     static constexpr size_t max_followed_lambdas = 100;
     std::unordered_set<const IQueryTreeNode *> followed_lambdas;
 
+    /// Follows a lambda with this name (or an alias of it) in the scope of the alias, so that its body is checked too.
+    /// Returns false if the name refers to something that cannot be checked.
+    auto follow_lambda = [&](const std::string & name)
+    {
+        const auto * lambda = findAliasInScopes(name, IdentifierLookupContext::FUNCTION, alias_scope);
+        for (size_t followed_aliases = 0; lambda && followed_aliases < max_followed_lambdas; ++followed_aliases)
+        {
+            const auto * lambda_identifier = lambda->as<IdentifierNode>();
+            if (!lambda_identifier)
+                break;
+            if (!lambda_identifier->getIdentifier().isShort())
+                return false;
+            const auto & lambda_name = lambda_identifier->getIdentifier().getFullName();
+            if (bound_names.contains(lambda_name))
+                return false;
+            lambda = findAliasInScopes(lambda_name, IdentifierLookupContext::FUNCTION, alias_scope);
+        }
+
+        if (!lambda)
+            return true;
+
+        if (lambda->getNodeType() != QueryTreeNodeType::LAMBDA)
+            return false;
+
+        if (!followed_lambdas.contains(lambda))
+        {
+            if (followed_lambdas.size() >= max_followed_lambdas)
+                return false;
+            followed_lambdas.insert(lambda);
+            /// The free names of the body are resolved where the lambda is called, so nothing is hidden there yet.
+            nodes_to_check.emplace_back(lambda, no_hidden_names);
+        }
+        return true;
+    };
+
     while (!nodes_to_check.empty())
     {
         auto [node, hidden_names] = std::move(nodes_to_check.back());
@@ -1718,8 +1754,19 @@ bool isExpressionResolvedTheSameInInnerScope(
         if (const auto * identifier_node = node->as<IdentifierNode>())
         {
             const auto & name = identifier_node->getIdentifier().at(0);
-            if (!hidden_names->contains(name) && bound_names.contains(name))
-                return false;
+            if (!hidden_names->contains(name))
+            {
+                if (bound_names.contains(name))
+                    return false;
+
+                /** An identifier can name a lambda, which is passed to a higher-order function and called there:
+                  *
+                  * WITH 10 AS v, (x -> v) AS h, tuple(arrayMap(h, [number])[1]) AS t, (v -> f(t.*)) AS g, (x -> sum(x)) AS f
+                  * SELECT g(number) FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+                  */
+                if (identifier_node->getIdentifier().isShort() && !follow_lambda(name))
+                    return false;
+            }
         }
 
         if (const auto * function_node = node->as<FunctionNode>())
@@ -1728,36 +1775,8 @@ bool isExpressionResolvedTheSameInInnerScope(
             if (bound_names.contains(function_name))
                 return false;
 
-            /// A lambda with this name (or an alias of it) in the scope of the alias: its body is checked too.
-            const auto * lambda = findAliasInScopes(function_name, IdentifierLookupContext::FUNCTION, alias_scope);
-            for (size_t followed_aliases = 0; lambda && followed_aliases < max_followed_lambdas; ++followed_aliases)
-            {
-                const auto * lambda_identifier = lambda->as<IdentifierNode>();
-                if (!lambda_identifier)
-                    break;
-                if (!lambda_identifier->getIdentifier().isShort())
-                    return false;
-                const auto & lambda_name = lambda_identifier->getIdentifier().getFullName();
-                if (bound_names.contains(lambda_name))
-                    return false;
-                lambda = findAliasInScopes(lambda_name, IdentifierLookupContext::FUNCTION, alias_scope);
-            }
-
-            if (lambda && lambda->getNodeType() == QueryTreeNodeType::LAMBDA)
-            {
-                if (!followed_lambdas.contains(lambda))
-                {
-                    if (followed_lambdas.size() >= max_followed_lambdas)
-                        return false;
-                    followed_lambdas.insert(lambda);
-                    /// The free names of the body are resolved where the lambda is called, so nothing is hidden there yet.
-                    nodes_to_check.emplace_back(lambda, no_hidden_names);
-                }
-            }
-            else if (lambda)
-            {
+            if (!follow_lambda(function_name))
                 return false;
-            }
         }
 
         for (const auto & child : node->getChildren())
@@ -1768,6 +1787,59 @@ bool isExpressionResolvedTheSameInInnerScope(
     return true;
 }
 
+}
+
+NO_INLINE bool QueryAnalyzer::columnTransformerDiscardsColumn(const QueryTreeNodePtr & transformer, IdentifierResolveScope & scope)
+{
+    if (transformer->as<ReplaceColumnTransformerNode>())
+        return true;
+
+    const auto * apply_transformer = transformer->as<ApplyColumnTransformerNode>();
+    if (!apply_transformer || apply_transformer->getApplyTransformerType() != ApplyColumnTransformerType::LAMBDA)
+        return false;
+
+    const auto & lambda = apply_transformer->getExpressionNode()->as<LambdaNode &>();
+    const auto & argument_names = lambda.getArguments().getNames();
+    if (argument_names.size() != 1)
+        return false;
+    const auto & argument_name = argument_names.front();
+
+    /** The argument is used if its name is in the body anywhere, even where a nested lambda hides it. A matcher can match it,
+      * and a lambda that is called or passed by its name can use it as a free name of its body:
+      *
+      * WITH (y -> x) AS h SELECT * APPLY (x -> h(1)) APPLY sum FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+      */
+    std::vector<const IQueryTreeNode *> nodes_to_check{lambda.getExpression().get()};
+    while (!nodes_to_check.empty())
+    {
+        const auto * node = nodes_to_check.back();
+        nodes_to_check.pop_back();
+
+        if (node->getNodeType() == QueryTreeNodeType::MATCHER)
+            return false;
+
+        if (node->hasAlias() && node->getAlias() == argument_name)
+            return false;
+
+        if (const auto * identifier_node = node->as<IdentifierNode>())
+        {
+            const auto & name = identifier_node->getIdentifier().at(0);
+            if (name == argument_name || findAliasInScopes(name, IdentifierLookupContext::FUNCTION, scope))
+                return false;
+        }
+
+        if (const auto * function_node = node->as<FunctionNode>())
+        {
+            if (function_node->getFunctionName() == argument_name || isLambdaCall(*function_node, scope))
+                return false;
+        }
+
+        for (const auto & child : node->getChildren())
+            if (child)
+                nodes_to_check.push_back(child.get());
+    }
+
+    return true;
 }
 
 NO_INLINE QueryTreeNodePtr QueryAnalyzer::tryGetUntupledElementAsWritten(

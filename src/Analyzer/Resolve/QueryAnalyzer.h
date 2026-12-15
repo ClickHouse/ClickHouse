@@ -508,6 +508,11 @@ private:
     /// or of a SQL user defined function, as `resolveFunction` does.
     bool isLambdaCall(const FunctionNode & function_node, IdentifierResolveScope & scope);
 
+    /** Whether the column transformer makes its result without its input, the matched column: `REPLACE`, which is applied
+      * to the column, or `APPLY` of a lambda that does not use its argument. False if it is not known.
+      */
+    bool columnTransformerDiscardsColumn(const QueryTreeNodePtr & transformer, IdentifierResolveScope & scope);
+
     /** `untuple(tuple(e_1, ..., e_n))` is resolved into the nodes of `e_1`, ..., `e_n`. Returns the element `e_k` as it is written,
       * or nullptr if the expression is not such a call, or its nodes may not correspond to the elements one to one.
       */
