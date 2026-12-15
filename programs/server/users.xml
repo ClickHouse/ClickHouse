@@ -6,6 +6,17 @@
         <!-- Default settings. -->
         <default>
             <!-- <async_insert>1</async_insert> -->
+
+            <!-- Uncomment to keep users from enabling `s3_allow_server_credentials_in_user_queries`,
+                 which lets their queries use server-managed credentials (see its description).
+                 The settings of every user start from this profile, including the `default` user below.
+            <s3_allow_server_credentials_in_user_queries>0</s3_allow_server_credentials_in_user_queries>
+            <constraints>
+                <s3_allow_server_credentials_in_user_queries>
+                    <readonly/>
+                </s3_allow_server_credentials_in_user_queries>
+            </constraints>
+            -->
         </default>
 
         <!-- Settings for background operations (e.g. Merge, Mutate) -->
