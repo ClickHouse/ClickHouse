@@ -203,19 +203,32 @@ static size_t readDefaultsMask(ReadBuffer & istr, const String & column_name, si
     return num_defaults;
 }
 
-/// `column_rows` marks rows of a column that has the rows where `defaults_mask` is zero. Sets them in the mask, at their rows in the block.
-/// The bitmask can be shorter than the column: it grows only up to the last row that is set.
-static void addColumnRowsToDefaultsMask(const BlockMissingValues::RowsBitMask & column_rows, IColumn::Filter & defaults_mask)
+/// `column` has the rows where `defaults_mask` is zero, or all `rows` rows if the mask is empty.
+/// Removes the rows that are NULL from it and sets them in the mask instead.
+static void moveNullsToDefaultsMask(ColumnWithTypeAndName & column, size_t rows, IColumn::Filter & defaults_mask)
 {
-    size_t column_row = 0;
-    for (size_t row = 0; row < defaults_mask.size() && column_row < column_rows.size(); ++row)
+    const IColumn & values = *column.column;
+    IColumn::Filter not_null(values.size());
+    for (size_t i = 0; i < values.size(); ++i)
+        not_null[i] = !values.isNullAt(i);
+
+    const size_t num_not_null = countBytesInFilter(not_null);
+    if (num_not_null == values.size())
+        return;
+
+    if (defaults_mask.empty())
+        defaults_mask.resize_fill(rows, 0);
+
+    size_t values_row = 0;
+    for (auto & is_default : defaults_mask)
     {
-        if (defaults_mask[row])
+        if (is_default)
             continue;
-        if (column_rows[column_row])
-            defaults_mask[row] = 1;
-        ++column_row;
+        is_default = !not_null[values_row];
+        ++values_row;
     }
+
+    column.column = values.filter(not_null, num_not_null);
 }
 
 /// `column` has the rows where `defaults_mask` is zero. Returns all rows, with the default of `type` where the mask is set.
@@ -401,8 +414,6 @@ Block NativeReader::read()
 
         /// Empty if no row of the column takes the default.
         IColumn::Filter defaults_mask;
-        /// The NULLs that the conversion takes as the default, at their rows in a column with a defaults mask.
-        BlockMissingValues nulls_taken_as_default;
         size_t rows_with_values = rows;
         if (with_defaults_masks)
             rows_with_values -= readDefaultsMask(istr, column.name, rows, defaults_mask);
@@ -426,19 +437,15 @@ Block NativeReader::read()
                 auto & header_column = header.getByName(column.name);
                 header_position = header.getPositionByName(column.name);
 
+                /// A NULL that the target column cannot hold takes the default like a row of the defaults mask: the conversion
+                /// below would mark it as missing at its position in the column, which lacks the rows already in the mask.
+                /// Filtering the NULLs out is also cheaper than letting the conversion replace them: it rebuilds the column.
+                if (with_defaults_masks && format_settings && format_settings->null_as_default
+                    && isNullableOrLowCardinalityNullable(column.type) && !isNullableOrLowCardinalityNullable(header_column.type))
+                    moveNullsToDefaultsMask(column, rows, defaults_mask);
+
                 if (!header_column.type->equals(*column.type))
                 {
-                    /// A column with a defaults mask lacks the rows of the mask, so the conversion marks the NULLs that it takes
-                    /// as the default at their rows in the column, and they are added to the mask after the expansion below.
-                    BlockMissingValues * missing_values = block_missing_values;
-                    size_t missing_values_column = *header_position;
-                    if (block_missing_values && !defaults_mask.empty())
-                    {
-                        nulls_taken_as_default.init(1);
-                        missing_values = &nulls_taken_as_default;
-                        missing_values_column = 0;
-                    }
-
                     /// Named tuples keep the pairing of `CAST`: this is also the receiving side of every Native INSERT.
                     /// Without type conversion LowCardinality may still differ, to support inserts from old clients without it.
                     castColumnToRequestedType(
@@ -447,8 +454,8 @@ Block NativeReader::read()
                         {.null_as_default = format_settings && format_settings->null_as_default,
                          .tuple_elements_by_name = false,
                          .allow_types_conversion = format_settings && format_settings->native.allow_types_conversion},
-                        missing_values_column,
-                        missing_values);
+                        *header_position,
+                        block_missing_values);
                 }
                 else if (!haveSameAggregateStateVersions(*header_column.type, *column.type))
                 {
@@ -474,12 +481,7 @@ Block NativeReader::read()
             column.column = expandByDefaultsMask(std::move(column.column), *column.type, defaults_mask);
 
             if (block_missing_values && header_position)
-            {
-                /// `setBitsFromNullMap` overwrites the bits of the column, so the NULLs go into the mask first.
-                if (nulls_taken_as_default.getNumColumns() && nulls_taken_as_default.hasDefaultBits(0))
-                    addColumnRowsToDefaultsMask(nulls_taken_as_default.getDefaultsBitmask(0), defaults_mask);
                 block_missing_values->setBitsFromNullMap(*header_position, defaults_mask);
-            }
         }
 
         if (use_in_result)
