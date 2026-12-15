@@ -6862,14 +6862,14 @@ Like other mutations, this one applies to the data parts that the table has when
 
 `ALTER TABLE ... MATERIALIZE COLUMN` writes the recorded values of a column with a `DEFAULT` expression, and calculates the values of a column with a `MATERIALIZED` expression anew, the same way as for the values that the data parts store.
 
-ClickHouse versions older than 26.12 can read neither the mutation nor the data parts with a recorded default expression. A replica of an older version cannot parse the mutation and stops processing the replication queue of the table until it is upgraded, and a downgrade is not possible for a table that has such a mutation or data part. Disable the setting during a rolling upgrade until all replicas are upgraded, and as long as a downgrade is possible.
+ClickHouse versions older than 27.1 can read neither the mutation nor the data parts with a recorded default expression. A replica of an older version cannot parse the mutation and stops processing the replication queue of the table until it is upgraded, and a downgrade is not possible for a table that has such a mutation or data part. Disable the setting during a rolling upgrade until all replicas are upgraded, and as long as a downgrade is possible.
 
 Possible values:
 
 - 1 — The previous default of the column is recorded in the existing data parts.
 - 0 — The existing rows that do not store the column take the new default.
 )", 0, \
-        {"26.12", false, true, "New setting. The existing rows keep the values of a column when its default expression is changed."}) \
+        {"27.1", false, true, "New setting. The existing rows keep the values of a column when its default expression is changed."}) \
     DECLARE(Bool, data_type_default_nullable, false, R"(
 Allows data types without explicit modifiers [NULL or NOT NULL](/reference/statements/create/table#null-or-not-null-modifiers) in column definition will be [Nullable](/reference/data-types/nullable).
 It applies to `CREATE TABLE`, `ALTER TABLE ... ADD COLUMN` and `ALTER TABLE ... MODIFY COLUMN`.
