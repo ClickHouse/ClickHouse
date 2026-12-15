@@ -60,7 +60,6 @@ void CalibrateWatermarksProcessor::handleInputUpdate(InputPort * input, InputSta
         return;
 
     Chunk chunk = input->pull();
-    input->setNeeded();
 
     if (chunk.getChunkInfos().has<IdleMarker>())
     {
@@ -206,7 +205,15 @@ IProcessor::Status CalibrateWatermarksProcessor::prepare(const UpdatedInputPorts
     }
 
     if (getPendingQueuesCount() == outputs.size() - finished_outputs.size())
+    {
+        for (auto & input : inputs)
+            input.setNotNeeded();
+
         return Status::PortFull;
+    }
+
+    for (auto & input : inputs)
+        input.setNeeded();
 
     return IProcessor::Status::NeedData;
 }
