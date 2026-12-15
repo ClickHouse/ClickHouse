@@ -24,6 +24,9 @@ ${CLICKHOUSE_CURL} -sS "${URL}&quota_key=b&query_id=${Q_ID}_b&query=INSERT+INTO+
 
 ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH ASYNC INSERT QUEUE src"
 ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH DISTRIBUTED dst_dist"
+# With `prefer_localhost_replica = 0`, the rows reach `dst` by a remote insert, which is asynchronous itself (with the
+# settings above) when `async_insert` is enabled by the server profile.
+${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH ASYNC INSERT QUEUE dst"
 ${CLICKHOUSE_CLIENT} -q "SELECT 'rows:', count(), sum(x) FROM dst"
 
 # Wait until both inserts are in the log.
@@ -33,7 +36,7 @@ do
     logged=$(${CLICKHOUSE_CLIENT} -q "
         SELECT count() FROM system.asynchronous_insert_log
         WHERE event_date >= yesterday() AND query_id IN ('${Q_ID}_a', '${Q_ID}_b') AND status = 'Ok'")
-    [ "${logged}" -ge 2 ] && break
+    [ "${logged:-0}" -ge 2 ] && break
     sleep 0.5
 done
 
