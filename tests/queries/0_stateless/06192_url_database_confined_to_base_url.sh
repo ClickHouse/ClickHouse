@@ -33,7 +33,7 @@ function query()
 echo '-- inside'
 query "SELECT * FROM $web_db.\`ping\`"
 query "SELECT * FROM $web_db.\`${SERVER_URL}/ping\`"
-query "SELECT * FROM $web_db.\`?query=SELECT+1\`"
+query "SELECT * FROM $web_db.\`?query=SELECT+1+FORMAT+TSV\` SETTINGS use_hive_partitioning = 0"
 query "SELECT * FROM $file_db.\`inner.csv\`"
 query "SELECT * FROM $file_db.\`sub/nested.csv\`"
 query "EXISTS TABLE $file_db.\`inner.csv\`"
