@@ -1154,9 +1154,10 @@ def make_query_command(query: str) -> str:
 
 def detach_databases_in_background(
     databases: List[str], max_clients: int
-) -> List[threading.Thread]:
+) -> Tuple[List[threading.Thread], "queue.SimpleQueue[str]"]:
     """`DETACH DATABASE` each of `databases` in daemon threads, with at most `max_clients` clients at a
-    time: each client is a whole `clickhouse` process, charged to the memory of the server's container."""
+    time: each client is a whole `clickhouse` process, charged to the memory of the server's container.
+    Returns the threads and the queue of the databases not issued yet."""
     pending: "queue.SimpleQueue[str]" = queue.SimpleQueue()
     for database in databases:
         pending.put(database)
@@ -1175,7 +1176,7 @@ def detach_databases_in_background(
     ]
     for worker in workers:
         worker.start()
-    return workers
+    return workers, pending
 
 
 def serving_server_pid() -> str:
@@ -1266,6 +1267,7 @@ def prepare_for_hung_check(drop_databases: bool, max_clients: int) -> bool:
     )
 
     detach_workers: List[threading.Thread] = []
+    unissued: Optional["queue.SimpleQueue[str]"] = None
     if drop_databases:
         for i in range(5):
             try:
@@ -1294,7 +1296,7 @@ def prepare_for_hung_check(drop_databases: bool, max_clients: int) -> bool:
                 "Cannot drop databases after stress tests. Probably server consumed "
                 "too much memory and cannot execute simple queries"
             )
-        detach_workers = detach_databases_in_background(
+        detach_workers, unissued = detach_databases_in_background(
             [db for db in databases if db not in KEEP_DATABASES], max_clients
         )
 
@@ -1317,13 +1319,19 @@ def prepare_for_hung_check(drop_databases: bool, max_clients: int) -> bool:
             break
         time.sleep(1)
 
+    long_running = "elapsed > 300"
+    # A DETACH issued late in the wait can be stuck and still younger than 300 s. Not while some are still
+    # unissued: then the server is only slow, and the DETACHes in flight are fresh.
+    if unissued is not None and unissued.empty():
+        long_running += " OR query LIKE 'DETACH DATABASE %'"
+
     # Even if all clickhouse-test processes are finished, there are probably some sh scripts,
     # which still run some new queries. Let's ignore them.
     try:
         output = (
             check_output(
                 make_query_command(
-                    "SELECT count() FROM system.processes where elapsed > 300"
+                    f"SELECT count() FROM system.processes where {long_running}"
                 ),
                 shell=True,
                 stderr=STDOUT,
