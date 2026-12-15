@@ -754,6 +754,11 @@ bool BackupCoordinationOnCluster::doesInitiatorTakeNamedCollectionsExportDecisio
     return stage_sync.doesInitiatorTakeNamedCollectionsAccessDecisions();
 }
 
+bool BackupCoordinationOnCluster::doesInitiatorSupportBlobsListContainer() const
+{
+    return stage_sync.doesInitiatorSupportBlobsListContainer();
+}
+
 void BackupCoordinationOnCluster::prepareReplicatedNamedCollections() const
 {
     if (replicated_named_collections)
