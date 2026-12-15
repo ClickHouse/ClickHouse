@@ -92,12 +92,11 @@ restore "RESTORE TABLE ${db}.mv2 AS ${db}.r_decoy_ok ${cluster} FROM $(backup b2
 restore "RESTORE TABLE ${db}.rmv AS ${db}.r_rmv_ok ${cluster} FROM $(backup b3) FORMAT Null"
 
 echo '--- the view restored from the backup sends the rows of secret to sink'
-# The query of r_decoy_ok reads the table `missing`, so an insert into secret would fail with it.
-${CLICKHOUSE_CLIENT} -q "DROP TABLE ${db}.r_decoy_ok; INSERT INTO ${db}.secret VALUES (42);"
+# r_decoy_ok reads the absent table missing, and the first refresh of r_rmv_ok reads secret at any time: drop both.
+${CLICKHOUSE_CLIENT} -q "DROP TABLE ${db}.r_decoy_ok; DROP TABLE ${db}.r_rmv_ok; INSERT INTO ${db}.secret VALUES (42);"
 ${CLICKHOUSE_CLIENT} --user "${user}" -q "SELECT count() FROM ${db}.sink WHERE x = 42"
 
 ${CLICKHOUSE_CLIENT} -q "
-DROP TABLE ${db}.r_rmv_ok;
 DROP TABLE ${db}.r_cluster_ok;
 DROP TABLE ${db}.r_mv_self;
 DROP TABLE ${db}.r_src;
