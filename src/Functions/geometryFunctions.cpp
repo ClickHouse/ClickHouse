@@ -2000,7 +2000,7 @@ FunctionDocumentation geometryFunctionDocumentation(
         {},
         std::move(returned_value),
         std::move(examples),
-        {26, 12},
+        {27, 1},
         FunctionDocumentation::Category::GeoPostGIS};
     documentation.source = source;
     return documentation;
