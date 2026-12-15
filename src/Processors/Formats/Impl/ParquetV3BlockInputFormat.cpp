@@ -514,6 +514,9 @@ Chunk ParquetV3BlockInputFormat::read()
     }
     previous_block_missing_values = res.block_missing_values;
     previous_approx_bytes_read_for_chunk = res.virtual_bytes_read;
+    previous_approx_rows_read_for_chunk = res.virtual_rows_read;
+    if (!res.chunk)
+        approx_rows_and_bytes_read_after_last_chunk = {res.virtual_rows_read, res.virtual_bytes_read};
     return std::move(res.chunk);
 }
 
@@ -647,6 +650,8 @@ void ParquetV3BlockInputFormat::resetParser()
         offset_indexes_cache_cell.reset();
     }
     previous_block_missing_values.clear();
+    previous_approx_rows_read_for_chunk = 0;
+    approx_rows_and_bytes_read_after_last_chunk = {};
     IInputFormat::resetParser();
 }
 
@@ -706,6 +711,12 @@ std::shared_ptr<ParquetFullyCachedInputFormat> ParquetFullyCachedInputFormat::tr
         reader.setFileFooter(cell->footer, cell->column_chunks);
         reader.init(read_options, sample, format_filter_info);
         reader.prefilterAndInitRowGroups(rowGroupSelectionOf(parquet_buckets), /*only_by_statistics=*/ true);
+        /// The column index is in the file, which is not opened here. A row group that it can leave only a part of
+        /// is left to the ordinary reader: it reads the index (or takes it from the metadata cache), and serves the
+        /// remaining rows from the columns cache. E.g. a lookup of one value in a sorted column filtered a million
+        /// rows of every row group that has the value instead of one page of it.
+        if (reader.columnIndexCanPruneRows())
+            return nullptr;
         if (!reader.serveFromColumnsCacheOnly())
             return nullptr;
     }
