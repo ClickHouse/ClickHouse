@@ -8,7 +8,7 @@
 #include <optional>
 #include <type_traits>
 #include <utility>
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/setThreadName.h>
 
@@ -32,7 +32,7 @@ bool hasThreadStatus();
  *
  * Typically used for inheriting thread group when scheduling tasks on a thread pool, see `attachedJob`.
  */
-class ThreadGroupSwitcher : private boost::noncopyable
+class ThreadGroupSwitcher : private noncopyable
 {
 public:
     /// thread_group_: nullptr or the current group means no group switch.

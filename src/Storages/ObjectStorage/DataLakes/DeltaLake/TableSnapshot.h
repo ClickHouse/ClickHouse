@@ -12,7 +12,7 @@
 #include <Storages/ObjectStorage/DataLakes/IDataLakeMetadata.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelPointerWrapper.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelHelper.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Poco/JSON/Array.h>
 #include <unordered_set>
 #include "delta_kernel_ffi.hpp"
@@ -87,7 +87,7 @@ private:
     /// std::nullopt means latest version must be used
     const std::optional<size_t> snapshot_version_to_read;
 
-    struct KernelSnapshotState : private boost::noncopyable
+    struct KernelSnapshotState : private ::noncopyable
     {
         KernelSnapshotState(const IKernelHelper & helper_, std::optional<size_t> snapshot_version_);
 

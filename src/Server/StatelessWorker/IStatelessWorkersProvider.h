@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 #include <memory>
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Server/StatelessWorker/StatelessWorkerAllocation_fwd.h>
 
 namespace Poco
@@ -50,7 +50,7 @@ struct StatelessWorkerState
 };
 
 /// Provider of stateless workers for one worker cluster; hands out per-query worker allocations.
-class IStatelessWorkersProvider : private boost::noncopyable
+class IStatelessWorkersProvider : private noncopyable
 {
 public:
     virtual ~IStatelessWorkersProvider() = default;

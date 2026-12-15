@@ -1,6 +1,6 @@
 #pragma once
 #include <Common/CurrentMetrics.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Storages/MergeTree/BackgroundProcessList.h>
 #include <Common/Stopwatch.h>
 #include <Poco/URI.h>
@@ -41,7 +41,7 @@ struct ReplicatedFetchInfo
 };
 
 
-struct ReplicatedFetchListElement : private boost::noncopyable
+struct ReplicatedFetchListElement : private noncopyable
 {
     const std::string database;
     const std::string table;

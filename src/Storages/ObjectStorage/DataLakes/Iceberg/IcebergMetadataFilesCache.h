@@ -77,7 +77,7 @@ using ManifestFileCacheKeys = std::vector<ManifestFileCacheKey>;
 
 /// We have three kinds of metadata files in iceberg: metadata object, manifest list and manifest files.
 /// For simplicity, we keep them in the same cache.
-struct IcebergMetadataFilesCacheCell : private boost::noncopyable
+struct IcebergMetadataFilesCacheCell : private noncopyable
 {
     /// Latest metadata version by table path, or by file path: parsed metadata.json (never modified, writers modify a `deepCopy`), manifest list keys, manifest file.
     std::variant<Poco::JSON::Object::Ptr, LatestMetadataVersionPtr, ManifestFileCacheKeys, Iceberg::ManifestFileCacheableInfo> cached_element;

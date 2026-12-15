@@ -26,7 +26,7 @@ using DatabasePtr = std::shared_ptr<IDatabase>;
 /// Base class for discovering and navigating backup metadata structure.
 /// Provides methods to find databases, tables, and root paths in backups,
 /// as well as async task management for parallel operations.
-class BackupMetadataFinder : private boost::noncopyable
+class BackupMetadataFinder : private noncopyable
 {
 public:
     virtual ~BackupMetadataFinder() = default;

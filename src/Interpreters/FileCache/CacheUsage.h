@@ -5,7 +5,7 @@
 #include <Common/CurrentMetrics.h>
 #include <base/defines.h>
 #include <fmt/format.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -101,7 +101,7 @@ using CacheUsagePtr = std::shared_ptr<CacheUsage>;
 
 
 /// Owns the per-user cache usage map, each method is thread-safe.
-struct CacheUsagePerUser : private boost::noncopyable
+struct CacheUsagePerUser : private noncopyable
 {
     using UserID = std::string;
 

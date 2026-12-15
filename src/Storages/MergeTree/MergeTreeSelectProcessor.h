@@ -133,7 +133,7 @@ struct LazyMaterializingRows;
 using LazyMaterializingRowsPtr = std::shared_ptr<LazyMaterializingRows>;
 
 /// Base class for MergeTreeThreadSelectAlgorithm and MergeTreeSelectAlgorithm
-class MergeTreeSelectProcessor : private boost::noncopyable
+class MergeTreeSelectProcessor : private noncopyable
 {
 public:
     MergeTreeSelectProcessor(

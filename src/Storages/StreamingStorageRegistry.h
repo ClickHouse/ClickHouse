@@ -1,7 +1,7 @@
 #pragma once
 #include <Common/logger_useful.h>
 #include <Interpreters/StorageID.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <unordered_set>
 #include <mutex>
 
@@ -16,7 +16,7 @@ using ObjectStorageQueueMetadataPtr = std::unique_ptr<ObjectStorageQueueMetadata
  * before shutting down all other tables,
  * to avoid "Table is shutting down" exceptions during processing.
  */
-class StreamingStorageRegistry final : private boost::noncopyable
+class StreamingStorageRegistry final : private noncopyable
 {
 public:
     static StreamingStorageRegistry & instance();
@@ -54,7 +54,7 @@ private:
  * because they can be shared between different Queue tables on the same server
  * in case they share the same keeper path.
  */
-class ObjectStorageQueueMetadataFactory final : private boost::noncopyable
+class ObjectStorageQueueMetadataFactory final : private noncopyable
 {
 public:
     using FilesMetadataPtr = std::shared_ptr<ObjectStorageQueueMetadata>;

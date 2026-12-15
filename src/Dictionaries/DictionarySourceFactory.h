@@ -7,7 +7,7 @@
 #include <Common/Logger_fwd.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace Poco
 {
@@ -24,7 +24,7 @@ class Block;
 struct DictionaryStructure;
 
 /// creates IDictionarySource instance from config and DictionaryStructure
-class DictionarySourceFactory : private boost::noncopyable
+class DictionarySourceFactory : private noncopyable
 {
 public:
     static DictionarySourceFactory & instance();

@@ -401,7 +401,7 @@ public:
     /// * Next, if commit() is called, the parts are added to the active set and the parts that are
     ///   covered by them are marked Outdated.
     /// If neither commit() nor rollback() was called, the destructor rollbacks the operation.
-    class Transaction : private boost::noncopyable
+    class Transaction : private ::noncopyable
     {
     public:
         Transaction(MergeTreeData & data_, MergeTreeTransaction * txn_);
@@ -446,7 +446,7 @@ public:
 
     using PathWithDisk = std::pair<String, DiskPtr>;
 
-    struct PartsTemporaryRename : private boost::noncopyable
+    struct PartsTemporaryRename : private ::noncopyable
     {
         PartsTemporaryRename(
             const MergeTreeData & storage_,

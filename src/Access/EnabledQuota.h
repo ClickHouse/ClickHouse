@@ -6,7 +6,7 @@
 #include <Core/UUID.h>
 #include <Poco/Net/IPAddress.h>
 #include <boost/container/flat_set.hpp>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <boost/smart_ptr/atomic_shared_ptr.hpp>
 #include <atomic>
 #include <chrono>
@@ -24,7 +24,7 @@ struct QuotaUsage;
 
 
 /// Instances of `EnabledQuota` are used to track resource consumption.
-class EnabledQuota : public boost::noncopyable
+class EnabledQuota : public noncopyable
 {
 public:
     struct Params

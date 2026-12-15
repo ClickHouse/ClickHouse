@@ -77,7 +77,7 @@
 
 #include <base/types.h>
 
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedDatabaseCatalog.h>
 #endif
@@ -1243,7 +1243,7 @@ namespace
 /// contains serialized key value pairs for all the data nodes used by this KeeperMap table
 constexpr std::string_view backup_data_filename = "data.bin";
 
-class KeeperMapBackup : public IBackupEntriesLazyBatch, boost::noncopyable
+class KeeperMapBackup : public IBackupEntriesLazyBatch, noncopyable
 {
 public:
     KeeperMapBackup(

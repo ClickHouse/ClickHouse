@@ -4,7 +4,7 @@
 
 #include <base/types.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <atomic>
 #include <chrono>
@@ -21,7 +21,7 @@ class ISchedulerNode;
 
 /// Simple waitable thread-safe FIFO task queue.
 /// Intended to hold postponed events for later handling by scheduler thread.
-class EventQueue : public boost::noncopyable
+class EventQueue : public noncopyable
 {
 public:
     using Task = std::function<void()>;

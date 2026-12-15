@@ -1,7 +1,7 @@
 #pragma once
 
 #include <base/unaligned.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Common/HashTable/HashMap.h>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnString.h>
@@ -578,7 +578,7 @@ struct DictionaryAttributeResultColumn
 
 /// The values of `getColumn` for the keys that are not in the dictionary, if there is no short circuit evaluation.
 /// It is `DictionaryDefaultValueExtractor` without the type of the attribute.
-class DictionaryDefaultValues : private boost::noncopyable
+class DictionaryDefaultValues : private noncopyable
 {
 public:
     /// `result_column` is the column of `DictionaryAttributeResultColumn`.

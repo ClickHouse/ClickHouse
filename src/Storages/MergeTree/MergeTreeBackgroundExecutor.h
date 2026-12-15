@@ -6,7 +6,7 @@
 #include <utility>
 
 #include <boost/circular_buffer.hpp>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Poco/Event.h>
 
 #include <Storages/MergeTree/IExecutableTask.h>
@@ -293,7 +293,7 @@ class DynamicRuntimeQueue : public DynamicRuntimeQueueImpl<RoundRobinRuntimeQueu
  *  So, when a Storage wants to shutdown, it must wait until all its background operations are finished.
  */
 template <class Queue>
-class MergeTreeBackgroundExecutor final : boost::noncopyable
+class MergeTreeBackgroundExecutor final : noncopyable
 {
 public:
     MergeTreeBackgroundExecutor(

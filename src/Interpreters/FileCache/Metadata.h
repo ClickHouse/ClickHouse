@@ -1,7 +1,7 @@
 #pragma once
 
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <base/isSharedPtrUnique.h>
 #include <Interpreters/FileCache/Guards.h>
 #include <Interpreters/FileCache/IFileCachePriority.h>
@@ -34,7 +34,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-struct FileSegmentMetadata : private boost::noncopyable
+struct FileSegmentMetadata : private noncopyable
 {
     using Priority = IFileCachePriority;
 
@@ -97,7 +97,7 @@ using FileSegmentMetadataPtr = std::shared_ptr<FileSegmentMetadata>;
 
 
 struct KeyMetadata : private std::map<size_t, FileSegmentMetadataPtr>,
-                     private boost::noncopyable,
+                     private ::noncopyable,
                      public std::enable_shared_from_this<KeyMetadata>
 {
     friend class CacheMetadata;
@@ -180,7 +180,7 @@ private:
 using KeyMetadataPtr = std::shared_ptr<KeyMetadata>;
 
 
-class CacheMetadata : private boost::noncopyable
+class CacheMetadata : private noncopyable
 {
     friend struct KeyMetadata;
     class IteratorImpl;
@@ -387,7 +387,7 @@ protected:
  * And also provides some methods which allow the owner of this LockedKey object to do such
  * modification of the key (adding/deleting offsets) and deleting the key from cache.
  */
-struct LockedKey : private boost::noncopyable
+struct LockedKey : private noncopyable
 {
     using Key = FileCacheKey;
 

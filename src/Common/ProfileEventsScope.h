@@ -2,13 +2,13 @@
 
 #include <Common/ProfileEvents.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace DB
 {
 
 /// Use specific performance counters for current thread in the current scope.
-class ProfileEventsScope : private boost::noncopyable
+class ProfileEventsScope : private noncopyable
 {
 public:
     /// Counters are owned by this object.

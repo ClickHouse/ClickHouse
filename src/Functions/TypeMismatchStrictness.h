@@ -2,7 +2,7 @@
 
 #include <optional>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 
 namespace DB
@@ -20,7 +20,7 @@ namespace DB
 bool shouldThrowOnVariantTypeMismatch();
 bool shouldThrowOnDynamicTypeMismatch();
 
-class TypeMismatchStrictnessOverride : private boost::noncopyable
+class TypeMismatchStrictnessOverride : private noncopyable
 {
 public:
     TypeMismatchStrictnessOverride(bool variant_throw_on_type_mismatch, bool dynamic_throw_on_type_mismatch);

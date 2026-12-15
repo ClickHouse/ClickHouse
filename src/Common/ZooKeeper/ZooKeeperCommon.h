@@ -980,7 +980,7 @@ struct ZooKeeperListWithOptionsResponse : ListWithOptionsResponse, ZooKeeperResp
 
     [[nodiscard]] size_t bytesSize() const override { return ListWithOptionsResponse::bytesSize() + sizeof(xid) + sizeof(zxid); }
 };
-class ZooKeeperRequestFactory final : private boost::noncopyable
+class ZooKeeperRequestFactory final : private noncopyable
 {
 
 public:

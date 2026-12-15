@@ -1,7 +1,7 @@
 #pragma once
 
 #include <base/getPageSize.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Common/Allocator.h>
 #include <Common/BitHelpers.h>
 #include <Common/PODArray_fwd.h>
@@ -97,7 +97,7 @@ inline size_t minimum_memory_for_elements(size_t num_elements, size_t element_si
   * You can static_cast to this class if you want to insert some data regardless to the actual type T.
   */
 template <size_t ELEMENT_SIZE, size_t initial_bytes, typename TAllocator, size_t pad_right_, size_t pad_left_>
-class PODArrayBase : private boost::noncopyable, private TAllocator    /// empty base optimization
+class PODArrayBase : private noncopyable, private TAllocator    /// empty base optimization
 {
 public:
     /// Round padding up to an whole number of elements to simplify arithmetic.

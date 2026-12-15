@@ -18,7 +18,7 @@ class ConnectionPool : public std::enable_shared_from_this<ConnectionPool>
 {
 public:
     /// A connection taken from the pool. It is returned to the pool when the entry is destroyed.
-    class Entry : private boost::noncopyable
+    class Entry : private ::noncopyable
     {
     public:
         Entry(std::shared_ptr<ConnectionPool> pool_, ConnectionPtr connection_);

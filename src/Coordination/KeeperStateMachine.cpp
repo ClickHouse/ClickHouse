@@ -19,7 +19,7 @@
 #include <Common/ProfiledLocks.h>
 #include <Coordination/ReadBufferFromNuraftBuffer.h>
 #include <Coordination/WriteBufferFromNuraftBuffer.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/ReadHelpers.h>
 #include <IO/ReadSettings.h>
@@ -2371,7 +2371,7 @@ namespace
 {
 
 /// Local disk loader: owns fd + mmap for a single follower, RAII cleanup on destruction.
-struct LocalSnapshotLoader : private boost::noncopyable, public ISnapshotLoader
+struct LocalSnapshotLoader : private noncopyable, public ISnapshotLoader
 {
     int fd = -1;
     nuraft::byte * mmap_ptr = nullptr;

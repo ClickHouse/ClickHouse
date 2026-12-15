@@ -5,7 +5,7 @@
 #include <IO/IReadableWriteBuffer.h>
 #include <Common/Allocator.h>
 #include <Core/Defines.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 
 namespace DB
@@ -13,7 +13,7 @@ namespace DB
 
 /// Stores data in memory chunks, size of chunks are exponentially increasing during write
 /// Written data could be reread after write
-class MemoryWriteBuffer : public WriteBuffer, public IReadableWriteBuffer, boost::noncopyable, private Allocator<false>
+class MemoryWriteBuffer : public WriteBuffer, public IReadableWriteBuffer, noncopyable, private Allocator<false>
 {
 public:
     /// Use max_total_size_ = 0 for unlimited storage

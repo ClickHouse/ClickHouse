@@ -236,7 +236,7 @@ private:
     using SubscriberIterator = Subscribers::iterator;
 
     friend class SubscriberHandler;
-    struct SubscriberHandler : public boost::noncopyable
+    struct SubscriberHandler : public ::noncopyable
     {
         SubscriberHandler(SubscriberIterator it_, ReplicatedMergeTreeQueue & queue_) : it(it_), queue(queue_) {}
         ~SubscriberHandler();

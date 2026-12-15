@@ -9,7 +9,7 @@
 #include <Common/FunctionDocumentation.h>
 #include <Common/IFactoryWithAliases.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <functional>
 #include <unordered_map>
@@ -30,7 +30,7 @@ struct WindowFunctionRegistration
     WindowFunctionArgumentTypesBinder binder {};
 };
 
-class WindowFunctionFactory final : private boost::noncopyable, public IFactoryWithAliases<WindowFunctionRegistration>
+class WindowFunctionFactory final : private noncopyable, public IFactoryWithAliases<WindowFunctionRegistration>
 {
     using Functions = std::unordered_map<String, Value>; // STYLE_CHECK_ALLOW_STD_CONTAINERS
 

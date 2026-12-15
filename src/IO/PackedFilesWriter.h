@@ -7,7 +7,7 @@
 #include <IO/WriteBufferFromFileBase.h>
 #include <IO/WriteSettings.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <functional>
 
@@ -62,7 +62,7 @@ using PackedFilesTemporaryFilePtr = std::unique_ptr<IPackedFilesTemporaryFile>;
   * - Offset in archive to the begin of file.
   * - Size of the file.
   */
-class PackedFilesWriter : private boost::noncopyable
+class PackedFilesWriter : private noncopyable
 {
 public:
     using OutBufferPtr = std::unique_ptr<WriteBufferFromFileBase>;

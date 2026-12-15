@@ -26,7 +26,7 @@
 #include <unordered_map>
 #include <utility>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace Poco
 {
@@ -43,7 +43,7 @@ enum class YTsaurusNodeType : uint8_t
     ANOTHER,
 };
 
-class YTsaurusClient : private boost::noncopyable
+class YTsaurusClient : private noncopyable
 {
 public:
     using URI = Poco::URI;

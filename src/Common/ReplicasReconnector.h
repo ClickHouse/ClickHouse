@@ -2,7 +2,7 @@
 
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Interpreters/Context_fwd.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <list>
 #include <functional>
 #include <mutex>
@@ -11,7 +11,7 @@
 namespace DB
 {
 
-class ReplicasReconnector : private boost::noncopyable
+class ReplicasReconnector : private noncopyable
 {
 public:
     using Reconnector = std::function<bool(UInt64)>;

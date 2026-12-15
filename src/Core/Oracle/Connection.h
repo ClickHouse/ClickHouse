@@ -19,7 +19,7 @@
 #include <Poco/Net/Context.h>
 #endif
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <atomic>
 #include <functional>
@@ -131,7 +131,7 @@ struct BindColumn
 
 
 /// Sends and receives the packets of the transport layer.
-class Transport : private boost::noncopyable
+class Transport : private noncopyable
 {
 public:
     struct Packet
@@ -286,7 +286,7 @@ private:
 };
 
 
-class Connection : private boost::noncopyable
+class Connection : private noncopyable
 {
 public:
     /// Connects and authenticates.

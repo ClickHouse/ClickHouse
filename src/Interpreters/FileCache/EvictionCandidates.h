@@ -53,7 +53,7 @@ using EvictionInfoPtr = std::unique_ptr<EvictionInfo>;
 /// Aggregated eviction info:
 /// - contains QueueEvictionInfo per queue_id
 /// - aggregates all methods among all QueueEvictionInfo's.
-class EvictionInfo : public absl::flat_hash_map<QueueID, QueueEvictionInfoPtr>, private boost::noncopyable
+class EvictionInfo : public absl::flat_hash_map<QueueID, QueueEvictionInfoPtr>, private noncopyable
 {
 public:
     EvictionInfo() = default;
@@ -111,7 +111,7 @@ private:
     absl::flat_hash_set<CacheUsagePtr> kept_alive_cache_usage;
 };
 
-class EvictionCandidates : private boost::noncopyable
+class EvictionCandidates : private noncopyable
 {
 public:
     using AfterEvictWriteCallback = std::function<void(const CachePriorityGuard::WriteLock & lk)>;

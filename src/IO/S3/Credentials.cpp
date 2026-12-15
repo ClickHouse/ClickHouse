@@ -170,7 +170,7 @@ ResolvedWebIdentitySettings resolveWebIdentitySettingsFromEnvironmentAndProfile(
 const char SSO_CREDENTIALS_PROVIDER_LOG_TAG[] = "SSOCredentialsProvider";
 constexpr int AVAILABILITY_ZONE_REQUEST_TIMEOUT_SECONDS = 3;
 
-class CredentialsProviderCache : boost::noncopyable
+class CredentialsProviderCache : noncopyable
 {
     using CredentialsProviderKey
         = std::variant<AWSInstanceProfileCredentialsProvider::CacheKey, AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider::CacheKey, AwsAuthSTSAssumeRoleCredentialsProvider::CacheKey>;

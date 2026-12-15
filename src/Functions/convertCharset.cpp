@@ -44,7 +44,7 @@ namespace
 class FunctionConvertCharset final : public IFunction
 {
 private:
-    struct Converter : private boost::noncopyable
+    struct Converter : private ::noncopyable
     {
         UConverter * impl;
 

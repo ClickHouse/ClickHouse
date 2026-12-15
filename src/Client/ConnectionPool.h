@@ -23,7 +23,7 @@ struct Settings;
   *    }
   */
 
-class IConnectionPool : private boost::noncopyable
+class IConnectionPool : private noncopyable
 {
 public:
     using Entry = PoolEntry<Connection>;
@@ -182,7 +182,7 @@ using ConnectionPool = ConnectionPoolImpl<std::mutex, std::condition_variable>;
 /**
  * Connection pool factory. Responsible for creating new connection pools and reuse existing ones.
  */
-class ConnectionPoolFactory final : private boost::noncopyable
+class ConnectionPoolFactory final : private noncopyable
 {
 public:
     struct Key

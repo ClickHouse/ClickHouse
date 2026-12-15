@@ -149,7 +149,7 @@ private:
     /// A struct which allows to track max number of tasks which were in the
     /// threadpool simultaneously (similar to CurrentMetrics, but the result
     /// will be put to QueryLog).
-    struct PrefetchIncrement : boost::noncopyable
+    struct PrefetchIncrement : ::noncopyable
     {
         explicit PrefetchIncrement(std::shared_ptr<AsyncReadCounters> counters_)
             : counters(counters_)
