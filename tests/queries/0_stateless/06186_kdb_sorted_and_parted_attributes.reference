@@ -88,8 +88,7 @@ CCC	9001	0	9000
 --- p# without the index that kdb+ writes
 30000
 10
-15000
-15000
+10000
 --- An INSERT removes p# and its index
 longs/k: attribute 3, 480216 bytes
 trades/sym: attribute 3, 484336 bytes

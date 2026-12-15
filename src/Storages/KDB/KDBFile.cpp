@@ -183,9 +183,13 @@ std::optional<CompressedFileInfo> readCompressedFileInfo(int fd, const String & 
         throw Exception(ErrorCodes::INCORRECT_DATA, "The compressed file {} has an unknown codec: {}", path, static_cast<UInt32>(algorithm));
     info.params.algorithm = static_cast<CompressionAlgorithm>(algorithm);
 
+    /// A block is read and decompressed as a whole, so its size is the memory that a query takes for every file that it reads.
+    /// kdb+ writes the blocks of these sizes only, and so does ClickHouse.
     UInt64 block_size = info.params.block_size;
-    if (!std::has_single_bit(block_size) || block_size > (1ULL << 30))
-        throw Exception(ErrorCodes::INCORRECT_DATA, "The compressed file {} has an incorrect size of a block: {}", path, block_size);
+    if (!std::has_single_bit(block_size) || block_size < min_block_size || block_size > max_block_size)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "The compressed file {} has an incorrect size of a block: {}. It is a power of two from {} to {} in the files of kdb+",
+            path, block_size, min_block_size, max_block_size);
 
     UInt64 expected_blocks = info.uncompressed_size / block_size + (info.uncompressed_size % block_size ? 1 : 0);
     if (expected_blocks != num_blocks)

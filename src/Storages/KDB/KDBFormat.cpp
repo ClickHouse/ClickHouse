@@ -4,6 +4,8 @@
 
 #include <base/unaligned.h>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -29,17 +31,57 @@ constexpr size_t max_old_enum_domain_length = 9;
 /// Where the header of such an enumeration has the attribute.
 constexpr size_t old_enum_attribute_offset = 11;
 
-UInt64 countRows(const FileReader & file, const ColumnFileInfo & info)
+/// The number of the rows of a column as the index of its attribute tells it, if it does: the index is after the rows,
+/// so a number of rows in the header that is not the one of the index makes a part of the index be read as rows.
+/// Nothing for `u#`: its index is a hash table, without a number.
+/// The number of the rows in the header is not more than the file has room for, so the sizes do not overflow.
+std::optional<UInt64> countRowsOfIndex(FileReader & file, const ColumnFileInfo & info)
+{
+    UInt64 file_size = file.size();
+    UInt64 size_after_rows = file_size - info.data_offset - info.header_count * info.item_size;
+    char count[8];
+
+    if (info.attribute == Attribute::Parted)
+    {
+        /// The file ends with the first rows of the groups and, after them, the number of the rows.
+        if (size_after_rows < sizeof(count))
+            return {};
+        file.read(file_size - sizeof(count), count, sizeof(count));
+        return unalignedLoadLittleEndian<UInt64>(count);
+    }
+
+    if (info.attribute == Attribute::Grouped)
+    {
+        /// The file ends with the rows of every group: a list of as many items of 8 bytes as the column has rows,
+        /// with the number of the items in the last 8 bytes of its header of 16 bytes.
+        UInt64 rows_of_groups_size = 16 + 8 * info.header_count;
+        if (size_after_rows < rows_of_groups_size)
+            return {};
+        file.read(file_size - rows_of_groups_size + 8, count, sizeof(count));
+        return unalignedLoadLittleEndian<UInt64>(count);
+    }
+
+    return {};
+}
+
+UInt64 countRows(FileReader & file, const ColumnFileInfo & info)
 {
     UInt64 size = file.size() - info.data_offset;
     UInt64 capacity = size / info.item_size;
     if (info.attribute == Attribute::Unique || info.attribute == Attribute::Parted || info.attribute == Attribute::Grouped)
     {
-        /// An index follows the items, so only the header tells where they end.
+        /// An index follows the items, so the end of the file does not tell where they end. The header does.
         if (info.header_count > capacity)
             throw Exception(ErrorCodes::INCORRECT_DATA,
                 "The file {} is too short: its header tells about {} rows, and it has room for {}",
                 file.getPath(), info.header_count, capacity);
+
+        /// The header is not the only one that tells it for `p#` and `g#`. A file where the two numbers differ is not read:
+        /// a part of its index would be taken for rows, or a part of its rows would be left out.
+        if (info.attribute != Attribute::Unique && countRowsOfIndex(file, info) != info.header_count)
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "The file {} tells about {} rows in its header, and it does not end as the index of the attribute `{}#` of that many rows does",
+                file.getPath(), info.header_count, info.attribute == Attribute::Parted ? 'p' : 'g');
         return info.header_count;
     }
 
@@ -157,7 +199,8 @@ Object parseObject(std::string_view & in, size_t depth, const String & path)
     }
     else if (res.type == TypeCode::Symbol)
     {
-        res.symbols.reserve(res.count);
+        /// No memory is reserved by the number of names that the file tells either: a name in memory is larger
+        /// than the byte that it takes in a file at least.
         for (size_t i = 0; i < res.count; ++i)
             res.symbols.push_back(takeName(in, path));
     }

@@ -56,6 +56,10 @@ def column(type, fmt, items, attribute=0, count=None, trailer=b''):
     return b'\xfe\x20' + bytes([type, attribute]) + b'\0\0\0\0' + struct.pack('<q', len(items) if count is None else count) \
         + pack(fmt, items) + trailer
 
+# A list inside of a file, as the indices of the attributes have them: a header of 8 bytes, the number of the items, the items.
+def vector_with_header(type, fmt, items, attribute=0):
+    return bytes([0, 0, type, attribute, 0, 0, 0, 0]) + struct.pack('<q', len(items)) + pack(fmt, items)
+
 # An enumeration of kdb+ before 3.6: the name of the list of symbols in place of the type, positions of 4 bytes.
 def old_enumeration(domain, positions, attribute=0):
     header = bytearray(24)
@@ -78,9 +82,12 @@ write('old/t/tags', column(77 + 7, 'q', [2, 2, 5, 6]))
 write('old/t/tags#', pack('q', [10, 20, 30, 40, 50, 60]))
 write('old/t/name', column(77 + 10, 'q', [5, 5, 8, 12]))
 write('old/t/name#', b'helloabcwxyz')
-# u# and g#: an index follows the values, and only the header tells the number of rows.
+# u# and g#: an index follows the values, and the header tells the number of rows. The index of u# is a hash table.
+# The index of g# is the values of the groups as a list with the attribute u#, the hash table of that list,
+# where the rows of every group start in the list that follows, and the rows of every group: as many as the column has.
 write('old/t/u', column(6, 'i', [10, 20, 30, 40], attribute=2, trailer=b'\x01' * 100))
-write('old/t/g', column(5, 'h', [7, 7, 8, 8], attribute=4, trailer=b'\x02' * 37))
+write('old/t/g', column(5, 'h', [7, 7, 8, 8], attribute=4, trailer=vector_with_header(5, 'h', [7, 8], attribute=2) + b'\0' * 4 + b'\xff' * 32
+    + vector_with_header(7, 'q', [0, 2, 4]) + vector_with_header(7, 'q', [0, 1, 2, 3])))
 
 # The older versions write the number of names.
 write('exact/sym', serialized(symbols(['a', 'b'])))

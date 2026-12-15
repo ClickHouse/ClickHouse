@@ -60,8 +60,9 @@ def old_enumeration(domain, positions, attribute=0):
 # What kdb+ writes after the values of a column with the attribute p#: zeros up to a multiple of 8 bytes (and 8 more of them
 # in the format of kdb+ 3.6), the values of the groups as a list with the attribute u#, the hash table of that list,
 # and, at the end of the file, a list of longs: the first row of every group and the number of the rows.
-def parted_index(size_of_rows, type, fmt, values, sizes, new_format=False, hash_table=b'\x5a' * 96):
-    starts = [sum(sizes[:i]) for i in range(len(sizes) + 1)]
+def parted_index(size_of_rows, type, fmt, values, sizes, new_format=False, hash_table=b'\x5a' * 96, starts=None):
+    if starts is None:
+        starts = [sum(sizes[:i]) for i in range(len(sizes) + 1)]
     return b'\0' * (-size_of_rows % 8 + (8 if new_format else 0)) \
         + bytes([0, 0, type, 2, 0, 0, 0, 0]) + struct.pack('<q', len(values)) + pack(fmt, values) \
         + hash_table \
@@ -143,7 +144,8 @@ write('db/unsorted/.d', symbols(['k', 'id']))
 write('db/unsorted/k', column(7, 'q', list(range(30000, 60000)) + list(range(30000)), attribute=1))
 write('db/unsorted/id', column(7, 'q', range(60000)))
 
-# p# on columns without the index that kdb+ writes: no index, and an index that is not of all rows.
+# p# on columns without the index that kdb+ writes: no index, an index that is not of all rows,
+# and an index of all rows whose groups are not one after another.
 values = [50, 10]
 sizes = [15000] * 2
 write('db/cut/.d', symbols(['k', 'id']))
@@ -152,6 +154,10 @@ write('db/cut/id', column(7, 'q', range(30000)))
 write('db/wrong/.d', symbols(['k', 'id']))
 write('db/wrong/k', column(7, 'q', repeat(values, sizes), attribute=3) + parted_index(8 * 30000, 7, 'q', values, [15000, 14999]))
 write('db/wrong/id', column(7, 'q', range(30000)))
+write('db/disorder/.d', symbols(['k', 'id']))
+write('db/disorder/k', column(7, 'q', repeat([50, 10, 30], [10000] * 3), attribute=3)
+    + parted_index(8 * 30000, 7, 'q', [50, 10, 30], None, starts=[0, 20000, 10000, 30000]))
+write('db/disorder/id', column(7, 'q', range(30000)))
 EOF
 
 # The attribute of a column: a byte of its file.
@@ -275,12 +281,16 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 --max_threads 1 -q "
     SELECT count() FROM kdb('$DIR/db', 'unsorted') WHERE id = 5;
 
     SELECT '--- p# without the index that kdb+ writes';
-    SELECT count() FROM kdb('$DIR/db', 'cut');
-    SELECT count() FROM kdb('$DIR/db', 'cut') WHERE id < 10;
-    SELECT count() FROM kdb('$DIR/db', 'cut') WHERE k = 10; -- { serverError INCORRECT_DATA }
-    SELECT count() FROM kdb('$DIR/db', 'cut') WHERE k = 10 SETTINGS use_kdb_sort_order = 0;
+    -- The index tells where the rows end, as the header does. A column without it, or with another number of rows in it, is not read.
+    SELECT count() FROM kdb('$DIR/db', 'cut'); -- { serverError INCORRECT_DATA }
+    SELECT count() FROM kdb('$DIR/db', 'cut') WHERE k = 10 SETTINGS use_kdb_sort_order = 0; -- { serverError INCORRECT_DATA }
     SELECT count() FROM kdb('$DIR/db', 'wrong') WHERE k = 10; -- { serverError INCORRECT_DATA }
-    SELECT count() FROM kdb('$DIR/db', 'wrong') WHERE k = 10 SETTINGS use_kdb_sort_order = 0;
+    SELECT count() FROM kdb('$DIR/db', 'wrong') WHERE k = 10 SETTINGS use_kdb_sort_order = 0; -- { serverError INCORRECT_DATA }
+    -- An index of all rows that is wrong inside is not used: the rows are read without it.
+    SELECT count() FROM kdb('$DIR/db', 'disorder');
+    SELECT count() FROM kdb('$DIR/db', 'disorder') WHERE id < 10;
+    SELECT count() FROM kdb('$DIR/db', 'disorder') WHERE k = 10; -- { serverError INCORRECT_DATA }
+    SELECT count() FROM kdb('$DIR/db', 'disorder') WHERE k = 10 SETTINGS use_kdb_sort_order = 0;
 "
 
 echo "--- An INSERT removes p# and its index"

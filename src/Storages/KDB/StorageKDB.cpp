@@ -1084,6 +1084,8 @@ An `INSERT` appends rows to the files of the columns, and creates the table, the
 - A table is read by several threads, and the rows of different parts of it come in any order. Use `ORDER BY`, or [max_threads](/reference/settings/session-settings/max-threads#max_threads) `= 1` to get the rows in the order of the table.
 - kdb+ appends to a list in a file without changing the number of the items in the header of the file: the lists of symbols and the logs of a tickerplant are such files. So in a file with a serialized list, what follows the items of the list is more items of it, and they are read. What follows an object of another kind, such as a table in one file, is not a part of it: the file is incorrect, and the query fails.
 - The rows of a column go up to the end of its file, unless an index of an attribute follows them. A file that ends in the middle of a row was cut, or something was added to it: a query that reads this column fails, and so does every query to the table if it is the first column, which tells the number of the rows. The same holds for the file of the values of a column of lists in the format of kdb+ before 3.6.
+- In a column with the attribute `p#` or `g#`, an index follows the rows, and both the header of the file and the index tell the number of the rows. A file where the two numbers differ is not read: a part of its index would be taken for rows, or a part of its rows would be left out. The index of `u#` does not tell the number of the rows, so the header alone tells where the rows of such a column end.
+- A compressed file is read by blocks, of the size that the file tells: a power of two from 4096 to 1048576 bytes, as kdb+ and ClickHouse write them. A file that tells another size of a block is not read.
 - The files that kdb+ 3 and 4 and KDB-X write are read, compressed or not. The files in the format of kdb+ 2 are not supported, and an enumeration in the format of kdb+ before 3.6 is supported only if the name of its list of symbols is short, as `sym` is.
 
 ## Sorted tables {#sorted-tables}
@@ -1097,7 +1099,7 @@ A query reads only the rows that its conditions can hold for:
 - In a column with `s#`, the rows are searched for by halving: the values of the first and of the last row of a range tell what is between them. The search stops at ranges of 8192 rows, which are read as a whole.
 - In a column with `p#`, the conditions on the column are calculated for the value of every group, and the rows of the groups that they hold for are read. The conditions can be any expressions of the column.
 - The conditions on several columns leave the rows that all of them leave.
-- If not more than 512 rows are between two ranges of rows that are left, these rows are read as well: this takes less time than to skip them. So a column with `p#` and many groups of a few rows does not make a query slower.
+- If not more than 512 rows are between two ranges of rows that are left, these rows are read as well: this takes less time than to skip them. So what a column with `p#` and many groups of a few rows costs a query is the time to read its index and to calculate the conditions for its groups: about as much as to read the column itself if every group has two rows, and less with larger groups.
 
 This is done in every partition of a table, for compressed files as well, by the `KDB` table engine and by the `kdb` table function. The conditions are still checked for the rows that are read, so the result of a query is the same with and without the attributes.
 
