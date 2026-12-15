@@ -72,15 +72,6 @@ grouping
 0
 0
 1
-window functions
-0	3	Nullable(UInt64)
-1	3	Nullable(UInt64)
-2	3	Nullable(UInt64)
-\N	3	Nullable(UInt64)
-0	6	UInt64
-1	6	UInt64
-2	6	UInt64
-\N	6	UInt64
 higher-order functions
 3	UInt64
 5	UInt64
