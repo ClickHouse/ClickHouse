@@ -25,3 +25,17 @@ patch_libarchive_source(archive_write_add_filter_xz.c
     [[if (xz->stream.internal != NULL)
             lzma_end(&xz->stream);
         free(xz->compressed);]])
+
+patch_libarchive_source(archive_read_support_format_7zip.c
+    [[/*
+		 * PPMd is the only codec which can still produce output
+		 * after its packed stream has been consumed: it is asked
+		 * to flush the rest of the folder when called with no
+		 * input. Returning here would skip that flush and leave
+		 * the folder short, so let it through.
+		 */
+		if ((o_avail_in == 0 && zip->codec != _7Z_PPMD) ||
+		    t_avail_out == 0) {]]
+    [[/* PPMd and Deflate can still produce output after consuming all input. */
+        if ((o_avail_in == 0 && zip->codec != _7Z_PPMD && zip->codec != _7Z_DEFLATE) ||
+            t_avail_out == 0) {]])
