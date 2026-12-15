@@ -10,6 +10,7 @@
 #include <Storages/StorageInMemoryMetadata.h>
 
 #include <base/scope_guard.h>
+#include <Common/CurrentMemoryTracker.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
@@ -87,6 +88,15 @@ rocksdb::Options makeSSTOptions(rocksdb::Env * env)
     block_based.block_size = 32 * 1024;
     options.table_factory.reset(rocksdb::NewBlockBasedTableFactory(block_based));
     return options;
+}
+
+/// RocksDB allocates the Bloom filter through `operator new`, which the memory tracker counts but does not refuse;
+/// reserving its size first throws `MEMORY_LIMIT_EXCEEDED` instead of passing the limit.
+void reserveBloomFilter(size_t keys)
+{
+    const auto filter_bytes = static_cast<Int64>(static_cast<double>(keys) * SSTIndexWriter::BLOOM_BITS_PER_KEY / 8);
+    std::ignore = CurrentMemoryTracker::alloc(filter_bytes);
+    std::ignore = CurrentMemoryTracker::free(filter_bytes);
 }
 
 LoggerPtr getWriterLogger()
@@ -328,6 +338,9 @@ UInt64 SSTIndexWriter::finish(MergeTreeDataPartChecksums & out_checksums, bool f
         LOG_DEBUG(getWriterLogger(), "Finished empty SST (no .sst produced)");
         return 0;
     }
+
+    /// `Finish` allocates the whole Bloom filter.
+    reserveBloomFilter(entries_added);
 
     /// Close the RocksDB writer (flushes the SST footer through our
     /// `WriteBuffer`-backed file), finalize the hashing wrapper to fix its byte

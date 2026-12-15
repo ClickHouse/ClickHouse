@@ -62,9 +62,16 @@ namespace DB::CoordinationSetting
     extern const CoordinationSettingsBool snapshot_transfer_remote_disk_streaming;
 }
 
+namespace DB::ErrorCodes
+{
+    extern const int CORRUPTED_DATA;
+}
+
 namespace ProfileEvents
 {
     extern const Event KeeperReadSnapshotStreamingSeeks;
+    extern const Event KeeperSnapshotApplys;
+    extern const Event KeeperSnapshotApplyMicroseconds;
 }
 
 namespace
@@ -449,6 +456,7 @@ std::pair<std::shared_ptr<DB::DiskObjectStorage>, std::shared_ptr<TestLocalObjec
     auto router = std::make_shared<DB::ObjectStorageRouter>(
         std::unordered_map<DB::Location, DB::ObjectStoragePtr>{{"main", obj_storage}});
     DB::MetadataStoragePtr metadata_storage;
+    Poco::AutoPtr<Poco::Util::MapConfiguration> config_ptr(new Poco::Util::MapConfiguration);
     if (plain_metadata)
         metadata_storage = std::make_shared<DB::MetadataStorageFromPlainObjectStorage>(obj_storage, "", 0);
     else
@@ -456,9 +464,8 @@ std::pair<std::shared_ptr<DB::DiskObjectStorage>, std::shared_ptr<TestLocalObjec
             meta_disk ? meta_disk : std::make_shared<DB::DiskLocal>("SnapshotMetaDisk", meta_path),
             "",
             obj_storage->createKeyGenerator(),
-            /*persist_removal_queue_=*/false,
-            /*removal_log_compaction_threshold_=*/static_cast<size_t>(0));
-    Poco::AutoPtr<Poco::Util::MapConfiguration> config_ptr(new Poco::Util::MapConfiguration);
+            *config_ptr,
+            /*config_prefix=*/"");
     getContext().context->setConfig(config_ptr);
     auto disk = std::make_shared<DB::DiskObjectStorage>("SnapshotDisk", cluster, metadata_storage, router, /*wrapped_disk=*/nullptr, *config_ptr, "");
     return {disk, obj_storage};
@@ -491,6 +498,15 @@ TEST(ACLMapTest, OverflowWraparound)
 
     auto id3 = acl_map.convertACLs({{1, "digest", "user3:pwd"}});
     EXPECT_EQ(id3, 2);
+
+    /// Restore the mappings, including the maximum ID, as a snapshot does.
+    DB::ACLMap restored;
+    for (const auto & [id, acls] : acl_map.getMapping())
+        restored.addMapping(id, acls);
+    EXPECT_EQ(restored.convertACLs({{1, "digest", "user2:pwd"}}), std::numeric_limits<DB::ACLId>::max());
+    auto id4 = restored.convertACLs({{1, "digest", "user4:pwd"}});
+    EXPECT_NE(id4, 0);
+    EXPECT_NE(id4, std::numeric_limits<DB::ACLId>::max());
 }
 
 TEST(ACLMapTest, RemoveUnusedACLs)
@@ -1498,6 +1514,30 @@ TEST_P(CoordinationTest, ApplySnapshotReplacesCommittedState)
     EXPECT_EQ(state_machine->last_commit_index(), 1);
 }
 
+TEST_P(CoordinationTest, ApplySnapshotMicroseconds)
+{
+    ChangelogDirTest snapshots("./snapshots");
+
+    auto ctx = makeContextForSnapshotApply(GetParam(), "./snapshots");
+    DB::SnapshotsQueue snapshots_queue{1};
+    auto state_machine = std::make_shared<DB::KeeperStateMachine>(nullptr, snapshots_queue, ctx, nullptr);
+    state_machine->init();
+
+    auto snapshot_storage = DB::KeeperStorage::create(500, "", ctx);
+    addNode(*snapshot_storage, "/committed", "from_snapshot");
+    TSA_SUPPRESS_WARNING_FOR_WRITE(snapshot_storage->zxid) = 1;
+
+    nuraft::snapshot snapshot(1, 0, std::make_shared<nuraft::cluster_config>());
+    auto snapshot_buf = makeSnapshotBufferFromStorage(*snapshot_storage, 1, ctx);
+    saveSingleObjectSnapshot(*state_machine, snapshot, snapshot_buf);
+
+    const auto applies_before = ProfileEvents::global_counters[ProfileEvents::KeeperSnapshotApplys];
+    const auto apply_us_before = ProfileEvents::global_counters[ProfileEvents::KeeperSnapshotApplyMicroseconds];
+    EXPECT_TRUE(state_machine->apply_snapshot(snapshot));
+    EXPECT_GT(ProfileEvents::global_counters[ProfileEvents::KeeperSnapshotApplys], applies_before);
+    EXPECT_GT(ProfileEvents::global_counters[ProfileEvents::KeeperSnapshotApplyMicroseconds], apply_us_before);
+}
+
 TEST_P(CoordinationTest, ApplySnapshotPreservesPreprocessedTailAboveSnapshotIndex)
 {
     ChangelogDirTest snapshots("./snapshots");
@@ -1812,6 +1852,56 @@ TEST_P(CoordinationTest, RestartAfterSavedButNotAppliedRecoversNewestDiskSnapsho
         /// A stale save at 3 after restart does not regress the mark.
         saveInstallSnapshot(*sm2, ctx2, 3, "/from_snap3");
         EXPECT_EQ(sm2->last_snapshot()->get_last_log_idx(), 5);
+    }
+}
+
+/// The file name index and the metadata index are checked separately: a received snapshot is saved
+/// under the request's index whatever its metadata says.
+TEST_P(CoordinationTest, InitRefusesSnapshotWithoutNextLogIndex)
+{
+    constexpr uint64_t max_idx = std::numeric_limits<uint64_t>::max();
+    const std::vector<std::pair<uint64_t, uint64_t>> cases = {{max_idx, max_idx}, {5, max_idx}, {max_idx, 5}, {5, 5}};
+    for (const auto & [file_idx, meta_idx] : cases)
+    {
+        SCOPED_TRACE(fmt::format("file index {}, metadata index {}", file_idx, meta_idx));
+        ChangelogDirTest snapshots("./snapshots");
+
+        {
+            auto ctx = makeContextForSnapshotApply(GetParam(), "./snapshots");
+            DB::SnapshotsQueue snapshots_queue{1};
+            auto state_machine = std::make_shared<DB::KeeperStateMachine>(nullptr, snapshots_queue, ctx, nullptr);
+            state_machine->init();
+
+            auto snapshot_storage = DB::KeeperStorage::create(500, "", ctx);
+            addNode(*snapshot_storage, "/from_snapshot", "data");
+            TSA_SUPPRESS_WARNING_FOR_WRITE(snapshot_storage->zxid) = 5;
+
+            nuraft::snapshot snapshot(file_idx, 0, std::make_shared<nuraft::cluster_config>());
+            saveSingleObjectSnapshot(*state_machine, snapshot, makeSnapshotBufferFromStorage(*snapshot_storage, meta_idx, ctx));
+            ASSERT_EQ(snapshotFilesForIdx("./snapshots", file_idx).size(), 1u);
+        }
+
+        auto ctx = makeContextForSnapshotApply(GetParam(), "./snapshots");
+        DB::SnapshotsQueue snapshots_queue{1};
+        auto restarted = std::make_shared<DB::KeeperStateMachine>(nullptr, snapshots_queue, ctx, nullptr);
+        if (file_idx == max_idx || meta_idx == max_idx)
+        {
+            try
+            {
+                restarted->init();
+                ADD_FAILURE() << "init() loaded the snapshot, last commit index " << restarted->last_commit_index();
+            }
+            catch (const DB::Exception & e)
+            {
+                EXPECT_EQ(e.code(), DB::ErrorCodes::CORRUPTED_DATA) << e.message();
+            }
+        }
+        else
+        {
+            restarted->init();
+            EXPECT_EQ(restarted->last_commit_index(), 5);
+            EXPECT_TRUE(committedNodeExists(restarted->getStorageUnsafe(), "/from_snapshot"));
+        }
     }
 }
 

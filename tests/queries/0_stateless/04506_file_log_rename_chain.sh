@@ -69,24 +69,25 @@ function wait_for_row_count()
 
 # Stream the two initial files (6 rows) and let the cycle persist their on-disk meta.
 wait_for_row_count 6
-sleep 2
+sleep 1
 
 # Detach the consumer so the rename chain accumulates into a single drain on re-attach.
 ${CLICKHOUSE_CLIENT} --query "DETACH TABLE file_log_mv"
-sleep 2
+sleep 1
 
 # Rotate: the oldest first, then shift, then a fresh current file.
 mv "${logs_dir}/app.log.1" "${logs_dir}/app.log.2"
 mv "${logs_dir}/app.log" "${logs_dir}/app.log.1"
 printf '100\n200\n' > "${logs_dir}/app.log"
-sleep 3
+sleep 2
 
 ${CLICKHOUSE_CLIENT} --query "ATTACH TABLE file_log_mv"
-sleep 5
 
 # Only the fresh app.log (100, 200) is new; the two rotated files keep their offsets, so the sink
 # must contain exactly the initial six rows plus the two new ones, with no duplicates.
 wait_for_row_count 8
+# Re-read duplicates would come from the same streaming cycle: let it finish.
+sleep 1
 ${CLICKHOUSE_CLIENT} --query "SELECT id FROM sink ORDER BY id"
 
 ${CLICKHOUSE_CLIENT} --query="

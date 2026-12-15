@@ -2618,9 +2618,11 @@
 /// scripts that ship with the server (see `_loadJS`), and the sinks that turn a string into code
 /// (`eval`, `new Function`, `setTimeout` with a string) are blocked. The policy does not sanitize:
 /// every caller of `trustedHTML` builds its HTML from static markup and escaped text (`escapeHTML`,
-/// `escapeAttr`). What it gives is that all the places writing HTML are calls of `trustedHTML` that
-/// can be found and reviewed, while any other write - a new one, or one in a third-party library -
-/// throws instead of injecting markup.
+/// `escapeAttr`), or, as `buildSVGPicture` does with the text of a response, only reads what a
+/// `DOMParser` has made of the text and inserts nothing of it into the page. What it gives is that
+/// all the places writing HTML are calls of `trustedHTML` that can be found and reviewed, while
+/// any other write - a new one, or one in a third-party library - throws instead of injecting
+/// markup.
 /// A browser without Trusted Types gets a pass-through stand-in with the same interface.
 const play_policy = (window.trustedTypes ?? { createPolicy: (name, rules) => rules }).createPolicy('play', {
     createHTML: html => html,
@@ -2651,6 +2653,11 @@ function freshResourceState()
         cpu_ns: 0,       /// Cumulative CPU time (user + system), in nanoseconds.
         cpu_at_ns: 0,    /// Elapsed time at which CPU was last sampled, in nanoseconds.
         cpu_sampled_ns: 0, /// Value of `cpu_ns` at the last sample, so packets arriving between samples are not lost.
+        /// Cumulative IO (disk + object storage + network) bytes, sampled like CPU for the live rate.
+        io_bytes: 0,
+        io_at_ns: 0,
+        io_sampled: 0,
+        io: 0, /// Smoothed IO rate, in bytes/second.
         /// Per-host memory/disk gauges, keyed by host name: { memory, peak, disk } in bytes.
         /// The display shows the total across hosts and, for a distributed query (many hosts),
         /// the maximum over hosts as "max/host" - like `clickhouse-client`.
@@ -2678,6 +2685,18 @@ function accumulateResourceEvents(state, events)
             continue;
         }
 
+        /// The same events as in `clickhouse-client`. Streaming exchanges of a distributed plan are not
+        /// counted by the `Network*Bytes` events.
+        if (e.name === 'OSReadBytes' || e.name === 'OSWriteBytes' || e.name === 'ReadBufferFromS3Bytes'
+            || e.name === 'WriteBufferFromS3Bytes' || e.name === 'ReadBufferFromAzureBytes' || e.name === 'WriteBufferFromAzureBytes'
+            || e.name === 'ReadWriteBufferFromHTTPBytes' || e.name === 'WriteBufferFromHTTPBytes'
+            || e.name === 'NetworkSendBytes' || e.name === 'NetworkReceiveBytes'
+            || e.name === 'StreamingExchangeSendBytes' || e.name === 'StreamingExchangeReceiveBytes')
+        {
+            state.io_bytes += value;
+            continue;
+        }
+
         /// Memory/disk gauges are absolute per host; keep the latest value for each host.
         let host = state.hosts[e.host_name];
         if (!host) host = state.hosts[e.host_name] = { memory: 0, peak: 0, disk: 0 };
@@ -2693,6 +2712,19 @@ function accumulateResourceEvents(state, events)
             host.disk = value;
     }
     state.has = true;
+}
+
+/// Sample the IO rate like the CPU one: the bytes since the previous sample over its interval, in
+/// bytes/second. `elapsed_ns` is the query clock: the live elapsed time, or the clock of a replayed
+/// stream (see `renderEventStreamText`).
+function sampleIoRate(state, elapsed_ns)
+{
+    const dt = elapsed_ns - state.io_at_ns;
+    if (dt <= 0) return;
+    const instant = (state.io_bytes - state.io_sampled) / dt * 1e9;
+    state.io = state.io ? (state.io * 0.5 + instant * 0.5) : instant;
+    state.io_at_ns = elapsed_ns;
+    state.io_sampled = state.io_bytes;
 }
 
 class QueryProgressElement extends HTMLElement
@@ -2992,7 +3024,7 @@ class QueryProgressElement extends HTMLElement
         const dt = elapsed_ns - r.cpu_at_ns;
         if (dt > 0)
         {
-            /// Use the cumulative CPU time consumed since the previous sample, not only the last
+            /// Use the cumulative time/bytes consumed since the previous sample, not only the last
             /// packet's increment: a packet can arrive before a newer elapsed timestamp (dt == 0,
             /// no sample is taken), and its increment must still count towards the next sample.
             const instant = (r.cpu_ns - r.cpu_sampled_ns) / dt; /// Cores used during this interval.
@@ -3002,7 +3034,23 @@ class QueryProgressElement extends HTMLElement
             r.cpu_sampled_ns = r.cpu_ns;
         }
 
+        this._sampleIo(r);
         this._renderResources();
+    }
+
+    /// Show a (tab-owned) resource state after a `progress` packet: samples only the IO rate, since
+    /// the CPU time arrives only with `profile_events` batches and sampling it in between would see
+    /// idle intervals.
+    renderPayloadFrom(r)
+    {
+        this._resources_state = r;
+        this._sampleIo(r);
+        this._renderResources();
+    }
+
+    _sampleIo(r)
+    {
+        sampleIoRate(r, this._last_elapsed_ns);
     }
 
     /// Adopt a tab-owned resource state into the shared progress line on tab activation (see
@@ -3050,6 +3098,8 @@ class QueryProgressElement extends HTMLElement
         if (mem_max < mem_total) parts.push(this._padMetric('ram_max', `${formatReadableBytes(mem_max)} max/host`));
         if (disk_total > 0) parts.push(this._padMetric('disk', `${formatReadableBytes(disk_total)} disk`));
         if (disk_max < disk_total) parts.push(this._padMetric('disk_max', `${formatReadableBytes(disk_max)} max/host`));
+        /// Live IO rate. A small rate is mostly the progress packets themselves, so it is not shown.
+        if (r.io >= 1e6) parts.push(this._padMetric('io', `${formatReadableBytes(r.io)}/s IO`));
 
         this._resources_text = parts.join(', ');
         this._renderProgressLine();
@@ -3655,6 +3705,25 @@ class QueryResultElement extends HTMLElement
                     display: none;
                     margin-top: 1rem;
                     max-width: 100%;
+                    background-color: var(--element-background-color);
+                }
+
+                /* A vector image (the SVG of the Chart format) takes the whole width of the result
+                   and keeps its proportions, so it is resized along with the window.
+                   (No backticks here: this style sheet is inside a template literal.) */
+                #image.vector
+                {
+                    width: 100%;
+                    height: auto;
+                }
+
+                /* The picture of the Chart format that is built out of elements of the page
+                   instead of being shown as an image (see renderImage). Its elements and its
+                   style rules are in a shadow tree of this element. */
+                #vector-image
+                {
+                    display: none;
+                    margin-top: 1rem;
                     background-color: var(--element-background-color);
                 }
 
@@ -4895,6 +4964,7 @@ class QueryResultElement extends HTMLElement
                     <div class="monospace" id="pagination"></div>
                 </div>
                 <img id="image" class="shadow" alt="Query result image">
+                <div id="vector-image" class="shadow"></div>
                 <div id="chart"></div>
                 <div id="graph"></div>
                 <p id="error" class="monospace shadow"></p>
@@ -4990,6 +5060,10 @@ class QueryResultElement extends HTMLElement
         this._pager = this.shadowRoot.getElementById('pagination');
         this._dataUnparsed = this.shadowRoot.getElementById('data-unparsed');
         this._image = this.shadowRoot.getElementById('image');
+        /// A shadow tree of its own keeps the style rules of a picture to the picture: its sheet has
+        /// rules like `text` and `.title`, which would otherwise apply to the whole result.
+        this._vectorImage = this.shadowRoot.getElementById('vector-image');
+        this._vectorImageRoot = this._vectorImage.attachShadow({ mode: 'open' });
         this._chart = this.shadowRoot.getElementById('chart');
         this._graph = this.shadowRoot.getElementById('graph');
         this._error = this.shadowRoot.getElementById('error');
@@ -5082,6 +5156,8 @@ class QueryResultElement extends HTMLElement
         this._queryText = '';
         /// Object URL backing the displayed image, kept so it can be revoked when the result is cleared.
         this._imageObjectURL = null;
+        /// The two style sheets of the displayed picture (see `applyThemeToImage`), or null.
+        this._vectorImageStyleSheets = null;
 
         this._max_rows = 1_000;
         this._max_cells = 100_000;
@@ -7966,14 +8042,41 @@ class QueryResultElement extends HTMLElement
         this._dataUnparsed.style.display = 'block';
     }
 
-    /// Display a binary image result (e.g. `FORMAT PNG`) instead of a table.
-    /// `blob` is the raw response body; we wrap it in an object URL for the `<img>` element.
-    renderImage(blob)
+    /// Display an image result (e.g. `FORMAT PNG`, or the SVG of `FORMAT Chart`) instead of a table.
+    /// `bytes` is the raw response body and `mime` is its type.
+    ///
+    /// The SVG of the `Chart` format is built out of elements of the page (see `buildSVGPicture`),
+    /// so that the page can reach its bars, points and lines: the tooltips and the hover styles of
+    /// the picture work, and scripts of the page can add more. Any other image, and an SVG that is
+    /// not entirely of what that format writes, is shown by the `<img>` through an object URL: an
+    /// image never runs scripts and never loads anything, whatever the response contains.
+    renderImage(bytes, mime)
     {
         this._clearImage();
-        this._imageObjectURL = URL.createObjectURL(blob);
+        const is_vector = mime.startsWith('image/svg+xml');
+        const picture = is_vector ? buildSVGPicture(new TextDecoder().decode(bytes)) : null;
+        if (picture)
+        {
+            this._vectorImageStyleSheets = [picture.style_sheet, picture.dark_style_sheet];
+            this.applyThemeToImage();
+            this._vectorImageRoot.replaceChildren(picture.svg);
+            this._vectorImage.style.display = 'block';
+            return;
+        }
+        this._imageObjectURL = URL.createObjectURL(new Blob([bytes], { type: mime }));
+        this._image.classList.toggle('vector', is_vector);
         this._image.src = this._imageObjectURL;
         this._image.style.display = 'block';
+    }
+
+    /// The picture built by `buildSVGPicture` has the colors of the dark theme in a style sheet of
+    /// its own, which is used while the page has the dark theme. (In an `<img>` the same rules
+    /// follow the `color-scheme` of the page by themselves.)
+    applyThemeToImage()
+    {
+        if (!this._vectorImageStyleSheets) return;
+        const is_dark = document.documentElement.getAttribute('data-theme') === 'dark';
+        this._vectorImageRoot.adoptedStyleSheets = is_dark ? this._vectorImageStyleSheets : this._vectorImageStyleSheets.slice(0, 1);
     }
 
     _clearImage()
@@ -7985,6 +8088,10 @@ class QueryResultElement extends HTMLElement
         }
         this._image.removeAttribute('src');
         this._image.style.display = 'none';
+        this._vectorImageRoot.replaceChildren();
+        this._vectorImageRoot.adoptedStyleSheets = [];
+        this._vectorImageStyleSheets = null;
+        this._vectorImage.style.display = 'none';
     }
 
     update(json, fragment)
@@ -8844,6 +8951,30 @@ if (url_elem.value == '') {
 const user_from_url = current_url.searchParams.get('user');
 if (user_from_url) {
     user_elem.value = user_from_url;
+}
+
+/// The name under which the login of an empty `user` field is offered to the browser's password
+/// manager (`storeCredentials`), which needs a non-empty name. An empty `user` field means the user
+/// the server authenticates such a request as (`default_session_user`, not necessarily `default`).
+/// The page does not ask the server for that name, so this is a placeholder and not a user name: it
+/// is assumed that no real user is called like this.
+///
+/// When the password manager fills the placeholder back into the `user` field, the text stays there
+/// as the browser put it, but the field reads as empty: `value` is redefined on the element to
+/// return an empty string for the placeholder. So the requests are sent without a `user` as before,
+/// and no code of the page ever sees the placeholder, whether or not the browser raised an `input`
+/// event when it filled the field.
+const IMPLICIT_USER_LOGIN = '(default)';
+{
+    /// The accessor of the element's class reads and writes the text of the field. Elements without
+    /// one (the stubs of the headless harnesses of the integration tests) are left alone.
+    const text = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(user_elem), 'value');
+    if (text) {
+        Object.defineProperty(user_elem, 'value', {
+            get() { const user = text.get.call(this); return user === IMPLICIT_USER_LOGIN ? '' : user; },
+            set(user) { text.set.call(this, user); },
+        });
+    }
 }
 
 const pass_from_url = current_url.searchParams.get('password');
@@ -10862,6 +10993,192 @@ function imageMimeForFormat(format)
     return formatIs(format, 'PNG') ? 'image/png' : null;
 }
 
+/// The MIME type of the image that a response carries, or null if it is not an image. It is the
+/// content type of the output format, so a format that writes an image or a text depending on the
+/// settings is shown as what it wrote: `FORMAT Chart` is a picture, and with
+/// `chart_output = 'unicode'` it is a text. With a framing format the response `Content-Type` is
+/// `text/event-stream`, and the content type of the output format comes in the
+/// `X-ClickHouse-Format-Content-Type` header. A server that does not send this header (or a
+/// snapshot saved without it) is judged by the name of the format, as before.
+function imageMimeOfResponse(format, format_content_type)
+{
+    const type = (typeof format_content_type === 'string' ? format_content_type : '').split(';')[0].trim().toLowerCase();
+    return type.startsWith('image/') ? type : imageMimeForFormat(format);
+}
+
+/// The width in pixels of the picture to ask the `Chart` format for: the width of the result area.
+/// The limits of the `chart_image_width` setting are wider than the limits here, so a request is
+/// never refused for the size. The height is not asked for: the format chooses it itself, and for
+/// a chart of bars or of rows it follows their number, which the page does not know in advance.
+function chartImageWidth(targetResultEl)
+{
+    let width = targetResultEl.getBoundingClientRect().width;
+    if (!(width > 0)) width = document.documentElement.clientWidth;
+    return Math.min(8192, Math.max(300, Math.round(width)));
+}
+
+/// The picture of the `Chart` format is an SVG, and the page builds it out of its own elements, so
+/// that its scripts can reach the bars, the points and the lines. An SVG shown by an `<img>` is
+/// opaque to the page: its elements get no events, and even its `<title>` tooltips and its
+/// `:hover` rules do nothing.
+///
+/// The response is not trusted: a link with `run=1` runs a query, and a query can return any bytes
+/// under the `image/svg+xml` content type. So nothing of the response is inserted into the page.
+/// The text is parsed into a separate document, which runs and loads nothing, and the picture is
+/// created again from it, node by node, out of the vocabulary below: what the `Chart` format
+/// writes and nothing else. None of these elements runs a script or loads anything, none of the
+/// attributes is an event handler or a reference, and their values have no parentheses, so there
+/// is no `url(...)` in them. The style sheet is created again as well, see
+/// `buildSVGPictureStyleSheets`.
+///
+/// If the text has anything outside of the vocabulary, it is not the picture of the format as this
+/// page knows it, and nothing is built of it: `renderImage` shows it in an `<img>`, as any other
+/// image. So a picture is never altered, and what is not known is never inserted. A change of what
+/// the format writes (`src/Formats/ChartSVG.cpp`) needs a change here.
+const SVG_PICTURE_NAMESPACE = 'http://www.w3.org/2000/svg';
+/// The elements, and the attributes of each of them.
+const SVG_PICTURE_ELEMENTS = new Map(Object.entries({
+    svg: ['width', 'height', 'viewBox', 'role', 'aria-label'],
+    style: [],
+    g: ['class'],
+    rect: ['class', 'x', 'y', 'width', 'height', 'rx'],
+    path: ['class', 'd', 'fill', 'fill-opacity'],
+    polyline: ['class', 'points'],
+    circle: ['class', 'cx', 'cy', 'r'],
+    text: ['class', 'x', 'y', 'text-anchor'],
+    title: [],
+}));
+/// A value of an attribute: numbers, names, a color like `#257de0`, the data of a path, a list of
+/// points. Only the label of the whole picture (`aria-label`) is any text.
+const SVG_PICTURE_VALUE = /^[\w\s.,#%+-]*$/;
+/// The deepest element of the format is `svg > g > path > title`. The limit bounds the recursion.
+const SVG_PICTURE_MAX_DEPTH = 8;
+/// The properties that a style rule of the picture can set: how its elements are painted, and the
+/// font of its texts. Nothing that places an element, so a picture cannot cover the page.
+const SVG_PICTURE_CSS_PROPERTY = /^(fill|stroke|stroke-width|stroke-linejoin|stroke-linecap|opacity|shape-rendering|line-height|font-[a-z-]+)$/;
+
+/// The style sheet of the picture is created again as well. Its text is parsed into a sheet that
+/// no document uses, and the rules are checked as the browser has understood them, so what is
+/// checked is what is applied: there are only style rules (no `@import`, no `@font-face`), every
+/// property is of the list above, and no value has a function other than a color, so nothing is
+/// loaded. The rules for `prefers-color-scheme: dark` go to a second sheet without that condition:
+/// the page has a theme of its own, see `applyThemeToImage`. Returns null if there is anything else.
+function buildSVGPictureStyleSheets(css)
+{
+    const source = new CSSStyleSheet();
+    source.replaceSync(css);
+
+    const checkedText = rule =>
+    {
+        if (!(rule instanceof CSSStyleRule) || rule.cssRules?.length) return null;
+        for (let i = 0; i < rule.style.length; ++i)
+        {
+            const property = rule.style[i];
+            const value = rule.style.getPropertyValue(property);
+            if (!SVG_PICTURE_CSS_PROPERTY.test(property) || value.includes('\\')
+                || [...value.matchAll(/([\w-]*)\(/g)].some(match => match[1] !== 'rgb' && match[1] !== 'rgba'))
+            {
+                return null;
+            }
+        }
+        return rule.cssText;
+    };
+
+    let text = '';
+    let dark_text = '';
+    let seen_dark = false;
+    for (const rule of source.cssRules)
+    {
+        const is_dark = rule instanceof CSSMediaRule
+            && rule.media.mediaText.replace(/\s/g, '').toLowerCase() === '(prefers-color-scheme:dark)';
+        /// The rules of the dark theme are the last ones, as they are in the second sheet.
+        if (seen_dark && !is_dark) return null;
+        seen_dark = is_dark;
+        for (const style_rule of is_dark ? rule.cssRules : [rule])
+        {
+            const rule_text = checkedText(style_rule);
+            if (rule_text === null) return null;
+            if (is_dark) dark_text += rule_text; else text += rule_text;
+        }
+    }
+
+    const style_sheet = new CSSStyleSheet();
+    style_sheet.replaceSync(text);
+    const dark_style_sheet = new CSSStyleSheet();
+    dark_style_sheet.replaceSync(dark_text);
+    return { style_sheet, dark_style_sheet };
+}
+
+/// Returns `{ svg, style_sheet, dark_style_sheet }`: the picture as an element that is not in the
+/// page yet and its two style sheets; or null if the text is not entirely of the vocabulary.
+function buildSVGPicture(text)
+{
+    /// The format writes the `<svg>` tag first: there is no XML declaration, which could name
+    /// another encoding, and no document type declaration, which could define entities.
+    if (!text.startsWith('<svg')) return null;
+
+    /// It is a sink of the Trusted Types, although the document that it makes runs and loads nothing.
+    const source = new DOMParser().parseFromString(trustedHTML(text), 'image/svg+xml');
+
+    let css = '';
+    const build = (from, depth) =>
+    {
+        const name = from.localName;
+        const attributes = SVG_PICTURE_ELEMENTS.get(name);
+        if (!attributes || from.namespaceURI !== SVG_PICTURE_NAMESPACE || (name === 'svg') !== (depth === 0))
+            return null;
+
+        const to = document.createElementNS(SVG_PICTURE_NAMESPACE, name);
+        for (const attribute of from.attributes)
+        {
+            /// A declaration of a namespace is not an attribute of the picture.
+            if (attribute.namespaceURI === 'http://www.w3.org/2000/xmlns/') continue;
+            if (attribute.namespaceURI !== null || !attributes.includes(attribute.name)
+                || (attribute.name !== 'aria-label' && !SVG_PICTURE_VALUE.test(attribute.value)))
+            {
+                return null;
+            }
+            to.setAttribute(attribute.name, attribute.value);
+        }
+
+        const has_text = name === 'text' || name === 'title' || name === 'style';
+        for (const child of from.childNodes)
+        {
+            if (child.nodeType === Node.TEXT_NODE || child.nodeType === Node.CDATA_SECTION_NODE)
+            {
+                /// Between the elements there are only line feeds.
+                if (has_text) to.append(child.data);
+                else if (child.data.trim() !== '') return null;
+            }
+            else if (child.nodeType === Node.ELEMENT_NODE && !has_text && depth < SVG_PICTURE_MAX_DEPTH)
+            {
+                const built = build(child, depth + 1);
+                if (!built) return null;
+                /// The style sheet is a child of the picture itself. It is not inserted as it is.
+                if (built.localName !== 'style') to.append(built);
+                else if (depth === 0) css += built.textContent;
+                else return null;
+            }
+            else
+            {
+                return null;
+            }
+        }
+        return to;
+    };
+
+    const svg = build(source.documentElement, 0);
+    const style_sheets = svg ? buildSVGPictureStyleSheets(css) : null;
+    if (!style_sheets) return null;
+
+    /// The picture takes the whole width of the result and keeps its proportions, so it is resized
+    /// along with the window, as the image is (see `#image.vector`).
+    svg.style.display = 'block';
+    svg.style.width = '100%';
+    svg.style.height = 'auto';
+    return { svg, ...style_sheets };
+}
+
 /// If the bytes begin with a known image signature, return the corresponding MIME type, else null.
 function imageMimeFromBytes(bytes)
 {
@@ -10876,7 +11193,7 @@ function imageMimeFromBytes(bytes)
 
 /// Render the concatenated bytes of the base64-decoded `data`/`totals`/`extremes` payloads of a
 /// binary `EventStream` response: as an inline image when the output format is an image one
-/// (`imageMime`, from the `X-ClickHouse-Format` header) or the bytes carry an image signature,
+/// (`imageMime`, see `imageMimeOfResponse`) or the bytes carry an image signature,
 /// otherwise as raw text (best effort - true binary shows as its UTF-8 interpretation, like the
 /// non-framed path). Returns true if an image was rendered.
 function renderBinaryPayload(targetResultEl, chunks, imageMime)
@@ -10890,7 +11207,7 @@ function renderBinaryPayload(targetResultEl, chunks, imageMime)
     const mime = imageMime || imageMimeFromBytes(bytes);
     if (mime)
     {
-        targetResultEl.renderImage(new Blob([bytes], { type: mime }));
+        targetResultEl.renderImage(bytes, mime);
         return true;
     }
     targetResultEl.updateRaw(new TextDecoder().decode(bytes));
@@ -10905,9 +11222,8 @@ function renderBinaryPayload(targetResultEl, chunks, imageMime)
 /// UTF-8 and rendered incrementally as raw text, exactly like the format's plain output would
 /// stream (a true binary format shows as its UTF-8 interpretation, like the non-framed path). The
 /// decoder is a streaming one, so a multi-byte sequence split across packets survives.
-function makeVerbatimPayloadSink(targetResultEl, format)
+function makeVerbatimPayloadSink(targetResultEl, image_mime)
 {
-    const image_mime = imageMimeForFormat(format);
     const chunks = [];
     let mode = null;
     const decoder = new TextDecoder();
@@ -10965,7 +11281,8 @@ function plainOutputDropsTotalsAndExtremes(format)
 
 /// Dispatch a single parsed SSE event (a packet of a framing `EventStream` response) to the result
 /// element. `options.onStop` is called when the result element asks to stop (e.g. a row limit was
-/// reached); `options.resourceMeter`, if given, receives profile-event batches for the live meters;
+/// reached); `options.resourceMeter` receives profile-event batches for the live meters (on replay,
+/// with the replay clock in nanoseconds as the second argument);
 /// `options.onBytes`, if given (a non-default output format under the base64 wire, see
 /// `makeVerbatimPayloadSink`), receives the base64-decoded payload bytes; `options.onException` is
 /// called when an `exception` packet arrives (the query failed even if the HTTP status was already
@@ -11083,7 +11400,15 @@ function makeEventStreamHandler(targetResultEl, options = {})
         }
         else if (name === 'progress')
         {
-            if (dataLines[0]) targetResultEl.update({ progress: JSON.parse(dataLines[0]) });
+            if (dataLines[0])
+            {
+                const progress = JSON.parse(dataLines[0]);
+                const stream_elapsed_ns = +progress.elapsed_ns || 0;
+                targetResultEl.update({ progress });
+                if (options.advanceClock) options.advanceClock(stream_elapsed_ns);
+                /// A missing `elapsed_ns` (omitted when zero by the framing progress packet) reads as 0.
+                if (options.progressMeter) options.progressMeter(+progress.elapsed_ns || 0);
+            }
         }
         else if (name === 'log')
         {
@@ -11109,8 +11434,9 @@ function makeEventStreamHandler(targetResultEl, options = {})
                 /// tab (live, and on replay of a saved stream). A replayed stream is timestamped
                 /// from the packets themselves (`replayTimeSeconds`), so the restored rates and
                 /// sparklines keep the timing of the original run.
-                targetResultEl.updateMetrics(events, options.replay ? replayTimeSeconds(events) : undefined);
-                if (options.resourceMeter) options.resourceMeter(events);
+                const replay_time = options.replay ? replayTimeSeconds(events) : undefined;
+                targetResultEl.updateMetrics(events, replay_time);
+                if (options.resourceMeter) options.resourceMeter(events, replay_time === undefined ? undefined : replay_time * 1e9);
             }
         }
         else if (name === 'exception')
@@ -11162,23 +11488,42 @@ function dispatchEventStreamBlock(block, handleEvent)
 /// packets are accumulated into the CELL-OWNED resource state through the same
 /// `accumulateResourceEvents` path the live `readEventStream` uses, so a framed result reopened
 /// after a reload / Back / Forward - where `clearCell` dropped that state - gets its shared
-/// CPU/RAM/peak-RAM line back. The state is only rebuilt here; the shared progress line is
+/// CPU/RAM/peak-RAM line back. The IO rate is sampled on every replayed batch and on every replayed
+/// `progress` packet, from the later of the replay clock (`replayTimeSeconds`) and the packet's
+/// `elapsed_ns`, offset by the state's last sample time so that the next statement of the run continues the clock
+/// of the previous one. The state is only rebuilt here; the shared progress line is
 /// repainted from it by `syncActiveTabChrome` (which runs after the result is materialized),
 /// exactly as for a cell whose query streamed in the background. As live, it is one aggregate per
 /// run: every replayed statement of the cell accumulates into the same state.
-function renderEventStreamText(text, targetResultEl, rawText, base64, format, cell, truncated)
+function renderEventStreamText(text, targetResultEl, rawText, base64, format, cell, truncated, image_mime)
 {
     /// Under the base64 wire the rendering mode is decided by the format, not the encoding: the
     /// default format replays as a table (the handler decodes the payloads), any other format goes
     /// through the verbatim sink (incremental raw text, or an image collected until the end).
-    const verbatim = (base64 && !isDefaultFormat(format)) ? makeVerbatimPayloadSink(targetResultEl, format) : null;
+    /// `image_mime` is the type of the image that the server declared for the stream (see
+    /// `imageMimeOfResponse`). A snapshot keeps it, because the stream itself does not carry it;
+    /// one saved without it is judged by the name of the format.
+    const declared_image_mime = (typeof image_mime === 'string' && image_mime.startsWith('image/')) ? image_mime : imageMimeForFormat(format);
+    const verbatim = (base64 && !isDefaultFormat(format)) ? makeVerbatimPayloadSink(targetResultEl, declared_image_mime) : null;
     if (cell && !cell.resources) cell.resources = freshResourceState();
+    const io_clock_base_ns = cell ? cell.resources.io_at_ns : 0;
+    let io_clock_ns = 0;
+    const sampleReplayIo = (clock_ns) =>
+    {
+        io_clock_ns = Math.max(io_clock_ns, clock_ns);
+        sampleIoRate(cell.resources, io_clock_base_ns + io_clock_ns);
+    };
     const handleEvent = makeEventStreamHandler(targetResultEl, {
         rawText,
         format,
         base64,
         replay: true,
-        resourceMeter: cell ? (events) => accumulateResourceEvents(cell.resources, events) : undefined,
+        resourceMeter: cell ? (events, replay_ns) =>
+        {
+            accumulateResourceEvents(cell.resources, events);
+            sampleReplayIo(replay_ns);
+        } : undefined,
+        progressMeter: cell ? (elapsed_ns) => sampleReplayIo(elapsed_ns) : undefined,
         onBytes: verbatim ? (bytes) => verbatim.onBytes(bytes) : undefined,
     });
     for (const block of text.split('\n\n'))
@@ -11217,7 +11562,7 @@ function appendCappedSnapshot(reply, chunk)
     return reply + chunk.slice(0, 100001 - reply.length);
 }
 
-async function readEventStream(response, targetResultEl, abortController, cell, posted_request_num, rawText, base64, format)
+async function readEventStream(response, targetResultEl, abortController, cell, posted_request_num, rawText, base64, format, image_mime)
 {
     const tab = cell.tab;
     const reader = response.body.getReader();
@@ -11236,7 +11581,7 @@ async function readEventStream(response, targetResultEl, abortController, cell, 
     /// or the first bytes carry an image signature - are collected and rendered as an image once
     /// the whole stream has been read. The default format is a table; the handler decodes its
     /// payloads itself.
-    const verbatim = (base64 && !isDefaultFormat(format)) ? makeVerbatimPayloadSink(targetResultEl, format) : null;
+    const verbatim = (base64 && !isDefaultFormat(format)) ? makeVerbatimPayloadSink(targetResultEl, image_mime) : null;
 
     /// The realtime resource meters are fed from a CELL-OWNED state: the CPU counters in the
     /// `profile_events` packets are per-packet increments (not cumulative totals), so a batch
@@ -11252,18 +11597,53 @@ async function readEventStream(response, targetResultEl, abortController, cell, 
     /// previous run's state when a new run starts; the run's first stream creates the aggregate
     /// and every stream accumulates into it, so the meter shows the run's combined resources.
     if (!cell.resources) cell.resources = freshResourceState();
+    /// Offset this stream's clock by the run elapsed time at its start (set per group by `postMulti`,
+    /// or taken from the previous statement's last sample), so a shorter statement after a longer
+    /// barrier statement still advances `_last_elapsed_ns` and samples its own IO/CPU rates.
+    const io_clock_base_ns = cell.runElapsedBaseNs ?? Math.max(
+        cell.resources.io_at_ns,
+        cell.resources.cpu_at_ns,
+        cell.progress?.elapsed_ns || 0,
+        cellOwnsChrome(cell) ? progressEl._last_elapsed_ns : 0,
+    );
+    if (io_clock_base_ns > 0)
+    {
+        if (cell.resources.io_bytes > cell.resources.io_sampled)
+            sampleIoRate(cell.resources, io_clock_base_ns);
+        else
+            cell.resources.io_at_ns = Math.max(cell.resources.io_at_ns, io_clock_base_ns);
+        if (cell.resources.cpu_ns === cell.resources.cpu_sampled_ns)
+            cell.resources.cpu_at_ns = Math.max(cell.resources.cpu_at_ns, io_clock_base_ns);
+    }
     if (cellOwnsChrome(cell))
         progressEl.adoptResourceState(cell.resources);
 
+    /// A background cell has no chrome to render into, but its IO rate is still sampled on its own clock.
+    const sampleBackgroundIo = () => {
+        if (!cellOwnsChrome(cell) && cell.progress) sampleIoRate(cell.resources, cell.progress.elapsed_ns);
+    };
     const handleEvent = makeEventStreamHandler(targetResultEl, {
         onStop: () => { stop = true; },
         resourceMeter: (events) => {
             accumulateResourceEvents(cell.resources, events);
             if (cellOwnsChrome(cell)) progressEl.renderResourcesFrom(cell.resources);
+            sampleBackgroundIo();
         },
         rawText,
         format,
         base64,
+        advanceClock: (stream_elapsed_ns) => {
+            const elapsed_ns = io_clock_base_ns + stream_elapsed_ns;
+            if (stream_elapsed_ns && cell.progress && cell.progress.elapsed_ns < elapsed_ns)
+                cell.progress.elapsed_ns = elapsed_ns;
+            if (stream_elapsed_ns && cellOwnsChrome(cell) && progressEl._last_elapsed_ns < elapsed_ns)
+                progressEl._last_elapsed_ns = elapsed_ns;
+        },
+        /// Progress packets advance the IO clock too, so the rate falls once the IO stops.
+        progressMeter: () => {
+            if (cellOwnsChrome(cell)) progressEl.renderPayloadFrom(cell.resources);
+            sampleBackgroundIo();
+        },
         onBytes: verbatim ? (bytes) => verbatim.onBytes(bytes) : undefined,
         onException: () => { saw_exception = true; },
     });
@@ -11715,6 +12095,15 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
         'add_http_cors_header=1';
     if (user) url += '&user=' + encodeURIComponent(user);
     if (password) url += '&password=' + encodeURIComponent(password);
+
+    /// A query with `INTO OUTFILE` returns the file it names: the server infers the format and the
+    /// compression from the file name and sends `Content-Disposition: attachment` with it. It is
+    /// handed to the browser as a download, like the Download button does, so the file is streamed
+    /// to disk instead of being collected in the page's memory. It is sent without the result shape,
+    /// the extremes, the page's framing and `default_format`, which would all change the file.
+    if (await detectIntoOutfile(query))
+        return postIntoOutfile(cell, posted_request_num, query, targetResultEl, url, paramValuesSnapshot, query_database);
+
     url += '&enable_http_compression=1';
     /// We will put the result in the query cache, so it can be used when download is initiated later.
     /// But we don't use cached results, so the results that we get here, are always fresh.
@@ -11747,6 +12136,15 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
     const explicit_format = await detectExplicitFormat(query);
     const default_format_applies = !explicit_format;
     if (default_format_applies) url += '&extremes=1';
+
+    /// The `Chart` format draws a picture of a fixed size in pixels. Ask for the width of the result
+    /// area, so the picture is drawn for this window, with the text and the lines of their natural
+    /// size; after that it is only scaled along with the window (see `#image.vector`). The
+    /// setting is sent only when the query names the format, so a server that does not have it
+    /// never gets a setting it does not know. A `SETTINGS` clause of the query has priority over
+    /// it, and the text output (`chart_output = 'unicode'`) does not use it.
+    if (explicit_format && explicit_format.toLowerCase() === 'chart')
+        url += '&chart_image_width=' + chartImageWidth(targetResultEl);
 
     /// Always stream progress, server logs, and profile events (metrics), regardless of the output
     /// format, by multiplexing them with the formatted data in a single response stream (the
@@ -11838,6 +12236,9 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
     /// 100 KB size cap — otherwise a large failed result would restore as a blank tab (see
     /// `renderFailedSnapshot`).
     let response, reply, format, exception_tag, display_error;
+    /// The type of the image the server declared for the response, or null (see
+    /// `imageMimeOfResponse`). It is recorded on the snapshot: the saved stream does not carry it.
+    let image_mime = null;
     /// Provenance for the one non-OK response shape whose exception object is an error carrier.
     /// Do not infer it from body text during snapshot restore: a transport failure can preserve an
     /// ordinary `JSONEachRow` object with the same exception string as its transport error.
@@ -11917,10 +12318,10 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
 
         format = response.headers.get('X-ClickHouse-Format') ?? default_format;
 
-        /// An image output format (`PNG`) is detected by the `X-ClickHouse-Format` header as well as
-        /// by the `Content-Type`: with a framing format the `Content-Type` is `text/event-stream`, so
-        /// it no longer reveals the output format.
-        const image_mime = imageMimeForFormat(format);
+        /// An image is detected by the content type of the output format: with a framing format the
+        /// `Content-Type` is `text/event-stream`, so it comes in the `X-ClickHouse-Format-Content-Type`
+        /// header, and from a server without this header, by the name of the format (`PNG`).
+        image_mime = imageMimeOfResponse(format, response.headers.get('X-ClickHouse-Format-Content-Type'));
 
         /// The trailing exception marker (if any) that a raw NDJSON stream shown via `updateRaw` (the
         /// `else` branch below, and the non-`200` `application/x-ndjson` branch) can carry to signal
@@ -12030,7 +12431,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
             is_base64 = base64;
             /// The stream is not truncated here: `framed_error_stream` was buffered by a completed
             /// `response.text()` (a transport break while reading it lands in the transport catch).
-            renderEventStreamText(framed_error_stream, targetResultEl, !base64 && !isDefaultFormat(format), base64, format, cell, false);
+            renderEventStreamText(framed_error_stream, targetResultEl, !base64 && !isDefaultFormat(format), base64, format, cell, false, image_mime);
             /// `framed_error_stream` was read in full (uncapped), so the carrier is scanned from it
             /// at compaction time; no separate capture is needed here.
             reply = framed_error_stream;
@@ -12038,7 +12439,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
             /// `Run all` whose total size exceeds the budget drops the bodies (and the framing kind)
             /// of the failed statements too, and only `display_error` restores them as their error.
             display_error = framedFailureMessage(reply, framing_kind, exception_carrier) ?? undefined;
-            return { format, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, is_truncated, framing_kind, exception_carrier };
+            return { format, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, is_truncated, framing_kind, exception_carrier };
         } else if (!response.ok && content_type.startsWith('application/x-ndjson') && ndjson_exception_prefix !== null) {
             /// A query carrying its own `JSONEachPacket*` framing can also fail before the response
             /// reaches `200 OK` - e.g. `SELECT 1 FORMAT JSONEachRowWithProgress SETTINGS
@@ -12079,7 +12480,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
             }
             /// See the `EventStream` branch above: persist the error text for the size-capped save.
             display_error = framedFailureMessage(reply, framing_kind, exception_carrier) ?? undefined;
-            return { format, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, framing_kind, exception_carrier };
+            return { format, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, framing_kind, exception_carrier };
         } else if (!response.ok) {
             is_error = true;
             reply = await response.text();
@@ -12114,17 +12515,15 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
                 highlightQueryError(reply, query, queryStart, cell);
             }
 
-            return { format, exception_tag, reply, display_error, plain_http_each_row_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, framing_kind, exception_carrier };
+            return { format, exception_tag, reply, display_error, plain_http_each_row_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, framing_kind, exception_carrier };
         } else if ((content_type.startsWith('image/') || image_mime) && !content_type.startsWith('text/event-stream')) {
             /// A non-framed image response: the whole body is the image. (A framed image response is
             /// an event stream and is handled below, where the base64 payload is decoded to bytes.)
             is_image = true;
-            /// Use the format's MIME type when the response `Content-Type` does not carry it.
-            const blob = image_mime && !content_type.startsWith('image/')
-                ? new Blob([await response.arrayBuffer()], { type: image_mime })
-                : await response.blob();
+            const bytes = new Uint8Array(await response.arrayBuffer());
             if (posted_request_num != tab.reqNum) { return { cancelled: true }; }
-            targetResultEl.renderImage(blob);
+            /// Use the format's MIME type when the response `Content-Type` does not carry it.
+            targetResultEl.renderImage(bytes, content_type.startsWith('image/') ? content_type.toLowerCase() : image_mime);
         } else if (content_type.startsWith('text/event-stream')) {
             /// The framing `EventStream` format: data/totals/extremes packets carry the bytes of the
             /// output format; progress, log, and profile-event packets drive the progress indicator,
@@ -12139,7 +12538,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
             const base64 = content_type.includes('payload=base64');
             is_base64 = base64;
             const raw_text = !base64 && !isDefaultFormat(format);
-            const res = await readEventStream(response, targetResultEl, abortController, cell, posted_request_num, raw_text, base64, format);
+            const res = await readEventStream(response, targetResultEl, abortController, cell, posted_request_num, raw_text, base64, format, image_mime);
             if (res.cancelled) { return { cancelled: true }; }
             if (res.is_image) is_image = true;
             else if (isDefaultFormat(format)) is_table = true;
@@ -12164,7 +12563,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
                 /// See the non-OK `EventStream` branch above: persist the error text, so a failed
                 /// statement whose body the `Run all` size cap drops still restores as its error.
                 display_error = framedFailureMessage(reply, framing_kind, exception_carrier) ?? undefined;
-                return { format, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, is_truncated, framing_kind, exception_carrier };
+                return { format, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, is_truncated, framing_kind, exception_carrier };
             }
         } else if (formatIs(format, default_format)) {
             is_table = true;
@@ -12322,7 +12721,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
                         /// truncation error.
                         reply = appendCappedSnapshot(reply, (reply === '' || reply.endsWith('\n') ? '' : '\n') + exception_carrier + '\n');
                     }
-                    return { format, exception_tag, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, framing_kind, exception_carrier };
+                    return { format, exception_tag, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, framing_kind, exception_carrier };
                 }
             } else {
             const reader = response.body.getReader();
@@ -12480,7 +12879,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
         /// now-active tab's shared progress/download/history state for this stale run.
         if (posted_request_num != tab.reqNum) { return { cancelled: true }; }
 
-        return { format, reply, response_ok: true, is_table, is_raw, is_chart, is_image, is_error, is_base64, is_truncated, framing_kind };
+        return { format, reply, response_ok: true, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, is_truncated, framing_kind };
     } catch (e) {
         if (posted_request_num != tab.reqNum) { return { cancelled: true }; }
 
@@ -12528,7 +12927,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
                 : JSON.stringify({ exception: display_error });
             reply = appendCappedSnapshot(reply, (reply === '' || reply.endsWith('\n') ? '' : '\n') + exception_carrier + '\n');
         }
-        return { format, exception_tag, reply, display_error, response_ok: false, is_table: false, is_raw: false, is_chart: false, is_image: false, is_error: true, is_base64, is_truncated, framing_kind, exception_carrier };
+        return { format, exception_tag, reply, display_error, response_ok: false, is_table: false, is_raw: false, is_chart: false, is_image: false, is_error: true, is_base64, image_mime, is_truncated, framing_kind, exception_carrier };
     }
 }
 
@@ -12781,6 +13180,8 @@ async function postSingle(cell, posted_request_num, query, history_query_text, p
                 /// summary so a reload restores the error instead of reopening the tab blank.
                 data: result.reply.length > 100000 ? compactFailureSnapshot(result.reply, result.framing_kind ?? '', result.exception_carrier) : result.reply,
                 base64: result.is_base64,
+                /// The declared type of the image of the stream, for the replay (see `renderEventStreamText`).
+                image_mime: result.image_mime ?? null,
                 /// Whether the framed stream was cut off before it completed, so replay keeps the
                 /// live fail-closed behavior for a collected image (see `renderEventStreamText`).
                 truncated: !!result.is_truncated,
@@ -12874,6 +13275,8 @@ async function postSingle(cell, posted_request_num, query, history_query_text, p
         /// is replayable, unlike a plain image blob whose bytes were never collected into `reply`.
         data: ((result.is_image && !result.is_base64) || result.reply.length > 100000) ? null : result.reply,
         base64: result.is_base64,
+        /// The declared type of the image of the stream, for the replay (see `renderEventStreamText`).
+        image_mime: result.image_mime ?? null,
         /// See the failure save above; always false here (a truncated stream is reported failed).
         truncated: !!result.is_truncated,
         framing_kind: result.framing_kind,
@@ -12884,6 +13287,20 @@ async function postSingle(cell, posted_request_num, query, history_query_text, p
         url: query_url,
         user: query_user,
     }, undefined, tab, cell);
+}
+
+/// A `query-result` element sharing `cell`'s per-result view state. Its log/metric packets mark
+/// availability on the cell (see `_markLogsAvailable`).
+function createCellResultElement(cell)
+{
+    const el = document.createElement('query-result');
+    el._colorModes = cell.colorModes;
+    el._pinnedColumns = cell.pinnedColumns;
+    el._sortColumns = cell.sortColumns;
+    el._filters = cell.filters;
+    el._pagination = cell.pagination;
+    el._ownerCell = cell;
+    return el;
 }
 
 /// Execute multiple queries with parallelization of consecutive SELECTs, in the given notebook
@@ -12952,13 +13369,7 @@ async function postMulti(cell, posted_request_num, parsed, paramValuesSnapshot, 
     /// Create result elements for each query.
     const resultElements = [];
     for (let i = 0; i < parsed.length; ++i) {
-        const el = document.createElement('query-result');
-        el._colorModes = cell.colorModes;
-        el._pinnedColumns = cell.pinnedColumns;
-        el._sortColumns = cell.sortColumns;
-        el._filters = cell.filters;
-        el._pagination = cell.pagination;
-        el._ownerCell = cell;
+        const el = createCellResultElement(cell);
         cell.multiContainer.appendChild(el);
         resultElements.push(el);
     }
@@ -12988,14 +13399,18 @@ async function postMulti(cell, posted_request_num, parsed, paramValuesSnapshot, 
         if (active()) progressEl.updateProgress(detail);
     }
 
-    /// Listen for progress events from each result element.
+    /// Listen for progress events from each result element. Each group starts after the previous
+    /// barrier group completed, so offset its statements' elapsed clocks by the run elapsed time at
+    /// the group's start; `_last_elapsed_ns` then advances monotonically across the whole run and
+    /// later shorter statements still sample their live IO/CPU rates.
+    const statementBaseNs = new Array(parsed.length).fill(0);
     for (let i = 0; i < resultElements.length; ++i) {
         resultElements[i].addEventListener('query-progress', (e) => {
             progressState.set(i, {
                 read_rows: +e.detail.read_rows,
                 read_bytes: +e.detail.read_bytes,
                 total_rows: +e.detail.total_rows_to_read,
-                elapsed_ns: +e.detail.elapsed_ns,
+                elapsed_ns: statementBaseNs[i] + (+e.detail.elapsed_ns || 0),
             });
             updateAggregatedProgress();
         });
@@ -13021,10 +13436,29 @@ async function postMulti(cell, posted_request_num, parsed, paramValuesSnapshot, 
     /// Execute groups sequentially; within a parallelizable group, execute all queries concurrently.
     /// Keep each statement's result so a small run can be snapshotted for restore (see below).
     let had_error = false;
+    /// The page cannot see when a download ends, so the run stops after one: a later statement could
+    /// reach the server before the export.
+    let download_started = false;
     const collected = new Array(parsed.length).fill(null);
     for (const group of groups) {
-        if (posted_request_num != tab.reqNum) return;
-        if (had_error) break;
+        if (posted_request_num != tab.reqNum) { cell.runElapsedBaseNs = null; return; }
+        if (had_error || download_started) break;
+
+        let group_base_ns = cell.progress?.elapsed_ns || 0;
+        if (cell.resources) {
+            group_base_ns = Math.max(group_base_ns, cell.resources.io_at_ns || 0, cell.resources.cpu_at_ns || 0);
+        }
+        if (active()) {
+            group_base_ns = Math.max(group_base_ns, progressEl._last_elapsed_ns || 0);
+        }
+        for (let j = 0; j < resultElements.length; ++j) {
+            group_base_ns = Math.max(
+                group_base_ns,
+                progressState.get(j)?.elapsed_ns || 0,
+                statementBaseNs[j] + (resultElements[j].elapsedNs || 0));
+        }
+        cell.runElapsedBaseNs = group_base_ns;
+        for (const i of group.indices) statementBaseNs[i] = group_base_ns;
 
         const promises = group.indices.map(i => {
             const ac = new AbortController();
@@ -13036,13 +13470,23 @@ async function postMulti(cell, posted_request_num, parsed, paramValuesSnapshot, 
         const results = await Promise.all(promises);
 
         for (const { index, result } of results) {
-            if (result.cancelled) return;
+            if (result.cancelled) { cell.runElapsedBaseNs = null; return; }
             collected[index] = result;
             if (result.is_error || !result.response_ok) {
                 had_error = true;
             }
+            if (result.is_download) download_started = true;
         }
     }
+    if (download_started && !had_error) {
+        const reply = 'Not run: Run all stops after a query with INTO OUTFILE, because this page cannot see when its download ends. Run this query after the download is complete.';
+        for (let i = 0; i < parsed.length; ++i) {
+            if (collected[i] !== null) continue;
+            resultElements[i].updateRaw(reply);
+            collected[i] = { format: null, reply, response_ok: true, is_table: false, is_raw: true, is_chart: false, is_image: false, is_error: false };
+        }
+    }
+    cell.runElapsedBaseNs = null;
 
     if (posted_request_num != tab.reqNum) return;
 
@@ -13124,6 +13568,8 @@ async function postMulti(cell, posted_request_num, parsed, paramValuesSnapshot, 
             error: r ? !!r.is_error : false,
             data,
             base64: r ? !!r.is_base64 : false,
+            /// See the single-query save: the declared type of the image of the stream.
+            image_mime: r ? (r.image_mime ?? null) : null,
             /// See the single-query save: replay keeps the live image suppression for a statement
             /// whose framed stream was cut off (see `renderEventStreamText`).
             truncated: r ? !!r.is_truncated : false,
@@ -13393,7 +13839,7 @@ async function renderSnapshotIntoElement(el, snap, cell, matToken) {
         const base64 = !!snap.base64;
         const raw_text = !base64 && !isDefaultFormat(format);
         el.enableViews();
-        const rendered_image = renderEventStreamText(snap.data, el, raw_text, base64, format, cell, !!snap.truncated);
+        const rendered_image = renderEventStreamText(snap.data, el, raw_text, base64, format, cell, !!snap.truncated, snap.image_mime);
         /// What was rendered is decided the same way as in the live path (`postImpl`) and the
         /// single-query restore (`materializeResult`): an image is neither a table nor raw text, the
         /// default format is a table, any other format is raw text. `base64` says how the payloads
@@ -13678,13 +14124,7 @@ async function restoreMultiQuery(snapshot, cell, matToken) {
 
     const elements = [];
     for (let i = 0; i < snapshot.multi.length; ++i) {
-        const el = document.createElement('query-result');
-        el._colorModes = cell.colorModes;
-        el._pinnedColumns = cell.pinnedColumns;
-        el._sortColumns = cell.sortColumns;
-        el._filters = cell.filters;
-        el._pagination = cell.pagination;
-        el._ownerCell = cell;
+        const el = createCellResultElement(cell);
         cell.multiContainer.appendChild(el);
         elements.push(el);
     }
@@ -13904,7 +14344,7 @@ async function materializeResult(cell) {
         const base64 = !!result.base64;
         const raw_text = !base64 && !isDefaultFormat(format);
         el.enableViews();
-        const rendered_image = renderEventStreamText(result.data, el, raw_text, base64, format, cell, !!result.truncated);
+        const rendered_image = renderEventStreamText(result.data, el, raw_text, base64, format, cell, !!result.truncated, result.image_mime);
         if (rendered_image) { /* an image, neither a table nor raw text */ }
         else if (isDefaultFormat(format)) is_table = true;
         else is_raw = true;
@@ -14536,14 +14976,7 @@ function getOrCreateCellDom(tab, cell) {
             },
         });
 
-        const result = document.createElement('query-result');
-        result._colorModes = cell.colorModes;
-        result._pinnedColumns = cell.pinnedColumns;
-        result._sortColumns = cell.sortColumns;
-        result._filters = cell.filters;
-        result._pagination = cell.pagination;
-        /// The element's log/metric packets mark availability on this cell (see `_markLogsAvailable`).
-        result._ownerCell = cell;
+        const result = createCellResultElement(cell);
         resultSlot.appendChild(result);
         cell.resultEl = result;
         result.addEventListener('query-progress', (e) => handleResultProgress(cell, e.detail));
@@ -14597,6 +15030,7 @@ function clearCell(cell) {
     /// Drop the cell-owned resource-meter state too, so a stale meter from a previous run is not
     /// re-adopted by `syncActiveTabChrome`; the next framed run creates a fresh one.
     cell.resources = null;
+    cell.runElapsedBaseNs = null;
     if (cellOwnsChrome(cell)) { progressEl.clear(); progressEl.resetViewToggles(); logoEl.style.display = 'block'; elapsed_ns = 0; paintDownloadCopy(cell); }
     updateCellStatus(cell);
 }
@@ -15263,11 +15697,13 @@ function renderMarkdownInline(escaped) {
         (m, ticks, body) => stashFragment(saved, '<code>' + body + '</code>'));
 
     text = text.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (m, alt, url) => {
-        const safe = safeMarkdownUrl(url);
-        return safe ? stashFragment(saved, '<img src="' + escapeAttr(safe) + '" alt="' + escapeAttr(alt) + '">') : m;
+        /// An attribute value is built from the expanded text, so `escapeAttr` sees a fragment's quotes.
+        const safe = safeMarkdownUrl(unstashFragments(saved, url));
+        return safe ? stashFragment(saved, '<img src="' + escapeAttr(safe)
+            + '" alt="' + escapeAttr(unstashFragments(saved, alt)) + '">') : m;
     });
     text = text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, label, url) => {
-        const safe = safeMarkdownUrl(url);
+        const safe = safeMarkdownUrl(unstashFragments(saved, url));
         return safe ? stashFragment(saved, '<a href="' + escapeAttr(safe)
             + '" target="_blank" rel="noopener noreferrer">' + label + '</a>') : m;
     });
@@ -16100,6 +16536,86 @@ function downloadTextFile(name, text) {
     /// Revoking in the same task can cancel the download that was just started, so let the click
     /// be processed first.
     setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+let download_frame_counter = 0;
+
+/// Hand the result of `query`, posted to `url`, to the browser as a download. The browser streams the
+/// response to disk with its own progress and cancellation, and the page never holds the file in
+/// memory. The response names the file with `Content-Disposition: attachment`. Used by the Download
+/// button and for queries with `INTO OUTFILE` (`postIntoOutfile`).
+///
+/// The form is submitted into a hidden frame of its own, so a response that is not an attachment
+/// never navigates the page away. That is a response to `EXPLAIN AST ... INTO OUTFILE`, or an error
+/// that the server reports before it knows the query writes a file, such as a syntax error.
+/// `onPageResponse` then receives the text of the response, or `null` when the page cannot read it:
+/// the server is on another origin, or the browser shows its own error page instead of the response
+/// (Chrome does so for an error status with `Content-Disposition: attachment`). A download never loads the frame, so it is left in place:
+/// removing it could cancel the download.
+function submitDownload(url, query, onPageResponse)
+{
+    const frame = document.createElement('iframe');
+    frame.name = 'download-frame-' + (++download_frame_counter);
+    frame.style.display = 'none';
+    document.body.appendChild(frame);
+    /// The listener is added after the frame is in the document, so the load of its initial empty
+    /// document is not mistaken for the response.
+    frame.addEventListener('load', () =>
+    {
+        /// `contentDocument` is `null` for a document of another origin, including the browser's
+        /// own error page.
+        const text = frame.contentDocument?.body?.innerText ?? null;
+        frame.remove();
+        onPageResponse(text);
+    });
+
+    const form = document.createElement('form');
+    form.method = 'POST';
+    form.action = url;
+    form.enctype = 'multipart/form-data';
+    form.target = frame.name;
+    form.style.display = 'none';
+
+    const query_input = document.createElement('input');
+    query_input.type = 'hidden';
+    query_input.name = 'query';
+    query_input.value = query;
+    form.appendChild(query_input);
+
+    document.body.appendChild(form);
+    form.submit();
+    form.remove();
+}
+
+/// Run a query with `INTO OUTFILE` as a browser download of the file it names (see `postImpl`).
+/// `url` is the server address with the credentials. The server infers the format and the
+/// compression from the file name, so neither `default_format` nor the result shape is sent. The
+/// framing is pinned off, so a framing carried by the connection URL or by the HTTP session cannot
+/// turn the file into a packet stream.
+function postIntoOutfile(cell, posted_request_num, query, targetResultEl, url, paramValuesSnapshot, query_database)
+{
+    const tab = cell.tab;
+    url += '&framing_output_format=None';
+    if (query_database) url += '&database=' + encodeURIComponent(query_database);
+    for (const [name, value] of Object.entries(paramValuesSnapshot))
+    {
+        url += '&param_' + encodeURIComponent(name) + '=' + encodeURIComponent(value);
+    }
+
+    targetResultEl.queryText = query;
+    submitDownload(url, query, text =>
+    {
+        /// The response is not the file: show it instead of the message below, unless the tab
+        /// was re-run or closed meanwhile.
+        if (posted_request_num != tab.reqNum) return;
+        targetResultEl.clear();
+        targetResultEl.updateRaw(text ?? 'The server did not return the file, and the browser does not let this page read its response. Run the query without INTO OUTFILE to see the error.');
+    });
+
+    /// Only this message is kept as the result, so a history or tab restore never downloads again.
+    const reply = 'The result of this query is sent to the browser as a download of the file named in INTO OUTFILE.';
+    targetResultEl.updateRaw(reply);
+    return { format: null, reply, response_ok: true, is_table: false, is_raw: true, is_chart: false, is_image: false, is_error: false, is_download: true };
 }
 
 /// Replace the workspace with the tabs described by a saved Markdown document. The current tabs are
@@ -17181,6 +17697,9 @@ function saveHistory(stateData, titleForDoc, tab, cell) {
         /// Whether the `EventStream` `data` snapshot carries base64-encoded payloads (a binary or raw
         /// output format); the replay path decodes them to bytes instead of showing the base64 text.
         base64: stateData.base64 ?? false,
+        /// The type of the image that the server declared for the `data` snapshot, or null. The
+        /// saved stream does not carry it, and the replay shows a picture or a text by it.
+        image_mime: stateData.image_mime ?? null,
         /// Whether the framed stream was cut off before it completed; the replay path then skips an
         /// image collected from the incomplete payload, exactly as the live run did (fail closed).
         truncated: stateData.truncated ?? false,
@@ -17539,6 +18058,7 @@ window.onpopstate = function(event) {
             error: flat.error ?? false,
             data: flat.data ?? null,
             base64: flat.base64 ?? false,
+            image_mime: flat.image_mime ?? null,
             truncated: flat.truncated ?? false,
             framing_kind: flat.framing_kind ?? '',
             multi: flat.multi ?? null,
@@ -17909,12 +18429,18 @@ async function cancel()
     cancelTabRun(getActiveTab());
 }
 
+/// Offer the connection's login to the browser's password manager, so that it is autofilled on the
+/// next visit. `PasswordCredential` rejects an empty `id` with a `TypeError` (as it rejects an empty
+/// password), so the login of an empty `user` field is saved under a placeholder name
+/// (`IMPLICIT_USER_LOGIN`). Firefox does not implement `PasswordCredential`, and the other browsers
+/// provide it only in a secure context: nothing is offered there, instead of an exception out of
+/// every Run.
 function storeCredentials() {
     /// A stale autofilled password must not be re-offered to the browser's store either.
     dropAutofilledStalePassword();
-    if (password_elem.value) {
+    if (password_elem.value && typeof PasswordCredential === 'function') {
         const cred = new PasswordCredential({
-            id: user_elem.value,
+            id: user_elem.value || IMPLICIT_USER_LOGIN,
             password: password_elem.value,
             name: url_elem.value,
         });
@@ -18626,8 +19152,8 @@ function fallbackTokenize(text)
     return tokens;
 }
 
-/// `tokenizeOrNull` for the two detectors whose answer changes the request shape
-/// (`detectFramingSetting`, `detectExplicitFormatClause`): when the lexer cannot produce a token
+/// `tokenizeOrNull` for the detectors whose answer changes the request shape
+/// (`detectFramingSetting`, `detectExplicitFormatClause`, `detectIntoOutfile`): when the lexer cannot produce a token
 /// list, the same walk runs over `fallbackTokenize`'s tokens instead of a divergent text-match
 /// heuristic.
 async function tokenizeWithFallback(text)
@@ -19076,6 +19602,32 @@ async function detectExplicitFormatClause(query)
 async function detectExplicitFormat(query)
 {
     return (await detectExplicitFormatClause(query))?.name ?? null;
+}
+
+/// Whether the query has a real `INTO OUTFILE 'file'` clause: a `BareWord` `into` at bracket depth 0,
+/// immediately followed by a `BareWord` `outfile` and a string literal or a heredoc (the parser's shape;
+/// `INSERT INTO outfile VALUES ...` has no string literal there). Over HTTP the result of such a query
+/// is the file, so `postImpl` hands it to the browser as a download (`postIntoOutfile`). Regression coverage lives in
+/// `src/Parsers/tests/gtest_play_detect_explicit_format.cpp`; keep the two in sync.
+async function detectIntoOutfile(query)
+{
+    const raw_tokens = await tokenizeWithFallback(query);
+    const tokens = tokensBeforeInlineInsertPayload(raw_tokens.filter(t => t.significant));
+    let depth = 0;
+    for (let i = 0; i + 2 < tokens.length; ++i) {
+        const t = tokens[i];
+        if (OPENING_BRACKETS.has(t.type)) {
+            ++depth;
+        } else if (CLOSING_BRACKETS.has(t.type)) {
+            if (depth > 0) --depth;
+        } else if (depth === 0
+            && t.type === TT.BareWord && t.token.toLowerCase() === 'into'
+            && tokens[i + 1].type === TT.BareWord && tokens[i + 1].token.toLowerCase() === 'outfile'
+            && (tokens[i + 2].type === TT.StringLiteral || tokens[i + 2].type === TT.HereDoc)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /// Regression coverage for this function lives in
@@ -19654,12 +20206,12 @@ const OPENING_BRACKETS = new Set([TT.OpeningRoundBracket, TT.OpeningSquareBracke
 const CLOSING_BRACKETS = new Set([TT.ClosingRoundBracket, TT.ClosingSquareBracket, TT.ClosingCurlyBrace]);
 /// The words that make up the `EXPLAIN` kinds of `ParserExplainQuery`: `AST`, `SYNTAX`,
 /// `QUERY TREE`, `PIPELINE`, `PLAN`, `ESTIMATE`, `TABLE OVERRIDE`, `CURRENT TRANSACTION`,
-/// `ANALYZE`, `WHATIF`. Used by `tokensBeforeInlineInsertPayload` to walk an `EXPLAIN` prefix up to
+/// `ANALYZE`, `WHATIF`, `SUBSTRAIT`. Used by `tokensBeforeInlineInsertPayload` to walk an `EXPLAIN` prefix up to
 /// the statement it wraps; an unlisted word only means the walk stops earlier, treating the query
 /// as one that has no inline `INSERT` payload.
 const EXPLAIN_KIND_WORDS = new Set([
     'ast', 'syntax', 'query', 'tree', 'pipeline', 'plan', 'estimate', 'table', 'override',
-    'current', 'transaction', 'analyze', 'whatif']);
+    'current', 'transaction', 'analyze', 'whatif', 'substrait']);
 /// The keywords a query-level settings list may run into: the output clauses of
 /// `ParserQueryWithOutput` (`FORMAT`, `INTO OUTFILE`) and the data of an `INSERT ... SETTINGS ...
 /// VALUES ...`, or the `SELECT` source of `INSERT ... SETTINGS ...`. Used by `detectFramingSetting` to tell a real settings list that begins with a
@@ -21466,7 +22018,11 @@ function setColorTheme(new_theme, update_preference) {
     /// Recolor every materialized tab's chart(s), not just the active one, so a background tab's
     /// chart matches the theme when it is next opened. Runs before any panel exists at startup, so
     /// the query is safe (empty).
-    for (const el of resultPanelsEl.querySelectorAll('query-result')) el.redrawChart();
+    for (const el of resultPanelsEl.querySelectorAll('query-result'))
+    {
+        el.redrawChart();
+        el.applyThemeToImage();
+    }
 }
 /// The theme was already applied by the script in the head, see `theme_explicit`.
 let theme = document.documentElement.getAttribute('data-theme');
@@ -22298,6 +22854,13 @@ document.getElementById('download-button').addEventListener('click', async funct
         return;
     }
 
+    /// The result of an `INTO OUTFILE` query is the file it names, in the format of its file name,
+    /// which wins over the download's `default_format`, so the file would be mislabeled.
+    if (await detectIntoOutfile(query)) {
+        alert(`This query writes its result INTO OUTFILE, in the format of that file name rather than ${format}. Run the query to save that file, or remove the INTO OUTFILE clause to download the result as ${format}.`);
+        return;
+    }
+
     // Build download URL
     let url = server_address +
         (server_address.indexOf('?') >= 0 ? '&' : '?') +
@@ -22333,22 +22896,10 @@ document.getElementById('download-button').addEventListener('click', async funct
         ? query.slice(0, format_clause.start) + query.slice(format_clause.end)
         : query;
 
-    // Create a form and submit it to trigger download
-    const form = document.createElement('form');
-    form.method = 'POST';
-    form.action = url;
-    form.enctype = 'multipart/form-data';
-    form.style.display = 'none';
-
-    const queryInput = document.createElement('input');
-    queryInput.type = 'hidden';
-    queryInput.name = 'query';
-    queryInput.value = downloadQuery;
-    form.appendChild(queryInput);
-
-    document.body.appendChild(form);
-    form.submit();
-    document.body.removeChild(form);
+    /// The `Content-Disposition` header above makes the browser save even a query error as the
+    /// file. An error that comes before the settings are applied, such as a failed authentication,
+    /// is not a download, and is shown in an alert.
+    submitDownload(url, downloadQuery, text => alert(text ?? 'The server did not return a file.'));
 
     // Close dropdown
     download_dropdown_elem.hidePopover();
