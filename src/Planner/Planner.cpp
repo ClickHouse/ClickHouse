@@ -424,6 +424,23 @@ void Planner::buildQueryPlanIfNeeded()
 /// `SECONDARY_QUERY` executed by a replica as part of a distributed query) would write/read
 /// per-replica or per-internal entries that the outer query already manages or that bypass the
 /// safety gate `executeQuery` applies via `Context::setCanUseQueryResultCache`.
+/// The `SETTINGS` clauses of the queries nested in a cached query. The query's own clause is already in its context.
+static std::vector<const SettingsChanges *> collectNestedSettingsChanges(const QueryTreeNodePtr & query_tree)
+{
+    std::vector<const SettingsChanges *> result;
+    traverseQueryTree(query_tree, [](const QueryTreeNodePtr &, const QueryTreeNodePtr &) { return true; },
+        [&](const QueryTreeNodePtr & node)
+        {
+            if (node == query_tree)
+                return;
+            if (const auto * query_node = node->as<QueryNode>(); query_node && query_node->hasSettingsChanges())
+                result.push_back(&query_node->getSettingsChanges());
+            else if (const auto * union_node = node->as<UnionNode>(); union_node && union_node->hasSettingsChanges())
+                result.push_back(&union_node->getSettingsChanges());
+        });
+    return result;
+}
+
 static bool isQueryKindEligibleForSubqueryCache(const ContextPtr & query_context)
 {
     return !query_context->isInternalQuery()
@@ -823,7 +840,7 @@ void Planner::buildPlanForUnionNode()
 
         /// The query result cache on disk (backed by a preconfigured filesystem cache), see setting `query_cache_on_disk_cache_name`.
         query_result_cache_on_disk = QueryResultCacheOnDisk::getFromSettings(settings);
-        checkQueryResultCacheOverflowModes(query_context, query_result_cache_on_disk, storage_limits);
+        checkQueryResultCacheOverflowModes(query_context, query_result_cache_on_disk, storage_limits, collectNestedSettingsChanges(query_tree));
 
         if (shouldReadFromQueryCacheForSubquery(settings, select_query_options, query_context)
             && tryAddReadFromQueryResultCacheStep(query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk))
@@ -1039,7 +1056,7 @@ void Planner::buildPlanForQueryNode()
     if (should_cache)
     {
         query_result_cache_on_disk = QueryResultCacheOnDisk::getFromSettings(settings);
-        checkQueryResultCacheOverflowModes(query_context, query_result_cache_on_disk, storage_limits);
+        checkQueryResultCacheOverflowModes(query_context, query_result_cache_on_disk, storage_limits, collectNestedSettingsChanges(query_tree));
     }
 
     /// If it is a non-internal SELECT, and passive (read) use of the query cache is enabled, and the cache knows the query, then add a ReadFromQueryResultCacheStep instead of building the rest of the plan.

@@ -68,6 +68,7 @@ namespace Setting
     extern const SettingsOverflowMode set_overflow_mode;
     extern const SettingsOverflowMode sort_overflow_mode;
     extern const SettingsOverflowMode timeout_overflow_mode;
+    extern const SettingsOverflowMode timeout_overflow_mode_leaf;
     extern const SettingsOverflowMode transfer_overflow_mode;
     extern const SettingsBool enable_writes_to_query_cache;
     extern const SettingsBool extremes;
@@ -353,14 +354,9 @@ bool hasQueryResultCacheWriteBackend(ContextPtr context, QueryResultCacheOnDiskP
     return canWriteToQueryResultCacheInMemory(context) || canWriteToQueryResultCacheOnDisk(context, on_disk_cache);
 }
 
-void checkQueryResultCacheOverflowModes(
-    const ContextPtr & context, const QueryResultCacheOnDiskPtr & on_disk_cache, const StorageLimitsList & storage_limits)
+static bool hasNonThrowOverflowMode(const Settings & settings)
 {
-    if (!hasQueryResultCacheWriteBackend(context, on_disk_cache))
-        return;
-
-    const auto & settings = context->getSettingsRef();
-    if (settings[Setting::read_overflow_mode] != OverflowMode::THROW
+    return settings[Setting::read_overflow_mode] != OverflowMode::THROW
         || settings[Setting::read_overflow_mode_leaf] != OverflowMode::THROW
         || settings[Setting::group_by_overflow_mode] != OverflowMode::THROW
         || settings[Setting::sort_overflow_mode] != OverflowMode::THROW
@@ -369,8 +365,33 @@ void checkQueryResultCacheOverflowModes(
         || settings[Setting::set_overflow_mode] != OverflowMode::THROW
         || settings[Setting::join_overflow_mode] != OverflowMode::THROW
         || settings[Setting::transfer_overflow_mode] != OverflowMode::THROW
-        || settings[Setting::distinct_overflow_mode] != OverflowMode::THROW)
+        || settings[Setting::distinct_overflow_mode] != OverflowMode::THROW
+        || settings[Setting::timeout_overflow_mode_leaf] != OverflowMode::THROW;
+}
+
+void checkQueryResultCacheOverflowModes(
+    const ContextPtr & context,
+    const QueryResultCacheOnDiskPtr & on_disk_cache,
+    const StorageLimitsList & storage_limits,
+    const std::vector<const SettingsChanges *> & descendant_settings_changes)
+{
+    if (!hasQueryResultCacheWriteBackend(context, on_disk_cache))
+        return;
+
+    const auto & settings = context->getSettingsRef();
+    if (hasNonThrowOverflowMode(settings))
         throw Exception(ErrorCodes::QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE, "use_query_cache and overflow_mode != 'throw' cannot be used together");
+
+    /// A nested `SETTINGS` clause can switch a part of the cached query to a non-throwing mode. Its limits can count the progress
+    /// of the whole query, including parts outside the cached subquery, so the same cache key could store a partial result.
+    for (const auto * changes : descendant_settings_changes)
+    {
+        Settings descendant_settings = settings;
+        descendant_settings.applyChanges(*changes);
+        if (hasNonThrowOverflowMode(descendant_settings))
+            throw Exception(ErrorCodes::QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE,
+                "Cannot cache a subquery when a nested query uses overflow_mode != 'throw'");
+    }
 
     /// An inner `SETTINGS` clause can override the mode and limit, but sources also enforce the outer
     /// limits. These do not appear in the inner cache key, so a partial result could be reused without them.
