@@ -32,8 +32,6 @@ public:
 
     [[nodiscard]] size_t getOffset() const { return offset; }
 
-    [[nodiscard]] VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & needed) const override { return {needed}; }
-
 private:
     void updateOutputHeader() override
     {

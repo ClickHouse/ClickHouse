@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <filesystem>
 #include <Disks/IDisk.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
@@ -15,7 +14,7 @@
 
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
-#include <Common/ServerOwnedMemory.h>
+#include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/logger_useful.h>
@@ -80,13 +79,13 @@ std::string getLogPath(const std::string & prefix, size_t number)
 {
     std::filesystem::path path(prefix);
     path /= std::filesystem::path(std::string{"deduplication_log_"} + std::to_string(number) + ".txt");
-    return pathToGenericString(path);
+    return path;
 }
 
 size_t getLogNumber(const std::string & path_str)
 {
     std::filesystem::path path(path_str);
-    std::string filename = pathToGenericString(path.stem());
+    std::string filename = path.stem();
     Strings filename_parts;
     boost::split(filename_parts, filename, boost::is_any_of("_"));
 
@@ -113,7 +112,7 @@ void MergeTreeDeduplicationLog::load()
 {
     /// Table state: not charged to the query that happens to touch it, and kept in the arena for state
     /// that outlives queries rather than fragmenting the ones serving them.
-    ServerOwnedMemoryScope table_state_not_charged_to_the_query;
+    MemoryTrackerBlockerInThread table_state_not_charged_to_the_query;
     ScopedJemallocThreadArena table_state_arena_scope(JemallocMergeTreeArena::getArenaIndex());
     if (!disk->existsDirectory(logs_dir))
     {
@@ -329,7 +328,7 @@ bool MergeTreeDeduplicationLog::containsAny(const std::vector<std::string> & blo
 
 std::vector<MergeTreeDeduplicationLog::AddPartResult> MergeTreeDeduplicationLog::addPart(const std::vector<std::string> & block_ids, const MergeTreePartInfo & part_info)
 {
-    ServerOwnedMemoryScope table_state_not_charged_to_the_query;
+    MemoryTrackerBlockerInThread table_state_not_charged_to_the_query;
     ScopedJemallocThreadArena table_state_arena_scope(JemallocMergeTreeArena::getArenaIndex());
     std::lock_guard lock(state_mutex);
 
@@ -382,9 +381,9 @@ std::vector<MergeTreeDeduplicationLog::AddPartResult> MergeTreeDeduplicationLog:
     return {};
 }
 
-void MergeTreeDeduplicationLog::dropPart(const MergeTreePartInfo & drop_part_info, bool sync_to_disk, bool include_covered_parts)
+void MergeTreeDeduplicationLog::dropPart(const MergeTreePartInfo & drop_part_info, bool sync_to_disk)
 {
-    ServerOwnedMemoryScope table_state_not_charged_to_the_query;
+    MemoryTrackerBlockerInThread table_state_not_charged_to_the_query;
     ScopedJemallocThreadArena table_state_arena_scope(JemallocMergeTreeArena::getArenaIndex());
     std::lock_guard lock(state_mutex);
 
@@ -416,7 +415,7 @@ void MergeTreeDeduplicationLog::dropPart(const MergeTreePartInfo & drop_part_inf
         const auto & part_info = itr->value;
         /// Part is covered by dropped part, let's remove it from
         /// deduplication history
-        if (include_covered_parts ? drop_part_info.contains(part_info) : drop_part_info == part_info)
+        if (drop_part_info.contains(part_info))
         {
             prepareToWrite();
 
@@ -472,7 +471,7 @@ void MergeTreeDeduplicationLog::dropPart(const MergeTreePartInfo & drop_part_inf
 
 void MergeTreeDeduplicationLog::setDeduplicationWindowSize(size_t deduplication_window_)
 {
-    ServerOwnedMemoryScope table_state_not_charged_to_the_query;
+    MemoryTrackerBlockerInThread table_state_not_charged_to_the_query;
     ScopedJemallocThreadArena table_state_arena_scope(JemallocMergeTreeArena::getArenaIndex());
     std::lock_guard lock(state_mutex);
 
@@ -496,7 +495,7 @@ void MergeTreeDeduplicationLog::setDeduplicationWindowSize(size_t deduplication_
 
 void MergeTreeDeduplicationLog::shutdown()
 {
-    ServerOwnedMemoryScope table_state_not_charged_to_the_query;
+    MemoryTrackerBlockerInThread table_state_not_charged_to_the_query;
     ScopedJemallocThreadArena table_state_arena_scope(JemallocMergeTreeArena::getArenaIndex());
     std::lock_guard lock(state_mutex);
     if (stopped)
@@ -531,7 +530,7 @@ MergeTreeDeduplicationLog::~MergeTreeDeduplicationLog()
 {
     shutdown();
 
-    ServerOwnedMemoryScope table_state_not_charged_to_the_query;
+    MemoryTrackerBlockerInThread table_state_not_charged_to_the_query;
     deduplication_map.clear();
     existing_logs.clear();
 }

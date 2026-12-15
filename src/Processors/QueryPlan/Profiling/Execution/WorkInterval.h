@@ -11,10 +11,10 @@ struct WorkInterval
     UInt64 start_of_interval_ns;
     UInt64 duration_of_interval_ns;
 
-    /// `IQueryPlanStep::getStepIndex` of the step the processor belongs to. The intervals are read
+    /// `IQueryPlanStep::getUniqID` of the step the processor belongs to. The intervals are read
     /// once the query has run, by which time the plan may be gone.
-    /// `PlanStepIndex::NONE` for the processors that belong to no step.
-    UInt64 step_id;
+    /// Empty for the processors that belong to no step.
+    String step_id;
 };
 
 using WorkIntervals = VectorWithMemoryTracking<WorkInterval>;

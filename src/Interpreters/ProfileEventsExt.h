@@ -58,6 +58,6 @@ enum Type : int8_t
     GAUGE     = 2,
 };
 
-extern boost::intrusive_ptr<DB::DataTypeEnum8> TypeEnum;
+extern std::shared_ptr<DB::DataTypeEnum8> TypeEnum;
 
 }

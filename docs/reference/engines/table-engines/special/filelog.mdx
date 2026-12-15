@@ -49,7 +49,6 @@ Optional parameters:
 - `poll_directory_watch_events_backoff_max` - The max sleep value for the streaming task of the table. On macOS it is also the max sleep value of the thread that watches the directory. Default: `32000`.
 - `poll_directory_watch_events_backoff_factor` - The speed of backoff, exponential by default. Default: `2`.
 - `handle_error_mode` — How to handle errors for FileLog engine. Possible values: default (a direct `SELECT` throws an exception if a record fails to parse; while the table streams into materialized views, such a record is skipped and the error is written to the server log), stream (the exception message and raw record will be saved in virtual columns `_error` and `_raw_record`).
-- Format settings, for example `format_csv_delimiter`, can also be set in the `SETTINGS` clause.
 
 ## Description {#description}
 

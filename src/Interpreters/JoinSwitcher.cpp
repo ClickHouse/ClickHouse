@@ -59,31 +59,13 @@ void JoinSwitcher::onBuildPhaseFinish()
         assert_cast<HashJoin *>(join.get())->dropRightBlocksKeptForAnotherAlgorithm();
 }
 
-bool JoinSwitcher::canPreserveLeftBlockOrder() const
-{
-    /// The in-memory join has to keep the order on its own, and the order-preserving `MergeJoin` probe covers these joins.
-    const auto strictness = table_join->strictness();
-    return join->preservesLeftBlockOrder() && !join->hasDelayedBlocks() && isInnerOrLeft(table_join->kind())
-        && (strictness == JoinStrictness::All || strictness == JoinStrictness::Any);
-}
-
-void JoinSwitcher::keepLeftPipelineInOrder()
-{
-    /// The plan pins the join before the build phase, so it cannot have switched yet.
-    chassert(canPreserveLeftBlockOrder() && !switched);
-    keep_left_block_order = true;
-}
-
 bool JoinSwitcher::switchJoin(JoinBuildContext context)
 {
     HashJoin * hash_join = assert_cast<HashJoin *>(join.get());
     BlocksList right_blocks = hash_join->releaseJoinedBlocks(true);
 
     /// Destroy old join & create new one.
-    auto merge_join = std::make_shared<MergeJoin>(table_join, std::make_shared<const Block>(right_sample_block));
-    if (keep_left_block_order)
-        merge_join->keepLeftPipelineInOrder();
-    join = std::move(merge_join);
+    join = std::make_shared<MergeJoin>(table_join, std::make_shared<const Block>(right_sample_block));
 
     bool success = true;
     for (const Block & saved_block : right_blocks)
