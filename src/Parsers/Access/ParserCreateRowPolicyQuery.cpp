@@ -498,7 +498,7 @@ CREATE ROW POLICY filter ON mydb.local_table USING a < 1000 TO john;
 ```
 
 <Warning>
-With [`serialize_query_plan = 1`](/reference/settings/session-settings/serialize#serialize_query_plan) the initiator sends a read plan that contains its own policy for `local_table`. The remote server applies that policy and not its own, so define the same policy on the initiator and on the remote servers.
+With [`serialize_query_plan = 1`](/reference/settings/session-settings/serialize#serialize_query_plan) the initiator sends a read plan that contains its own policy for `local_table`. The remote server applies that policy and not its own, so define the same policy on the initiator and on the remote servers. An initiator of an older version sends the read plan without its policy, so keep `serialize_query_plan = 0` until all servers are upgraded. A read with a policy is not sent to a remote server of an older version: the query fails with `SUPPORT_IS_DISABLED`.
 </Warning>
 
 ## Join tables {#join-tables}
