@@ -1784,10 +1784,21 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
                 object[path] = getFieldFromColumnForASTLiteralImpl(path_column, row, typed_paths_types.at(path), true, datetime64_as_numbers, date_time_as_numbers);
 
             for (const auto & [path, path_column] : object_column.getDynamicPaths())
+            {
+                /// With DEFAULT PATH TYPE T runtime paths are dense `T` (non-Nullable) or `Variant(X)` (Nullable)
+                /// and values have the non-nullable value type `default_path_values_type`.
+                if (object_column.hasDefaultPathType())
+                {
+                    auto [val_col, val_row] = object_column.getDynamicPathValuePtr(path_column, row);
+                    if (val_col)
+                        object[path] = getFieldFromColumnForASTLiteralImpl(val_col->getPtr(), val_row, object_column.getDefaultPathValuesType(), true, datetime64_as_numbers, date_time_as_numbers);
+                    continue;
+                }
                 object[path] = getFieldFromColumnForASTLiteralImpl(path_column, row, make_intrusive<DataTypeDynamic>(), true, false, false);
+            }
 
             const auto & shared_data_offsets = object_column.getSharedDataOffsets();
-            const auto [shared_paths, shared_values] = object_column.getSharedDataPathsAndValues();
+            const auto [shared_paths, shared_values] = object_column.getSharedDataPathsAndDefaultTypeValues();
             size_t start = shared_data_offsets[static_cast<ssize_t>(row) - 1];
             size_t end = shared_data_offsets[row];
             auto dynamic_type = make_intrusive<DataTypeDynamic>();
@@ -1797,7 +1808,13 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             for (size_t i = start; i != end; ++i)
             {
                 String path{shared_paths->getDataAt(i)};
-                auto value_data = shared_values->getDataAt(i);
+                /// With DEFAULT PATH TYPE T shared data stores values of `default_path_values_type`.
+                if (object_column.hasDefaultPathType())
+                {
+                    object[path] = getFieldFromColumnForASTLiteralImpl(shared_values->getPtr(), i, object_column.getDefaultPathValuesType(), true, datetime64_as_numbers, date_time_as_numbers);
+                    continue;
+                }
+                auto value_data = assert_cast<const ColumnString *>(shared_values)->getDataAt(i);
                 ReadBufferFromMemory buf(value_data);
                 auto tmp_column = dynamic_type->createColumn();
                 tmp_column->reserve(1);

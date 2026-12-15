@@ -90,12 +90,13 @@ private:
                     }
                 }
 
-                /// Check that all dynamic paths have NULL value in this row.
+                /// Check that all dynamic paths have NULL (or default for non-Nullable DEFAULT PATH TYPE) value in this row.
                 if (empty)
                 {
+                    const bool has_default_path_type = object_column->hasDefaultPathType();
                     for (const auto & [path, column] : dynamic_paths)
                     {
-                        if (!column->isNullAt(i))
+                        if (has_default_path_type ? !object_column->isDynamicPathDefaultAt(*column, i) : !column->isNullAt(i))
                         {
                             empty = false;
                             break;

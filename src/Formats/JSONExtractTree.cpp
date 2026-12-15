@@ -1741,6 +1741,16 @@ public:
             }
 
             auto array = element.getArray();
+            if (nested.empty())
+            {
+                if (array.size() == 0)
+                {
+                    tuple.insertDefault();
+                    return true;
+                }
+                error = "cannot read empty Tuple() from non-empty JSON array";
+                return false;
+            }
             auto it = array.begin();
 
             for (size_t index = 0; (index != nested.size()) && (it != array.end()); ++index)
@@ -1770,6 +1780,16 @@ public:
         if (element.isObject())
         {
             auto object = element.getObject();
+            if (nested.empty())
+            {
+                if (object.size() == 0)
+                {
+                    tuple.insertDefault();
+                    return true;
+                }
+                error = "cannot read empty Tuple() from non-empty JSON object";
+                return false;
+            }
             if (name_to_index_map.empty())
             {
                 auto it = object.begin();
@@ -2384,11 +2404,22 @@ public:
         UnorderedMapWithMemoryTracking<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> typed_path_nodes_,
         const std::unordered_set<String> & paths_to_skip_, /// STYLE_CHECK_ALLOW_STD_CONTAINERS: `DataTypeObject::getPathsToSkip`.
         const Strings & path_regexps_to_skip_,
-        const DataTypePtr & type_of_nested_objects)
+        const DataTypePtr & type_of_nested_objects,
+        const DataTypePtr & default_path_type)
         : typed_paths_types(typed_paths_types_)
         , typed_path_nodes(std::move(typed_path_nodes_))
         , paths_to_skip(paths_to_skip_.begin(), paths_to_skip_.end())
         , dynamic_node(std::make_unique<DynamicNode<JSONParser>>(type_of_nested_objects))
+        , default_path_node(
+              default_path_type
+                  ? buildJSONExtractTree<JSONParser>(
+                        isNullableOrLowCardinalityNullable(default_path_type)
+                            ? removeNullableOrLowCardinalityNullable(default_path_type)
+                            : default_path_type,
+                        "JSON type with DEFAULT PATH TYPE")
+                  : nullptr)
+        , is_nullable_default_path(default_path_type && isNullableOrLowCardinalityNullable(default_path_type))
+        , default_path_consumes_object(defaultPathConsumesObjectValue(default_path_type))
     {
         sorted_paths_to_skip.assign(paths_to_skip.begin(), paths_to_skip.end());
         std::sort(sorted_paths_to_skip.begin(), sorted_paths_to_skip.end());
@@ -2417,8 +2448,7 @@ public:
                 for (auto & [typed_path, typed_column] : column_object.getTypedPaths())
                     typed_paths_types.at(typed_path)->insertDefaultInto(*typed_column);
             }
-            for (auto & [_, dynamic_column] : column_object.getDynamicPathsPtrs())
-                dynamic_column->insertDefault();
+            column_object.forEachDynamicPath([&](auto & dynamic_column) { column_object.insertDynamicPathDefault(dynamic_column); });
             column_object.getSharedDataColumn().insertDefault();
             return true;
         }
@@ -2436,28 +2466,33 @@ public:
         /// Instead we collect all paths and values that should go to shared data, sort them and insert later.
         /// It's not optimal, but it's a price we pay for faster reading of subcolumns.
         VectorWithMemoryTracking<std::pair<String, typename JSONParser::Element>> paths_and_values_for_shared_data;
+        /// Tracks default-typed paths whose first occurrence in this row was absent (`default(T)` for non-Nullable T
+        /// or skipped by `type_json_skip_invalid_typed_paths`) and therefore not added to `dynamic_paths`,
+        /// so a later flattened duplicate of the same path in this row is still detected consistently with `max_dynamic_paths = 0`.
+        UnorderedSetWithMemoryTracking<String> seen_absent_default_paths;
         /// One reused buffer accumulates the current path as the traversal descends and pops as it returns.
         String current_path;
-        if (!traverseAndInsert(column_object, element, current_path, insert_settings, format_settings, paths_and_values_for_shared_data, prev_size, error, true, 1))
+        if (!traverseAndInsert(column_object, element, current_path, insert_settings, format_settings, paths_and_values_for_shared_data, seen_absent_default_paths, prev_size, error, true, 1))
         {
             /// If there was an error, restore previous state.
             SerializationObject::restoreColumnObject(column_object, prev_size);
             return false;
         }
 
-        /// Fill shared data.
-        std::sort(paths_and_values_for_shared_data.begin(), paths_and_values_for_shared_data.end(), [](const auto & left, const auto & right){ return left.first < right.first; });
+        /// Fill shared data. Use stable sort so `type_json_skip_duplicated_paths` always keeps the first occurrence.
+        std::stable_sort(paths_and_values_for_shared_data.begin(), paths_and_values_for_shared_data.end(), [](const auto & left, const auto & right){ return left.first < right.first; });
 
         size_t new_paths_total_size = 0;
         for (const auto & [path, _] : paths_and_values_for_shared_data)
             new_paths_total_size += path.size();
 
-        auto [shared_data_paths, shared_data_values] = column_object.getSharedDataPathsAndValues();
+        auto [shared_data_paths, shared_data_values] = column_object.getSharedDataPathsAndDefaultTypeValues();
         reserveCharsWithGrowthCap(shared_data_paths->getChars(), shared_data_paths->getChars().size() + new_paths_total_size, format_settings.json_max_string_column_growth_step);
         shared_data_paths->getOffsets().reserve(shared_data_paths->getOffsets().size() + paths_and_values_for_shared_data.size());
-        auto & shared_data_values_chars = shared_data_values->getChars();
-        auto & shared_data_values_offsets = shared_data_values->getOffsets();
-        shared_data_values_offsets.reserve(shared_data_values_offsets.size() + paths_and_values_for_shared_data.size());
+        /// With DEFAULT PATH TYPE T shared data values are a T column, otherwise binary serialized Dynamic values.
+        auto * shared_data_values_string = default_path_node ? nullptr : assert_cast<ColumnString *>(shared_data_values);
+        if (shared_data_values_string)
+            shared_data_values_string->getOffsets().reserve(shared_data_values_string->getOffsets().size() + paths_and_values_for_shared_data.size());
         for (size_t i = 0; i != paths_and_values_for_shared_data.size(); ++i)
         {
             const auto & [path, value] = paths_and_values_for_shared_data[i];
@@ -2471,10 +2506,31 @@ public:
                     return false;
                 }
             }
+            else if (default_path_node)
+            {
+                if (default_path_node->insertResultToColumn(*shared_data_values, value, insert_settings, format_settings, error))
+                {
+                    if (!is_nullable_default_path && column_object.isDynamicPathDefaultAt(*shared_data_values, shared_data_values->size() - 1))
+                        shared_data_values->popBack(1);
+                    else
+                        shared_data_paths->insertData(path.data(), path.size());
+                }
+                else if (insert_settings.skip_invalid_typed_paths)
+                {
+                    /// Skip the invalid value like for typed paths, the path is missing in this row.
+                    error.clear();
+                }
+                else
+                {
+                    error += fmt::format(" (while reading path {})", path);
+                    SerializationObject::restoreColumnObject(column_object, prev_size);
+                    return false;
+                }
+            }
             else
             {
                 /// Serialize value directly into shared data chars.
-                WriteBufferFromVector<ColumnString::Chars> value_buf(shared_data_values_chars, AppendModeTag(), format_settings.json_max_string_column_growth_step);
+                WriteBufferFromVector<ColumnString::Chars> value_buf(shared_data_values_string->getChars(), AppendModeTag(), format_settings.json_max_string_column_growth_step);
                 bool inserted = insertIntoSharedData(value_buf, value, insert_settings, format_settings, error);
                 /// Finalize the buffer before `restoreColumnObject`: finalizing resizes the chars to the
                 /// buffer position, so doing it after the restore would bring back the popped values.
@@ -2485,7 +2541,7 @@ public:
                     SerializationObject::restoreColumnObject(column_object, prev_size);
                     return false;
                 }
-                shared_data_values_offsets.push_back(shared_data_values_chars.size());
+                shared_data_values_string->getOffsets().push_back(shared_data_values_string->getChars().size());
                 shared_data_paths->insertData(path.data(), path.size());
             }
         }
@@ -2509,11 +2565,11 @@ public:
             }
         }
 
-        for (auto & [_, dynamic_column] : column_object.getDynamicPathsPtrs())
+        column_object.forEachDynamicPath([&](auto & dynamic_column)
         {
-            if (dynamic_column->size() == prev_size)
-                dynamic_column->insertDefault();
-        }
+            if (dynamic_column.size() == prev_size)
+                column_object.insertDynamicPathDefault(dynamic_column);
+        });
 
         return true;
     }
@@ -2526,6 +2582,7 @@ private:
         const JSONExtractInsertSettings & insert_settings,
         const FormatSettings & format_settings,
         VectorWithMemoryTracking<std::pair<String, typename JSONParser::Element>> & paths_and_values_for_shared_data,
+        UnorderedSetWithMemoryTracking<String> & seen_absent_default_paths,
         size_t current_size,
         String & error,
         bool is_root,
@@ -2545,7 +2602,10 @@ private:
         if (shouldSkipPath(current_path, insert_settings))
             return true;
 
-        if (element.isObject() && (skip_typed_path_check || !typed_path_nodes.contains(current_path) || (format_settings.json.type_json_allow_duplicated_key_with_literal_and_nested_object && hasTypedPathWithPrefix(current_path + "."))))
+        const bool consume_object_as_default_path = !is_root && default_path_node && default_path_consumes_object
+            && !typed_path_nodes.contains(current_path) && !hasTypedPathWithPrefix(current_path + ".");
+
+        if (element.isObject() && !consume_object_as_default_path && (skip_typed_path_check || !typed_path_nodes.contains(current_path) || (format_settings.json.type_json_allow_duplicated_key_with_literal_and_nested_object && hasTypedPathWithPrefix(current_path + "."))))
         {
             if (format_settings.json.type_json_skip_duplicate_key_detection)
             {
@@ -2556,7 +2616,7 @@ private:
                 for (auto [key, value] : element.getObject())
                 {
                     size_t parent_size = pushChildKey(current_path, key, insert_settings, is_root);
-                    bool ok = traverseAndInsert(column_object, value, current_path, insert_settings, format_settings, paths_and_values_for_shared_data, current_size, error, false, depth + 1);
+                    bool ok = traverseAndInsert(column_object, value, current_path, insert_settings, format_settings, paths_and_values_for_shared_data, seen_absent_default_paths, current_size, error, false, depth + 1);
                     current_path.resize(parent_size);
                     if (!ok)
                         return false;
@@ -2656,7 +2716,7 @@ private:
                     && typed_path_nodes.contains(current_path)
                     && !canParseObjectValue(typed_paths_types.at(current_path));
 
-                bool ok = traverseAndInsert(column_object, value, current_path, insert_settings, format_settings, paths_and_values_for_shared_data, current_size, error, false, depth + 1, skip_typed);
+                bool ok = traverseAndInsert(column_object, value, current_path, insert_settings, format_settings, paths_and_values_for_shared_data, seen_absent_default_paths, current_size, error, false, depth + 1, skip_typed);
                 current_path.resize(parent_size);
                 if (!ok)
                     return false;
@@ -2666,7 +2726,7 @@ private:
         }
 
         auto & typed_paths = column_object.getTypedPaths();
-        auto & dynamic_paths_ptrs = column_object.getDynamicPathsPtrs();
+        auto & dynamic_paths_ptrs = column_object.getDynamicPaths();
         /// Check if we have this path in typed paths.
         if (auto typed_it = typed_paths.find(current_path); typed_it != typed_paths.end())
         {
@@ -2694,6 +2754,17 @@ private:
         else if (element.isNull())
         {
         }
+        /// If an earlier occurrence of this default-typed path in the same row was absent (`default(T)`
+        /// for non-Nullable T or skipped by `type_json_skip_invalid_typed_paths`), treat this as a duplicate
+        /// regardless of `max_dynamic_paths`.
+        else if (default_path_node && seen_absent_default_paths.contains(current_path))
+        {
+            if (!format_settings.json.type_json_skip_duplicated_paths)
+            {
+                error = fmt::format("Duplicate path found during parsing JSON object: {}. You can enable setting type_json_skip_duplicated_paths to skip duplicated paths during insert", current_path);
+                return false;
+            }
+        }
         /// Don't check for dynamic paths if max_dynamic_paths=0 and add this path and value to shared data.
         else if (column_object.getMaxDynamicPaths() == 0)
         {
@@ -2711,16 +2782,46 @@ private:
                     return false;
                 }
             }
-            else if (!insertIntoDynamicPath(*dynamic_it->second, element, insert_settings, format_settings, error))
+            else if (!insertIntoDynamicPath(column_object, *dynamic_it->second, element, insert_settings, format_settings, error))
             {
                 error += fmt::format(" (while reading path {})", current_path);
                 return false;
             }
         }
-        /// Try to add a new dynamic path.
-        else if (auto * dynamic_column = column_object.tryToAddNewDynamicPath(current_path))
+        /// With DEFAULT PATH TYPE T parse the value before adding a new dynamic path,
+        /// so a value skipped by `type_json_skip_invalid_typed_paths` (or `default(T)` for non-Nullable T)
+        /// doesn't take a slot of `max_dynamic_paths`.
+        else if (default_path_node && column_object.canAddNewDynamicPath())
         {
-            if (!insertIntoDynamicPath(*dynamic_column, element, insert_settings, format_settings, error))
+            auto value_column = column_object.getDefaultPathValuesType()->createColumn();
+            if (!default_path_node->insertResultToColumn(*value_column, element, insert_settings, format_settings, error))
+            {
+                if (!insert_settings.skip_invalid_typed_paths)
+                {
+                    error += fmt::format(" (while reading path {})", current_path);
+                    return false;
+                }
+
+                /// Skip the invalid value like for typed paths, the path is missing in this row.
+                error.clear();
+                seen_absent_default_paths.insert(current_path);
+                return true;
+            }
+
+            if (!is_nullable_default_path && column_object.isDynamicPathDefaultAt(*value_column, 0))
+            {
+                seen_absent_default_paths.insert(current_path);
+                return true;
+            }
+
+            auto * dynamic_column = column_object.tryToAddNewDefaultTypeDynamicPath(current_path);
+            column_object.insertDynamicPathValueFrom(*dynamic_column, *value_column, 0);
+        }
+        /// Try to add a new dynamic path.
+        else if (!default_path_node && column_object.canAddNewDynamicPath())
+        {
+            auto * dynamic_column = column_object.tryToAddNewDynamicPath(current_path);
+            if (!insertIntoDynamicPath(column_object, *dynamic_column, element, insert_settings, format_settings, error))
             {
                 error += fmt::format(" (while reading path {})", current_path);
                 return false;
@@ -2793,9 +2894,46 @@ private:
 
     /// The fast-path logic for simple types (Bool, Int64, UInt64, Float64, String)
     /// now lives in DynamicNode::insertResultToColumn, so this just delegates.
-    bool insertIntoDynamicPath(ColumnDynamic & column_dynamic, const typename JSONParser::Element & element, const JSONExtractInsertSettings & insert_settings, const FormatSettings & format_settings, String & error) const
+    bool insertIntoDynamicPath(const ColumnObject & column_object, IColumn & column, const typename JSONParser::Element & element, const JSONExtractInsertSettings & insert_settings, const FormatSettings & format_settings, String & error) const
     {
-        return dynamic_node->insertResultToColumn(column_dynamic, element, insert_settings, format_settings, error);
+        if (default_path_node)
+        {
+            if (is_nullable_default_path)
+            {
+                auto & variant_column = assert_cast<ColumnVariant &>(column);
+                auto & nested_column = variant_column.getVariantByGlobalDiscriminator(0);
+                if (!default_path_node->insertResultToColumn(nested_column, element, insert_settings, format_settings, error))
+                {
+                    if (!insert_settings.skip_invalid_typed_paths)
+                        return false;
+
+                    /// Skip the invalid value like for typed paths, inserting the row's NULL default now so
+                    /// a later flattened duplicate of this path in the same row sees `size() > current_size`.
+                    error.clear();
+                    column_object.insertDynamicPathDefault(column);
+                    return true;
+                }
+
+                variant_column.getLocalDiscriminators().push_back(variant_column.localDiscriminatorByGlobal(0));
+                variant_column.getOffsets().push_back(nested_column.size() - 1);
+                return true;
+            }
+
+            if (!default_path_node->insertResultToColumn(column, element, insert_settings, format_settings, error))
+            {
+                if (!insert_settings.skip_invalid_typed_paths)
+                    return false;
+
+                /// Skip the invalid value like for typed paths, inserting the row's default now so
+                /// a later flattened duplicate of this path in the same row sees `size() > current_size`.
+                error.clear();
+                column_object.insertDynamicPathDefault(column);
+                return true;
+            }
+            return true;
+        }
+
+        return dynamic_node->insertResultToColumn(assert_cast<ColumnDynamic &>(column), element, insert_settings, format_settings, error);
     }
 
     bool insertIntoSharedData(WriteBuffer & buf, const typename JSONParser::Element & element, const JSONExtractInsertSettings & insert_settings, const FormatSettings & format_settings, String & error) const
@@ -3058,7 +3196,6 @@ private:
     VectorWithMemoryTracking<String> sorted_paths_to_skip;
     ListWithMemoryTracking<re2::RE2> path_regexps_to_skip;
     std::unique_ptr<DynamicNode<JSONParser>> dynamic_node;
-
     /// Reused per-inferred-type machinery for serializing non-scalar values into shared data.
     struct SharedDataValueBuilder
     {
@@ -3070,6 +3207,10 @@ private:
     mutable UnorderedMapWithMemoryTracking<String, SharedDataValueBuilder> shared_data_value_builders;
     static constexpr size_t MAX_SHARED_DATA_VALUE_BUILDERS = 256;
 
+    /// Node to parse values of non-typed paths for JSON(DEFAULT PATH TYPE T), nullptr without DEFAULT PATH TYPE.
+    std::unique_ptr<JSONExtractTreeNode<JSONParser>> default_path_node;
+    bool is_nullable_default_path = false;
+    bool default_path_consumes_object = false;
     const DateLUTImpl & time_zone_for_schema_inference = DateLUT::instance();
     const DateLUTImpl & utc_time_zone_for_schema_inference = DateLUT::instance("UTC");
 
@@ -3126,6 +3267,20 @@ private:
     {
         auto id = removeNullable(removeLowCardinality(type))->getTypeId();
         return id == TypeIndex::Object || id == TypeIndex::Map || id == TypeIndex::Tuple;
+    }
+
+    /// Named Tuple and Map serialize as JSON objects (`{"x":1}` / `{"k":1}`), so non-root JSON
+    /// objects must be parsed directly as the path value instead of being flattened into child paths.
+    [[nodiscard]] static bool defaultPathConsumesObjectValue(const DataTypePtr & type)
+    {
+        if (!type)
+            return false;
+        auto inner = removeNullable(removeLowCardinality(type));
+        if (inner->getTypeId() == TypeIndex::Map)
+            return true;
+        if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(inner.get()))
+            return tuple_type->hasExplicitNames();
+        return false;
     }
 };
 
@@ -3310,7 +3465,8 @@ std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const Data
                         std::move(typed_path_nodes),
                         object_type.getPathsToSkip(),
                         object_type.getPathRegexpsToSkip(),
-                        object_type.getTypeOfNestedObjects());
+                        object_type.getTypeOfNestedObjects(),
+                        object_type.getDefaultPathType());
             }
         }
         default:

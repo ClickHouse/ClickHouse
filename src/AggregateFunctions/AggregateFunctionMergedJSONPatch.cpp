@@ -7,6 +7,7 @@
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnVariant.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
@@ -322,7 +323,11 @@ struct AggregateFunctionMergedJSONPatchData
         }
 
         size_t current_size = result_column.size();
-        auto [shared_data_paths, shared_data_values] = result_column.getSharedDataPathsAndValues();
+        auto [shared_data_paths, shared_data_values] = result_column.getSharedDataPathsAndDefaultTypeValues();
+        /// With `DEFAULT PATH TYPE T` values of non-typed paths are serialized as `default_path_values_type`
+        /// (see `ColumnObject::SortedPathsIterator::serializeCurrentValueBinary`).
+        const bool has_default_path_type = result_column.hasDefaultPathType();
+        const auto & default_path_values_serialization = result_column.getDefaultPathValuesSerialization();
         for (const auto & entry : entries)
         {
             std::string_view path = entry.pathView();
@@ -333,6 +338,24 @@ struct AggregateFunctionMergedJSONPatchData
                 auto ser_it = typed_path_serializations.find(String(path));
                 if (ser_it != typed_path_serializations.end())
                     ser_it->second->deserializeBinary(*typed_it->second, val_buf, getDefaultFormatSettings());
+            }
+            else if (has_default_path_type)
+            {
+                ReadBufferFromString val_buf(entry.value_blob);
+                if (auto dynamic_it = result_column.getDynamicPaths().find(path);
+                    dynamic_it != result_column.getDynamicPaths().end())
+                {
+                    result_column.deserializeDynamicPathValueBinary(*dynamic_it->second, val_buf, {});
+                }
+                else if (auto * dynamic_path_column = result_column.tryToAddNewDefaultTypeDynamicPath(path))
+                {
+                    result_column.deserializeDynamicPathValueBinary(*dynamic_path_column, val_buf, {});
+                }
+                else
+                {
+                    default_path_values_serialization->deserializeBinary(*shared_data_values, val_buf, {});
+                    shared_data_paths->insertData(path.data(), path.size());
+                }
             }
             else
             {
@@ -352,9 +375,10 @@ struct AggregateFunctionMergedJSONPatchData
                     if (!isNothing(type))
                     {
                         shared_data_paths->insertData(path.data(), path.size());
-                        auto & chars = shared_data_values->getChars();
+                        auto & shared_data_values_string = assert_cast<ColumnString &>(*shared_data_values);
+                        auto & chars = shared_data_values_string.getChars();
                         chars.insert(chars.end(), entry.value_blob.begin(), entry.value_blob.end());
-                        shared_data_values->getOffsets().push_back(chars.size());
+                        shared_data_values_string.getOffsets().push_back(chars.size());
                     }
                 }
             }
@@ -366,9 +390,11 @@ struct AggregateFunctionMergedJSONPatchData
             if (column->size() == current_size)
                 column->insertDefault();
 
-        for (auto & [_, column] : result_column.getDynamicPathsPtrs())
-            if (column->size() == current_size)
-                column->insertDefault();
+        result_column.forEachDynamicPath([&](auto & column)
+        {
+            if (column.size() == current_size)
+                result_column.insertDynamicPathDefault(column);
+        });
     }
 };
 

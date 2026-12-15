@@ -1,0 +1,239 @@
+JSON(DEFAULT PATH TYPE Int64)
+JSON(max_dynamic_paths=0, DEFAULT PATH TYPE String, d UInt32)
+{"a":[1,null]}	Array(Nullable(UInt32))
+{"a":"x"}	LowCardinality(String)
+{"a":"2020-01-02 03:04:05"}	2020-01-02 03:04:05	DateTime(\'UTC\')
+{"default":7,"x":8}	7	JSON(default UInt8)	UInt8	Dynamic
+{"default":7,"x":"8"}	7	JSON(DEFAULT PATH TYPE String, default UInt8)	UInt8	String
+{"default":1,"x":2}	{"default":3,"x":"4"}	JSON(default UInt8)	JSON(DEFAULT PATH TYPE String, default UInt8)	UInt8	String
+{"a":1,"b":10}
+{"a":2,"c":40}
+{"a":3}
+{"b":20,"c":30}
+{"b":50}
+{"z":60}
+{}
+{}
+{"a":1}	1
+{"a":2.5}	2.5
+{}	0
+{"a":1}
+{"a":2.5}
+{}
+{"a":"x","b":"y"}	x	y
+{"a":"z"}	z	
+{"c":"w"}		
+{}		
+{"a":"x","b":"y"}
+{"a":"z"}
+{"c":"w"}
+{}
+Int64
+Int64
+1	1
+3	3
+0	0
+Nullable(Int64)
+1
+3
+\N
+{"a":1}	Float64	Float64
+{"b":2.5}	Float64	Float64
+{}	Float64	Float64
+{"a":1}	Float64	Float64
+{"b":2.5}	Float64	Float64
+{}	Float64	Float64
+{"a":{"b":1}}	{"b":1}
+{"a":{"b":2,"c":3}}	{"b":2,"c":3}
+{}	{}
+{"a":{"b":1}}
+{"a":{"b":2,"c":3}}
+{}
+before merge
+{"b":2}|{}|{}
+after merge
+{"b":2}|{}|{}
+JSON
+['{"a":"x"}','{}']	Array(JSON)
+['{"a":"x"}','{"a":"y"}']	Array(JSON(DEFAULT PATH TYPE Int64, a String))
+{"a":5,"s":"text"}	text	5	String
+{"a":1}	Int64	Int64
+{"b":2}	Int64	Int64
+{"a":[1,2,3]}	[1,2,3]	[]
+{}	[]	[]
+{}	[]	[]
+3
+3	0
+0	0
+0	0
+2	1
+0	0
+1	{"a":1,"b":2}
+0	{}
+1	{"a":1,"b":2}
+0	{}
+{"a":1,"b":2}	1	0	0	Int64
+{"a":3,"c":4}	3	4	0	Int64
+{"d":5,"e":6,"f":7}	0	0	7	Int64
+{}	0	0	0	Int64
+{"a":1,"b":2}	1	0	0
+{"a":3,"c":4}	3	4	0
+{"d":5,"e":6,"f":7}	0	0	7
+{}	0	0	0
+{"a":{"b":1,"c":2}}	{"b":1,"c":2}	JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Int64)	0
+{"a":{"b":3}}	{"b":3}	JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Int64)	0
+{}	{}	JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Int64)	0
+{"b":1,"c":2}	0
+{"b":3}	0
+{}	0
+{"a":5}	5	Dynamic	5
+{"a":{"b":6}}	{"b":6}	Dynamic	{"b":6}
+{}	\N	Dynamic	\N
+{"a":{"b":1}}	{"b":1}	Dynamic	{"b":1}
+5	5
+{"b":6}	{"b":6}
+\N	\N
+{"b":1}	{"b":1}
+5
+{"b":6}
+\N
+{"b":1}
+[1,2]	Array(Int64)
+18446744073709551615	UInt64
+2020-01-02 03:04:05	DateTime(\'UTC\')
+[1,2]	Array(Int64)	18446744073709551615	UInt64	2020-01-02 03:04:05	DateTime(\'UTC\')
+{}		String
+{"a":"5"}	5	String
+{"a":"hello"}	hello	String
+{}	
+{"a":"5"}	5
+{"a":"hello"}	hello
+{"a":1,"b":2}	{'a':'Int64','b':'Int64'}
+{"a":1,"b":2}	{'a':'Int64','b':'Int64'}
+{"a":1,"b":2}	{'a':'Int64','b':'Int64'}	Int64
+{"a":1,"b":2}	{'a':'Int64','b':'Int64'}	Dynamic
+JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Int64), Object(size = 1, Int64(size = 1), Array(size = 1, UInt64(size = 1), Tuple(size = 0, String(size = 0), Int64(size = 0))))
+JSON(max_dynamic_paths=1, DEFAULT PATH TYPE String), Object(size = 1, String(size = 1), Array(size = 1, UInt64(size = 1), Tuple(size = 0, String(size = 0), String(size = 0))))
+{"b":1}	0	['b']	{'b':'Int64'}	['1']	\N
+{"b":"x"}		['b']	{'b':'String'}	['x']	0
+[]	{}	{}
+[]	{}	{}
+['{"b":1}','{"a":"0","b":"1"}']
+{}	0	0
+{}	0	0
+{}	0	0
+{}	0	0
+2202906307356721367
+2202906307356721367
+{}	2
+{}	4
+{"a":"x"}	1	x
+{}	0	
+{}	0	
+{"a":"x"}	1	x
+{}	0	
+{}	0	
+1	{"a":1,"b":0,"c":0}	1	0	0	0	0	0	Nullable(Int64)	UInt8
+2	{}	\N	\N	\N	1	1	1	Nullable(Int64)	UInt8
+3	{}	\N	\N	\N	1	1	1	Nullable(Int64)	UInt8
+4	{"a":0,"b":2,"c":5}	0	2	5	0	0	0	Nullable(Int64)	UInt8
+1	['a','b','c']	{'a':'Int64','b':'Int64','c':'Int64'}	['1','0','0']	1	1	1
+2	[]	{}	[]	0	0	0
+3	[]	{}	[]	0	0	0
+4	['a','b','c']	{'a':'Int64','b':'Int64','c':'Int64'}	['0','2','5']	1	1	1
+1	1	Int64
+2	\N	None
+3	\N	None
+4	0	Int64
+['a','b','c']	{'a':['Int64'],'b':['Int64'],'c':['Int64']}
+1	1	0	{"a":1,"b":0,"c":0}
+4	0	2	{"a":0,"b":2,"c":5}
+1	{"a":1,"b":0,"c":0}	1	0
+4	{"a":0,"b":2,"c":5}	0	2
+1	{"a":1,"b":0,"c":0}	1	0	0	0
+2	{}	\N	\N	\N	1
+3	{}	\N	\N	\N	1
+4	{"a":0,"b":2,"c":5}	0	2	5	0
+1	{"a":"","b":""}			0	0	LowCardinality(Nullable(String))	1	1
+2	{}	\N	\N	1	1	LowCardinality(Nullable(String))	0	0
+3	{"a":"hi","b":"yo"}	hi	yo	0	0	LowCardinality(Nullable(String))	1	1
+1	{"a":"","b":""}			0	0
+2	{}	\N	\N	1	1
+3	{"a":"hi","b":"yo"}	hi	yo	0	0
+1	3	1	UInt64
+2	0	2	UInt64
+3	0	0	UInt64
+{'a.b':['UInt8'],'expires_at':['LowCardinality(String)'],'partition.address':['LowCardinality(String)'],'referrer':['LowCardinality(String)'],'status':['LowCardinality(String)']}
+100	1
+100	1
+{"a":"1","b":"2.5","c":"[1,2]"}	['a']	['b','c']
+{}	[]	[]
+{"b":1}	['b']	[]
+0	{}	{}
+1	{}	{}
+2	{"a":1}	{"a":1}
+3	{"a":1}	{"a":1}
+42
+{"a":1}	0	1
+{}	1	0
+x	1
+1	{"a":"y","b":"y"}	y	y	x	0	['a','b']
+2	{}	x	x	x	1	[]
+3	{}	x	x	x	1	[]
+2
+1
+{"a":"zero"}
+0	{"a":"y","k0":"y"}
+1	{"b":"z1"}
+2	{"a":"y","k2":"y"}
+3	{"b":"z3"}
+{"b":"y"}
+{"a":"y"}
+JSON(DEFAULT PATH TYPE Bool)	{'a':'Bool'}	1
+JSON(DEFAULT PATH TYPE Bool)	{'a':'Bool'}	1
+{"a":{"x":1}}
+{"a":{"k":42}}
+12345678901234567.89	12345678901234567.89	12345678901234567.89	1	1
+1
+1	DateTime(\'Asia/Shanghai\')
+1
+1	{"a":"","b":"hi"}
+2	{}
+3	{}
+4	{}
+5	{"c":"yo","d":""}
+6	{}
+{'a':'Bool','b':'UInt8'}	1
+{}
+{}
+{}
+{}
+1730615400	1730615400
+1730615400	1730615400
+1730615400	1730615400
+1730615400	1730615400
+{"a":[[],[]]}
+{"a":[[],[]]}
+{"a":[[],[]]}
+{"a":[[],[]]}
+{"a":1}	{"a":1}
+{"b":2}	{"b":2}
+{"a":0,"b":3}	{"a":0,"b":3}
+{}	{}
+{"a":"y"}
+{"b":"y"}
+{}
+1730615400	1730615400
+1730615400	1730615400
+1730615400
+2024-11-03 01:30:00
+12345678901234567.89	12345678901234567.89	1
+12345678901234567.89
+{}
+{}
+{"c":7}
+{}
+{"a":{"b":5}}
+{}
+{"a":1,"b":2}	['a']	['b']
+{"b":2}	['b']	[]

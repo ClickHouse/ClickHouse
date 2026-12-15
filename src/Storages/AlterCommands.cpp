@@ -1508,6 +1508,14 @@ bool isJSONTypeHintOnlyChange(const IDataType * from_type, const IDataType * to_
     if (from_json->getPathRegexpsToSkip() != to_json->getPathRegexpsToSkip())
         return false;
 
+    const auto & from_default_path_type = from_json->getDefaultPathType();
+    const auto & to_default_path_type = to_json->getDefaultPathType();
+    if (static_cast<bool>(from_default_path_type) != static_cast<bool>(to_default_path_type)
+        || (from_default_path_type
+            && (!from_default_path_type->equals(*to_default_path_type)
+                || from_default_path_type->getName() != to_default_path_type->getName())))
+        return false;
+
     return true;
 }
 

@@ -18,11 +18,13 @@ SerializationObjectCombinedPath::SerializationObjectCombinedPath(
     const SerializationPtr & literal_serialization_,
     const SerializationPtr & sub_object_serialization_,
     const DataTypePtr & dynamic_type_,
-    const DataTypePtr & sub_object_type_)
+    const DataTypePtr & sub_object_type_,
+    const DataTypePtr & default_path_type_)
     : literal_serialization(literal_serialization_)
     , sub_object_serialization(sub_object_serialization_)
     , dynamic_type(dynamic_type_)
     , sub_object_type(sub_object_type_)
+    , default_path_type(default_path_type_)
 {
 }
 
@@ -35,7 +37,8 @@ UInt128 SerializationObjectCombinedPath::getHash(
     const SerializationPtr & literal_serialization_,
     const SerializationPtr & sub_object_serialization_,
     const DataTypePtr & dynamic_type_,
-    const DataTypePtr & sub_object_type_)
+    const DataTypePtr & sub_object_type_,
+    const DataTypePtr & default_path_type_)
 {
     SipHash hash;
     hash.update("ObjectCombinedPath");
@@ -47,6 +50,9 @@ UInt128 SerializationObjectCombinedPath::getHash(
     auto sub_object_type_name = sub_object_type_->getName();
     hash.update(sub_object_type_name.size());
     hash.update(sub_object_type_name);
+    auto default_path_type_name = default_path_type_ ? default_path_type_->getName() : "";
+    hash.update(default_path_type_name.size());
+    hash.update(default_path_type_name);
     return hash.get128();
 }
 
@@ -54,13 +60,14 @@ SerializationPtr SerializationObjectCombinedPath::create(
     const SerializationPtr & literal_serialization_,
     const SerializationPtr & sub_object_serialization_,
     const DataTypePtr & dynamic_type_,
-    const DataTypePtr & sub_object_type_)
+    const DataTypePtr & sub_object_type_,
+    const DataTypePtr & default_path_type_)
 {
     if (!literal_serialization_->supportsPooling() || !sub_object_serialization_->supportsPooling())
-        return std::shared_ptr<ISerialization>(new SerializationObjectCombinedPath(literal_serialization_, sub_object_serialization_, dynamic_type_, sub_object_type_));
+        return std::shared_ptr<ISerialization>(new SerializationObjectCombinedPath(literal_serialization_, sub_object_serialization_, dynamic_type_, sub_object_type_, default_path_type_));
     return ISerialization::pooled(
-        getHash(literal_serialization_, sub_object_serialization_, dynamic_type_, sub_object_type_),
-        [&] { return new SerializationObjectCombinedPath(literal_serialization_, sub_object_serialization_, dynamic_type_, sub_object_type_); });
+        getHash(literal_serialization_, sub_object_serialization_, dynamic_type_, sub_object_type_, default_path_type_),
+        [&] { return new SerializationObjectCombinedPath(literal_serialization_, sub_object_serialization_, dynamic_type_, sub_object_type_, default_path_type_); });
 }
 
 size_t SerializationObjectCombinedPath::allocatedBytes() const
@@ -97,8 +104,8 @@ void SerializationObjectCombinedPath::enumerateStreams(
         : nullptr;
 
     auto literal_data = SubstreamData(literal_serialization)
-                            .withType(data.type)
-                            .withColumn(data.column)
+                            .withType(default_path_type ? DataTypeObject::getTypeOfRuntimePaths(default_path_type) : data.type)
+                            .withColumn(default_path_type ? nullptr : data.column)
                             .withSerializationInfo(data.serialization_info)
                             .withDeserializeState(deserialize_state ? deserialize_state->literal_state : nullptr);
     literal_serialization->enumerateStreams(settings, callback, literal_data);
@@ -155,9 +162,46 @@ void SerializationObjectCombinedPath::deserializeBinaryBulkWithMultipleStreams(
     auto * combined_state = checkAndGetState<DeserializeBinaryBulkStateObjectCombinedPath>(state);
 
     /// Deserialize literal path into a temporary column.
-    auto literal_column = dynamic_type->createColumn();
-    literal_serialization->deserializeBinaryBulkWithMultipleStreams(
-        *literal_column, limit, settings, combined_state->literal_state, cache);
+    /// With `DEFAULT PATH TYPE T` the literal is read as `T` (non-Nullable) or `Variant(X)` (Nullable)
+    /// and converted to `Dynamic`, with absent values (`default(T)` / NULL) mapped to Dynamic NULL.
+    ColumnPtr literal_column;
+    if (default_path_type)
+    {
+        auto literal_type = DataTypeObject::getTypeOfRuntimePaths(default_path_type);
+        auto literal_raw_column = literal_type->createColumn();
+        literal_serialization->deserializeBinaryBulkWithMultipleStreams(
+            *literal_raw_column, limit, settings, combined_state->literal_state, cache);
+        ColumnPtr literal_raw_ptr = std::move(literal_raw_column);
+        auto casted_literal = castColumn({literal_raw_ptr, literal_type, ""}, dynamic_type);
+        const bool is_nullable_default = isNullableOrLowCardinalityNullable(default_path_type);
+        const bool trivial_default = is_nullable_default || default_path_type->isDefaultInsertTrivial();
+        if (is_nullable_default || (trivial_default && literal_raw_ptr->getNumberOfDefaultRows() == 0))
+        {
+            literal_column = std::move(casted_literal);
+        }
+        else
+        {
+            ColumnPtr default_row = trivial_default ? nullptr : ColumnObject::createSingleDefaultRow(default_path_type);
+            auto masked_literal = dynamic_type->createColumn();
+            masked_literal->reserve(literal_raw_ptr->size());
+            for (size_t i = 0; i != literal_raw_ptr->size(); ++i)
+            {
+                bool is_default = default_row ? (literal_raw_ptr->compareAt(i, 0, *default_row, 1) == 0) : literal_raw_ptr->isDefaultAt(i);
+                if (is_default)
+                    masked_literal->insertDefault();
+                else
+                    masked_literal->insertFrom(*casted_literal, i);
+            }
+            literal_column = std::move(masked_literal);
+        }
+    }
+    else
+    {
+        auto mutable_literal_column = dynamic_type->createColumn();
+        literal_serialization->deserializeBinaryBulkWithMultipleStreams(
+            *mutable_literal_column, limit, settings, combined_state->literal_state, cache);
+        literal_column = std::move(mutable_literal_column);
+    }
 
     /// Deserialize sub-object into a temporary column, then keep it as an immutable pointer (we only read it below).
     auto mutable_sub_object_column = sub_object_type->createColumn();

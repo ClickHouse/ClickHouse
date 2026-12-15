@@ -96,6 +96,14 @@ private:
         const auto & typed_path_columns = column_object.getTypedPaths();
         const auto & dynamic_path_columns = column_object.getDynamicPaths();
         auto dynamic_serialization = SerializationDynamic::create();
+        /// With DEFAULT PATH TYPE T runtime paths are dense `T` (non-Nullable) or `Variant(X)` (Nullable)
+        /// and shared data stores values of `default_path_values_type`.
+        SerializationPtr default_path_values_serialization;
+        if (const auto & default_path_type = type_object.getDefaultPathType())
+        {
+            dynamic_serialization = DataTypeObject::getTypeOfRuntimePaths(default_path_type)->getDefaultSerialization();
+            default_path_values_serialization = column_object.getDefaultPathValuesSerialization();
+        }
 
         VectorWithMemoryTracking<PathInfo> sorted_paths;
         sorted_paths.reserve(typed_path_types.size() + dynamic_path_columns.size());
@@ -118,7 +126,7 @@ private:
         UnorderedMapWithMemoryTracking<String, MutableColumnPtr> shared_columns_cache;
 
         const auto & shared_data_offsets = column_object.getSharedDataOffsets();
-        const auto [shared_data_paths, shared_data_values] = column_object.getSharedDataPathsAndValues();
+        const auto [shared_data_paths, shared_data_values] = column_object.getSharedDataPathsAndDefaultTypeValues();
 
         for (size_t i = 0; i != shared_data_offsets.size(); ++i)
         {
@@ -134,18 +142,21 @@ private:
                 /// Emit typed/dynamic paths that sort before this shared data path.
                 while (sorted_paths_index < sorted_paths.size() && sorted_paths[sorted_paths_index].path < shared_data_path)
                 {
-                    emitValue(sorted_paths[sorted_paths_index], i, format_settings, result_data);
+                    emitValue(column_object, sorted_paths[sorted_paths_index], i, format_settings, result_data);
                     ++sorted_paths_index;
                 }
 
                 /// Emit the shared data value.
-                emitSharedDataValue(shared_data_values->getDataAt(j), format_settings, result_data, shared_serializations_cache, shared_columns_cache);
+                if (default_path_values_serialization)
+                    serializeValueIntoResult(*default_path_values_serialization, *shared_data_values, j, format_settings, result_data);
+                else
+                    emitSharedDataValue(assert_cast<const ColumnString &>(*shared_data_values).getDataAt(j), format_settings, result_data, shared_serializations_cache, shared_columns_cache);
             }
 
             /// Emit remaining typed/dynamic paths after all shared data for this row.
             for (; sorted_paths_index < sorted_paths.size(); ++sorted_paths_index)
             {
-                emitValue(sorted_paths[sorted_paths_index], i, format_settings, result_data);
+                emitValue(column_object, sorted_paths[sorted_paths_index], i, format_settings, result_data);
             }
 
             offsets.push_back(result_data.size());
@@ -155,12 +166,13 @@ private:
     }
 
     void emitValue(
+        const ColumnObject & column_object,
         const PathInfo & entry,
         size_t row,
         const FormatSettings & format_settings,
         ColumnString & result_data) const
     {
-        if (entry.is_dynamic && entry.column->isNullAt(row))
+        if (entry.is_dynamic && column_object.isDynamicPathDefaultAt(*entry.column, row))
             return;
 
         if (entry.is_typed && skip_null_typed_paths && entry.column->isNullAt(row))
