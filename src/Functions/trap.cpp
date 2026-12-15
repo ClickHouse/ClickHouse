@@ -33,16 +33,14 @@ namespace ErrorCodes
 
 
 /// Various illegal actions to test diagnostic features of ClickHouse itself. Should not be enabled in production builds.
-class FunctionTrap final : public IFunction, private WithContext
+class FunctionTrap final : public IFunction
 {
 public:
     static constexpr auto name = "trap";
-    static FunctionPtr create(ContextPtr context)
+    static FunctionPtr create(ContextPtr)
     {
-        return std::make_shared<FunctionTrap>(context);
+        return std::make_shared<FunctionTrap>();
     }
-
-    explicit FunctionTrap(ContextPtr context_) : WithContext(context_) {}
 
     String getName() const override
     {
@@ -131,10 +129,6 @@ public:
             else if (mode == "throw exception")
             {
                 VectorWithMemoryTracking<int>().at(0);
-            }
-            else if (mode == "access context")
-            {
-                (void)getContext()->getCurrentQueryId();
             }
             else if (mode == "stack overflow")
             {

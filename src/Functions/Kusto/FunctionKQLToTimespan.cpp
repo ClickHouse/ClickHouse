@@ -39,17 +39,12 @@ namespace
   *    timespan, and an unreadable string converts to null rather than an error - it is a
   *    cast, not a literal.
   */
-class FunctionKQLToTimespan final : public IFunction, WithContext
+class FunctionKQLToTimespan final : public IFunction
 {
 public:
     static constexpr auto name = "kqlToTimespan";
 
-    explicit FunctionKQLToTimespan(ContextPtr context_)
-        : WithContext(context_)
-    {
-    }
-
-    static FunctionPtr create(ContextPtr context_) { return std::make_shared<FunctionKQLToTimespan>(std::move(context_)); }
+    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionKQLToTimespan>(); }
 
     [[nodiscard]] String getName() const override { return name; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }

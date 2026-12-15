@@ -524,10 +524,9 @@ void LinearModelData::predict(
     ColumnVector<Float64>::Container & container,
     const ColumnsWithTypeAndName & arguments,
     size_t offset,
-    size_t limit,
-    ContextPtr context) const
+    size_t limit) const
 {
-    gradient_computer->predict(container, arguments, offset, limit, weights, bias, context);
+    gradient_computer->predict(container, arguments, offset, limit, weights, bias);
 }
 
 void LinearModelData::returnWeights(IColumn & to) const
@@ -871,8 +870,7 @@ void LogisticRegression::predict(
     size_t offset,
     size_t limit,
     const VectorWithMemoryTracking<Float64> & weights,
-    Float64 bias,
-    ContextPtr /*context*/) const
+    Float64 bias) const
 {
     if (weights.size() + 1 != arguments.size())
         throw Exception(ErrorCodes::INCORRECT_DATA, "In predict function number of arguments differs from the size of weights vector");
@@ -939,8 +937,7 @@ void LinearRegression::predict(
     size_t offset,
     size_t limit,
     const VectorWithMemoryTracking<Float64> & weights,
-    Float64 bias,
-    ContextPtr /*context*/) const
+    Float64 bias) const
 {
     if (weights.size() + 1 != arguments.size())
     {

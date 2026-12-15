@@ -23,7 +23,8 @@ namespace ErrorCodes
 namespace
 {
 
-class FunctionGetMergeTreeSetting final : public IFunction, WithContext
+/// Keeps a copy of the settings instead of the context, so that the function can be executed after the context is destroyed.
+class FunctionGetMergeTreeSetting final : public IFunction
 {
 public:
     static constexpr auto name = "getMergeTreeSetting";
@@ -32,7 +33,7 @@ public:
     {
         return std::make_shared<FunctionGetMergeTreeSetting>(context_);
     }
-    explicit FunctionGetMergeTreeSetting(ContextPtr context_) : WithContext(context_), access_check(context_) {}
+    explicit FunctionGetMergeTreeSetting(ContextPtr context_) : access_check(context_), merge_tree_settings(context_->getMergeTreeSettings()) {}
 
     [[nodiscard]] String getName() const override { return name; }
 
@@ -74,6 +75,7 @@ public:
 
 private:
     FunctionAccessCheck access_check;
+    const MergeTreeSettings merge_tree_settings;
 
     [[nodiscard]] Field getValue(const ColumnsWithTypeAndName & arguments) const
     {
@@ -96,7 +98,7 @@ private:
 
         std::string_view setting_name{column->getDataAt(0)};
 
-        return getContext()->getMergeTreeSettings().get(setting_name);
+        return merge_tree_settings.get(setting_name);
     }
 };
 

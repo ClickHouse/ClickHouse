@@ -19,9 +19,6 @@ using ArenaPtr = std::shared_ptr<Arena>;
 using ConstArenaPtr = std::shared_ptr<const Arena>;
 using ConstArenas = VectorWithMemoryTracking<ConstArenaPtr>;
 
-class Context;
-using ContextPtr = std::shared_ptr<const Context>;
-
 struct ColumnWithTypeAndName;
 using ColumnsWithTypeAndName = VectorWithMemoryTracking<ColumnWithTypeAndName>;
 
@@ -129,7 +126,7 @@ public:
     const char * getFamilyName() const override { return "AggregateFunction"; }
     TypeIndex getDataType() const override { return TypeIndex::AggregateFunction; }
 
-    MutableColumnPtr predictValues(const ColumnsWithTypeAndName & arguments, ContextPtr context) const;
+    MutableColumnPtr predictValues(const ColumnsWithTypeAndName & arguments) const;
 
     size_t size() const override
     {

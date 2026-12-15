@@ -39,12 +39,10 @@ class FunctionEvalMLMethod final : public IFunction
 {
 public:
     static constexpr auto name = "evalMLMethod";
-    static FunctionPtr create(ContextPtr context_)
+    static FunctionPtr create(ContextPtr)
     {
-        return std::make_shared<FunctionEvalMLMethod>(context_);
+        return std::make_shared<FunctionEvalMLMethod>();
     }
-    explicit FunctionEvalMLMethod(ContextPtr context_) : context(context_)
-    {}
 
     [[nodiscard]] String getName() const override
     {
@@ -106,11 +104,8 @@ public:
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of first argument of function {}",
                             arguments[0].column->getName(), getName());
 
-        return agg_function->predictValues(arguments, context);
+        return agg_function->predictValues(arguments);
     }
-
-private:
-    ContextPtr context;
 };
 
 }

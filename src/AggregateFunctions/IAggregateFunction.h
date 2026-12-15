@@ -386,8 +386,7 @@ public:
         IColumn & /*to*/,
         const ColumnsWithTypeAndName & /*arguments*/,
         size_t /*offset*/,
-        size_t /*limit*/,
-        ContextPtr /*context*/) const;
+        size_t /*limit*/) const;
 
     /** Returns true for aggregate functions of type -State
       * They are executed as other aggregate functions, but not finalized (return an aggregation state that can be combined with another).

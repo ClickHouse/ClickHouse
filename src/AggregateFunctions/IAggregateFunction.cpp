@@ -337,8 +337,7 @@ void IAggregateFunction::predictValues(
     IColumn & /*to*/,
     const ColumnsWithTypeAndName & /*arguments*/,
     size_t /*offset*/,
-    size_t /*limit*/,
-    ContextPtr /*context*/) const
+    size_t /*limit*/) const
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method predictValues is not supported for {}", getName());
 }
