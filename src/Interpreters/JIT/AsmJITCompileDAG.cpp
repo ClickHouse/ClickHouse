@@ -7,6 +7,7 @@
 #include <Functions/IFunction.h>
 #include <Interpreters/JIT/callJITFunction.h>
 #include <Common/Exception.h>
+#include <base/clickhouseGetEnv.h>
 
 #include <asmjit/core.h>
 #include <asmjit/ujit.h>
@@ -578,10 +579,10 @@ private:
     };
     std::vector<TableEntry> table_cache;
 
-    UInt32 partsCount(UInt8 size) const { return std::max<UInt32>(1, rows * size / vector_bytes); }
-    UInt32 partBytes(UInt8 size) const { return std::min<UInt32>(vector_bytes, rows * size); }
+    [[nodiscard]] UInt32 partsCount(UInt8 size) const { return std::max<UInt32>(1, rows * size / vector_bytes); }
+    [[nodiscard]] UInt32 partBytes(UInt8 size) const { return std::min<UInt32>(vector_bytes, rows * size); }
     /// Whether a part holds 16 bytes of values of `size` bytes: then extending it gives two parts.
-    bool isFull(UInt8 size) const { return rows * size >= vector_bytes; }
+    [[nodiscard]] bool isFull(UInt8 size) const { return rows * size >= vector_bytes; }
 
     static UniOpVM loadOp(UInt32 bytes)
     {
@@ -1166,13 +1167,14 @@ bool isEnabled()
 {
 #if !USE_EMBEDDED_COMPILER
     return true;
-#endif
+#else
     static const bool enabled = []
     {
-        const char * value = getenv("CLICKHOUSE_EXPRESSION_JIT_BACKEND"); // NOLINT(concurrency-mt-unsafe)
+        const char * value = clickhouseGetEnv("CLICKHOUSE_EXPRESSION_JIT_BACKEND");
         return value && std::string_view(value) == "asmjit";
     }();
     return enabled;
+#endif
 }
 
 bool isConversionToBool(const DataTypePtr & from, const DataTypePtr & to)
@@ -1208,13 +1210,13 @@ CompiledExpression compile(const CompileDAG & dag)
     code.set_error_handler(&error_handler);
 
     /// For the development of the prototype: prints the generated code.
-    const bool dump = getenv("CLICKHOUSE_ASMJIT_DUMP") != nullptr; // NOLINT(concurrency-mt-unsafe)
+    const bool dump = clickhouseGetEnv("CLICKHOUSE_ASMJIT_DUMP") != nullptr;
     StringLogger logger;
     if (dump)
         code.set_logger(&logger);
 
     BackendCompiler cc(&code);
-    UniCompiler uc(&cc, CpuInfo::host().features(), CpuHints{});
+    UniCompiler uc(&cc, runtime.cpu_features(), {});
     uc.init_vec_width(VecWidth::k128);
 
     Codegen codegen(uc, dag);
