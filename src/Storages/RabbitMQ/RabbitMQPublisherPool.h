@@ -42,6 +42,8 @@ private:
     {
         RabbitMQPublisherPtr publisher;
         std::chrono::steady_clock::time_point released_at;
+        /// When `cleanupIdlePublishers` has last found it usable.
+        std::chrono::steady_clock::time_point checked_at;
     };
 
     /// Pops the most recently released publisher.
@@ -60,13 +62,14 @@ private:
 
     /// The network is only touched outside of the mutex. Therefore publishers are taken out of `idle_publishers`
     /// before they are checked or disconnected, also in `cleanupIdlePublishers`.
+    /// The publishers are ordered by the time of release.
     std::mutex mutex;
     std::vector<IdlePublisher> idle_publishers;
     bool is_shutdown = false;
 
-    /// The publishers that `cleanupIdlePublishers` has taken out are still idle and come back as soon as they are
-    /// checked. `acquire` waits for them: otherwise an `INSERT` that coincides with the cleanup would find the pool
-    /// empty and open one more connection.
+    /// A publisher that `cleanupIdlePublishers` has taken out is still idle and comes back as soon as it is checked.
+    /// If there are no other idle publishers, `acquire` waits for it: otherwise an `INSERT` that coincides with
+    /// the cleanup would find the pool empty and open one more connection.
     size_t num_publishers_being_checked = 0;
     std::condition_variable publishers_checked;
 };
