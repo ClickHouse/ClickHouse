@@ -61,6 +61,30 @@ struct ColumnCompare
     [[nodiscard]] bool needlesLess(size_t j, size_t k) const { return needles.compareAt(j, k, needles, 1) < 0; }
 };
 
+/// Compares strings as if the shorter one was padded with zero bytes, which is how `FixedString` and `String` are compared.
+int comparePadded(std::string_view lhs, std::string_view rhs)
+{
+    const size_t common_size = std::min(lhs.size(), rhs.size());
+    if (const int res = lhs.substr(0, common_size).compare(rhs.substr(0, common_size)))
+        return res;
+    if (lhs.find_first_not_of('\0', common_size) != std::string_view::npos)
+        return 1;
+    if (rhs.find_first_not_of('\0', common_size) != std::string_view::npos)
+        return -1;
+    return 0;
+}
+
+/// A `FixedString` converted to `String` loses its trailing zero bytes, so it is compared with a `String` with padding.
+struct PaddedStringCompare
+{
+    const ColumnString & elems;
+    const ColumnString & needles;
+
+    [[nodiscard]] bool elemLess(size_t i, size_t j) const { return comparePadded(elems.getDataAt(i), needles.getDataAt(j)) < 0; }
+    [[nodiscard]] bool needleLess(size_t j, size_t i) const { return comparePadded(needles.getDataAt(j), elems.getDataAt(i)) < 0; }
+    [[nodiscard]] bool needlesLess(size_t j, size_t k) const { return comparePadded(needles.getDataAt(j), needles.getDataAt(k)) < 0; }
+};
+
 /// `Nullable` elements or needles, compared as `ColumnNullable::compareAt` with `null_direction_hint = 1` does, but with a
 /// comparator of the nested columns. A side without a null map is not nullable.
 template <typename Compare>
@@ -192,8 +216,14 @@ void searchArrays(const Compare & compare, ArrayRows arr, ArrayRows needles, siz
 
 /// Calls `callback` with the comparator for the elements and the needles, which are columns of the same type.
 template <typename Callback>
-void dispatchCompare(const IColumn & elems, const IColumn & needles, Callback && callback)
+void dispatchCompare(const IColumn & elems, const IColumn & needles, bool padded_strings, Callback && callback)
 {
+    if (padded_strings)
+    {
+        callback(PaddedStringCompare{assert_cast<const ColumnString &>(elems), assert_cast<const ColumnString &>(needles)});
+        return;
+    }
+
 #define DISPATCH_VECTOR(COLUMN) \
     if (const auto * typed = checkAndGetColumn<COLUMN>(&elems)) \
     { \
@@ -330,6 +360,8 @@ struct SearchTypes
     DataTypePtr elem;
     DataTypePtr needle;
     bool needles_are_array = false;
+    /// One of a `FixedString` and a `String`, converted to `String`.
+    bool padded_strings = false;
 };
 
 SearchTypes getSearchTypes(const String & function_name, const DataTypePtr & arr_type, const DataTypePtr & x_type)
@@ -384,6 +416,7 @@ SearchTypes getSearchTypes(const String & function_name, const DataTypePtr & arr
     /// Each side keeps its own nullability, so that the other one is not converted to `Nullable`.
     types.elem = elem->isNullable() ? makeNullable(common) : common;
     types.needle = needle->isNullable() ? makeNullableSafe(common) : common;
+    types.padded_strings = isString(common) && (isFixedString(elem_not_nullable) || isFixedString(removeNullable(needle)));
     return types;
 }
 
@@ -451,7 +484,7 @@ public:
                 searchScalars<upper>(compare, arr_rows, x_is_const, result_data);
         };
 
-        dispatchCompare(*elems, *needles, [&](const auto & compare)
+        dispatchCompare(*elems, *needles, types.padded_strings, [&](const auto & compare)
         {
             if (elem_nulls || needle_nulls)
                 search(NullableCompare<std::decay_t<decltype(compare)>>{compare, elem_nulls, needle_nulls});

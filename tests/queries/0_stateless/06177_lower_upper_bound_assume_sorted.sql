@@ -29,6 +29,9 @@ SELECT lowerBoundAssumeSorted(CAST(['a', 'b'], 'Array(Enum8(\'a\' = 1, \'b\' = 2
 SELECT lowerBoundAssumeSorted(CAST(['a', 'b'], 'Array(Enum8(\'a\' = 1, \'b\' = 2))'), CAST('z', 'Enum16(\'z\' = 257)')),
     lowerBoundAssumeSorted(CAST([('a', 10), ('b', 20)], 'Array(Tuple(a Enum8(\'a\' = 1, \'b\' = 2), b UInt8))'), CAST((2, 20), 'Tuple(b UInt8, a UInt8)'));
 
+-- A `FixedString` is compared with a `String` as if padded with zero bytes, as by `less`.
+SELECT lowerBoundAssumeSorted([toFixedString('a', 3)], unhex('610000')), upperBoundAssumeSorted([unhex('610000')], toFixedString('a', 3));
+
 -- A `LowCardinality` needle is not searched on its dictionary.
 SELECT lowerBoundAssumeSorted(CAST(['a', 'b'], 'Array(Enum8(\'a\' = 1, \'b\' = 2))'), toLowCardinality(materialize('b'))), toTypeName(lowerBoundAssumeSorted([1, 2, 3], toLowCardinality(2)));
 
