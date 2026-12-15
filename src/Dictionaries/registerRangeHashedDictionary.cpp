@@ -121,7 +121,7 @@ To use a sample for date ranges, define the `range_min` and `range_max` elements
 
 <Note>
 Since version 27.1, the range value passed to `dictGet` and `dictHas` can be of the type of the range, also a 128-bit or 256-bit one.
-In earlier versions, it must fit in `Int64`.
+In earlier versions, it must be of a type of at most 64 bits.
 </Note>
 
 Example:
