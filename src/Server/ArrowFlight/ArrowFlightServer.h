@@ -71,7 +71,7 @@ private:
         grpc::ServerContext & context, std::string_view method_name, const std::function<Status(const AuthMiddleware &)> & func);
 
     Status tryRunAndLogIfError(std::string_view method_name, const std::function<Status()> & func) const;
-    Status evaluatePollDescriptor(const String & poll_descriptor);
+    Status evaluatePollDescriptor(const String & poll_descriptor, const UUID & user_id);
 
     IServer & server;
     LoggerPtr log;
