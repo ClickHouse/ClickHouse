@@ -1382,7 +1382,7 @@ Possible values:
 Cloud default value: `0`.
 
 <Note>
-`alter_sync` applies to `ALTER` queries on `MergeTree`-family tables. Values `2` and `3` wait for replicas only on `ReplicatedMergeTree` and `SharedMergeTree` tables.
+`alter_sync` applies to `ALTER` queries on `MergeTree`-family tables. Values `2` and `3` wait for replicas only on `ReplicatedMergeTree` and `SharedMergeTree` tables. On `SharedMergeTree`, `REPLACE PARTITION`, `ATTACH PARTITION ... FROM` and `MOVE PARTITION ... TO TABLE` don't wait for other replicas at any value. See [`ALTER` and mutation visibility](/products/cloud/features/infrastructure/shared-merge-tree#alter-and-mutation-visibility).
 </Note>
 )", 0, replication_alter_partitions_sync) \
     DECLARE(Int64, replication_wait_for_inactive_replica_timeout, 120, R"(
@@ -5052,7 +5052,7 @@ Memory consumption is also restricted by the parameters [`max_memory_usage_for_u
 and [`max_server_memory_usage`](/reference/settings/server-settings/settings/max-server-memory-usage#max_server_memory_usage).
 )", 0) \
     DECLARE(UInt64, memory_overcommit_ratio_denominator, 1_GiB, R"(
-It represents the soft memory limit when the hard limit is reached on the global level.
+It represents the soft memory limit when the hard limit is reached on the user level.
 This value is used to compute the overcommit ratio for the query.
 Zero means skip the query.
 Read more about [memory overcommit](/concepts/features/configuration/settings/memory-overcommit).
@@ -5078,7 +5078,7 @@ SELECT getSetting('max_memory_usage_for_user');
 ```
 )", 0) \
     DECLARE(UInt64, memory_overcommit_ratio_denominator_for_user, 1_GiB, R"(
-It represents the soft memory limit when the hard limit is reached on the user level.
+It represents the soft memory limit when the hard limit is reached on the global level.
 This value is used to compute the overcommit ratio for the query.
 Zero means skip the query.
 Read more about [memory overcommit](/concepts/features/configuration/settings/memory-overcommit).
@@ -5683,6 +5683,8 @@ Allow functions that use Hyperscan library. Disable to avoid potentially long co
     DECLARE(UInt64, max_hyperscan_regexp_length, 0, R"(
 Defines the maximum length for each regular expression in the [hyperscan multi-match functions](/reference/functions/regular-functions/string-search-functions#multiMatchAny).
 
+The limit also applies to the patterns of a `regexp_tree` dictionary that are compiled with Vectorscan (see `regexp_dict_allow_hyperscan`), with the settings of the dictionary loading context, which include the `SETTINGS` clause of the dictionary.
+
 Possible values:
 
 - Positive integer.
@@ -5722,6 +5724,8 @@ Exception: Regexp length too large.
 )", 0) \
     DECLARE(UInt64, max_hyperscan_regexp_total_length, 0, R"(
 Sets the maximum length total of all regular expressions in each [hyperscan multi-match function](/reference/functions/regular-functions/string-search-functions#multiMatchAny).
+
+The limit also applies to the patterns of a `regexp_tree` dictionary that are compiled with Vectorscan (see `regexp_dict_allow_hyperscan`), with the settings of the dictionary loading context, which include the `SETTINGS` clause of the dictionary.
 
 Possible values:
 
@@ -9005,7 +9009,7 @@ This is a query-construction setting applied by the engine on the parsed query (
 It shapes result-producing `SELECT` / `UNION` queries. For a write query (`INSERT … SELECT`, `CREATE … AS SELECT`) it takes effect only when the source `SELECT` carries it in its own `SETTINGS` clause; a value inherited from a profile or session, or set on the `INSERT` / `CREATE` statement itself, does not propagate into the source `SELECT` — the same non-propagation rule that applies to any other setting.
 
 <Danger>
-`filter` is **not** an access-control mechanism and must not be used as a substitute for [row-level security policies](/concepts/features/security/access-rights#row-policy-management) or the `additional_table_filters` setting. It only adds a `WHERE` over the wrapping subquery, so the underlying data is still read and processed before the filter is applied — a query can observe the filtered-out rows during processing (for example with `throwIf` to leak information through the error path). Use row-level security or `additional_table_filters` when the goal is to restrict which rows a user may access.
+`filter` is **not** an access-control mechanism and must not be used as a substitute for [row-level security policies](/concepts/features/security/access-rights#row-policy-management). It only adds a `WHERE` over the wrapping subquery, so the underlying data is still read and processed before the filter is applied: a query can observe the filtered-out rows during processing (for example with `throwIf` to leak information through the error path). Use row-level security when the goal is to restrict which rows a user may access.
 </Danger>
 )", 0, \
         {"26.8", "", "", "New setting to add a WHERE clause around a query."}) \
@@ -9556,6 +9560,13 @@ SETTINGS additional_table_filters = {'table_1': 'x != 2'}
 ```
 
 Filters keyed on a table read through a view with `SQL SECURITY DEFINER` or `NONE` are not applied inside the view.
+
+<Warning>
+`additional_table_filters` is not an access-control mechanism, even when a [settings constraint](/concepts/features/configuration/settings/constraints-on-settings) prevents users from changing it.
+Conditions of the query, such as `PREWHERE`, can be evaluated before this filter, so they can see the rows it excludes.
+For example, an exception from such a condition can show a value of an excluded row.
+To restrict which rows a user can read, use [row policies](/concepts/features/security/access-rights#row-policy-management).
+</Warning>
 )", 0) \
     DECLARE(String, additional_result_filter, "", R"(
 An additional filter expression to apply to the result of `SELECT` query.
@@ -11067,7 +11078,7 @@ predicate for the target side.
         {"26.1", false, true, "Enabled this optimization."}, \
         {"25.10", false, false, "New setting."}) \
     DECLARE(Bool, shared_merge_tree_sync_parts_on_partition_operations, true, R"(
-Automatically synchronize set of data parts after MOVE|REPLACE|ATTACH partition operations in SMT tables. Cloud only
+After `MOVE`, `REPLACE` or `ATTACH` partition operations on `SharedMergeTree` tables, makes the replica that ran the operation reload its set of data parts from ClickHouse Keeper. Other replicas still pick up the change asynchronously. Only available in ClickHouse Cloud.
 )", 0, \
         {"24.12", 1, 1, "New setting. By default parts are always synchronized"}) \
     DECLARE(String, implicit_table_at_top_level, "", R"(
@@ -11201,9 +11212,14 @@ Force the s3 endpoint style. Possible values: auto, virtual_hosted, path.
 When the query prioritization mechanism is employed (see setting `priority`), low-priority queries wait for higher-priority queries to finish. This setting specifies the duration of waiting.
 )", BETA, \
         {"25.4", 1000, 1000, "New setting."}) \
-    DECLARE(UInt64, iceberg_insert_max_rows_in_data_file, 1000000, R"(
+    DECLARE(UInt64, iceberg_insert_max_rows_in_data_file, 100'000'000'000, R"(
 Max rows of iceberg parquet data file on insert operation.
+
+The size of a data file is limited by `iceberg_insert_max_bytes_in_data_file`, so the default doesn't limit the number of rows.
+A lower value splits the data of an insert into more files, and a table into more files to open, to list in its manifests,
+and to merge by the compaction.
 )", 0, \
+        {"26.12", 1000000, 100'000'000'000, "The data files are limited by their size (`iceberg_insert_max_bytes_in_data_file`), not by the number of rows: with 1 million rows, a compressed data file of a wide table was ~37 MiB, and an insert of a few million rows wrote several small files."}, \
         {"25.9", 1000000, 1000000, "New setting."}) \
     DECLARE(UInt64, iceberg_insert_max_bytes_in_data_file, 512_MiB, R"(
 Max bytes of iceberg parquet data file on insert operation.
@@ -11816,6 +11832,10 @@ Enables the `ZXC` compression codec.
 )", BETA, \
         {"26.11", false, false, "The `ZXC` compression codec was moved to Beta."}, \
         {"26.8", false, false, "New setting to enable the experimental `ZXC` compression codec individually, without the `allow_experimental_codecs`."}) \
+    DECLARE(Bool, allow_experimental_codecs_in_received_data, false, R"(
+Accept compressed blocks of the experimental and beta compression codecs (the ones enabled by an `enable_<codec>_codec` setting, and the `byte_mask` and `bit_mask` variants of `T64`) in compressed data received from a client or another server: `Data` packets of the native protocol, an HTTP request body with `decompress=1`, and the results of queries to other servers. The decoders of such codecs are not ready for data from untrusted sources. A block of such a codec, also nested in `Multiple`, is refused with an exception when the setting is disabled. ClickHouse itself sends only the `NONE`, `LZ4`, `LZ4HC` and `ZSTD` codecs over the network (see `network_compression_method`). Data parts, replication, backups and the `CODEC` clause of table definitions are not affected.
+)", EXPERIMENTAL, \
+        {"27.1", true, false, "New setting to refuse experimental and beta compression codecs in compressed data received from a client or another server. Keep the default regardless of `compatibility`.", CompatibilitySetting::Ignore}) \
     DECLARE(Bool, throw_on_unsupported_query_inside_transaction, true, R"(
 Throw exception if unsupported query is used inside transaction
 )", EXPERIMENTAL) \
