@@ -595,12 +595,12 @@ static SQLSet commandGetTables(const arrow::flight::protocol::sql::CommandGetTab
     if (command.table_types_size())
     {
         where.push_back(
-            "table_type IN [" +
-            boost::algorithm::join(
-                command.table_types()
-                    | boost::adaptors::transformed([](const auto & table_type) { return quoteString(table_type); }),
-                ", ") +
-            "]"
+            fmt::format(
+                "table_type IN [{}]",
+                fmt::join(
+                    command.table_types()
+                        | boost::adaptors::transformed([](const auto & table_type) { return quoteString(table_type); }),
+                    ", "))
         );
     }
     auto where_expression = where.empty() ? "" : fmt::format(" WHERE {}", fmt::join(where, " AND "));
