@@ -1763,7 +1763,8 @@ Field convertFieldToType(const Field & from_value, const IDataType & to_type, co
     if (from_value.isNull())
         return from_value;
 
-    if (from_type_hint && from_type_hint->equals(to_type))
+    /// A composite hint with an `Enum` inside may equal `to_type` while its elements still need normalizing (`UInt8` to `Bool`).
+    if (from_type_hint && from_type_hint->equals(to_type) && (WhichDataType(*from_type_hint).isEnum() || !hasEnum(from_type_hint)))
         return from_value;
 
     if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(&to_type))

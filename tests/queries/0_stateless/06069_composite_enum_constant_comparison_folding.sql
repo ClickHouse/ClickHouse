@@ -27,3 +27,8 @@ WHERE s = tuple(CAST('a', 'Enum8(''z'' = 1, ''a'' = 2)')) AND s = tuple('z');
 SELECT count() FROM values('s Array(Tuple(String))', [tuple('z')])
 WHERE s = [toNullable(tuple(CAST('z' AS Enum8('z' = 1))))] AND s = [tuple('z')]
 SETTINGS optimize_redundant_comparisons = 0;
+
+-- A nested tuple with an Enum still has its UInt8 sibling normalized to Bool.
+SELECT toUInt8(a.1.2), a.1.2 = true
+FROM values('a Tuple(Tuple(Enum8(''z'' = 1), Bool), UInt16)',
+            ((CAST('z' AS Enum8('z' = 1)), toUInt8(2)), toUInt8(1)));
