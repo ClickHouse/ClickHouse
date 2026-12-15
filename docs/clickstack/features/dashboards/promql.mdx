@@ -63,11 +63,11 @@ A PromQL heatmap has three modes:
 
 - **Distribution**: buckets the samples of every series by value. Color shows how many samples fall in each bucket.
 - **Series**: one row per series. Color shows the sample value.
-- **Histogram**: one row per `le` bucket of a Prometheus histogram, for example `sum by (le) (rate(http_request_duration_seconds_bucket[5m]))`. Prometheus histogram buckets are cumulative, so each cell shows the value for its bucket alone.
+- **Histogram**: one row per `le` bucket of a Prometheus histogram, for example `sum by (le) (rate(http_request_duration_seconds_bucket[5m]))`. Prometheus histogram buckets are cumulative, and ClickStack converts them so that each cell shows the value of its own bucket.
 
 ## Dashboard filters {#promql-dashboard-filters}
 
-Reference a dashboard variable in a label matcher: `{label="$name"}` for a single-select variable, and `{label=~"$name"}` for a multi-select one. See [Referencing a variable](/clickstack/features/dashboards/overview#referencing-variables).
+PromQL tiles apply the dashboard's time range, but not its Lucene or SQL filters. To filter them, reference a dashboard variable in a label matcher: `{label="$name"}` for a single-select variable, and `{label=~"$name"}` for a multi-select one. See [Referencing a variable](/clickstack/features/dashboards/overview#referencing-variables).
 
 When PromQL is enabled, dashboards can also use [PromQL label values](/clickstack/features/dashboards/overview#promql-label-filters) filters, and [ad hoc filters](/clickstack/features/dashboards/overview#adhoc-filters) on Prometheus sources add their conditions as label matchers to every selector in PromQL tiles.
 
