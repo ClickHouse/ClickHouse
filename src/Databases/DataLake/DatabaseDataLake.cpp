@@ -1038,9 +1038,9 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
         auto endpoint = configured_endpoint.empty() ? table_metadata.getEndpoint() : configured_endpoint;
         if (endpoint.empty() && table_metadata.hasLocation())
             endpoint = table_metadata.getLocation();
-        const auto credentials = DataLake::getS3CredentialsFromNamedCollection(*result.credentials_collection, endpoint);
-        DataLake::addNamedCollectionCredentialsToEngineArgs(credentials, result.args);
-        result.credentials_fingerprint = getCredentialsFingerprint(credentials);
+        const auto collection_credentials = DataLake::getS3CredentialsFromNamedCollection(*result.credentials_collection, endpoint);
+        DataLake::addNamedCollectionCredentialsToEngineArgs(collection_credentials, result.args);
+        result.credentials_fingerprint = getCredentialsFingerprint(collection_credentials);
         result.static_credentials_applied = true;
     }
 
