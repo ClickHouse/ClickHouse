@@ -1114,12 +1114,12 @@ void IMergeTreeDataPart::removeIndexMarksFromCache(MarkCache * index_mark_cache)
 
     for (const auto & index_description : secondary_indices)
     {
-        auto skip_index = MergeTreeIndexFactory::instance().get(metadata_snapshot, index_description, *storage.getSettings());
-        auto index_name = skip_index->getFileName();
+        /// Do not build the index: it may analyze its expressions, and a part may outlive the global context shutdown.
+        auto index_name = getIndexFileName(index_description.name, index_description.escape_filenames);
 
         /// Not what this part holds: resolving that needs I/O, which must not run during part
         /// destruction. Evicting an absent key is a no-op, so the superset is free.
-        for (const auto & substream : skip_index->getPotentialSubstreams())
+        for (const auto & substream : MergeTreeIndexFactory::instance().getPotentialSubstreams(index_description.type))
         {
             auto full_stream_name = index_name + substream.suffix;
             auto stream_name_opt = getStreamNameOrHash(full_stream_name, substream.extension, checksums);
@@ -1784,6 +1784,22 @@ bool IMergeTreeDataPart::areStatisticsCached(const NameSet & required_columns, c
     }
 
     return true;
+}
+
+bool IMergeTreeDataPart::mayHaveStatistics(const NameSet & columns) const
+{
+    if (columns.empty())
+        return false;
+
+    const PackedFilesReader * packed_reader = nullptr;
+    if (checksums.has(String(ColumnsStatistics::FILENAME)))
+    {
+        std::lock_guard lock(statistics_reader_mutex);
+        if (!statistics_reader)
+            return true;
+        packed_reader = statistics_reader.get();
+    }
+    return !getStatisticsFilesToLoad(columns, packed_reader).empty();
 }
 
 std::optional<ColumnsStatistics> IMergeTreeDataPart::tryLoadStatisticsFromCache(const NameSet & required_columns, StatisticsCache * cache) const
@@ -4071,20 +4087,6 @@ IndexSize IMergeTreeDataPart::getSecondaryIndexSize(const String & secondary_ind
         return it->second;
 
     return ColumnSize{};
-}
-
-void IMergeTreeDataPart::addSkipIndexWriteStats(const String & index_name, const DataSkippingIndexWriteStats & stats) const
-{
-    std::lock_guard lock(skip_index_write_stats_mutex);
-    skip_index_write_stats[index_name].add(stats);
-}
-
-DataSkippingIndexWriteStatsByName IMergeTreeDataPart::extractSkipIndexWriteStats() const
-{
-    std::lock_guard lock(skip_index_write_stats_mutex);
-    DataSkippingIndexWriteStatsByName result(skip_index_write_stats.begin(), skip_index_write_stats.end());
-    skip_index_write_stats.clear();
-    return result;
 }
 
 IMergeTreeDataPart::IndexSizeByNameConstPtr IMergeTreeDataPart::getSecondaryIndexSizes() const
