@@ -1,3 +1,4 @@
+SET enable_alp_codec = 1;
 
 -- Compression ratio before https://github.com/ClickHouse/ClickHouse/pull/111627: 1
 -- After: 3

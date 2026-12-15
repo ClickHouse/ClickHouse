@@ -1,5 +1,4 @@
 #include <gtest/gtest.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
@@ -11,8 +10,8 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/ActionsDAG.h>
-#include <Processors/QueryPlan/Optimizations/RelationStatistics.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
+#include <Processors/QueryPlan/Optimizations/joinOrder.h>
 
 using namespace DB;
 using namespace DB::QueryPlanOptimizations;
@@ -21,9 +20,9 @@ namespace
 {
 
 /// Build statistics for a single column with the given distinct-value count.
-UnorderedMapWithMemoryTracking<String, ColumnStats> statsOf(const String & name, UInt64 num_distinct_values)
+std::unordered_map<String, ColumnStats> statsOf(const String & name, UInt64 num_distinct_values)
 {
-    UnorderedMapWithMemoryTracking<String, ColumnStats> stats;
+    std::unordered_map<String, ColumnStats> stats;
     stats[name] = ColumnStats{.num_distinct_values = num_distinct_values};
     return stats;
 }
@@ -51,7 +50,7 @@ TEST(ColumnStatsDerivation, DeterministicSingleArgFunctionBoundsDistinctValues)
 
     const UInt64 distinct_dates = 2556;
 
-    auto date_type = DB::make_intrusive<DataTypeDate>();
+    auto date_type = std::make_shared<DataTypeDate>();
     ActionsDAG dag;
     const auto & date_input = dag.addInput("d", date_type);
 
@@ -83,7 +82,7 @@ TEST(ColumnStatsDerivation, SingleArgFunctionOfNumericColumn)
 
     const UInt64 distinct_values = 1000;
 
-    auto int_type = DB::make_intrusive<DataTypeInt64>();
+    auto int_type = std::make_shared<DataTypeInt64>();
     ActionsDAG dag;
     const auto & int_input = dag.addInput("n", int_type);
 
@@ -105,7 +104,7 @@ TEST(ColumnStatsDerivation, MultiArgFunctionDoesNotPropagateBound)
 {
     tryRegisterFunctions();
 
-    auto int_type = DB::make_intrusive<DataTypeInt64>();
+    auto int_type = std::make_shared<DataTypeInt64>();
     ActionsDAG dag;
     const auto & int_input = dag.addInput("n", int_type);
 
@@ -122,8 +121,8 @@ TEST(ColumnStatsDerivation, AttributesDerivedColumnToCorrectSource)
 {
     tryRegisterFunctions();
 
-    auto date_type = DB::make_intrusive<DataTypeDate>();
-    auto int_type = DB::make_intrusive<DataTypeInt64>();
+    auto date_type = std::make_shared<DataTypeDate>();
+    auto int_type = std::make_shared<DataTypeInt64>();
     ActionsDAG dag;
     const auto & date_input = dag.addInput("d", date_type);
     const auto & int_input = dag.addInput("n", int_type);
@@ -131,7 +130,7 @@ TEST(ColumnStatsDerivation, AttributesDerivedColumnToCorrectSource)
     addOutputFunction(dag, "toYear", {&date_input}, "year");
     addOutputFunction(dag, "negate", {&int_input}, "neg");
 
-    UnorderedMapWithMemoryTracking<String, ColumnStats> stats;
+    std::unordered_map<String, ColumnStats> stats;
     stats["d"] = ColumnStats{.num_distinct_values = 2556};
     stats["n"] = ColumnStats{.num_distinct_values = 1000};
     remapColumnStats(stats, dag);
@@ -149,7 +148,7 @@ TEST(ColumnStatsDerivation, NullAwareFunctionAddsOneToBound)
 
     const UInt64 distinct_dates = 2556;
 
-    auto nullable_date_type = DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeDate>());
+    auto nullable_date_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDate>());
     ActionsDAG dag;
     const auto & date_input = dag.addInput("d", nullable_date_type);
 
@@ -175,7 +174,7 @@ TEST(ColumnStatsDerivation, NullAwareFunctionInChainCarriesOffset)
 
     const UInt64 distinct_dates = 2556;
 
-    auto nullable_date_type = DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeDate>());
+    auto nullable_date_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDate>());
     ActionsDAG dag;
     const auto & date_input = dag.addInput("d", nullable_date_type);
 
@@ -204,12 +203,12 @@ TEST(ColumnStatsDerivation, CastDroppingNullabilityAddsOneToBound)
 
     const UInt64 distinct_values = 1000;
 
-    auto nullable_int_type = DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeInt32>());
+    auto nullable_int_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt32>());
     ActionsDAG dag;
     const auto & int_input = dag.addInput("n", nullable_int_type);
 
     /// Nullable(Int32) -> Int32: NULL maps to the default value, gaining one distinct value.
-    const auto & casted = dag.addCast(int_input, DB::make_intrusive<DataTypeInt32>(), "n_int32", getContext().context);
+    const auto & casted = dag.addCast(int_input, std::make_shared<DataTypeInt32>(), "n_int32", getContext().context);
     dag.addOrReplaceInOutputs(casted);
 
     /// Casting to Nullable(Int32) preserves nulls, so the exact bound holds.
@@ -231,7 +230,7 @@ TEST(ColumnStatsDerivation, LowCardinalityNullableAddsOneToBound)
     const UInt64 distinct_values = 1000;
 
     auto low_cardinality_nullable_int_type
-        = DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeInt32>()));
+        = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt32>()));
     ActionsDAG dag;
     const auto & input = dag.addInput("n", low_cardinality_nullable_int_type);
 
@@ -255,7 +254,7 @@ TEST(ColumnStatsDerivation, SharedIntermediateNodeResolvesForAllOutputs)
 
     const UInt64 distinct_dates = 2556;
 
-    auto date_type = DB::make_intrusive<DataTypeDate>();
+    auto date_type = std::make_shared<DataTypeDate>();
     ActionsDAG dag;
     const auto & date_input = dag.addInput("d", date_type);
 
@@ -278,14 +277,14 @@ TEST(ColumnStatsDerivation, FirstNonDefaultDoesNotPropagateBound)
 {
     tryRegisterFunctions();
 
-    auto int_type = DB::make_intrusive<DataTypeInt64>();
+    auto int_type = std::make_shared<DataTypeInt64>();
     ActionsDAG dag;
     const auto & left = dag.addInput("a", int_type);
     const auto & right = dag.addInput("b", int_type);
 
     addOutputFunction(dag, "firstNonDefault", {&left, &right}, "merged");
 
-    UnorderedMapWithMemoryTracking<String, ColumnStats> stats;
+    std::unordered_map<String, ColumnStats> stats;
     stats["a"] = ColumnStats{.num_distinct_values = 10};
     stats["b"] = ColumnStats{.num_distinct_values = 1000};
     remapColumnStats(stats, dag);
@@ -302,7 +301,7 @@ TEST(ColumnStatsDerivation, DeepChainOfFunctionsResolves)
     const UInt64 distinct_values = 1000;
     const size_t chain_length = 20000;
 
-    auto int_type = DB::make_intrusive<DataTypeInt64>();
+    auto int_type = std::make_shared<DataTypeInt64>();
     ActionsDAG dag;
     const auto & int_input = dag.addInput("n", int_type);
 
@@ -322,7 +321,7 @@ TEST(ColumnStatsDerivation, LineageDistinguishesIdentityFromDistinctValueBounds)
 {
     tryRegisterFunctions();
 
-    auto int_type = DB::make_intrusive<DataTypeInt64>();
+    auto int_type = std::make_shared<DataTypeInt64>();
     ActionsDAG dag;
     const auto & input = dag.addInput("n", int_type);
 
@@ -331,7 +330,7 @@ TEST(ColumnStatsDerivation, LineageDistinguishesIdentityFromDistinctValueBounds)
     addOutputFunction(dag, "materialize", {&input}, "materialized");
     addOutputFunction(dag, "toNullable", {&input}, "nullable");
     addOutputFunction(dag, "abs", {&input}, "magnitude");
-    const auto & casted = dag.addCast(input, DB::make_intrusive<DataTypeUInt8>(), "narrowed", getContext().context);
+    const auto & casted = dag.addCast(input, std::make_shared<DataTypeUInt8>(), "narrowed", getContext().context);
     dag.addOrReplaceInOutputs(casted);
     addOutputFunction(dag, "plus", {&input, &input}, "doubled");
 
@@ -355,7 +354,7 @@ TEST(ColumnStatsDerivation, LineageDistinguishesIdentityFromDistinctValueBounds)
 
 TEST(ColumnStatsDerivation, LineageUsesInputPositionsWithDuplicateNames)
 {
-    auto int_type = DB::make_intrusive<DataTypeInt64>();
+    auto int_type = std::make_shared<DataTypeInt64>();
     ActionsDAG dag;
     const auto & first = dag.addInput("n", int_type);
     const auto & second = dag.addInput("n", int_type);
@@ -373,7 +372,7 @@ TEST(ColumnStatsDerivation, LineageUsesInputPositionsWithDuplicateNames)
 
 TEST(ColumnStatsDerivation, LineageUsesOutputPositionsWithDuplicateNames)
 {
-    auto int_type = DB::make_intrusive<DataTypeInt64>();
+    auto int_type = std::make_shared<DataTypeInt64>();
     ActionsDAG dag;
     const auto & first = dag.addInput("first", int_type);
     const auto & second = dag.addInput("second", int_type);
@@ -401,7 +400,7 @@ TEST(ColumnStatsDerivation, LineageKeepsDifferentExpressionsWithDuplicateOutputN
 {
     tryRegisterFunctions();
 
-    auto int_type = DB::make_intrusive<DataTypeInt64>();
+    auto int_type = std::make_shared<DataTypeInt64>();
     ActionsDAG dag;
     const auto & first = dag.addInput("first", int_type);
     const auto & second = dag.addInput("second", int_type);
@@ -431,7 +430,7 @@ TEST(ColumnStatsDerivation, RemapColumnStatsTracksWidthAcrossEntireLineage)
 {
     tryRegisterFunctions();
 
-    auto int_type = DB::make_intrusive<DataTypeInt64>();
+    auto int_type = std::make_shared<DataTypeInt64>();
     ActionsDAG dag;
     const auto & input = dag.addInput("n", int_type);
 
@@ -463,8 +462,8 @@ TEST(ColumnStatsDerivation, ChainOfFunctionsPropagatesBound)
 {
     tryRegisterFunctions();
 
-    auto date_type = DB::make_intrusive<DataTypeDate>();
-    auto int_type = DB::make_intrusive<DataTypeInt64>();
+    auto date_type = std::make_shared<DataTypeDate>();
+    auto int_type = std::make_shared<DataTypeInt64>();
     ActionsDAG dag;
     const auto & date_input = dag.addInput("d", date_type);
     const auto & int_input = dag.addInput("n", int_type);
@@ -486,7 +485,7 @@ TEST(ColumnStatsDerivation, ChainOfFunctionsPropagatesBound)
         FunctionFactory::instance().get("plus", getContext().context), {&int_input, &int_input}, "doubled");
     addOutputFunction(dag, "negate", {&doubled}, "neg_doubled");
 
-    UnorderedMapWithMemoryTracking<String, ColumnStats> stats;
+    std::unordered_map<String, ColumnStats> stats;
     stats["d"] = ColumnStats{.num_distinct_values = 2556};
     stats["n"] = ColumnStats{.num_distinct_values = 1000};
     remapColumnStats(stats, dag);
