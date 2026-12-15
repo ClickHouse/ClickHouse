@@ -906,7 +906,9 @@ QueryPipeline InterpreterInsertQuery::buildInsertSelectPipeline(
         auto select_query_options = SelectQueryOptions(QueryProcessingStage::Complete, 1)
             .positionalArgumentsAlreadyResolved(positional_arguments_already_resolved);
         InterpreterSelectQueryAnalyzer interpreter_select_analyzer(query.select, select_context, select_query_options);
-        return interpreter_select_analyzer.buildQueryPipeline();
+        auto select_pipeline = interpreter_select_analyzer.buildQueryPipeline();
+        select_ignores_quota = interpreter_select_analyzer.ignoreQuota();
+        return select_pipeline;
     }();
 
     /// ORDER BY ALL should produce a single globally-sorted stream.
@@ -1872,6 +1874,15 @@ BlockIO InterpreterInsertQuery::execute()
     if (query.returning)
         addReturning(query, table, res);
 
+    /// The rows the SELECT and the RETURNING query read are charged to the read quota, as for a SELECT alone.
+    const bool reads_select = query.select && !query.async_insert_flush;
+    if (reads_select || query.returning)
+    {
+        if ((reads_select && !select_ignores_quota) || (query.returning && !returning_ignores_quota))
+            res.pipeline.setQuota(context->getQuota());
+        res.pipeline.setNormalizedQueryHash(context->getNormalizedQueryHash());
+    }
+
     return res;
 }
 
@@ -1924,6 +1935,7 @@ void InterpreterInsertQuery::addReturning(ASTInsertQuery & query, const StorageP
     InterpreterSelectQueryAnalyzer interpreter(query.returning->clone(), select_context, SelectQueryOptions(), inserted_data_storage);
     inserted_data_storage->setPreparedPipeReadAllowed(true);
     res.pipeline = QueryPipelineBuilder::getPipeline(interpreter.buildQueryPipeline());
+    returning_ignores_quota = interpreter.ignoreQuota();
 
     /// If the RETURNING query does not read the table, the data still has to be inserted.
     auto unread_data = inserted_data_storage->extractPreparedPipe();
