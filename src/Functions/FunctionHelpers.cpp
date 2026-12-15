@@ -595,7 +595,9 @@ static std::optional<UInt64> findValueAboveInt64(PaddedSpan<const UInt64> data)
     return {};
 }
 
-static const ColumnVector<UInt64> * getUInt64Values(const IColumn & column)
+/// The values of an integer argument, looking through a constant, `LowCardinality` and `Nullable`,
+/// and the null map of the `Nullable` (none if the column has no NULLs)
+static const IColumn & getIntegerArgumentValues(const IColumn & column, std::optional<NullMapView> & null_map)
 {
     const IColumn * values = &column;
     if (const auto * column_const = typeid_cast<const ColumnConst *>(values))
@@ -603,13 +605,23 @@ static const ColumnVector<UInt64> * getUInt64Values(const IColumn & column)
     if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(values))
         values = column_low_cardinality->getDictionary().getNestedNotNullableColumn().get();
     if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(values))
+    {
+        null_map = column_nullable->tryGetNullMapData();
         values = &column_nullable->getNestedColumn();
-    return typeid_cast<const ColumnVector<UInt64> *>(values);
+    }
+    return *values;
+}
+
+/// Includes the values under NULL
+static const ColumnVector<UInt64> * getUInt64Values(const IColumn & column)
+{
+    std::optional<NullMapView> null_map;
+    return typeid_cast<const ColumnVector<UInt64> *>(&getIntegerArgumentValues(column, null_map));
 }
 
 /// The value of a row that is not NULL and lies outside the `Int64` range, to which `IColumn::getInt` narrows it.
 template <typename T>
-static std::optional<T> findValueOutsideInt64(const PaddedPODArray<T> & data, const NullMap * null_map)
+static std::optional<T> findValueOutsideInt64(PaddedSpan<const T> data, const std::optional<NullMapView> & null_map)
 {
     if constexpr (std::is_same_v<T, UInt64>)
     {
@@ -633,13 +645,14 @@ static std::optional<T> findValueOutsideInt64(const PaddedPODArray<T> & data, co
 }
 
 template <typename T>
-static void checkValuesFitInt64(const IColumn & values, const NullMap * null_map, std::string_view function_name, std::string_view argument_name)
+static void checkValuesFitInt64(
+    const IColumn & values, const std::optional<NullMapView> & null_map, std::string_view function_name, std::string_view argument_name)
 {
     const auto * column = typeid_cast<const ColumnVector<T> *>(&values);
     if (!column)
         return;
 
-    if (const auto value = findValueOutsideInt64(column->getData(), null_map))
+    if (const auto value = findValueOutsideInt64<T>(column->getData(), null_map))
         throw Exception(
             ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
             "The {} argument of function {} is out of range for Int64: {}",
@@ -650,27 +663,19 @@ static void checkValuesFitInt64(const IColumn & values, const NullMap * null_map
 
 void checkIntegerArgumentFitsInt64(const IColumn & column, std::string_view function_name, std::string_view argument_name)
 {
-    const IColumn * values = &column;
-    if (const auto * column_const = typeid_cast<const ColumnConst *>(values))
-        values = &column_const->getDataColumn();
-    if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(values))
-        values = column_low_cardinality->getDictionary().getNestedNotNullableColumn().get();
-
     /// A function that handles NULLs itself (`arraySlice`) gets a `Nullable` argument: the values under NULL are not inputs.
-    const NullMap * null_map = nullptr;
-    if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(values))
-    {
-        null_map = &column_nullable->getNullMapData();
-        values = &column_nullable->getNestedColumn();
-    }
+    std::optional<NullMapView> null_map;
+    const IColumn & values = getIntegerArgumentValues(column, null_map);
 
     /// `IColumn::getInt` returns Int64: a UInt64 of 2^63 or more would be read as a negative number, and a wider
-    /// integer, which `arraySlice` accepts, would lose its upper bits
-    checkValuesFitInt64<UInt64>(*values, null_map, function_name, argument_name);
-    checkValuesFitInt64<UInt128>(*values, null_map, function_name, argument_name);
-    checkValuesFitInt64<Int128>(*values, null_map, function_name, argument_name);
-    checkValuesFitInt64<UInt256>(*values, null_map, function_name, argument_name);
-    checkValuesFitInt64<Int256>(*values, null_map, function_name, argument_name);
+    /// integer, which `arraySlice` and `arrayResize` accept, would lose its upper bits
+    checkValuesFitInt64<UInt64>(values, null_map, function_name, argument_name);
+    checkValuesFitInt64<UInt128>(values, null_map, function_name, argument_name);
+    checkValuesFitInt64<Int128>(values, null_map, function_name, argument_name);
+    checkValuesFitInt64<UInt256>(values, null_map, function_name, argument_name);
+    checkValuesFitInt64<Int256>(values, null_map, function_name, argument_name);
+    checkValuesFitInt64<UInt512>(values, null_map, function_name, argument_name);
+    checkValuesFitInt64<Int512>(values, null_map, function_name, argument_name);
 }
 
 bool uint64ArgumentMayHoldUnusedValues(const ColumnsWithTypeAndName & arguments)
