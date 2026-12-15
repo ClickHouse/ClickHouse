@@ -24,7 +24,7 @@ std::expected<void, String> checkTableRequirements(const Poco::JSON::Object & me
 
 /// Applies CommitTableRequest `updates` to `metadata` in place.
 /// On exception, `metadata` may be partially updated.
-void applyTableUpdatesToJSON(Poco::JSON::Object & metadata, const Poco::JSON::Array & updates, const String & current_metadata_location);
+void applyTableUpdatesToJSON(Poco::JSON::Object::Ptr metadata, const Poco::JSON::Array & updates, const String & current_metadata_location);
 
 Poco::JSON::Object::Ptr buildMetadataFromStagedCreateCommit(const Poco::JSON::Array & updates);
 

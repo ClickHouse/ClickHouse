@@ -1466,7 +1466,7 @@ std::expected<IcebergRESTCatalogService::PreparedTableCommit, IcebergRESTRespons
         if (updates.size() == 0)
             return prepared;
 
-        applyTableUpdatesToJSON(*prepared.metadata, updates, pointer.metadata_location);
+        applyTableUpdatesToJSON(prepared.metadata, updates, pointer.metadata_location);
         validatePathProperties(*prepared.metadata);
         /// A `set-properties` update may change the codec. The new file follows the updated properties.
         prepared.compression_method = getMetadataCompressionMethod(*prepared.metadata);
