@@ -267,6 +267,7 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     MergeTreeIndexTextPostprocessorPtr postprocessor_,
     bool has_positions_,
     IsShadowingColumn is_column_shadowing_map_subcolumn_,
+    IsShadowingJSONSubcolumn is_shadowing_json_subcolumn_,
     JSONIndexArgumentTypes json_argument_types_,
     TextIndexAutomatonBudgetPtr automaton_budget_)
     : WithContext(context_)
@@ -275,6 +276,7 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     , indexed_fixed_string_size(tryGetIndexedFixedStringSize(header))
     , normalized_index_column_name(normalized_index_column_name_)
     , is_column_shadowing_map_subcolumn(std::move(is_column_shadowing_map_subcolumn_))
+    , is_shadowing_json_subcolumn(std::move(is_shadowing_json_subcolumn_))
     , owned_tokenizer(tokenizer_ && tokenizer_->isStateful() ? std::shared_ptr<const ITokenizer>(tokenizer_->clone()) : nullptr)
     , tokenizer(owned_tokenizer ? owned_tokenizer.get() : tokenizer_)
     , preprocessor(preprocessor_)
@@ -1804,7 +1806,8 @@ bool MergeTreeIndexConditionText::buildFunctionNode(
         direct_read_mode = getHintOrNoneMode();
         candidate_for_exact_mode = false;
     }
-    else if (auto json_info = tryMatchNodeToJSONIndex(index_column_node, header, "JSONAllValues", json_argument_types, {}, true))
+    else if (auto json_info = tryMatchNodeToJSONIndex(
+                 index_column_node, header, "JSONAllValues", json_argument_types, is_shadowing_json_subcolumn, true))
     {
         const bool string_conversion = isStringConversionOfJSONPath(argument_node, index_column_node);
         json_string_conversion = string_conversion;
@@ -3172,7 +3175,8 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
             has_index_for_argument = true;
             return true;
         }
-        if (auto json_info = tryMatchNodeToJSONIndex(node, header, "JSONAllValues", json_argument_types, {}, true))
+        if (auto json_info = tryMatchNodeToJSONIndex(
+                node, header, "JSONAllValues", json_argument_types, is_shadowing_json_subcolumn, true))
         {
             if (!conversionOfJSONPathIsSafeToPrune(
                     argument, node, *json_info, json_argument_types, has_preprocessor && !preprocessor->isCaseConversion(),

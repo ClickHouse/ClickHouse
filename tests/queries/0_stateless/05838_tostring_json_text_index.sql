@@ -3,7 +3,7 @@
 -- the text the index stores, like an explicit CAST. No pruning where the predicate does not compare that text or
 -- may fail on a row: rendering format settings, typed FixedString paths, a DateTime-shaped needle on a path that
 -- may hold a DateTime without a time zone, casts to another type or an array of it, Nullable subcolumns, type-specific reads,
--- a declared JSON or Dynamic path, a non-finite number in the JSON text of an undeclared path, a preprocessor of the index other than a case conversion, a postprocessor of the index other than a case conversion, a column named like the index one.
+-- a declared JSON or Dynamic path, a non-finite number in the JSON text of an undeclared path, a preprocessor of the index other than a case conversion, a postprocessor of the index other than a case conversion, a column named like the index one, a column named like a path.
 SET enable_json_type = 1;
 
 DROP TABLE IF EXISTS test_tostring_json_text_index;
@@ -1488,3 +1488,81 @@ SELECT groupArray(line) FROM (
     SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_postprocessor_declared WHERE toString(data.key) = 'Foo Bar')
 ) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
 DROP TABLE test_tostring_json_text_index_postprocessor_declared;
+
+SELECT 'a column of the table can carry the name of a path: the predicate reads that column, and the index of the JSON column is not used';
+DROP TABLE IF EXISTS test_tostring_json_text_index_same_name_path;
+CREATE TABLE test_tostring_json_text_index_same_name_path
+(
+    id UInt32,
+    data JSON(b String),
+    `data.a` String,
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = 'array')
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+INSERT INTO test_tostring_json_text_index_same_name_path (id, data, `data.a`) VALUES (1, '{"a": "other", "b": "x"}', 'needle'), (2, '{"a": "needle", "b": "y"}', 'other');
+
+SELECT 'results: a column named like a path, toString-wrapped';
+SELECT groupArray(id) FROM test_tostring_json_text_index_same_name_path WHERE toString(`data.a`) = 'needle';
+SELECT groupArray(id) FROM test_tostring_json_text_index_same_name_path WHERE CAST(`data.a` AS String) = 'needle';
+SELECT groupArray(id) FROM test_tostring_json_text_index_same_name_path WHERE `data.a` = 'needle';
+SELECT groupArray(id) FROM test_tostring_json_text_index_same_name_path WHERE toString(`data.a`) IN ('needle');
+SELECT groupArray(id) FROM test_tostring_json_text_index_same_name_path WHERE has(['needle'], toString(`data.a`));
+SELECT 'results: a column named like a path, brute force';
+SELECT groupArray(id) FROM test_tostring_json_text_index_same_name_path WHERE toString(`data.a`) = 'needle' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_same_name_path WHERE CAST(`data.a` AS String) = 'needle' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_same_name_path WHERE `data.a` = 'needle' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_same_name_path WHERE toString(`data.a`) IN ('needle') SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_same_name_path WHERE has(['needle'], toString(`data.a`)) SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: a column named like a path (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_same_name_path WHERE toString(`data.a`) = 'needle')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_same_name_path WHERE CAST(`data.a` AS String) = 'needle')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_same_name_path WHERE `data.a` = 'needle')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_same_name_path WHERE toString(`data.a`) IN ('needle'))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_same_name_path WHERE has(['needle'], toString(`data.a`)))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT 'results: a path of the same table that no column shadows, toString-wrapped (index used)';
+SELECT groupArray(id) FROM test_tostring_json_text_index_same_name_path WHERE toString(data.b) = 'x';
+SELECT 'results: a path of the same table that no column shadows, brute force';
+SELECT groupArray(id) FROM test_tostring_json_text_index_same_name_path WHERE toString(data.b) = 'x' SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: a path of the same table that no column shadows (index used)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_same_name_path WHERE toString(data.b) = 'x')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+DROP TABLE test_tostring_json_text_index_same_name_path;
+
+SELECT 'a name binds to the shortest JSON column it can: the index of a longer one is not used';
+DROP TABLE IF EXISTS test_tostring_json_text_index_shortest_json_column;
+CREATE TABLE test_tostring_json_text_index_shortest_json_column
+(
+    id UInt32,
+    j JSON,
+    `j.a` JSON,
+    INDEX vals JSONAllValues(`j.a`) TYPE text(tokenizer = 'array')
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+INSERT INTO test_tostring_json_text_index_shortest_json_column (id, j, `j.a`) VALUES (1, '{"a": {"b": "hello"}}', '{"x": "1"}'), (2, '{"z": "2"}', '{"y": "2"}');
+
+SELECT 'results: a name bound to the shortest JSON column, toString-wrapped';
+SELECT groupArray(id) FROM test_tostring_json_text_index_shortest_json_column WHERE toString(j.a.b) = 'hello';
+SELECT 'results: a name bound to the shortest JSON column, brute force';
+SELECT groupArray(id) FROM test_tostring_json_text_index_shortest_json_column WHERE toString(j.a.b) = 'hello' SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: a name bound to the shortest JSON column (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_shortest_json_column WHERE toString(j.a.b) = 'hello')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+DROP TABLE test_tostring_json_text_index_shortest_json_column;

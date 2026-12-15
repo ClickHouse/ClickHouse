@@ -550,3 +550,35 @@ results: a declared path under a postprocessor other than a case conversion, bru
 [1]
 index condition: a declared path under a postprocessor other than a case conversion (index used)
 ['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: All; tokens: ["Bar", "Foo"])','Parts: 1/1','Granules: 1/2']
+a column of the table can carry the name of a path: the predicate reads that column, and the index of the JSON column is not used
+results: a column named like a path, toString-wrapped
+[1]
+[1]
+[1]
+[1]
+[1]
+results: a column named like a path, brute force
+[1]
+[1]
+[1]
+[1]
+[1]
+index condition: a column named like a path (no pruning)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+results: a path of the same table that no column shadows, toString-wrapped (index used)
+[1]
+results: a path of the same table that no column shadows, brute force
+[1]
+index condition: a path of the same table that no column shadows (index used)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: All; tokens: ["x"])','Parts: 1/1','Granules: 1/2']
+a name binds to the shortest JSON column it can: the index of a longer one is not used
+results: a name bound to the shortest JSON column, toString-wrapped
+[1]
+results: a name bound to the shortest JSON column, brute force
+[1]
+index condition: a name bound to the shortest JSON column (no pruning)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
