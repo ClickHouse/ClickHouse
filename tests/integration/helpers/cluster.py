@@ -2147,6 +2147,8 @@ class ClickHouseCluster:
         env_variables["MINIO_CERTS_DIR"] = cert_d
         env_variables["MINIO_DATA_DIR"] = self.minio_data_dir
         env_variables["MINIO_PORT"] = str(self.minio_port)
+        env_variables["MINIO_UID"] = str(os.getuid())
+        env_variables["MINIO_GID"] = str(os.getgid())
         env_variables["SSL_CERT_FILE"] = p.join(self.base_dir, cert_d, "public.crt")
         env_variables["RESOLVER_LOGS"] = self.resolver_logs_dir
         env_variables["RESOLVER_LOGS_FS"] = "bind"
