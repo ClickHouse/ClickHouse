@@ -3,6 +3,7 @@
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/assert_cast.h>
 #include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypeArray.h>
@@ -138,23 +139,23 @@ private:
         const auto & source_tuples = samples_column.getData();
         const auto & offsets = samples_column.getOffsets();
 
-        /// The first and the last tick of the interval of a timestamp.
-        auto interval_bounds = [interval_ticks](Int64 ticks)
+        /// The interval `(start, end]` of a timestamp. `end` is the timestamp rounded up to a multiple of the interval,
+        /// as `getTimeSeriesBucket` computes the bucket of a row.
+        auto get_interval = [interval_ticks](Int64 ticks)
         {
-            /// `ceil(ticks / interval_ticks)`, while the division rounds towards zero.
-            const Int64 end = ticks / interval_ticks + static_cast<Int64>((ticks > 0) && (ticks % interval_ticks != 0));
-            Int64 first = 0;
-            Int64 last = 0;
-            if (common::mulOverflow(end, interval_ticks, last))
+            Int64 end = DateLUTImpl::roundUpToMultiple(ticks, interval_ticks);
+            Int64 start = 0;
+            if (end < ticks)
             {
-                last = std::numeric_limits<Int64>::max();
-                first = (end - 1) * interval_ticks + 1;
+                /// The rounding saturated near the maximum of `Int64`.
+                start = end;
+                end = std::numeric_limits<Int64>::max();
             }
-            else if (common::subOverflow(last, interval_ticks - 1, first))
+            else if (common::subOverflow(end, interval_ticks, start))
             {
-                first = std::numeric_limits<Int64>::min();
+                start = std::numeric_limits<Int64>::min();
             }
-            return std::pair{first, last};
+            return std::pair{start, end};
         };
 
         /// A sample is kept if the next sample is in another interval or there is none.
@@ -171,15 +172,15 @@ private:
             const size_t end = offsets[i];
             if (begin < end)
             {
-                auto [first, last] = interval_bounds(toTicks(timestamps_data[begin]));
+                auto [interval_start, interval_end] = get_interval(toTicks(timestamps_data[begin]));
                 for (size_t j = begin; j + 1 < end; ++j)
                 {
                     const Int64 next = toTicks(timestamps_data[j + 1]);
-                    const bool keep = (next < first) || (next > last);
+                    const bool keep = (next <= interval_start) || (next > interval_end);
                     filter[j] = keep;
                     res_size += keep;
                     if (keep)
-                        std::tie(first, last) = interval_bounds(next);
+                        std::tie(interval_start, interval_end) = get_interval(next);
                 }
                 filter[end - 1] = 1;
                 ++res_size;
@@ -258,26 +259,19 @@ private:
 REGISTER_FUNCTION(TimeSeriesDownsampleSortedArray)
 {
     FunctionDocumentation::Description description = R"(
-Keeps the last sample of each interval of a time series and removes the other samples.
+Keeps the last sample of each interval `(k * interval, (k + 1) * interval]` counted from the Unix epoch and removes the other samples.
 
-The intervals are `(k * interval, (k + 1) * interval]` counted from the Unix epoch, whatever the timezone of the timestamps is,
-as in the deduplication of VictoriaMetrics: a sample at exactly `(k + 1) * interval` is the last sample of its interval and is kept.
-A kept sample keeps its timestamp.
-
-The samples are passed as an array of tuples sorted by timestamp whose first element is the timestamp, as for `timeSeriesSliceSortedArray`.
-For the histogram tuples of the `histograms` column of a `TimeSeries` samples table, the counter reset hint of a kept sample
-whose preceding sample is removed is detected again against its new preceding sample, as `timeSeriesGroupArray` does.
-
-The function doesn't check that the array is sorted: it keeps every sample followed by a sample of another interval.
+The samples are tuples sorted by timestamp whose first element is the timestamp. For the tuples of the `histograms` column
+of a `TimeSeries` table, the counter reset hint of a sample whose preceding sample is removed is detected again.
 
 The `TTL` rules generated for the `samples_downsampling_periods` setting of a `TimeSeries` table use this function.
     )";
     FunctionDocumentation::Syntax syntax = "timeSeriesDownsampleSortedArray(sorted_samples, interval)";
     FunctionDocumentation::Arguments arguments = {
-        {"sorted_samples", "Samples of a time series sorted by timestamp: tuples whose first element is the timestamp, e.g. `(timestamp, value)` pairs or histogram tuples.", {"Array(Tuple(DateTime64, ...))", "Array(Tuple(DateTime, ...))", "Array(Tuple(UInt32, ...))"}},
+        {"sorted_samples", "Samples sorted by timestamp, tuples whose first element is the timestamp.", {"Array(Tuple(DateTime64, ...))", "Array(Tuple(DateTime, ...))", "Array(Tuple(UInt32, ...))"}},
         {"interval", "Length of the intervals in seconds, a positive constant.", {"(U)Int8/16/32/64"}},
     };
-    FunctionDocumentation::ReturnedValue returned_value = {"Returns the last sample of each interval, in the same order and with the same array type as `sorted_samples`.", {"Array(Tuple(T1, ...))"}};
+    FunctionDocumentation::ReturnedValue returned_value = {"The last sample of each interval, with the type of `sorted_samples`.", {"Array(Tuple(T1, ...))"}};
     FunctionDocumentation::Examples examples = {
     {
         "Usage example",
