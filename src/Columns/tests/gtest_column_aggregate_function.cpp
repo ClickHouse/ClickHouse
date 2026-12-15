@@ -32,7 +32,7 @@ TEST(ColumnAggregateFunction, EnsureOwnershipExceptionLeavesCorruptedState)
 
     // Create the aggregate function quantileDD with relative accuracy 0.01
     AggregateFunctionFactory & factory = AggregateFunctionFactory::instance();
-    DataTypes argument_types = {std::make_shared<DataTypeFloat64>()};
+    DataTypes argument_types = {make_intrusive<DataTypeFloat64>()};
     Array params = {Field(0.01), Field(0.5)};
     AggregateFunctionProperties properties;
     auto aggregate_function = factory.get("quantileDD", NullsAction::EMPTY, argument_types, params, properties);
@@ -84,8 +84,8 @@ TEST(ColumnAggregateFunction, ViewsAndCopiesPreserveVersion)
 
     AggregateFunctionFactory & factory = AggregateFunctionFactory::instance();
     DataTypes argument_types
-        = {std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt8>()),
-           std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt8>())};
+        = {make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt8>()),
+           make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt8>())};
     AggregateFunctionProperties properties;
     /// `sumMap` is versioned: version 0 and version 1 serialize the values differently.
     auto aggregate_function = factory.get("sumMap", NullsAction::EMPTY, argument_types, {}, properties);
@@ -146,7 +146,7 @@ TEST(ColumnAggregateFunction, StateFieldNameMatchesStateTypeName)
 
     using namespace DB;
 
-    DataTypes argument_types = {std::make_shared<DataTypeFloat64>()};
+    DataTypes argument_types = {make_intrusive<DataTypeFloat64>()};
     Array params = {DecimalField<Decimal32>(5, 1)};
     AggregateFunctionProperties properties;
     auto aggregate_function
@@ -158,7 +158,7 @@ TEST(ColumnAggregateFunction, StateFieldNameMatchesStateTypeName)
     Field field;
     column->get(0, field);
 
-    const auto state_type = std::make_shared<DataTypeAggregateFunction>(aggregate_function, argument_types, params);
+    const auto state_type = make_intrusive<DataTypeAggregateFunction>(aggregate_function, argument_types, params);
     ASSERT_EQ(field.safeGet<AggregateFunctionStateData>().name, state_type->getName());
     ASSERT_EQ(state_type->getName(), "AggregateFunction(quantile('0.5'::Decimal32(1)), Float64)");
 }
@@ -173,13 +173,13 @@ TEST(ColumnAggregateFunction, AcceptsStateNameSpellingUnreadParameters)
     using namespace DB;
 
     AggregateFunctionFactory & factory = AggregateFunctionFactory::instance();
-    DataTypes argument_types = {std::make_shared<DataTypeUInt8>(), std::make_shared<DataTypeUInt8>()};
+    DataTypes argument_types = {make_intrusive<DataTypeUInt8>(), make_intrusive<DataTypeUInt8>()};
     Array parameters = {Field(Map{Tuple{Field(UInt64(1)), Field(UInt64(2))}})};
     AggregateFunctionProperties properties;
     auto function = factory.get("argMin", NullsAction::EMPTY, argument_types, parameters, properties);
 
     /// What `decodeAggregateFunction` builds out of an encoding that carried the parameters.
-    auto decoded_type = std::make_shared<DataTypeAggregateFunction>(function, argument_types, parameters);
+    auto decoded_type = make_intrusive<DataTypeAggregateFunction>(function, argument_types, parameters);
     auto state_type = function->getStateType();
     ASSERT_NE(decoded_type->getName(), state_type->getName());
 

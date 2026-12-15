@@ -394,6 +394,17 @@ void IColumn::insertFromEither(
     }
 }
 
+void IColumn::insertRangesFrom(std::span<const SourceRange> ranges)
+{
+    for (const auto & range : ranges)
+    {
+        if (range.length == 1)
+            insertFrom(*range.column, range.start);
+        else
+            insertRangeFrom(*range.column, range.start, range.length);
+    }
+}
+
 template <bool src_true_is_const, bool src_false_is_const, typename Derived>
 static void insertFromEitherImpl(Derived & dst, const IColumn & src_true, const IColumn & src_false, IColumn::FilterView condition)
 {
@@ -460,10 +471,23 @@ void IColumnHelper<Derived, Parent>::insertFromEither(
         insertFromEitherImpl<false, false>(dst, src_true, src_false, condition);
 }
 
+template <typename Derived, typename Parent>
+void IColumnHelper<Derived, Parent>::insertRangesFrom(std::span<const IColumn::SourceRange> ranges)
+{
+    auto & dst = static_cast<Derived &>(*this);
+    for (const auto & range : ranges)
+    {
+        if (range.length == 1)
+            dst.insertFrom(*range.column, range.start);
+        else
+            dst.insertRangeFrom(*range.column, range.start, range.length);
+    }
+}
+
 template <typename Derived, bool reversed>
 void compareColumnImpl(
     const Derived & lhs,
-    const Derived & rhs,
+    const IColumn & rhs,
     size_t rhs_row_num,
     PaddedPODArray<UInt64> * row_indexes [[maybe_unused]],
     PaddedPODArray<Int8> & compare_results,
@@ -493,7 +517,7 @@ void compareColumnImpl(
 template <typename Derived, bool reversed>
 void compareWithIndexImpl(
     const Derived & lhs,
-    const Derived & rhs,
+    const IColumn & rhs,
     size_t rhs_row_num,
     PaddedPODArray<UInt64> * row_indexes [[maybe_unused]],
     PaddedPODArray<Int8> & compare_results,
@@ -540,21 +564,20 @@ void IColumnHelper<Derived, Parent>::compareColumn(
     int nan_direction_hint) const
 {
     const auto & lhs = static_cast<const Derived &>(*this);
-    const auto & rhs = static_cast<const Derived &>(rhs_base);
     if (direction < 0)
     {
         if (row_indexes)
-            compareWithIndexImpl<Derived, true>(lhs, rhs, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
+            compareWithIndexImpl<Derived, true>(lhs, rhs_base, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
         else
-            compareColumnImpl<Derived, true>(lhs, rhs, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
+            compareColumnImpl<Derived, true>(lhs, rhs_base, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
     }
     else if (row_indexes)
     {
-        compareWithIndexImpl<Derived, false>(lhs, rhs, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
+        compareWithIndexImpl<Derived, false>(lhs, rhs_base, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
     }
     else
     {
-        compareColumnImpl<Derived, false>(lhs, rhs, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
+        compareColumnImpl<Derived, false>(lhs, rhs_base, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
     }
 }
 
