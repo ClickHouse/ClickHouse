@@ -8,12 +8,17 @@ blank line above each of them
 (https://github.com/ClickHouse/ClickHouse/pull/133137#discussion_r4934737096).
 One such line is enough for Markdown to render every entry of the category as
 a paragraph of its own, and nothing in the job looked at the layout. The job
-now removes these lines itself after the agent ran, before the verification.
+now removes these lines itself from an edit that the verification accepted,
+and verifies the result once more.
 """
 
+import contextlib
 import os
 import sys
+from types import SimpleNamespace
 from unittest import mock
+
+import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../.."))
 
@@ -147,26 +152,46 @@ def test_it_is_done_once():
     assert cn.remove_blank_lines_between_entries(once, ANCHOR) == once
 
 
-def _job(tmp_path, monkeypatch, edit):
-    """`edit_raw_entries` in a directory with `CHANGELOG.md`, where the agent
-    writes `edit` into the file and the verification accepts what it is shown.
-    Returns the result of the step, the text that was verified and the text
-    that was committed."""
+BEFORE = _text("#### New Feature", "* One.")
+WITH_BLANK_LINES = _text("#### New Feature", "* One.", "", "* Two.", "", "* Three.")
+WITHOUT_THEM = _text("#### New Feature", "* One.", "* Two.", "* Three.")
+
+
+@contextlib.contextmanager
+def _job(tmp_path, monkeypatch, agent, rejection=None):
+    """The surroundings of `edit_raw_entries` in a directory with
+    `CHANGELOG.md` as the generate commit left it (`BEFORE`): `agent` is what
+    the editing agent does there, and the verification answers `rejection`,
+    or what `rejection` says about the text if it is a function. Gives the
+    texts that were verified, written and committed."""
     monkeypatch.chdir(tmp_path)
     os.makedirs("ci/tmp")
-    cn._write_changelog(_text("#### New Feature", "* One."))
-    verified, committed = [], []
+    seen = SimpleNamespace(verified=[], written=[], committed=[])
+    write = cn._write_changelog
+
+    def reset(*_):
+        write(BEFORE)
+
+    def record(text):
+        seen.written.append(text)
+        write(text)
 
     def check(command, **_):
         if "codex exec" in command:
-            cn._write_changelog(edit)
+            agent()
         if command.startswith("git commit"):
-            committed.append(cn._read_changelog())
+            seen.committed.append(cn._read_changelog())
         return True
 
     def verify(*_):
-        verified.append(cn._read_changelog())
+        # Like the real one, which rejects commits and stray files of the
+        # agent before it reads the changelog
+        if isinstance(rejection, str):
+            return rejection
+        seen.verified.append(cn._read_changelog())
+        return rejection(seen.verified[-1]) if rejection else None
 
+    reset()
     reverts = dict.fromkeys(("ledger", "missing", "amend", "case_five"), [])
     reverts.update(dict.fromkeys(("credits", "cancelling", "brought_back"), {}))
     with mock.patch.object(cn.Secret, "Config"), mock.patch.object(
@@ -176,7 +201,9 @@ def _job(tmp_path, monkeypatch, edit):
     ), mock.patch.object(
         cn, "_untracked_files", return_value=set()
     ), mock.patch.object(
-        cn, "_reset_worktree"
+        cn, "_reset_worktree", side_effect=reset
+    ) as seen.reset, mock.patch.object(
+        cn, "_write_changelog", side_effect=record
     ), mock.patch.object(
         cn, "refresh_gh_token"
     ), mock.patch.object(
@@ -187,18 +214,21 @@ def _job(tmp_path, monkeypatch, edit):
         cn, "revert_licensed_deletions", return_value={}
     ), mock.patch.object(
         cn, "verify_edit", side_effect=verify
+    ), mock.patch.object(
+        cn.time, "sleep"
     ):
+        yield seen
+
+
+def test_the_job_removes_them_from_an_accepted_edit(tmp_path, monkeypatch):
+    with _job(
+        tmp_path, monkeypatch, lambda: cn._write_changelog(WITH_BLANK_LINES)
+    ) as seen:
         info = cn.edit_raw_entries("26.12")
-    return info, verified, committed
-
-
-def test_the_job_removes_them_before_the_verification(tmp_path, monkeypatch):
-    edit = _text("#### New Feature", "* One.", "", "* Two.", "", "* Three.")
-    tidy = _text("#### New Feature", "* One.", "* Two.", "* Three.")
-    info, verified, committed = _job(tmp_path, monkeypatch, edit)
-    # The verification is shown the text that is committed, not the agent's
-    assert verified == [tidy]
-    assert committed == [tidy]
+    # The edit of the agent is verified first, and what is committed is
+    # verified as well
+    assert seen.verified == [WITH_BLANK_LINES, WITHOUT_THEM]
+    assert seen.committed == [WITHOUT_THEM]
     assert info == (
         "Edited the raw entries and committed the result, without the 2 blank "
         "lines that the edit left between entries"
@@ -206,13 +236,55 @@ def test_the_job_removes_them_before_the_verification(tmp_path, monkeypatch):
 
 
 def test_the_job_leaves_an_edit_without_them_alone(tmp_path, monkeypatch):
-    edit = _text("#### New Feature", "* One.", "* Two.")
-    with mock.patch.object(cn, "_write_changelog", wraps=cn._write_changelog) as write:
-        info, verified, committed = _job(tmp_path, monkeypatch, edit)
-    assert verified == committed == [edit]
+    with _job(tmp_path, monkeypatch, lambda: cn._write_changelog(WITHOUT_THEM)) as seen:
+        info = cn.edit_raw_entries("26.12")
+    assert seen.verified == seen.committed == [WITHOUT_THEM]
     assert info == "Edited the raw entries and committed the result"
-    # Written by the test (the file before the edit, the edit), not by the job
-    assert [call.args[0] for call in write.call_args_list] == [
-        _text("#### New Feature", "* One."),
-        edit,
-    ]
+    # The agent of this test wrote the file, and the job did not
+    assert seen.written == [WITHOUT_THEM]
+
+
+def test_a_rejected_edit_is_left_as_it_is(tmp_path, monkeypatch):
+    with _job(
+        tmp_path,
+        monkeypatch,
+        lambda: cn._write_changelog(WITH_BLANK_LINES),
+        rejection="Entries disappeared",
+    ) as seen:
+        with pytest.raises(RuntimeError, match="after 3 attempts: Entries disappeared"):
+            cn.edit_raw_entries("26.12")
+    assert not seen.committed
+    # The agent of this test in each of the three attempts, and not the job
+    assert seen.written == [WITH_BLANK_LINES] * 3
+
+
+def test_the_result_has_to_pass_the_verification_as_well(tmp_path, monkeypatch):
+    with _job(
+        tmp_path,
+        monkeypatch,
+        lambda: cn._write_changelog(WITH_BLANK_LINES),
+        rejection=lambda text: "Not this text" if text == WITHOUT_THEM else None,
+    ) as seen:
+        with pytest.raises(RuntimeError, match="after 3 attempts: Not this text"):
+            cn.edit_raw_entries("26.12")
+    assert seen.verified == [WITH_BLANK_LINES, WITHOUT_THEM] * 3
+    assert not seen.committed
+
+
+def test_an_unreadable_file_does_not_get_past_the_rejection(tmp_path, monkeypatch):
+    """The verification rejects an agent that made commits before it reads
+    the changelog, and the job then resets the branch to the generate commit.
+    A read of the file ahead of the verification would raise instead when the
+    agent has also removed the file, and the commits of the agent would stay
+    on the branch that the next step pushes."""
+    with _job(
+        tmp_path,
+        monkeypatch,
+        lambda: os.unlink(cn.CHANGELOG_FILE),
+        rejection="The editing agent created commits",
+    ) as seen:
+        with pytest.raises(RuntimeError, match="The editing agent created commits"):
+            cn.edit_raw_entries("26.12")
+    # Before each of the three attempts and after the last one
+    assert seen.reset.call_count == 4
+    assert cn._read_changelog() == BEFORE

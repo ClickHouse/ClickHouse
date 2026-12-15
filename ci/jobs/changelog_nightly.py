@@ -2252,10 +2252,10 @@ def verify_edit(version, base_sha, reverts, pre_untracked=frozenset()):
 
 
 def tidy_entries(version):
-    """Put the entries of the in-progress section on consecutive lines after
-    the editing agent ran, see `remove_blank_lines_between_entries`, and
-    return the number of blank lines that went. The result stays uncommitted,
-    as a part of the edit."""
+    """Put the entries of the in-progress section on consecutive lines in the
+    edit that the agent left in the working tree, see
+    `remove_blank_lines_between_entries`, and return the number of blank lines
+    that went. The result stays uncommitted, as a part of the edit."""
     text = _read_changelog()
     tidy = remove_blank_lines_between_entries(text, _anchor_id(version))
     removed = text.count("\n") - tidy.count("\n")
@@ -2323,13 +2323,20 @@ def edit_raw_entries(version):
             last_error = f"{type(e).__name__}: {e}"
             traceback.print_exc()
         if not last_error:
-            # Before the verification, so that it checks the text that gets
-            # committed.
-            removed_blank_lines = tidy_entries(version)
             # The attempt itself can outlive the token; the verification
             # resolves reverts through `gh pr view`.
             refresh_gh_token()
             last_error = verify_edit(version, base_sha, reverts, pre_untracked)
+        if not last_error:
+            # Only after the verification, which has found the working tree to
+            # be the generate commit with an edit of the changelog alone, and
+            # has read the file. Before it, a file that the agent left
+            # unreadable would raise here, past the reset below and with it
+            # past the rejection of commits that the agent made.
+            removed_blank_lines = tidy_entries(version)
+            if removed_blank_lines:
+                # What gets committed is a text that was verified
+                last_error = verify_edit(version, base_sha, reverts, pre_untracked)
         if not last_error:
             break
         print(
