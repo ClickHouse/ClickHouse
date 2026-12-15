@@ -1670,6 +1670,11 @@ std::optional<Poco::Net::SocketAddress> Connection::getResolvedAddress() const
 
 bool Connection::poll(size_t timeout_microseconds)
 {
+    /// The type of the next packet is already read by `checkPacket`. Its body may be empty (e.g. `EndOfStream`),
+    /// so the socket may have nothing more to read, but the packet is there to be received.
+    if (last_input_packet_type.has_value())
+        return true;
+
     ensureConnected();
     return in->poll(timeout_microseconds);
 }

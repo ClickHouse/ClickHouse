@@ -37,3 +37,4 @@ CANNOT_DECOMPRESS
 0
 --- an INSERT that finishes before reading all the data keeps the session
 1
+1
