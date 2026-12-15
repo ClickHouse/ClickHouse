@@ -3,7 +3,6 @@
 #include <Access/AccessControl.h>
 #include <Access/RowPolicy.h>
 #include <Common/quoteString.h>
-#include <Core/Defines.h>
 #include <Core/Names.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
@@ -12,10 +11,9 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSubquery.h>
-#include <Parsers/ExpressionListParsers.h>
-#include <Parsers/parseQuery.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/ColumnsDescription.h>
+#include <base/range.h>
 
 #include <algorithm>
 
@@ -25,6 +23,9 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ALTER_OF_COLUMN_IS_FORBIDDEN;
+    extern const int SYNTAX_ERROR;
+    extern const int TOO_DEEP_RECURSION;
+    extern const int TOO_SLOW_PARSING;
 }
 
 namespace
@@ -123,12 +124,25 @@ void checkRowPoliciesBeforeAlter(const StorageID & table_id, const ColumnsDescri
             continue;
 
         NameSet names;
-        for (const auto & filter : policy->filters)
+        for (auto filter_type : collections::range(RowPolicyFilterType::MAX))
         {
+            const auto & filter = policy->filters[static_cast<size_t>(filter_type)];
             if (filter.empty())
                 continue;
-            ParserExpression parser;
-            collectNames(parseQuery(parser, filter, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS), names);
+            ASTPtr ast;
+            try
+            {
+                ast = parseRowPolicyFilter(policy->getName(), filter_type, filter);
+            }
+            catch (const Exception & e)
+            {
+                /// a filter text that never parses lets no rows through, so no alter can change its rows
+                if (e.code() != ErrorCodes::SYNTAX_ERROR && e.code() != ErrorCodes::TOO_DEEP_RECURSION
+                    && e.code() != ErrorCodes::TOO_SLOW_PARSING)
+                    throw;
+                continue;
+            }
+            collectNames(ast, names);
         }
 
         for (const auto & command : commands)
