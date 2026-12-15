@@ -115,8 +115,8 @@ public:
         rhs_count->getArguments().getNodes().push_back(argument);
         resolveAggregateFunctionNodeByName(*rhs_count, rhs_count->getFunctionName());
 
-        const auto rhs = FunctionNode::make_shared_function("multiply", QueryTreeNodes{func_plus_minus_nodes[literal_id], rhs_count},
-                                                        getContext(), true);
+        const auto rhs = FunctionNode::operator_from_args("multiply", getContext(), func_plus_minus_nodes[literal_id],
+                                                          rhs_count);
 
         /// An integer `c * count(a)` is computed in 64 bits, which overflows for `a Float64` or `a Int128`.
         if (!adds_like_sum(rhs->getResultType()))

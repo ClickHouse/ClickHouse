@@ -53,8 +53,7 @@ public:
         const auto column_type = column_node->getColumnType();
         const auto shard_num_column_numeric_type = column_type->isNullable() ? typeid_cast<const DataTypeNullable *>(column_type.get())->getNestedType() : column_type;
 
-        auto shard_num_function_node = FunctionNode::make_shared_function(
-            "shardNum", QueryTreeNodes{}, getContext(), false);
+        auto shard_num_function_node = FunctionNode::from_args("shardNum", getContext());
 
         if (const auto &function_result_type = shard_num_function_node->getResultType(); !function_result_type->equals(
             *shard_num_column_numeric_type))

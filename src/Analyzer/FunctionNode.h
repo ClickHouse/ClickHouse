@@ -64,6 +64,15 @@ public:
         return FunctionNode::make_shared_function(name, new_arguments, context);
     }
 
+    template<typename T, typename... Args>
+    static FunctionNodePtr operator_from_args(const String &name,
+                                              const T &context, Args &&... args)
+    {
+        auto node = from_args(name, context, std::forward<Args>(args)...);
+        node->markAsOperator();
+        return node;
+    }
+
     template<typename T, typename Args>
     static FunctionNodePtr make_shared_function(const String &name,
                                                 Args && arguments,
@@ -74,7 +83,7 @@ public:
             || std::same_as<std::decay_t<T>, FunctionOverloadResolverPtr>
             || std::same_as<std::decay_t<T>, ContextMutablePtr>
             || std::same_as<std::decay_t<T>, FunctionBasePtr>);
-        FunctionNodePtr node = std::make_shared<FunctionNode>(name);
+        auto node = std::make_shared<FunctionNode>(name);
         if (as_operator)
             node->markAsOperator();
 

@@ -664,12 +664,10 @@ public:
                     const DataTypePtr & single_key_value_type
                         = assert_cast<const DataTypeArray &>(*keys_constant->getResultType()).getNestedType();
 
-                    auto equals_node = FunctionNode::make_shared_function(
-                        "equals", QueryTreeNodes{
-                            dictget_function_info.key_expr_node,
-                            std::make_shared<ConstantNode>(single_key_field, single_key_value_type)
-                        }, getContext(),
-                        true);
+                    auto equals_node = FunctionNode::operator_from_args(
+                        "equals", getContext(),
+                        dictget_function_info.key_expr_node,
+                        std::make_shared<ConstantNode>(single_key_field, single_key_value_type));
 
                     /// Final, also when the key is a `dictGet`: the node is visited again inside the cast or via a shared parent.
                     rewritten_nodes.emplace(equals_node, equals_node);
@@ -685,12 +683,11 @@ public:
                     return;
 
                 /// keys_constant->getResultType() is Array(T) or Array(Tuple(...))
-                auto in_function_node = FunctionNode::make_shared_function(*in_function_name, QueryTreeNodes{
-                                                                               dictget_function_info.key_expr_node,
-                                                                               std::make_shared<ConstantNode>(
-                                                                                   keys_field,
-                                                                                   keys_constant->getResultType())
-                                                                           }, getContext(), true);
+                auto in_function_node = FunctionNode::operator_from_args(*in_function_name, getContext(),
+                                                                         dictget_function_info.key_expr_node,
+                                                                         std::make_shared<ConstantNode>(
+                                                                             keys_field,
+                                                                             keys_constant->getResultType()));
 
                 /// Final for the same reason as `equals` above: `rewriteIn` would rewrite it again.
                 rewritten_nodes.emplace(in_function_node, in_function_node);

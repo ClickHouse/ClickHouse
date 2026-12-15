@@ -512,7 +512,7 @@ bool queryHasWithTotalsInAnySubqueryInJoinTree(const QueryTreeNodePtr & query_no
 
 QueryTreeNodePtr mergeConditionNodes(const QueryTreeNodePtr & left, const QueryTreeNodePtr & right, const ContextPtr & context)
 {
-    return FunctionNode::make_shared_function("and", QueryTreeNodes{left, right}, context, true);
+    return FunctionNode::operator_from_args("and", context, left, right);
 }
 
 QueryTreeNodePtr replaceTableExpressionsWithDummyTables(

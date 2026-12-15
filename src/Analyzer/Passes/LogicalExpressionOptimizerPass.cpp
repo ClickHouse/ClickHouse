@@ -1235,13 +1235,12 @@ static void convertNotEqualsChainToNotIn(
         /// would collapse `DateTime` to `UInt32`, an Enum to its underlying integer and so on, and
         /// the resulting `notIn` would compare different values than the notEquals it replaces.
 
-        auto not_in_function = FunctionNode::make_shared_function(*not_in_function_name, QueryTreeNodes{
-                                                                      expression.node,
-                                                                      std::make_shared<ConstantNode>(
-                                                                          std::move(args),
-                                                                          make_intrusive<DataTypeTuple>(
-                                                                              std::move(tuple_element_types)))
-                                                                  }, context, true);
+        auto not_in_function = FunctionNode::operator_from_args(*not_in_function_name, context,
+                                                                expression.node,
+                                                                std::make_shared<ConstantNode>(
+                                                                    std::move(args),
+                                                                    make_intrusive<DataTypeTuple>(
+                                                                        std::move(tuple_element_types))));
 
         /// `notIn` may be nullable where the notEquals it replaces was not (a Variant expression
         /// resolves through the variant adaptor to Nullable(UInt8)). Ancestors already captured the
@@ -2460,9 +2459,8 @@ private:
                     /// `x AND i < 300` after the always-true comparison is pruned). `AND` evaluates
                     /// operands as booleans, and a plain cast would truncate (`256::UInt32` -> 0),
                     /// so rewrite to `operand != 0` instead.
-                    QueryTreeNodePtr new_node = FunctionNode::make_shared_function(
-                        "notEquals", QueryTreeNodes{std::move(and_operands[0]), std::make_shared<ConstantNode>(0u)},
-                        getContext(), true);
+                    QueryTreeNodePtr new_node = FunctionNode::operator_from_args(
+                        "notEquals", getContext(), std::move(and_operands[0]), std::make_shared<ConstantNode>(0u));
                     if (!function_type->equals(*new_node->getResultType()))
                         new_node = createCastFunction(std::move(new_node), function_type, getContext());
                     node = std::move(new_node);

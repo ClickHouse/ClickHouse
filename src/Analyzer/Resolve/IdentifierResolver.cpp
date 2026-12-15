@@ -155,15 +155,14 @@ static FunctionNodePtr wrapExpressionNodeInFunctionWithSecondConstantStringArgum
     std::string second_argument,
     const ContextPtr & context)
 {
-    auto constant_value = std::make_shared<ConstantNode>(ConstantValue{second_argument, make_intrusive<DataTypeString>()});
-    return FunctionNode::make_shared_function(function_name,
-                                              QueryTreeNodes{
-                                                  expression, constant_value
-                                              },
-                                              FunctionFactory::instance().tryGet(function_name, context)->build({
-                                                  {nullptr, expression->getResultType(), {}},
-                                                  {constant_value->getColumn(), constant_value->getResultType(), {}}
-                                              }));
+    auto constant_value = std::make_shared<ConstantNode>(ConstantValue{
+        second_argument, make_intrusive<DataTypeString>()
+    });
+    return FunctionNode::from_args(function_name,
+                                   FunctionFactory::instance().tryGet(function_name, context)->build({
+                                       {nullptr, expression->getResultType(), {}},
+                                       {constant_value->getColumn(), constant_value->getResultType(), {}}
+                                   }), expression, constant_value);
 }
 
 static FunctionNodePtr wrapExpressionNodeInSubcolumn(QueryTreeNodePtr expression, std::string subcolumn_name, const ContextPtr & context)

@@ -265,7 +265,7 @@ public:
                 else
                     new_arguments[0] = std::move(if_arguments_nodes[2]);
 
-                new_arguments[1] = FunctionNode::make_shared_function("not", QueryTreeNodes{if_arguments_nodes[0]}, getContext(), true);
+                new_arguments[1] = FunctionNode::operator_from_args("not", getContext(), if_arguments_nodes[0]);
 
                 replaced_node = std::make_shared<FunctionNode>(function_node->getFunctionName() + "If");
                 replaced_node->getArguments().getNodes() = std::move(new_arguments);

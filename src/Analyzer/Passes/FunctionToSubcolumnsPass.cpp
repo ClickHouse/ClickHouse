@@ -694,12 +694,11 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
 
     /// The resolved Map LIKE node may be shared by multiple alias references. Keep its pattern
     /// argument intact while attaching the same node to the synthesized lambda.
-    auto like_function = FunctionNode::make_shared_function("like", QueryTreeNodes{
-                                                                std::make_shared<ColumnNode>(
-                                                                    NameAndTypePair{"x", map_element_type},
-                                                                    lambda_arguments),
-                                                                function_arguments_nodes[1]
-                                                            }, ctx.context, true);
+    auto like_function = FunctionNode::operator_from_args("like", ctx.context,
+                                                          std::make_shared<ColumnNode>(
+                                                              NameAndTypePair{"x", map_element_type},
+                                                              lambda_arguments),
+                                                          function_arguments_nodes[1]);
 
     auto lambda_type = make_intrusive<DataTypeFunction>(DataTypes{map_element_type}, like_function->getResultType());
     node = FunctionNode::from_args("arrayExists", ctx.context,
@@ -813,8 +812,8 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
                 return;
 
             function_node.getArguments().getNodes() = {
-                FunctionNode::make_shared_function(
-                    "not", QueryTreeNodes{std::make_shared<ColumnNode>(column, ctx.column_source)}, ctx.context, true)
+                FunctionNode::operator_from_args("not", ctx.context,
+                                                 std::make_shared<ColumnNode>(column, ctx.column_source))
             };
             resolveAggregateFunctionNodeByName(function_node, "sum");
         },

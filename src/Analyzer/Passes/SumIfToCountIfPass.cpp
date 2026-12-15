@@ -113,15 +113,15 @@ public:
         if (if_true_condition_value == 0 && !isNullableOrLowCardinalityNullable(cond_argument->getResultType()))
             /// Rewrite `sum(if(cond, 0, 1))` into `countIf(not(cond))` only if the condition cannot be NULL
             node = createCountIf(
-                FunctionNode::make_shared_function("not", QueryTreeNodes{nested_if_function_arguments_nodes[0]},
-                                                   getContext(), true), nested_if_function_arguments_nodes[2],
+                FunctionNode::operator_from_args("not", getContext(), nested_if_function_arguments_nodes[0]),
+                nested_if_function_arguments_nodes[2],
                 if_false_condition_value);
     }
 
 private:
-    QueryTreeNodePtr getMultiplyFunction(QueryTreeNodePtr left, QueryTreeNodePtr right)
+    [[nodiscard]] QueryTreeNodePtr getMultiplyFunction(QueryTreeNodePtr left, QueryTreeNodePtr right) const
     {
-        return FunctionNode::make_shared_function("multiply", QueryTreeNodes{left, right}, getContext(), true);
+        return FunctionNode::operator_from_args("multiply", getContext(), left, right);
     }
 
     /// The visited node can be referenced from several places of the query tree, so it is replaced, not modified.

@@ -986,18 +986,18 @@ inline Array getParameterValues(const FunctionNode & function_node)
     Array parameters;
     for (const auto & param : function_node.getParameters())
     {
-        auto * constant = param->as<ConstantNode>();
-        parameters.push_back(constant->getValue());
+        parameters.push_back(param->as<ConstantNode>()->getValue());
     }
 
     return parameters;
 }
 
-inline AggregateFunctionPtr resolveAggregateFunction(FunctionNode & function_node, const String & function_name)
+inline AggregateFunctionPtr resolveAggregateFunction(const FunctionNode & function_node, const String & function_name)
 {
     AggregateFunctionProperties properties;
-    auto action = NullsAction::EMPTY;
-    return AggregateFunctionFactory::instance().get(function_name, action, getArgumentNodeTypes(function_node), getParameterValues(function_node), properties);
+    return AggregateFunctionFactory::instance().get(function_name, NullsAction::EMPTY,
+                                                    getArgumentNodeTypes(function_node),
+                                                    getParameterValues(function_node), properties);
 }
 
 inline GeneralWindowFunctionPtr resolveWindowFunctionImpl(FunctionNode & function_node, const String & function_name, const ContextPtr & context)

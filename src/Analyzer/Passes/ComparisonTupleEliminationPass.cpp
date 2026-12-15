@@ -265,8 +265,7 @@ private:
             return {};
 
         if (comparison_function_name == "notEquals")
-            return FunctionNode::make_shared_function("not", QueryTreeNodes{result_function}, getContext(),
-                                                      true);
+            return FunctionNode::operator_from_args("not", getContext(), result_function);
 
         return result_function;
     }
@@ -280,10 +279,7 @@ private:
                                                           const QueryTreeNodePtr &rhs_argument,
                                                           const std::string &comparison_function_name) const
     {
-        return FunctionNode::make_shared_function(comparison_function_name,
-                                                  QueryTreeNodes{lhs_argument, rhs_argument},
-                                                  getContext(),
-                                                  true);
+        return FunctionNode::operator_from_args(comparison_function_name, getContext(), lhs_argument, rhs_argument);
     }
 
     [[nodiscard]] QueryTreeNodePtr makeNonFoldingComparisonFunction(const QueryTreeNodePtr &lhs_argument, const QueryTreeNodePtr &rhs_argument,
