@@ -206,6 +206,11 @@ void ReplicatedMergeTreeSink::setHasDependentMaterializedViews(bool has_dependen
         = has_dependent_views && context->getSettingsRef()[Setting::wait_for_part_commit_in_dependent_materialized_views];
 }
 
+void ReplicatedMergeTreeSink::setIsMaterializedViewTarget(bool is_view_target)
+{
+    is_materialized_view_target = is_view_target;
+}
+
 size_t ReplicatedMergeTreeSink::checkQuorumPrecondition(const ZooKeeperWithFaultInjectionPtr & zookeeper)
 {
     if (!isQuorumEnabled())
@@ -1323,6 +1328,15 @@ void ReplicatedMergeTreeSink::onStart()
     /// Delay only: the parts were already counted at sink construction, and counting them again
     /// here would include the parts committed by the sibling sinks of this very insert.
     storage.delayInsertOrThrowIfNeeded(&storage.partial_shutdown_event, context, /*allow_throw=*/ false);
+
+    /// A materialized view target is written after the source table of the INSERT, so it checks before any data flows.
+    if (is_materialized_view_target && isQuorumEnabled())
+    {
+        auto component_guard = Coordination::setCurrentComponent("ReplicatedMergeTreeSink::onStart");
+        ZooKeeperWithFaultInjectionPtr zookeeper = createKeeper("ReplicatedMergeTreeSink::onStart");
+        total_replicas_count = checkQuorumPrecondition(zookeeper);
+        quorum_precondition_checked = true;
+    }
 }
 
 void ReplicatedMergeTreeSink::onFinish()

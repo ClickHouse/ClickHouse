@@ -34,6 +34,22 @@ $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.zookeeper_log WHERE event_date
 
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM quorum_precondition_r1"
 
+# An INSERT without rows does not check the quorum, so it does not fail even though the quorum cannot be met.
+empty_query_id="${CLICKHOUSE_DATABASE}_empty_${RANDOM}${RANDOM}"
+$CLICKHOUSE_CLIENT --query_id="$empty_query_id" -q "INSERT INTO quorum_precondition_r1 SETTINGS insert_quorum = 4, insert_quorum_parallel = 1, async_insert = 0, max_insert_threads = 8, insert_keeper_fault_injection_probability = 0 SELECT 1, 'a' WHERE 0"
+
+# A materialized view target rejects the INSERT before the source table writes anything.
+$CLICKHOUSE_CLIENT -q "CREATE TABLE quorum_precondition_src (k UInt64, v String) ENGINE = MergeTree ORDER BY k"
+$CLICKHOUSE_CLIENT -q "CREATE MATERIALIZED VIEW quorum_precondition_mv TO quorum_precondition_r1 AS SELECT k, v FROM quorum_precondition_src"
+$CLICKHOUSE_CLIENT -q "INSERT INTO quorum_precondition_src SETTINGS insert_quorum = 4, insert_quorum_parallel = 1, async_insert = 0, wait_for_part_commit_in_dependent_materialized_views = 1, materialized_views_ignore_errors = 0, insert_keeper_fault_injection_probability = 0 VALUES (3, 'c')" 2>&1 | grep -q "TOO_FEW_LIVE_REPLICAS" && echo "TOO_FEW_LIVE_REPLICAS"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM quorum_precondition_src"
+
+$CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS zookeeper_log"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.zookeeper_log WHERE event_date >= yesterday() AND query_id = '$empty_query_id' AND type = 'Request' AND op_num = 'List' AND path = '$replicas_path'"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE quorum_precondition_mv"
+$CLICKHOUSE_CLIENT -q "DROP TABLE quorum_precondition_src"
+
 for r in 1 2 3; do
     $CLICKHOUSE_CLIENT -q "DROP TABLE quorum_precondition_r$r SYNC"
 done

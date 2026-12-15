@@ -77,6 +77,7 @@ public:
     void consume(Chunk & chunk) override;
     void onFinish() override;
     void setHasDependentMaterializedViews(bool has_dependent_views) override;
+    void setIsMaterializedViewTarget(bool is_view_target) override;
 
     String getName() const override { return "ReplicatedMergeTreeSink"; }
 
@@ -151,6 +152,7 @@ protected:
     /// Only the majority-quorum calculation in `getQuorumSize` needs it; it is 0 until then.
     size_t total_replicas_count = 0;
     bool quorum_precondition_checked = false;
+    bool is_materialized_view_target = false;
     size_t quorum_timeout_ms;
     size_t max_parts_per_block;
 
