@@ -4225,8 +4225,8 @@ def test_comparison_operators_with_bool_modifier():
         ],
     )
 
-    # group_right(__name__) with bool: since Prometheus 3.11 (prometheus/prometheus#17159), `bool` drops `__name__` before
-    # `group_right(__name__)` copies it from the one side, so the result keeps `__name__="foo"`.
+    # group_right(__name__) with bool: `bool` drops `__name__` before `group_right(__name__)` copies it from the one side,
+    # so the result keeps `__name__="foo"`.
     do_query_test(
         "(foo >= bool on(size) group_right(__name__) bar)[50:10]",
         150,

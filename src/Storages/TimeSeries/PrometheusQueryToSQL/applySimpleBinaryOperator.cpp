@@ -301,7 +301,7 @@ namespace
         /// Add extra labels from the side "one".
         if (!operator_node->extra_labels.empty())
         {
-            /// `tags_to_copy` has `__name__` only if copying the metric name is allowed.
+            /// `tags_to_copy` has `__name__` only if it is listed in `group_left` or `group_right`.
             if (std::binary_search(tags_to_copy.begin(), tags_to_copy.end(), kMetricName))
             {
                 if (metric_name_dropped_from_side_one)
