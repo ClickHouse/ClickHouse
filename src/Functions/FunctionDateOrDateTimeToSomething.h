@@ -21,11 +21,11 @@ class FunctionDateOrDateTimeToSomething final : public IFunctionDateOrDateTime<T
 public:
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionDateOrDateTimeToSomething>(); }
 
-    /// E.g. `toRelativeSecondNum` of a `Date`, see `dateResultDependsOnSetting`.
+    /// E.g. `toRelativeSecondNum` of a `Date`, see `dateResultDependsOnSetting`, but not with a time zone argument.
     [[nodiscard]] bool resultDependsOnSetting(
         const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
     {
-        return dateResultDependsOnSetting(setting, arguments);
+        return arguments.size() < 2 && dateResultDependsOnSetting(setting, arguments);
     }
 
     [[nodiscard]] String getSignatureString() const override

@@ -103,6 +103,8 @@ struct CapturedResultSettings
     M(Bool, input_format_try_infer_datetimes_only_datetime64) \
     M(Bool, input_format_try_infer_exponent_floats) \
     M(Bool, input_format_try_infer_variants) \
+    M(Bool, allow_special_bool_values_inside_variant) \
+    M(Bool, input_format_null_as_default) \
     JSON_INFERENCE_RESULT_SETTINGS(M)
 
 /// More settings of inferring the type of a value from `JSON` text, for a `Dynamic`, `Variant` or `JSON` result. See

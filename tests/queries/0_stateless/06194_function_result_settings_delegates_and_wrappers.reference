@@ -42,3 +42,18 @@ format query from json	1
 json int with a date time mode	1
 split by regexp with a zero limit	1
 divide exact	1
+parse without a zone expected	1
+parse without a zone	1
+json extract bool type expected	1
+json extract bool type	1
+starts with dates expected	1
+starts with dates	1
+sample of a nested concat expected	20
+sample of a nested concat	20
+comparison variant bool expected	1
+comparison variant bool	1
+comparison json null expected	1
+comparison json null	1
+date diff in days	1
+relative second with an explicit zone	1
+float to json	1

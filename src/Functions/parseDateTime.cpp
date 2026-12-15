@@ -736,14 +736,11 @@ namespace
         static constexpr FunctionResultSettings result_settings
             = parse_syntax == ParseSyntax::MySQL ? FunctionResultSettings(mysql_result_settings) : FunctionResultSettings(joda_result_settings);
 
-        /// A time zone argument fixes the time zone of the result.
+        /// A time zone argument, after the text and the format, places the parsed time instead of the session.
         [[nodiscard]] bool resultDependsOnSetting(
-            const FunctionResultSetting & setting, const DataTypes & /*arguments*/, const DataTypePtr & result_type) const override
+            const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
         {
-            if (!(setting == FunctionResultSetting(Setting::session_timezone)))
-                return true;
-            const auto * time_zone = result_type ? dynamic_cast<const TimezoneMixin *>(removeNullable(result_type).get()) : nullptr;
-            return !time_zone || !time_zone->hasExplicitTimeZone();
+            return !(setting == FunctionResultSetting(Setting::session_timezone)) || arguments.size() < 3;
         }
 
         explicit FunctionParseDateTimeImpl(ContextPtr context)

@@ -1,5 +1,6 @@
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Common/IntervalKind.h>
 #include <Columns/ColumnString.h>
@@ -352,6 +353,19 @@ public:
             const Field time_zone = (*arguments[3].column)[0];
             if (time_zone.getType() == Field::Types::String && !time_zone.safeGet<String>().empty())
                 return false;
+        }
+        /// Two dates differ by whole days, weeks, months, quarters and years without a time zone.
+        if (arguments.size() >= 3 && arguments[0].column && isDateOrDate32(removeNullable(arguments[1].type))
+            && isDateOrDate32(removeNullable(arguments[2].type)))
+        {
+            const Field unit = (*arguments[0].column)[0];
+            if (unit.getType() == Field::Types::String)
+            {
+                static constexpr std::string_view calendar_units[] = {"year", "years", "yy", "yyyy", "quarter", "quarters", "qq", "q",
+                    "month", "months", "mm", "m", "week", "weeks", "wk", "ww", "day", "days", "dd", "d"};
+                if (std::ranges::contains(calendar_units, Poco::toLower(unit.safeGet<String>())))
+                    return false;
+            }
         }
         DataTypes types;
         for (const auto & argument : arguments)

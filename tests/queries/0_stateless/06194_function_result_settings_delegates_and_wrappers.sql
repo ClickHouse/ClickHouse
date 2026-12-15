@@ -31,6 +31,15 @@ DROP TABLE IF EXISTS t_format_query_from_json;
 DROP TABLE IF EXISTS t_json_int_date_time_mode;
 DROP TABLE IF EXISTS t_split_by_regexp_zero_limit;
 DROP TABLE IF EXISTS t_divide_exact;
+DROP TABLE IF EXISTS t_parse_without_zone;
+DROP TABLE IF EXISTS t_json_extract_bool_type;
+DROP TABLE IF EXISTS t_starts_with_dates;
+DROP TABLE IF EXISTS t_date_diff_days;
+DROP TABLE IF EXISTS t_relative_second_explicit_zone;
+DROP TABLE IF EXISTS t_sample_nested_concat;
+DROP TABLE IF EXISTS t_comparison_variant_bool;
+DROP TABLE IF EXISTS t_comparison_json_null;
+DROP TABLE IF EXISTS t_float_to_json;
 
 SET session_timezone = 'UTC', date_time_output_format = 'simple', allow_simdjson = 1, output_format_values_escape_quote_with_quote = 0;
 
@@ -205,6 +214,69 @@ SELECT 'split by regexp with a zero limit', count() FROM t_split_by_regexp_zero_
 SETTINGS force_primary_key = 1, splitby_max_substrings_includes_remaining_string = 1;
 SELECT 'divide exact', count() FROM t_divide_exact WHERE divideExact(n, 2) = 2 SETTINGS force_primary_key = 1, decimal_check_overflow = 0;
 
+SET session_timezone = 'UTC', precise_float_parsing = 1, date_time_output_format = 'simple', allow_special_bool_values_inside_variant = 0,
+    input_format_null_as_default = 1, output_format_always_write_decimal_point_in_float_and_decimal = 0,
+    output_format_json_quote_64bit_floats = 0;
+
+CREATE TABLE t_parse_without_zone (s String, INDEX idx toUInt32(parseDateTime(s, '%F')) TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_parse_without_zone VALUES ('2024-01-02');
+CREATE TABLE t_json_extract_bool_type (s String, INDEX idx toUInt8(JSONExtract(s, 'Bool')) TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_json_extract_bool_type VALUES ('"0.0000025499999999999999930e8"');
+CREATE TABLE t_starts_with_dates (d Date32, ts DateTime('UTC')) ENGINE = MergeTree ORDER BY (17 + startsWith([d], [ts]))
+SETTINGS index_granularity = 1;
+INSERT INTO t_starts_with_dates VALUES ('2024-01-01', '2023-12-31 10:00:00');
+CREATE TABLE t_date_diff_days (d Date, e Date) ENGINE = MergeTree ORDER BY dateDiff('day', d, e);
+INSERT INTO t_date_diff_days VALUES ('2024-01-01', '2024-01-02');
+CREATE TABLE t_relative_second_explicit_zone (d Date) ENGINE = MergeTree ORDER BY toRelativeSecondNum(d, 'UTC');
+INSERT INTO t_relative_second_explicit_zone VALUES ('2024-01-01');
+CREATE TABLE t_sample_nested_concat (dt DateTime('UTC')) ENGINE = MergeTree
+ORDER BY cityHash64(concat([dt])) SAMPLE BY cityHash64(concat([dt])) SETTINGS index_granularity = 1;
+INSERT INTO t_sample_nested_concat SELECT toDateTime(1704067200 + number * 3600, 'UTC') FROM numbers(48);
+CREATE TABLE t_comparison_variant_bool (a Array(Variant(Bool, Int64)), INDEX idx (17 + equals(a, '[1]')) TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_comparison_variant_bool SELECT CAST('[true]', 'Array(Variant(Bool, Int64))');
+CREATE TABLE t_comparison_json_null (j JSON(a Variant(Array(UInt8), String)), INDEX idx (17 + equals(j, '{"a":[null]}')) TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_comparison_json_null VALUES ('{"a":"[null]"}');
+CREATE TABLE t_float_to_json (f Float64) ENGINE = MergeTree ORDER BY toJSONString(f);
+INSERT INTO t_float_to_json VALUES (1);
+
+SELECT 'parse without a zone expected', count() FROM t_parse_without_zone
+WHERE toUInt32(parseDateTime(s, '%F')) = toUInt32(toDateTime('2024-01-02 00:00:00', 'Pacific/Kiritimati'))
+SETTINGS session_timezone = 'Pacific/Kiritimati', use_skip_indexes = 0, optimize_time_filter_with_preimage = 0;
+SELECT 'parse without a zone', count() FROM t_parse_without_zone
+WHERE toUInt32(parseDateTime(s, '%F')) = toUInt32(toDateTime('2024-01-02 00:00:00', 'Pacific/Kiritimati'))
+SETTINGS session_timezone = 'Pacific/Kiritimati', optimize_time_filter_with_preimage = 0;
+SELECT 'json extract bool type expected', count() FROM t_json_extract_bool_type WHERE toUInt8(JSONExtract(s, 'Bool')) = 0
+SETTINGS precise_float_parsing = 0, use_skip_indexes = 0;
+SELECT 'json extract bool type', count() FROM t_json_extract_bool_type WHERE toUInt8(JSONExtract(s, 'Bool')) = 0
+SETTINGS precise_float_parsing = 0;
+SELECT 'starts with dates expected', count() FROM t_starts_with_dates WHERE 17 + startsWith([d], [ts]) = 18
+SETTINGS session_timezone = 'Pacific/Kiritimati', use_primary_key = 0;
+SELECT 'starts with dates', count() FROM t_starts_with_dates WHERE 17 + startsWith([d], [ts]) = 18
+SETTINGS session_timezone = 'Pacific/Kiritimati';
+SELECT 'sample of a nested concat expected', count() FROM t_sample_nested_concat WHERE cityHash64(concat([dt])) < 9223372036854775808
+SETTINGS date_time_output_format = 'unix_timestamp', use_primary_key = 0;
+SELECT 'sample of a nested concat', count() FROM t_sample_nested_concat SAMPLE 0.5 SETTINGS date_time_output_format = 'unix_timestamp';
+SELECT 'comparison variant bool expected', count() FROM t_comparison_variant_bool WHERE 17 + equals(a, '[1]') = 18
+SETTINGS allow_special_bool_values_inside_variant = 1, use_skip_indexes = 0;
+SELECT 'comparison variant bool', count() FROM t_comparison_variant_bool WHERE 17 + equals(a, '[1]') = 18
+SETTINGS allow_special_bool_values_inside_variant = 1;
+SELECT 'comparison json null expected', count() FROM t_comparison_json_null WHERE 17 + equals(j, '{"a":[null]}') = 18
+SETTINGS input_format_null_as_default = 0, use_skip_indexes = 0;
+SELECT 'comparison json null', count() FROM t_comparison_json_null WHERE 17 + equals(j, '{"a":[null]}') = 18
+SETTINGS input_format_null_as_default = 0;
+
+SELECT 'date diff in days', count() FROM t_date_diff_days WHERE dateDiff('day', d, e) = 1
+SETTINGS force_primary_key = 1, session_timezone = 'Pacific/Kiritimati';
+SELECT 'relative second with an explicit zone', count() FROM t_relative_second_explicit_zone
+WHERE toRelativeSecondNum(d, 'UTC') = toRelativeSecondNum(toDate('2024-01-01'), 'UTC')
+SETTINGS force_primary_key = 1, session_timezone = 'Pacific/Kiritimati';
+SELECT 'float to json', count() FROM t_float_to_json WHERE toJSONString(f) = '1'
+SETTINGS force_primary_key = 1, output_format_always_write_decimal_point_in_float_and_decimal = 1;
+
 DROP TABLE t_concat_one_argument;
 DROP TABLE t_tuple_to_json_parser;
 DROP TABLE t_tuple_to_json_time;
@@ -233,3 +305,12 @@ DROP TABLE t_format_query_from_json;
 DROP TABLE t_json_int_date_time_mode;
 DROP TABLE t_split_by_regexp_zero_limit;
 DROP TABLE t_divide_exact;
+DROP TABLE t_parse_without_zone;
+DROP TABLE t_json_extract_bool_type;
+DROP TABLE t_starts_with_dates;
+DROP TABLE t_date_diff_days;
+DROP TABLE t_relative_second_explicit_zone;
+DROP TABLE t_sample_nested_concat;
+DROP TABLE t_comparison_variant_bool;
+DROP TABLE t_comparison_json_null;
+DROP TABLE t_float_to_json;

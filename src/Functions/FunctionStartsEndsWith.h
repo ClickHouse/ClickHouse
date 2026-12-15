@@ -4,7 +4,9 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <Core/Settings.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/GatherUtils/GatherUtils.h>
 #include <Functions/GatherUtils/Sources.h>
 #include <Functions/IFunction.h>
@@ -17,6 +19,10 @@
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsTimezone session_timezone;
+}
 
 using namespace GatherUtils;
 
@@ -90,6 +96,17 @@ class FunctionStartsEndsWith final : public IFunction
 {
 public:
     static constexpr auto name = Name::name;
+    /// `session_timezone`: arrays are compared as their common type, e.g. a `DateTime64` of a `Date32` and a `DateTime`.
+    static constexpr FunctionResultSetting result_settings[] = {Setting::session_timezone};
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        if (arguments.size() != 2 || !isArray(arguments[0]))
+            return false;
+        auto common_type = tryGetLeastSupertype(arguments);
+        return !common_type || commonTypeResultDependsOnSetting(setting, arguments, common_type);
+    }
     static constexpr auto is_utf8 = Name::is_utf8;
     static constexpr bool is_case_insensitive = Name::is_case_insensitive;
 

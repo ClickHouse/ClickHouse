@@ -135,8 +135,9 @@ namespace
             if (setting == FunctionResultSetting(Setting::output_format_json_quote_decimals)
                 || setting == FunctionResultSetting(Setting::output_format_decimal_trailing_zeros))
                 return is([](const IDataType & type) { return isDecimal(type); });
+            /// `JSON` numbers are written without it.
             if (setting == FunctionResultSetting(Setting::output_format_always_write_decimal_point_in_float_and_decimal))
-                return is([](const IDataType & type) { return isDecimal(type) || isFloat(type); });
+                return is([](const IDataType &) { return false; });
             if (setting == FunctionResultSetting(Setting::output_format_trim_fixed_string))
                 return is([](const IDataType & type) { return isFixedString(type); });
             /// Names of tuple elements and keys of maps are text too.

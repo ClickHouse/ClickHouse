@@ -118,8 +118,8 @@ void collectResultSettings(
     VectorWithMemoryTracking<const ActionsDAG::Node *> enclosing;
     size_t conditional_depth = 0;
     /// `lambda_body`: the nodes of the body of the lambda around `ast_node`, if any. A call there has no node in `dag`.
-    /// `at_position`: the node in the same position under the node of the parent, for a call whose name differs from the AST, e.g.
-    /// with a constant inside, which the analyzer names by its type.
+    /// `at_position`: the node in the same position under the node of the parent, for a call whose name differs from the AST, e.g. of
+    /// `toString` for `concat` of one argument, or of a call with a constant inside, which the analyzer names by its type.
     auto visit = [&](this auto & self, const IAST & ast_node, const NodesByName * lambda_body, const ActionsDAG::Node * at_position) -> void
     {
         const auto * function = ast_node.as<ASTFunction>();
@@ -137,8 +137,7 @@ void collectResultSettings(
             const NodesByName & scope = lambda_body ? *lambda_body : nodes;
             if (auto it = scope.find(function->getColumnName()); it != scope.end())
                 call = skip_aliases(it->second);
-            else if (at_position && at_position->type == ActionsDAG::ActionType::FUNCTION && at_position->function_base
-                && at_position->function_base->getName() == function->name)
+            else if (at_position && at_position->type == ActionsDAG::ActionType::FUNCTION && at_position->function_base)
                 call = at_position;
         }
         const ActionsDAG::Node * node = lambda_body ? nullptr : call;

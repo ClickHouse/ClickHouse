@@ -847,7 +847,8 @@ public:
             auto may_hold_any = [](const IDataType & type) { return isDynamic(type) || isVariant(type) || isObject(type); };
             return anyInTypeTree(*arguments[0], [&](const IDataType & type) { return isStringOrFixedString(type) || may_hold_any(type); })
                 && anyInTypeTree(*getResultType(), [&](const IDataType & type)
-                    { return (isNumber(type) && !isWrittenAsBool(type)) || isDecimal(type) || may_hold_any(type); });
+                    { return (isNumber(type) && (!isWrittenAsBool(type) || std::string_view(Name::name) != "JSONExtractBool"))
+                        || isDecimal(type) || may_hold_any(type); });
         }
         if (setting == FunctionResultSetting(Setting::json_extract_use_cast_string_to_date_time_mode))
             return anyInTypeTree(*getResultType(), [](const IDataType & type)
