@@ -100,7 +100,7 @@ private:
     }
 };
 
-/// Bytes of the parts being moved off each disk, by disk name, for all tables, since tables share disks.
+/// Bytes of the parts that any table is moving off each disk, by disk name.
 struct PartsMovingOffDisks
 {
     std::mutex mutex;
@@ -184,7 +184,6 @@ bool MergeTreePartsMover::selectPartsForMove(
                 {
                     UInt64 required_maximum_available_space = static_cast<UInt64>(static_cast<double>(*total_space) * policy->getMoveFactor());
 
-                    /// Parts already being moved off the disk free it when their moves finish.
                     auto moving_off_it = moving_off.bytes.find(disk->getName());
                     UInt64 free_after_moves = *unreserved_space + (moving_off_it != moving_off.bytes.end() ? moving_off_it->second : 0);
 

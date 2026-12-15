@@ -69,8 +69,7 @@ public:
         const AllowedMovingPredicate & can_move,
         const std::lock_guard<std::mutex> & moving_parts_lock);
 
-    /// Counts the parts as being moved off their disks until their entries are destroyed,
-    /// for moves that `selectPartsForMove` did not select (`ALTER TABLE ... MOVE`).
+    /// Counts the parts as moving off their disks while their entries live (for `ALTER TABLE ... MOVE`).
     static void countPartsMovingOffDisks(MergeTreeMovingParts & parts_to_move);
 
     /// Copies part to selected reservation in detached folder. Throws exception if part already exists.
