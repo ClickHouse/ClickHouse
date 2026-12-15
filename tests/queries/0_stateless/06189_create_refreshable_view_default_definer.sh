@@ -1,17 +1,14 @@
 #!/usr/bin/env bash
 
-# `default_view_definer` names the definer of a view that states none. The name it supplies is the definer in
-# every way a stated one is: it takes the `SET DEFINER` grant on that user, and it is written into the stored
-# definition. Empty, it names no user at all: `ASTUserNameWithHost` builds an `ASTIdentifier` from the empty
-# name, whose constructor asserts it is not empty, so a build with assertions stops there; a build without them
-# asks for `SET DEFINER` on a user named by nothing, and reports that rather than the setting. It is refused
-# instead, where the setting is applied.
+# `default_view_definer` names the definer of a view that states none: the name it supplies takes the
+# `SET DEFINER` grant and is written into the stored definition. Empty, it names no user at all, and is
+# refused where the setting is applied.
 #
 # A refreshable materialized view is the one shape that still reaches those defaults from a `CREATE`: a view
 # that states no `SQL SECURITY` keeps none with the shipped `ignore_empty_sql_security_in_create_view_query`.
-# It refreshes with `APPEND`, because a refresh that replaces the target instead checks `DROP TABLE`,
-# `CREATE TABLE`, `SELECT` and `INSERT` on it as the definer, which is a second thing to grant and nothing
-# this test is about; and `EMPTY`, so no refresh runs while the test does.
+# It refreshes with `APPEND`, because a refresh that replaces the target checks `DROP TABLE`, `CREATE TABLE`,
+# `SELECT` and `INSERT` on it as the definer, which is nothing this test is about; and `EMPTY`, so no refresh
+# runs while the test does.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -29,10 +26,8 @@ GRANT CREATE VIEW, SHOW TABLES, SHOW COLUMNS ON ${db}.* TO ${user};
 GRANT SELECT, INSERT ON ${db}.target TO ${user};
 "
 
-# Prints the grant the create needed, or `accepted`. An unexpected error is printed whole, so that a failure
-# of this test says what went wrong. Success is the exit status, not the absence of output: the client sends
-# server logs at `CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL`, and a `Replicated` database answers a `CREATE` with a
-# status row per host, either of which a create that went through would otherwise be read from.
+# Success is the exit status, not the absence of output: the client sends server logs at
+# `CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL`, and a `Replicated` database answers a `CREATE` with a status row.
 function create_as_user()
 {
     local output

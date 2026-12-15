@@ -4,11 +4,9 @@
 # Tag no-replicated-database: a query reaching a `Replicated` database as an `ON CLUSTER` entry is refused
 # outright - `It's not initial query. ON CLUSTER is not allowed for Replicated database.`
 
-# A view with `SQL SECURITY DEFINER` runs its query as the definer, so creating one for somebody else
-# needs `SET DEFINER` on that user, which `InterpreterCreateQuery::processSQLSecurityOption` requires of
-# an ordinary `CREATE`. The hosts of `RESTORE ... ON CLUSTER` create the restored tables without the
-# user, so that check cannot fire there, and the initiator has to require the grant instead -- as it
-# does for the engines the hosts will create.
+# Creating a view that runs as somebody else needs `SET DEFINER` on that user, which
+# `processSQLSecurityOption` requires of an ordinary `CREATE`. The hosts of `RESTORE ... ON CLUSTER`
+# create without the user, so that check cannot fire there and the initiator has to require it instead.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -50,15 +48,12 @@ BACKUP TABLE ${db}.v_foreign, TABLE ${db}.mv_foreign, TABLE ${db}.v_own, TABLE $
     TO ${backup} FORMAT Null;
 "
 
-# Prints the grant the query needed, or `accepted`. An unexpected error is printed whole, so that a
-# failure of this test says what went wrong. Success is the exit status, not the absence of output: a
-# query that reaches the cluster prints a status row per host, which `--distributed_ddl_output_mode
-# throw` is set for - it is what turns a failure on a host into an exception here.
+# Success is the exit status, not the absence of output: a query reaching the cluster prints a status row
+# per host. `--distributed_ddl_output_mode throw` is what turns a failure on a host into an exception here.
 #
-# The entry format is held below `DDLLogEntry::INITIATOR_USER_VERSION` so the entry carries no user and
-# the hosts run without one, which is the case this test is about. A host that had the user would check
-# `SELECT` on the tables a restored materialized view reads, which the restoring user is not granted on
-# purpose, so the restore that the `SET DEFINER` grant lets through would be denied for another reason.
+# The entry format is held below `DDLLogEntry::INITIATOR_USER_VERSION` so the entry carries no user and the
+# hosts run without one, which is the case this test is about. A host that had the user would also check
+# `SELECT` on the tables a restored materialized view reads, which the user is not granted on purpose.
 function as_user()
 {
     local output

@@ -2655,8 +2655,7 @@ LoadingStrictnessLevel InterpreterCreateQuery::getTableLoadingStrictnessLevel(co
         create.attach, /*force_attach*/ false, /*has_force_restore_data_flag*/ false, is_replay, full_definition, is_restore_from_backup);
 }
 
-/// Whether a `CREATE` that states no `SQL SECURITY` is given one from the defaults, and so has a security
-/// type and possibly a definer to authorize. The engines that carry a clause of their own always state it.
+/// A refreshable view reaches the defaults even with `ignore_empty_sql_security_in_create_view_query`.
 static bool defaultsSQLSecurity(const ASTCreateQuery & create, const ContextPtr & context)
 {
     return create.supportSQLSecurity()
@@ -4997,7 +4996,6 @@ InterpreterCreateQuery::ResolvedSQLSecurity InterpreterCreateQuery::resolveSQLSe
     }
     else
     {
-        /// If no SQL security is specified, apply default from default_*_view_sql_security setting.
         resolved.type = is_materialized_view ? settings[Setting::default_materialized_view_sql_security]
                                              : settings[Setting::default_normal_view_sql_security];
 
@@ -5011,18 +5009,14 @@ InterpreterCreateQuery::ResolvedSQLSecurity InterpreterCreateQuery::resolveSQLSe
                 resolved.definer = default_definer;
                 resolved.definer_from_resolution = true;
             }
-            /// An empty `default_view_definer` names no user, leaving a `DEFINER` security type with no definer
-            /// to go with it. That is reported rather than refused here, because this also runs on the initiator
-            /// of an `ON CLUSTER` query to predict what the hosts will resolve, and it is their own
-            /// `ignore_empty_sql_security_in_create_view_query` that decides whether they read this setting at
-            /// all. It is refused where it is applied, in `processSQLSecurityOption`.
+            /// An empty `default_view_definer` leaves a `DEFINER` type with no definer. Not refused here:
+            /// this also predicts what another host resolves, and that host's own
+            /// `ignore_empty_sql_security_in_create_view_query` decides whether it reads the setting at all.
         }
     }
 
-    /// Resolves `DEFINER = CURRENT_USER`. With no user to resolve it to it changes the security type instead:
-    /// while attaching a view for the first time after migration, and on the hosts of an `ON CLUSTER` query
-    /// that carries no user, which is how a materialized view ends up running with no user at all. The clause
-    /// stays `CURRENT_USER` there, so that the stored definition says what it resolved from.
+    /// With no user to resolve to - a first attach after migration, or an `ON CLUSTER` host carrying none -
+    /// the type changes instead, and the clause keeps saying `CURRENT_USER` in the stored definition.
     if (resolved.definer_is_current_user)
     {
         if (current_user_name.empty())
@@ -5045,9 +5039,8 @@ AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(const ASTCreat
     if (!sql_security && !defaultsSQLSecurity(create, context_))
         return required_access;
 
-    /// What has to be authorized is the security the creating host will resolve, which is asked of the same
-    /// function that host will use, rather than read off the clause here: a `DEFINER = CURRENT_USER` the host
-    /// cannot resolve is what makes a materialized view `SQL SECURITY NONE`, with no user at all to run as.
+    /// Authorize the security the creating host will resolve, so ask the function that host uses: a
+    /// `CURRENT_USER` it cannot resolve is what makes a materialized view `SQL SECURITY NONE`.
     const String current_user_name = context_->getUserName();
     const std::string_view host_user_name = created_without_user ? std::string_view{} : current_user_name;
     const auto resolved
@@ -5065,22 +5058,18 @@ void InterpreterCreateQuery::processSQLSecurityOption(ContextMutablePtr context_
     const auto current_user_name = context_->getUserName();
     const auto resolved = resolveSQLSecurity(&sql_security, is_materialized_view, current_user_name, context_->getSettingsRef());
 
-    /// A `DEFINER` security type with neither a definer nor a `CURRENT_USER` to resolve to one has a single
-    /// source: an empty `default_view_definer`. A stated `SQL SECURITY DEFINER` without a `DEFINER =` clause is
-    /// given `CURRENT_USER` by the parser, and a `CURRENT_USER` with nobody to resolve it to changes the type
-    /// instead. Carried on as the definer, the empty name reaches `ASTUserNameWithHost`, which builds an
-    /// `ASTIdentifier` from it, and that constructor asserts the name is not empty: a build with assertions
-    /// stops there, and a build without them asks for `SET DEFINER` on a user named by nothing, reporting that
-    /// instead of the setting that is actually wrong.
+    /// Only an empty `default_view_definer` reaches this state, so the message names it: a stated
+    /// `SQL SECURITY DEFINER` with no `DEFINER =` is given `CURRENT_USER` by the parser, and a `CURRENT_USER`
+    /// with nobody to resolve it to changes the type instead. Carried on, the empty name reaches the
+    /// `ASTIdentifier` of `ASTUserNameWithHost`, whose constructor asserts it is not empty.
     if (resolved.type == SQLSecurityType::DEFINER && resolved.definer.empty() && !resolved.definer_is_current_user)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "Setting `default_view_definer` is empty, so a view that states no `DEFINER` cannot be given one. "
             "Set it to a user name, or to `CURRENT_USER`");
 
-    /// The decision goes into the query, which is what gets stored as the view's definition, so an explicit
-    /// definer stays as it was written: `DEFINER = 'alice'` keeps the quotes that the definition comparison of
-    /// `RESTORE` and `ATTACH` goes by. Only a definer this resolution supplied is written.
+    /// The query is what gets stored as the definition, so a definer the user wrote stays as written:
+    /// `DEFINER = 'alice'` keeps the quotes that the definition comparison of `RESTORE` and `ATTACH` goes by.
     sql_security.type = resolved.type;
     sql_security.is_definer_current_user = resolved.definer_is_current_user;
     if (resolved.definer_from_resolution)

@@ -135,29 +135,23 @@ public:
 
     void extendQueryLogElemImpl(QueryLogElement & elem, const ASTPtr & ast, ContextPtr) const override;
 
-    /// The SQL security a `CREATE` ends up with, once the defaults are applied and `DEFINER = CURRENT_USER` is
-    /// resolved. `definer` is empty when the resolved security has none.
+    /// The SQL security a `CREATE` ends up with, once the defaults are applied and `CURRENT_USER` is resolved.
     struct ResolvedSQLSecurity
     {
         SQLSecurityType type = SQLSecurityType::INVOKER;
-        /// The definer the creating host ends up with, empty where the resolved security has none - and
-        /// where an empty `default_view_definer` left a `DEFINER` type with no user to go with it, which
-        /// `processSQLSecurityOption` refuses when it applies the resolution.
+        /// Empty where the resolved security has none, and where an empty `default_view_definer` left a
+        /// `DEFINER` type without one, which `processSQLSecurityOption` refuses.
         String definer;
-        /// The definer was stated, or defaulted, as `CURRENT_USER`, whether or not there was a user to
-        /// resolve it to. The clause keeps saying so, which is what the stored definition is written from.
+        /// Stated, or defaulted, as `CURRENT_USER`, whether or not there was a user to resolve it to.
         bool definer_is_current_user = false;
-        /// This resolution supplied the definer, so the query has to be given it. Tells a definer the query
-        /// already carries, which must stay as it was written, from one resolved here - and the empty name
-        /// of an empty `default_view_definer` from no definer at all.
+        /// This resolution supplied the definer, so the query has to be given it; one the query already
+        /// carries stays as it was written.
         bool definer_from_resolution = false;
     };
 
     /// The decision half of `processSQLSecurityOption`, without its access checks and without touching the
-    /// query. Split out so that a caller which has to predict the outcome on another host -- the initiator of
-    /// `ON CLUSTER`, whose hosts may create without a user -- asks this rather than reimplementing the defaults.
-    /// `sql_security` is null for a `CREATE` that states no clause, `current_user_name` empty for a host that
-    /// creates without a user.
+    /// query, so a caller predicting the outcome on another host asks this rather than reimplementing it.
+    /// `sql_security` is null when the `CREATE` states no clause, `current_user_name` empty for a host with no user.
     static ResolvedSQLSecurity resolveSQLSecurity(
         const ASTSQLSecurity * sql_security, bool is_materialized_view, std::string_view current_user_name, const Settings & settings);
 
