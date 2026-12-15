@@ -4,9 +4,11 @@
         <short_circuit_function_evaluation>enable</short_circuit_function_evaluation>
     </settings>
 
-    <create_query>CREATE TABLE first_non_default_casts (a UInt32, b Float64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE first_non_default_casts (a UInt32, b Float64, c UInt32, na Nullable(UInt32)) ENGINE = Memory</create_query>
     <fill_query>
-        INSERT INTO first_non_default_casts SELECT number % 2, number % 3 FROM numbers(50000000)
+        INSERT INTO first_non_default_casts
+        SELECT number % 2, number % 3, number % 5, if(number % 2 = 0, NULL, toNullable(toUInt32(1)))
+        FROM numbers(50000000)
     </fill_query>
 
     <!-- Hash every row for a stable measurement when the regex is skipped entirely. -->
@@ -51,6 +53,8 @@
 
     <!-- Keep the potentially throwing cast lazy and measure the cost of selecting its rows. -->
     <query>SELECT sum(firstNonDefault(a, toUInt32(b))) FROM first_non_default_casts</query>
+    <query>SELECT sum(firstNonDefault(a, toUInt32(b), c)) FROM first_non_default_casts</query>
+    <query>SELECT sum(firstNonDefault(na, toUInt32(b))) FROM first_non_default_casts</query>
 
     <!-- Division with a variable divisor on the rows where the first argument is default. -->
     <query>

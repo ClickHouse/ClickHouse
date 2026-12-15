@@ -1,10 +1,13 @@
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
 #include <Columns/MaskOperations.h>
 
+#include <Core/callOnTypeIndex.h>
 #include <DataTypes/DataTypeEnum.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/getLeastSupertype.h>
@@ -18,6 +21,8 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
+
+#include <algorithm>
 
 namespace DB
 {
@@ -94,11 +99,52 @@ ColumnPtr getDefaultRowsProbe(const ColumnWithTypeAndName & argument)
     return probe;
 }
 
+/// For native numbers, fill the result while building the mask for the next argument.
+/// The rows still unresolved at the end form the null map of a `Nullable` result.
+template <typename T>
+ColumnPtr executeLazyNumbers(ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t rows)
+{
+    const auto number_type = removeNullable(result_type);
+    auto result = ColumnVector<T>::create(rows, T{});
+    auto unresolved = ColumnUInt8::create(rows, static_cast<UInt8>(1));
+    auto & data = result->getData();
+    auto & mask = unresolved->getData();
+    size_t remaining = rows;
+    for (auto & argument : arguments)
+    {
+        if (remaining == rows)
+            executeColumnIfNeeded(argument);
+        else
+            maskedExecute(argument, mask);
+
+        /// Widening native numbers preserves zero. Keep the original nullability because
+        /// zero is a value for `Nullable` arguments and the default for plain numbers.
+        const auto column = castColumn(argument, argument.type->isNullable() ? result_type : number_type)->convertToFullIfWrapped();
+        const auto * nullable = typeid_cast<const ColumnNullable *>(column.get());
+        const auto & values = assert_cast<const ColumnVector<T> &>(nullable ? nullable->getNestedColumn() : *column);
+        const auto * nulls = nullable ? nullable->getNullMapData().data() : nullptr;
+        remaining = 0;
+        for (size_t row = 0; row < rows; ++row)
+        {
+            const bool is_default = nulls ? nulls[row] != 0 : values.isDefaultAt(row);
+            if (mask[row] && !is_default)
+                data[row] = values.getData()[row];
+            mask[row] &= is_default;
+            remaining += mask[row];
+        }
+        if (remaining == 0)
+            break;
+    }
+
+    if (result_type->isNullable())
+        return ColumnNullable::create(std::move(result), std::move(unresolved));
+    return result;
+}
+
 struct FirstNonDefaultRows
 {
     size_t argument = 0;
     IColumn::Offsets indices;
-    IColumn::Filter second_argument_mask;
 };
 
 FirstNonDefaultRows executeLazyArguments(ColumnsWithTypeAndName & arguments, size_t last_lazy_argument, size_t input_rows_count)
@@ -145,8 +191,6 @@ FirstNonDefaultRows executeLazyArguments(ColumnsWithTypeAndName & arguments, siz
             maskedExecute(arguments[i + 1], unresolved);
     }
 
-    if (arguments.size() == 2)
-        first.second_argument_mask = std::move(unresolved);
     return first;
 }
 
@@ -220,6 +264,24 @@ public:
                 return result_type->createColumn();
 
             evaluated = input_arguments;
+            const auto is_native_number = [](const ColumnWithTypeAndName & arg)
+            {
+                return isNativeNumber(removeNullable(*arg.type));
+            };
+            const auto & nested_type = removeNullable(*result_type);
+            if (isNativeNumber(nested_type) && std::ranges::all_of(evaluated, is_native_number))
+            {
+                ColumnPtr result;
+                auto execute_numeric = [&]<typename T>(TypePair<void, T>)
+                {
+                    result = executeLazyNumbers<T>(evaluated, result_type, input_rows_count);
+                    return true;
+                };
+                if (!callOnBasicType<void, true, true, false, false>(nested_type.getTypeId(), execute_numeric))
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected native number type {}", nested_type.getName());
+                return result;
+            }
+
             first_rows = executeLazyArguments(evaluated, static_cast<size_t>(last_lazy_argument), input_rows_count);
         }
 
@@ -254,15 +316,6 @@ public:
         if (input_rows_count == 0)
             return result_col;
 
-        /// The mask selects the result directly if casting the second argument preserves its default.
-        /// Widening a number preserves zero, but casting it to `Nullable` would produce zero instead of `NULL`.
-        if (!first_rows.second_argument_mask.empty()
-            && (arguments[1].type->equals(*result_type) || (isNativeNumber(*arguments[1].type) && isNativeNumber(*result_type))))
-        {
-            result_col->insertFromEither(*casted_columns[1], false, *casted_columns[0], false, first_rows.second_argument_mask);
-            return result_col;
-        }
-
         /// A value is "falsey" if it is the default of the ORIGINAL argument's type (NULL for Nullable).
         VectorWithMemoryTracking<ColumnPtr> default_probes(num_columns);
         auto get_default_probe = [&](size_t arg_idx) -> const IColumn &
@@ -272,8 +325,7 @@ public:
             return *default_probes[arg_idx];
         };
 
-        auto & first = first_rows.argument;
-        auto & non_default_rows = first_rows.indices;
+        auto & [first, non_default_rows] = first_rows;
         for (; non_default_rows.empty() && first < num_columns; ++first)
         {
             size_t num_defaults = get_default_probe(first).getNumberOfDefaultRows();
