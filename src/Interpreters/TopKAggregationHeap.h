@@ -185,7 +185,7 @@ protected:
 
     /// Scratch buffers; members only to avoid per-batch/per-trim allocation.
     std::vector<UInt8> skip_bitmap;         /// per-row skip decisions of the current batch
-    std::vector<UInt8> entry_rejected;      /// per dictionary entry of a `LowCardinality` batch column: whether the boundary rejects it
+    VectorWithMemoryTracking<UInt8> entry_rejected; /// per dictionary entry of a `LowCardinality` batch column: whether the boundary rejects it
     bool skip_bitmap_stale = false;         /// the boundary moved since the bitmap was filled, or there was none
     bool skip_bitmap_filled = false;        /// the bitmap of the current batch was compared with a boundary
     size_t batch_end = 0;                   /// the end of the current batch
