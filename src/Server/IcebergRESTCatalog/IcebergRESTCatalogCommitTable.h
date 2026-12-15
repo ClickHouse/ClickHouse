@@ -12,6 +12,10 @@ namespace DB::IcebergRESTCatalog
 
 bool isCreateCommit(const Poco::JSON::Array & requirements);
 
+/// Sets fields that Iceberg spec makes optional to their empty values, in place.
+/// Metadata of a registered table comes from another writer, which may omit them or write null.
+void fillOptionalTableMetadataFields(Poco::JSON::Object & metadata);
+
 /// Checks CommitTableRequest `requirements`. Returns the reason of the first failed requirement, if any.
 std::expected<void, String> checkTableRequirements(const Poco::JSON::Object & metadata, const Poco::JSON::Array & requirements);
 
