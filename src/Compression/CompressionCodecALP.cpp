@@ -467,7 +467,12 @@ private:
 
     char * encodeBlock(const char * source, const UInt16 float_count, char * dest)
     {
-        encodeBlockToState(source, float_count);
+#if USE_X86_64_MULTITARGET_CODE
+        if (isArchSupported(TargetArch::x86_64_v4))
+            encodeBlockToState_x86_64_v4(source, float_count);
+        else
+#endif
+            encodeBlockToState(source, float_count);
 
         /// Check if encoding yields size reduction
         const size_t total_encoded_size
@@ -550,6 +555,14 @@ private:
 
         return source;
     }
+
+#if USE_X86_64_MULTITARGET_CODE
+    /// `Float64` <-> `Int64` conversions don't vectorise on AVX2, so the block encoding is also compiled for AVX-512.
+    X86_64_V4_FUNCTION_SPECIFIC_ATTRIBUTE void encodeBlockToState_x86_64_v4(const char * source, const UInt16 float_count)
+    {
+        [[clang::always_inline]] encodeBlockToState(source, float_count);
+    }
+#endif
 
     EncodingParams selectBlockParams(const char * source, const UInt32 float_count)
     {
