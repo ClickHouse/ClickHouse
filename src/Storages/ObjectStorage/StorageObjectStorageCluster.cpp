@@ -46,6 +46,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
 }
@@ -464,6 +465,15 @@ std::optional<UInt64> StorageObjectStorageCluster::totalBytes(ContextPtr query_c
     return configuration->totalBytes(query_context);
 }
 
+bool StorageObjectStorageCluster::canSendToNodes(
+    const StorageObjectStorageConfiguration & configuration, const ContextPtr & context, const String & cluster_name)
+{
+    if (!configuration.isSourceAccessFiltered())
+        return true;
+    const auto cluster = cluster_name.empty() ? nullptr : context->tryGetCluster(cluster_name);
+    return cluster && !cluster->getSecret().empty();
+}
+
 void StorageObjectStorageCluster::updateQueryToSendIfNeeded(
     ASTPtr & query,
     const DB::StorageSnapshotPtr & storage_snapshot,
@@ -471,6 +481,12 @@ void StorageObjectStorageCluster::updateQueryToSendIfNeeded(
     const String & target_cluster_name,
     bool add_structure_and_format)
 {
+    if (!canSendToNodes(*configuration, context, target_cluster_name))
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "Not enough privileges. To execute this query, it's necessary to have the grant on the source without a filter: "
+            "the nodes of the cluster without an interserver secret read the table as the cluster user");
+
     auto * table_function = extractTableFunctionFromSelectQuery(query);
     if (!table_function)
         return;
@@ -612,6 +628,8 @@ RemoteQueryExecutor::Extension StorageObjectStorageCluster::getTaskIteratorExten
     ClusterPtr cluster,
     StorageMetadataPtr storage_metadata_snapshot) const
 {
+    checkWriteAccessIfErrorsAreRecorded(local_context);
+
     /// The objects of a table read over the replicas are not recorded into the query's
     /// `QueryConsumedObjectSets`, so the consistency check of the query result cache must not fall back to a
     /// fresh listing that could differ from what the replicas read. Fail closed for the table.
