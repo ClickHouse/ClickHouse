@@ -1,0 +1,33 @@
+-- A `DEFAULT` column the part does not store reads a column the part stores. Lightweight updates write the `DEFAULT`
+-- column and then its input in the same row: the `DEFAULT` expression is not executed in that row, where it would
+-- throw (`intDiv(100, a)` with `a` patched to 0), and its result would never be used.
+
+SET enable_lightweight_update = 1;
+
+DROP TABLE IF EXISTS t_lwu_stored_input;
+
+{% for version in ['v1', 'v2'] -%}
+
+SELECT '{{ version }}';
+
+CREATE TABLE t_lwu_stored_input (id UInt32, a UInt32) ENGINE = MergeTree ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, apply_patches_on_merge = 0, index_granularity = 1, patch_parts_version = '{{ version }}';
+
+INSERT INTO t_lwu_stored_input VALUES (0, 1), (1, 2), (2, 4);
+SYSTEM STOP MERGES t_lwu_stored_input;
+
+ALTER TABLE t_lwu_stored_input ADD COLUMN z UInt32 DEFAULT intDiv(100, a);
+ALTER TABLE t_lwu_stored_input ADD COLUMN y UInt32 DEFAULT z + 1;
+
+UPDATE t_lwu_stored_input SET z = 999 WHERE id = 0;
+UPDATE t_lwu_stored_input SET a = 0 WHERE id = 0;
+
+SELECT id, a, z, y FROM t_lwu_stored_input ORDER BY id SETTINGS max_threads = 1, max_block_size = 100;
+SELECT id, a, z, y FROM t_lwu_stored_input ORDER BY id SETTINGS max_threads = 1, max_block_size = 1;
+SELECT id, z FROM t_lwu_stored_input ORDER BY id;
+SELECT id, y FROM t_lwu_stored_input ORDER BY id;
+SELECT id FROM t_lwu_stored_input WHERE z > 30 ORDER BY id;
+
+DROP TABLE t_lwu_stored_input;
+
+{% endfor -%}

@@ -1,6 +1,10 @@
 #pragma once
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/PatchParts/MergeTreePatchReader.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <functional>
 
@@ -11,20 +15,31 @@ using RangeReaders = std::vector<MergeTreeRangeReader>;
 
 struct ColumnForPatch
 {
-    enum class Order
+    /// When the patch is applied to the column, see `MergeTreeReadersChain::getColumnsForPatches`.
+    enum class Stage
     {
-        /// Apply patch before converting the column to actual type.
-        BeforeConversions,
-        /// Apply patch after converting the column to actual type.
+        /// Before the conversions: the patch is older than a pending `MODIFY COLUMN` and has the type of the column in the part.
+        Direct,
+        /// Before the conversions, to the column alone converted to `applied_type`: the patch is older than a pending
+        /// `MODIFY COLUMN` and has another type than the column in the part.
+        Normalized,
+        /// After the conversions: the patch is not older than a pending `MODIFY COLUMN` and has the requested type.
         AfterConversions,
-        /// Apply patch after evaluating missing defaults for the column.
-        AfterEvaluatingDefaults,
+        /// After the defaults of the column, which the part does not store, are evaluated.
+        AfterDefaults,
     };
 
-    ColumnForPatch(const String & column_name_, Order order_) : column_name(column_name_), order(order_) {}
-
     String column_name;
-    Order order;
+    Stage stage;
+    /// The type of the column in the blocks of the patch reader.
+    DataTypePtr type_in_patch;
+    /// The type of the column when the patch is applied.
+    DataTypePtr applied_type;
+    /// The column is not stored in the part, and a `NULL` the patch writes becomes the default of the column, as the
+    /// conversion of a stored column does: the patch is older than a pending `MODIFY COLUMN` to a type without `NULL`.
+    bool nulls_to_default = false;
+    /// For such a subcolumn, its column in the patch, whose `NULL`s are the ones the patch writes into the subcolumn.
+    std::optional<NameAndTypePair> column_of_subcolumn_in_patch = {};
 };
 
 using ColumnsForPatch = std::vector<ColumnForPatch>;
@@ -68,11 +83,32 @@ private:
         size_t num_read_rows) const;
 
     /// Evaluates default expressions for columns that are absent in part.
+    /// `types`: the types the non-null `columns` have, empty for the requested types.
+    /// `positions`: of the null `columns`, the ones to evaluate, null for all.
+    /// `rows`: the rows to evaluate `positions` in, the others get the defaults of the types; null for all.
     void evaluateMissingDefaults(
         MergeTreeRangeReader & range_reader,
         const ReadResult & result,
         const Block & previous_header,
-        Columns & columns) const;
+        Columns & columns,
+        const DataTypes & types = {},
+        const VectorWithMemoryTracking<size_t> * positions = nullptr,
+        const IColumn::Filter * rows = nullptr) const;
+
+    /// Evaluates the `DEFAULT` columns: the positions of `header`, null in `columns`, of every wave in turn. The `AfterDefaults`
+    /// patches of a wave's columns are applied first, and a patched column is evaluated only in the rows no patch wrote.
+    /// `evaluate(columns, positions, rows)` evaluates `positions` of `columns`, in `rows` if set.
+    using EvaluateDefaults = std::function<void(Columns &, const VectorWithMemoryTracking<size_t> &, const IColumn::Filter *)>;
+    void evaluateWavesWithPatches(
+        const Block & header,
+        Columns & columns,
+        const VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> & waves,
+        const ColumnsForPatches & columns_for_patches,
+        Block & versions_block,
+        std::optional<UInt64> max_version,
+        const Block & additional_columns,
+        size_t num_rows,
+        const EvaluateDefaults & evaluate) const;
 
     void executePrewhereActions(
         MergeTreeRangeReader & reader,
@@ -87,11 +123,40 @@ private:
     /// Returns the main block used for key comparisons.
     Block executeSortingKeyExpressions(const Block & result_header, ReadResult & read_result);
 
+    /// The derived columns an on-fly mutation step outputs are no longer derived after it.
+    void forgetDerivedColumnsChangedByStep(ReadResult & result, size_t reader_index) const;
+
+    String getNameInStorage(const String & name) const;
+
+    /// Sets `nulls_to_default` for the `AfterDefaults` patches of `reader` older than a pending `MODIFY COLUMN` that may write
+    /// a NULL into a column of `columns`, the description of the columns of `header`.
+    void markPatchesKeepingDefaults(
+        size_t reader, ColumnsForPatch & columns_for_patch, const Block & header, const VectorWithMemoryTracking<NameAndTypePair> & columns) const;
+
+    /// Applies the patches with versions in (`min_version`, `max_version`] to `columns` of `header` at the boundary after
+    /// `reader_index`. Adds the storage names of the patched columns to `patched_columns_in_storage`.
+    void applyWindowPatches(
+        const Block & header,
+        Columns & columns,
+        ReadResult & result,
+        size_t reader_index,
+        std::optional<UInt64> min_version,
+        std::optional<UInt64> max_version,
+        NameSet & patched_columns_in_storage) const;
+
+    /// Builds the derived columns of `result` again, with the patches up to `max_version`.
+    void rebuildDerivedColumns(ReadResult & result, size_t reader_index, std::optional<UInt64> max_version) const;
+
     void addPatchVirtuals(Block & to, const Block & from) const;
     void addPatchVirtuals(ReadResult & result, const Block & header) const;
     void applyPatchesAfterReader(ReadResult & result, size_t reader_index);
-    [[nodiscard]] ColumnsForPatches getColumnsForPatches(const Block & header, const Columns & columns) const;
 
+    /// `header_before_conversions` has the types of `columns` before the alter conversions, `header` the requested types.
+    [[nodiscard]] ColumnsForPatches getColumnsForPatches(
+        const Block & header_before_conversions, const Block & header, const Columns & columns) const;
+
+    /// Applies the patches of `columns_for_patches` of `suitable_stages`, except the ones with `nulls_to_default`.
+    /// `result_header` has the types `result_columns` have.
     void applyPatches(
         const Block & result_header,
         Columns & result_columns,
@@ -99,8 +164,22 @@ private:
         std::optional<UInt64> min_version,
         std::optional<UInt64> max_version,
         const ColumnsForPatches & columns_for_patches,
-        const std::set<ColumnForPatch::Order> & suitable_orders,
+        const SetWithMemoryTracking<ColumnForPatch::Stage> & suitable_stages,
         const Block & additional_columns) const;
+
+    /// Applies the patches of `columns_for_patches` of `stage` with `nulls_to_default`: a `NULL` a patch writes becomes the
+    /// row of `defaults`, the values the columns had before any patch was applied to them. `header` has the types of `columns`.
+    /// `rows_with_defaults`, if set, gets for each patched column the rows that hold a row of `defaults` after the patches.
+    void applyPatchesKeepingDefaults(
+        const Block & header,
+        Columns & columns,
+        const Columns & defaults,
+        Block & versions_block,
+        std::optional<UInt64> max_version,
+        const ColumnsForPatches & columns_for_patches,
+        ColumnForPatch::Stage stage,
+        const Block & additional_columns,
+        MapWithMemoryTracking<String, IColumn::Filter> * rows_with_defaults = nullptr) const;
 
     RangeReaders range_readers;
     /// The readers of `range_readers` that read columns, not only a filter: see `MergeTreeRangeReader::startReadingChain`.
@@ -127,6 +206,18 @@ private:
     /// at their own turn).
     /// See `collectColumnsConsumedByChainActions` and `executeActionsBeforePrewhere`.
     NameSet columns_consumed_by_chain_actions;
+
+    /// For every reader, the read names of the columns whose patches are discarded after its step.
+    VectorWithMemoryTracking<NameSet> columns_without_patches_after_step;
+
+    /// For every reader, the storage names of the columns its on-fly mutation step overwrites or recomputes.
+    VectorWithMemoryTracking<NameSet> columns_changed_by_step;
+
+    /// The names in storage of the columns the readers read, by their names. Filled only in a chain with a mutation step.
+    UnorderedMapWithMemoryTracking<String, String> name_in_storage_by_read_name;
+
+    /// A step of the chain is an on-fly mutation.
+    bool has_mutation_steps = false;
 
     /// PREWHERE granule ProfileEvents (GranulesReadByPrewhereReaders / GranulesSkippedByPrewhereReaders).
     /// Each granule is fed in mark order from each block with three flags: `was_read` (rows reached the user

@@ -216,7 +216,8 @@ IColumn::Patch CombinedPatchBuilder::createPatchForColumn(
 
         /// Patch column may have a different on-disk type when it predates
         /// an ALTER MODIFY COLUMN that hasn't been materialized yet.
-        if (!result_column.column->structureEquals(*source_col))
+        /// Types stored in the same column class (e.g. `Int32` and `Date32`) still need the cast.
+        if (!patch_col_with_type.type->equals(*result_column.type) || !result_column.column->structureEquals(*source_col))
         {
             converted_columns_storage.push_back(castColumn(patch_col_with_type, result_column.type));
             source_col = converted_columns_storage.back().get();
