@@ -767,31 +767,22 @@ void KeeperDispatcher::clusterUpdateThread()
             return;
         const auto & action = update.action;
 
-        try
+        if (const auto res = server->applyConfigUpdate(action, last_command_was_leader_change); res == Accepted)
         {
-            const auto res = server->applyConfigUpdate(action, last_command_was_leader_change);
+            LOG_DEBUG(log, "Processing config update {}: accepted", action);
+            if (update.accepted)
+                update.accepted->store(true);
+        }
+        else
+        {
             last_command_was_leader_change = res == WaitBeforeChangingLeader;
 
-            if (res == Accepted)
-            {
-                LOG_DEBUG(log, "Processing config update {}: accepted", action);
-                if (update.accepted)
-                    update.accepted->store(true);
-            }
-            else
-            {
-                (void)cluster_update_queue.pushFront(update);
-                LOG_DEBUG(log, "Processing config update {}: declined, backoff", action);
+            (void)cluster_update_queue.pushFront(update);
+            LOG_DEBUG(log, "Processing config update {}: declined, backoff", action);
 
-                std::this_thread::sleep_for(last_command_was_leader_change
-                    ? std::chrono::milliseconds(keeper_context->getCoordinationSettings()[CoordinationSetting::sleep_before_leader_change_ms].totalMilliseconds())
-                    : 50ms);
-            }
-        }
-        catch (...)
-        {
-            last_command_was_leader_change = false;
-            tryLogCurrentException(log, fmt::format("Dropping config update {}", action));
+            std::this_thread::sleep_for(last_command_was_leader_change
+                ? std::chrono::milliseconds(keeper_context->getCoordinationSettings()[CoordinationSetting::sleep_before_leader_change_ms].totalMilliseconds())
+                : 50ms);
         }
     }
 }

@@ -269,36 +269,19 @@ parser.add_argument(
     "--max-query-seconds",
     type=int,
     default=15,
-    help="For how many seconds at most a query is allowed to run. The script finishes with error if this time is exceeded "
-    "on a tested server; an SQL query that only reads and exceeds it on the reference server only is measured on the tested servers.",
+    help="For how many seconds at most a query is allowed to run. The script finishes with error if this time is exceeded.",
 )
 parser.add_argument(
     "--prewarm-max-query-seconds",
     type=int,
     default=180,
-    help="For how many seconds at most a prewarm (cold storage) query is allowed to run. The script finishes with error if this time is exceeded "
-    "on a tested server; an SQL query that only reads and exceeds it on the reference server only is measured on the tested servers.",
+    help="For how many seconds at most a prewarm (cold storage) query is allowed to run. The script finishes with error if this time is exceeded.",
 )
 parser.add_argument(
     "--profile-seconds",
     type=int,
     default=0,
     help="For how many seconds to profile a query for which the performance has changed.",
-)
-parser.add_argument(
-    "--code-placement-runs",
-    type=int,
-    default=0,
-    help="After the measured runs of an SQL query, run it this many more times on each server with a few "
-    "hardware counters and nothing else, and as many times with the CPU profiler only. The reruns that "
-    "confirm a change ask for it: ci/jobs/scripts/perf/code_placement.py reads these runs to tell "
-    "whether the two servers do the same work with the same machine code.",
-)
-parser.add_argument(
-    "--code-placement-seconds",
-    type=int,
-    default=10,
-    help="No new round of --code-placement-runs of a query starts after this many seconds.",
 )
 parser.add_argument(
     "--profile-all-queries",
@@ -408,31 +391,6 @@ args.cap_fast = max(args.cap_fast, args.cap)
 reportStageEnd("start")
 
 test_name = os.path.splitext(os.path.basename(args.file[0].name))[0]
-
-# The runs of --code-placement-runs, as (name in the query id, settings). Each kind is separate: the
-# counters must not count the profiler, and the samples must be of a run that nothing else slows down.
-# The counters are few enough to be counted all the time: with the full list (`metrics_perf_events_enabled`
-# alone) each of them is counted a fraction of the time and scaled, which is too noisy to compare.
-# Keep the names in sync with ci/jobs/scripts/perf/code_placement.py.
-CODE_PLACEMENT_RUN_KINDS = [
-    (
-        "counters",
-        {
-            "metrics_perf_events_enabled": 1,
-            "metrics_perf_events_list": "PerfInstructions,PerfCPUCycles,PerfBranchInstructions,"
-            "PerfBranchMisses,PerfStalledCyclesFrontend,PerfStalledCyclesBackend",
-        },
-    ),
-    ("cpu", {"query_profiler_cpu_time_period_ns": 500000, "query_profiler_real_time_period_ns": 0}),
-]
-# A short query is repeated under the same query id until a run with the CPU profiler took this long on the
-# server that runs it first, to have enough samples of it. The other server repeats it as many times: the
-# numbers of samples of the two servers are compared.
-CODE_PLACEMENT_MIN_PROFILE_SECONDS = 0.2
-CODE_PLACEMENT_MAX_REPETITIONS = 50
-# The reruns of a test use the same query ids, so the ids of these runs get a part that tells one
-# invocation of this script from another.
-code_placement_token = format(time.time_ns() // 1000000, "x")
 xml_dir = os.path.dirname(os.path.abspath(args.file[0].name))
 
 tree = et.parse(args.file[0])
@@ -756,33 +714,10 @@ def query_digest(connection, q_item, query_id, settings, statement_results=None)
     return result_digest(results)
 
 
-def is_timeout(e):
-    """Whether `e` is a query, or a shell script, that ran out of its time limit."""
-    return isinstance(e, subprocess.TimeoutExpired) or getattr(e, "code", None) == TIMEOUT_EXCEEDED
-
-
 def censored_elapsed(e, budget):
-    """With `--long`, a timeout's censored time (the completed statements plus `budget`), else `None`."""
-    if args.long and is_timeout(e):
+    """With `--long`, a timeout's censored time (completed statements plus `budget`), else `None`."""
+    if args.long and (isinstance(e, subprocess.TimeoutExpired) or getattr(e, "code", None) == TIMEOUT_EXCEEDED):
         return getattr(e, "elapsed_before", 0) + budget
-
-
-# The first keywords of the statements that only read.
-READ_KEYWORDS = {"SELECT", "WITH", "EXPLAIN", "SHOW", "DESCRIBE", "DESC", "EXISTS"}
-
-
-def is_read_only(q_item):
-    """Whether a query is SQL statements that only read: such a query leaves a server as it was when
-    it is cut by its time limit. A statement that starts with `WITH` can be an `INSERT`, so it
-    counts as reading only when it has no such word."""
-
-    def reads(statement):
-        keyword = first_keyword(statement)
-        if keyword == "WITH":
-            return not re.search(r"\bINSERT\b", statement, re.IGNORECASE)
-        return keyword in READ_KEYWORDS
-
-    return q_item["kind"] == "sql" and all(reads(s) for s in q_item["statements"])
 
 
 def load_settings_file(xml_root, base_dir):
@@ -914,9 +849,9 @@ if not args.long:
         if tag.text == "long":
             print("skipped\tTest is tagged as long.")
             sys.exit(0)
-
-# Termination must reach the teardown, and prewarm re-raises this class.
-signal.signal(signal.SIGTERM, signal.default_int_handler)
+else:
+    # Termination must reach the teardown, and prewarm re-raises this class.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
 
 if args.table_engine and root.get("iceberg", "1") in ("0", "false"):
     print(f"skipped\tTest opts out of --table-engine {args.table_engine}.")
@@ -1571,23 +1506,6 @@ def fail_query(query_index, server, e):
     failed_queries.append(query_index)
 
 
-def report_reference_timeout(query_index, stage, budget):
-    """An SQL query that only reads (see `is_read_only`) and ran out of its time limit on the
-    reference server only is not an error: it is measured on the tested servers, as a `partial`
-    query. `ci/jobs/performance_tests.py` turns this line into a warning of the report. `stage` is
-    `prewarm` or `run`. A query that writes and a shell query are not treated this way: cut by
-    the time limit, they can leave the reference server in another state than the tested ones,
-    and the queries after them would compare different data, so the test stops with an error."""
-    print(f"reference-timeout\t{query_index}\t{stage}\t{budget}")
-    sys.stdout.flush()
-
-
-def print_query_rows(rows):
-    """Write the measured runs of a query, see `query_rows`."""
-    for _, row in rows:
-        print(row)
-
-
 for query_index in queries_to_run:
     q_item = test_queries[query_index]
     query_prefix = f"{test_name}.query{query_index}"
@@ -1701,9 +1619,6 @@ for query_index in queries_to_run:
     # Report all errors that occurred during prewarm and decide what to do next.
     # A failure on a tested server fails the query; a failure on the reference
     # only runs the query on the rest of them.
-    reference_timed_out = (
-        is_read_only(q_item) and reference is not None and is_timeout(prewarm_exceptions.get(reference))
-    )
     no_errors = []
     for i, e in enumerate(query_error_on_connection):
         if e:
@@ -1711,11 +1626,8 @@ for query_index in queries_to_run:
             # every query of the test and was already reported once, above. It
             # must not be repeated on this test's stderr, which the report stage
             # turns into Run Errors rows. An error the query produced itself is
-            # still reported there, except a timeout on the reference, which is
-            # a warning.
-            if i == reference and reference_timed_out:
-                report_reference_timeout(query_index, "prewarm", args.prewarm_max_query_seconds)
-            elif setup_error_on_connection[i] is None:
+            # still reported there.
+            if setup_error_on_connection[i] is None:
                 print(e, file=sys.stderr)
         else:
             no_errors.append(i)
@@ -1725,23 +1637,6 @@ for query_index in queries_to_run:
     if tested_failure is not None:
         fail_query(query_index, tested_failure, prewarm_exceptions[tested_failure])
         continue
-
-    # A query that writes and was cut by its time limit on the reference leaves the reference with
-    # other data than the tested servers, so the queries after it cannot be compared: the test
-    # stops here, as it does for such a timeout in a measured run. With `--long` the query is
-    # `partial`, as any reference-only error.
-    if (
-        not args.long
-        and q_item["kind"] == "sql"
-        and not is_read_only(q_item)
-        and reference is not None
-        and is_timeout(prewarm_exceptions.get(reference))
-    ):
-        fail_query(query_index, reference, prewarm_exceptions[reference])
-        raise Exception(
-            f"Query {query_prefix} writes and ran out of its time limit on the reference server "
-            "in the prewarm run: the servers no longer hold the same data, the test is stopped."
-        )
 
     # A shell-script query is a benchmark we control end to end, so -- unlike an
     # SQL query that may legitimately use a function missing from the old server
@@ -1810,15 +1705,9 @@ for query_index in queries_to_run:
     threshold_seconds = 0.0
     run = 0
     failed_run = None
-    # (server, `query` row) of each measured run, written when the query ends: the runs of a
-    # reference that timed out are left out, and so are, with `--long`, all runs of a query that
-    # failed midway.
+    # With `--long`, the rows of a query that failed midway must not reach the analysis.
     query_rows = []
-    # The wall time of the runs on the reference, and the part of it that is not in the client time
-    # of the query, because the reference timed out and its runs were dropped.
-    reference_wall_seconds = 0.0
-    dropped_reference_seconds = 0.0
-    accept_reference_timeout = is_read_only(q_item)
+    emit_row = query_rows.append if args.long else print
 
     # Arrays of run times for each connection.
     all_server_times = []
@@ -1847,15 +1736,11 @@ for query_index in queries_to_run:
             conn_order = list(reversed(conn_order))
 
         timeouts = []
-        # Whether a query that only reads timed out on the reference in this run, without `--long`:
-        # the tested servers keep running.
-        reference_timeout = False
         for conn_index, c in conn_order:
             # conn_index addresses this_query_connections (the servers that
             # survived prewarm); map it back to the real server to pick the right
             # binary/ports for a shell query.
             server_index = no_errors[conn_index]
-            attempt_start_seconds = time.perf_counter()
             if q_item["kind"] == "shell":
                 try:
                     elapsed = run_shell_query(
@@ -1869,7 +1754,6 @@ for query_index in queries_to_run:
                         if args.long:
                             failed_run = (server_index, e)
                             break
-                        print_query_rows(query_rows)
                         raise Exception(f"{run_id}: {e}")
                     timeouts.append(server_index)
             else:
@@ -1886,23 +1770,16 @@ for query_index in queries_to_run:
                         if args.long:
                             failed_run = (server_index, e)
                             break
-                        if server_index == reference and accept_reference_timeout and is_timeout(e):
-                            reference_timeout = True
-                            reference_wall_seconds += time.perf_counter() - attempt_start_seconds
-                            continue
-                        print_query_rows(query_rows)
                         # Add query id to the exception to make debugging easier.
                         e.args = (run_id, *e.args)
                         e.message = run_id + ": " + e.message
                         raise
                     timeouts.append(server_index)
 
-            if server_index == reference:
-                reference_wall_seconds += time.perf_counter() - attempt_start_seconds
             all_server_times[conn_index].append(elapsed)
 
             server_seconds += elapsed
-            query_rows.append((server_index, f"query\t{query_index}\t{run_id}\t{server_index}\t{elapsed}"))
+            emit_row(f"query\t{query_index}\t{run_id}\t{server_index}\t{elapsed}")
 
             if elapsed > args.max_query_seconds:
                 # Do not stop processing pathologically slow queries,
@@ -1914,16 +1791,6 @@ for query_index in queries_to_run:
 
         if failed_run:
             break
-        if reference_timeout:
-            # From here on the query is `partial`: it runs on the tested servers only, and the
-            # runs the reference completed do not count.
-            dropped = no_errors.index(reference)
-            server_seconds -= sum(all_server_times[dropped])
-            dropped_reference_seconds = reference_wall_seconds
-            del no_errors[dropped], this_query_connections[dropped], all_server_times[dropped]
-            query_rows = [row for row in query_rows if row[0] != reference]
-            report_reference_timeout(query_index, "run", args.max_query_seconds)
-            print(f"partial\t{query_index}\t{no_errors}")
         if any(i != reference for i in timeouts):
             failed_run = (next(i for i in timeouts if i != reference), "timed out on the tested server")
             break
@@ -1976,57 +1843,13 @@ for query_index in queries_to_run:
     if failed_run:
         fail_query(query_index, *failed_run)
         continue
-    print_query_rows(query_rows)
+    if query_rows:
+        print("\n".join(query_rows))
 
-    client_seconds = time.perf_counter() - start_seconds - threshold_seconds - dropped_reference_seconds
+    client_seconds = time.perf_counter() - start_seconds - threshold_seconds
     print(f"client-time\t{query_index}\t{client_seconds}\t{server_seconds}")
     median = [statistics.median(t) for t in all_server_times]
     print(f"median\t{query_index}\t{median[0]}")
-
-    # The runs for the code placement check, see --code-placement-runs. They come after the measured runs
-    # and are not a part of the client time above. An error here fails the test like one in a profile run:
-    # the rerun then confirms nothing, and the change keeps its verdict.
-    if args.code_placement_runs > 0 and len(this_query_connections) == 2 and q_item["kind"] == "sql":
-        code_placement_start_seconds = time.perf_counter()
-        for code_placement_run in range(args.code_placement_runs):
-            if time.perf_counter() - code_placement_start_seconds > args.code_placement_seconds:
-                break
-            conn_order = list(enumerate(this_query_connections))
-            if code_placement_run % 2 == 1:
-                conn_order = list(reversed(conn_order))
-            for kind, kind_settings in CODE_PLACEMENT_RUN_KINDS:
-                run_id = f"{query_prefix}.{kind}{code_placement_run}.{code_placement_token}"
-                same_repetitions = None  # as many as the first server needed
-                for conn_index, c in conn_order:
-                    repetitions = 0
-                    code_placement_elapsed = 0
-                    while True:
-                        try:
-                            code_placement_elapsed += execute_query_group(
-                                c,
-                                q_item["statements"],
-                                run_id,
-                                {"max_execution_time": args.max_query_seconds, **kind_settings},
-                            )
-                        except clickhouse_driver.errors.Error as e:
-                            e.args = (run_id, *e.args)
-                            e.message = run_id + ": " + e.message
-                            raise
-                        repetitions += 1
-                        if same_repetitions is not None:
-                            if repetitions >= same_repetitions:
-                                break
-                        elif (
-                            kind != "cpu"
-                            or code_placement_elapsed >= CODE_PLACEMENT_MIN_PROFILE_SECONDS
-                            or repetitions >= CODE_PLACEMENT_MAX_REPETITIONS
-                        ):
-                            break
-                    same_repetitions = repetitions
-                    print(
-                        f"code-placement\t{query_index}\t{run_id}\t{no_errors[conn_index]}"
-                        f"\t{repetitions}\t{code_placement_elapsed}"
-                    )
 
     # Run additional profiling queries to collect profile data, by default only if test times appeared to be different.
     # We have to do it after normal runs because otherwise it will affect test statistics too much

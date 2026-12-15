@@ -194,10 +194,16 @@ namespace
                 return view && view->isParameterizedView();
             };
 
-            auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(func->name, func->isCompoundName(), query_context);
+            auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(func->name, query_context);
             StoragePtr storage;
             if (!table_name.empty())
                 storage = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, query_context);
+            /// A view whose own name has a dot: `` `v.x`(...) ``.
+            if (!is_parameterized_view(storage) && !func->isCompoundName() && table_name != func->name)
+            {
+                table_name = func->name;
+                storage = DatabaseCatalog::instance().tryGetTable({query_context->getCurrentDatabase(), table_name}, query_context);
+            }
             if (!is_parameterized_view(storage))
                 return;
 
@@ -1042,8 +1048,8 @@ InterpreterExplainQuery::AnalyzedInnerQuery & InterpreterExplainQuery::getAnalyz
     result->query_plan_options = analyze_settings.query_plan_options;
     result->time = analyze_settings.query_plan_options.time;
 
-    /// Turns join statistics on for this query. It must happen before any interpreter is built: every
-    /// join of the query reads the mode from the context, so joins in nested plans get it as well.
+    /// This is the only place that turns join statistics on, and it must happen before any interpreter
+    /// is built. Every join of the query reads the mode from the context, so joins in nested plans get it as well.
     planning_context->setJoinAnalyzeMode(
         result->query_plan_options.matches ? JoinAnalyzeMode::Exact : JoinAnalyzeMode::Derived);
 
@@ -1107,9 +1113,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
     if (ast.getKind() != ASTExplainQuery::Analyze)
     {
-        /// `EXPLAIN WHATIF` turns the setting off only for its baseline plan: the optimizer weighs a projection as the query runs
-        if (ast.getKind() != ASTExplainQuery::WhatIf)
-            explain_query_context->setSetting("use_skip_indexes_on_data_read", false);
+        explain_query_context->setSetting("use_skip_indexes_on_data_read", false);
         explain_query_context->setSetting("use_query_condition_cache", false);
     }
 
@@ -1560,9 +1564,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
                 planning_ns += watch.elapsed();
 
-                const PlanWalk walk = PlanWalk::of(plan, /*only_built_child_plans=*/ false);
-                chassert(!walk.has_step_without_index, "a step of a query was built outside of its thread group");
-                step_profiler = std::make_shared<StepProfiler>(walk, analyzed.time);
+                step_profiler = std::make_shared<StepProfiler>(PlanWalk::of(plan, /*only_built_child_plans=*/ false), analyzed.time);
                 pipeline.setStepProfiler(step_profiler);
 
                 CompletedPipelineExecutor executor(pipeline);
@@ -1607,14 +1609,10 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
         std::optional<String> masked;
         if (!canDisplaySecrets(query_context))
         {
-            if (auto masker = SensitiveDataMasker::getInstance(); masker && masker->hasSensitiveData(buf.str()))
-            {
-                masked = buf.str();
+            masked = buf.str();
+            if (auto masker = SensitiveDataMasker::getInstance())
                 masker->wipeSensitiveData(*masked);
-                maskCredentialsInText(*masked);
-            }
-            else
-                masked = maskCredentialsInText(std::string_view(buf.str()));
+            maskCredentialsInText(*masked);
         }
         const String & text = masked ? *masked : buf.str();
         if (single_record)

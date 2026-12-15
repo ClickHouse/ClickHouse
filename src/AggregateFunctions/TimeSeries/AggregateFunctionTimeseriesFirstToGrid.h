@@ -12,7 +12,7 @@
 #include <IO/WriteHelpers.h>
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
-#include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
+#include <AggregateFunctions/TimeSeries/timeseriesMaxValueForDuplicateTimestamp.h>
 
 
 namespace DB
@@ -44,7 +44,7 @@ struct AggregateFunctionTimeseriesFirstToGridTraits
         return return_timestamp ? "timeSeriesTimestampOfFirstToGrid" : "timeSeriesFirstToGrid";
     }
 
-    /// The earliest sample. Samples at the same timestamp are collapsed by `TimeSeriesDuplicateTimestampRule::floatSampleWinner`.
+    /// The earliest sample. Samples at the same timestamp are collapsed by `timeseriesMaxValueForDuplicateTimestamp`.
     struct Summary
     {
         TimestampType timestamp{};
@@ -63,7 +63,7 @@ struct AggregateFunctionTimeseriesFirstToGridTraits
             }
             else if (sample_timestamp == timestamp)
             {
-                value = TimeSeriesDuplicateTimestampRule::floatSampleWinner(value, sample_value);
+                value = timeseriesMaxValueForDuplicateTimestamp(value, sample_value);
             }
         }
 

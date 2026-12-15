@@ -53,18 +53,6 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 تمكين إخراج النوع LowCardinality على أنه النوع Dictionary في Arrow
 
-## output_format_arrow_max_record_batch_size_bytes {#output_format_arrow_max_record_batch_size_bytes}
-
-<SettingsInfoBlock type="UInt64" default_value="2147483646" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "2147483646"},{"label": "إعداد جديد يضع حدًّا لحجم دفعة السجلات الواحدة في إخراج `Arrow` و`ArrowStream`. القيمة الافتراضية هي حد العنونة الخاص بـ Arrow نفسه، ولذلك لا يتغيّر السلوك."}]}]} />
-
-الحد الأعلى لحجم الذاكرات المؤقتة `Utf8` و`Binary` و`List` في دفعة السجلات الواحدة ضمن تنسيقات الإخراج `Arrow` و`ArrowStream`، وكذلك في دفعات سجلات Arrow التي يُكتب منها تنسيق الإخراج `Vortex`. وإذا تجاوزت السلاسل النصية أو القيم الثنائية أو عناصر القوائم في كتلةٍ ما هذا الحد، فإنها تُكتب على هيئة عدة دفعات من السجلات.
-
-بخلاف [output&#95;format&#95;arrow&#95;record&#95;batch&#95;size&#95;bytes](/ar/reference/settings/formats/output-format#output_format_arrow_record_batch_size_bytes)، الذي يمثّل قيمة مستهدفة تُدمج الكتل الصغيرة على أساسها، فإن هذا الإعداد حدٌّ تُقسَّم الكتل الكبيرة بموجبه. القيمة الافتراضية هي أكبر قيمة يستطيع Arrow عنونتها، إذ يستخدم أعدادًا صحيحة بطول 32 بت لإزاحات تلك الذاكرات المؤقتة؛ ولذلك لا يكون لأي قيمة أكبر منها أي تأثير.
-
-يقتصر الحد على الذاكرات المؤقتة المذكورة أعلاه فقط: فالعمود ذو النوع ثابت العرض لا يحتوي على إزاحات قد تتجاوز السعة، ومن ثَمّ يبقى في دفعة واحدة. كذلك لا يُقسَّم الصف الواحد أبدًا، لذا فإن الصف الذي يتجاوز الحد ينتج دفعةً تتجاوزه رغم ذلك.
-
 ## output_format_arrow_record_batch_size {#output_format_arrow_record_batch_size}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
@@ -153,28 +141,9 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 استخدم الأعداد الصحيحة الموقَّعة لفهارس القواميس في تنسيق Arrow
 
-## output_format_arrow_uuid_as_fixed_byte_array {#output_format_arrow_uuid_as_fixed_byte_array}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "إعداد جديد لكتابة UUID بصيغة FixedSizeBinary(16) عادية دون نوع الإضافة `arrow.uuid`."}]}]} />
-
-يكتب قيم `UUID` بنوع Arrow `FixedSizeBinary(16)` عادي، دون نوع الإضافة `arrow.uuid` في البيانات الوصفية للحقل.
-استخدم هذا الإعداد مع قارئات Arrow التي لا تدعم نوع الإضافة `arrow.uuid`.
-
-## output_format_arrow_variant_as_json_string {#output_format_arrow_variant_as_json_string}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "إعداد جديد لكتابة Variant كسلسلة نصية تحمل تمثيله بصيغة JSON في عمود من النوع Utf8 بدلاً من اتحاد Arrow كثيف."}]}]} />
-
-يكتب قيم `Variant` في عمود من نوع Arrow `Utf8` قابل لقبول قيم NULL، يحمل تمثيل كل قيمة بصيغة JSON (كما في صيغة `JSONEachRow`،
-فمثلاً تُحاط قيمة `String` بعلامات اقتباس)، بدلاً من اتحاد Arrow كثيف. استخدم هذا الإعداد مع القارئات الخاصة بـ Arrow التي لا تدعم الاتحادات.
-تُكتب القيمة `NULL` كقيمة null في Arrow، إلا في مفتاح `Map`، إذ لا يسمح Arrow بأن يكون المفتاح null، وفي هذه الحالة تُكتب كقيمة JSON `null`.
-
 ## output_format_avro_codec {#output_format_avro_codec}
 
-برنامج ترميز الضغط المستخدم للإخراج. القيم الممكنة: &#39;null&#39;، &#39;deflate&#39;، &#39;snappy&#39;، &#39;zstd&#39;، &#39;bzip2&#39;، &#39;xz&#39;.
+برنامج ترميز الضغط المستخدم للإخراج. القيم الممكنة: &#39;null&#39;، &#39;deflate&#39;، &#39;snappy&#39;، &#39;zstd&#39;.
 
 ## output_format_avro_confluent_subject {#output_format_avro_confluent_subject}
 
@@ -226,9 +195,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.1"},{"label": "3"},{"label": "السماح بتغيير مستوى الضغط في مخرجات الاستعلام"}]}]} />
 
-مستوى الضغط الافتراضي إذا كانت مخرجات الاستعلام مضغوطة. يُطبَّق هذا الإعداد عندما يتضمن استعلام `SELECT` ‎`INTO OUTFILE` أو عند الكتابة إلى دوال الجدول `file` و`url` و`hdfs` و`s3` و`azureBlobStorage`. وفي واجهة HTTP، يُطبَّق عندما يكون متن الاستجابة مضغوطًا بواسطة الإعداد [compression](/ar/reference/settings/session-settings/other#compression) أو بواسطة امتداد الملف في مسار URL.
-
-لا يُطبَّق هذا الإعداد على ضغط HTTP للاستجابة (أي `Content-Encoding` الذي تحدده ترويسة الطلب `Accept-Encoding`، راجع [enable&#95;http&#95;compression](/ar/reference/settings/session-settings/enable#enable_http_compression))، إذ يُحدِّد الإعدادُ [http&#95;zlib&#95;compression&#95;level](/ar/reference/settings/session-settings/http#http_zlib_compression_level) مستوى هذا الضغط بالنسبة إلى `gzip` و`deflate`.
+مستوى الضغط الافتراضي إذا كانت مخرجات الاستعلام مضغوطة. يُطبَّق هذا الإعداد عندما يتضمن استعلام `SELECT` ‎`INTO OUTFILE` أو عند الكتابة إلى دوال الجدول `file` و`url` و`hdfs` و`s3` و`azureBlobStorage`. ويُطبَّق أيضًا على الاستجابة المضغوطة لطلب HTTP يستخدم طريقة ضغط غير `gzip` و`deflate`، أما هاتان الطريقتان فيُستخدم لهما الإعداد [http&#95;zlib&#95;compression&#95;level](/ar/reference/settings/session-settings/http#http_zlib_compression_level).
 
 القيم الممكنة: من `1` إلى `22`
 
@@ -775,14 +742,6 @@ SELECT area/period FROM account_orders FORMAT JSON;
 
 طريقة الضغط لتنسيق إخراج Parquet. خوارزميات الضغط المدعومة: snappy وlz4 وbrotli وzstd وgzip وnone (غير مضغوط)
 
-## output_format_parquet_data_page_row_limit {#output_format_parquet_data_page_row_limit}
-
-<SettingsInfoBlock type="UInt64" default_value="20000" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "20000"},{"label": "إعداد جديد: إنهاء صفحة بيانات Parquet بعد 20000 صف، كما يفعل parquet-mr وArrow، لتمكين فهرس الصفحات من تخطي أجزاء من column التي تُضغط بكفاءة."}]}]} />
-
-الحد الأقصى لعدد الصفوف في صفحة بيانات، ويُتحقق منه بعد كل [output&#95;format&#95;parquet&#95;batch&#95;size](/ar/reference/settings/formats/output-format#output_format_parquet_batch_size) قيمة؛ وتنتهي الصفحة أيضًا عند بلوغ [output&#95;format&#95;parquet&#95;data&#95;page&#95;size](/ar/reference/settings/formats/output-format#output_format_parquet_data_page_size). من دون هذا الحد، قد تتسع صفحة واحدة لمجموعة صفوف كاملة من column يُضغط بكفاءة، مثل column مرتّب، فلا يتمكن فهرس الصفحات من تخطي أي جزء منها. تعني القيمة 0 عدم وجود حد.
-
 ## output_format_parquet_data_page_size {#output_format_parquet_data_page_size}
 
 <SettingsInfoBlock type="UInt64" default_value="1048576" />
@@ -878,14 +837,6 @@ SELECT area/period FROM account_orders FORMAT JSON;
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "إعداد جديد."}]}]} />
 
 يرمّز أعمدة `Float32` و`Float64` (أي `FLOAT` و`DOUBLE` في Parquet) باستخدام ترميز `ALP` (Adaptive Lossless floating-Point). ‏`ALP` ترميز بلا فقدان، ويضغط بيانات الفاصلة العائمة ذات الطابع العشري (كالأسعار والقياسات والإحداثيات) بكفاءة تفوق `PLAIN` بكثير. تُكتب هذه الأعمدة دون قاموس، وأي صفحة يكون حجمها بترميز `ALP` أكبر منه بترميز `PLAIN` تُكتب بترميز `PLAIN`. أُضيف هذا الترميز إلى تنسيق Parquet حديثًا، لذا لا تدعمه جميع قارئات Parquet حتى الآن؛ فلا تمكّنه إلا إذا كانت الملفات ستُقرأ بقارئات تدعمه.
-
-## output_format_parquet_use_data_page_v2 {#output_format_parquet_use_data_page_v2}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد."}]}]} />
-
-يكتب صفحات بيانات Parquet بصيغة `DataPageV2` بدلاً من `DataPage` (V1). تخزّن صيغة `DataPageV2` مستويات التكرار والتعريف دون ضغط، مما يتيح للقارئات معرفة القيم الخالية وأحجام المصفوفات دون الحاجة إلى فك ضغط القيم. كما تسجّل عدد الصفوف والقيم الخالية في ترويسة الصفحة، وتبدأ كل صفحة عند حدّ صف. لا تدعم بعض قارئات Parquet صيغة `DataPageV2`.
 
 ## output_format_parquet_wide_integer_as_decimal {#output_format_parquet_wide_integer_as_decimal}
 
@@ -1188,39 +1139,6 @@ SELECT *, toTypeName(*) FROM (SELECT * FROM system.numbers LIMIT 1000);
 
 عند إجراء التسلسل لأعمدة Nullable باستخدام مغلفات Google، تُسلسَل القيم الافتراضية على شكل مغلفات فارغة. وإذا كان هذا الخيار معطّلًا، فلن تُسلسَل القيم الافتراضية ولا قيم NULL
 
-## output_format_puffin_blob_type {#output_format_puffin_blob_type}
-
-<SettingsInfoBlock type="String" default_value="deletion-vector-v1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "deletion-vector-v1"},{"label": "إعداد جديد لصيغة الإخراج `Puffin`: نوع الكائنات الثنائية الكبيرة المكتوبة."}]}]} />
-
-نوع الكائنات الثنائية الكبيرة التي تكتبها صيغة الإخراج `Puffin`. القيم الممكنة:
-
-* `deletion-vector-v1` - يتضمّن الإدخال عمودين: ملف البيانات المُشار إليه ومواضع الصفوف المحذوفة، ويُكتب كائن ثنائي كبير واحد لمتجه الحذف لكل ملف بيانات مُشار إليه.
-* `apache-datasketches-theta-v1` - يُحوَّل كل عمود من أعمدة الإدخال إلى كائن ثنائي كبير واحد من نوع Apache DataSketches Theta sketch يُحسب على قيمه غير الفارغة (non-null)، مع تعيين الخاصية `ndv` إلى العدد التقديري للقيم المميزة، وذلك بالطريقة نفسها التي يكتب بها Iceberg إحصاءات الأعمدة.
-
-## output_format_puffin_field_ids {#output_format_puffin_field_ids}
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": ""},{"label": "إعداد جديد لصيغة الإخراج `Puffin`: معرّفات حقول Iceberg للأعمدة الخاصة بـ blobs ملخصات Theta."}]}]} />
-
-معرّفات حقول Iceberg لأعمدة الإدخال مفصولةً بفواصل، والتي تكتبها صيغة الإخراج `Puffin` في `fields` ضمن blobs من نوع `apache-datasketches-theta-v1`. هذا الإعداد مطلوب لكتابة ملخصات Theta.
-
-## output_format_puffin_sequence_number {#output_format_puffin_sequence_number}
-
-<SettingsInfoBlock type="Int64" default_value="-1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "-1"},{"label": "إعداد جديد لصيغة الإخراج `Puffin`: الرقم التسلسلي لـ blobs الخاصة بملخصات Theta (Theta sketches)."}]}]} />
-
-الرقم التسلسلي في Iceberg الذي تكتبه صيغة الإخراج `Puffin` في blobs من نوع `apache-datasketches-theta-v1`، أي الرقم التسلسلي للّقطة التي حُسبت منها الإحصاءات. هذا الإعداد مطلوب لكتابة ملخصات Theta.
-
-## output_format_puffin_snapshot_id {#output_format_puffin_snapshot_id}
-
-<SettingsInfoBlock type="Int64" default_value="-1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "-1"},{"label": "إعداد جديد لصيغة الإخراج `Puffin`: معرّف اللقطة في blobs الخاصة بملخصات Theta."}]}]} />
-
-معرّف لقطة Iceberg الذي تكتبه صيغة الإخراج `Puffin` في blobs من النوع `apache-datasketches-theta-v1`، أي اللقطة التي حُسبت منها الإحصاءات. هذا الإعداد مطلوب لكتابة ملخصات Theta.
-
 ## output_format_schema {#output_format_schema}
 
 مسار الملف الذي سيُحفَظ فيه المخطط الذي يُنشأ تلقائيًا بتنسيقَي [Cap&#39;n Proto](/ar/reference/formats/CapnProto) أو [Protobuf](/ar/reference/formats/Protobuf/Protobuf).
@@ -1285,14 +1203,6 @@ SELECT *, toTypeName(*) FROM (SELECT * FROM system.numbers LIMIT 1000);
 
 إذا كانت القيمة true، فيُفلت الرمز &#39; باستخدام &#39;&#39;، وإلا فيُقتبس باستخدام \&#39;
 
-## output_format_vortex_string_as_string {#output_format_vortex_string_as_string}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "إعداد جديد لكتابة أعمدة `String` في صيغة `Vortex` بنوع `Utf8`، الذي يضغطه Vortex بكفاءة أعلى من `Binary`."}]}]} />
-
-يكتب أعمدة `String` في صيغة `Vortex` بنوع `Utf8` بدلاً من `Binary`، إذ يضغط Vortex النوع `Utf8` بكفاءة أعلى. يجب أن تكون قيمة `Utf8` بترميز UTF-8 صالح، ولا يتحقق كاتب Vortex من ذلك، لذا يتحقق ClickHouse من كل قيمة ويُطلق استثناءً إذا كانت إحداها ليست بترميز UTF-8 صالح؛ ولكتابة مثل هذه البيانات بنوع `Binary`، عطّل هذا الإعداد. أما أعمدة `FixedString` فتُكتب دائماً بنوع `Binary`. ويُقرأ كلا النوعين عند القراءة بنوع `String`.
-
 ## output_format_write_statistics {#output_format_write_statistics}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -1300,21 +1210,5 @@ SELECT *, toTypeName(*) FROM (SELECT * FROM system.numbers LIMIT 1000);
 كتابة إحصاءات عن الصفوف المقروءة، والبايتات، والوقت المنقضي في تنسيقات الإخراج المناسبة.
 
 مفعّل افتراضيًا
-
-## output_format_xlsx_sheet_name {#output_format_xlsx_sheet_name}
-
-<SettingsInfoBlock type="String" default_value="Sheet1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "Sheet1"},{"label": "إعداد جديد لتنسيق الإخراج `XLSX`: اسم الورقة."}]}]} />
-
-اسم الورقة في مخرجات `XLSX`. إذا تجاوز عدد الصفوف في المخرجات ما تستوعبه ورقة واحدة، فستُسمّى الأوراق التالية بإضافة لاحقة مثل ` (2)`.
-
-## output_format_xlsx_write_header {#output_format_xlsx_write_header}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "إعداد جديد لتنسيق الإخراج `XLSX`: كتابة أسماء الأعمدة."}]}]} />
-
-يكتب أسماء الأعمدة في الصف الأول من كل ورقة عند الإخراج بتنسيق `XLSX`.
 
 {/*AUTOGENERATED_END*/}

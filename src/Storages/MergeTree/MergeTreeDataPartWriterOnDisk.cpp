@@ -16,7 +16,7 @@
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
-#include <Common/ServerOwnedMemory.h>
+#include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/StringUtils.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
@@ -276,7 +276,7 @@ void MergeTreeDataPartWriterOnDisk::calculateAndSerializePrimaryIndexRow(const B
     for (size_t i = 0; i < index_block.columns(); ++i)
     {
         const auto & column = index_block.getByPosition(i).column;
-        index_serializations[i]->serializeBinary(*column, row, index_stream, getDefaultFormatSettings());
+        index_serializations[i]->serializeBinary(*column, row, index_stream, {});
 
         if (settings.save_primary_index_in_memory)
             index_columns[i]->insertFrom(*column, row);
@@ -295,7 +295,7 @@ void MergeTreeDataPartWriterOnDisk::calculateAndSerializePrimaryIndex(const Bloc
          * And otherwise it will look like excessively growing memory consumption in context of query.
          *  (observed in long INSERT SELECTs)
          */
-        ServerOwnedMemoryScope temporarily_disable_memory_tracker;
+        MemoryTrackerBlockerInThread temporarily_disable_memory_tracker;
         /// The in-memory primary index lives on the part for its whole lifetime (freed only when the
         /// part is merged away), so build it in the dedicated MergeTree arena — same rationale as the
         /// memory-tracker blocker above.
@@ -397,7 +397,7 @@ void MergeTreeDataPartWriterOnDisk::fillPrimaryIndexChecksums(MergeTreeData::Dat
     {
         if (write_final_mark && !last_index_block.empty())
         {
-            ServerOwnedMemoryScope temporarily_disable_memory_tracker;
+            MemoryTrackerBlockerInThread temporarily_disable_memory_tracker;
             ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
             calculateAndSerializePrimaryIndexRow(last_index_block, last_index_block.rows() - 1);
         }
@@ -794,9 +794,7 @@ CompressionCodecPtr MergeTreeDataPartWriterOnDisk::getSubstreamCodec(
     const bool use_default_codec = CompressionCodecFactory::isDefaultCodec(declared_codec_desc);
     /// `default_codec` comes from `MergeTreeData::getCompressionCodecForPart` and already accounts for
     /// the `default_compression_codec` setting and `TTL ... RECOMPRESS`, so it is not re-read from the settings here.
-    if (!declared_codec_desc && !default_codec_description)
-        default_codec_description = default_codec->getFullCodecDescription();
-    const ASTPtr & effective_codec_desc = declared_codec_desc ? declared_codec_desc : default_codec_description;
+    const ASTPtr & effective_codec_desc = declared_codec_desc ? declared_codec_desc : default_codec->getFullCodecDescription();
 
     const auto & substream_type = substream_path.back().data.type;
     /// The declared codec is meant for the values. Structural substreams keep only its generic codecs (`only_generic`).

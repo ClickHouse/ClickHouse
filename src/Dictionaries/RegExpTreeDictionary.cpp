@@ -85,7 +85,7 @@ namespace
         ReadBufferFromString buffer(raw);
         auto col = data_type->createColumn();
         auto serialization = data_type->getDefaultSerialization();
-        serialization->deserializeWholeText(*col, buffer, getDefaultFormatSettings());
+        serialization->deserializeWholeText(*col, buffer, FormatSettings{});
         return (*col)[0];
     }
     catch (...)
@@ -690,8 +690,8 @@ struct MatchContext
 };
 
 UnorderedMapWithMemoryTracking<String, ColumnPtr> RegExpTreeDictionary::match(
-    ColumnString::CharsView keys_data,
-    ColumnString::OffsetsView keys_offsets,
+    const ColumnString::Chars & keys_data,
+    const ColumnString::Offsets & keys_offsets,
     const UnorderedMapWithMemoryTracking<String, const DictionaryAttribute &> & attributes,
     DefaultMapOrFilter default_or_filter,
     std::optional<size_t> collect_values_limit) const
@@ -752,12 +752,24 @@ UnorderedMapWithMemoryTracking<String, ColumnPtr> RegExpTreeDictionary::match(
         if (use_vectorscan)
         {
             /// pre-select all the possible matches
-            hs_error_t err = MultiRegexps::scan(
+            auto on_match = [](unsigned int id,
+                            unsigned long long /* from */, // NOLINT
+                            unsigned long long /* to */, // NOLINT
+                            unsigned int /* flags */,
+                            void * context) -> int
+            {
+                static_cast<MatchContext *>(context)->insertIdx(id);
+                return 0;
+            };
+
+            hs_error_t err = hs_scan(
                 origin_db.get(),
                 begin,
                 static_cast<unsigned>(length),
+                0,
                 smart_scratch.get(),
-                [&](unsigned int id) { match_result.insertIdx(id); });
+                on_match,
+                &match_result);
 
             if (err != HS_SUCCESS)
                 throw Exception(ErrorCodes::HYPERSCAN_CANNOT_SCAN_TEXT, "Failed to scan data with vectorscan");
@@ -861,19 +873,6 @@ UnorderedMapWithMemoryTracking<String, ColumnPtr> RegExpTreeDictionary::match(
         result.emplace(name_, std::move(mutable_ptr));
 
     return result;
-}
-
-Block RegExpTreeDictionary::getReadHeader(Block) const
-{
-    auto string_array_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
-    return Block
-    {
-        {std::make_shared<DataTypeUInt64>(), kId},
-        {std::make_shared<DataTypeUInt64>(), kParentId},
-        {std::make_shared<DataTypeString>(), kRegExp},
-        {string_array_type, kKeys},
-        {string_array_type, kValues},
-    };
 }
 
 Pipe RegExpTreeDictionary::read(const Names & , size_t max_block_size, size_t) const

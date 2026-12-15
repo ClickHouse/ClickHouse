@@ -1,11 +1,7 @@
 #pragma once
 
 #include <Columns/ColumnArray.h>
-#include <Common/Exception.h>
 #include <Functions/GatherUtils/ArraySourceVisitor.h>
-#include <base/demangle.h>
-
-#include <typeinfo>
 
 namespace DB
 {

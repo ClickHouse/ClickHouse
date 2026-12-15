@@ -183,12 +183,12 @@ std::unique_ptr<IDataType::SubcolumnInfo> wrapDynamicSubcolumn(
                 creator = std::move(specialized);
         }
 
-        /// Build the serialization and the column before the type is wrapped, so that a creator
+        /// Build the serialization before the type is wrapped, so that a creator
         /// inspecting its prev_type argument sees the type the serialization
         /// actually serializes. Same order as in ISerialization::createFromPath.
         dynamic_subcolumn_info->data.serialization = creator->create(dynamic_subcolumn_info->data.serialization, dynamic_subcolumn_info->data.type);
-        dynamic_subcolumn_info->data.column = creator->create(dynamic_subcolumn_info->data.column, dynamic_subcolumn_info->data.type);
         dynamic_subcolumn_info->data.type = creator->create(dynamic_subcolumn_info->data.type);
+        dynamic_subcolumn_info->data.column = creator->create(dynamic_subcolumn_info->data.column);
     }
 
     path[i].data = dynamic_subcolumn_info->data;
@@ -444,12 +444,6 @@ void IDataType::insertDefaultInto(IColumn & column) const
 
 void IDataType::insertManyDefaultsInto(IColumn & column, size_t n) const
 {
-    if (isDefaultInsertTrivial())
-    {
-        column.insertManyDefaults(n);
-        return;
-    }
-
     column.reserve(column.size() + n);
     for (size_t i = 0; i < n; ++i)
         insertDefaultInto(column);
@@ -578,7 +572,6 @@ bool isUInt32(TYPE data_type) { return WhichDataType(data_type).isUInt32(); } \
 bool isUInt64(TYPE data_type) { return WhichDataType(data_type).isUInt64(); } \
 bool isUInt128(TYPE data_type) { return WhichDataType(data_type).isUInt128(); } \
 bool isUInt256(TYPE data_type) { return WhichDataType(data_type).isUInt256(); } \
-bool isUInt512(TYPE data_type) { return WhichDataType(data_type).isUInt512(); } \
 bool isNativeUInt(TYPE data_type) { return WhichDataType(data_type).isNativeUInt(); } \
 bool isUInt(TYPE data_type) { return WhichDataType(data_type).isUInt(); } \
 \
@@ -588,7 +581,6 @@ bool isInt32(TYPE data_type) { return WhichDataType(data_type).isInt32(); } \
 bool isInt64(TYPE data_type) { return WhichDataType(data_type).isInt64(); } \
 bool isInt128(TYPE data_type) { return WhichDataType(data_type).isInt128(); } \
 bool isInt256(TYPE data_type) { return WhichDataType(data_type).isInt256(); } \
-bool isInt512(TYPE data_type) { return WhichDataType(data_type).isInt512(); } \
 bool isNativeInt(TYPE data_type) { return WhichDataType(data_type).isNativeInt(); } \
 bool isInt(TYPE data_type) { return WhichDataType(data_type).isInt(); } \
 \

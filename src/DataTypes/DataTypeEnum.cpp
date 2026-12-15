@@ -12,6 +12,7 @@
 #include <Common/UTF8Helpers.h>
 #include <Common/SipHash.h>
 #include <Columns/ColumnSparse.h>
+#include <Poco/UTF8Encoding.h>
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
 
@@ -122,7 +123,7 @@ void DataTypeEnum<Type>::insertDefaultInto(IColumn & column) const
 template <typename Type>
 bool DataTypeEnum<Type>::equals(const IDataType & rhs) const
 {
-    return typeidEquals(typeid(rhs), typeid(*this)) && type_name == static_cast<const DataTypeEnum<Type> &>(rhs).type_name;
+    return typeid(rhs) == typeid(*this) && type_name == static_cast<const DataTypeEnum<Type> &>(rhs).type_name;
 }
 
 template <typename Type>
@@ -144,7 +145,7 @@ bool DataTypeEnum<Type>::textCanContainOnlyValidUTF8() const
             if (pos + length > end)
                 return false;
 
-            if (UTF8::isLegalSequence(reinterpret_cast<const UInt8 *>(pos), length))
+            if (Poco::UTF8Encoding::isLegal(reinterpret_cast<const unsigned char *>(pos), static_cast<int>(length)))
                 pos += length;
             else
                 return false;

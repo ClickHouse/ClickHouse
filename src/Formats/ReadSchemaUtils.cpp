@@ -15,8 +15,6 @@
 
 #include <cstring>
 #include <stdexcept>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -45,7 +43,7 @@ static std::optional<NamesAndTypesList> getOrderedColumnsList(const NamesAndType
     if (columns_list.size() != columns_order_hint.size())
         return {};
 
-    UnorderedMapWithMemoryTracking<String, DataTypePtr> available_columns;
+    std::unordered_map<String, DataTypePtr> available_columns;
     for (const auto & [name, type] : columns_list)
         available_columns.emplace(name, type);
 
@@ -76,9 +74,9 @@ static bool isRetryableSchemaInferenceError(int code)
 
 /// Order of formats to try in automatic format detection.
 /// If we can successfully detect some format, we won't try next ones.
-static const VectorWithMemoryTracking<String> & getFormatsOrderForDetection()
+static const std::vector<String> & getFormatsOrderForDetection()
 {
-    static const VectorWithMemoryTracking<String> formats_order =
+    static const std::vector<String> formats_order =
     {
         "Parquet",
         "ORC",
@@ -104,9 +102,9 @@ static const VectorWithMemoryTracking<String> & getFormatsOrderForDetection()
 /// The set of similar formats to try in automatic format detection.
 /// We will try all formats from this set and then choose the best one
 /// according to inferred schema.
-static const VectorWithMemoryTracking<String> & getSimilarFormatsSetForDetection()
+static const std::vector<String> & getSimilarFormatsSetForDetection()
 {
-    static const VectorWithMemoryTracking<String> formats_order =
+    static const std::vector<String> formats_order =
     {
         "TSV",
         "CSV",
@@ -154,7 +152,7 @@ try
     if (!format_name || format_factory.checkIfFormatHasSchemaReader(*format_name))
     {
         IReadBufferIterator::Data iterator_data;
-        VectorWithMemoryTracking<std::pair<NamesAndTypesList, String>> schemas_for_union_mode;
+        std::vector<std::pair<NamesAndTypesList, String>> schemas_for_union_mode;
         std::string exception_messages;
         size_t max_rows_to_read = format_settings ? format_settings->max_rows_to_read_for_schema_inference
                                                   : context->getSettingsRef()[Setting::input_format_max_rows_to_read_for_schema_inference];
@@ -405,8 +403,8 @@ try
                     bool has_zero_byte = !detection_buf.eof()
                         && memchr(detection_buf.position(), 0, std::min(detection_buf.available(), max_bytes_to_check_for_zero_byte)) != nullptr;
 
-                    static const VectorWithMemoryTracking<String> no_formats;
-                    UnorderedMapWithMemoryTracking<String, NamesAndTypesList> format_to_schema;
+                    static const std::vector<String> no_formats;
+                    std::unordered_map<String, NamesAndTypesList> format_to_schema;
                     const auto & formats_set_to_detect = has_zero_byte ? no_formats : getSimilarFormatsSetForDetection();
                     for (size_t i = 0; i != formats_set_to_detect.size(); ++i)
                     {
@@ -494,7 +492,7 @@ try
         if (mode == SchemaInferenceMode::UNION)
         {
             Names names_order; /// Try to save original columns order;
-            UnorderedMapWithMemoryTracking<String, DataTypePtr> names_to_types;
+            std::unordered_map<String, DataTypePtr> names_to_types;
 
             for (const auto & [schema, file_name] : schemas_for_union_mode)
             {

@@ -31,8 +31,8 @@ option (ENABLE_DCL "Accept access management - `CREATE USER`, `GRANT` and the re
 # downloads. Each is about 8% over the corresponding measurement in README.md.
 set (MAX_SIZE_FULL              2220000 CACHE STRING "Byte ceiling for the default build")
 set (MAX_SIZE_NO_DCL            2000000 CACHE STRING "Byte ceiling for -DENABLE_DCL=OFF")
-set (MAX_SIZE_NO_FORMATTING     1190000 CACHE STRING "Byte ceiling for -DENABLE_FORMATTING=OFF")
-set (MAX_SIZE_NO_FORMATTING_DCL  950000 CACHE STRING "Byte ceiling for both off")
+set (MAX_SIZE_NO_FORMATTING     1065000 CACHE STRING "Byte ceiling for -DENABLE_FORMATTING=OFF")
+set (MAX_SIZE_NO_FORMATTING_DCL  875000 CACHE STRING "Byte ceiling for both off")
 
 if (ENABLE_FORMATTING AND ENABLE_DCL)
     set (MAX_SIZE ${MAX_SIZE_FULL})
@@ -68,7 +68,6 @@ set (SUPPORT_SOURCES
     "${CH}/src/Common/AllocatorWithMemoryTracking.cpp"
     "${CH}/src/Common/CalendarTimeInterval.cpp"
     "${CH}/src/Common/ErrorCodes.cpp"
-    "${CH}/src/Common/ErrorCodesRegistry.cpp"
     "${CH}/src/Common/FiberLocal.cpp"
     "${CH}/src/Common/FieldVisitorConvertToNumber.cpp"
     "${CH}/src/Common/FieldVisitorDump.cpp"
@@ -77,7 +76,6 @@ set (SUPPORT_SOURCES
     "${CH}/src/Common/FieldVisitorToString.cpp"
     "${CH}/src/Common/IntervalKind.cpp"
     "${CH}/src/Common/KnownObjectNames.cpp"
-    "${CH}/src/Common/LoggingFormatStringHelpers.cpp"
     "${CH}/src/Common/PODArray.cpp"
     "${CH}/src/Common/StackfulCoroutine.cpp"
     "${CH}/src/Common/Stopwatch.cpp"
@@ -128,6 +126,8 @@ set (SUPPORT_SOURCES
     "${CH}/base/poco/Foundation/src/Configurable.cpp"
     "${CH}/base/poco/Foundation/src/DateTime.cpp"
     "${CH}/base/poco/Foundation/src/Debugger.cpp"
+    "${CH}/base/poco/Foundation/src/DigestEngine.cpp"
+    "${CH}/base/poco/Foundation/src/DigestStream.cpp"
     "${CH}/base/poco/Foundation/src/Exception.cpp"
     "${CH}/base/poco/Foundation/src/Format.cpp"
     "${CH}/base/poco/Foundation/src/Logger.cpp"
@@ -138,6 +138,7 @@ set (SUPPORT_SOURCES
     "${CH}/base/poco/Foundation/src/NumberParser.cpp"
     "${CH}/base/poco/Foundation/src/RWLock.cpp"
     "${CH}/base/poco/Foundation/src/RefCountedObject.cpp"
+    "${CH}/base/poco/Foundation/src/SHA1Engine.cpp"
     "${CH}/base/poco/Foundation/src/String.cpp"
     "${CH}/base/poco/Foundation/src/TextConverter.cpp"
     "${CH}/base/poco/Foundation/src/TextEncoding.cpp"

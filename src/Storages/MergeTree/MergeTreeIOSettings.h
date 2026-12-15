@@ -111,8 +111,6 @@ struct MergeTreeReaderSettings
     /// PREWHERE-filtered granules, so the entries are only reused under the same TopK plan, part
     /// set, and threshold-determining predicate. Unset for non-TopK reads.
     std::optional<UInt64> query_condition_cache_top_k_salt;
-    /// Set when the PREWHERE holds a join runtime filter: the WHERE key for the granules its query conjuncts empty on their own.
-    std::optional<std::pair<UInt64, String>> query_condition_cache_key_for_runtime_filtered_prewhere;
     /// `TopKFilterInfo::rows_equal_to_threshold_dropped`: once set, a granule left without rows by the filter may hold rows
     /// of the result, so the read records nothing more in the query condition cache.
     std::shared_ptr<std::atomic<bool>> top_k_filter_rows_equal_to_threshold_dropped;
@@ -223,7 +221,6 @@ struct MergeTreeWriterSettings
     size_t adaptive_write_buffer_initial_size{};
     float max_memory_ratio_to_activate_adaptive_write_buffer{};
     bool compress_per_column_in_compact_parts{};
-    bool compress_per_substream_in_compact_parts{};
     bool apply_adaptive_codec = false;
     UInt64 adaptive_codec_selection_period = 1;
 };

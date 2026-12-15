@@ -1,5 +1,6 @@
 #include <Storages/BigQuery/BigQuerySchema.h>
 
+#include <Core/Names.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate32.h>
 #include <DataTypes/DataTypeDateTime64.h>
@@ -161,6 +162,34 @@ DataTypePtr computeClickHouseType(const BigQueryField & field)
     return base;
 }
 
+BigQueryField parseField(const Poco::JSON::Object::Ptr & field_object);
+
+/// Parses the fields of a table or of a RECORD (`what` names it for the messages).
+///
+/// The names of the fields of one level are unique in BigQuery, and the rest of the code relies on it:
+/// a column is matched with its field by name, while the values of a `tabledata.list` response are
+/// positional, one per field. With a name that repeats, the field a column was checked against and the
+/// field whose values are decoded into the column would be different fields, of different types. The
+/// schema comes from the endpoint, so such a response is rejected here, before anything is built from it.
+BigQueryFields parseFields(const Poco::JSON::Array::Ptr & fields_array, const String & what)
+{
+    BigQueryFields fields;
+    fields.reserve(fields_array->size());
+    NameSet names;
+    for (size_t i = 0; i < fields_array->size(); ++i)
+    {
+        auto field_object = fields_array->getObject(static_cast<unsigned>(i));
+        if (!field_object)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "The BigQuery schema of {} has a malformed field", what);
+        auto field = parseField(field_object);
+        if (!names.insert(field.name).second)
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA, "The BigQuery schema of {} has more than one field named '{}'", what, field.name);
+        fields.push_back(std::move(field));
+    }
+    return fields;
+}
+
 BigQueryField parseField(const Poco::JSON::Object::Ptr & field_object)
 {
     BigQueryField field;
@@ -193,29 +222,12 @@ BigQueryField parseField(const Poco::JSON::Object::Ptr & field_object)
     if (field_object->has("scale"))
         field.scale = field_object->get("scale").convert<UInt64>();
 
-    if (field_object->has("collation"))
-        field.collation = field_object->getValue<String>("collation");
-
-    if (field.type == BigQueryField::Type::Range)
-    {
-        /// {"type": "RANGE", "rangeElementType": {"type": "DATE"}}
-        auto element_type = field_object->getObject("rangeElementType");
-        if (element_type && element_type->has("type"))
-            field.range_element_type = parseFieldType(element_type->getValue<String>("type"));
-    }
-
     if (field.type == BigQueryField::Type::Record)
     {
         auto children = field_object->getArray("fields");
         if (!children || children->size() == 0)
             throw Exception(ErrorCodes::INCORRECT_DATA, "BigQuery RECORD field '{}' has no nested fields", field.name);
-        for (size_t i = 0; i < children->size(); ++i)
-        {
-            auto child = children->getObject(static_cast<unsigned>(i));
-            if (!child)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "BigQuery schema of '{}' has a malformed nested field", field.name);
-            field.children.push_back(parseField(child));
-        }
+        field.children = parseFields(children, fmt::format("the RECORD field '{}'", field.name));
     }
 
     field.data_type = computeClickHouseType(field);
@@ -234,16 +246,7 @@ BigQueryFields parseBigQueryTableSchema(const Poco::JSON::Object::Ptr & table_ob
     if (!fields_array || fields_array->size() == 0)
         throw Exception(ErrorCodes::INCORRECT_DATA, "BigQuery table schema has no fields");
 
-    BigQueryFields fields;
-    fields.reserve(fields_array->size());
-    for (size_t i = 0; i < fields_array->size(); ++i)
-    {
-        auto field_object = fields_array->getObject(static_cast<unsigned>(i));
-        if (!field_object)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "BigQuery table schema has a malformed field");
-        fields.push_back(parseField(field_object));
-    }
-    return fields;
+    return parseFields(fields_array, "the table");
 }
 
 ColumnsDescription columnsDescriptionFromBigQuerySchema(const BigQueryFields & fields)
@@ -271,8 +274,7 @@ bool bigQueryFieldsIdentical(const BigQueryField & lhs, const BigQueryField & rh
     /// `has_default` is deliberately not compared either: a `defaultValueExpression` only affects fields
     /// a row omits, not how the written columns are encoded, so adding or dropping a default is not drift.
     if (lhs.name != rhs.name || lhs.type != rhs.type || lhs.repeated != rhs.repeated || lhs.required != rhs.required
-        || lhs.precision != rhs.precision || lhs.scale != rhs.scale || lhs.range_element_type != rhs.range_element_type
-        || lhs.children.size() != rhs.children.size())
+        || lhs.precision != rhs.precision || lhs.scale != rhs.scale || lhs.children.size() != rhs.children.size())
         return false;
 
     /// A RECORD's children are positional in the response, so their order matters as well.

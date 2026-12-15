@@ -33,7 +33,6 @@
 #include <Common/Exception.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ProfileEvents.h>
-#include <Common/Stopwatch.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperConstants.h>
 #include <Common/ZooKeeper/ZooKeeperIO.h>
@@ -50,8 +49,6 @@ namespace ProfileEvents
     extern const Event KeeperSnapshotCreationsFailed;
     extern const Event KeeperSnapshotApplys;
     extern const Event KeeperSnapshotApplysFailed;
-    extern const Event KeeperSnapshotApplyMicroseconds;
-    extern const Event KeeperSnapshotWriteMicroseconds;
     extern const Event KeeperReadSnapshot;
     extern const Event KeeperReadSnapshotObject;
     extern const Event KeeperReadSnapshotFailed;
@@ -83,6 +80,7 @@ namespace CoordinationSetting
 {
     extern const CoordinationSettingsBool compress_snapshots_with_zstd_format;
     extern const CoordinationSettingsMilliseconds dead_session_check_period_ms;
+    extern const CoordinationSettingsUInt64 min_request_size_for_cache;
     extern const CoordinationSettingsInt64 snapshot_zstd_compression_level;
     extern const CoordinationSettingsUInt64 snapshots_to_keep;
     extern const CoordinationSettingsUInt64 snapshot_transfer_chunk_size;
@@ -135,6 +133,7 @@ KeeperStateMachine::KeeperStateMachine(
     : commit_callback(commit_callback_)
     , response_callback(response_callback_)
     , snapshots_queue(snapshots_queue_)
+    , min_request_size_to_cache(keeper_context_->getCoordinationSettings()[CoordinationSetting::min_request_size_for_cache])
     , log(getLogger("KeeperStateMachine"))
     , read_pool(CurrentMetrics::KeeperAliveConnections, CurrentMetrics::KeeperAliveConnections, CurrentMetrics::KeeperAliveConnections, 100, 10000, 10000)
     , superdigest(superdigest_)
@@ -250,7 +249,7 @@ void KeeperStateMachine::preprocessUncommittedLogEntries(uint64_t start_idx, uin
 
         if (entry && entry->get_val_type() == nuraft::log_val_type::app_log)
         {
-            auto batch = parseRequestBatch(entry->get_buf(), /*final=*/false, nullptr, nullptr, entry.get());
+            auto batch = parseRequestBatch(entry->get_buf(), /*final=*/false);
             assignZxidToLegacyEntry(*batch, log_idx);
             batch->log_idx = log_idx;
 
@@ -346,9 +345,9 @@ bool forEachRequestPath(const Coordination::ZooKeeperRequest & request, F && f)
         /// separately before calling this function; reaching it here (e.g. nested in a `Multi`) fails closed.
         case OpNum::Close:
             return false;
-        /// `SetWatches`/`SetWatches2` carry lists of paths rather than a single one (`getPath()` returns
-        /// only the first data watch, or an empty string if there are no data watches).
-        /// `KeeperStorage::setWatches` resolves the data, child (list), and exist watch paths
+        /// `SetWatches`/`SetWatches2` carry lists of paths rather than a single one (`getPath()` must not
+        /// be called on them: it dereferences `data_watches[0]` without checking that the list is
+        /// non-empty). `KeeperStorage::setWatches` resolves the data, child (list), and exist watch paths
         /// against the tree -- whether the node exists, its `mzxid` for a data watch and its `pzxid` for a
         /// child watch decide between an immediate `DELETED`/`CHANGED`/`CREATED` watch event and
         /// re-registering the watch -- so a watch on a pruned path would replay differently after orphan
@@ -601,7 +600,8 @@ KeeperStateMachine::findOrphanConflictInLogTail(uint64_t start_idx, uint64_t end
             KeeperRequestBatchPtr batch;
             try
             {
-                /// No `entry` is passed, so this scan neither reads nor drops a parse kept in the entry.
+                /// `final=true` keeps this scan out of `parsed_batch_cache`: the entries are parsed
+                /// again during the real preprocessing pass and we must not disturb that.
                 batch = parseRequestBatch(entry->get_buf(), /*final=*/true);
             }
             catch (...)
@@ -804,19 +804,18 @@ union XidHelper
     int64_t xid;
 };
 
+/// Requests with these xids don't go through the parsed request cache.
+constexpr std::array non_cacheable_xids{
+    Coordination::WATCH_XID,
+    Coordination::PING_XID,
+    Coordination::AUTH_XID,
+    Coordination::CLOSE_XID,
+    Coordination::CLOSE_XID_64,
+};
+
 }
 
 nuraft::ptr<nuraft::buffer> KeeperStateMachine::pre_commit(uint64_t log_idx, nuraft::buffer & data)
-{
-    return preCommitImpl(log_idx, data, nullptr);
-}
-
-nuraft::ptr<nuraft::buffer> KeeperStateMachine::pre_commit_ext(const nuraft::state_machine::ext_op_params & params)
-{
-    return preCommitImpl(params.log_idx, *params.data, params.entry.get());
-}
-
-nuraft::ptr<nuraft::buffer> KeeperStateMachine::preCommitImpl(uint64_t log_idx, nuraft::buffer & data, nuraft::log_entry * entry)
 {
     LockMemoryExceptionInThread blocker{VariableContext::Global};
 
@@ -843,7 +842,7 @@ nuraft::ptr<nuraft::buffer> KeeperStateMachine::preCommitImpl(uint64_t log_idx, 
     if (!keeper_context->localLogsPreprocessed())
         return result;
 
-    auto batch = parseRequestBatch(data, /*final=*/false, nullptr, nullptr, entry);
+    auto batch = parseRequestBatch(data, /*final=*/false);
     assignZxidToLegacyEntry(*batch, log_idx);
     batch->log_idx = log_idx;
 
@@ -926,12 +925,21 @@ nuraft::ptr<nuraft::buffer> KeeperStateMachine::serializeRequestInOldFormat(cons
     return write_buf.getBuffer();
 }
 
+bool KeeperStateMachine::shouldCacheParsedEntry(int64_t session_id, int64_t xid, size_t entry_size) const
+{
+    return min_request_size_to_cache != 0 && session_id != -1
+        && session_id != keeper_internal_ttl_garbage_collector_session_id
+        && session_id != keeper_internal_container_garbage_collector_session_id
+        && entry_size >= min_request_size_to_cache
+        && std::all_of(
+            non_cacheable_xids.begin(), non_cacheable_xids.end(), [&](const auto non_cacheable_xid) { return xid != non_cacheable_xid; });
+}
+
 KeeperRequestBatchPtr KeeperStateMachine::parseRequestInOldFormat(
     nuraft::buffer & data,
     bool final,
     ZooKeeperLogSerializationVersion * serialization_version,
-    size_t * patched_fields_offset,
-    nuraft::log_entry * entry)
+    size_t * patched_fields_offset)
 {
     ReadBufferFromNuraftBuffer buffer(data);
     int64_t session_id = 0;
@@ -1008,18 +1016,27 @@ KeeperRequestBatchPtr KeeperStateMachine::parseRequestInOldFormat(
         *serialization_version = version;
 
     const int64_t xid = xid_helper.xid;
+    const bool should_cache = shouldCacheParsedEntry(session_id, xid, data.size());
 
-    if (entry && entry->user_data)
+    if (should_cache)
     {
-        auto batch = std::static_pointer_cast<KeeperRequestBatch>(entry->user_data);
-        chassert(batch->requests.size() == 1);
-        /// Reapply the patchable fields on every parse: the leader may have patched the
-        /// buffer in place since a previous parse cached the entry.
-        batch->first_zxid = zxid;
-        batch->digest = digest;
-        if (final)
-            entry->user_data.reset();
-        return batch;
+        std::lock_guard lock(request_cache_mutex);
+        if (auto xid_to_batch_it = parsed_batch_cache.find(session_id); xid_to_batch_it != parsed_batch_cache.end())
+        {
+            auto & xid_to_batch = xid_to_batch_it->second;
+            if (auto batch_it = xid_to_batch.find(xid); batch_it != xid_to_batch.end())
+            {
+                auto batch = batch_it->second;
+                chassert(batch->requests.size() == 1);
+                /// Reapply the patchable fields on every parse: the leader may have patched the
+                /// buffer in place since a previous parse cached the entry.
+                batch->first_zxid = zxid;
+                batch->digest = digest;
+                if (final)
+                    xid_to_batch.erase(batch_it);
+                return batch;
+            }
+        }
     }
 
     buffer.seek(buffer_position, SEEK_SET);
@@ -1040,8 +1057,11 @@ KeeperRequestBatchPtr KeeperStateMachine::parseRequestInOldFormat(
     if (tracing_context)
         request_for_session.request->tracing_context = std::move(tracing_context);
 
-    if (entry && !final)
-        entry->user_data = batch;
+    if (should_cache && !final)
+    {
+        std::lock_guard lock(request_cache_mutex);
+        parsed_batch_cache[session_id].emplace(xid, batch);
+    }
 
     return batch;
 }
@@ -1127,11 +1147,7 @@ void KeeperStateMachine::patchSerializedRequestBatch(
 }
 
 KeeperRequestBatchPtr KeeperStateMachine::parseRequestBatch(
-    nuraft::buffer & data,
-    bool final,
-    ZooKeeperLogSerializationVersion * serialization_version,
-    size_t * patched_fields_offset,
-    nuraft::log_entry * entry)
+    nuraft::buffer & data, bool final, ZooKeeperLogSerializationVersion * serialization_version, size_t * patched_fields_offset)
 {
     ReadBufferFromNuraftBuffer buffer(data);
 
@@ -1143,7 +1159,7 @@ KeeperRequestBatchPtr KeeperStateMachine::parseRequestBatch(
         /// Legacy format: the entry is a single request, and `marker` is its session id.
         /// For legacy versions `patched_fields_offset` is the request end position; which
         /// patchable fields follow it is determined by `serialization_version`.
-        return parseRequestInOldFormat(data, final, serialization_version, patched_fields_offset, entry);
+        return parseRequestInOldFormat(data, final, serialization_version, patched_fields_offset);
     }
 
     const auto batch_version = static_cast<uint64_t>(marker - BATCH_ENTRY_MARKER_BASE);
@@ -1199,14 +1215,31 @@ KeeperRequestBatchPtr KeeperStateMachine::parseRequestBatch(
         batch.digest = digest;
     };
 
-    if (entry && entry->user_data)
+    /// The batch cache is keyed by (session_id, xid) of the first request.
+    int64_t first_session_id = 0;
+    int64_t first_xid = 0;
+    readIntBinary(first_session_id, buffer);
+    readIntBinary(first_xid, buffer);
+    buffer.seek(header_size, SEEK_SET);
+
+    const bool should_cache = shouldCacheParsedEntry(first_session_id, first_xid, data.size());
+
+    if (should_cache)
     {
-        auto batch = std::static_pointer_cast<KeeperRequestBatch>(entry->user_data);
-        chassert(batch->requests.size() == request_count);
-        update_patched_fields(*batch);
-        if (final)
-            entry->user_data.reset();
-        return batch;
+        std::lock_guard lock(request_cache_mutex);
+        if (auto xid_to_batch_it = parsed_batch_cache.find(first_session_id); xid_to_batch_it != parsed_batch_cache.end())
+        {
+            auto & xid_to_batch = xid_to_batch_it->second;
+            if (auto batch_it = xid_to_batch.find(first_xid); batch_it != xid_to_batch.end())
+            {
+                auto batch = batch_it->second;
+                chassert(batch->requests.size() == request_count);
+                update_patched_fields(*batch);
+                if (final)
+                    xid_to_batch.erase(batch_it);
+                return batch;
+            }
+        }
     }
 
     auto batch = std::make_shared<KeeperRequestBatch>();
@@ -1265,8 +1298,11 @@ KeeperRequestBatchPtr KeeperStateMachine::parseRequestBatch(
 
     update_patched_fields(*batch);
 
-    if (entry && !final)
-        entry->user_data = batch;
+    if (should_cache && !final)
+    {
+        std::lock_guard lock(request_cache_mutex);
+        parsed_batch_cache[first_session_id].emplace(first_xid, batch);
+    }
 
     return batch;
 }
@@ -1375,9 +1411,6 @@ KeeperResponseForSession KeeperStateMachine::processReconfiguration(
             return bad_request();
     }
 
-    if (!isValidClusterUpdate(config, updates, dispatcher.getLeaderID()))
-        return bad_request();
-
     auto response = std::make_shared<Coordination::ZooKeeperReconfigResponse>();
     response->xid = request.xid;
     response->zxid = zxid;
@@ -1390,17 +1423,7 @@ KeeperResponseForSession KeeperStateMachine::processReconfiguration(
 
 nuraft::ptr<nuraft::buffer> KeeperStateMachine::commit(const uint64_t log_idx, nuraft::buffer & data)
 {
-    return commitImpl(log_idx, data, nullptr);
-}
-
-nuraft::ptr<nuraft::buffer> KeeperStateMachine::commit_ext(const nuraft::state_machine::ext_op_params & params)
-{
-    return commitImpl(params.log_idx, *params.data, params.entry.get());
-}
-
-nuraft::ptr<nuraft::buffer> KeeperStateMachine::commitImpl(uint64_t log_idx, nuraft::buffer & data, nuraft::log_entry * entry)
-{
-    auto batch = parseRequestBatch(data, true, nullptr, nullptr, entry);
+    auto batch = parseRequestBatch(data, true);
     assignZxidToLegacyEntry(*batch, log_idx);
     batch->log_idx = log_idx;
 
@@ -1473,21 +1496,29 @@ nuraft::ptr<nuraft::buffer> KeeperStateMachine::commitImpl(uint64_t log_idx, nur
             }
             else
             {
-                KEEPER_STORAGE_LOCK_SHARED(lock);
-                ProfiledExclusiveLock response_lock(process_and_responses_lock, ProfileEvents::KeeperProcessAndResponsesLockWaitMicroseconds);
-                KeeperResponsesForSessions responses_for_sessions = storage->processOneRequest(
-                    request_for_session.request, request_for_session.session_id, batch->getZxid(request_idx), produce_responses);
-                for (auto & response_for_session : responses_for_sessions)
+                if (op_num == Coordination::OpNum::Close)
                 {
-                    if (response_for_session.response->xid != Coordination::WATCH_XID)
-                        response_for_session.request = request_for_session.request;
-
-                    if (response_callback)
-                        response_callback(std::move(response_for_session));
+                    std::lock_guard cache_lock(request_cache_mutex);
+                    parsed_batch_cache.erase(request_for_session.session_id);
                 }
 
-                if (is_last_in_batch)
-                    storage->endProcessBatch(*batch);
+                {
+                    KEEPER_STORAGE_LOCK_SHARED(lock);
+                    ProfiledExclusiveLock response_lock(process_and_responses_lock, ProfileEvents::KeeperProcessAndResponsesLockWaitMicroseconds);
+                    KeeperResponsesForSessions responses_for_sessions = storage->processOneRequest(
+                        request_for_session.request, request_for_session.session_id, batch->getZxid(request_idx), produce_responses);
+                    for (auto & response_for_session : responses_for_sessions)
+                    {
+                        if (response_for_session.response->xid != Coordination::WATCH_XID)
+                            response_for_session.request = request_for_session.request;
+
+                        if (response_callback)
+                            response_callback(std::move(response_for_session));
+                    }
+
+                    if (is_last_in_batch)
+                        storage->endProcessBatch(*batch);
+                }
             }
 
             ProfileEvents::increment(ProfileEvents::KeeperCommits);
@@ -1512,9 +1543,6 @@ nuraft::ptr<nuraft::buffer> KeeperStateMachine::commitImpl(uint64_t log_idx, nur
 
 bool KeeperStateMachine::apply_snapshot(nuraft::snapshot & s)
 {
-    Stopwatch watch;
-    SCOPE_EXIT({ ProfileEvents::increment(ProfileEvents::KeeperSnapshotApplyMicroseconds, watch.elapsedMicroseconds()); });
-
     try
     {
         LOG_DEBUG(log, "Applying snapshot {}", s.get_last_log_idx());
@@ -1752,21 +1780,11 @@ void KeeperStateMachine::commit_config(const uint64_t log_idx, nuraft::ptr<nuraf
 
 void KeeperStateMachine::rollback(uint64_t log_idx, nuraft::buffer & data)
 {
-    rollbackImpl(log_idx, data, nullptr);
-}
-
-void KeeperStateMachine::rollback_ext(const nuraft::state_machine::ext_op_params & params)
-{
-    rollbackImpl(params.log_idx, *params.data, params.entry.get());
-}
-
-void KeeperStateMachine::rollbackImpl(uint64_t log_idx, nuraft::buffer & data, nuraft::log_entry * entry)
-{
     /// Don't rollback anything until the first commit because nothing was preprocessed
     if (!keeper_context->localLogsPreprocessed())
         return;
 
-    auto batch = parseRequestBatch(data, true, nullptr, nullptr, entry);
+    auto batch = parseRequestBatch(data, true);
     assignZxidToLegacyEntry(*batch, log_idx);
     rollbackRequestBatch(*batch, false);
 }
@@ -1795,9 +1813,6 @@ void KeeperStateMachine::persistRepairedSnapshot()
 
 SnapshotFileInfoPtr KeeperStateMachine::writeSnapshotToDisk(const KeeperStorageSnapshot & snapshot)
 {
-    Stopwatch watch;
-    SCOPE_EXIT({ ProfileEvents::increment(ProfileEvents::KeeperSnapshotWriteMicroseconds, watch.elapsedMicroseconds()); });
-
     /// Streaming serialization for local disks; buffer-then-write for remote disks.
     if (isLocalDisk(*keeper_context->getLatestSnapshotDisk()))
         return snapshot_manager.writeSnapshotFile(snapshot);

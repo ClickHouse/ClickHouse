@@ -1,7 +1,7 @@
 -- A query the cost model turns down must say so with `AutoParallelReplicasRejectedByCostModel`, not
 -- only by the absence of every other outcome after `AutoParallelReplicasCostModelEvaluated`.
--- The constant string is not shipped, so the query reads and ships the same 8-byte keys. The read cap turns
--- such a small read down by itself; with the cap ignored (`automatic_parallel_replicas_ignore_thresholds`)
+-- The constant string is not shipped, so the query reads and ships the same 8-byte keys. The task check turns
+-- such a small read down by itself; with it ignored (`automatic_parallel_replicas_ignore_thresholds`)
 -- the cost model declines it only from 3 threads per replica on, because with fewer, reading in parallel
 -- saves more than shipping the keys costs. Hence `max_threads` is pinned rather than left to the randomizer.
 -- The shipped keys are priced with ZSTD(3), so the table pins that codec too: CI randomizes the default codec,

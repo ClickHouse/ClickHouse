@@ -447,8 +447,6 @@ public:
     [[nodiscard]] size_t getNumberOfArguments() const override { return 3; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
-    /// The value of the map is not used, so it can be of any type, including `Nothing`, and the result is still `UInt8`.
-    [[nodiscard]] bool useDefaultImplementationForNothing() const override { return false; }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
@@ -477,8 +475,6 @@ FunctionMapValueLike() : impl(/*context*/ nullptr) {} /// nullptr because gettin
     [[nodiscard]] size_t getNumberOfArguments() const override { return 3; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
-    /// The key of the map is not used, so it can be of any type, including `Nothing`, and the result is still `UInt8`.
-    [[nodiscard]] bool useDefaultImplementationForNothing() const override { return false; }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {

@@ -64,15 +64,13 @@ La valeur `0` signifie qu&#39;il n&#39;y a pas de limite.
 
 <SettingsInfoBlock type="UInt64" default_value="1048576" />
 
-La taille maximale des blocs de données non compressées avant leur compression pour l’écriture dans une table. Par défaut, 1 048 576 (1 Mio). Indiquer une taille de bloc plus petite entraîne généralement une légère baisse du taux de compression ; en revanche, la vitesse de compression et de décompression augmente légèrement grâce à une meilleure localité du cache, et la consommation de mémoire diminue.
+La taille maximale des blocs de données non compressées avant leur compression pour l’écriture dans une table. Par défaut, 1 048 576 (1 MiB). Indiquer une taille de bloc plus petite entraîne généralement une légère baisse du taux de compression ; en revanche, la vitesse de compression et de décompression augmente légèrement grâce à une meilleure localité du cache, et la consommation de mémoire diminue.
 
 <Note>
   Il s’agit d’un réglage réservé aux experts, et vous ne devriez pas le modifier si vous débutez avec ClickHouse.
 </Note>
 
 Ne confondez pas les blocs utilisés pour la compression (un segment de mémoire constitué d’octets) avec les blocs utilisés pour le traitement des requêtes (un ensemble de lignes d’une table).
-
-Un bloc compressé contient au maximum 256 Mio de données non compressées ; les valeurs supérieures à 256 Mio sont donc traitées comme 256 Mio. Le bloc est réduit davantage encore lorsque sa compression par le codec pourrait dépasser 512 Mio, ce qui ne se produit qu’avec une chaîne de codecs expansifs. Les données écrites dans des blocs plus grands par des versions antérieures ne peuvent pas être lues.
 
 ## max_consume_snapshots {#max_consume_snapshots}
 
@@ -86,15 +84,12 @@ Nombre maximal d’instantanés Paimon consommés par lecture incrémentielle. 0
 
 ## max_estimated_execution_time {#max_estimated_execution_time}
 
-<SettingsInfoBlock type="Seconds" default_value="0" />
+<SettingsInfoBlock type="Secondes" default_value="0" />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.1"},{"label": "0"},{"label": "Séparer max_execution_time et max_estimated_execution_time"}]}]} />
 
 Temps d’exécution estimé maximal de la requête, en secondes. Vérifié pour chaque bloc de données
 à l’expiration de [`timeout_before_checking_execution_speed`](/fr/reference/settings/session-settings/other#timeout_before_checking_execution_speed).
-L’estimation repose sur une extrapolation à partir de la vitesse d’exécution actuelle de la requête.
-Si vous définissez `timeout_before_checking_execution_speed` sur 0, ce paramètre
-n’est pas vérifié.
 
 ## max_expanded_ast_elements {#max_expanded_ast_elements}
 
@@ -120,26 +115,6 @@ Valeurs possibles :
 
 * Entier positif.
 * 0 ou 1 — Désactivé. Les requêtes `SELECT` sont exécutées sur un seul thread.
-
-## max_generic_compression_threads {#max_generic_compression_threads}
-
-<SettingsInfoBlock type="MaxThreads" default_value="auto(N)" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre permettant de compresser les flux de sortie gzip sur plusieurs fils d’exécution, `auto` (le nombre de cœurs CPU) par défaut. Les versions antérieures compressaient sur un seul fil d’exécution."}]}]} />
-
-Nombre maximal de fils d’exécution utilisés pour compresser une sortie compressée par un algorithme de flux générique (actuellement `gzip`) lors de l’écriture vers des formats de sortie, des fichiers ou du stockage, ainsi que lors de la compression des réponses HTTP aux requêtes, que ce soit avec `Content-Encoding: gzip` ou avec le codec du corps de la réponse sélectionné par le paramètre `compression`.
-
-La sortie reste au format `gzip` standard et peut être lue par n’importe quel décompresseur ; seule l’écriture est parallélisée. Les blocs indépendants sont compressés en parallèle sur le pool de fils d’exécution d’E/S partagé. Le nom générique de ce paramètre permettra à d’autres méthodes de compression par flux de l’adopter à l’avenir.
-
-Valeurs possibles :
-
-* 0 ou `auto` - le nombre de cœurs CPU (par défaut). Pour `INTO OUTFILE`, dont la compression est effectuée par `clickhouse-client` et `clickhouse-local` eux-mêmes, il s’agit du nombre de cœurs CPU de la machine cliente.
-* 1 - compression sur un seul fil d’exécution.
-* Entier positif supérieur à 1 - compression sur ce nombre maximal de fils d’exécution.
-
-Chaque flux de compression met en tampon jusqu’à ce nombre de blocs de 256 KiB (256 au maximum) : il commence avec un seul bloc et s’agrandit à mesure que sa sortie augmente, de sorte que des valeurs plus élevées entraînent une utilisation de la mémoire plus importante pour les sorties volumineuses. Les niveaux `gzip` supérieurs à `9` sont toujours compressés sur un seul fil d’exécution.
-
-Pour les réponses HTTP aux requêtes, le tampon de compression est configuré avant l’exécution de la requête, comme pour les autres paramètres de mise en forme des réponses HTTP (`enable_http_compression`, `http_zlib_compression_level`, `compression`). Dans ce cas, le paramètre doit être fourni via le paramètre d’URL HTTP ou un profil utilisateur ; une clause `SETTINGS` dans la requête n’a aucun effet sur la compression de la réponse HTTP elle-même (elle s’applique néanmoins aux fichiers et au stockage écrits par la requête, par exemple `INSERT INTO FUNCTION file(...)` ou `SELECT ... INTO OUTFILE`).
 
 ## max_http_get_redirects {#max_http_get_redirects}
 
@@ -173,15 +148,13 @@ Ratio maximal entre le temps d&#39;attente CPU de l&#39;OS (métrique `OSCPUWait
 
 Le nombre maximal de répliques pour chaque shard lors de l’exécution d’une requête.
 
-Valeurs possibles :
+Valeurs possibles :
 
 * Entier positif.
 
 **Informations supplémentaires**
 
 Cette option peut produire des résultats différents selon les paramètres utilisés.
-
-Avec `parallel_replicas_mode` `sampling_key`, ou avec un mode à clé personnalisée sur un cluster comportant plus d’un shard, chaque réplique renvoie sa propre partie de l’ensemble de résultats du shard. Les répliques d’un shard ne sont utilisées conjointement que si l’initiateur agrège ou trie lui-même intégralement ces parties (par exemple, une agrégation sans clés `GROUP BY`). Dans les autres cas, par exemple pour `GROUP BY` avec `distributed_aggregation_memory_efficient` ou pour `ORDER BY`, le shard est lu à partir d’une seule réplique.
 
 ### Traitement en parallèle à l’aide de la clé `SAMPLE` {#parallel-processing-using-sample-key}
 
