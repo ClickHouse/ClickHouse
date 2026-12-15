@@ -38,6 +38,12 @@ ClickHouse Cloud のバックアップは、フルバックアップと増分バ
 
 詳細については、[&quot;バックアップの確認と復元&quot;](/ja/products/cloud/guides/backups/review-and-restore-backups)を参照してください。
 
+### バックアップとサービスの削除 {#backups-and-service-deletion}
+
+ClickHouse Cloud が管理するストレージに保存されたバックアップは、そのソースサービスに紐付いています。サービスを削除すると、これらのバックアップは通常の復元ワークフローでは利用できなくなります。バックアップ保持期間を設定していても、サービス削除後の復旧は保証されません。削除したサービスを復旧する手段として、これらのバックアップに頼らないでください。
+
+サービスとは独立してバックアップを保持するには、サービスを削除する前に[バックアップをご自身のバケットにエクスポート](#byob)してください (サポートされている場合) 。ご自身のバケット内のバックアップオブジェクトのライフサイクルは、お客様ご自身で管理していただく必要があります。完全な状態でアクセス可能なバックアップであれば、互換性のある新しい ClickHouse Cloud サービスに復元できます。
+
 ## 設定可能なバックアップ {#configurable-backups}
 
 <ScalePlanFeatureBadge feature="Configurable Backups" linking_verb_are="True" />
@@ -80,12 +86,12 @@ ClickHouse Cloud のバックアップの仕組みについて詳しくは、[�
 <Warning>
   **ご自身のバケットにバックアップをエクスポートできないサービス**
 
-  リージョンの種類として **HIPAA 準拠** または **PCI準拠** を選択して作成されたサービス (規制対象サービス)、および [Transparent Data Encryption (TDE)](/ja/products/cloud/guides/security/cmek#transparent-data-encryption-tde) を使用するサービスでは、ご自身のバケットへのバックアップは利用できません。
+  コンプライアンスの種類として **HIPAA** または **PCI** を選択して作成されたサービス (規制対象サービス)、および [Transparent Data Encryption (TDE)](/ja/products/cloud/guides/security/cmek#transparent-data-encryption-tde) を使用するサービスでは、ご自身のバケットへのバックアップは利用できません。
 
-  規制対象サービスにおけるこの制限は、設定で変更できるものではなく、規制対象環境のセキュリティ管理策です。コンソールでは **Set up external backup** オプションが無効になっており、`BACKUP` 権限も付与されないため、外部バケットへの `BACKUP ... TO` も実行できません。ClickHouse が管理するバックアップ、バックアップスケジュールの設定、および同一リージョン内の新しいサービスへの復元は引き続き利用できます。詳しくは [HIPAA オンボーディング](/ja/products/cloud/guides/security/compliance/hipaa-onboarding#backups) および [PCI オンボーディング](/ja/products/cloud/guides/security/compliance/pci-onboarding#backups) を参照してください。
+  規制対象サービスにおけるこの制限は、設定で変更できるものではなく、規制対象環境のセキュリティ管理策です。コンソールでは **外部バックアップを設定** オプションが無効になっており、`BACKUP` 権限も付与されないため、外部バケットへの `BACKUP ... TO` も実行できません。ClickHouse が管理するバックアップ、バックアップスケジュールの設定、および同一リージョン内の新しいサービスへの復元は引き続き利用できます。詳しくは [HIPAA オンボーディング](/ja/products/cloud/guides/security/compliance/hipaa-onboarding#backups) および [PCI オンボーディング](/ja/products/cloud/guides/security/compliance/pci-onboarding#backups) を参照してください。
 </Warning>
 
-AWS、GCP、Azure のオブジェクトストレージに対してフルバックアップおよび増分バックアップを取得する方法と、それらのバックアップから復元する方法の例については、[&quot;Export backups to your own クラウドアカウント&quot;](/ja/products/cloud/guides/backups/bring-your-own-backup/export-backups-to-own-cloud-account) を参照してください。
+AWS、GCP、Azure のオブジェクトストレージに対してフルバックアップおよび増分バックアップを取得する方法と、それらのバックアップから復元する方法の例については、[&quot;Export backups to your own Cloud account&quot;](/ja/products/cloud/guides/backups/bring-your-own-backup/export-backups-to-own-cloud-account) を参照してください。
 
 ### バックアップオプション {#backup-options}
 
