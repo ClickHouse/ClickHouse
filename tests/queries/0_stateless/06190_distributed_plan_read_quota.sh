@@ -31,7 +31,8 @@ function check_charged()
     $CLICKHOUSE_CLIENT --query "CREATE QUOTA $quota FOR INTERVAL 1 YEAR TRACKING ONLY TO $user"
     $CLICKHOUSE_CLIENT --user "$user" --query_id "$2" --query "$query SETTINGS $1" > /dev/null
     $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
-    # The tasks are queries of their own, `<id>::<task>`, with the query as their initial query.
+    # The tasks are queries of their own, `<id>::<task>`, with the query as their initial query. A dispatched task's row has
+    # the worker's default database, so the tasks are found through the query's own row.
     $CLICKHOUSE_CLIENT --query "
         SELECT if(quota.1 = tasks.1 AND quota.2 = tasks.2 AND tasks.1 >= 100000,
             'charged what the tasks read', format('charged {}, the tasks read {}', toString(quota), toString(tasks)))
@@ -41,7 +42,9 @@ function check_charged()
                 (SELECT (read_rows, read_bytes) FROM system.quotas_usage WHERE quota_name = '$quota') AS quota,
                 (SELECT (sum(read_rows), sum(read_bytes)) FROM system.query_log
                     WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND type = 'QueryFinish'
-                        AND initial_query_id = '$2' AND query_id LIKE '%::%') AS tasks
+                        AND query_id LIKE '%::%' AND initial_query_id IN (
+                        SELECT query_id FROM system.query_log
+                        WHERE event_date >= yesterday() AND current_database = currentDatabase() AND query_id = '$2')) AS tasks
         )"
     $CLICKHOUSE_CLIENT --query "DROP QUOTA $quota"
 }
