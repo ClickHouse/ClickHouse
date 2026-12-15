@@ -590,7 +590,7 @@ def test_clickhouse_remote_same_name(started_cluster):
 # https://github.com/ClickHouse/ClickHouse/issues/38450
 #  suggests placing 'secure' in named_collections
 def test_secure(started_cluster):
-    # `CREATE DICTIONARY` with a named collection requires `NAMED COLLECTION` on it, which only `admin` has
+    # `CREATE DICTIONARY` with a named collection requires `NAMED COLLECTION` on it
     node1.query("DROP TABLE IF EXISTS test.foo_dict")
     node1.query("CREATE TABLE test.foo_dict(`id` UInt64, `value` String) ENGINE = Log")
     node1.query("INSERT INTO test.foo_dict values (1, 'value1')")
@@ -711,7 +711,7 @@ def test_secure(started_cluster):
         LIFETIME(MIN 1 MAX 10)
             """
     # A named collection requires `NAMED COLLECTION` on it, and overriding a stored key `SHOW NAMED COLLECTIONS SECRETS`:
-    # `default` has neither, `admin` has both
+    # `default` has only the former, `admin` has both
     assert "ACCESS_DENIED" in node1.query_and_get_error(create_with_override)
     node1.query(create_with_override, user="admin")
     value = node1.query(
