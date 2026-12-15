@@ -40,15 +40,6 @@ The maximum number of threads to use for building vector indexes.
 A value of `0` means all cores.
 </Note>
 
-## max_cache_dictionary_update_thread_pool_size {#max_cache_dictionary_update_thread_pool_size}
-
-<SettingsInfoBlock type="NonZeroUInt64" default_value="1000" changeable_without_restart="No" />
-Maximum total number of threads that update the dictionaries of the `cache` layouts (`cache`, `complex_key_cache`, `ssd_cache`, `complex_key_ssd_cache`). All such dictionaries share these threads. A dictionary uses a thread only while it requests keys from its source, and its own limit is the `max_threads_for_updates` parameter of the layout.
-
-When all threads are busy, a dictionary that already has a running update leaves the new request to it. A dictionary without a running update waits up to `update_queue_push_timeout_milliseconds` of the layout for a thread. Then the lookup and the other queued requests of this dictionary fail with `CANNOT_SCHEDULE_TASK`. This includes a lookup that reads expired keys with `allow_read_expired_keys`.
-
-A change of this setting needs a server restart.
-
 ## max_connections {#max_connections}
 
 <SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />Max server connections.
@@ -177,10 +168,6 @@ Example:
 ```xml
 <max_session_timeout>3600</max_session_timeout>
 ```
-
-## max_shared_merge_tree_cache_hints_thread_pool_size {#max_shared_merge_tree_cache_hints_thread_pool_size}
-
-<SettingsInfoBlock type="UInt64" default_value="128" changeable_without_restart="Yes" />The number of threads, shared by all tables, that fill the disk metadata cache of `SharedMergeTree` parts at table startup.
 
 ## max_temporary_data_on_disk_size {#max_temporary_data_on_disk_size}
 

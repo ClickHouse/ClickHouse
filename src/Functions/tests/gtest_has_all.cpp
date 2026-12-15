@@ -69,7 +69,7 @@ bool testHasAll(size_t nb_elements_to_have, size_t array_size, bool with_null_ma
     NumericArraySlice<T> second = {elements_to_have.get(), nb_elements_to_have};
 
     /// check whether all elements of the second array are also elements of the first array, overloaded for various combinations of types.
-    return sliceHasImplAnyAll<ArraySearchType::All, NumericArraySlice<T>, NumericArraySlice<T>, SliceEqualElements>(
+    return sliceHasImplAnyAll<ArraySearchType::All, NumericArraySlice<T>, NumericArraySlice<T>, sliceEqualElements<T,T> >(
         first, second, first_nm.get(), second_nm.get());
 }
 
