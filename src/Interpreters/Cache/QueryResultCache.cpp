@@ -377,7 +377,8 @@ void checkQueryResultCacheOverflowModes(
     for (const auto & limits : storage_limits)
     {
         const auto & local = limits.local_limits;
-        const bool has_timeout = local.speed_limits.max_execution_time != 0 || local.speed_limits.max_estimated_execution_time != 0;
+        /// `max_estimated_execution_time` is enforced only with `timeout_overflow_mode = 'throw'`, so it cannot truncate a result.
+        const bool has_timeout = local.speed_limits.max_execution_time != 0;
         if ((local.size_limits.hasLimits() && local.size_limits.overflow_mode != OverflowMode::THROW)
             || (limits.leaf_limits.hasLimits() && limits.leaf_limits.overflow_mode != OverflowMode::THROW)
             || (has_timeout && local.timeout_overflow_mode != OverflowMode::THROW))

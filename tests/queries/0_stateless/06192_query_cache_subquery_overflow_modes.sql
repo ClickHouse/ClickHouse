@@ -32,3 +32,7 @@ SETTINGS max_block_size = 100;
 -- A read-only cache cannot store a partial result.
 SELECT * FROM (SELECT 1 FROM numbers(1) SETTINGS use_query_cache = 1, read_overflow_mode = 'break')
 SETTINGS enable_writes_to_query_cache = 0, enable_writes_to_query_cache_on_disk = 0;
+
+-- An inherited estimated execution time limit is enforced only with 'throw', so it cannot truncate the result.
+SELECT * FROM (SELECT 1 FROM numbers(1) SETTINGS use_query_cache = 1, timeout_overflow_mode = 'throw', max_estimated_execution_time = 0)
+SETTINGS max_execution_time = 0, max_estimated_execution_time = 1, timeout_overflow_mode = 'break';
