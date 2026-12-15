@@ -137,10 +137,12 @@ public:
         /// forwarded address, the normalized query hash) is not a part of the batching key: inserts of clients with
         /// different buckets are coalesced into one flush, and every insert is charged to the quota of the query
         /// that submitted it (see `InsertData::Entry::quota`).
-        /// The exception is the quota key of an insert into a remote storage (e.g. `Distributed` or the `remote`
-        /// table function), or into a table with a materialized view that writes to one, directly or through other
-        /// views: the flush sends it to the remote servers, which charge their own quotas by it, so the inserts with
-        /// different quota keys are not coalesced. Empty for the other inserts. Part of the batching key.
+        /// The exception is the quota key of an insert that reaches a remote storage (e.g. `Distributed` or the
+        /// `remote` table function) or a `Buffer`: itself, through the target of a materialized view or an `Alias`,
+        /// or through materialized views that depend on the table, directly or through other views. The flush sends
+        /// the key to the remote servers, which charge their own quotas by it, and `Buffer` saves it to restore it when
+        /// it flushes the rows to its destination later, so the inserts with different quota keys are not coalesced.
+        /// Empty for the other inserts. Part of the batching key.
         String forwarded_quota_key;
         /// Host of `initial_address`, which a remote shard over an interserver secret authenticates the user against.
         /// Empty unless the user is restricted to specific hosts, so that inserts from different clients still coalesce.
@@ -414,8 +416,8 @@ private:
         const QueueShardFlushTimeHistory::TimePoints & flush_time_points,
         std::chrono::steady_clock::time_point now) const TSA_REQUIRES(shard.mutex);
 
-    /// Returns whether the insert writes to a remote storage, itself or by a materialized view, which forwards the quota
-    /// key of the flush (see `InsertQuery::forwarded_quota_key`).
+    /// Returns whether the insert reaches a storage that uses the quota key of the flush, a remote storage or a `Buffer`
+    /// (see `InsertQuery::forwarded_quota_key`).
     [[nodiscard]] bool preprocessInsertQuery(const ASTPtr & query, const ContextPtr & query_context);
 
     void processBatchDeadlines(size_t shard_num);
