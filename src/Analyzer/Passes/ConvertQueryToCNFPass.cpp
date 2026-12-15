@@ -764,7 +764,7 @@ public:
     bool needChildVisit(const VisitQueryTreeNodeType & parent, const VisitQueryTreeNodeType & child) const
     {
         const auto * function_node = parent->as<FunctionNode>();
-        return !(skip_aggregate_functions && function_node && function_node->isAggregateFunction())
+        return !(skip_aggregate_functions && function_node && function_node->isAggregationCall())
             && !isSubqueryNodeType(child->getNodeType());
     }
 
