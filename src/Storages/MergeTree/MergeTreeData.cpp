@@ -8451,8 +8451,8 @@ void MergeTreeData::checkLossyRecompressionIsPossible(
                 "Cannot RECOMPRESS COLUMN `{}` with the lossy codec {}: projection `{}` reads this column, "
                 "and it is not rebuilt by the recompression, so it would keep describing the values as they "
                 "were before the recompression. Drop the projection first (a DROP PROJECTION "
-                "written before the RECOMPRESS COLUMN in the same ALTER works), or rebuild it "
-                "with ALTER TABLE ... MATERIALIZE PROJECTION after the recompression.",
+                "written before the RECOMPRESS COLUMN in the same ALTER works); it can be re-added "
+                "afterwards and built with ALTER TABLE ... MATERIALIZE PROJECTION.",
                 column_name, lossy_codec_description, projection.name);
     }
 
@@ -8468,8 +8468,8 @@ void MergeTreeData::checkLossyRecompressionIsPossible(
                 "Cannot RECOMPRESS COLUMN `{}` with the lossy codec {}: index `{}` depends on this column, "
                 "and it is not rebuilt by the recompression, so it would keep describing the values as they "
                 "were before the recompression and could skip granules that do match. Drop the index "
-                "first (a DROP INDEX written before the RECOMPRESS COLUMN in the same ALTER works), "
-                "or rebuild it with ALTER TABLE ... MATERIALIZE INDEX after the recompression.",
+                "first (a DROP INDEX written before the RECOMPRESS COLUMN in the same ALTER works); "
+                "it can be re-added afterwards and built with ALTER TABLE ... MATERIALIZE INDEX.",
                 column_name, lossy_codec_description, index.name);
     }
 
