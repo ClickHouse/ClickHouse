@@ -23,6 +23,7 @@
 #include "Poco/Void.h"
 #include "Poco/FileDescriptor.h"
 #include <cstring>
+#include <filesystem>
 #include <utility>
 #include <zlib.h>
 
@@ -159,6 +160,12 @@ protected:
 		}
 		out.close();
 		in.close();
+		/// The archive keeps the time of its last line, as `gzip` does: the purge takes the archive with the smallest time as the oldest.
+		/// If this fails, the archive only looks newer; it is complete, so the source is removed anyway.
+		std::error_code error;
+		const auto lastModified = std::filesystem::last_write_time(path, error);
+		if (!error)
+			std::filesystem::last_write_time(gzPath, lastModified, error);
 		File f(path);
 		f.remove();
 		return;

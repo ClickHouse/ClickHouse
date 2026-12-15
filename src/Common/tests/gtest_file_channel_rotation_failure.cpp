@@ -9,6 +9,7 @@
 #include <Poco/Exception.h>
 #include <Poco/FileChannel.h>
 #include <Poco/Message.h>
+#include <Poco/PurgeStrategy.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -517,4 +518,48 @@ TEST_F(FileChannelRotation, RotationWaitsForCompression)
     EXPECT_FALSE(std::filesystem::exists(path + ".2"));
     /// Waiting for the compression is not a failure.
     EXPECT_EQ(0u, countOccurrences(errors.take(), rotation_failed));
+}
+
+TEST_F(FileChannelRotation, CompressedArchiveKeepsModificationTime)
+{
+    auto channel = makeChannel("1K", /* compress */ true);
+    ASSERT_NO_THROW(channel->log(makeMessage(std::string(2048, 'x'))));
+    /// The time of the last line of the file that is archived next.
+    const auto last_line_time = std::filesystem::last_write_time(path) - std::chrono::hours(24) + std::chrono::nanoseconds(123456789);
+    std::filesystem::last_write_time(path, last_line_time);
+    ASSERT_NO_THROW(channel->log(makeMessage("logged after rotation")));
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (std::filesystem::exists(path + ".0") && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    channel->close();
+
+    ASSERT_FALSE(std::filesystem::exists(path + ".0"));
+    /// Not the time when the compression ended: the purge takes the archive with the smallest time as the oldest.
+    EXPECT_TRUE(last_line_time == std::filesystem::last_write_time(path + ".0.gz"));
+}
+
+TEST_F(FileChannelRotation, PurgeByCountRemovesOldestWithinOneSecond)
+{
+    const std::vector<std::string> names = {"server.log.0", "server.log.1.gz", "server.log.2.gz", "server.log.3.gz"};
+    const auto second = std::chrono::floor<std::chrono::seconds>(std::filesystem::last_write_time(dir));
+    /// Each archive is the oldest once, so the order of the directory cannot decide the result.
+    for (size_t oldest = 0; oldest < names.size(); ++oldest)
+    {
+        for (size_t i = 0; i < names.size(); ++i)
+        {
+            const auto file = dir / names[i];
+            std::ofstream(file) << names[i];
+            /// All in one second, `oldest` is the earliest by milliseconds.
+            std::filesystem::last_write_time(file, second + std::chrono::milliseconds(i == oldest ? 100 : 500 + i));
+        }
+
+        Poco::PurgeByCountStrategy(static_cast<int>(names.size()) - 1).purge(path);
+
+        for (size_t i = 0; i < names.size(); ++i)
+        {
+            EXPECT_EQ(i != oldest, std::filesystem::exists(dir / names[i])) << names[i] << ", the oldest is " << names[oldest];
+            std::filesystem::remove(dir / names[i]);
+        }
+    }
 }

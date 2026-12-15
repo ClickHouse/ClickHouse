@@ -16,9 +16,21 @@
 #include "Poco/Path.h"
 #include "Poco/DirectoryIterator.h"
 #include "Poco/Timestamp.h"
+#include <filesystem>
 
 
 namespace Poco {
+
+
+namespace
+{
+	/// With nanoseconds: `File::getLastModified` has whole seconds, and the archives of a log that rotates often share them.
+	/// An archive has the time of its last line (the compression keeps it), so the oldest archive has the smallest time.
+	std::filesystem::file_time_type lastModified(const File& file)
+	{
+		return std::filesystem::last_write_time(file.path());
+	}
+}
 
 
 //
@@ -111,11 +123,11 @@ void PurgeByCountStrategy::purge(const std::string& path)
 	{
 		std::vector<File>::iterator it = files.begin();
 		std::vector<File>::iterator purgeIt = it;
-		Timestamp purgeTS = purgeIt->getLastModified();
+		auto purgeTS = lastModified(*purgeIt);
 		++it;
 		while (it != files.end())
 		{
-			Timestamp md(it->getLastModified());
+			auto md = lastModified(*it);
 			if (md <= purgeTS)
 			{
 				purgeTS = md;
@@ -143,7 +155,7 @@ void PurgeOneFileStrategy::purge(const std::string& path)
     auto purge_it = files.begin();
     auto it = files.begin();
     for (++it; it != files.end(); ++it)
-        if (it->getLastModified() < purge_it->getLastModified())
+        if (lastModified(*it) < lastModified(*purge_it))
             purge_it = it;
 
 	purge_it->remove();
