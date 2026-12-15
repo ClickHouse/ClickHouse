@@ -85,11 +85,18 @@ tuple cast json and string expected	1
 tuple cast json and string	1
 scaled times expected	1
 scaled times	1
-udf by name expected	49
-udf by name	49
 times equal	1
 date diff low cardinality	1
 unnamed tuple to json	1
 unix timestamp of date	1
 string to json	1
 midpoint decimals	1
+array remove dates expected	1
+array remove dates	1
+json string path expected	1
+json string path	1
+to date of uint16	1
+lambda arithmetic	1
+map uint64 key to json	1
+cast to enum	1
+date trunc of time	1

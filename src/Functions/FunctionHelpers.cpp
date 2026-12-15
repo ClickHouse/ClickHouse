@@ -563,8 +563,9 @@ bool isParsedWithSetting(const FunctionResultSetting & setting, const IDataType 
         return isIPv4(type);
     if (setting == FunctionResultSetting(Setting::input_format_ipv6_default_on_conversion_error))
         return isIPv6(type);
+    /// Only the `TSV` formats read an `Enum` by value with it, not the text of a function.
     if (setting == FunctionResultSetting(Setting::input_format_tsv_enum_as_number))
-        return isEnum(type);
+        return false;
     if (setting == FunctionResultSetting(Setting::aggregate_function_input_format))
         return type.getTypeId() == TypeIndex::AggregateFunction;
     return true;
@@ -713,6 +714,10 @@ bool conversionResultDependsOnSetting(
         const auto type = removeLowCardinality(from);
         return type->isNullable() || isDynamic(*type) || isVariant(*type);
     }
+    /// Text parsed into `JSON` writes a nested value into a `String` path as `JSON` text, e.g. `{"v":"\/"}` of `JSON(a String)`.
+    if (setting == FunctionResultSetting(Setting::output_format_json_escape_forward_slashes) && has_type(to, [](const IDataType & type) { return isObject(type); })
+        && has_type(from, [&](const IDataType & type) { return is_text(type) || may_hold_any(type); }))
+        return true;
     if (std::ranges::contains(json_writing_settings, setting))
         return written_as_json || (has_type(from, may_hold_any) && has_type(to, is_text));
     if (std::ranges::contains(json_settings, setting))
@@ -743,9 +748,14 @@ bool conversionResultDependsOnSetting(
     if (has_type(to, may_hold_any) && has_type(from, [&](const IDataType & type) { return is_text(type) || may_hold_any(type); }))
         return true;
 
-    /// A number becomes a `Date` as a Unix timestamp in the time zone of the session, e.g. `toDate(n)`.
+    /// A number becomes a `Date` as a Unix timestamp in the time zone of the session, e.g. `toDate(n)`, but an 8 or 16 bit integer is a
+    /// day number.
     if (has_type(to, [](const IDataType & type) { return isDateOrDate32(type); })
-        && has_type(from, [](const IDataType & type) { return isNumber(type); }))
+        && has_type(from, [](const IDataType & type)
+            {
+                const WhichDataType which(type);
+                return isNumber(type) && !which.isUInt8() && !which.isUInt16() && !which.isInt8() && !which.isInt16();
+            }))
         return true;
 
     /// A time without an explicit time zone becomes a `Time` in the time zone of the session, e.g. `toTime(dt)`.

@@ -125,15 +125,29 @@ namespace
                 return is([](const IDataType & type) { return isDateTime64(type) || isTime64(type); });
             if (setting == FunctionResultSetting(Setting::interval_output_format))
                 return is([](const IDataType & type) { return isInterval(type); });
+            /// Like `is`, but not for the keys of a map written as an object, which are always quoted text.
+            auto is_value = [&](this auto & self, const IDataType & type, auto && predicate) -> bool
+            {
+                if (isDynamic(type) || isVariant(type) || isObject(type) || predicate(type))
+                    return true;
+                if (const auto * map = typeid_cast<const DataTypeMap *>(&type); map && !format_settings.json.write_map_as_array_of_tuples)
+                    return self(*map->getValueType(), predicate);
+                for (size_t i = 0; i < type.getNumberOfChildren(); ++i)
+                    if (self(*type.getChild(i), predicate))
+                        return true;
+                return false;
+            };
             if (setting == FunctionResultSetting(Setting::output_format_json_quote_64bit_integers))
-                return is(is_64bit_integer);
+                return is_value(*arguments[0], is_64bit_integer);
             if (setting == FunctionResultSetting(Setting::output_format_json_quote_64bit_floats))
-                return is([](const IDataType & type) { return WhichDataType(type).isFloat64(); });
-            if (setting == FunctionResultSetting(Setting::output_format_json_quote_denormals)
-                || setting == FunctionResultSetting(Setting::output_format_float_precision))
+                return is_value(*arguments[0], [](const IDataType & type) { return WhichDataType(type).isFloat64(); });
+            if (setting == FunctionResultSetting(Setting::output_format_json_quote_denormals))
+                return is_value(*arguments[0], [](const IDataType & type) { return isFloat(type); });
+            if (setting == FunctionResultSetting(Setting::output_format_float_precision))
                 return is([](const IDataType & type) { return isFloat(type); });
-            if (setting == FunctionResultSetting(Setting::output_format_json_quote_decimals)
-                || setting == FunctionResultSetting(Setting::output_format_decimal_trailing_zeros))
+            if (setting == FunctionResultSetting(Setting::output_format_json_quote_decimals))
+                return is_value(*arguments[0], [](const IDataType & type) { return isDecimal(type); });
+            if (setting == FunctionResultSetting(Setting::output_format_decimal_trailing_zeros))
                 return is([](const IDataType & type) { return isDecimal(type); });
             /// `JSON` numbers are written without it, but a key of a map as text with it.
             if (setting == FunctionResultSetting(Setting::output_format_always_write_decimal_point_in_float_and_decimal))

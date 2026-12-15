@@ -1,0 +1,7 @@
+udf by name expected	49
+udf by name	49
+nested udf by name expected	8
+nested udf by name	8
+udf tuple alias expected	47
+udf tuple alias	47
+column named as udf	1

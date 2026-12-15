@@ -381,12 +381,6 @@ CREATE TABLE t_string_to_json (s String) ENGINE = MergeTree ORDER BY toJSONStrin
 INSERT INTO t_string_to_json VALUES ('a');
 CREATE TABLE t_midpoint_decimals (d Decimal32(2), e Decimal32(2)) ENGINE = MergeTree ORDER BY midpoint(d, e);
 INSERT INTO t_midpoint_decimals VALUES (1, 1), (2, 2);
-DROP FUNCTION IF EXISTS f_06194_bool_text;
-CREATE FUNCTION f_06194_bool_text AS b -> toString(true);
-CREATE TABLE t_udf_by_name (n UInt64, b Bool) ENGINE = MergeTree
-ORDER BY cityHash64(n, arrayMap(f_06194_bool_text, [b])[1]) SAMPLE BY cityHash64(n, arrayMap(f_06194_bool_text, [b])[1])
-SETTINGS index_granularity = 1;
-INSERT INTO t_udf_by_name SELECT number, true FROM numbers(100);
 
 SELECT 'json mixed array expected', count() FROM t_json_mixed_array WHERE 17 + equals(j, '{"x":[1.5,"y"]}') = 17
 SETTINGS input_format_json_infer_array_of_dynamic_from_array_of_different_types = 0, use_skip_indexes = 0;
@@ -402,9 +396,6 @@ SELECT 'tuple cast json and string', count() FROM t_tuple_cast_json_and_string
 WHERE tupleElement(CAST(tuple(x, a), 'Tuple(JSON, String)'), 2) = '[1.2346]' SETTINGS output_format_float_precision = 4;
 SELECT 'scaled times expected', count() FROM t_scaled_times WHERE toUInt64(a < b) = 1 SETTINGS decimal_check_overflow = 0, use_skip_indexes = 0;
 SELECT 'scaled times', count() FROM t_scaled_times WHERE toUInt64(a < b) = 1 SETTINGS decimal_check_overflow = 0;
-SELECT 'udf by name expected', count() FROM t_udf_by_name WHERE cityHash64(n, arrayMap(f_06194_bool_text, [b])[1]) < 9223372036854775808
-SETTINGS bool_true_representation = 'yes', use_primary_key = 0;
-SELECT 'udf by name', count() FROM t_udf_by_name SAMPLE 0.5 SETTINGS bool_true_representation = 'yes';
 
 SELECT 'times equal', count() FROM t_times_equal WHERE 17 + equals(a, b) = 18
 SETTINGS date_time_overflow_behavior = 'saturate', force_primary_key = 1;
@@ -416,6 +407,43 @@ SELECT 'unix timestamp of date', count() FROM t_unix_timestamp_of_date WHERE toU
 SETTINGS session_timezone = 'Pacific/Kiritimati', force_primary_key = 1;
 SELECT 'string to json', count() FROM t_string_to_json WHERE toJSONString(s) = '"a"' SETTINGS force_primary_key = 1, output_format_json_validate_utf8 = 1;
 SELECT 'midpoint decimals', count() FROM t_midpoint_decimals WHERE midpoint(d, e) = 1 SETTINGS decimal_check_overflow = 0, force_primary_key = 1;
+
+CREATE TABLE t_array_remove_dates (a Array(Date32), dt DateTime('UTC'), INDEX ix length(arrayRemove(a, dt)) TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_array_remove_dates VALUES (['2024-01-01'], '2023-12-31 10:00:00');
+CREATE TABLE t_json_string_path (s String) ENGINE = MergeTree ORDER BY hex(getSubcolumn(CAST(s, 'JSON(a String)'), 'a'))
+SETTINGS index_granularity = 1;
+INSERT INTO t_json_string_path VALUES ('{"a":{"v":"/"}}');
+CREATE TABLE t_to_date_of_uint16 (n UInt16) ENGINE = MergeTree ORDER BY toDate(n);
+INSERT INTO t_to_date_of_uint16 VALUES (1), (2);
+CREATE TABLE t_lambda_arithmetic (s UInt64) ENGINE = MergeTree ORDER BY arraySum(arrayMap(x -> (x + 3467) * (x + 6859) + (x + 3277), [s]));
+INSERT INTO t_lambda_arithmetic VALUES (1), (2);
+CREATE TABLE t_map_uint64_key_to_json (m Map(UInt64, UInt8)) ENGINE = MergeTree ORDER BY toJSONString(m) SETTINGS index_granularity = 1;
+INSERT INTO t_map_uint64_key_to_json VALUES ({5:1});
+CREATE TABLE t_cast_to_enum (s String) ENGINE = MergeTree ORDER BY CAST(s, 'Enum8(\'a\' = 1, \'b\' = 2)');
+INSERT INTO t_cast_to_enum VALUES ('a');
+CREATE TABLE t_date_trunc_of_time (d DateTime('UTC')) ENGINE = MergeTree ORDER BY dateTrunc('hour', d);
+INSERT INTO t_date_trunc_of_time VALUES ('2024-01-01 01:30:00');
+
+SELECT 'array remove dates expected', count() FROM t_array_remove_dates WHERE length(arrayRemove(a, dt)) = 0
+SETTINGS session_timezone = 'Pacific/Kiritimati', use_skip_indexes = 0;
+SELECT 'array remove dates', count() FROM t_array_remove_dates WHERE length(arrayRemove(a, dt)) = 0 SETTINGS session_timezone = 'Pacific/Kiritimati';
+SELECT 'json string path expected', count() FROM t_json_string_path
+WHERE hex(getSubcolumn(CAST(s, 'JSON(a String)'), 'a')) = '7B2276223A222F227D' SETTINGS output_format_json_escape_forward_slashes = 0, use_primary_key = 0;
+SELECT 'json string path', count() FROM t_json_string_path
+WHERE hex(getSubcolumn(CAST(s, 'JSON(a String)'), 'a')) = '7B2276223A222F227D' SETTINGS output_format_json_escape_forward_slashes = 0;
+
+SELECT 'to date of uint16', count() FROM t_to_date_of_uint16 WHERE toDate(n) = toDate('1970-01-02')
+SETTINGS force_primary_key = 1, session_timezone = 'Pacific/Kiritimati';
+-- A compiled lambda in the query does not match the key, with or without a changed setting.
+SELECT 'lambda arithmetic', count() FROM t_lambda_arithmetic WHERE arraySum(arrayMap(x -> (x + 3467) * (x + 6859) + (x + 3277), [s])) = 23793758
+SETTINGS force_primary_key = 1, session_timezone = 'Pacific/Kiritimati', compile_expressions = 0;
+SELECT 'map uint64 key to json', count() FROM t_map_uint64_key_to_json WHERE toJSONString(m) = '{"5":1}'
+SETTINGS force_primary_key = 1, output_format_json_quote_64bit_integers = 1;
+SELECT 'cast to enum', count() FROM t_cast_to_enum WHERE CAST(s, 'Enum8(\'a\' = 1, \'b\' = 2)') = 'a'
+SETTINGS force_primary_key = 1, input_format_tsv_enum_as_number = 1;
+SELECT 'date trunc of time', count() FROM t_date_trunc_of_time WHERE dateTrunc('hour', d) = toDateTime('2024-01-01 01:00:00', 'UTC')
+SETTINGS force_primary_key = 1, function_date_trunc_return_type_behavior = 1;
 
 DROP TABLE t_concat_one_argument;
 DROP TABLE t_tuple_to_json_parser;
@@ -478,5 +506,10 @@ DROP TABLE t_scaled_times;
 DROP TABLE t_unix_timestamp_of_date;
 DROP TABLE t_string_to_json;
 DROP TABLE t_midpoint_decimals;
-DROP TABLE t_udf_by_name;
-DROP FUNCTION f_06194_bool_text;
+DROP TABLE t_array_remove_dates;
+DROP TABLE t_json_string_path;
+DROP TABLE t_to_date_of_uint16;
+DROP TABLE t_lambda_arithmetic;
+DROP TABLE t_map_uint64_key_to_json;
+DROP TABLE t_cast_to_enum;
+DROP TABLE t_date_trunc_of_time;

@@ -45,7 +45,8 @@ ActionsDAG analyzeExpressionToActionsDAG(
     bool add_aliases = false,
     bool project_result = true,
     bool build_subquery_sets = true,
-    std::vector<FutureSetFromSubqueryPtr> * unbuilt_subquery_sets = nullptr);
+    std::vector<FutureSetFromSubqueryPtr> * unbuilt_subquery_sets = nullptr,
+    bool compile_lambdas = true);
 
 /// Same but returns ExpressionActionsPtr (wraps ActionsDAG in ExpressionActions).
 ExpressionActionsPtr analyzeExpressionToActions(

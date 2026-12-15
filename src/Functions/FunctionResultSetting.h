@@ -109,6 +109,7 @@ struct CapturedResultSettings
     M(UInt64Auto, schema_inference_make_columns_nullable) \
     M(Bool, cast_string_to_dynamic_use_inference) \
     M(Bool, cast_string_to_variant_use_inference) \
+    M(Bool, output_format_json_escape_forward_slashes) \
     JSON_INFERENCE_RESULT_SETTINGS(M)
 
 /// More settings of inferring the type of a value from `JSON` text, for a `Dynamic`, `Variant` or `JSON` result. See

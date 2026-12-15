@@ -66,7 +66,15 @@ public:
     [[nodiscard]] bool resultDependsOnSetting(
         const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
     {
-        return arguments.size() < 2 || conversionResultDependsOnSetting(setting, arguments[1], result_type, /*creates_result_type=*/ false);
+        if (arguments.size() < 2)
+            return true;
+        /// Only the result type of a `DateTime64` or a `Date32` changes with it.
+        if (setting == FunctionResultSetting(Setting::function_date_trunc_return_type_behavior))
+        {
+            const auto type = removeLowCardinalityAndNullable(arguments[1]);
+            return isDateTime64(type) || isDate32(type);
+        }
+        return conversionResultDependsOnSetting(setting, arguments[1], result_type, /*creates_result_type=*/ false);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override

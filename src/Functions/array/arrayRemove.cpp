@@ -2,6 +2,7 @@
 #include <Columns/ColumnNullable.h>
 
 #include <Common/assert_cast.h>
+#include <Core/Settings.h>
 
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeArray.h>
@@ -10,6 +11,7 @@
 
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/array/arrayRemove.h>
 
 namespace DB
@@ -33,6 +35,20 @@ namespace ErrorCodes
     extern const int ILLEGAL_COLUMN;
     extern const int LOGICAL_ERROR;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
+}
+
+namespace Setting
+{
+COMPARISON_RESULT_SETTINGS(DECLARE_RESULT_SETTING)
+}
+
+constexpr FunctionResultSetting array_remove_result_settings[] = {COMPARISON_RESULT_SETTINGS(LIST_RESULT_SETTING)};
+
+bool FunctionArrayRemove::resultDependsOnSetting(
+    const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const
+{
+    const auto * array = arguments.size() == 2 ? typeid_cast<const DataTypeArray *>(removeNullable(arguments[0]).get()) : nullptr;
+    return !array || comparisonResultDependsOnSetting(setting, array->getNestedType(), arguments[1]);
 }
 
 FunctionPtr FunctionArrayRemove::create(ContextPtr context_)
@@ -233,7 +249,9 @@ NULLs are treated as equal.
         FunctionDocumentation::Category::Array
     };
 
-    factory.registerFunction<FunctionArrayRemove>(documentation);
+    factory.registerFunction(
+        FunctionArrayRemove::name, &FunctionArrayRemove::create, documentation, FunctionFactory::Case::Sensitive,
+        array_remove_result_settings);
     factory.registerAlias("array_remove", "arrayRemove", FunctionFactory::Case::Insensitive);
 }
 

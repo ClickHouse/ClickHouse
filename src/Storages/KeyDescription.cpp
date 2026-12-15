@@ -11,6 +11,7 @@
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -104,7 +105,8 @@ FunctionBasePtr tryBuildCallOfLiterals(const ASTFunction & function, const Conte
         }
         /// Typed as the analyzer types a literal.
         auto type = applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), literal->value);
-        arguments.emplace_back(type->createColumnConst(1, convertFieldToType(literal->value, *type)), type, "");
+        /// An alias names the element, e.g. of `tuple(1 AS one)`.
+        arguments.emplace_back(type->createColumnConst(1, convertFieldToType(literal->value, *type)), type, literal->tryGetAlias());
     }
     return FunctionFactory::instance().get(function.name, context)->build(arguments);
 }
@@ -213,14 +215,19 @@ void collectResultSettings(
             {
                 const auto * argument = arguments[i]->as<ASTFunction>();
                 /// A SQL UDF passed by name is the lambda of its definition, e.g. `arrayMap(f, a)` for `CREATE FUNCTION f AS x -> toString(x)`.
-                if (const auto * identifier = arguments[i]->as<ASTIdentifier>(); identifier && !argument)
+                /// Only where a lambda is passed, so a column with the name of a UDF stays a column.
+                const auto * identifier = arguments[i]->as<ASTIdentifier>();
+                if (identifier && !argument && same_arity && tryGetLambdaBody(*call->children[i]))
                 {
                     ASTPtr definition = UserDefinedSQLFunctionFactory::instance().tryGet(identifier->name());
                     const auto * create_function = definition ? definition->as<ASTCreateSQLFunctionQuery>() : nullptr;
                     if (create_function && create_function->function_core)
                     {
-                        udf_definitions.push_back(definition);
-                        argument = create_function->function_core->as<ASTFunction>();
+                        /// The UDFs called in its body are inlined, as the analyzer inlines them.
+                        ASTPtr lambda = create_function->function_core->clone();
+                        UserDefinedSQLFunctionVisitor::visit(lambda, context);
+                        udf_definitions.push_back(lambda);
+                        argument = lambda->as<ASTFunction>();
                     }
                 }
                 if (argument && argument->name == "lambda")
@@ -241,7 +248,6 @@ void collectResultSettings(
                     if (body && !enclosing.empty())
                         add_settings_of_body(*body, enclosing.back()->result_name);
                     /// A function passed by name without a node to ask, e.g. folded, counts all its declared settings.
-                    const auto * identifier = arguments[i]->as<ASTIdentifier>();
                     const auto * registered = !body && !call && identifier && !enclosing.empty()
                         ? FunctionFactory::instance().tryGetResultSettings(identifier->name())
                         : nullptr;
