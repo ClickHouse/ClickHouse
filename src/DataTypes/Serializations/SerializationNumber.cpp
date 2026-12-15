@@ -22,26 +22,11 @@ namespace ErrorCodes
     extern const int CANNOT_READ_ALL_DATA;
     extern const int CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN;
     extern const int NOT_IMPLEMENTED;
+    extern const int VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE;
 }
 
 namespace
 {
-
-/// Text deserialization of a number, choosing the precise or fast float parser per the setting.
-/// Non-float types ignore the flag and use the generic reader.
-template <typename T>
-void deserializeNumberText(T & x, ReadBuffer & istr, const FormatSettings & settings)
-{
-    if constexpr (is_floating_point<T>)
-    {
-        if (settings.precise_float_parsing)
-            readFloatTextPrecise(x, istr);
-        else
-            readFloatImpreciseForCompatibility(x, istr);
-    }
-    else
-        readText(x, istr);
-}
 
 /// Whether the text starts with `inf` or `infinity` (any case, optional sign). When it cannot be seen, assume it does.
 bool startsWithInfinity(ReadBuffer & istr)
@@ -57,6 +42,29 @@ bool startsWithInfinity(ReadBuffer & istr)
         ++pos;
     }
     return *pos == 'i' || *pos == 'I';
+}
+
+/// Text deserialization of a number, choosing the precise or fast float parser per the setting.
+/// Non-float types ignore the flag and use the generic reader.
+template <typename T>
+void deserializeNumberText(T & x, ReadBuffer & istr, const FormatSettings & settings)
+{
+    if constexpr (is_floating_point<T>)
+    {
+        bool reject_overflow = false;
+        if constexpr (sizeof(T) < sizeof(Float64))
+            reject_overflow = settings.reject_narrow_float_overflow && !startsWithInfinity(istr);
+
+        if (settings.precise_float_parsing)
+            readFloatTextPrecise(x, istr);
+        else
+            readFloatImpreciseForCompatibility(x, istr);
+
+        if (reject_overflow && !isFinite(x) && !isNaN(x))
+            throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Number is too big to place in {}", TypeName<T>);
+    }
+    else
+        readText(x, istr);
 }
 
 template <typename T>

@@ -48,3 +48,13 @@ SELECT v FROM format(CSV, 'v Variant(Float32)', '1e100'); -- { serverError INCOR
 SELECT v FROM format(TSV, 'v Variant(Float32)', '1e100'); -- { serverError INCORRECT_DATA }
 SELECT JSONExtract('{"v":1e100}', 'v', 'Variant(Float32)') AS v, variantType(v);
 SELECT j.v FROM format(JSONEachRow, 'j JSON(v Variant(Float32))', '{"j":{"v":1e100}}'); -- { serverError INCORRECT_DATA }
+
+SELECT v, variantType(v) FROM values('v Variant(Float32, Float64)', '1e100');
+SELECT v, variantType(v) FROM values('v Variant(BFloat16, Float64)', '1e100');
+SELECT v, variantType(v) FROM values('v Variant(Array(Float32), Array(Float64))', '[1e100]');
+SELECT v FROM values('v Variant(Float32)', '1e100'); -- { serverError INCORRECT_DATA }
+CREATE TABLE t_variant_float_overflow (v Variant(Float32, Float64)) ENGINE = Memory;
+SET input_format_values_deduce_templates_of_expressions = 0;
+INSERT INTO t_variant_float_overflow VALUES (concat('1e', '100'));
+SELECT v, variantType(v) FROM t_variant_float_overflow;
+DROP TABLE t_variant_float_overflow;
