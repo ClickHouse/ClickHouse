@@ -311,22 +311,33 @@ TopicResolution makeTopic(
 
 /// The end offset of a block is cached, because the high watermark is computed on every Fetch request.
 /// It is the same for all users: it is computed from all rows of the block, regardless of the row policies.
+/// An entry is tied to the storage it was computed for: after `DROP TABLE` it is not used for a table re-created
+/// with the same name (e.g. in a database without the UUIDs of the tables), and the entries of the dropped tables
+/// are removed when the cache grows.
 class BlockEndOffsetCache
 {
 public:
-    std::optional<UInt64> get(const String & key, Int64 block_number)
+    std::optional<UInt64> get(const String & key, const StoragePtr & storage, Int64 block_number)
     {
         std::lock_guard lock(mutex);
         auto it = cache.find(key);
-        if (it == cache.end() || it->second.first != block_number)
+        if (it == cache.end() || it->second.block_number != block_number || !isSameStorage(it->second.storage, storage))
             return std::nullopt;
-        return it->second.second;
+        return it->second.end_offset;
     }
 
-    void set(const String & key, Int64 block_number, UInt64 end_offset)
+    void set(const String & key, const StoragePtr & storage, Int64 block_number, UInt64 end_offset)
     {
         std::lock_guard lock(mutex);
-        cache[key] = {block_number, end_offset};
+        cache[key] = Entry{storage, block_number, end_offset};
+
+        /// The entries of the dropped tables are removed when the cache doubles, so its size stays proportional
+        /// to the number of the partitions of the existing tables, which have been read.
+        if (cache.size() >= size_to_cleanup)
+        {
+            std::erase_if(cache, [](const auto & key_and_entry) { return key_and_entry.second.storage.expired(); });
+            size_to_cleanup = std::max(min_size_to_cleanup, cache.size() * 2);
+        }
     }
 
     static BlockEndOffsetCache & instance()
@@ -336,8 +347,24 @@ public:
     }
 
 private:
+    struct Entry
+    {
+        std::weak_ptr<IStorage> storage;
+        Int64 block_number = 0;
+        UInt64 end_offset = 0;
+    };
+
+    /// The weak pointer is compared by its control block, so a new storage at the address of a dropped one is different.
+    static bool isSameStorage(const std::weak_ptr<IStorage> & cached, const StoragePtr & storage)
+    {
+        return !cached.expired() && !cached.owner_before(storage) && !storage.owner_before(cached);
+    }
+
+    static constexpr size_t min_size_to_cleanup = 1024;
+
     std::mutex mutex;
-    std::unordered_map<String, std::pair<Int64, UInt64>> cache;
+    std::unordered_map<String, Entry> cache;
+    size_t size_to_cleanup = min_size_to_cleanup;
 };
 
 String tableName(const Topic & topic)
@@ -368,7 +395,7 @@ Names recordColumnNames(const Topic & topic)
 UInt64 getBlockEndOffset(const Topic & topic, const String & partition_id, Int64 block_number, const ContextPtr & context)
 {
     String cache_key = fmt::format("{}\n{}\n{}", toString(topic.storage->getStorageID().uuid), tableName(topic), partition_id);
-    if (auto cached = BlockEndOffsetCache::instance().get(cache_key, block_number))
+    if (auto cached = BlockEndOffsetCache::instance().get(cache_key, topic.storage, block_number))
         return *cached;
 
     auto internal_context = Context::createCopy(context->getGlobalContext());
@@ -392,7 +419,7 @@ UInt64 getBlockEndOffset(const Topic & topic, const String & partition_id, Int64
         },
         /* internal = */ true);
 
-    BlockEndOffsetCache::instance().set(cache_key, block_number, result);
+    BlockEndOffsetCache::instance().set(cache_key, topic.storage, block_number, result);
     return result;
 }
 
@@ -1017,13 +1044,26 @@ void produce(
 
         if (topic.timestamp_type)
         {
-            auto type = make_intrusive<DataTypeDateTime64>(3);
+            DataTypePtr type = make_intrusive<DataTypeDateTime64>(3);
             auto column = type->createColumn();
             auto & data = assert_cast<ColumnDateTime64 &>(*column).getData();
             data.reserve(num_rows);
             for (size_t record_index : row_records)
                 data.push_back(batch.records[record_index].timestamp);
-            block.insert({std::move(column), type, "timestamp"});
+
+            /// A record without a timestamp (-1 in Kafka) is written as `NULL` into a nullable column,
+            /// as it is read back as -1, rather than as a time before 1970.
+            if (topic.timestamp_type->isNullable())
+            {
+                auto null_map = ColumnUInt8::create();
+                auto & null_map_data = null_map->getData();
+                null_map_data.reserve(num_rows);
+                for (size_t record_index : row_records)
+                    null_map_data.push_back(batch.records[record_index].timestamp == -1);
+                block.insert({ColumnNullable::create(std::move(column), std::move(null_map)), makeNullable(type), "timestamp"});
+            }
+            else
+                block.insert({std::move(column), type, "timestamp"});
         }
 
         if (topic.headers_type)

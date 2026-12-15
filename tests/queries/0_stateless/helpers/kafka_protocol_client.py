@@ -121,10 +121,11 @@ def gzip_compress(data):
     return compressor.compress(data) + compressor.flush()
 
 
-def record_batch(values, compress=False, keys=None, headers=None, producer=(-1, -1, -1)):
+def record_batch(values, compress=False, keys=None, headers=None, producer=(-1, -1, -1), base_timestamp=0):
     """A record batch of the message format v2 with the values of the records, optionally compressed with gzip.
     The keys of the records are `None` by default, and the headers of a record are a list of (name, value).
-    The producer is (producer id, producer epoch, base sequence) of an idempotent producer."""
+    The producer is (producer id, producer epoch, base sequence) of an idempotent producer.
+    All records have the timestamp `base_timestamp` (-1 is a record without a timestamp)."""
     records = b""
     for i, value in enumerate(values):
         key = keys[i] if keys else None
@@ -141,8 +142,8 @@ def record_batch(values, compress=False, keys=None, headers=None, producer=(-1, 
         ">hiqqqhii",
         1 if compress else 0,  # attributes
         len(values) - 1,  # last offset delta
-        0,  # base timestamp
-        0,  # max timestamp
+        base_timestamp,  # base timestamp
+        base_timestamp,  # max timestamp
         producer[0],  # producer id
         producer[1],  # producer epoch
         producer[2],  # base sequence

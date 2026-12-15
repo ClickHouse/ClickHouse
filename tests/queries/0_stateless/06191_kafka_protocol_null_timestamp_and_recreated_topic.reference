@@ -1,0 +1,6 @@
+without a timestamp: 0
+with a timestamp: 0
+a	\N
+b	1000000
+end offset: 0 2
+end offset: 0 1
