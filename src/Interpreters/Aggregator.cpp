@@ -2218,6 +2218,73 @@ void Aggregator::executeImplBatchCountPositions(
     }
 }
 
+#if USE_EMBEDDED_COMPILER
+namespace
+{
+
+/** Whether a block with an 8-bit key is aggregated faster by the compiled aggregate functions than in the lookup tables
+  * of the functions (see `IAggregateFunctionDataHelperWithLookupTable8`).
+  *
+  * The lookup tables take a pass over the block for every function. The compiled functions find the states of the rows
+  * once and add a row to the states of all the functions at once, so they win when there are several functions.
+  * But if a key repeats in consecutive rows, a compiled function has to wait until the previous row updates the same
+  * state, and the lookup tables do not: the block is split into ranges, and a row of every range is added in turn.
+  *
+  * Measured on 20 million rows, in nanoseconds of CPU time per row, in the lookup tables and by the compiled functions.
+  * Random keys: `sum` 0.8 and 1.2; `count, sum` 1.4 and 1.4; `sum, max` 2.2 and 1.5; `count, sum, max` 2.9 and 1.8;
+  * four `sum` 3.1 and 2.2; `count, sum, min, max, avg` 5.2 and 2.5.
+  * Runs of 1000 rows with equal keys: `count, sum` 1.5 and 2.7; three `sum` 2.6 and 2.8; four `sum` 3.1 and 2.9;
+  * `count, sum, min, max, avg` 5.2 and 3.5.
+  * Two functions are not slower when compiled while the runs are shorter than 8 rows on average, three functions
+  * while the runs are shorter than 64 rows, and four functions on any runs.
+  */
+bool compiledFunctionsAreFasterThanLookupTables8(size_t num_compiled_functions, const UInt8 * key, size_t row_begin, size_t row_end)
+{
+    /// One function in a lookup table has no states of the rows to find.
+    if (num_compiled_functions < 2)
+        return false;
+
+    if (num_compiled_functions >= 4)
+        return true;
+
+    const size_t max_average_run_length = num_compiled_functions == 2 ? 8 : 64;
+
+    /// The length of the runs is estimated on a sample, 256 rows out of every 4096: the estimation must cost nothing
+    /// next to the aggregation. The pieces of the sample are few and long, because every piece is a jump in the memory
+    /// that is otherwise read sequentially.
+    static constexpr size_t vector_size = 64;
+    static constexpr size_t piece = 256;
+    static constexpr size_t step = 4096;
+    using Vector = UInt8 __attribute__((ext_vector_type(vector_size)));
+    using Lanes = bool __attribute__((ext_vector_type(vector_size)));
+
+    size_t num_sampled_rows = 0;
+    size_t num_changes = 0;
+    for (size_t piece_begin = row_begin + 1; piece_begin + piece <= row_end; piece_begin += step)
+    {
+        for (size_t i = piece_begin; i < piece_begin + piece; i += vector_size)
+        {
+            Vector current;
+            Vector previous;
+            memcpy(&current, key + i, vector_size);
+            memcpy(&previous, key + i - 1, vector_size);
+            /// Converting to `bool` lanes is `!= 0`; a comparison of the vectors would depend on `-faltivec-src-compat` on PowerPC.
+            const Lanes differs = __builtin_convertvector(current ^ previous, Lanes);
+            num_changes += __builtin_reduce_add(__builtin_convertvector(differs, Vector));
+        }
+        num_sampled_rows += piece;
+    }
+
+    /// A block that is shorter than a piece of the sample is not worth the temporary tables of states.
+    if (!num_sampled_rows)
+        return true;
+
+    return num_sampled_rows < (num_changes + 1) * max_average_run_length;
+}
+
+}
+#endif
+
 template <bool prefetch, bool top_k, typename Method, typename State>
 requires MapAggregationState<State>
 void NO_INLINE Aggregator::executeImplBatch(
@@ -2284,7 +2351,19 @@ void NO_INLINE Aggregator::executeImplBatch(
                         }
                     }
 
-                    if (!has_arrays && !hasSparseArguments(aggregate_instructions))
+                    bool use_lookup_tables = !has_arrays && !hasSparseArguments(aggregate_instructions);
+
+#if USE_EMBEDDED_COMPILER
+                    /// The functions that add to the lookup tables are not compiled, so the code below never calls
+                    /// the compiled ones. The block goes the common way if they are faster.
+                    if (use_lookup_tables && use_compiled_functions
+                        && compiledFunctionsAreFasterThanLookupTables8(
+                            compiled_aggregate_functions_holder->compiled_aggregate_functions.functions_count,
+                            state.getKeyData(), row_begin, row_end))
+                        use_lookup_tables = false;
+#endif
+
+                    if (use_lookup_tables)
                     {
                         /// The hash table is a lookup table of the pointers to the states.
                         AggregateDataPtr * map = reinterpret_cast<AggregateDataPtr *>(method.data.data());
