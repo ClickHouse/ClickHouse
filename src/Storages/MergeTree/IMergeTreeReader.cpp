@@ -25,6 +25,7 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/validateColumnType.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/SipHash.h>
@@ -451,8 +452,12 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         if (dag)
         {
             /// A default may read a subcolumn of which only the parent column is in the block, see `injectRequiredColumnsRecursively`.
-            auto extracting_subcolumns_dag
-                = createSubcolumnsExtractionActions(additional_columns, dag->getRequiredColumnsNames(), context_copy);
+            /// A parent whose data is not in its type (left unconverted for an on-fly mutation step) is not extracted from.
+            Block parents;
+            for (const auto & column : additional_columns)
+                if (column.column && columnMatchesType(*column.column, *column.type))
+                    parents.insert(column);
+            auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(parents, dag->getRequiredColumnsNames(), context_copy);
             dag = ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(*dag));
             dag->addMaterializingOutputActions(/*materialize_sparse=*/ false);
             auto actions = std::make_shared<ExpressionActions>(

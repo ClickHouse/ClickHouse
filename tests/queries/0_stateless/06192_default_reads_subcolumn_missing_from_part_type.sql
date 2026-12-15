@@ -7,6 +7,7 @@ DROP TABLE IF EXISTS t_metadata_only;
 DROP TABLE IF EXISTS t_null;
 DROP TABLE IF EXISTS t_variant;
 DROP TABLE IF EXISTS t_marker;
+DROP TABLE IF EXISTS t_on_fly;
 
 -- A Tuple element added by a MODIFY COLUMN whose mutation has not run yet.
 CREATE TABLE t_pending_compact (a UInt64, tp Tuple(p UInt64)) ENGINE = MergeTree ORDER BY a SETTINGS min_bytes_for_wide_part = 10000000000;
@@ -35,6 +36,7 @@ SELECT a, e FROM t_pending_wide ORDER BY a;
 SELECT a, tp.r, e FROM t_pending_wide ORDER BY a;
 SELECT a FROM t_pending_wide PREWHERE e = 10 ORDER BY a;
 SELECT a, e FROM t_pending_wide PREWHERE tp.p = 4 ORDER BY a;
+SELECT a, e FROM t_pending_wide PREWHERE toString(tp) != '' ORDER BY a;
 SELECT a, e FROM t_pending_wide WHERE e = 10 ORDER BY a;
 SELECT a, e FROM t_pending_wide ORDER BY tp.p DESC LIMIT 1 SETTINGS query_plan_optimize_lazy_materialization = 1;
 
@@ -80,9 +82,22 @@ ALTER TABLE t_marker ADD COLUMN z UInt64 DEFAULT ifNull(x.b, 7) + 1;
 SELECT count() FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_marker' AND column = 'x' AND active;
 SELECT c0, z FROM t_marker ORDER BY c0;
 
+-- With apply_mutations_on_fly a pending UPDATE of x leaves x in its type in the part while the default is evaluated; that keeps its error.
+CREATE TABLE t_on_fly (id UInt8, x UInt8) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_on_fly VALUES (1, 5);
+SYSTEM STOP MERGES t_on_fly;
+ALTER TABLE t_on_fly UPDATE x = 0 WHERE 1 SETTINGS mutations_sync = 0;
+ALTER TABLE t_on_fly MODIFY COLUMN x Nullable(UInt8) SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_on_fly ADD COLUMN d UInt8 DEFAULT x.null;
+SELECT type FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_on_fly' AND column = 'x' AND active;
+SELECT count() > 0 FROM system.mutations WHERE database = currentDatabase() AND table = 't_on_fly' AND NOT is_done;
+SELECT id, x, d FROM t_on_fly ORDER BY id SETTINGS apply_mutations_on_fly = 1, optimize_functions_to_subcolumns = 1; -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
+SELECT id, x, d FROM t_on_fly ORDER BY id SETTINGS apply_mutations_on_fly = 1, optimize_functions_to_subcolumns = 0; -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
+
 DROP TABLE t_pending_compact;
 DROP TABLE t_pending_wide;
 DROP TABLE t_metadata_only;
 DROP TABLE t_null;
 DROP TABLE t_variant;
 DROP TABLE t_marker;
+DROP TABLE t_on_fly;
