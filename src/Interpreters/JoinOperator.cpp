@@ -291,7 +291,9 @@ JoinSettings::JoinSettings(const QueryPlanSerializationSettings & settings, UInt
     use_join_disjunctions_push_down = settings[QueryPlanSerializationSetting::use_join_disjunctions_push_down];
     enable_lazy_columns_replication = settings[QueryPlanSerializationSetting::enable_lazy_columns_replication];
     enable_software_prefetch_in_join = settings[QueryPlanSerializationSetting::enable_software_prefetch_in_join];
-    enable_amac_in_hash_join = settings[QueryPlanSerializationSetting::enable_amac_in_hash_join];
+    enable_amac_in_hash_join = version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_AMAC
+        ? settings[QueryPlanSerializationSetting::enable_amac_in_hash_join]
+        : HashJoinAmacMode::OFF;
     /// A plan from before the name existed was built where the size limits still drove spilling.
     legacy_join_size_limits_trigger_spilling = version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_LEGACY_JOIN_SIZE_LIMITS
         || settings[QueryPlanSerializationSetting::legacy_join_size_limits_trigger_spilling];
@@ -541,8 +543,7 @@ void JoinSettings::updatePlanSettings(QueryPlanSerializationSettings & settings,
     settings[QueryPlanSerializationSetting::use_join_disjunctions_push_down] = use_join_disjunctions_push_down;
     settings[QueryPlanSerializationSetting::enable_lazy_columns_replication] = enable_lazy_columns_replication;
     settings[QueryPlanSerializationSetting::enable_software_prefetch_in_join] = enable_software_prefetch_in_join;
-    /// A plan without the name means `auto`, and a peer that does not know the name logs a warning for it.
-    if (enable_amac_in_hash_join != HashJoinAmacMode::AUTO)
+    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_AMAC && enable_amac_in_hash_join != HashJoinAmacMode::AUTO)
         settings[QueryPlanSerializationSetting::enable_amac_in_hash_join] = enable_amac_in_hash_join;
     /// Before version 21 a reader of `QueryPlanSerializationSettings` threw on an unknown name, so this name may
     /// go on the wire only towards a peer whose version knows it. Dropping it is not enough to make a downgraded plan safe:

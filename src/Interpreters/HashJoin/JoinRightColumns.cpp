@@ -319,7 +319,6 @@ ColumnPtr evaluateAdditionalFilter(JoinRightColumnsData & data)
     selected_rows.resize_assume_reserved(kept);
 
     PODArray<UInt64> & new_known_rows = data.left_block_state.new_known_rows;
-    KnownRowsHolder known_rows;
     for (; i < rows && selected_rows.size() < remaining; ++i)
     {
         if (num_disjuncts == 1)
@@ -330,7 +329,7 @@ ColumnPtr evaluateAdditionalFilter(JoinRightColumnsData & data)
         }
         else
         {
-            known_rows.clear();
+            KnownRowsHolder known_rows;
             for (size_t k = 0; k < num_disjuncts; ++k)
             {
                 const MatchWord word = data.matchWordsOf(k)[i];
