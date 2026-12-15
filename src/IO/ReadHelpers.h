@@ -1125,7 +1125,7 @@ NO_INLINE ReturnType readTimeTextSplit(time_t & time, ReadBuffer & buf, int nega
 /** In hhh:mm:ss format, according to specified time zone.
   * As an exception, also supported parsing of unix timestamp in form of decimal number.
   */
-template <typename ReturnType = void, bool t64_mode = false>
+template <typename ReturnType, bool t64_mode>
 inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLUTImpl & date_lut,
                                     const char * allowed_date_delimiters,
                                     const char * allowed_time_delimiters)
