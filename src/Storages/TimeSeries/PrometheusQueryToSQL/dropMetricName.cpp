@@ -19,26 +19,11 @@ namespace DB::PrometheusQueryToSQL
 
 SQLQueryPiece dropMetricName(SQLQueryPiece && query_piece, ConverterContext & context)
 {
-    chassert(!(query_piece.metric_name_dropped && query_piece.single_metric_name));
-
-    if (query_piece.metric_name_dropped)
+    if (query_piece.metric_name_count == MetricNameCount::ZERO)
         return std::move(query_piece);
 
     switch (query_piece.store_method)
     {
-        case StoreMethod::EMPTY:
-        case StoreMethod::CONST_SCALAR:
-        case StoreMethod::CONST_STRING:
-        case StoreMethod::SINGLE_SCALAR:
-        case StoreMethod::SCALAR_GRID:
-        {
-            /// No metric name.
-            chassert(!query_piece.single_metric_name);
-            query_piece.metric_name_dropped = true;
-            query_piece.single_metric_name = false;
-            return std::move(query_piece);
-        }
-
         case StoreMethod::VECTOR_GRID:
         {
             /// When we remove the metric name `__name__` it's possible that we get the same set of tags (i.e. the same `group`)
@@ -59,7 +44,7 @@ SQLQueryPiece dropMetricName(SQLQueryPiece && query_piece, ConverterContext & co
             ///
             /// That's why we need the function timeSeriesThrowDuplicateSeriesIf() to detect such cases and throw an exception.
             ///
-            /// If `query_piece.single_metric_name` is set, all series share the same `__name__` tag, so each `new_group`
+            /// If `query_piece.metric_name_count` is `ONE`, all series share the same `__name__` tag, so each `new_group`
             /// comes from one series and step 1 is a projection without GROUP BY and HAVING.
 
             /// Step 1:
@@ -69,13 +54,13 @@ SQLQueryPiece dropMetricName(SQLQueryPiece && query_piece, ConverterContext & co
             /// GROUP BY new_group
             /// HAVING timeSeriesThrowDuplicateSeriesIf(arrayExists(c -> c > 1, countForEach(<vector_grid>.values)), new_group) = 0
             ///
-            /// or, if `query_piece.single_metric_name` is set:
+            /// or, if `query_piece.metric_name_count` is `ONE`:
             /// SELECT timeSeriesRemoveTag(group, '__name__') AS new_group, values
             /// FROM <vector_grid>
             ASTPtr metric_name_removing_query;
             {
                 SelectQueryBuilder builder;
-                const bool need_duplicate_check = !query_piece.single_metric_name;
+                const bool need_duplicate_check = (query_piece.metric_name_count != MetricNameCount::ONE);
 
                 builder.select_list.push_back(makeASTFunction(
                     "timeSeriesRemoveTag", make_intrusive<ASTIdentifier>(ColumnNames::Group), make_intrusive<ASTLiteral>(kMetricName)));
@@ -125,10 +110,23 @@ SQLQueryPiece dropMetricName(SQLQueryPiece && query_piece, ConverterContext & co
             }
 
             query_piece.select_query = std::move(column_renaming_query);
-            query_piece.metric_name_dropped = true;
-            query_piece.single_metric_name = false;
+            query_piece.metric_name_count = MetricNameCount::ZERO;
 
             return std::move(query_piece);
+        }
+
+        case StoreMethod::EMPTY:
+        case StoreMethod::CONST_SCALAR:
+        case StoreMethod::CONST_STRING:
+        case StoreMethod::SINGLE_SCALAR:
+        case StoreMethod::SCALAR_GRID:
+        {
+            /// The constructor sets `ZERO` for such a piece, and nothing may change that.
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                            "The result of expression {} has store method {} and cannot have a metric name, "
+                            "but its metric name count is {} instead of {}",
+                            getPromQLText(query_piece, context), query_piece.store_method,
+                            query_piece.metric_name_count, MetricNameCount::ZERO);
         }
 
         case StoreMethod::SAMPLES:
