@@ -27,7 +27,7 @@
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 
-#include <Storages/IStorage.h>
+#include <Storages/StorageMerge.h>
 #include <Planner/Utils.h>
 #include <Core/Settings.h>
 
@@ -136,6 +136,8 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
     StorageSnapshotPtr snapshot;
     SelectQueryInfo select_query_info;
     ASTPtr table_function_ast;
+    /// Set for the reads the planner checks `SELECT` for.
+    std::optional<StorageID> storage_id_to_check;
 
     if (reading_from_table)
     {
@@ -144,6 +146,7 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
 
         storage = table_node->getStorage();
         snapshot = table_node->getStorageSnapshot();
+        storage_id_to_check = table_node->getStorageID();
         select_query_info.table_expression_modifiers = reading_from_table->getTableExpressionModifiers();
     }
     else
@@ -174,6 +177,9 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         {
             storage = table_function_node->getStorage();
             snapshot = table_function_node->getStorageSnapshot();
+            /// Regular table functions are checked in `ITableFunction::execute`.
+            if (table_function_node->isParameterizedView())
+                storage_id_to_check = table_function_node->getStorageID();
             /// Carry the resolved table-function subtree so that the aggregation hash-table-stats
             /// cache key (see calculateHashTableCacheKeys) can tell different arguments apart. A
             /// table-function storage has no UUID and its StorageID does not depend on the arguments
@@ -192,6 +198,7 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         {
             storage = table_node->getStorage();
             snapshot = table_node->getStorageSnapshot();
+            storage_id_to_check = table_node->getStorageID();
         }
         else
             throw Exception(ErrorCodes::INCORRECT_DATA,
@@ -207,13 +214,9 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
 
     auto table_lock = storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
-    /// The `SelectQueryInfo` built above has no query: the step carries only a table name and the
-    /// table expression modifiers. Reads that need one get a `SELECT` over that table synthesized
-    /// and re-analyzed below; the rest read the storage directly.
-    const bool read_via_interpreter = storage->readRequiresAnalyzedQuery();
-
     ASTPtr query;
-    if (read_via_interpreter)
+    bool is_storage_merge = typeid_cast<const StorageMerge *>(storage.get());
+    if (storage->isRemote() || is_storage_merge)
     {
         auto table_expression = make_intrusive<ASTTableExpression>();
         if (table_function_ast)
@@ -255,7 +258,7 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
     }
 
     QueryPlan reading_plan;
-    if (read_via_interpreter)
+    if (storage->isRemote() || is_storage_merge)
     {
         SelectQueryOptions options(QueryProcessingStage::FetchColumns);
         options.ignore_rename_columns = true;
@@ -278,6 +281,10 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         auto mutable_context = Context::createCopy(context);
         mutable_context->setSetting("allow_experimental_parallel_reading_from_replicas", use_parallel_replicas);
 
+        /// A direct read bypasses the planner, which checks `SELECT` on the columns.
+        if (storage_id_to_check)
+            checkAccessRights(storage, *storage_id_to_check, snapshot, column_names, context);
+
         storage->read(
             reading_plan,
             column_names,
@@ -292,9 +299,6 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         /// Preserve the mutable_context for the lifetime of query execution
         /// because source processors (e.g., StorageKeeperMapSource) may hold weak_ptr to it
         reading_plan.addInterpreterContext(mutable_context);
-        /// The reading step keeps this copy and consults `make_distributed_plan` in it when it builds its
-        /// IN sets, so a fallback of the plan has to be able to turn the setting off here as well.
-        reading_plan.addDistributedPlanDecisionContext(mutable_context);
     }
 
     if (!reading_plan.isInitialized())
@@ -337,13 +341,7 @@ void QueryPlan::resolveStorages(const ContextPtr & context)
         if (const auto * delayed_creating_sets = typeid_cast<const DelayedCreatingSetsStep *>(node->step.get()))
         {
             for (const auto & set : delayed_creating_sets->getSets())
-            {
-                auto * set_plan = set->getQueryPlan();
-                set_plan->resolveStorages(context);
-                /// The set-source plan is kept aside, so the contexts its resolved reads captured must be handed to
-                /// this plan for a fallback to reach them, as the planner does for the set sources it builds.
-                takeContextsFrom(*set_plan);
-            }
+                set->getQueryPlan()->resolveStorages(context);
         }
 
         for (auto * child : node->children)

@@ -24,10 +24,11 @@ for STORAGE_POLICY in 's3_cache' 'local_cache' 'azure_cache'; do
 
     $CLICKHOUSE_CLIENT --enable_filesystem_cache_on_write_operations=0 --enable_filesystem_cache_log=1 --query "SELECT 2242, '$STORAGE_POLICY', * FROM test_2242 FORMAT Null"
     $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS filesystem_cache_log, query_log"
-    $CLICKHOUSE_CLIENT --query "SELECT file_segment_range, read_type FROM system.filesystem_cache_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = (SELECT query_id from system.query_log where query LIKE '%SELECT 2242%$STORAGE_POLICY%' AND current_database = currentDatabase() AND type = 'QueryFinish' ORDER BY event_time desc LIMIT 1) ORDER BY file_segment_range, read_type"
+    # The end of the segment of the compressed data is not printed, because it depends on the version of the compression library.
+    $CLICKHOUSE_CLIENT --query "SELECT file_segment_range.1, if(file_segment_range.2 < 100000, toString(file_segment_range.2), 'end_of_data'), read_type FROM system.filesystem_cache_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = (SELECT query_id from system.query_log where query LIKE '%SELECT 2242%$STORAGE_POLICY%' AND current_database = currentDatabase() AND type = 'QueryFinish' ORDER BY event_time desc LIMIT 1) ORDER BY file_segment_range, read_type"
 
     $CLICKHOUSE_CLIENT --enable_filesystem_cache_on_write_operations=0 --enable_filesystem_cache_log=1 --query "SELECT 2243, '$STORAGE_POLICY', * FROM test_2242 FORMAT Null"
     $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS filesystem_cache_log, query_log"
-    $CLICKHOUSE_CLIENT --query "SELECT file_segment_range, read_type FROM system.filesystem_cache_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = (SELECT query_id from system.query_log where query LIKE '%SELECT 2243%$STORAGE_POLICY%' AND current_database = currentDatabase() AND type = 'QueryFinish' ORDER BY event_time desc LIMIT 1) ORDER BY file_segment_range, read_type"
+    $CLICKHOUSE_CLIENT --query "SELECT file_segment_range.1, if(file_segment_range.2 < 100000, toString(file_segment_range.2), 'end_of_data'), read_type FROM system.filesystem_cache_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = (SELECT query_id from system.query_log where query LIKE '%SELECT 2243%$STORAGE_POLICY%' AND current_database = currentDatabase() AND type = 'QueryFinish' ORDER BY event_time desc LIMIT 1) ORDER BY file_segment_range, read_type"
 
 done

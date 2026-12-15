@@ -3,17 +3,18 @@
 #if defined(OS_LINUX) || defined(OS_FREEBSD) || defined(OS_DARWIN)
 
 #include <chrono>
-#include <limits>
 
 #include <pcg_random.hpp>
 #include <filesystem>
 #include <city.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <absl/container/flat_hash_map.h>
 #include <absl/container/flat_hash_set.h>
 #include <Common/ErrnoException.h>
 #include <Common/ProfileEvents.h>
 #include <Common/filesystemHelpers.h>
+#include <Common/logger_useful.h>
 
 #    include <base/MemorySanitizer.h>
 #    include <Dictionaries/DictionaryHelpers.h>
@@ -491,7 +492,7 @@ public:
                 ErrnoException::throwFromPathWithErrno(ErrorCodes::CANNOT_OPEN_FILE, file_path, ELOOP, "Cannot open file {}", file_path);
             target_path = target_path.parent_path() / FS::readSymlink(target_path);
         }
-        const std::string target_file_path = target_path.string();
+        target_file_path = target_path.string();
 
         /// rename(2) ignores the replaced file's permissions: a file the server cannot read and write must not be replaced.
         if (::access(target_file_path.c_str(), R_OK | W_OK) != 0 && errno != ENOENT)
@@ -529,6 +530,17 @@ public:
             ::unlink(new_file_path.c_str());
             throw;
         }
+    }
+
+    ~SSDCacheFileBuffer()
+    {
+        /// A newer storage with the same path may have replaced the file, so only our own file is removed.
+        struct stat own_stat{};
+        struct stat path_stat{};
+        if (::fstat(file.fd, &own_stat) == 0 && ::lstat(target_file_path.c_str(), &path_stat) == 0
+            && own_stat.st_dev == path_stat.st_dev && own_stat.st_ino == path_stat.st_ino
+            && ::unlink(target_file_path.c_str()) == 0)
+            LOG_INFO(getLogger("SSDCacheDictionaryStorage"), "Removed cache file {}", target_file_path);
     }
 
     void allocateSizeForNextPartition()
@@ -891,6 +903,7 @@ private:
     }
 
     String file_path;
+    String target_file_path;
     size_t block_size;
     size_t file_blocks_size;
     FileDescriptor file;
@@ -1221,29 +1234,11 @@ private:
 
             auto key = keys[key_index];
 
-            /// Values are prefixed with a header of their serialized sizes,
-            /// so that on fetch the columns that were not requested can be skipped.
-            const size_t sizes_header_size = columns_to_serialize_size * sizeof(UInt32);
-            if (sizes_header_size)
-            {
-                temporary_values_pool.allocContinue(sizes_header_size, block_start);
-                allocated_size_for_columns += sizes_header_size;
-            }
-
             for (size_t column_index = 0; column_index < columns_to_serialize_size; ++column_index)
             {
                 auto & column = columns[column_index];
                 temporary_column_data[column_index] = column->serializeValueIntoArena(key_index, temporary_values_pool, block_start, nullptr);
                 allocated_size_for_columns += temporary_column_data[column_index].size();
-            }
-
-            char * sizes_header_start = const_cast<char *>(block_start);
-            for (size_t column_index = 0; column_index < columns_to_serialize_size; ++column_index)
-            {
-                size_t serialized_size = temporary_column_data[column_index].size();
-                if (serialized_size > std::numeric_limits<UInt32>::max())
-                    throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Serialized column value size is too large for SSD cache");
-                unalignedStore<UInt32>(sizes_header_start + column_index * sizeof(UInt32), static_cast<UInt32>(serialized_size));
             }
 
             SSDCacheKeyType ssd_cache_key { key, allocated_size_for_columns, block_start };
@@ -1408,8 +1403,8 @@ private:
                         auto key_to_update = keys_to_update[i];
                         auto * it = index.find(key_to_update);
 
-                        /// Skip absent keys and keys whose live cell is not in this partition's buffer
-                        if (!it || it->getMapped().state != Cell::in_memory || it->getMapped().in_memory_partition_index != current_partition_index)
+                        /// If there are no key to update or key to update not in memory
+                        if (!it || it->getMapped().state != Cell::in_memory)
                             continue;
 
                         /// If there were duplicated keys in memory buffer partition

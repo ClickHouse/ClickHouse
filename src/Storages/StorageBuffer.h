@@ -17,6 +17,8 @@ namespace Poco { class Logger; }
 namespace DB
 {
 
+struct BufferWriteIdentity;
+
 
 /** During insertion, buffers the data in the RAM until certain thresholds are exceeded.
   * When thresholds are exceeded, flushes the data to another table.
@@ -88,9 +90,7 @@ public:
         size_t max_block_size,
         size_t num_streams) override;
     bool isRemote() const override;
-    bool readRequiresAnalyzedQuery() const override;
     bool readsFromOtherTables() const override { return static_cast<bool>(destination_id); }
-    StoragePtr getDestinationTable() const;
 
     bool supportsParallelInsert() const override { return true; }
 
@@ -102,8 +102,6 @@ public:
 
     void startup() override;
     /// Flush all buffers into the subordinate table and stop background thread.
-    size_t flushBufferedRowsBeforeShutdown() override;
-
     void flushAndPrepareForShutdown() override;
     bool optimize(
         const ASTPtr & query,
@@ -143,7 +141,7 @@ public:
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
 
     /// The structure of the subordinate table is not checked and does not change.
-    void alter(const AlterCommands & params, ContextPtr context, AlterLockHolder & table_lock_holder, DDLGuardPtr & ddl_guard) override;
+    void alter(const AlterCommands & params, ContextPtr context, AlterLockHolder & table_lock_holder) override;
 
     std::optional<UInt64> totalRows(ContextPtr query_context) const override;
     std::optional<UInt64> totalBytes(ContextPtr query_context) const override;
@@ -157,6 +155,9 @@ private:
     {
         time_t first_write_time = 0;
         Block data;
+
+        /// The identity the shard's rows are flushed under; null while the shard holds no rows.
+        std::shared_ptr<const BufferWriteIdentity> write_identity;
 
         /// Schema version, checked to avoid mixing blocks with different sets of columns, from
         /// before and after an ALTER. There are some remaining mild problems if an ALTER happens
@@ -208,10 +209,12 @@ private:
     bool checkThresholdsImpl(bool direct, size_t rows, size_t bytes, time_t time_passed) const;
 
     /// `table` argument is passed, as it is sometimes evaluated beforehand. It must match the `destination`.
-    void writeBlockToDestination(const Block & block, StoragePtr table);
+    void writeBlockToDestination(const Block & block, StoragePtr table, const std::shared_ptr<const BufferWriteIdentity> & write_identity);
 
     void backgroundFlush();
     void reschedule(size_t min_delay);
+
+    StoragePtr getDestinationTable() const;
 
     BackgroundSchedulePoolPtr bg_pool;
     BackgroundSchedulePoolTaskHolder flush_handle;
