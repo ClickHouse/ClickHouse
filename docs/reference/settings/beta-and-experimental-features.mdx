@@ -75,6 +75,8 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [columns_cache_max_bytes_to_write_to_cache](/reference/settings/session-settings/columns-cache#columns_cache_max_bytes_to_write_to_cache) | `0` |
 | [framing_output_format](/reference/settings/session-settings/other#framing_output_format) | `None` |
 | [enable_join_transitive_predicates](/reference/settings/session-settings/enable-join#enable_join_transitive_predicates) | `1` |
+| [reserve_memory](/reference/settings/session-settings/other#reserve_memory) | `0` |
+| [min_bytes_to_spill](/reference/settings/session-settings/min-bytes#min_bytes_to_spill) | `67108864` |
 | [geotoh3_argument_order](/reference/settings/session-settings/other#geotoh3_argument_order) | `lat_lon` |
 | [optimize_trivial_count_with_sparsity_filter](/reference/settings/session-settings/optimize-trivial#optimize_trivial_count_with_sparsity_filter) | `1` |
 | [enable_lightweight_update](/reference/settings/session-settings/enable-lightweight#enable_lightweight_update) | `1` |
@@ -162,8 +164,6 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [ast_fuzzer_any_query](/reference/settings/session-settings/ast-fuzzer#ast_fuzzer_any_query) | `0` |
 | [ast_fuzzer_oracle](/reference/settings/session-settings/ast-fuzzer#ast_fuzzer_oracle) | `0` |
 | [allow_fuzz_query_functions](/reference/settings/session-settings/allow#allow_fuzz_query_functions) | `0` |
-| [reserve_memory](/reference/settings/session-settings/other#reserve_memory) | `0` |
-| [min_bytes_to_spill](/reference/settings/session-settings/min-bytes#min_bytes_to_spill) | `67108864` |
 | [resumable_backup_from_snapshot](/reference/settings/session-settings/other#resumable_backup_from_snapshot) | `0` |
 | [allow_url_wildcard_from_index_pages](/reference/settings/session-settings/allow#allow_url_wildcard_from_index_pages) | `0` |
 | [enable_materialized_cte](/reference/settings/session-settings/enable#enable_materialized_cte) | `0` |
@@ -237,6 +237,7 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [distributed_plan_exchange_zstd_compression_level](/reference/settings/session-settings/distributed-plan#distributed_plan_exchange_zstd_compression_level) | `1` |
 | [distributed_plan_exchange_max_held_state_packet_bytes](/reference/settings/session-settings/distributed-plan#distributed_plan_exchange_max_held_state_packet_bytes) | `65536` |
 | [distributed_plan_max_rows_to_broadcast](/reference/settings/session-settings/distributed-plan#distributed_plan_max_rows_to_broadcast) | `20000` |
+| [distributed_plan_worker_query_lease_ms](/reference/settings/session-settings/distributed-plan#distributed_plan_worker_query_lease_ms) | `10000` |
 | [distributed_plan_read_in_order](/reference/settings/session-settings/distributed-plan#distributed_plan_read_in_order) | `0` |
 | [distributed_plan_join_runtime_filters](/reference/settings/session-settings/distributed-plan#distributed_plan_join_runtime_filters) | `0` |
 | [distributed_plan_max_buffered_log_rows](/reference/settings/session-settings/distributed-plan#distributed_plan_max_buffered_log_rows) | `100000` |
