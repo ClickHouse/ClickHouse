@@ -1231,10 +1231,6 @@ TokenPostingsInfo MergeTextIndexesTask::flushPostings(MergeTreeIndexWriterStream
         encoder->finalize(postings_stream.plain_hashing, token_info);
     }
 
-    /// A token without row ids, or with embedded ones, has nothing in the postings file.
-    if (!token_info.offsets.empty())
-        TextIndexSerialization::setPostingsBytes(postings_stream.plain_hashing, token_info);
-
     return token_info;
 }
 
@@ -1464,9 +1460,9 @@ size_t estimatePostingListBufferSize(const TokenPostingsInfo & token_info)
     constexpr size_t min_buffer_size = 16 * 1024;
     size_t largest_segment_bytes = 0;
 
-    if (num_segments == 1 && token_info.postings_bytes != 0)
+    if (num_segments == 1 && token_info.postings_end != 0)
     {
-        largest_segment_bytes = token_info.postings_bytes;
+        largest_segment_bytes = token_info.postings_end - token_info.offsets.front();
     }
     else if (num_segments == 1)
     {
@@ -1627,20 +1623,18 @@ std::unique_ptr<MergeTreeReaderStream> makeTextIndexPostingsStream(
         estimatePostingListBufferSize(token_info),
         /*use_page_cache_lookahead=*/ false);
 
-    if (token_info.postings_bytes == 0)
+    if (token_info.postings_end == 0)
         return stream;
 
-    const UInt64 begin = token_info.offsets.front();
-    const size_t file_size = stream->getFileSize();
-    if (begin > file_size || token_info.postings_bytes > file_size - begin)
+    if (token_info.postings_end > stream->getFileSize())
     {
         throw Exception(ErrorCodes::CORRUPTED_DATA,
-            "Corrupted data in text index: posting list of {} bytes at offset {} is outside the {}-byte file",
-            token_info.postings_bytes, begin, file_size);
+            "Corrupted data in text index: posting list at offset {} is followed by one at offset {} outside the {}-byte file",
+            token_info.offsets.front(), token_info.postings_end, stream->getFileSize());
     }
 
     /// A remote read requests only the posting list, so its connection is reused.
-    stream->getDataBuffer()->setReadUntilPosition(begin + token_info.postings_bytes);
+    stream->getDataBuffer()->setReadUntilPosition(token_info.postings_end);
     return stream;
 }
 

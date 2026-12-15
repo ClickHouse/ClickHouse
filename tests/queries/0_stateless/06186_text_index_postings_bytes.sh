@@ -2,7 +2,7 @@
 # Tags: no-fasttest
 # no-fasttest: the table is on S3.
 
-# Reads of posting lists of known length from S3 match the results without the index, before and after a merge.
+# Reads of posting lists bounded by the next list of their dictionary block from S3 match the results without the index.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -14,7 +14,7 @@ CREATE TABLE tab
 (
     id UInt64,
     str String,
-    INDEX idx str TYPE text(tokenizer = 'splitByNonAlpha', posting_list_block_size = 1024, support_phrase_search = 1)
+    INDEX idx str TYPE text(tokenizer = 'splitByNonAlpha', dictionary_block_size = 64, posting_list_block_size = 1024, support_phrase_search = 1)
 )
 ENGINE = MergeTree ORDER BY id
 SETTINGS storage_policy = 's3_no_cache';

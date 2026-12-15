@@ -232,7 +232,7 @@ std::unique_ptr<MergeTreeReaderStream> makeTextIndexInputStream(
     std::optional<size_t> expected_buffer_size,
     bool use_page_cache_lookahead = true);
 
-/// Opens a stream of one token's posting list, which reads no further than its end if the token info stores its length.
+/// Opens a stream of one token's posting list, which reads no further than the start of the next one in its dictionary block if known.
 std::unique_ptr<MergeTreeReaderStream> makeTextIndexPostingsStream(
     const IMergeTreeDataPartInfoForReader & data_part_info,
     const String & index_file_name,

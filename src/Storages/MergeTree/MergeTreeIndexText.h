@@ -224,7 +224,7 @@ struct PostingsSerialization
         /// If set, each compressed segment has a V2 Index Section with per-block metadata
         /// (last_row_id + relative_offset arrays) enabling binary-search in PostingListCursor.
         HasBlockIndex = 1ULL << 4,
-        /// If set, the token has positional data in the .pos file, and the byte length of its posting list follows the segments.
+        /// If set, the token has positional data in the .pos file.
         HasPositions = 1ULL << 5,
         /// If set, the positional data is embedded into the dictionary block instead of .pos.
         EmbeddedPositions = 1ULL << 6,
@@ -273,8 +273,8 @@ struct TokenPostingsInfo
     absl::InlinedVector<UInt64, 1> offsets;
     absl::InlinedVector<RowsRange, 1> ranges;
     absl::InlinedVector<UInt32, MAX_CARDINALITY_FOR_EMBEDDED_POSTINGS> embedded_postings;
-    /// Byte length of the posting list from `offsets.front()`, so readers bound it by the token's extent; zero if not stored.
-    UInt64 postings_bytes = 0;
+    /// The posting list ends no later than this offset in the .pst file, where the next one of its block starts; zero if unknown.
+    UInt64 postings_end = 0;
 
     /// Position data offset in the .pos file
     UInt64 position_offset = 0;
@@ -368,8 +368,6 @@ struct TextIndexSerialization
     static void serializeTokens(const ColumnString & tokens, WriteBuffer & ostr, TokensFormat format);
     static void serializeTokenInfo(WriteBuffer & ostr, const TokenPostingsInfo & token_info);
     static void serializeRawPostings(std::span<const UInt32> row_ids, WriteBuffer & ostr);
-    /// Stores in `info` the byte length of its posting list, which `postings_out` has just written.
-    static void setPostingsBytes(const WriteBuffer & postings_out, TokenPostingsInfo & info);
     /// Embeds small positions into `info`, writes the rest to `positions_out`.
     static void serializePositions(TokenPostingsInfo & info, WriteBuffer & positions_out, const std::function<void(WriteBuffer &)> & finalize);
     /// Reject a token the reader would refuse (throws `TOO_LARGE_STRING_SIZE`); call before copying a token elsewhere.
@@ -384,8 +382,8 @@ struct TextIndexSerialization
     static void checkPositionIncrementGap(const TextIndexHeader & header, const MergeTreeIndexTextParams & params);
     /// If `with_postings` is false, embedded postings are skipped.
     static TokenPostingsInfo deserializeTokenInfo(ReadBuffer & istr, bool with_postings);
-    /// Skips a token info without full deserialization and filling the fields.
-    static void skipTokenInfo(ReadBuffer & istr);
+    /// Skips a token info without full deserialization; returns the offset of its posting list in the .pst file, if it has one.
+    static std::optional<UInt64> skipTokenInfo(ReadBuffer & istr);
 
     /// Deserializes `TokenPostingsInfo` only for tokens at the given sorted indices,
     /// skipping postings for others. Returns a vector parallel to `matched_indices`.
