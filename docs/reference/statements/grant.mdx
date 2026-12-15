@@ -14,10 +14,6 @@ import { CloudNotSupportedBadge } from "/snippets/components/CloudNotSupportedBa
 
 To revoke privileges, use the [REVOKE](/reference/statements/revoke) statement. Also you can list granted privileges with the [SHOW GRANTS](/reference/statements/show#show-grants) statement.
 
-<Note>
-ClickHouse Cloud does not support `GRANT ALL` or `GRANT TABLE ENGINE`. See [GRANT in ClickHouse Cloud](#grant-in-clickhouse-cloud) for other ways to grant broad access to a service or a database.
-</Note>
-
 ## Granting Privilege Syntax {#granting-privilege-syntax}
 
 ```sql
@@ -78,23 +74,11 @@ Also `john` has the `GRANT OPTION` privilege, so it can grant other users with p
 Access to the `system` database is always allowed (since this database is used for processing queries).
 
 <Note>
-While there are many system tables which new users can access by default, they may not be able to access every system table by default without grants. Some system tables are restricted in ClickHouse Cloud; see [GRANT in ClickHouse Cloud](#grant-in-clickhouse-cloud).
+While there are many system tables which new users can access by default, they  may not be able to access every system table by default without grants.
+Additionally, access to certain system tables such as `system.zookeeper` is restricted for Cloud users for security reasons.
 </Note>
 
 You can grant multiple privileges to multiple accounts in one query. The query `GRANT SELECT, INSERT ON *.* TO john, robin` allows accounts `john` and `robin` to execute the `INSERT` and `SELECT` queries over all the tables in all the databases on the server.
-
-## GRANT in ClickHouse Cloud {#grant-in-clickhouse-cloud}
-
-Everything else on this page applies to both ClickHouse Cloud and self-managed ClickHouse. The [differences in ClickHouse Cloud](/products/cloud/guides/cloud-compatibility) that affect `GRANT` are:
-
-- The [`ALL`](#all) and [`TABLE ENGINE`](#table-engine) privileges are not supported. `GRANT ALL` and `GRANT TABLE ENGINE` fail for every user, including `default`.
-- Access to certain system tables, such as `system.zookeeper`, is restricted for security reasons.
-
-Instead of `GRANT ALL`:
-
-- To give a user full administrative access to the service, grant `default_role`. See [Manage database users](/products/cloud/guides/security/cloud-access-management/manage-database-users#database-permissions).
-- To give a role every privilege you can grant on one database, use `GRANT CURRENT GRANTS ON db.* TO role`. It copies your privileges at the time you run it. See [How to create a user and role with full access to a single database in ClickHouse Cloud](/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database).
-- For narrower access, create a role with [`CREATE ROLE`](/reference/statements/create/role) and grant it only the [privileges](#privileges) it needs. In the Cloud console, you can also manage database access with [custom roles](/products/cloud/guides/security/cloud-access-management/manage-custom-roles#manage-database-roles).
 
 ## Wildcard grants {#wildcard-grants}
 
@@ -257,7 +241,6 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `CREATE HANDLER`
     - `DROP HANDLER`
     - `SHOW HANDLERS`
-  - [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   - [`INSERT`](#insert)
   - [`INTROSPECTION`](#introspection)
     - `addressToLine`
@@ -293,11 +276,9 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `JDBC`
     - `KAFKA`
     - `MONGO`
-    - `MSSQL`
     - `MYSQL`
     - `NATS`
     - `ODBC`
-    - `ORACLE`
     - `POSTGRES`
     - `RABBITMQ`
     - `REDIS`
@@ -644,7 +625,7 @@ Allows a user to execute [SYSTEM](/reference/statements/system) queries accordin
   - `SYSTEM RESTART REPLICA`. Level: `TABLE`. Aliases: `RESTART REPLICA`
   - `SYSTEM BACKGROUND`. Level: `GROUP`
     - `SYSTEM STREAMING ENGINES`. Level: `TABLE`
-    - `SYSTEM VIEWS`. Level: `VIEW`. Aliases: `SYSTEM REFRESH VIEW`, `SYSTEM START VIEWS`, `SYSTEM STOP VIEWS`, `SYSTEM START VIEW`, `SYSTEM STOP VIEW`, `SYSTEM PAUSE VIEWS`, `SYSTEM PAUSE VIEW`, `SYSTEM CANCEL VIEW`, `SYSTEM WAIT VIEW`, `SYSTEM START REPLICATED VIEW`, `SYSTEM STOP REPLICATED VIEW`, `SYSTEM TEST VIEW`, `REFRESH VIEW`, `START VIEWS`, `STOP VIEWS`, `START VIEW`, `STOP VIEW`, `PAUSE VIEWS`, `PAUSE VIEW`, `CANCEL VIEW`, `WAIT VIEW`, `START REPLICATED VIEW`, `STOP REPLICATED VIEW`, `TEST VIEW`
+    - `SYSTEM VIEWS`. Level: `VIEW`. Aliases: `SYSTEM REFRESH VIEW`, `SYSTEM START VIEWS`, `SYSTEM STOP VIEWS`, `SYSTEM START VIEW`, `SYSTEM STOP VIEW`, `SYSTEM PAUSE VIEWS`, `SYSTEM PAUSE VIEW`, `SYSTEM CANCEL VIEW`, `REFRESH VIEW`, `START VIEWS`, `STOP VIEWS`, `START VIEW`, `STOP VIEW`, `PAUSE VIEWS`, `PAUSE VIEW`, `CANCEL VIEW`
   - `SYSTEM FLUSH`. Level: `GROUP`
     - `SYSTEM FLUSH DISTRIBUTED`. Level: `TABLE`. Aliases: `FLUSH DISTRIBUTED`
     - `SYSTEM FLUSH LOGS`. Level: `GLOBAL`. Aliases: `FLUSH LOGS`
@@ -701,11 +682,9 @@ Possible parameters:
 - `JDBC`
 - `KAFKA`
 - `MONGO`
-- `MSSQL`
 - `MYSQL`
 - `NATS`
 - `ODBC`
-- `ORACLE`
 - `POSTGRES`
 - `RABBITMQ`
 - `REDIS`
@@ -823,27 +802,6 @@ and
 [`format_display_secrets_in_show_and_select` format setting](/reference/settings/formats/format#format_display_secrets_in_show_and_select)
 are turned on.
 
-### INHERIT TABLE SECRETS {#inherit-table-secrets}
-
-Allows a user to execute `CREATE TABLE ... AS source_table` when the definition of `source_table` has secrets,
-for example a password in the arguments or in the settings of its engine, or a key in an expression.
-`SHOW CREATE TABLE` shows such secrets as `[HIDDEN]`. The new table uses them, though the user cannot see them.
-The new table reads and writes everything these secrets give access to,
-whatever privileges and row policies the user has on `source_table`.
-
-The privilege is granted on the source table. A user who can see the secrets does not need it:
-such a user has the [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect) privilege, and both the
-[`display_secrets_in_show_and_select` server setting](/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select)
-and the
-[`format_display_secrets_in_show_and_select` format setting](/reference/settings/formats/format#format_display_secrets_in_show_and_select)
-are turned on for the query.
-
-The privilege is checked only if the
-[`inherit_table_secrets_requires_grant`](/reference/settings/server-settings/settings/access-control#access_control_improvements)
-server setting is turned on. Otherwise such a query requires `SELECT` on the source table and no row policies on it.
-
-- `GRANT INHERIT TABLE SECRETS ON db.source_table TO john`
-
 ### NAMED COLLECTION ADMIN {#named-collection-admin}
 
 Allows a certain operation on a specified named collection. Before version 23.7 it was called NAMED COLLECTION CONTROL, and after 23.7 NAMED COLLECTION ADMIN was added and NAMED COLLECTION CONTROL is preserved as an alias.
@@ -866,8 +824,6 @@ Assuming a named collection is called abc, we grant privilege CREATE NAMED COLLE
 ### TABLE ENGINE {#table-engine}
 
 <CloudNotSupportedBadge/>
-
-`GRANT TABLE ENGINE` is not supported in ClickHouse Cloud. See [GRANT in ClickHouse Cloud](#grant-in-clickhouse-cloud) for other Cloud differences.
 
 Allows using a specified table engine when creating a table. Applies to [table engines](/reference/engines/table-engines/index).
 
@@ -895,7 +851,8 @@ For example, for the AzureBlobStorage table engine, following grant may be requi
 Grants all the privileges on regulated entity to a user account or a role.
 
 <Note>
-`GRANT ALL` is not supported in ClickHouse Cloud. For alternatives, see [GRANT in ClickHouse Cloud](#grant-in-clickhouse-cloud).
+The privilege `ALL` is not supported in ClickHouse Cloud, where the `default` user has limited permissions. Users can grant the maximum permissions to a user by granting the `default_role`. See [here](/products/cloud/guides/security/cloud-access-management/manage-cloud-users) for further details.
+Users can also use the `GRANT CURRENT GRANTS` as the default user to achieve similar effects to `ALL`.
 </Note>
 
 ### NONE {#none}

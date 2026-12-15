@@ -27,7 +27,7 @@ namespace DB
 StorageSystemConstraints::StorageSystemConstraints(const StorageID & table_id_)
     : StorageWithCommonVirtualColumns(table_id_)
 {
-    auto constraint_type_datatype = make_intrusive<DataTypeEnum8>(
+    auto constraint_type_datatype = std::make_shared<DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             {"CHECK",  static_cast<Int8>(ASTConstraintDeclaration::Type::CHECK)},
@@ -37,11 +37,11 @@ StorageSystemConstraints::StorageSystemConstraints(const StorageID & table_id_)
 
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(ColumnsDescription({
-        {"database", make_intrusive<DataTypeString>(), "Database name."},
-        {"table", make_intrusive<DataTypeString>(), "Table name."},
-        {"name", make_intrusive<DataTypeString>(), "Constraint name."},
+        {"database", std::make_shared<DataTypeString>(), "Database name."},
+        {"table", std::make_shared<DataTypeString>(), "Table name."},
+        {"name", std::make_shared<DataTypeString>(), "Constraint name."},
         {"type", std::move(constraint_type_datatype), "Constraint type."},
-        {"expression", make_intrusive<DataTypeString>(), "Constraint expression."},
+        {"expression", std::make_shared<DataTypeString>(), "Constraint expression."},
     }));
     storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
@@ -50,8 +50,8 @@ StorageSystemConstraints::StorageSystemConstraints(const StorageID & table_id_)
 VirtualColumnsDescription StorageSystemConstraints::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -235,7 +235,7 @@ void ReadFromSystemConstraints::applyFilters(ActionDAGNodes added_filter_nodes)
     {
         Block block_to_filter
         {
-            { ColumnString::create(), make_intrusive<DataTypeString>(), "database" },
+            { ColumnString::create(), std::make_shared<DataTypeString>(), "database" },
         };
 
         /// A condition on `table` prunes the enumeration the same way the one on `database` does.
@@ -293,7 +293,7 @@ void ReadFromSystemConstraints::initializePipeline(QueryPipelineBuilder & pipeli
         column->insert(database_name);
     }
 
-    Block block { ColumnWithTypeAndName(std::move(column), make_intrusive<DataTypeString>(), "database") };
+    Block block { ColumnWithTypeAndName(std::move(column), std::make_shared<DataTypeString>(), "database") };
     if (virtual_columns_filter)
         VirtualColumnUtils::filterBlockWithExpression(virtual_columns_filter, block);
 

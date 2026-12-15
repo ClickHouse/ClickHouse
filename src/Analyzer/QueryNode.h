@@ -755,13 +755,18 @@ public:
         return children[correlated_columns_list_index]->as<ListNode &>();
     }
 
-    [[nodiscard]] ColumnNodePtrWithLocalHashSet getCorrelatedColumnsSet() const;
+    [[nodiscard]] ColumnNodePtrWithHashSet getCorrelatedColumnsSet() const;
 
     void addCorrelatedColumn(const QueryTreeNodePtr & correlated_column);
 
     /// Returns result type of projection expression if query is correlated
     /// or throws an exception otherwise.
     [[nodiscard]] DataTypePtr getResultType() const override;
+
+    [[nodiscard]] QueryTreeNodeType getNodeType() const override
+    {
+        return QueryTreeNodeType::QUERY;
+    }
 
     void dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const override;
 

@@ -24,10 +24,7 @@ STATUS_URL="${CLICKHOUSE_PORT_HTTP_PROTO}://${CLICKHOUSE_HOST}:${CLICKHOUSE_PORT
 CLIENT="${CLICKHOUSE_CLIENT} --server_logs_file=/dev/null"
 
 # A `Filesystem` database is external: it holds no ClickHouse tables at all. A relative path
-# resolves inside user_files, which the server has already created. It takes the handler through
-# the branch that skips an external database. The page has no line for such a database whether its
-# tables are enumerated or not (a `Filesystem` database lists none), so the count below shows only
-# that the database adds nothing to the page and does not break it, not that it was skipped.
+# resolves inside user_files, which the server has already created.
 ${CLIENT} -q "CREATE DATABASE ${CLICKHOUSE_DATABASE}_fs ENGINE = Filesystem('.')"
 
 # A replica that works, and a replica attached over an empty Keeper path, which stays read-only.

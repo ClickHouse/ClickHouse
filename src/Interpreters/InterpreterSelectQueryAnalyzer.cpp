@@ -30,7 +30,6 @@
 #include <Analyzer/QueryTreePassManager.h>
 #include <Analyzer/getResultColumnOrigins.h>
 #include <Analyzer/IdentifierNode.h>
-#include <Analyzer/QueryFoldedConstantsCache.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/TableNode.h>
@@ -138,12 +137,6 @@ ASTPtr normalizeAndValidateQuery(const ASTPtr & query, const Names & column_name
     return select_query;
 }
 
-/// Only `considerEnablingParallelReplicas` calls the builder, and only when the mode it reads from this same context is on.
-bool needsQueryPlanWithParallelReplicasBuilder(const Context & context)
-{
-    return Context::getAutomaticParallelReplicasMode(context.getSettingsRef()) != 0;
-}
-
 ContextMutablePtr buildContext(const ContextPtr & context, const SelectQueryOptions & select_query_options)
 {
     auto result_context = Context::createCopy(context);
@@ -151,14 +144,11 @@ ContextMutablePtr buildContext(const ContextPtr & context, const SelectQueryOpti
     if (select_query_options.shard_num)
         result_context->addSpecialScalar(
             "_shard_num",
-            Block{{DataTypeUInt32().createColumnConst(1, *select_query_options.shard_num), make_intrusive<DataTypeUInt32>(), "_shard_num"}});
+            Block{{DataTypeUInt32().createColumnConst(1, *select_query_options.shard_num), std::make_shared<DataTypeUInt32>(), "_shard_num"}});
     if (select_query_options.shard_count)
         result_context->addSpecialScalar(
             "_shard_count",
-            Block{{DataTypeUInt32().createColumnConst(1, *select_query_options.shard_count), make_intrusive<DataTypeUInt32>(), "_shard_count"}});
-
-    if (select_query_options.allow_compound_table_identifier_qualification)
-        result_context->setAllowCompoundTableIdentifierQualification(*select_query_options.allow_compound_table_identifier_qualification);
+            Block{{DataTypeUInt32().createColumnConst(1, *select_query_options.shard_count), std::make_shared<DataTypeUInt32>(), "_shard_count"}});
 
     const auto & settings = result_context->getSettingsRef();
     // If `automatic_parallel_replicas_mode` is not zero, the heuristic for automatic parallel replicas decides whether
@@ -173,11 +163,6 @@ ContextMutablePtr buildContext(const ContextPtr & context, const SelectQueryOpti
             || Context::getAutomaticParallelReplicasMode(settings) == 0
             || settings[Setting::parallel_replicas_mode] != ParallelReplicasMode::READ_TASKS))
         result_context->setSetting("automatic_parallel_replicas_mode", Field(0));
-
-    /// The heuristic compares the plan of this query with a plan with parallel replicas, which comes from an analysis
-    /// of its own (see `buildQueryPlanForAutomaticParallelReplicas`). A nested query keeps the cache of the outer one.
-    if (settings[Setting::automatic_parallel_replicas_mode] != 0 && !result_context->getQueryFoldedConstantsCache())
-        result_context->setQueryFoldedConstantsCache(std::make_shared<QueryFoldedConstantsCache>());
 
     /// Injecting `SHUFFLE` (the setting `inject_random_order_for_select_without_order_by`) is only valid
     /// for a query processed up to the stage `Complete`: the injection wraps the query into
@@ -255,9 +240,6 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
         /// matter: everything on this path only tests it against zero, and the outer one is known non-zero.
         eligibility_context->setSetting("automatic_parallel_replicas_mode", Field{0});
         eligibility_context->setSetting("enable_parallel_replicas", Field{1});
-
-        /// The analysis below folds `now()` and the like to what the analysis of the single-node plan folded them to.
-        ctx->setQueryFoldedConstantsCache(eligibility_context->getQueryFoldedConstantsCache());
 
         /// Adopting the plan hands its reads the index analysis of the single-node plan, which is only valid
         /// for the very snapshot it was made on, and `transplantAnalysisToAllReads` declines otherwise. Without
@@ -527,16 +509,15 @@ InterpreterSelectQueryAnalyzer::InterpreterSelectQueryAnalyzer(
     , select_query_options(buildSelectQueryOptions(select_query_options_, context_, nullptr /*storage*/))
     , query_tree(buildQueryTreeAndRunPasses(query, select_query_options, context, nullptr /*storage*/, result_column_origins))
     , planner(query_tree, select_query_options, post_filter_)
+    , query_plan_with_parallel_replicas_builder(
+          // Copy over the original `context_`, not the one adjusted by `buildContext`: the builder applies its own adjustments.
+          [ast = query_->clone(),
+           ctx = Context::createCopy(context_),
+           select_options = select_query_options_,
+           single_node_tree = query_tree,
+           column_names](const BuiltSetsByHashPtr & built_sets, const FindSingleNodeReadByOccurrence & find_single_node_read_by_occurrence, const LoggerPtr & logger)
+          { return buildQueryPlanForAutomaticParallelReplicas(ast, ctx, select_options, single_node_tree, built_sets, find_single_node_read_by_occurrence, logger, column_names); })
 {
-    if (needsQueryPlanWithParallelReplicasBuilder(*context))
-        // Copy over the original `context_`, not the one adjusted by `buildContext`: the builder applies its own adjustments.
-        query_plan_with_parallel_replicas_builder =
-            [ast = query_->clone(),
-             ctx = Context::createCopy(context_),
-             select_options = select_query_options_,
-             single_node_tree = query_tree,
-             column_names](const BuiltSetsByHashPtr & built_sets, const FindSingleNodeReadByOccurrence & find_single_node_read_by_occurrence, const LoggerPtr & logger)
-            { return buildQueryPlanForAutomaticParallelReplicas(ast, ctx, select_options, single_node_tree, built_sets, find_single_node_read_by_occurrence, logger, column_names); };
     tweakSettingsForStreamingQuery(context, query_tree);
 }
 
@@ -551,17 +532,16 @@ InterpreterSelectQueryAnalyzer::InterpreterSelectQueryAnalyzer(
     , select_query_options(buildSelectQueryOptions(select_query_options_, context_, storage_))
     , query_tree(buildQueryTreeAndRunPasses(query, select_query_options, context, storage_, result_column_origins))
     , planner(query_tree, select_query_options)
+    , query_plan_with_parallel_replicas_builder(
+          // Copy over the original `context_`, not the one adjusted by `buildContext`: the builder applies its own adjustments.
+          [ast = query_->clone(),
+           ctx = Context::createCopy(context_),
+           storage = storage_,
+           select_options = select_query_options_,
+           single_node_tree = query_tree,
+           column_names](const BuiltSetsByHashPtr & built_sets, const FindSingleNodeReadByOccurrence & find_single_node_read_by_occurrence, const LoggerPtr & logger)
+          { return buildQueryPlanForAutomaticParallelReplicas(ast, ctx, select_options, single_node_tree, built_sets, find_single_node_read_by_occurrence, logger, storage, column_names); })
 {
-    if (needsQueryPlanWithParallelReplicasBuilder(*context))
-        // Copy over the original `context_`, not the one adjusted by `buildContext`: the builder applies its own adjustments.
-        query_plan_with_parallel_replicas_builder =
-            [ast = query_->clone(),
-             ctx = Context::createCopy(context_),
-             storage = storage_,
-             select_options = select_query_options_,
-             single_node_tree = query_tree,
-             column_names](const BuiltSetsByHashPtr & built_sets, const FindSingleNodeReadByOccurrence & find_single_node_read_by_occurrence, const LoggerPtr & logger)
-            { return buildQueryPlanForAutomaticParallelReplicas(ast, ctx, select_options, single_node_tree, built_sets, find_single_node_read_by_occurrence, logger, storage, column_names); };
     tweakSettingsForStreamingQuery(context, query_tree);
 }
 
@@ -572,18 +552,17 @@ InterpreterSelectQueryAnalyzer::InterpreterSelectQueryAnalyzer(
     , select_query_options(select_query_options_)
     , query_tree(query_tree_)
     , planner(query_tree_, select_query_options)
+    , query_plan_with_parallel_replicas_builder(
+          // Copy over the original `context_`, not the one adjusted by `buildContext`: the builder applies its own adjustments.
+          // `tree` is cloned because `toAST` below feeds a separate interpreter, while
+          // `single_node_tree` must stay the very tree the single-node plan was built from: it is the
+          // one carrying the query's own `SETTINGS` clause, which is what the eligibility check reads.
+          [tree = query_tree_->clone(),
+           ctx = Context::createCopy(context_),
+           select_options = SelectQueryOptions(select_query_options_).positionalArgumentsAlreadyResolved(),
+           single_node_tree = query_tree](const BuiltSetsByHashPtr & built_sets, const FindSingleNodeReadByOccurrence & find_single_node_read_by_occurrence, const LoggerPtr & logger)
+          { return buildQueryPlanForAutomaticParallelReplicas(tree->toAST(), ctx, select_options, single_node_tree, built_sets, find_single_node_read_by_occurrence, logger); })
 {
-    if (needsQueryPlanWithParallelReplicasBuilder(*context))
-        // Copy over the original `context_`, not the one adjusted by `buildContext`: the builder applies its own adjustments.
-        // `tree` is cloned because `toAST` below feeds a separate interpreter, while
-        // `single_node_tree` must stay the very tree the single-node plan was built from: it is the
-        // one carrying the query's own `SETTINGS` clause, which is what the eligibility check reads.
-        query_plan_with_parallel_replicas_builder =
-            [tree = query_tree_->clone(),
-             ctx = Context::createCopy(context_),
-             select_options = SelectQueryOptions(select_query_options_).positionalArgumentsAlreadyResolved(),
-             single_node_tree = query_tree](const BuiltSetsByHashPtr & built_sets, const FindSingleNodeReadByOccurrence & find_single_node_read_by_occurrence, const LoggerPtr & logger)
-            { return buildQueryPlanForAutomaticParallelReplicas(tree->toAST(), ctx, select_options, single_node_tree, built_sets, find_single_node_read_by_occurrence, logger); };
     tweakSettingsForStreamingQuery(context, query_tree);
 }
 

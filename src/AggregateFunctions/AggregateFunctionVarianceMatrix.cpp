@@ -126,7 +126,7 @@ public:
 
     static DataTypePtr createResultType()
     {
-        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>()));
+        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>()));
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
