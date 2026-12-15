@@ -20,6 +20,8 @@
 
 #include <algorithm>
 #include <limits>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -296,7 +298,7 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
     /// SYSTEM CLEAR [...] CACHE is the preferred syntax but we need to retain support for DROP.
     if (!found)
     {
-        static const std::vector<std::pair<std::string_view, Type>> system_aliases = {
+        static const VectorWithMemoryTracking<std::pair<std::string_view, Type>> system_aliases = {
             {"DROP DNS CACHE", Type::CLEAR_DNS_CACHE},
             {"DROP CONNECTIONS CACHE", Type::CLEAR_CONNECTIONS_CACHE},
             {"DROP MARK CACHE", Type::CLEAR_MARK_CACHE},
@@ -314,6 +316,7 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
             {"DROP MMAP CACHE", Type::CLEAR_MMAP_CACHE},
             {"DROP QUERY CONDITION CACHE", Type::CLEAR_QUERY_CONDITION_CACHE},
             {"DROP QUERY PLAN CACHE", Type::CLEAR_QUERY_PLAN_CACHE},
+            {"DROP AI CALL RESULT CACHE", Type::CLEAR_AI_CALL_RESULT_CACHE},
             {"DROP ENCRYPTION HEADERS CACHE", Type::CLEAR_ENCRYPTION_HEADERS_CACHE},
             {"DROP QUERY CACHE", Type::CLEAR_QUERY_CACHE},
             {"DROP COMPILED EXPRESSION CACHE", Type::CLEAR_COMPILED_EXPRESSION_CACHE},
@@ -1258,9 +1261,9 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
     return true;
 }
 
-std::map<String, Documentation> ParserSystemQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserSystemQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["SYSTEM"] =
     {
@@ -1558,6 +1561,11 @@ Clears the query condition cache.
 Clears the experimental [query plan cache](/concepts/features/performance/caches/query-plan-cache).
 The query plan cache is enabled/disabled with the query/user/profile-level setting `enable_query_plan_cache`.
 Its size can be configured using the server-level settings `query_plan_cache.max_size_in_bytes` and `query_plan_cache.max_entries`.
+
+## SYSTEM CLEAR|DROP AI CALL RESULT CACHE {#drop-ai-call-result-cache}
+
+Clears the [AI call result cache](/reference/functions/regular-functions/ai-functions#ai-call-result-cache), the cache of the responses of AI providers.
+Its size is configured by the server setting `ai_call_result_cache_size`.
 
 ## SYSTEM CLEAR|DROP ENCRYPTION HEADERS CACHE {#drop-encryption-headers-cache}
 

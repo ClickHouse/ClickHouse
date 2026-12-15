@@ -257,9 +257,6 @@ static QueryPlanResourceHolder replaceReadingFromTable(
         select_query_info.table_expression_modifiers = reading_from_table_function->getTableExpressionModifiers();
     }
 
-    if (select_query_info.table_expression_modifiers)
-        snapshot = snapshot->clone(extendMetadataWithModifiers(snapshot->metadata, *select_query_info.table_expression_modifiers), snapshot->data);
-
     TableLockHolder table_lock;
     if (reading_from_table && bound_storage && bound_table_lock)
         table_lock = std::move(*bound_table_lock);

@@ -4,6 +4,7 @@
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
@@ -56,6 +57,7 @@ namespace ProfileEvents
     extern const Event ExternalAggregationCompressedBytes;
     extern const Event ExternalAggregationUncompressedBytes;
     extern const Event ExternalAggregationWritePart;
+    extern const Event ReplicatedColumnsRepeatedRowsSkipped;
 }
 
 namespace CurrentMetrics
@@ -425,7 +427,7 @@ Columns packedTupleColumns(const ColumnTuple & tuple)
         }
 
         const size_t num_rows = nullable->size();
-        const UInt8 * nulls = nullable->getNullMapData().data();
+        const UInt8 * nulls = nullable->getNullMapRawDataOrZeros();
         auto flags = ColumnUInt8::create(num_rows);
         auto & flags_data = flags->getData();
         for (size_t row = 0; row < num_rows; ++row)
@@ -1979,7 +1981,7 @@ RadixUniqExactStatePtr createRadixUniqExactState(
     const StatsCollectingParams & stats_collecting_params,
     const RadixUniqExactSpillParams & spill_params)
 {
-    const auto type = removeNullable(removeLowCardinality(argument_type.shared_from_this()));
+    const auto type = removeNullable(removeLowCardinality(argument_type.getPtr()));
     const bool pack_tuples = packedTupleSize(*type).has_value();
     switch (keySize(*type))
     {
@@ -2065,6 +2067,15 @@ void RadixUniqExactRouteTransform::work()
     /// A constant is routed once. An empty chunk of it routes nothing, so that the rows stay at zero.
     if (const auto * column_const = typeid_cast<const ColumnConst *>(column.get()))
         column = column_const->empty() ? column_const->getDataColumnPtr()->cloneEmpty() : column_const->getDataColumnPtr();
+    /// Only the values that the rows of a replicated column refer to are routed, each of them once,
+    /// if the rows repeat enough for it to pay off. Otherwise the column is converted to a full one below.
+    if (const auto * column_replicated = typeid_cast<const ColumnReplicated *>(column.get());
+        column_replicated && column_replicated->hasManyRepeatedRows(0, column_replicated->size()))
+    {
+        const size_t num_rows = column_replicated->size();
+        column = column_replicated->getUsedValues(0, num_rows);
+        ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, num_rows - column->size());
+    }
     /// Only the values of a sparse column are routed: the default value is at position 0, followed by the other ones.
     if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(column.get()))
     {
@@ -2079,7 +2090,10 @@ void RadixUniqExactRouteTransform::work()
     {
         RADIX_UNIQ_EXACT_TRACK_MEMORY(state);
         if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(column.get()))
-            state->route(stream, column_nullable->getNestedColumn(), column_nullable->getNullMapData().data());
+        {
+            auto null_map = column_nullable->tryGetNullMapData();
+            state->route(stream, column_nullable->getNestedColumn(), null_map ? null_map->data() : nullptr);
+        }
         else
             state->route(stream, *column, nullptr);
     }
