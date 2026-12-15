@@ -44,6 +44,12 @@ struct WhatIfScanBudget
 
     /// why a scan of `rows_planned` rows is over the share; `units` names what a sample keeps
     [[nodiscard]] String overShareReason(UInt64 rows_planned, UInt64 max_rows_to_read, std::string_view units) const;
+
+    /// a scan does not start at a limit, as its first block would go past it
+    [[nodiscard]] bool reachedLimit(UInt64 max_rows_to_read, UInt64 max_bytes_to_read) const
+    {
+        return (max_rows_to_read && rows_read >= max_rows_to_read) || (max_bytes_to_read && bytes_read >= max_bytes_to_read);
+    }
 };
 
 /// the standard error of the mean of a systematic sample of at least two values, from the differences of successive values

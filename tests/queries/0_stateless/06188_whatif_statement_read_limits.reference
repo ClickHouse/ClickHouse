@@ -53,6 +53,12 @@ empirical_status: ok
 With p_b (normal projection, hypothetical):
 empirical_status: unsupported
 empirical_reason: The statement already reached the read limit of the query (max_rows_to_read / max_bytes_to_read), so the projection is not scanned
+-- an index after an index that used up max_bytes_to_read reads nothing
+With idx_b (minmax, hypothetical):
+empirical_status: ok
+With idx_c (minmax, hypothetical):
+empirical_status: unsupported
+empirical_reason: The statement already reached `max_rows_to_read` or `max_bytes_to_read`, so the index is not scanned
 -- the statement scans the same rows with and without the candidate after the limit
 whatif_statement_read_limits_exact	1
 whatif_statement_read_limits_indexes	1
@@ -138,3 +144,14 @@ With p_nb (normal projection, hypothetical):
 status: applicable
 empirical_status: ok
 sampled_marks: 200 / 200
+-- the reads of a set that the estimates build count
+With p1 (normal projection, hypothetical):
+empirical_status: ok
+With p2 (normal projection, hypothetical):
+empirical_status: unsupported
+empirical_reason: The projection scan hit the read limit of the query (max_rows_to_read / max_bytes_to_read)
+With p1 (normal projection, hypothetical):
+empirical_status: ok
+With p2 (normal projection, hypothetical):
+empirical_status: unsupported
+empirical_reason: The projection scan hit the read limit of the query (max_rows_to_read / max_bytes_to_read)

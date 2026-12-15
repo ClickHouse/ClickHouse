@@ -121,6 +121,16 @@ SELECT explain FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a < 1400 
 SETTINGS log_comment = 'whatif_statement_read_limits_exact_with' FORMAT Null;
 DROP HYPOTHETICAL PROJECTION p_b ON t_limits;
 
+-- the first block of a scan of idx_c would go past the limit, which fails the statement with read_overflow_mode = throw
+SELECT '-- an index after an index that used up max_bytes_to_read reads nothing';
+CREATE HYPOTHETICAL INDEX idx_c ON t_limits (c) TYPE minmax GRANULARITY 1;
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a < 1400 AND b = 5 AND c = 3
+      SETTINGS max_rows_to_read = 0, max_bytes_to_read = 44800, read_overflow_mode = 'throw',
+               merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
+WHERE match(explain, '^(With |\\(combined)|^ +(empirical_status|empirical_reason):');
+DROP HYPOTHETICAL INDEX idx_c ON t_limits;
+
 SELECT '-- the statement scans the same rows with and without the candidate after the limit';
 SYSTEM FLUSH LOGS query_log;
 SELECT replaceRegexpOne(log_comment, '_with(out)?$', '') AS pair, count() = 2 AND uniqExact(read_rows - result_rows) = 1
@@ -266,3 +276,25 @@ FROM (EXPLAIN WHATIF SELECT a FROM t_no_granules WHERE b = 3 AND c = 77
                merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
 WHERE match(explain, '^With |^ +(status|empirical_status|empirical_reason|sampled_marks):');
 DROP TABLE t_no_granules;
+
+-- without PREWHERE the baseline does not need the set of the IN subquery: the plan of p1 with its scenario builds it after the scan of p1,
+-- and the 600 rows of 8 bytes of the set count for the scan of p2. A scan reads 1000 rows of 16 bytes, or a sample of 500 rows
+SELECT '-- the reads of a set that the estimates build count';
+DROP TABLE IF EXISTS t_sets;
+CREATE TABLE t_sets (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a
+    SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide_part = 0,
+             add_minmax_index_for_numeric_columns = 0, ratio_of_defaults_for_sparse_serialization = 1;
+INSERT INTO t_sets SELECT number, number % 100 FROM numbers(1000);
+CREATE HYPOTHETICAL PROJECTION p1 ON t_sets (SELECT a, b ORDER BY b);
+CREATE HYPOTHETICAL PROJECTION p2 ON t_sets (SELECT a, b ORDER BY b);
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a, b FROM t_sets WHERE a < 600 AND b IN (SELECT number FROM numbers(600))
+      SETTINGS max_rows_to_read = 0, max_bytes_to_read = 34000, optimize_move_to_prewhere = 0, rewrite_in_to_join = 0,
+               merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
+WHERE match(explain, '^With |^ +(empirical_status|empirical_reason):');
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a, b FROM t_sets WHERE a < 600 AND b IN (SELECT number FROM numbers(600))
+      SETTINGS max_rows_to_read = 1200, read_overflow_mode = 'break', optimize_move_to_prewhere = 0, rewrite_in_to_join = 0,
+               merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
+WHERE match(explain, '^With |^ +(empirical_status|empirical_reason):');
+DROP TABLE t_sets;

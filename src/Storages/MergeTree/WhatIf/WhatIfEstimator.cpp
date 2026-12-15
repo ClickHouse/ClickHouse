@@ -547,13 +547,17 @@ WhatIfResult estimateHypotheticalObjects(
     auto hypo_indexes = store.getForTable(data.getStorageID());
     const auto hypo_projections = store.getProjectionsForTable(data.getStorageID());
     WhatIfScanBudget scan_budget;
-    /// the read limits of a query count all its reads, also the earlier ones, e.g. of the sets of `IN` subqueries
-    if (process_list_elem)
+    /// the read limits of a query count all its reads, also the ones that build the sets of `IN` subqueries
+    auto count_reads_since = [&](const ProgressValues & before)
     {
+        if (!process_list_elem)
+            return;
         const auto read_now = process_list_elem->getProgressIn();
-        scan_budget.rows_read = scan_budget.rows_before = read_now.read_rows - read_at_start.read_rows;
-        scan_budget.bytes_read = read_now.read_bytes - read_at_start.read_bytes;
-    }
+        scan_budget.rows_read += read_now.read_rows - before.read_rows;
+        scan_budget.bytes_read += read_now.read_bytes - before.read_bytes;
+    };
+    count_reads_since(read_at_start);
+    scan_budget.rows_before = scan_budget.rows_read;
 
     String blanket_not_applicable_reason;
     if (query_with_final)
@@ -565,6 +569,7 @@ WhatIfResult estimateHypotheticalObjects(
 
     auto weigh = [&](const HypotheticalProjectionPtr & hypothetical)
     {
+        const ProgressValues read_before = process_list_elem ? process_list_elem->getProgressIn() : ProgressValues{};
         /// the optimizer weighs the projection with the settings of the query, not with the ones of the baseline
         InterpreterSelectQueryAnalyzer interpreter(analyzed_query->clone(), local_context, query_options);
         interpreter.applyDistributedPlanFallbackIfNeeded();
@@ -573,7 +578,9 @@ WhatIfResult estimateHypotheticalObjects(
         for (auto * weigh_read : collectReadSteps(weigh_plan.getRootNode()))
             if (weigh_read->getMergeTreeData().getStorageID() == data.getStorageID())
                 weigh_read->setHypotheticalProjection(hypothetical);
+        /// the key of the projection can need a set that the baseline did not build
         optimizeSharingSets(weigh_plan, weigh_context, built_sets);
+        count_reads_since(read_before);
     };
 
     /// only the candidates whose estimates would scan as the only candidate share the row limit, so count them before the first scan

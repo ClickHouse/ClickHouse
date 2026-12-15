@@ -982,8 +982,7 @@ bool buildScenarios(
     UInt64 & total_rows_read = budget.rows_read;
     UInt64 & total_bytes_read = budget.bytes_read;
 
-    if ((read_limits.max_rows && total_rows_read >= read_limits.max_rows)
-        || (read_limits.max_bytes && total_bytes_read >= read_limits.max_bytes))
+    if (budget.reachedLimit(read_limits.max_rows, read_limits.max_bytes))
     {
         result.empirical_unsupported_reason = "The statement already reached the read limit of the query "
             "(max_rows_to_read / max_bytes_to_read), so the projection is not scanned";

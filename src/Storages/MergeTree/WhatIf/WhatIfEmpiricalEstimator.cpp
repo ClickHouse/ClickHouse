@@ -215,8 +215,7 @@ bool tryEstimateEmpirical(
             ++budget.scans;
         return false;
     }
-    if (!read_limits.check(
-            total_rows_read, total_bytes_read, "rows or bytes to read", ErrorCodes::TOO_MANY_ROWS, ErrorCodes::TOO_MANY_BYTES))
+    if (budget.reachedLimit(read_limits.max_rows, read_limits.max_bytes))
     {
         result.empirical_unsupported_reason = "The statement already reached `max_rows_to_read` or "
             "`max_bytes_to_read`, so the index is not scanned";
