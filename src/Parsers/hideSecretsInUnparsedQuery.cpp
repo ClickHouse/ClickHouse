@@ -16,6 +16,7 @@
 #include <Parsers/parseQuery.h>
 
 #include <algorithm>
+#include <limits>
 
 
 namespace DB
@@ -513,7 +514,9 @@ String hideSecretsInQueryWithSyntaxError(
     /// All the attempts share one budget of backtracks, so that a query with a syntax error is not parsed
     /// with many times the budget of one query. If it is spent, no part of the query is taken as parsed.
     /// Zero means no limit.
-    size_t remaining_backtracks = max_parser_backtracks;
+    /// The parser takes the limit as `uint32_t`, and zero is no limit for it, so the budget must stay in this range:
+    /// otherwise what is left of it can be narrowed to zero.
+    size_t remaining_backtracks = std::min<size_t>(max_parser_backtracks, std::numeric_limits<uint32_t>::max());
     auto has_backtracks = [&] { return !max_parser_backtracks || remaining_backtracks; };
 
     for (size_t attempt = 0; attempt < MAX_PARSE_ATTEMPTS && num_parsed_tokens && !ast && has_backtracks();)
