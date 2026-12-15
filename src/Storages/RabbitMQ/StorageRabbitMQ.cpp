@@ -1236,6 +1236,22 @@ static SettingDescriptions enumerateRabbitMQSettings(ContextPtr context, const S
     return settings;
 }
 
+namespace
+{
+
+SecretArgumentsSpec rabbitMQSecretArguments()
+{
+    return {
+        /// RabbitMQ(named_collection, rabbitmq_address = '...', rabbitmq_password = '...')
+        .secret_settings = RabbitMQ::settingsToHide(),
+        .settings_as_arguments = true,
+        .custom = [](FunctionSecretArgumentsFinder & finder) { finder.maskPositionalsAfterCollectionName(); },
+        .destination_keys = {"rabbitmq_host_port", "rabbitmq_address"},
+    };
+}
+
+}
+
 void registerStorageRabbitMQ(StorageFactory & factory);
 void registerStorageRabbitMQ(StorageFactory & factory)
 {
@@ -1246,6 +1262,7 @@ void registerStorageRabbitMQ(StorageFactory & factory)
         if (auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
             args.getLocalContext(),
+            rabbitMQSecretArguments(),
             /*throw_unknown_collection=*/ true,
             /*complex_args=*/ nullptr,
             &args.table_id,
@@ -1282,12 +1299,7 @@ void registerStorageRabbitMQ(StorageFactory & factory)
     factory.registerStorage(
         "RabbitMQ",
         creator_fn,
-        SecretArgumentsSpec{
-            /// RabbitMQ(named_collection, rabbitmq_address = '...', rabbitmq_password = '...')
-            .secret_settings = RabbitMQ::settingsToHide(),
-            .settings_as_arguments = true,
-            .custom = [](FunctionSecretArgumentsFinder & finder) { finder.maskPositionalsAfterCollectionName(); },
-        },
+        rabbitMQSecretArguments(),
         StorageFactory::StorageFeatures{
             .supports_settings = true,
             .source_access_type = AccessTypeObjects::Source::RABBITMQ,

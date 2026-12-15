@@ -1214,7 +1214,7 @@ Some settings the engine sets itself, so they have `inherited` = 0 and `changed`
 
 A setting whose empty or default value makes the engine generate or detect one when the table starts, such as the client id and the AWS region of `Kafka`, the queue group of `NATS`, `processing_threads_num` of `S3Queue` and `AzureQueue`, or the replication slot of `MaterializedPostgreSQL`, is listed with that stored value.
 
-A setting that has no effect on a new table of the engine is not listed: one the table rejects, such as `materialized_postgresql_use_extended_date_and_time_types`, `materialized_postgresql_schema_list` and `materialized_postgresql_tables_list` of `MaterializedPostgreSQL`, which only the database engine of the same name takes, the deprecated `storage_catalog_type`, `storage_catalog_url` and `storage_aws_access_key_id` of the data lake engines, and `lookup_throttler_max_requests_per_second` and `lookup_max_rows_per_query` of `YTsaurus`, which only the YTsaurus dictionary sources take; and the format settings of `Set` and `Hive`, and those of `FileLog` other than the header detection, which they accept but never read.
+A setting that has no effect on a new table of the engine is not listed: one the table rejects, such as `materialized_postgresql_use_extended_date_and_time_types`, `materialized_postgresql_schema_list` and `materialized_postgresql_tables_list` of `MaterializedPostgreSQL`, which only the database engine of the same name takes, the deprecated `storage_catalog_type`, `storage_catalog_url` and `storage_aws_access_key_id` of the data lake engines, and `lookup_throttler_max_requests_per_second` and `lookup_max_rows_per_query` of `YTsaurus`, which only the YTsaurus dictionary sources take; and the format settings of `Set` and `Hive`, which they accept but never read.
 
 A setting that only another engine sharing the settings class uses is still listed, since a table can state it, unless it is left out for one of the reasons above: as the `MergeTree` rows, like [`system.merge_tree_settings`](/reference/system-tables/merge_tree_settings), include the settings only the replicated engines use. So `Executable` lists `pool_size` and `max_command_execution_time`, which only `ExecutablePool` uses, and `ExecutablePool` lists `check_exit_code`, which only `Executable` uses; the data lake engines list the settings of every table format, such as the `paimon_*` settings, which only the `Paimon` engines use, and settings that none of them reads, such as `object_storage_endpoint` and the `storage_*` catalog settings that are not deprecated.
 
@@ -1293,7 +1293,7 @@ A value that a named collection supplies is shown as in [`system.named_collectio
 Not shown:
 - Tables of engines without a settings class of their own, such as `File`, `URL`, `Join` and the `Log` family, and tables without an engine definition of their own: views, dictionaries and tables created from a table function.
 - Tables in data lake catalogs. Tables in `MySQL` and `PostgreSQL` databases are left out when [`show_remote_databases_in_system_tables`](/reference/settings/session-settings/show#show_remote_databases_in_system_tables) is off, as in `system.tables`.
-- Settings an engine accepts but never reads, which `system.engine_settings` does not list: the format settings of `Set` and `Hive`, and those of `FileLog` other than the header detection. A table that states one shows it.
+- Settings an engine accepts but never reads, which `system.engine_settings` does not list: the format settings of `Set` and `Hive`. A table that states one shows it.
 - Settings a table of the engine cannot use, which [`system.engine_settings`](/reference/system-tables/engine_settings) does not list either, even when the definition states them: `materialized_postgresql_use_extended_date_and_time_types`, `materialized_postgresql_schema_list` and `materialized_postgresql_tables_list` of `MaterializedPostgreSQL`, which only the database engine of the same name takes, and the deprecated `storage_catalog_type`, `storage_catalog_url` and `storage_aws_access_key_id` of the data lake engines.
 - Settings that the deprecated `MergeTree` syntax gives as engine arguments, such as `index_granularity` in `MergeTree(date, key, 8192)`: their rows show the value the table would have without them.
 - Values that are not in the table's definition: values `S3Queue` and `AzureQueue` keep in Keeper (see [`system.s3_queue_settings`](/reference/system-tables/s3_queue_settings)). Macros are shown as written.
@@ -1338,9 +1338,9 @@ SELECT * FROM system.build_options LIMIT 5
 
 ```text
 ┌─name─────────────┬─value─┐
+│ USE_AWS_S3       │ 1     │
 │ USE_BROTLI       │ 1     │
 │ USE_BZIP2        │ 1     │
-│ USE_CAPNP        │ 1     │
 │ USE_CASSANDRA    │ 1     │
 │ USE_DATASKETCHES │ 1     │
 └──────────────────┴───────┘

@@ -997,6 +997,43 @@ bool StoragePulsar::streamToViews(UInt64 cycle_epoch)
     return some_stream_is_stalled;
 }
 
+
+/// The settings of a new `Pulsar` table: the compiled defaults, with the values of the format settings the engine sets
+/// itself (`StoragePulsar::addSettings`). The parser's own error allowance is always disabled: `PulsarSource` counts the
+/// broken messages of a block against `pulsar_skip_broken_messages`.
+static SettingDescriptions enumeratePulsarSettings(ContextPtr context)
+{
+    auto settings = enumerateStreamingEngineDefaults<PulsarSettings>(context);
+    for (auto & setting : settings)
+    {
+        if (setting.name == "input_format_skip_unknown_fields")
+        {
+            setting.value = "1";
+        }
+        else if (setting.name == "input_format_allow_errors_num" || setting.name == "input_format_allow_errors_ratio")
+        {
+            setting.value = "0";
+            setting.readonly = true;
+            setting.comment += " A `Pulsar` table uses `pulsar_skip_broken_messages` instead.";
+        }
+        else
+            continue;
+        setting.changed = true;
+        setting.set_by_engine = true;
+    }
+    return settings;
+}
+
+namespace
+{
+
+SecretArgumentsSpec pulsarSecretArguments()
+{
+    return {.destination_keys = {"pulsar_service_url"}};
+}
+
+}
+
 void registerStoragePulsar(StorageFactory & factory);
 void registerStoragePulsar(StorageFactory & factory)
 {
@@ -1063,7 +1100,7 @@ void registerStoragePulsar(StorageFactory & factory)
             }
         }
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(args.engine_args, args.getLocalContext(), true, nullptr, &args.table_id))
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(args.engine_args, args.getLocalContext(), pulsarSecretArguments(), true, nullptr, &args.table_id))
         {
             /// `SETTINGS` of the table are applied on top of the collection, so they are overrides of its keys:
             /// a key that is `NOT OVERRIDABLE` can not be replaced, and replacing a stored key requires
@@ -1098,7 +1135,7 @@ void registerStoragePulsar(StorageFactory & factory)
                                 continue;
                         }
                     }
-                    checkNamedCollectionOverride(*named_collection, change.name, args.getLocalContext());
+                    checkNamedCollectionOverride(*named_collection, change.name, args.getLocalContext(), pulsarSecretArguments());
                 }
             }
             pulsar_settings->loadFromNamedCollection(named_collection);
@@ -1267,12 +1304,21 @@ void registerStoragePulsar(StorageFactory & factory)
     factory.registerStorage(
         "Pulsar",
         creator_fn,
-        SecretArgumentsSpec{},
+        pulsarSecretArguments(),
         StorageFactory::StorageFeatures{
             .supports_settings = true,
             .source_access_type = AccessTypeObjects::Source::PULSAR,
             .named_collection_argument = true,
             .has_builtin_setting_fn = PulsarSettings::hasBuiltin,
+            .enumerate_engine_settings_fn = enumeratePulsarSettings,
+            /// A table that does not state them takes the server's `max_insert_block_size`, `max_block_size`,
+            /// `stream_poll_timeout_ms` and `stream_flush_interval_ms`.
+            .is_inherited_setting_fn = [](std::string_view name)
+            {
+                static constexpr std::string_view names[] = {
+                    "pulsar_max_block_size", "pulsar_poll_max_batch_size", "pulsar_poll_timeout_ms", "pulsar_flush_interval_ms"};
+                return std::ranges::find(names, name) != std::end(names);
+            },
         },
         Documentation{
             .description = R"DOCS_MD(

@@ -1,5 +1,5 @@
 -- Tags: no-fasttest
--- Tag no-fasttest: the Kafka, NATS, RabbitMQ, MySQL and PostgreSQL engines are not built in the fast test.
+-- Tag no-fasttest: the Kafka, NATS, RabbitMQ, Pulsar, MySQL and PostgreSQL engines are not built in the fast test.
 
 -- `system.engine_settings` lists the settings a table takes from elsewhere unless its definition states them, with
 -- `inherited` = 1, and the settings the engine sets itself, with the value the engine uses and `inherited` = 0.
@@ -19,17 +19,19 @@ WHERE (engine_name = 'Kafka' AND name IN ('kafka_max_block_size', 'format_csv_de
         'min_insert_block_size_bytes_for_materialized_views'))
     OR (engine_name IN ('Executable', 'ExecutablePool') AND name = 'max_command_execution_time')
     OR (engine_name = 'RabbitMQ' AND name = 'rabbitmq_vhost')
+    OR (engine_name = 'Pulsar' AND name = 'pulsar_max_block_size')
 ORDER BY engine_name, name;
 
--- The format settings `Kafka`, `NATS` and `RabbitMQ` set themselves when a table does not state them.
+-- The format settings `Kafka`, `NATS` and `RabbitMQ` set themselves when a table does not state them. `Pulsar` always
+-- disables the parser's own error allowance.
 SELECT engine_name, name, value, changed, readonly, inherited FROM system.engine_settings
-WHERE engine_name IN ('Kafka', 'NATS', 'RabbitMQ')
+WHERE engine_name IN ('Kafka', 'NATS', 'RabbitMQ', 'Pulsar')
     AND name IN ('input_format_skip_unknown_fields', 'input_format_allow_errors_ratio', 'input_format_allow_errors_num')
 ORDER BY engine_name, name;
 
 -- The header detection the streaming engines always disable.
 SELECT engine_name, name, value, changed, readonly, inherited FROM system.engine_settings
-WHERE engine_name IN ('Kafka', 'FileLog', 'NATS', 'RabbitMQ')
+WHERE engine_name IN ('Kafka', 'FileLog', 'NATS', 'RabbitMQ', 'Pulsar')
     AND name IN ('input_format_csv_detect_header', 'input_format_tsv_detect_header', 'input_format_custom_detect_header')
 ORDER BY engine_name, name;
 
@@ -41,10 +43,13 @@ ORDER BY engine_name;
 -- No `MergeTree` row is inherited: they match `system.merge_tree_settings`.
 SELECT countIf(inherited) FROM system.engine_settings WHERE endsWith(engine_name, 'MergeTree');
 
--- `Set`, `Hive` and `FileLog` do not list the format settings they never read; `FileLog` lists only the header detection.
+-- `Set` and `Hive` do not list the format settings they never read.
 SELECT count() FROM system.engine_settings WHERE engine_name = 'Set' AND name LIKE '%format%';
 SELECT count() FROM system.engine_settings WHERE engine_name = 'Hive' AND name LIKE '%format%';
-SELECT count() FROM system.engine_settings WHERE engine_name = 'FileLog' AND name LIKE '%format%' AND name NOT LIKE '%detect\_header';
+
+-- `FileLog` applies the format settings a table states, so it lists them; one it does not state is inherited.
+SELECT name, value, changed, inherited FROM system.engine_settings
+WHERE engine_name = 'FileLog' AND name IN ('format_csv_delimiter', 'input_format_skip_unknown_fields') ORDER BY name;
 
 -- `YTsaurus` does not list the settings only the YTsaurus dictionary sources take, which the table engine rejects.
 SELECT count() > 0, countIf(name IN ('lookup_throttler_max_requests_per_second', 'lookup_max_rows_per_query'))

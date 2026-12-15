@@ -212,7 +212,7 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
         source.path_pattern.clear();
     }
 
-    source.from_named_collection = configuration->initialized_from_named_collection;
+    source.from_named_collection = !configuration->named_collection_name.empty();
 
     /// The S3 client is built once in the storage constructor and reused by background threads, so the
     /// constructor needs the effective `s3_allow_server_credentials_in_user_queries` value from the CREATE
