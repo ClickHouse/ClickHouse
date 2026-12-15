@@ -23,7 +23,7 @@ constexpr size_t default_vector_bytes = 16;
 #endif
 
 /// The first `count` lanes of 64.
-ALWAYS_INLINE inline BoolVectorType<64> lowLanes64(size_t count)
+ALWAYS_INLINE inline BoolVectorType<64> lowLanes64(size_t count) noexcept
 {
     return __builtin_bit_cast(BoolVectorType<64>, count >= 64 ? ~0ULL : (1ULL << count) - 1);
 }
@@ -38,19 +38,19 @@ constexpr UInt8VectorType<N> laneIndices(std::index_sequence<I...>)
 }
 
 template <size_t N, size_t... I>
-ALWAYS_INLINE void repeat16(const UInt8VectorType<16> & v, UInt8VectorType<N> & out, std::index_sequence<I...>)
+ALWAYS_INLINE void repeat16(const UInt8VectorType<16> & v, UInt8VectorType<N> & out, std::index_sequence<I...>) noexcept
 {
     out = __builtin_shufflevector(v, v, (I % 16)...);
 }
 
 template <size_t N, size_t offset, size_t... I>
-ALWAYS_INLINE void half(const UInt8VectorType<N> & v, UInt8VectorType<N / 2> & out, std::index_sequence<I...>)
+ALWAYS_INLINE void half(const UInt8VectorType<N> & v, UInt8VectorType<N / 2> & out, std::index_sequence<I...>) noexcept
 {
     out = __builtin_shufflevector(v, v, (offset + I)...);
 }
 
 template <size_t N, size_t... I>
-ALWAYS_INLINE void concat(const UInt8VectorType<N> & low, const UInt8VectorType<N> & high, UInt8VectorType<N * 2> & out, std::index_sequence<I...>)
+ALWAYS_INLINE void concat(const UInt8VectorType<N> & low, const UInt8VectorType<N> & high, UInt8VectorType<N * 2> & out, std::index_sequence<I...>) noexcept
 {
     out = __builtin_shufflevector(low, high, I...);
 }
@@ -60,7 +60,7 @@ ALWAYS_INLINE void concat(const UInt8VectorType<N> & low, const UInt8VectorType<
 /// `out[i] = table[index[i] & 15]`: `pshufb` with AVX2, `vpshufb` or `vpermb` with AVX-512, and `tbl` on AArch64,
 /// where a vector wider than 16 bytes is looked up in 16-byte parts.
 template <size_t N>
-ALWAYS_INLINE void lookup16(const UInt8VectorType<16> & table, const UInt8VectorType<N> & index, UInt8VectorType<N> & out)
+ALWAYS_INLINE void lookup16(const UInt8VectorType<16> & table, const UInt8VectorType<N> & index, UInt8VectorType<N> & out) noexcept
 {
 #if defined(__aarch64__)
     /// LLVM emits the variable shuffle as one extraction per lane and turns it into `tbl` if the indices are the lanes
@@ -90,7 +90,7 @@ ALWAYS_INLINE void lookup16(const UInt8VectorType<16> & table, const UInt8Vector
 
 /// `0xFF` in the first `count` lanes, of which there are at most 255, and 0 in the others.
 template <size_t N>
-ALWAYS_INLINE void lanesBelow(size_t count, UInt8VectorType<N> & out)
+ALWAYS_INLINE void lanesBelow(size_t count, UInt8VectorType<N> & out) noexcept
 {
     static constexpr UInt8VectorType<N> indices = Impl::laneIndices<N>(std::make_index_sequence<N>{});
     SIMD::maskToLanes(SIMD::less(indices, UInt8VectorType<N>{} + static_cast<unsigned char>(count)), out);
@@ -98,7 +98,7 @@ ALWAYS_INLINE void lanesBelow(size_t count, UInt8VectorType<N> & out)
 
 /// `out[i] = a[i] - b[i]` saturated at 0.
 template <size_t N>
-ALWAYS_INLINE void subSaturated(const UInt8VectorType<N> & a, const UInt8VectorType<N> & b, UInt8VectorType<N> & out)
+ALWAYS_INLINE void subSaturated(const UInt8VectorType<N> & a, const UInt8VectorType<N> & b, UInt8VectorType<N> & out) noexcept
 {
     out = __builtin_elementwise_sub_sat(a, b);
 }
