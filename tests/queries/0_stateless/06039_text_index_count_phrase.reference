@@ -68,15 +68,15 @@
 26667
 26667
 26667
--- one part of more rows than a slice of 1048576 rows, counted by several streams
-400000
-400000
-800000
-800000
-800000
-400000
-400000
-800000
+-- one part counted in slices by several streams
+133334
+133334
+266666
+266666
+266666
+133334
+133334
+266666
 -- Nullable
 333
 333
