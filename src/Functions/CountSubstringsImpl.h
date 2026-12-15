@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Interpreters/CancellationBudget.h>
+#include <Functions/CancellationBudget.h>
 #include <Functions/PositionImpl.h>
 
 #include <functional>
@@ -34,8 +34,8 @@ struct CountSubstringsImpl
 
     /// Count occurrences of one substring in many strings.
     static void vectorConstant(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const std::string & needle,
         const ColumnPtr & start_pos,
         PaddedPODArray<UInt64> & res,
@@ -69,7 +69,7 @@ struct CountSubstringsImpl
         /// count only the bytes newly traversed since the previous match, visiting every byte at most once.
         /// `counted_row_begin` identifies the row the cursor belongs to: only a row containing a match sets
         /// the cursor, and such a row is non-empty (the index scan below leaves
-        /// `haystack_offsets[static_cast<ssize_t>(i) - 1] <= pos < haystack_offsets[i]`), so two of them always differ in start offset.
+        /// `haystack_offsets[i - 1] <= pos < haystack_offsets[i]`), so two of them always differ in start offset.
         const UInt8 * counted_row_begin = nullptr;
         const UInt8 * counted_up_to = nullptr;
         size_t chars_before = 0;
@@ -101,9 +101,9 @@ struct CountSubstringsImpl
             }
 
             /// We check that the entry does not pass through the boundaries of strings.
-            if (const UInt8 * match_end = searcher.matchEnd(pos, begin + haystack_offsets[i]))
+            if (pos + needle.size() <= begin + haystack_offsets[i])
             {
-                const UInt8 * const row_begin = begin + haystack_offsets[static_cast<ssize_t>(i) - 1];
+                const UInt8 * const row_begin = begin + haystack_offsets[i - 1];
                 if (counted_row_begin != row_begin)
                 {
                     /// The cursor belongs to an earlier row: restart it at the beginning of this one.
@@ -119,7 +119,7 @@ struct CountSubstringsImpl
                     ++res[i];
 
                 /// Intersecting substrings in haystack accounted only once
-                pos = match_end;
+                pos += needle.size();
             }
             else
             {
@@ -134,10 +134,10 @@ struct CountSubstringsImpl
 
     /// Count number of occurrences of substring each time for a different inside each time different string.
     static void vectorVector(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
-        ColumnString::CharsView needle_data,
-        ColumnString::OffsetsView needle_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
+        const ColumnString::Chars & needle_data,
+        const ColumnString::Offsets & needle_offsets,
         const ColumnPtr & start_pos,
         PaddedPODArray<UInt64> & res,
         [[maybe_unused]] ColumnUInt8 * res_null,
@@ -199,11 +199,8 @@ struct CountSubstringsImpl
                 while ((pos = searcher.search(beg, end)) < end)
                 {
                     budget.charge(pos - beg);
-                    /// `search` returns only a match that ends before `end`.
-                    const UInt8 * match_end = searcher.matchEnd(pos, end);
-                    chassert(match_end);
                     ++res[i];
-                    beg = match_end;
+                    beg = pos + needle_size;
                 }
             }
 
@@ -215,8 +212,8 @@ struct CountSubstringsImpl
     /// Count number of substrings occurrences in the single string.
     static void constantVector(
         const String & haystack,
-        ColumnString::CharsView needle_data,
-        ColumnString::OffsetsView needle_offsets,
+        const ColumnString::Chars & needle_data,
+        const ColumnString::Offsets & needle_offsets,
         const ColumnPtr & start_pos,
         PaddedPODArray<UInt64> & res,
         [[maybe_unused]] ColumnUInt8 * res_null,
@@ -264,11 +261,8 @@ struct CountSubstringsImpl
                     while ((pos = searcher.search(beg, end)) < end)
                     {
                         budget.charge(pos - beg);
-                        /// `search` returns only a match that ends before `end`.
-                        const UInt8 * match_end = searcher.matchEnd(pos, end);
-                        chassert(match_end);
                         ++res[i];
-                        beg = match_end;
+                        beg = pos + needle_size;
                     }
                 }
             }

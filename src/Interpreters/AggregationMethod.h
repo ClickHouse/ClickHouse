@@ -76,10 +76,7 @@ struct AggregationMethodOneNumber
     std::optional<Sizes> shuffleKeyColumns(std::vector<IColumn *> &, const Sizes &) { return {}; }
 
     // Insert the key from the hash table into columns.
-    static void insertKeyIntoColumns(const Key & key, std::vector<IColumn *> & key_columns, const Sizes & /*key_sizes*/);
-
-    /// The hash table key can be wider than FieldType; returns the FieldType bytes of it.
-    static std::string_view getKeyFieldData(const Key & key);
+    static void insertKeyIntoColumns(const Key & key, std::vector<IColumn *> & key_columns, const Sizes & /*key_sizes*/, const IColumn::SerializationSettings * settings);
 };
 
 /// For the case where there is one string key.
@@ -113,7 +110,7 @@ struct AggregationMethodString
 
     std::optional<Sizes> shuffleKeyColumns(std::vector<IColumn *> &, const Sizes &) { return {}; }
 
-    static void insertKeyIntoColumns(std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &)
+    static void insertKeyIntoColumns(std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &, const IColumn::SerializationSettings *)
     {
         static_cast<ColumnString *>(key_columns[0])->insertData(key.data(), key.size());
     }
@@ -150,7 +147,7 @@ struct AggregationMethodStringNoCache
 
     std::optional<Sizes> shuffleKeyColumns(std::vector<IColumn *> &, const Sizes &) { return {}; }
 
-    static void insertKeyIntoColumns(std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &);
+    static void insertKeyIntoColumns(std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &, const IColumn::SerializationSettings * settings);
 };
 
 /// For the case where there is one string key, stored as `PackedStringRef`.
@@ -184,49 +181,11 @@ struct AggregationMethodPackedString
 
     std::optional<Sizes> shuffleKeyColumns(std::vector<IColumn *> &, const Sizes &) { return {}; }
 
-    static void insertKeyIntoColumns(std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &)
+    static void
+    insertKeyIntoColumns(std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &, const IColumn::SerializationSettings *)
     {
         static_cast<ColumnString *>(key_columns[0])->insertData(key.data(), key.size());
     }
-};
-
-/// For the case of fixed-width keys and one non-nullable `String` key, stored as `KeysAndPackedString`.
-template <typename TData>
-struct AggregationMethodKeysAndPackedString
-{
-    using Data = TData;
-    using Key = typename Data::key_type;
-    using Mapped = AggregationMethodMapped<Data>;
-
-    Data data;
-    TopKAggregationHeap<Key> top_k_heap;
-
-    AggregationMethodKeysAndPackedString() = default;
-
-    /// Preallocates the table for `size_hint` keys, `size_hint_with_empty_string` of them with an empty string.
-    AggregationMethodKeysAndPackedString(size_t size_hint, size_t size_hint_with_empty_string) : data(size_hint, size_hint_with_empty_string) { }
-
-    template <typename Other>
-    explicit AggregationMethodKeysAndPackedString(const Other & other) : data(other.data)
-    {
-    }
-
-    /// The state keeps no consecutive-keys cache, so both states are the same.
-    template <bool>
-    using StateImpl = ColumnsHashing::HashMethodKeysAndPackedString<typename Data::value_type, Mapped, decltype(Key::keys)>;
-
-    using State = StateImpl<true>;
-    using StateNoCache = StateImpl<false>;
-
-    static const bool low_cardinality_optimization = false;
-    static const bool one_key_nullable_optimization = false;
-
-    std::optional<Sizes> shuffleKeyColumns(std::vector<IColumn *> & key_columns, const Sizes & key_sizes)
-    {
-        return State::shuffleKeyColumns(key_columns, key_sizes);
-    }
-
-    static void insertKeyIntoColumns(const Key & key, std::vector<IColumn *> & key_columns, const Sizes & key_sizes);
 };
 
 /// For the case where there is one fixed-length string key.
@@ -260,7 +219,7 @@ struct AggregationMethodFixedString
 
     std::optional<Sizes> shuffleKeyColumns(std::vector<IColumn *> &, const Sizes &) { return {}; }
 
-    static void insertKeyIntoColumns(std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &);
+    static void insertKeyIntoColumns(std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &, const IColumn::SerializationSettings * settings);
 };
 
 /// Same as above but without cache
@@ -294,7 +253,8 @@ struct AggregationMethodFixedStringNoCache
 
     std::optional<Sizes> shuffleKeyColumns(std::vector<IColumn *> &, const Sizes &) { return {}; }
 
-    static void insertKeyIntoColumns(std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &);
+    static void insertKeyIntoColumns(
+        std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &, const IColumn::SerializationSettings * settings);
 };
 
 /// Single low cardinality column.
@@ -329,7 +289,8 @@ struct AggregationMethodSingleLowCardinalityColumn : public SingleColumnMethod
     static void insertKeyIntoColumns(
         const Key & key,
         std::vector<IColumn *> & key_columns_low_cardinality,
-        const Sizes & /*key_sizes*/);
+        const Sizes & /*key_sizes*/,
+        const IColumn::SerializationSettings * settings);
 };
 
 /// For the case where all keys are of fixed length, and they fit in N (for example, 128) bits.
@@ -374,7 +335,8 @@ struct AggregationMethodKeysFixed
         return State::shuffleKeyColumns(key_columns, key_sizes);
     }
 
-    static void insertKeyIntoColumns(const Key & key, std::vector<IColumn *> & key_columns, const Sizes & key_sizes);
+    static void insertKeyIntoColumns(
+        const Key & key, std::vector<IColumn *> & key_columns, const Sizes & key_sizes, const IColumn::SerializationSettings * settings);
 };
 
 /** Aggregates by concatenating serialized key values.
@@ -414,7 +376,7 @@ struct AggregationMethodSerialized
 
     std::optional<Sizes> shuffleKeyColumns(std::vector<IColumn *> &, const Sizes &) { return {}; }
 
-    static void insertKeyIntoColumns(std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &);
+    static void insertKeyIntoColumns(std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &, const IColumn::SerializationSettings * settings);
 };
 
 template <typename TData>
@@ -426,23 +388,5 @@ using AggregationMethodPreallocSerialized = AggregationMethodSerialized<TData, f
 template <typename TData>
 using AggregationMethodNullablePreallocSerialized = AggregationMethodSerialized<TData, true, true>;
 
-/// Whether the key columns of `Method` may come as `ColumnReplicated`. The lazy replication does not take a
-/// `LowCardinality` column, or a column of values of a fixed width of up to 8 bytes (see `isLazyReplicationUseful`).
-/// So the methods of such keys alone get no replicated keys from it: the methods of one number without NULLs, of
-/// keys of fixed width without NULLs that are packed into 64 bits or less, and of `LowCardinality` keys. The kernels
-/// that look a key up once for the rows of a block that share it (see `groupRowsOfReplicatedColumns`) are compiled
-/// for every method that takes them, so they are not compiled for these methods: if a key of them comes
-/// replicated all the same, the keys of its rows are looked up one by one.
-template <typename Method>
-constexpr bool aggregation_method_keys_may_be_replicated = true;
-template <typename FieldType, typename TData, bool consecutive_keys_optimization>
-constexpr bool aggregation_method_keys_may_be_replicated<
-    AggregationMethodOneNumber<FieldType, TData, consecutive_keys_optimization, /*nullable=*/ false>> = false;
-template <typename TData, bool has_nullable_keys, bool has_low_cardinality, bool consecutive_keys_optimization>
-constexpr bool aggregation_method_keys_may_be_replicated<
-    AggregationMethodKeysFixed<TData, has_nullable_keys, has_low_cardinality, consecutive_keys_optimization>>
-    = !has_low_cardinality && (has_nullable_keys || sizeof(typename TData::key_type) > 8);
-template <typename SingleColumnMethod>
-constexpr bool aggregation_method_keys_may_be_replicated<AggregationMethodSingleLowCardinalityColumn<SingleColumnMethod>> = false;
 
 }

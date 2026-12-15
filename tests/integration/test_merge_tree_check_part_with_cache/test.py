@@ -25,9 +25,9 @@ def start_cluster():
 def test_check_part_with_cache(start_cluster):
     if node.is_built_with_sanitizer() or node.is_debug_build():
         pytest.skip(
-            "Skip with debug build and sanitizers. "
-            "This test manually corrupts cache which triggers LOGICAL_ERROR "
-            "and leads to crash with those builds"
+            "Skip with debug build and sanitizers. \
+            This test manually corrupts cache which triggers LOGICAL_ERROR \
+            and leads to crash with those builds"
         )
 
     node.query(
@@ -37,9 +37,7 @@ def test_check_part_with_cache(start_cluster):
             data String
         ) ENGINE=MergeTree()
         ORDER BY id
-        -- min_bytes_for_full_part_storage=0: the test corrupts the cache of `data.bin`, and on object
-        -- storage a small part is in packed storage by default, with no separate `data.bin` object.
-        SETTINGS storage_policy='s3_cache', min_bytes_for_full_part_storage=0
+        SETTINGS storage_policy='s3_cache'
         """
     )
 
