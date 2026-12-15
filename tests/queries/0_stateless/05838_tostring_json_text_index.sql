@@ -3,7 +3,7 @@
 -- the text the index stores, like an explicit CAST. No pruning where the predicate does not compare that text or
 -- may fail on a row: rendering format settings, typed FixedString paths, a DateTime-shaped needle on a path that
 -- may hold a DateTime without a time zone, casts to another type or an array of it, Nullable subcolumns, type-specific reads,
--- a declared JSON or Dynamic path, a non-finite number in the JSON text of an undeclared path., a preprocessor of the index other than a case conversion, a column named like the index one.
+-- a declared JSON or Dynamic path, a non-finite number in the JSON text of an undeclared path, a preprocessor of the index other than a case conversion, a postprocessor of the index other than a case conversion, a column named like the index one.
 SET enable_json_type = 1;
 
 DROP TABLE IF EXISTS test_tostring_json_text_index;
@@ -1307,3 +1307,184 @@ SELECT groupArray(line) FROM (
 ) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
 
 DROP TABLE test_tostring_json_text_index_same_name;
+
+SELECT 'a postprocessor of the index other than a case conversion maps the tokens of the needle elsewhere: the rule of the null of a non-finite number does not see them, and a text conversion is not pruned';
+DROP TABLE IF EXISTS test_tostring_json_text_index_postprocessor_if;
+CREATE TABLE test_tostring_json_text_index_postprocessor_if
+(
+    id UInt32,
+    data JSON,
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = splitByNonAlpha, postprocessor = if(JSONAllValues(data) = 'null', 'xyz', JSONAllValues(data)))
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+SET input_format_json_try_infer_numbers_from_strings = 1;
+
+INSERT INTO test_tostring_json_text_index_postprocessor_if (id, data) VALUES (1, '{"a":[{"key":"foo","num":"inf"}]}');
+
+SET input_format_json_try_infer_numbers_from_strings = 0;
+
+SELECT 'results: a postprocessor other than a case conversion, toString-wrapped';
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_if WHERE toString(data.a) = '[\'{"key":"foo","num":null}\']';
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_if WHERE CAST(data.a AS String) = '[\'{"key":"foo","num":null}\']';
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_if WHERE toString(data.a) IN ('[\'{"key":"foo","num":null}\']');
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_if WHERE has(['[\'{"key":"foo","num":null}\']'], toString(data.a));
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_if WHERE hasToken(toString(data.a), 'null');
+SELECT 'results: a postprocessor other than a case conversion, brute force';
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_if WHERE toString(data.a) = '[\'{"key":"foo","num":null}\']' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_if WHERE CAST(data.a AS String) = '[\'{"key":"foo","num":null}\']' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_if WHERE toString(data.a) IN ('[\'{"key":"foo","num":null}\']') SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_if WHERE has(['[\'{"key":"foo","num":null}\']'], toString(data.a)) SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_if WHERE hasToken(toString(data.a), 'null') SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: a postprocessor other than a case conversion (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_postprocessor_if WHERE toString(data.a) = '[\'{"key":"foo","num":null}\']')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_postprocessor_if WHERE CAST(data.a AS String) = '[\'{"key":"foo","num":null}\']')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_postprocessor_if WHERE toString(data.a) IN ('[\'{"key":"foo","num":null}\']'))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_postprocessor_if WHERE has(['[\'{"key":"foo","num":null}\']'], toString(data.a)))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_postprocessor_if WHERE hasToken(toString(data.a), 'null'))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+DROP TABLE test_tostring_json_text_index_postprocessor_if;
+
+SELECT 'a lower of an expression that is not the index column is not a case conversion of the column, as a postprocessor as well: a text conversion is not pruned';
+DROP TABLE IF EXISTS test_tostring_json_text_index_postprocessor_lower_of_another_expression;
+CREATE TABLE test_tostring_json_text_index_postprocessor_lower_of_another_expression
+(
+    id UInt32,
+    data JSON,
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = splitByNonAlpha, postprocessor = lower(replaceAll(JSONAllValues(data), 'null', 'xyz')))
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+SET input_format_json_try_infer_numbers_from_strings = 1;
+
+INSERT INTO test_tostring_json_text_index_postprocessor_lower_of_another_expression (id, data) VALUES (1, '{"a":[{"key":"foo","num":"inf"}]}');
+
+SET input_format_json_try_infer_numbers_from_strings = 0;
+
+SELECT 'results: a postprocessor lower of another expression, toString-wrapped';
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_lower_of_another_expression WHERE toString(data.a) = '[\'{"key":"foo","num":null}\']';
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_lower_of_another_expression WHERE toString(data.a) IN ('[\'{"key":"foo","num":null}\']');
+SELECT 'results: a postprocessor lower of another expression, brute force';
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_lower_of_another_expression WHERE toString(data.a) = '[\'{"key":"foo","num":null}\']' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_lower_of_another_expression WHERE toString(data.a) IN ('[\'{"key":"foo","num":null}\']') SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: a postprocessor lower of another expression (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_postprocessor_lower_of_another_expression WHERE toString(data.a) = '[\'{"key":"foo","num":null}\']')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_postprocessor_lower_of_another_expression WHERE toString(data.a) IN ('[\'{"key":"foo","num":null}\']'))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+DROP TABLE test_tostring_json_text_index_postprocessor_lower_of_another_expression;
+
+SELECT 'a postprocessor that is a case conversion of the index column keeps every token of the needle: the rule of the null still sees it, and a needle away from the null prunes';
+DROP TABLE IF EXISTS test_tostring_json_text_index_postprocessor_lower;
+CREATE TABLE test_tostring_json_text_index_postprocessor_lower
+(
+    id UInt32,
+    data JSON,
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = splitByNonAlpha, postprocessor = lower(JSONAllValues(data)))
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+INSERT INTO test_tostring_json_text_index_postprocessor_lower (id, data) VALUES (1, '{"a":[{"key":"Foo","num":"1"}]}'), (2, '{"a":[{"key":"bar","num":"2"}]}');
+
+SELECT 'results: a postprocessor lower, toString-wrapped (a needle away from the null: index used; the null: no pruning)';
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_lower WHERE toString(data.a) = '[\'{"key":"Foo","num":"1"}\']';
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_lower WHERE toString(data.a) = '[\'{"key":"foo","num":null}\']';
+SELECT 'results: a postprocessor lower, brute force';
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_lower WHERE toString(data.a) = '[\'{"key":"Foo","num":"1"}\']' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_lower WHERE toString(data.a) = '[\'{"key":"foo","num":null}\']' SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: a postprocessor lower (index used; the null: no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_postprocessor_lower WHERE toString(data.a) = '[\'{"key":"Foo","num":"1"}\']')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_postprocessor_lower WHERE toString(data.a) = '[\'{"key":"foo","num":null}\']')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+DROP TABLE test_tostring_json_text_index_postprocessor_lower;
+
+SELECT 'upper and lowerUTF8 as the postprocessor are case conversions of the index column as well';
+DROP TABLE IF EXISTS test_tostring_json_text_index_postprocessor_upper;
+CREATE TABLE test_tostring_json_text_index_postprocessor_upper
+(
+    id UInt32,
+    data JSON,
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = splitByNonAlpha, postprocessor = upper(JSONAllValues(data)))
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+INSERT INTO test_tostring_json_text_index_postprocessor_upper (id, data) VALUES (1, '{"a":[{"key":"Foo","num":"1"}]}'), (2, '{"a":[{"key":"bar","num":"2"}]}');
+
+SELECT 'results: a postprocessor upper, toString-wrapped (index used)';
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_upper WHERE toString(data.a) = '[\'{"key":"Foo","num":"1"}\']';
+SELECT 'results: a postprocessor upper, brute force';
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_upper WHERE toString(data.a) = '[\'{"key":"Foo","num":"1"}\']' SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: a postprocessor upper (index used)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_postprocessor_upper WHERE toString(data.a) = '[\'{"key":"Foo","num":"1"}\']')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+DROP TABLE test_tostring_json_text_index_postprocessor_upper;
+
+DROP TABLE IF EXISTS test_tostring_json_text_index_postprocessor_lower_utf8;
+CREATE TABLE test_tostring_json_text_index_postprocessor_lower_utf8
+(
+    id UInt32,
+    data JSON,
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = splitByNonAlpha, postprocessor = lowerUTF8(JSONAllValues(data)))
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+INSERT INTO test_tostring_json_text_index_postprocessor_lower_utf8 (id, data) VALUES (1, '{"a":[{"key":"Foo","num":"1"}]}'), (2, '{"a":[{"key":"bar","num":"2"}]}');
+
+SELECT 'results: a postprocessor lowerUTF8, toString-wrapped (index used)';
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_lower_utf8 WHERE toString(data.a) = '[\'{"key":"Foo","num":"1"}\']';
+SELECT 'results: a postprocessor lowerUTF8, brute force';
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_lower_utf8 WHERE toString(data.a) = '[\'{"key":"Foo","num":"1"}\']' SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: a postprocessor lowerUTF8 (index used)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_postprocessor_lower_utf8 WHERE toString(data.a) = '[\'{"key":"Foo","num":"1"}\']')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+DROP TABLE test_tostring_json_text_index_postprocessor_lower_utf8;
+
+SELECT 'a declared path is stored as rendered: a postprocessor other than a case conversion maps the tokens of the needle and of the stored text alike, and the index is used';
+DROP TABLE IF EXISTS test_tostring_json_text_index_postprocessor_declared;
+CREATE TABLE test_tostring_json_text_index_postprocessor_declared
+(
+    id UInt32,
+    data JSON(key String),
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = splitByNonAlpha, postprocessor = if(JSONAllValues(data) = 'null', 'xyz', JSONAllValues(data)))
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+INSERT INTO test_tostring_json_text_index_postprocessor_declared (id, data) VALUES (1, '{"key": "Foo Bar"}'), (2, '{"key": "baz"}');
+
+SELECT 'results: a declared path under a postprocessor other than a case conversion, toString-wrapped (index used)';
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_declared WHERE toString(data.key) = 'Foo Bar';
+SELECT 'results: a declared path under a postprocessor other than a case conversion, brute force';
+SELECT groupArray(id) FROM test_tostring_json_text_index_postprocessor_declared WHERE toString(data.key) = 'Foo Bar' SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: a declared path under a postprocessor other than a case conversion (index used)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_postprocessor_declared WHERE toString(data.key) = 'Foo Bar')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+DROP TABLE test_tostring_json_text_index_postprocessor_declared;

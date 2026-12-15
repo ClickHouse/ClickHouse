@@ -1553,13 +1553,16 @@ static bool isStringConversionOfJSONPath(const RPNBuilderTreeNode & argument, co
 /// Whether a conversion of the JSON path compares the stored text, rendered at the declared default format settings.
 /// `argument` is the argument as written, `node` the matched path after a lossless conversion is unwrapped;
 /// `needle_misses_preprocessor`: the preprocessor of the index ran over the stored text but does not run over the
-/// needle the same way: it is not a case conversion of the column, or the needle is an array of verbatim tokens.
+/// needle the same way: it is not a case conversion of the column, or the needle is an array of verbatim tokens;
+/// `postprocessor_changes_tokens`: the postprocessor of the index is not a case conversion, so a needle is looked up
+/// by tokens other than the ones the tokenizer gave.
 static bool conversionOfJSONPathIsSafeToPrune(
     const RPNBuilderTreeNode & argument,
     const RPNBuilderTreeNode & node,
     const JSONSubcolumnIndexInfo & json_info,
     const JSONIndexArgumentTypes & json_argument_types,
     bool needle_misses_preprocessor,
+    bool postprocessor_changes_tokens,
     const ContextPtr & context)
 {
     const auto path_type = getTypedPathType(json_info, json_argument_types);
@@ -1598,6 +1601,10 @@ static bool conversionOfJSONPathIsSafeToPrune(
         return false;
     /// The needle is looked up in the preprocessed text, so a needle the preprocessor did not reach is not found there.
     if (needle_misses_preprocessor)
+        return false;
+    /// The rule of the `null` of a non-finite number tests the tokens of the needle as the tokenizer gives them: a
+    /// postprocessor other than a case conversion maps them elsewhere, and the stored `inf` elsewhere again.
+    if (postprocessor_changes_tokens && !path_type)
         return false;
     if (formatSettingsChangeRendering(context))
         return false;
@@ -1812,6 +1819,7 @@ bool MergeTreeIndexConditionText::buildFunctionNode(
                 *json_info,
                 json_argument_types,
                 has_preprocessor && (verbatim_tokens || !preprocessor->isCaseConversion()),
+                has_postprocessor && !postprocessor->isCaseConversion(),
                 getContext()))
             return false;
         has_index_column = true;
@@ -3167,7 +3175,8 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
         if (auto json_info = tryMatchNodeToJSONIndex(node, header, "JSONAllValues", json_argument_types, {}, true))
         {
             if (!conversionOfJSONPathIsSafeToPrune(
-                    argument, node, *json_info, json_argument_types, has_preprocessor && !preprocessor->isCaseConversion(), getContext()))
+                    argument, node, *json_info, json_argument_types, has_preprocessor && !preprocessor->isCaseConversion(),
+                    has_postprocessor && !postprocessor->isCaseConversion(), getContext()))
                 return false;
             json_node = node;
             json_path_info = *json_info;

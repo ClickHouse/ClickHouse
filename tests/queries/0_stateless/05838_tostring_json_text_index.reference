@@ -491,3 +491,62 @@ index condition: a column named like the index column (no pruning)
 ['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
 ['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
 ['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+a postprocessor of the index other than a case conversion maps the tokens of the needle elsewhere: the rule of the null of a non-finite number does not see them, and a text conversion is not pruned
+results: a postprocessor other than a case conversion, toString-wrapped
+[1]
+[1]
+[1]
+[1]
+[1]
+results: a postprocessor other than a case conversion, brute force
+[1]
+[1]
+[1]
+[1]
+[1]
+index condition: a postprocessor other than a case conversion (no pruning)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 1/1']
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 1/1']
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 1/1']
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 1/1']
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 1/1']
+a lower of an expression that is not the index column is not a case conversion of the column, as a postprocessor as well: a text conversion is not pruned
+results: a postprocessor lower of another expression, toString-wrapped
+[1]
+[1]
+results: a postprocessor lower of another expression, brute force
+[1]
+[1]
+index condition: a postprocessor lower of another expression (no pruning)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 1/1']
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 1/1']
+a postprocessor that is a case conversion of the index column keeps every token of the needle: the rule of the null still sees it, and a needle away from the null prunes
+results: a postprocessor lower, toString-wrapped (a needle away from the null: index used; the null: no pruning)
+[1]
+[]
+results: a postprocessor lower, brute force
+[1]
+[]
+index condition: a postprocessor lower (index used; the null: no pruning)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: All; tokens: ["1", "foo", "key", "num"])','Parts: 1/1','Granules: 1/2']
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+upper and lowerUTF8 as the postprocessor are case conversions of the index column as well
+results: a postprocessor upper, toString-wrapped (index used)
+[1]
+results: a postprocessor upper, brute force
+[1]
+index condition: a postprocessor upper (index used)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: All; tokens: ["1", "FOO", "KEY", "NUM"])','Parts: 1/1','Granules: 1/2']
+results: a postprocessor lowerUTF8, toString-wrapped (index used)
+[1]
+results: a postprocessor lowerUTF8, brute force
+[1]
+index condition: a postprocessor lowerUTF8 (index used)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: All; tokens: ["1", "foo", "key", "num"])','Parts: 1/1','Granules: 1/2']
+a declared path is stored as rendered: a postprocessor other than a case conversion maps the tokens of the needle and of the stored text alike, and the index is used
+results: a declared path under a postprocessor other than a case conversion, toString-wrapped (index used)
+[1]
+results: a declared path under a postprocessor other than a case conversion, brute force
+[1]
+index condition: a declared path under a postprocessor other than a case conversion (index used)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: All; tokens: ["Bar", "Foo"])','Parts: 1/1','Granules: 1/2']

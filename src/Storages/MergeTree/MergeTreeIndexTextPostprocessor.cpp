@@ -5,6 +5,7 @@
 #include <Core/Field.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
+#include <Functions/FunctionFactory.h>
 #include <Functions/hasPhrase.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
@@ -14,6 +15,8 @@
 #include <Parsers/ASTLiteral.h>
 #include <Storages/IndicesDescription.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPrePostProcessorUtils.h>
+
+#include <algorithm>
 
 namespace DB
 {
@@ -157,6 +160,15 @@ MergeTreeIndexTextPostprocessor::MergeTreeIndexTextPostprocessor(ASTPtr expressi
 
     original_expression_ast = expression_ast->clone();
     index_expression_names = getIndexExpressionNames(index_description);
+
+    if (const auto * function = original_expression_ast->as<ASTFunction>();
+        function && function->arguments && function->arguments->children.size() == 1)
+    {
+        const auto & name = getFunctionCanonicalNameIfAny(function->name);
+        const auto & argument = function->arguments->children.front();
+        is_case_conversion = (name == "lower" || name == "upper" || name == "lowerUTF8" || name == "upperUTF8")
+            && std::ranges::find(index_expression_names, argument->getColumnName()) != index_expression_names.end();
+    }
 
     /// Replace the index column name with the token placeholder.
     /// The postprocessor always operates on String tokens (not the original column type).
