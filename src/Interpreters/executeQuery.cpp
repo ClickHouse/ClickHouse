@@ -3202,16 +3202,19 @@ static BlockIO executeQueryImpl(
         else
         {
             /// The query is not parsed, so there is no AST to tell what is secret in it.
-            query_for_logging = maskQueryTextForLogging(
-                hideSecretsInQueryThatIsNotParsed(
-                    query,
-                    is_clickhouse_sql && getCurrentExceptionCode() == ErrorCodes::SYNTAX_ERROR,
-                    /// The dialects other than SQL quote string literals with double quotes and backticks as well.
-                    /*hide_quoted_identifiers=*/ !is_clickhouse_sql && settings[Setting::dialect] != Dialect::trino,
-                    settings,
-                    max_parser_depth_for_query_text,
-                    max_parser_backtracks_for_query_text),
-                log_queries_cut_to_length);
+            /// `query_masking_rules` are applied first, to the text as it is written: the rules are written for it,
+            /// and a rule can stop matching a text where the secrets are hidden already. The order of the rest is
+            /// as in `maskQueryTextForLogging`.
+            String text = hideSecretsInQueryThatIsNotParsed(
+                wipeSensitiveDataAndCutToLength(query, 0, true),
+                is_clickhouse_sql && getCurrentExceptionCode() == ErrorCodes::SYNTAX_ERROR,
+                /// The dialects other than SQL quote string literals with double quotes and backticks as well.
+                /*hide_quoted_identifiers=*/ !is_clickhouse_sql && settings[Setting::dialect] != Dialect::trino,
+                settings,
+                max_parser_depth_for_query_text,
+                max_parser_backtracks_for_query_text);
+            maskCredentialsInText(text);
+            query_for_logging = wipeSensitiveDataAndCutToLength(std::move(text), log_queries_cut_to_length, false);
         }
 
         logQuery(query_for_logging, context, internal, stage);
