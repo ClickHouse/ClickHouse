@@ -2,6 +2,7 @@
 
 #include <base/find_symbols.h>
 #include <Common/SensitiveDataMasker.h>
+#include <Common/maskURIPassword.h>
 #include <Common/UTF8Helpers.h>
 #include <Common/typeid_cast.h>
 
@@ -33,6 +34,7 @@ void maskSensitiveData(String & text, const SensitiveDataMasker * masker)
 {
     if (masker)
         masker->wipeSensitiveData(text);
+    maskCredentialsInText(text);
 }
 
 /// Cuts a captured string to `max_bytes`, which is `query_plan_max_step_description_length`. Zero

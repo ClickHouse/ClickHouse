@@ -59,7 +59,6 @@
 
     # NOT BUGS
     Not a bug
-01913_exact_rows_before_limit
 03203_optimize_disjunctions_chain_to_in
 01748_partition_id_pruning
 
