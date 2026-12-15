@@ -183,14 +183,11 @@ void checkModifiedQueryPermissions(
     }
 }
 
-/// For each command of the statement, the index of the run of consecutive metadata commands it belongs to, or none
-/// when it is not a metadata command. `runCommandSegments` commits each run on its own, in this order. The parsed
-/// metadata commands are appended to `commands` when it is given.
+/// For each command, the index of its run of metadata commands, as `runCommandSegments` commits them one by one.
 VectorWithMemoryTracking<std::optional<size_t>> getMetadataCommandRuns(const ASTAlterQuery & alter, AlterCommands * commands = nullptr)
 {
     VectorWithMemoryTracking<std::optional<size_t>> runs;
     size_t runs_count = 0;
-    /// Of the previous command, when it is a metadata command.
     std::optional<bool> previous_on_local_group;
     for (const auto & child : alter.command_list->children)
     {
@@ -217,10 +214,9 @@ VectorWithMemoryTracking<std::optional<size_t>> getMetadataCommandRuns(const AST
     return runs;
 }
 
-/// For each command of the statement, whether a command that changes the SQL security is in the same run of metadata
-/// commands, so that `runCommandSegments` commits the two together. Empty when the statement has no `MODIFY QUERY` or
-/// no command that changes the SQL security.
-VectorWithMemoryTracking<bool> getCommandsInRunWithSQLSecurityChange(const ASTAlterQuery & alter)
+/// For each command, whether a change of the SQL security is committed with it or before it: in its run or an earlier
+/// one. Empty without a `MODIFY QUERY` or such a change.
+VectorWithMemoryTracking<bool> getCommandsAfterSQLSecurityChange(const ASTAlterQuery & alter)
 {
     const auto & children = alter.command_list->children;
     auto command_at = [&](size_t i) -> const ASTAlterCommand & { return children[i]->as<const ASTAlterCommand &>(); };
@@ -236,14 +232,14 @@ VectorWithMemoryTracking<bool> getCommandsInRunWithSQLSecurityChange(const ASTAl
         return {};
 
     const auto runs = getMetadataCommandRuns(alter);
-    VectorWithMemoryTracking<bool> run_has_change(children.size());
-    for (size_t i = 0; i < children.size(); ++i)
-        if (runs[i] && command_at(i).sql_security)
-            run_has_change[*runs[i]] = true;
+    std::optional<size_t> first_change_run;
+    for (size_t i = 0; i < children.size() && !first_change_run; ++i)
+        if (command_at(i).sql_security)
+            first_change_run = runs[i];
 
     VectorWithMemoryTracking<bool> result(children.size());
     for (size_t i = 0; i < children.size(); ++i)
-        result[i] = runs[i] && run_has_change[*runs[i]];
+        result[i] = first_change_run && runs[i] && *runs[i] >= *first_change_run;
     return result;
 }
 
@@ -1144,7 +1140,7 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
     const ContextPtr context_for_source = alter.cluster.empty() ? getContext() : nullptr;
 
     const auto & children = alter.command_list->children;
-    const auto in_run_with_sql_security_change = getCommandsInRunWithSQLSecurityChange(alter);
+    const auto after_sql_security_change = getCommandsAfterSQLSecurityChange(alter);
     for (size_t i = 0; i < children.size(); ++i)
     {
         const auto & command = children[i]->as<ASTAlterCommand &>();
@@ -1158,11 +1154,10 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
                 command, alter.getDatabase(), alter.getTable(), row_exists_column_kind, context_for_source,
                 storage && alter.cluster.empty() ? storage->getName() : ""));
 
-        /// A `MODIFY SQL SECURITY` committed together with the body decides what it will execute as, and
-        /// `processSQLSecurityOption` has authorized exactly that. In another run the body can be committed while
-        /// the security change is never applied, so the stored security is authorized as for a lone `MODIFY QUERY`.
+        /// The body runs with the stored security unless a `MODIFY SQL SECURITY` (authorized by `processSQLSecurityOption`)
+        /// is committed with it or before it: a later run may never be applied.
         if (command.type == ASTAlterCommand::MODIFY_QUERY
-            && (in_run_with_sql_security_change.empty() || !in_run_with_sql_security_change[i]))
+            && (after_sql_security_change.empty() || !after_sql_security_change[i]))
             addRequiredAccessForModifyQuerySQLSecurity(required_access, storage);
     }
 

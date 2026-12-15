@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-replicated-database
+# Tag no-replicated-database: a Replicated database refuses an ALTER with commands of different kinds
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -68,6 +70,11 @@ ${CLICKHOUSE_CLIENT} --query "SELECT as_select LIKE '%WHERE 1%' AND position(cre
 run 'with comment   ' "ALTER TABLE $db.mv_none MODIFY QUERY SELECT id, ''::String AS secret FROM $db.src WHERE 1, MODIFY COMMENT 'c', MODIFY SQL SECURITY DEFINER DEFINER = CURRENT_USER"
 echo -n 'applied comment '
 ${CLICKHOUSE_CLIENT} --query "SELECT as_select LIKE '%WHERE 1%' AND position(create_table_query, '$author') > 0 AND comment = 'c' FROM system.tables WHERE database = '$db' AND name = 'mv_none'"
+# A `MODIFY SQL SECURITY` before the command in between is applied first, so the new query runs as the new definer.
+${CLICKHOUSE_CLIENT} --query "ALTER TABLE $db.mv MODIFY SQL SECURITY DEFINER DEFINER = $definer"
+run 'security first ' "ALTER TABLE $db.mv MODIFY SQL SECURITY DEFINER DEFINER = CURRENT_USER, DELETE WHERE id = 0, MODIFY QUERY SELECT id, ''::String AS secret FROM $db.src WHERE 2"
+echo -n 'applied first   '
+${CLICKHOUSE_CLIENT} --query "SELECT as_select LIKE '%WHERE 2%' AND position(create_table_query, '$author') > 0 FROM system.tables WHERE database = '$db' AND name = 'mv'"
 
 ${CLICKHOUSE_CLIENT} --query "
 DROP TABLE $db.mv SYNC;
