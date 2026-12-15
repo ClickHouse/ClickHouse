@@ -1,7 +1,0 @@
-.hidden/path	['.hidden/path']
-abc{://wxyz	['abc{://wxyz']
-ftp:	['ftp:']
-mailto:user@localhost	['mailto:user@localhost']
-magnet:/x/y/z	['magnet:/x/y/z']
-http://localhost#frag	['http://localhost#','http://localhost#frag']
-http://localhost/a//	['http://localhost/','http://localhost/a/']

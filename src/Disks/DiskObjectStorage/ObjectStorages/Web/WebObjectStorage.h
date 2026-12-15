@@ -3,7 +3,6 @@
 
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <IO/HTTPHeaderEntries.h>
-#include <Poco/URI.h>
 
 #include <list>
 #include <mutex>
@@ -63,10 +62,8 @@ public:
     const URLShards & getURLShards() const { return url_shards; }
     const HTTPHeaderEntries & getHeaders() const { return headers; }
     ContextPtr getRequestContext() const;
-    ObjectStoragePtr cloneImpl() const override;
     std::vector<String> buildURLs(const std::string & path) const;
     std::vector<String> buildURLs(const std::string & path, size_t shard_index) const;
-    static std::string buildURL(const URL & url_option, const std::string & path);
 
     bool exists(const StoredObject & object) const override;
     void listObjects(const std::string & path, RelativePathsWithMetadata & children, size_t max_keys) const override;
@@ -97,7 +94,7 @@ public:
     ObjectMetadata getObjectMetadata(const RelativePathWithMetadata & path, bool with_tags) const override;
     std::optional<ObjectMetadata> tryGetObjectMetadata(const RelativePathWithMetadata & path, bool with_tags) const override;
 
-    void copyObject( /// NOLINT
+    String copyObject( /// NOLINT
         const StoredObject & object_from,
         const StoredObject & object_to,
         const ReadSettings & read_settings,
@@ -120,6 +117,7 @@ protected:
     [[noreturn]] static void throwNotAllowed();
     bool exists(const std::string & path) const;
     std::string buildURL(const std::string & path) const;
+    static std::string buildURL(const URL & url_option, const std::string & path);
 
 private:
     enum class HeadSupport
