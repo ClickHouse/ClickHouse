@@ -78,9 +78,11 @@ bool parseCursorObject(IParser::Pos & pos, Expected & expected, Map & flat, cons
             if (negative)
             {
                 const UInt64 magnitude = value.safeGet<UInt64>();
-                if (magnitude > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+                constexpr UInt64 min_magnitude = static_cast<UInt64>(std::numeric_limits<Int64>::max()) + 1;
+                if (magnitude > min_magnitude)
                     return false;
-                value = -static_cast<Int64>(magnitude);
+                /// The magnitude of `Int64::min` is not representable as a positive `Int64`.
+                value = magnitude == min_magnitude ? std::numeric_limits<Int64>::min() : -static_cast<Int64>(magnitude);
             }
 
             flat.push_back(Tuple{new_path, value});
