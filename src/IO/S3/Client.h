@@ -1,6 +1,9 @@
 #pragma once
 
+#include <expected>
+#include <functional>
 #include <optional>
+#include <utility>
 #include <base/types.h>
 
 #include "config.h"
@@ -43,6 +46,7 @@ struct ServerSideEncryptionKMSConfig
 #include <aws/core/client/AWSErrorMarshaller.h>
 #include <aws/core/client/RetryStrategy.h>
 
+#include <Common/Exception.h>
 #include <Common/Silk/FiberMutex.h>
 
 namespace DB::S3
@@ -100,6 +104,36 @@ private:
 
 bool isS3ExpressEndpoint(const std::string & endpoint);
 
+/// Shared by the client and its clones. Each request retains the version it sent.
+class VendedBearerToken
+{
+    struct State
+    {
+        explicit State(SecretString authorization_) : authorization(std::move(authorization_)) {}
+
+        const SecretString authorization;
+
+    private:
+        friend class VendedBearerToken;
+        /// Published under the provider lock when this version is retired.
+        /// False means the catalog returned no replacement.
+        std::expected<bool, Exception> refreshed = false;
+    };
+
+public:
+    using Refresh = std::function<SecretString()>;
+    using Version = std::shared_ptr<State>;
+
+    VendedBearerToken(const SecretString & initial, Refresh refresh_);
+    Version get() const;
+    Version refreshIfCurrent(const Version & rejected);
+
+private:
+    mutable Silk::FiberMutex mutex;
+    Version current TSA_GUARDED_BY(mutex);
+    Refresh refresh;
+};
+
 struct ClientSettings
 {
     bool use_virtual_addressing = false;
@@ -114,6 +148,7 @@ struct ClientSettings
     /// files.
     bool gcs_issue_compose_request = false;
     bool is_s3express_bucket = false;
+    std::shared_ptr<VendedBearerToken> vended_bearer_token = nullptr;
 };
 
 /// Client that improves the client from the AWS SDK
@@ -237,6 +272,7 @@ public:
     bool supportsMultiPartCopy() const;
 
     bool isS3ExpressBucket() const { return client_settings.is_s3express_bucket; }
+    Aws::S3::S3Errors getErrorTypeForRead(const Aws::S3::S3Error & error) const;
 
     bool isClientForDisk() const
     {
@@ -299,8 +335,15 @@ private:
     ComposeObjectOutcome ComposeObject(ComposeObjectRequest & request) const;
 
     template <typename RequestType, typename RequestFn>
+    auto withBearerToken(RequestType & request, RequestFn && send) const;
+
+    template <typename RequestType, typename RequestFn>
     std::invoke_result_t<RequestFn, RequestType &>
     doRequest(RequestType & request, RequestFn request_fn) const;
+
+    template <typename RequestType, typename RequestFn>
+    std::invoke_result_t<RequestFn, RequestType &>
+    doRequestInternal(RequestType & request, RequestFn & request_fn) const;
 
     template <bool IsReadMethod, typename RequestType, typename RequestFn>
     std::invoke_result_t<RequestFn, RequestType &>

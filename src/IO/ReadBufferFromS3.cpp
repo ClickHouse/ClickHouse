@@ -393,6 +393,10 @@ bool ReadBufferFromS3::processException(size_t read_offset, size_t attempt) cons
     /// Throws the cancellation cause, and is a no-op off-query, so an ordinary network error still retries.
     CurrentThread::checkIfNotCancelled();
 
+    /// Restarting the read with the rejected token would repeat the failed catalog refresh.
+    if (current_exception_cast<S3::CredentialRefreshException *>())
+        return false;
+
     if (auto * s3_exception = current_exception_cast<S3Exception *>())
     {
         if (s3_exception->isAccessTokenExpiredError() && credentials_refresh_callback)
@@ -742,7 +746,7 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
             "retry the query, or set s3_validate_etag_on_read=0 to disable this check",
             bucket, key, expected_etag);
 
-    throw S3Exception(error.GetMessage(), error.GetErrorType());
+    throw S3Exception(error.GetMessage(), client_ptr->getErrorTypeForRead(error));
 }
 
 ObjectMetadata ReadBufferFromS3::getObjectMetadataFromTheLastRequest() const

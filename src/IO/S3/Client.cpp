@@ -475,11 +475,109 @@ template void Client::setKMSHeaders<CreateMultipartUploadRequest>(CreateMultipar
 template void Client::setKMSHeaders<CopyObjectRequest>(CopyObjectRequest & request) const;
 template void Client::setKMSHeaders<PutObjectRequest>(PutObjectRequest & request) const;
 
+VendedBearerToken::VendedBearerToken(const SecretString & initial, Refresh refresh_)
+    : current(std::make_shared<State>(initial)), refresh(std::move(refresh_))
+{
+}
+
+VendedBearerToken::Version VendedBearerToken::get() const
+{
+    std::lock_guard lock(mutex);
+    return current;
+}
+
+VendedBearerToken::Version VendedBearerToken::refreshIfCurrent(const Version & rejected)
+{
+    std::lock_guard lock(mutex);
+    if (current == rejected)
+    {
+        SecretString replacement;
+        try
+        {
+            replacement = refresh();
+            rejected->refreshed = !replacement.empty();
+        }
+        catch (const Exception & e)
+        {
+            rejected->refreshed = std::unexpected(e);
+        }
+        catch (...)
+        {
+            rejected->refreshed = std::unexpected(Exception(getCurrentExceptionMessageAndPattern(false), getCurrentExceptionCode()));
+        }
+
+        /// Retire the version even on failure. In-flight requests share its result,
+        /// while later requests can try again if the catalog recovers.
+        if (replacement.empty())
+            replacement = rejected->authorization;
+        current = std::make_shared<State>(std::move(replacement));
+        if (rejected->refreshed.value_or(false))
+            LOG_INFO(getLogger("S3Client"), "Refreshed catalog-vended GCS credentials");
+    }
+    else if (rejected->refreshed.value_or(false))
+        LOG_DEBUG(getLogger("S3Client"), "Reusing catalog-vended GCS credentials refreshed by another request");
+
+    if (!rejected->refreshed)
+        throw CredentialRefreshException(rejected->refreshed.error());
+    return *rejected->refreshed ? current : nullptr;
+}
+
+static bool isBearerTokenRejected(const Aws::S3::S3Error & error)
+{
+    /// A bodyless `HEAD` may only report `401`. Some endpoints return `ExpiredToken` with HTTP 400.
+    return error.GetResponseCode() == Aws::Http::HttpResponseCode::UNAUTHORIZED || error.GetExceptionName() == "ExpiredToken";
+}
+
+Aws::S3::S3Errors Client::getErrorTypeForRead(const Aws::S3::S3Error & error) const
+{
+    /// The client has already handled credential renewal. An SDK `UNKNOWN` would restart the entire read.
+    if (client_settings.vended_bearer_token && isBearerTokenRejected(error))
+        return Aws::S3::S3Errors::ACCESS_DENIED;
+    return error.GetErrorType();
+}
+
+template <typename RequestType, typename RequestFn>
+auto Client::withBearerToken(RequestType & request, RequestFn && send) const
+{
+    const auto & provider = client_settings.vended_bearer_token;
+    if (!provider)
+        return send();
+
+    /// Keep the version we send alive so `refreshIfCurrent` can tell if another thread
+    /// replaced it while this request was in flight.
+    auto token = provider->get();
+    request.SetAdditionalCustomHeaderValue("Authorization", Aws::String(token->authorization));
+    auto outcome = send();
+    if (outcome.IsSuccess() || !isBearerTokenRejected(outcome.GetError()))
+        return outcome;
+
+    CurrentThread::checkIfNotCancelled();
+    /// The SDK may compute a checksum before the HTTP client rewinds the upload stream.
+    if constexpr (std::is_base_of_v<Aws::S3::StreamingS3Request, RequestType>)
+    {
+        if (auto body = request.GetBody())
+        {
+            body->clear();
+            if (!body->seekg(0))
+                return outcome;
+        }
+    }
+
+    auto replacement = provider->refreshIfCurrent(token);
+    if (!replacement)
+        return outcome;
+
+    /// Retry the same operation once, independently of the redirect budget.
+    request.SetRetryContext({});
+    request.SetAdditionalCustomHeaderValue("Authorization", Aws::String(replacement->authorization));
+    return send();
+}
+
 Model::HeadObjectOutcome Client::HeadObject(HeadObjectRequest & request) const
 {
     /// One exit for all attempts (initial, wrong-region, redirected), so a killed query is reported
     /// as a cancellation instead of the stale S3/network outcome.
-    auto outcome = headObjectInternal(request);
+    auto outcome = withBearerToken(request, [&] { return headObjectInternal(request); });
     if (!outcome.IsSuccess())
         CurrentThread::checkIfNotCancelled();
     return outcome;
@@ -720,24 +818,28 @@ Model::CompleteMultipartUploadOutcome Client::CompleteMultipartUpload(CompleteMu
 
     if (outcome.IsSuccess() && provider_type == ProviderType::GCS && client_settings.gcs_issue_compose_request)
     {
-        /// For GCS we will try to compose object at the end, otherwise we cannot do a native copy
-        /// for the object (e.g. for backups)
-        /// We don't care if the compose fails, because the upload was still successful, only the
-        /// performance for copying the object will be affected
+        /// The upload has already succeeded. Optional `ComposeObject` and its credential
+        /// refresh must not cause the caller to retry or abort the completed upload.
         S3::ComposeObjectRequest compose_req;
         compose_req.SetBucket(bucket);
         compose_req.SetKey(key);
         compose_req.SetComponentNames({key});
         compose_req.SetContentType("binary/octet-stream");
-        auto compose_outcome = ComposeObject(compose_req);
-
-        if (compose_outcome.IsSuccess())
-            LOG_TRACE(log, "Composing object was successful");
-        else
-            LOG_INFO(
-                log,
-                "Failed to compose object. Message: {}, Key: {}, Bucket: {}",
-                compose_outcome.GetError().GetMessage(), key, bucket);
+        try
+        {
+            auto compose_outcome = ComposeObject(compose_req);
+            if (compose_outcome.IsSuccess())
+                LOG_TRACE(log, "Composing object was successful");
+            else
+                LOG_INFO(
+                    log,
+                    "Failed to compose object. Message: {}, Key: {}, Bucket: {}",
+                    compose_outcome.GetError().GetMessage(), key, bucket);
+        }
+        catch (const CredentialRefreshException & e)
+        {
+            LOG_INFO(log, "Failed to refresh credentials for optional GCS compose of {}/{} (code {})", bucket, key, e.code());
+        }
     }
 
     return outcome;
@@ -840,6 +942,13 @@ template <typename RequestType, typename RequestFn>
 std::invoke_result_t<RequestFn, RequestType &>
 Client::doRequest(RequestType & request, RequestFn request_fn) const
 {
+    return withBearerToken(request, [&] { return doRequestInternal(request, request_fn); });
+}
+
+template <typename RequestType, typename RequestFn>
+std::invoke_result_t<RequestFn, RequestType &>
+Client::doRequestInternal(RequestType & request, RequestFn & request_fn) const
+{
     /// With an empty key the SDK addresses the bucket itself, e.g. `DeleteObject` becomes `DeleteBucket`.
     if constexpr (requires { request.GetKey(); })
     {
@@ -898,7 +1007,7 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
 
         const auto & error = result.GetError();
 
-        if (checkIfCredentialsChanged(error))
+        if (!client_settings.vended_bearer_token && checkIfCredentialsChanged(error))
         {
             if (error.GetExceptionName() != "ExpiredToken")
             {
@@ -1236,7 +1345,7 @@ std::string Client::getRegionForBucket(std::string_view bucket, bool force_detec
     addAdditionalAMZHeadersToCanonicalHeadersList(req, client_configuration.extra_headers);
 
     std::string region;
-    auto outcome = HeadBucket(req);
+    auto outcome = withBearerToken(req, [&] { return HeadBucket(req); });
     if (outcome.IsSuccess())
     {
         const auto & result = outcome.GetResult();

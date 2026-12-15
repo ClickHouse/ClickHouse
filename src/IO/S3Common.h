@@ -79,6 +79,17 @@ private:
 namespace S3
 {
 
+/// A catalog failure must escape the object read retry loop with its original error code.
+class CredentialRefreshException final : public Exception
+{
+public:
+    explicit CredentialRefreshException(const Exception & cause) : Exception(cause) {}
+    using Exception::Exception;
+
+    CredentialRefreshException * clone() const override { return new CredentialRefreshException(*this); }
+    void rethrow() const override { throw *this; } /// NOLINT(bugprone-exception-copy-constructor-throws,cert-err60-cpp)
+};
+
 Aws::Map<Aws::String, Aws::String> objectAttributesToAwsMap(const ObjectAttributes & attributes);
 ObjectAttributes objectAttributesFromAwsMap(const Aws::Map<Aws::String, Aws::String> & map);
 
