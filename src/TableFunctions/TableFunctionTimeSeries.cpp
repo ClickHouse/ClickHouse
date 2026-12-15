@@ -222,9 +222,10 @@ This function is similar to [range selectors](https://prometheus.io/docs/prometh
 ## Syntax {#syntax}
 
 ```sql
-timeSeriesSelector('db_name', 'time_series_table', 'instant_query', min_time, max_time, return_columns)
-timeSeriesSelector(db_name.time_series_table, 'instant_query', min_time, max_time, return_columns)
-timeSeriesSelector('time_series_table', 'instant_query', min_time, max_time, return_columns)
+timeSeriesSelector('db_name', 'time_series_table', 'instant_query'[, min_time[, max_time[, return_columns[, store_tags_in_context]]]])
+timeSeriesSelector(db_name.time_series_table, 'instant_query'[, min_time[, max_time[, return_columns[, store_tags_in_context]]]])
+timeSeriesSelector('time_series_table', 'instant_query'[, min_time[, max_time[, return_columns[, store_tags_in_context]]]])
+timeSeriesSelector([database = 'db_name', ]table = 'time_series_table', selector = 'instant_query'[, min_time[, max_time[, return_columns[, store_tags_in_context]]]])
 ```
 
 ## Arguments {#arguments}
@@ -234,14 +235,15 @@ timeSeriesSelector('time_series_table', 'instant_query', min_time, max_time, ret
 - `instant_query` - An instant selector written in [PromQL syntax](https://prometheus.io/docs/prometheus/latest/querying/basics/#instant-vector-selectors), without `@` or `offset` modifiers.
 - `min_time` - Start timestamp, inclusive. Optional, the time range is unlimited from the start when it's omitted.
 - `max_time` - End timestamp, inclusive. Optional, the time range is unlimited to the end when it's omitted.
-- `return_columns` - The returned columns: `'samples'`, `'histograms'`, `'samples_and_histograms'`, `'timestamp_and_value'` or `'tags'`, see below. Optional, `'samples'` by default.
-- `store_tags_in_context` - Whether the tags of the time series are registered for the function `timeSeriesIdToTags`. Optional, `true` by default.
+- `return_columns` - The returned columns: `'samples'`, `'histograms'`, `'samples_and_histograms'`, `'timestamp_and_value'` or `'tags'`, see below. Optional, `'tags'` by default.
+- `store_tags_in_context` - Whether the tags of the time series are registered for the function `timeSeriesIdToTags`. Optional, `false` by default.
 
 `min_time` and `max_time` can have fractions of a second even if the timestamps in the table are whole seconds:
 the function selects the samples with `min_time <= timestamp <= max_time` exactly, without rounding the bounds to the type of the timestamps.
 
-The optional arguments `min_time`, `max_time`, `return_columns` and `store_tags_in_context` can be given by name in any order,
-e.g. `timeSeriesSelector(mytable, 'up{instance="worker"}', min_time = now() - INTERVAL 5 MINUTE, max_time = now(), return_columns = 'samples')`.
+The arguments `database`, `table`, `selector`, `min_time`, `max_time`, `return_columns` and `store_tags_in_context` can be given by name in any order,
+e.g. `timeSeriesSelector(mytable, 'up{instance="worker"}', min_time = now() - INTERVAL 5 MINUTE, max_time = now(), return_columns = 'samples')`,
+or all of them: `timeSeriesSelector(database = 'mydb', table = 'mytable', selector = 'up{instance="worker"}')`.
 
 ## Returned value {#returned-value}
 
@@ -263,8 +265,8 @@ or the tags in the columns chosen by the argument `return_columns`:
   instead of the samples. The function returns one row per time series and reads only the tags table, so it can return a time series without samples
   in the specified interval. The tags don't depend on the server, so the result can be joined with the result of the function with `'samples'` by `id`.
 
-With `store_tags_in_context = false`, the tags of the time series are not registered for `timeSeriesIdToTags`; use it when only `id`
-and the samples are needed. It changes nothing for `'tags'`, which returns the tags itself.
+With `store_tags_in_context = true`, the tags of the time series are registered for `timeSeriesIdToTags`; with the default `false`, they
+are not. It changes nothing for `'tags'`, which returns the tags itself.
 
 For a table storing native histograms, `'tags'` returns the time series with samples of either kind.
 

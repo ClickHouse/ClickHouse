@@ -62,11 +62,11 @@ public:
             TimestampAndValue,
             Tags,
         };
-        ReturnColumns return_columns = ReturnColumns::Samples;
+        ReturnColumns return_columns = ReturnColumns::Tags;
 
         /// Whether the tags of the time series are registered for timeSeriesIdToTags() (the argument `store_tags_in_context`
         /// of the table function); the returned samples don't depend on it.
-        bool store_tags_in_context = true;
+        bool store_tags_in_context = false;
     };
 
     static Configuration getConfiguration(ASTs & args, const ContextPtr & context);

@@ -1,5 +1,6 @@
 #include <TableFunctions/TableFunctionTimeSeriesSelector.h>
 
+#include <Analyzer/TableFunctionNode.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
 #include <Parsers/ASTFunction.h>
@@ -25,6 +26,19 @@ void TableFunctionTimeSeriesSelector::parseArguments(const ASTPtr & ast_function
 
     auto & args = args_func.arguments->children;
     config = StorageTimeSeriesSelector::getConfiguration(args, context);
+}
+
+VectorWithMemoryTracking<size_t> TableFunctionTimeSeriesSelector::skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr) const
+{
+    /// StorageTimeSeriesSelector::getConfiguration reads every argument from the AST of the call itself: the table can be an
+    /// identifier or a constant expression, the named arguments are the `name = value` nodes. parseArguments receives the AST
+    /// rebuilt from the analyzed tree, so the arguments are passed through unresolved, as they are written in the query.
+    const auto & arguments = query_node_table_function->as<TableFunctionNode &>().getArguments().getNodes();
+
+    VectorWithMemoryTracking<size_t> result;
+    for (size_t i = 0; i < arguments.size(); ++i)
+        result.push_back(i);
+    return result;
 }
 
 ColumnsDescription TableFunctionTimeSeriesSelector::getActualTableStructure(ContextPtr /* context */, bool /* is_insert_query */) const

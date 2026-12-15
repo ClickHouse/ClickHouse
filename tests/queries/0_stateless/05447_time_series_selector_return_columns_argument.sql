@@ -38,8 +38,8 @@ SELECT '-- the time range is applied before the conversion';
 SELECT count(), min(timestamp), max(timestamp) FROM timeSeriesSelector(ts_buckets, 'm', 120, 4000, 'timestamp_and_value');
 SELECT sum(length(samples)) FROM timeSeriesSelector(ts_rows, 'm', 120, 4000, 'samples');
 
-SELECT '-- the argument is required and must be one of the two values';
-SELECT count() FROM timeSeriesSelector(ts_buckets, 'm', 0, 5000); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
+SELECT '-- the argument is optional and must be one of the values';
+SELECT count() FROM timeSeriesSelector(ts_buckets, 'm', 0, 5000);
 SELECT count() FROM timeSeriesSelector(ts_buckets, 'm', 0, 5000, 'rows'); -- { serverError BAD_ARGUMENTS }
 SELECT count() FROM timeSeriesSelector(ts_buckets, 'm', 0, 5000, CAST(NULL, 'Nullable(String)')); -- { serverError BAD_ARGUMENTS }
 SELECT count() FROM timeSeriesSelector(ts_buckets, 'm', 0, 5000, toLowCardinality('samples'));

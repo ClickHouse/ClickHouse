@@ -41,6 +41,8 @@ namespace
             builder.select_list.back()->setAlias(GROUP_COLUMN);
             builder.select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Timestamp));
             builder.select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Value));
+            /// The query reads the tags of the time series with timeSeriesIdToGroup, so the selector registers them:
+            /// store_tags_in_context = true, the 7th positional argument.
             builder.from_table_function = makeASTFunction(
                 "timeSeriesSelector",
                 make_intrusive<ASTLiteral>(time_series_storage_id.getDatabaseName()),
@@ -48,7 +50,8 @@ namespace
                 make_intrusive<ASTLiteral>(selector),
                 min_time->clone(),
                 max_time->clone(),
-                make_intrusive<ASTLiteral>(String{"timestamp_and_value"}));
+                make_intrusive<ASTLiteral>(String{"timestamp_and_value"}),
+                make_intrusive<ASTLiteral>(Field{true}));
 
             auto select = builder.getSelectQuery();
             list_of_selects->children.push_back(select->as<ASTSelectWithUnionQuery &>().list_of_selects->children.at(0));

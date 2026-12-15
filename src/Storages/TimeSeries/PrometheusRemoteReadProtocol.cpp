@@ -139,7 +139,9 @@ namespace
         }
 
         {
-            /// FROM timeSeriesSelector(time_series_storage_id, "label_matchers", min_time, max_time, return_columns)
+            /// FROM timeSeriesSelector(time_series_storage_id, "label_matchers", min_time, max_time, return_columns, true):
+            /// the query reads the tags of the time series with timeSeriesGroupToTags, so the selector registers them:
+            /// store_tags_in_context = true, the 7th positional argument.
             auto table_exp = make_intrusive<ASTTableExpression>();
             table_exp->table_function = makeASTFunction(
                 "timeSeriesSelector",
@@ -149,7 +151,8 @@ namespace
                 make_intrusive<ASTLiteral>(DecimalField<Decimal64>{min_time_ms, 3}),
                 make_intrusive<ASTLiteral>(DecimalField<Decimal64>{max_time_ms, 3}),
                 make_intrusive<ASTLiteral>(String{table_has_histograms
-                    ? "samples_and_histograms" : (table_has_bucketed_samples ? "samples" : "timestamp_and_value")}));
+                    ? "samples_and_histograms" : (table_has_bucketed_samples ? "samples" : "timestamp_and_value")}),
+                make_intrusive<ASTLiteral>(Field{true}));
 
             table_exp->children.emplace_back(table_exp->table_function);
 

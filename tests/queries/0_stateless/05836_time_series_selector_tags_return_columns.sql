@@ -3,11 +3,12 @@
 -- Tag no-parallel-replicas: every parallel replica reads all rows of the tables behind `timeSeriesTimeRanges`, so each row
 -- is returned once per replica until https://github.com/ClickHouse/ClickHouse/pull/119350 is merged.
 
--- The argument `return_columns` of `timeSeriesSelector`:
+-- The argument `return_columns` of `timeSeriesSelector` ('tags' by default):
 --   'tags' returns `id` and `tags` (a `Map(String, String)` sorted by name, as `timeSeriesTagsToMap` returns) of the time series, one row per time series,
 --     without reading the samples; the tags are the same as `timeSeriesIdToTags(id)` gives for the same time series read with 'samples';
---   `store_tags_in_context = false` returns the same samples as the default but doesn't register the tags for `timeSeriesIdToTags`.
--- The optional arguments `min_time`, `max_time`, `return_columns` and `store_tags_in_context` can be given by name in any order;
+--   the other values return the samples: 'samples', 'histograms', 'samples_and_histograms', 'timestamp_and_value'.
+-- `store_tags_in_context` (false by default) tells whether the tags of the time series are registered for `timeSeriesIdToTags`.
+-- The arguments `database`, `table`, `selector`, `min_time`, `max_time`, `return_columns` and `store_tags_in_context` can be given by name in any order;
 --   an absent `min_time` or `max_time` bound is unlimited.
 
 SET allow_experimental_time_series_table = 1;
@@ -43,6 +44,12 @@ SELECT '-- the returned columns';
 DESCRIBE timeSeriesSelector(ts_cols, 'http_requests', 0, 5000, 'tags');
 DESCRIBE timeSeriesSelector(ts_cols, 'http_requests', min_time = 0, max_time = 5000, return_columns = 'tags', store_tags_in_context = false);
 
+SELECT '-- the database, the table and the selector by name';
+SELECT count() FROM timeSeriesSelector(table = 'ts_cols', selector = 'up', return_columns = 'tags');
+SELECT count() FROM timeSeriesSelector(database = currentDatabase(), table = 'ts_cols', selector = 'http_requests', return_columns = 'tags');
+SELECT count() FROM timeSeriesSelector('ts_cols', selector = 'http_requests', min_time = 0, max_time = 5000, return_columns = 'tags');
+SELECT count() FROM timeSeriesSelector('ts_cols', 'http_requests', database = currentDatabase(), min_time = 0, max_time = 5000, return_columns = 'tags');
+
 SELECT '-- the series with their tags: metric name and tag columns';
 SELECT tags FROM timeSeriesSelector(ts_cols, '{__name__=~"http_.*"}', 0, 5000, 'tags') ORDER BY tags;
 
@@ -60,49 +67,49 @@ SELECT '-- tags vs timeSeriesIdToTags: metric name matchers and tag columns';
 SELECT 'ts_cols http_requests [0, 5000]' AS test, countIf(notEmpty(s_tags)) AS num_tags, countIf(notEmpty(p_tags)) AS num_samples,
     countIf(notEmpty(s_tags) AND notEmpty(p_tags) AND s_tags != p_tags) AS different, countIf(empty(s_tags) AND notEmpty(p_tags)) AS missing_in_tags
 FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector(ts_cols, 'http_requests', 0, 5000, 'tags')) AS s
-FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, 'http_requests', 0, 5000, 'samples') GROUP BY id) AS p USING (id);
+FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, 'http_requests', 0, 5000, 'samples', store_tags_in_context = true) GROUP BY id) AS p USING (id);
 SELECT 'ts_cols {job="crawler"} [0, 5000]' AS test, countIf(notEmpty(s_tags)) AS num_tags, countIf(notEmpty(p_tags)) AS num_samples,
     countIf(notEmpty(s_tags) AND notEmpty(p_tags) AND s_tags != p_tags) AS different, countIf(empty(s_tags) AND notEmpty(p_tags)) AS missing_in_tags
 FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector(ts_cols, '{job="crawler"}', 0, 5000, 'tags')) AS s
-FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, '{job="crawler"}', 0, 5000, 'samples') GROUP BY id) AS p USING (id);
+FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, '{job="crawler"}', 0, 5000, 'samples', store_tags_in_context = true) GROUP BY id) AS p USING (id);
 SELECT 'ts_cols http_requests{region=~"e.|us"} [0, 5000]' AS test, countIf(notEmpty(s_tags)) AS num_tags, countIf(notEmpty(p_tags)) AS num_samples,
     countIf(notEmpty(s_tags) AND notEmpty(p_tags) AND s_tags != p_tags) AS different, countIf(empty(s_tags) AND notEmpty(p_tags)) AS missing_in_tags
 FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector(ts_cols, 'http_requests{region=~"e.|us"}', 0, 5000, 'tags')) AS s
-FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, 'http_requests{region=~"e.|us"}', 0, 5000, 'samples') GROUP BY id) AS p USING (id);
+FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, 'http_requests{region=~"e.|us"}', 0, 5000, 'samples', store_tags_in_context = true) GROUP BY id) AS p USING (id);
 SELECT 'ts_cols {__name__=~".+", __name__!="up", job!="api"} [0, 5000]' AS test, countIf(notEmpty(s_tags)) AS num_tags, countIf(notEmpty(p_tags)) AS num_samples,
     countIf(notEmpty(s_tags) AND notEmpty(p_tags) AND s_tags != p_tags) AS different, countIf(empty(s_tags) AND notEmpty(p_tags)) AS missing_in_tags
 FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector(ts_cols, '{__name__=~".+", __name__!="up", job!="api"}', 0, 5000, 'tags')) AS s
-FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, '{__name__=~".+", __name__!="up", job!="api"}', 0, 5000, 'samples') GROUP BY id) AS p USING (id);
+FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, '{__name__=~".+", __name__!="up", job!="api"}', 0, 5000, 'samples', store_tags_in_context = true) GROUP BY id) AS p USING (id);
 SELECT 'ts_cols {instance="host1:8080"} [0, 5000]' AS test, countIf(notEmpty(s_tags)) AS num_tags, countIf(notEmpty(p_tags)) AS num_samples,
     countIf(notEmpty(s_tags) AND notEmpty(p_tags) AND s_tags != p_tags) AS different, countIf(empty(s_tags) AND notEmpty(p_tags)) AS missing_in_tags
 FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector(ts_cols, '{instance="host1:8080"}', 0, 5000, 'tags')) AS s
-FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, '{instance="host1:8080"}', 0, 5000, 'samples') GROUP BY id) AS p USING (id);
+FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, '{instance="host1:8080"}', 0, 5000, 'samples', store_tags_in_context = true) GROUP BY id) AS p USING (id);
 SELECT 'ts_cols {__name__=~".+", job!="crawler"} [0, 5000]' AS test, countIf(notEmpty(s_tags)) AS num_tags, countIf(notEmpty(p_tags)) AS num_samples,
     countIf(notEmpty(s_tags) AND notEmpty(p_tags) AND s_tags != p_tags) AS different, countIf(empty(s_tags) AND notEmpty(p_tags)) AS missing_in_tags
 FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector(ts_cols, '{__name__=~".+", job!="crawler"}', 0, 5000, 'tags')) AS s
-FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, '{__name__=~".+", job!="crawler"}', 0, 5000, 'samples') GROUP BY id) AS p USING (id);
+FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, '{__name__=~".+", job!="crawler"}', 0, 5000, 'samples', store_tags_in_context = true) GROUP BY id) AS p USING (id);
 SELECT 'ts_cols {__name__=~"http_.*", job=~"cr.*|api"} [0, 5000]' AS test, countIf(notEmpty(s_tags)) AS num_tags, countIf(notEmpty(p_tags)) AS num_samples,
     countIf(notEmpty(s_tags) AND notEmpty(p_tags) AND s_tags != p_tags) AS different, countIf(empty(s_tags) AND notEmpty(p_tags)) AS missing_in_tags
 FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector(ts_cols, '{__name__=~"http_.*", job=~"cr.*|api"}', 0, 5000, 'tags')) AS s
-FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, '{__name__=~"http_.*", job=~"cr.*|api"}', 0, 5000, 'samples') GROUP BY id) AS p USING (id);
+FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, '{__name__=~"http_.*", job=~"cr.*|api"}', 0, 5000, 'samples', store_tags_in_context = true) GROUP BY id) AS p USING (id);
 SELECT 'ts_cols nothing [0, 5000]' AS test, countIf(notEmpty(s_tags)) AS num_tags, countIf(notEmpty(p_tags)) AS num_samples,
     countIf(notEmpty(s_tags) AND notEmpty(p_tags) AND s_tags != p_tags) AS different, countIf(empty(s_tags) AND notEmpty(p_tags)) AS missing_in_tags
 FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector(ts_cols, 'nothing', 0, 5000, 'tags')) AS s
-FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, 'nothing', 0, 5000, 'samples') GROUP BY id) AS p USING (id);
+FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, 'nothing', 0, 5000, 'samples', store_tags_in_context = true) GROUP BY id) AS p USING (id);
 
 SELECT '-- tags vs timeSeriesIdToTags: no tag columns';
 SELECT 'ts_plain m [0, 5000]' AS test, countIf(notEmpty(s_tags)) AS num_tags, countIf(notEmpty(p_tags)) AS num_samples,
     countIf(notEmpty(s_tags) AND notEmpty(p_tags) AND s_tags != p_tags) AS different, countIf(empty(s_tags) AND notEmpty(p_tags)) AS missing_in_tags
 FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector(ts_plain, 'm', 0, 5000, 'tags')) AS s
-FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_plain, 'm', 0, 5000, 'samples') GROUP BY id) AS p USING (id);
+FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_plain, 'm', 0, 5000, 'samples', store_tags_in_context = true) GROUP BY id) AS p USING (id);
 SELECT 'ts_plain {__name__=~".+"} [0, 5000]' AS test, countIf(notEmpty(s_tags)) AS num_tags, countIf(notEmpty(p_tags)) AS num_samples,
     countIf(notEmpty(s_tags) AND notEmpty(p_tags) AND s_tags != p_tags) AS different, countIf(empty(s_tags) AND notEmpty(p_tags)) AS missing_in_tags
 FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector(ts_plain, '{__name__=~".+"}', 0, 5000, 'tags')) AS s
-FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_plain, '{__name__=~".+"}', 0, 5000, 'samples') GROUP BY id) AS p USING (id);
+FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_plain, '{__name__=~".+"}', 0, 5000, 'samples', store_tags_in_context = true) GROUP BY id) AS p USING (id);
 SELECT 'ts_plain m{a="1", c="3"} [0, 5000]' AS test, countIf(notEmpty(s_tags)) AS num_tags, countIf(notEmpty(p_tags)) AS num_samples,
     countIf(notEmpty(s_tags) AND notEmpty(p_tags) AND s_tags != p_tags) AS different, countIf(empty(s_tags) AND notEmpty(p_tags)) AS missing_in_tags
 FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector(ts_plain, 'm{a="1", c="3"}', 0, 5000, 'tags')) AS s
-FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_plain, 'm{a="1", c="3"}', 0, 5000, 'samples') GROUP BY id) AS p USING (id);
+FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_plain, 'm{a="1", c="3"}', 0, 5000, 'samples', store_tags_in_context = true) GROUP BY id) AS p USING (id);
 
 -- The time range: 'tags' filters the time series by the time range of all their samples (the min and max time), not by their samples,
 -- so it can return a time series which has no samples in the range, while 'samples' returns only the time series with samples in the range.
@@ -110,35 +117,35 @@ SELECT '-- tags vs timeSeriesIdToTags: time range';
 SELECT 'ts_cols http_requests [0, 120]' AS test, countIf(notEmpty(s_tags)) AS num_tags, countIf(notEmpty(p_tags)) AS num_samples,
     countIf(notEmpty(s_tags) AND notEmpty(p_tags) AND s_tags != p_tags) AS different, countIf(empty(s_tags) AND notEmpty(p_tags)) AS missing_in_tags
 FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector(ts_cols, 'http_requests', 0, 120, 'tags')) AS s
-FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, 'http_requests', 0, 120, 'samples') GROUP BY id) AS p USING (id);
+FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, 'http_requests', 0, 120, 'samples', store_tags_in_context = true) GROUP BY id) AS p USING (id);
 SELECT 'ts_cols http_requests [3000, 5000]' AS test, countIf(notEmpty(s_tags)) AS num_tags, countIf(notEmpty(p_tags)) AS num_samples,
     countIf(notEmpty(s_tags) AND notEmpty(p_tags) AND s_tags != p_tags) AS different, countIf(empty(s_tags) AND notEmpty(p_tags)) AS missing_in_tags
 FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector(ts_cols, 'http_requests', 3000, 5000, 'tags')) AS s
-FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, 'http_requests', 3000, 5000, 'samples') GROUP BY id) AS p USING (id);
+FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, 'http_requests', 3000, 5000, 'samples', store_tags_in_context = true) GROUP BY id) AS p USING (id);
 SELECT 'ts_cols {__name__=~".+"} [3900, 4100]' AS test, countIf(notEmpty(s_tags)) AS num_tags, countIf(notEmpty(p_tags)) AS num_samples,
     countIf(notEmpty(s_tags) AND notEmpty(p_tags) AND s_tags != p_tags) AS different, countIf(empty(s_tags) AND notEmpty(p_tags)) AS missing_in_tags
 FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector(ts_cols, '{__name__=~".+"}', 3900, 4100, 'tags')) AS s
-FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, '{__name__=~".+"}', 3900, 4100, 'samples') GROUP BY id) AS p USING (id);
+FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, '{__name__=~".+"}', 3900, 4100, 'samples', store_tags_in_context = true) GROUP BY id) AS p USING (id);
 SELECT 'ts_cols http_requests [1000, 3000]' AS test, countIf(notEmpty(s_tags)) AS num_tags, countIf(notEmpty(p_tags)) AS num_samples,
     countIf(notEmpty(s_tags) AND notEmpty(p_tags) AND s_tags != p_tags) AS different, countIf(empty(s_tags) AND notEmpty(p_tags)) AS missing_in_tags
 FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector(ts_cols, 'http_requests', 1000, 3000, 'tags')) AS s
-FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, 'http_requests', 1000, 3000, 'samples') GROUP BY id) AS p USING (id);
+FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, 'http_requests', 1000, 3000, 'samples', store_tags_in_context = true) GROUP BY id) AS p USING (id);
 SELECT 'ts_cols http_requests [9000, 9001]' AS test, countIf(notEmpty(s_tags)) AS num_tags, countIf(notEmpty(p_tags)) AS num_samples,
     countIf(notEmpty(s_tags) AND notEmpty(p_tags) AND s_tags != p_tags) AS different, countIf(empty(s_tags) AND notEmpty(p_tags)) AS missing_in_tags
 FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector(ts_cols, 'http_requests', 9000, 9001, 'tags')) AS s
-FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, 'http_requests', 9000, 9001, 'samples') GROUP BY id) AS p USING (id);
+FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_cols, 'http_requests', 9000, 9001, 'samples', store_tags_in_context = true) GROUP BY id) AS p USING (id);
 SELECT 'ts_old m [0, 5000]' AS test, countIf(notEmpty(s_tags)) AS num_tags, countIf(notEmpty(p_tags)) AS num_samples,
     countIf(notEmpty(s_tags) AND notEmpty(p_tags) AND s_tags != p_tags) AS different, countIf(empty(s_tags) AND notEmpty(p_tags)) AS missing_in_tags
 FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector(ts_old, 'm', 0, 5000, 'tags')) AS s
-FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_old, 'm', 0, 5000, 'samples') GROUP BY id) AS p USING (id);
+FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_old, 'm', 0, 5000, 'samples', store_tags_in_context = true) GROUP BY id) AS p USING (id);
 SELECT 'ts_old m [3000, 5000]' AS test, countIf(notEmpty(s_tags)) AS num_tags, countIf(notEmpty(p_tags)) AS num_samples,
     countIf(notEmpty(s_tags) AND notEmpty(p_tags) AND s_tags != p_tags) AS different, countIf(empty(s_tags) AND notEmpty(p_tags)) AS missing_in_tags
 FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector(ts_old, 'm', 3000, 5000, 'tags')) AS s
-FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_old, 'm', 3000, 5000, 'samples') GROUP BY id) AS p USING (id);
+FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_old, 'm', 3000, 5000, 'samples', store_tags_in_context = true) GROUP BY id) AS p USING (id);
 SELECT 'ts_old m [1000, 3000]' AS test, countIf(notEmpty(s_tags)) AS num_tags, countIf(notEmpty(p_tags)) AS num_samples,
     countIf(notEmpty(s_tags) AND notEmpty(p_tags) AND s_tags != p_tags) AS different, countIf(empty(s_tags) AND notEmpty(p_tags)) AS missing_in_tags
 FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector(ts_old, 'm', 1000, 3000, 'tags')) AS s
-FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_old, 'm', 1000, 3000, 'samples') GROUP BY id) AS p USING (id);
+FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_old, 'm', 1000, 3000, 'samples', store_tags_in_context = true) GROUP BY id) AS p USING (id);
 
 SELECT '-- time range: the tags returned';
 SELECT tags FROM timeSeriesSelector(ts_cols, 'http_requests', 3000, 5000, 'tags') ORDER BY tags;
@@ -165,18 +172,18 @@ SELECT tags FROM timeSeriesSelector(ts_ranges, 'm', 0, 2500, 'tags') ORDER BY ta
 SELECT tags FROM timeSeriesSelector(ts_ranges, 'm', 2900, 3100, 'tags') ORDER BY tags;
 SELECT tags FROM timeSeriesSelector(ts_ranges, '{host="h1"}', 0, 2500, 'tags') ORDER BY tags;
 
-SELECT '-- store_tags_in_context = false returns the same samples as the default';
-SELECT (SELECT arraySort(groupArray((id, samples))) FROM timeSeriesSelector(ts_cols, 'http_requests', 0, 5000, 'samples'))
-     = (SELECT arraySort(groupArray((id, samples))) FROM timeSeriesSelector(ts_cols, 'http_requests', 0, 5000, 'samples', false));
-SELECT (SELECT arraySort(groupArray((id, samples))) FROM timeSeriesSelector(ts_old, 'm', 0, 5000, 'samples'))
-     = (SELECT arraySort(groupArray((id, samples))) FROM timeSeriesSelector(ts_old, 'm', 0, 5000, 'samples', false));
+SELECT '-- store_tags_in_context = true returns the same samples as the default';
+SELECT (SELECT arraySort(groupArray((id, samples))) FROM timeSeriesSelector(ts_cols, 'http_requests', 0, 5000, 'samples', store_tags_in_context = true))
+     = (SELECT arraySort(groupArray((id, samples))) FROM timeSeriesSelector(ts_cols, 'http_requests', 0, 5000, 'samples'));
+SELECT (SELECT arraySort(groupArray((id, samples))) FROM timeSeriesSelector(ts_old, 'm', 0, 5000, 'samples', store_tags_in_context = true))
+     = (SELECT arraySort(groupArray((id, samples))) FROM timeSeriesSelector(ts_old, 'm', 0, 5000, 'samples'));
 
-SELECT '-- store_tags_in_context = false by name';
-SELECT (SELECT arraySort(groupArray((id, samples))) FROM timeSeriesSelector(ts_cols, 'http_requests', min_time = 0, max_time = 5000, return_columns = 'samples', store_tags_in_context = false))
-     = (SELECT arraySort(groupArray((id, samples))) FROM timeSeriesSelector(ts_cols, 'http_requests', 0, 5000, 'samples', false));
+SELECT '-- store_tags_in_context = true by name';
+SELECT (SELECT arraySort(groupArray((id, samples))) FROM timeSeriesSelector(ts_cols, 'http_requests', min_time = 0, max_time = 5000, return_columns = 'samples', store_tags_in_context = true))
+     = (SELECT arraySort(groupArray((id, samples))) FROM timeSeriesSelector(ts_cols, 'http_requests', 0, 5000, 'samples', store_tags_in_context = true));
 
-SELECT '-- store_tags_in_context = false does not register the tags';
-SELECT timeSeriesIdToTags(id) FROM timeSeriesSelector(ts_cols, 'up', 0, 5000, 'samples', false); -- { serverError BAD_ARGUMENTS }
+SELECT '-- the default does not register the tags';
+SELECT timeSeriesIdToTags(id) FROM timeSeriesSelector(ts_cols, 'up', 0, 5000, 'samples'); -- { serverError BAD_ARGUMENTS }
 
 SELECT '-- join tags with samples by id';
 SELECT s.tags, arraySum(arrayMap(x -> x.2, p.samples)) AS sum_values
@@ -184,7 +191,7 @@ FROM timeSeriesSelector(ts_cols, 'http_requests', 0, 5000, 'tags') AS s
 INNER JOIN (SELECT id, timeSeriesGroupArray(samples) AS samples FROM timeSeriesSelector(ts_cols, 'http_requests', 0, 5000, 'samples', false) GROUP BY id) AS p USING (id)
 ORDER BY s.tags;
 
--- A table storing native histograms: 'samples' with `store_tags_in_context = false` returns the float samples like the default,
+-- A table storing native histograms: 'samples' returns the float samples (the default of `store_tags_in_context` is false),
 -- and 'tags' returns the time series with samples of either kind, as the stored time ranges cover both kinds.
 SELECT '-- a table storing native histograms';
 CREATE TABLE ts_hist ENGINE = TimeSeries SETTINGS samples_bucket_step_seconds = 60, recent_samples_ttl_seconds = 0;
@@ -200,9 +207,9 @@ SELECT tags FROM timeSeriesSelector(ts_hist, 'h', 105, 120, 'tags') ORDER BY tag
 SELECT 'ts_hist h [0, 1000]' AS test, countIf(notEmpty(s_tags)) AS num_tags, countIf(notEmpty(p_tags)) AS num_samples,
     countIf(notEmpty(s_tags) AND notEmpty(p_tags) AND s_tags != p_tags) AS different, countIf(empty(s_tags) AND notEmpty(p_tags)) AS missing_in_tags
 FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector(ts_hist, 'h', 0, 1000, 'tags')) AS s
-FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_hist, 'h', 0, 1000, 'samples_and_histograms') GROUP BY id) AS p USING (id);
+FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_hist, 'h', 0, 1000, 'samples_and_histograms', store_tags_in_context = true) GROUP BY id) AS p USING (id);
 SELECT (SELECT arraySort(groupArray((id, samples))) FROM timeSeriesSelector(ts_hist, 'h', 0, 1000, 'samples'))
-     = (SELECT arraySort(groupArray((id, samples))) FROM timeSeriesSelector(ts_hist, 'h', 0, 1000, 'samples', false)),
+     = (SELECT arraySort(groupArray((id, samples))) FROM timeSeriesSelector(ts_hist, 'h', 0, 1000, 'samples', store_tags_in_context = true)),
        (SELECT count() FROM timeSeriesSelector(ts_hist, 'h', 0, 1000, 'samples', false)),
        (SELECT count() FROM timeSeriesSelector(ts_hist, 'h', 105, 120, 'samples', false));
 
@@ -226,6 +233,12 @@ SELECT * FROM timeSeriesSelector(ts_cols, 'up', min_time = 10, max_time = 5); --
 
 SELECT '-- too few arguments';
 SELECT * FROM timeSeriesSelector(ts_cols); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
+
+SELECT '-- the table by name is required';
+SELECT * FROM timeSeriesSelector(selector = 'up'); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
+
+SELECT '-- the selector by name is required';
+SELECT * FROM timeSeriesSelector(table = 'ts_cols'); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 
 DROP TABLE ts_cols;
 DROP TABLE ts_plain;

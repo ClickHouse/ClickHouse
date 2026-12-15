@@ -258,9 +258,11 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
 {
     std::string_view function_name = "timeSeriesSelector";
 
-    /// The arguments `min_time`, `max_time`, `return_columns` and `store_tags_in_context` are optional and can be given by
-    /// name (`name = value`, the shape `ITableFunction::appendNamedArgumentIndexes` recognizes); the table and the selector
-    /// are positional. Split the arguments into the positional ones and the named ones.
+    /// The arguments can be given by name (`name = value`, the shape `ITableFunction::appendNamedArgumentIndexes` recognizes):
+    /// `database`, `table` and `selector`, and the optional `min_time`, `max_time`, `return_columns` and
+    /// `store_tags_in_context`. The positional arguments fill the slots `database`, `table`, `selector`, `min_time`,
+    /// `max_time`, `return_columns`, `store_tags_in_context` in this order; `table` and `selector` are required.
+    /// Split the arguments into the positional ones and the named ones.
     ASTs positional_args;
     positional_args.reserve(args.size());
     std::map<String, ASTPtr> named_args;
@@ -279,23 +281,12 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
         positional_args.push_back(arg);
     }
 
-    static constexpr std::array<std::string_view, 4> optional_argument_names = {"min_time", "max_time", "return_columns", "store_tags_in_context"};
+    /// The argument names in the order the positional arguments fill their slots.
+    static constexpr std::array<std::string_view, 7> argument_names = {"database", "table", "selector", "min_time", "max_time", "return_columns", "store_tags_in_context"};
     for (const auto & [name, value] : named_args)
-        if (std::none_of(optional_argument_names.begin(), optional_argument_names.end(),
+        if (std::none_of(argument_names.begin(), argument_names.end(),
                          [&](auto known_name) { return known_name == name; }))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' has no argument '{}'", function_name, quoteString(name));
-
-    if (positional_args.size() < 2)
-    {
-        std::string_view expected_args = "[database, ] time_series_table, selector[, min_time[, max_time[, return_columns[, store_tags_in_context]]]]";
-        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-                        "Table function '{}' requires 2..7 arguments: {}({})",
-                        function_name, function_name, expected_args);
-    }
-
-    size_t argument_index = 0;
-
-    StorageID time_series_storage_id = StorageID::createEmpty();
 
     auto string_argument = [](const ASTPtr & arg) -> std::optional<String>
     {
@@ -306,61 +297,81 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
     };
 
     std::optional<QualifiedTableName> qualified_first;
-    if (const auto first = string_argument(positional_args[0]))
-        qualified_first = QualifiedTableName::tryParseFromString(*first);
+    if (!positional_args.empty())
+        if (const auto first = string_argument(positional_args[0]))
+            qualified_first = QualifiedTableName::tryParseFromString(*first);
 
     /// The table is given as a single argument, an identifier `mydb.mytable` or a string '[my_db.]mytable', or as the
     /// database and the table as two arguments. The two-string form is recognized when the first argument is not a
-    /// qualified string, the table and the selector are plain strings, and the call has more positional arguments than
-    /// the single-argument form has slots for (7), or exactly 6 of them with the 6th a string: the single-argument
-    /// form fills its 6th slot `store_tags_in_context` with a Bool, the two-string form with `return_columns`.
+    /// qualified string, the table and the selector are plain strings, and the call has 3 positional arguments, or
+    /// enough of them that the single-argument form's later slots are strings too: the single-argument form fills its
+    /// 6th slot `store_tags_in_context` with a Bool, the two-string form with `return_columns`; at 4 or 5 positional
+    /// arguments the 4th is the two-string form's `min_time`, a non-string timestamp there.
     bool table_as_two_strings = (!qualified_first || qualified_first->database.empty())
         && positional_args.size() >= 3
-        && string_argument(positional_args[1]) && string_argument(positional_args[2])
-        && (positional_args.size() > 6
-            || (positional_args.size() == 6 && string_argument(positional_args[5]).has_value()));
+        && string_argument(positional_args[1]).has_value() && string_argument(positional_args[2]).has_value()
+        && (positional_args.size() == 3
+            || (positional_args.size() >= 4 && positional_args.size() <= 5 && !string_argument(positional_args[3]).has_value())
+            || (positional_args.size() == 6 && string_argument(positional_args[5]).has_value())
+            || positional_args.size() > 6);
 
-    /// The optional arguments are given positionally as a complete group (min_time, max_time, return_columns,
-    /// store_tags_in_context) or by name; a positional group of one or two arguments is not accepted.
-    size_t optional_positional_args = positional_args.size() - (table_as_two_strings ? 2u : 1u) - 1;
-    if (optional_positional_args == 1 || optional_positional_args == 2)
+    /// The positional arguments fill the slots in order; the named arguments fill the slots they are given for.
+    ASTPtr positional_slots[7] = {};
+    size_t next_positional = 0;
+    size_t slot = table_as_two_strings ? 0u : 1u;
+    while (next_positional < positional_args.size() && slot < 7)
+        positional_slots[slot++] = positional_args[next_positional++];
+
+    ASTPtr slots[7];
+    for (size_t i = 0; i < 7; ++i)
+    {
+        slots[i] = positional_slots[i];
+        const auto named = named_args.find(String(argument_names[i]));
+        if (named != named_args.end())
+        {
+            if (slots[i])
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                "Table function '{}' has the argument '{}' given both positionally and by name",
+                                function_name, argument_names[i]);
+            slots[i] = named->second;
+        }
+    }
+
+    if (!slots[1] || !slots[2])
     {
         std::string_view expected_args = "[database, ] time_series_table, selector[, min_time[, max_time[, return_columns[, store_tags_in_context]]]]";
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-                        "Table function '{}' requires the arguments min_time, max_time and return_columns given together positionally or by name: {}({})",
+                        "Table function '{}' requires the arguments table and selector given positionally or by name: {}({})",
                         function_name, function_name, expected_args);
     }
 
-    if (!table_as_two_strings)
+    if (next_positional < positional_args.size())
+        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
+                        "Table function '{}' has too many arguments: {}({})",
+                        function_name, function_name,
+                        std::string_view("[database, ] time_series_table, selector[, min_time[, max_time[, return_columns[, store_tags_in_context]]]]"));
+
+    StorageID time_series_storage_id = StorageID::createEmpty();
+
+    /// timeSeriesSelector( [my_db.]my_time_series_table, ... ), the table as an identifier or as a string
+    if (const auto * id = slots[1]->as<ASTIdentifier>())
     {
-        /// timeSeriesSelector( [my_db.]my_time_series_table, ... )
-        if (const auto * id = positional_args[argument_index]->as<ASTIdentifier>())
-        {
-            if (auto table_id = id->createTable())
-            {
-                time_series_storage_id = table_id->getTableId();
-                ++argument_index;
-            }
-        }
+        if (auto table_id = id->createTable())
+            time_series_storage_id = table_id->getTableId();
     }
 
     if (time_series_storage_id.empty())
     {
-        if (table_as_two_strings)
-        {
-            /// timeSeriesSelector( 'mydb', 'my_time_series_table', ... )
-            time_series_storage_id.database_name = getStringConstArgument(positional_args[argument_index++], context, "database_name");
-            time_series_storage_id.table_name = getStringConstArgument(positional_args[argument_index++], context, "table_name");
-        }
-        else
-        {
-            /// timeSeriesSelector( '[my_db.]my_time_series_table', ... )
-            auto table_name = getStringConstArgument(positional_args[argument_index++], context, "table_name");
-            auto qualified_name = QualifiedTableName::tryParseFromString(table_name).value_or(QualifiedTableName{.database = {}, .table = table_name});
-            time_series_storage_id.database_name = qualified_name.database;
-            time_series_storage_id.table_name = qualified_name.table;
-        }
+        /// timeSeriesSelector( '[my_db.]my_time_series_table', ... )
+        auto table_name = getStringConstArgument(slots[1], context, "table");
+        auto qualified_name = QualifiedTableName::tryParseFromString(table_name).value_or(QualifiedTableName{.database = {}, .table = table_name});
+        time_series_storage_id.database_name = qualified_name.database;
+        time_series_storage_id.table_name = qualified_name.table;
     }
+
+    /// The database given by name or as the first positional argument; it overrides the database of a qualified table name.
+    if (slots[0])
+        time_series_storage_id.database_name = getStringConstArgument(slots[0], context, "database");
 
     time_series_storage_id = context->resolveStorageID(time_series_storage_id);
     /// The configuration is read from the definition of the TimeSeries table, as `DESCRIBE TABLE` of it does. Checked before the table
@@ -376,43 +387,14 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
     auto tags_target_metadata = tags_target->getInMemoryMetadataPtr(context, false);
     DataTypePtr table_id_type = tags_target_metadata->columns.get(TimeSeriesColumnNames::ID).type;
 
-    if (argument_index >= positional_args.size())
-    {
-        std::string_view expected_args = "[database, ] time_series_table, selector[, min_time[, max_time[, return_columns[, store_tags_in_context]]]]";
-        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-                        "Table function '{}' requires 2..7 arguments: {}({})",
-                        function_name, function_name, expected_args);
-    }
-    PrometheusQueryTree selector{getStringConstArgument(positional_args[argument_index++], context, "selector")};
-
-    /// The optional arguments fill the slots `min_time`, `max_time`, `return_columns`, `store_tags_in_context` positionally
-    /// in this order, or by name in any order.
-    ASTPtr optional_arguments[4];
-    for (size_t i = 0; (i < optional_argument_names.size()) && (argument_index < positional_args.size()); ++i)
-        optional_arguments[i] = positional_args[argument_index++];
-    if (argument_index < positional_args.size())
-        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-                        "Table function '{}' has too many arguments: {}({})",
-                        function_name, function_name,
-                        std::string_view("[database, ] time_series_table, selector[, min_time[, max_time[, return_columns[, store_tags_in_context]]]]"));
-    for (size_t i = 0; i < optional_argument_names.size(); ++i)
-    {
-        const auto named = named_args.find(String(optional_argument_names[i]));
-        if (named == named_args.end())
-            continue;
-        if (optional_arguments[i])
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                            "Table function '{}' has the argument '{}' given both positionally and by name",
-                            function_name, optional_argument_names[i]);
-        optional_arguments[i] = named->second;
-    }
+    PrometheusQueryTree selector{getStringConstArgument(slots[2], context, "selector")};
 
     std::optional<ConstantValue> min_time_value;
     std::optional<ConstantValue> max_time_value;
-    if (optional_arguments[0])
-        min_time_value = evaluateConstantExpressionAsColumn(optional_arguments[0], context);
-    if (optional_arguments[1])
-        max_time_value = evaluateConstantExpressionAsColumn(optional_arguments[1], context);
+    if (slots[3])
+        min_time_value = evaluateConstantExpressionAsColumn(slots[3], context);
+    if (slots[4])
+        max_time_value = evaluateConstantExpressionAsColumn(slots[4], context);
 
     UInt32 table_timestamp_scale = tryGetDecimalScale(*table_timestamp_type).value_or(0);
     UInt32 parameters_scale = getTimeScale(table_timestamp_scale,
@@ -424,21 +406,22 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
         ? std::optional<DateTime64>(parseTimeSeriesTimestamp(resolveActiveAlternative(*max_time_value), parameters_scale))
         : std::nullopt;
 
-    /// The argument `return_columns` names the returned columns (see `Configuration::ReturnColumns`).
+    /// The argument `return_columns` names the returned columns (see `Configuration::ReturnColumns`), 'tags' by default.
     using ReturnColumns = Configuration::ReturnColumns;
-    ReturnColumns return_columns = ReturnColumns::Samples;
-    String return_columns_str;
-    if (optional_arguments[2])
+    ReturnColumns return_columns = ReturnColumns::Tags;
+    String return_columns_str = "tags";
+    if (slots[5])
     {
-        return_columns_str = getStringConstArgument(optional_arguments[2], context, "return_columns");
+        return_columns_str = getStringConstArgument(slots[5], context, "return_columns");
         return_columns = parseReturnColumns(return_columns_str, function_name);
     }
 
-    /// The argument `store_tags_in_context` tells whether the tags of the time series are registered for timeSeriesIdToTags().
-    bool store_tags_in_context = true;
-    if (optional_arguments[3])
+    /// The argument `store_tags_in_context` tells whether the tags of the time series are registered for timeSeriesIdToTags(),
+    /// false by default.
+    bool store_tags_in_context = false;
+    if (slots[6])
     {
-        const auto store_tags_value = evaluateConstantExpressionAsColumn(optional_arguments[3], context);
+        const auto store_tags_value = evaluateConstantExpressionAsColumn(slots[6], context);
         if (!isBool(removeLowCardinalityAndNullable(store_tags_value.getType())) || store_tags_value.isNull())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument 'store_tags_in_context' must be a literal with type Bool, got {}",
                             store_tags_value.isNull() ? "NULL" : store_tags_value.getType()->getName());
