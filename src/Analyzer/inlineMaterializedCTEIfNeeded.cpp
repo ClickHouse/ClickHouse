@@ -1,4 +1,7 @@
 #include <Analyzer/inlineMaterializedCTEIfNeeded.h>
+#include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
+#include <AggregateFunctions/Combinators/IAggregateFunctionCombinator.h>
 
 #include <algorithm>
 #include <unordered_map>
@@ -191,6 +194,8 @@ bool hasNonDeterministicFunctions(const QueryTreeNodePtr & subquery, const Conte
 {
     const auto & function_factory = FunctionFactory::instance();
     const auto & table_function_factory = TableFunctionFactory::instance();
+    const auto & aggregate_function_factory = AggregateFunctionFactory::instance();
+    const auto & combinator_factory = AggregateFunctionCombinatorFactory::instance();
     auto is_non_deterministic_ast = [&](const IAST & ast)
     {
         const auto * function = ast.as<ASTFunction>();
@@ -202,6 +207,16 @@ bool hasNonDeterministicFunctions(const QueryTreeNodePtr & subquery, const Conte
 
         if (auto table_function = table_function_factory.tryGet(function->name, context))
             return !table_function->isDeterministicInScopeOfQuery();
+
+        /// Whether an aggregate function is deterministic depends on its parameters (`groupArraySample` is
+        /// deterministic only with an explicit seed), which cannot be resolved from the AST, so it is assumed not to be.
+        if (aggregate_function_factory.isAggregateFunctionName(function->name))
+        {
+            String nested_name = function->name;
+            while (auto combinator = combinator_factory.tryFindSuffix(nested_name))
+                nested_name.resize(nested_name.size() - combinator->getName().size());
+            return nested_name == "groupArraySample";
+        }
 
         return false;
     };
@@ -215,8 +230,11 @@ bool hasNonDeterministicFunctions(const QueryTreeNodePtr & subquery, const Conte
         StoragePtr storage;
         if (const auto * function_node = node->as<FunctionNode>())
         {
-            auto function = function_node->getFunction();
-            result = function && !function->isDeterministicInScopeOfQuery();
+            if (auto function = function_node->getFunction())
+                result = !function->isDeterministicInScopeOfQuery();
+            /// E.g. `groupArraySample` without a seed. It is also used for aggregate functions over a window.
+            else if (auto aggregate_function = function_node->getAggregateFunction())
+                result = !aggregate_function->isDeterministic();
         }
         else if (const auto * table_function_node = node->as<TableFunctionNode>())
         {
