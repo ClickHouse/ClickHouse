@@ -16,6 +16,7 @@ from ci.jobs.scripts.coverage_selection import (
     build_bracket_spans_queries,
     build_candidate_queries,
     build_candidate_query,
+    build_covered_tests_queries,
     build_selector_smoke_seed_query,
     canonical_coverage_path,
     load_snapshots,
@@ -572,6 +573,118 @@ class Targeting:
                 )
 
         return sorted(result)
+
+    @classmethod
+    def merge_queue_master_tests_lookback_hours(cls, config=SELECTION_CONFIG):
+        """How far back `get_merge_queue_master_tests` looks on `master`.
+
+        Every coverage shard used by the selection has an export at most
+        `coverage_max_age_hours` older than the selection cutoff (see
+        `validate_snapshots`), and that export ran a `master` that already had
+        every test merged before it. So a test that landed earlier than this is in
+        the coverage of its shard, and the coverage selection sees it. The window
+        starts at the time of the config job, a little after the cutoff (the
+        workflow start), so it is widened by the settle time and one more hour.
+        """
+        return config.coverage_max_age_hours + config.coverage_settle_hours + 1
+
+    @classmethod
+    def get_merge_queue_master_tests(cls, now=None):
+        """The stateless tests that `master` added or changed after the last CI run
+        of the PR in a merge-queue entry, and recently enough that the coverage
+        selection may not know them yet.
+
+        The PR CI ran the full stateless suite on the PR merged into the `master`
+        of that time. A test that landed on `master` later never ran with the PR's
+        code, and until a coverage export records it, the coverage selection of
+        the merge-queue targeted check cannot select it either. So a PR can break
+        it while both sides are green: e.g.
+        https://github.com/ClickHouse/ClickHouse/pull/136067 changed the result of
+        every PromQL query, and `05876_promql_double_exponential_smoothing`, added
+        to `master` by https://github.com/ClickHouse/ClickHouse/pull/135090 after
+        the PR's last CI run, failed on `master` once both were merged.
+
+        The targeted check keeps only those of these tests that no coverage
+        snapshot has recorded (see `get_master_uncovered_tests_with_info`), so
+        the ones the coverage selection can already judge are not rerun for every
+        unrelated PR.
+
+        Runs in the `Config Workflow` job of the merge queue, which unshallows
+        the repository. HEAD is the merge-queue commit: the merge of the queue
+        base (`master` with the entries ahead) and the PR head. The PR CI cannot
+        have been based on a `master` older than the PR head commit, so the tests
+        changed on the first-parent history of the queue base after the PR head
+        commit time are the ones the PR CI may have missed. When the PR has
+        merged `master` since, its merge base bounds the range more tightly, and
+        `merge_queue_master_tests_lookback_hours` bounds it too.
+        """
+        commits = Shell.get_output_or_raise("git rev-list --parents -n 1 HEAD").split()
+        if len(commits) != 3:
+            raise RuntimeError(
+                f"Expected the merge-queue commit to have two parents, got: {commits}"
+            )
+        _, queue_base, pr_head = commits
+        pr_head_time = Shell.get_output_or_raise(f"git log -1 --format=%cI {pr_head}")
+        lookback_hours = cls.merge_queue_master_tests_lookback_hours()
+        since = (
+            (now or datetime.now(timezone.utc)) - timedelta(hours=lookback_hours)
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        bases = [
+            Shell.get_output_or_raise(f"git merge-base {queue_base} {pr_head}"),
+        ]
+        for before in (pr_head_time, since):
+            base = Shell.get_output(
+                f"git rev-list -n 1 --first-parent --before={before} {queue_base}"
+            )
+            if base:
+                bases.append(base)
+        # The newest of the bases: each one is an ancestor of the queue base, and
+        # the first-parent ones are ordered by time.
+        base = bases[0]
+        for candidate in bases[1:]:
+            if Shell.check(f"git merge-base --is-ancestor {base} {candidate}"):
+                base = candidate
+        print(
+            f"Stateless tests changed on master after the PR head {pr_head[:12]} "
+            f"({pr_head_time}) and after {since}: {base[:12]}..{queue_base[:12]}"
+        )
+        files = Shell.get_output_or_raise(
+            f"git diff --no-renames --diff-filter=AM --name-only {base} {queue_base}"
+            f" -- tests/queries/0_stateless/"
+        ).splitlines()
+        tests = cls.tests_from_changed_files(files, verbose=False)
+        print(f"Found {len(tests)} tests: {tests}")
+        return tests
+
+    def get_master_uncovered_tests_with_info(self):
+        """The tests of `get_merge_queue_master_tests`, stored by the `Config
+        Workflow` job of the merge queue, that the coverage snapshots of this
+        selection did not record."""
+        # Fail-close: a missing key means the config job did not compute them.
+        tests = self.info.get_kv_data()["merge_queue_master_tests"]
+        covered = set()
+        if tests:
+            names = [self.selection_test_name(test).rstrip(".") for test in tests]
+            rows, _ = self._query_rows(
+                build_covered_tests_queries(names, self.coverage_snapshots(), self.config)
+            )
+            covered = {self.selection_test_name(row["test_name"]) for row in rows}
+        uncovered = [t for t in tests if self.selection_test_name(t) not in covered]
+        self.selection_diagnostics["master_tests"] = {
+            "changed_on_master": tests,
+            "uncovered": uncovered,
+        }
+        info = (
+            f"Found {len(tests)} tests changed on master since the PR CI, "
+            f"{len(uncovered)} of them without coverage:\n"
+        )
+        for test in uncovered[:200]:
+            info += f" - {test}\n"
+        return uncovered, Result(
+            name="tests changed on master without coverage",
+            status=Result.Status.OK,
+            info=info,
+        )
 
     def get_previously_failed_tests(self):
         assert self.job_type, "Unsupported job type"
@@ -1132,6 +1245,10 @@ class Targeting:
         if not self.info.is_merge_queue_event:
             failed, result = self.get_previously_failed_tests_with_info(strict=True)
             results.append(result)
+        master_uncovered = []
+        if self.info.is_merge_queue_event and self.job_type == self.STATELESS_JOB_TYPE:
+            master_uncovered, result = self.get_master_uncovered_tests_with_info()
+            results.append(result)
         _, result = self.get_most_relevant_tests()
         candidates = self._coverage_candidates
         results.append(result)
@@ -1141,7 +1258,12 @@ class Targeting:
             else lambda test: test
         )
         selection = protect_selection(
-            changed, failed, candidates, normalize, self.config
+            changed,
+            failed,
+            candidates,
+            normalize,
+            self.config,
+            master_uncovered=master_uncovered,
         )
         self.selection_diagnostics.update(
             {

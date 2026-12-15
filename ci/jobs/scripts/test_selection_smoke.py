@@ -2,8 +2,13 @@
 
 import argparse
 import json
+import os
 import re
+import subprocess
+import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -13,6 +18,7 @@ from ci.jobs.scripts.coverage_selection import (
     build_bracket_owners_query,
     build_bracket_spans_query,
     build_candidate_query,
+    build_covered_tests_queries,
     canonical_coverage_paths,
     find_brackets,
     load_snapshots,
@@ -208,6 +214,7 @@ class SelectionSmoke(unittest.TestCase):
             run_id=7,
             workflow_start_time=1788566400.0,
             sha="merge-group",
+            get_kv_data=lambda: {"merge_queue_master_tests": []},
             get_change_diff=lambda: {
                 **FIXTURE_CHANGE_DIFF,
                 "diff": "--- a/ci/jobs/fixture.py\n+++ b/ci/jobs/fixture.py\n@@ -1 +1 @@\n-old\n+new\n",
@@ -388,6 +395,128 @@ class SelectionSmoke(unittest.TestCase):
         result = protect_selection(["a", "b", "c"], [], candidates, str, config)
         self.assertEqual(result["mandatory_overflow"], 1)
         self.assertEqual(result["selected_count"], 3)
+
+    def test_master_uncovered_tests_are_mandatory(self):
+        candidates = [
+            {
+                "test": "coverage",
+                "score": 1,
+                "features": [],
+                "source": "primary_coverage",
+            }
+        ]
+        config = replace(SELECTION_CONFIG, max_selected_tests_temporary=2)
+        result = protect_selection(
+            ["changed"], [], candidates, str, config, master_uncovered=["new", "changed"]
+        )
+        self.assertEqual([r["test"] for r in result["selected"]], ["changed", "new"])
+        self.assertEqual(result["selected"][0]["sources"], ["changed", "master_uncovered"])
+        self.assertEqual(result["selected"][1]["sources"], ["master_uncovered"])
+        self.assertTrue(result["ceiling_truncated"])
+
+    def test_master_tests_with_coverage_are_left_to_coverage_selection(self):
+        class CoveredCIDB:
+            def __init__(self):
+                self.queries = []
+
+            def query(self, query, **kwargs):
+                self.queries.append(query)
+                # Coverage records a rendered `.sql.j2` test as `<name>.gen.sql`.
+                return "\n".join(
+                    json.dumps({"test_name": name})
+                    for name in ("00001_covered.sql", "00003_template.gen.sql")
+                    if repr(name) in query
+                )
+
+        target = Targeting(
+            SimpleNamespace(
+                job_name="Stateless tests (amd_release, targeted)",
+                get_kv_data=lambda: {
+                    "merge_queue_master_tests": [
+                        "00001_covered.",
+                        "00002_new.",
+                        "00003_template.",
+                    ]
+                },
+            )
+        )
+        target._cidb = CoveredCIDB()
+        target._coverage_snapshots = fixture_snapshots()
+        tests, _ = target.get_master_uncovered_tests_with_info()
+        self.assertEqual(tests, ["00002_new."])
+        (query,) = target._cidb.queries
+        self.assertIn("'00002_new.sh'", query)
+        self.assertIn(f"toDateTime('{FIXTURE_TIME}', 'UTC')", query)
+
+        # Nothing changed on master: no coverage query.
+        target = Targeting(
+            SimpleNamespace(
+                job_name="Stateless tests (amd_release, targeted)",
+                get_kv_data=lambda: {"merge_queue_master_tests": []},
+            )
+        )
+        target._cidb = CoveredCIDB()
+        self.assertEqual(target.get_master_uncovered_tests_with_info()[0], [])
+        self.assertEqual(target._cidb.queries, [])
+
+    def test_covered_tests_queries_are_split(self):
+        names = [f"{n:05}_{'x' * 40}" for n in range(1000)]
+        config = replace(SELECTION_CONFIG, coverage_query_max_bytes=8 * 1024)
+        queries = build_covered_tests_queries(names, fixture_snapshots(), config)
+        self.assertGreater(len(queries), 1)
+        for query in queries:
+            self.assertLessEqual(len(query.encode()), config.coverage_query_max_bytes)
+        for name in names:
+            self.assertEqual(sum(f"'{name}.sql'" in q for q in queries), 1)
+
+    def test_merge_queue_master_tests_window(self):
+        # `master` adds tests before the PR head, after it but long enough ago
+        # for coverage to know them, and after it recently; only the last ones count.
+        now = datetime(2026, 12, 4, 13, 0, tzinfo=timezone.utc)
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory(dir="ci/tmp" if Path("ci/tmp").is_dir() else None) as repo:
+
+            def git(*args, hours_ago=0):
+                date = (now - timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                env = {
+                    **os.environ,
+                    "GIT_AUTHOR_DATE": date,
+                    "GIT_COMMITTER_DATE": date,
+                    "GIT_AUTHOR_NAME": "t",
+                    "GIT_AUTHOR_EMAIL": "t@t",
+                    "GIT_COMMITTER_NAME": "t",
+                    "GIT_COMMITTER_EMAIL": "t@t",
+                    "GIT_CONFIG_GLOBAL": os.devnull,
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                }
+                return subprocess.run(
+                    ["git", *args], cwd=repo, env=env, check=True, capture_output=True, text=True
+                ).stdout.strip()
+
+            def commit(files, hours_ago):
+                for name in files:
+                    path = Path(repo) / "tests/queries/0_stateless" / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(f"{name} {hours_ago}\n")
+                git("add", "-A")
+                git("commit", "-q", "-m", f"{files}", hours_ago=hours_ago)
+
+            git("init", "-q", "-b", "master")
+            commit(["00001_old.sql", "00001_old.reference"], 300)
+            git("checkout", "-q", "-b", "pr")
+            commit(["00002_pr.sql", "00002_pr.reference"], 200)
+            git("checkout", "-q", "master")
+            commit(["00001_old.reference"], 250)
+            commit(["00003_covered.sql", "00003_covered.reference"], 100)
+            commit(["00004_new.sql", "00004_new.reference", "00001_old.reference"], 2)
+            git("checkout", "-q", "-b", "queue")
+            git("merge", "-q", "--no-ff", "-m", "queue", "pr", hours_ago=1)
+            os.chdir(repo)
+            try:
+                tests = Targeting.get_merge_queue_master_tests(now=now)
+            finally:
+                os.chdir(cwd)
+        self.assertEqual(tests, ["00001_old.", "00004_new."])
 
     def test_owning_test_modules(self):
         # A change to a package-local fixture selects the package's modules.

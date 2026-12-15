@@ -357,6 +357,46 @@ def build_candidate_queries(changed_lines, hunk_ranges, snapshots, config=SELECT
     )
 
 
+# The file name extensions under which per-test coverage records a stateless test:
+# `.sql.j2` templates are rendered and recorded as `<name>.gen.sql`.
+COVERAGE_TEST_NAME_SUFFIXES = (".sql", ".gen.sql", ".sh", ".py", ".expect")
+
+
+def build_covered_tests_query(test_names, snapshots, config=SELECTION_CONFIG):
+    """The coverage names of those of `test_names` (stateless test names without an
+    extension) that the snapshots recorded."""
+    if not test_names:
+        raise ValueError("Covered tests query needs test names")
+    names = ", ".join(
+        sql_string(name + suffix)
+        for name in sorted(test_names)
+        for suffix in COVERAGE_TEST_NAME_SUFFIXES
+    )
+    return f"""
+        SELECT DISTINCT test_name
+        FROM checks_coverage_lines
+        WHERE {snapshot_predicate(snapshots)}
+          AND test_name IN ({names})
+        ORDER BY test_name
+        FORMAT JSONEachRow
+    """
+
+
+def build_covered_tests_queries(test_names, snapshots, config=SELECTION_CONFIG):
+    queries = []
+    part = []
+    for name in sorted(set(test_names)):
+        if part and len(
+            build_covered_tests_query(part + [name], snapshots, config).encode()
+        ) > config.coverage_query_max_bytes:
+            queries.append(build_covered_tests_query(part, snapshots, config))
+            part = []
+        part.append(name)
+    if part:
+        queries.append(build_covered_tests_query(part, snapshots, config))
+    return queries
+
+
 def build_bracket_spans_queries(hunk_ranges, snapshots, config=SELECTION_CONFIG):
     return split_by_file(
         hunk_ranges,
@@ -512,12 +552,13 @@ def rank_candidates(
 
 
 def protect_selection(
-    changed, failed, candidates, normalize, config=SELECTION_CONFIG
+    changed, failed, candidates, normalize, config=SELECTION_CONFIG, master_uncovered=()
 ):
     records = {}
     for source, tests in (
         ("changed", changed),
         ("previously_failed", failed),
+        ("master_uncovered", master_uncovered),
     ):
         for test in tests:
             name = normalize(test)
