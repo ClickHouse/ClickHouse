@@ -88,7 +88,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & /*arguments*/) const override
     {
-        return std::make_shared<DataTypeArray>(aggregate_function->getResultType());
+        return make_intrusive<DataTypeArray>(aggregate_function->getResultType());
     }
 
     /// The aggregate that the string argument names decides this: a `groupArraySample` without a seed
@@ -243,14 +243,19 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
         while (const auto * func = typeid_cast<const AggregateFunctionState *>(true_func))
             true_func = func->getNestedFunction().get();
 
+        /// Adds the rows [from, to) of the current array to one state, in order.
+        auto add_rows = [&](AggregateDataPtr place, size_t from, size_t to)
+        {
+            true_func->addBatchConsecutivePlaces(begin + from, begin + to, place, 0, aggregate_arguments, arena.get());
+        };
+
         /// Pre-aggregate to the initial level
         for (size_t j = 0; j < place_offsets[0]; ++j)
         {
             size_t local_begin = j * minimum_step;
             size_t local_end = (j + 1) * minimum_step;
 
-            for (size_t k = local_begin; k < local_end; ++k)
-                true_func->add(places[j], aggregate_arguments, begin + k, arena.get());
+            add_rows(places[j], local_begin, local_end);
         }
 
         /// Pre-aggregate to the higher levels by merging
@@ -334,8 +339,7 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
                 /// In this case, we can use pre-aggregated data.
 
                 /// Aggregate rows before
-                for (size_t k = local_begin; k < place_begin * minimum_step; ++k)
-                    true_func->add(place, aggregate_arguments, begin + k, arena.get());
+                add_rows(place, local_begin, place_begin * minimum_step);
 
                 /// Aggregate using pre-aggretated data
                 {
@@ -359,15 +363,13 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
                 }
 
                 /// Aggregate rows after
-                for (size_t k = place_end * minimum_step; k < local_end; ++k)
-                    true_func->add(place, aggregate_arguments, begin + k, arena.get());
+                add_rows(place, place_end * minimum_step, local_end);
             }
             else
             {
                 /// In this case, we can not use pre-aggregated data.
 
-                for (size_t k = local_begin; k < local_end; ++k)
-                    true_func->add(place, aggregate_arguments, begin + k, arena.get());
+                add_rows(place, local_begin, local_end);
             }
             /// We should use insertMergeResultInto to insert result into ColumnAggregateFunction
             /// correctly if result contains AggregateFunction's states
@@ -404,7 +406,7 @@ public:
 
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        return std::make_shared<DataTypeArray>(resolveAggregateFunction(arguments)->getResultType());
+        return make_intrusive<DataTypeArray>(resolveAggregateFunction(arguments)->getResultType());
     }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type) const override
