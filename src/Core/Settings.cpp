@@ -12146,7 +12146,7 @@ SET dialect = 'q';
 select vwap: size wavg price, n: count i by sym from trades where size > 100
 ```
 )", EXPERIMENTAL, \
-        {"26.12", false, false, "New setting to enable the `q` dialect (the language of kdb+)."}) \
+        {"27.1", false, false, "New setting to enable the `q` dialect (the language of kdb+)."}) \
     DECLARE(Bool, allow_delta_lake_create_table, false, R"(
 Allow creating a new DeltaLake table using delta-kernel-rs or registering an existing one into a catalog. Creating a partitioned table (`PARTITION BY`) is not supported yet. In a `DataLakeCatalog` database the table is registered with its Delta schema, so declared ClickHouse types that map to a wider Delta type (e.g. `UInt8` -> `short`, `FixedString(N)` -> `string`) are read back as the Delta-mapped type rather than the declared one.
 )", EXPERIMENTAL | FEATURE_GATE, \
