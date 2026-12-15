@@ -116,6 +116,28 @@
             <certificateFile>/etc/clickhouse-server/config.d/server.crt</certificateFile>
             <privateKeyFile>/etc/clickhouse-server/config.d/server.key</privateKeyFile>
         </https_tls1_1_only>
+        <https_tls1_1_minimum>
+            <type>tls</type>
+            <impl>http</impl>
+            <host>0.0.0.0</host>
+            <port>8450</port>
+            <description>https protocol with TLSv1_1 or newer</description>
+            <cipherList>DEFAULT@SECLEVEL=0</cipherList>
+            <requireTLSv1_1>true</requireTLSv1_1>
+            <certificateFile>/etc/clickhouse-server/config.d/server.crt</certificateFile>
+            <privateKeyFile>/etc/clickhouse-server/config.d/server.key</privateKeyFile>
+        </https_tls1_1_minimum>
+        <https_tls1_minimum>
+            <type>tls</type>
+            <impl>http</impl>
+            <host>0.0.0.0</host>
+            <port>8451</port>
+            <description>https protocol with TLSv1 or newer</description>
+            <cipherList>DEFAULT@SECLEVEL=0</cipherList>
+            <requireTLSv1>true</requireTLSv1>
+            <certificateFile>/etc/clickhouse-server/config.d/server.crt</certificateFile>
+            <privateKeyFile>/etc/clickhouse-server/config.d/server.key</privateKeyFile>
+        </https_tls1_minimum>
         <http_proxy>
             <type>proxy1</type>
             <impl>http</impl>

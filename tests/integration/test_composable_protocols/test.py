@@ -282,7 +282,7 @@ def test_tls13_cipher_suites_per_endpoint():
 
 
 def test_minimum_tls_version():
-    # 8448 and 8449 lower the OpenSSL security level to 0, which alone allows TLSv1 and TLSv1.1.
+    # 8448-8451 lower the OpenSSL security level to 0, which alone allows TLSv1 and TLSv1.1.
     # The client offers TLSv1.1 and the endpoint that requires only TLSv1.1 accepts it.
     result = query_https_at_seclevel0(8449, "TLSv1_1")
     assert result == "1\n", result
@@ -295,8 +295,15 @@ def test_minimum_tls_version():
         result = query_https_at_seclevel0(8448, version)
         assert result == "1\n", result
 
-    result = query_https_at_seclevel0(8449, "TLSv1")
+    # `requireTLSv1_1` and `requireTLSv1` set a minimum: newer versions still connect.
+    result = query_https_at_seclevel0(8450, "TLSv1")
     assert "TLSV1_ALERT_PROTOCOL_VERSION" in result, result
+    for version in ("TLSv1_1", "TLSv1_2", "TLSv1_3"):
+        result = query_https_at_seclevel0(8450, version)
+        assert result == "1\n", result
+    for version in ("TLSv1", "TLSv1_1", "TLSv1_2", "TLSv1_3"):
+        result = query_https_at_seclevel0(8451, version)
+        assert result == "1\n", result
 
     # The server's default client context, also at security level 0.
     error = server.query_and_get_error(
