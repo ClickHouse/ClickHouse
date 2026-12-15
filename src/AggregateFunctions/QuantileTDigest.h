@@ -101,7 +101,9 @@ class QuantileTDigest
     size_t unmerged = 0;
 
     /// Linear interpolation at the point x on the line (x1, y1)..(x2, y2)
-    static Value interpolate(Value x, Value x1, Value y1, Value x2, Value y2)
+    /// `X` is `Float64` for ranks, which `Float32` cannot tell apart past 2^24.
+    template <typename X>
+    static Value interpolate(X x, X x1, Value y1, X x2, Value y2)
     {
         /// Symmetric interpolation for better results with infinities.
         double k = static_cast<double>(x - x1) / static_cast<double>(x2 - x1);
@@ -419,13 +421,13 @@ public:
 
         Float64 x = level * count;
         Float64 prev_x = 0;
-        Count sum = 0;
+        BetterFloat sum = 0;
         Value prev_mean = centroids.front().mean;
         Count prev_count = centroids.front().count;
 
         for (const auto & c : centroids)
         {
-            Float64 current_x = static_cast<Float64>(sum) + static_cast<Float64>(c.count) * 0.5;
+            Float64 current_x = sum + static_cast<Float64>(c.count) * 0.5;
 
             if (current_x >= x)
             {
@@ -437,11 +439,10 @@ public:
                     return checkOverflow<ResultType>(prev_mean);
                 if (x >= right)
                     return checkOverflow<ResultType>(c.mean);
-                return checkOverflow<ResultType>(
-                    interpolate(static_cast<Value>(x), static_cast<Value>(left), prev_mean, static_cast<Value>(right), c.mean));
+                return checkOverflow<ResultType>(interpolate(x, left, prev_mean, right, c.mean));
             }
 
-            sum += c.count;
+            sum += static_cast<BetterFloat>(c.count);
             prev_mean = c.mean;
             prev_count = c.count;
             prev_x = current_x;
@@ -481,14 +482,14 @@ public:
 
         Float64 x = levels[levels_permutation[0]] * count;
         Float64 prev_x = 0;
-        Count sum = 0;
+        BetterFloat sum = 0;
         Value prev_mean = centroids.front().mean;
         Count prev_count = centroids.front().count;
 
         size_t result_num = 0;
         for (const auto & c : centroids)
         {
-            Float64 current_x = static_cast<Float64>(sum) + static_cast<Float64>(c.count) * 0.5;
+            Float64 current_x = sum + static_cast<Float64>(c.count) * 0.5;
 
             if (current_x >= x)
             {
@@ -503,8 +504,7 @@ public:
                     else if (x >= right)
                         result[levels_permutation[result_num]] = checkOverflow<ResultType>(c.mean);
                     else
-                        result[levels_permutation[result_num]] = checkOverflow<ResultType>(interpolate(
-                            static_cast<Value>(x), static_cast<Value>(left), prev_mean, static_cast<Value>(right), c.mean));
+                        result[levels_permutation[result_num]] = checkOverflow<ResultType>(interpolate(x, left, prev_mean, right, c.mean));
 
                     ++result_num;
                     if (result_num >= size)
@@ -514,7 +514,7 @@ public:
                 }
             }
 
-            sum += c.count;
+            sum += static_cast<BetterFloat>(c.count);
             prev_mean = c.mean;
             prev_count = c.count;
             prev_x = current_x;
