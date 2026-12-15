@@ -1,24 +1,25 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: long, no-fasttest
+# Tag long: One psql session per case; a session takes seconds in slow CI configurations.
 # Tag no-fasttest: Needs the postgresql-client package for psql.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# A PostgreSQL `COPY` option value may be written as an escape-string literal (`E'...'`), which the
-# parser decodes before it compares the value with the default of the chosen format. The escapes it
-# decodes are the ones PostgreSQL defines for that syntax - `\b`, `\f`, `\n`, `\r`, `\t`, octal
-# `\o[oo]`, hex `\xh[h]`, Unicode `\uXXXX` and `\UXXXXXXXX` - while a doubled quote stands for a
-# single quote and any other escaped character stands for itself; see
-# https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-STRINGS-ESCAPE and the
-# comment above `escapeStringLiteralInnerBytes` in src/Parsers/ParserCopyQuery.cpp. A malformed
-# escape is taken literally rather than thrown for, because the parser of this protocol must not
-# throw; the value then no longer matches a default, and the handler rejects the command.
+# A PostgreSQL `COPY` option value may be written as an escape-string literal (`E'...'`). The handler
+# decodes it with `convertPostgreSQLQuoting` (src/Server/PostgreSQLQuoting.cpp) before the `COPY`
+# parser compares the value with the default of the chosen format. The escapes it decodes are the
+# ones PostgreSQL defines for that syntax - `\b`, `\f`, `\n`, `\r`, `\t`, octal `\o[oo]`, hex
+# `\xh[h]`, Unicode `\uXXXX` and `\UXXXXXXXX` - while a doubled quote stands for a single quote and
+# any other escaped character stands for itself; see
+# https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-STRINGS-ESCAPE.
 #
 # The decoded bytes are what decides whether the command runs: a value equal to the default of the
 # format is a no-op and the row is streamed, anything else is answered with an `ErrorResponse` that
-# carries SQLSTATE `0A000` (feature_not_supported) and leaves the connection open.
+# carries SQLSTATE `0A000` (feature_not_supported) and leaves the connection open. A Unicode escape
+# with too few hex digits is a syntax error, as in PostgreSQL: the query fails, and the handler
+# answers it with SQLSTATE `2F000`, also on an open connection.
 
 PG_USER="postgresql_user_06072_${CLICKHOUSE_DATABASE}"
 ERR_FILE="${CLICKHOUSE_TMP}/06072_stderr_${CLICKHOUSE_DATABASE}.txt"
@@ -96,10 +97,11 @@ FORMAT csv, NULL E'\x5c\x4e'
 DELIMITER E'\x2C'
 OPTIONS
 
-# A malformed escape stands for itself, and so do a doubled quote and an escaped character that is
-# none of the above, which makes the value differ from the default so that the command is rejected:
-# `\xN` has no hex digit, `\u5cN` has too few, `\b\f\n\r` are control bytes other than a tab, `\111`
-# is the octal spelling of `I`, `\9` is not an octal digit, and `E''''` is a single quote.
+# These values differ from the default, so the command is rejected: `\xN` has no hex digit, so it
+# stands for `xN`; `\b\f\n\r` are control bytes other than a tab; `\111` is the octal spelling of
+# `I`; `\9` is not an octal digit, so it stands for `9`; and `E''''` is a single quote. `\u5cN` has
+# too few hex digits for a Unicode escape: PostgreSQL rejects it with "invalid Unicode escape", and
+# so does the handler, as a failed query with SQLSTATE `2F000`.
 copy_with_options <<'OPTIONS'
 DELIMITER E'\xN'
 DELIMITER E'\u5cN'

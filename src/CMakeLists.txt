@@ -435,6 +435,7 @@ add_object_library(clickhouse_core Core)
 list (APPEND dbms_sources Common/ExceptionExt.cpp)
 
 add_object_library(clickhouse_core_mysql Core/MySQL)
+add_object_library(clickhouse_core_time_series Core/TimeSeries)
 add_object_library(clickhouse_querypipeline QueryPipeline)
 add_object_library(clickhouse_datatypes DataTypes)
 add_object_library(clickhouse_datatypes_serializations DataTypes/Serializations)
@@ -852,10 +853,6 @@ endif ()
 
 if (TARGET ch_contrib::mecab)
     target_link_libraries(dbms PRIVATE ch_contrib::mecab)
-endif ()
-
-if (TARGET ch_contrib::capnp)
-    target_link_libraries(dbms PRIVATE ch_contrib::capnp)
 endif ()
 
 if (TARGET ch_contrib::parquet_format)

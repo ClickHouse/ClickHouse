@@ -31,6 +31,8 @@ struct IcebergDataSnapshot
     Int32 format_version;
     /// Of the `metadata.json` that the snapshot is read from: see `IcebergSchemaProcessor::LegacySchemaScope`.
     IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope;
+    /// The table property `schema.name-mapping.default` of the same `metadata.json`; null when absent.
+    DB::IcebergNameMappingPtr name_mapping;
 
     [[nodiscard]] std::optional<size_t> getTotalRows() const
     {
