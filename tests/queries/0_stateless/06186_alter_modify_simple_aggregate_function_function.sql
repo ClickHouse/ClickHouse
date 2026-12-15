@@ -45,6 +45,8 @@ INSERT INTO t_saf_tuple VALUES (1, (10, 10));
 INSERT INTO t_saf_tuple VALUES (1, (20, 20));
 OPTIMIZE TABLE t_saf_tuple FINAL;
 ALTER TABLE t_saf_tuple MODIFY COLUMN t Tuple(a SimpleAggregateFunction(max, UInt64), b SimpleAggregateFunction(max, UInt64)); -- { serverError CANNOT_CONVERT_TYPE }
+-- Reordering keeps the functions in the same positions but changes them for both named elements.
+ALTER TABLE t_saf_tuple MODIFY COLUMN t Tuple(b SimpleAggregateFunction(sum, UInt64), a SimpleAggregateFunction(max, UInt64)); -- { serverError CANNOT_CONVERT_TYPE }
 -- Renamed elements are converted by position.
 ALTER TABLE t_saf_tuple MODIFY COLUMN t Tuple(c SimpleAggregateFunction(max, UInt64), d SimpleAggregateFunction(max, UInt64)); -- { serverError CANNOT_CONVERT_TYPE }
 INSERT INTO t_saf_tuple VALUES (1, (5, 5));
