@@ -3,7 +3,6 @@
 #include <functional>
 #include <Common/QueryScope.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Processors/ProcessorsProfileLogInfo.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <IO/Progress.h>
 
@@ -17,7 +16,6 @@ struct QueryLogJoin;
 struct QueryPipelineFinalizedInfo
 {
     std::optional<ResultProgress> result_progress;
-    VectorWithMemoryTracking<ProcessorsProfileLogInfo> processors_profile_infos;
     /// The joins for `system.query_log.joins`, collected from the pipeline before it is reset. Null when the query does not log them.
     std::shared_ptr<const VectorWithMemoryTracking<QueryLogJoin>> query_joins;
     /// See `BlockIO::result_progress_reported`.

@@ -17,6 +17,7 @@ namespace DB
 
 class AggregatingStep;
 class JoinStepLogical;
+class QueryFoldedConstantsCache;
 class ReadFromMergeTree;
 
 class FutureSetFromSubquery;
@@ -114,7 +115,6 @@ struct Optimization
         /// AND in this mode.
         bool short_circuit_function_evaluation_disabled = false;
         bool lower_array_join_function = false;
-        bool legacy_array_join_function_nondeterministic_evaluation = false;
         bool enable_lazy_columns_replication = false;
         bool filter_push_down_below_limit_by = true;
     };
@@ -370,7 +370,13 @@ void optimizeReadInOrder(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const
 void disableSpreadingSmallReadUnderFullSorting(QueryPlan::Node & node);
 /// Compiling the expressions of a step cannot pay off when its input has at most one row.
 void disableCompilationOverAtMostOneRow(QueryPlan::Node & root);
-void optimizePrewhere(QueryPlan::Node & parent_node, bool remove_unused_columns, bool suppress_for_vector_search = true);
+/// `find_single_node_read` is set only while the probe plan of automatic parallel replicas is optimized: its reads have no
+/// index analysis of their own and take the one of the single-node read they stand for.
+void optimizePrewhere(
+    QueryPlan::Node & parent_node,
+    bool remove_unused_columns,
+    bool suppress_for_vector_search = true,
+    const FindSingleNodeRead * find_single_node_read = nullptr);
 
 /// Makes the filter of the node the `PREWHERE` of the table read below it, merging it with the expressions and filters in between.
 /// Returns false if the read cannot execute the whole filter as `PREWHERE`, and the plan is not usable then.
@@ -439,11 +445,14 @@ void optimizeJoinLazyIndexing(QueryPlan::Node & node, QueryPlan::Nodes &, const 
 
 // Should be called once the query plan tree structure is finalized, i.e. no nodes addition, deletion or pushing down should happen after that call.
 // Since those hashes are used for join optimization, the calculation performed before join optimization.
+/// With `folded_constants`, a constant the query folded from a non-deterministic expression such as `now()` is
+/// hashed as that expression (see `ActionsDAG::updateHash`), so that the next execution of the query gets the same keys.
 /// `for_autopr_plan_matching` is only for automatic parallel replicas matching their two plans of one query: a constant
 /// that the keys leave out for being large (see `ActionsDAG::updateHash`) is then identified by the column holding it,
 /// so the keys tell apart two plans that hold different values. The keys stored beyond the query do without.
 UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64>
-calculateHashTableCacheKeys(const QueryPlan::Node & root, bool for_autopr_plan_matching = false);
+calculateHashTableCacheKeys(
+    const QueryPlan::Node & root, bool for_autopr_plan_matching = false, const QueryFoldedConstantsCache * folded_constants = nullptr);
 
 /// Stamp every AggregatingStep in the plan with a hash-table preallocation cache key derived from
 /// the query plan (the node's bottom-up hash from calculateHashTableCacheKeys), instead of from the
@@ -460,7 +469,8 @@ void calculateHashTableCacheKeys(
     const QueryPlan::Node & root,
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & cache_keys,
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & raw_hashes,
-    bool for_autopr_plan_matching = false);
+    bool for_autopr_plan_matching = false,
+    const QueryFoldedConstantsCache * folded_constants = nullptr);
 
 /// Per-side join-step hash used to derive HashTablesStatistics cache keys after join reorder.
 UInt64 calculateJoinStepCacheKeyContribution(

@@ -52,12 +52,12 @@ namespace
 
 DataTypePtr lowCardinalityString()
 {
-    return std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    return make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
 }
 
 DataTypePtr nullableUInt64()
 {
-    return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
+    return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>());
 }
 
 Field toField(const std::optional<UInt64> & value)
@@ -160,25 +160,25 @@ void fillFromReport(QueryLogJoin & element, const StepAnalysisReport & report)
 ColumnsDescription joinElementsDescription()
 {
     auto lc_string = lowCardinalityString();
-    auto array_string = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
-    auto array_lc_string = std::make_shared<DataTypeArray>(lc_string);
-    auto array_uint64 = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
-    auto array_nullable_uint64 = std::make_shared<DataTypeArray>(nullableUInt64());
-    auto array_nullable_float64 = std::make_shared<DataTypeArray>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>()));
+    auto array_string = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
+    auto array_lc_string = make_intrusive<DataTypeArray>(lc_string);
+    auto array_uint64 = make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
+    auto array_nullable_uint64 = make_intrusive<DataTypeArray>(nullableUInt64());
+    auto array_nullable_float64 = make_intrusive<DataTypeArray>(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFloat64>()));
     auto nullable_uint64 = nullableUInt64();
 
     return ColumnsDescription
     {
-        {"plan_step", std::make_shared<DataTypeUInt64>(), "ID of the join step in the query plan, unique within the query. The same as `plan_step` in `system.processors_profile_log`."},
+        {"plan_step", make_intrusive<DataTypeUInt64>(), "ID of the join step in the query plan, unique within the query. The same as `plan_step` in `system.processors_profile_log`."},
         {"algorithm", lc_string, "The join algorithm that executed the join, e.g. `HASH`, `PARALLEL_HASH`, `GRACE_HASH`, `PARTIAL_MERGE`, `FULL_SORTING_MERGE`, `DIRECT`, as in `system.query_log.used_join_algorithms`."},
         {"kind", lc_string, "Kind of the join as it executed: `INNER`, `LEFT`, `RIGHT`, `FULL`, `CROSS`, `COMMA`, `PASTE`. A swapped join executes the mirrored kind, e.g. `RIGHT` for a `LEFT JOIN` of the query."},
         {"strictness", lc_string, "Strictness of the join as it executed: `ALL`, `ANY`, `RIGHT_ANY`, `SEMI`, `ANTI`, `ASOF`. A hash join whose build keys are all unique executes `ALL` as `RIGHT_ANY`."},
-        {"is_filled", std::make_shared<DataTypeUInt8>(), "1 for a join with a table that is already built, as a `Join` table or a dictionary. Its build statistics are those of that table."},
+        {"is_filled", make_intrusive<DataTypeUInt8>(), "1 for a join with a table that is already built, as a `Join` table or a dictionary. Its build statistics are those of that table."},
         {"probe_keys", array_string, "Keys of the probe side, one per key of every disjunct. String literals in key expressions are replaced with `?`, and `query_masking_rules` are applied."},
         {"build_keys", array_string, "Keys of the build side, in the same order as `probe_keys` and masked in the same way."},
         {"key_types", array_lc_string, "Types of the probe keys, in the same order as `probe_keys`. Empty for a key that is not a column of the probe side's input."},
-        {"disjuncts", std::make_shared<DataTypeUInt32>(), "Number of disjuncts of the `ON` clause, `OR`-ed conditions each with its own keys."},
-        {"has_residual_condition", std::make_shared<DataTypeUInt8>(), "1 if the join evaluates a condition other than the key equality for every pair of matching rows."},
+        {"disjuncts", make_intrusive<DataTypeUInt32>(), "Number of disjuncts of the `ON` clause, `OR`-ed conditions each with its own keys."},
+        {"has_residual_condition", make_intrusive<DataTypeUInt8>(), "1 if the join evaluates a condition other than the key equality for every pair of matching rows."},
         {"hash_table_type", lc_string, "Type of the hash table keys of a hash join, e.g. `key64`, `keys128`, `key_string`, `hashed`. Shows how the key columns were packed. Empty for other algorithms."},
 
         {"build_rows", nullable_uint64, "Rows of the build side the join stored."},
@@ -192,7 +192,7 @@ ColumnsDescription joinElementsDescription()
 
         {"probe_rows", nullable_uint64, "Rows of the probe side that the join processed."},
         {"probe_matched_rows", nullable_uint64, "Rows of the probe side that matched a build row. NULL where it is not counted without extra bookkeeping."},
-        {"output_rows", std::make_shared<DataTypeUInt64>(), "Rows the join step produced."},
+        {"output_rows", make_intrusive<DataTypeUInt64>(), "Rows the join step produced."},
         {"matched_output_rows", nullable_uint64, "Rows of `output_rows` that pair a probe row with a build row, without the rows an outer join outputs for the rows that matched nothing, and 0 for an `ANTI` join. NULL where the matched rows are not counted."},
         {"probe_time_us", nullable_uint64, "Time the threads of the query spent probing the join and emitting its result, in microseconds, summed over the threads. NULL when `log_processors_profiles` is disabled."},
 
@@ -295,7 +295,7 @@ DataTypePtr QueryLogJoin::getColumnType()
         types.push_back(element.type);
         names.push_back(element.name);
     }
-    return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(types, names));
+    return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(types, names));
 }
 
 String QueryLogJoin::getColumnDescription()

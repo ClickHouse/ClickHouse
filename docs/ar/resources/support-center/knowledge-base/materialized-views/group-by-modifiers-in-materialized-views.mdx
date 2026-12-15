@@ -1,0 +1,116 @@
+---
+title: 'هل يمكنني استخدام CUBE أو ROLLUP أو GROUPING SETS في عرض مُجسَّد؟'
+sidebarTitle: 'CUBE وROLLUP وGROUPING SETS في العروض المُجسَّدة'
+slug: /resources/support-center/knowledge-base/materialized-views/group-by-modifiers-in-materialized-views
+description: 'تعمل مُعدِّلات GROUP BY في العرض المُجسَّد التزايدي. خزِّن عمود GROUPING في جدول الهدف حتى لا تختلط صفوف المجاميع الفرعية بالمفاتيح الفارغة أو الصفرية الحقيقية.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Modelling', 'Best Practices']
+keywords: ['materialized view', 'CUBE', 'ROLLUP', 'GROUPING SETS', 'GROUPING', 'subtotals', 'AggregatingMergeTree', 'group_by_use_nulls']
+---
+
+نعم. تعمل `WITH CUBE` و`WITH ROLLUP` و`GROUPING SETS` داخل عبارة `SELECT` في العرض المُجسَّد التزايدي، إذ يحسب العرض المجاميع الفرعية لكل كتلة مُدرَجة ويكتبها في جدول الهدف إلى جانب الصفوف التفصيلية. ولكي تكون النتيجة قابلة للاستخدام، لا بد من أمرين: جدول هدف يدمج الصفوف الواردة من عمليات إدراج مختلفة، وعمود يخزّن مستوى التجميع حتى لا تلتبس صفوف المجاميع الفرعية بالصفوف التفصيلية.
+
+## مثال {#example}
+
+جدول الهدف هو جدول من نوع [`AggregatingMergeTree`](/ar/reference/engines/table-engines/mergetree-family/aggregatingmergetree)، ونتيجة الدالة [`GROUPING`](/ar/reference/functions/aggregate-functions/grouping_function) هي العمود الأول في مفتاح الفرز الخاص به:
+
+```sql
+CREATE TABLE visits
+(
+    country LowCardinality(String),
+    device LowCardinality(String),
+    hits UInt64
+)
+ENGINE = MergeTree
+ORDER BY (country, device);
+
+CREATE TABLE visits_cube
+(
+    grouping_id UInt64,
+    country LowCardinality(String),
+    device LowCardinality(String),
+    hits SimpleAggregateFunction(sum, UInt64)
+)
+ENGINE = AggregatingMergeTree
+ORDER BY (grouping_id, country, device);
+
+CREATE MATERIALIZED VIEW visits_cube_mv TO visits_cube AS
+SELECT
+    grouping(country, device) AS grouping_id,
+    country,
+    device,
+    sum(hits) AS hits
+FROM visits
+GROUP BY
+    country,
+    device
+    WITH CUBE;
+
+INSERT INTO visits VALUES
+    ('DE', 'desktop', 10),
+    ('DE', 'mobile', 20),
+    ('FR', 'desktop', 30),
+    ('', 'mobile', 100);
+
+INSERT INTO visits VALUES ('DE', 'mobile', 5);
+```
+
+يُجمِّع العرض كل عملية `INSERT` على حدة، لذا يحتوي جدول الهدف على عدة صفوف بالمفتاح نفسه إلى أن تدمجها عمليات الدمج في الخلفية. لذلك، أعِد التجميع عند القراءة منه:
+
+```sql
+SELECT
+    grouping_id,
+    country,
+    device,
+    sum(hits) AS hits
+FROM visits_cube
+GROUP BY
+    grouping_id,
+    country,
+    device
+ORDER BY
+    grouping_id,
+    country,
+    device;
+```
+
+```text
+    ┌─grouping_id─┬─country─┬─device──┬─hits─┐
+ 1. │           0 │         │ mobile  │  100 │
+ 2. │           0 │ DE      │ desktop │   10 │
+ 3. │           0 │ DE      │ mobile  │   25 │
+ 4. │           0 │ FR      │ desktop │   30 │
+ 5. │           1 │         │         │  100 │
+ 6. │           1 │ DE      │         │   35 │
+ 7. │           1 │ FR      │         │   30 │
+ 8. │           2 │         │ desktop │   40 │
+ 9. │           2 │         │ mobile  │  125 │
+10. │           3 │         │         │  165 │
+    └─────────────┴─────────┴─────────┴──────┘
+```
+
+تُعيد الدالة `grouping(country, device)` قناع بتات يتضمن بتًا واحدًا لكل وسيطة، ويُضبط هذا البت عندما يُستبعد المفتاح المقابل له أثناء التجميع: تشير القيمة `0` إلى صفوف التفاصيل، و`1` إلى الإجماليات لكل دولة، و`2` إلى الإجماليات لكل جهاز، و`3` إلى الإجمالي الكلي. ولقراءة مستوى واحد، طبّق عامل تصفية عليه، مثل `WHERE grouping_id = 1` للحصول على الإجماليات لكل دولة.
+
+## سبب الحاجة إلى عمود التجميع {#why-the-grouping-column-is-needed}
+
+في صف المجموع الفرعي، يأخذ كل مفتاح لا ينتمي إلى مجموعة التجميع القيمة الافتراضية لنوعه: سلسلة فارغة في هذه الحالة، و`0` للأرقام. لذلك يبدو صف المجموع الفرعي مطابقًا لصف تفصيلي مفتاحه فارغ أو صفر فعلًا. ويتضمن المثال صفًا من هذا النوع، وهو زيارة قيمة `country` فيها فارغة.
+
+من دون `grouping_id`، يحمل الصفان 1 و9 في النتيجة المفتاح نفسه `('', 'mobile')`، وكذلك الصفان 5 و10. ولأن `AggregatingMergeTree` يجمع الصفوف التي تشترك في مفتاح الفرز نفسه، فإن جدول الهدف المرتب حسب `(country, device)` وحده يُعيد قيمة hits تساوي `225` للمفتاح `('', 'mobile')` و`265` للمفتاح `('', '')`. ولا يمثل أيٌّ من الرقمين قيمة تفصيلية ولا مجموعًا فرعيًا.
+
+## تخزين عدد أقل من المستويات {#store-fewer-levels}
+
+يحسب `CUBE` جميع التركيبات الممكنة من المفاتيح، ولذلك فإن كل مفتاح إضافي يضاعف عدد مجموعات التجميع التي تحسبها كل عملية إدراج وتخزّنها. لتخزين عدد أقل من المستويات، استبدل `WITH CUBE` بـ `WITH ROLLUP`، أو حدّد المستويات التي تحتاج إليها صراحةً، مثل `GROUP BY GROUPING SETS ((country, device), (device), ())`.
+
+## بديل: قيم NULL في صفوف المجاميع الفرعية {#alternative-null-in-subtotal-rows}
+
+عند استخدام الإعداد [`group_by_use_nulls`](/ar/reference/settings/session-settings/group-by#group_by_use_nulls)، تصبح مفاتيح صفوف المجاميع الفرعية `NULL` بدلاً من القيم الافتراضية. ولاستخدامه في عرض مُجسَّد:
+
+* أضف `SETTINGS group_by_use_nulls = 1` في نهاية استعلام `SELECT` الخاص بالعرض؛
+* عرّف أعمدة المفتاح في جدول الهدف بالنوع `Nullable`، مثل `LowCardinality(Nullable(String))`؛
+* أنشئ جدول الهدف مع ضبط إعداد `MergeTree` [`allow_nullable_key = 1`](/ar/reference/settings/merge-tree-settings/allow#allow_nullable_key)، لأن مفتاح الفرز الخاص به سيحتوي حينئذٍ على أعمدة `Nullable`.
+
+## صفحات ذات صلة {#related-pages}
+
+* [مُعدِّلات `GROUP BY`: ‏`ROLLUP` و`CUBE` و`GROUPING SETS`](/ar/reference/statements/select/group-by#rollup-modifier)
+* [العروض المجسّدة التزايدية](/ar/concepts/features/materialized-views/incremental-materialized-view)
