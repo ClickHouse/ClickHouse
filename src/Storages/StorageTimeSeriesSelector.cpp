@@ -1,7 +1,6 @@
 #include <Storages/StorageTimeSeriesSelector.h>
 
 #include <Access/Common/AccessFlags.h>
-#include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
@@ -14,6 +13,7 @@
 #include <Core/DecimalFunctions.h>
 #include <Core/Joins.h>
 #include <Core/Settings.h>
+#include <Core/TimeSeries/TimeSeriesTimestampLimits.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -44,6 +44,7 @@
 #include <Storages/TimeSeries/TimeSeriesTagNames.h>
 #include <Storages/TimeSeries/tryGetLiteralAlternatives.h>
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
+#include <Storages/TimeSeries/getTimeSeriesBucket.h>
 #include <Storages/TimeSeries/splitTimeSeriesType.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 
@@ -158,24 +159,6 @@ bool isWithinRecentSamplesTTL(UInt64 recent_samples_ttl_seconds, Int64 now_secon
     return timestamp_seconds >= now_seconds - static_cast<Int64>(recent_samples_ttl_seconds) + safety_margin_seconds;
 }
 
-/// The smallest and the largest timestamps representable in the timestamp type of the table:
-/// `DateTime` and `UInt32` can't hold timestamps before 1970 or after 2106.
-DateTime64 minRepresentableTime(const DataTypePtr & table_timestamp_type)
-{
-    if (isDateTime64(table_timestamp_type))
-        return DateTime64{std::numeric_limits<Int64>::min()};
-    chassert(isDateTime(table_timestamp_type) || isUInt32(table_timestamp_type));
-    return DateTime64{0};
-}
-
-DateTime64 maxRepresentableTime(const DataTypePtr & table_timestamp_type)
-{
-    if (isDateTime64(table_timestamp_type))
-        return DateTime64{std::numeric_limits<Int64>::max()};
-    chassert(isDateTime(table_timestamp_type) || isUInt32(table_timestamp_type));
-    return DateTime64{std::numeric_limits<UInt32>::max()};
-}
-
 /// A closed time range with the type of the timestamps in the table, see `makeTableTimeRange`.
 /// An absent bound is unlimited: the range contains all timestamps if both bounds are absent,
 /// and no timestamps if `min_time > max_time`.
@@ -204,8 +187,8 @@ TableTimeRange makeTableTimeRange(
     const DataTypePtr & table_timestamp_type, const std::optional<DateTime64> & min_time, const std::optional<DateTime64> & max_time, UInt32 time_scale)
 {
     const UInt32 table_timestamp_scale = tryGetDecimalScale(*table_timestamp_type).value_or(0);
-    const DateTime64 min_representable_time = minRepresentableTime(table_timestamp_type);
-    const DateTime64 max_representable_time = maxRepresentableTime(table_timestamp_type);
+    const DateTime64 min_representable_time = timeSeriesMinRepresentableTime(table_timestamp_type);
+    const DateTime64 max_representable_time = timeSeriesMaxRepresentableTime(table_timestamp_type);
 
     TableTimeRange range;
     if (min_time)
@@ -479,36 +462,44 @@ namespace
     }
 
     /// Makes the conditions selecting the rows of a table with time buckets of `bucket_step_seconds` whose buckets intersect `time_range`:
-    /// `bucket >= <the bucket of min_time> AND bucket <= <max_time>`.
+    /// `bucket >= <the bucket of min_time> AND bucket <= <the bucket of max_time>`.
+    /// With `end_inclusive_buckets` (see `TimeSeriesSettings::hasEndInclusiveBuckets`) the column `bucket` is the end of the bucket
+    /// `(bucket - step, bucket]`, otherwise it's the start of the bucket `[bucket, bucket + step)`.
     /// The bounds of `time_range` must have the scale of `table_timestamp_type`.
     ASTs makeBucketConditions(
         const TableTimeRange & time_range,
         UInt64 bucket_step_seconds,
+        bool end_inclusive_buckets,
         const DataTypePtr & table_timestamp_type)
     {
         chassert(bucket_step_seconds);
+        const Decimal64 bucket_step{scaleBucketStep(bucket_step_seconds, table_timestamp_type)};
+
+        /// The bucket of a bound of the time range.
+        auto get_bucket = [&, min_representable_time = timeSeriesMinRepresentableTime(table_timestamp_type),
+                           max_representable_time = timeSeriesMaxRepresentableTime(table_timestamp_type)](DateTime64 time) -> DateTime64
+        {
+            return getTimeSeriesBucket(time, bucket_step, end_inclusive_buckets, min_representable_time, max_representable_time);
+        };
+
         ASTs conditions;
 
+        /// bucket >= <min_bucket>
         if (time_range.min_time)
         {
-            /// The same rounding as in TimeSeriesSink: towards negative infinity, so that a bucket starts at or before its samples.
-            DateTime64 min_bucket{DateLUTImpl::roundDownToMultiple(
-                time_range.min_time->value, scaleBucketStep(bucket_step_seconds, table_timestamp_type))};
-
-            /// bucket >= <min_bucket>
             conditions.push_back(makeASTFunction(
                 "greaterOrEquals",
                 make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket),
-                timeSeriesTimestampToAST(min_bucket, table_timestamp_type)));
+                timeSeriesTimestampToAST(get_bucket(*time_range.min_time), table_timestamp_type)));
         }
 
+        /// bucket <= <max_bucket>
         if (time_range.max_time)
         {
-            /// bucket <= <max_time>
             conditions.push_back(makeASTFunction(
                 "lessOrEquals",
                 make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket),
-                timeSeriesTimestampToAST(*time_range.max_time, table_timestamp_type)));
+                timeSeriesTimestampToAST(get_bucket(*time_range.max_time), table_timestamp_type)));
         }
 
         return conditions;
@@ -665,6 +656,7 @@ namespace
         const TableTimeRange & time_range_to_filter_ids,
         const std::unordered_map<String, String> & column_name_by_tag_name,
         UInt64 tags_bucket_step_seconds,
+        bool end_inclusive_buckets,
         const StorageID & time_ranges_table_id,
         const DataTypePtr & table_timestamp_type)
     {
@@ -676,7 +668,7 @@ namespace
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Instant selector without matchers is not allowed");
 
         if (tags_bucket_step_seconds)
-            insertAtEnd(asts, makeBucketConditions(time_range_to_filter_ids, tags_bucket_step_seconds, table_timestamp_type));
+            insertAtEnd(asts, makeBucketConditions(time_range_to_filter_ids, tags_bucket_step_seconds, end_inclusive_buckets, table_timestamp_type));
         else if (!time_ranges_table_id)
             insertAtEnd(asts, makeTimeRangeConditions(time_range_to_filter_ids, table_timestamp_type));
 
@@ -710,6 +702,7 @@ namespace
         const TableTimeRange & time_range_to_filter_ids,
         const std::unordered_map<String, String> & column_name_by_tag_name,
         UInt64 tags_bucket_step_seconds,
+        bool end_inclusive_buckets,
         const StorageID & time_ranges_table_id,
         const std::optional<TimeSeriesIDRanges> & metric_id_ranges,
         const DataTypePtr & table_timestamp_type)
@@ -755,7 +748,8 @@ namespace
         /// WHERE <filter>
         {
             auto where_filter = makeWhereFilterForTagsTable(
-                matchers, time_range_to_filter_ids, column_name_by_tag_name, tags_bucket_step_seconds, time_ranges_table_id, table_timestamp_type);
+                matchers, time_range_to_filter_ids, column_name_by_tag_name, tags_bucket_step_seconds, end_inclusive_buckets,
+                time_ranges_table_id, table_timestamp_type);
             select_query->setExpression(ASTSelectQuery::Expression::WHERE, std::move(where_filter));
         }
 
@@ -766,15 +760,16 @@ namespace
     }
 
     /// Makes the conditions selecting the rows of a samples table with buckets of samples which can contain samples
-    /// with timestamps in `time_range`: `bucket >= <the bucket of min_time> AND bucket <= <max_time>` for the primary key index,
+    /// with timestamps in `time_range`: the conditions on `bucket` for the primary key index (see makeBucketConditions),
     /// and `max_time >= <min_time> AND min_time <= <max_time>` to skip the rows whose samples are all outside of the range.
     /// The bounds of `time_range` must have the scale of `table_timestamp_type`.
     ASTs makeBucketedSamplesTimeRangeConditions(
         const TableTimeRange & time_range,
         UInt64 samples_bucket_step_seconds,
+        bool end_inclusive_buckets,
         const DataTypePtr & table_timestamp_type)
     {
-        ASTs conditions = makeBucketConditions(time_range, samples_bucket_step_seconds, table_timestamp_type);
+        ASTs conditions = makeBucketConditions(time_range, samples_bucket_step_seconds, end_inclusive_buckets, table_timestamp_type);
 
         /// max_time >= <min_time> AND min_time <= <max_time>
         insertAtEnd(conditions, makeTimeRangeConditions(time_range, table_timestamp_type));
@@ -826,6 +821,7 @@ namespace
         ASTPtr select_query_from_tags_table,
         const TableTimeRange & time_range_to_filter_samples,
         UInt64 samples_bucket_step_seconds,
+        bool end_inclusive_buckets,
         ASTPtr whole_metric_id_range_condition,
         const DataTypePtr & table_timestamp_type)
     {
@@ -841,9 +837,9 @@ namespace
 
         if (samples_bucket_step_seconds)
         {
-            /// bucket >= <min_bucket> AND bucket <= <max_time> AND max_time >= <min_time> AND min_time <= <max_time>
+            /// bucket >= <min_bucket> AND bucket <= <max_bucket> AND max_time >= <min_time> AND min_time <= <max_time>
             insertAtEnd(conditions, makeBucketedSamplesTimeRangeConditions(
-                time_range_to_filter_samples, samples_bucket_step_seconds, table_timestamp_type));
+                time_range_to_filter_samples, samples_bucket_step_seconds, end_inclusive_buckets, table_timestamp_type));
         }
         else
         {
@@ -888,7 +884,7 @@ namespace
     /// SELECT id, timeSeriesSliceSortedArray(samples, <min_time>, <max_time>) AS samples
     ///        [, timeSeriesSliceSortedArray(histograms, <min_time>, <max_time>) AS histograms]
     /// FROM samples_table_id
-    /// WHERE (bucket >= <min_bucket>) AND (bucket <= <max_time>) AND (max_time >= <min_time>) AND (min_time <= <max_time>)
+    /// WHERE (bucket >= <min_bucket>) AND (bucket <= <max_bucket>) AND (max_time >= <min_time>) AND (min_time <= <max_time>)
     ///       AND (id IN <select_query_from_tags_table>)
     ///
     /// with the arrays of the `select_columns` (`samples`, `histograms` or both), each cut to [min_time, max_time].
@@ -905,6 +901,7 @@ namespace
                                            ASTPtr select_query_from_tags_table,
                                            const TableTimeRange & time_range_to_filter_samples,
                                            UInt64 samples_bucket_step_seconds,
+                                           bool end_inclusive_buckets,
                                            ASTPtr whole_metric_id_range_condition,
                                            const DataTypePtr & table_timestamp_type)
     {
@@ -932,8 +929,8 @@ namespace
                     auto sliced = makeASTFunction(
                         "timeSeriesSliceSortedArray",
                         make_intrusive<ASTIdentifier>(column.name),
-                        timeSeriesTimestampToAST(time_range_to_filter_samples.min_time.value_or(minRepresentableTime(table_timestamp_type)), table_timestamp_type),
-                        timeSeriesTimestampToAST(time_range_to_filter_samples.max_time.value_or(maxRepresentableTime(table_timestamp_type)), table_timestamp_type));
+                        timeSeriesTimestampToAST(time_range_to_filter_samples.min_time.value_or(timeSeriesMinRepresentableTime(table_timestamp_type)), table_timestamp_type),
+                        timeSeriesTimestampToAST(time_range_to_filter_samples.max_time.value_or(timeSeriesMaxRepresentableTime(table_timestamp_type)), table_timestamp_type));
                     sliced->setAlias(column.name);
                     select_list.push_back(std::move(sliced));
                 }
@@ -968,7 +965,8 @@ namespace
         /// with the time ranges table joined to filter the time series by time (see addTimeRangesTableJoin).
         {
             auto where_filter = makeWhereFilterForSamplesTable(
-                select_query_from_tags_table, time_range_to_filter_samples, samples_bucket_step_seconds, std::move(whole_metric_id_range_condition), table_timestamp_type);
+                select_query_from_tags_table, time_range_to_filter_samples, samples_bucket_step_seconds, end_inclusive_buckets,
+                std::move(whole_metric_id_range_condition), table_timestamp_type);
             select_query->setExpression(ASTSelectQuery::Expression::WHERE, std::move(where_filter));
         }
 
@@ -1163,6 +1161,7 @@ namespace
         const ColumnsDescription & samples_table_columns,
         const StorageID & tags_table_id,
         UInt64 tags_bucket_step_seconds,
+        bool end_inclusive_buckets,
         const StorageID & time_ranges_table_id,
         const TableTimeRange & time_range_to_filter_ids,
         const DataTypePtr & table_id_type,
@@ -1220,8 +1219,8 @@ namespace
 
             ASTPtr probe_where = makeASTForLogicalAnd(
                 {makeWhereFilterForTagsTable(
-                     name_matcher_only, time_range_to_filter_ids, column_name_by_tag_name, tags_bucket_step_seconds, time_ranges_table_id,
-                     table_timestamp_type),
+                     name_matcher_only, time_range_to_filter_ids, column_name_by_tag_name, tags_bucket_step_seconds, end_inclusive_buckets,
+                     time_ranges_table_id, table_timestamp_type),
                  std::move(counterexample)});
 
             /// SELECT id FROM tags_table WHERE <probe_where>
@@ -1326,7 +1325,8 @@ ASTPtr StorageTimeSeriesSelector::makeSelectIDsQuery(
             matchers, getIDGenerator(time_series_settings, tags_table_metadata->getColumns(), table_id_type), table_id_type);
         select_query = makeSelectQueryFromTagsTable(
             tags_table_id, matchers, time_range_to_filter_ids, makeColumnNameByTagNameMap(time_series_settings),
-            getTagsBucketStepSeconds(time_series_settings), time_ranges_table_id, metric_id_ranges, table_timestamp_type);
+            getTagsBucketStepSeconds(time_series_settings), time_series_settings.hasEndInclusiveBuckets(), time_ranges_table_id,
+            metric_id_ranges, table_timestamp_type);
     }
 
     /// Alias the returned expression (`timeSeriesStoreTags(...)`, which returns `id`) so callers can reference the column by a fixed name.
@@ -1426,6 +1426,7 @@ void StorageTimeSeriesSelector::readImpl(
         matchers, getIDGenerator(*time_series_settings, tags_table_metadata->getColumns(), config.table_id_type), config.table_id_type);
 
     const UInt64 tags_bucket_step_seconds = getTagsBucketStepSeconds(*time_series_settings);
+    const bool end_inclusive_buckets = time_series_settings->hasEndInclusiveBuckets();
 
     /// A table storing one sample per row (see `TimeSeriesSettings::hasBucketedSamples`) can read the samples table by a primary-key
     /// range of the whole metric instead of the id set, if a probe of the tags table shows that the selector matches the whole metric
@@ -1443,6 +1444,7 @@ void StorageTimeSeriesSelector::readImpl(
             samples_table_metadata->getColumns(),
             tags_table_id,
             tags_bucket_step_seconds,
+            end_inclusive_buckets,
             time_ranges_table_id,
             time_range_to_filter_ids,
             config.table_id_type,
@@ -1452,8 +1454,8 @@ void StorageTimeSeriesSelector::readImpl(
     }
 
     ASTPtr select_query_from_tags_table = makeSelectQueryFromTagsTable(
-        tags_table_id, matchers, time_range_to_filter_ids, column_name_by_tag_name, tags_bucket_step_seconds, time_ranges_table_id,
-        metric_id_ranges, config.table_timestamp_type);
+        tags_table_id, matchers, time_range_to_filter_ids, column_name_by_tag_name, tags_bucket_step_seconds, end_inclusive_buckets,
+        time_ranges_table_id, metric_id_ranges, config.table_timestamp_type);
 
     if (whole_metric_id_range_condition)
     {
@@ -1471,6 +1473,7 @@ void StorageTimeSeriesSelector::readImpl(
         select_query_from_tags_table,
         time_range_to_filter_samples,
         samples_bucket_step_seconds,
+        end_inclusive_buckets,
         std::move(whole_metric_id_range_condition),
         config.table_timestamp_type);
 
