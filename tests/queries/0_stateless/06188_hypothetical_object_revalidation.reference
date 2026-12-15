@@ -11,9 +11,11 @@ twin: ok
 --- a real index under the name of the hypothetical one ---
 ILLEGAL_COLUMN
 ILLEGAL_COLUMN
---- a new type of a column that the index reads ---
+--- a new type of a column that the index reads: the estimate is empirical ---
 With i_b (minmax, hypothetical):
 status:       applicable
+skip_ratio:   90.0%
+source:           empirical
 twin: ok
 --- a new column under *: the estimate reads it ---
 With p (normal projection, hypothetical):

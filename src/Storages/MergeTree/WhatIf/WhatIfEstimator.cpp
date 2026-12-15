@@ -127,6 +127,32 @@ std::shared_ptr<MergeTreeData> tryResolveSingleMergeTree(const QueryTreeNodePtr 
     return result;
 }
 
+/// the metadata that the plans of the statement read the table with
+StorageMetadataPtr getPlannedMetadata(const QueryTreeNodePtr & query_tree, const MergeTreeData & data, const ContextPtr & context)
+{
+    const auto root = std::static_pointer_cast<ITableExpressionNode>(query_tree);
+    for (const auto & node : extractTableExpressions(root, /* add_array_join = */ false, /* recursive = */ true))
+    {
+        StoragePtr storage;
+        StorageSnapshotPtr snapshot;
+        if (const auto * table = node->as<TableNode>())
+        {
+            storage = table->getStorage();
+            snapshot = table->getStorageSnapshot();
+        }
+        else if (const auto * table_function = node->as<TableFunctionNode>())
+        {
+            storage = table_function->getStorage();
+            snapshot = table_function->getStorageSnapshot();
+        }
+        if (snapshot && castStorage<MergeTreeData>(storage, DeferredTable::Load).get() == &data)
+            return snapshot->metadata;
+    }
+    /// a table read through another engine, such as `Merge`, has no table expression of its own
+    const auto metadata = data.getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
+    return StorageMetadataPtr(metadata);
+}
+
 /// the baseline counts the marks after the skip indexes of the table, so its reads do not defer them to the data read
 ContextMutablePtr withSkipIndexesInIndexAnalysis(const ContextPtr & context)
 {
@@ -168,7 +194,7 @@ struct HypotheticalObjects
 };
 
 HypotheticalObjects validateHypotheticalObjects(
-    const HypotheticalObjectStore & store, const MergeTreeData & data, const ContextPtr & context)
+    const HypotheticalObjectStore & store, const MergeTreeData & data, const StorageMetadataPtr & metadata, const ContextPtr & context)
 {
     const auto table_id = data.getStorageID();
     HypotheticalObjects objects{store.getForTable(table_id), store.getProjectionsForTable(table_id)};
@@ -177,7 +203,6 @@ HypotheticalObjects validateHypotheticalObjects(
     if (!objects.projections.empty())
         checkHypotheticalObjectTableAccess(/* is_projection = */ true, table_id.getDatabaseName(), table_id.getTableName(), context);
 
-    const auto metadata = data.getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
     for (auto & entry : objects.indexes)
     {
         try
@@ -469,7 +494,8 @@ WhatIfResult estimateHypotheticalObjects(
 
         if (const auto mt = tryResolveSingleMergeTree(analyzed_query))
         {
-            const auto objects = validateHypotheticalObjects(context->getHypotheticalObjectStore(), *mt, context);
+            const auto objects = validateHypotheticalObjects(
+                context->getHypotheticalObjectStore(), *mt, getPlannedMetadata(analyzed_query, *mt, context), context);
 
             /// Empty table -> ReadNothing, report a zero baseline
             if (mt->getActivePartsCount() == 0)
@@ -514,7 +540,8 @@ WhatIfResult estimateHypotheticalObjects(
 
     auto * read_step = read_steps[0];
     const auto & data = read_step->getMergeTreeData();
-    const auto objects = validateHypotheticalObjects(context->getHypotheticalObjectStore(), data, context);
+    const auto objects = validateHypotheticalObjects(
+        context->getHypotheticalObjectStore(), data, getPlannedMetadata(analyzed_query, data, context), context);
 
     /// TODO(yariks5s): FINAL prevents skip indexes from pruning granules (the merge needs every
     /// granule), so a hypothetical index can't help. Report not_applicable

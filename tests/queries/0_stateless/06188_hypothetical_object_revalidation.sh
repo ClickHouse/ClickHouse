@@ -10,15 +10,15 @@ table_settings="add_minmax_index_for_numeric_columns = 0, index_granularity = 10
 
 status()
 {
-    echo "SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT ${2:-a} FROM t WHERE $1 = 42) WHERE explain LIKE 'With %' OR explain LIKE '  status:%'"
+    echo "SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT ${2:-a} FROM t WHERE $1 = 42) WHERE explain LIKE 'With %' OR explain LIKE '  status:%'${3:+ OR match(explain, '^  ($3):')}"
 }
 
 # one client per case, as the hypothetical objects live in the session
 run_case()
 {
-    local order_by="$1" filter_column="$2" alter="$3" create="$4" add="$5" select_columns="${6:-a}"
+    local order_by="$1" filter_column="$2" alter="$3" create="$4" add="$5" select_columns="${6:-a}" detail="${7:-}"
     $CLICKHOUSE_CLIENT -n -q "
-        SET enable_parallel_replicas = 0, optimize_use_projections = 1;
+        SET enable_parallel_replicas = 0, optimize_use_projections = 1, materialize_statistics_on_insert = 0, merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0;
         DROP TABLE IF EXISTS t; DROP TABLE IF EXISTS t_twin;
         CREATE TABLE t (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY ${order_by} SETTINGS ${table_settings};
         CREATE TABLE t_twin AS t;
@@ -26,7 +26,7 @@ run_case()
         ${create};
         ALTER TABLE t ${alter};
         ALTER TABLE t_twin ${alter};
-        $(status "${filter_column}" "${select_columns}");
+        $(status "${filter_column}" "${select_columns}" "${detail}");
         ALTER TABLE t_twin ${add};
         SELECT 'twin: ok';
     "
@@ -53,10 +53,10 @@ $CLICKHOUSE_CLIENT -n -q "
 " 2>&1 | grep -m1 -oE 'ILLEGAL_COLUMN|status: +applicable'
 $CLICKHOUSE_CLIENT -q "ALTER TABLE t ADD INDEX i (b) TYPE minmax" 2>&1 | grep -m1 -oE 'ILLEGAL_COLUMN'
 
-echo "--- a new type of a column that the index reads ---"
+echo "--- a new type of a column that the index reads: the estimate is empirical ---"
 run_case a b "MODIFY COLUMN b UInt32 SETTINGS mutations_sync = 2" \
     "CREATE HYPOTHETICAL INDEX i_b ON t (b) TYPE minmax" \
-    "ADD INDEX i_b (b) TYPE minmax"
+    "ADD INDEX i_b (b) TYPE minmax" a "source|skip_ratio"
 
 echo "--- a new column under *: the estimate reads it ---"
 run_case a b "ADD COLUMN d UInt64" \
