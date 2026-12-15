@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include "config.h"
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Config/YAMLParser.h>
@@ -13,8 +12,6 @@
 #include <Poco/DOM/Text.h>
 #include <Poco/DOM/Attr.h>
 #include <Poco/DOM/Comment.h>
-#include <Poco/FileStream.h>
-#include <Poco/SAX/InputSource.h>
 #include <Poco/XML/XMLWriter.h>
 #include <Poco/Util/XMLConfiguration.h>
 #include <Poco/NumberParser.h>
@@ -27,8 +24,6 @@
 #include <Common/logger_useful.h>
 #include <base/errnoToString.h>
 #include <base/sort.h>
-#include <IO/ReadBufferFromFile.h>
-#include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
@@ -81,7 +76,7 @@ namespace ErrorCodes
 /// are forbidden even as numeric character references, section 4.1) — are passed through verbatim and
 /// rejected by the parser when the synthetic document is reparsed. No escaping scheme can carry them
 /// through XML, so the documented contract is "exact bytes for any XML-1.0-legal text", not "any bytes".
-static std::string escapeForXMLText(std::string_view s)
+static std::string escapeForXMLText(const std::string & s)
 {
     WriteBufferFromOwnString buf;
     writeXMLStringForTextElementOrAttributeValue(s, buf);
@@ -107,12 +102,12 @@ static std::string escapeForXMLText(std::string_view s)
 }
 
 /// For cutting preprocessed path to this base
-[[clang::no_destroy]] static std::string main_config_path;
+static std::string main_config_path;
 
 
 bool ConfigProcessor::isPreprocessedFile(const std::string & path)
 {
-    return endsWith(pathToString(pathFromString(path).stem()), PREPROCESSED_SUFFIX);
+    return endsWith(fs::path(path).stem(), PREPROCESSED_SUFFIX);
 }
 
 
@@ -143,7 +138,7 @@ ConfigProcessor::ConfigProcessor(
     }
 }
 
-[[clang::no_destroy]] static std::unordered_map<std::string, std::string_view> embedded_configs;
+static std::unordered_map<std::string, std::string_view> embedded_configs;
 
 void ConfigProcessor::registerEmbeddedConfig(std::string name, std::string_view content)
 {
@@ -167,17 +162,18 @@ static ElementIdentifier getElementIdentifier(Node * element)
     std::vector<std::pair<std::string, std::string>> attrs_kv;
     for (const Node * node = attrs->item(0); node; node = node->nextSibling())
     {
-        const auto & name = node->nodeName();
+        std::string name = node->nodeName();
         const auto * subst_name_pos = std::find(ConfigProcessor::SUBSTITUTION_ATTRS.begin(), ConfigProcessor::SUBSTITUTION_ATTRS.end(), name);
         if (name == "replace" || name == "remove" || name == "yaml" ||
             subst_name_pos != ConfigProcessor::SUBSTITUTION_ATTRS.end())
             continue;
-        attrs_kv.emplace_back(name, node->nodeValue());
+        std::string value = node->nodeValue();
+        attrs_kv.push_back(std::make_pair(name, value));
     }
     ::sort(attrs_kv.begin(), attrs_kv.end());
 
     ElementIdentifier res;
-    res.emplace_back(element->nodeName());
+    res.push_back(element->nodeName());
     for (const auto & attr : attrs_kv)
     {
         res.push_back(attr.first);
@@ -192,24 +188,14 @@ static Node * getRootNode(Document * document)
     return XMLUtils::getRootNode(document);
 }
 
-static size_t firstNonWhitespacePos(std::string_view s)
+static size_t firstNonWhitespacePos(const std::string & s)
 {
     return s.find_first_not_of(" \t\n\r");
 }
 
-static bool allWhitespace(std::string_view s)
+static bool allWhitespace(const std::string & s)
 {
     return firstNonWhitespacePos(s) == std::string::npos;
-}
-
-/// An empty or whitespace-only file: there is nothing to merge from it.
-/// `ReadBufferFromFile` throws on a read error, which `std::ifstream` would report as a plain end of file.
-static bool isBlankFile(const std::string & path)
-{
-    ReadBufferFromFile in(path);
-    std::string contents;
-    readStringUntilEOF(contents, in);
-    return allWhitespace(contents);
 }
 
 static void deleteAttributesRecursive(Node * root)
@@ -243,7 +229,7 @@ static void mergeAttributes(Element & config_element, Element & with_element)
 {
     auto * with_element_attributes = with_element.attributes();
 
-    for (decltype(with_element_attributes->length()) i = 0; i < with_element_attributes->length(); ++i)
+    for (size_t i = 0; i < with_element_attributes->length(); ++i)
     {
         auto * attr = with_element_attributes->item(i);
         config_element.setAttribute(attr->nodeName(), attr->getNodeValue());
@@ -269,11 +255,12 @@ std::string ConfigProcessor::encryptValue(const std::string & codec_name, const 
     return hex_value;
 }
 
-Poco::XML::XMLString ConfigProcessor::decryptValue(std::string_view codec_name, std::string_view value)
+std::string ConfigProcessor::decryptValue(const std::string & codec_name, const std::string & value)
 {
     EncryptionMethod encryption_method = toEncryptionMethod(codec_name);
     CompressionCodecEncrypted codec(encryption_method);
 
+    Memory<> memory;
     std::string encrypted_value;
 
     try
@@ -285,9 +272,9 @@ Poco::XML::XMLString ConfigProcessor::decryptValue(std::string_view codec_name, 
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot read encrypted text, check for valid characters [0-9a-fA-F] and length");
     }
 
-    Poco::XML::XMLString decrypted_value;
-    decrypted_value.resize(codec.readDecompressedBlockSize(encrypted_value.data()));
-    codec.decompress(encrypted_value.data(), static_cast<UInt32>(encrypted_value.size()), decrypted_value.data());
+    memory.resize(codec.readDecompressedBlockSize(encrypted_value.data()));
+    codec.decompress(encrypted_value.data(), static_cast<UInt32>(encrypted_value.size()), memory.data());
+    std::string decrypted_value(memory.data(), memory.size());
     return decrypted_value;
 }
 
@@ -323,7 +310,7 @@ void ConfigProcessor::decryptEncryptedElements(LoadedConfig & loaded_config)
     loaded_config.configuration = new Poco::Util::XMLConfiguration(loaded_config.preprocessed_xml);
 }
 
-bool ConfigProcessor::hasNodeWithAttribute(Poco::XML::Node * config_root, const Poco::XML::XMLString & attribute_name)
+bool ConfigProcessor::hasNodeWithAttribute(Poco::XML::Node * config_root, const std::string & attribute_name)
 {
     for (Node * node = config_root->firstChild(); node != nullptr; node = node->nextSibling())
     {
@@ -336,7 +323,7 @@ bool ConfigProcessor::hasNodeWithAttribute(Poco::XML::Node * config_root, const 
     return false;
 }
 
-bool ConfigProcessor::hasNodeWithNameAndChildNodeWithAttribute(Poco::XML::Node * config_root, std::string_view node_name, const Poco::XML::XMLString & attribute_name)
+bool ConfigProcessor::hasNodeWithNameAndChildNodeWithAttribute(Poco::XML::Node * config_root, const std::string & node_name, const std::string & attribute_name)
 {
     for (Node * node = config_root->firstChild(); node != nullptr; node = node->nextSibling())
     {
@@ -349,7 +336,7 @@ bool ConfigProcessor::hasNodeWithNameAndChildNodeWithAttribute(Poco::XML::Node *
     return false;
 }
 
-bool ConfigProcessor::hasNodeWithNameAndChildNodeWithAttribute(LoadedConfig & loaded_config, std::string_view node_name, const Poco::XML::XMLString & attribute_name)
+bool ConfigProcessor::hasNodeWithNameAndChildNodeWithAttribute(LoadedConfig & loaded_config, const std::string & node_name, const std::string & attribute_name)
 {
     return hasNodeWithNameAndChildNodeWithAttribute(loaded_config.preprocessed_xml.get(), node_name, attribute_name);
 }
@@ -364,7 +351,7 @@ void ConfigProcessor::hideRecursive(Poco::XML::Node * config_root)
         if (node->nodeType() == Node::ELEMENT_NODE)
         {
             Element & element = dynamic_cast<Element &>(*node);
-            if (element.hasAttribute("hide_in_preprocessed") && Poco::NumberParser::parseBool(fromXMLString(element.getAttribute("hide_in_preprocessed"))))
+            if (element.hasAttribute("hide_in_preprocessed") && Poco::NumberParser::parseBool(element.getAttribute("hide_in_preprocessed")))
             {
                 config_root->removeChild(node);
             } else
@@ -408,7 +395,7 @@ void ConfigProcessor::mergeRecursive(XMLDocumentPtr config, Node * config_root, 
             bool replace = with_element.hasAttribute("replace");
 
             if (remove && replace)
-                throw Poco::Exception(fmt::format("both remove and replace attributes set for element <{}>", with_node->nodeName()));
+                throw Poco::Exception("both remove and replace attributes set for element <" + with_node->nodeName() + ">");
 
             ElementsByIdentifier::iterator it = config_element_by_id.find(getElementIdentifier(with_node));
 
@@ -459,8 +446,8 @@ bool ConfigProcessor::merge(XMLDocumentPtr config, XMLDocumentPtr with)
     Node * config_root = getRootNode(config.get());
     Node * with_root = getRootNode(with.get());
 
-    const auto & config_root_node_name = config_root->nodeName();
-    const auto & merged_root_node_name = with_root->nodeName();
+    std::string config_root_node_name = config_root->nodeName();
+    std::string merged_root_node_name = with_root->nodeName();
 
     /// For compatibility, we treat 'yandex' and 'clickhouse' equivalent.
     /// See https://clickhouse.com/blog/en/2021/clickhouse-inc/
@@ -472,8 +459,8 @@ bool ConfigProcessor::merge(XMLDocumentPtr config, XMLDocumentPtr with)
         if (config_root_node_name != "clickhouse" && config_root_node_name != "yandex")
             return false;
 
-        throw Poco::Exception(fmt::format("Root element doesn't have the corresponding root element as the config file."
-            " It must be <{}>", config_root->nodeName()));
+        throw Poco::Exception("Root element doesn't have the corresponding root element as the config file."
+            " It must be <" + config_root->nodeName() + ">");
     }
 
     mergeRecursive(config, config_root, with_root);
@@ -496,7 +483,7 @@ void ConfigProcessor::doIncludesRecursive(
     {
         for (const auto & substitution : substitutions)
         {
-            auto value = node->nodeValue();
+            std::string value = node->nodeValue();
 
             bool replace_occurred = false;
             size_t pos = 0;
@@ -525,7 +512,7 @@ void ConfigProcessor::doIncludesRecursive(
     }
 
     if (substs_count > 1) /// only one substitution is allowed
-        throw Poco::Exception(fmt::format("More than one substitution attribute is set for element <{}>", node->nodeName()));
+        throw Poco::Exception("More than one substitution attribute is set for element <" + node->nodeName() + ">");
 
     if (node->nodeName() == "include")
     {
@@ -552,16 +539,16 @@ void ConfigProcessor::doIncludesRecursive(
 
     bool included_something = false;
 
-    auto process_include = [&](const Node * include_attr, const std::function<const Node * (const Poco::XML::XMLString &)> & get_node, const char * error_msg)
+    auto process_include = [&](const Node * include_attr, const std::function<const Node * (const std::string &)> & get_node, const char * error_msg)
     {
-        const auto & name = include_attr->getNodeValue();
+        const std::string & name = include_attr->getNodeValue();
         const Node * node_to_include = get_node(name);
         if (!node_to_include)
         {
             if (attributes->getNamedItem("optional"))
                 node->parentNode()->removeChild(node);
             else if (throw_on_bad_incl)
-                throw Poco::Exception(fmt::format("{}{}", error_msg, name));
+                throw Poco::Exception(error_msg + name);
             else
             {
                 if (node->nodeName() == "include")
@@ -634,7 +621,7 @@ void ConfigProcessor::doIncludesRecursive(
 
     if (attr_nodes["incl"]) // we have include subst
     {
-        auto get_incl_node = [&](const Poco::XML::XMLString & name)
+        auto get_incl_node = [&](const std::string & name)
         {
             return include_from ? getRootNode(include_from.get())->getNodeByPath(name) : nullptr;
         };
@@ -646,17 +633,17 @@ void ConfigProcessor::doIncludesRecursive(
     {
         /// only allow substitution for nodes with no value and without "replace"
         if (node->hasChildNodes() && !replace)
-            throw Poco::Exception(fmt::format("Element <{}> has value and does not have 'replace' attribute, can't process from_zk substitution", node->nodeName()));
+            throw Poco::Exception("Element <" + node->nodeName() + "> has value and does not have 'replace' attribute, can't process from_zk substitution");
 
         if (contributing_zk_paths)
-            contributing_zk_paths->emplace(attr_nodes["from_zk"]->getNodeValue());
+            contributing_zk_paths->insert(attr_nodes["from_zk"]->getNodeValue());
 
         if (zk_node_cache)
         {
             XMLDocumentPtr zk_document;
-            auto get_zk_node = [&](const Poco::XML::XMLString & name) -> const Node *
+            auto get_zk_node = [&](const std::string & name) -> const Node *
             {
-                zkutil::ZooKeeperNodeCache::ZNode znode = zk_node_cache->get(fromXMLString(name), zk_changed_event);
+                zkutil::ZooKeeperNodeCache::ZNode znode = zk_node_cache->get(name, zk_changed_event);
                 if (!znode.exists)
                     return nullptr;
 
@@ -689,10 +676,10 @@ void ConfigProcessor::doIncludesRecursive(
                 ///    literal value can contain any XML-1.0-representable text (see the note on
                 ///    `escapeForXMLText` about control characters that XML cannot represent).
                 const size_t pos = firstNonWhitespacePos(znode.contents);
-                if (pos != std::string::npos && std::string_view(znode.contents)[pos] == '<')
+                if (pos != std::string::npos && znode.contents[pos] == '<')
                 {
                     /// Enclose the contents into a fake <from_zk> tag to allow pure text substitutions.
-                    zk_document = dom_parser.parseString(fmt::format("<from_zk>{}</from_zk>", znode.contents));
+                    zk_document = dom_parser.parseString("<from_zk>" + znode.contents + "</from_zk>");
                 }
                 else if (yaml_attr)
                 {
@@ -701,7 +688,7 @@ void ConfigProcessor::doIncludesRecursive(
                     /// identifies this as a structural substitution rather than a leaf value.
                     /// `DummyYAMLParser::parseString` reports that YAML parsing is unavailable in
                     /// builds without `yaml-cpp`, instead of silently treating the subtree as text.
-                    zk_document = YAMLParser::parseString(String(znode.contents));
+                    zk_document = YAMLParser::parseString(znode.contents);
                 }
                 else
                 {
@@ -721,10 +708,10 @@ void ConfigProcessor::doIncludesRecursive(
     {
         /// only allow substitution for nodes with no value and without "replace"
         if (node->hasChildNodes() && !replace)
-            throw Poco::Exception(fmt::format("Element <{}> has value and does not have 'replace' attribute, can't process from_env substitution", node->nodeName()));
+            throw Poco::Exception("Element <" + node->nodeName() + "> has value and does not have 'replace' attribute, can't process from_env substitution");
 
         XMLDocumentPtr env_document;
-        auto get_env_node = [&](const Poco::XML::XMLString & name) -> const Node *
+        auto get_env_node = [&](const std::string & name) -> const Node *
         {
             const char * env_val = std::getenv(name.c_str()); // NOLINT(concurrency-mt-unsafe) // this is safe on Linux glibc/Musl, but potentially not safe on other platforms
             if (env_val == nullptr)
@@ -741,7 +728,7 @@ void ConfigProcessor::doIncludesRecursive(
             {
                 /// A direct environment substitution is always a plain-text value. Escape XML
                 /// special characters so the scalar remains literal even when it resembles XML.
-                env_document = dom_parser.parseString("<from_env>" + escapeForXMLText(env_val) + "</from_env>");
+                env_document = dom_parser.parseString("<from_env>" + escapeForXMLText(std::string{env_val}) + "</from_env>");
             }
 
             return getRootNode(env_document.get());
@@ -772,8 +759,8 @@ ConfigProcessor::Files ConfigProcessor::getConfigMergeFiles(const std::string & 
 {
     Files files;
 
-    fs::path merge_dir_path = pathFromString(config_path);
-    std::set<fs::path> merge_dirs;
+    fs::path merge_dir_path(config_path);
+    std::set<std::string> merge_dirs;
 
     /// Add path_to_config/config_name.d dir
     merge_dir_path.replace_extension("d");
@@ -782,7 +769,7 @@ ConfigProcessor::Files ConfigProcessor::getConfigMergeFiles(const std::string & 
     merge_dir_path.replace_filename("conf.d");
     merge_dirs.insert(merge_dir_path);
 
-    for (const fs::path & merge_dir_name : merge_dirs)
+    for (const std::string & merge_dir_name : merge_dirs)
     {
         if (!fs::exists(merge_dir_name) || !fs::is_directory(merge_dir_name))
             continue;
@@ -790,8 +777,8 @@ ConfigProcessor::Files ConfigProcessor::getConfigMergeFiles(const std::string & 
         for (fs::directory_iterator it(merge_dir_name); it != fs::directory_iterator(); ++it)
         {
             fs::path path(it->path());
-            std::string extension = pathToString(path.extension());
-            std::string base_name = pathToString(path.stem());
+            std::string extension = path.extension();
+            std::string base_name = path.stem();
 
             boost::algorithm::to_lower(extension);
 
@@ -799,7 +786,7 @@ ConfigProcessor::Files ConfigProcessor::getConfigMergeFiles(const std::string & 
             if (fs::is_regular_file(path)
                     && (extension == ".xml" || extension == ".conf" || extension == ".yaml" || extension == ".yml")
                     && !startsWith(base_name, "."))
-                files.push_back(pathToString(it->path()));
+                files.push_back(it->path());
         }
     }
 
@@ -810,37 +797,25 @@ ConfigProcessor::Files ConfigProcessor::getConfigMergeFiles(const std::string & 
     return files;
 }
 
-/// Poco would normalize `..` in the path lexically, which differs from how the kernel resolves it after a symlink.
-static XMLDocumentPtr parseXMLFile(const std::string & config_path, Poco::XML::DOMParser & dom_parser)
-{
-    Poco::FileInputStream stream(config_path);
-    Poco::XML::InputSource source(stream);
-    source.setSystemId(toXMLString(config_path));
-    return dom_parser.parse(&source);
-}
-
 XMLDocumentPtr ConfigProcessor::parseConfig(const std::string & config_path, Poco::XML::DOMParser & dom_parser)
 {
-    fs::path p = pathFromString(config_path);
-    std::string extension = pathToString(p.extension());
+    fs::path p(config_path);
+    std::string extension = p.extension();
     boost::algorithm::to_lower(extension);
 
-    /// `parseXMLFile` hands the path to `Poco::FileInputStream` as a narrow string, but that is fine
-    /// even on Windows: Poco is built with `POCO_WIN32_UTF8`, so its file streams interpret narrow
-    /// paths as UTF-8 and open the file through the wide API.
     if (extension == ".xml")
-        return parseXMLFile(config_path, dom_parser);
+        return dom_parser.parse(config_path);
     if (extension == ".yaml" || extension == ".yml")
         return YAMLParser::parse(config_path);
 
     /// Suppose non regular file parsed as XML, such as pipe: /dev/fd/X (regardless it has .xml extension or not)
-    if (!fs::is_regular_file(p))
-        return parseXMLFile(config_path, dom_parser);
+    if (!fs::is_regular_file(config_path))
+        return dom_parser.parse(config_path);
 
     /// If the regular file begins with < it might be XML, otherwise it might be YAML.
     bool maybe_xml = false;
     {
-        std::ifstream file(p);
+        std::ifstream file(config_path);
         if (!file.is_open())
             throw Exception(ErrorCodes::CANNOT_LOAD_CONFIG, "Unknown format of '{}' config", config_path);
 
@@ -859,7 +834,7 @@ XMLDocumentPtr ConfigProcessor::parseConfig(const std::string & config_path, Poc
         }
     }
     if (maybe_xml)
-        return parseXMLFile(config_path, dom_parser);
+        return dom_parser.parse(config_path);
     return YAMLParser::parse(config_path);
 }
 
@@ -874,7 +849,7 @@ XMLDocumentPtr ConfigProcessor::processConfig(
 
     XMLDocumentPtr config;
 
-    if (fs::exists(pathFromString(path)))
+    if (fs::exists(path))
     {
         config = parseConfig(path, dom_parser);
     }
@@ -898,12 +873,6 @@ XMLDocumentPtr ConfigProcessor::processConfig(
     {
         try
         {
-            if (isBlankFile(merge_file))
-            {
-                LOG_WARNING(log, "Skipping configuration file '{}' because it is empty.", merge_file);
-                continue;
-            }
-
             if (is_config_changed)
                 LOG_DEBUG(log, "Merging configuration file '{}'.", merge_file);
 
@@ -951,7 +920,7 @@ XMLDocumentPtr ConfigProcessor::processConfig(
         /// processIncludes does not try to parse it. We must still call processIncludes
         /// because it also performs from_env/from_zk/incl substitutions on the rest of the
         /// config; skipping it would silently strip those values (issue #101704).
-        if (!throw_on_bad_include_from && !include_from_path.empty() && !fs::exists(pathFromString(include_from_path)))
+        if (!throw_on_bad_include_from && !include_from_path.empty() && !fs::exists(include_from_path))
         {
             LOG_WARNING(log, "File {} (from 'include_from') does not exist. Ignoring.", include_from_path);
             include_from_path.clear();
@@ -1000,7 +969,7 @@ XMLDocumentPtr ConfigProcessor::processConfig(
     comment << "      ";
     NodePtr new_node = config->createTextNode("\n\n");
     config->insertBefore(new_node, config->firstChild());
-    new_node = config->createComment(toXMLString(comment.str()));
+    new_node = config->createComment(comment.str());
     config->insertBefore(new_node, config->firstChild());
 
     return config;
@@ -1039,7 +1008,7 @@ ConfigProcessor::LoadedConfig ConfigProcessor::loadConfig(bool allow_zk_includes
     XMLDocumentPtr config_xml = processConfig(&has_zk_includes, nullptr, nullptr, is_config_changed);
 
     if (has_zk_includes && !allow_zk_includes)
-        throw Poco::Exception("Error while loading config '" + path + "': from_zk includes are not allowed");
+        throw Poco::Exception("Error while loading config '" + path + "': from_zk includes are not allowed!");
 
     ConfigurationPtr configuration(new Poco::Util::XMLConfiguration(config_xml));
 
@@ -1074,7 +1043,7 @@ ConfigProcessor::LoadedConfig ConfigProcessor::loadConfigWithZooKeeperIncludes(
 
         LOG_WARNING(log, "Error while processing from_zk config includes: {}. Config will be loaded from preprocessed file: {}", zk_exception->message(), preprocessed_path);
 
-        config_xml = parseXMLFile(preprocessed_path, dom_parser);
+        config_xml = dom_parser.parse(preprocessed_path);
     }
 
     ConfigurationPtr configuration(new Poco::Util::XMLConfiguration(config_xml));
@@ -1118,33 +1087,33 @@ void ConfigProcessor::savePreprocessedConfig(LoadedConfig & loaded_config, std::
 
             /// If we have config file in YAML format, the preprocessed config will inherit .yaml extension
             /// but will contain config in XML format, so some tools like clickhouse extract-from-config won't work
-            new_path = pathToString(pathFromString(new_path).replace_extension(".xml"));
+            new_path = fs::path(new_path).replace_extension(".xml").string();
 
             if (preprocessed_dir.empty())
             {
                 if (!loaded_config.configuration->has("path"))
                 {
                     // Will use current directory
-                    fs::path parent_path = pathFromString(loaded_config.config_path).parent_path();
-                    preprocessed_dir = pathToString(parent_path);
-                    fs::path fs_new_path = pathFromString(new_path);
-                    fs_new_path.replace_filename(pathFromString(pathToString(fs_new_path.stem()) + PREPROCESSED_SUFFIX + pathToString(fs_new_path.extension())));
-                    new_path = pathToString(fs_new_path);
+                    fs::path parent_path = fs::path(loaded_config.config_path).parent_path();
+                    preprocessed_dir = parent_path.string();
+                    fs::path fs_new_path(new_path);
+                    fs_new_path.replace_filename(fs_new_path.stem().string() + PREPROCESSED_SUFFIX + fs_new_path.extension().string());
+                    new_path = fs_new_path.string();
                 }
                 else
                 {
-                    fs::path loaded_config_path = pathFromString(loaded_config.configuration->getString("path"));
-                    preprocessed_dir = pathToString(loaded_config_path / preprocessed_configs_path);
+                    fs::path loaded_config_path(loaded_config.configuration->getString("path"));
+                    preprocessed_dir = loaded_config_path / preprocessed_configs_path;
                 }
             }
             else
             {
-                fs::path preprocessed_dir_path = pathFromString(preprocessed_dir);
-                preprocessed_dir = pathToString(preprocessed_dir_path / preprocessed_configs_path);
+                fs::path preprocessed_dir_path(preprocessed_dir);
+                preprocessed_dir = (preprocessed_dir_path / preprocessed_configs_path).string();
             }
 
-            preprocessed_path = pathToString(pathFromString(preprocessed_dir) / pathFromString(new_path));
-            auto preprocessed_path_parent = pathFromString(preprocessed_path).parent_path();
+            preprocessed_path = (fs::path(preprocessed_dir) / fs::path(new_path)).string();
+            auto preprocessed_path_parent = fs::path(preprocessed_path).parent_path();
             if (!preprocessed_path_parent.empty())
                 fs::create_directories(preprocessed_path_parent);
         }

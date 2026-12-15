@@ -1,16 +1,12 @@
 #pragma once
 
 #include <functional>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/NamesAndTypes.h>
 #include <Core/Names.h>
-#include <Common/ListWithMemoryTracking.h>
 #include <Common/SipHash.h>
 #include <Interpreters/Context_fwd.h>
 
@@ -122,11 +118,11 @@ public:
         ColumnConstPtr column;
 
         /// If result of this not is deterministic. Checks only this node, not a subtree.
-        [[nodiscard]] bool isDeterministic() const;
+        bool isDeterministic() const;
         /// Follows alias nodes to the expression they name.
-        [[nodiscard]] const Node * getWithoutAlias() const;
+        const Node * getWithoutAlias() const;
         void toTree(JSONBuilder::JSONMap & map) const;
-        [[nodiscard]] UInt64 getHash() const;
+        UInt64 getHash() const;
         /// `build_independent` leaves out what differs between two builds of the same query: the composed
         /// names of derived nodes and prepared-set values, and the index of the analyzer-generated table
         /// qualifier in an INPUT name. See the comment on the definition.
@@ -149,10 +145,10 @@ public:
             bool for_autopr_plan_matching = false) const;
     };
 
-    /// NOTE: the list is an implementation detail.
+    /// NOTE: std::list is an implementation detail.
     /// It allows to add and remove new nodes inplace without reallocation.
     /// Raw pointers to nodes remain valid.
-    using Nodes = ListWithMemoryTracking<Node>;
+    using Nodes = std::list<Node>;
 
 private:
     Nodes nodes;
@@ -169,11 +165,11 @@ public:
     explicit ActionsDAG(const NamesAndTypesList & inputs_);
     explicit ActionsDAG(const ColumnsWithTypeAndName & inputs_, bool duplicate_const_columns = true);
 
-    [[nodiscard]] const Nodes & getNodes() const { return nodes; }
-    [[nodiscard]] NodeRawConstPtrs getNodesPointers() const;
+    const Nodes & getNodes() const { return nodes; }
+    NodeRawConstPtrs getNodesPointers() const;
     static Nodes detachNodes(ActionsDAG && dag);
-    [[nodiscard]] const NodeRawConstPtrs & getInputs() const { return inputs; }
-    [[nodiscard]] const NodeRawConstPtrs & getOutputs() const { return outputs; }
+    const NodeRawConstPtrs & getInputs() const { return inputs; }
+    const NodeRawConstPtrs & getOutputs() const { return outputs; }
 
     /// Build-independent identity of the output named `name` - what that output computes, with the
     /// names this plan build composed left out (see `Node::updateHash`). A step that refers to one of
@@ -187,21 +183,21 @@ public:
     /// Build-independent hash of what the outputs compute, in order: `ALIAS` nodes are looked through, and an `INPUT` is
     /// identified as `writeCacheKeyColumnName` identifies a column of `input_header`. `for_autopr_plan_matching` is
     /// as for `updateHash`.
-    [[nodiscard]] UInt64 getComputedOutputsHash(const Block & input_header, bool for_autopr_plan_matching = false) const;
+    UInt64 getComputedOutputsHash(const Block & input_header, bool for_autopr_plan_matching = false) const;
     /// Output nodes can contain any column returned from DAG. You may manually change it if needed.
     NodeRawConstPtrs & getOutputs() { return outputs; }
 
-    [[nodiscard]] NamesAndTypesList getRequiredColumns() const;
-    [[nodiscard]] Names getRequiredColumnsNames() const;
-    [[nodiscard]] ColumnsWithTypeAndName getResultColumns() const;
-    [[nodiscard]] NamesAndTypesList getNamesAndTypesList() const;
+    NamesAndTypesList getRequiredColumns() const;
+    Names getRequiredColumnsNames() const;
+    ColumnsWithTypeAndName getResultColumns() const;
+    NamesAndTypesList getNamesAndTypesList() const;
 
-    [[nodiscard]] Names getNames() const;
-    [[nodiscard]] std::string dumpNames() const;
-    [[nodiscard]] std::string dumpDAG() const;
+    Names getNames() const;
+    std::string dumpNames() const;
+    std::string dumpDAG() const;
 
-    [[nodiscard]] std::vector<const Node *> getIdToNode() const;
-    [[nodiscard]] UnorderedMapWithMemoryTracking<const Node *, size_t> getNodeToIdMap() const;
+    std::vector<const Node *> getIdToNode() const;
+    std::unordered_map<const Node *, size_t> getNodeToIdMap() const;
 
     void serialize(WriteBuffer & out, SerializedSetsRegistry & registry, const Block * input_header = nullptr) const;
     /// max_type_complexity guards binary type decoding (0 == unlimited). Callers pass the effective
@@ -252,13 +248,13 @@ public:
     const Node & addPlaceholder(std::string name, DataTypePtr type);
 
     /// Find first column by name in output nodes. This search is linear.
-    [[nodiscard]] const Node & findInOutputs(const std::string & name) const;
+    const Node & findInOutputs(const std::string & name) const;
 
     /// Same, but return nullptr if node not found.
-    [[nodiscard]] const Node * tryFindInOutputs(const std::string & name) const;
+    const Node * tryFindInOutputs(const std::string & name) const;
 
     /// Same, but for the list of names.
-    [[nodiscard]] NodeRawConstPtrs findInOutputs(const Names & names) const;
+    NodeRawConstPtrs findInOutputs(const Names & names) const;
 
     /// Find first node with the same name in output nodes and replace it.
     /// If was not found, add node to outputs end.
@@ -271,7 +267,7 @@ public:
     /// `keep_inputs` are forwarded to the internal `removeUnusedActions` as `used_inputs`: source
     /// constants get re-created as free-standing COLUMN outputs by folding, orphaning their INPUTs;
     /// keeping the INPUTs lets the columns keep flowing (needed at distributed stage boundaries).
-    void project(const NamesWithAliases & projection, const UnorderedSetWithMemoryTracking<const Node *> & keep_inputs = {});
+    void project(const NamesWithAliases & projection, const std::unordered_set<const Node *> & keep_inputs = {});
 
     /// Add input for every column from sample_block which is not mapped to existing input.
     void appendInputsForUnusedColumns(const Block & sample_block);
@@ -302,7 +298,7 @@ public:
     /// Remove actions that are not needed to compute output nodes. Keep inputs from used_inputs.
     /// Returns true if any of the actions were removed.
     /// Outputs remain unchanged.
-    bool removeUnusedActions(const UnorderedSetWithMemoryTracking<const Node *> & used_inputs, bool allow_constant_folding = true, bool evaluate_constants = false);
+    bool removeUnusedActions(const std::unordered_set<const Node *> & used_inputs, bool allow_constant_folding = true, bool evaluate_constants = false);
 
     /// Remove actions that are not needed to compute output nodes with required names.
     /// Returns true if any of the actions were removed or if the outputs are changed.
@@ -318,7 +314,7 @@ public:
     /// carve-out for ARRAY_JOIN. Nodes still required by any output are kept.
     /// Caller MUST ensure removed ARRAY_JOIN is recomputed elsewhere in the plan.
     /// Returns count of removed nodes.
-    size_t removeNodes(const UnorderedSetWithMemoryTracking<const Node *> & to_remove);
+    size_t removeNodes(const std::unordered_set<const Node *> & to_remove);
 
     void removeAliasesForFilter(const std::string & filter_name);
 
@@ -331,9 +327,6 @@ public:
     /// `input_header`: the filter column from now on, which the filter removes. So the filter always reads the
     /// constant, and a kept predicate is an ordinary output that removing unused columns can drop.
     void foldFilterPredicateThroughMaterialize(std::string & filter_column_name, bool & remove_filter_column, const Block & input_header);
-
-    /// The constant that `foldFilterPredicateThroughMaterialize` would fold the predicate `node` to, or nullptr.
-    static ColumnConstPtr tryFoldPredicateThroughMaterialize(const Node * node);
 
     /// Collapse structurally equivalent subtrees (aliased duplicates, equal constants, functions with identical arguments)
     /// outputs preserve their names via aliases when needed, dead nodes are pruned
@@ -360,53 +353,46 @@ public:
     ///            \      /
     ///            c * d - e
     static ActionsDAG foldActionsByProjection(
-        const UnorderedMapWithMemoryTracking<const Node *, const Node *> & new_inputs,
+        const std::unordered_map<const Node *, const Node *> & new_inputs,
         const NodeRawConstPtrs & required_outputs);
 
-    [[nodiscard]] bool hasCorrelatedColumns() const noexcept;
-    [[nodiscard]] bool hasArrayJoin() const noexcept;
-    [[nodiscard]] bool hasStatefulFunctions() const;
+    bool hasCorrelatedColumns() const noexcept;
+    bool hasArrayJoin() const noexcept;
+    bool hasStatefulFunctions() const;
     /// Returns true for stateful functions or functions non-deterministic within the query,
     /// including functions in lambda bodies.
-    [[nodiscard]] bool hasNonDeterministicOrStatefulFunctions() const;
-    [[nodiscard]] bool trivial() const noexcept; /// If actions has no functions or array join.
+    bool hasNonDeterministicOrStatefulFunctions() const;
+    bool trivial() const noexcept; /// If actions has no functions or array join.
     void assertDeterministic() const; /// Throw if not isDeterministic.
-    [[nodiscard]] bool hasNonDeterministic() const;
+    bool hasNonDeterministic() const;
     /// A lambda keeps its body in an inner DAG that neither `getNodes()` nor a walk over `Node::children`
     /// reaches, while the node holding it reports the `IFunctionBase` determinism defaults whatever the body
     /// does. True when a body hidden below `node`, at any lambda depth, has a function `is_unsafe` accepts.
     static bool hasUnsafeHiddenLambdaBody(const Node & node, const std::function<bool(const IFunctionBase &)> & is_unsafe);
     /// Inputs below `root` (or `roots`, in one walk) read by a `!isDeterministic()` function, also through a lambda body: the result
     /// may depend on their representation (e.g. constness). `outermost_readers`, if set, receives each node where such a read starts.
-    static UnorderedSetWithMemoryTracking<const Node *> getInputsReadByRepresentation(const Node & root, NodeRawConstPtrs * outermost_readers = nullptr);
-    static UnorderedSetWithMemoryTracking<const Node *> getInputsReadByRepresentation(const NodeRawConstPtrs & roots, NodeRawConstPtrs * outermost_readers = nullptr);
+    static std::unordered_set<const Node *> getInputsReadByRepresentation(const Node & root, NodeRawConstPtrs * outermost_readers = nullptr);
+    static std::unordered_set<const Node *> getInputsReadByRepresentation(const NodeRawConstPtrs & roots, NodeRawConstPtrs * outermost_readers = nullptr);
     /// A computed node reuses an input's name (`CAST(x, ...) AS x`). Names then can't identify carriers.
-    [[nodiscard]] bool hasInputNameShadowedByComputedNode() const;
+    bool hasInputNameShadowedByComputedNode() const;
 
 #if USE_EMBEDDED_COMPILER
-    void compileExpressions(
-        size_t min_count_to_compile_expression,
-        const UnorderedSetWithMemoryTracking<const Node *> & lazy_executed_nodes = {},
-        std::shared_ptr<const ActionsDAG> * uncompiled_actions_dag = nullptr);
+    void compileExpressions(size_t min_count_to_compile_expression, const std::unordered_set<const Node *> & lazy_executed_nodes = {});
     /// The functions `compileExpressions` compiled into `function`, or nullptr if it is not a compiled expression.
     static const std::vector<FunctionBasePtr> * getCompiledFunctions(const IFunctionBase & function);
-    /// For a node compiled by `compileExpressions`: whether its compiled `and`/`or` make it always false, given `is_always_false`
-    /// for its children (`and` needs one argument, `or` all). Any other compiled function is not always false.
-    static bool isCompiledAlwaysFalse(const Node & node, const std::function<bool(const Node *)> & is_always_false);
+    /// For a node compiled from an `and` chain: its children that are conjuncts of that chain. Empty for any other node.
+    static NodeRawConstPtrs getCompiledConjuncts(const Node & node);
 #endif
 
-    using NodeMapping = UnorderedMapWithMemoryTracking<const Node *, const Node *>;
+    using NodeMapping = std::unordered_map<const Node *, const Node *>;
     ActionsDAG clone(NodeMapping & old_to_new_nodes) const;
-    [[nodiscard]] ActionsDAG clone() const;
+    ActionsDAG clone() const;
 
     static ActionsDAG cloneSubDAG(const NodeRawConstPtrs & outputs, bool remove_aliases);
     static ActionsDAG cloneSubDAG(const NodeRawConstPtrs & outputs, NodeMapping & copy_map, bool remove_aliases);
 
     /// Replace each node listed in `substitutions` (a node of this DAG) with a constant COLUMN node.
     void substitute(const std::unordered_map<const Node *, ColumnWithTypeAndName> & substitutions);
-
-    /// turns node into an alias of source in place, so its readers read source
-    void replaceWithAlias(const Node * node, const Node & source);
 
     /// Rewire consumers of the input named `input_name` to a constant. The input node and the output
     /// list are unchanged, so an output that IS that input keeps the value supplied for it; an output
@@ -426,7 +412,7 @@ public:
     ///
     /// In addition, check that result constants are constants according to DAG.
     /// In case if function return constant, but arguments are not constant, materialize it.
-    [[nodiscard]] Block updateHeader(const Block & header) const;
+    Block updateHeader(const Block & header) const;
 
     /// Match DAG inputs to header columns by name (left-to-right, handling duplicates),
     /// replicating the matching logic from updateHeader.
@@ -435,10 +421,10 @@ public:
     ///  - passthrough: header positions not consumed by any DAG input (in order)
     struct MatchedInputPositions
     {
-        VectorWithMemoryTracking<size_t> matched;
-        VectorWithMemoryTracking<size_t> passthrough;
+        std::vector<size_t> matched;
+        std::vector<size_t> passthrough;
     };
-    [[nodiscard]] MatchedInputPositions matchInputPositionsToHeader(const Block & header) const;
+    MatchedInputPositions matchInputPositionsToHeader(const Block & header) const;
 
     /// Same as above, but with an explicit list of input nodes instead of using the DAG's inputs.
     static MatchedInputPositions matchInputNodesToHeader(const NodeRawConstPtrs & input_nodes, const Block & header);
@@ -481,7 +467,6 @@ public:
     /// @param ignore_constant_values - Do not check that constants are same. Use value from result_header.
     /// @param add_cast_columns - Create new columns with converted values instead of replacing original.
     /// @param new_names - Output parameter for new column names when add_cast_columns is used.
-    /// @param nulls_from_source_only - Indexed by result column, marks the casts whose Nullable result must hold only the source NULLs.
     static ActionsDAG makeConvertingActions(
         const ColumnsWithTypeAndName & source,
         const ColumnsWithTypeAndName & result,
@@ -491,8 +476,7 @@ public:
         bool add_cast_columns = false,
         NameToNameMap * new_names = nullptr,
         NameSet * columns_contain_compiled_function = nullptr,
-        bool materialize_constants=true,
-        const std::vector<bool> * nulls_from_source_only = nullptr);
+        bool materialize_constants=true);
     /// Create expression which add const column and then materialize it.
     static ActionsDAG makeAddingColumnActions(ColumnConstPtr column, DataTypePtr type, std::string name);
     static ActionsDAG makeAddingConstantColumnActions(const std::string & name, const DataTypePtr & type, const Field & value);
@@ -526,34 +510,36 @@ public:
     ///   initial DAG    : (a, b, c, d, e) -> (w, x, y, z)  | 1 a 2 b 3 c 4 d 5 e 6      ->  1 2 3 4 5 6 w x y z
     ///   split (first)  : (a, c, d) -> (i, j, k, w, y)     | 1 a 2 b 3 c 4 d 5 e 6      ->  1 2 b 3 4 5 e 6 i j k w y
     ///   split (second) : (i, j, k, y, b, e) -> (x, y, z)  | 1 2 b 3 4 5 e 6 i j k w y  ->  1 2 3 4 5 6 w x y z
-    [[nodiscard]] SplitResult split(UnorderedSetWithMemoryTracking<const Node *> split_nodes, bool create_split_nodes_mapping = false, bool avoid_duplicate_inputs = false) const;
+    SplitResult split(std::unordered_set<const Node *> split_nodes, bool create_split_nodes_mapping = false, bool avoid_duplicate_inputs = false) const;
 
     /// Splits actions into two parts. Returned first half may be swapped with ARRAY JOIN.
-    [[nodiscard]] SplitResult splitActionsBeforeArrayJoin(const Names & array_joined_columns) const;
+    SplitResult splitActionsBeforeArrayJoin(const Names & array_joined_columns) const;
 
     struct SplitArrayJoinResult;
 
     /// Split out the first `arrayJoin` so it can become an ArrayJoinStep between `before` and `after`, nullopt if none.
-    [[nodiscard]] std::optional<SplitArrayJoinResult> extractFirstArrayJoin() const;
+    /// With `nondeterministic_before_expansion`, a non-deterministic node that does not depend on the join
+    /// goes to `before` too, so it is drawn once per source row.
+    std::optional<SplitArrayJoinResult> extractFirstArrayJoin(bool nondeterministic_before_expansion = false) const;
 
     /// Splits actions into two parts. First part has minimal size sufficient for calculation of
     /// column_name and additional_split_nodes. Outputs of initial actions must contain column_name.
-    [[nodiscard]] SplitResult splitActionsForFilter(
+    SplitResult splitActionsForFilter(
         const std::string & column_name,
-        UnorderedSetWithMemoryTracking<const Node *> additional_split_nodes = {}) const;
+        std::unordered_set<const Node *> additional_split_nodes = {}) const;
 
     /// Splits actions into two parts. The first part contains all the calculations required to calculate sort_columns
     /// and additional_split_nodes. The second contains the rest.
-    [[nodiscard]] SplitResult splitActionsBySortingDescription(
+    SplitResult splitActionsBySortingDescription(
         const NameSet & sort_columns,
-        UnorderedSetWithMemoryTracking<const Node *> additional_split_nodes = {}) const;
+        std::unordered_set<const Node *> additional_split_nodes = {}) const;
 
     /** Returns true if filter DAG is always false for inputs with default values.
       *
       * @param filter_name - name of filter node in current DAG.
       * @param input_stream_header - input stream header.
       */
-    [[nodiscard]] bool isFilterAlwaysFalseForDefaultValueInputs(const std::string & filter_name, const Block & input_stream_header) const;
+    bool isFilterAlwaysFalseForDefaultValueInputs(const std::string & filter_name, const Block & input_stream_header) const;
 
     struct ActionsForFilterPushDown;
 
@@ -623,8 +609,6 @@ public:
       * @param equivalent_expression_nodes - a JOIN key can be an expression that this DAG computes again, so no input
       * has its name. The map key is a node of this DAG that computes such a JOIN key. The map value is the name
       * that the JOIN key has in the two maps above, which go by name.
-      * @param keep_runtime_filters_out_of_left_stream - the left stream is only matched against (RIGHT OUTER or ANTI join).
-      * @param keep_runtime_filters_out_of_right_stream - the right stream is only matched against (LEFT OUTER or ANTI join).
       * @param filter_is_always_false - no row passes the filter, and a side whose emptiness empties the join output receives it.
       */
     ActionsForJOINFilterPushDown splitActionsForJOINFilterPushDown(
@@ -635,12 +619,10 @@ public:
         const Names & right_stream_available_columns_to_push_down,
         const Block & right_stream_header,
         const Names & equivalent_columns_to_push_down,
-        const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & equivalent_left_stream_column_to_right_stream_column,
-        const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & equivalent_right_stream_column_to_left_stream_column,
+        const std::unordered_map<std::string, ColumnWithTypeAndName> & equivalent_left_stream_column_to_right_stream_column,
+        const std::unordered_map<std::string, ColumnWithTypeAndName> & equivalent_right_stream_column_to_left_stream_column,
         const NameSet & cross_type_equivalent_columns,
         const UnorderedMapWithMemoryTracking<const Node *, String> & equivalent_expression_nodes,
-        bool keep_runtime_filters_out_of_left_stream,
-        bool keep_runtime_filters_out_of_right_stream,
         bool filter_is_always_false);
 
     /** Build filter dag from multiple filter dags.
@@ -661,17 +643,14 @@ public:
       */
     static std::optional<ActionsDAG> buildFilterActionsDAG(
         const NodeRawConstPtrs & filter_nodes,
-        const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & node_name_to_input_node_column = {},
+        const std::unordered_map<std::string, ColumnWithTypeAndName> & node_name_to_input_node_column = {},
         bool single_output_condition_node = true);
 
     /// Check if `predicate` is a combination of AND functions.
-    /// Returns a list of nodes representing atomic predicates. Right to left.
-    /// An `and` with several parents contributes its atoms once.
+    /// Returns a list of nodes representing atomic predicates.
     static NodeRawConstPtrs extractConjunctionAtoms(const Node * predicate);
-    /// Same, in the written order, the order `and` evaluates them.
-    static NodeRawConstPtrs extractConjunctionAtomsInWrittenOrder(const Node * predicate);
 
-    [[nodiscard]] UInt64 getHash() const;
+    UInt64 getHash() const;
     /// `build_independent` leaves out anything that differs between two builds of the same query -
     /// column names and prepared-set values - so the result identifies what the DAG computes rather
     /// than how this particular plan named it. See `Node::updateHash`.
@@ -719,7 +698,7 @@ public:
     static std::optional<ActionsForFilterPushDown> createActionsForConjunction(
         NodeRawConstPtrs conjunction,
         const ColumnsWithTypeAndName & all_inputs,
-        UnorderedMapWithMemoryTracking<const Node *, const Node *> * cloned_nodes_mapping = nullptr);
+        std::unordered_map<const Node *, const Node *> * cloned_nodes_mapping = nullptr);
 
 private:
     NodeRawConstPtrs getParents(const Node * target) const;
@@ -743,10 +722,7 @@ private:
         bool all_const);
 
 #if USE_EMBEDDED_COMPILER
-    void compileFunctions(
-        size_t min_count_to_compile_expression,
-        const UnorderedSetWithMemoryTracking<const Node *> & lazy_executed_nodes = {},
-        std::shared_ptr<const ActionsDAG> * uncompiled_actions_dag = nullptr);
+    void compileFunctions(size_t min_count_to_compile_expression, const std::unordered_set<const Node *> & lazy_executed_nodes = {});
 #endif
 
     bool removeUnusedConjunctions(NodeRawConstPtrs rejected_conjunctions, Node * predicate, bool removes_filter);
@@ -756,7 +732,7 @@ struct ActionsDAG::SplitResult
 {
     ActionsDAG first;
     ActionsDAG second;
-    UnorderedMapWithMemoryTracking<const Node *, const Node *> split_nodes_mapping;
+    std::unordered_map<const Node *, const Node *> split_nodes_mapping;
 };
 
 struct ActionsDAG::SplitArrayJoinResult

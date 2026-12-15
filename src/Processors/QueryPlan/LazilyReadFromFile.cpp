@@ -1,5 +1,4 @@
 #include <Processors/QueryPlan/LazilyReadFromFile.h>
-#include <Formats/FormatSettings.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/Sources/LazyReadFromFileSource.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -33,7 +32,7 @@ FileLazyMaterializingRows::FileLazyMaterializingRows(LazyFileRegistryPtr file_re
 {
 }
 
-void FileLazyMaterializingRows::filterRangesAndFillRows(PaddedSpan<const UInt64> sorted_indexes)
+void FileLazyMaterializingRows::filterRangesAndFillRows(const PaddedPODArray<UInt64> & sorted_indexes)
 {
     rows_in_files.clear();
 
