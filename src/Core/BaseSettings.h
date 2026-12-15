@@ -94,6 +94,9 @@ struct BaseSettingsHelpers
         /// Flag indicating that changes from config can be picked up without server restart.
         /// Currently only works in CoordinationSettings.
         HOT_RELOAD = 0x80,
+        /// Flag indicating that a `Bool` setting only permits using a feature and does not change the behavior of
+        /// queries that work without it. See `Settings::getFeatureGateNames`. Currently only used in Settings.
+        FEATURE_GATE = 0x100,
     };
 
     static SettingsTierType getTier(UInt64 flags);
@@ -239,12 +242,12 @@ public:
     }
     BaseSettings & operator=(const BaseSettings &) = default;
     BaseSettings & operator=(BaseSettings &&) noexcept = default;
-    virtual ~BaseSettings() = default;
+    ~BaseSettings() = default;
 
     using Traits = TTraits;
 
-    /// Set a setting by name
-    virtual void set(std::string_view name, const Field & value);
+    /// Set a setting by name. A derived settings class can define its own `set`, which `applyChange` calls.
+    void set(std::string_view name, const Field & value);
 
     /// Forcibly store `name` as a custom (string-valued) field, even when it collides with a
     /// built-in setting. Used to transport query parameters (whose user-chosen names may match a
@@ -264,11 +267,13 @@ public:
     /// Get all changed settings as a SettingsChanges struct
     [[nodiscard]] SettingsChanges changes() const;
 
-    /// Apply a single setting change
-    void applyChange(const SettingChange & change);
+    /// Apply a single setting change with the `set` of the class of `self`
+    template <typename Self>
+    void applyChange(this Self & self, const SettingChange & change);
 
-    /// Apply multiple setting changes
-    void applyChanges(const SettingsChanges & changes);
+    /// Apply multiple setting changes with the `set` of the class of `self`
+    template <typename Self>
+    void applyChanges(this Self & self, const SettingsChanges & changes);
 
     /// Reject `SET name` with no value unless `name` is a Bool setting. Every path that applies or
     /// validates a `SettingChange` has to call this, not only `applyChange`: `Context` applies
@@ -574,17 +579,19 @@ void BaseSettings<TTraits>::checkShorthandChanges(const SettingsChanges & change
 }
 
 template <typename TTraits>
-void BaseSettings<TTraits>::applyChange(const SettingChange & change)
+template <typename Self>
+void BaseSettings<TTraits>::applyChange(this Self & self, const SettingChange & change)
 {
-    checkShorthandChange(change);
-    set(change.name, change.value);
+    self.checkShorthandChange(change);
+    self.set(change.name, change.value);
 }
 
 template <typename TTraits>
-void BaseSettings<TTraits>::applyChanges(const SettingsChanges & changes)
+template <typename Self>
+void BaseSettings<TTraits>::applyChanges(this Self & self, const SettingsChanges & changes)
 {
     for (const auto & change : changes)
-        applyChange(change);
+        self.applyChange(change);
 }
 
 template <typename TTraits>
@@ -1459,6 +1466,7 @@ using AliasMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_vi
             std::string_view getDescription(size_t index) const { return field_infos[index].description; } \
             bool isImportant(size_t index) const { return field_infos[index].flags & BaseSettingsHelpers::Flags::IMPORTANT; } \
             bool isHotReload(size_t index) const { return field_infos[index].flags & BaseSettingsHelpers::Flags::HOT_RELOAD; } \
+            bool isFeatureGate(size_t index) const { return field_infos[index].flags & BaseSettingsHelpers::Flags::FEATURE_GATE; } \
             bool affectsClient(size_t index) const { return field_infos[index].flags & BaseSettingsHelpers::Flags::AFFECTS_CLIENT; } \
             bool isDatabaseAndTableSetting(size_t index) const \
             { \
@@ -1511,13 +1519,11 @@ using AliasMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_vi
             } \
             bool isValueChanged(const Data & data, size_t index) const \
             { \
-                const auto & fi = field_infos[index]; \
-                return fi.ops->is_changed(settingPtr(data, fi.data_offset)); \
+                return *static_cast<const bool *>(settingPtr(data, field_infos[index].changed_offset)); \
             } \
             void setValueChanged(Data & data, size_t index, bool changed) const \
             { \
-                const auto & fi = field_infos[index]; \
-                fi.ops->set_changed(settingPtr(data, fi.data_offset), changed); \
+                *static_cast<bool *>(settingPtr(data, field_infos[index].changed_offset)) = changed; \
             } \
             void resetValueToDefault(Data & data, size_t index) const \
             { \
@@ -1569,6 +1575,7 @@ using AliasMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_vi
                 const UInt64 flags; \
                 const SettingFieldOps * ops;                    /* Type-erased ops, shared per type */ \
                 size_t data_offset;                             /* Byte offset within Data struct */ \
+                size_t changed_offset;                          /* Byte offset of the `changed` flag within Data */ \
             }; \
             \
             VectorWithMemoryTracking<FieldInfo> field_infos;                        /* Metadata for all settings */ \
@@ -1758,6 +1765,7 @@ struct SettingFieldInfoInit
             [[maybe_unused]] constexpr int AFFECTS_CLIENT = 0x20; \
             [[maybe_unused]] constexpr int DATABASE_AND_TABLE_SETTING = 0x40; \
             [[maybe_unused]] constexpr int HOT_RELOAD = 0x80; \
+            [[maybe_unused]] constexpr int FEATURE_GATE = 0x100; \
             /* offsetof on non-standard-layout types is well-defined in Clang */ \
             _Pragma("clang diagnostic push") \
             _Pragma("clang diagnostic ignored \"-Winvalid-offsetof\"") \
@@ -1771,7 +1779,12 @@ struct SettingFieldInfoInit
             /* Populate field_infos with one entry per setting */ \
             res.field_infos.reserve(field_info_inits.size()); \
             for (const auto & init : field_info_inits) \
-                res.field_infos.push_back(FieldInfo{String(init.name), init.path, init.type, init.description, init.flags, &init.ops(), init.data_offset}); \
+            { \
+                const SettingFieldOps & ops = init.ops(); \
+                res.field_infos.push_back(FieldInfo{ \
+                    String(init.name), init.path, init.type, init.description, init.flags, &ops, init.data_offset, \
+                    init.data_offset + ops.changed_offset}); \
+            } \
             /* Build name -> index and data offset -> index maps for fast lookups */ \
             for (size_t i = 0, size = res.field_infos.size(); i < size; ++i) \
             { \
