@@ -1,0 +1,18 @@
+<!-- `GROUP BY` of a `UInt64` key and of two of them, at several cardinalities, with and without zero keys.
+     The runner samples at most 10 queries per file. -->
+<test>
+    <!-- 1K keys -->
+    <query>SELECT k, count() FROM (SELECT toUInt64(intHash64(number) % 1000) AS k FROM numbers_mt(250000000)) GROUP BY k FORMAT Null</query>
+    <query>SELECT k, sum(number) FROM (SELECT toUInt64(intHash64(number) % 1000) AS k, number FROM numbers_mt(250000000)) GROUP BY k FORMAT Null</query>
+    <!-- 1M keys -->
+    <query>SELECT k, count() FROM (SELECT toUInt64(intHash64(number) % 1000000) AS k FROM numbers_mt(50000000)) GROUP BY k FORMAT Null</query>
+    <query>SELECT k, sum(number) FROM (SELECT toUInt64(intHash64(number) % 1000000) AS k, number FROM numbers_mt(50000000)) GROUP BY k FORMAT Null</query>
+    <!-- 30M keys -->
+    <query>SELECT k, count() FROM (SELECT intHash64(number) AS k FROM numbers_mt(30000000)) GROUP BY k FORMAT Null</query>
+    <!-- Half of the keys are zero -->
+    <query>SELECT k, count() FROM (SELECT toUInt64(if(number % 2 = 0, 0, intHash64(number) % 1000000)) AS k FROM numbers_mt(50000000)) GROUP BY k FORMAT Null</query>
+    <query>SELECT k, sum(number) FROM (SELECT toUInt64(if(number % 2 = 0, 0, intHash64(number) % 1000000)) AS k, number FROM numbers_mt(50000000)) GROUP BY k FORMAT Null</query>
+    <!-- Two keys, about 1M pairs, in a cell of 24 bytes -->
+    <query>SELECT k, l, count() FROM (SELECT toUInt64(intHash64(number) % 1000) AS k, toUInt64(intHash64(number) % 1001) AS l FROM numbers_mt(50000000)) GROUP BY k, l FORMAT Null</query>
+    <query>SELECT k, l, sum(number) FROM (SELECT toUInt64(if(number % 2 = 0, 0, intHash64(number) % 1000)) AS k, toUInt64(if(number % 2 = 0, 0, intHash64(number) % 1001)) AS l, number FROM numbers_mt(50000000)) GROUP BY k, l FORMAT Null</query>
+</test>

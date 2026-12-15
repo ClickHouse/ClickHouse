@@ -103,6 +103,10 @@ void set(T & x) { x = T{}; }
 
 }
 
+/// Whether a zero mapped value marks the empty cells of `Cell` instead of a zero key (see `ImplicitZeroHashMapCell`).
+template <typename Cell>
+concept CellWithImplicitZeroMapped = requires { requires Cell::implicit_zero_mapped; };
+
 
 /**
   * getKey/Mapped -- methods to get key/"mapped" values from the LookupResult returned by find() and
@@ -1061,7 +1065,8 @@ protected:
 
         Derived & operator++()
         {
-            if (ptr->isZero(*container)) [[unlikely]]
+            /// If iterator was pointed to ZeroValueStorage, move it to the beginning of the main buffer.
+            if (Cell::need_zero_value_storage && ptr->isZero(*container)) [[unlikely]]
             {
                 ptr = container->buf;
                 prefetch_ptr = ptr;
@@ -1159,7 +1164,7 @@ protected:
         Derived & operator++()
         {
             /// If iterator was pointed to ZeroValueStorage, move it to the beginning of the main buffer.
-            if (unlikely(ptr->isZero(*container)))
+            if (Cell::need_zero_value_storage && unlikely(ptr->isZero(*container)))
                 ptr = container->buf;
             else
                 ++ptr;
@@ -1452,6 +1457,56 @@ protected:
         return false;
     }
 
+    /// Makes the place of a key that is known to be absent empty, and returns it.
+    [[nodiscard]] size_t ALWAYS_INLINE placeForAbsentKey(size_t hash_value)
+    {
+        size_t place_value = grower.place(hash_value);
+        if (isRobinHood())
+        {
+            place_value = findInsertionPlaceRobinHood(place_value);
+            if (!buf[place_value].isZero(*this))
+                shiftCellsRight(place_value);
+        }
+        else
+            place_value = findEmptyCell(place_value);
+        return place_value;
+    }
+
+    /// Inserts a key that is known to be absent at `place_value`, where the search of the key stopped.
+    /// The cell stays empty until the caller sets its mapped value, so the buffer grows before the key is placed.
+    template <bool robin_hood, typename KeyHolder>
+    void ALWAYS_INLINE emplaceAbsentKeyWithImplicitZero(size_t place_value, KeyHolder && key_holder,
+                                                        LookupResult & it, bool & inserted, size_t hash_value)
+    {
+        if (unlikely(grower.overflow(m_size + 1)))
+        {
+            try
+            {
+                resize();
+            }
+            catch (...)
+            {
+                inserted = false;
+                keyHolderDiscardKey(key_holder);
+                throw;
+            }
+            place_value = placeForAbsentKey(hash_value);
+        }
+        else if constexpr (robin_hood)
+        {
+            /// The elements that are farther from their optimal positions go first.
+            if (!buf[place_value].isZero(*this))
+                shiftCellsRight(place_value);
+        }
+
+        keyHolderPersistKey(key_holder);
+        new (&buf[place_value]) Cell(keyHolderGetKey(key_holder), *this);
+        buf[place_value].setHash(hash_value);
+        inserted = true;
+        ++m_size;
+        it = &buf[place_value];
+    }
+
     template <typename KeyHolder>
     void ALWAYS_INLINE emplaceNonZeroImpl(size_t place_value, KeyHolder && key_holder,
                                           LookupResult & it, bool & inserted, size_t hash_value)
@@ -1462,6 +1517,12 @@ protected:
         {
             keyHolderDiscardKey(key_holder);
             inserted = false;
+            return;
+        }
+
+        if constexpr (CellWithImplicitZeroMapped<Cell>)
+        {
+            emplaceAbsentKeyWithImplicitZero</*robin_hood=*/false>(place_value, key_holder, it, inserted, hash_value);
             return;
         }
 
@@ -1514,6 +1575,12 @@ protected:
         {
             keyHolderDiscardKey(key_holder);
             inserted = false;
+            return;
+        }
+
+        if constexpr (CellWithImplicitZeroMapped<Cell>)
+        {
+            emplaceAbsentKeyWithImplicitZero</*robin_hood=*/true>(place_value, key_holder, it, inserted, hash_value);
             return;
         }
 
@@ -1675,16 +1742,7 @@ public:
     /// Copy the cell from another hash table. It is assumed that the cell is not zero, and also that there was no such key in the table yet.
     void ALWAYS_INLINE insertUniqueNonZero(const Cell * cell, size_t hash_value)
     {
-        size_t place_value = grower.place(hash_value);
-        if (isRobinHood())
-        {
-            place_value = findInsertionPlaceRobinHood(place_value);
-            if (!buf[place_value].isZero(*this))
-                shiftCellsRight(place_value);
-        }
-        else
-            place_value = findEmptyCell(place_value);
-
+        size_t place_value = placeForAbsentKey(hash_value);
         memcpy(static_cast<void*>(&buf[place_value]), cell, sizeof(*cell));
         ++m_size;
 
@@ -1987,7 +2045,7 @@ public:
     /// and for other values it will be `offset in buffer + 1`
     size_t offsetInternal(ConstLookupResult ptr) const
     {
-        if (ptr->isZero(*this))
+        if (Cell::need_zero_value_storage && ptr->isZero(*this))
             return 0;
         return ptr - buf + 1;
     }

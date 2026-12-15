@@ -4,6 +4,7 @@
 #include <Common/HashTable/HashTable.h>
 #include <Common/HashTable/HashTableAllocator.h>
 #include <Common/HashTable/Prefetching.h>
+#include <base/unaligned.h>
 
 
 /** NOTE HashMap could only be used for memmoveable (position independent) types.
@@ -179,6 +180,32 @@ struct HashMapCellWithSavedHash : public HashMapCell<Key, TMapped, Hash, TState>
     [[nodiscard]] size_t getHash(const Hash & /*hash_function*/) const { return saved_hash; }
 };
 
+/// The cell of a map whose occupied cells never hold a zero mapped value, as a state pointer or a join row reference.
+/// A zero mapped value marks an empty cell, as in `FixedHashMapImplicitZeroCell`, so the zero key is stored like any other.
+/// The cell of an inserted key stays empty until the caller sets its mapped value, so set it right after `emplace`.
+/// In the Robin Hood mode a table left with such a cell can only be destroyed or cleared.
+template <typename BaseCell>
+struct ImplicitZeroHashMapCell : public BaseCell
+{
+    using Base = BaseCell;
+    using typename Base::State;
+    using Key = typename Base::key_type;
+    using Mapped = typename Base::mapped_type;
+
+    using Base::Base;
+
+    static_assert(sizeof(Mapped) == sizeof(UInt64));
+
+    static constexpr bool need_zero_value_storage = false;
+    static constexpr bool implicit_zero_mapped = true;
+
+    [[nodiscard]] bool isZero(const State &) const { return unalignedLoad<UInt64>(&this->value.second) == 0; }
+    static constexpr bool isZero(const Key &, const State &) { return false; }
+
+    /// Not an assignment: the cells are moved by `memcpy`, so the mapped value may be owned by another cell.
+    void setZero() { memset(static_cast<void *>(&this->value.second), 0, sizeof(Mapped)); }
+};
+
 template <
     typename Key,
     typename Cell,
@@ -291,6 +318,7 @@ public:
     }
 
     typename Cell::Mapped & ALWAYS_INLINE operator[](const Key & x)
+    requires (!CellWithImplicitZeroMapped<Cell>)
     {
         LookupResult it;
         bool inserted = false;
@@ -372,6 +400,15 @@ namespace std
 
     template <typename Key, typename TMapped, typename Hash, typename TState>
     struct tuple_element<1, HashMapCellWithSavedHash<Key, TMapped, Hash, TState>> { using type = TMapped; };
+
+    template <typename BaseCell>
+    struct tuple_size<ImplicitZeroHashMapCell<BaseCell>> : std::integral_constant<size_t, 2> { };
+
+    template <typename BaseCell>
+    struct tuple_element<0, ImplicitZeroHashMapCell<BaseCell>> { using type = typename BaseCell::key_type; };
+
+    template <typename BaseCell>
+    struct tuple_element<1, ImplicitZeroHashMapCell<BaseCell>> { using type = typename BaseCell::mapped_type; };
 }
 
 
@@ -391,6 +428,24 @@ template <
     typename Grower = HashTableGrowerWithPrecalculation<>,
     typename Allocator = HashTableAllocator>
 using HashMapWithSavedHash = HashMapTable<Key, HashMapCellWithSavedHash<Key, Mapped, Hash>, Hash, Grower, Allocator>;
+
+/// Maps of mapped values that are never zero, see `ImplicitZeroHashMapCell`.
+template <
+    typename Key,
+    typename Mapped,
+    typename Hash = DefaultHash<Key>,
+    typename Grower = HashTableGrowerWithPrecalculation<>,
+    typename Allocator = HashTableAllocator>
+using ImplicitZeroHashMap = HashMapTable<Key, ImplicitZeroHashMapCell<HashMapCell<Key, Mapped, Hash>>, Hash, Grower, Allocator>;
+
+template <
+    typename Key,
+    typename Mapped,
+    typename Hash = DefaultHash<Key>,
+    typename Grower = HashTableGrowerWithPrecalculation<>,
+    typename Allocator = HashTableAllocator>
+using ImplicitZeroHashMapWithSavedHash
+    = HashMapTable<Key, ImplicitZeroHashMapCell<HashMapCellWithSavedHash<Key, Mapped, Hash>>, Hash, Grower, Allocator>;
 
 template <typename Key, typename Mapped, typename Hash,
     size_t initial_size_degree>

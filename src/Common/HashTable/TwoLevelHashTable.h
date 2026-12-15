@@ -129,10 +129,13 @@ public:
         typename Source::const_iterator it = src.begin();
 
         /// It is assumed that the zero key (stored separately) is first in iteration order.
-        if (it != src.end() && it.getPtr()->isZero(src))
+        if constexpr (Cell::need_zero_value_storage)
         {
-            insert(it->getValue());
-            ++it;
+            if (it != src.end() && it.getPtr()->isZero(src))
+            {
+                insert(it->getValue());
+                ++it;
+            }
         }
 
         for (; it != src.end(); ++it)
@@ -462,7 +465,7 @@ public:
             return impls[0].offsetInternal(ptr);
 
         const size_t buck = getBucketFromHash(ptr->getHash(*this));
-        if (ptr->isZero(impls[buck]))
+        if (Cell::need_zero_value_storage && ptr->isZero(impls[buck]))
             return 0;
 
         chassert(!bucket_cells_prefix.empty(), "computeBucketPrefix must run before an offset is read");

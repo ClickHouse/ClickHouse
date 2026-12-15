@@ -4,6 +4,7 @@
 #include <random>
 #include <ranges>
 #include <unordered_map>
+#include <unordered_set>
 
 #include <Interpreters/AggregationCommon.h>
 
@@ -722,10 +723,10 @@ void checkRandomOperations(size_t num_operations, UInt64 max_key, bool with_eras
             typename Map::LookupResult it;
             bool inserted = false;
             map.emplace(key, it, inserted);
-            ASSERT_EQ(inserted, expected.emplace(key, i).second);
+            ASSERT_EQ(inserted, expected.emplace(key, i + 1).second);
             ASSERT_EQ(it->getKey(), key);
             if (inserted)
-                new (&it->getMapped()) UInt64(i);
+                new (&it->getMapped()) UInt64(i + 1);
             ASSERT_EQ(it->getMapped(), expected[key]);
         }
 
@@ -773,6 +774,134 @@ TEST(HashTableRobinHood, RandomOperations)
         checkRandomOperations<Map>(100000, 1000, with_erase);
         checkRandomOperations<MapWithCollisions>(100000, 1000, with_erase);
     }
+}
+
+TEST(HashTableImplicitZero, RandomOperations)
+{
+    using Map = HashTableWithInvariantsCheck<ImplicitZeroHashMap<UInt64, UInt64, DefaultHash<UInt64>, RobinHoodTestGrower>>;
+    using MapWithSavedHash
+        = HashTableWithInvariantsCheck<ImplicitZeroHashMapWithSavedHash<UInt64, UInt64, DefaultHash<UInt64>, RobinHoodTestGrower>>;
+    using MapWithCollisions = HashTableWithInvariantsCheck<ImplicitZeroHashMap<UInt64, UInt64, CollidingHash, RobinHoodTestGrower>>;
+
+    for (bool with_erase : {false, true})
+    {
+        checkRandomOperations<Map>(200000, 30000, with_erase);
+        checkRandomOperations<MapWithSavedHash>(200000, 30000, with_erase);
+        checkRandomOperations<MapWithCollisions>(200000, 30000, with_erase);
+        checkRandomOperations<Map>(100000, 1000, with_erase);
+        checkRandomOperations<MapWithCollisions>(100000, 1000, with_erase);
+    }
+}
+
+TEST(HashTableImplicitZero, NullingMappedDuringIteration)
+{
+    /// `std::string_view` keys make `forEachValue` take the prefetching iterator above twice this number of cells.
+    constexpr size_t num_keys = 10000;
+    static_assert(num_keys > 2 * PrefetchingHelper::iterationsToMeasure());
+    using Map = ImplicitZeroHashMapWithSavedHash<std::string_view, UInt64>;
+
+    /// The empty string is the zero key.
+    std::vector<std::string> keys(num_keys);
+    for (size_t i = 1; i < num_keys; ++i)
+        keys[i] = std::to_string(i);
+
+    const auto fill = [&](Map & map)
+    {
+        for (size_t i = 0; i < num_keys; ++i)
+        {
+            Map::LookupResult it = nullptr;
+            bool inserted = false;
+            map.emplace(std::string_view(keys[i]), it, inserted);
+            ASSERT_TRUE(inserted);
+            it->getMapped() = i + 1;
+        }
+    };
+
+    const auto check_kept_half = [&](Map & map)
+    {
+        size_t kept = 0;
+        for (const auto & cell : map)
+        {
+            ASSERT_EQ(cell.getKey(), keys[cell.getMapped() - 1]);
+            ++kept;
+        }
+        ASSERT_EQ(kept, num_keys / 2);
+    };
+
+    /// Every second visited cell becomes empty, and the walk still visits every key once.
+    {
+        Map map;
+        fill(map);
+        std::unordered_set<std::string_view> visited;
+        size_t step = 0;
+        for (auto it = map.begin(); it != map.end(); ++it, ++step)
+        {
+            ASSERT_TRUE(visited.insert(it->getKey()).second);
+            if (step % 2 == 0)
+                it->getMapped() = 0;
+        }
+        ASSERT_EQ(visited.size(), num_keys);
+        check_kept_half(map);
+    }
+
+    {
+        Map map;
+        fill(map);
+        std::unordered_set<std::string_view> visited;
+        size_t step = 0;
+        size_t revisits = 0;
+        map.forEachValue(
+            [&](const std::string_view & key, UInt64 & mapped)
+            {
+                if (!visited.insert(key).second)
+                    ++revisits;
+                if (step++ % 2 == 0)
+                    mapped = 0;
+            });
+        ASSERT_EQ(revisits, 0);
+        ASSERT_EQ(visited.size(), num_keys);
+        check_kept_half(map);
+    }
+}
+
+TEST(HashTableImplicitZero, TwoLevelConversionAndOffsets)
+{
+    using Map = ImplicitZeroHashMap<UInt64, UInt64, HashCRC32<UInt64>>;
+    using TwoLevelMap = TwoLevelImplicitZeroHashMap<UInt64, UInt64, HashCRC32<UInt64>>;
+    constexpr UInt64 num_keys = 100000;
+
+    Map map;
+    for (UInt64 key = 0; key < num_keys; ++key)
+    {
+        Map::LookupResult it = nullptr;
+        bool inserted = false;
+        map.emplace(key, it, inserted);
+        ASSERT_TRUE(inserted);
+        it->getMapped() = key + 1;
+    }
+
+    TwoLevelMap two_level(map);
+    ASSERT_EQ(two_level.size(), num_keys);
+    for (UInt64 key = 0; key < num_keys; ++key)
+    {
+        auto * it = two_level.find(key);
+        ASSERT_TRUE(it);
+        ASSERT_EQ(it->getMapped(), key + 1);
+    }
+
+    two_level.computeBucketPrefix();
+    std::vector<bool> seen(two_level.getBufferSizeInCells() + 1);
+    size_t num_cells = 0;
+    for (auto it = two_level.begin(); it != two_level.end(); ++it)
+    {
+        const size_t offset = two_level.offsetInternal(it.getPtr());
+        ASSERT_GE(offset, 1);
+        ASSERT_LE(offset, two_level.getBufferSizeInCells());
+        ASSERT_FALSE(seen[offset]);
+        seen[offset] = true;
+        ++num_cells;
+    }
+    ASSERT_EQ(num_cells, num_keys);
 }
 
 TEST(HashTableRobinHood, GrowerSwitchesInPlace)

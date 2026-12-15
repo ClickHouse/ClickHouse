@@ -1021,9 +1021,7 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
         }
     }
 
-    /// See the comment on the member: the kept-keys cutoff must stay inert for the fixed hash
-    /// map methods, whose tables are bounded by the key space anyway.
-    if (params.shared_kept_keys_for_overflow_any)
+    const bool uses_fixed_hash_map = [&]
     {
         switch (method_chosen)
         {
@@ -1034,11 +1032,24 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
             case AggregatedDataVariants::Type::nullable_key16:
             case AggregatedDataVariants::Type::low_cardinality_key8:
             case AggregatedDataVariants::Type::low_cardinality_key16:
-                shared_kept_keys_cutoff_inert = true;
-                break;
+                return true;
             default:
-                break;
+                return false;
         }
+    }();
+
+    /// See the comment on the member: the kept-keys cutoff must stay inert for the fixed hash
+    /// map methods, whose tables are bounded by the key space anyway.
+    if (params.shared_kept_keys_for_overflow_any && uses_fixed_hash_map)
+        shared_kept_keys_cutoff_inert = true;
+
+    /// The `ANY` overflow mode inserts its kept keys with empty states, and an inline count of zero would make
+    /// such a cell of an implicit-zero hash table empty.
+    if (params.max_rows_to_group_by && params.group_by_overflow_mode == OverflowMode::ANY && !uses_fixed_hash_map)
+    {
+        is_simple_count = false;
+        if (bucket_top_k_rank == BucketTopKRank::InlineCount)
+            bucket_top_k_rank = BucketTopKRank::CountState;
     }
 
     HashMethodContext::Settings cache_settings;

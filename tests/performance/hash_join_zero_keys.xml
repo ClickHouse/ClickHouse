@@ -1,0 +1,23 @@
+<!-- Hash join probes of a `UInt64` key, on one and on several parts of the hash table, with and without
+     zero keys on the probe side. The runner samples at most 10 queries per file. -->
+<test>
+    <settings>
+        <join_algorithm>hash</join_algorithm>
+        <query_plan_join_swap_table>false</query_plan_join_swap_table>
+        <enable_join_runtime_filters>0</enable_join_runtime_filters>
+        <max_bytes_ratio_before_external_join>0</max_bytes_ratio_before_external_join>
+    </settings>
+
+    <!-- 1M right keys, half of the probe keys match -->
+    <query>SELECT count(), sum(r.v) FROM (SELECT intHash64(number) % 2000000 AS k FROM numbers_mt(50000000)) AS l INNER ANY JOIN (SELECT number AS k, number + 1 AS v FROM numbers(1000000)) AS r ON l.k = r.k SETTINGS hash_join_layout = 'serial' FORMAT Null</query>
+    <query>SELECT count(), sum(r.v) FROM (SELECT intHash64(number) % 2000000 AS k FROM numbers_mt(50000000)) AS l INNER ANY JOIN (SELECT number AS k, number + 1 AS v FROM numbers(1000000)) AS r ON l.k = r.k SETTINGS hash_join_layout = 'parallel' FORMAT Null</query>
+    <!-- 16M right keys, beyond the caches -->
+    <query>SELECT count(), sum(r.v) FROM (SELECT intHash64(number) % 32000000 AS k FROM numbers_mt(20000000)) AS l INNER ANY JOIN (SELECT number AS k, number + 1 AS v FROM numbers(16000000)) AS r ON l.k = r.k SETTINGS hash_join_layout = 'serial' FORMAT Null</query>
+    <query>SELECT count(), sum(r.v) FROM (SELECT intHash64(number) % 32000000 AS k FROM numbers_mt(20000000)) AS l INNER ANY JOIN (SELECT number AS k, number + 1 AS v FROM numbers(16000000)) AS r ON l.k = r.k SETTINGS hash_join_layout = 'parallel' FORMAT Null</query>
+    <!-- Half of the probe keys are zero -->
+    <query>SELECT count(), sum(r.v) FROM (SELECT if(number % 2 = 0, 0, intHash64(number) % 2000000) AS k FROM numbers_mt(50000000)) AS l INNER ANY JOIN (SELECT number AS k, number + 1 AS v FROM numbers(1000000)) AS r ON l.k = r.k SETTINGS hash_join_layout = 'serial' FORMAT Null</query>
+    <query>SELECT count(), sum(r.v) FROM (SELECT if(number % 2 = 0, 0, intHash64(number) % 2000000) AS k FROM numbers_mt(50000000)) AS l INNER ANY JOIN (SELECT number AS k, number + 1 AS v FROM numbers(1000000)) AS r ON l.k = r.k SETTINGS hash_join_layout = 'parallel' FORMAT Null</query>
+    <!-- ALL join, two right rows per key -->
+    <query>SELECT count(), sum(r.v) FROM (SELECT intHash64(number) % 2000000 AS k FROM numbers_mt(20000000)) AS l LEFT ALL JOIN (SELECT intDiv(number, 2) AS k, number + 1 AS v FROM numbers(2000000)) AS r ON l.k = r.k SETTINGS hash_join_layout = 'serial' FORMAT Null</query>
+    <query>SELECT count(), sum(r.v) FROM (SELECT intHash64(number) % 2000000 AS k FROM numbers_mt(20000000)) AS l LEFT ALL JOIN (SELECT intDiv(number, 2) AS k, number + 1 AS v FROM numbers(2000000)) AS r ON l.k = r.k SETTINGS hash_join_layout = 'parallel' FORMAT Null</query>
+</test>
