@@ -1,0 +1,9 @@
+alone           ACCESS_DENIED
+split           ACCESS_DENIED
+split, cluster  ACCESS_DENIED
+split, none     ACCESS_DENIED
+stored          0
+leaked          0
+split, no error ACCESS_DENIED
+together        accepted
+applied         1

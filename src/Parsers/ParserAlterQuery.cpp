@@ -3721,7 +3721,7 @@ SELECT * FROM mv;
 - `SQL SECURITY DEFINER` with a definer that is not the current user: `SET DEFINER` on that definer.
 - `SQL SECURITY NONE`: `ALLOW SQL SECURITY NONE`.
 
-When the same statement changes the SQL security with `MODIFY SQL SECURITY`, these grants are required for the new SQL security instead of the old one.
+When the same statement changes the SQL security with `MODIFY SQL SECURITY`, these grants are required for the new SQL security instead of the old one. This holds only when no mutation or partition command, such as `DELETE`, comes between `MODIFY QUERY` and `MODIFY SQL SECURITY`. Such a command splits the statement into steps that are applied one by one, so the grants for the old SQL security are required as well.
 
 With `ON CLUSTER`, the statement is authorized on the host where it runs, so that host must have the view. Otherwise the statement fails with `UNKNOWN_TABLE`.
 
