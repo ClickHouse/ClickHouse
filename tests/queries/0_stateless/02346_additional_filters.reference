@@ -285,14 +285,18 @@ select key, value from atf_merge order by key settings additional_table_filters 
 6	60
 select value >= 20, count() from atf_merge group by 1 order by 1 settings additional_table_filters = {'atf_merge' : 'value >= 20'};
 1	3
+select key, value from atf_merge order by key settings additional_table_filters = {'atf_merge' : 'value >= 20', 'atf_local' : 'value < 20'};
+2	20
+5	50
+6	60
 select count() from atf_merge2 settings additional_table_filters = {'atf_merge2' : 'value >= 20'};
 5
 select count() from merge(currentDatabase(), '^(atf_local|atf_remote_dist)$') as m settings additional_table_filters = {'m' : 'value >= 20'};
 3
 select count() from atf_merge_outer settings additional_table_filters = {'atf_merge_outer' : 'value >= 20'};
 3
-select count() from atf_merge_dist settings additional_table_filters = {'atf_merge_dist' : 'value >= 20'};
-4
+select count() from atf_merge_dist settings additional_table_filters = {'atf_merge_dist' : 'value >= 55'};
+2
 select count() > 0 from (explain select count() from atf_merge_dist settings additional_table_filters = {'atf_merge_dist' : 'value >= 20'}) where explain ilike '%MergingAggregated%';
 1
 -- the filter is applied once: a non-deterministic filter keeps about half of the rows

@@ -144,6 +144,10 @@ FilterDAGInfo buildFilterInfo(QueryTreeNodePtr filter_query_tree,
 
 ASTPtr parseAdditionalResultFilter(const Settings & settings);
 
+/// AST-level counterpart of `containsFunctionVolatileInScopeOfQuery`, for filters that are not part of the
+/// query tree. A function that is not found in `FunctionFactory` is treated as volatile (fail-close).
+bool astContainsFunctionVolatileInScopeOfQuery(const ASTPtr & ast, const ContextPtr & context);
+
 /// Make the outputs of a filter DAG over `header` the columns of `header` in their order, followed by
 /// `filter_node` unless it is itself one of them, so that `FilterStep` keeps the header as it is. A filter
 /// DAG has inputs only for the columns its expression references, in first-use order, and `FilterStep`

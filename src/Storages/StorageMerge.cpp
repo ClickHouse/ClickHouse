@@ -2094,8 +2094,10 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
     const bool select_only_required_columns
         = common_processed_stage == QueryProcessingStage::FetchColumns && storage->isRemote();
 
-    /// At `FetchColumns` the planner applies the `additional_table_filters` of this table above the read.
-    if (select_only_required_columns)
+    /// At `FetchColumns` the planner applies this table's `additional_table_filters` above the read, so a remote child
+    /// may apply its copy too only when applying it twice is the same as once.
+    if (select_only_required_columns
+        && astContainsFunctionVolatileInScopeOfQuery(modified_query_info.additional_filter_ast, modified_context))
         modified_query_info.additional_filter_ast = nullptr;
 
     if (modified_query_info.table_expression)

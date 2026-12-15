@@ -139,10 +139,11 @@ create table atf_merge_outer as atf_local engine = Merge(currentDatabase(), '^at
 -- { echoOn }
 select key, value from atf_merge order by key settings additional_table_filters = {'atf_merge' : 'value >= 20'};
 select value >= 20, count() from atf_merge group by 1 order by 1 settings additional_table_filters = {'atf_merge' : 'value >= 20'};
+select key, value from atf_merge order by key settings additional_table_filters = {'atf_merge' : 'value >= 20', 'atf_local' : 'value < 20'};
 select count() from atf_merge2 settings additional_table_filters = {'atf_merge2' : 'value >= 20'};
 select count() from merge(currentDatabase(), '^(atf_local|atf_remote_dist)$') as m settings additional_table_filters = {'m' : 'value >= 20'};
 select count() from atf_merge_outer settings additional_table_filters = {'atf_merge_outer' : 'value >= 20'};
-select count() from atf_merge_dist settings additional_table_filters = {'atf_merge_dist' : 'value >= 20'};
+select count() from atf_merge_dist settings additional_table_filters = {'atf_merge_dist' : 'value >= 55'};
 select count() > 0 from (explain select count() from atf_merge_dist settings additional_table_filters = {'atf_merge_dist' : 'value >= 20'}) where explain ilike '%MergingAggregated%';
 
 -- { echoOff }

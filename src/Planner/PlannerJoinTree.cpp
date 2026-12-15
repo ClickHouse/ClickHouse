@@ -1279,31 +1279,6 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
     }
 }
 
-/// AST-level counterpart of `containsFunctionVolatileInScopeOfQuery`, for filters that are not part of the
-/// query tree. A function that is not found in `FunctionFactory` is treated as volatile (fail-close).
-bool astContainsFunctionVolatileInScopeOfQuery(const ASTPtr & ast, const ContextPtr & context)
-{
-    if (!ast)
-        return false;
-
-    if (const auto * function = ast->as<ASTFunction>())
-    {
-        if (!function->name.empty() && function->name != "lambda")
-        {
-            auto builder = FunctionFactory::instance().tryGet(function->name, context);
-            if (!builder || !builder->isDeterministicInScopeOfQuery() || builder->isStateful())
-                return true;
-        }
-    }
-
-    for (const auto & child : ast->children)
-    {
-        if (astContainsFunctionVolatileInScopeOfQuery(child, context))
-            return true;
-    }
-    return false;
-}
-
 /// Whether a table read inside the `LATERAL` subquery gets a hidden filter (a row policy or
 /// `additional_table_filters`) with a function volatile within the query. These filters are attached at
 /// table-read planning time, so `containsFunctionVolatileInScopeOfQuery` on the query tree does not see them,
