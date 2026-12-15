@@ -1,3 +1,4 @@
+#include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/ColumnTuple.h>
@@ -99,7 +100,7 @@ ColumnPtr getDefaultRowsProbe(const ColumnWithTypeAndName & argument)
     return probe;
 }
 
-/// For native numbers, fill the result while building the mask for the next argument.
+/// For numbers, fill the result while building the mask for the next argument.
 /// The rows still unresolved at the end form the null map of a `Nullable` result.
 template <typename T>
 ColumnPtr executeLazyNumbers(ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t rows)
@@ -124,9 +125,10 @@ ColumnPtr executeLazyNumbers(ColumnsWithTypeAndName & arguments, const DataTypeP
     }
 
     const auto number_type = removeNullable(result_type);
-    auto result = ColumnVector<T>::create(rows, T{});
+    auto result = number_type->createColumn();
+    result->insertManyDefaults(rows);
     auto unresolved = ColumnUInt8::create(rows, static_cast<UInt8>(1));
-    auto & data = result->getData();
+    auto & data = assert_cast<ColumnVectorOrDecimal<T> &>(*result).getData();
     auto & mask = unresolved->getData();
     for (size_t i = first; i < arguments.size(); ++i)
     {
@@ -134,11 +136,10 @@ ColumnPtr executeLazyNumbers(ColumnsWithTypeAndName & arguments, const DataTypeP
         if (i != first)
             maskedExecute(argument, mask);
 
-        /// Widening native numbers preserves zero. Keep the original nullability because
-        /// zero is a value for `Nullable` arguments and the default for plain numbers.
+        /// Keep the original nullability because zero is a value for `Nullable` arguments.
         const auto column = castColumn(argument, argument.type->isNullable() ? result_type : number_type)->convertToFullIfWrapped();
         const auto * nullable = typeid_cast<const ColumnNullable *>(column.get());
-        const auto & values = assert_cast<const ColumnVector<T> &>(nullable ? nullable->getNestedColumn() : *column);
+        const auto & values = assert_cast<const ColumnVectorOrDecimal<T> &>(nullable ? nullable->getNestedColumn() : *column);
         size_t remaining = 0;
         for (size_t row = 0; row < rows; ++row)
         {
@@ -280,12 +281,15 @@ public:
                 return result_type->createColumn();
 
             evaluated = input_arguments;
-            const auto is_native_number = [](const ColumnWithTypeAndName & arg)
-            {
-                return isNativeNumber(removeNullable(*arg.type));
-            };
             const auto & nested_type = removeNullable(*result_type);
-            if (isNativeNumber(nested_type) && std::ranges::all_of(evaluated, is_native_number))
+            const auto preserves_default = [&](const ColumnWithTypeAndName & arg)
+            {
+                const auto & type = removeNullable(*arg.type);
+                /// Widening integers and floats preserves zero. Rescaling decimals can overflow,
+                /// so use the original column to check defaults when decimal types differ.
+                return isDecimal(nested_type) ? type.equals(nested_type) : isNumber(type);
+            };
+            if (isNumber(nested_type) && std::ranges::all_of(evaluated, preserves_default))
             {
                 ColumnPtr result;
                 auto execute_numeric = [&]<typename T>(TypePair<void, T>)
@@ -293,8 +297,8 @@ public:
                     result = executeLazyNumbers<T>(evaluated, result_type, input_rows_count);
                     return true;
                 };
-                if (!callOnBasicType<void, true, true, false, false>(nested_type.getTypeId(), execute_numeric))
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected native number type {}", nested_type.getName());
+                if (!callOnBasicType<void, true, true, true, false>(nested_type.getTypeId(), execute_numeric))
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected number type {}", nested_type.getName());
                 return result;
             }
 
