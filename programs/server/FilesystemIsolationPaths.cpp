@@ -1,4 +1,5 @@
 #include <FilesystemIsolationPaths.h>
+#include <base/clickhouseGetEnv.h>
 
 #include <Core/Defines.h>
 #include <Common/Config/ConfigProcessor.h>
@@ -162,7 +163,7 @@ public:
         /// The socket of the service manager, which the server notifies when it is ready (`systemdNotify`), unless the
         /// supervisor does. Only the socket is visible, not its directory. A socket on a read-only mount can still be
         /// sent to. A name starting with `@` is an abstract socket, which is not in the filesystem.
-        if (const char * notify_socket = std::getenv("NOTIFY_SOCKET"); !with_supervisor && notify_socket && *notify_socket == '/') // NOLINT(concurrency-mt-unsafe)
+        if (const char * notify_socket = clickhouseGetEnv("NOTIFY_SOCKET"); !with_supervisor && notify_socket && *notify_socket == '/')
             add(notify_socket, Access::ReadOnly, "the environment variable NOTIFY_SOCKET");
 
         /// If it is a link, as `/dev/log -> /run/systemd/journal/dev-log` with systemd, the directory of its target, so
@@ -961,7 +962,7 @@ private:
                  "AWS_SHARED_CREDENTIALS_FILE",
                  "AZURE_FEDERATED_TOKEN_FILE"})
         {
-            const char * value = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
+            const char * value = clickhouseGetEnv(name);
             if (value && *value)
                 addLocation(absolute(value, runtime_directory), Access::ReadOnly, fmt::format("the environment variable {}", name),
                     /* only_file_in_shared_directory = */ true, /* skip_unreachable = */ true);
@@ -994,7 +995,7 @@ private:
     static std::string getHomeDirectory()
     {
         std::string home;
-        if (const char * value = std::getenv("HOME")) // NOLINT(concurrency-mt-unsafe)
+        if (const char * value = clickhouseGetEnv("HOME"))
             home = value;
 
         /// There is no user database on Windows, and the filesystem is not isolated there anyway.
