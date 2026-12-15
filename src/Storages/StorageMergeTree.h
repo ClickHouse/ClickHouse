@@ -496,7 +496,8 @@ private:
     /// Touches no state guarded by `currently_processing_in_background_mutex`, so
     /// it is safe to call without that lock. The result must subsequently be
     /// passed to `addPreparedMutationEntry` under the mutex.
-    PreparedMutationEntry prepareMutationEntry(const MutationCommands & commands, ContextPtr query_context);
+    /// `admission_epoch` is the leadership epoch the caller captured before its write gate (`assertNotReadonly`).
+    PreparedMutationEntry prepareMutationEntry(const MutationCommands & commands, ContextPtr query_context, UInt64 admission_epoch);
 
     /// Register a prepared mutation in `current_mutations_by_version` and
     /// increment `mutation_counters`. Caller must hold

@@ -1340,6 +1340,8 @@ void StorageMergeTree::alter(
     {
         return c.type == AlterCommand::MODIFY_SETTING || c.type == AlterCommand::RESET_SETTING;
     });
+    /// Before the gate, see `prepareMutationEntry`.
+    const UInt64 admission_epoch = currentLeadershipEpoch();
     if (!only_setting_changes)
         assertNotReadonly();
 
@@ -1645,7 +1647,7 @@ void StorageMergeTree::alter(
                 checkMetadataProperties(new_metadata, old_metadata, local_context);
 
                 if (!maybe_mutation_commands.empty())
-                    prepared.emplace(prepareMutationEntry(maybe_mutation_commands, local_context));
+                    prepared.emplace(prepareMutationEntry(maybe_mutation_commands, local_context, admission_epoch));
 
                 /// Not under `currently_processing_in_background_mutex`: `alterTable` takes
                 /// `DatabaseAtomic::mutex`, which would invert lock order with the
@@ -2003,13 +2005,11 @@ MergeMutateSelectedEntry::~MergeMutateSelectedEntry()
 }
 
 StorageMergeTree::PreparedMutationEntry StorageMergeTree::prepareMutationEntry(
-    const MutationCommands & commands, ContextPtr query_context)
+    const MutationCommands & commands, ContextPtr query_context, UInt64 admission_epoch)
 {
-    /// Capture the leadership epoch before any shared state is prepared (the temporary mutation
-    /// file written by the entry constructor and the block number allocated below), so the fence
-    /// before `entry.commit` can reject an entry whose block number was allocated under a lease
-    /// that was lost and reacquired in between.
-    const UInt64 admission_epoch = currentLeadershipEpoch();
+    /// The caller captures the leadership epoch before its write gate (`assertNotReadonly`), as `write`,
+    /// `updateLightweight` and `killMutation` do, so the fence before `entry.commit` can reject an entry whose
+    /// block number was allocated under a lease that was lost and reacquired at any moment after the gate.
 
     /// Choose any disk, because when we load mutations we search them at each disk
     /// where storage can be placed. See `loadMutations`.
@@ -2428,6 +2428,8 @@ void StorageMergeTree::setMutationCSN(const String & mutation_id, CSN csn)
 
 void StorageMergeTree::mutate(const MutationCommands & commands, ContextPtr query_context)
 {
+    /// Before the gate, see `prepareMutationEntry`.
+    const UInt64 admission_epoch = currentLeadershipEpoch();
     assertNotReadonly();
     stopDelayingMergesAfterStartup();
 
@@ -2477,7 +2479,7 @@ void StorageMergeTree::mutate(const MutationCommands & commands, ContextPtr quer
                 "You can change this timeout with `lock_acquire_timeout` setting",
                 query_context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds());
         }
-        prepared.emplace(prepareMutationEntry(commands, query_context));
+        prepared.emplace(prepareMutationEntry(commands, query_context, admission_epoch));
     }
     Int64 version = startMutation(std::move(*prepared), query_context);
 
