@@ -52,7 +52,8 @@ inserts()
 
     echo "asynchronous INSERT"
     seq 1000000 1999999 | awk '{print $1 "\t" $1}' | insert "async_$1" "INSERT INTO src ${SETTINGS},
-        async_insert = 1, wait_for_async_insert = 1, async_insert_busy_timeout_max_ms = 100 FORMAT TSV"
+        async_insert = 1, wait_for_async_insert = 1, async_insert_busy_timeout_max_ms = 100,
+        async_insert_max_data_size = 100000000 FORMAT TSV"
 
     $CLICKHOUSE_CLIENT -q "SELECT count() FROM src; SELECT uniqExact(k) FROM dst"
 }
