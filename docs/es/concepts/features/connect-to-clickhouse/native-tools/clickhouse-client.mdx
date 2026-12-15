@@ -555,7 +555,7 @@ Es un menú: las teclas `Up` y `Down` mueven la selección, `Enter` acepta la op
 
 * **La herramienta de línea de comandos `ant` de Anthropic**, si está instalada. Inicia sesión en una cuenta de Claude Console en el navegador, y el uso se factura a esa cuenta igual que el uso con una clave de API. Si no hay ninguna sesión iniciada, el Client ofrece ejecutar `ant auth login` por usted. El Client guarda el comando que imprime un token de acceso de corta duración (`ant auth print-credentials --access-token`), nunca un token: ejecuta el comando cada vez que necesita uno.
 * **Un servidor de modelos propio**: [Ollama](https://ollama.com) (en la dirección indicada por la variable de entorno `OLLAMA_HOST`, `127.0.0.1:11434` de forma predeterminada) o [LM Studio](https://lmstudio.ai) (`127.0.0.1:1234`). Un servidor en su máquina se ofrece si responde. Si `OLLAMA_HOST` apunta a otra máquina, se ofrece el Ollama de esa máquina sin enviarle ninguna solicitud, y el Client solo lo consulta cuando usted lo elige. El Client enumera los modelos del servidor para que elija uno. El asistente necesita un modelo que admita llamadas a herramientas.
-* **Una clave de API** de Anthropic, de OpenAI o de la API de Gemini de Google, que usted escribe o pega. La clave no se muestra: en su lugar aparece un punto por cada carácter.
+* **Una clave de API** de Anthropic, de OpenAI o de la API de Gemini de Google, que usted escribe o pega. La clave no se muestra: en su lugar aparece un punto por cada carácter. Si está definida la variable de entorno `ANTHROPIC_BASE_URL` o `OPENAI_BASE_URL`, la clave de ese provider se envía a la dirección indicada en la variable (una puerta de enlace de LLM, un servicio compatible con OpenAI) en lugar de al propio provider. En ese caso, la opción indica la dirección, por ejemplo `OpenAI API at https://llm-gateway.example.com: an API key`, y la dirección se guarda junto con la clave.
 * **Amazon Bedrock**, con las credenciales de AWS que tenga en su máquina (consulte [Amazon Bedrock](#ai-sql-generation-bedrock)). El Client solicita la Región de AWS, enumera los modelos y los perfiles de inferencia que Bedrock ofrece en ella, y usted elige uno. Guarda la Región y el modelo, nunca una credencial.
 
 A continuación, el Client pregunta si desea conservar la elección para futuras sesiones. Si acepta, se escribe en `ai.xml`, en el directorio de configuración del Client (`~/.config/clickhouse/` o `$XDG_CONFIG_HOME/clickhouse/`), un archivo que solo usted puede leer. Contiene una sección `ai` con los mismos ajustes que el archivo de configuración del Client. El archivo vacío `ai.xml.lock` que se encuentra junto a él actúa como bloqueo: pueden ejecutarse varios Clients a la vez, y cada uno lo retiene mientras modifica `ai.xml`. Si no acepta, la elección se utiliza hasta que el Client finaliza.
@@ -611,7 +611,7 @@ Para controlar el provider, el modelo y los parámetros de generación, configur
 
 #### Alternativa de respaldo basada en variables de entorno {#ai-sql-generation-fallback}
 
-Si no se especifica ningún proveedor de IA en el archivo de configuración y no se ha elegido ninguno con `? login`, ClickHouse Client intenta usar automáticamente las variables de entorno:
+Si no se especifica ningún provider de IA en el archivo de configuración y no se ha elegido ninguno con `? login`, ClickHouse Client intenta usar automáticamente las variables de entorno:
 
 1. Primero comprueba la variable de entorno `OPENAI_API_KEY`.
 2. Si no la encuentra, comprueba la variable de entorno `ANTHROPIC_API_KEY`.
@@ -636,9 +636,9 @@ export GEMINI_API_KEY=your-gemini-key
 clickhouse-client
 ```
 
-Si se configuran las credenciales de varios proveedores, se usa la primera según el orden anterior, y el Client menciona las demás cuando solicita confirmación. Para usar otra, configure `provider` en el archivo de configuración.
+Si se configuran las credenciales de varios providers, se usa la primera según el orden anterior, y el Client menciona las demás cuando solicita confirmación. Para usar otra, configure `provider` en el archivo de configuración.
 
-Cuando la credencial proviene del entorno, la variable de entorno `OPENAI_BASE_URL` o `ANTHROPIC_BASE_URL` determina adónde se envían las solicitudes, igual que en los SDK de estos proveedores:
+Cuando la credencial proviene del entorno, la variable de entorno `OPENAI_BASE_URL` o `ANTHROPIC_BASE_URL` determina adónde se envían las solicitudes, igual que en los SDK de estos providers:
 
 ```bash
 # An LLM gateway in front of the Anthropic API
@@ -646,6 +646,8 @@ export ANTHROPIC_BASE_URL=https://llm-gateway.example.com
 export ANTHROPIC_AUTH_TOKEN=your-gateway-token
 clickhouse-client
 ```
+
+Una clave que escriba en `? login` mientras la variable está configurada también se envía a esa dirección, y la dirección se guarda junto con la clave (consulte [Elegir un provider de forma interactiva](#ai-sql-generation-login)). Una clave escrita en el archivo de configuración, o guardada con `? login` sin dirección, no tiene en cuenta la variable: se envía adonde indique `base_url` y, si no está definido, directamente al propio provider.
 
 El provider `google` no tiene ninguna variable equivalente: la dirección de una puerta de enlace situada delante de la API de Gemini se configura con `base_url` en el archivo de configuración. El provider `bedrock` usa las variables de endpoint de AWS (consulte [Amazon Bedrock](#ai-sql-generation-bedrock)).
 

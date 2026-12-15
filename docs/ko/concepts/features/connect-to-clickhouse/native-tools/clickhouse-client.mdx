@@ -555,7 +555,7 @@ A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
 
 * **Anthropic의 `ant` 명령줄 도구**(설치된 경우). 브라우저에서 Claude Console 계정에 로그인하며, 사용량은 API Key를 사용할 때와 마찬가지로 해당 계정에 청구됩니다. 로그인된 사용자가 없으면 클라이언트가 `ant auth login`을 대신 실행할지 제안합니다. 클라이언트는 토큰 자체는 보관하지 않고, 수명이 짧은 액세스 토큰을 출력하는 명령(`ant auth print-credentials --access-token`)만 보관합니다. 토큰이 필요할 때마다 이 명령을 실행합니다.
 * **자체 모델 서버**: [Ollama](https://ollama.com)(`OLLAMA_HOST` 환경 변수의 주소, 기본값은 `127.0.0.1:11434`) 또는 [LM Studio](https://lmstudio.ai)(`127.0.0.1:1234`). 로컬 머신의 서버는 응답이 있을 때 표시됩니다. `OLLAMA_HOST`가 다른 머신을 가리키면 해당 머신의 Ollama는 요청을 보내지 않고 바로 표시되며, 클라이언트는 사용자가 이를 선택한 경우에만 요청을 보냅니다. 클라이언트는 서버의 모델 목록을 보여 주며, 사용자는 그중 하나를 선택하면 됩니다. Assistant를 사용하려면 도구 호출을 지원하는 모델이 필요합니다.
-* Anthropic, OpenAI 또는 Google Gemini API의 **API Key**(직접 입력하거나 붙여 넣기). 입력한 키는 화면에 표시되지 않으며, 문자마다 글머리 기호가 대신 표시됩니다.
+* Anthropic, OpenAI 또는 Google Gemini API의 **API Key**(직접 입력하거나 붙여 넣기). 입력한 키는 화면에 표시되지 않으며, 문자마다 글머리 기호가 대신 표시됩니다. `ANTHROPIC_BASE_URL` 또는 `OPENAI_BASE_URL` 환경 변수가 설정되어 있으면 해당 provider의 키는 provider 자체가 아니라 변수에 지정된 주소(LLM gateway, OpenAI 호환 서비스)로 전송됩니다. 이 경우 선택 항목에는 `OpenAI API at https://llm-gateway.example.com: an API key`와 같이 주소가 표시되며, 주소는 키와 함께 보관됩니다.
 * **Amazon Bedrock**(사용자의 머신에 있는 AWS 자격 증명 사용, [Amazon Bedrock](#ai-sql-generation-bedrock) 참조). 클라이언트가 AWS 리전을 묻고 해당 리전에서 Bedrock이 제공하는 모델과 추론 프로필 목록을 보여 주면, 사용자는 그중 하나를 선택합니다. 클라이언트는 리전과 모델만 보관하며, 자격 증명은 보관하지 않습니다.
 
 이어서 클라이언트는 이후 세션에서도 이 선택을 유지할지 묻습니다. 동의하면 선택 내용이 클라이언트의 구성 디렉터리(`~/.config/clickhouse/` 또는 `$XDG_CONFIG_HOME/clickhouse/`)에 있는 `ai.xml`에 기록되며, 이 파일은 사용자 본인만 읽을 수 있습니다. 이 파일에는 클라이언트 설정 파일과 동일한 설정을 담은 `ai` 섹션이 들어 있습니다. 같은 위치에 있는 빈 `ai.xml.lock` 파일은 잠금 파일입니다. 여러 클라이언트가 동시에 실행될 수 있으므로, 각 클라이언트는 `ai.xml`을 변경하는 동안 이 잠금을 보유합니다. 거절하면 선택 내용은 클라이언트가 종료될 때까지만 사용됩니다.
@@ -646,6 +646,8 @@ export ANTHROPIC_BASE_URL=https://llm-gateway.example.com
 export ANTHROPIC_AUTH_TOKEN=your-gateway-token
 clickhouse-client
 ```
+
+변수가 설정된 상태에서 `? login`으로 입력한 키도 해당 주소로 전송되며, 주소는 키와 함께 저장됩니다([대화형으로 provider 선택하기](#ai-sql-generation-login) 참조). 설정 파일에 작성된 키나 주소 없이 `? login`으로 저장된 키는 이 변수를 따르지 않습니다. 이러한 키는 `base_url`에 지정된 주소로 전송되며, `base_url`이 없으면 provider로 직접 전송됩니다.
 
 `google` provider에는 이러한 환경 변수가 없습니다. Gemini API 앞단의 gateway 주소는 설정 파일의 `base_url`로 지정합니다. `bedrock` provider는 AWS 엔드포인트 변수를 사용합니다([Amazon Bedrock](#ai-sql-generation-bedrock) 참조).
 

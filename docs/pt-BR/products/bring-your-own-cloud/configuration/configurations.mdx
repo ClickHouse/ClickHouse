@@ -15,22 +15,32 @@ As implantações BYOC usam **Network Load Balancers (NLBs)** para gerenciar e d
 
 | Tipo de balanceador de carga | VPC dedicada gerenciada pela ClickHouse | VPC gerenciada pelo cliente |
 | ---------------------------- | :-------------------------------------: | :-------------------------: |
-| **NLB público**              |            Ativado por padrão           |    Desativado por padrão    |
-| **NLB privado**              |          Desativado por padrão          |      Ativado por padrão     |
+| **NLB público**              |            Habilitado por padrão           |    Disabled por padrão    |
+| **NLB privado**              |          Disabled por padrão          |      Habilitado por padrão     |
 
 **Balanceador de carga público:**
 
 * Fornece acesso público (voltado para a internet) aos seus serviços ClickHouse.
-* Normalmente é ativado por padrão ao usar uma VPC dedicada gerenciada pela ClickHouse.
-* Fica desativado por padrão ao usar uma VPC gerenciada pelo cliente, para maior segurança.
+* Normalmente é habilitado por padrão ao usar uma VPC dedicada gerenciada pela ClickHouse.
+* Fica Disabled por padrão ao usar uma VPC gerenciada pelo cliente, para maior segurança.
 
 **Balanceador de carga privado:**
 
 * Fornece acesso privado (interno), acessível somente de dentro das redes conectadas.
-* Normalmente é ativado por padrão ao usar uma VPC gerenciada pelo cliente.
-* Fica desativado por padrão ao usar uma VPC dedicada gerenciada pela ClickHouse.
+* Normalmente é habilitado por padrão ao usar uma VPC gerenciada pelo cliente.
+* Fica Disabled por padrão ao usar uma VPC dedicada gerenciada pela ClickHouse.
 
-Você pode ativar o balanceador de carga privado para sua infraestrutura BYOC diretamente no ClickHouse Cloud console. Para outros ajustes de endpoint (por exemplo, remover o balanceador de carga público), entre em contato com o **ClickHouse Cloud Support**.
+Você mesmo pode ativar ou desativar os balanceadores de carga público e privado no console do ClickHouse Cloud.
+
+<div className="ch-image-md">
+  <Frame>
+    ![Botões de alternância do balanceador de carga BYOC no console do ClickHouse Cloud](/images/cloud/reference/byoc-private-load-balancer.webp)
+  </Frame>
+</div>
+
+<Note>
+  Desativar o balanceador de carga público remove o endpoint voltado para a internet de todos os serviços da infraestrutura. Antes de desativá-lo, certifique-se de que seus clientes se conectem por meio do balanceador de carga privado ou de um endpoint privado (AWS PrivateLink, GCP Private Service Connect ou Azure Private Link).
+</Note>
 
 ### Security Group do balanceador de carga privado para AWS {#private-load-balancer-security-group}
 

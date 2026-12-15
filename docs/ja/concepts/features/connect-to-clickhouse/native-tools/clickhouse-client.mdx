@@ -555,7 +555,7 @@ A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
 
 * **Anthropic の `ant` コマンドラインツール** (インストールされている場合) 。ブラウザで Claude Console アカウントにサインインし、使用量は APIキーでの使用と同様にそのアカウントに課金されます。サインインしているアカウントがない場合、クライアントは `ant auth login` の実行を提案します。クライアントが保持するのは有効期間の短いアクセストークンを出力するコマンド (`ant auth print-credentials --access-token`) であり、トークン自体は保持しません。トークンが必要になるたびにこのコマンドを実行します。
 * **独自のモデルサーバー**: [Ollama](https://ollama.com) (`OLLAMA_HOST` 環境変数のアドレス、デフォルトは `127.0.0.1:11434`) または [LM Studio](https://lmstudio.ai) (`127.0.0.1:1234`) 。お使いのマシン上のサーバーは、応答があった場合に表示されます。`OLLAMA_HOST` が別のマシンを指している場合、そのマシン上の Ollama にはリクエストを送らずに選択肢として表示され、選択した時点で初めてクライアントが問い合わせます。クライアントはサーバー上のモデルを一覧表示するので、その中から 1 つを選択します。アシスタントには、ツール呼び出しに対応したモデルが必要です。
-* **Anthropic、OpenAI、または Google の Gemini API の APIキー** (入力または貼り付け) 。キーは表示されず、1 文字ごとに黒丸が表示されます。
+* **Anthropic、OpenAI、または Google の Gemini API の APIキー** (入力または貼り付け) 。キーは表示されず、1 文字ごとに黒丸が表示されます。`ANTHROPIC_BASE_URL` または `OPENAI_BASE_URL` 環境変数が設定されている場合、そのプロバイダーのキーはプロバイダー本体ではなく、変数で指定されたアドレス (LLM ゲートウェイや OpenAI-compatible なサービス) に送信されます。この場合、選択肢には `OpenAI API at https://llm-gateway.example.com: an API key` のようにアドレスが表示され、アドレスはキーと一緒に保持されます。
 * **Amazon Bedrock** (お使いのマシン上の AWS 認証情報を使用。[Amazon Bedrock](#ai-sql-generation-bedrock) を参照) 。クライアントは AWS リージョンを尋ね、そのリージョンで Bedrock が提供するモデルと推論プロファイルを一覧表示するので、その中から 1 つを選択します。クライアントが保持するのはリージョンとモデルのみで、認証情報は保持しません。
 
 続いてクライアントは、選択内容を今後のセッションでも保持するかどうかを尋ねます。同意すると、選択内容はクライアントの設定ディレクトリ (`~/.config/clickhouse/` または `$XDG_CONFIG_HOME/clickhouse/`) にある `ai.xml` に書き込まれます。このファイルはご自身のみが読み取れます。ファイルには、クライアントの設定ファイルと同じ設定項目を持つ `ai` セクションが含まれます。同じ場所にある空の `ai.xml.lock` ファイルはロック用です。複数のクライアントが同時に実行されることがあるため、各クライアントは `ai.xml` を変更する間このロックを保持します。拒否した場合、選択内容はクライアントが終了するまでのみ使用されます。
@@ -646,6 +646,8 @@ export ANTHROPIC_BASE_URL=https://llm-gateway.example.com
 export ANTHROPIC_AUTH_TOKEN=your-gateway-token
 clickhouse-client
 ```
+
+変数が設定されている状態で `? login` で入力したキーも同じくそのアドレスに送信され、アドレスはキーとともに保存されます ([プロバイダーを対話的に選択する](#ai-sql-generation-login) を参照) 。設定ファイルに記述されたキー、またはアドレスなしで `? login` により保存されたキーは、この変数の影響を受けません。`base_url` が指定されている場合はそのアドレスに、指定されていない場合はプロバイダー自体に送信されます。
 
 `google` プロバイダーにはこのような環境変数はありません。Gemini API の前段に置かれたゲートウェイのアドレスは、設定ファイルの `base_url` で指定します。`bedrock` プロバイダーでは、AWS のエンドポイント用環境変数を使用します ([Amazon Bedrock](#ai-sql-generation-bedrock) を参照) 。
 
