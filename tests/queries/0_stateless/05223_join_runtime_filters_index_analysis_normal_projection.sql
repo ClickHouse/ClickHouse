@@ -68,7 +68,7 @@ SELECT
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'
     AND log_comment IN ('05223_base_table', '05223_projection_by_join_key', '05223_projection_by_other_column')
-    AND event_date >= yesterday() AND event_time > now() - INTERVAL 1 HOUR
+    AND event_date >= yesterday() AND event_time > now() - INTERVAL 10 MINUTE
 ORDER BY log_comment
 SETTINGS enable_join_runtime_filters_index_analysis = 0;
 
@@ -79,7 +79,7 @@ SELECT
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'
     AND log_comment IN ('05223_base_table', '05223_projection_by_join_key', '05223_projection_by_other_column')
-    AND event_date >= yesterday() AND event_time > now() - INTERVAL 1 HOUR
+    AND event_date >= yesterday() AND event_time > now() - INTERVAL 10 MINUTE
 ORDER BY log_comment
 SETTINGS enable_join_runtime_filters_index_analysis = 0;
 

@@ -1774,6 +1774,19 @@ def test_create_without_engine_arguments(started_cluster, engine_clause):
     create_clickhouse_iceberg_database(
         started_cluster, node, CATALOG_NAME, additional_settings={"storage_endpoint": "http://minio1:9001"}
     )
+
+    # A refused definition must not create the table in the catalog, so the corrected definition below succeeds.
+    error = node.query_and_get_error(
+        f"CREATE TABLE {CATALOG_NAME}.`{root_namespace}.{table_name}` (x String, vec Array(Float32) CODEC(Quantized('int8', 8))){engine_clause}",
+        settings={
+            "allow_experimental_database_iceberg": 1,
+            "write_full_path_in_iceberg_metadata": 1,
+            "enable_quantized_codec": 1,
+        },
+    )
+    assert "ILLEGAL_COLUMN" in error, error
+    assert node.query(f"SHOW TABLES FROM {CATALOG_NAME} LIKE '%{table_name}%'") == ""
+
     node.query(
         f"CREATE TABLE {CATALOG_NAME}.`{root_namespace}.{table_name}` (x String){engine_clause}",
         settings={
