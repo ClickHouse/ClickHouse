@@ -6120,10 +6120,12 @@ VectorWithMemoryTracking<size_t> QueryAnalyzer::findUniqueBareProjectionNames(
         std::string_view name = projection_columns[i].name;
         auto & read_column_name = read_column_names[i];
         const auto * column_node = getReadColumn(projection_nodes[i], read_column_name);
-        if (column_node && (name == read_column_name || name.ends_with("." + read_column_name)))
-            sources[i] = column_node->getColumnSourceOrNull().get();
-        else
+        if (!column_node || (name != read_column_name && !name.ends_with("." + read_column_name)))
             read_column_name.clear();
+
+        /// An alias `id.x` of column `x` claims both names for no table: only `x` or a verified qualified `a.x` names the column.
+        if (!read_column_name.empty() && (name == read_column_name || !bare_column_names[i].empty()))
+            sources[i] = column_node->getColumnSourceOrNull().get();
 
         for (std::string_view claimed_name : {name, std::string_view(read_column_name)})
         {

@@ -140,3 +140,7 @@ b.n.y	n
 b.id	UInt8					
 b.id	UInt8					
 6
+a.id.x	id.x
+1	10
+10
+10

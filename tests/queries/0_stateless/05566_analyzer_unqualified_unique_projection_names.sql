@@ -132,6 +132,9 @@ SELECT s.n.y FROM (SELECT b.`n.y`, nested(['x', 'y'], b.`n.x`, b.`m.y`) AS n FRO
 SELECT s.n.x FROM (SELECT b.`n.x`, nested(['y', 'x'], b.`n.y`, b.`n.y`) AS n FROM (SELECT [0] AS `n.x`) AS a CROSS JOIN (SELECT [1] AS `n.x`, [10] AS `n.y`) AS b) AS s;
 DESCRIBE (SELECT 7 AS `b.id`, b.id FROM (SELECT 5 AS id) AS a CROSS JOIN (SELECT 6 AS id) AS b);
 SELECT s.`b.id` FROM (SELECT 7 AS `b.id`, b.id FROM (SELECT 5 AS id) AS a CROSS JOIN (SELECT 6 AS id) AS b) AS s;
+SELECT a.id.x, a.x AS `id.x` FROM (SELECT CAST(tuple(1), 'Tuple(x Int32)') AS id, 10 AS x) AS a CROSS JOIN (SELECT 2 AS id) AS b CROSS JOIN (SELECT 3 AS id) AS c FORMAT TSVWithNames;
+SELECT s.`id.x` FROM (SELECT a.id.x, a.x AS `id.x` FROM (SELECT CAST(tuple(1), 'Tuple(x Int32)') AS id, 10 AS x) AS a CROSS JOIN (SELECT 2 AS id) AS b CROSS JOIN (SELECT 3 AS id) AS c) AS s;
+SELECT s.`id.x` FROM (WITH a.x AS `id.x` SELECT a.id.x, `id.x` FROM (SELECT CAST(tuple(1), 'Tuple(x Int32)') AS id, 10 AS x) AS a CROSS JOIN (SELECT 2 AS id) AS b CROSS JOIN (SELECT 3 AS id) AS c) AS s;
 
 DROP TABLE rmv;
 DROP TABLE mv;
