@@ -738,9 +738,8 @@ struct NarrowedProbe
 
 }
 
-/// `IN` compares a `FixedString(N)` member with a wider `FixedString(M)` value by padding the member with zero bytes,
-/// so the value matches the member made of its first N bytes when the rest are zero, and no member otherwise. The
-/// cast to the key type refuses every wider value, so such values are narrowed here, also inside a `Tuple`.
+/// `IN` pads a `FixedString(N)` member with zero bytes to compare it with a wider `FixedString(M)` value, but the cast to
+/// the key type refuses every wider value: a value whose bytes past N are zero matches its first N bytes, no other does.
 static std::optional<NarrowedProbe> narrowWiderFixedStrings(const ColumnWithTypeAndName & probe, const DataTypePtr & key_type)
 {
     const DataTypePtr target_type = removeLowCardinalityAndNullable(key_type);
