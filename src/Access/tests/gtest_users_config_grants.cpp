@@ -107,6 +107,17 @@ TEST(UsersConfigGrants, AllowDatabasesKeepsAccessSettings)
     EXPECT_FALSE(access.isGranted(AccessType::CREATE_ROW_POLICY, "other", "t"));
 }
 
+TEST(UsersConfigGrants, AllowDatabasesNamedCollectionControlWithoutSecrets)
+{
+    auto user = load<User>("<allow_databases><database>db</database></allow_databases>"
+                           "<named_collection_control>1</named_collection_control>");
+    ASSERT_TRUE(user);
+    const auto & access = user->access;
+    EXPECT_TRUE(access.isGranted(AccessType::CREATE_NAMED_COLLECTION, "nc"));
+    EXPECT_FALSE(access.isGranted(AccessType::SHOW_NAMED_COLLECTIONS_SECRETS, "nc"));
+    EXPECT_FALSE(access.hasGrantOption(AccessType::CREATE_NAMED_COLLECTION, "nc"));
+}
+
 TEST(UsersConfigGrants, AllowDatabasesSettingsOff)
 {
     auto user = load<User>("<allow_databases><database>db</database></allow_databases>");
