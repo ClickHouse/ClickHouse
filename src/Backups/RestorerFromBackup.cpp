@@ -62,6 +62,7 @@ namespace Setting
     extern const SettingsUInt64 backup_restore_keeper_max_retries;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool restore_replicated_merge_tree_to_shared_merge_tree;
+    extern const SettingsBool restore_replace_external_dictionary_source_to_null;
     extern const SettingsBool restore_replace_external_engines_to_null;
     extern const SettingsBool restore_replace_external_table_functions_to_null;
 }
@@ -413,6 +414,12 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             const auto database_it = database_infos.find(table_name.database);
             const bool database_skipped = (database_it != database_infos.end())
                 && !getSkippedDatabaseEngine(database_it->second.create_database_query, context).empty();
+
+            /// The dictionary is loaded with the global context, so the grants on the files in `user_files` that it reads
+            /// and writes are required here, as for `CREATE`. A source replaced by `Null` reads nothing.
+            if (restore_settings.create_table != RestoreTableCreationMode::kMustExist && !database_skipped)
+                required_access.append_range(InterpreterCreateQuery::getFileAccessOfDictionary(
+                    create, context->getSettingsRef()[Setting::restore_replace_external_dictionary_source_to_null]));
 
             /// The restored `CREATE` runs as internal, so `getRequiredAccess` imposes nothing; targets are authorized here.
             if (restore_settings.create_table != RestoreTableCreationMode::kMustExist && create.targets && !database_skipped)
