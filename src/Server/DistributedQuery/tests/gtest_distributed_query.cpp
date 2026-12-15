@@ -568,8 +568,7 @@ try
 
     /// Just execute the distributed query plan without checking the result
     auto executor = createDistributedQueryExecutor(
-        query_uuid, distributed_query_plan, nullptr, query_context, cancellation, std::make_shared<WakeupFd>(),
-        /*task_progress_callback=*/ nullptr);
+        query_uuid, distributed_query_plan, nullptr, query_context, cancellation, std::make_shared<WakeupFd>(), nullptr);
 
     try
     {

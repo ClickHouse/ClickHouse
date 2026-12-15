@@ -196,7 +196,6 @@ protected:
     QueryStatusPtr query_status;
     DistributedQueryCancellationPtr cancellation;
     StageWakeupPtr stage_wakeup;
-    /// Gets the read progress of every task, local or remote.
     ProgressCallback task_progress_callback;
     DequeWithMemoryTracking<String> running_stages;
     LoggerPtr logger;
