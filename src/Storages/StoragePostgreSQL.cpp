@@ -1299,7 +1299,8 @@ ColumnsDescription doQueryResultStructure(pqxx::connection & connection, const S
     /// replicas) to obtain the result columns without fetching any data. The wrapping mirrors how the data
     /// is read later (see buildQueryForExternalDatabaseSubquery).
     pqxx::ReadTransaction tx(connection);
-    pqxx::result sample{tx.exec("SELECT * FROM (" + query + ") AS __subquery LIMIT 0")};
+    pqxx::result sample{
+        tx.exec(buildQueryForExternalDatabaseSubquery(query, {}, IdentifierQuotingStyle::DoubleQuotesPostgreSQL) + " LIMIT 0")};
 
     const auto num_columns = sample.columns();
     if (num_columns == 0)
@@ -1355,7 +1356,7 @@ ColumnsDescription doQueryResultStructure(pqxx::connection & connection, const S
             ndims_exprs.push_back("array_ndims(c" + std::to_string(i) + ")");
 
         pqxx::result ndims_result{tx.exec(
-            "SELECT " + boost::algorithm::join(ndims_exprs, ",") + " FROM (" + query + ") AS __subquery("
+            "SELECT " + boost::algorithm::join(ndims_exprs, ",") + " FROM (" + query + "\n) AS __subquery("
             + boost::algorithm::join(alias_columns, ",") + ") LIMIT 1")};
 
         if (!ndims_result.empty())
