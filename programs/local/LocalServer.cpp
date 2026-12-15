@@ -48,6 +48,7 @@
 #include <Common/Exception.h>
 #include <base/errnoToString.h>
 #include <Common/Macros.h>
+#include <Common/Config/ConfigHelper.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/ThreadStatus.h>
 #include <Common/ThreadFuzzer.h>
@@ -1282,19 +1283,6 @@ std::pair<std::string, std::string> LocalServer::getInitialCreateTableQuery()
 }
 
 
-namespace
-{
-
-ConfigurationPtr getConfigurationFromXMLString(const char * xml_data)
-{
-    std::stringstream ss{std::string{xml_data}};    // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    Poco::XML::InputSource input_source{ss};
-    return {new Poco::Util::XMLConfiguration{&input_source}};
-}
-
-}
-
-
 void LocalServer::setupUsers()
 {
     static const char * minimal_default_user_xml =
@@ -1336,6 +1324,7 @@ void LocalServer::setupUsers()
     access_control.setEnableUserNameAccessType(config.getBool("access_control_improvements.enable_user_name_access_type", true));
     access_control.setThrowOnInvalidReplicatedAccessEntities(config.getBool("access_control_improvements.throw_on_invalid_replicated_access_entities", true));
     access_control.setForbidSQLAccessEntitiesTargetingUsersConfig(config.getBool("access_control_improvements.forbid_sql_access_entities_targeting_users_config", false));
+    access_control.setThrowOnAmbiguousUserOrRoleNames(config.getBool("access_control_improvements.throw_on_ambiguous_user_or_role_names", false));
     access_control.setDictionariesWithoutCredentialsUseSQLSecurity(config.getBool("access_control_improvements.dictionaries_without_credentials_use_sql_security", false));
 
     /// Keep in sync with `AccessControl::setupFromMainConfig` and `attachSystemTables`: `system.user_query_log`
@@ -1363,7 +1352,7 @@ void LocalServer::setupUsers()
         users_config_path = pathToGenericString(config_dir / pathFromString(users_config_path));
 
     if (users_config_path.empty())
-        users_config = getConfigurationFromXMLString(minimal_default_user_xml);
+        users_config = ConfigHelper::createFromXMLString(minimal_default_user_xml);
     else
     {
         ConfigProcessor config_processor(users_config_path);

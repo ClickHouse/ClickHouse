@@ -48,4 +48,7 @@ private:
     SelectQueryInfo query_info;
 };
 
+/// Throws INCORRECT_DATA unless `header` is a single UInt8 column, the only column a `system.one` source produces.
+void checkSystemOneHeader(const Block & header, std::string_view step_name);
+
 }
