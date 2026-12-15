@@ -20,3 +20,8 @@ SETTINGS make_distributed_plan = 1, distributed_plan_fallback_to_local_execution
 -- RowBinary: the element of `Array(Nothing)` takes no bytes.
 SELECT hex(formatRow('RowBinary', emptyArrayToSingle([])));
 SELECT length(x) FROM format(RowBinary, 'x Array(Nothing)', unhex('0102'));
+
+-- The `Field` reader and writer: RowBinaryWithNamesAndTypes skips an unknown `Array(Nothing)` column, and an `any` state over `Array(Nothing)` is read and written.
+SELECT a FROM format(RowBinaryWithNamesAndTypes, 'a UInt8', unhex('02016101620555496E74380E4172726179284E6F7468696E672901010202'))
+SETTINGS input_format_skip_unknown_fields = 1;
+SELECT hex(formatRow('RowBinary', CAST(unhex('0101'), 'AggregateFunction(any, Array(Nothing))')));
