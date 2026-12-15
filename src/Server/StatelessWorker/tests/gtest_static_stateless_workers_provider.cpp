@@ -531,8 +531,6 @@ TEST(StatelessWorkersProviderRegistry, RealNameWinsOverAnotherClustersAlias)
     EXPECT_EQ(registry.getProvider("a")->getClusterName(), "a");
 }
 
-/// `getClusterLogName` is the alias that the configuration sets for the cluster, also when another
-/// cluster carries the same alias or has it as its name; a cluster without an alias gives its name.
 TEST(StatelessWorkersProviderRegistry, LogNameIsTheConfiguredAliasElseTheName)
 {
     applyStatelessWorkerConfig(R"(
