@@ -7,6 +7,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/ContextAccess.h>
+#include <Access/Common/SQLSecurityDefs.h>
 #include <Access/EnabledQuota.h>
 #include <Access/User.h>
 #include <Columns/IColumn.h>
@@ -161,7 +162,7 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     const Settings & settings_,
     AsynchronousInsertQueueDataKind data_kind_,
     const String & auth_initial_address_,
-    const String & forwarded_quota_key_)
+    const std::optional<QuotaClientIdentity> & kept_client_identity_)
     : query(query_->clone())
     , query_str_with_secrets(query->formatWithSecretsOneLine())
     , user_id(user_id_)
@@ -172,7 +173,7 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     , current_user(current_user_)
     , initial_user(initial_user_)
     , authenticated_user(authenticated_user_)
-    , forwarded_quota_key(forwarded_quota_key_)
+    , kept_client_identity(kept_client_identity_)
     , auth_initial_address(auth_initial_address_)
     , settings(std::make_unique<Settings>(settings_))
     , data_kind(data_kind_)
@@ -228,11 +229,15 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     }
 
     /// Hashed with a leading marker, so that it never collides with `auth_initial_address`, which is also optional.
-    if (!forwarded_quota_key.empty())
+    if (kept_client_identity)
     {
         siphash.update(UInt8(1));
-        siphash.update(forwarded_quota_key.size());
-        siphash.update(forwarded_quota_key);
+        for (const String & identity_field : {kept_client_identity->quota_key, kept_client_identity->client_address, kept_client_identity->forwarded_for})
+        {
+            siphash.update(identity_field.size());
+            siphash.update(identity_field);
+        }
+        siphash.update(kept_client_identity->normalized_query_hash);
     }
 
     setting_changes = settings->changes();
@@ -266,7 +271,7 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(const InsertQuery & other)
     initial_user = other.initial_user;
     authenticated_user = other.authenticated_user;
     auth_initial_address = other.auth_initial_address;
-    forwarded_quota_key = other.forwarded_quota_key;
+    kept_client_identity = other.kept_client_identity;
     settings = std::make_unique<Settings>(*other.settings);
     data_kind = other.data_kind;
     hash = other.hash;
@@ -289,7 +294,7 @@ AsynchronousInsertQueue::InsertQuery::operator=(const InsertQuery & other)
         initial_user = other.initial_user;
         authenticated_user = other.authenticated_user;
         auth_initial_address = other.auth_initial_address;
-        forwarded_quota_key = other.forwarded_quota_key;
+        kept_client_identity = other.kept_client_identity;
         settings = std::make_unique<Settings>(*other.settings);
         data_kind = other.data_kind;
         hash = other.hash;
@@ -408,13 +413,13 @@ bool AsynchronousInsertQueue::InsertData::Entry::hasQuota() const
 
 void AsynchronousInsertQueue::InsertData::Entry::checkQuota() const
 {
-    quota->checkExceededForQuery(quota_normalized_query_hash, QuotaType::WRITTEN_ROWS);
-    quota->checkExceededForQuery(quota_normalized_query_hash, QuotaType::WRITTEN_BYTES);
+    quota->checkExceededForQuery(client_identity.normalized_query_hash, QuotaType::WRITTEN_ROWS);
+    quota->checkExceededForQuery(client_identity.normalized_query_hash, QuotaType::WRITTEN_BYTES);
 }
 
 void AsynchronousInsertQueue::InsertData::Entry::chargeQuota(size_t rows, size_t bytes) const
 {
-    quota->usedForQuery(quota_normalized_query_hash, {{QuotaType::WRITTEN_ROWS, rows}, {QuotaType::WRITTEN_BYTES, bytes}});
+    quota->usedForQuery(client_identity.normalized_query_hash, {{QuotaType::WRITTEN_ROWS, rows}, {QuotaType::WRITTEN_BYTES, bytes}});
 }
 
 AsynchronousInsertQueue::QueueShardFlushTimeHistory::TimePoints
@@ -596,18 +601,25 @@ void AsynchronousInsertQueue::scheduleDataProcessingJob(
 namespace
 {
 
-/// Whether `storage` consumes the quota key of the inserting client: a remote storage (e.g. `Distributed` or the
-/// `remote` table function) sends it to the remote servers, which charge their own quotas by it, and `Buffer` saves
-/// it with the buffered rows to restore it when they are flushed to its destination later.
-bool storageUsesQuotaKey(const IStorage & storage)
+/// Whether `storage` charges a quota of its own by the identity of the inserting client (its quota key, its address,
+/// the addresses it was forwarded for, the normalized hash of its query): a remote storage (e.g. `Distributed` or the
+/// `remote` table function) sends the quota key and the forwarded addresses to the remote servers, which charge their
+/// own quotas by them, `Buffer` saves them with the buffered rows to restore them when they are flushed to its
+/// destination later, and a materialized view with `SQL SECURITY DEFINER` charges what it does to the quota of its
+/// definer, in the bucket selected by the identity of the client.
+bool storageUsesClientIdentity(const IStorage & storage, const ContextPtr & context)
 {
-    return storage.isRemote() || dynamic_cast<const StorageBuffer *>(&storage);
+    if (storage.isRemote() || dynamic_cast<const StorageBuffer *>(&storage))
+        return true;
+    if (dynamic_cast<const StorageMaterializedView *>(&storage))
+        return storage.getInMemoryMetadataPtr(context, false)->sql_security_type == SQLSecurityType::DEFINER;
+    return false;
 }
 
-/// Whether an insert into `table` reaches a storage that uses the quota key (see `storageUsesQuotaKey`): the table
-/// itself, the target of a materialized view or of an `Alias` it is, or a storage written by a materialized view that
-/// depends on any of them, directly or through other views.
-bool insertUsesQuotaKey(const StoragePtr & table, const ContextPtr & context)
+/// Whether an insert into `table` reaches a storage that uses the client identity (see `storageUsesClientIdentity`):
+/// the table itself, the target of a materialized view or of an `Alias` it is, or a materialized view that depends on
+/// any of them, or a storage written by it, directly or through other views.
+bool insertUsesClientIdentity(const StoragePtr & table, const ContextPtr & context)
 {
     SetWithMemoryTracking<String> visited;
     VectorWithMemoryTracking<StoragePtr> to_visit{table};
@@ -624,7 +636,7 @@ bool insertUsesQuotaKey(const StoragePtr & table, const ContextPtr & context)
         const StoragePtr storage = std::move(to_visit.back());
         to_visit.pop_back();
 
-        if (storageUsesQuotaKey(*storage))
+        if (storageUsesClientIdentity(*storage, context))
             return true;
 
         /// An insert into a materialized view or an `Alias` writes to its target.
@@ -724,7 +736,7 @@ bool AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const 
     for (const auto & column : sample_block)
         insert_query.columns->children.push_back(make_intrusive<ASTIdentifier>(column.name));
 
-    return insertUsesQuotaKey(table, query_context);
+    return insertUsesClientIdentity(table, query_context);
 }
 
 AsynchronousInsertQueue::PushResult
@@ -741,7 +753,7 @@ AsynchronousInsertQueue::pushQueryWithInlinedData(ASTPtr query, ContextPtr query
                 insert_query->tail.reset();
         }
     }
-    const bool forwards_quota_key = preprocessInsertQuery(query, query_context);
+    const bool keeps_client_identity = preprocessInsertQuery(query, query_context);
 
     /// The data outlives this query once queued, so it is charged to a tracker of its own from the start.
     auto queued_data_tracker = tryCreateMemoryTrackerUnderCurrentQuery(VariableContext::Process);
@@ -800,7 +812,7 @@ AsynchronousInsertQueue::pushQueryWithInlinedData(ASTPtr query, ContextPtr query
         }
     }
 
-    return pushDataChunk(std::move(query), std::move(bytes), std::move(query_context), forwards_quota_key, std::move(queued_data_tracker));
+    return pushDataChunk(std::move(query), std::move(bytes), std::move(query_context), keeps_client_identity, std::move(queued_data_tracker));
 }
 
 AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushQueryWithBlock(
@@ -822,9 +834,9 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushQueryWithBlock(
                 elem.name, elem.column->dumpStructure());
 
     query = query->clone();
-    const bool forwards_quota_key = preprocessInsertQuery(query, query_context);
+    const bool keeps_client_identity = preprocessInsertQuery(query, query_context);
     return pushDataChunk(
-        std::move(query), std::move(block), std::move(query_context), forwards_quota_key, std::move(queued_data_tracker), std::move(on_success));
+        std::move(query), std::move(block), std::move(query_context), keeps_client_identity, std::move(queued_data_tracker), std::move(on_success));
 }
 
 std::vector<std::string> AsynchronousInsertQueue::getInsertQueryIds(InsertData & data)
@@ -839,7 +851,7 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
     ASTPtr query,
     DataChunk && chunk,
     ContextPtr query_context,
-    bool forwards_quota_key,
+    bool keeps_client_identity,
     std::unique_ptr<MemoryTracker> queued_data_tracker,
     std::function<void()> on_success)
 {
@@ -887,13 +899,16 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
     }
 
     /// The quota the query was checked against on submission is the one its data is charged to on flush. The flush
-    /// runs in a context of its own, without the client address and the quota key of the query, and with the
-    /// normalized hash of its own (rewritten) statement, so the quota object and the hash of the query are kept.
+    /// runs in a context of its own, without a quota, and with the client identity only of what its entries have in
+    /// common, so the quota object and the identity of the client (which selects its bucket) are kept.
     entry->quota = query_context->getQuota();
-    entry->quota_normalized_query_hash = query_context->getNormalizedQueryHash();
 
     const auto & client_info = query_context->getClientInfo();
-    entry->quota_key = client_info.quota_key;
+    entry->client_identity.quota_key = client_info.quota_key;
+    if (client_info.current_address)
+        entry->client_identity.client_address = client_info.current_address->host().toString();
+    entry->client_identity.forwarded_for = client_info.forwarded_for;
+    entry->client_identity.normalized_query_hash = query_context->getNormalizedQueryHash();
 
     /// Kept for a user restricted to specific hosts, whose initial address a remote shard checks during the INSERT.
     String auth_initial_address;
@@ -914,7 +929,7 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
         settings,
         data_kind,
         auth_initial_address,
-        forwards_quota_key ? client_info.quota_key : String{}};
+        keeps_client_identity ? std::optional<QuotaClientIdentity>(entry->client_identity) : std::nullopt};
     InsertDataPtr data_to_process;
     std::future<ResultProgress> progress_future;
 
@@ -1513,13 +1528,23 @@ try
     /// quota, and every entry is charged to the quota of the query that submitted it instead: the rows and bytes
     /// while the entries are processed (see `InsertData::Entry::chargeQuota`), the rest in `chargeFlushToQuotas`.
     insert_context->setQuotaAccountedByCaller();
-    /// The quota key is still set for the storages that use it (the remote servers the flush writes to charge their
-    /// own quotas by it, a `Buffer` saves it with the rows): by an insert that reaches a remote storage or a `Buffer`,
-    /// whose entries all have the same quota key (see `InsertQuery::forwarded_quota_key`), or by any other insert whose
-    /// entries happen to have the same quota key (e.g. such a view was created after they were queued).
-    if (!data->entries.empty()
-        && std::ranges::all_of(data->entries, [&](const auto & entry) { return entry->quota_key == data->entries.front()->quota_key; }))
-        insert_context->setQuotaClientKey(data->entries.front()->quota_key);
+    /// What the entries have in common of the identity of their clients is still restored for the storages that charge
+    /// a quota of their own by it (the remote servers the flush writes to, a `Buffer`, a materialized view that runs
+    /// as its definer): all of it for an insert that reaches such a storage, whose entries all have the same identity
+    /// (see `InsertQuery::kept_client_identity`), and what happens to be the same for any other insert (e.g. such a
+    /// view was created after its entries were queued). The normalized query hash is restored below.
+    const QuotaClientIdentity * common_client_identity = data->entries.empty() ? nullptr : &data->entries.front()->client_identity;
+    auto all_entries_have = [&](auto field)
+    {
+        return common_client_identity
+            && std::ranges::all_of(data->entries, [&](const auto & entry) { return entry->client_identity.*field == common_client_identity->*field; });
+    };
+    if (all_entries_have(&QuotaClientIdentity::quota_key))
+        insert_context->setQuotaClientKey(common_client_identity->quota_key);
+    if (all_entries_have(&QuotaClientIdentity::client_address) && !common_client_identity->client_address.empty())
+        insert_context->setCurrentAddress(Poco::Net::SocketAddress(common_client_identity->client_address, 0));
+    if (all_entries_have(&QuotaClientIdentity::forwarded_for) && !common_client_identity->forwarded_for.empty())
+        insert_context->setForwardedFor(common_client_identity->forwarded_for);
     if (!key.auth_initial_address.empty())
         insert_context->setInitialAddress(Poco::Net::SocketAddress(key.auth_initial_address, 0));
 
@@ -1566,9 +1591,13 @@ try
     /// otherwise have it: the `CountingTransform`s of the materialized views that run as their definer, whose
     /// quota is charged with what the views write. The normal query path does this in `executeQuery`, but async
     /// insert flushes build the interpreter directly, so without this every async insert pattern would charge
-    /// such a quota to hash `0` and share a single bucket. The quotas of the submitted `INSERT`s are charged
-    /// by the hashes of those queries instead (see `InsertData::Entry::quota_normalized_query_hash`).
-    insert_context->setNormalizedQueryHash(normalized_query_hash);
+    /// such a quota to hash `0` and share a single bucket. If all the entries were submitted by queries with the
+    /// same hash (as those of an insert that reaches such a view are, see `InsertQuery::kept_client_identity`),
+    /// it is their hash, as for a synchronous insert, otherwise the hash of the flush. The quotas of the submitted
+    /// `INSERT`s are charged by the hashes of those queries (see `InsertData::Entry::client_identity`).
+    insert_context->setNormalizedQueryHash(all_entries_have(&QuotaClientIdentity::normalized_query_hash)
+        ? common_client_identity->normalized_query_hash
+        : normalized_query_hash);
 
     /// We add it to the process list so
     /// a) it appears in system.processes
@@ -1606,16 +1635,16 @@ try
             if (!quota_of_shared_buckets)
             {
                 quota_of_shared_buckets = entry->quota;
-                *shared_buckets = entry->quota->getBucketsForQuery(entry->quota_normalized_query_hash);
+                *shared_buckets = entry->quota->getBucketsForQuery(entry->client_identity.normalized_query_hash);
             }
-            else if (entry->quota.get() != previous_quota || entry->quota_normalized_query_hash != previous_normalized_query_hash)
+            else if (entry->quota.get() != previous_quota || entry->client_identity.normalized_query_hash != previous_normalized_query_hash)
             {
-                EnabledQuota::intersectBuckets(*shared_buckets, entry->quota->getBucketsForQuery(entry->quota_normalized_query_hash));
+                EnabledQuota::intersectBuckets(*shared_buckets, entry->quota->getBucketsForQuery(entry->client_identity.normalized_query_hash));
             }
             if (shared_buckets->empty())
                 break;
             previous_quota = entry->quota.get();
-            previous_normalized_query_hash = entry->quota_normalized_query_hash;
+            previous_normalized_query_hash = entry->client_identity.normalized_query_hash;
         }
         if (!shared_buckets->empty())
         {
@@ -2138,7 +2167,7 @@ void AsynchronousInsertQueue::chargeFlushToQuotas(
         for (const auto & entry : data.entries)
         {
             if (entry->hasQuota())
-                entry->quota->usedForQuery(entry->quota_normalized_query_hash, QuotaType::ERRORS, 1, /* check_exceeded = */ false);
+                entry->quota->usedForQuery(entry->client_identity.normalized_query_hash, QuotaType::ERRORS, 1, /* check_exceeded = */ false);
         }
     }
 
@@ -2180,7 +2209,7 @@ void AsynchronousInsertQueue::chargeFlushToQuotas(
         has_profile_event_limits |= entry_has_profile_event_limits;
 
         /// The hash only matters to the quotas keyed by it, so the others have one share for all the hashes.
-        UInt64 normalized_query_hash = entry->quota->isKeyedByNormalizedQueryHash() ? entry->quota_normalized_query_hash : 0;
+        UInt64 normalized_query_hash = entry->quota->isKeyedByNormalizedQueryHash() ? entry->client_identity.normalized_query_hash : 0;
         auto [it, inserted] = share_index.try_emplace({entry->quota.get(), normalized_query_hash}, shares.size());
         if (inserted)
             shares.push_back(Share{.quota = entry->quota, .normalized_query_hash = normalized_query_hash});

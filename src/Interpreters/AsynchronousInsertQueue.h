@@ -101,6 +101,18 @@ public:
     /// because all tables may be already unloaded when we destroy AsynchronousInsertQueue
     void flushAndShutdown();
 
+    /// What selects the bucket of a keyed quota of the client that submitted an insert: its quota key, its address, the
+    /// addresses it was forwarded for, and the normalized hash of its query.
+    struct QuotaClientIdentity
+    {
+        String quota_key;
+        String client_address;
+        String forwarded_for;
+        UInt64 normalized_query_hash = 0;
+
+        bool operator==(const QuotaClientIdentity & other) const = default;
+    };
+
     struct InsertQuery
     {
     public:
@@ -133,17 +145,20 @@ public:
         String current_user;
         String initial_user;
         String authenticated_user;
-        /// What selects the quota bucket of the originating INSERT query (the quota key, the client address, the
-        /// forwarded address, the normalized query hash) is not a part of the batching key: inserts of clients with
-        /// different buckets are coalesced into one flush, and every insert is charged to the quota of the query
-        /// that submitted it (see `InsertData::Entry::quota`).
-        /// The exception is the quota key of an insert that reaches a remote storage (e.g. `Distributed` or the
-        /// `remote` table function) or a `Buffer`: itself, through the target of a materialized view or an `Alias`,
-        /// or through materialized views that depend on the table, directly or through other views. The flush sends
-        /// the key to the remote servers, which charge their own quotas by it, and `Buffer` saves it to restore it when
-        /// it flushes the rows to its destination later, so the inserts with different quota keys are not coalesced.
-        /// Empty for the other inserts. Part of the batching key.
-        String forwarded_quota_key;
+        /// What selects the quota bucket of the originating INSERT query (see `QuotaClientIdentity`) is not a part of
+        /// the batching key: inserts of clients with different buckets are coalesced into one flush, and every insert
+        /// is charged to the quota of the query that submitted it (see `InsertData::Entry::quota`).
+        /// The exception is an insert that reaches a storage that charges a quota of its own by the client identity
+        /// of the flush: a remote storage (e.g. `Distributed` or the `remote` table function), whose remote servers
+        /// charge their quotas by the quota key and the forwarded addresses the flush sends them, a `Buffer`, which
+        /// saves the identity with the rows to restore it when it flushes them to its destination later, or a
+        /// materialized view with `SQL SECURITY DEFINER`, whose work is charged to the quota of its definer, in the
+        /// bucket selected by the identity of the flush. The insert reaches it itself, through the target of a
+        /// materialized view or an `Alias`, or through materialized views that depend on the table, directly or
+        /// through other views. Such inserts of clients with different identities are not coalesced, and the flush
+        /// restores the identity (see `InsertData::Entry::client_identity`). Unset for the other inserts.
+        /// Part of the batching key.
+        std::optional<QuotaClientIdentity> kept_client_identity;
         /// Host of `initial_address`, which a remote shard over an interserver secret authenticates the user against.
         /// Empty unless the user is restricted to specific hosts, so that inserts from different clients still coalesce.
         /// Part of the batching key.
@@ -166,7 +181,7 @@ public:
             const Settings & settings_,
             AsynchronousInsertQueueDataKind data_kind_,
             const String & auth_initial_address_ = {},
-            const String & forwarded_quota_key_ = {});
+            const std::optional<QuotaClientIdentity> & kept_client_identity_ = {});
 
         InsertQuery(const InsertQuery & other);
         InsertQuery & operator=(const InsertQuery & other);
@@ -176,7 +191,7 @@ public:
     private:
         /// `authentication_grants` is compared by content in `operator==` (a shared_ptr would compare
         /// identity, which is inconsistent with the content-based hash), so it is not part of this tuple.
-        [[nodiscard]] auto toTupleCmp() const { return std::tie(data_kind, query_str_with_secrets, user_id, current_roles, authentication_valid_until, current_user, initial_user, authenticated_user, auth_initial_address, forwarded_quota_key, setting_changes); }
+        [[nodiscard]] auto toTupleCmp() const { return std::tie(data_kind, query_str_with_secrets, user_id, current_roles, authentication_valid_until, current_user, initial_user, authenticated_user, auth_initial_address, kept_client_identity, setting_changes); }
 
         std::vector<SettingChange> setting_changes;
     };
@@ -239,11 +254,11 @@ private:
             /// quotas (of clients with different addresses or quota keys) at once, so it charges every insert to the
             /// quota of its own query instead of having a quota of its own.
             std::shared_ptr<const EnabledQuota> quota;
-            UInt64 quota_normalized_query_hash = 0;
-            /// The quota key of the query that submitted the insert. The flush restores it in its `ClientInfo`, which
-            /// it sends to the remote servers (e.g. from a materialized view that writes to a `Distributed` table), if
-            /// all its entries have the same quota key.
-            String quota_key;
+            /// What selects the bucket of a keyed quota of the client that submitted the insert. The flush restores
+            /// the parts of it that all its entries have in common, for the storages that charge a quota of their own
+            /// by them (see `InsertQuery::kept_client_identity`). Its `normalized_query_hash` selects the bucket of
+            /// `quota` as well.
+            QuotaClientIdentity client_identity;
 
             Entry(
                 DataChunk && chunk_,
@@ -406,7 +421,7 @@ private:
         ASTPtr query,
         DataChunk && chunk,
         ContextPtr query_context,
-        bool forwards_quota_key,
+        bool keeps_client_identity,
         std::unique_ptr<MemoryTracker> queued_data_tracker,
         std::function<void()> on_success = {});
 
@@ -416,8 +431,8 @@ private:
         const QueueShardFlushTimeHistory::TimePoints & flush_time_points,
         std::chrono::steady_clock::time_point now) const TSA_REQUIRES(shard.mutex);
 
-    /// Returns whether the insert reaches a storage that uses the quota key of the flush, a remote storage or a `Buffer`
-    /// (see `InsertQuery::forwarded_quota_key`).
+    /// Returns whether the insert reaches a storage that charges a quota of its own by the client identity of the flush
+    /// (see `InsertQuery::kept_client_identity`).
     [[nodiscard]] bool preprocessInsertQuery(const ASTPtr & query, const ContextPtr & query_context);
 
     void processBatchDeadlines(size_t shard_num);
