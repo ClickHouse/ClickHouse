@@ -40,7 +40,7 @@ $CLICKHOUSE_CLIENT --multiline -q "
 
     SET allow_experimental_time_series_table = 1;
     CREATE TABLE ts ENGINE = TimeSeries;
-    INSERT INTO ts (metric_name, tags, samples) VALUES ('m', map('a', 'b'), [(now64(3), 1)]);
+    INSERT INTO ts (metric_name, tags, time_series) VALUES ('m', map('a', 'b'), [(now64(3), 1)]);
 
     GRANT TRUNCATE ON ${CLICKHOUSE_DATABASE}.ts TO $user;
 "
@@ -57,8 +57,8 @@ function rows()
     "
 }
 
-# Put an `Alias` table in place of the inner table that is truncated last: with the same name and, where tables have them, the same UUID.
-read -r inner_name inner_uuid < <(inner_table metricfamilies)
+# Put an `Alias` table in place of the inner table `metrics`, which is truncated after `samples` and `tags`: with the same name and, where tables have them, the same UUID.
+read -r inner_name inner_uuid < <(inner_table metrics)
 uuid_clause=""
 if [ "$inner_uuid" != "00000000-0000-0000-0000-000000000000" ]; then
     uuid_clause="UUID '$inner_uuid'"
