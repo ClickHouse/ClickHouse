@@ -168,7 +168,7 @@ namespace
 class TableUpdater
 {
 public:
-    explicit TableUpdater(Poco::JSON::Object::Ptr metadata_) : metadata(std::move(metadata_)) {}
+    explicit TableUpdater(const Poco::JSON::Object::Ptr & metadata_) : metadata(metadata_) {}
 
     void apply(const Poco::JSON::Array & updates);
 
