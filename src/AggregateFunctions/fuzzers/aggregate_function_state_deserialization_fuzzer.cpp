@@ -1,5 +1,6 @@
 #include <base/types.h>
 
+#include <IO/NullWriteBuffer.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 
@@ -10,6 +11,7 @@
 #include <Common/MemoryTracker.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Interpreters/Context.h>
 
@@ -165,7 +167,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         /// The input format is as follows:
         /// - the aggregate function name on the first line, possible with parameters, then data types of the arguments,
         ///   example: quantile(0.5), Float64
-        /// - the serialized aggregation state for the rest of the input.
+        /// - the serialized aggregation state,
+        /// - optionally, a second serialized state right after the first one.
+        /// The first state is merged with itself, and with the second one in both orders, each time into a new state.
+        /// The first state and the merged ones are serialized and finalized, as `arrayReduce('<f>Merge', ...)` and
+        /// `finalizeAggregation` do.
 
         /// Compile the code as follows:
         ///   mkdir build_asan_fuzz
@@ -217,10 +223,55 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         AggregateFunctionPtr func = assert_cast<const DataTypeAggregateFunction &>(*type).getFunction();
 
         Arena arena;
-        char * place = arena.alignedAlloc(func->sizeOfData(), func->alignOfData());
-        func->create(place);
-        SCOPE_EXIT(func->destroy(place));
-        func->deserialize(place, in, {}, &arena);
+        VectorWithMemoryTracking<AggregateDataPtr> places;
+        places.reserve(5); /// so that registering a created state never allocates
+        SCOPE_EXIT({
+            for (auto * place : places)
+                func->destroy(place);
+        });
+
+        auto create_state = [&]
+        {
+            AggregateDataPtr place = arena.alignedAlloc(func->sizeOfData(), func->alignOfData());
+            func->create(place);
+            places.push_back(place);
+            return place;
+        };
+
+        auto deserialize_state = [&]
+        {
+            AggregateDataPtr place = create_state();
+            func->deserialize(place, in, {}, &arena);
+            return place;
+        };
+
+        MutableColumnPtr result = func->getResultType()->createColumn();
+        NullWriteBuffer out;
+
+        auto serialize_and_finalize = [&](AggregateDataPtr place)
+        {
+            func->serialize(place, out);
+            func->insertMergeResultInto(place, *result, &arena);
+        };
+
+        auto merge_into_new = [&](ConstAggregateDataPtr lhs, ConstAggregateDataPtr rhs)
+        {
+            AggregateDataPtr merged = create_state();
+            func->merge(merged, lhs, &arena);
+            func->merge(merged, rhs, &arena);
+            serialize_and_finalize(merged);
+        };
+
+        AggregateDataPtr first = deserialize_state();
+        merge_into_new(first, first);
+        serialize_and_finalize(first);
+
+        if (!in.eof())
+        {
+            AggregateDataPtr second = deserialize_state();
+            merge_into_new(first, second);
+            merge_into_new(second, first);
+        }
     }
     catch (...)
     {
