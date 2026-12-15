@@ -105,6 +105,26 @@ TEST(QueryResultCacheHerdTakeover, WaiterTakesOverAfterTheExecutorFailed)
     cache.releaseHerdToken(key, takeover.token, /*succeeded=*/ true);
 }
 
+TEST(QueryResultCacheHerdClear, OldExecutorCannotRemoveTheNewToken)
+{
+    QueryResultCache cache = makeCache();
+    const auto key = makeKey();
+
+    /// A zero timeout still acquires a free token and returns immediately if it is taken.
+    constexpr auto no_wait = std::chrono::milliseconds::zero();
+    auto old = cache.acquireOrWaitHerdToken(key, no_wait, "old", neverCancelled());
+    ASSERT_EQ(old.outcome, Outcome::Acquired);
+
+    cache.clear(std::nullopt);
+    auto fresh = cache.acquireOrWaitHerdToken(key, no_wait, "fresh", neverCancelled());
+    ASSERT_EQ(fresh.outcome, Outcome::Acquired);
+    EXPECT_NE(old.token, fresh.token);
+
+    cache.releaseHerdToken(key, old.token, /*succeeded=*/ true);
+    EXPECT_EQ(cache.acquireOrWaitHerdToken(key, no_wait, "late", neverCancelled()).outcome, Outcome::Independent);
+    cache.releaseHerdToken(key, fresh.token, /*succeeded=*/ true);
+}
+
 TEST(QueryResultCacheHerdTakeover, TimedOutWaiterKeepsTheExecutorToken)
 {
     QueryResultCache cache = makeCache();

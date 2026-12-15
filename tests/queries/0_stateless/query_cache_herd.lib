@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+
+# The first result chunk cannot reach the cache until all the intended waiters
+# have taken a reference to the executor's token. All callers run serially.
+wait_for_cache_pause()
+{
+    timeout --kill-after=2s 30s $CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT $1 PAUSE"
+}
+
+wait_for_cache_waiters()
+{
+    local prefix=$1 expected=$2 waits=${3:-1} count
+    local deadline=$((SECONDS + 30))
+    while (( SECONDS < deadline )); do
+        count=$($CLICKHOUSE_CLIENT --query "
+            SELECT count() FROM system.processes
+            WHERE startsWith(query_id, '${prefix}') AND ProfileEvents['QueryCacheWaits'] >= ${waits}")
+        if (( count == expected )); then
+            return
+        fi
+        sleep 0.1
+    done
+    echo "Expected ${expected} queries with prefix ${prefix} waiting for the cache (attempt ${waits}), found ${count}" >&2
+    return 1
+}
+
+# Replace %i in the outer query to exercise subquery caching with distinct outer keys.
+run_query_cache_herd()
+(
+    local prefix=$1 query=$2 i pid
+    shift 2
+    local pids=()
+    trap '$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT query_result_cache_before_buffer"' EXIT
+    $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT query_result_cache_before_buffer"
+    for i in 1 2 3 4 5; do
+        $CLICKHOUSE_CLIENT "$@" --query_id "${prefix}_${i}" --query "${query//%i/$i}" > "${CLICKHOUSE_TMP}/${prefix}_${i}" &
+        pids+=("$!")
+        if (( i == 1 )); then
+            wait_for_cache_pause query_result_cache_before_buffer
+        fi
+    done
+
+    wait_for_cache_waiters "${prefix}_" 4
+    $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT query_result_cache_before_buffer"
+    trap - EXIT
+    for pid in "${pids[@]}"; do
+        wait "$pid"
+    done
+)
+
+# Flush and check the batch in one request. A partial set of log records must
+# never be mistaken for the final counts.
+cache_batch_log()
+{
+    local prefix=$1 expected=$2 aggregates=$3 result
+    local deadline=$((SECONDS + 30))
+    while (( SECONDS < deadline )); do
+        result=$($CLICKHOUSE_CLIENT --multiquery --query "
+            SYSTEM FLUSH LOGS query_log;
+            SELECT ${aggregates}
+            FROM system.query_log
+            WHERE event_date >= yesterday() AND event_time >= now() - 600
+              AND current_database = currentDatabase() AND startsWith(query_id, '${prefix}')
+              AND type = 'QueryFinish'
+            HAVING count() = ${expected}") || return 1
+        if [[ -n "$result" ]]; then
+            echo "$result"
+            return
+        fi
+        sleep 0.1
+    done
+    echo "Expected ${expected} finished queries with prefix ${prefix} in system.query_log" >&2
+    return 1
+}
+
+print_cache_writes_and_reads()
+{
+    local counts
+    counts=$(cache_batch_log "$1" "$2" "countIf(query_cache_usage = 'Write'), countIf(query_cache_usage = 'Read')")
+    echo "${counts//$'\t'/$'\n'}"
+}

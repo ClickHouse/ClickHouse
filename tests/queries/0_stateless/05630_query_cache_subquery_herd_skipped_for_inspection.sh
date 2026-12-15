@@ -5,6 +5,9 @@
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+# shellcheck source=query_cache_herd.lib
+. "$CUR_DIR"/query_cache_herd.lib
+set -e
 
 # A plan built only to be inspected (`EXPLAIN`, `EXPLAIN PIPELINE`, `DESCRIBE (SELECT ...)`) is never executed, so it must
 # not wait for a concurrent execution of the identical cached subquery ("thundering herd" avoidance).
@@ -14,46 +17,38 @@ EXECUTOR_QUERY_ID="05630_executor_${CLICKHOUSE_DATABASE}"
 # `EXPLAIN` sets these two settings itself, so set them for the subquery explicitly to get the same cache key.
 SETTINGS="enable_analyzer = 1, use_query_cache = 1, query_cache_for_subqueries = 1, \
     query_cache_min_query_duration = 0, query_cache_min_query_runs = 0, \
-    query_cache_nondeterministic_function_handling = 'save', query_cache_herd_wait_timeout = 60, \
-    use_query_condition_cache = 0, use_skip_indexes_on_data_read = 0, \
-    max_block_size = 1, max_execution_time = 600"
+    query_cache_herd_wait_timeout = 60, use_query_condition_cache = 0, use_skip_indexes_on_data_read = 0, \
+    parallel_replicas_plan_based = 0"
 
-SUBQUERY="SELECT sum(sleepEachRow(1)) AS x FROM numbers(120)"
+SUBQUERY="SELECT sum(number) AS x FROM numbers(120)"
 
-function query_is_running()
+check_prompt()
 {
-    [ "$(${CLICKHOUSE_CLIENT} --query "SELECT count() FROM system.processes WHERE query_id = '$1'")" -ge 1 ]
+    timeout --kill-after=2s 30s $CLICKHOUSE_CLIENT --query "$2" >/dev/null
+    echo "$1: OK"
 }
 
-# The inspected statements finish in a time which is far below the duration of the executor (120 seconds) and the herd
-# wait timeout (60 seconds).
-function check_prompt()
-{
-    local name=$1
-    local query=$2
-    local start=${SECONDS}
-    ${CLICKHOUSE_CLIENT} --query "${query}" >/dev/null 2>&1
-    local elapsed=$((SECONDS - start))
-    if [ "${elapsed}" -lt 30 ]; then echo "${name}: OK"; else echo "${name}: took ${elapsed} seconds"; fi
-}
-
-${CLICKHOUSE_CLIENT} --query "SYSTEM DROP QUERY CACHE"
-
-${CLICKHOUSE_CLIENT} --query "SELECT 0, x FROM (${SUBQUERY}) SETTINGS ${SETTINGS}" --query_id "${EXECUTOR_QUERY_ID}" >/dev/null 2>&1 &
+$CLICKHOUSE_CLIENT --query "SYSTEM DROP QUERY CACHE"
+trap '$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT query_result_cache_before_buffer"' EXIT
+$CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT query_result_cache_before_buffer"
+$CLICKHOUSE_CLIENT --query "SELECT 0, x FROM (${SUBQUERY}) SETTINGS ${SETTINGS}" --query_id "${EXECUTOR_QUERY_ID}" >/dev/null &
 executor_pid=$!
+wait_for_cache_pause query_result_cache_before_buffer
 
-while ! query_is_running "${EXECUTOR_QUERY_ID}"; do
-    sleep 0.1
-done
+# A normal execution of the subquery waits. The same query inspected below must finish.
+WAITER_QUERY_ID="05630_waiter_${CLICKHOUSE_DATABASE}"
+$CLICKHOUSE_CLIENT --query "SELECT 1, x FROM (${SUBQUERY}) SETTINGS ${SETTINGS}" --query_id "${WAITER_QUERY_ID}" >/dev/null &
+waiter_pid=$!
+wait_for_cache_waiters "${WAITER_QUERY_ID}" 1
 
-# The executor owns the herd token of the subquery from now on, until the subquery finishes.
 check_prompt "EXPLAIN" "EXPLAIN SELECT 1, x FROM (${SUBQUERY}) SETTINGS ${SETTINGS}"
 check_prompt "EXPLAIN PIPELINE" "EXPLAIN PIPELINE SELECT 2, x FROM (${SUBQUERY}) SETTINGS ${SETTINGS}"
 check_prompt "DESCRIBE" "DESCRIBE (SELECT 3, x FROM (${SUBQUERY}) SETTINGS ${SETTINGS})"
 
-query_is_running "${EXECUTOR_QUERY_ID}" && echo "executor is still running"
+$CLICKHOUSE_CLIENT --query "SELECT 'executor is still running' FROM system.processes WHERE query_id = '${EXECUTOR_QUERY_ID}'"
 
-${CLICKHOUSE_CLIENT} --query "KILL QUERY WHERE query_id = '${EXECUTOR_QUERY_ID}' SYNC" >/dev/null
+$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT query_result_cache_before_buffer"
+trap - EXIT
 wait "${executor_pid}"
-
-${CLICKHOUSE_CLIENT} --query "SYSTEM DROP QUERY CACHE"
+wait "${waiter_pid}"
+$CLICKHOUSE_CLIENT --query "SYSTEM DROP QUERY CACHE"

@@ -598,6 +598,8 @@ namespace DB
     REGULAR(http_connection_socket_inode_unavailable) \
     ONCE(query_result_cache_herd_registration_fail) \
     ONCE(query_result_cache_herd_key_copy_fail) \
+    PAUSEABLE(query_result_cache_before_buffer) \
+    PAUSEABLE_ONCE(query_result_cache_after_subquery) \
     ONCE(query_result_cache_buffer_fail) \
     PAUSEABLE(silk_fiber_socket_send_timeout_expires_after_write)
 

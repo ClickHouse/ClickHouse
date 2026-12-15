@@ -12,6 +12,8 @@ namespace ErrorCodes
 
 namespace FailPoints
 {
+    extern const char query_result_cache_before_buffer[];
+    extern const char query_result_cache_after_subquery[];
     extern const char query_result_cache_buffer_fail[];
 }
 
@@ -33,6 +35,10 @@ void StreamInQueryResultCacheTransform::transform(Chunk & chunk)
 {
     try
     {
+        fiu_do_on(FailPoints::query_result_cache_before_buffer,
+        {
+            FailPointInjection::notifyPauseAndWaitForResume(FailPoints::query_result_cache_before_buffer);
+        });
         compactReplicatedColumns(chunk);
         fiu_do_on(FailPoints::query_result_cache_buffer_fail,
         {
@@ -74,6 +80,10 @@ void StreamInQueryResultCacheTransform::onFinish()
 
     query_result_cache_writer->finalizeWrite();
     subquery_completion->herd_token_holder->release(/*succeeded=*/ true);
+    fiu_do_on(FailPoints::query_result_cache_after_subquery,
+    {
+        FailPointInjection::notifyPauseAndWaitForResume(FailPoints::query_result_cache_after_subquery);
+    });
 }
 
 IProcessor::Status StreamInQueryResultCacheTransform::prepare()

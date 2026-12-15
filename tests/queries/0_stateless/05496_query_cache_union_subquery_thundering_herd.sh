@@ -6,6 +6,9 @@
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+# shellcheck source=query_cache_herd.lib
+. "$CUR_DIR"/query_cache_herd.lib
+set -e
 
 # Thundering herd for a `UNION` subquery that opts into the Planner-level query result cache with its own
 # `SETTINGS use_query_cache = 1`: concurrent identical set operations must coalesce on one in-flight computation, just like
@@ -20,38 +23,14 @@ SETTINGS="enable_analyzer=1, query_cache_min_query_runs=0, query_cache_min_query
 
 ${CLICKHOUSE_CLIENT} --query "SYSTEM DROP QUERY CACHE"
 
-{
-    for i in $(seq 1 5); do
-        ${CLICKHOUSE_CLIENT} --query "SELECT ${i}, x FROM (${UNION_QUERY}) ORDER BY x SETTINGS ${SETTINGS}" \
-            --query_id "qrc_union_herd_${CLICKHOUSE_DATABASE}_${i}" &
-    done
-    wait
-} | sort
+prefix="qrc_union_herd_${CLICKHOUSE_DATABASE}"
+run_query_cache_herd "${prefix}" "SELECT %i, x FROM (${UNION_QUERY}) ORDER BY x SETTINGS ${SETTINGS}"
+sort "${CLICKHOUSE_TMP}/${prefix}_"[1-5]
 
-for _ in $(seq 1 60); do
-    ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
-    count=$(${CLICKHOUSE_CLIENT} --query "
-        SELECT count()
-        FROM system.query_log
-        WHERE event_date >= yesterday()
-          AND event_time >= now() - 600
-          AND current_database = currentDatabase()
-          AND query_id LIKE 'qrc_union_herd_${CLICKHOUSE_DATABASE}_%'
-          AND type = 'QueryFinish'
-    ")
-    [ "${count}" -ge 5 ] && break
-    sleep 0.5
-done
-
-${CLICKHOUSE_CLIENT} --query "
-SELECT countIf(read_rows > 1000000), countIf(read_rows <= 1000000)
-FROM system.query_log
-WHERE event_date >= yesterday()
-  AND event_time >= now() - 600
-  AND current_database = currentDatabase()
-  AND query_id LIKE 'qrc_union_herd_${CLICKHOUSE_DATABASE}_%'
-  AND type = 'QueryFinish'
-"
+# Exactly one scan and four cache hits. Only the subquery uses the cache.
+cache_batch_log "${prefix}_" 5 "
+    countIf(read_rows > 1000000), countIf(read_rows <= 1000000),
+    countIf(ProfileEvents['QueryCacheWaits'] = 1 AND ProfileEvents['QueryCacheHits'] = 1 AND ProfileEvents['QueryCacheMisses'] = 0)"
 
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM system.query_cache WHERE is_subquery = 1"
 

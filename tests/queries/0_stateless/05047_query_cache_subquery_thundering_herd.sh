@@ -6,6 +6,9 @@
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+# shellcheck source=query_cache_herd.lib
+. "$CUR_DIR"/query_cache_herd.lib
+set -e
 
 # Thundering herd for the Planner-level (`is_subquery = 1`) query result cache: concurrent identical subqueries must
 # coalesce on one in-flight computation, just like concurrent identical top-level queries do.
@@ -22,38 +25,13 @@ SETTINGS="enable_analyzer=1, use_query_cache=1, query_cache_for_subqueries=1, qu
 
 ${CLICKHOUSE_CLIENT} --query "SYSTEM DROP QUERY CACHE"
 
-for i in $(seq 1 5); do
-    ${CLICKHOUSE_CLIENT} --query "SELECT ${i}, x FROM (${SUBQUERY}) SETTINGS ${SETTINGS}" \
-        --query_id "qrc_subquery_herd_${CLICKHOUSE_DATABASE}_${i}" >/dev/null &
-done
-wait
+prefix="qrc_subquery_herd_${CLICKHOUSE_DATABASE}"
+run_query_cache_herd "${prefix}" "SELECT %i, x FROM (${SUBQUERY}) SETTINGS ${SETTINGS}"
 
-# Wait for all 5 queries to appear in query_log before reading it.
-for _ in $(seq 1 60); do
-    ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
-    count=$(${CLICKHOUSE_CLIENT} --query "
-        SELECT count()
-        FROM system.query_log
-        WHERE event_date >= yesterday()
-          AND event_time >= now() - 600
-          AND current_database = currentDatabase()
-          AND query_id LIKE 'qrc_subquery_herd_${CLICKHOUSE_DATABASE}_%'
-          AND type = 'QueryFinish'
-    ")
-    [ "${count}" -ge 5 ] && break
-    sleep 0.5
-done
-
-# Exactly one query executes the subquery; the other four read its result from the cache.
-${CLICKHOUSE_CLIENT} --query "
-SELECT countIf(read_rows > 1000000), countIf(read_rows <= 1000000)
-FROM system.query_log
-WHERE event_date >= yesterday()
-  AND event_time >= now() - 600
-  AND current_database = currentDatabase()
-  AND query_id LIKE 'qrc_subquery_herd_${CLICKHOUSE_DATABASE}_%'
-  AND type = 'QueryFinish'
-"
+# Exactly one scan and four cache hits. Each distinct outer query also has one miss.
+cache_batch_log "${prefix}_" 5 "
+    countIf(read_rows > 1000000), countIf(read_rows <= 1000000),
+    countIf(ProfileEvents['QueryCacheWaits'] = 1 AND ProfileEvents['QueryCacheHits'] = 1 AND ProfileEvents['QueryCacheMisses'] = 1)"
 
 # A single Planner-level entry was written for the shared subquery.
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM system.query_cache WHERE is_subquery = 1"

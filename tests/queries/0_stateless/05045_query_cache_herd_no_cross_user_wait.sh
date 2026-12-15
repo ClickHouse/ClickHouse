@@ -24,6 +24,9 @@
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+# shellcheck source=query_cache_herd.lib
+. "$CUR_DIR"/query_cache_herd.lib
+set -e
 
 U1="${CLICKHOUSE_DATABASE}_qcache_herd_u1"
 U2="${CLICKHOUSE_DATABASE}_qcache_herd_u2"
@@ -35,10 +38,7 @@ cleanup()
 }
 trap cleanup EXIT
 
-# A query slow enough that 5 concurrent runs reliably overlap (the executor is still running when the waiters
-# arrive), so exactly one becomes the herd executor and the other four coalesce on it. This mirrors the
-# single-user herd pattern in 05044_query_cache_thundering_herd.
-QUERY="SELECT sum(number) FROM numbers(20000000) SETTINGS use_query_cache=1, query_cache_min_query_duration=0, query_cache_min_query_runs=0, query_cache_share_between_users=0"
+QUERY="SELECT sum(number) FROM numbers(10) SETTINGS use_query_cache=1, query_cache_min_query_duration=0, query_cache_min_query_runs=0, query_cache_share_between_users=0"
 
 ${CLICKHOUSE_CLIENT} --query "SYSTEM CLEAR QUERY CACHE"
 
@@ -52,49 +52,9 @@ run_herd_phase()
     local user="$1"
     local id_prefix="$2"
 
-    for i in $(seq 1 5); do
-        ${CLICKHOUSE_CLIENT} --user "${user}" --query "${QUERY}" --query_id "${id_prefix}_${i}" >/dev/null &
-    done
-    wait
+    run_query_cache_herd "${id_prefix}" "${QUERY}" --user "${user}"
 
-    for _ in $(seq 1 60); do
-        ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
-        count=$(${CLICKHOUSE_CLIENT} --query "
-            SELECT count()
-            FROM system.query_log
-            WHERE event_date >= yesterday()
-              AND event_time >= now() - 600
-              AND current_database = currentDatabase()
-              AND query_id LIKE '${id_prefix}_%'
-              AND type = 'QueryFinish'
-        ")
-        [ "${count}" -ge 5 ] && break
-        sleep 0.5
-    done
-
-    # One query per user writes to the cache.
-    ${CLICKHOUSE_CLIENT} --query "
-SELECT count()
-FROM system.query_log
-WHERE event_date >= yesterday()
-  AND event_time >= now() - 600
-  AND current_database = currentDatabase()
-  AND query_id LIKE '${id_prefix}_%'
-  AND type = 'QueryFinish'
-  AND query_cache_usage = 'Write'
-"
-
-    # The other four queries read from that user's own cache entry.
-    ${CLICKHOUSE_CLIENT} --query "
-SELECT count()
-FROM system.query_log
-WHERE event_date >= yesterday()
-  AND event_time >= now() - 600
-  AND current_database = currentDatabase()
-  AND query_id LIKE '${id_prefix}_%'
-  AND type = 'QueryFinish'
-  AND query_cache_usage = 'Read'
-"
+    print_cache_writes_and_reads "${id_prefix}_" 5
 }
 
 run_herd_phase "${U1}" "qrc_herd_cross_${CLICKHOUSE_DATABASE}_u1"
