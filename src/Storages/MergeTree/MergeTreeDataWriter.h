@@ -173,15 +173,18 @@ private:
         bool defer_fsync,
         const MergeTreeTransactionPtr & txn = nullptr);
 
+    /// `is_insert` tells whether the parent part is created by an insert.
     static MergeTreeTemporaryPartPtr writeProjectionPartImpl(
         const String & part_name,
         bool is_temp,
+        bool is_insert,
         IMergeTreeDataPart * parent_part,
         const MergeTreeData & data,
         Block block,
         const ProjectionDescription & projection,
         CompressionCodecPtr compression_codec,
         MergeTreeIndices indices,
+        const WriteSettings & write_settings,
         bool merge_is_needed,
         bool try_adaptive_codec,
         ContextPtr context,

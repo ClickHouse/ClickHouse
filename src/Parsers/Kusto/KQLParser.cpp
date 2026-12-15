@@ -11,6 +11,7 @@
 
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
+#include <Common/checkStackSize.h>
 
 #include <base/arithmeticOverflow.h>
 #include <Common/Hex.h>
@@ -21,6 +22,9 @@
 #include <limits>
 #include <optional>
 #include <utility>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -48,7 +52,7 @@ ASTPtr makeIdentifier(const String & name)
 
 bool isLiteralWrapper(const String & name)
 {
-    static const std::set<String> literal_wrappers{
+    static const SetWithMemoryTracking<String> literal_wrappers{
         "negate", "CAST", "accurateCastOrNull", "toIntervalNanosecond", "kqlToTimespan", "parseDateTime64BestEffortOrNull", "toUUIDOrNull"};
     return literal_wrappers.contains(name);
 }
@@ -88,6 +92,8 @@ std::optional<Field> tryFoldConstant(const ASTPtr & node)
 {
     if (const auto * literal = node->as<ASTLiteral>())
         return literal->value;
+
+    checkStackSize();
 
     const auto * function = node->as<ASTFunction>();
     if (!function || !isLiteralWrapper(function->name) || function->arguments->children.empty())
@@ -135,6 +141,8 @@ bool isLiteralExpression(const ASTPtr & node)
     if (node->as<ASTLiteral>())
         return true;
 
+    checkStackSize();
+
     const auto * function = node->as<ASTFunction>();
     if (!function)
         return false;
@@ -152,9 +160,9 @@ bool isLiteralExpression(const ASTPtr & node)
 /// Anything not in this set is rejected by name, so an unsupported operator says so
 /// instead of being silently reinterpreted (the old parser fell through to "table name",
 /// which is why `search 'x'` used to fail with "Unknown table expression 'search'").
-const std::map<String, KQLOperatorKind> & pipelineOperatorNames()
+const MapWithMemoryTracking<String, KQLOperatorKind> & pipelineOperatorNames()
 {
-    static const std::map<String, KQLOperatorKind> names{
+    static const MapWithMemoryTracking<String, KQLOperatorKind> names{
         {"where", KQLOperatorKind::Where},
         {"filter", KQLOperatorKind::Where},
         {"extend", KQLOperatorKind::Extend},
@@ -182,9 +190,9 @@ const std::map<String, KQLOperatorKind> & pipelineOperatorNames()
 /// KQL operators this dialect does not implement. Listing them by name is what lets a
 /// query that uses one fail with "not supported" instead of being reinterpreted - a bare
 /// `search 'x'` would otherwise parse as a table called `search`.
-const std::set<String> & unsupportedOperatorNames()
+const SetWithMemoryTracking<String> & unsupportedOperatorNames()
 {
-    static const std::set<String> names{
+    static const SetWithMemoryTracking<String> names{
         "consume", "evaluate",    "externaldata",    "facet",    "find",   "fork",      "getschema",   "invoke",
         "lookup",  "make-series", "materialize",     "mv-apply", "parse",  "parse-kv",  "parse-where", "partition",
         "reduce",  "sample",      "sample-distinct", "scan",     "search", "serialize", "top-hitters", "top-nested",
@@ -192,9 +200,9 @@ const std::set<String> & unsupportedOperatorNames()
     return names;
 }
 
-const std::map<String, KQLJoinKind> & joinKindNames()
+const MapWithMemoryTracking<String, KQLJoinKind> & joinKindNames()
 {
-    static const std::map<String, KQLJoinKind> names{
+    static const MapWithMemoryTracking<String, KQLJoinKind> names{
         {"innerunique", KQLJoinKind::InnerUnique},
         {"inner", KQLJoinKind::Inner},
         {"leftouter", KQLJoinKind::LeftOuter},
@@ -214,9 +222,9 @@ const std::map<String, KQLJoinKind> & joinKindNames()
 /// `dynamic` is deliberately absent: dynamic array literals lower to ClickHouse `Array`,
 /// but a schema annotation carries no element type, so a declared `dynamic` column has no
 /// faithful representation and is rejected by name in `resolveScalarType`.
-const std::map<String, String> & kqlTypeToClickHouseType()
+const MapWithMemoryTracking<String, String> & kqlTypeToClickHouseType()
 {
-    static const std::map<String, String> types{
+    static const MapWithMemoryTracking<String, String> types{
         {"bool", "Bool"},
         {"boolean", "Bool"},
         {"datetime", "DateTime64(7, 'UTC')"},
@@ -235,13 +243,86 @@ const std::map<String, String> & kqlTypeToClickHouseType()
     return types;
 }
 
+/// Comparison and the logical connectives return `UInt8` in ClickHouse, which prints as
+/// 0 and 1. KQL has a real `bool`, so a predicate is presented as one - otherwise
+/// `print a > b` answers `1` where Kusto answers `true`.
+bool producesBoolean(const ASTPtr & node)
+{
+    const auto * function = node->as<ASTFunction>();
+    if (!function)
+        return false;
+
+    static const SetWithMemoryTracking<String> boolean_functions{
+        /// Comparison and the connectives.
+        "equals",
+        "notEquals",
+        "less",
+        "lessOrEquals",
+        "greater",
+        "greaterOrEquals",
+        "and",
+        "or",
+        "not",
+        "in",
+        "notIn",
+        "match",
+        "startsWith",
+        "endsWith",
+        /// The KQL predicates that are documented as returning `bool`.
+        "isNull",
+        "isNotNull",
+        "isNaN",
+        "isInfinite",
+        "isFinite",
+        "has",
+        "empty",
+        "notEmpty",
+        "isIPAddressInRange",
+        "isValidUTF8"};
+    return boolean_functions.contains(function->name);
+}
+
+/// A filter only tests its predicate for truth, so it has no use for the conversion to `Bool`
+/// that presents a predicate as `true` or `false`. The conversion is removed from the filter,
+/// from the top and from under its logical connectives: under it the comparisons are hidden
+/// from the analysis of the primary key and of the other indexes, the filter is not split to
+/// move its cheap conditions to `PREWHERE`, and a `count` is not answered from the metadata.
+void removeBooleanPresentation(ASTPtr & predicate)
+{
+    /// Not a recursion: a chain of connectives is as deep as it is long.
+    VectorWithMemoryTracking<ASTPtr *> nodes{&predicate};
+    while (!nodes.empty())
+    {
+        ASTPtr & node = *nodes.back();
+        nodes.pop_back();
+
+        while (const auto * function = node->as<ASTFunction>())
+        {
+            if (function->name != "toBool" || !function->arguments || function->arguments->children.size() != 1
+                || !producesBoolean(function->arguments->children.front()))
+                break;
+
+            ASTPtr argument = function->arguments->children.front();
+            node = std::move(argument);
+        }
+
+        const auto * function = node->as<ASTFunction>();
+        if (function && function->arguments && (function->name == "and" || function->name == "or" || function->name == "not"))
+            for (auto & argument : function->arguments->children)
+                nodes.push_back(&argument);
+    }
+}
+
 }
 
 KQLParser::DepthGuard::DepthGuard(KQLParser & parser_, const char * what)
     : parser(parser_)
 {
+    /// `max_parser_depth` can be raised or set to 0 (unlimited), so the stack is checked as well.
+    checkStackSize();
+
     ++parser.depth;
-    if (parser.depth > parser.max_depth)
+    if (parser.max_depth && parser.depth > parser.max_depth)
     {
         --parser.depth;
         throw Exception(
@@ -252,7 +333,7 @@ KQLParser::DepthGuard::DepthGuard(KQLParser & parser_, const char * what)
     }
 }
 
-KQLParser::KQLParser(const char * query_begin_, std::vector<KQLToken> tokens_, size_t max_depth_)
+KQLParser::KQLParser(const char * query_begin_, VectorWithMemoryTracking<KQLToken> tokens_, size_t max_depth_)
     : query_begin(query_begin_)
     , tokens(std::move(tokens_))
     , max_depth(max_depth_)
@@ -552,8 +633,8 @@ void KQLParser::parseFunctionDefinition(const String & name)
         /// tabular bindings and tabular-bodied functions it can see (`let F = () { Base };`).
         /// A parameter shadows anything of the same name outside; only scalar parameters
         /// reach this point, since a tabular one already classified the body.
-        std::set<String> tabular_names = scopeTabularNames();
-        std::set<String> scalar_names = scopeScalarNames();
+        SetWithMemoryTracking<String> tabular_names = scopeTabularNames();
+        SetWithMemoryTracking<String> scalar_names = scopeScalarNames();
         for (const auto & parameter : definition.parameters)
         {
             tabular_names.erase(parameter.name);
@@ -616,9 +697,9 @@ size_t KQLParser::closingBracket(size_t position) const
     return tokens.size();
 }
 
-std::set<String> KQLParser::scopeTabularNames() const
+SetWithMemoryTracking<String> KQLParser::scopeTabularNames() const
 {
-    std::set<String> names;
+    SetWithMemoryTracking<String> names;
     for (const auto & [tabular_name, _] : scope.tabulars)
         names.insert(tabular_name);
     for (const auto & [function_name, function] : scope.functions)
@@ -627,9 +708,9 @@ std::set<String> KQLParser::scopeTabularNames() const
     return names;
 }
 
-std::set<String> KQLParser::scopeScalarNames() const
+SetWithMemoryTracking<String> KQLParser::scopeScalarNames() const
 {
-    std::set<String> names;
+    SetWithMemoryTracking<String> names;
     for (const auto & [scalar_name, _] : scope.scalars)
         names.insert(scalar_name);
     for (const auto & [function_name, function] : scope.functions)
@@ -638,7 +719,7 @@ std::set<String> KQLParser::scopeScalarNames() const
     return names;
 }
 
-bool KQLParser::bodyLooksTabular(size_t begin, size_t end, std::set<String> tabular_names, std::set<String> scalar_names)
+bool KQLParser::bodyLooksTabular(size_t begin, size_t end, SetWithMemoryTracking<String> tabular_names, SetWithMemoryTracking<String> scalar_names)
 {
     DepthGuard guard(*this, "function body");
 
@@ -705,8 +786,8 @@ bool KQLParser::bodyLooksTabular(size_t begin, size_t end, std::set<String> tabu
 bool KQLParser::expressionLooksTabular(
     size_t begin,
     size_t end,
-    const std::set<String> & tabular_names,
-    const std::set<String> & scalar_names,
+    const SetWithMemoryTracking<String> & tabular_names,
+    const SetWithMemoryTracking<String> & scalar_names,
     bool unknown_name_is_table) const
 {
     /// Where the bracket at `position` closes, or `end`.
@@ -813,9 +894,9 @@ bool KQLParser::expressionLooksTabular(
 KQLParser::Scope KQLParser::bindArguments(const String & name, const FunctionDefinition & definition, const KQLToken & call_token)
 {
     const size_t count = definition.parameters.size();
-    std::vector<ASTPtr> scalar_arguments(count);
-    std::vector<KQLTabularExpressionPtr> tabular_arguments(count);
-    std::vector<bool> supplied(count, false);
+    VectorWithMemoryTracking<ASTPtr> scalar_arguments(count);
+    VectorWithMemoryTracking<KQLTabularExpressionPtr> tabular_arguments(count);
+    VectorWithMemoryTracking<bool> supplied(count, false);
 
     /// A zero-argument function may be called without parentheses.
     if (consume(KQLTokenType::OpeningRoundBracket))
@@ -1062,6 +1143,9 @@ KQLSourcePtr KQLParser::parseSource()
 
     if (atKeyword("union"))
     {
+        /// An operand without parentheses is a source itself, so this branch calls `parseSource` directly.
+        DepthGuard guard(*this, "tabular expression");
+
         ++index;
         auto source = std::make_shared<KQLSource>();
         source->kind = KQLSourceKind::Union;
@@ -1253,6 +1337,7 @@ KQLOperatorPtr KQLParser::parseWhere()
     auto op = std::make_shared<KQLOperator>();
     op->kind = KQLOperatorKind::Where;
     op->predicate = parseExpression();
+    removeBooleanPresentation(op->predicate);
     return op;
 }
 
@@ -1348,9 +1433,9 @@ KQLOperatorPtr KQLParser::parseSummarize()
     return op;
 }
 
-std::vector<KQLSortItem> KQLParser::parseSortItems()
+VectorWithMemoryTracking<KQLSortItem> KQLParser::parseSortItems()
 {
-    std::vector<KQLSortItem> items;
+    VectorWithMemoryTracking<KQLSortItem> items;
     do
     {
         KQLSortItem item;
@@ -1572,9 +1657,9 @@ KQLOperatorPtr KQLParser::parseRender()
     return op;
 }
 
-std::vector<KQLNamedExpression> KQLParser::parseNamedExpressionList()
+VectorWithMemoryTracking<KQLNamedExpression> KQLParser::parseNamedExpressionList()
 {
-    std::vector<KQLNamedExpression> result;
+    VectorWithMemoryTracking<KQLNamedExpression> result;
     do
     {
         result.push_back(parseNamedExpression());
@@ -1608,48 +1693,6 @@ KQLNamedExpression KQLParser::parseNamedExpression()
 
     named.expression = parseExpression();
     return named;
-}
-
-/// Comparison and the logical connectives return `UInt8` in ClickHouse, which prints as
-/// 0 and 1. KQL has a real `bool`, so a predicate is presented as one - otherwise
-/// `print a > b` answers `1` where Kusto answers `true`.
-namespace
-{
-bool producesBoolean(const ASTPtr & node)
-{
-    const auto * function = node->as<ASTFunction>();
-    if (!function)
-        return false;
-
-    static const std::set<String> boolean_functions{
-        /// Comparison and the connectives.
-        "equals",
-        "notEquals",
-        "less",
-        "lessOrEquals",
-        "greater",
-        "greaterOrEquals",
-        "and",
-        "or",
-        "not",
-        "in",
-        "notIn",
-        "match",
-        "startsWith",
-        "endsWith",
-        /// The KQL predicates that are documented as returning `bool`.
-        "isNull",
-        "isNotNull",
-        "isNaN",
-        "isInfinite",
-        "isFinite",
-        "has",
-        "empty",
-        "notEmpty",
-        "isIPAddressInRange",
-        "isValidUTF8"};
-    return boolean_functions.contains(function->name);
-}
 }
 
 ASTPtr KQLParser::parseExpression()
@@ -1689,7 +1732,7 @@ ASTPtr KQLParser::parseComparison()
     ASTPtr left = parseAdditive();
 
     /// Comparison does not chain in KQL: `a < b < c` is an error, not `(a < b) < c`.
-    static const std::map<KQLTokenType, const char *> comparisons{
+    static const MapWithMemoryTracking<KQLTokenType, const char *> comparisons{
         {KQLTokenType::DoubleEquals, "equals"},
         {KQLTokenType::NotEquals, "notEquals"},
         {KQLTokenType::Less, "less"},
@@ -1759,6 +1802,9 @@ ASTPtr KQLParser::parseMultiplicative()
 
 ASTPtr KQLParser::parseUnary()
 {
+    /// Covers `parsePrimary` too, which is only reached from here or as a leaf of a typed literal.
+    DepthGuard guard(*this, "expression");
+
     if (at(KQLTokenType::Minus))
     {
         ++index;
@@ -1822,8 +1868,6 @@ ASTPtr KQLParser::parseParenthesizedOrInList()
 
 ASTPtr KQLParser::parsePrimary()
 {
-    DepthGuard guard(*this, "expression");
-
     const KQLToken & token = current();
 
     switch (token.type)
@@ -2052,7 +2096,7 @@ ASTPtr KQLParser::tryParseTypedLiteral(const String & name)
         Text
     };
 
-    static const std::map<String, Kind> kinds{
+    static const MapWithMemoryTracking<String, Kind> kinds{
         {"bool", Kind::Boolean},
         {"boolean", Kind::Boolean},
         {"int", Kind::Integer},
@@ -2101,7 +2145,7 @@ ASTPtr KQLParser::tryParseTypedLiteral(const String & name)
         if (word == "null")
         {
             ++index;
-            static const std::map<Kind, const char *> null_types{
+            static const MapWithMemoryTracking<Kind, const char *> null_types{
                 {Kind::Boolean, "Nullable(Bool)"},
                 {Kind::Integer, "Nullable(Int64)"},
                 {Kind::Real, "Nullable(Float64)"},
@@ -2381,7 +2425,7 @@ ASTPtr KQLParser::tryParseWordOperator(const ASTPtr & left)
     /// The substring and term operators. Each becomes a matching function whose semantics
     /// match Kusto's, never a LIKE pattern - `contains '50%'` must not match '50x'.
     {
-        static const std::set<String> string_operators{
+        static const SetWithMemoryTracking<String> string_operators{
             "contains",
             "contains_cs",
             "startswith",
