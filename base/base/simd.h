@@ -286,7 +286,9 @@ template <typename V>
 ALWAYS_INLINE bool anyNonZero(const V & v) noexcept
 {
 #if CH_SIMD_ARM
-    return __builtin_reduce_max(v) != 0;
+    /// Unsigned: the signed maximum of a zero lane and a negative lane is zero.
+    using Unsigned = VectorType<std::make_unsigned_t<Element<V>>, lanes<V>>;
+    return __builtin_reduce_max(__builtin_bit_cast(Unsigned, v)) != 0;
 #else
     return bitMask<lanes<V>>(nonZero(v)) != 0;
 #endif
