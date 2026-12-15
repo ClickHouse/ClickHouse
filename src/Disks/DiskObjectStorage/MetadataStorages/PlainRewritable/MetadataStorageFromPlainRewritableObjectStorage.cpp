@@ -2808,7 +2808,24 @@ void MetadataStorageFromPlainRewritableObjectStorageTransaction::planFileMove(co
     if (!directory_from || !directory_to || !blob_key_from)
         return;
 
-    const bool metadata_only = isMetadataOnlyMove(snapshot, *directory_from, *directory_to, *blob_key_from, getBlobKeyIfExists(snapshot, path_to));
+    const auto blob_key_of_existing_target = getBlobKeyIfExists(snapshot, path_to);
+    const bool metadata_only = isMetadataOnlyMove(snapshot, *directory_from, *directory_to, *blob_key_from, blob_key_of_existing_target);
+
+    /// A metadata-only move keeps the blob and changes only the file lists, so across the border of a directory that other
+    /// servers write to it would do what a hard link never does there (see `createHardLink`): a source blob with another
+    /// link would become linked from both sides of the border, and a replaced target would lose a link on the other side,
+    /// decided by the number of links this server counted, which may be stale. Either way the server that writes one side
+    /// could later remove a blob that the other side still references. Such a move is refused, before anything is written,
+    /// and the move that only transfers the single link of its blob is still allowed.
+    if (metadata_only
+        && (snapshot.getBlobLinkCount(*blob_key_from) > 1 || blob_key_of_existing_target)
+        && metadata_storage.crossesPathSharedWithOtherServers(path_from, path_to))
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot move file '{}' to '{}': the move crosses the border of a path that is written by other servers, "
+            "and it would link a blob from both sides of it or remove a link on the other side",
+            pathToGenericString(path_from), pathToGenericString(path_to));
+
     if (metadata_only)
     {
         /// A metadata-only move rewrites the `prefix.path` of both directories, even when only one of them is in the
