@@ -262,6 +262,38 @@ def test_explicit_column_uuid(started_cluster):
     assert "COLUMN_UUID" not in node_1.query("SHOW CREATE TABLE uuid_explicit_table")
 
 
+def test_nil_column_uuid_rejected(started_cluster):
+    """
+    An explicitly written zero COLUMN_UUID must not be treated as if the clause were absent.
+    """
+    nil_uuid = "00000000-0000-0000-0000-000000000000"
+    node_1.query("DROP TABLE IF EXISTS uuid_nil_create")
+    with pytest.raises(QueryRuntimeException) as exc:
+        node_1.query(
+            f"CREATE TABLE uuid_nil_create (x UInt8 COLUMN_UUID '{nil_uuid}') ENGINE = MergeTree ORDER BY tuple()"
+        )
+    assert "nil UUID" in str(exc.value)
+    assert (
+        node_1.query(
+            "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'uuid_nil_create'"
+        ).strip()
+        == "0"
+    )
+
+    node_1.query("DROP TABLE IF EXISTS uuid_nil_alter")
+    node_1.query("CREATE TABLE uuid_nil_alter (x UInt8) ENGINE = MergeTree ORDER BY tuple()")
+    with pytest.raises(QueryRuntimeException) as exc:
+        node_1.query(f"ALTER TABLE uuid_nil_alter ADD COLUMN y UInt8 COLUMN_UUID '{nil_uuid}'")
+    assert "nil UUID" in str(exc.value)
+    assert (
+        node_1.query(
+            "SELECT count() FROM system.columns WHERE database = currentDatabase() "
+            "AND table = 'uuid_nil_alter' AND name = 'y'"
+        ).strip()
+        == "0"
+    )
+
+
 def test_replicated_metadata_alter_keeps_uuid(started_cluster):
     """
     A replicated metadata ALTER round-trips the columns through `ColumnsDescription::toString`/`parse`
@@ -424,6 +456,11 @@ def test_replicated_memory_database_stays_nil(started_cluster):
     zero_uuids(node_2.query(
         "SELECT uuid FROM system.columns WHERE database = 'uuid_mem_db' AND table = 'uuid_replicated_memory'"
     ))
+    replica_columns = node_1.query(
+        f"SELECT value FROM system.zookeeper WHERE path = '{keeper_path}/replicas/r2' AND name = 'columns'",
+        settings={"allow_unrestricted_reads_from_keeper": 1},
+    )
+    assert atomic_uuid in replica_columns
 
     node_1.query("ALTER TABLE uuid_replicated_atomic ADD COLUMN y UInt8 SETTINGS alter_sync = 2")
     node_2.query("SYSTEM SYNC REPLICA uuid_mem_db.uuid_replicated_memory")
@@ -453,6 +490,12 @@ def test_replicated_memory_database_stays_nil(started_cluster):
     zero_uuids(node_2.query(
         "SELECT uuid FROM system.columns WHERE database = 'uuid_mem_db' AND table = 'uuid_replicated_memory'"
     ))
+    replica_columns = node_1.query(
+        f"SELECT value FROM system.zookeeper WHERE path = '{keeper_path}/replicas/r2' AND name = 'columns'",
+        settings={"allow_unrestricted_reads_from_keeper": 1},
+    )
+    assert atomic_uuid in replica_columns
+    assert z_uuid in replica_columns
 
     # Renaming on the Memory replica still carries the shared identity to the Atomic replica.
     node_2.query(
@@ -466,6 +509,12 @@ def test_replicated_memory_database_stays_nil(started_cluster):
     zero_uuids(node_2.query(
         "SELECT uuid FROM system.columns WHERE database = 'uuid_mem_db' AND table = 'uuid_replicated_memory'"
     ))
+    replica_columns = node_1.query(
+        f"SELECT value FROM system.zookeeper WHERE path = '{keeper_path}/replicas/r2' AND name = 'columns'",
+        settings={"allow_unrestricted_reads_from_keeper": 1},
+    )
+    assert atomic_uuid in replica_columns
+    assert z_uuid in replica_columns
 
 
 def test_on_cluster_alter_from_host_without_database(started_cluster):

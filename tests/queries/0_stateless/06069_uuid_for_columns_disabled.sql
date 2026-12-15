@@ -9,7 +9,11 @@ CREATE TABLE t_uuid_for_columns_disabled (id UInt64 COLUMN_UUID '11111111-1111-1
 
 CREATE TABLE t_uuid_for_columns_disabled (id UInt64) ENGINE = MergeTree ORDER BY id;
 
+CREATE TABLE t_uuid_for_columns_disabled_nil (id UInt64 COLUMN_UUID '00000000-0000-0000-0000-000000000000') ENGINE = MergeTree ORDER BY id; -- { serverError BAD_ARGUMENTS }
+
 ALTER TABLE t_uuid_for_columns_disabled ADD COLUMN value String COLUMN_UUID '22222222-2222-2222-2222-222222222222'; -- { serverError BAD_ARGUMENTS }
+
+ALTER TABLE t_uuid_for_columns_disabled ADD COLUMN value_nil String COLUMN_UUID '00000000-0000-0000-0000-000000000000'; -- { serverError BAD_ARGUMENTS }
 
 ALTER TABLE t_uuid_for_columns_disabled ADD COLUMN value String;
 
