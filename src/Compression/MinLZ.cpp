@@ -1184,8 +1184,10 @@ ALWAYS_INLINE void writePattern16(UInt8 * op, size_t offset)
             vld1q_u8(reinterpret_cast<const uint8_t *>(op - 16)),
             vld1q_u8(reinterpret_cast<const uint8_t *>(pattern_masks.masks[offset]))));
 #else
+    /// Not `op[i - offset]`: `i - offset` wraps around while `i < offset`, which overflows the pointer.
+    const UInt8 * pattern = op - offset;
     for (size_t i = 0; i < 16; ++i)
-        op[i] = op[i - offset];
+        op[i] = pattern[i];
 #endif
 }
 
