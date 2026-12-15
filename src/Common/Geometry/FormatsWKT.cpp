@@ -98,10 +98,18 @@ private:
             "Cannot parse a geometry from WKT: {} at position {}", description, static_cast<size_t>(pos - begin));
     }
 
+    static bool isWhitespace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+
+    /// A run of whitespace, which can be nearly all of the text.
     void skipWhitespace()
     {
-        while (pos != end && (*pos == ' ' || *pos == '\t' || *pos == '\n' || *pos == '\r'))
+        scanTokenWithInterrupt(pos, end, [&]
+        {
+            if (!isWhitespace(*pos))
+                return false;
             ++pos;
+            return true;
+        });
     }
 
     /// `keyword` is in upper case; letters are compared without regard to case.
@@ -144,6 +152,18 @@ private:
 
     static bool isDigit(char c) { return c >= '0' && c <= '9'; }
 
+    /// A run of digits from `p`, which can be all of the text.
+    void skipDigits(const char *& p) const
+    {
+        scanTokenWithInterrupt(p, end, [&]
+        {
+            if (!isDigit(*p))
+                return false;
+            ++p;
+            return true;
+        });
+    }
+
     /// The number is read the way `strtol` and a cast to a 32-bit integer do it, as PostGIS does: a value that
     /// does not fit wraps around.
     Int32 readSRID()
@@ -154,14 +174,18 @@ private:
 
         constexpr UInt64 max_value = static_cast<UInt64>(std::numeric_limits<Int64>::max());
         UInt64 value = 0;
-        for (; pos != end && isDigit(*pos); ++pos)
+        scanTokenWithInterrupt(pos, end, [&]
         {
+            if (!isDigit(*pos))
+                return false;
             const UInt64 digit = static_cast<UInt64>(*pos - '0');
             if (value > (max_value - digit) / 10)
                 value = max_value;
             else
                 value = value * 10 + digit;
-        }
+            ++pos;
+            return true;
+        });
 
         Int64 signed_value = static_cast<Int64>(value);
         if (is_negative)
@@ -185,8 +209,7 @@ private:
                 ++p;
 
             const char * integer_begin = p;
-            while (p != end && isDigit(*p))
-                ++p;
+            skipDigits(p);
             const bool has_integer = p != integer_begin;
 
             bool has_fraction = false;
@@ -195,8 +218,7 @@ private:
             {
                 ++p;
                 const char * fraction_begin = p;
-                while (p != end && isDigit(*p))
-                    ++p;
+                skipDigits(p);
                 has_fraction = p != fraction_begin;
                 ends_with_point = !has_fraction;
             }
@@ -212,13 +234,12 @@ private:
                     ++e;
                 if (e != end && isDigit(*e))
                 {
-                    while (e != end && isDigit(*e))
-                        ++e;
+                    skipDigits(e);
                     p = e;
                 }
             }
 
-            checkInterruptAfterToken(static_cast<size_t>(p - number_begin));
+            /// The runs of digits are counted where they are gone through.
 
             /// The syntax is checked above, so only the range can be wrong: a number that is too large is
             /// the infinity and a number that is too small is zero, as `strtod` gives them.
@@ -228,7 +249,7 @@ private:
             pos = p;
         }
 
-        if (pos != end && *pos != ' ' && *pos != '\t' && *pos != '\n' && *pos != '\r' && *pos != ',' && *pos != ')')
+        if (pos != end && !isWhitespace(*pos) && *pos != ',' && *pos != ')')
             fail("unexpected character after a number");
         return value;
     }
