@@ -40,6 +40,7 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
+    extern const int MEMORY_LIMIT_EXCEEDED;
 }
 
 namespace
@@ -615,19 +616,30 @@ std::vector<String> getNamedCollectionsReferencedByTableDefinition(const ASTCrea
             /// Metadata written before 22.10 can keep a zero-argument function such as `currentDatabase()`,
             /// which `buildConfigurationFromFunctionWithKeyValueArguments` still evaluates while the server
             /// starts. Evaluate it the same way, so a failed startup load of such a dictionary still blocks
-            /// dropping the collection it resolves on the next startup. An unknown function makes the
-            /// definition unloadable, so it references no collection.
+            /// dropping the collection it resolves on the next startup. An unknown function, or one that
+            /// cannot be evaluated without arguments, makes the definition unloadable: the loader throws
+            /// for it in the same place, so it references no collection. Throwing here instead would make
+            /// `ATTACH`, `RENAME` and `UNDROP` of such a table fail, and stop the scheduling of the remaining
+            /// tables of a startup load.
             else if (const auto * function = pair->second->as<ASTFunction>())
             {
                 auto global_context = Context::getGlobalContextInstance();
                 if (auto builder = FunctionFactory::instance().tryGet(function->name, global_context))
                 {
-                    auto function_base = builder->build({});
-                    function_base->prepare({});
-                    auto result = function_base->execute({}, function_base->getResultType(), 1, /* dry_run = */ false);
-                    Field value;
-                    result->get(0, value);
-                    collection_names.push_back(convertFieldToString(value));
+                    try
+                    {
+                        auto function_base = builder->build({});
+                        function_base->prepare({});
+                        auto result = function_base->execute({}, function_base->getResultType(), 1, /* dry_run = */ false);
+                        Field value;
+                        result->get(0, value);
+                        collection_names.push_back(convertFieldToString(value));
+                    }
+                    catch (const Exception & e)
+                    {
+                        if (e.code() == ErrorCodes::MEMORY_LIMIT_EXCEEDED)
+                            throw;
+                    }
                 }
             }
         }

@@ -1849,9 +1849,10 @@ def test_drop_collection_replaced_in_database_qualified_config_dictionary_source
         node.query(
             f"RENAME TABLE config_dict_db.config_dict_in_database TO {rename_to}"
         )
-        # The dictionary still uses the collection.
-        assert "NAMED_COLLECTION_IS_USED" in node.query_and_get_error(
-            "DROP NAMED COLLECTION config_dict_db_collection"
+        # The dictionary still uses the collection, and the dependency its load registered survives
+        # the rename: the unchanged definition alone would refuse the drop too.
+        assert_used_by_registered_dictionary(
+            node, "config_dict_db_collection", "config_dict_db.config_dict_in_database"
         )
 
     def replace_in_dictionary_config(old, new):
