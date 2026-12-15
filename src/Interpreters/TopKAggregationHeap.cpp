@@ -209,7 +209,7 @@ public:
     }
 
     /// `key` is a key of a `ColumnString`, which pads its chars, so its first 8 bytes are readable.
-    bool rejects(std::string_view key) const
+    [[nodiscard]] bool rejects(std::string_view key) const
     {
         /// Ignore bytes past the end of a shorter key and let `Collator::compare` enforce the ICU length
         /// limit for either oversized string.
