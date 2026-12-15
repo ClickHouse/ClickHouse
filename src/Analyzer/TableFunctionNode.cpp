@@ -55,6 +55,7 @@ void TableFunctionNode::resolve(TableFunctionPtr table_function_value, StoragePt
 {
     table_function = std::move(table_function_value);
     storage = std::move(storage_value);
+    /// NOLINT(storage-live-name): the table node takes the name of the storage it is created for
     storage_id = storage->getStorageID();
     /// A parameterized view is resolved as a table function node but has no `ITableFunction` object
     /// (see `QueryAnalyzer::resolveTableFunction`), and it cannot be the coordinated read itself.
