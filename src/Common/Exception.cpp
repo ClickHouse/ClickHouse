@@ -101,6 +101,16 @@ size_t alignToUTF8Boundary(std::string_view s, size_t length)
     return length;
 }
 
+/// `s` with every run of invalid UTF-8 bytes replaced the same way as `WriteBufferValidUTF8` in `formatExceptionJSONImpl` does.
+String toValidUTF8(std::string_view s)
+{
+    WriteBufferFromOwnString out;
+    WriteBufferValidUTF8 utf8_out(out);
+    writeString(s, utf8_out);
+    utf8_out.finalize();
+    return out.str();
+}
+
 }
 
 String formatExceptionJSON(
@@ -116,11 +126,13 @@ String formatExceptionJSON(
         return result;
 
     /// Shorten the longest of `query`, `formatted_message` and `query_id`, which are the only fields of unbounded
-    /// length (the query id is set by the client), until the result fits. Every step removes at least as many source
-    /// bytes as the result exceeds the limit by (each source byte produces at least one output byte), so the loop
-    /// terminates.
+    /// length (the query id is set by the client), until the result fits. The fields are made valid UTF-8 first:
+    /// a run of invalid bytes produces a single replacement character, so shortening it would not shorten the result.
+    /// After that, every source byte produces at least one output byte, so every step removes at least as many output
+    /// bytes as the result exceeds the limit by, and the loop finishes in a few steps.
     static constexpr std::string_view truncated_suffix = "... (truncated)";
-    const std::array<std::string_view, 3> sources{query_info.query, formatted_message, query_info.query_id};
+    const std::array<String, 3> sources{
+        toValidUTF8(query_info.query), toValidUTF8(formatted_message), toValidUTF8(query_info.query_id)};
     std::array<size_t, 3> lengths{sources[0].size(), sources[1].size(), sources[2].size()};
 
     auto shorten = [&](size_t i) -> String
@@ -129,7 +141,7 @@ String formatExceptionJSON(
             return String(sources[i]);
         if (lengths[i] == 0)
             return String(truncated_suffix);
-        return String(sources[i].substr(0, lengths[i])) + String(truncated_suffix);
+        return sources[i].substr(0, lengths[i]) + String(truncated_suffix);
     };
 
     while (result.size() > max_size)

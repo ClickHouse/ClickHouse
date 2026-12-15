@@ -177,6 +177,19 @@ obj = json.loads(message)
 assert set(obj) == fields and obj['code'] == 395 and obj['query'] == query, obj
 assert obj['query_id'].endswith('... (truncated)'), obj['query_id'][-100:]
 assert long_query_id.startswith(obj['query_id'].removesuffix('... (truncated)')), obj['query_id'][:100]
+# A long run of invalid UTF-8 bytes becomes a single replacement character in the JSON, so shortening it
+# does not shorten the result; the fields are made valid UTF-8 before they are shortened.
+invalid_query = (query + ' /* ' + 'x' * 20000).encode() + b'\xff' * 100000 + b' */'
+_, body, status = http(invalid_query, settings)
+assert status == 18, (status, body)
+parts = body.split(b'__exception__\r\n')
+assert len(parts) == 3, body
+message = parts[1].split(b'\r\n', 1)[1].split(b'\n', 1)[0]
+assert len(message) <= 16 * 1024, len(message)
+obj = json.loads(message)
+assert set(obj) == fields and obj['code'] == 395 and obj['query_id'] == query_id, obj
+assert obj['query'].endswith('... (truncated)'), obj['query'][-100:]
+assert (query + ' /* ' + 'x' * 20000).startswith(obj['query'].removesuffix('... (truncated)')), obj['query'][:100]
 # With `JSONEachRow` the exception object cannot be mistaken for a row: the marker and tag lines,
 # which are not JSON, precede it, and line breaks (including U+2028 and U+2029) and ASCII NUL
 # in its strings are escaped, so it is a single line.
