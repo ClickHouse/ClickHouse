@@ -42,3 +42,9 @@ SELECT v, variantType(v) FROM format(JSONEachRow, 'v Variant(JSON(x Float32), JS
 SELECT v, variantType(v) FROM format(JSONEachRow, 'v Variant(Array(JSON(x Float32)), Array(JSON(x Float64)))', '{"v":[{"x":1e100}]}');
 SELECT JSONExtract('[1e100,1.5]', 'Variant(Tuple(Variant(Float32), UInt8), Tuple(Float64, UInt8))') AS v, variantType(v);
 SELECT v, variantType(v) FROM format(JSONEachRow, 'v Variant(JSON(a UInt8, x Variant(Float32)), JSON(x Float64))', '{"v":{"x":1e100}}') SETTINGS type_json_skip_invalid_typed_paths = 1;
+
+SELECT '1e100'::Variant(Float32); -- { serverError INCORRECT_DATA }
+SELECT v FROM format(CSV, 'v Variant(Float32)', '1e100'); -- { serverError INCORRECT_DATA }
+SELECT v FROM format(TSV, 'v Variant(Float32)', '1e100'); -- { serverError INCORRECT_DATA }
+SELECT JSONExtract('{"v":1e100}', 'v', 'Variant(Float32)') AS v, variantType(v);
+SELECT j.v FROM format(JSONEachRow, 'j JSON(v Variant(Float32))', '{"j":{"v":1e100}}'); -- { serverError INCORRECT_DATA }
