@@ -12008,7 +12008,7 @@ Allow to create databases with `Engine = MaterializedPostgreSQL(...)`.
     DECLARE_WITH_ALIAS(Bool, enable_database_materialized_mysql, false, R"(
 Allow to create databases with `Engine = MaterializedMySQL(...)`.
 )", EXPERIMENTAL, allow_experimental_database_materialized_mysql, \
-        {"26.12", false, false, "The `MaterializedMySQL` database engine is implemented again; the setting which allowed the previous implementation, `allow_experimental_database_materialized_mysql`, is an alias."}) \
+        {"27.1", false, false, "The `MaterializedMySQL` database engine is implemented again; the setting which allowed the previous implementation, `allow_experimental_database_materialized_mysql`, is an alias."}) \
     \
     DECLARE(Bool, enable_database_overlay, false, R"(
 Allow to create databases with `Engine = Overlay(...)`.
