@@ -151,7 +151,7 @@ public:
     {
     }
 
-    /// Nothing if the parent snapshot has rows but no sketches.
+    /// Nothing if the parent snapshot has rows but no usable sketches: none, or of an unknown schema.
     [[nodiscard]] std::optional<ParentSketches> readParentSketches() const
     {
         const Int64 parent_snapshot_id
@@ -162,6 +162,9 @@ public:
         const auto summary = parent_snapshot ? parent_snapshot->getObject(Iceberg::f_summary) : nullptr;
         if (summary && summary->has(Iceberg::f_total_records) && summary->getValue<String>(Iceberg::f_total_records) == "0")
             return ParentSketches{};
+        auto changes = schemaChanges(parent_snapshot);
+        if (!changes)
+            return {};
 
         const auto parent_entry = findStatisticsEntry(parent_snapshot_id);
         if (!parent_entry)
@@ -171,15 +174,14 @@ public:
         RelativePathWithMetadata object_info(parent_path);
         auto buf = createReadBuffer(object_info, object_storage, context, getLogger("IcebergTableStatisticsNdv"));
         PuffinReader reader(*buf);
-        auto changes = schemaChanges(parent_snapshot);
         const auto listed_fields = listedSketchFields(parent_entry, parent_snapshot_id);
         ParentSketches parent{
-            .has_rows = true, .sketches = std::move(changes.default_sketches), .fields_null_in_parent = std::move(changes.null_fields)};
+            .has_rows = true, .sketches = std::move(changes->default_sketches), .fields_null_in_parent = std::move(changes->null_fields)};
         for (const auto & blob : reader.getBlobs())
         {
             /// A file can keep the blobs of an earlier snapshot (Trino's `ANALYZE` of some columns): they miss later rows.
             if (blob.type != PUFFIN_DATASKETCHES_THETA_BLOB_TYPE || blob.fields.size() != 1 || blob.snapshot_id != parent_snapshot_id
-                || !listed_fields.contains(blob.fields[0]) || changes.retyped_fields.contains(blob.fields[0]))
+                || !listed_fields.contains(blob.fields[0]) || changes->retyped_fields.contains(blob.fields[0]))
                 continue;
             if (auto bytes = reader.readBlob(blob))
                 parent.sketches.emplace(blob.fields[0], std::move(*bytes));
@@ -257,9 +259,11 @@ private:
         return nullptr;
     }
 
-    [[nodiscard]] SchemaChanges schemaChanges(const Poco::JSON::Object::Ptr & other) const
+    /// Nothing if the schema of `other` or the current one is unknown: `schema-id` is optional in a snapshot.
+    [[nodiscard]] std::optional<SchemaChanges> schemaChanges(const Poco::JSON::Object::Ptr & other) const
     {
-        if (!other || !other->has(Iceberg::f_schema_id) || !metadata->has(Iceberg::f_current_schema_id))
+        if (!other || !other->has(Iceberg::f_schema_id) || other->isNull(Iceberg::f_schema_id)
+            || !metadata->has(Iceberg::f_current_schema_id))
             return {};
         const auto snapshot_fields = findSchemaFields(other->getValue<Int64>(Iceberg::f_schema_id));
         const auto current_fields = findSchemaFields(metadata->getValue<Int64>(Iceberg::f_current_schema_id));
@@ -356,7 +360,7 @@ std::optional<String> writeStatisticsNdv(
             auto parent_sketches = snapshot_statistics.readParentSketches();
             if (!parent_sketches)
             {
-                LOG_DEBUG(log, "Snapshot {}: no statistics written, its parent snapshot has rows but no sketches", snapshot_id);
+                LOG_DEBUG(log, "Snapshot {}: no statistics written, its parent snapshot has rows but no usable sketches", snapshot_id);
                 return {};
             }
             parent = std::move(*parent_sketches);
