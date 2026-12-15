@@ -32,6 +32,7 @@
 #include <Core/Names.h>
 
 #include <IO/IsTriviallySerializable.h>
+#include <IO/PeekableReadBuffer.h>
 #include <IO/ReadBuffer.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/VarInt.h>
@@ -1106,6 +1107,32 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
     /// The value may continue in the next buffer, so copy it and parse the copy.
     if (token_end == buf_end && !buf.isMemoryBuffer())
     {
+        /// Look ahead past the buffer end, then consume only what the value takes, as if it were all in the buffer.
+        if (auto * peekable = dynamic_cast<PeekableReadBuffer *>(&buf))
+        {
+            PeekableReadBufferCheckpoint checkpoint(*peekable);
+            char lookahead[9];
+            size_t lookahead_size = 0;
+            while (lookahead_size < sizeof(lookahead) && !peekable->eof()
+                && (isNumericASCII(*peekable->position()) || isSymbolIn(*peekable->position(), allowed_time_delimiters)))
+            {
+                lookahead[lookahead_size] = *peekable->position();
+                ++lookahead_size;
+                ++peekable->position();
+            }
+            peekable->rollbackToCheckpoint();
+
+            ReadBufferFromMemory lookahead_buf(lookahead, lookahead_size);
+            if constexpr (throw_exception)
+                readTimeTextImpl<ReturnType, t64_mode>(time, lookahead_buf, date_lut, allowed_date_delimiters, allowed_time_delimiters);
+            else if (!readTimeTextImpl<ReturnType, t64_mode>(time, lookahead_buf, date_lut, allowed_date_delimiters, allowed_time_delimiters))
+                return false;
+
+            peekable->ignore(lookahead_buf.position() - lookahead);
+            time *= negative_multiplier;
+            return ReturnType(true);
+        }
+
         /// hhh:mm:ss. Copy at most this, so a field delimiter after the value (like ':' in CustomSeparated) is left unread.
         char token[9];
         size_t token_size = 0;
