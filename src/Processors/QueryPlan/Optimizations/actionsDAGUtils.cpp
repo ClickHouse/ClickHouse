@@ -1,5 +1,4 @@
 #include <Common/Exception.h>
-#include <Common/SipHash.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -50,23 +49,23 @@ static MatchedTrees::Matches matchTreesImpl(
 static bool constantsMatch(
     const IColumn & inner, const IDataType & inner_type, const IColumn & outer, const IDataType & outer_type, size_t max_set_size);
 
+/// `formatRow` and `formatRowNoNewline` write the names of their arguments into the result.
 static bool readsArgumentNames(const ActionsDAG & lambda_dag)
 {
-    return std::ranges::any_of(lambda_dag.getNodes(), [](const ActionsDAG::Node & node) { return readsArgumentNames(node); });
-}
+    for (const auto & node : lambda_dag.getNodes())
+    {
+        if (node.type != ActionsDAG::ActionType::FUNCTION)
+            continue;
 
-/// `formatRow` and `formatRowNoNewline` write the names of their arguments into the result.
-bool readsArgumentNames(const ActionsDAG::Node & node)
-{
-    if (node.type != ActionsDAG::ActionType::FUNCTION)
-        return false;
+        const auto name = node.function_base->getName();
+        if (name == "formatRow" || name == "formatRowNoNewline")
+            return true;
 
-    const auto name = node.function_base->getName();
-    if (name == "formatRow" || name == "formatRowNoNewline")
-        return true;
-
-    const auto * capture = typeid_cast<const FunctionCapture *>(node.function_base.get());
-    return capture && readsArgumentNames(capture->getActionsDAGForSemanticAnalysis());
+        const auto * capture = typeid_cast<const FunctionCapture *>(node.function_base.get());
+        if (capture && readsArgumentNames(capture->getActionsDAGForSemanticAnalysis()))
+            return true;
+    }
+    return false;
 }
 
 /// A lambda's name is only its signature; its body is in its own DAG.
@@ -165,7 +164,7 @@ static bool foldedLambdasMatch(const IColumn & inner, const IColumn & outer, siz
 static bool constantsMatch(
     const IColumn & inner, const IDataType & inner_type, const IColumn & outer, const IDataType & outer_type, size_t max_set_size)
 {
-    if (!inner_type.equals(outer_type) || inner_type.getName() != outer_type.getName())
+    if (!inner_type.equals(outer_type))
         return false;
 
     if (const auto * inner_set = typeid_cast<const ColumnSet *>(&inner))
@@ -199,15 +198,7 @@ static bool constantsMatch(
     if (typeid_cast<const ColumnFunction *>(&inner) || typeid_cast<const ColumnFunction *>(&outer))
         return foldedLambdasMatch(inner, outer, max_set_size);
 
-    if (inner[0] != outer[0])
-        return false;
-
-    /// `Field` equality takes -0.0 for 0.0.
-    SipHash inner_hash;
-    SipHash outer_hash;
-    inner.updateHashWithValue(0, inner_hash);
-    outer.updateHashWithValue(0, outer_hash);
-    return inner_hash.get128() == outer_hash.get128();
+    return inner[0] == outer[0];
 }
 
 MatchedTrees::Matches matchTrees(
