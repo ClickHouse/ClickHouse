@@ -46,8 +46,13 @@ static bool isStoredAsSignedInteger(const DataTypePtr & type)
 /// The range of the argument is not known here, so it can include the minimum of a signed integer type.
 /// A decreasing function such as `negate` maps it to itself if the result is not wider than the argument
 /// (`-x` is `x` for the minimum of `Int64`, `Decimal64` or `IntervalSecond`), and then the result is not sorted.
-static bool canOverflowAtMinimum(const DataTypePtr & argument_type, const DataTypePtr & result_type)
+/// A function monotonic on the whole range does not wrap there: `intDiv` or `divide` by a constant (`intDiv(MIN, -1)` throws).
+static bool canOverflowAtMinimum(
+    const IFunctionBase::Monotonicity & monotonicity, const DataTypePtr & argument_type, const DataTypePtr & result_type)
 {
+    if (monotonicity.is_positive || monotonicity.is_always_monotonic)
+        return false;
+
     const auto argument = removeLowCardinalityAndNullable(argument_type);
     const auto result = removeLowCardinalityAndNullable(result_type);
     return isStoredAsSignedInteger(argument) && (isInteger(result) || isStoredAsSignedInteger(result))
@@ -458,9 +463,7 @@ static MatchedTrees::Matches matchTreesImpl(
                         if (child_match.node)
                         {
                             auto info = frame.node->function_base->getMonotonicityForRange(*monotonic_child->result_type, {}, {});
-                            if (info.is_monotonic
-                                && (info.is_positive || info.is_always_monotonic
-                                    || !canOverflowAtMinimum(monotonic_child->result_type, frame.node->result_type)))
+                            if (info.is_monotonic && !canOverflowAtMinimum(info, monotonic_child->result_type, frame.node->result_type))
                             {
                                 MatchedTrees::Monotonicity monotonicity;
                                 monotonicity.direction *= info.is_positive ? 1 : -1;
@@ -596,12 +599,11 @@ static bool isMonotonicChain(const ActionsDAG::Node * node, PossiblyMonotonicCha
         if (!monotonicity.is_monotonic)
             break;
 
+        if (canOverflowAtMinimum(monotonicity, type, node->result_type))
+            break;
+
         if (!monotonicity.is_positive)
-        {
-            if (canOverflowAtMinimum(type, node->result_type))
-                break;
             chain.changes_order = !chain.changes_order;
-        }
 
         chain.is_strict = chain.is_strict && monotonicity.is_strict && !hasNullConstantArgument(*node);
 
