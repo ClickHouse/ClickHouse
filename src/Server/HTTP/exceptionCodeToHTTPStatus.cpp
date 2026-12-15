@@ -118,6 +118,11 @@ namespace ErrorCodes
     extern const int ACCESS_ENTITY_NOT_FOUND;
     extern const int SESSION_NOT_FOUND;
     extern const int SETTING_CONSTRAINT_VIOLATION;
+    extern const int INVALID_SETTING_VALUE;
+    extern const int ILLEGAL_DIVISION;
+    extern const int DECIMAL_OVERFLOW;
+    extern const int CANNOT_CONVERT_TYPE;
+    extern const int SIZES_OF_ARRAYS_DONT_MATCH;
 
     extern const int TABLE_ALREADY_EXISTS;
     extern const int DATABASE_ALREADY_EXISTS;
@@ -177,8 +182,11 @@ Poco::Net::HTTPResponse::HTTPStatus exceptionCodeToHTTPStatus(int exception_code
         || exception_code == ErrorCodes::FUNCTION_IS_SPECIAL || exception_code == ErrorCodes::UNSUPPORTED_JOIN_KEYS
         || exception_code == ErrorCodes::DATA_TYPE_CANNOT_HAVE_ARGUMENTS || exception_code == ErrorCodes::ILLEGAL_SYNTAX_FOR_DATA_TYPE
         || exception_code == ErrorCodes::INVALID_USAGE_OF_INPUT || exception_code == ErrorCodes::DEPRECATED_FUNCTION
+        /// 400 rather than 404: a glob in url() skips the URLs that answer 404 (http_skip_not_found_url_for_globs).
         || exception_code == ErrorCodes::ACCESS_ENTITY_NOT_FOUND || exception_code == ErrorCodes::SESSION_NOT_FOUND
-        || exception_code == ErrorCodes::SETTING_CONSTRAINT_VIOLATION)
+        || exception_code == ErrorCodes::SETTING_CONSTRAINT_VIOLATION || exception_code == ErrorCodes::INVALID_SETTING_VALUE
+        || exception_code == ErrorCodes::ILLEGAL_DIVISION || exception_code == ErrorCodes::DECIMAL_OVERFLOW
+        || exception_code == ErrorCodes::CANNOT_CONVERT_TYPE || exception_code == ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH)
     {
         return HTTPResponse::HTTP_BAD_REQUEST;
     }

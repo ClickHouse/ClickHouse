@@ -23,6 +23,7 @@ status "${CLICKHOUSE_URL}" "SELECT plus('a', 1)"
 status "${CLICKHOUSE_URL}" "SELECT plus(1)"
 status "${CLICKHOUSE_URL}" "SELECT number, count() FROM numbers(1)"
 status "${CLICKHOUSE_URL}" "SELECT count(count()) FROM numbers(1)"
+status "${CLICKHOUSE_URL}" "SELECT intDiv(1, 0)"
 status "${CLICKHOUSE_URL}&session_id=06188_${CLICKHOUSE_DATABASE}&session_check=1" "SELECT 1"
 
 echo "--- 409 Conflict"
