@@ -30,9 +30,10 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Common/CurrentThread.h>
+#include <Common/StringWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/PreparedSets.h>
-#include <IO/WriteBufferFromString.h>
+#include <IO/WriteBufferFromStringWithMemoryTracking.h>
 #include <base/sort.h>
 
 #include <ranges>
@@ -438,11 +439,13 @@ public:
         if (!show_plan)
             return;
 
-        WriteBufferFromOwnString out;
+        StringWithMemoryTracking text;
+        WriteBufferFromStringWithMemoryTracking out(text);
         view_plan.explainPipeline(out, {.header = settings.write_header, .compact_repeated_processor_chains = settings.compact_repeated_processor_chains});
+        out.finalize();
 
         const String indent(settings.offset + settings.base_indent, settings.indent_char);
-        for (const auto line : std::views::split(std::string_view(out.str()), '\n'))
+        for (const auto line : std::views::split(std::string_view(text), '\n'))
             if (!line.empty())
                 settings.out << indent << std::string_view(line) << '\n';
     }
