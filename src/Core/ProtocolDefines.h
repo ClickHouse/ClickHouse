@@ -178,10 +178,10 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 22 also adds the `max_external_merge_fan_in` plan setting to the steps that merge temporary files: `Sorting`,
 /// `Window`, `Distinct`, `LimitBy` and `Join`. A peer below it receives no such setting and merges all its temporary
 /// files at once, as before.
-/// Version 22 also adds version 1 of the `ReadFromTable` step, which carries the row policy filter of the read.
+/// Version 23 adds version 1 of the `ReadFromTable` step, which carries the row policy filter of the read.
 ///
 /// Rules for this version:
-/// - Bump it once in every release, on master right after the previous release is cut: 26.12 is 22, the next release 23.
+/// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 23, the next release 24.
 ///   Every change of the release cycle uses that value. Whoever bumps it also updates the "Last bumped for release" line
 ///   below. A release branch never changes it, so the formats of a released version never change.
 /// - It is the version of everything an initiator and its stateless workers exchange: the plan, the task and the data of
@@ -205,8 +205,8 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// - The task carries `compatibility` set to the initiator's release, so a newer worker resets the setting defaults changed
 ///   after it. A change of behaviour needs a setting whose history record keeps the old value.
 ///
-/// Last bumped for release 26.12.
-static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = 22;
+/// Last bumped for release 27.1.
+static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = 23;
 /// The oldest query-plan serialization version that can be written or read. Below it, the step settings were
 /// encoded in a binary form that is not supported anymore. A plan is not serialized for such a peer, and a plan
 /// from such a peer is not deserialized. Raise it only when the releases that write a lower version are end of life,
@@ -325,7 +325,7 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_L
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_STORE_STRING_COLUMN_BYTES = 21;
 /// First global query-plan version that writes version 1 of `ReadFromTable`, which carries the row policy
 /// filter of the read. A read with such a filter is not sent to a peer below this version.
-static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER = 22;
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER = 23;
 /// First global query-plan version that writes version 1 of `Window`, which carries the `IntervalKind`
 /// of INTERVAL window frame offsets. A frame with an INTERVAL offset cannot be shipped to a peer below
 /// this version: the peer would read the count of units as a plain offset, so `WindowStep::serialize`
