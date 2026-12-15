@@ -169,7 +169,7 @@ public:
             test_log_level = test_log_level_env;
 
         Poco::AutoPtr<OwnPatternFormatter> pf(new OwnPatternFormatter(/*color_=*/true));
-        Poco::AutoPtr<DB::OwnFormattingChannel> channel(new DB::OwnFormattingChannel(pf, new Poco::ConsoleChannel(std::cerr)));
+        Poco::AutoPtr<DB::OwnFormattingChannel> channel(new DB::OwnFormattingChannel(pf, new Poco::ConsoleChannel));
         Poco::Logger::root().setChannel(channel);
         Poco::Logger::root().setLevel(test_log_level);
 

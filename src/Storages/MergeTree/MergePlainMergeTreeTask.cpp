@@ -3,6 +3,8 @@
 #include <Common/ThreadGroupSwitcher.h>
 
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeyTxn.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeyTxnCommit.h>
 #include <Storages/StorageMergeTree.h>
 #include <Storages/MergeTree/MergeTreeDataMergerMutator.h>
 #include <Interpreters/TransactionManager.h>
@@ -20,6 +22,7 @@ namespace DB
 
 namespace FailPoints
 {
+    extern const char unique_key_merge_pause_before_commit[];
     extern const char mt_merge_task_pause_before_transaction_commit[];
 }
 
@@ -136,6 +139,14 @@ void MergePlainMergeTreeTask::prepare()
     /// a part whose source set and block range were chosen under the previous epoch.
     admission_epoch = merge_mutate_entry->leadership_epoch;
 
+    /// Reads and commits under its own transaction, which replaces the one a background merge was selected under.
+    if (metadata_snapshot->hasUniqueKey())
+    {
+        const MergeTreeTransactionPtr query_txn = txn_holder.getTransaction() ? nullptr : txn;
+        txn_holder = beginUniqueKeyTransaction(query_txn, "OPTIMIZE", future_part->parts);
+        txn = txn_holder.getTransaction();
+    }
+
     /// The merge has been listed in `system.merges` since it was assigned; its execution starts now.
     (*merge_list_entry)->onExecutionStart();
 
@@ -182,7 +193,6 @@ void MergePlainMergeTreeTask::finish()
     new_part = merge_task->takeResultPart();
     new_part->getDataPartStorage().commitTransaction();
 
-    MergeTreeData::Transaction transaction(storage, txn.get());
     /// Under `leader_election`, enforce the writable-leader check BEFORE the rename inside
     /// `renameMergedTemporaryPart` publishes the covering part on shared storage. `transaction.commit`
     /// re-checks leadership, but by then the rename has already happened, so a node that lost
@@ -192,18 +202,39 @@ void MergePlainMergeTreeTask::finish()
     /// rejected, because its source parts and block range belong to the previous epoch.
     storage.assertWritableLeaderAtEpoch(admission_epoch);
 
-    /// Also arm the publish fence: `transaction.commit` then re-checks the same epoch (a lease
-    /// lost and reacquired between the rename and the commit would pass a plain leadership
-    /// check). If the check fails, the merged part is not activated by this leadership epoch.
-    /// It is not renamed back either: it holds the rows of its source parts, and a rename back
-    /// that reaches the storage late could take it away from a leader that has adopted it and
-    /// removed the sources. It stays published, and this node gives up the epoch, so that the
-    /// next takeover loads it from the storage (see `Transaction::undoPublishedRenames`).
-    if (storage.hasLeaderElection())
-        transaction.setPublishFenceEpoch(admission_epoch);
+    if (metadata_snapshot->hasUniqueKey())
+    {
+        /// `leader_election` is not allowed for UNIQUE KEY tables (see `StorageMergeTree`), so no publish fence is needed here.
+        /// Holds open the window between the merge's snapshot and its commit, where a kill is a late one.
+        FailPointInjection::pauseFailPoint(FailPoints::unique_key_merge_pause_before_commit);
 
-    storage.merger_mutator.renameMergedTemporaryPart(new_part, future_part->parts, txn, transaction);
-    transaction.commit();
+        UniqueKeyTxnCommit::merge(
+            storage,
+            {.transaction = txn_holder,
+            .source_parts = future_part->parts,
+            .merged_part = new_part,
+            .read_snapshot = merge_task->getDeleteBitmapSnapshot(),
+            .merged_part_offsets = merge_task->getUniqueKeyMergedPartOffsets()});
+        /// Committed or rolled back already, so the commit below is the stock path's alone.
+        txn_holder = {};
+    }
+    else
+    {
+        MergeTreeData::Transaction transaction(storage, txn.get());
+
+        /// Also arm the publish fence: `transaction.commit` then re-checks the same epoch (a lease
+        /// lost and reacquired between the rename and the commit would pass a plain leadership
+        /// check). If the check fails, the merged part is not activated by this leadership epoch.
+        /// It is not renamed back either: it holds the rows of its source parts, and a rename back
+        /// that reaches the storage late could take it away from a leader that has adopted it and
+        /// removed the sources. It stays published, and this node gives up the epoch, so that the
+        /// next takeover loads it from the storage (see `Transaction::undoPublishedRenames`).
+        if (storage.hasLeaderElection())
+            transaction.setPublishFenceEpoch(admission_epoch);
+
+        storage.merger_mutator.renameMergedTemporaryPart(new_part, future_part->parts, txn, transaction);
+        transaction.commit();
+    }
 
     ThreadFuzzer::maybeInjectSleep();
     ThreadFuzzer::maybeInjectMemoryLimitException();
