@@ -729,21 +729,24 @@ Strings collectHiddenValues(std::string_view unmasked, std::string_view masked)
                 while (value_end != std::string_view::npos && is_escaped(value_end))
                     value_end = unmasked.find(anchor, value_end + 1);
             }
-            if (value_end == std::string_view::npos)
+            /// A quoted marker over string literals followed by something else, like `'x', 'key', unhex('...')`, ends
+            /// outside quotes and brackets: the anchor can also follow a literal inside it.
+            const size_t marker_begin = j - HIDDEN_SECRET.size();
+            if (marker_begin > 0 && masked[marker_begin - 1] == '\'' && anchor.starts_with('\'') && i > 0
+                && unmasked[i - 1] == '\'')
             {
-                /// A quoted marker over string literals followed by something else, like `'x', 'key', unhex('...')`.
-                const size_t marker_begin = j - HIDDEN_SECRET.size();
-                if (marker_begin == 0 || masked[marker_begin - 1] != '\'' || !anchor.starts_with('\'') || i == 0
-                    || unmasked[i - 1] != '\'')
-                    break;
-                value_end = find_expression_end(i - 1, anchor_at(j + 1));
-                if (value_end == std::string_view::npos)
-                    break;
-                add_with_literals(unmasked.substr(i - 1, value_end - (i - 1)), /*in_literal=*/ false);
-                j += 1;
-                i = value_end;
-                continue;
+                const size_t expression_end = find_expression_end(i - 1, anchor_at(j + 1));
+                if (expression_end != std::string_view::npos
+                    && (value_end == std::string_view::npos || expression_end != value_end + 1))
+                {
+                    add_with_literals(unmasked.substr(i - 1, expression_end - (i - 1)), /*in_literal=*/ false);
+                    j += 1;
+                    i = expression_end;
+                    continue;
+                }
             }
+            if (value_end == std::string_view::npos)
+                break;
             const std::string_view value = unmasked.substr(i, value_end - i);
             add_with_literals(value, /*in_literal=*/ true);
             /// The userinfo of a URL, hidden whole: a message can show the user name or the password on its own, like

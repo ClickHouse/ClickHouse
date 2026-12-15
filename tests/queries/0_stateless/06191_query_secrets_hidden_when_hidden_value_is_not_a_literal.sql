@@ -15,14 +15,18 @@ SELECT encrypt('aes-128-ecb', 'x', 'K06191_BEFORE_03'), encrypt('aes-128-ecb', t
 SELECT throwIf(1, 'echo K06191_AT_END_05'), encrypt('aes-128-ecb', toString(1), 'K06191_AT_END_05'); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 -- The hidden arguments start with literals and continue with an expression, with a value hidden after them.
 SELECT encrypt('aes-128-cbc', 'x', 'K06191_MIXED_006', unhex('00112233445566778899aabbccddeeff')), encrypt('aes-128-ecb', 'x', 'K06191_AFTER_007'), throwIf(1, 'echo K06191_MIXED_006 K06191_AFTER_007'); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+-- At the end of the query, with a call on a literal among the hidden arguments and a value hidden after it.
+SELECT throwIf(1, 'echo K06191_NESTED_08 K06191_LAST_0009'), encrypt('aes-128-cbc', 'x', concat('K06191_NESTED_08'), 'K06191_LAST_0009'); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 -- A numeric value of a secret setting, which the error quotes.
 CREATE TABLE t_nats_06191 (x String) ENGINE = NATS SETTINGS nats_url = 'localhost:4222', nats_password = 5566778899001122, nats_subjects = 's', nats_format = 'TSV'; -- { serverError BAD_GET }
 
 SYSTEM FLUSH LOGS query_log;
 
+-- Only the statements issued here: a Replicated database logs each DDL again from its replay, with another query_id.
 SELECT 'exception', extract(exception, '(?:echo [^:]*|while setting [^ ]* to value [^ .]*)')
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type != 'QueryStart' AND exception != ''
+    AND query_id = initial_query_id
 ORDER BY event_time_microseconds;
 
 SELECT 'exception_leaks', count()
