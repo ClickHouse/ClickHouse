@@ -206,9 +206,9 @@ void ReplicatedMergeTreeSink::setHasDependentMaterializedViews(bool has_dependen
         = has_dependent_views && context->getSettingsRef()[Setting::wait_for_part_commit_in_dependent_materialized_views];
 }
 
-void ReplicatedMergeTreeSink::setIsMaterializedViewTarget(bool is_view_target)
+void ReplicatedMergeTreeSink::setCheckPreconditionsOnStart(bool value)
 {
-    is_materialized_view_target = is_view_target;
+    check_preconditions_on_start = value;
 }
 
 size_t ReplicatedMergeTreeSink::checkQuorumPrecondition(const ZooKeeperWithFaultInjectionPtr & zookeeper)
@@ -1329,8 +1329,8 @@ void ReplicatedMergeTreeSink::onStart()
     /// here would include the parts committed by the sibling sinks of this very insert.
     storage.delayInsertOrThrowIfNeeded(&storage.partial_shutdown_event, context, /*allow_throw=*/ false);
 
-    /// A sink written after another table of the same INSERT (a materialized view target) checks before any data flows.
-    if (is_materialized_view_target && isQuorumEnabled())
+    /// When another table of the same INSERT can be written first (a materialized view or TimeSeries target), check before any data flows.
+    if (check_preconditions_on_start && isQuorumEnabled())
     {
         auto component_guard = Coordination::setCurrentComponent("ReplicatedMergeTreeSink::onStart");
         ZooKeeperWithFaultInjectionPtr zookeeper = createKeeper("ReplicatedMergeTreeSink::onStart");
