@@ -1,5 +1,7 @@
 -- Tags: no-parallel-replicas
 -- no-parallel-replicas: use_skip_indexes_on_data_read is not supported with parallel replicas
+-- Random settings limits: merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability=(0, 0)
+-- `PartsSplitter` fault injection reads the granule on each layer border twice, which changes `read_rows`.
 
 -- With `use_skip_indexes_for_disjunctions`, a skip index with GRANULARITY above 1 excludes every mark
 -- of an index granule where its condition cannot be true, not only the first one.
