@@ -45,7 +45,19 @@ SET @@autocommit = 1, NAMES gbk: ERR 2
 SET autocommit = 1, CHARACTER SET big5: ERR 2
 SET @@autocommit = 1, CHARSET sjis: ERR 2
 SET autocommit = 1, sql_mode = '': OK
-SET @@autocommit = 1, NAMES utf8mb4: ERR 2
+SET @@autocommit = 1, NAMES utf8mb4: OK
+SET NAMES 'utf8mb4' COLLATE 'utf8mb4_unicode_ci', SESSION sql_mode='ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES';: OK
+SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci, @@SESSION.sql_mode = CONCAT(CONCAT(@@sql_mode, ',TRADITIONAL'), ',NO_AUTO_VALUE_ON_ZERO'), @@SESSION.wait_timeout = 2147483: OK
+SET autocommit=1, sql_mode=CONCAT(@@sql_mode, ',STRICT_TRANS_TABLES'), NAMES utf8mb4 COLLATE utf8mb4_unicode_ci: OK
+SET SESSION wait_timeout = 2147483, NAMES utf8mb4: OK
+SET CHARACTER SET latin1, @@LOCAL.character_set_client = utf8mb4: OK
+SET @@autocommit = 1, CHARSET utf8mb4: OK
+SET NAMES gbk, SESSION sql_mode = '': ERR 2
+SET NAMES utf8mb4, max_threads = 2: ERR 2
+SET NAMES utf8mb4 COLLATE, sql_mode = '': ERR 2
+SET NAMES utf8mb4, @@SESSION.wait_timeout =: ERR 2
+SET NAMES utf8mb4,: ERR 2
+SET NAMES utf8mb4, sql_mode = CONCAT(@@sql_mode,: ERR 2
 SET @@lc_time_names = 'en_US': OK
 SET autocommit = 1; : OK
 SET @@autocommit = 1; SET NAMES gbk: ERR 62
