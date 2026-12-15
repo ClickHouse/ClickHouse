@@ -137,7 +137,10 @@ BlockIO createHypotheticalIndex(
     /// SQL UDFs are expanded first, as for `ALTER TABLE ... ADD INDEX`
     ASTPtr expanded_index_decl = expandUserDefinedSQLFunctions(query.index_decl, context);
 
-    store.add(table_id, buildHypotheticalIndex(expanded_index_decl, merge_tree, metadata, context), query.if_not_exists);
+    auto index_desc = describeHypotheticalIndex(expanded_index_decl, metadata, context);
+    checkHypotheticalIndexColumnsAccess(index_desc, expanded_index_decl, table_id, metadata, context);
+    validateHypotheticalIndex(index_desc, expanded_index_decl, merge_tree, metadata, context);
+    store.add(table_id, index_desc, query.if_not_exists);
     return {};
 }
 
@@ -173,18 +176,24 @@ ProjectionDescription buildHypotheticalProjection(
     return projection_desc;
 }
 
-IndexDescription buildHypotheticalIndex(
-    const ASTPtr & declaration, const MergeTreeData & merge_tree, const StorageMetadataPtr & metadata, const ContextPtr & context)
+IndexDescription describeHypotheticalIndex(const ASTPtr & declaration, const StorageMetadataPtr & metadata, const ContextPtr & context)
 {
-    const auto table_id = merge_tree.getStorageID();
-    auto index_desc = IndexDescription::getIndexFromAST(
+    return IndexDescription::getIndexFromAST(
         declaration,
         metadata->getColumns(),
         /* is_implicitly_created = */ false,
         /* escape_filenames = */ true,
         context,
         /* validate_expressions = */ true);
+}
 
+void checkHypotheticalIndexColumnsAccess(
+    const IndexDescription & index_desc,
+    const ASTPtr & declaration,
+    const StorageID & table_id,
+    const StorageMetadataPtr & metadata,
+    const ContextPtr & context)
+{
     /// Empirical estimation reads the index's columns, so require column-level
     /// SELECT, otherwise a user with table-level access could infer a restricted
     /// column's distribution from the reported skip ratio.
@@ -220,7 +229,15 @@ IndexDescription buildHypotheticalIndex(
     collect_columns(declaration->as<ASTIndexDeclaration &>().getExpression());
     context->checkAccess(
         AccessType::SELECT, table_id, columns.getColumnNamesForSelectAccessCheck(referenced_columns, context, table_id));
+}
 
+void validateHypotheticalIndex(
+    const IndexDescription & index_desc,
+    const ASTPtr & declaration,
+    const MergeTreeData & merge_tree,
+    const StorageMetadataPtr & metadata,
+    const ContextPtr & context)
+{
     /// fail closed before the validation, which analyzes the arguments: a new index type is rejected until someone checks it
     static constexpr std::string_view supported_types[]
         {"bloom_filter", "minmax", "ngrambf_v1", "set", "sparse_grams", "tokenbf_v1"};
@@ -237,8 +254,6 @@ IndexDescription buildHypotheticalIndex(
     /// some argument checks live in the creator, not the validator (tokenizer bounds for
     /// sparse_grams), so construct once here instead of failing later inside EXPLAIN WHATIF
     (void)MergeTreeIndexFactory::instance().get(metadata, index_desc, *merge_tree.getSettings());
-
-    return index_desc;
 }
 
 BlockIO InterpreterHypotheticalObjectQuery::execute()

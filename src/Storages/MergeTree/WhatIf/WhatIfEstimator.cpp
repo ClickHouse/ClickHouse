@@ -185,18 +185,26 @@ HypotheticalObjects validateHypotheticalObjects(
 
     for (auto & entry : objects.indexes)
     {
-        try
+        const ASTPtr declaration = entry.index.definition_ast;
+        auto validate = [&](auto && step)
         {
-            entry.index = buildHypotheticalIndex(entry.index.definition_ast, data, metadata, context);
-        }
-        catch (Exception & e)
-        {
-            e.addMessage(
-                "While validating hypothetical index {} of table {} against the table as it is now. "
-                "Drop it with DROP HYPOTHETICAL INDEX {} ON {}",
-                backQuote(entry.name()), table_id.getFullTableName(), backQuote(entry.name()), table_id.getFullTableName());
-            throw;
-        }
+            try
+            {
+                step();
+            }
+            catch (Exception & e)
+            {
+                e.addMessage(
+                    "While validating hypothetical index {} of table {} against the table as it is now. "
+                    "Drop it with DROP HYPOTHETICAL INDEX {} ON {}",
+                    backQuote(entry.name()), table_id.getFullTableName(), backQuote(entry.name()), table_id.getFullTableName());
+                throw;
+            }
+        };
+        validate([&] { entry.index = describeHypotheticalIndex(declaration, metadata, context); });
+        /// a missing grant does not make the definition wrong
+        checkHypotheticalIndexColumnsAccess(entry.index, declaration, table_id, metadata, context);
+        validate([&] { validateHypotheticalIndex(entry.index, declaration, data, metadata, context); });
     }
     for (auto & entry : objects.projections)
     {
