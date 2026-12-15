@@ -1221,9 +1221,12 @@ public:
 
         /// The day number of the next Monday, divided by 7 and rounded towards -inf. Truncation would give the week
         /// before the epoch week the same number, so `dateDiff('week', ...)` would undercount across 1969-12-29.
+        /// The LUT index is never negative, so shift it by whole weeks and divide unsigned: a branch on the sign
+        /// makes the loop over a column about three times slower.
+        static constexpr UInt32 epoch_weeks = (daynum_offset_epoch + 6) / 7;
         const LUTIndex i = toLUTIndex(v);
-        const Int32 next_monday = toDayNum(i + (8 - toDayOfWeek(i))).toUnderType();
-        return next_monday >= 0 ? next_monday / 7 : -((-next_monday + 6) / 7);
+        const UInt32 next_monday_index = (i + (8 - toDayOfWeek(i))).toUnderType();
+        return static_cast<Int32>((next_monday_index + epoch_weeks * 7 - daynum_offset_epoch) / 7) - static_cast<Int32>(epoch_weeks);
     }
 
     /// Get year that contains most of the current week. Week begins at monday.
