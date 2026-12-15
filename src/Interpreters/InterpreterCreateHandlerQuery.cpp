@@ -56,7 +56,7 @@ namespace
 
 /// The named collection privileges are not required: `users.xml` administrators do not get them by default.
 /// Nor are the deprecated source privileges: only `ALL` grants them, a stored grant list is reloaded as `READ, WRITE ON <source>`.
-bool hasFullAccess(const ContextPtr & context)
+bool hasFullAccessImpl(const ContextPtr & context)
 {
     static const AccessFlags not_required = []
     {
@@ -84,6 +84,14 @@ SQLSecurityType getSQLSecurityType(const ASTCreateHandlerQuery & handler)
         if (const auto & type = handler.sql_security->as<const ASTSQLSecurity &>().type)
             return *type;
     return SQLSecurityType::INVOKER;
+}
+
+/// Whether the user may store `handler` without its query being checked against the privileges of the user.
+/// A NONE query runs with full access, named collections included.
+bool hasFullAccessToStoreImpl(const ASTCreateHandlerQuery & handler, const ContextPtr & context)
+{
+    return hasFullAccessImpl(context)
+        && (getSQLSecurityType(handler) != SQLSecurityType::NONE || context->getAccess()->isGranted(AccessType::NAMED_COLLECTION));
 }
 
 /// Checks the grants `processSQLSecurityOption` demands for the SQL SECURITY a handler already has.
@@ -311,9 +319,7 @@ void validateHandlerQuery(ASTCreateHandlerQuery & handler, const ContextPtr & co
 
     const auto type = getSQLSecurityType(handler);
     const bool runs_as_definer = type != SQLSecurityType::INVOKER;
-    /// A NONE query runs with full access, named collections included.
-    const bool full_access = hasFullAccess(context)
-        && (type != SQLSecurityType::NONE || context->getAccess()->isGranted(AccessType::NAMED_COLLECTION));
+    const bool full_access = hasFullAccessToStoreImpl(handler, context);
     /// The query of a self-definer is checked when it runs as the definer, which then has all the privileges of the account.
     /// A session authenticated with a credential limited by `GRANTS` has fewer privileges, so its query is checked here.
     const bool self_definer = type == SQLSecurityType::DEFINER
@@ -406,6 +412,26 @@ void validateHandlerQuery(ASTCreateHandlerQuery & handler, const ContextPtr & co
 
 }
 
+bool InterpreterCreateHandlerQuery::hasFullAccess(const ContextPtr & current_context)
+{
+    return hasFullAccessImpl(current_context);
+}
+
+bool InterpreterCreateHandlerQuery::hasFullAccessToStore(const ASTCreateHandlerQuery & handler, const ContextPtr & current_context)
+{
+    return hasFullAccessToStoreImpl(handler, current_context);
+}
+
+void InterpreterCreateHandlerQuery::checkAccessAndPrepareToStore(
+    ASTCreateHandlerQuery & create, const ContextMutablePtr & current_context, LoadingStrictnessLevel mode)
+{
+    validateHandlerQuery(create, current_context);
+    /// After the validation, so a rejected handler creates no definer clone of an ephemeral user.
+    if (create.sql_security)
+        InterpreterCreateQuery::processSQLSecurityOption(
+            current_context, create.sql_security->as<ASTSQLSecurity &>(), /* is_materialized_view= */ false, mode);
+}
+
 BlockIO InterpreterCreateHandlerQuery::execute()
 {
     auto current_context = getContext();
@@ -423,7 +449,7 @@ BlockIO InterpreterCreateHandlerQuery::execute()
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "DEFINER and SQL SECURITY are not supported for a handler together with ON CLUSTER. "
                 "Run the query on each host instead");
-        if (!hasFullAccess(current_context))
+        if (!hasFullAccessImpl(current_context))
             throw Exception(ErrorCodes::ACCESS_DENIED,
                 "{} HANDLER ... ON CLUSTER requires a user with full access: the handler query cannot be checked against "
                 "the privileges of the user `{}` on the other hosts. Run the query on each host instead",
@@ -446,10 +472,7 @@ BlockIO InterpreterCreateHandlerQuery::execute()
 
         auto create_ast = query.clone();
         auto & create = create_ast->as<ASTCreateHandlerQuery &>();
-        validateHandlerQuery(create, current_context);
-        /// After the validation, so a rejected handler creates no definer clone of an ephemeral user.
-        if (create.sql_security)
-            InterpreterCreateQuery::processSQLSecurityOption(current_context, create.sql_security->as<ASTSQLSecurity &>());
+        checkAccessAndPrepareToStore(create, current_context, LoadingStrictnessLevel::CREATE);
         factory.createFromSQL(create);
         return {};
     }
