@@ -330,7 +330,7 @@ ActionsDAG serializeAndDeserializeCompiling(const ActionsDAG & dag)
 {
     WriteBufferFromOwnString out;
     SerializedSetsRegistry serialized_sets;
-    dag.serialize(out, serialized_sets);
+    dag.serialize(out, serialized_sets, ActionsDAG::IndexHintActions::Refuse);
 
     auto context = Context::createCopy(getContext().context);
     context->setSetting("compile_expressions", Field(true));
