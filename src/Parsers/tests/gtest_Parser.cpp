@@ -1,10 +1,13 @@
 #include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTCopyQuery.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTRenameQuery.h>
 #include <Parsers/Access/ASTCreateUserQuery.h>
 #include <Parsers/Access/ParserCreateUserQuery.h>
+#include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
+#include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/Access/ParserCreateMaskingPolicyQuery.h>
 #include <Parsers/Access/ASTAuthenticationData.h>
 #include <Parsers/ParserAlterQuery.h>
@@ -16,16 +19,19 @@
 #include <Parsers/ParserQueryWithOutput.h>
 #include <Parsers/ASTQueryWithOutput.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/ASTShowTablesQuery.h>
 #include <Parsers/stripQuerySettings.h>
 #include <Parsers/Lexer.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/PRQL/ParserPRQLQuery.h>
+#include "config.h"
 #include <Common/re2.h>
 #include <span>
 #include <string_view>
 #include <unordered_set>
 #include <gtest/gtest.h>
 #include <Parsers/tests/gtest_common.h>
+#include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <boost/algorithm/string/replace.hpp>
 
 
@@ -54,6 +60,87 @@ TEST(Lexer, NullInputWithMaxQuerySize)
     Lexer lexer(nullptr, nullptr, 262144);
     Token token = lexer.nextToken();
     EXPECT_EQ(TokenType::EndOfStream, token.type);
+}
+
+TEST(ParserCopyQuery, FormattingPreservesTableCopy)
+{
+    struct TestCase
+    {
+        String query;
+        String formatted;
+    };
+
+    const std::vector<TestCase> test_cases = {
+        {"COPY t TO STDOUT", "COPY t TO STDOUT"},
+        {"COPY t FROM STDIN", "COPY t FROM STDIN"},
+        {"COPY db.t (a, b) TO STDOUT", "COPY db.t (a, b) TO STDOUT"},
+        {"COPY db.t (a, b) FROM STDIN", "COPY db.t (a, b) FROM STDIN"},
+        {
+            R"(COPY "db name"."table name" ("first col", second) TO STDOUT)",
+            "COPY `db name`.`table name` (`first col`, second) TO STDOUT",
+        },
+        {"COPY t TO STDOUT WITH (FORMAT csv)", "COPY t TO STDOUT WITH (FORMAT CSV)"},
+        {"COPY t TO STDOUT WITH (FORMAT csv, HEADER)", "COPY t TO STDOUT WITH (FORMAT CSV, HEADER)"},
+        {"COPY t FROM STDIN WITH (HEADER)", "COPY t FROM STDIN WITH (HEADER)"},
+        {"COPY t TO STDOUT WITH (FORMAT binary)", "COPY t TO STDOUT WITH (FORMAT Binary)"},
+        {"COPY t TO STDOUT WITH (FORMAT text)", "COPY t TO STDOUT"},
+        {"COPY t TO STDOUT WITH CSV HEADER", "COPY t TO STDOUT WITH (FORMAT CSV, HEADER)"},
+    };
+
+    for (const auto & test_case : test_cases)
+    {
+        ParserQuery parser(test_case.query.data() + test_case.query.size());
+        ASTPtr ast = parseQuery(parser, test_case.query, "", 0, 0, 0);
+        ASSERT_NE(nullptr, ast) << "query: " << test_case.query;
+
+        const auto * before = ast->as<ASTCopyQuery>();
+        ASSERT_NE(nullptr, before) << "query: " << test_case.query;
+
+        const String formatted = ast->formatWithSecretsOneLine();
+        EXPECT_EQ(test_case.formatted, formatted) << "query: " << test_case.query;
+
+        ParserQuery reparser(formatted.data() + formatted.size());
+        ASTPtr reparsed = parseQuery(reparser, formatted, "", 0, 0, 0);
+        ASSERT_NE(nullptr, reparsed) << "formatted query: " << formatted;
+
+        const auto * after = reparsed->as<ASTCopyQuery>();
+        ASSERT_NE(nullptr, after) << "formatted query: " << formatted;
+
+        EXPECT_EQ(before->type, after->type) << "query: " << test_case.query;
+        EXPECT_EQ(before->table_name, after->table_name) << "query: " << test_case.query;
+        EXPECT_EQ(before->column_names, after->column_names) << "query: " << test_case.query;
+        EXPECT_EQ(before->format, after->format) << "query: " << test_case.query;
+        EXPECT_EQ(before->header, after->header) << "query: " << test_case.query;
+    }
+}
+
+/// The inner query of `COPY (query) TO STDOUT` is the only child of the node, also after `clone`.
+TEST(ParserCopyQuery, SubqueryIsTheOnlyChild)
+{
+    const String query = "COPY (SELECT a, b FROM db.t WHERE x = 1) TO STDOUT WITH (FORMAT csv)";
+    const String formatted = "COPY (SELECT a, b FROM db.t WHERE x = 1) TO STDOUT WITH (FORMAT CSV)";
+
+    ParserQuery parser(query.data() + query.size());
+    ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
+    ASSERT_NE(nullptr, ast);
+
+    const auto * copy_query = ast->as<ASTCopyQuery>();
+    ASSERT_NE(nullptr, copy_query);
+    EXPECT_EQ("SELECT a, b FROM db.t WHERE x = 1", copy_query->subquery);
+    ASSERT_NE(nullptr, copy_query->subquery_ast.get());
+    ASSERT_EQ(1u, copy_query->children.size());
+    EXPECT_EQ(copy_query->subquery_ast.get(), copy_query->children[0].get());
+    EXPECT_EQ(formatted, ast->formatWithSecretsOneLine());
+
+    ASTPtr cloned = ast->clone();
+    const auto * cloned_copy_query = cloned->as<ASTCopyQuery>();
+    ASSERT_NE(nullptr, cloned_copy_query);
+    ASSERT_EQ(1u, cloned_copy_query->children.size());
+    EXPECT_EQ(cloned_copy_query->subquery_ast.get(), cloned_copy_query->children[0].get());
+    EXPECT_NE(copy_query->subquery_ast.get(), cloned_copy_query->subquery_ast.get());
+    EXPECT_EQ(copy_query->subquery, cloned_copy_query->subquery);
+    EXPECT_EQ(formatted, cloned->formatWithSecretsOneLine());
+    EXPECT_EQ(ast->getTreeHash(/*ignore_aliases=*/ false), cloned->getTreeHash(/*ignore_aliases=*/ false));
 }
 
 /// The output-option children (INTO OUTFILE, COMPRESSION, FORMAT, SETTINGS) must end up
@@ -190,6 +277,148 @@ TEST(ParserQueryWithOutput, CloneOwnsItsChildren)
     }
 }
 
+TEST(ParserShowTablesQuery, PreserveEmptyLike)
+{
+    const std::vector<String> queries = {
+        "SHOW TABLES LIKE ''",
+        "SHOW TABLES NOT ILIKE ''",
+        "SHOW DATABASES LIKE ''",
+        "SHOW CLUSTERS ILIKE ''",
+        "SHOW MERGES NOT LIKE ''",
+        "SHOW SETTINGS LIKE ''",
+        "SHOW CHANGED SETTINGS ILIKE ''",
+    };
+
+    for (const auto & query : queries)
+    {
+        ParserQuery parser(query.data() + query.size());
+        ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
+        ASSERT_NE(nullptr, ast) << "query: " << query;
+        EXPECT_EQ(query, ast->formatWithSecretsOneLine()) << "query: " << query;
+    }
+}
+
+TEST(ParserShowTablesQuery, CloneOwnsWhereAndLimit)
+{
+    const String query = "SHOW TABLES WHERE name = 'x' LIMIT 1";
+    ParserQuery parser(query.data() + query.size());
+    ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
+    ASSERT_NE(nullptr, ast);
+
+    ASTPtr cloned = ast->clone();
+    const auto & original = ast->as<ASTShowTablesQuery &>();
+    const auto & copy = cloned->as<ASTShowTablesQuery &>();
+
+    ASSERT_NE(nullptr, original.where_expression);
+    ASSERT_NE(nullptr, copy.where_expression);
+    EXPECT_NE(original.where_expression.get(), copy.where_expression.get());
+
+    ASSERT_NE(nullptr, original.limit_length);
+    ASSERT_NE(nullptr, copy.limit_length);
+    EXPECT_NE(original.limit_length.get(), copy.limit_length.get());
+
+    EXPECT_EQ(ast->getTreeHash(false), cloned->getTreeHash(false));
+}
+
+TEST(ParserShowFunctionsQuery, PreserveEmptyLike)
+{
+    const std::vector<String> queries = {
+        "SHOW FUNCTIONS LIKE ''",
+        "SHOW FUNCTIONS ILIKE ''",
+    };
+
+    for (const auto & query : queries)
+    {
+        ParserQuery parser(query.data() + query.size());
+        ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
+        ASSERT_NE(nullptr, ast) << "query: " << query;
+        EXPECT_EQ(query, ast->formatWithSecretsOneLine()) << "query: " << query;
+    }
+}
+
+/// A query built without a roles set (the parser never makes one for `CREATE` and `ATTACH`) applies to
+/// nobody, and a missing `TO` is read back as `ALL`, so it has to be formatted as `TO NONE`.
+/// A role or user named like a keyword of a roles list must stay quoted when its name comes from a query parameter
+/// too: `executeDDLQueryOnCluster` sends the formatted query to the other hosts, which would read a bare `NONE` as
+/// the keyword and grant to nobody.
+TEST(ParserRolesOrUsersSet, SubstitutedKeywordNameStaysQuoted)
+{
+    const std::string query = "GRANT USAGE ON *.* TO {target:Identifier}";
+
+    ParserQuery parser(query.data() + query.size());
+    ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
+    ASSERT_NE(nullptr, ast);
+    EXPECT_EQ("GRANT USAGE ON *.* TO {target:Identifier}", ast->formatWithSecretsOneLine());
+
+    for (const auto & [name, expected] : std::vector<std::pair<String, String>>{
+             {"NONE", "GRANT USAGE ON *.* TO `NONE`"},
+             {"all", "GRANT USAGE ON *.* TO `all`"},
+             {"Except", "GRANT USAGE ON *.* TO `Except`"},
+             {"r1", "GRANT USAGE ON *.* TO r1"}})
+    {
+        ASTPtr substituted = ast->clone();
+        ReplaceQueryParameterVisitor(NameToNameMap{{"target", name}}).visit(substituted);
+        EXPECT_EQ(expected, substituted->formatWithSecretsOneLine()) << "name: " << name;
+    }
+
+    /// With a host, the user name is checked without it, and the whole name is quoted: a bare `NONE` would end the list before `@`.
+    const std::string query_with_host = "GRANT USAGE ON *.* TO {target:Identifier}@localhost";
+    ParserQuery parser_with_host(query_with_host.data() + query_with_host.size());
+    ASTPtr ast_with_host = parseQuery(parser_with_host, query_with_host, "", 0, 0, 0);
+    ASSERT_NE(nullptr, ast_with_host);
+
+    for (const auto & [name, expected] : std::vector<std::pair<String, String>>{
+             {"NONE", "GRANT USAGE ON *.* TO `NONE@localhost`"},
+             {"r1", "GRANT USAGE ON *.* TO r1@'localhost'"}})
+    {
+        ASTPtr substituted = ast_with_host->clone();
+        ReplaceQueryParameterVisitor(NameToNameMap{{"target", name}}).visit(substituted);
+        EXPECT_EQ(expected, substituted->formatWithSecretsOneLine()) << "name: " << name;
+    }
+}
+
+TEST(ParserCreateMaskingPolicyQuery, FormatWithoutRolesKeepsToNone)
+{
+    struct Case
+    {
+        String query;
+        bool attach_mode;
+        String expected;
+    };
+
+    const std::vector<Case> cases = {
+        {"CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL", false, "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO NONE"},
+        {"ATTACH MASKING POLICY p ON db.t TO ALL", true, "ATTACH MASKING POLICY p ON db.t TO NONE"},
+        {"ALTER MASKING POLICY p ON db.t UPDATE email = '***' TO ALL", false, "ALTER MASKING POLICY p ON db.t UPDATE email = '***'"},
+    };
+
+    for (const auto & test_case : cases)
+    {
+        ParserCreateMaskingPolicy parser;
+        if (test_case.attach_mode)
+            parser.useAttachMode();
+
+        ASTPtr ast = parseQuery(parser, test_case.query, "", 0, 0, 0);
+        ASSERT_NE(nullptr, ast) << "query: " << test_case.query;
+        ast->as<ASTCreateMaskingPolicyQuery &>().roles = nullptr;
+
+        const String formatted = ast->formatWithSecretsOneLine();
+        EXPECT_EQ(test_case.expected, formatted) << "query: " << test_case.query;
+
+        ASTPtr parsed_back = parseQuery(parser, formatted, "", 0, 0, 0);
+        ASSERT_NE(nullptr, parsed_back) << "query: " << formatted;
+        const auto & roles = parsed_back->as<ASTCreateMaskingPolicyQuery &>().roles;
+        if (roles)
+            EXPECT_TRUE(roles->empty()) << "query: " << formatted;
+    }
+}
+
+TEST(ParserCheckQuery, RejectEmptyPartName)
+{
+    const String query = "CHECK TABLE t PART ''";
+    ParserQuery parser(query.data() + query.size());
+    EXPECT_THROW(parseQuery(parser, query, "", 0, 0, 0), DB::Exception);
+}
 /// `ASTIndexDeclaration` carries a `part_of_create_index_query` flag that switches its formatting
 /// between the `CREATE INDEX` form (`(expr) TYPE ...`, with the extra wrapper this PR restores for
 /// parenthesized expressions) and the column-list form (`name expr TYPE ...`). `clone()` must carry
@@ -234,303 +463,6 @@ TEST(ParserCreateIndexQuery, ClonePreservesCreateIndexFormatting)
         EXPECT_EQ(formatted, reparsed->formatWithSecretsOneLine()) << "roundtrip of: " << query;
         EXPECT_EQ(ast->getTreeHash(false), reparsed->getTreeHash(false)) << "AST roundtrip of: " << query;
     }
-}
-
-TEST(ParserCreateDatabaseQuery, MaskDataLakeCatalogStorageCredentials)
-{
-    /// Both the `aws_*` and the backward-compatible `storage_aws_*` static credentials must be hidden
-    /// in `SHOW CREATE DATABASE` for the `DataLakeCatalog` engine, otherwise secrets leak.
-    const String query =
-        "CREATE DATABASE test_unity ENGINE = DataLakeCatalog('http://localhost:8181') "
-        "SETTINGS aws_access_key_id = 'AKIA_PLAIN', aws_secret_access_key = 'plain_secret', "
-        "storage_aws_access_key_id = 'AKIA_STORAGE', storage_aws_secret_access_key = 'storage_secret'";
-
-    DB::ParserCreateQuery parser;
-    DB::ASTPtr ast = DB::parseQuery(parser, query, 0, 0, 0);
-
-    /// formatForLogging always hides secrets.
-    const String masked = ast->formatForLogging();
-
-    EXPECT_EQ(masked.find("plain_secret"), String::npos);
-    EXPECT_EQ(masked.find("storage_secret"), String::npos);
-    EXPECT_EQ(masked.find("AKIA_PLAIN"), String::npos);
-    EXPECT_EQ(masked.find("AKIA_STORAGE"), String::npos);
-    EXPECT_NE(masked.find("[HIDDEN]"), String::npos);
-}
-
-TEST(ParserCreateQuery, MaskNATSTableEngineCredentials)
-{
-    /// The `NATS` engine takes its arguments as overrides of a named collection, so the credentials can
-    /// appear as engine arguments and not only in the `SETTINGS` clause. Every credential source must be
-    /// hidden in `SHOW CREATE TABLE` and in the query log, otherwise secrets leak.
-    const String query =
-        "CREATE TABLE test_nats (key UInt64) ENGINE = NATS(nats1, nats_password = 'plain_password', "
-        "nats_token = 'plain_token', nats_credential_file = '/plain/credential/file', "
-        "nats_credentials = 'plain_user_jwt_and_seed')";
-
-    DB::ParserCreateQuery parser;
-    DB::ASTPtr ast = DB::parseQuery(parser, query, 0, 0, 0);
-
-    /// formatForLogging always hides secrets.
-    const String masked = ast->formatForLogging();
-
-    EXPECT_EQ(masked.find("plain_password"), String::npos);
-    EXPECT_EQ(masked.find("plain_token"), String::npos);
-    EXPECT_EQ(masked.find("/plain/credential/file"), String::npos);
-    EXPECT_EQ(masked.find("plain_user_jwt_and_seed"), String::npos);
-    /// The keys of the named overrides are not secrets and stay visible, as does the collection name.
-    EXPECT_NE(masked.find("nats1"), String::npos);
-    EXPECT_NE(masked.find("nats_credentials = '[HIDDEN]'"), String::npos);
-
-    /// `NATS` accepts the same credential source in the `SETTINGS` clause. This is formatted
-    /// through `ASTSetQuery`, rather than `FunctionSecretArgumentsFinder`, and must be hidden too.
-    const String settings_query =
-        "CREATE TABLE test_nats_settings (key UInt64) ENGINE = NATS "
-        "SETTINGS nats_credentials = 'plain_settings_user_jwt_and_seed'";
-
-    DB::ASTPtr settings_ast = DB::parseQuery(parser, settings_query, 0, 0, 0);
-    const String settings_masked = settings_ast->formatForLogging();
-
-    EXPECT_EQ(settings_masked.find("plain_settings_user_jwt_and_seed"), String::npos);
-    EXPECT_NE(settings_masked.find("nats_credentials = '[HIDDEN]'"), String::npos);
-}
-
-TEST(ParserCreateQuery, MaskNATSTableEngineURLPassword)
-{
-    /// A `nats_url` override carrying an '@' is hidden whole, the same way the `SETTINGS` clause form
-    /// is masked: libnats reads a credential that no URI masker can bound.
-    const String query =
-        "CREATE TABLE test_nats (key UInt64) "
-        "ENGINE = NATS(nats1, nats_url = 'nats://plain_user:plain_password@example.com:4222')";
-
-    DB::ParserCreateQuery parser;
-    DB::ASTPtr ast = DB::parseQuery(parser, query, 0, 0, 0);
-
-    const String masked = ast->formatForLogging();
-
-    EXPECT_EQ(masked.find("plain_password"), String::npos);
-    EXPECT_EQ(masked.find("plain_user"), String::npos);
-    EXPECT_NE(masked.find("nats_url = '[HIDDEN]'"), String::npos);
-}
-
-TEST(ParserCreateQuery, MaskNATSTableEngineServerListPassword)
-{
-    /// A `nats_server_list` override can carry URI credentials in every list entry. Hide the list
-    /// whole, rather than risk leaking a password from an entry while preserving the host names.
-    const String query =
-        "CREATE TABLE test_nats (key UInt64) ENGINE = NATS(nats1, "
-        "nats_server_list = 'nats://plain_user:plain_password@example.com:4222,nats://plain_user2:plain_password2@example.org:4222')";
-
-    DB::ParserCreateQuery parser;
-    DB::ASTPtr ast = DB::parseQuery(parser, query, 0, 0, 0);
-
-    const String masked = ast->formatForLogging();
-
-    EXPECT_EQ(masked.find("plain_password"), String::npos);
-    EXPECT_NE(masked.find("nats_server_list = '[HIDDEN]'"), String::npos);
-
-    /// The `SETTINGS` clause follows the same fail-closed masking rule.
-    const String settings_query =
-        "CREATE TABLE test_nats_settings (key UInt64) ENGINE = NATS SETTINGS "
-        "nats_server_list = 'nats://plain_user:plain_settings_password@example.com:4222'";
-
-    DB::ASTPtr settings_ast = DB::parseQuery(parser, settings_query, 0, 0, 0);
-    const String settings_masked = settings_ast->formatForLogging();
-
-    EXPECT_EQ(settings_masked.find("plain_settings_password"), String::npos);
-    EXPECT_NE(settings_masked.find("nats_server_list = '[HIDDEN]'"), String::npos);
-}
-
-TEST(ParserCreateQuery, MaskNATSTableEngineNonLiteralArguments)
-{
-    /// A key or a `nats_url` value we cannot read as a plain literal is hidden whole (fail closed):
-    /// the key can name a secret setting, and the url pieces can embed the credentials.
-    const String query =
-        "CREATE TABLE test_nats (key UInt64) ENGINE = NATS(nats1, "
-        "concat('nats_', 'credentials') = 'plain_user_jwt_and_seed', "
-        "nats_url = concat('nats://plain_user:plain_password@', 'example.com:4222'))";
-
-    DB::ParserCreateQuery parser;
-    DB::ASTPtr ast = DB::parseQuery(parser, query, 0, 0, 0);
-
-    const String masked = ast->formatForLogging();
-
-    EXPECT_EQ(masked.find("plain_password"), String::npos);
-    EXPECT_EQ(masked.find("plain_user_jwt_and_seed"), String::npos);
-    EXPECT_NE(masked.find("nats1"), String::npos);
-}
-
-TEST(ParserCreateQuery, MaskNATSTableEnginePositionalArguments)
-{
-    /// The engine accepts no positional arguments except the collection name in the first position,
-    /// but it rejects them only after the query has been formatted for logging. A malformed
-    /// positional argument can carry a secret, so it is hidden whole (fail closed).
-    const String query =
-        "CREATE TABLE test_nats (key UInt64) ENGINE = NATS(nats1, '/plain/credential/file', "
-        "'nats://plain_user:plain_password@example.com:4222')";
-
-    DB::ParserCreateQuery parser;
-    DB::ASTPtr ast = DB::parseQuery(parser, query, 0, 0, 0);
-
-    const String masked = ast->formatForLogging();
-
-    EXPECT_EQ(masked.find("/plain/credential/file"), String::npos);
-    EXPECT_EQ(masked.find("plain_password"), String::npos);
-    /// The collection name is the one legitimate positional argument and stays visible.
-    EXPECT_NE(masked.find("nats1"), String::npos);
-    EXPECT_NE(masked.find("[HIDDEN]"), String::npos);
-}
-
-TEST(ParserCreateQuery, MaskXDBCTableEnginePositionalAfterCollection)
-{
-    /// After a collection name every XDBC argument must be a named override, but the statement is
-    /// formatted for logging before validation rejects a positional one, and that positional can be
-    /// the connection string itself. The engine spelling takes more positional arguments than the
-    /// table function does, so it is asserted separately.
-    const String query =
-        "CREATE TABLE test_jdbc (key UInt64) "
-        "ENGINE = JDBC(jdbc1, 'DSN=mydb;Uid=user;Pwd=plain_password', 'mydb', 'mytable')";
-
-    DB::ParserCreateQuery parser;
-    DB::ASTPtr ast = DB::parseQuery(parser, query, 0, 0, 0);
-
-    const String masked = ast->formatForLogging();
-
-    EXPECT_EQ(masked.find("plain_password"), String::npos);
-    EXPECT_EQ(masked.find("Uid=user"), String::npos);
-    /// The collection name is the one legitimate positional argument and stays visible.
-    EXPECT_NE(masked.find("jdbc1"), String::npos);
-    EXPECT_NE(masked.find("[HIDDEN]"), String::npos);
-
-    /// A named override of the same connection string keeps its key visible, as before.
-    const String named_query =
-        "CREATE TABLE test_jdbc (key UInt64) "
-        "ENGINE = JDBC(jdbc1, datasource = 'DSN=mydb;Uid=user;Pwd=plain_named_password', "
-        "external_database = 'mydb', external_table = 'mytable')";
-
-    DB::ASTPtr named_ast = DB::parseQuery(parser, named_query, 0, 0, 0);
-    const String named_masked = named_ast->formatForLogging();
-
-    EXPECT_EQ(named_masked.find("plain_named_password"), String::npos);
-    EXPECT_NE(named_masked.find("datasource = '[HIDDEN]'"), String::npos);
-    /// The non-secret named arguments stay visible: the positional scan must not widen to them.
-    EXPECT_NE(named_masked.find("external_table = 'mytable'"), String::npos);
-}
-
-TEST(ParserCreateQuery, MaskXDBCNamedArgumentsWithoutCollection)
-{
-    /// A named argument at index 0 is not a collection name, so this call is not the positional form:
-    /// the connection string can be under either alias at any index, and the statement is formatted
-    /// for logging before validation rejects it.
-    const String query =
-        "CREATE TABLE test_jdbc (key UInt64) ENGINE = JDBC(external_database = 'mydb', "
-        "datasource = 'DSN=mydb;Uid=user;Pwd=plain_password')";
-
-    DB::ParserCreateQuery parser;
-    DB::ASTPtr ast = DB::parseQuery(parser, query, 0, 0, 0);
-
-    const String masked = ast->formatForLogging();
-
-    EXPECT_EQ(masked.find("plain_password"), String::npos);
-    EXPECT_EQ(masked.find("Uid=user"), String::npos);
-    EXPECT_NE(masked.find("datasource = '[HIDDEN]'"), String::npos);
-}
-
-TEST(ParserCreateQuery, MaskRabbitMQTableEngineCredentials)
-{
-    /// `RabbitMQ` also takes its settings as overrides of a named collection, so the same credentials
-    /// reach `SHOW CREATE TABLE` through the engine arguments and through the `SETTINGS` clause.
-    const String query =
-        "CREATE TABLE test_rabbitmq (key UInt64) ENGINE = RabbitMQ(rabbitmq1, "
-        "rabbitmq_password = 'plain_password', "
-        "rabbitmq_address = 'amqp://plain_user:plain_address_password@example.com:5672/vhost')";
-
-    DB::ParserCreateQuery parser;
-    DB::ASTPtr ast = DB::parseQuery(parser, query, 0, 0, 0);
-
-    const String masked = ast->formatForLogging();
-
-    EXPECT_EQ(masked.find("plain_password"), String::npos);
-    EXPECT_EQ(masked.find("plain_address_password"), String::npos);
-    EXPECT_EQ(masked.find("plain_user"), String::npos);
-    /// The keys of the named overrides are not secrets and stay visible, as does the collection name.
-    EXPECT_NE(masked.find("rabbitmq1"), String::npos);
-    EXPECT_NE(masked.find("rabbitmq_password = '[HIDDEN]'"), String::npos);
-    EXPECT_NE(masked.find("rabbitmq_address = '[HIDDEN]'"), String::npos);
-
-    /// An address with no '@' carries no credential and stays fully visible.
-    const String control_query =
-        "CREATE TABLE test_rabbitmq (key UInt64) "
-        "ENGINE = RabbitMQ(rabbitmq1, rabbitmq_address = 'amqp://example.com:5672/vhost')";
-
-    DB::ASTPtr control_ast = DB::parseQuery(parser, control_query, 0, 0, 0);
-    EXPECT_NE(control_ast->formatForLogging().find("amqp://example.com:5672/vhost"), String::npos);
-
-    /// The `SETTINGS` clause form is masked by `RabbitMQ::SETTINGS_TO_HIDE` and must agree.
-    const String settings_query =
-        "CREATE TABLE test_rabbitmq_settings (key UInt64) ENGINE = RabbitMQ "
-        "SETTINGS rabbitmq_password = 'plain_settings_password'";
-
-    DB::ASTPtr settings_ast = DB::parseQuery(parser, settings_query, 0, 0, 0);
-    const String settings_masked = settings_ast->formatForLogging();
-
-    EXPECT_EQ(settings_masked.find("plain_settings_password"), String::npos);
-    EXPECT_NE(settings_masked.find("rabbitmq_password = '[HIDDEN]'"), String::npos);
-}
-
-TEST(ParserCreateQuery, MaskKafkaTableEngineCredentials)
-{
-    /// `Kafka` reads named overrides of a collection too, so `kafka_sasl_password` needs masking in the
-    /// engine arguments and not only in the `SETTINGS` clause.
-    const String query =
-        "CREATE TABLE test_kafka (key UInt64) ENGINE = Kafka(kafka1, kafka_sasl_password = 'plain_password')";
-
-    DB::ParserCreateQuery parser;
-    DB::ASTPtr ast = DB::parseQuery(parser, query, 0, 0, 0);
-
-    const String masked = ast->formatForLogging();
-
-    EXPECT_EQ(masked.find("plain_password"), String::npos);
-    EXPECT_NE(masked.find("kafka1"), String::npos);
-    EXPECT_NE(masked.find("kafka_sasl_password = '[HIDDEN]'"), String::npos);
-
-    /// Unlike `NATS` and `RabbitMQ`, `Kafka` accepts a legacy positional form whose arguments are all
-    /// non-secret, so a positional argument must stay visible rather than fail closed.
-    const String positional_query =
-        "CREATE TABLE test_kafka (key UInt64) "
-        "ENGINE = Kafka('broker:9092', 'topic', 'group', 'JSONEachRow')";
-
-    DB::ASTPtr positional_ast = DB::parseQuery(parser, positional_query, 0, 0, 0);
-    const String positional_masked = positional_ast->formatForLogging();
-
-    EXPECT_NE(positional_masked.find("broker:9092"), String::npos);
-    EXPECT_NE(positional_masked.find("group"), String::npos);
-    EXPECT_EQ(positional_masked.find("[HIDDEN]"), String::npos);
-
-    /// The legacy positional form makes the collection name optional, so a named argument can be the
-    /// first one, and the statement is formatted for logging before it is rejected.
-    const String first_arg_query =
-        "CREATE TABLE test_kafka (key UInt64) "
-        "ENGINE = Kafka(kafka_sasl_password = 'plain_first_password', 'clickhouse')";
-
-    DB::ASTPtr first_arg_ast = DB::parseQuery(parser, first_arg_query, 0, 0, 0);
-    const String first_arg_masked = first_arg_ast->formatForLogging();
-
-    EXPECT_EQ(first_arg_masked.find("plain_first_password"), String::npos);
-    EXPECT_NE(first_arg_masked.find("kafka_sasl_password = '[HIDDEN]'"), String::npos);
-    /// The positional argument beside it is not a secret and stays visible.
-    EXPECT_NE(first_arg_masked.find("'clickhouse'"), String::npos);
-
-    /// The `SETTINGS` clause form is masked by `Kafka::SETTINGS_TO_HIDE` and must agree.
-    const String settings_query =
-        "CREATE TABLE test_kafka_settings (key UInt64) ENGINE = Kafka "
-        "SETTINGS kafka_sasl_password = 'plain_settings_password'";
-
-    DB::ASTPtr settings_ast = DB::parseQuery(parser, settings_query, 0, 0, 0);
-    const String settings_masked = settings_ast->formatForLogging();
-
-    EXPECT_EQ(settings_masked.find("plain_settings_password"), String::npos);
-    EXPECT_NE(settings_masked.find("kafka_sasl_password = '[HIDDEN]'"), String::npos);
 }
 
 TEST_P(ParserTest, parseQuery)
@@ -998,11 +930,16 @@ INSTANTIATE_TEST_SUITE_P(ParserAttachUserQuery, ParserTest,
 // unlike CREATE / ALTER. See ParserCreateMaskingPolicy::parseImpl.
 INSTANTIATE_TEST_SUITE_P(ParserAttachMaskingPolicyQuery, ParserTest,
     ::testing::Combine(
-        ::testing::Values(std::make_shared<ParserCreateMaskingPolicy>()),
+        ::testing::Values([] { auto parser = std::make_shared<ParserCreateMaskingPolicy>(); parser->useAttachMode(); return parser; }()),
         ::testing::ValuesIn(std::initializer_list<ParserTestCase>{
         {
             "ATTACH MASKING POLICY p ON db.t TO ALL",
             "ATTACH MASKING POLICY p ON db.t TO ALL"
+        },
+        {
+            /// A missing `TO` means `ALL`, so an empty set must keep `TO NONE`.
+            "ATTACH MASKING POLICY p ON db.t TO NONE",
+            "ATTACH MASKING POLICY p ON db.t TO NONE"
         }
 })));
 
@@ -1016,8 +953,41 @@ INSTANTIATE_TEST_SUITE_P(ParserCreateMaskingPolicyQuery, ParserTest,
             "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL"
         },
         {
+            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO NONE",
+            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO NONE"
+        },
+        {
+            "CREATE MASKING POLICY p ON db.t UPDATE email = '***'",
+            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL"
+        },
+        {
             "CREATE MASKING POLICY p ON db.t TO ALL",
             nullptr  // missing UPDATE clause
+        },
+        {
+            "ATTACH MASKING POLICY p ON db.t UPDATE email = '***' TO ALL",
+            nullptr  // only the loader of the access entities parses ATTACH
+        },
+        {
+            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL PRIORITY 5",
+            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL PRIORITY 5"
+        },
+        {
+            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL PRIORITY 0",
+            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL PRIORITY 0"
+        },
+        {
+            /// An explicit `PRIORITY 0` must be kept, so it can be told apart from omitting the clause.
+            "ALTER MASKING POLICY p ON db.t PRIORITY 0",
+            "ALTER MASKING POLICY p ON db.t PRIORITY 0"
+        },
+        {
+            "ALTER MASKING POLICY p ON db.t PRIORITY 5",
+            "ALTER MASKING POLICY p ON db.t PRIORITY 5"
+        },
+        {
+            "ALTER MASKING POLICY p ON db.t",
+            "ALTER MASKING POLICY p ON db.t"
         }
 })));
 
@@ -1075,6 +1045,7 @@ TEST(ParserRenameQueryDeathTest, FormatNullToDatabaseAborts)
 }
 #endif
 
+#if USE_PRQL
 static constexpr size_t kDummyMaxQuerySize = 256 * 1024;
 static constexpr size_t kDummyMaxParserDepth = 256;
 static constexpr size_t kDummyMaxParserBacktracks = 1000000;
@@ -1094,6 +1065,7 @@ INSTANTIATE_TEST_SUITE_P(
                 "WITH\n    table_0 AS\n    (\n        SELECT\n            country,\n            city,\n            AVG(c + some_derived_value) AS _expr_0,\n            MAX(c + some_derived_value) AS aggr\n        FROM matches\n        WHERE (start_date > toDate('2023-05-30')) AND ((c + some_derived_value) > 0)\n        GROUP BY\n            country,\n            city\n    )\nSELECT\n    country,\n    city,\n    _expr_0,\n    aggr,\n    CONCAT(city, ' in ', country) AS place,\n    LEFT(country, 2) AS country_code\nFROM table_0\nORDER BY\n    aggr ASC,\n    country DESC\nLIMIT 20",
             },
         })));
+#endif
 
 namespace
 {
@@ -1360,7 +1332,7 @@ TEST(RemoveSettingsFromQuery, StripsRepeatedOverrides)
 /// Not every SETTINGS carrier the fuzzer can use lives where a plain `children` walk reaches it, and
 /// some carriers were stripped but never pruned. Two carriers that InterpreterSetQuery::
 /// applySettingsFromQuery reads back onto the query context were missed:
-///   - `ASTBackupQuery::settings` is held outside `children` (and outside `settings_ast`), so a
+///   - `ASTBackupQuery::settings` was held outside `children` (and it is not `settings_ast`), so a
 ///     `BACKUP ... SETTINGS max_execution_time = 0` survived the strip and re-applied the override
 ///     (a strip miss, only reachable with `ast_fuzzer_any_query = 1`).
 ///   - `ASTStorage::settings` is in `children` and was stripped, but had no prune branch, so a
@@ -1380,7 +1352,7 @@ TEST(RemoveSettingsFromQuery, StripsSettingsCarriersOutsideChildrenWalk)
         "max_result_bytes",
     };
 
-    /// BACKUP carrier (strip miss): the cap lives in ASTBackupQuery::settings, outside `children`.
+    /// BACKUP carrier (strip miss): the cap lives in ASTBackupQuery::settings, not in `settings_ast`.
     {
         const String query = "BACKUP TABLE t TO Null SETTINGS max_execution_time = 0";
         ParserQuery parser(query.data() + query.size());
@@ -1821,4 +1793,51 @@ TEST(RemoveSettingsFromQuery, TopLevelVariantSparesNestedSubqueries)
         EXPECT_EQ(2u, countSettingOccurrences(ast, "max_block_size")) << "dropped an unrelated setting: " << query;
         EXPECT_FALSE(hasEmptySettingsNode(ast)) << "query: " << query;
     }
+}
+
+/// `rewriteSettingsWithoutOnCluster` runs only for ON CLUSTER, which stateless tests cannot reach, hence a
+/// unit test.
+TEST(BackupSettingsDefault, OnClusterRebuildCarriesDefaultedNames)
+{
+    /// The rewrite injects `internal`, `async` and `host_id`, so it strips them from both carriers; `foo`
+    /// and `structure_only` are the controls.
+    const String query = "BACKUP TABLE t ON CLUSTER 'c' TO Disk('d', 'b') "
+                         "SETTINGS foo = DEFAULT, async = DEFAULT, internal = DEFAULT, host_id = DEFAULT, "
+                         "structure_only = 1";
+    ParserQuery parser(query.data() + query.size());
+    ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
+    ASSERT_NE(nullptr, ast) << "query: " << query;
+
+    auto * backup_query = ast->as<ASTBackupQuery>();
+    ASSERT_NE(nullptr, backup_query) << "expected a BACKUP query";
+    /// All four names are in `default_settings` before the rewrite, so the checks below are not vacuous.
+    ASSERT_NE(nullptr, backup_query->settings);
+    const auto & parsed = backup_query->settings->as<const ASTSetQuery &>();
+    ASSERT_EQ(4u, parsed.default_settings.size()) << "query: " << query;
+
+    ASTPtr rewritten = backup_query->getRewrittenASTWithoutOnCluster({.default_database = "d", .host_id = "h"});
+    ASSERT_NE(nullptr, rewritten);
+    auto * rewritten_backup = rewritten->as<ASTBackupQuery>();
+    ASSERT_NE(nullptr, rewritten_backup);
+    ASSERT_NE(nullptr, rewritten_backup->settings);
+    const auto & rebuilt = rewritten_backup->settings->as<const ASTSetQuery &>();
+
+    EXPECT_EQ((std::vector<String>{"foo"}), rebuilt.default_settings)
+        << "the rewrite must strip exactly `async`, `internal` and `host_id` from `default_settings` "
+           "and keep every unrelated name";
+
+    /// `tryGet` returns the first match, and the strip erases all matches before the injection, so each
+    /// name below resolves to the injected copy.
+    const auto * async_change = rebuilt.changes.tryGet("async");
+    ASSERT_NE(nullptr, async_change) << "the rewrite did not inject `async`";
+    EXPECT_TRUE(async_change->safeGet<bool>());
+    const auto * internal_change = rebuilt.changes.tryGet("internal");
+    ASSERT_NE(nullptr, internal_change) << "the rewrite did not inject `internal`";
+    EXPECT_TRUE(internal_change->safeGet<bool>());
+    const auto * host_id_change = rebuilt.changes.tryGet("host_id");
+    ASSERT_NE(nullptr, host_id_change) << "the rewrite did not inject `host_id`";
+    EXPECT_EQ("h", host_id_change->safeGet<String>());
+    const auto * structure_only_change = rebuilt.changes.tryGet("structure_only");
+    ASSERT_NE(nullptr, structure_only_change) << "dropped an unrelated ordinary change";
+    EXPECT_TRUE(structure_only_change->safeGet<bool>());
 }

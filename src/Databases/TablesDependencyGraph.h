@@ -81,7 +81,8 @@ public:
     /// Returns a list of all tables in the graph.
     std::vector<StorageID> getTables() const;
 
-    /// Adds tables and dependencies with another graph.
+    /// Adds tables and dependencies from another graph. A table without dependencies in `other` keeps the ones it has here,
+    /// because `other` may know it only as a dependency of another table.
     void mergeWith(const TablesDependencyGraph & other);
 
     /// Returns a list of dependencies of a specified table.

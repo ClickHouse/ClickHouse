@@ -1,4 +1,4 @@
--- Random settings limits: optimize_move_to_prewhere=(1, 1); query_plan_optimize_prewhere=(1, 1)
+-- Random settings limits: optimize_move_to_prewhere=(1, 1)
 
 DROP TABLE IF EXISTS t_in_empty_set;
 DROP TABLE IF EXISTS t_in_empty_set_nullable;
@@ -9,7 +9,9 @@ DROP TABLE IF EXISTS t_in_empty_set_pk;
 CREATE TABLE t_in_empty_set (a Int, b Int) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_in_empty_set VALUES (1, 2);
 
-CREATE TABLE t_in_empty_set_pk (a Int, b Int) ENGINE = MergeTree ORDER BY a;
+-- The `0-element set` count below is per index that analyzes the set: pin the implicit min-max
+-- index off so only the primary key of each shard reports it.
+CREATE TABLE t_in_empty_set_pk (a Int, b Int) ENGINE = MergeTree ORDER BY a SETTINGS add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_in_empty_set_pk VALUES (1, 2);
 
 SELECT count() FROM t_in_empty_set ARRAY JOIN [b] AS x WHERE a IN ();
@@ -47,7 +49,6 @@ CREATE TABLE t_in_empty_set_storage (x Int) ENGINE = Set;
 -- A `Set` table can be filled after a query referencing it is planned, so its emptiness must not
 -- be folded into a constant. The plan keeps the function while a literal empty list becomes one.
 -- The old analyzer folds both, so the plan-shape assertions below pin the new one.
-SET enable_analyzer = 1;
 SELECT count() FROM (EXPLAIN actions = 1 SELECT sum(b) FROM t_in_empty_set WHERE a IN ()) WHERE explain ILIKE '%Filter column: 0%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT sum(b) FROM t_in_empty_set WHERE a IN t_in_empty_set_storage) WHERE explain ILIKE '%Filter column: 0%';
 -- Only the filter column names the set: a `ReadFromRemote*` step echoes the whole remote query,

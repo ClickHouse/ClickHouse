@@ -56,11 +56,17 @@ private:
     UInt64 evaluateArgument(ContextPtr context, ASTPtr & argument) const;
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
+    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+
+    /// Empty for `primes()`, which is unbounded.
+    std::optional<UInt64> length;
+    UInt64 offset = 0;
+    UInt64 step = 1;
 };
 
 ColumnsDescription TableFunctionPrimes::getActualTableStructure(ContextPtr /*context*/, bool /*is_insert_query*/) const
 {
-    return ColumnsDescription{{{"prime", std::make_shared<DataTypeUInt64>()}}};
+    return ColumnsDescription{{{"prime", make_intrusive<DataTypeUInt64>()}}};
 }
 
 UInt64 TableFunctionPrimes::evaluateArgument(ContextPtr context, ASTPtr & argument) const
@@ -72,7 +78,7 @@ UInt64 TableFunctionPrimes::evaluateArgument(ContextPtr context, ASTPtr & argume
     if (!isNativeNumber(type))
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} expression, must be numeric type", type->getName());
 
-    ColumnPtr converted = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeUInt64>());
+    ColumnPtr converted = convertColumnToTypeOrNull(*column, type, make_intrusive<DataTypeUInt64>());
     if (!converted)
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
@@ -82,47 +88,42 @@ UInt64 TableFunctionPrimes::evaluateArgument(ContextPtr context, ASTPtr & argume
     return converted->getUInt(0);
 }
 
+void TableFunctionPrimes::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+{
+    const auto * function = ast_function->as<ASTFunction>();
+    if (!function)
+        throw Exception(
+            ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
+            "Table function '{}' requires 'limit' or 'offset, length', or 'offset, length, step'.",
+            getName());
+
+    auto arguments = function->arguments ? function->arguments->children : ASTs{};
+
+    if (arguments.size() >= 4)
+        throw Exception(
+            ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' cannot have more than three params", getName());
+
+    if (arguments.empty())
+        return;
+
+    offset = arguments.size() >= 2 ? evaluateArgument(context, arguments[0]) : 0;
+    length = arguments.size() >= 2 ? evaluateArgument(context, arguments[1]) : evaluateArgument(context, arguments[0]);
+    step = arguments.size() == 3 ? evaluateArgument(context, arguments[2]) : 1;
+
+    if (!step)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function {} requires step to be a positive number", getName());
+}
+
 StoragePtr TableFunctionPrimes::executeImpl(
-    const ASTPtr & ast_function,
-    ContextPtr context,
+    const ASTPtr & /*ast_function*/,
+    ContextPtr /*context*/,
     const std::string & table_name,
     ColumnsDescription /*cached_columns*/,
     bool /*is_insert_query*/) const
 {
-    if (const auto * function = ast_function->as<ASTFunction>())
-    {
-        auto arguments = function->arguments ? function->arguments->children : ASTs{};
-
-        if (arguments.size() >= 4)
-            throw Exception(
-                ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' cannot have more than three params", getName());
-
-        if (!arguments.empty())
-        {
-            UInt64 offset = arguments.size() >= 2 ? evaluateArgument(context, arguments[0]) : 0;
-            UInt64 length = arguments.size() >= 2 ? evaluateArgument(context, arguments[1]) : evaluateArgument(context, arguments[0]);
-            UInt64 step = arguments.size() == 3 ? evaluateArgument(context, arguments[2]) : 1;
-
-            if (!step)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function {} requires step to be a positive number", getName());
-
-            auto res = std::make_shared<StorageSystemPrimes>(
-                StorageID(getDatabaseName(), table_name), std::string{"prime"}, length, offset, step);
-
-            res->startup();
-            return res;
-        }
-
-        auto res = std::make_shared<StorageSystemPrimes>(StorageID(getDatabaseName(), table_name), std::string{"prime"});
-
-        res->startup();
-        return res;
-    }
-
-    throw Exception(
-        ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-        "Table function '{}' requires 'limit' or 'offset, length', or 'offset, length, step'.",
-        getName());
+    auto res = std::make_shared<StorageSystemPrimes>(StorageID(getDatabaseName(), table_name), std::string{"prime"}, length, offset, step);
+    res->startup();
+    return res;
 }
 
 }
@@ -249,7 +250,7 @@ WHERE prime BETWEEN 1e6 AND 1e6 + 100
 ```
 - This value-range optimization does not apply to bounded table functions (`primes(N)`, `primes(offset, count[, step])`) with `WHERE`, because those variants define a finite table by prime index and the filter must be evaluated after generating that table to preserve semantics.
 - Using a non-zero offset and/or step greater than 1 (`primes(offset, count)` / `primes(offset, count, step)`) may be slower because additional primes may need to be generated and skipped internally. If you don't need an offset or step, omit them.
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{},
         {.allow_readonly = true}
     );
 }

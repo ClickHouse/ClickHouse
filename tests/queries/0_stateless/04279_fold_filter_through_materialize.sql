@@ -1,7 +1,5 @@
 -- Issue #78166: WHERE over UNION where each branch wraps a const in materialize
 
-SET enable_analyzer = 1;
-
 SELECT uniq(id) FROM (
     SELECT 'online' AS event_type, 'i' AS id FROM numbers(100)
     UNION ALL
@@ -126,7 +124,7 @@ SELECT count() FROM numbers(100) WHERE and(materialize(0), CAST(NULL AS Nullable
 SELECT count() FROM numbers(100) WHERE or(CAST(NULL AS Nullable(UInt8)), materialize(1));
 
 -- a filter that only meets the `materialize` after `tryPushDownFilter` cloned it into the branches
--- still folds - the fold is its own optimization pass, not only part of `tryMergeExpressions`
+-- still folds - the fold runs on `FilterStep` construction, not only from `tryMergeExpressions`
 SELECT 'pushdown through sorting', countIf(explain LIKE '%Filter column: 0%')
 FROM (EXPLAIN PLAN actions = 1
     SELECT * FROM (SELECT number, materialize(1) AS m FROM numbers(10) ORDER BY number) WHERE m = 5);
@@ -151,7 +149,9 @@ SELECT count() FROM (
     UNION ALL SELECT number, materialize(2) AS m FROM numbers(10)
 ) WHERE m = 5;
 
--- a filter pushed down over a JOIN still folds in the fresh FilterStep
+-- a filter pushed down over a JOIN folds inside the fresh FilterStep; the fold prunes the original
+-- predicate node from the moved-in DAG, so the caller must not keep references into it (the
+-- "Pushed down filter ... side of join" log line read a freed name - caught by ASan)
 SELECT 'pushdown over join', countIf(explain LIKE '%Filter column: 0%')
 FROM (EXPLAIN PLAN actions = 1
     SELECT t1.a FROM (SELECT number AS a, materialize(1) AS m FROM numbers(3)) t1

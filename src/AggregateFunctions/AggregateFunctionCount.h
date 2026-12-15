@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.h"
+#include <base/arithmeticOverflow.h>
 
 #include <IO/VarInt.h>
 
@@ -23,18 +24,18 @@ struct AggregateFunctionCountData
 
 
 /// Simply count number of calls.
-class AggregateFunctionCount final : public IAggregateFunctionDataHelper<AggregateFunctionCountData, AggregateFunctionCount>
+class AggregateFunctionCount final : public IAggregateFunctionDataHelperWithLookupTable8<AggregateFunctionCountData, AggregateFunctionCount>
 {
 public:
     explicit AggregateFunctionCount(const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelper(argument_types_, {}, createResultType())
+        : IAggregateFunctionDataHelperWithLookupTable8(argument_types_, {}, createResultType())
     {}
 
     String getName() const override { return "count"; }
 
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     bool allocatesMemoryInArena() const override { return false; }
@@ -102,13 +103,15 @@ public:
     {
         /// Return normalized state type: count()
         AggregateFunctionProperties properties;
-        return std::make_shared<DataTypeAggregateFunction>(
+        return make_intrusive<DataTypeAggregateFunction>(
             AggregateFunctionFactory::instance().get(getName(), NullsAction::EMPTY, {}, {}, properties), DataTypes{}, Array{});
     }
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
     {
-        data(place).count += data(rhs).count;
+        /// The merged count is the modular `UInt64` sum of the partial counts (see `getMergedValueBound`), e.g. for a
+        /// state multiplied by a large number with repeated merges.
+        data(place).count = common::addIgnoreOverflow(data(place).count, data(rhs).count);
     }
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> /* version */) const override
@@ -136,11 +139,22 @@ public:
         assert_cast<ColumnUInt64 &>(to).getData().push_back(data(place).count);
     }
 
+    /// The merged count is the modular `UInt64` sum of the partial counts, which never exceeds
+    /// their saturating sum - see `MergedValueBound::Subadditive`.
+    MergedValueBound getMergedValueBound() const override { return MergedValueBound::Subadditive; }
+
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::RowCount};
+    }
+
     /// Reset the state to specified value. This function is not the part of common interface.
     static void set(AggregateDataPtr __restrict place, UInt64 new_count)
     {
         data(place).count = new_count;
     }
+
+    void setSumAndCount(AggregateDataPtr __restrict place, const Field & /*sum*/, UInt64 count) const override { set(place, count); }
 
     AggregateFunctionPtr getOwnNullAdapter(
         const AggregateFunctionPtr &, const DataTypes & types, const Array & params, const AggregateFunctionProperties & /*properties*/) const override;
