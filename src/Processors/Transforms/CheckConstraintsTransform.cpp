@@ -28,13 +28,11 @@ namespace ErrorCodes
 namespace
 {
 
-/// TODO: analyze constraints with the analyzer and pass the restriction as an argument.
-ContextPtr makeStoredDefinitionContext(const ContextPtr & context)
+/// `rewrite_in_to_join` would turn `IN (SELECT ...)` into a correlated subquery, which the actions cannot execute.
+ContextMutablePtr makeConstraintsContext(const ContextPtr & context)
 {
-    if (!context->isCompoundTableIdentifierQualificationAllowed())
-        return context;
     auto copy = Context::createCopy(context);
-    copy->setAllowCompoundTableIdentifierQualification(false);
+    copy->setSetting("rewrite_in_to_join", false);
     return copy;
 }
 
@@ -44,13 +42,13 @@ CheckConstraintsTransform::CheckConstraintsTransform(
     const StorageID & table_id_,
     SharedHeader header,
     const ConstraintsDescription & constraints_,
-    ContextPtr context_)
+    ContextMutablePtr context_)
     : ExceptionKeepingTransform(header, header)
     , table_id(table_id_)
     , constraints_to_check(constraints_.filterConstraints(ConstraintsDescription::ConstraintType::CHECK))
-    /// Constraints are stored SQL: read table names in them as written.
-    , context(makeStoredDefinitionContext(context_))
-    , expressions(constraints_.getExpressions(context, header->getNamesAndTypesList()))
+    /// The functions of the actions may refer to the context, so the copy lives as long as the actions.
+    , context(makeConstraintsContext(context_))
+    , expressions(constraints_.getExpressions(context, header->getNamesAndTypesList(), table_id_))
 {
 }
 

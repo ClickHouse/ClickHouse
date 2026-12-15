@@ -27,7 +27,7 @@ public:
             const StorageID & table_,
             SharedHeader header,
             const ConstraintsDescription & constraints_,
-            ContextPtr context_);
+            ContextMutablePtr context_);
 
     String getName() const override { return "CheckConstraintsTransform"; }
 
@@ -43,7 +43,7 @@ public:
 private:
     StorageID table_id;
     const ASTs constraints_to_check;
-    ContextPtr context;
+    ContextMutablePtr context;
     const ConstraintsExpressions expressions;
     size_t rows_written = 0;
     Chunk cur_chunk;
