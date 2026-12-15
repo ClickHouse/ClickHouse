@@ -8680,7 +8680,7 @@ A `WHERE` condition that reads several tables is applied after the join of these
 
 The result of the query stays the same. As with `query_plan_filter_push_down`, a condition can be evaluated for rows that a later join of the query would remove.
 )", 0, \
-        {"26.12", false, true, "New setting. Merge a filter between joins into the join graph during join reordering."}) \
+        {"27.1", false, true, "New setting. Merge a filter between joins into the join graph during join reordering."}) \
     DECLARE(Bool, query_plan_convert_join_to_in, false, R"(
 Allow to convert `JOIN` to subquery with `IN` if output columns tied to only left table. May cause wrong results with non-ANY JOINs (e.g. ALL JOINs which is the default).
 )", 0, \
