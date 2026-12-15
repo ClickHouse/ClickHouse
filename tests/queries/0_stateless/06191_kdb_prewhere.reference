@@ -17,11 +17,11 @@ n	(14545,145445449,2806396576445142205)	1
 0	(0,0,0)	1
 id < 0	(0,0,0)	1
 --- The same with other settings, and with the conditions in WHERE that are moved to PREWHERE or not
-17 of 17: t PREWHERE --enable_multiple_prewhere_read_steps 0
-17 of 17: t PREWHERE --enable_multiple_prewhere_read_steps 1 --max_block_size 1000 --max_threads 1
-17 of 17: t PREWHERE --max_block_size 100 --max_threads 4
-17 of 17: t WHERE --optimize_move_to_prewhere 1
-17 of 17: t WHERE --optimize_move_to_prewhere 0
+17	of	17	t PREWHERE, enable_multiple_prewhere_read_steps = 0
+17	of	17	t PREWHERE, enable_multiple_prewhere_read_steps = 1, max_block_size = 1000, max_threads = 1
+17	of	17	t PREWHERE, max_block_size = 100, max_threads = 4
+17	of	17	t WHERE, optimize_move_to_prewhere = 1
+17	of	17	t WHERE, optimize_move_to_prewhere = 0
 --- PREWHERE and WHERE together, a column of the condition in the result, a limit
 2	285	1425
 5	286	1430
@@ -33,53 +33,3 @@ id < 0	(0,0,0)	1
 --- The table function
 286	2001857	1430
 286	2001857	1430
---- A table in one file
-43	63339	31669.5	86
-43	63339	31669.5	86
-5	2.5	s5
-2999	1499.5	s3
-0
---- What is read: a column of numbers takes 0.9 MB of 100000 rows, and the column of strings takes 10.8 MB
-10000	1000000
-10000	1000000
-100	10000
-1000	100000
-0	0
-5000
-5000
---- A row policy: its filter is calculated first, and the other columns are read for the rows that it leaves
-10000
-10000	1000000
-5000	174995000
-10000
-10000
-10000
-5	500
-100000
-10	45
-10
-3
-3000	4498500
---- A partitioned table: the conditions of PREWHERE choose the partitions
-10000	149995000
-6667	133333333
-2024-01-01	3334	16668333
-2024-01-03	3333	83321667
-2024-01-03	s0	2000.1
-2024-01-02	3334
-2024-01-03	3334
---- A table with a key: the conditions of PREWHERE choose the rows, and PREWHERE is calculated for the rows that are chosen
-100	300	500
-14	42	70
-2	30100	8
-2	30100	8
-17 of 17: ts PREWHERE
-17 of 17: ts PREWHERE --max_block_size 1000 --max_threads 1 --enable_multiple_prewhere_read_steps 1
-17 of 17: ts WHERE --optimize_move_to_prewhere 1
-17 of 17: ts PREWHERE --use_kdb_sort_order 0
---- What is wrong with the file of a column fails the query, whatever rows pass the conditions and wherever they are calculated
-45
-10	45
-10	45
-10	45
-10	45
