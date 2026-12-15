@@ -1479,7 +1479,7 @@ QValue countValue(Call & call)
         builder.from = call.arg(0).table->table_expression;
         builder.select.push_back(fn("count", ASTs{}));
         QValue result = QCompiler::scalar(make_intrusive<ASTSubquery>(builder.build()));
-        result.qtype = QType::Long;
+        result.setDeterminedQType(QType::Long);
         return result;
     }
     if (call.arg(0).kind == QValueKind::Dictionary)
@@ -1946,12 +1946,12 @@ QValue movingWindow(Call & call, const String & function)
         moving.qtype = sumType(moving.qtype);
     else if (function == "avg" || function == "stddevPop")
     {
-        moving.qtype = QType::Float;
+        moving.setDeterminedQType(QType::Float);
         moving.is_string = false;
     }
     else if (function == "count")
     {
-        moving.qtype = QType::Long;
+        moving.setDeterminedQType(QType::Long);
         moving.is_string = false;
     }
     return moving;
@@ -2046,7 +2046,7 @@ QValue inValue(Call & call)
         QSelectBuilder builder = selectColumns(table);
         auto subquery = make_intrusive<ASTSubquery>(builder.build());
         QValue result = call.compiler.atomic(call.name, {value}, [&](const ASTs & asts) { return fn("in", asts[0], subquery); }, call.scope);
-        result.qtype = QType::Boolean;
+        result.setDeterminedQType(QType::Boolean);
         return result;
     }
     QValue list = call.scalarArg(1);
@@ -2137,7 +2137,7 @@ QValue h_where(Call & c)
     }
     else
         c.fail(ErrorCodes::TYPE_MISMATCH, "expected a list of booleans or integers");
-    result.qtype = QType::Long;
+    result.setDeterminedQType(QType::Long);
     return result;
 }
 
@@ -2362,7 +2362,7 @@ const std::unordered_map<String, Handler> & handlers()
             if (types_differ || depth_of_a != depth_of_b)
             {
                 QValue result = QCompiler::scalar(lit(Field(static_cast<UInt64>(0))));
-                result.qtype = QType::Boolean;
+                result.setDeterminedQType(QType::Boolean);
                 return result;
             }
 
@@ -2372,12 +2372,12 @@ const std::unordered_map<String, Handler> & handlers()
                 ASTPtr right = b.kind == QValueKind::Column ? c.compiler.collectColumn(c.compiler.columnForAggregation(b, c.scope)) : b.ast;
                 QValue result = QCompiler::scalar(fn("isNotDistinctFrom", left, right));
                 result.aggregated = true;
-                result.qtype = QType::Boolean;
+                result.setDeterminedQType(QType::Boolean);
                 return result;
             }
             QValue result = QCompiler::scalar(fn("isNotDistinctFrom", a.ast, b.ast));
             result.aggregated = a.aggregated || b.aggregated;
-            result.qtype = QType::Boolean;
+            result.setDeterminedQType(QType::Boolean);
             return result;
         };
         h["^"] = [](Call & c)
@@ -2445,7 +2445,7 @@ const std::unordered_map<String, Handler> & handlers()
                 result.windowed |= list.windowed;
             else
                 result.aggregated |= list.aggregated;
-            result.qtype = QType::Long;
+            result.setDeterminedQType(QType::Long);
             return result;
         };
         h["@"] = [](Call & c)
@@ -2521,7 +2521,7 @@ const std::unordered_map<String, Handler> & handlers()
         {
             c.expectArgs(1);
             QValue result = c.compiler.atomic(c.name, {c.scalarArg(0)}, [](const ASTs & asts) { return fn("divide", lit(Field(1.0)), asts[0]); }, c.scope);
-            result.qtype = QType::Float;
+            result.setDeterminedQType(QType::Float);
             return result;
         };
         h["null"] = [](Call & c)
@@ -2593,7 +2593,7 @@ const std::unordered_map<String, Handler> & handlers()
                 },
                 c.scope);
             keepCapturedList(result, range);
-            result.qtype = QType::Boolean;
+            result.setDeterminedQType(QType::Boolean);
             return result;
         };
         h["like"] = [](Call & c)
@@ -2605,7 +2605,7 @@ const std::unordered_map<String, Handler> & handlers()
             String regexp = likePatternToRegexp(*pattern);
             QValue result = c.compiler.atomic(c.name, {c.scalarArg(0)},
                 [&](const ASTs & asts) { return fn("match", asts[0], lit(Field(regexp))); }, c.scope);
-            result.qtype = QType::Boolean;
+            result.setDeterminedQType(QType::Boolean);
             result.is_string = false;
             return result;
         };
@@ -2661,7 +2661,7 @@ const std::unordered_map<String, Handler> & handlers()
                 },
                 c.scope);
             keepCapturedList(result, list);
-            result.qtype = QType::Long;
+            result.setDeterminedQType(QType::Long);
             return result;
         };
         h["except"] = [](Call & c)
@@ -2796,7 +2796,7 @@ const std::unordered_map<String, Handler> & handlers()
                     ASTPtr test = !value.is_string ? truth(value.ast) : (all ? one() : fn("notEmpty", value.ast));
                     QValue result = QCompiler::scalar(fn("toBool", test));
                     result.aggregated = value.aggregated;
-                    result.qtype = QType::Boolean;
+                    result.setDeterminedQType(QType::Boolean);
                     return result;
                 }
                 return aggregate(c,
@@ -2839,7 +2839,7 @@ const std::unordered_map<String, Handler> & handlers()
             QValue denominator = simpleAggregate(denominator_call, "sum");
             QValue result = QCompiler::scalar(ratio(numerator.ast, denominator.ast), numerator.depth);
             result.aggregated = numerator.aggregated || denominator.aggregated;
-            result.qtype = QType::Float;
+            result.setDeterminedQType(QType::Float);
             return result;
         };
         h["wsum"] = [](Call & c)
@@ -2848,7 +2848,7 @@ const std::unordered_map<String, Handler> & handlers()
             /// A floating point sum, as `wavg`: the products of integers would overflow.
             QValue product = c.compiler.atomic(c.name, {c.scalarArg(0), c.scalarArg(1)},
                 [](const ASTs & asts) { return fn("multiply", fn("toFloat64", asts[0]), fn("toFloat64", asts[1])); }, c.scope);
-            product.qtype = QType::Float;
+            product.setDeterminedQType(QType::Float);
             QValues sum_args{product};
             Call sum_call{c.compiler, c.name, sum_args, c.env, c.scope, c.offset};
             QValue result = simpleAggregate(sum_call, "sum");
@@ -2856,7 +2856,7 @@ const std::unordered_map<String, Handler> & handlers()
             /// not summed, and stays a null.
             if (result.ast != product.ast && result.depth == 0)
                 result.ast = fn("ifNull", result.ast, lit(Field(0.0)));
-            result.qtype = QType::Float;
+            result.setDeterminedQType(QType::Float);
             return result;
         };
         auto pair_aggregate = [](const String & function)
@@ -2872,7 +2872,7 @@ const std::unordered_map<String, Handler> & handlers()
                     QValue result = QCompiler::scalar(nanAsNull(
                         fn(function, c.compiler.columnForAggregation(x, c.scope), c.compiler.columnForAggregation(y, c.scope))));
                     result.aggregated = true;
-                    result.qtype = QType::Float;
+                    result.setDeterminedQType(QType::Float);
                     return result;
                 }
                 if (x.isList() && y.isList())
@@ -2880,7 +2880,7 @@ const std::unordered_map<String, Handler> & handlers()
                     ASTPtr reduced = fn("arrayReduce", ASTs{lit(Field(function)), x.ast, y.ast});
                     QValue result = QCompiler::scalar(x.depth == 1 ? nanAsNull(std::move(reduced)) : std::move(reduced), x.depth - 1);
                     result.aggregated = x.aggregated || y.aggregated;
-                    result.qtype = QType::Float;
+                    result.setDeterminedQType(QType::Float);
                     return result;
                 }
                 c.fail(ErrorCodes::TYPE_MISMATCH, "expected two columns or two lists");
@@ -2896,7 +2896,7 @@ const std::unordered_map<String, Handler> & handlers()
             c.expectArgs(1);
             QValue result = c.compiler.atomic(c.name, {c.scalarArg(0)}, [](const ASTs & asts) { return fn("range", asts[0]); }, c.scope);
             result.depth += 1;
-            result.qtype = QType::Long;
+            result.setDeterminedQType(QType::Long);
             return result;
         };
         h["distinct"] = [](Call & c)
@@ -2954,7 +2954,7 @@ const std::unordered_map<String, Handler> & handlers()
                 if (result.depth > 0 || result.kind == QValueKind::Column)
                 {
                     result.is_string = false;
-                    result.qtype = QType::Long;
+                    result.setDeterminedQType(QType::Long);
                 }
                 return result;
             };
@@ -3201,8 +3201,7 @@ const std::unordered_map<String, Handler> & handlers()
                         [&](ASTPtr item, ASTPtr index) { return ratio(item, previousItem(list, index, one())); });
                 });
             /// The ratios are floats, whatever the type of the items: `ratios 01b` is `0 0w`.
-            result.qtype = QType::Float;
-            result.qtype_is_exact = false;
+            result.setDeterminedQType(QType::Float);
             return result;
         };
         h["differ"] = [lag](Call & c)
@@ -3224,7 +3223,7 @@ const std::unordered_map<String, Handler> & handlers()
                             return fn("if", fn("equals", index, one()), one(), compare("notEquals", item, previousItem(list, index), false));
                         });
                 });
-            result.qtype = QType::Boolean;
+            result.setDeterminedQType(QType::Boolean);
             return result;
         };
         h["fills"] = [](Call & c)
@@ -3285,7 +3284,7 @@ const std::unordered_map<String, Handler> & handlers()
             for (const auto & column : table.columns)
                 names.push_back(lit(Field(column.name)));
             QValue result = QCompiler::scalar(fn("array", names), 1);
-            result.qtype = QType::Symbol;
+            result.setDeterminedQType(QType::Symbol);
             return result;
         };
         h["meta"] = [](Call & c)
@@ -3301,7 +3300,7 @@ const std::unordered_map<String, Handler> & handlers()
             for (const auto & key : table.keys)
                 names.push_back(lit(Field(key)));
             QValue result = QCompiler::scalar(fn("array", names), 1);
-            result.qtype = QType::Symbol;
+            result.setDeterminedQType(QType::Symbol);
             return result;
         };
         h["key"] = [](Call & c)

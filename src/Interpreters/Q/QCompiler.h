@@ -87,6 +87,15 @@ struct QValue
     std::shared_ptr<const std::pair<QValue, QValue>> dictionary;
 
     [[nodiscard]] bool isList() const { return kind == QValueKind::Scalar && depth > 0; }
+
+    /// Gives the value a q type that the operation determines whatever its arguments are: `til` gives longs, `like` gives
+    /// booleans, `ratios` gives floats. It is exact, except for a column (see `qtype_is_exact`). Call it when the kind of
+    /// the value is final.
+    void setDeterminedQType(QType type)
+    {
+        qtype = type;
+        qtype_is_exact = kind != QValueKind::Column;
+    }
 };
 
 using QValues = std::vector<QValue>;

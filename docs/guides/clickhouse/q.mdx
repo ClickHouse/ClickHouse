@@ -159,7 +159,8 @@ Only the string columns of the tables that the program makes (`([] s:("abc";"de"
   the grants on its target too.
 - The names of the tables are resolved when the program is compiled: in the database of the request (the setting
   `database` included), with the external tables of the request first.
-- Match (`~`) is strict about the types of the literals and of the arithmetic on them: `1~1h` is false. A column of
+- Match (`~`) is strict about the types of the literals, of the arithmetic and the functions on them, and of the
+  functions whose results have a type of their own (`til`, `ratios`): `1~1h` is false. A column of
   a table has the type of ClickHouse, which does not keep the width of the integers of a q literal, so a column, or
   a value taken from a table, matches by its values.
 - The division `%` and the other ratios of q (`wavg`, `ratios`) are floating point ones with any value of the setting

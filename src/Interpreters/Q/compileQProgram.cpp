@@ -1281,19 +1281,19 @@ QValue QCompiler::compileName(const QNodePtr & node, QEnvironment & env, QScope 
     if (name == ".z.d" || name == ".z.D")
     {
         QValue value = scalar(makeASTFunction("toDate32", makeASTFunction("today")));
-        value.qtype = QType::Date;
+        value.setDeterminedQType(QType::Date);
         return value;
     }
     if (name == ".z.p" || name == ".z.P")
     {
         QValue value = scalar(makeASTFunction("now64", makeLiteral(Field(static_cast<UInt64>(9)))));
-        value.qtype = QType::Timestamp;
+        value.setDeterminedQType(QType::Timestamp);
         return value;
     }
     if (name == ".z.t" || name == ".z.T")
     {
         QValue value = scalar(makeASTFunction("toTime64", makeASTFunction("now64", makeLiteral(Field(static_cast<UInt64>(3)))), makeLiteral(Field(static_cast<UInt64>(3)))));
-        value.qtype = QType::Time;
+        value.setDeterminedQType(QType::Time);
         return value;
     }
 
@@ -2067,6 +2067,8 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
                 throwQError(ErrorCodes::NOT_IMPLEMENTED, offset, "The function applied to each row must return an atom or a list");
             result.kind = QValueKind::Column;
             result.windowed = windowed;
+            /// The q type of a column is not exact (see `QValue::qtype_is_exact`).
+            result.qtype_is_exact = false;
             return result;
         }
 
@@ -2106,6 +2108,8 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
         QValue result = scalar(call, body.depth + 1);
         result.aggregated = aggregated || body.aggregated;
         result.qtype = body.qtype;
+        /// The items have the q type of the results of the function, exact when it is: `({x+1} each 1 2)~2 3h` is false.
+        result.qtype_is_exact = body.qtype_is_exact && body.qtype.has_value();
         /// A function that returns strings gives a list of strings: `{x} each ("abc";"de")`.
         result.is_string = body.is_string;
         return result;
@@ -2259,6 +2263,8 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
                 result.kind = QValueKind::Column;
                 result.windowed = windowed;
                 result.aggregated = false;
+                /// The q type of a column is not exact (see `QValue::qtype_is_exact`).
+                result.qtype_is_exact = false;
             }
             else
                 result.aggregated = aggregated;
@@ -2275,6 +2281,8 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
                 step.ast = widened(step.ast);
             QValue result = scalar(makeASTFunction("arrayFold", makeLambda({accumulator, item}, step.ast), items, initial), step.depth);
             result.qtype = step.qtype;
+            /// The result has the q type of a step, exact when it is: `({x+y}/[0;1 2])~3h` is false.
+            result.qtype_is_exact = step.qtype_is_exact && step.qtype.has_value();
             result.is_string = step.is_string;
             return finish(std::move(result));
         }
@@ -2296,6 +2304,7 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
             result_ast = makeASTFunction("arraySlice", result_ast, makeLiteral(Field(static_cast<UInt64>(1))), makeASTFunction("length", list.ast));
         QValue result = scalar(result_ast, step.depth + 1);
         result.qtype = step.qtype;
+        result.qtype_is_exact = step.qtype_is_exact && step.qtype.has_value();
         result.is_string = step.is_string;
         return finish(std::move(result));
     }
