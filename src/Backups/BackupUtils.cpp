@@ -317,12 +317,14 @@ bool compareRestoredDatabaseDef(
         return true;
 
     /// A `Backup` database pins the backups it was authorized for when it is created, and a definition backed up
-    /// before the pin existed has none. Only this difference is ignored: two pins must be the same.
+    /// before the pin existed has none, so the database restored from it has a pin the backed-up one lacks. Only this
+    /// difference is ignored. A pinned definition does not match an existing database without a pin, which can read
+    /// other backups.
     auto restored = boost::static_pointer_cast<ASTCreateQuery>(restored_database_create_query.clone());
     auto from_backup = boost::static_pointer_cast<ASTCreateQuery>(create_query_from_backup.clone());
     const bool restored_had_pin = DatabaseBackup::removePinnedBackupChain(*restored);
     const bool from_backup_had_pin = DatabaseBackup::removePinnedBackupChain(*from_backup);
-    if (restored_had_pin == from_backup_had_pin)
+    if (!restored_had_pin || from_backup_had_pin)
         return false;
     return compareRestoredTableDef(*restored, *from_backup, global_context);
 }

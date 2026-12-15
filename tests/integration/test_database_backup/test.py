@@ -435,6 +435,15 @@ def test_database_backup_metadata_with_quoted_locator_loads_on_restart():
         "SHOW CREATE DATABASE test_database_restored FORMAT TSVRaw"
     )
 
+    # The other way round is refused: the existing database has no pin, so it can read other backups.
+    instance.query(
+        "BACKUP DATABASE test_database_restored TO File('test_database_backup_pinned_definition')"
+    )
+    error = instance.query_and_get_error(
+        "RESTORE DATABASE test_database_restored AS test_database_backup FROM File('test_database_backup_pinned_definition')"
+    )
+    assert "CANNOT_RESTORE_DATABASE" in error and "The database has a different definition" in error
+
     instance.query("DROP DATABASE test_database_restored SYNC")
     instance.query("DROP DATABASE test_database_backup SYNC")
     instance.query("DROP DATABASE test_database SYNC")
