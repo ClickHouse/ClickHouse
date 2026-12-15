@@ -279,8 +279,9 @@ std::unordered_map<Int64, String> collectIcebergTypesByFieldId(Poco::JSON::Array
         {
             result[id] = type_var.extract<String>();
         }
-        else if (type_var.isStruct())
+        else
         {
+            /// A JSON object, which `Poco::Dynamic::Var::isStruct` does not report as a struct.
             const auto & type_obj = type_var.extract<Poco::JSON::Object::Ptr>();
             if (type_obj->getValue<String>(Iceberg::f_type) == "struct")
             {
@@ -1924,6 +1925,36 @@ AddFilesResult addFiles(
             allow_missing_columns, context, format_settings));
     }
 
+    /// A file without field ids is read through the existing default name mapping, if any. This is checked before the
+    /// columns: a column that the mapping does not resolve would look missing from the file.
+    if (has_name_mapping)
+    {
+        const String name_mapping = metadata->getObject(Iceberg::f_properties)->getValue<String>(name_mapping_property);
+        for (const auto & file : analyzed_files)
+        {
+            if (file.lacks_field_ids)
+                checkNameMappingResolvesSchema(name_mapping, current_schema, file.registration_path);
+        }
+    }
+
+    /// The default name mapping lets readers find the columns of files without field ids. A catalog publishes the metadata
+    /// itself and does not take the mapping from here, so the table must have it already.
+    if (catalog)
+    {
+        if (!has_name_mapping)
+        {
+            for (const auto & file : analyzed_files)
+            {
+                if (file.lacks_field_ids)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "add_files: file {} has columns without parquet field ids, and the table, which is managed by a catalog, has no "
+                        "`schema.name-mapping.default` property to read them by name. Set the property first or write the files with "
+                        "field ids",
+                        file.registration_path);
+            }
+        }
+    }
+
     /// Validate the file's columns against the table schema. A missing column reads as NULL, which a
     /// required field must never return, so `allow_missing_columns` applies to optional fields only.
     const auto required_fields = collectRequiredLeafFields(schema_fields);
@@ -2027,35 +2058,6 @@ AddFilesResult addFiles(
                     "add_files: file {} lacks the column '{}', which is the source of a {} partition field and has an "
                     "`initial-default`: the partition value of the file would be NULL instead of derived from the default",
                     file.registration_path, field_id_to_column_path.at(source_id), transform);
-        }
-    }
-
-    /// A file without field ids is read through the existing default name mapping, if any.
-    if (has_name_mapping)
-    {
-        const String name_mapping = metadata->getObject(Iceberg::f_properties)->getValue<String>(name_mapping_property);
-        for (const auto & file : analyzed_files)
-        {
-            if (file.lacks_field_ids)
-                checkNameMappingResolvesSchema(name_mapping, current_schema, file.registration_path);
-        }
-    }
-
-    /// The default name mapping lets readers find the columns of files without field ids. A catalog publishes the metadata
-    /// itself and does not take the mapping from here, so the table must have it already.
-    if (catalog)
-    {
-        if (!has_name_mapping)
-        {
-            for (const auto & file : analyzed_files)
-            {
-                if (file.lacks_field_ids)
-                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                        "add_files: file {} has columns without parquet field ids, and the table, which is managed by a catalog, has no "
-                        "`schema.name-mapping.default` property to read them by name. Set the property first or write the files with "
-                        "field ids",
-                        file.registration_path);
-            }
         }
     }
 
