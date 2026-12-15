@@ -24,7 +24,7 @@ DROP DICTIONARY IF EXISTS d_44150;
 
 -- A `compatibility` with an earlier version turns the check off. It changes only settings the session has not set
 -- itself, so it comes before any `SET allow_default_expressions_that_always_fail` in this test.
-SET compatibility = '26.11';
+SET compatibility = '26.12';
 CREATE TABLE t_44150_compat (v Array(Float32), b Float32 DEFAULT v) ENGINE = MergeTree ORDER BY tuple();
 SET compatibility = '';
 
