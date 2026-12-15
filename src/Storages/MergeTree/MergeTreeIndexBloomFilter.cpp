@@ -1610,7 +1610,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
             /// Like `equals`, which parses only a text constant with its format settings.
             const bool is_text_constant = value_type && isStringOrFixedString(removeLowCardinalityAndNullable(value_type));
             auto converted_field = convertFieldToType(
-                value_field, *actual_type, value_type.get(), is_text_constant ? comparison_format_settings : FormatSettings{});
+                value_field, *actual_type, value_type.get(), is_text_constant ? comparison_format_settings : getDefaultFormatSettings());
             if (converted_field.isNull())
                 return false;
 
