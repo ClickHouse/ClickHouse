@@ -4,6 +4,7 @@
 #include <Common/FailPoint.h>
 #include <Common/HiddenSecret.h>
 #include <Common/QueryScope.h>
+#include <Common/StringUtils.h>
 #include <Core/ServerSettings.h>
 #include <Core/ServerUUID.h>
 #include <Core/Settings.h>
@@ -29,6 +30,7 @@
 #include <Parsers/ASTQueryWithTableAndOutput.h>
 #include <Parsers/ASTSQLClusterQuery.h>
 #include <Parsers/ASTUpdateQuery.h>
+#include <Parsers/Lexer.h>
 #include <Parsers/ParserQuery.h>
 #include <Storages/IStorage.h>
 
@@ -103,6 +105,31 @@ namespace ErrorCodes
 constexpr const char * TASK_PROCESSED_OUT_REASON = "Task has been already processed";
 
 static constexpr int MAX_TRIES_TO_EXECUTE = 3;
+
+/// Whether the text of a query that could not be parsed starts with `CREATE CLUSTER` or `ALTER CLUSTER`.
+static bool startsLikeSQLClusterQuery(const String & query)
+{
+    Lexer lexer(query.data(), query.data() + query.size());
+    auto next_word = [&]() -> std::string_view
+    {
+        while (true)
+        {
+            Token token = lexer.nextToken();
+            if (token.isEnd() || token.isError())
+                return {};
+            if (!token.isSignificant())
+                continue;
+            if (token.type != TokenType::BareWord)
+                return {};
+            return {token.begin, token.end};
+        }
+    };
+
+    const auto first = next_word();
+    if (!equalsCaseInsensitive(first, "CREATE") && !equalsCaseInsensitive(first, "ALTER"))
+        return false;
+    return equalsCaseInsensitive(next_word(), "CLUSTER");
+}
 
 
 DDLWorker::DDLWorker(
@@ -274,9 +301,12 @@ DDLTaskPtr DDLWorker::initAndCheckTask(const String & entry_name, String & out_r
         /// The error of `CREATE CLUSTER` or `ALTER CLUSTER` can quote `entry.query` with `secret` and `password`.
         /// Keep it out of the server log; the initiator hides the same text in what it reports
         /// (see `DDLOnClusterQueryStatusSource::publishedWorkerError`).
+        /// If this worker could not parse the query, the syntax error can quote any part of it, and whether it has
+        /// secret parts is not known: hide the message of every query that looks like one of them.
         bool hide_message = task->query
-            && (task->query->as<ASTCreateSQLClusterQuery>() || task->query->as<ASTAlterSQLClusterQuery>())
-            && task->query->hasSecretParts();
+            ? (task->query->as<ASTCreateSQLClusterQuery>() || task->query->as<ASTAlterSQLClusterQuery>())
+                && task->query->hasSecretParts()
+            : startsLikeSQLClusterQuery(task->entry.query);
         LOG_ERROR(log, "Cannot parse DDL task {}: {}. Will try to send error status: {}",
             entry_name, reason, hide_message ? String(HIDDEN_SECRET) : status.message);
         createStatusDirs(entry_path, zookeeper);

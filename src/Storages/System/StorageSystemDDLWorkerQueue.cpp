@@ -96,15 +96,19 @@ static ASTPtr tryParseDDLQuery(const ContextPtr & context, const DDLTask & task)
     {
         /// The entry was accepted by the initiator and its text was produced by formatting an AST, so the
         /// reader's parser limits must not apply: a reader could lower them to make the entry unparseable
-        /// and get the raw text, secrets included. Keep the reader's limits only where they are higher.
+        /// and get the raw text, secrets included. Keep the reader's limits only where they are higher; zero is no limit.
+        auto at_least_default = [](UInt64 value, UInt64 default_value) -> UInt64
+        {
+            return value == 0 ? 0 : std::max(value, default_value);
+        };
         query = parseQuery(
             parser_query,
             begin,
             end,
             description,
             /* max_query_size */ 0,
-            std::max<UInt64>(settings[Setting::max_parser_depth], DBMS_DEFAULT_MAX_PARSER_DEPTH),
-            std::max<UInt64>(settings[Setting::max_parser_backtracks], DBMS_DEFAULT_MAX_PARSER_BACKTRACKS));
+            at_least_default(settings[Setting::max_parser_depth], DBMS_DEFAULT_MAX_PARSER_DEPTH),
+            at_least_default(settings[Setting::max_parser_backtracks], DBMS_DEFAULT_MAX_PARSER_BACKTRACKS));
     }
     catch (const Exception & e)
     {
