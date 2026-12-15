@@ -1,0 +1,6 @@
+{
+  "jc_sticky": {"bin": "jecpp_o"},
+  "jc_follow": {"bin": "jecpp_o", "env": {"MALLOC_CONF": "percpu_arena_follow_cpu:true"}},
+  "je_follow": {"bin": "jemalloc_o"},
+  "je_sticky": {"bin": "jemalloc_o", "env": {"MALLOC_CONF": "percpu_arena_last_thd:true"}}
+}

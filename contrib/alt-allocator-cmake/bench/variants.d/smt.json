@@ -1,0 +1,2 @@
+{"je_follow_1t": {"bin": "jemalloc_o", "wrap": ["taskset", "-c", "0-95"]},
+ "je_sticky_1t": {"bin": "jemalloc_o", "wrap": ["taskset", "-c", "0-95"], "env": {"MALLOC_CONF": "percpu_arena_last_thd:true"}}}
