@@ -210,10 +210,26 @@ version 25.5 or later: earlier versions don't have the `source` and `create_quer
 3. Back up the server configuration files with the `<named_collections>` section, for example in
    `/etc/clickhouse-server/config.d/`. They define the `CONFIG` collections.
 
-4. On the restoring server, create the collections, then restore the tables that use them:
+4. On the restoring server, add the `<named_collections>` section from step 3 to the server
+   configuration. For example, copy the files back into `/etc/clickhouse-server/config.d/`. Then
+   reload the configuration, or restart the server:
+
+   ```sql
+   SYSTEM RELOAD CONFIG
+   ```
+
+5. Create the DDL-created collections. This needs the
+   [`CREATE NAMED COLLECTION`](/reference/statements/grant#named-collection-admin) privilege on the
+   restoring server:
 
    ```bash
    clickhouse-client --queries-file nc_export/named_collections.sql
+   ```
+
+6. Check that every collection listed in step 1 is present, then restore the tables that use them:
+
+   ```sql
+   SELECT name FROM system.named_collections
    ```
 
 With the default `local` storage, each DDL-created collection is also a `<collection>.sql` file in
