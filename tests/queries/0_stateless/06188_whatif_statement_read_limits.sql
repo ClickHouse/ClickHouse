@@ -132,5 +132,89 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish'
 GROUP BY pair
 ORDER BY pair;
 
+-- the set of the `IN` subquery reads 11200 bytes and each index scan 44800, so the statement reads 100800 bytes
+SELECT '-- the reads of the statement before the estimates count, here the set of an IN subquery';
+CREATE HYPOTHETICAL INDEX idx_c ON t_limits (c) TYPE minmax GRANULARITY 1;
+EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a IN (SELECT number FROM numbers(1400)) AND b = 5 AND c = 3
+    SETTINGS max_rows_to_read = 0, max_bytes_to_read = 95000, rewrite_in_to_join = 0,
+             merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0
+FORMAT Null; -- { serverError TOO_MANY_BYTES }
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a IN (SELECT number FROM numbers(1400)) AND b = 5 AND c = 3
+      SETTINGS max_rows_to_read = 0, max_bytes_to_read = 101000, rewrite_in_to_join = 0,
+               merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
+WHERE match(explain, '^(With |\\(combined)|^ +empirical_status:');
+
+-- the set reads 1400 rows, so each index plans against (6900 - 1400) / 2 rows, not 6900 / 2
+SELECT '-- the candidates share the rows that remain after the reads before the estimates';
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a IN (SELECT number FROM numbers(1400)) AND b = 5 AND c = 3
+      SETTINGS max_rows_to_read = 6900, read_overflow_mode = 'break', rewrite_in_to_join = 0,
+               merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
+WHERE match(explain, '^(With |\\(combined)|^ +empirical_status:');
+SELECT explain FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a IN (SELECT number FROM numbers(1400)) AND b = 5 AND c = 3
+      SETTINGS max_rows_to_read = 6900, read_overflow_mode = 'break', rewrite_in_to_join = 0,
+               merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
+SETTINGS log_comment = 'whatif_statement_read_limits_rows_before' FORMAT Null;
+SYSTEM FLUSH LOGS query_log;
+SELECT read_rows - result_rows <= 6900
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'whatif_statement_read_limits_rows_before'
+ORDER BY event_time_microseconds DESC
+LIMIT 1;
+
+-- the set reads 50 rows and each index 200, so the share of each is (200 - 50) / 2 rows, and with one index 200 - 50
+SELECT '-- the reason names the rows that the statement read before the estimates';
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a IN (SELECT number FROM numbers(50)) AND b = 5 AND c = 3
+      SETTINGS max_rows_to_read = 200, rewrite_in_to_join = 0, merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
+WHERE match(explain, '^(With |\\(combined)|^ +empirical_reason:');
+DROP HYPOTHETICAL INDEX idx_c ON t_limits;
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a IN (SELECT number FROM numbers(50)) AND b = 5 AND c = 3
+      SETTINGS max_rows_to_read = 200, rewrite_in_to_join = 0, merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
+WHERE match(explain, '^(With |\\(combined)|^ +empirical_reason:');
+
+-- each index reads 5600 rows, so the two use up max_rows_to_read = 11200 exactly
+SELECT '-- with read_overflow_mode = break, the candidates that use up max_rows_to_read exactly get estimates in any order';
+CREATE HYPOTHETICAL INDEX idx_c ON t_limits (c) TYPE minmax GRANULARITY 1;
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a < 1400 AND b = 5 AND c = 3
+      SETTINGS max_rows_to_read = 11200, read_overflow_mode = 'break', merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
+WHERE match(explain, '^(With |\\(combined)|^ +empirical_status:');
+DROP HYPOTHETICAL INDEX idx_b ON t_limits;
+CREATE HYPOTHETICAL INDEX idx_b ON t_limits (b) TYPE minmax GRANULARITY 1;
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a < 1400 AND b = 5 AND c = 3
+      SETTINGS max_rows_to_read = 11200, read_overflow_mode = 'break', merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
+WHERE match(explain, '^(With |\\(combined)|^ +empirical_status:');
+
+-- the first table of the join reads 2000 rows before the statement runs, so counting them would make both indexes sample
+SELECT '-- the reads of an outer query before the statement do not count';
+SELECT replaceRegexpAll(trim(e.explain), '\\s+', ' ')
+FROM (SELECT (SELECT sum(number) FROM numbers(2000)) AS s) AS x,
+     (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a < 1400 AND b = 5 AND c = 3
+      SETTINGS max_rows_to_read = 11300, merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0) AS e
+WHERE x.s > 0 AND match(e.explain, '^(With |\\(combined)|^ +empirical_status:');
+DROP HYPOTHETICAL INDEX idx_c ON t_limits;
+
+-- the scan of one part reads 1400 rows of 8 bytes, and three parts are left
+SELECT '-- with read_overflow_mode = break, an index scan that reaches max_bytes_to_read with parts left stops there';
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a < 1400 AND b = 5 AND c = 3
+      SETTINGS max_rows_to_read = 0, max_bytes_to_read = 11200, read_overflow_mode = 'break',
+               merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
+WHERE match(explain, '^With |^ +(empirical_status|empirical_reason):');
+SELECT explain FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a < 1400 AND b = 5 AND c = 3
+      SETTINGS max_rows_to_read = 0, max_bytes_to_read = 11200, read_overflow_mode = 'break',
+               merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
+SETTINGS log_comment = 'whatif_statement_read_limits_stop_at_limit' FORMAT Null;
+SYSTEM FLUSH LOGS query_log;
+SELECT read_rows - result_rows
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'whatif_statement_read_limits_stop_at_limit'
+ORDER BY event_time_microseconds DESC
+LIMIT 1;
+
 DROP HYPOTHETICAL INDEX idx_b ON t_limits;
 DROP TABLE t_limits;

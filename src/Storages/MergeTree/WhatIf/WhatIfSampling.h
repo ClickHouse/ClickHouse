@@ -27,15 +27,19 @@ struct WhatIfScanBudget
     UInt64 rows_read = 0;
     UInt64 bytes_read = 0;
     size_t candidates = 1;
+    /// the rows that the statement read before the estimates, which the candidates do not share
+    UInt64 rows_before = 0;
 
     /// the rows that the scan of one candidate may plan, 0 means no limit
-    UInt64 rowsShare(UInt64 max_rows_to_read) const
+    [[nodiscard]] UInt64 rowsShare(UInt64 max_rows_to_read) const
     {
-        return max_rows_to_read == 0 ? 0 : std::max<UInt64>(1, max_rows_to_read / candidates);
+        if (max_rows_to_read == 0)
+            return 0;
+        return std::max<UInt64>(1, (max_rows_to_read - std::min(rows_before, max_rows_to_read)) / candidates);
     }
 
     /// why a scan of `rows_planned` rows is over the share; `units` names what a sample keeps
-    String overShareReason(UInt64 rows_planned, UInt64 max_rows_to_read, std::string_view units) const;
+    [[nodiscard]] String overShareReason(UInt64 rows_planned, UInt64 max_rows_to_read, std::string_view units) const;
 };
 
 /// the standard error of the mean of a systematic sample of at least two values, from the differences of successive values

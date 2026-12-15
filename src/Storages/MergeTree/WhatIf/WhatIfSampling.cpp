@@ -33,20 +33,23 @@ std::vector<size_t> sampleUnits(size_t units, size_t step, const String & part_n
 
 String WhatIfScanBudget::overShareReason(UInt64 rows_planned, UInt64 max_rows_to_read, std::string_view units) const
 {
-    if (candidates == 1)
+    if (candidates == 1 && rows_before == 0)
         return fmt::format(
             "The estimate would read {} rows, over max_rows_to_read = {} (a sample keeps at least ~{} {} and one per part)",
             rows_planned,
             max_rows_to_read,
             min_sampled_units,
             units);
+    String limit = fmt::format("max_rows_to_read = {}", max_rows_to_read);
+    if (rows_before != 0)
+        limit += fmt::format(" less the {} rows that the statement read before the estimates", rows_before);
+    if (candidates > 1)
+        limit += fmt::format(" is shared by {} candidates", candidates);
     return fmt::format(
-        "The estimate would read {} rows, over its share of {} rows: max_rows_to_read = {} is shared by {} candidates "
-        "(a sample keeps at least ~{} {} and one per part)",
+        "The estimate would read {} rows, over its share of {} rows: {} (a sample keeps at least ~{} {} and one per part)",
         rows_planned,
         rowsShare(max_rows_to_read),
-        max_rows_to_read,
-        candidates,
+        limit,
         min_sampled_units,
         units);
 }

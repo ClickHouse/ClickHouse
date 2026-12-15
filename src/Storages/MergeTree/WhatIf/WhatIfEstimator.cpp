@@ -14,6 +14,7 @@
 #include <Parsers/ASTSetQuery.h>
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
 #include <Interpreters/PreparedSets.h>
+#include <Interpreters/ProcessList.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
@@ -373,6 +374,10 @@ WhatIfResult estimateHypotheticalObjects(
 {
     auto settings = WhatIfSettings::fromAST(explain_settings);
 
+    /// a statement in a subquery shares the progress of the outer query
+    const auto process_list_elem = context->getProcessListElement();
+    const ProgressValues read_at_start = process_list_elem ? process_list_elem->getProgressIn() : ProgressValues{};
+
     /// Lock down inner `SETTINGS` so baseline stays deterministic
     auto local_context = Context::createCopy(context);
     local_context->setSetting("enable_parallel_replicas", Field{UInt64{0}});
@@ -543,6 +548,13 @@ WhatIfResult estimateHypotheticalObjects(
     auto hypo_indexes = store.getForTable(data.getStorageID());
     const auto hypo_projections = store.getProjectionsForTable(data.getStorageID());
     WhatIfScanBudget scan_budget{.candidates = std::max<size_t>(1, hypo_indexes.size() + hypo_projections.size())};
+    /// the read limits of a query count all its reads, also the earlier ones, e.g. of the sets of `IN` subqueries
+    if (process_list_elem)
+    {
+        const auto read_now = process_list_elem->getProgressIn();
+        scan_budget.rows_read = scan_budget.rows_before = read_now.read_rows - read_at_start.read_rows;
+        scan_budget.bytes_read = read_now.read_bytes - read_at_start.read_bytes;
+    }
 
     String blanket_not_applicable_reason;
     if (query_with_final)

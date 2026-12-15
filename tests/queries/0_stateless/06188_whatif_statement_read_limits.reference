@@ -29,7 +29,7 @@ empirical_status: unsupported
 empirical_reason: The projection scan hit the read limit of the query (max_rows_to_read / max_bytes_to_read)
 With p_cb (normal projection, hypothetical):
 empirical_status: unsupported
-empirical_reason: An earlier estimate of the statement reached the read limit of the query (max_rows_to_read / max_bytes_to_read), so the projection is not scanned
+empirical_reason: The statement already reached the read limit of the query (max_rows_to_read / max_bytes_to_read), so the projection is not scanned
 -- one candidate plans against the whole limit
 marks: 560
 With idx_b (minmax, hypothetical):
@@ -46,15 +46,61 @@ empirical_status: unsupported
 empirical_reason: The scan hit `max_rows_to_read` or `max_bytes_to_read` before finishing, so the partial result is discarded
 With idx_c2 (minmax, hypothetical):
 empirical_status: unsupported
-empirical_reason: An earlier estimate of the statement reached `max_rows_to_read` or `max_bytes_to_read`, so the index is not scanned
+empirical_reason: The statement already reached `max_rows_to_read` or `max_bytes_to_read`, so the index is not scanned
 -- with read_overflow_mode = break, a projection after an index that used up max_bytes_to_read reads nothing
 With idx_b (minmax, hypothetical):
-empirical_status: unsupported
-empirical_reason: The scan hit `max_rows_to_read` or `max_bytes_to_read` before finishing, so the partial result is discarded
+empirical_status: ok
 With p_b (normal projection, hypothetical):
 empirical_status: unsupported
-empirical_reason: An earlier estimate of the statement reached the read limit of the query (max_rows_to_read / max_bytes_to_read), so the projection is not scanned
+empirical_reason: The statement already reached the read limit of the query (max_rows_to_read / max_bytes_to_read), so the projection is not scanned
 -- the statement scans the same rows with and without the candidate after the limit
 whatif_statement_read_limits_exact	1
 whatif_statement_read_limits_indexes	1
 whatif_statement_read_limits_projections	1
+-- the reads of the statement before the estimates count, here the set of an IN subquery
+With idx_b (minmax, hypothetical):
+empirical_status: ok
+With idx_c (minmax, hypothetical):
+empirical_status: ok
+(combined: idx_b, idx_c):
+empirical_status: ok
+-- the candidates share the rows that remain after the reads before the estimates
+With idx_b (minmax, hypothetical):
+empirical_status: ok
+With idx_c (minmax, hypothetical):
+empirical_status: ok
+(combined: idx_b, idx_c):
+empirical_status: unsupported
+1
+-- the reason names the rows that the statement read before the estimates
+With idx_b (minmax, hypothetical):
+empirical_reason: The estimate would read 200 rows, over its share of 75 rows: max_rows_to_read = 200 less the 50 rows that the statement read before the estimates is shared by 2 candidates (a sample keeps at least ~30 index windows and one per part)
+With idx_c (minmax, hypothetical):
+empirical_reason: The estimate would read 200 rows, over its share of 75 rows: max_rows_to_read = 200 less the 50 rows that the statement read before the estimates is shared by 2 candidates (a sample keeps at least ~30 index windows and one per part)
+With idx_b (minmax, hypothetical):
+empirical_reason: The estimate would read 200 rows, over its share of 150 rows: max_rows_to_read = 200 less the 50 rows that the statement read before the estimates (a sample keeps at least ~30 index windows and one per part)
+-- with read_overflow_mode = break, the candidates that use up max_rows_to_read exactly get estimates in any order
+With idx_b (minmax, hypothetical):
+empirical_status: ok
+With idx_c (minmax, hypothetical):
+empirical_status: ok
+(combined: idx_b, idx_c):
+empirical_status: ok
+With idx_c (minmax, hypothetical):
+empirical_status: ok
+With idx_b (minmax, hypothetical):
+empirical_status: ok
+(combined: idx_c, idx_b):
+empirical_status: ok
+-- the reads of an outer query before the statement do not count
+With idx_c (minmax, hypothetical):
+empirical_status: ok
+With idx_b (minmax, hypothetical):
+empirical_status: ok
+(combined: idx_c, idx_b):
+empirical_status: ok
+-- with read_overflow_mode = break, an index scan that reaches max_bytes_to_read with parts left stops there
+With idx_b (minmax, hypothetical):
+empirical_status: unsupported
+empirical_reason: The scan hit `max_rows_to_read` or `max_bytes_to_read` before finishing, so the partial result is discarded
+1400
