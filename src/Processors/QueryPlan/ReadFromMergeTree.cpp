@@ -1064,8 +1064,7 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
 }
 
 
-bool ReadFromMergeTree::setEvaluateSkipIndexesPerTask(
-    const MergeTreeIndexBuildContextPtr & index_build_context, const MergeTreeReadPoolParallelReplicasInOrder * in_order_pool) const
+bool ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildContextPtr & index_build_context) const
 {
     const auto & settings = context->getSettingsRef();
     /// The refiner cuts ranges of one mark after a cut it rejects, and an evaluation per cut costs more than the one per
@@ -1105,26 +1104,8 @@ bool ReadFromMergeTree::setEvaluateSkipIndexesPerTask(
         for (const auto & [part_index, _] : index_build_context->read_ranges)
             index_build_context->parts_evaluated_per_task.emplace(
                 part_index, std::make_unique<MergeTreeIndexBuildContext::PartEvaluatedPerTask>());
-
-    /// The pool of a read in order starts every part with tasks of 1, 2, 4... marks, so its first task would decide per
-    /// part, while the later tasks of the pool may be large enough. Then the tasks of its parts evaluate over their own
-    /// ranges, the first ones reading a few granules more. Each split of the read has its own pool, so this decides for
-    /// the parts of this split.
-    if (in_order_pool && in_order_pool->getMinMarksPerTask() >= min_marks_to_evaluate)
-    {
-        for (const auto & part : in_order_pool->getPartsRanges())
-        {
-            auto it = index_build_context->parts_evaluated_per_task.find(part.part_index_in_query);
-            if (it != index_build_context->parts_evaluated_per_task.end())
-                std::call_once(it->second->decided, [&] { it->second->per_task = true; });
-        }
-        LOG_DEBUG(log, "Skip indexes are evaluated per read task in the {} parts of a read in order",
-            in_order_pool->getPartsRanges().size());
-        return true;
-    }
-
     LOG_DEBUG(log, "Skip indexes are evaluated per read task (tasks of at least {} marks)", min_marks_to_evaluate);
-    return false;
+    return true;
 }
 
 Pipe ReadFromMergeTree::readFromPool(
@@ -1473,13 +1454,27 @@ Pipe ReadFromMergeTree::readInOrder(
             query_condition_cache_read_ranges,
             createIndexReadRangesRefiner(index_build_context, storage_snapshot->metadata, context->getSettingsRef())));
 
-        const bool all_tasks_evaluate_per_task = setEvaluateSkipIndexesPerTask(index_build_context, in_order_pool.get());
+        bool all_parts_evaluated_per_task = false;
+        if (setEvaluateSkipIndexesPerTask(index_build_context))
+        {
+            /// The pool starts every part with tasks of 1, 2, 4... marks, so the first task of a part would decide per
+            /// part, while its later tasks may be large enough. Then the tasks of the parts of this split evaluate over
+            /// their own ranges, the first ones reading a few granules more. Each split of the read has its own pool.
+            const size_t min_marks = index_build_context->min_marks_to_evaluate_skip_indexes_per_task;
+            if (min_marks && in_order_pool->getMinMarksPerTask() >= min_marks)
+            {
+                index_build_context->setPartsEvaluatedPerTask(in_order_pool->getPartsRanges());
+                all_parts_evaluated_per_task = true;
+                LOG_DEBUG(log, "Skip indexes are evaluated per read task in the {} parts of a split of a read in order",
+                    in_order_pool->getPartsRanges().size());
+            }
+        }
 
         /// The response tells us exactly which parts this stream owns: phantom parts are skipped
         /// during source construction below, so the pool never sees `getTask` for them.
         /// Ordered modes always get the response; the flag only says what this replica uses it for.
         const bool wants_analyzed_ranges
-            = index_build_context && index_build_context->needs_analyzed_ranges && !all_tasks_evaluate_per_task;
+            = index_build_context && index_build_context->needs_analyzed_ranges && !all_parts_evaluated_per_task;
         auto response = extension.sendInitialRequest(
             mode,
             in_order_pool->buildAnnouncementDescriptions(),
