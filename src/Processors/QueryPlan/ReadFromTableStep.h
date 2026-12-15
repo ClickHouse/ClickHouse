@@ -1,4 +1,6 @@
 #pragma once
+
+#include <limits>
 #include <Processors/QueryPlan/ISourceStep.h>
 #include <Analyzer/TableExpressionModifiers.h>
 
@@ -69,13 +71,28 @@ public:
       * no filters the planner reads blocks of `LIMIT + OFFSET` rows in a single stream; the number of
       * streams otherwise follows `max_threads`, which is decided when the plan is executed.
       * `max_block_size` is 0 when the read uses the `max_block_size` setting.
+      * `limit` is the `LIMIT + OFFSET` that bounds the rows of the source (0 when nothing bounds them):
+      * the read caps its row estimate by it before checking `max_rows_to_read` (see `trivialLimit`).
       */
     struct ReadShape
     {
         UInt64 max_block_size = 0;
         bool single_stream = false;
+        UInt64 limit = 0;
 
-        [[nodiscard]] bool isDefault() const { return max_block_size == 0 && !single_stream; }
+        [[nodiscard]] bool isDefault() const { return max_block_size == 0 && !single_stream && limit == 0; }
+
+        /// `SelectQueryInfo::trivial_limit` for the read under the current `max_rows_to_read`
+        /// (`max_rows_to_read` is 0 when unlimited), the same as `PlannerJoinTree` sets it.
+        [[nodiscard]] UInt64 trivialLimit(UInt64 max_rows_to_read) const
+        {
+            if (limit == 0 || max_rows_to_read == 0 || limit < max_rows_to_read)
+                return limit;
+            /// Ask to read just enough rows to make the `max_rows_to_read` limit effective.
+            if (max_rows_to_read < std::numeric_limits<UInt64>::max())
+                return 1 + max_rows_to_read;
+            return 0;
+        }
     };
 
     [[nodiscard]] const ReadShape & getReadShape() const { return read_shape; }

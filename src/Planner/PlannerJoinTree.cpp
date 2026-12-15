@@ -2282,6 +2282,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
         UInt64 max_block_size = settings[Setting::max_block_size];
         /// Set when the LIMIT below reads the table in one stream, regardless of `max_threads`.
         bool single_stream_by_limit = false;
+        /// The source-row bound behind `trivial_limit`, for the query plan cache (see `ReadFromTableStep::ReadShape`).
+        UInt64 trivial_limit_source = 0;
         UInt64 max_block_size_limited = 0;
         /// LIMIT + OFFSET as the most rows the source has to produce, when that holds.
         UInt64 max_source_rows = 0;
@@ -2319,6 +2321,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 if (!has_array_join)
                 {
                     max_source_rows = max_block_size_limited;
+                    trivial_limit_source = max_block_size_limited;
                     if (shrink_block)
                     {
                         max_streams = 1;
@@ -3244,7 +3247,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                         /// follows `max_threads` at execution, which the query plan cache does not key on.
                         reading_from_table->setReadShape(ReadFromTableStep::ReadShape{
                             .max_block_size = max_block_size == settings[Setting::max_block_size] ? 0 : max_block_size,
-                            .single_stream = single_stream_by_limit});
+                            .single_stream = single_stream_by_limit,
+                            .limit = trivial_limit_source});
 
                         if (row_policy_filter_before_aliases && row_policy_filter_into_read)
                         {

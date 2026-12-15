@@ -78,6 +78,7 @@ void ReadFromTableStep::serialize(Serialization & ctx) const
     {
         writeVarUInt(read_shape.max_block_size, ctx.out);
         writeBinary(read_shape.single_stream, ctx.out);
+        writeVarUInt(read_shape.limit, ctx.out);
     }
 }
 
@@ -120,6 +121,7 @@ QueryPlanStepPtr ReadFromTableStep::deserialize(Deserialization & ctx)
     {
         readVarUInt(read_shape.max_block_size, ctx.in);
         readBinary(read_shape.single_stream, ctx.in);
+        readVarUInt(read_shape.limit, ctx.in);
     }
 
     TableExpressionModifiers table_expression_modifiers(has_final, sample_size_ratio, sample_offset_ratio);

@@ -304,26 +304,23 @@ private:
         size_t current_weight_lost = 0;
         size_t queue_size = queue.size();
 
-        std::function<bool()> need_remove;
-        if (is_protected)
+        /// Not a `std::function`: it could allocate and throw after `set` installed the new cell, leaving
+        /// it resident while the caller (e.g. `QueryPlanCache::set`) treats the failed `set` as not inserted.
+        auto need_remove = [&]()
         {
-            /// Check if after remove all elements from probationary part there will be no more than max elements
-            /// in protected queue and weight of all protected elements will be less then max protected weight.
-            /// It's not possible to check only cells.size() > max_count
-            /// because protected elements move to probationary part and still remain in cache.
-            need_remove = [&]()
+            if (queue_size == 0)
+                return false;
+            if (is_protected)
             {
-                return ((max_count != 0 && cells.size() - probationary_queue.size() > max_protected_count)
-                || (current_weight_size > max_weight_size)) && (queue_size > 0);
-            };
-        }
-        else
-        {
-            need_remove = [&]()
-            {
-                return ((max_count != 0 && cells.size() > max_count) || (current_weight_size > max_weight_size)) && (queue_size > 0);
-            };
-        }
+                /// Check if after remove all elements from probationary part there will be no more than max elements
+                /// in protected queue and weight of all protected elements will be less then max protected weight.
+                /// It's not possible to check only cells.size() > max_count
+                /// because protected elements move to probationary part and still remain in cache.
+                return (max_count != 0 && cells.size() - probationary_queue.size() > max_protected_count)
+                    || (current_weight_size > max_weight_size);
+            }
+            return (max_count != 0 && cells.size() > max_count) || (current_weight_size > max_weight_size);
+        };
 
         while (need_remove())
         {

@@ -354,6 +354,11 @@ static QueryPlanResourceHolder replaceReadingFromTable(
         auto storage_limits = enclosing_storage_limits ? std::make_shared<StorageLimitsList>(*enclosing_storage_limits)
                                                        : std::make_shared<StorageLimitsList>();
         storage_limits->emplace_back(buildStorageLimits(*context, options));
+        /// Without the planner's `trivial_limit`, `max_rows_to_read` would count the whole table before the outer
+        /// `LIMIT` can stop the read. It depends on the current `max_rows_to_read`, so it is computed here.
+        if (reading_from_table)
+            select_query_info.trivial_limit
+                = reading_from_table->getReadShape().trivialLimit(storage_limits->back().local_limits.size_limits.max_rows);
         select_query_info.storage_limits = std::move(storage_limits);
         select_query_info.query = std::move(query);
         /// The planner put the row policy here only for a storage that applies it inside the read (see

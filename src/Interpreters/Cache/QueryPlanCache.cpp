@@ -255,7 +255,9 @@ bool QueryPlanCache::set(const QueryPlanCacheKey & key, QueryPlanCacheEntry entr
     }
     catch (...)
     {
-        /// `Base::set` threw without leaving the entry resident. If the entry was evicted
+        /// `Base::set` threw without leaving the entry resident: the policies can throw only while allocating
+        /// the new cell, and nothing after they install it allocates (see `SLRUCachePolicy::removeOverflow`).
+        /// If the entry was evicted
         /// synchronously before the throw, `onEntryRemoval` already cleared its record, so roll back
         /// only what is still charged. Release only while the record still identifies *this* entry:
         /// a concurrent same-key `set` may have already released our charge (its own replacement
