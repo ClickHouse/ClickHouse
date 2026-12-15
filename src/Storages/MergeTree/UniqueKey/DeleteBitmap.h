@@ -96,9 +96,6 @@ public:
     /// True if no bits are set.
     [[nodiscard]] bool empty() const;
 
-    /// Rows per roaring container: the low 16 bits of a row. CRoaring keeps this internal.
-    static constexpr UInt64 CONTAINER_ROWS = 1 << 16;
-
     /// |bitmap ∩ [begin, end)|. In 32-bit mode reads only the containers the range covers, not the ones before it.
     [[nodiscard]] size_t rangeCardinality(UInt64 begin, UInt64 end) const;
 

@@ -120,7 +120,7 @@ TEST(DeleteBitmapTest, RangeCardinalityRangeAboveUInt32MaxIsZeroInNarrowMode)
 TEST(DeleteBitmapTest, RangeCardinalityAcrossContainers)
 {
     /// One container each: sparse, dense, empty, then a contiguous stretch.
-    constexpr UInt64 span = DeleteBitmap::CONTAINER_ROWS;
+    constexpr UInt64 span = 1 << 16; /// Rows per roaring container.
     DeleteBitmap bm;
     for (UInt64 row = 0; row < span; row += 1000)
         bm.add(row);
@@ -312,7 +312,7 @@ TEST(DeleteBitmapTest, ForEachVisitsSetRowsInOrder)
         return rows;
     };
 
-    constexpr UInt64 span = DeleteBitmap::CONTAINER_ROWS;
+    constexpr UInt64 span = 1 << 16; /// Rows per roaring container.
     constexpr UInt64 kU32Max = std::numeric_limits<UInt32>::max();
     DeleteBitmap bm;
     bm.addMany({span + 3, 0, 7, 2 * span, kU32Max});
@@ -329,7 +329,7 @@ TEST(DeleteBitmapTest, ForEachVisitsSetRowsInOrder)
 /// container, past the last set row, on an empty bitmap, or above `UInt32` max.
 TEST(DeleteBitmapTest, PrefixCountsMatchRangeCardinality)
 {
-    constexpr UInt64 span = DeleteBitmap::CONTAINER_ROWS;
+    constexpr UInt64 span = 1 << 16; /// Rows per roaring container.
     constexpr UInt64 kAboveU32 = static_cast<UInt64>(std::numeric_limits<UInt32>::max()) + 1;
     DeleteBitmap bm;
     EXPECT_EQ(DeleteBitmapPrefixCounts(bm, 4 * span).countBefore(3 * span + 7), 0u);
