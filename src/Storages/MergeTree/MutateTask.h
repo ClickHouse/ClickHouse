@@ -46,7 +46,10 @@ public:
 
     MergeTreeData::MutableDataPartPtr takeResultPart() { return std::exchange(result_part, nullptr); }
 
-    const HardlinkedFiles & getHardlinkedFiles() const;
+    [[nodiscard]] const HardlinkedFiles & getHardlinkedFiles() const;
+
+    /// Get the number of affected rows by each delete and update command.
+    [[nodiscard]] AffectedRowsByMutationCommandsMap getAffectedRows() const;
 
 private:
 

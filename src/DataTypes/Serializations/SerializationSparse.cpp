@@ -69,7 +69,7 @@ struct DeserializeStateSparse : public ISerialization::DeserializeBinaryBulkStat
     }
 };
 
-void serializeOffsets(const IColumn::Offsets & offsets, WriteBuffer & ostr, size_t start, size_t end)
+void serializeOffsets(IColumn::OffsetsView offsets, WriteBuffer & ostr, size_t start, size_t end)
 {
     size_t size = offsets.size();
     for (size_t i = 0; i < size; ++i)
@@ -254,9 +254,9 @@ ISerialization::KindStack SerializationSparse::getKindStack() const
     return kind_stack;
 }
 
-MutableColumnPtr SerializationSparse::wrapColumnForDeserialization(MutableColumnPtr column) const
+MutableColumnPtr SerializationSparse::createColumnForDeserialization(const IDataType & type) const
 {
-    return ColumnSparse::create(nested->wrapColumnForDeserialization(std::move(column)));
+    return ColumnSparse::create(nested->createColumnForDeserialization(type));
 }
 
 SerializationPtr SerializationSparse::SubcolumnCreator::create(const SerializationPtr & prev, const DataTypePtr &) const
@@ -264,12 +264,12 @@ SerializationPtr SerializationSparse::SubcolumnCreator::create(const Serializati
     return SerializationSparse::create(prev);
 }
 
-ColumnPtr SerializationSparse::SubcolumnCreator::create(const ColumnPtr & prev) const
+ColumnPtr SerializationSparse::SubcolumnCreator::create(const ColumnPtr & prev, const DataTypePtr &) const
 {
     return ColumnSparse::create(prev, offsets, size);
 }
 
-ColumnPtr SerializationSparse::NullMapSubcolumnCreator::create(const ColumnPtr & /* prev */) const
+ColumnPtr SerializationSparse::NullMapSubcolumnCreator::create(const ColumnPtr & /* prev */, const DataTypePtr &) const
 {
     auto null_map_col = ColumnUInt8::create();
     auto & null_map_data = null_map_col->getData();
@@ -300,7 +300,7 @@ void SerializationSparse::enumerateStreams(
         settings.path.back() = Substream::SparseNullMap;
         settings.path.back().creator = std::make_shared<NullMapSubcolumnCreator>(offsets_data.column, column_size);
         auto null_map_data = SubstreamData(sparse_null_map)
-                                 .withType(type_nullable ? std::make_shared<DataTypeUInt8>() : nullptr)
+                                 .withType(type_nullable ? make_intrusive<DataTypeUInt8>() : nullptr)
                                  .withColumn(nullptr) /// subcolumn will be created in NullMapSubcolumnCreator based on offsets
                                  .withSerializationInfo(data.serialization_info);
         settings.path.back().data = null_map_data;
@@ -424,8 +424,25 @@ void SerializationSparse::deserializeBinaryBulkWithMultipleStreams(
     auto & values_column = column_sparse.getValuesPtr();
 
     settings.path.push_back(Substream::SparseElements);
-    nested->deserializeBinaryBulkWithMultipleStreams(
-        column_sparse.getValuesColumn(), num_read_offsets, settings, state_sparse->nested, cache);
+    /// A range without values reads nothing from the streams of the values, so in a wide part they are only positioned at a new mark.
+    if (num_read_offsets == 0 && settings.data_part_type == MergeTreeDataPartType::Wide && settings.seek_stream_to_current_mark_callback
+        && !getElementFromSubstreamsCache(cache, settings.path))
+    {
+        if (!settings.continuous_reading)
+        {
+            EnumerateStreamsSettings enumerate_settings;
+            enumerate_settings.path = settings.path;
+            nested->enumerateStreams(
+                enumerate_settings,
+                [&](const SubstreamPath & substream_path) { settings.seek_stream_to_current_mark_callback(substream_path); },
+                SubstreamData(nested));
+        }
+    }
+    else
+    {
+        nested->deserializeBinaryBulkWithMultipleStreams(
+            column_sparse.getValuesColumn(), num_read_offsets, settings, state_sparse->nested, cache);
+    }
     settings.path.pop_back();
 
     if (offsets_column.size() + 1 != values_column->size())
