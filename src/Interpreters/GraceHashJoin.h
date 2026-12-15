@@ -16,9 +16,7 @@
 #include <base/defines.h>
 
 #include <exception>
-#include <limits>
 #include <mutex>
-#include <optional>
 
 namespace DB
 {
@@ -177,8 +175,8 @@ private:
     /// after the probe is kept whole, and `beginNextBucketBuildStep` checks the limits when it seals the bucket. In legacy mode
     /// the limits spill instead.
     bool bucketChecksLimits() const;
-    /// Adds `block` to `hash_join`. Returns whether the join stored it. Caller holds `hash_join_mutex`.
-    bool addToInMemoryJoin(const Block & block, JoinBuildContext context, HashJoin::SpillCheck spill_check, bool & refused);
+    /// Adds `block` to `hash_join`. Returns whether the join refused it. Caller holds `hash_join_mutex`.
+    bool addToInMemoryJoin(const Block & block, JoinBuildContext context, HashJoin::SpillCheck spill_check);
 
     /// A part of a bucket's right file: whole blocks in [position, end), or up to the end of the file when end is 0.
     struct RightPart
@@ -214,15 +212,11 @@ private:
     /// Whether a split can make room in the bucket: the empty tables of its join leave room under the spill threshold and, in
     /// legacy mode, `max_bytes_in_join`, or the split frees memory. Requires the same locks as `memoryFreedBySplit`.
     bool splitCanMakeRoom() const;
-    /// Whether `bucket_scatter_hash` still needs the scatter hash of a block.
-    bool needsScatterHash() const;
-    /// The scatter hash that all rows of `block` share, if they share one and `bucket_scatter_hash` still needs it.
-    std::optional<UInt32> commonScatterHash(const Block & block) const;
-    void updateBucketScatterHash(std::optional<UInt32> block_hash, bool stored);
-    /// Whether a split can separate the rows of the bucket in memory: without `spill_budget` the bucket is expected to hold more
-    /// than one key, and with it its rows have more than one scatter hash. Caller holds `hash_join_mutex`, or `load_mutex`
-    /// during a parallel load.
+    /// Whether a split can separate the rows of the bucket in memory. The key estimate can trail the newest rows, but it never
+    /// counts one key twice. Caller holds `hash_join_mutex`, or `load_mutex` during a parallel load.
     bool inMemoryRowsCanSplit() const;
+    /// Sets `hash_join_has_rows_without_keys` if `block` has a row without a key. Call it for each block before `hash_join` takes it.
+    void noteRightRowsWithoutKeys(const Block & block);
 
     /// Whether the bucket in memory must split: a split can separate its rows and helps, and the spill budget is exhausted or,
     /// in legacy mode, the size limits are crossed.
@@ -254,6 +248,9 @@ private:
     /// Structure block to store in the HashJoin according to sample_block.
     Block prepareRightBlock(const Block & block);
 
+    /// Whether some row of a right block does not go to the hash table: a key part is NULL or the `ON` filter rejects it.
+    bool hasRightRowsWithoutKeys(const Block & block) const;
+
     LoggerPtr log;
     std::shared_ptr<TableJoin> table_join;
     SharedHeader left_sample_block;
@@ -271,6 +268,11 @@ private:
 
     Names left_key_names;
     Names right_key_names;
+    /// Every right row is in the hash table: no right key part is `Nullable` and the right side has no `ON` filter.
+    bool all_right_rows_have_keys = false;
+    /// One key column and no `ON` filter on the right side: the rows without a key are the rows with a NULL key, and they all
+    /// have the scatter hash of NULL. A split can move them apart from a key, but not from each other.
+    bool rows_without_keys_share_scatter_hash = false;
 
     TemporaryDataOnDiskScopePtr tmp_data;
 
@@ -292,16 +294,17 @@ private:
     InMemoryJoinPtr hash_join;
     /// `HashJoin::getEmptyJoinBytes` of `hash_join` before its first row. Written with `hash_join`.
     size_t empty_join_bytes = 0;
+    /// The bucket in `hash_join` was given a row that is not in its hash table, see `hasRightRowsWithoutKeys`.
+    /// Atomic, because the streams that load a bucket together set it while they hold `load_mutex` only shared.
+    /// A split reads it under `hash_join_mutex`, with `load_mutex` held exclusively during such a load, so it sees every
+    /// row added before. The streams of such a load read it under the shared lock to choose their spill check: a stale
+    /// value only delays a split.
+    std::atomic<bool> hash_join_has_rows_without_keys = false;
     /// True once the current bucket's `HashJoin` is sealed for probing, forbidding mid-probe repartition. Under `hash_join_mutex`.
     bool bucket_sealed = false;
     /// A round or a split on `hash_join` threw. Written under `hash_join_mutex`, the error before the flag.
     std::atomic<bool> failed{false};
     std::exception_ptr failure;
-    /// The scatter hash that every row of `hash_join` has, so that no split can separate them: `no_scatter_hash` while it is
-    /// empty, `mixed_scatter_hashes` once it holds rows of two hashes.
-    static constexpr UInt64 no_scatter_hash = std::numeric_limits<UInt64>::max();
-    static constexpr UInt64 mixed_scatter_hashes = no_scatter_hash - 1;
-    std::atomic<UInt64> bucket_scatter_hash{no_scatter_hash};
     /// Whether a build step of the last round of `hash_join` is open: no split runs until it closes. Under `hash_join_mutex`.
     bool bucket_build_step_open = false;
     Block hash_join_sample_block;
