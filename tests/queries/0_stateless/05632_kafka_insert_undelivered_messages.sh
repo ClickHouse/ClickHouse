@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database, no-async-insert
+# Tags: no-fasttest, no-replicated-database, no-async-insert, no-random-detach
 # Tag no-fasttest: Kafka is not available in fast tests
 # Tag no-replicated-database: named collections created by SQL are not replicated
 # Tag no-async-insert: the KILL case needs the INSERT itself to run the producer
+# Tag no-random-detach: the KILL case runs the INSERT in a background client while the polling queries reattach its table
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

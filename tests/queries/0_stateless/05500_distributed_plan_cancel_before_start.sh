@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel
+# Tags: no-fasttest, no-parallel, no-random-detach
 # no-fasttest: the test enables a failpoint.
 # no-parallel: the failpoint holds the task starts of every distributed query on the server.
+# no-random-detach: the query to cancel runs in a background client and can fail at once while another query reattaches its
+# table, so the `KILL QUERY` finds nothing to kill.
 #
 # The coordinator sends the `start_tasks` batches of several workers at once from its sender threads, so the teardown can
 # overtake a batch that is on the wire. A batch starts only under the token the query was opened under on that worker, so a
