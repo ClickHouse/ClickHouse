@@ -6,6 +6,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ParserPartition.h>
 #include <Parsers/parseDatabaseAndTableName.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -96,9 +97,9 @@ bool ParserCheckQuery::parseCheckDatabase(Pos & pos, ASTPtr & node, Expected & e
     return true;
 }
 
-std::map<String, Documentation> ParserCheckQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserCheckQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["CHECK TABLE"] =
     {
