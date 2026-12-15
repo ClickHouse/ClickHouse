@@ -4173,6 +4173,16 @@ bool KeyCondition::setElementsContainNaN(const Columns & set_columns, const SetA
     return false;
 }
 
+/// Tuple comparisons and `has` match elements by position. A cast between two named tuples
+/// matches by name, fills missing elements with defaults and ignores extra ones (see
+/// `04056_tuple_inside_nullable_casting`). It preserves positions only if the names agree
+/// in order. With an unnamed tuple on either side, the cast always matches by position.
+static bool tupleCastIsPositional(const DataTypeTuple & source, const DataTypeTuple & target)
+{
+    return source.getElements().size() == target.getElements().size()
+        && (!source.hasExplicitNames() || !target.hasExplicitNames() || source.getElementNames() == target.getElementNames());
+}
+
 /// `has` compares array elements with the key values as raw `Field`s, whereas `MergeTreeSetIndex`
 /// converts the elements to the key type with an accurate cast. The two agree only when the raw
 /// representation of the set element type carries the same semantics as the key type. Counter-examples
@@ -4192,12 +4202,9 @@ bool KeyCondition::setElementsContainNaN(const Columns & set_columns, const SetA
 ///     `DateTime64` scales and `Time`/`Time64` are declined: their columns can hold values the cast rejects;
 ///   - `Nothing` on the element side: an all-NULL element never equals a non-NULL key value under
 ///     `has`, and the accurate-or-null cast likewise keeps it NULL, dropping it from the set;
-///   - `Tuple` / `Array` / `Map` pairs are compared element-wise (`Tuple`s additionally have to
-///     agree on arity and, when both are named, on the names and their order, because the cast
-///     between two named tuples matches elements by name while `has` compares them positionally)
-///     by a stricter rule: inside a
-///     container the runtime comparison is no longer accurate. `accurateEquals` takes the same-type
-///     fast path for two container `Field`s and compares their children with the plain
+///   - `Tuple` / `Array` / `Map` pairs require a stricter element-wise check (see `tupleCastIsPositional`
+///     for tuples). Inside a container the runtime comparison is no longer accurate. `accurateEquals`
+///     takes the same-type fast path for two container `Field`s and compares their children with the plain
 ///     `Field::operator==`, which requires the same carrier type (an `UInt64` child never equals an
 ///     `Int64` child even for the same value). So a nested pair is admissible only when both raw
 ///     `Field`s use the same integer carrier: two native integers of the same signedness, or an
@@ -4281,20 +4288,7 @@ static bool areTypesCompatibleForHasSetIndex(
         const auto & set_elements = set_tuple_type->getElements();
         const auto & key_elements = key_tuple_type->getElements();
 
-        /// `has` compares two `Tuple` `Field`s positionally and by arity, while the cast follows
-        /// named-tuple semantics: for two *named* tuples it matches elements by name, fills the
-        /// elements missing on the source side with defaults and ignores the extra ones (see
-        /// `04056_tuple_inside_nullable_casting`). Any layout drift therefore makes the set element
-        /// stand for a different value than the one the runtime predicate compares, so a set atom
-        /// built from it could prune rows that satisfy `notHas`. Require the same arity, and, when
-        /// both sides are named, the same names in the same order - only then is the cast
-        /// positional and equivalent to the runtime comparison. A tuple without explicit names is
-        /// always cast positionally, so pairing it with a named one is fine.
-        if (set_elements.size() != key_elements.size())
-            return false;
-
-        if (set_tuple_type->hasExplicitNames() && key_tuple_type->hasExplicitNames()
-            && set_tuple_type->getElementNames() != key_tuple_type->getElementNames())
+        if (!tupleCastIsPositional(*set_tuple_type, *key_tuple_type))
             return false;
 
         for (size_t i = 0; i < set_elements.size(); ++i)
@@ -6007,36 +6001,35 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
     group.atoms.emplace_back(std::move(element));
 }
 
-static bool hasUnsafeFloatAndDecimalTupleElements(
-    const DataTypePtr & key, const DataTypePtr & constant, bool & has_float64_decimal_pair, bool & has_tuple_name_mismatch)
+static bool canCastFloatDecimalTupleElements(const DataTypePtr & key, const DataTypePtr & constant, bool & has_float_decimal_pair)
 {
     const auto key_type = removeLowCardinalityAndNullable(key);
     const auto constant_type = removeLowCardinalityAndNullable(constant);
     if (isFloat(key_type) && isColumnedAsDecimal(constant_type))
     {
-        if (!WhichDataType(key_type).isFloat64() || !isDecimal(constant_type))
-            return true;
+        has_float_decimal_pair = true;
+        return WhichDataType(key_type).isFloat64() && isDecimal(constant_type);
+    }
 
-        has_float64_decimal_pair = true;
+    /// Several Decimal key values can compare equal to the same floating-point constant.
+    /// This is the tuple counterpart of `floatValuesMissKeyValues` for scalar key transforms.
+    if (isColumnedAsDecimal(key_type) && isFloat(constant_type))
+    {
+        has_float_decimal_pair = true;
         return false;
     }
-    if (isColumnedAsDecimal(key_type) && isFloat(constant_type))
-        return true;
 
     const auto * key_tuple = typeid_cast<const DataTypeTuple *>(key_type.get());
     const auto * constant_tuple = typeid_cast<const DataTypeTuple *>(constant_type.get());
-    if (!key_tuple || !constant_tuple || key_tuple->getElements().size() != constant_tuple->getElements().size())
-        return false;
+    if (!key_tuple || !constant_tuple)
+        return true;
 
-    if (key_tuple->hasExplicitNames() && constant_tuple->hasExplicitNames()
-        && key_tuple->getElementNames() != constant_tuple->getElementNames())
-        has_tuple_name_mismatch = true;
-
-    for (size_t i = 0; i < key_tuple->getElements().size(); ++i)
-        if (hasUnsafeFloatAndDecimalTupleElements(
-                key_tuple->getElement(i), constant_tuple->getElement(i), has_float64_decimal_pair, has_tuple_name_mismatch))
-            return true;
-    return false;
+    /// A non-positional cast and the mixed pair can occur in different elements.
+    bool can_cast = tupleCastIsPositional(*constant_tuple, *key_tuple);
+    const size_t size = std::min(key_tuple->getElements().size(), constant_tuple->getElements().size());
+    for (size_t i = 0; i < size; ++i)
+        can_cast &= canCastFloatDecimalTupleElements(key_tuple->getElement(i), constant_tuple->getElement(i), has_float_decimal_pair);
+    return can_cast;
 }
 
 void KeyCondition::extractBinaryComparisonAtoms(
@@ -6152,10 +6145,9 @@ void KeyCondition::extractBinaryComparisonAtoms(
     {
         /// Tuple comparisons promote mixed `Decimal` and float elements to `Float64` at each position.
         /// A `Decimal` constant can be cast to a `Float64` key element, provided the tuple cast preserves positions.
-        bool has_float64_decimal_pair = false;
-        bool has_tuple_name_mismatch = false;
-        if (hasUnsafeFloatAndDecimalTupleElements(key_type, constant_type, has_float64_decimal_pair, has_tuple_name_mismatch)
-            || (has_float64_decimal_pair && has_tuple_name_mismatch))
+        bool has_float_decimal_pair = false;
+        const bool can_cast = canCastFloatDecimalTupleElements(key_type, constant_type, has_float_decimal_pair);
+        if (has_float_decimal_pair && !can_cast)
             return;
     }
 
