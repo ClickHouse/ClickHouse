@@ -6,6 +6,7 @@
 #include <DataTypes/IDataType.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/IAST.h>
+#include <base/arithmeticOverflow.h>
 #include <base/sanitizer_defs.h>
 #include <base/unaligned.h>
 #include <Common/CacheLine.h>
@@ -516,28 +517,29 @@ private:
         return dest;
     }
 
-    const char * encodeBlockToState(const char * source, const UInt16 float_count)
+    void encodeBlockToState(const char * source, const UInt16 float_count)
     {
         block.params = selectBlockParams(source, float_count);
 
-        for (UInt16 i = 0; i < float_count; ++i, source += sizeof(T))
+        /// A block out of the range of `tryEncodeValuesFast` is usually out of it from the start, so a few values are tried first
+        const UInt16 probe_count = std::min<UInt16>(float_count, 32);
+        if (!tryEncodeValuesFast(source, probe_count, block.params, block.encoded_floats, block.is_exception)
+            || !tryEncodeValuesFast(source, float_count, block.params, block.encoded_floats, block.is_exception))
         {
-            const T value = unalignedLoadLittleEndian<T>(source);
-            const Int64 value_enc = ALPFloatUtils::encodeValue(value, block.params.exponent, block.params.fraction);
-            const T value_dec = ALPFloatUtils::decodeValue<T>(value_enc, block.params.exponent, block.params.fraction);
+            for (UInt16 i = 0; i < float_count; ++i, source += sizeof(T))
+            {
+                const T value = unalignedLoadLittleEndian<T>(source);
+                const Int64 value_enc = ALPFloatUtils::encodeValue(value, block.params.exponent, block.params.fraction);
+                const T value_dec = ALPFloatUtils::decodeValue<T>(value_enc, block.params.exponent, block.params.fraction);
 
-            block.encoded_floats[i] = value_enc;
-            block.is_exception[i] = value != value_dec;
+                block.encoded_floats[i] = value_enc;
+                block.is_exception[i] = value != value_dec;
+            }
         }
 
-        /// An exception is replaced with the identity of min/max, so that the loop has no branches
-        Int64 min = std::numeric_limits<Int64>::max();
-        Int64 max = std::numeric_limits<Int64>::min();
-        for (UInt16 i = 0; i < float_count; ++i)
-        {
-            min = std::min(min, block.is_exception[i] ? std::numeric_limits<Int64>::max() : block.encoded_floats[i]);
-            max = std::max(max, block.is_exception[i] ? std::numeric_limits<Int64>::min() : block.encoded_floats[i]);
-        }
+        Int64 min;
+        Int64 max;
+        findMinMax(block.encoded_floats, block.is_exception, float_count, min, max);
 
         block.frame_of_reference = min;
         block.bits = calculateEncodeBits(min, max);
@@ -552,8 +554,6 @@ private:
 
         /// Fill remaining positions with min value (if any), FFOR always encodes 1024 values even if block is partial
         std::fill(block.encoded_floats + float_count, block.encoded_floats + ALP_BLOCK_MAX_FLOAT_COUNT, block.frame_of_reference);
-
-        return source;
     }
 
 #if USE_X86_64_MULTITARGET_CODE
@@ -707,39 +707,46 @@ private:
         return max_magnitude;
     }
 
-    /**
-     * The same estimate as `estimateEncodedSize`, without `Float64` <-> `Int64` conversions and branches.
-     * Exact only if |v * 10^e * 10^-f| < 2^51 for every value that is not NaN.
-     */
-    static size_t estimateEncodedSizeFast(const T * const source, const UInt32 float_count, const EncodingParams & params)
+    /// Encodes the values without `Float64` <-> `Int64` conversions; a value that changes when decoded back is an exception.
+    /// Returns false if |v * 10^e * 10^-f| >= 2^51 for some value as the result is not exact then, see `FAST_ENCODE_LIMIT`.
+    template <typename Flag>
+    static ALWAYS_INLINE bool
+    tryEncodeValuesFast(const char * source, const UInt32 float_count, const EncodingParams & params, Int64 * encoded, Flag * is_exception)
     {
         const Float64 encode_exponent = ALPFloatUtils::EXPONENTS[params.exponent];
         const Float64 encode_fraction = ALPFloatUtils::FRACTIONS[params.fraction];
         const Float64 decode_exponent = ALPFloatUtils::EXPONENTS[params.fraction];
         const Float64 decode_fraction = ALPFloatUtils::FRACTIONS[params.exponent];
 
-        chassert(float_count <= ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS);
-        chassert(maxMagnitude(source, float_count) * encode_exponent * encode_fraction < ALPFloatUtils::FAST_ENCODE_LIMIT);
-
-        Int64 encoded[ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS];
-        Int64 is_exception[ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS];
-
-        for (UInt32 i = 0; i < float_count; ++i)
+        bool is_out_of_range = false;
+        for (UInt32 i = 0; i < float_count; ++i, source += sizeof(T))
         {
-            const T value = source[i];
+            const T value = unalignedLoadLittleEndian<T>(source);
             const Float64 scaled = static_cast<Float64>(value) * encode_exponent * encode_fraction;
             const Float64 shifted = scaled + ALPFloatUtils::ROUND_MAGIC;
             const T value_dec = static_cast<T>((shifted - ALPFloatUtils::ROUND_MAGIC) * decode_exponent * decode_fraction);
 
-            encoded[i] = std::bit_cast<Int64>(shifted) - std::bit_cast<Int64>(ALPFloatUtils::ROUND_MAGIC);
+            /// The subtraction can overflow for a value out of the range
+            encoded[i] = common::subIgnoreOverflow(std::bit_cast<Int64>(shifted), std::bit_cast<Int64>(ALPFloatUtils::ROUND_MAGIC));
 
             /// NaN decodes to NaN and -0.0 to +0.0: both are exceptions, so the values are compared both ways
             is_exception[i] = (value != value_dec) | (std::bit_cast<Unsigned>(value) != std::bit_cast<Unsigned>(value_dec));
+
+            /// False for NaN, which is an exception with any encoding
+            is_out_of_range |= std::abs(scaled) >= ALPFloatUtils::FAST_ENCODE_LIMIT;
         }
 
+        return !is_out_of_range;
+    }
+
+    /// Min and max of the encoded values that are not exceptions. Returns the number of exceptions.
+    template <typename Flag>
+    static ALWAYS_INLINE UInt32
+    findMinMax(const Int64 * encoded, const Flag * is_exception, const UInt32 float_count, Int64 & min, Int64 & max)
+    {
         /// An exception is replaced with the identity of min/max, so that the loop has no branches
-        Int64 min = std::numeric_limits<Int64>::max();
-        Int64 max = std::numeric_limits<Int64>::min();
+        min = std::numeric_limits<Int64>::max();
+        max = std::numeric_limits<Int64>::min();
         UInt32 exception_count = 0;
         for (UInt32 i = 0; i < float_count; ++i)
         {
@@ -747,6 +754,27 @@ private:
             max = std::max(max, is_exception[i] ? std::numeric_limits<Int64>::min() : encoded[i]);
             exception_count += is_exception[i] != 0;
         }
+
+        return exception_count;
+    }
+
+    /**
+     * The same estimate as `estimateEncodedSize`, without `Float64` <-> `Int64` conversions and branches.
+     * Exact only if |v * 10^e * 10^-f| < 2^51 for every value that is not NaN.
+     */
+    static size_t estimateEncodedSizeFast(const T * const source, const UInt32 float_count, const EncodingParams & params)
+    {
+        chassert(float_count <= ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS);
+
+        Int64 encoded[ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS];
+        Int64 is_exception[ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS];
+        [[maybe_unused]] const bool is_exact
+            = tryEncodeValuesFast(reinterpret_cast<const char *>(source), float_count, params, encoded, is_exception);
+        chassert(is_exact);
+
+        Int64 min;
+        Int64 max;
+        const UInt32 exception_count = findMinMax(encoded, is_exception, float_count, min, max);
 
         const UInt8 bits = calculateEncodeBits(min, max);
         return float_count * bits + exception_count * ((sizeof(UInt16) + sizeof(T)) * 8);
