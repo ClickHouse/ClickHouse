@@ -233,9 +233,9 @@ using ChainedNodeToSubcolumnTransformer = std::function<void(
     std::vector<FunctionNode *> & intermediate_functions)>;
 
 /// Before columns to substream optimization, we need to make sure, that column with such name as substream does not exists, otherwise the optimize will use it instead of substream.
-bool sourceHasColumn(QueryTreeNodePtr column_source, const String & column_name)
+constexpr bool sourceHasColumn(const QueryTreeNodePtr &column_source, const String & column_name)
 {
-    auto storage_snapshot = getStorageSnapshotForColumnSource(column_source);
+    const auto storage_snapshot = getStorageSnapshotForColumnSource(column_source);
     if (!storage_snapshot)
         return {};
 
@@ -277,7 +277,7 @@ using SubcolumnPredicate = std::function<bool(const ISerialization::SubstreamPat
 ///
 /// `expected_type` is the type the rewritten expression is declared to produce: a subcolumn that
 /// storage resolves to some other type is not the one the expression means.
-bool canOptimizeToExpectedSubcolumn(
+constexpr bool canOptimizeToExpectedSubcolumn(
     const ColumnContext & ctx,
     const String & subcolumn_name,
     const SubcolumnPredicate & is_expected_subcolumn,
@@ -359,12 +359,9 @@ void optimizeFunctionEmpty(QueryTreeNodePtr &, FunctionNode & function_node, Col
         || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationArray::isArraySizesSubcolumn, column.type))
         return;
 
-    auto & function_arguments_nodes = function_node.getArguments().getNodes();
-
-    function_arguments_nodes.clear();
-    function_arguments_nodes.push_back(std::make_shared<ColumnNode>(column, ctx.column_source));
-    function_arguments_nodes.push_back(std::make_shared<ConstantNode>(static_cast<UInt64>(0)));
-
+    function_node.getArguments().getNodes() = {
+        std::make_shared<ColumnNode>(column, ctx.column_source), std::make_shared<ConstantNode>(static_cast<UInt64>(0))
+    };
     function_node.markAsOperator();
     function_node.resolveAsFunction(positive ? "equals" : "notEquals", ctx.context);
 }
