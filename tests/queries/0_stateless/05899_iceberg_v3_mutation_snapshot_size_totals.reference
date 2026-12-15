@@ -1,0 +1,16 @@
+-- repeated DELETEs of the same data file
+total-files-size matches the live content, removes nothing
+total-files-size matches the live content, removes replaced deletes
+total-files-size matches the live content, removes replaced deletes
+-- UPDATE
+total-files-size matches the live content, removes replaced deletes
+[5,6,7,8,9,103,104]
+-- several deletion vectors in one Puffin file
+total-files-size matches the live content, removes nothing
+total-files-size matches the live content, removes replaced deletes
+total-files-size matches the live content, removes replaced deletes
+-- position delete files of a table upgraded from format-version 2
+total-files-size matches the live content, removes nothing
+total-files-size matches the live content, removes replaced deletes
+total-files-size matches the live content, removes replaced deletes
+[2,3,4,7,8]

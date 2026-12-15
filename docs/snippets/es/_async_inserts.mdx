@@ -20,7 +20,7 @@ Las inserciones asíncronas son compatibles tanto con las interfaces HTTP como c
 
 Cuando están habilitadas (`async_insert = 1`), las inserciones se almacenan en búfer y solo se escriben en disco una vez que se cumple una de las condiciones de vaciado:
 
-* El búfer alcanza un tamaño de datos especificado ([`async_insert_max_data_size`](/es/reference/settings/session-settings/async-insert#async_insert_max_data_size), valor predeterminado 100 MiB).
+* El búfer alcanza un tamaño de datos especificado ([`async_insert_max_data_size`](/es/reference/settings/session-settings/async-insert#async_insert_max_data_size), valor predeterminado 10 MiB o 100 MiB en Cloud).
 * Transcurre un umbral de tiempo ([`async_insert_busy_timeout_ms`](/es/reference/settings/session-settings/async-insert#async_insert_busy_timeout_max_ms), valor predeterminado 200 ms o 1000 ms en Cloud).
 * Se acumula un número máximo de consultas de inserción ([`async_insert_max_query_number`](/es/reference/settings/session-settings/async-insert#async_insert_max_query_number), valor predeterminado 450).
 
