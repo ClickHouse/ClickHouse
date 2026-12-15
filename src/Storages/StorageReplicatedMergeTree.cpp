@@ -453,6 +453,61 @@ ColumnsDescription alignColumnUUIDsWithZookeeper(
     return local_columns;
 }
 
+/// A replica whose database cannot store identities still has to publish the identities that are
+/// already stored in the shared schema. Follow the alter commands over the shared identities so
+/// that renamed columns keep their UUID and a dropped-and-readded name starts without one.
+ColumnsDescription carrySharedColumnUUIDs(
+    const ColumnsDescription & shared_columns, ColumnsDescription columns, const AlterCommands & commands)
+{
+    std::map<String, UUID> identities;
+    for (const auto & column : shared_columns)
+        if (UUID uuid = shared_columns.getUUID(column.name); uuid != UUIDHelpers::Nil)
+            identities.emplace(column.name, uuid);
+
+    auto erase_with_nested = [&](const String & column_name)
+    {
+        identities.erase(column_name);
+        const String prefix = column_name + ".";
+        for (auto it = identities.begin(); it != identities.end();)
+        {
+            if (startsWith(it->first, prefix))
+                it = identities.erase(it);
+            else
+                ++it;
+        }
+    };
+
+    for (const auto & command : commands)
+    {
+        if (command.ignore)
+            continue;
+
+        if (command.type == AlterCommand::RENAME_COLUMN)
+        {
+            auto it = identities.find(command.column_name);
+            if (it != identities.end())
+            {
+                const UUID uuid = it->second;
+                identities.erase(it);
+                identities.erase(command.rename_to);
+                identities.emplace(command.rename_to, uuid);
+            }
+        }
+        else if (command.type == AlterCommand::DROP_COLUMN)
+        {
+            if (!command.clear && !command.partition)
+                erase_with_nested(command.column_name);
+        }
+    }
+
+    for (const auto & column : columns)
+        if (columns.getUUID(column.name) == UUIDHelpers::Nil)
+            if (auto it = identities.find(column.name); it != identities.end())
+                columns.setUUID(column.name, it->second);
+
+    return columns;
+}
+
 }
 
 StorageReplicatedMergeTree::StorageReplicatedMergeTree(
@@ -660,29 +715,31 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
         /// new local definition for an existing replica), so adopt the identities of the schema stored in
         /// ZooKeeper, just like a new replica created with `CREATE`. Stored-definition attaches keep their
         /// identities.
-        if (mode == LoadingStrictnessLevel::ATTACH_FULL_DEFINITION && current_zookeeper)
+        if (mode == LoadingStrictnessLevel::ATTACH_FULL_DEFINITION)
         {
-            try
+            if (has_zookeeper && !current_zookeeper)
+                throw Exception(
+                    ErrorCodes::NO_ZOOKEEPER,
+                    "Cannot attach table {}: ZooKeeper is unavailable for aligning column UUIDs",
+                    getStorageID().getNameForLogs());
+
+            /// A full-definition `ATTACH` is fresh user input for an existing replicated table, so it
+            /// must adopt the identities stored in Keeper before it can activate. Fail the attach if
+            /// the shared schema cannot be read, rather than starting the attach thread with local
+            /// identities that the structure comparison (which ignores UUIDs) would accept.
+            if (String zk_columns_str; current_zookeeper && current_zookeeper->tryGet(zkutil::joinZooKeeperPath(zookeeper_path, "columns"), zk_columns_str))
             {
-                String zk_columns_str;
-                if (current_zookeeper->tryGet(zkutil::joinZooKeeperPath(zookeeper_path, "columns"), zk_columns_str))
+                auto zk_columns = ColumnsDescription::parse(zk_columns_str);
+                auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+                if (zk_columns == metadata_snapshot->getColumns())
                 {
-                    auto zk_columns = ColumnsDescription::parse(zk_columns_str);
-                    auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
-                    if (zk_columns == metadata_snapshot->getColumns())
-                    {
-                        auto database = DatabaseCatalog::instance().tryGetDatabase(getStorageID().database_name);
-                        const bool database_supports_uuids = database && database->getUUID() != UUIDHelpers::Nil;
-                        StorageInMemoryMetadata updated = *metadata_snapshot;
-                        updated.setColumns(alignColumnUUIDsWithZookeeper(
-                            updated.getColumns(), zk_columns, database_supports_uuids));
-                        setInMemoryMetadata(updated);
-                    }
+                    auto database = DatabaseCatalog::instance().tryGetDatabase(getStorageID().database_name);
+                    const bool database_supports_uuids = database && database->getUUID() != UUIDHelpers::Nil;
+                    StorageInMemoryMetadata updated = *metadata_snapshot;
+                    updated.setColumns(alignColumnUUIDsWithZookeeper(
+                        updated.getColumns(), zk_columns, database_supports_uuids));
+                    setInMemoryMetadata(updated);
                 }
-            }
-            catch (...)
-            {
-                tryLogCurrentException(log, "Cannot align column UUIDs with ZooKeeper for full-definition ATTACH");
             }
         }
 
@@ -7539,6 +7596,8 @@ void StorageReplicatedMergeTree::alter(
     };
 
     const auto zookeeper = getZooKeeperAndAssertNotReadonly();
+    auto database = DatabaseCatalog::instance().tryGetDatabase(table_id.database_name);
+    const bool database_supports_uuids = database && database->getUUID() != UUIDHelpers::Nil;
 
     std::optional<ReplicatedMergeTreeLogEntryData> alter_entry;
     std::optional<String> mutation_znode;
@@ -7621,7 +7680,17 @@ void StorageReplicatedMergeTree::alter(
 
         /// The identities of the columns have to survive the replicated metadata alter, so this entry is the
         /// one place where the columns text form carries them; replicas parse them back in `executeMetadataAlter`.
-        String new_columns_str = future_metadata.columns.toString(/*include_comments=*/ true, /*include_codecs=*/ true, /*include_column_uuids=*/ true);
+        /// A database that cannot keep identities locally still publishes the shared identities that exist
+        /// in Keeper, otherwise an unrelated ALTER on that replica would erase them on the other replicas.
+        ColumnsDescription columns_to_publish = future_metadata.columns;
+        if (!database_supports_uuids)
+        {
+            String shared_columns_str;
+            if (zookeeper->tryGet(zkutil::joinZooKeeperPath(zookeeper_path, "columns"), shared_columns_str))
+                columns_to_publish = carrySharedColumnUUIDs(
+                    ColumnsDescription::parse(shared_columns_str), std::move(columns_to_publish), commands);
+        }
+        String new_columns_str = columns_to_publish.toString(/*include_comments=*/ true, /*include_codecs=*/ true, /*include_column_uuids=*/ true);
         ops.emplace_back(zkutil::makeSetRequest(zkutil::joinZooKeeperPath(zookeeper_path, "columns"), new_columns_str, -1));
 
         auto maybe_mutation_commands
