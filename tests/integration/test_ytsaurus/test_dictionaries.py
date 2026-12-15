@@ -133,11 +133,8 @@ def test_yt_dictionary_pagination_reload(pagination_dictionary, table_kind, sett
 @pytest.fixture(scope="module")
 def pagination_proxy(started_cluster):
     backend = f"{yt_uri_helper.host}:{yt_uri_helper.port}"
-    start_mock_servers(
-        started_cluster,
-        os.path.dirname(__file__),
-        [("pagination_proxy.py", "instance", 18080, [backend])],
-    )
+    mock = ("pagination_proxy.py", "instance", 18080, [backend])
+    start_mock_servers(started_cluster, os.path.dirname(__file__), [mock])
     return "http://127.0.0.1:18080"
 
 
@@ -153,18 +150,13 @@ def test_yt_dictionary_pagination_incomplete_page(
         sorted_columns=() if ordered else ("id",),
         schema={"id": "uint64", "v": "int32"},
     )
-    create(
-        "id UInt64, v Int32",
-        "use_lock '0' enable_heavy_proxy_redirection '0' select_page_size '5'",
-        pagination_proxy,
-    )
+    settings = "use_lock '0' enable_heavy_proxy_redirection '0' select_page_size '5'"
+    create("id UInt64, v Int32", settings, pagination_proxy)
     contents = f"SELECT id, v FROM dictionary('{name}') ORDER BY id"
     assert instance.query(contents) == "1\t10\n2\t20\n"
 
     if ordered:
-        yt.exec(
-            f"""python3 -c 'import yt.wrapper as yt; yt.trim_rows("{path}", 0, 1)'"""
-        )
+        yt.exec(f"yt trim-rows {path} 0 1")
     else:
         yt.write_table(path, '{"id":1,"v":11}{"id":3,"v":30}{"id":4,"v":40}', True)
         before = int(instance.count_in_log("excessive output"))

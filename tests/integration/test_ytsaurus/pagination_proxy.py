@@ -15,6 +15,8 @@ class PaginationProxy(BaseHTTPRequestHandler):
         if self.path == "/":
             return self.reply(200, b"OK")
         if self.path.startswith("/api/v3/select_rows?"):
+            if "fail_on_incomplete_result=true" not in self.path:
+                return self.send_error(400, "Expected fail_on_incomplete_result=true")
             self.path += "&output_row_limit=3"
         with closing(HTTPConnection(sys.argv[2], timeout=30)) as yt:
             yt.request("GET", self.path, headers=dict(self.headers))
