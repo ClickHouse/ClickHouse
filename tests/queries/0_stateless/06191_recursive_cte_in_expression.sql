@@ -23,8 +23,9 @@ WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 5)
 SELECT (SELECT 5 IN r);
 
 -- With remote shards.
+-- A recursive CTE cannot be shipped to the shards in a serialized query plan (ReadFromRecursiveCTEStep is not serializable).
 WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 5)
-SELECT count() FROM remote('127.0.0.1,localhost', numbers(10)) WHERE number IN r SETTINGS prefer_localhost_replica = 0;
+SELECT count() FROM remote('127.0.0.1,localhost', numbers(10)) WHERE number IN r SETTINGS prefer_localhost_replica = 0, serialize_query_plan = 0;
 WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 5)
 SELECT count() FROM remote('127.0.0.1,localhost', numbers(10)) WHERE number GLOBAL IN r SETTINGS prefer_localhost_replica = 0;
 
