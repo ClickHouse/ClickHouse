@@ -25,7 +25,9 @@
 #include "Poco/Exception.h"
 #include "Poco/Ascii.h"
 #include "Poco/CombinedRotateStrategy.h"
+#include "Poco/FileDescriptor.h"
 #include <cerrno>
+#include <cstring>
 #include <memory>
 #include <utility>
 #include <unistd.h>
@@ -506,15 +508,12 @@ void FileChannel::archiveCorrupted(const std::string& path)
 			}
 			else
 			{
-				Poco::Buffer<char> buffer(4);
-				Poco::FileInputStream istr(path + ".lz4");
-				istr.seekg(-4, std::ios_base::end);
-				istr.read(buffer.begin(), 4);
+				char buffer[4];
+				FileDescriptor descriptor(path + ".lz4", FileDescriptor::MODE_READ);
 
-				if (istr.gcount() != 4)
+				if (descriptor.seek(-4, FileDescriptor::SEEK_FROM_END) == -1 || descriptor.read(buffer, 4) != 4)
 					err = true;
-
-				if (std::memcmp(buffer.begin(), "\0\0\0\0", 4) != 0)
+				else if (std::memcmp(buffer, "\0\0\0\0", 4) != 0)
 					err = true;
 			}
 
