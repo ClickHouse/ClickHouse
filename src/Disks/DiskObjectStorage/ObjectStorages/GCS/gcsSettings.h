@@ -148,7 +148,7 @@ struct GCSObjectStorageSettings
     bool for_disk = false;
     bool read_only = false;
     /// The disk was created from user SQL by a session allowed to use server-managed credentials, and its
-    /// resolved configuration relies on them (e.g. Application Default Credentials or a `from_env` header):
+    /// configuration relies on them (e.g. Application Default Credentials):
     /// the `_server_credentials_allowed` marker of its stored definition. A restricted session must not reuse
     /// such a disk behind a wrapper, see `validateResolvedGCSDiskCredentials`.
     bool server_credentials_allowed = false;
