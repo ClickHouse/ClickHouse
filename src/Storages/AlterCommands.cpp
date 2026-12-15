@@ -47,6 +47,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTSQLSecurity.h>
+#include <Parsers/ExpressionListParsers.h>
 #include <Parsers/ParserDataType.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/AlterCommands.h>
@@ -3001,6 +3002,31 @@ static std::optional<MutationCommand> tryCreateFreezeColumnDefaultCommand(
         /// on every read of the part. Recording the expression would not keep them.
         if (isNonDeterministicDefaultExpression(expression_before, context))
             return {};
+
+        /// The recorded text is parsed again with the built-in parser limits when the part is loaded and read, not with
+        /// the limits of the session that runs this `ALTER`. An expression that only these raised limits could accept
+        /// would make the rows written before the `ALTER` unreadable, so it is refused here.
+        /// The parser throws when it exceeds the limits, and reports a syntax error otherwise.
+        try
+        {
+            ParserExpression expression_parser;
+            String error_message;
+            const char * begin = default_before.data();
+            if (!tryParseQuery(
+                    expression_parser, begin, begin + default_before.size(), error_message, /*hilite=*/ false,
+                    "default expression", /*allow_multi_statements=*/ false,
+                    0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, /*skip_insignificant=*/ true))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", error_message);
+        }
+        catch (Exception & e)
+        {
+            e.addMessage(
+                "Cannot keep the values of the existing rows of column {}: its previous default expression cannot be "
+                "recorded in the parts that do not store the column, because they parse it with the built-in limits of "
+                "the parser. Simplify the expression, or disable the setting `freeze_column_defaults_on_alter`",
+                backQuote(column_before.name));
+            throw;
+        }
     }
 
     const auto & settings = context->getSettingsRef();
