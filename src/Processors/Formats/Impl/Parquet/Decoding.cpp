@@ -1861,12 +1861,10 @@ void Dictionary::reset()
     mode = Mode::Uninitialized;
     data = {};
     col.reset();
-    offsets.clear();
-    offsets.shrink_to_fit();
-    decompressed_buf.clear();
-    decompressed_buf.shrink_to_fit();
-    string_value_filter_mask.clear();
-    string_value_filter_mask.shrink_to_fit();
+    /// Free the buffers without allocating: `shrink_to_fit` allocates, and this runs on cleanup paths.
+    offsets = {};
+    decompressed_buf = {};
+    string_value_filter_mask = {};
     string_value_filter = nullptr;
     string_value_filter_rows_checked = 0;
     string_value_filter_rows_replaced = 0;
@@ -2117,7 +2115,7 @@ static void indexImpl(const UInt32 * indexes, size_t size, std::span<const char>
 
 void Dictionary::index(const ColumnUInt32 & indexes_col, IColumn & out, bool use_string_value_filter)
 {
-    const PaddedPODArray<UInt32> & indexes = indexes_col.getData();
+    PaddedSpan<const UInt32> indexes = indexes_col.getData();
     if (mode == Mode::Column)
     {
         ColumnPtr temp = col->index(indexes_col, /*limit*/ 0);

@@ -1859,7 +1859,9 @@ void MutationsInterpreter::prepare(bool dry_run)
                 /// Check if the type of this column is changed and there are projections that have this column in the primary key or indices
                 /// that depend on it. We should rebuild such projections and indices
                 DataTypePtr old_type;
-                if (const auto column = merge_tree_data_part->tryGetColumn(command.column_name))
+                /// The column is looked up with the identity that the table gives it: a column `a.size0` that the part
+                /// does not hold is not the sizes of an `Array` column `a`, and its type is the one recorded below.
+                if (const auto column = merge_tree_data_part->tryGetColumnForTable(command.column_name, metadata_snapshot->getColumns()))
                     old_type = column->type;
                 else
                 {
@@ -2228,7 +2230,7 @@ namespace
 /// The index of a command in a stage, from 0 to the number of commands.
 QueryTreeNodePtr makeCommandIndexNode(size_t command_index)
 {
-    return std::make_shared<ConstantNode>(Field(static_cast<UInt64>(command_index)), std::make_shared<DataTypeUInt32>());
+    return std::make_shared<ConstantNode>(Field(static_cast<UInt64>(command_index)), make_intrusive<DataTypeUInt32>());
 }
 
 /// Returns `multiIf(NOT filter_1, 1, NOT filter_2, 2, ..., 0)`: the 1-based index of the first filter that deletes the row,
@@ -2432,7 +2434,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             }
         }
 
-        ColumnNodePtrWithHashSet empty_correlated_columns;
+        ColumnNodePtrWithLocalHashSet empty_correlated_columns;
 
         /// Remember the boundary between filters and other expressions in all_asts.
         const size_t num_filters = stage.filters.size();
