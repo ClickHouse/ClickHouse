@@ -1375,14 +1375,16 @@ Chunk ObjectStorageQueueSource::generateImpl()
             /// the token names, and a concurrent overwrite could be read under the token of the
             /// previous generation. `StorageObjectStorageSource::createReader` already fetches the
             /// metadata with a per-object request when the iterator left it out. A file that has no
-            /// strong tag can never be read with deduplication, so this is a
+            /// strong tag can never be read with deduplication, and neither can any file of a queue
+            /// whose token version this server does not know (metadata written by a newer server), so
+            /// the check runs for every file, also one with a strong tag. This is a
             /// read-path failure of this file like the fetches around it, which burns its retry
             /// budget, not an insert failure, which would send the whole batch down the
             /// reset-for-retry path again and again. No row of this file has been pulled, so it is
             /// handled like a failed pull of the first chunk below: failing the insert instead would
             /// make the files already read in this batch retryable, and a target without
             /// deduplication keeps the parts they have already inserted and inserts them again.
-            if (add_deduplication_info && !hasStrongETag(reader.getObjectInfo()->getObjectMetadata()))
+            if (add_deduplication_info)
             {
                 try
                 {

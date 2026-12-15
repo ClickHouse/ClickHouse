@@ -188,9 +188,10 @@ TEST(ObjectStorageQueueDeduplicationToken, WeakGenerationSurrogateFailsClosed)
     EXPECT_EQ(ObjectStorageQueueSource::makeDeduplicationToken(strong, "data/one.csv", 0, CURRENT_VERSION), "12:data/one.csv:1700000000_1024:0");
 }
 
-/// `hasStrongETag` is the predicate the source asks before the first pull of a file: a file whose
-/// metadata has no usable tag fails as a read error instead of being read without a token.
-/// It has to agree with `makeDeduplicationToken` on what "usable" means, tag by tag.
+/// `hasStrongETag` decides which tag `makeDeduplicationToken` uses, and the source builds a token
+/// before the first pull of a file: a file whose metadata has no usable tag fails as a read error
+/// instead of being read without a token. The predicate has to agree with the token on what
+/// "usable" means, tag by tag.
 TEST(ObjectStorageQueueDeduplicationToken, StrongETagIsWhatDecidesTheReadCheck)
 {
     EXPECT_TRUE(ObjectStorageQueueSource::hasStrongETag(makeMetadata("\"abc\"", 1024, 1700000000000000)));
