@@ -1,0 +1,111 @@
+---
+title: 'S3Queue でデータを取り込む際にソースファイル名とパスを保存する方法'
+sidebarTitle: 'S3Queue でソースファイル名を保存する'
+slug: /resources/support-center/knowledge-base/data-import-export/s3queue-store-file-name-and-path
+description: 'materialized view で _path と _file の仮想カラムを選択すると、S3Queue テーブル経由で取り込まれたすべての行について、ソースファイルの名前とパスを保持できます。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Ingestion', 'Data Sources']
+keywords: ['S3Queue', 'virtual columns', '_path', '_file', 'materialized view', 'S3', 'source file name']
+---
+
+[`S3Queue`](/ja/reference/engines/table-engines/integrations/s3queue) テーブルには、仮想カラム `_path` と `_file` があります。取り込まれる各行とあわせてこれらを保存するには、キューから読み取る materialized view の `SELECT` でこれらのカラムを明示的に指定し、ターゲットテーブルの通常のカラムに挿入します。これらのカラムは `SELECT *` には含まれないため、`SELECT *` で定義したビューでは、該当するカラムは空のままになります。
+
+## 例 {#example}
+
+この例では `unordered` モードを使用します。このモードでは `S3Queue` が処理済みのファイルを ClickHouse Keeper で追跡するため、サーバー側で Keeper (または ZooKeeper) の設定が必要です。バケットURLと認証情報は、ご自身の環境のものに置き換えてください。
+
+```sql
+CREATE TABLE s3_events_queue
+(
+    id UInt64,
+    message String
+)
+ENGINE = S3Queue(
+    'https://<bucket>.s3.<region>.amazonaws.com/events/*.csv',
+    '<access-key-id>',
+    '<secret-access-key>',
+    'CSV')
+SETTINGS mode = 'unordered';
+
+CREATE TABLE events
+(
+    id UInt64,
+    message String,
+    source_path String,
+    source_file String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+CREATE MATERIALIZED VIEW s3_events_mv TO events AS
+SELECT
+    id,
+    message,
+    _path AS source_path,
+    _file AS source_file
+FROM s3_events_queue;
+```
+
+`source_path` と `source_file` は `events` の通常のカラムです。`SELECT *` で返され、他のカラムと同様に使用できます。ファイルを取り込んだ後は、たとえば各ファイル由来の行数を次のように集計できます。
+
+```sql
+SELECT
+    source_file,
+    count() AS row_count
+FROM events
+GROUP BY source_file
+ORDER BY source_file;
+```
+
+`_path` はファイルのパス、`_file` はファイル名で、パスのうち最後の `/` より後ろの部分です。このエンジンには、`_size` や `_time` など、ほかにも仮想カラムがあります。[仮想カラム](/ja/reference/engines/table-engines/integrations/s3queue#virtual-columns)の一覧を参照してください。
+
+## `SELECT *` でカラムが空になる理由 {#why-the-columns-are-empty-with-select-star}
+
+`SELECT *` は[仮想カラム](/ja/reference/engines/table-engines/index#table_engines-virtual_columns)を返しません。次のように記述したビューでは、`id` と `message` のみが選択されます。
+
+```sql
+CREATE MATERIALIZED VIEW s3_events_mv TO events AS
+SELECT *
+FROM s3_events_queue;
+```
+
+行自体は挿入されますが、`source_path` と `source_file` にはデフォルト値である空文字列が入ります。アスタリスクを残したい場合は、その後ろに仮想カラムを追加してください:
+
+```sql
+CREATE MATERIALIZED VIEW s3_events_mv TO events AS
+SELECT
+    *,
+    _path AS source_path,
+    _file AS source_file
+FROM s3_events_queue;
+```
+
+## 既存のパイプラインにカラムを追加する {#add-the-columns-to-an-existing-pipeline}
+
+キュー、ターゲットテーブル、ビューがすでに存在する場合は、ターゲットテーブルにカラムを追加し、[`ALTER TABLE ... MODIFY QUERY`](/ja/reference/statements/alter/view) でビューのクエリを変更します。
+
+```sql
+ALTER TABLE events
+    ADD COLUMN source_path String,
+    ADD COLUMN source_file String;
+
+ALTER TABLE s3_events_mv
+    MODIFY QUERY
+    SELECT
+        id,
+        message,
+        _path AS source_path,
+        _file AS source_file
+    FROM s3_events_queue;
+```
+
+`S3Queue` は、ファイルが処理済みとして記録されている間はそのファイルを再度読み込みません。そのため、変更前に取り込み済みの行では、新しいカラムの値は空のままになります。
+
+`unordered` モードでは、この記録に上限があります。ClickHouse Keeper が記録を保持する処理済みファイルは最大 [`tracked_files_limit`](/ja/reference/engines/table-engines/integrations/s3queue#tracked_files_limit) 件 (デフォルトは 1000 件) までで、[`tracked_file_ttl_sec`](/ja/reference/engines/table-engines/integrations/s3queue#tracked_file_ttl_sec) が設定されている場合は、その秒数の間しか保持されません。記録が削除された時点でまだバケット内に残っているファイルは再度読み込まれ、その行が重複して挿入されます。これを防ぐには、[`after_processing`](/ja/reference/engines/table-engines/integrations/s3queue#after_processing) 設定を使用して取り込み後にファイルを削除または移動するか、`tracked_files_limit` を、バケットに格納され得るファイル数の上限よりも大きい値に設定してください。
+
+## 関連ページ {#related-pages}
+
+* [`S3Queue` テーブルエンジン](/ja/reference/engines/table-engines/integrations/s3queue)
+* [テーブルエンジンの仮想カラム](/ja/reference/engines/table-engines/index#table_engines-virtual_columns)
+* [`ALTER TABLE ... MODIFY QUERY`](/ja/reference/statements/alter/view)

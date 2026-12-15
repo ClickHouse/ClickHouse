@@ -47,7 +47,6 @@
 #include <Common/typeid_cast.h>
 #include <Common/setThreadName.h>
 
-#include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -95,15 +94,15 @@
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/createBlockSelector.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/getClusterName.h>
+#include <Interpreters/getTableExpressions.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/getHeaderForProcessingStage.h>
 #include <Interpreters/PreparedSets.h>
 
-#include <TableFunctions/TableFunctionView.h>
-#include <TableFunctions/TableFunctionFactory.h>
 #include <Common/KnownObjectNames.h>
 #include <Core/QualifiedTableName.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
@@ -170,6 +169,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_archive_path_syntax;
     extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool allow_nondeterministic_optimize_skip_unused_shards;
     extern const SettingsBool async_socket_for_remote;
@@ -426,6 +426,39 @@ ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, Con
     return ExpressionAnalyzer(query, syntax_result, context).getActions(project);
 }
 
+/// The context to analyze the sharding key of a definition that a user supplies.
+///
+/// The analysis runs the scalar subqueries of the key, replacing them with their results in the definition, and builds
+/// its functions, some of which check the grants when they are built (`joinGet`, `dictGet`). So it is done with
+/// the access rights of the user, and not with the global context the storage holds, which is allowed everything.
+///
+/// The expression that the table keeps is built with the global context, because it lives as long as the table.
+/// The names in the key must mean the same objects in both: a table or a dictionary named without a database is
+/// looked up in the default database of the server, and the temporary tables of the session are not seen. So this is
+/// a copy of the global context with the identity of the user, and not the context of the query: with the latter,
+/// the grant would be checked on one object while the table uses another one with the same name.
+ContextPtr getContextToAnalyzeShardingKeyOfUser(const ContextPtr & global_context, const ContextPtr & query_context)
+{
+    auto user_id = query_context->getUserID();
+    if (!user_id)
+        return global_context;
+
+    auto context = Context::createCopy(global_context);
+    context->setUser(
+        *user_id,
+        query_context->getExternalRoles(),
+        query_context->getAuthenticationGrants(),
+        query_context->getAuthenticationValidUntil());
+    /// The current roles include the external roles, which are not granted locally, so they are set without the grant check.
+    context->setCurrentRoles(query_context->getCurrentRoles(), /* check_grants = */ false);
+    /// The limits of the query apply to the subqueries of the key.
+    context->setSettings(query_context->getSettingsRef());
+    /// `setUser` switches the context to the default database of the user, if the user has one.
+    /// Names are looked up as in the stored expression: in the current database of the global context.
+    context->setCurrentDatabaseUnchecked(global_context->getCurrentDatabase(), /* allow_empty = */ true);
+    return context;
+}
+
 void checkShardingKeyExistsAndIsNumeric(const ASTPtr & sharding_key_ast, ContextPtr context, const NamesAndTypesList & columns)
 {
     if (!sharding_key_ast)
@@ -552,7 +585,7 @@ VirtualColumnsDescription StorageDistributed::createVirtuals()
     /// tables info. But Distributed is general-purpose engine.
     auto desc = MergeTreeData::createVirtuals(nullptr);
 
-    desc.addEphemeral("_shard_num", std::make_shared<DataTypeUInt32>(), "Deprecated. Use function shardNum instead", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_shard_num", make_intrusive<DataTypeUInt32>(), "Deprecated. Use function shardNum instead", VirtualsMaterializationPlace::Reader);
 
     return desc;
 }
@@ -632,7 +665,13 @@ StorageDistributed::StorageDistributed(
                 "Sharding expression cannot contain arrayJoin, because it changes the number of rows");
 
         /// Check that sharding_key exists in the table and has numeric type.
-        checkShardingKeyExistsAndIsNumeric(sharding_key_, getContext(), storage_metadata.getColumns().getAllPhysical());
+        /// A definition the user supplies now is analyzed with the access rights of that user.
+        /// A definition read back from metadata has no user.
+        checkShardingKeyExistsAndIsNumeric(
+            sharding_key_,
+            is_fresh_definition ? getContextToAnalyzeShardingKeyOfUser(getContext(), context_) : getContext(),
+            storage_metadata.getColumns().getAllPhysical());
+        /// The expression lives as long as the table, so it is built with the global context.
         sharding_key_expr = buildShardingKeyExpression(sharding_key_, getContext(), storage_metadata.getColumns().getAllPhysical(), false);
         sharding_key_has_unbuilt_set = expressionActionsContainSet(
             sharding_key_expr, [](const FutureSet & future_set) { return typeid_cast<const FutureSetFromSubquery *>(&future_set) != nullptr; });
@@ -875,7 +914,7 @@ bool StorageDistributed::isShardingKeySuitsQueryTreeNodeExpression(
     const QueryTreeNodePtr & expr, const SelectQueryInfo & query_info) const
 {
     ColumnsWithTypeAndName empty_input_columns;
-    ColumnNodePtrWithHashSet empty_correlated_columns_set;
+    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
 
     /// The set registry of a planner context derived per child table is empty, and
     /// `PlannerActionsVisitor` resolves `IN` through it.
@@ -1381,45 +1420,28 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
     /// Set when the source below is named by the configured database and table, not by the user.
     bool source_table_name_is_generated = false;
 
+    const auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
+    select_with_union_query->list_of_selects = make_intrusive<ASTExpressionList>();
+
+    auto * select = query.select->as<ASTSelectWithUnionQuery &>().list_of_selects->children.at(0)->as<ASTSelectQuery>();
+    auto new_select_query = boost::dynamic_pointer_cast<ASTSelectQuery>(select->clone());
+    select_with_union_query->list_of_selects->children.push_back(new_select_query);
+
     if (src_distributed.remote_table_function_ptr)
     {
-        const TableFunctionPtr src_table_function =
-            TableFunctionFactory::instance().get(src_distributed.remote_table_function_ptr, local_context);
-        if (const TableFunctionView * view_function = typeid_cast<const TableFunctionView *>(src_table_function.get()))
-        {
-            new_query->setOrReplace(new_query->select, view_function->getSelectQuery().clone());
-        }
-        else
-        {
-            const auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
-            select_with_union_query->list_of_selects = make_intrusive<ASTExpressionList>();
-
-            const auto select = make_intrusive<ASTSelectQuery>();
-
-            auto expression_list = make_intrusive<ASTExpressionList>();
-            expression_list->children.push_back(make_intrusive<ASTAsterisk>());
-            select->setExpression(ASTSelectQuery::Expression::SELECT, expression_list->clone());
-            select->addTableFunction(src_distributed.remote_table_function_ptr);
-
-            select_with_union_query->list_of_selects->children.push_back(select->clone());
-
-            new_query->setOrReplace(new_query->select, select_with_union_query);
-        }
+        /// A table function has no name, so it takes the one the query refers to the source by.
+        auto table_function = src_distributed.remote_table_function_ptr->clone();
+        if (const auto * source = getTableExpression(*select, 0))
+            table_function->setAlias(DatabaseAndTableWithAlias(*source).table);
+        new_select_query->addTableFunction(table_function);
     }
     else
     {
-        const auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
-        select_with_union_query->list_of_selects = make_intrusive<ASTExpressionList>();
-
-        auto * select = query.select->as<ASTSelectWithUnionQuery &>().list_of_selects->children.at(0)->as<ASTSelectQuery>();
-        auto new_select_query = boost::dynamic_pointer_cast<ASTSelectQuery>(select->clone());
-        select_with_union_query->list_of_selects->children.push_back(new_select_query);
-
         new_select_query->replaceDatabaseAndTable(src_distributed.getRemoteDatabaseName(), src_distributed.getRemoteTableName());
         source_table_name_is_generated = true;
-
-        new_query->setOrReplace(new_query->select, select_with_union_query);
     }
+
+    new_query->setOrReplace(new_query->select, select_with_union_query);
 
     const auto src_cluster = src_distributed.getCluster();
     const auto dst_cluster = getCluster();
@@ -1654,6 +1676,8 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
     QueryPipeline pipeline;
     ContextMutablePtr query_context = Context::createCopy(local_context);
     query_context->increaseDistributedDepth();
+    /// The replicas parse the path argument again, so they must read the archive syntax as the initiator did.
+    query_context->setSetting("allow_archive_path_syntax", settings[Setting::allow_archive_path_syntax].value);
 
     /// Strip the initiator-only settings (query-shaping/result-serialisation and the HTTP/path-only
     /// settings) so the per-shard query forwarded by `RemoteQueryExecutor` does not carry them; this
@@ -2627,7 +2651,7 @@ SecretArgumentsSpec remoteSecretArguments()
     /// remote(named_collection, ..., password = 'password', ...), and a `password` written before the
     /// positionals. An identifier is also a cluster name when no such collection exists, and that form
     /// keeps the password in a positional slot, so the walk in `custom` has to run for it too.
-    return {.secret_keys = {"password"}, .custom = findRemoteFunctionSecretArguments};
+    return {.secret_keys = {"password"}, .custom = findRemoteFunctionSecretArguments, .destination_keys = {"host", "port"}};
 }
 
 void registerStorageDistributed(StorageFactory & factory);
@@ -2714,7 +2738,8 @@ void registerStorageDistributed(StorageFactory & factory)
             remote_database,
             remote_table,
             cluster_name,
-            context,
+            /// The sharding key of a fresh definition is analyzed with the access rights of the user of this context.
+            local_context,
             sharding_key_ast,
             storage_policy,
             args.relative_data_path,
@@ -2729,6 +2754,7 @@ void registerStorageDistributed(StorageFactory & factory)
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
+        .supports_quantized_codec = true,
     },
     Documentation{
         .description = R"DOCS_MD(
@@ -3171,7 +3197,8 @@ void registerStorageRemote(StorageFactory & factory)
             parsed.remote_table_id.database_name,
             parsed.remote_table_id.table_name,
             /* cluster_name_ = */ String{},
-            args.getContext(),
+            /// The sharding key of a fresh definition is analyzed with the access rights of the user of this context.
+            args.getLocalContext(),
             parsed.sharding_key,
             /* storage_policy_name_ = */ "default",
             args.relative_data_path,
@@ -3189,7 +3216,9 @@ void registerStorageRemote(StorageFactory & factory)
         .supports_parallel_insert = true,
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
+        .supports_quantized_codec = true,
     };
 
     const String common_description = R"DOCS_MD(
