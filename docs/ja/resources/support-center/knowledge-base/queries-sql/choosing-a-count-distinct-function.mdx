@@ -1,0 +1,123 @@
+---
+title: 'ClickHouse で異なる値の数をカウントするにはどの関数を使えばよいですか？'
+sidebarTitle: 'count distinct 関数の選び方'
+slug: /resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function
+description: 'uniq、uniqExact、uniqCombined、uniqCombined64、uniqHLL12、uniqTheta、uniqUpTo、groupBitmap を比較し、異なる値の数をカウントする際にどれを使うべきかを説明します。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Functions', 'Performance and Optimizations']
+keywords: ['count distinct', 'uniq', 'uniqExact', 'uniqCombined', 'uniqTheta', 'uniqUpTo', 'groupBitmap', 'HyperLogLog', 'カーディナリティ']
+---
+
+近似値で十分な場合は [`uniq`](/ja/reference/functions/aggregate-functions/uniq) を、正確な数が必要な場合は [`uniqExact`](/ja/reference/functions/aggregate-functions/uniqExact) を使用してください。デフォルトでは、`COUNT(DISTINCT x)` は `uniqExact(x)` と同じです。その他の関数は、メモリ、精度、CPU時間のトレードオフがそれぞれ異なり、特殊なケースに対応します。
+
+## 関数の概要 {#the-functions-at-a-glance}
+
+| 関数                                                                                        | 結果       | 仕組み                                                                                                                       | 使用する場面                                                                                                                                     |
+| ----------------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| [`uniqExact`](/ja/reference/functions/aggregate-functions/uniqExact)                         | 厳密       | すべての異なる値を格納するハッシュテーブル。ステートは異なる値の数に応じて大きくなります。                                                                             | 厳密な数が必要な場合。                                                                                                                                |
+| [`uniq`](/ja/reference/functions/aggregate-functions/uniq)                                   | 近似       | アダプティブサンプリング：最大 65536 個のハッシュ値のサンプルを保持します。CPU 効率が非常に高い関数です。                                                                | 一般的な用途。リファレンスでは、ほぼすべてのシナリオでこの関数が推奨されています。                                                                                                  |
+| [`uniqCombined`](/ja/reference/functions/aggregate-functions/uniqCombined)                   | 近似       | 集合が小さいうちは配列を使用し、その後ハッシュテーブル、さらに固定サイズの HyperLogLog に切り替えます。HyperLogLog のセル数の 2 を底とする対数は任意のパラメータで指定できます (12〜20、デフォルトは 17) 。 | 多数のステートを保持または移管する場合。`uniq` と比べてメモリ使用量は数分の一、精度は数倍高くなりますが、通常は若干低速です。                                                                         |
+| [`uniqCombined64`](/ja/reference/functions/aggregate-functions/uniqCombined64)               | 近似       | `uniqCombined` と同じですが、すべてのデータ型で 64 ビットハッシュを使用します。`uniqCombined` は `String` 以外の型では 32 ビットハッシュを使用します。                       | 異なる値の数が `UINT_MAX` (約 43 億) を超える可能性がある場合。                                                                                                  |
+| [`uniqHLL12`](/ja/reference/functions/aggregate-functions/uniqHLL12)                         | 近似       | 2^12 個のセルを持つ HyperLogLog。                                                                                                 | 非推奨。代わりに `uniq` または `uniqCombined` を使用してください。                                                                                              |
+| [`uniqTheta`](/ja/reference/functions/aggregate-functions/uniqthetasketch)                   | 近似       | Theta スケッチ：これまでに出現した最小のハッシュ値を保持し、それらがハッシュ空間に占める割合から個数を推定します。ドキュメントに記載された相対誤差は、信頼度 95% で 3.125% です。                        | ステートに対して集合演算を行う必要がある場合：[`uniqThetaUnion`、`uniqThetaIntersect`、`uniqThetaNot`](/ja/reference/functions/regular-functions/uniqtheta-functions)。 |
+| [`uniqUpTo(N)`](/ja/reference/functions/aggregate-functions/parametric-functions#uniquptonx) | `N` まで厳密 | 最大 `N` 個の値を格納する配列 (`N` は最大 100) 。異なる値が `N` 個を超える場合は `N + 1` を返します。                                                        | 個数が小さなしきい値に達するかどうかだけを知りたい場合。                                                                                                               |
+| [`groupBitmap`](/ja/reference/functions/aggregate-functions/groupBitmap)                     | 厳密       | Roaring ビットマップ。整数値にのみ対応しています。                                                                                             | 値が密な整数の識別子である場合、または[ビットマップ関数](/ja/reference/functions/regular-functions/bitmap-functions)で集合演算を行う必要がある場合。                                     |
+
+## 結果の比較 {#compare-the-results}
+
+次のクエリでは、各関数を使用して 1000000 行に含まれる 300000 個の異なる値をカウントします。
+
+```sql
+SELECT
+    count(DISTINCT user_id) AS count_distinct,
+    uniqExact(user_id) AS uniq_exact,
+    uniq(user_id) AS uniq,
+    uniqCombined(user_id) AS uniq_combined,
+    uniqCombined64(user_id) AS uniq_combined64,
+    uniqHLL12(user_id) AS uniq_hll12,
+    uniqTheta(user_id) AS uniq_theta,
+    uniqUpTo(10)(user_id) AS uniq_up_to_10,
+    groupBitmap(user_id) AS group_bitmap
+FROM
+(
+    SELECT number % 300000 AS user_id
+    FROM numbers(1000000)
+)
+FORMAT Vertical;
+```
+
+```text
+Row 1:
+──────
+count_distinct:  300000
+uniq_exact:      300000
+uniq:            301750
+uniq_combined:   300800
+uniq_combined64: 300800
+uniq_hll12:      298201
+uniq_theta:      298099
+uniq_up_to_10:   11
+group_bitmap:    300000
+```
+
+## ステートのサイズが重要な理由 {#why-the-size-of-the-state-matters}
+
+各関数は、`GROUP BY` のグループごとにステートを保持します。次のようなクエリを考えてみましょう。
+
+```sql
+SELECT url, uniq(user_id)
+FROM page_views
+GROUP BY url;
+```
+
+異なる URL は数百万にのぼることがあり、その大半は 1 人か 2 人のユーザーしか訪問しません。すべての URL に完全な HyperLogLog を割り当てると(`uniqHLL12` では約 2.5 KB、`uniqCombined` のデフォルトの精度では 80 〜 96 KiB)、メモリの大部分が無駄になります。そのため、ClickHouse の近似関数は統合されたデータ構造を採用しています。`uniq`、`uniqCombined`、`uniqHLL12` は小さな配列またはハッシュテーブルから始まり、グループに十分な数の値が集まった時点で初めて、より大きな構造に切り替わります。
+
+ステートは、[`AggregateFunction`](/ja/reference/data-types/aggregatefunction) 型のカラム(たとえば [`AggregatingMergeTree`](/ja/reference/engines/table-engines/mergetree-family/aggregatingmergetree) テーブル内)に保存されるものであり、分散クエリでサーバー間で送信されるものでもあります。次のクエリは、異なる `UInt32` 値が 2、100、10000、1000000 個の場合について、各関数のシリアル化されたステートのサイズをバイト単位で示します。
+
+```sql
+SELECT
+    n,
+    length(CAST(uniqExactState(number) AS String)) AS uniq_exact,
+    length(CAST(uniqState(number) AS String)) AS uniq,
+    length(CAST(uniqCombinedState(number) AS String)) AS uniq_combined,
+    length(CAST(uniqHLL12State(number) AS String)) AS uniq_hll12,
+    length(CAST(uniqThetaState(number) AS String)) AS uniq_theta,
+    length(CAST(uniqUpToState(10)(number) AS String)) AS uniq_up_to_10,
+    length(CAST(groupBitmapState(number) AS String)) AS group_bitmap
+FROM
+(
+    SELECT
+        arrayJoin([2, 100, 10000, 1000000]) AS n,
+        arrayJoin(range(n)) AS number
+)
+GROUP BY n
+ORDER BY n;
+```
+
+```text
+   ┌───────n─┬─uniq_exact─┬───uniq─┬─uniq_combined─┬─uniq_hll12─┬─uniq_theta─┬─uniq_up_to_10─┬─group_bitmap─┐
+1. │       2 │          9 │     11 │            10 │         10 │         33 │             9 │           10 │
+2. │     100 │        401 │    403 │           402 │       2651 │        818 │             1 │           17 │
+3. │   10000 │      40002 │  40004 │         81993 │       2651 │      42547 │             1 │           17 │
+4. │ 1000000 │    4000003 │ 250503 │         81993 │       2651 │      52259 │             1 │          233 │
+   └─────────┴────────────┴────────┴───────────────┴────────────┴────────────┴───────────────┴──────────────┘
+```
+
+値が 2 つのグループでは、どのステートも小さくなります (9 〜 33 バイト) 。異なる値の数が増えると、`uniqExact` のステートは線形に増加します (`UInt32` の値 1 つにつき 4 バイト) 。一方、近似関数のステートは一定のサイズ以下に収まります。`uniqUpTo(10)` のステートは、グループ内の値が 10 個を超えると 1 バイトに縮小します。ここで `groupBitmap` のステートが非常に小さいのは、値が連続した整数であるためです。これは Roaring ビットマップにとって最も有利なケースです。
+
+## COUNT(DISTINCT) の動作を変更する {#change-what-count-distinct-does}
+
+[`count_distinct_implementation`](/ja/reference/settings/session-settings/count-distinct#count_distinct_implementation) 設定では、`COUNT(DISTINCT ...)` が使用する関数を指定します。デフォルトは `uniqExact` です。この設定を使えば、クエリを書き換えずに近似関数へ切り替えられます：
+
+```sql
+SELECT count(DISTINCT number % 300000) AS count_distinct
+FROM numbers(1000000)
+SETTINGS count_distinct_implementation = 'uniqCombined';
+```
+
+```text
+   ┌─count_distinct─┐
+1. │         300800 │
+   └────────────────┘
+```

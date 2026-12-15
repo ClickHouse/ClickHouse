@@ -393,7 +393,9 @@ def test_embedded_database_and_tables(started_cluster, use_v2):
             )
             data_spark = TSV(
                 execute_spark_query(
-                    node1, f"SELECT * FROM unity.{table} ORDER BY 1,2,3"
+                    node1,
+                    f"SELECT * FROM unity.{table} ORDER BY 1,2,3",
+                    retry_on_timeout=True,
                 )
             )
             print("Data ClickHouse\n", data_clickhouse)

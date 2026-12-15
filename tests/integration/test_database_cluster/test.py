@@ -6,9 +6,14 @@ cluster = ClickHouseCluster(__file__)
 node1 = cluster.add_instance(
     "node1",
     main_configs=["configs/clusters.xml", "configs/reloadable_cluster.xml"],
+    user_configs=["configs/users.xml"],
     stay_alive=True,
 )
-node2 = cluster.add_instance("node2", main_configs=["configs/clusters.xml"])
+node2 = cluster.add_instance(
+    "node2",
+    main_configs=["configs/clusters.xml"],
+    user_configs=["configs/users.xml"],
+)
 
 RELOADABLE_CLUSTER_CONFIG_PATH = (
     "/etc/clickhouse-server/config.d/reloadable_cluster.xml"
@@ -145,7 +150,8 @@ def test_clickhouse_local_uses_configured_loopback_cluster(started_cluster):
                     "--config-file=/etc/clickhouse-server/config.xml",
                     f"--path=/var/lib/clickhouse-local-cluster-test-{cluster_name}",
                     "--multiquery",
-                    f"--query=CREATE DATABASE {database} ENGINE = Cluster('{cluster_name}', 'local_src'); "
+                    f"--query=SET enable_database_cluster = 1; "
+                    f"CREATE DATABASE {database} ENGINE = Cluster('{cluster_name}', 'local_src'); "
                     f"SELECT count() FROM {database}.t; DROP DATABASE {database}",
                 ]
             )

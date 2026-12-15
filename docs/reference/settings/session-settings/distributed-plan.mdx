@@ -59,6 +59,23 @@ Possible values:
 - `LZ4HC` — use the LZ4HC codec at its default level 9. It compresses many times slower than `LZ4`.
 - `ZSTD` — use the ZSTD codec with the level of [distributed_plan_exchange_zstd_compression_level](/reference/settings/session-settings/distributed-plan#distributed_plan_exchange_zstd_compression_level).
 
+## distributed_plan_exchange_max_held_state_packet_bytes {#distributed_plan_exchange_max_held_state_packet_bytes}
+
+<ExperimentalBadge/>
+
+<SettingsInfoBlock type="UInt64" default_value="65536" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65536"},{"label": "New setting: the streaming exchange of a distributed query plan sends the small packets of aggregation states together. Earlier versions sent each packet at once."}]}]}/>
+
+The streaming exchange of a distributed query plan keeps the small packets of the buckets of aggregation states and sends them together, so one write to the socket can send many packets. A stream sends its kept packets when they reach this many bytes or when its input ends; the packet that reaches the limit is included. A packet that alone has this many bytes is not kept: the stream sends it on its own, after the kept packets.
+
+Only a stream with a column of aggregation states keeps packets, and only the packets of the chunks that have a bucket number. A partial aggregation gives such chunks one after another after it has read all its input, so a kept packet has no time limit. The receiver gets a kept packet later, so a merge that gives its result bucket by bucket (see `distributed_aggregation_memory_efficient`) gives its first rows later. A final result that itself has a column of states (an aggregate function with the `-State` combinator) is kept in the same way: when it comes bucket by bucket, a kept packet waits for the next buckets.
+
+Possible values:
+
+- 0 - each packet is sent at once.
+- Positive integer - the number of bytes of kept packets at which one stream sends them.
+
 ## distributed_plan_exchange_zstd_compression_level {#distributed_plan_exchange_zstd_compression_level}
 
 <ExperimentalBadge/>
@@ -211,7 +228,20 @@ order. Only shapes where no exchange survives between the read and the sort are 
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": ""},{"label": "New setting to select the stateless worker cluster for distributed plan execution."}]}]}/>
 
-Name of the stateless-worker cluster to execute this query's distributed plan on. The empty default selects the pre-configured default cluster; other clusters are configured under `stateless_worker_client.clusters`.
+Name (or configured alias) of the stateless-worker cluster to execute this query's distributed plan on. The empty default selects the pre-configured default cluster; other clusters are configured under `stateless_worker_client.clusters`.
+
+## distributed_plan_worker_query_lease_ms {#distributed_plan_worker_query_lease_ms}
+
+<ExperimentalBadge/>
+
+<SettingsInfoBlock type="UInt64" default_value="10000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "10000"},{"label": "New experimental setting."}]}]}/>
+
+How long a stateless worker keeps a distributed query without a request from its coordinator, in milliseconds. A worker
+cancels the tasks of a query not renewed for this long and drops it; the coordinator renews it with its status polls,
+about every second, and fails the query when a worker has not answered them for this long. From 1000 (1 s) to 86400000 (one
+day).
 
 ## distributed_plan_workers_num {#distributed_plan_workers_num}
 

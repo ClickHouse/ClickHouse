@@ -152,7 +152,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
@@ -408,7 +408,7 @@ public:
                     getName());
         }
 
-        return std::make_shared<DataTypeDateTime64>(datetime_scale, timezone);
+        return make_intrusive<DataTypeDateTime64>(datetime_scale, timezone);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
