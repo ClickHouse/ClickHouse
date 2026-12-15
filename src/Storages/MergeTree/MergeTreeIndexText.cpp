@@ -62,6 +62,7 @@
 namespace ProfileEvents
 {
     extern const Event TextIndexReadDictionaryBlocks;
+    extern const Event TextIndexDictionaryBytesRead;
     extern const Event TextIndexPatternScanSkippedByCost;
     extern const Event TextIndexReadSparseIndexBlocks;
     extern const Event TextIndexReadGranulesMicroseconds;
@@ -583,6 +584,15 @@ DictionaryBlockRanges blocksMatchingTokenKeyRanges(
     return merged_ranges;
 }
 
+/// Compressed bytes of a dictionary block. Each dictionary block starts a new compressed block, so a block
+/// ends where the next one starts, and the last block ends at the end of the dictionary file.
+UInt64 getDictionaryBlockBytes(const DictionarySparseIndex & sparse_index, size_t block_idx, size_t dictionary_file_size)
+{
+    UInt64 begin_offset = sparse_index.getOffsetInFile(block_idx);
+    UInt64 end_offset = block_idx + 1 < sparse_index.size() ? sparse_index.getOffsetInFile(block_idx + 1) : dictionary_file_size;
+    return end_offset > begin_offset ? end_offset - begin_offset : 0;
+}
+
 /// Below this many compressed bytes the dictionary scan is cheap whatever the readable rows are,
 /// so the cost check below does not bypass it.
 constexpr size_t MIN_DICTIONARY_BYTES_TO_SKIP_PATTERN_SCAN = 1_MiB;
@@ -852,6 +862,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
         auto * data_buffer = dictionary_stream.getDataBuffer();
 
         ProfileEvents::increment(ProfileEvents::TextIndexReadDictionaryBlocks);
+        ProfileEvents::increment(ProfileEvents::TextIndexDictionaryBytesRead, getDictionaryBlockBytes(sparse_index, block_idx, dictionary_stream.getFileSize()));
         auto tokens_column = TextIndexSerialization::deserializeTokens(*data_buffer).first;
         const auto & block_tokens = assert_cast<const ColumnString &>(*tokens_column);
         auto [matched_indices, missing_tokens] = matchTokens(block_tokens, std::move(needed_tokens));
@@ -965,6 +976,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
             auto * data_buffer = dictionary_stream.getDataBuffer();
 
             ProfileEvents::increment(ProfileEvents::TextIndexReadDictionaryBlocks);
+            ProfileEvents::increment(ProfileEvents::TextIndexDictionaryBytesRead, getDictionaryBlockBytes(sparse_index, block_idx, dictionary_stream.getFileSize()));
             auto tokens_column = TextIndexSerialization::deserializeTokens(*data_buffer).first;
             const auto & block_tokens = assert_cast<const ColumnString &>(*tokens_column);
             size_t num_tokens = block_tokens.size();
