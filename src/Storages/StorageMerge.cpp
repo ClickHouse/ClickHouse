@@ -621,7 +621,7 @@ std::optional<String> getColumnShadowedInChild(
     auto child_column = child_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
     if (!child_column || child_column->getNameInStorage() == merge_column->getNameInStorage())
         return {};
-    if (!child_columns.has(merge_column->getNameInStorage()))
+    if (!child_columns.tryGetColumn(GetColumnsOptions::AllPhysicalAndAliases, merge_column->getNameInStorage()))
         return {};
     return merge_column->getNameInStorage();
 }
@@ -1694,7 +1694,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 column_names.reserve(real_column_names.size());
                 for (auto & column_name : real_column_names)
                 {
-                    if (auto shadowed_column = getColumnShadowedInChild(column_name, child_columns, merge_columns))
+                    if (auto shadowed_column = getColumnShadowedInChild(column_name, nested_storage_snapshot->metadata->getColumns(), merge_columns))
                         column_name = std::move(*shadowed_column);
                     if (column_names_set.insert(column_name).second)
                         column_names.push_back(std::move(column_name));

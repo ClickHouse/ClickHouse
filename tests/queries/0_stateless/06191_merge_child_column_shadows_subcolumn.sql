@@ -211,6 +211,29 @@ SELECT id, x, t.a FROM zm SETTINGS prefer_localhost_replica = 1;
 SELECT id, x FROM zm WHERE t.a = 2 SETTINGS prefer_localhost_replica = 0;
 SELECT id FROM zm WHERE x = 100 SETTINGS prefer_localhost_replica = 0;
 
+DROP TABLE IF EXISTS w2;
+DROP TABLE IF EXISTS wm;
+DROP TABLE IF EXISTS v2;
+DROP TABLE IF EXISTS vm;
+
+-- An `EPHEMERAL` `t` cannot be read, so the child's own `t.a` is read, as for a child without `t`.
+CREATE TABLE w2 (id UInt32, t Tuple(a UInt8) EPHEMERAL tuple(7), `t.a` UInt8) ENGINE = Memory;
+INSERT INTO w2 (id, `t.a`) VALUES (2, 5);
+CREATE TABLE wm (id UInt32, t Tuple(a UInt8)) ENGINE = Merge(currentDatabase(), '^w2$');
+-- An `EPHEMERAL` `t.a` stores nothing; the subcolumn of `t` is read.
+CREATE TABLE v2 (id UInt32, t Tuple(a UInt8), `t.a` UInt8 EPHEMERAL 5) ENGINE = Memory;
+INSERT INTO v2 (id, t) VALUES (3, tuple(3));
+CREATE TABLE vm (id UInt32, t Tuple(a UInt8)) ENGINE = Merge(currentDatabase(), '^v2$');
+
+SELECT '-- ephemeral';
+SELECT id, t.a FROM wm;
+SELECT id FROM wm WHERE t.a = 5;
+SELECT id, t, t.a FROM vm;
+
+DROP TABLE vm;
+DROP TABLE v2;
+DROP TABLE wm;
+DROP TABLE w2;
 DROP TABLE zm;
 DROP TABLE zd;
 DROP TABLE z1;
