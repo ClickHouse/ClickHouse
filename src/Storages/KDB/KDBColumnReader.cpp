@@ -543,6 +543,7 @@ ColumnPtr ColumnReader::makeEnumColumn(UInt64 count, std::string_view what, UInt
     /// of the list, or in a hash table of the symbols of these rows. The array is faster, and it takes memory by the size
     /// of the list, in every reader. So it is made if the list is not much longer than the rows, and then it is kept
     /// for the next rows: a reader takes memory by what it reads, and not by the size of the list of the database.
+    /// If the list becomes longer while the rows are read, it is decided once more: see below.
     bool use_array = !domain_positions.empty() || domain_size <= count * max_symbols_per_row_for_array_of_positions;
     if (use_array && domain_positions.size() < domain_size)
         domain_positions.resize_fill(domain_size);
@@ -585,7 +586,18 @@ ColumnPtr ColumnReader::makeEnumColumn(UInt64 count, std::string_view what, UInt
                 domain = domains.getWithAppendedSymbols(domain);
                 names = &domain->getNames();
                 domain_size = domain->size();
-                if (use_array)
+
+                if (use_array && domain_size > count * max_symbols_per_row_for_array_of_positions)
+                {
+                    /// The list can be much longer than the rows now, and the array is not made for such a list:
+                    /// the symbols that these rows have got positions for go to the hash table, and the array is released.
+                    for (UInt64 used_index : used_indices)
+                        positions_of_symbols[used_index] = domain_positions[used_index];
+                    used_indices.clear();
+                    PaddedPODArray<UInt32>().swap(domain_positions);
+                    use_array = false;
+                }
+                else if (use_array)
                     domain_positions.resize_fill(domain_size);
             }
 
