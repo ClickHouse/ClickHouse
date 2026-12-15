@@ -4901,20 +4901,31 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
     /** What the short identifier `identifier_name` refers to: the expressions of the alias if it is an alias,
       * or nothing if it is a lambda argument or a column. `is_scope_alias` is set for an alias of the scope.
       */
-    auto lookup_identifier = [&](const std::string & identifier_name, bool & is_scope_alias) -> QueryTreeNodes
+    /** `argument_frame` is set if the identifier is a lambda argument: to the index of the frame, or to 0 for an argument
+      * of a lambda of the scope. Inside the expression of an alias of the scope, such an argument may be hidden
+      * by `hideLambdaArgumentsShadowingAliasExpression`, see `may_depend`.
+      */
+    auto lookup_identifier_impl = [&](const std::string & identifier_name, bool & is_scope_alias, std::optional<size_t> & argument_frame) -> QueryTreeNodes
     {
         is_scope_alias = false;
+        argument_frame.reset();
         for (auto frame_it = frames.rbegin(); frame_it != frames.rend(); ++frame_it)
         {
             if (std::ranges::find(frame_it->arguments, identifier_name) != frame_it->arguments.end())
+            {
+                argument_frame = static_cast<size_t>(frames.rend() - frame_it - 1);
                 return {};
+            }
             if (auto alias_it = frame_it->aliases.find(identifier_name); alias_it != frame_it->aliases.end())
                 return alias_it->second;
         }
         for (const auto * argument_scope = &scope; argument_scope; argument_scope = argument_scope->parent_scope)
         {
             if (argument_scope->expression_argument_name_to_node.contains(identifier_name))
+            {
+                argument_frame = 0;
                 return {};
+            }
         }
         if (auto alias_expression = find_scope_alias(identifier_name).first)
         {
@@ -4922,6 +4933,11 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
             return {alias_expression};
         }
         return {};
+    };
+    auto lookup_identifier = [&](const std::string & identifier_name, bool & is_scope_alias) -> QueryTreeNodes
+    {
+        std::optional<size_t> argument_frame;
+        return lookup_identifier_impl(identifier_name, is_scope_alias, argument_frame);
     };
 
     /** Whether the identifier may refer to a column of the scope that defines its alias or of the scopes in between,
@@ -5052,6 +5068,9 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
         return {};
     };
 
+    /// For each expression of an alias of the scope that `may_depend` is looking into, the number of frames when it was entered.
+    std::vector<size_t> scope_alias_frames;
+
     auto may_depend = [&](this auto && self, const QueryTreeNodePtr & current, const std::string & name, size_t depth) -> bool
     {
         if (depth > max_depth)
@@ -5071,10 +5090,35 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
               * Another lambda argument does not, as the inner `y` in `WITH x AS y ... x -> arrayMap(y -> y, [1])`.
               */
             bool is_scope_alias = false;
-            auto alias_expressions = lookup_identifier(identifier_name, is_scope_alias);
+            std::optional<size_t> argument_frame;
+            auto alias_expressions = lookup_identifier_impl(identifier_name, is_scope_alias, argument_frame);
+
+            /** The expression of an alias of the scope is resolved with the arguments of the lambdas in between hidden
+              * if the name binds to something else, see `hideLambdaArgumentsShadowingAliasExpression`. So inside it,
+              * a lambda argument named as an alias of the scope may refer to that alias, as `v` in `z` in
+              * `WITH x AS v, v AS z SELECT arrayMap(v -> tuple(* APPLY (x -> z)), [1])`, and the alias is looked into.
+              * The arguments of the lambdas inside the expression of the alias, the frames from `scope_alias_frames.back()` on,
+              * are not hidden.
+              */
+            if (argument_frame && !scope_alias_frames.empty() && *argument_frame < scope_alias_frames.back())
+            {
+                if (auto alias_expression = find_scope_alias(identifier_name).first)
+                {
+                    alias_expressions = {alias_expression};
+                    is_scope_alias = true;
+                }
+            }
+
             /// As in `bind_scope_aliases`: a column of the same name takes precedence over the alias of the scope.
             if (is_scope_alias && prefer_column_name_to_alias && may_refer_to_column(identifier_name))
                 return false;
+
+            if (is_scope_alias)
+                scope_alias_frames.push_back(frames.size());
+            SCOPE_EXIT({
+                if (is_scope_alias)
+                    scope_alias_frames.pop_back();
+            });
             for (const auto & alias_expression : alias_expressions)
             {
                 if (self(alias_expression, name, depth + 1))
@@ -5159,7 +5203,18 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
                     }
                     else if (const auto * projection_identifier = projection_node->as<IdentifierNode>())
                     {
+                        /** With `analyzer_compatibility_multiple_joins_qualify_column_names`, a qualified identifier,
+                          * as `t.x`, may produce a column named `t.x` instead of `x`, so the columns are not known.
+                          * The setting may be changed by the `SETTINGS` clause of either query.
+                          */
                         const auto & identifier = projection_identifier->getIdentifier();
+                        if (identifier.isCompound()
+                            && (scope.context->getSettingsRef()[Setting::analyzer_compatibility_multiple_joins_qualify_column_names]
+                                || subquery_node->hasSettingsChanges() || join_tree_query->hasSettingsChanges()))
+                        {
+                            join_tree_has_column = false;
+                            break;
+                        }
                         join_tree_has_column |= !identifier.empty() && identifier.back() == name;
                     }
                 }
