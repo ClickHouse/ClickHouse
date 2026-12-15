@@ -1551,12 +1551,15 @@ static bool isStringConversionOfJSONPath(const RPNBuilderTreeNode & argument, co
 }
 
 /// Whether a conversion of the JSON path compares the stored text, rendered at the declared default format settings.
-/// `argument` is the argument as written, `node` the matched path after a lossless conversion is unwrapped.
+/// `argument` is the argument as written, `node` the matched path after a lossless conversion is unwrapped;
+/// `needle_misses_preprocessor`: the preprocessor of the index ran over the stored text but does not run over the
+/// needle the same way: it is not a case conversion of the column, or the needle is an array of verbatim tokens.
 static bool conversionOfJSONPathIsSafeToPrune(
     const RPNBuilderTreeNode & argument,
     const RPNBuilderTreeNode & node,
     const JSONSubcolumnIndexInfo & json_info,
     const JSONIndexArgumentTypes & json_argument_types,
+    bool needle_misses_preprocessor,
     const ContextPtr & context)
 {
     const auto path_type = getTypedPathType(json_info, json_argument_types);
@@ -1589,6 +1592,9 @@ static bool conversionOfJSONPathIsSafeToPrune(
     if (!isStringConversionOfJSONPath(argument, node))
         return true;
     if (typeHoldsJSONOrDynamic(path_type))
+        return false;
+    /// The needle is looked up in the preprocessed text, so a needle the preprocessor did not reach is not found there.
+    if (needle_misses_preprocessor)
         return false;
     if (formatSettingsChangeRendering(context))
         return false;
@@ -1792,7 +1798,18 @@ bool MergeTreeIndexConditionText::buildFunctionNode(
     {
         const bool string_conversion = isStringConversionOfJSONPath(argument_node, index_column_node);
         json_string_conversion = string_conversion;
-        if (!conversionOfJSONPathIsSafeToPrune(argument_node, index_column_node, *json_info, json_argument_types, getContext()))
+
+        /// An array needle carries its tokens verbatim: a preprocessor of the index does not reach them.
+        const bool verbatim_tokens = value_type && WhichDataType(*value_type).isArray()
+            && (function_name == "hasAnyTokens" || function_name == "hasAllTokens" || function_name == "hasPhrase");
+
+        if (!conversionOfJSONPathIsSafeToPrune(
+                argument_node,
+                index_column_node,
+                *json_info,
+                json_argument_types,
+                has_preprocessor && (verbatim_tokens || !preprocessor->isCaseConversion()),
+                getContext()))
             return false;
         has_index_column = true;
         direct_read_mode = getHintOrNoneMode();
@@ -3127,7 +3144,8 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
         }
         if (auto json_info = tryMatchNodeToJSONIndex(node, header, "JSONAllValues", json_argument_types, {}, true))
         {
-            if (!conversionOfJSONPathIsSafeToPrune(argument, node, *json_info, json_argument_types, getContext()))
+            if (!conversionOfJSONPathIsSafeToPrune(
+                    argument, node, *json_info, json_argument_types, has_preprocessor && !preprocessor->isCaseConversion(), getContext()))
                 return false;
             json_node = node;
             json_path_info = *json_info;

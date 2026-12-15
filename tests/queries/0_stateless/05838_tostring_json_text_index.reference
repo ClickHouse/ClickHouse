@@ -403,3 +403,78 @@ index condition: a needle that cannot cover the null of a non-finite number, a p
 ['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: All; tokens: ["x:null,y"])','Parts: 1/1','Granules: 1/2']
 ['Parts: 0 | Granules: 0','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: All; tokens: [])','Parts: 0/1','Granules: 0/2']
 ['Parts: 0 | Granules: 0','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: All; tokens: [])','Parts: 0/1','Granules: 0/2']
+a preprocessor of the index other than a case conversion of its column moves the tokens of the stored text; a text conversion is not pruned
+results: preprocessor replaceAll, toString-wrapped
+[1,2]
+[1]
+[1]
+results: preprocessor replaceAll, brute force
+[1,2]
+[1]
+[1]
+index condition: preprocessor replaceAll (no pruning)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+a lower of an expression that is not the index column is not a case conversion of the column: the stored tokens move, a text conversion is not pruned
+results: preprocessor lower of another expression, toString-wrapped
+[1,2]
+[1]
+results: preprocessor lower of another expression, brute force
+[1,2]
+[1]
+index condition: preprocessor lower of another expression (no pruning)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+a plain lower of the index column keeps every token of the text, only in another case: a string needle goes through the preprocessor and the index is used
+results: preprocessor lower, toString-wrapped (index used)
+[1]
+[]
+results: preprocessor lower, brute force
+[1]
+[]
+index condition: preprocessor lower (index used)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: All; tokens: ["bar", "foo"])','Parts: 1/1','Granules: 1/2']
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: All; tokens: [])','Parts: 1/1','Granules: 2/2']
+an array needle carries its tokens verbatim, and the preprocessor does not reach them: no pruning
+[1]
+[1]
+[1]
+results: preprocessor lower, string needles of the token functions, brute force
+[1]
+[1]
+[1]
+index condition: preprocessor lower, string needles of the token functions (index used)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: All; tokens: ["bar", "foo"])','Parts: 1/1','Granules: 1/2']
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: Any; tokens: ["foo", "zz"])','Parts: 1/1','Granules: 2/2']
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: All; tokens: ["bar", "foo"])','Parts: 1/1','Granules: 1/2']
+an array needle carries its tokens verbatim, and the preprocessor does not reach them: no pruning
+[1]
+[1]
+[1]
+results: preprocessor lower, array needles, brute force
+[1]
+[1]
+[1]
+index condition: preprocessor lower, array needles (no pruning)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+a lowerUTF8 of the index column keeps every token as well, some in another case or split: the index is used
+results: preprocessor lowerUTF8, toString-wrapped (index used)
+[1]
+[]
+[1]
+results: preprocessor lowerUTF8, brute force
+[1]
+[]
+[1]
+index condition: preprocessor lowerUTF8 (index used)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: All; tokens: ["foo", "straße"])','Parts: 1/1','Granules: 1/2']
+['Parts: 0 | Granules: 0','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: All; tokens: ["strasse"])','Parts: 0/1','Granules: 0/2']
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: All; tokens: ["straße"])','Parts: 1/1','Granules: 1/2']
+an array needle carries its tokens verbatim under lowerUTF8 as well: no pruning
+[1]
+[1]
+index condition: preprocessor lowerUTF8, array needle (no pruning)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
