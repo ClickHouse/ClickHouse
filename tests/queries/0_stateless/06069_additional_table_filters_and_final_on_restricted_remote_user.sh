@@ -17,6 +17,7 @@ $CLICKHOUSE_CLIENT -q "
     CREATE TABLE t (k UInt64) ENGINE = MergeTree ORDER BY k;
     INSERT INTO t VALUES (1), (2), (3);
     CREATE TABLE r (k UInt64, v UInt64) ENGINE = ReplacingMergeTree ORDER BY k;
+    SYSTEM STOP MERGES r;
     INSERT INTO r VALUES (1, 1);
     INSERT INTO r VALUES (1, 2);
     CREATE TABLE hidden (k UInt64) ENGINE = MergeTree ORDER BY k;
