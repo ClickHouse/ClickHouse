@@ -90,6 +90,22 @@ PrewhereInfo PrewhereInfo::clone() const
     return prewhere_info;
 }
 
+FilterDAGInfo PrewhereInfo::toFilterDAGInfo() &&
+{
+    chassert(need_filter);
+
+    auto & outputs = prewhere_actions.getOutputs();
+    NameSet output_names;
+    for (const auto * output : outputs)
+        output_names.insert(output->result_name);
+
+    for (const auto * input : prewhere_actions.getInputs())
+        if (output_names.insert(input->result_name).second)
+            outputs.push_back(input);
+
+    return {std::move(prewhere_actions), std::move(prewhere_column_name), remove_prewhere_column};
+}
+
 void PrewhereInfo::serialize(IQueryPlanStep::Serialization & ctx) const
 {
     prewhere_actions.serialize(ctx.out, ctx.registry);

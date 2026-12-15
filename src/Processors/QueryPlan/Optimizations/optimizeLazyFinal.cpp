@@ -734,11 +734,14 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
             if (input != filter_output)
                 sub_dag.getOutputs().push_back(input);
 
-        set_plan.addStep(std::make_unique<FilterStep>(
+        auto set_filter_step = std::make_unique<FilterStep>(
             set_plan.getCurrentHeader(),
             std::move(sub_dag),
             filter_step->getFilterColumnName(),
-            /*remove_filter_column=*/ true));
+            /*remove_filter_column=*/ true);
+        if (filter_step->isRowLevelFilterAfterRead())
+            set_filter_step->markAsRowLevelFilterAfterRead();
+        set_plan.addStep(std::move(set_filter_step));
     }
 
     /// Compute primary key expression and project to PK columns only.

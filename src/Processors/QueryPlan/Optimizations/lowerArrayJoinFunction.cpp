@@ -79,6 +79,8 @@ size_t tryLowerArrayJoinFunction(QueryPlan::Node * parent_node, QueryPlan::Nodes
         auto after_filter_step = std::make_unique<FilterStep>(
             array_join_output, std::move(extracted->after), filter_step->getFilterColumnName(), filter_step->removesFilterColumn());
         after_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
+        if (filter_step->isRowLevelFilterAfterRead())
+            after_filter_step->markAsRowLevelFilterAfterRead();
         after_step = std::move(after_filter_step);
     }
     else

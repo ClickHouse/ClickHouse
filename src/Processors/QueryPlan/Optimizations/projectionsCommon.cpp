@@ -266,6 +266,10 @@ bool QueryDAG::buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & 
 
     if (auto * filter = typeid_cast<FilterStep *>(step))
     {
+        /// The projection read applies all the conditions as one PREWHERE, which would run them before a late row-level filter.
+        if (filter->isRowLevelFilterAfterRead())
+            return false;
+
         const auto & actions = filter->getExpression();
         if (actions.hasArrayJoin())
             return false;

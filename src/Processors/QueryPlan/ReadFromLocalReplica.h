@@ -30,7 +30,7 @@ public:
     /// SETTINGS that are shipped to remote replicas.
     ContextPtr getContext() const { return context; }
 
-    void addFilter(FilterDAGInfo filter);
+    void addFilter(FilterDAGInfo filter, bool row_level_filter_after_read);
 
     /// The conjuncts (`ActionsDAG::extractConjunctionAtoms`) of a condition pushed down onto this step that
     /// the replicas would not get: those the splice into the query they are sent leaves out, or all of

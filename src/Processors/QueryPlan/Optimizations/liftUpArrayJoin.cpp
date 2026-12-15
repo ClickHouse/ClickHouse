@@ -58,6 +58,8 @@ size_t tryLiftUpArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
         auto new_filter_step = std::make_unique<FilterStep>(array_join_step->getOutputHeader(), std::move(split_actions.second),
                                                             filter_step->getFilterColumnName(), filter_step->removesFilterColumn());
         new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
+        if (filter_step->isRowLevelFilterAfterRead())
+            new_filter_step->markAsRowLevelFilterAfterRead();
         new_step = std::move(new_filter_step);
     }
 

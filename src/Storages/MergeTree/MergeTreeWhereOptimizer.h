@@ -66,7 +66,8 @@ public:
         bool is_final,
         const NameSet & columns_read_before_filter = {},
         const String & top_k_filter_column = {},
-        const ActionsDAG * existing_prewhere_actions = nullptr);
+        const ActionsDAG * existing_prewhere_actions = nullptr,
+        bool row_level_filter_after_read = false);
 
 private:
     struct Condition
@@ -168,6 +169,7 @@ private:
         bool has_existing_prewhere = false;
         const std::unordered_set<const ActionsDAG::Node *> * shared_nodes = nullptr;
         bool apply_string_filters_during_scan = false;
+        bool row_level_filter_after_read = false;
         const NameSet * columns_read_before_filter = nullptr;
         String top_k_filter_column;
     };

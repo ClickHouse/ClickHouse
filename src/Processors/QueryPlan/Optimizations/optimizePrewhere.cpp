@@ -521,6 +521,10 @@ void optimizePrewhere(
     if (suppress_for_vector_search && read_from_merge_tree_step && shouldSuppressPrewhereForVectorSearch(*read_from_merge_tree_step, settings))
         return;
 
+    const bool row_level_filter_after_read = source_step_with_filter->getQueryInfo().row_level_filter_after_read || filter_step->isRowLevelFilterAfterRead();
+    if (row_level_filter_after_read && hasOrderSensitiveFunctions(&filter_root_node))
+        return;
+
     /// Without statistics for a small read, the conditions are ordered by the sizes of their columns.
     ConditionSelectivityEstimatorPtr selectivity_estimator;
     if (single_node_sizing)
@@ -598,7 +602,8 @@ void optimizePrewhere(
         is_final,
         columns_read_before_filter,
         top_k_filter_column,
-        existing_prewhere_info ? &existing_prewhere_info->prewhere_actions : nullptr);
+        existing_prewhere_info ? &existing_prewhere_info->prewhere_actions : nullptr,
+        row_level_filter_after_read);
 
     if (optimize_result.prewhere_nodes.empty())
         return;
@@ -668,6 +673,8 @@ void optimizePrewhere(
             filter_step->getFilterColumnName(),
             filter_step->removesFilterColumn());
         new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
+        if (filter_step->isRowLevelFilterAfterRead())
+            new_filter_step->markAsRowLevelFilterAfterRead();
         new_step = std::move(new_filter_step);
     }
     else

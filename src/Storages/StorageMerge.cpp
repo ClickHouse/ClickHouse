@@ -1147,13 +1147,15 @@ static QueryPlanOptimizationSettings getChildPlanOptimizationSettings(
     return optimization_settings;
 }
 
-void ReadFromMerge::addFilter(FilterDAGInfo filter)
+void ReadFromMerge::addFilter(FilterDAGInfo filter, bool row_level_filter_after_read)
 {
     output_header = std::make_shared<const Block>(FilterTransform::transformHeader(
             *output_header,
             &filter.actions,
             filter.column_name,
             filter.do_remove_column));
+
+    PushedDownFilter pushed_down_filter{std::move(filter), row_level_filter_after_read};
 
     if (child_plans)
     {
@@ -1163,20 +1165,28 @@ void ReadFromMerge::addFilter(FilterDAGInfo filter)
             if (!child.plan.isInitialized())
                 continue;
 
-            auto filter_step = std::make_unique<FilterStep>(
-                child.plan.getCurrentHeader(),
-                filter.actions.clone(),
-                filter.column_name,
-                filter.do_remove_column);
-
-            child.plan.addStep(std::move(filter_step));
+            addPushedDownFilterStep(child.plan, pushed_down_filter);
 
             /// Push down this newly added filter if possible
             child.plan.optimize(getChildPlanOptimizationSettings(context, query_info, child.plan));
         }
     }
 
-    pushed_down_filters.push_back(std::move(filter));
+    pushed_down_filters.push_back(std::move(pushed_down_filter));
+}
+
+void ReadFromMerge::addPushedDownFilterStep(QueryPlan & plan, const PushedDownFilter & filter)
+{
+    auto filter_step = std::make_unique<FilterStep>(
+        plan.getCurrentHeader(),
+        filter.info.actions.clone(),
+        filter.info.column_name,
+        filter.info.do_remove_column);
+
+    if (filter.row_level_filter_after_read)
+        filter_step->markAsRowLevelFilterAfterRead();
+
+    plan.addStep(std::move(filter_step));
 }
 
 /// Mirrors the `passed_residual_cpu_step` check that `optimizeReadInOrder` does for a direct
@@ -1827,16 +1837,8 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                     is_smallest_column_requested,
                     column_names_to_read);
 
-                for (const auto & filter_info : pushed_down_filters)
-                {
-                    auto filter_step = std::make_unique<FilterStep>(
-                        child.plan.getCurrentHeader(),
-                        filter_info.actions.clone(),
-                        filter_info.column_name,
-                        filter_info.do_remove_column);
-
-                    child.plan.addStep(std::move(filter_step));
-                }
+                for (const auto & filter : pushed_down_filters)
+                    addPushedDownFilterStep(child.plan, filter);
 
                 removeDelayedMaterializingCTEsStepFor(child.plan, outer_materialized_ctes);
 
@@ -2421,6 +2423,7 @@ ReadFromMerge::ChildPlan ReadFromMerge::createPlanForTable(
 
     QueryPlan plan;
     bool applies_row_policy = false;
+    std::optional<FilterDAGInfo> prewhere_after_row_policy;
 
     bool must_return_interpreter_select_query_plan
         = processed_stage > QueryProcessingStage::FetchColumns && dynamic_cast<StorageMerge *>(storage.get());
@@ -2440,6 +2443,15 @@ ReadFromMerge::ChildPlan ReadFromMerge::createPlanForTable(
             {
                 modified_query_info.row_level_filter = std::move(row_level_filter);
                 applies_row_policy = true;
+            }
+            else
+            {
+                modified_query_info.row_level_filter_after_read = true;
+                if (modified_query_info.prewhere_info)
+                {
+                    prewhere_after_row_policy = std::move(*modified_query_info.prewhere_info).toFilterDAGInfo();
+                    modified_query_info.prewhere_info.reset();
+                }
             }
         }
 
@@ -2504,7 +2516,11 @@ ReadFromMerge::ChildPlan ReadFromMerge::createPlanForTable(
         applies_row_policy = true;
     }
 
-    return ChildPlan{.plan = std::move(plan), .stage = storage_stage, .applies_row_policy = applies_row_policy};
+    return ChildPlan{
+        .plan = std::move(plan),
+        .stage = storage_stage,
+        .applies_row_policy = applies_row_policy,
+        .prewhere_after_row_policy = std::move(prewhere_after_row_policy)};
 }
 
 namespace
@@ -2723,6 +2739,7 @@ void ReadFromMerge::RowPolicyData::addStorageFilter(SourceStepWithFilter * step)
 void ReadFromMerge::RowPolicyData::addFilterTransform(QueryPlan & plan, ContextPtr local_context) const
 {
     auto filter_step = std::make_unique<FilterStep>(plan.getCurrentHeader(), actions_dag.clone(), filter_column_name, true /* remove filter column */);
+    filter_step->markAsRowLevelFilterAfterRead();
     plan.addStep(std::move(filter_step));
 
     addCreatingSetsStep(plan, local_context);
@@ -2818,6 +2835,11 @@ FilterDAGInfoPtr ReadFromMerge::RowPolicyData::makeRowLevelFilter(
     return row_level_filter;
 }
 
+bool ReadFromMerge::RowPolicyData::requiresColumn(const String & column_name) const
+{
+    return std::ranges::contains(filter_actions->getRequiredColumns(), column_name);
+}
+
 StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
     ContextPtr query_context) const
 {
@@ -2831,8 +2853,8 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
     if (!filter_dag && !pushed_down_filters.empty())
     {
         ActionsDAG::NodeRawConstPtrs filter_nodes;
-        for (const auto & filter_info : pushed_down_filters)
-            filter_nodes.push_back(&filter_info.actions.findInOutputs(filter_info.column_name));
+        for (const auto & filter : pushed_down_filters)
+            filter_nodes.push_back(&filter.info.actions.findInOutputs(filter.info.column_name));
         pushed_down_filters_dag = ActionsDAG::buildFilterActionsDAG(filter_nodes);
         if (pushed_down_filters_dag)
             filter_dag = &*pushed_down_filters_dag;
@@ -3088,42 +3110,61 @@ void ReadFromMerge::convertAndFilterSourceStream(
 
     auto pipe_columns = before_block_header->getNamesAndTypesList();
 
+    auto add_alias_step = [&](const AliasData & alias)
     {
-        for (const auto & alias : aliases)
-        {
-            ActionsDAG actions_dag(pipe_columns);
+        ActionsDAG actions_dag(pipe_columns);
 
-            QueryTreeNodePtr query_tree = buildQueryTree(alias.expression, local_context);
-            query_tree->setAlias(alias.name);
+        QueryTreeNodePtr query_tree = buildQueryTree(alias.expression, local_context);
+        query_tree->setAlias(alias.name);
 
-            /// `ALIAS` expressions are stored SQL: read table names in them as written.
-            QueryAnalysisPass query_analysis_pass(
-                modified_query_info.table_expression,
-                /*only_analyze_=*/ false,
-                /*replaced_storage_=*/ nullptr,
-                /*view_source_in_subqueries_=*/ false,
-                /*allow_compound_table_identifier_qualification_=*/ false);
-            query_analysis_pass.run(query_tree, local_context);
+        /// `ALIAS` expressions are stored SQL: read table names in them as written.
+        QueryAnalysisPass query_analysis_pass(
+            modified_query_info.table_expression,
+            /*only_analyze_=*/ false,
+            /*replaced_storage_=*/ nullptr,
+            /*view_source_in_subqueries_=*/ false,
+            /*allow_compound_table_identifier_qualification_=*/ false);
+        query_analysis_pass.run(query_tree, local_context);
 
-            /// On the query info cache path nothing registered this expression's sets.
-            collectSets(query_tree, *modified_query_info.planner_context);
+        /// On the query info cache path nothing registered this expression's sets.
+        collectSets(query_tree, *modified_query_info.planner_context);
 
-            ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
-            PlannerActionsVisitor actions_visitor(modified_query_info.planner_context, empty_correlated_columns_set, false /*use_column_identifier_as_action_node_name*/);
-            const auto & [nodes, _] = actions_visitor.visit(actions_dag, query_tree);
+        ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
+        PlannerActionsVisitor actions_visitor(modified_query_info.planner_context, empty_correlated_columns_set, false /*use_column_identifier_as_action_node_name*/);
+        const auto & [nodes, _] = actions_visitor.visit(actions_dag, query_tree);
 
-            if (nodes.size() != 1)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected to have 1 output but got {}", nodes.size());
+        if (nodes.size() != 1)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected to have 1 output but got {}", nodes.size());
 
-            actions_dag.addOrReplaceInOutputs(actions_dag.addAlias(*nodes.front(), alias.name));
-            auto expression_step = std::make_unique<ExpressionStep>(child.plan.getCurrentHeader(), std::move(actions_dag));
-            child.plan.addStep(std::move(expression_step));
-        }
-    }
+        actions_dag.addOrReplaceInOutputs(actions_dag.addAlias(*nodes.front(), alias.name));
+        auto expression_step = std::make_unique<ExpressionStep>(child.plan.getCurrentHeader(), std::move(actions_dag));
+        child.plan.addStep(std::move(expression_step));
+    };
+
+    const bool applies_row_policy_here = row_policy_data_opt && !child.applies_row_policy;
+
+    /// Only the ALIAS columns the row policy reads are computed before it, so that the others are not computed for the rows it rejects.
+    for (const auto & alias : aliases)
+        if (applies_row_policy_here && row_policy_data_opt->requiresColumn(alias.name))
+            add_alias_step(alias);
 
     /// This is the filter for the individual source table, that's why filtering has to be done before all structure adaptations.
-    if (row_policy_data_opt && !child.applies_row_policy)
+    if (applies_row_policy_here)
         row_policy_data_opt->addFilterTransform(child.plan, local_context);
+
+    /// Before the remaining ALIAS columns: PREWHERE reads only physical columns of a child, see `supportedPrewhereColumns`.
+    if (child.prewhere_after_row_policy)
+    {
+        auto & prewhere = *child.prewhere_after_row_policy;
+        auto prewhere_step = std::make_unique<FilterStep>(
+            child.plan.getCurrentHeader(), std::move(prewhere.actions), prewhere.column_name, prewhere.do_remove_column);
+        prewhere_step->setStepDescription("Prewhere");
+        child.plan.addStep(std::move(prewhere_step));
+    }
+
+    for (const auto & alias : aliases)
+        if (!applies_row_policy_here || !row_policy_data_opt->requiresColumn(alias.name))
+            add_alias_step(alias);
 
     /** Output headers may differ from what StorageMerge expects in some cases.
       * When the child table engine produces a query plan for the stage after FetchColumns,
@@ -3503,8 +3544,8 @@ void ReadFromMerge::setPreferMultipleStreams()
 
 void ReadFromMerge::applyFilters(ActionDAGNodes added_filter_nodes)
 {
-    for (const auto & filter_info : pushed_down_filters)
-        added_filter_nodes.nodes.push_back(&filter_info.actions.findInOutputs(filter_info.column_name));
+    for (const auto & filter : pushed_down_filters)
+        added_filter_nodes.nodes.push_back(&filter.info.actions.findInOutputs(filter.info.column_name));
 
     SourceStepWithFilter::applyFilters(added_filter_nodes);
 
