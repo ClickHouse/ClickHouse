@@ -67,6 +67,11 @@ SELECT sum(x * 2), min(x + 1), max(1 - x), avg(x / 2), sum(x + 1), sum(x + inf),
 FROM values('x Float64', 1, inf, -inf, nan, 3) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
 SELECT sum(x * 2), min(x + 1), max(1 - x), avg(x / 2), sum(x + 1), sum(x + inf), min(x + inf), max(x - inf), min(x + nan), sum(nan + x)
 FROM values('x Float64', 1, inf, -inf, nan, 3) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1;
+-- If every value of a group is NaN, the result is the default value of the function, and the operation is not applied to it.
+SELECT k, min(x + 1), max(1 - x), sum(x * -2), min(x * -2), avg(x + 1) FROM values('k UInt8, x Float64', (1, nan), (2, 5)) GROUP BY k ORDER BY k
+SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
+SELECT k, min(x + 1), max(1 - x), sum(x * -2), min(x * -2), avg(x + 1) FROM values('k UInt8, x Float64', (1, nan), (2, 5)) GROUP BY k ORDER BY k
+SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1;
 
 SELECT '-- functions with if';
 SELECT sum(if(id % 2 = 0, x, 0)), avg(if(id % 2 = 0, x, NULL)), count(if(id % 2 = 0, x, NULL)), sumIf(x, id % 2 = 0), countIf(x, id % 2 = 0)

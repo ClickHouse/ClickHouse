@@ -43,6 +43,10 @@ nan	0	0	0	0	0	2
 -- arithmetic operations with constants
 nan	-inf	inf	nan	nan	inf	inf	-inf	0	0
 nan	-inf	inf	nan	nan	inf	inf	-inf	0	0
+1	0	0	0	0	nan
+2	6	-4	-10	-10	6
+1	0	0	0	0	nan
+2	6	-4	-10	-10	6
 -- functions with if
 2000	50	40	2000	40
 2000	50	40	2000	40

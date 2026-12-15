@@ -1,6 +1,7 @@
 #include <Analyzer/Passes/AggregateFunctionsArithmeticOperationsPass.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
 
 #include <Core/Field.h>
 #include <Functions/FunctionFactory.h>
@@ -69,11 +70,6 @@ bool isFiniteNonZero(const Field & value)
     if (value.getType() == Field::Types::Float64)
         return isFinite(value.safeGet<Float64>()) && value.safeGet<Float64>() != 0;
     return value != zeroField(value);
-}
-
-bool isFiniteOrNotFloat(const Field & value)
-{
-    return value.getType() != Field::Types::Float64 || isFinite(value.safeGet<Float64>());
 }
 
 /** Rewrites:   sum([multiply|divide]) -> [multiply|divide](sum)
@@ -174,9 +170,13 @@ public:
             && !isFiniteNonZero(constant_node->getValue()))
             return;
 
-        /// With `aggregate_functions_skip_nan`, the rows in which the operation gives NaN are skipped. For a constant
-        /// that is NaN or infinity, these are not the rows in which the argument is NaN: `inf - inf` is NaN.
-        if (getSettings()[Setting::aggregate_functions_skip_nan] && !isFiniteOrNotFloat(constant_node->getValue()))
+        /// With `aggregate_functions_skip_nan`, the function skips the rows in which the operation gives NaN, and
+        /// the operation on the result of the function is not the same. If every row of a group is skipped,
+        /// `min(x + 1)` is the default value, 0, while `min(x) + 1` is 1, and `sum(x * -2)` is 0, while `sum(x) * -2` is -0.
+        /// For a constant that is NaN or infinity, the skipped rows are not the rows in which the argument is NaN:
+        /// `inf - inf` is NaN.
+        if (getSettings()[Setting::aggregate_functions_skip_nan]
+            && canAggregateFunctionSkipNaN(*aggregate_function_node->getAggregateFunction()))
             return;
 
         /** Need reverse max <-> min for:
