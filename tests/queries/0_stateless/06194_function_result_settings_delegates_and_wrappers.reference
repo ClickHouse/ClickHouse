@@ -69,3 +69,11 @@ json extract bool key	1
 dynamic bloom filter	1
 variant bloom filter	1
 nullable to timezone	1
+tuple cast to json	1
+split with a negative limit	1
+function by name expected	49
+function by name	49
+date equals utc	1
+date32 equals utc expected	1
+date32 equals utc	1
+enums equal	1

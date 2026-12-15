@@ -109,7 +109,8 @@ public:
         const auto & max_substrings = arguments[max_substrings_position].column;
         if (!max_substrings || !isNativeInteger(arguments[max_substrings_position].type))
             return true;
-        return max_substrings->getUInt(0) != 0;
+        /// A negative limit is read as one no `String` reaches.
+        return static_cast<Int64>(max_substrings->getUInt(0)) > 0;
     }
 
     /// Per-Generator opt-in to declarative signatures: when the Generator defines a

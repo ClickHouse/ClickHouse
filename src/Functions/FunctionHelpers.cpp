@@ -642,11 +642,21 @@ bool conversionResultDependsOnSetting(
     /// A `Dynamic`, `Variant` or `JSON` value can hold a value of any type at runtime.
     auto may_hold_any = [](const IDataType & type) { return isDynamic(type) || isVariant(type) || isObject(type); };
 
+    /// The settings that `getJSONRoundTripFormatSettings` fixes for a value written as `JSON` text.
+    static const FunctionResultSetting round_trip_settings[] = {
+        Setting::output_format_json_quote_64bit_integers, Setting::output_format_json_quote_64bit_floats,
+        Setting::output_format_json_quote_denormals, Setting::output_format_float_precision, Setting::output_format_decimal_trailing_zeros,
+        Setting::output_format_trim_fixed_string, Setting::output_format_always_write_decimal_point_in_float_and_decimal,
+        Setting::interval_output_format, Setting::output_format_json_named_tuples_as_objects,
+        Setting::output_format_json_skip_null_value_in_named_tuples, Setting::output_format_json_map_as_array_of_tuples};
+
     if (std::ranges::contains(inference_settings, setting))
         return has_type(to, [](const IDataType & type) { return isDynamic(type) || isVariant(type) || isObject(type); });
     /// A value other than text becomes `JSON` through `JSON` text, e.g. `CAST(tuple(d) AS JSON)`.
     const auto from_type = removeNullable(removeLowCardinality(from));
     const bool written_as_json = has_type(to, [](const IDataType & type) { return isObject(type); }) && !isStringOrFixedString(from_type);
+    if (written_as_json && std::ranges::contains(round_trip_settings, setting) && !has_type(from, may_hold_any))
+        return false;
 
     if (std::ranges::contains(parsing_settings, setting))
         return (written_as_json || has_type(from, [&](const IDataType & type) { return is_text(type) || may_hold_any(type); }))
@@ -764,19 +774,36 @@ bool comparisonResultDependsOnSetting(const FunctionResultSetting & setting, con
     auto may_hold_any = [](const IDataType & type) { return isDynamic(type) || isVariant(type) || isObject(type); };
     if (setting == FunctionResultSetting(Setting::decimal_check_overflow))
         return either_has([&](const IDataType & type) { return isDecimal(type) || may_hold_any(type); });
+    /// Only text compared with an `Enum` is validated.
     if (setting == FunctionResultSetting(Setting::validate_enum_literals_in_operators))
-        return either_has([&](const IDataType & type) { return isEnum(type) || may_hold_any(type); });
+    {
+        auto has_enum = [&](const DataTypePtr & type) { return anyInTypeTree(*type, [&](const IDataType & t) { return isEnum(t) || may_hold_any(t); }); };
+        auto has_text = [&](const DataTypePtr & type)
+            { return anyInTypeTree(*type, [&](const IDataType & t) { return isStringOrFixedString(t) || may_hold_any(t); }); };
+        return (has_enum(left) && has_text(right)) || (has_enum(right) && has_text(left));
+    }
     if (setting == FunctionResultSetting(Setting::use_variant_default_implementation_for_comparisons))
         return either_has(may_hold_any);
 
-    /// A `Date` compared with a time is the midnight of the session in their common type, which can lose the time zone of the time,
-    /// e.g. `DateTime64` of a `Date32` and a `DateTime('UTC')`.
+    /// A `Date` compared with a time is the midnight of the session in their common type, if it has no explicit time zone, e.g.
+    /// `DateTime64` of a `Date32` and a `DateTime('UTC')`.
     if (setting == FunctionResultSetting(Setting::session_timezone))
     {
         auto has_date = [](const IDataType & type) { return isDateOrDate32(type); };
         auto has_time = [](const IDataType & type) { return isDateTime(type) || isDateTime64(type); };
         if ((anyInTypeTree(*left, has_date) && anyInTypeTree(*right, has_time)) || (anyInTypeTree(*right, has_date) && anyInTypeTree(*left, has_time)))
-            return true;
+        {
+            auto common_type = tryGetLeastSupertype(DataTypes{left, right});
+            if (!common_type)
+                return true;
+            auto has_implicit_time_zone = [](const IDataType & type)
+            {
+                const auto * time_zone = dynamic_cast<const TimezoneMixin *>(&type);
+                return time_zone && !time_zone->hasExplicitTimeZone();
+            };
+            if (anyInTypeTree(*common_type, has_implicit_time_zone))
+                return true;
+        }
     }
 
     /// Text compared with a `Bool` is parsed with its spellings.

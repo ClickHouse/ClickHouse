@@ -326,6 +326,35 @@ SETTINGS force_data_skipping_indices = 'ix', session_timezone = 'Pacific/Kiritim
 SELECT 'nullable to timezone', count() FROM t_nullable_to_timezone WHERE toTimezone(dt, 'UTC') = toDateTime(1, 'UTC')
 SETTINGS force_primary_key = 1, session_timezone = 'Pacific/Kiritimati';
 
+CREATE TABLE t_tuple_cast_to_json (f Float64) ENGINE = MergeTree ORDER BY JSONHas(CAST(CAST(tuple(f), 'Tuple(a Float64)') AS JSON), 'a');
+INSERT INTO t_tuple_cast_to_json VALUES (1);
+CREATE TABLE t_split_negative_limit (s String) ENGINE = MergeTree ORDER BY splitByChar(',', s, -1) SETTINGS index_granularity = 1;
+INSERT INTO t_split_negative_limit VALUES ('a,b'), ('x,z');
+CREATE TABLE t_function_by_name (n UInt64, b Bool) ENGINE = MergeTree
+ORDER BY cityHash64(n, arrayMap(toString, [b])[1]) SAMPLE BY cityHash64(n, arrayMap(toString, [b])[1]) SETTINGS index_granularity = 1;
+INSERT INTO t_function_by_name SELECT number, true FROM numbers(100);
+CREATE TABLE t_date_equals_utc (d Date, dt DateTime('UTC')) ENGINE = MergeTree ORDER BY toUInt64(d = dt) SETTINGS index_granularity = 1;
+INSERT INTO t_date_equals_utc VALUES ('2024-01-01', '2024-01-01 00:00:00'), ('2024-01-01', '2024-01-01 01:00:00');
+CREATE TABLE t_date32_equals_utc (d Date32, dt DateTime('UTC')) ENGINE = MergeTree ORDER BY toUInt64(d = dt) SETTINGS index_granularity = 1;
+INSERT INTO t_date32_equals_utc VALUES ('2024-01-01', '2024-01-01 00:00:00'), ('2024-01-01', '2023-12-31 10:00:00');
+CREATE TABLE t_enums_equal (a Enum8('x' = 1, 'y' = 2), b Enum8('x' = 1, 'y' = 2)) ENGINE = MergeTree ORDER BY toUInt8(a = b);
+INSERT INTO t_enums_equal VALUES ('x', 'x');
+
+SELECT 'tuple cast to json', count() FROM t_tuple_cast_to_json WHERE JSONHas(CAST(CAST(tuple(f), 'Tuple(a Float64)') AS JSON), 'a') = 1
+SETTINGS force_primary_key = 1, output_format_float_precision = 4;
+SELECT 'split with a negative limit', count() FROM t_split_negative_limit WHERE splitByChar(',', s, -1) = ['a', 'b']
+SETTINGS force_primary_key = 1, splitby_max_substrings_includes_remaining_string = 1;
+SELECT 'function by name expected', count() FROM t_function_by_name WHERE cityHash64(n, arrayMap(toString, [b])[1]) < 9223372036854775808
+SETTINGS bool_true_representation = 'yes', use_primary_key = 0;
+SELECT 'function by name', count() FROM t_function_by_name SAMPLE 0.5 SETTINGS bool_true_representation = 'yes';
+SELECT 'date equals utc', count() FROM t_date_equals_utc WHERE toUInt64(d = dt) = 1
+SETTINGS force_primary_key = 1, session_timezone = 'Pacific/Kiritimati';
+SELECT 'date32 equals utc expected', count() FROM t_date32_equals_utc WHERE toUInt64(d = dt) = 1
+SETTINGS session_timezone = 'Pacific/Kiritimati', use_primary_key = 0;
+SELECT 'date32 equals utc', count() FROM t_date32_equals_utc WHERE toUInt64(d = dt) = 1 SETTINGS session_timezone = 'Pacific/Kiritimati';
+SELECT 'enums equal', count() FROM t_enums_equal WHERE toUInt8(a = b) = 1
+SETTINGS force_primary_key = 1, validate_enum_literals_in_operators = 1;
+
 DROP TABLE t_concat_one_argument;
 DROP TABLE t_tuple_to_json_parser;
 DROP TABLE t_tuple_to_json_time;
@@ -371,3 +400,9 @@ DROP TABLE t_json_extract_bool_key;
 DROP TABLE t_dynamic_bloom;
 DROP TABLE t_variant_bloom;
 DROP TABLE t_nullable_to_timezone;
+DROP TABLE t_tuple_cast_to_json;
+DROP TABLE t_split_negative_limit;
+DROP TABLE t_function_by_name;
+DROP TABLE t_date_equals_utc;
+DROP TABLE t_date32_equals_utc;
+DROP TABLE t_enums_equal;

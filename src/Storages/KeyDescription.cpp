@@ -117,6 +117,38 @@ void collectResultSettings(
 
     VectorWithMemoryTracking<const ActionsDAG::Node *> enclosing;
     size_t conditional_depth = 0;
+
+    /// Adds the settings of `registered` that apply to `built`, or all of them without it, to those of `expression`.
+    auto add_settings = [&](const auto & registered, const IFunctionBase * built, const String & expression)
+    {
+        auto entry = std::ranges::find(result_settings, expression, &ResultSettingsOfExpression::expression);
+        for (size_t i = 0; i < registered.settings.size(); ++i)
+        {
+            if (built && !built->resultDependsOnSetting(registered.settings[i]))
+                continue;
+            if (entry == result_settings.end())
+            {
+                result_settings.push_back({expression, {}});
+                entry = std::prev(result_settings.end());
+            }
+            if (!entry->settings.tryGet(registered.names[i]))
+                entry->settings.emplace_back(registered.names[i], settings.getByIndex(registered.indices[i]));
+        }
+    };
+
+    /// Adds the settings of the calls in the body of a lambda that is not written as one, e.g. `toString` in `arrayMap(toString, a)`.
+    auto add_settings_of_body = [&](this auto & self, const ActionsDAG & body, const String & expression) -> void
+    {
+        for (const auto & body_node : body.getNodes())
+        {
+            if (const auto * nested = tryGetLambdaBody(body_node))
+                self(*nested, expression);
+            if (body_node.type != ActionsDAG::ActionType::FUNCTION || !body_node.function_base)
+                continue;
+            if (const auto * registered = FunctionFactory::instance().tryGetResultSettings(body_node.function_base->getName()))
+                add_settings(*registered, body_node.function_base.get(), expression);
+        }
+    };
     /// `lambda_body`: the nodes of the body of the lambda around `ast_node`, if any. A call there has no node in `dag`.
     /// `at_position`: the node in the same position under the node of the parent, for a call whose name differs from the AST, e.g. of
     /// `toString` for `concat` of one argument, or of a call with a constant inside, which the analyzer names by its type.
@@ -163,22 +195,8 @@ void collectResultSettings(
             const auto * registered_by_built = built ? FunctionFactory::instance().tryGetResultSettings(built->getName()) : nullptr;
             for (const auto * registered : {registered_by_name, registered_by_built == registered_by_name ? nullptr : registered_by_built})
             {
-                if (!registered)
-                    continue;
-                const String & expression = enclosing.back()->result_name;
-                auto entry = std::ranges::find(result_settings, expression, &ResultSettingsOfExpression::expression);
-                for (size_t i = 0; i < registered->settings.size(); ++i)
-                {
-                    if (built && !built->resultDependsOnSetting(registered->settings[i]))
-                        continue;
-                    if (entry == result_settings.end())
-                    {
-                        result_settings.push_back({expression, {}});
-                        entry = std::prev(result_settings.end());
-                    }
-                    if (!entry->settings.tryGet(registered->names[i]))
-                        entry->settings.emplace_back(registered->names[i], settings.getByIndex(registered->indices[i]));
-                }
+                if (registered)
+                    add_settings(*registered, built, enclosing.back()->result_name);
             }
         }
 
@@ -204,6 +222,16 @@ void collectResultSettings(
                 }
                 else
                 {
+                    const ActionsDAG * body = same_arity ? tryGetLambdaBody(*call->children[i]) : nullptr;
+                    if (body && !enclosing.empty())
+                        add_settings_of_body(*body, enclosing.back()->result_name);
+                    /// A function passed by name without a node to ask, e.g. folded, counts all its declared settings.
+                    const auto * identifier = arguments[i]->as<ASTIdentifier>();
+                    const auto * registered = !body && !call && identifier && !enclosing.empty()
+                        ? FunctionFactory::instance().tryGetResultSettings(identifier->name())
+                        : nullptr;
+                    if (registered)
+                        add_settings(*registered, nullptr, enclosing.back()->result_name);
                     self(*arguments[i], lambda_body, same_arity ? call->children[i] : nullptr);
                 }
             }
