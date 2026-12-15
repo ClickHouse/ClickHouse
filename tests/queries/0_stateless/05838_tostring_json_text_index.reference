@@ -478,3 +478,16 @@ an array needle carries its tokens verbatim under lowerUTF8 as well: no pruning
 [1]
 index condition: preprocessor lowerUTF8, array needle (no pruning)
 ['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+a column of the table can carry the name of the index column: only the index function over a JSON column stores the text of a path
+results: a column named like the index column, toString-wrapped
+[1]
+[1]
+[1]
+results: a column named like the index column, brute force
+[1]
+[1]
+[1]
+index condition: a column named like the index column (no pruning)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']

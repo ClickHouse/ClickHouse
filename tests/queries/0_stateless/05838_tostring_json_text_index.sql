@@ -3,7 +3,7 @@
 -- the text the index stores, like an explicit CAST. No pruning where the predicate does not compare that text or
 -- may fail on a row: rendering format settings, typed FixedString paths, a DateTime-shaped needle on a path that
 -- may hold a DateTime without a time zone, casts to another type or an array of it, Nullable subcolumns, type-specific reads,
--- a declared JSON or Dynamic path, a non-finite number in the JSON text of an undeclared path., a preprocessor of the index other than a case conversion.
+-- a declared JSON or Dynamic path, a non-finite number in the JSON text of an undeclared path., a preprocessor of the index other than a case conversion, a column named like the index one.
 SET enable_json_type = 1;
 
 DROP TABLE IF EXISTS test_tostring_json_text_index;
@@ -1272,3 +1272,38 @@ SELECT groupArray(line) FROM (
 
 DROP TABLE test_tostring_json_text_index_preprocessor_lower_utf8;
 
+SELECT 'a column of the table can carry the name of the index column: only the index function over a JSON column stores the text of a path';
+DROP TABLE IF EXISTS test_tostring_json_text_index_same_name;
+CREATE TABLE test_tostring_json_text_index_same_name
+(
+    id UInt32,
+    data JSON(a String),
+    `JSONAllValues(data)` Array(String),
+    INDEX vals `JSONAllValues(data)` TYPE text(tokenizer = 'array')
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+INSERT INTO test_tostring_json_text_index_same_name (id, data, `JSONAllValues(data)`) VALUES (1, '{"a": "needle"}', ['unrelated']), (2, '{"a": "other"}', ['needle']);
+
+SELECT 'results: a column named like the index column, toString-wrapped';
+SELECT groupArray(id) FROM test_tostring_json_text_index_same_name WHERE toString(data.a) = 'needle';
+SELECT groupArray(id) FROM test_tostring_json_text_index_same_name WHERE toString(data.a) IN ('needle');
+SELECT groupArray(id) FROM test_tostring_json_text_index_same_name WHERE has(['needle'], toString(data.a));
+SELECT 'results: a column named like the index column, brute force';
+SELECT groupArray(id) FROM test_tostring_json_text_index_same_name WHERE toString(data.a) = 'needle' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_same_name WHERE toString(data.a) IN ('needle') SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_same_name WHERE has(['needle'], toString(data.a)) SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: a column named like the index column (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_same_name WHERE toString(data.a) = 'needle')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_same_name WHERE toString(data.a) IN ('needle'))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_same_name WHERE has(['needle'], toString(data.a)))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+DROP TABLE test_tostring_json_text_index_same_name;

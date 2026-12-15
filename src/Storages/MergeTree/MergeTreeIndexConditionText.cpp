@@ -1591,6 +1591,9 @@ static bool conversionOfJSONPathIsSafeToPrune(
         return false;
     if (!isStringConversionOfJSONPath(argument, node))
         return true;
+    /// Only the index function over a `JSON` column stores the text of a path, and a column of the table can carry its name.
+    if (!json_argument_types.contains(json_info.header_position))
+        return false;
     if (typeHoldsJSONOrDynamic(path_type))
         return false;
     /// The needle is looked up in the preprocessed text, so a needle the preprocessor did not reach is not found there.
