@@ -1073,7 +1073,7 @@ S&#39;il est activé, les fonctions &#39;least&#39; et &#39;greatest&#39; renvoi
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "Les fonctions non déterministes et dépendantes des blocs utilisées à côté de la fonction `arrayJoin` sont évaluées comme avec la clause `ARRAY JOIN`."}]}]} />
 
-Détermine la manière dont sont évaluées les fonctions non déterministes et dépendantes des blocs utilisées à côté de la fonction `arrayJoin`. Par défaut, `rand()` renvoie une valeur différente pour chaque ligne de sortie et `runningDifference` ou `neighbor` voient les blocs issus de l&#39;expansion, comme avec la clause `ARRAY JOIN`. Activez ce paramètre pour retrouver le comportement des versions antérieures.
+Détermine la manière dont sont évaluées les fonctions non déterministes et dépendantes des blocs utilisées à côté de la fonction `arrayJoin`. Par défaut, `rand()` renvoie une valeur différente pour chaque ligne de sortie et `runningDifference` ou `neighbor` voient les blocs issus de l&#39;expansion, comme avec la clause `ARRAY JOIN`. Activez ce paramètre pour retrouver le comportement des versions antérieures : la fonction `arrayJoin` n&#39;est alors pas planifiée comme une étape `ARRAY JOIN`, comme avec `query_plan_lower_array_join_function = 0`.
 
 ## legacy_column_name_of_tuple_literal {#legacy_column_name_of_tuple_literal}
 
@@ -1462,6 +1462,21 @@ Le délai d’attente avant une nouvelle tentative de lecture depuis RabbitMQ.
 0 - aucune restriction en mode lecture seule. 1 - uniquement les requêtes de lecture, ainsi que la modification des paramètres explicitement autorisés. 2 - uniquement les requêtes de lecture, ainsi que la modification des paramètres, à l&#39;exception du paramètre &#39;readonly&#39;.
 
 Ne rendez pas `readonly` lui-même modifiable lorsque `readonly = 1` : une session pourrait alors le désactiver avec `SET readonly = 0`, sauf si la même contrainte interdit également `0`. Consultez [contraintes sur les paramètres](/fr/concepts/features/configuration/settings/constraints-on-settings#readonly-changeable-in-readonly).
+
+## reattach_tables_before_query_execution_probability {#reattach_tables_before_query_execution_probability}
+
+<SettingsInfoBlock type="Float" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre réservé aux tests."}]}]} />
+
+À des fins de test. Avant chaque requête, exécute `DETACH` puis `ATTACH` sur chaque table de la base de données courante avec cette probabilité, indépendamment des tables utilisées par la requête et de son type.
+
+Seules les tables des bases de données `Atomic` et `Ordinary` sont rattachées, à l&#39;exception de la base de données `system`. Sont ignorées : les tables qui conservent leurs données uniquement en mémoire (`Memory`, `Buffer`, `Set` et `Join` avec `persistent = 0`), les dictionnaires, les tables soumises à des verrous d&#39;action (par exemple après `SYSTEM STOP MERGES`), les tables en cours d&#39;utilisation par une autre requête ou une opération DDL, ainsi que les tables sur lesquelles l&#39;utilisateur ne peut pas lui-même exécuter `DETACH` et `ATTACH`. Les tables d&#39;une vue matérialisée ou d&#39;un alias soumis à des verrous d&#39;action sont également ignorées. Aucune table n&#39;est rattachée au sein d&#39;une transaction. Seules les requêtes initiales sont concernées, à l&#39;exclusion des requêtes internes et secondaires.
+
+Valeurs possibles :
+
+* 0 — Désactivé.
+* Nombre positif à virgule flottante dans la plage [0..1].
 
 ## recursive_cte_max_steps_in_type_inference {#recursive_cte_max_steps_in_type_inference}
 
