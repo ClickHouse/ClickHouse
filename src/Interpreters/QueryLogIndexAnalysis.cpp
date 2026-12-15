@@ -245,6 +245,10 @@ bool QueryLogIndexAnalysisCollector::canLogConditions(const IAST & ast, std::str
     /// which a condition can show transformed, as a number extracted from the URL.
     if (maskCredentialsInText(query))
         return false;
+    /// The values of query parameters are substituted into the query, so a condition can show them as well.
+    for (const auto & [name, value] : query_parameters)
+        if (maskCredentialsInText(std::string_view(value)))
+            return false;
 
     if (const auto masker = SensitiveDataMasker::getInstance())
     {
