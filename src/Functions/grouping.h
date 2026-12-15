@@ -52,7 +52,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & /*arguments*/) const override
     {
-        return make_intrusive<DataTypeUInt64>();
+        return std::make_shared<DataTypeUInt64>();
     }
 
     template <typename AggregationKeyChecker>

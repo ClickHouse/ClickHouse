@@ -2,7 +2,6 @@
 
 #include <string>
 #include <Core/Names.h>
-#include <Interpreters/Context_fwd.h>
 #include <Storages/ColumnsDescription.h>
 
 
@@ -27,18 +26,6 @@ struct DataTypeValidationSettings
 };
 
 void validateDataType(const DataTypePtr & type, const DataTypeValidationSettings & settings);
-
-/// Throws if an `AggregateFunction` type inside `type` uses a function that `settings` forbid, see `IAggregateFunction::checkAllowedBySettings`.
-/// For a type chosen for storage by a fresh definition (`CREATE`, `ALTER`), not for types of already stored data.
-void validateAggregateFunctionTypes(const DataTypePtr & type, const Settings & settings);
-
-/// Marks `context` as the context of a stored definition (a default, a projection, a TTL), which was checked against the settings of
-/// the query that defined it, so that the aggregates in it are not checked against the settings of the current query
-/// (`IAggregateFunction::checkAllowedBySettings`). The settings and the query context are kept: the expression may read them.
-void markContextForStoredDefinition(const ContextMutablePtr & context);
-
-/// A copy of `context` with `markContextForStoredDefinition` applied.
-ContextMutablePtr createContextForStoredDefinition(const ContextPtr & context);
 
 /// Parses a common argument for table functions such as table structure given in string
 [[nodiscard]] ColumnsDescription parseColumnsListFromString(const std::string & structure, const ContextPtr & context);

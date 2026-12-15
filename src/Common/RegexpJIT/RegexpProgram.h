@@ -18,8 +18,9 @@
   * (falling back to RE2 for a pattern we could have handled) are harmless, false positives
   * (accepting a pattern whose semantics we get wrong) are bugs.
   *
-  * Results are those of RE2 in UTF-8 mode: a quantified set with bytes >= 0x80 matches code points (see `Op::set`).
-  * Any other construct that would require Unicode-aware matching makes the parser bail out.
+  * Semantics are byte-wise (Latin-1), matching how RE2 is used by the affected functions when
+  * the pattern stays in the supported subset; any construct that would require Unicode-aware
+  * matching makes the parser bail out.
   */
 namespace DB::RegexpJIT
 {
@@ -101,7 +102,6 @@ struct Op
     std::vector<uint8_t> literal;
 
     /// OpKind::CharQuant
-    /// A set with a byte >= 0x80 has all of them and matches code points as RE2 does (`Compiler::Add_80_10ffff`).
     CharSet set;
     uint32_t min = 1;
     uint32_t max = 1;                       /// UINT32_MAX means unbounded.
@@ -127,7 +127,6 @@ struct RegexpProgram
     bool anchored_end = false;     /// Whole pattern ends with `$`.
     bool case_insensitive = false;
     bool dot_all = false;          /// `(?s)` - `.` matches newline too.
-    bool matches_code_points = false; /// Has a quantified set with non-ASCII bytes, see `Op::set`.
 };
 
 struct ParseFlags

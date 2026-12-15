@@ -67,7 +67,7 @@ public:
 
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName &) const override
     {
-        return make_intrusive<DataTypeUInt64>();
+        return std::make_shared<DataTypeUInt64>();
     }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr & result_type, size_t input_rows_count) const override
