@@ -22,6 +22,7 @@
 #include <Processors/IProcessor_fwd.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/Elasticsearch/ElasticsearchConfiguration.h>
+#include <Storages/Elasticsearch/ElasticsearchFieldCatalog.h>
 #include <Storages/Elasticsearch/ElasticsearchSettings.h>
 #include <Storages/Elasticsearch/StorageElasticsearch.h>
 #include <Storages/Elasticsearch/ElasticsearchClient.h>
@@ -350,14 +351,18 @@ void ReadFromElasticsearch::applyFilters(ActionDAGNodes added_filter_nodes)
             break ;
     }
 
+    if (!do_pushdown)
+        return;
+
     auto transport = std::make_shared<const ElasticsearchTransport>(es_config, context);
     
-    /// 1. Build field catalog: vector of Field Info entries
-    ///     - Walk through the nodes in Filter and find all the subcolumns requested
-    ///     - Make index request to Elasticsearch using exactly the subfields in the filter
-    ///     - Parse information about index and fill the vector of structures FieldInfo
-    /// 2. Walk through the catalog and for every entry translate it into a filter in ES
-    ///  
+    /// Get ES index catalog
+    ElasticsearchFieldCatalog catalog{}; 
+
+    if (need_mapping)
+        catalog = fetchElasticsearchFieldCatalog(*transport, es_config.index);
+
+    auto filter_array = translateFilter(*filter_actions_dag, catalog, context);
 }
 
 StorageElasticsearch::StorageElasticsearch(

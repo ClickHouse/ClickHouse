@@ -23,8 +23,8 @@ struct ElasticsearchFieldInfo
 
 using ElasticsearchFieldCatalog = UnorderedMapWithMemoryTracking<String, ElasticsearchFieldInfo>;
 
-ElasticsearchFieldCatalog fetchElasticsearchFieldCatalog(const ElasticsearchTransport &, const String &);
+ElasticsearchFieldCatalog fetchElasticsearchFieldCatalog(const ElasticsearchTransport & transport, const String & index);
 
-ElasticsearchFieldCatalog parseElasticsearchFieldCatalog(const Poco::JSON::Object::Ptr & mapping, const Poco::JSON::Object::Ptr & field_mapping);
+ElasticsearchFieldCatalog parseElasticsearchFieldCatalog(const Poco::JSON::Object::Ptr & mapping_response, const Poco::JSON::Object::Ptr & field_mapping_response);
 
 }

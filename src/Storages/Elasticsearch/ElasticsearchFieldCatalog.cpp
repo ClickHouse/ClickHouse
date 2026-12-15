@@ -13,6 +13,7 @@
 #include <Poco/URI.h>
 #include <Common/Exception.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -27,7 +28,7 @@ namespace
 
 struct MappingStructure
 {
-    Strings excluded_prefixes;
+    VectorWithMemoryTracking<String> excluded_prefixes;
     UnorderedSetWithMemoryTracking<String> multi_field_names;
     UnorderedSetWithMemoryTracking<String> runtime_names;
 };
@@ -318,8 +319,8 @@ ElasticsearchFieldCatalog fetchElasticsearchFieldCatalog(const ElasticsearchTran
     String path_for_mapping = fmt::format("/{}/_mapping", encoded_index);
     String path_for_mapping_with_fields = fmt::format("/{}/_mapping/field/*?include_defaults=true", encoded_index);
 
-    auto mapping = readElasticsearchJSONObject(*transport.sendRequest(Poco::Net::HTTPRequest::HTTP_GET, path_for_mapping, ""));
     auto mapping_with_fields = readElasticsearchJSONObject(*transport.sendRequest(Poco::Net::HTTPRequest::HTTP_GET, path_for_mapping_with_fields, ""));
+    auto mapping = readElasticsearchJSONObject(*transport.sendRequest(Poco::Net::HTTPRequest::HTTP_GET, path_for_mapping, ""));
 
     return parseElasticsearchFieldCatalog(mapping, mapping_with_fields);
 }
