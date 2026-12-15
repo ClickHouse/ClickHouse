@@ -105,6 +105,20 @@ ASTPtr TimeSeriesIDGenerator::tryGetDefault(const DataTypePtr & id_type)
 }
 
 
+bool TimeSeriesIDGenerator::tagsHashIs128Bit(const DataTypePtr & id_type)
+{
+    /// For a two-component tuple the id is a hash of the metric name and a hash of the tags.
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(id_type.get()))
+    {
+        const auto & element_types = tuple_type->getElements();
+        if (element_types.size() == 2)
+            return !WhichDataType(removeLowCardinality(*element_types[1])).isUInt64();
+        return false;
+    }
+    return !WhichDataType(removeLowCardinality(id_type)).isUInt64();
+}
+
+
 ASTPtr TimeSeriesIDGenerator::getDefault(const DataTypePtr & id_type, const StorageID & table_id)
 {
     if (auto expression = tryGetDefault(id_type))

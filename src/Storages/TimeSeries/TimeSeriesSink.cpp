@@ -1026,7 +1026,7 @@ namespace
         for (const auto & column : tags_block)
         {
             auto res_column = one_bucket_per_series ? column.column : column.column->replicate(replicate_offsets);
-            res.insert(ColumnWithTypeAndName{std::move(res_column), column.type, column.name});
+            res.insert(ColumnWithTypeAndName{res_column, column.type, column.name});
         }
         res.insert(ColumnWithTypeAndName{std::move(bucket_column), timestamp_type, TimeSeriesColumnNames::Bucket});
         return res;
@@ -1301,10 +1301,10 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
         id_generator = TimeSeriesIDGenerator::getDefault(id_type, time_series_storage.getStorageID());
     id_generator_uses_all_tags = TimeSeriesIDGenerator::usesAllTags(id_generator);
 
-    /// A 128-bit id from the canonical expression determines the whole tags row, so the cache compares the keys only.
+    /// A 128-bit hash of the tags from the canonical expression determines the whole tags row, so the cache compares the keys only.
     auto canonical_id_generator = TimeSeriesIDGenerator::tryGetDefault(id_type);
     id_identifies_tags_row = canonical_id_generator && !settings.hasMinTimeAndMaxTimeInTagsTable()
-        && !WhichDataType(removeLowCardinality(id_type)).isUInt64()
+        && TimeSeriesIDGenerator::tagsHashIs128Bit(id_type)
         && (id_generator->formatWithSecretsOneLine() == canonical_id_generator->formatWithSecretsOneLine());
 
     /// Build the tags header WITHOUT the "id" column (the columns of the block the tags pipeline gets, besides "id" and "bucket").

@@ -76,3 +76,9 @@ up	web	{'__name__':'up','job':'web'}	1
 up	api	{'__name__':'up','instance':'a','job':'api'}	2
 up	api	{'__name__':'up','instance':'b','job':'api'}	2
 0	1
+--- default Tuple(UInt64, UInt64) id: a 64-bit hash of tags, the colliding tags rows are both written ---
+2
+1
+3
+--- Tuple(UInt64, LowCardinality(UInt64)) id: the same 64-bit hash of tags, the colliding rows are both written ---
+2
