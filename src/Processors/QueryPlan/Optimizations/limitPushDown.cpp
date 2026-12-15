@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
@@ -122,6 +123,17 @@ size_t tryPushDownLimit(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes,
         return 0;
     }
 
+    if (auto * limit_by = typeid_cast<LimitByStep *>(child.get()))
+    {
+        /// As for `DISTINCT`. The `LIMIT BY` reads its whole input for a `WITH TOTALS` row even when the
+        /// `LIMIT` does not.
+        if (limit->alwaysReadTillEnd() || limit_by->alwaysReadTillEnd())
+            return 0;
+
+        limit_by->updateLimitHint(limit->getLimitForSorting());
+        return 0;
+    }
+
     /// `SHUFFLE` must see the complete population, even when it preserves the row count.
     if (typeid_cast<const SortingStep *>(child.get()) || typeid_cast<const ShuffleStep *>(child.get()))
         return 0;
@@ -145,6 +157,11 @@ size_t tryPushDownLimit(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes,
     const auto & transform_traits = transforming->getTransformTraits();
     /// Cannot push down if child changes the number of rows.
     if (!transform_traits.preserves_number_of_rows)
+        return 0;
+
+    /// OFFSET must not drop rows before a function that depends on the other rows, such as `rowNumberInAllBlocks`.
+    if (const auto * expression = typeid_cast<const ExpressionStep *>(child.get());
+        expression && limit->getOffset() != 0 && hasRowDependentFunctions(expression->getExpression()))
         return 0;
 
     /// Input stream for Limit have changed.
