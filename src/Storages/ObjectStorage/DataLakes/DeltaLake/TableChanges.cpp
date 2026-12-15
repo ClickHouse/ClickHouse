@@ -93,7 +93,7 @@ public:
         , log(getLogger("DeltaLakeTableChangesIterator"))
     {
         /// CDC files contain the `_change_type` column, which other data files do not contain.
-        cdc_read_schema.emplace_back(TableChanges::CHANGE_TYPE_COLUMN, std::make_shared<DB::DataTypeString>());
+        cdc_read_schema.emplace_back(TableChanges::CHANGE_TYPE_COLUMN, DB::make_intrusive<DB::DataTypeString>());
 
         files = KernelTableChangesScanFilesIterator(KernelUtils::unwrapResult(
             ::table_changes_scan_files_iter_init(scan.get(), engine.get()), "table_changes_scan_files_iter_init"));
@@ -198,7 +198,7 @@ private:
 
         if (is_cdc)
             metadata.additional_file_columns = std::make_shared<const DB::NamesAndTypesList>(
-                DB::NamesAndTypesList{{TableChanges::CHANGE_TYPE_COLUMN, std::make_shared<DB::DataTypeString>()}});
+                DB::NamesAndTypesList{{TableChanges::CHANGE_TYPE_COLUMN, DB::make_intrusive<DB::DataTypeString>()}});
 
         if (row_indexes_len > 0)
         {

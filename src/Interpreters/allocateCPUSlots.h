@@ -22,11 +22,10 @@ struct CPUSlotPreemptionCallbacks
 /// `lazy_allocation`: request only the slot of the master thread, the others are requested with `setMax`.
 ///
 /// `blocking`: whether a thread may wait for a slot of the workload scheduler (`ConcurrencyControl` never makes it wait).
-/// If true, the master thread waits: in `acquire` with `cpu_slot_preemption` disabled, otherwise in `renew` while it is
-/// preempted, with no time limit. A preempted worker thread waits in `renew` for `cpu_slot_preemption_timeout_ms`.
-/// If false, `acquire` returns at once, and `renew` of a preempted worker thread returns false at once.
-/// The master thread must not call `renew` then: it would still wait.
-/// The slots are CPU leases then, even with `cpu_slot_preemption` disabled: a lease is preempted only in `renew`.
+/// If true, the master thread waits in `renew` while it is preempted, with no time limit, and a preempted worker thread
+/// waits in `renew` for `cpu_slot_preemption_timeout_ms`.
+/// If false, `renew` of a preempted worker thread returns false at once. The master thread must not call `renew` then:
+/// it would still wait. `acquire` never waits.
 SlotAllocationPtr allocateCPUSlots(size_t num_threads, bool lazy_allocation, bool blocking, CPUSlotPreemptionCallbacks callbacks = {});
 
 }
