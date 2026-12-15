@@ -4,7 +4,7 @@
 # no-parallel: the failpoint loses the next status reply with an ended task on the server.
 
 # A lost status reply with an ended task is sent again, and the task's last progress with it, so the query is still charged
-# to the `read_rows` and `read_bytes` quotas of the user as without a distributed plan.
+# to the `read_rows` and `read_bytes` quotas of the user exactly what its tasks report in their own rows of `system.query_log`.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -22,36 +22,28 @@ $CLICKHOUSE_CLIENT --query "
     CREATE TABLE t (k UInt64) ENGINE = MergeTree ORDER BY k;
     INSERT INTO t SELECT number FROM numbers(100000);
     CREATE USER $user;
-    GRANT SELECT ON ${CLICKHOUSE_DATABASE}.t TO $user;"
-
-query="SELECT count() FROM t WHERE k % 3 = 1"
-
-# The `read_rows` and `read_bytes` that the query is charged with `$1`; the other arguments go to the client.
-function charged()
-{
-    local settings=$1
-    shift
-    $CLICKHOUSE_CLIENT --query "CREATE QUOTA $quota FOR INTERVAL 1 YEAR TRACKING ONLY TO $user"
-    $CLICKHOUSE_CLIENT --user "$user" "$@" --query "$query SETTINGS $settings" > /dev/null
-    $CLICKHOUSE_CLIENT --query "SELECT read_rows, read_bytes FROM system.quotas_usage WHERE quota_name = '$quota'"
-    $CLICKHOUSE_CLIENT --query "DROP QUOTA $quota"
-}
-
-read -r local_rows local_bytes <<< "$(charged "${DISTRIBUTED_PLAN_SETTINGS/make_distributed_plan = 1/make_distributed_plan = 0}")"
+    GRANT SELECT ON ${CLICKHOUSE_DATABASE}.t TO $user;
+    CREATE QUOTA $quota FOR INTERVAL 1 YEAR TRACKING ONLY TO $user;"
 
 $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT stateless_worker_status_reply_lost"
-read -r rows bytes <<< "$(charged "$DISTRIBUTED_PLAN_SETTINGS" --query_id "$query_id")"
+$CLICKHOUSE_CLIENT --user "$user" --query_id "$query_id" --query "SELECT count() FROM t WHERE k % 3 = 1 SETTINGS $DISTRIBUTED_PLAN_SETTINGS" > /dev/null
 $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT stateless_worker_status_reply_lost"
 
-$CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS text_log"
+$CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log, text_log"
 echo "reply lost: $($CLICKHOUSE_CLIENT --query "
     SELECT count() > 0 FROM $TEXT_LOG AND query_id = '$query_id' AND message LIKE 'Polling query % retrying%'")"
 
-if (( rows == local_rows && bytes * 10 >= local_bytes * 9 && bytes * 10 <= local_bytes * 11 ))
-then
-    echo "charged as without a distributed plan"
-else
-    echo "charged $rows $bytes, without a distributed plan $local_rows $local_bytes"
-fi
+# The tasks are queries of their own, `<id>::<task>`, with the query as their initial query.
+$CLICKHOUSE_CLIENT --query "
+    SELECT if(quota.1 = tasks.1 AND quota.2 = tasks.2 AND tasks.1 >= 100000,
+        'charged what the tasks read', format('charged {}, the tasks read {}', toString(quota), toString(tasks)))
+    FROM
+    (
+        SELECT
+            (SELECT (read_rows, read_bytes) FROM system.quotas_usage WHERE quota_name = '$quota') AS quota,
+            (SELECT (sum(read_rows), sum(read_bytes)) FROM system.query_log
+                WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND type = 'QueryFinish'
+                    AND initial_query_id = '$query_id' AND query_id LIKE '%::%') AS tasks
+    )"
 
-$CLICKHOUSE_CLIENT --query "DROP USER $user"
+$CLICKHOUSE_CLIENT --query "DROP QUOTA $quota; DROP USER $user"

@@ -1,9 +1,8 @@
-without a distributed plan: 100000 rows
 workers
-charged as without a distributed plan
+charged what the tasks read
 QUOTA_EXCEEDED
 QUOTA_EXCEEDED
 in-process
-charged as without a distributed plan
+charged what the tasks read
 QUOTA_EXCEEDED
 QUOTA_EXCEEDED
