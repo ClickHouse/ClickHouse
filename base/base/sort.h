@@ -73,10 +73,7 @@ using ComparatorWrapper = Comparator;
 
 #endif
 
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wold-style-cast"
-#pragma clang diagnostic ignored "-Wimplicit-int-float-conversion"
-#include <miniselect/floyd_rivest_select.h>
+#include <base/floyd_rivest_select.h>
 
 template <typename RandomIt, typename Compare>
 void nth_element(RandomIt first, RandomIt nth, RandomIt last, Compare compare)
@@ -607,8 +604,6 @@ void partial_sort(RandomIt first, RandomIt middle, RandomIt last)
 
     ::partial_sort(first, middle, last, comparator());
 }
-
-#pragma clang diagnostic pop
 
 /// Below this measured threshold zeroing and scanning the 256 counters loses to the comparison sorts.
 inline constexpr size_t counting_sort_min_size = 64;
