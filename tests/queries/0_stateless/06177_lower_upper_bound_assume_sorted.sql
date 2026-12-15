@@ -36,8 +36,10 @@ SELECT lowerBoundAssumeSorted([1, 2, NULL], NULL), upperBoundAssumeSorted([1, 2,
 -- A constant needle is compared as a constant, which converts a string to the type of the elements, and `Variant` elements.
 SELECT lowerBoundAssumeSorted([toDate('2020-01-01'), toDate('2020-01-03')], '2020-01-02'), lowerBoundAssumeSorted(arraySort(CAST([1, 2, 3], 'Array(Variant(UInt8, String))')), 2);
 
--- The result for constant arguments is constant, and a needle of the same type as `Bool` elements keeps its value.
-SELECT isConstant(lowerBoundAssumeSorted([1, 2, 3], 2)), lowerBoundAssumeSorted([false, true, true], toLowCardinality(5::UInt8));
+-- The result for constant arguments is constant, and needles keep their values: of the same type as `Bool` elements,
+-- and decimals of a smaller scale.
+SELECT isConstant(lowerBoundAssumeSorted([1, 2, 3], 2)), lowerBoundAssumeSorted([false, true, true], toLowCardinality(5::UInt8)),
+    lowerBoundAssumeSorted([toDecimal32(1, 4)], toDecimal32(9999999.99, 2));
 
 -- A `LowCardinality` needle is not searched on its dictionary.
 SELECT lowerBoundAssumeSorted(CAST(['a', 'b'], 'Array(Enum8(\'a\' = 1, \'b\' = 2))'), toLowCardinality(materialize('b'))), toTypeName(lowerBoundAssumeSorted([1, 2, 3], toLowCardinality(2)));

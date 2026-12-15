@@ -328,8 +328,10 @@ bool searchDirectly(const ColumnsWithTypeAndName & arguments, const SearchTypes 
     DataTypePtr needle_target = needle;
     if (!elem_value->equals(*needle_value))
     {
-        const DataTypePtr common
-            = isNumber(elem_value) && isNumber(needle_value) ? tryGetLeastSupertype(DataTypes{elem_value, needle_value}) : nullptr;
+        /// The common type of decimals has the larger scale, which does not always fit the values of the other one.
+        const DataTypePtr common = isNumber(elem_value) && isNumber(needle_value) && !isDecimal(needle_value)
+            ? tryGetLeastSupertype(DataTypes{elem_value, needle_value})
+            : nullptr;
         if (!common || !common->equals(*elem_value))
             return false;
         needle_target = needle->isNullable() ? makeNullable(elem_value) : elem_value;
