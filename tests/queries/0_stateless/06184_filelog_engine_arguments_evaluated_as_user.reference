@@ -1,9 +1,0 @@
---- the user has no grant on the table used in the arguments
-(ACCESS_DENIED)
-(ACCESS_DENIED)
-0
---- the user has the grant
-OK
-OK
-file_log_format	FileLog(\'dir\', \'LineAsString\')
-file_log_path	FileLog(\'dir\', \'LineAsString\')

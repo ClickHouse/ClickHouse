@@ -1,7 +1,6 @@
 #pragma once
 
 #include "config.h"
-#include <Common/VectorWithMemoryTracking.h>
 
 #if USE_PROTOBUF
 #   include <Common/PODArray.h>
@@ -34,7 +33,7 @@ public:
     void readString(String & str);
     void readStringAndAppend(PaddedPODArray<UInt8> & str);
 
-    [[nodiscard]] bool eof() const { return in->eof(); }
+    bool eof() const { return in->eof(); }
 
     void setReadBuffer(ReadBuffer & in_) { in = &in_; }
 
@@ -63,14 +62,13 @@ private:
     void ignoreVarint();
     void ignoreGroup();
     [[noreturn]] void throwUnknownFormat() const;
-    [[nodiscard]] Int64 addLengthToCursor(UInt64 length) const;
 
     ReadBuffer * in;
     Int64 cursor = 0;
     bool root_message_has_length_delimiter = false;
     size_t current_message_level = 0;
     Int64 current_message_end = 0;
-    VectorWithMemoryTracking<Int64> parent_message_ends;
+    std::vector<Int64> parent_message_ends;
     int field_number = 0;
     int next_field_number = 0;
     Int64 field_end = 0;
