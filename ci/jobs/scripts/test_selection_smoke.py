@@ -214,7 +214,9 @@ class SelectionSmoke(unittest.TestCase):
             run_id=7,
             workflow_start_time=1788566400.0,
             sha="merge-group",
-            get_kv_data=lambda: {"merge_queue_master_tests": []},
+            get_kv_data=lambda: {
+                "merge_queue_master_tests": {"tests": {}, "commits": [], "lookback_bound": False}
+            },
             get_change_diff=lambda: {
                 **FIXTURE_CHANGE_DIFF,
                 "diff": "--- a/ci/jobs/fixture.py\n+++ b/ci/jobs/fixture.py\n@@ -1 +1 @@\n-old\n+new\n",
@@ -414,50 +416,102 @@ class SelectionSmoke(unittest.TestCase):
         self.assertEqual(result["selected"][1]["sources"], ["master_uncovered"])
         self.assertTrue(result["ceiling_truncated"])
 
-    def test_master_tests_with_coverage_are_left_to_coverage_selection(self):
+    def test_master_tests_with_coverage_of_current_version_are_left_to_coverage_selection(self):
+        # Shard 1 ran on `c2`, shard 2 on `c4`; commits are newest first.
+        def c(n):
+            return f"c{n}".ljust(Targeting.MERGE_QUEUE_COMMIT_PREFIX, "0")
+
+        shard = "Stateless tests (amd_llvm_coverage_per_test, per_test_coverage, {}/8)"
+        snapshots = [
+            {"check_start_time": "2026-12-04 04:00:00", "check_name": shard.format(1), "exported_tests": 200},
+            {"check_start_time": "2026-12-03 04:00:00", "check_name": shard.format(2), "exported_tests": 200},
+        ]
+        revisions = {
+            snapshots[0]["check_start_time"]: c(2) + "0" * 28,
+            snapshots[1]["check_start_time"]: c(4) + "0" * 28,
+        }
+        recorded = {
+            # Recorded by the shard that ran on `c2`, and it changed in `c3`: covered.
+            "00001_covered.sql": snapshots[0],
+            # Recorded by the shard that ran on `c4`, but it changed in `c3`: the
+            # coverage is of its previous version.
+            "00002_changed.sql": snapshots[1],
+            # Coverage records a rendered `.sql.j2` test as `<name>.gen.sql`.
+            "00003_template.gen.sql": snapshots[0],
+        }
+
         class CoveredCIDB:
             def __init__(self):
                 self.queries = []
 
             def query(self, query, **kwargs):
                 self.queries.append(query)
-                # Coverage records a rendered `.sql.j2` test as `<name>.gen.sql`.
+                if "FROM checks\n" in query:
+                    return "\n".join(
+                        json.dumps(
+                            {
+                                "observed_at": s["check_start_time"],
+                                "snapshot_check_name": s["check_name"],
+                                "commit_sha": revisions[s["check_start_time"]],
+                            }
+                        )
+                        for s in snapshots
+                    )
                 return "\n".join(
-                    json.dumps({"test_name": name})
-                    for name in ("00001_covered.sql", "00003_template.gen.sql")
+                    json.dumps(
+                        {
+                            "observed_at": snapshot["check_start_time"],
+                            "check_name": snapshot["check_name"],
+                            "test_name": name,
+                        }
+                    )
+                    for name, snapshot in recorded.items()
                     if repr(name) in query
                 )
 
-        target = Targeting(
-            SimpleNamespace(
-                job_name="Stateless tests (amd_release, targeted)",
-                get_kv_data=lambda: {
-                    "merge_queue_master_tests": [
-                        "00001_covered.",
-                        "00002_new.",
-                        "00003_template.",
-                    ]
-                },
+        def target(tests, lookback_bound=False):
+            result = Targeting(
+                SimpleNamespace(
+                    job_name="Stateless tests (amd_release, targeted)",
+                    get_kv_data=lambda: {
+                        "merge_queue_master_tests": {
+                            "tests": tests,
+                            "commits": [c(1), c(2), c(3), c(4)],
+                            "lookback_bound": lookback_bound,
+                        }
+                    },
+                )
             )
-        )
-        target._cidb = CoveredCIDB()
-        target._coverage_snapshots = fixture_snapshots()
-        tests, _ = target.get_master_uncovered_tests_with_info()
-        self.assertEqual(tests, ["00002_new."])
-        (query,) = target._cidb.queries
-        self.assertIn("'00002_new.sh'", query)
-        self.assertIn(f"toDateTime('{FIXTURE_TIME}', 'UTC')", query)
+            result._cidb = CoveredCIDB()
+            result._coverage_snapshots = snapshots
+            return result
 
-        # Nothing changed on master: no coverage query.
-        target = Targeting(
-            SimpleNamespace(
-                job_name="Stateless tests (amd_release, targeted)",
-                get_kv_data=lambda: {"merge_queue_master_tests": []},
-            )
-        )
-        target._cidb = CoveredCIDB()
-        self.assertEqual(target.get_master_uncovered_tests_with_info()[0], [])
-        self.assertEqual(target._cidb.queries, [])
+        master_tests = {
+            "00001_covered.": c(3),
+            "00002_changed.": c(3),
+            "00003_template.": c(2),
+            "00004_new.": c(1),
+        }
+        selector = target(master_tests)
+        tests, _ = selector.get_master_uncovered_tests_with_info()
+        self.assertEqual(tests, ["00002_changed.", "00004_new."])
+        revisions_query, covered_query = selector._cidb.queries
+        self.assertIn("'00004_new.sh'", covered_query)
+        self.assertIn("pull_request_number = 0", revisions_query)
+
+        # When the lookback bounds the window, the newest export of every shard
+        # must have run inside it, or older tests may be missing from coverage.
+        revisions[snapshots[1]["check_start_time"]] = c(9) + "0" * 28
+        with self.assertRaises(ValueError):
+            target(master_tests, lookback_bound=True).get_master_uncovered_tests_with_info()
+        # Bounded by the PR CI instead, older revisions are fine.
+        tests, _ = target(master_tests).get_master_uncovered_tests_with_info()
+        self.assertEqual(tests, ["00002_changed.", "00004_new."])
+
+        # Nothing changed on master: no queries.
+        selector = target({})
+        self.assertEqual(selector.get_master_uncovered_tests_with_info()[0], [])
+        self.assertEqual(selector._cidb.queries, [])
 
     def test_covered_tests_queries_are_split(self):
         names = [f"{n:05}_{'x' * 40}" for n in range(1000)]
@@ -509,6 +563,7 @@ class SelectionSmoke(unittest.TestCase):
             commit(["00001_old.reference"], 250)
             commit(["00003_covered.sql", "00003_covered.reference"], 100)
             commit(["00004_new.sql", "00004_new.reference", "00001_old.reference"], 2)
+            last = git("rev-parse", "HEAD")[: Targeting.MERGE_QUEUE_COMMIT_PREFIX]
             git("checkout", "-q", "-b", "queue")
             git("merge", "-q", "--no-ff", "-m", "queue", "pr", hours_ago=1)
             os.chdir(repo)
@@ -516,7 +571,10 @@ class SelectionSmoke(unittest.TestCase):
                 tests = Targeting.get_merge_queue_master_tests(now=now)
             finally:
                 os.chdir(cwd)
-        self.assertEqual(tests, ["00001_old.", "00004_new."])
+        self.assertEqual(tests["tests"], {"00001_old.": last, "00004_new.": last})
+        # The queue base is the newest commit of `master`; the merge-queue commit is not in the range.
+        self.assertEqual(tests["commits"], [last])
+        self.assertTrue(tests["lookback_bound"])
 
     def test_owning_test_modules(self):
         # A change to a package-local fixture selects the package's modules.

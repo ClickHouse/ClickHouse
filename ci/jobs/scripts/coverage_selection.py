@@ -363,8 +363,8 @@ COVERAGE_TEST_NAME_SUFFIXES = (".sql", ".gen.sql", ".sh", ".py", ".expect")
 
 
 def build_covered_tests_query(test_names, snapshots, config=SELECTION_CONFIG):
-    """The coverage names of those of `test_names` (stateless test names without an
-    extension) that the snapshots recorded."""
+    """The snapshots that recorded each of `test_names` (stateless test names
+    without an extension), as `{"observed_at", "check_name", "test_name"}` rows."""
     if not test_names:
         raise ValueError("Covered tests query needs test names")
     names = ", ".join(
@@ -372,12 +372,14 @@ def build_covered_tests_query(test_names, snapshots, config=SELECTION_CONFIG):
         for name in sorted(test_names)
         for suffix in COVERAGE_TEST_NAME_SUFFIXES
     )
+    # `observed_at` must not be named `check_start_time`: the alias would replace the
+    # column in the snapshot predicate.
     return f"""
-        SELECT DISTINCT test_name
+        SELECT DISTINCT toString(check_start_time) AS observed_at, check_name, test_name
         FROM checks_coverage_lines
         WHERE {snapshot_predicate(snapshots)}
           AND test_name IN ({names})
-        ORDER BY test_name
+        ORDER BY test_name, observed_at, check_name
         FORMAT JSONEachRow
     """
 
@@ -395,6 +397,34 @@ def build_covered_tests_queries(test_names, snapshots, config=SELECTION_CONFIG):
     if part:
         queries.append(build_covered_tests_query(part, snapshots, config))
     return queries
+
+
+def build_snapshot_revisions_query(snapshots, config=SELECTION_CONFIG):
+    """The `master` commit each snapshot ran on, as `{"observed_at",
+    "snapshot_check_name", "commit_sha"}` rows. The aliases must not be the names
+    of the columns they come from, or they would replace them in `WHERE`.
+
+    `checks_coverage_lines` has no commit. An export is stamped when its job
+    finishes, so its job is the last run of that check that started before the
+    export and at most `coverage_revision_lag_hours` earlier; its `checks` rows
+    have the commit. An empty `commit_sha` means no such job was found.
+    """
+    if not snapshots:
+        raise ValueError("Coverage snapshot is empty")
+    parts = [
+        f"""
+        SELECT {sql_string(s["check_start_time"])} AS observed_at,
+               {sql_string(s["check_name"])} AS snapshot_check_name,
+               argMax(commit_sha, check_start_time) AS commit_sha
+        FROM checks
+        WHERE check_name = {sql_string(s["check_name"])}
+          AND pull_request_number = 0
+          AND check_start_time <= toDateTime({sql_string(s["check_start_time"])}, 'UTC')
+          AND check_start_time > toDateTime({sql_string(s["check_start_time"])}, 'UTC')
+              - INTERVAL {config.coverage_revision_lag_hours} HOUR"""
+        for s in snapshots
+    ]
+    return "\n        UNION ALL".join(parts) + "\n        FORMAT JSONEachRow\n"
 
 
 def build_bracket_spans_queries(hunk_ranges, snapshots, config=SELECTION_CONFIG):

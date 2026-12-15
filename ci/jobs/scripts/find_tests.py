@@ -17,6 +17,7 @@ from ci.jobs.scripts.coverage_selection import (
     build_candidate_queries,
     build_candidate_query,
     build_covered_tests_queries,
+    build_snapshot_revisions_query,
     build_selector_smoke_seed_query,
     canonical_coverage_path,
     load_snapshots,
@@ -580,34 +581,45 @@ class Targeting:
 
         Every coverage shard used by the selection has an export at most
         `coverage_max_age_hours` older than the selection cutoff (see
-        `validate_snapshots`), and that export ran a `master` that already had
-        every test merged before it. So a test that landed earlier than this is in
-        the coverage of its shard, and the coverage selection sees it. The window
+        `validate_snapshots`), stamped at most `coverage_revision_lag_hours`
+        after the `master` revision it ran on was checked out. That revision had
+        every test merged before it, so a test that landed earlier than this is
+        in the coverage of its shard. `get_master_uncovered_tests_with_info`
+        checks the lag assumption and fails when an export breaks it. The window
         starts at the time of the config job, a little after the cutoff (the
         workflow start), so it is widened by the settle time and one more hour.
         """
-        return config.coverage_max_age_hours + config.coverage_settle_hours + 1
+        return (
+            config.coverage_max_age_hours
+            + config.coverage_revision_lag_hours
+            + config.coverage_settle_hours
+            + 1
+        )
+
+    # `master` commits are stored by this many leading characters.
+    MERGE_QUEUE_COMMIT_PREFIX = 12
 
     @classmethod
     def get_merge_queue_master_tests(cls, now=None):
         """The stateless tests that `master` added or changed after the last CI run
-        of the PR in a merge-queue entry, and recently enough that the coverage
-        selection may not know them yet.
+        of the PR in a merge-queue entry, recently enough that the coverage
+        selection may not know them, with the `master` commit of the last change.
 
         The PR CI ran the full stateless suite on the PR merged into the `master`
         of that time. A test that landed on `master` later never ran with the PR's
-        code, and until a coverage export records it, the coverage selection of
-        the merge-queue targeted check cannot select it either. So a PR can break
-        it while both sides are green: e.g.
-        https://github.com/ClickHouse/ClickHouse/pull/136067 changed the result of
-        every PromQL query, and `05876_promql_double_exponential_smoothing`, added
-        to `master` by https://github.com/ClickHouse/ClickHouse/pull/135090 after
-        the PR's last CI run, failed on `master` once both were merged.
+        code, and until a coverage export of a revision with its current contents
+        records it, the coverage selection of the merge-queue targeted check
+        cannot select it either. So a PR can break it while both sides are green:
+        e.g. https://github.com/ClickHouse/ClickHouse/pull/136067 changed the
+        result of every PromQL query, and
+        `05876_promql_double_exponential_smoothing`, added to `master` by
+        https://github.com/ClickHouse/ClickHouse/pull/135090 after the PR's last
+        CI run, failed on `master` once both were merged.
 
         The targeted check keeps only those of these tests that no coverage
-        snapshot has recorded (see `get_master_uncovered_tests_with_info`), so
-        the ones the coverage selection can already judge are not rerun for every
-        unrelated PR.
+        snapshot of a revision with their current contents has recorded (see
+        `get_master_uncovered_tests_with_info`), so the ones the coverage
+        selection can already judge are not rerun for every unrelated PR.
 
         Runs in the `Config Workflow` job of the merge queue, which unshallows
         the repository. HEAD is the merge-queue commit: the merge of the queue
@@ -617,6 +629,11 @@ class Targeting:
         commit time are the ones the PR CI may have missed. When the PR has
         merged `master` since, its merge base bounds the range more tightly, and
         `merge_queue_master_tests_lookback_hours` bounds it too.
+
+        Returns `{"tests": {test: commit}, "commits": [...], "lookback_bound": bool}`:
+        `commits` are the first-parent commits of the range, newest first, and
+        `lookback_bound` tells whether the lookback (not the PR CI) bounds it.
+        Commits are abbreviated to `MERGE_QUEUE_COMMIT_PREFIX` characters.
         """
         commits = Shell.get_output_or_raise("git rev-list --parents -n 1 HEAD").split()
         if len(commits) != 3:
@@ -629,54 +646,126 @@ class Targeting:
         since = (
             (now or datetime.now(timezone.utc)) - timedelta(hours=lookback_hours)
         ).strftime("%Y-%m-%dT%H:%M:%SZ")
-        bases = [
-            Shell.get_output_or_raise(f"git merge-base {queue_base} {pr_head}"),
-        ]
-        for before in (pr_head_time, since):
-            base = Shell.get_output(
-                f"git rev-list -n 1 --first-parent --before={before} {queue_base}"
-            )
-            if base:
-                bases.append(base)
-        # The newest of the bases: each one is an ancestor of the queue base, and
-        # the first-parent ones are ordered by time.
-        base = bases[0]
-        for candidate in bases[1:]:
-            if Shell.check(f"git merge-base --is-ancestor {base} {candidate}"):
-                base = candidate
+        base = Shell.get_output_or_raise(f"git merge-base {queue_base} {pr_head}")
+        pr_head_base = Shell.get_output(
+            f"git rev-list -n 1 --first-parent --before={pr_head_time} {queue_base}"
+        )
+        if pr_head_base and Shell.check(
+            f"git merge-base --is-ancestor {base} {pr_head_base}"
+        ):
+            base = pr_head_base
+        lookback_base = Shell.get_output(
+            f"git rev-list -n 1 --first-parent --before={since} {queue_base}"
+        )
+        lookback_bound = bool(lookback_base) and Shell.check(
+            f"git merge-base --is-ancestor {base} {lookback_base}"
+        )
+        if lookback_bound:
+            base = lookback_base
         print(
             f"Stateless tests changed on master after the PR head {pr_head[:12]} "
             f"({pr_head_time}) and after {since}: {base[:12]}..{queue_base[:12]}"
         )
-        files = Shell.get_output_or_raise(
-            f"git diff --no-renames --diff-filter=AM --name-only {base} {queue_base}"
+        # One record per first-parent commit, newest first: `\0<commit>`, then the
+        # files it changed relative to its first parent.
+        log = Shell.get_output_or_raise(
+            f"git log --first-parent --diff-merges=first-parent --no-renames"
+            f" --diff-filter=AM --name-only --format=%x00%H {base}..{queue_base}"
             f" -- tests/queries/0_stateless/"
-        ).splitlines()
-        tests = cls.tests_from_changed_files(files, verbose=False)
+        )
+        range_commits = Shell.get_output_or_raise(
+            f"git rev-list --first-parent {base}..{queue_base}"
+        ).split()
+        files_by_commit = {}
+        for record in log.split("\0")[1:]:
+            commit, *files = record.split("\n")
+            files_by_commit[commit.strip()] = [f for f in files if f.strip()]
+        tests = {}
+        for commit in range_commits:
+            for test in cls.tests_from_changed_files(
+                files_by_commit.get(commit, []), verbose=False
+            ):
+                tests.setdefault(test, commit[: cls.MERGE_QUEUE_COMMIT_PREFIX])
         print(f"Found {len(tests)} tests: {tests}")
-        return tests
+        return {
+            "tests": dict(sorted(tests.items())),
+            "commits": [c[: cls.MERGE_QUEUE_COMMIT_PREFIX] for c in range_commits],
+            "lookback_bound": lookback_bound,
+        }
 
     def get_master_uncovered_tests_with_info(self):
         """The tests of `get_merge_queue_master_tests`, stored by the `Config
-        Workflow` job of the merge queue, that the coverage snapshots of this
-        selection did not record."""
-        # Fail-close: a missing key means the config job did not compute them.
-        tests = self.info.get_kv_data()["merge_queue_master_tests"]
-        covered = set()
+        Workflow` job of the merge queue, that no coverage snapshot of this
+        selection recorded at a `master` revision with their current contents.
+
+        Fail-close: when the coverage snapshots are unhealthy or stale, or an
+        export breaks the `coverage_revision_lag_hours` assumption, the
+        selection fails as it does for a PR with changed source lines, even if
+        the PR itself has none: it cannot tell which tests coverage knows.
+        """
+        data = self.info.get_kv_data()["merge_queue_master_tests"]
+        tests = data["tests"]
+        uncovered = sorted(tests)
         if tests:
+            order = {commit: i for i, commit in enumerate(data["commits"])}
+            snapshots = self.coverage_snapshots()
+            revisions = {
+                (row["observed_at"], row["snapshot_check_name"]): row["commit_sha"][
+                    : self.MERGE_QUEUE_COMMIT_PREFIX
+                ]
+                for row in self._query_rows(
+                    [build_snapshot_revisions_query(snapshots, self.config)]
+                )[0]
+            }
+            self.selection_diagnostics["snapshot_revisions"] = [
+                {"observed_at": t, "check_name": n, "commit": c}
+                for (t, n), c in sorted(revisions.items())
+            ]
+            if data["lookback_bound"]:
+                # A test that landed before the window must be in the coverage of
+                # its shard: the newest export of every shard must have run on a
+                # revision inside the window.
+                newest = {}
+                for snapshot in snapshots:
+                    key = (snapshot["check_start_time"], snapshot["check_name"])
+                    newest[snapshot["check_name"]] = max(
+                        newest.get(snapshot["check_name"], key), key
+                    )
+                stale = {
+                    name: revisions.get(key, "")
+                    for name, key in newest.items()
+                    if revisions.get(key, "") not in order
+                }
+                if stale:
+                    raise ValueError(
+                        "The newest coverage export of these shards ran on a revision "
+                        "older than the window of tests changed on master, or its job "
+                        f"was not found (coverage_revision_lag_hours): {stale}"
+                    )
             names = [self.selection_test_name(test).rstrip(".") for test in tests]
             rows, _ = self._query_rows(
-                build_covered_tests_queries(names, self.coverage_snapshots(), self.config)
+                build_covered_tests_queries(names, snapshots, self.config)
             )
-            covered = {self.selection_test_name(row["test_name"]) for row in rows}
-        uncovered = [t for t in tests if self.selection_test_name(t) not in covered]
+            covered = set()
+            for row in rows:
+                test = self.selection_test_name(row["test_name"])
+                revision = revisions.get((row["observed_at"], row["check_name"]), "")
+                # Commits are newest first: the snapshot ran on the commit of the
+                # test's last change or a later one.
+                if (
+                    test in tests
+                    and revision in order
+                    and order[revision] <= order[tests[test]]
+                ):
+                    covered.add(test)
+            uncovered = [test for test in sorted(tests) if test not in covered]
         self.selection_diagnostics["master_tests"] = {
             "changed_on_master": tests,
             "uncovered": uncovered,
         }
         info = (
             f"Found {len(tests)} tests changed on master since the PR CI, "
-            f"{len(uncovered)} of them without coverage:\n"
+            f"{len(uncovered)} of them without coverage of their current version:\n"
         )
         for test in uncovered[:200]:
             info += f" - {test}\n"

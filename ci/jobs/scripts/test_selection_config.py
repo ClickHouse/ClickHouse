@@ -13,6 +13,11 @@ class SelectionConfig:
     coverage_search_days: int = 14
     coverage_max_age_hours: int = 72
     coverage_settle_hours: int = 1
+    # A coverage export is stamped when its job finishes, hours after the
+    # `master` revision it ran on was checked out (build, queueing, tests). The
+    # merge-queue check of the tests changed on `master` assumes no export is
+    # older than its revision by more than this, and fails when one is.
+    coverage_revision_lag_hours: int = 24
     coverage_shards: int = 8
     min_exported_tests_per_shard: int = 100
     # Timestamps whose exported tests are counted per snapshot query.
