@@ -88,11 +88,6 @@ public:
         const ActionsDAG::Node * predicate, ContextPtr context) const override;
 
     [[nodiscard]] MergeTreeIndexSubstreams getSubstreams() const override { return {{MergeTreeIndexSubstream::Type::Regular, "", ".idx2"}}; }
-    /// Format changed `.idx` (v1) -> `.idx2` (v2); a part may hold either.
-    [[nodiscard]] MergeTreeIndexSubstreams getPotentialSubstreams() const override
-    {
-        return {{MergeTreeIndexSubstream::Type::Regular, "", ".idx2"}, {MergeTreeIndexSubstream::Type::Regular, "", ".idx"}};
-    }
     using IMergeTreeIndex::getPhysicalFormat;
     [[nodiscard]] MergeTreeIndexFormat getPhysicalFormat(
         const MergeTreeDataPartChecksums & checksums,
