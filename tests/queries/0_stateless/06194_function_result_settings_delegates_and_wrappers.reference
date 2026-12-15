@@ -1,0 +1,20 @@
+concat of one argument expected	1
+concat of one argument	1
+tuple to json parser expected	1
+tuple to json parser	1
+tuple to json time expected	1
+tuple to json time	1
+aggregate bool expected	1
+aggregate bool	1
+map tuple key expected	1
+map tuple key	1
+week of text expected	1
+week of text	1
+conditional with an invalid branch	1
+null time zone	\N	\N
+null limit	\N
+folded float array	1
+parse with an explicit zone	1
+date diff with an explicit zone	1
+tuple of an expression	1
+tuple of an expression named	1

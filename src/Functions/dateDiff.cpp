@@ -341,6 +341,24 @@ public:
         return dateResultDependsOnSetting(setting, arguments);
     }
 
+    /// A nonempty time zone argument places the dates instead of the session.
+    [[nodiscard]] bool resultSettingsDependOnConstants() const override { return true; }
+
+    [[nodiscard]] bool resultDependsOnSettingOfConstants(
+        const FunctionResultSetting & setting, const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override
+    {
+        if (arguments.size() > 3 && arguments[3].column)
+        {
+            const Field time_zone = (*arguments[3].column)[0];
+            if (time_zone.getType() == Field::Types::String && !time_zone.safeGet<String>().empty())
+                return false;
+        }
+        DataTypes types;
+        for (const auto & argument : arguments)
+            types.push_back(argument.type);
+        return resultDependsOnSetting(setting, types, result_type);
+    }
+
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }

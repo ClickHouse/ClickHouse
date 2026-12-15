@@ -78,34 +78,31 @@ const ActionsDAG * tryGetLambdaBody(const ActionsDAG::Node & node)
     return nullptr;
 }
 
-/// `function` built for the types of its arguments if all of them are scalar literals, e.g. `toString(1)`, otherwise nullptr. The type
-/// of a composite literal can depend on settings, e.g. of `[1, 'x']` on `use_variant_as_common_type`.
+/// `function` built for the types of its arguments if there are some and all of them are literals, e.g. `toString(1)`, otherwise
+/// nullptr.
 FunctionBasePtr tryBuildCallOfLiterals(const ASTFunction & function, const ContextPtr & context)
 {
+    if (!function.arguments || function.arguments->children.empty())
+        return nullptr;
     ColumnsWithTypeAndName arguments;
-    if (function.arguments)
+    for (const auto & argument : function.arguments->children)
     {
-        for (const auto & argument : function.arguments->children)
+        const auto * literal = argument->as<ASTLiteral>();
+        if (!literal)
+            return nullptr;
+        switch (literal->value.getType())
         {
-            const auto * literal = argument->as<ASTLiteral>();
-            if (!literal)
+            case Field::Types::Null:
+            case Field::Types::Object:
+            case Field::Types::AggregateFunctionState:
+            case Field::Types::CustomType:
                 return nullptr;
-            switch (literal->value.getType())
-            {
-                case Field::Types::Null:
-                case Field::Types::Array:
-                case Field::Types::Tuple:
-                case Field::Types::Map:
-                case Field::Types::Object:
-                case Field::Types::AggregateFunctionState:
-                case Field::Types::CustomType:
-                    return nullptr;
-                default:
-                    break;
-            }
-            auto type = applyVisitor(FieldToDataType(), literal->value);
-            arguments.emplace_back(type->createColumnConst(1, convertFieldToType(literal->value, *type)), type, "");
+            default:
+                break;
         }
+        /// Typed as the analyzer types a literal.
+        auto type = applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), literal->value);
+        arguments.emplace_back(type->createColumnConst(1, convertFieldToType(literal->value, *type)), type, "");
     }
     return FunctionFactory::instance().get(function.name, context)->build(arguments);
 }
@@ -119,6 +116,7 @@ void collectResultSettings(
     const NodesByName nodes = getNodesByName(dag);
 
     VectorWithMemoryTracking<const ActionsDAG::Node *> enclosing;
+    size_t conditional_depth = 0;
     /// `lambda_body`: the nodes of the body of the lambda around `ast_node`, if any. A call there has no node in `dag`.
     /// `at_position`: the node in the same position under the node of the parent, for a call whose name differs from the AST, e.g.
     /// with a constant inside, which the analyzer names by its type.
@@ -149,17 +147,23 @@ void collectResultSettings(
 
         if (function && !enclosing.empty())
         {
-            if (const auto * registered = FunctionFactory::instance().tryGetResultSettings(function->name))
+            const IFunctionBase * built = call && call->type == ActionsDAG::ActionType::FUNCTION ? call->function_base.get() : nullptr;
+            /// A call folded into a constant has no node to ask. With only literal arguments it is built again, as the analyzer
+            /// built it to fold it, and otherwise all its declared settings count. Not in a branch of a conditional, which the
+            /// analyzer may have dropped without building it, e.g. `if(1, 'a', toDateTime())`.
+            FunctionBasePtr folded;
+            if (!built && conditional_depth == 0)
             {
-                const IFunctionBase * built = call && call->type == ActionsDAG::ActionType::FUNCTION ? call->function_base.get() : nullptr;
-                /// A call folded into a constant has no node to ask. With only literal arguments it is built again, as the analyzer
-                /// built it to fold it, and otherwise all its declared settings count.
-                FunctionBasePtr folded;
-                if (!built)
-                {
-                    folded = tryBuildCallOfLiterals(*function, context);
-                    built = folded.get();
-                }
+                folded = tryBuildCallOfLiterals(*function, context);
+                built = folded.get();
+            }
+            /// The settings of the function that computes the result count too, e.g. of `toString` for `concat` of one argument.
+            const auto * registered_by_name = FunctionFactory::instance().tryGetResultSettings(function->name);
+            const auto * registered_by_built = built ? FunctionFactory::instance().tryGetResultSettings(built->getName()) : nullptr;
+            for (const auto * registered : {registered_by_name, registered_by_built == registered_by_name ? nullptr : registered_by_built})
+            {
+                if (!registered)
+                    continue;
                 const String & expression = enclosing.back()->result_name;
                 auto entry = std::ranges::find(result_settings, expression, &ResultSettingsOfExpression::expression);
                 for (size_t i = 0; i < registered->settings.size(); ++i)
@@ -177,6 +181,8 @@ void collectResultSettings(
             }
         }
 
+        const bool conditional = function && (function->name == "if" || function->name == "multiIf");
+        conditional_depth += conditional;
         if (function && function->arguments)
         {
             const auto & arguments = function->arguments->children;
@@ -208,6 +214,7 @@ void collectResultSettings(
                 self(*child, lambda_body, nullptr);
         }
 
+        conditional_depth -= conditional;
         if (node)
             enclosing.pop_back();
     };

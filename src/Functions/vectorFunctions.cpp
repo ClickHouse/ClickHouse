@@ -1571,6 +1571,17 @@ public:
 
     [[nodiscard]] String getName() const override { return name; }
 
+    /// `qbit_one_bit_symmetric_distance` of the transposed distances applies only at a precision of 1 bit.
+    [[nodiscard]] bool resultSettingsDependOnConstants() const override { return IsTransposedTrait<Traits>::value; }
+
+    [[nodiscard]] bool resultDependsOnSettingOfConstants(
+        const FunctionResultSetting & /*setting*/, const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        if (arguments.size() < 3 || !isQBit(arguments[0].type) || !arguments[2].column || arguments[2].column->isNullAt(0))
+            return true;
+        return arguments[2].column->getUInt(0) == 1;
+    }
+
     [[nodiscard]] bool isVariadic() const override { return array_function->isVariadic(); }
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return array_function->getNumberOfArguments(); }

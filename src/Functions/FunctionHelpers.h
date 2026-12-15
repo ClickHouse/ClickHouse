@@ -265,6 +265,9 @@ bool dateResultDependsOnSetting(const FunctionResultSetting & setting, const Dat
 /// only `session_timezone` applies, when an argument has a time without an explicit time zone.
 bool defaultTextResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & arguments);
 
+/// Whether values of `type` are written and parsed as a `Bool`, also e.g. of `SimpleAggregateFunction(any, Bool)`.
+bool isWrittenAsBool(const IDataType & type);
+
 bool isDecimalOrNullableDecimal(const DataTypePtr & type);
 bool isLowCardinalityType(const IDataType & type);
 /// Returns true if any of the argument types is or contains LowCardinality

@@ -38,6 +38,7 @@ namespace Setting
     extern const SettingsBool output_format_json_validate_utf8;
     extern const SettingsBool output_format_trim_fixed_string;
     extern const SettingsBool type_json_skip_null_typed_paths;
+    extern const SettingsBool output_format_values_escape_quote_with_quote;
 }
 
 namespace
@@ -56,7 +57,7 @@ namespace
             Setting::bool_true_representation, Setting::bool_false_representation, Setting::output_format_decimal_trailing_zeros,
             Setting::output_format_always_write_decimal_point_in_float_and_decimal, Setting::output_format_float_precision,
             Setting::output_format_trim_fixed_string, Setting::type_json_skip_null_typed_paths, Setting::json_type_escape_dots_in_keys,
-            Setting::session_timezone};
+            Setting::session_timezone, Setting::output_format_values_escape_quote_with_quote};
         static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionToJSONString>(context); }
 
         explicit FunctionToJSONString(ContextPtr context)
@@ -110,7 +111,15 @@ namespace
                 return is([](const IDataType & type)
                 {
                     const auto * map = typeid_cast<const DataTypeMap *>(&type);
-                    return map && anyInTypeTree(*map->getKeyType(), [](const IDataType & key) { return key.getName() == "Bool"; });
+                    return map && anyInTypeTree(*map->getKeyType(), [](const IDataType & key) { return isWrittenAsBool(key); });
+                });
+            /// A composite key of a map is written as text, with its strings in quotes.
+            if (setting == FunctionResultSetting(Setting::output_format_values_escape_quote_with_quote))
+                return is([&](const IDataType & type)
+                {
+                    const auto * map = typeid_cast<const DataTypeMap *>(&type);
+                    return map && (isArray(map->getKeyType()) || isTuple(map->getKeyType()) || isMap(map->getKeyType()))
+                        && anyInTypeTree(*map->getKeyType(), is_text);
                 });
             if (setting == FunctionResultSetting(Setting::date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands))
                 return is([](const IDataType & type) { return isDateTime64(type) || isTime64(type); });

@@ -59,7 +59,7 @@ CREATE TABLE t_json_string_bool (b Bool) ENGINE = MergeTree ORDER BY toJSONStrin
 INSERT INTO t_json_string_bool VALUES (true);
 CREATE TABLE t_split_no_limit (s String) ENGINE = MergeTree ORDER BY splitByChar(',', s) SETTINGS index_granularity = 1;
 INSERT INTO t_split_no_limit VALUES ('a,b');
--- Composite folded literals, whose types can depend on settings, are not built again: the tables are created and attached.
+-- Keys with folded composite literals, also of elements without a common type, can be created and attached.
 CREATE TABLE t_folded_array (s String) ENGINE = MergeTree ORDER BY concat(s, toString([1, 2.5])) SETTINGS index_granularity = 1;
 INSERT INTO t_folded_array SELECT toString(number) FROM numbers(10);
 DETACH TABLE t_folded_array;

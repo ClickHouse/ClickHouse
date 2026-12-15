@@ -9,6 +9,7 @@
 #include <Common/findExtreme.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Core/Settings.h>
+#include <DataTypes/Serializations/SerializationBool.h>
 #include <DataTypes/TimezoneMixin.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
@@ -666,7 +667,7 @@ bool conversionResultDependsOnSetting(
     /// Text is parsed into a `Bool`, and a `Bool` is written as text.
     if (std::ranges::contains(bool_settings, setting))
     {
-        auto is_bool = [&](const IDataType & type) { return may_hold_any(type) || type.getName() == "Bool"; };
+        auto is_bool = [&](const IDataType & type) { return may_hold_any(type) || isWrittenAsBool(type); };
         return (has_type(from, [&](const IDataType & type) { return is_text(type) || may_hold_any(type); }) && has_type(to, is_bool))
             || (has_type(from, is_bool) && has_type(to, is_text));
     }
@@ -685,8 +686,8 @@ bool conversionResultDependsOnSetting(
         return has_type(from, [&](const IDataType & type) { return isDate32(type) || isDateTime64(type) || may_hold_any(type); });
     /// Text is parsed into a `JSON` value by the parser of `allow_simdjson`, and the parsers differ, e.g. on a too large integer.
     if (setting == FunctionResultSetting(Setting::allow_simdjson))
-        return has_type(to, [](const IDataType & type) { return isObject(type); })
-            && has_type(from, [&](const IDataType & type) { return is_text(type) || may_hold_any(type); });
+        return written_as_json || (has_type(to, [](const IDataType & type) { return isObject(type); })
+            && has_type(from, [&](const IDataType & type) { return is_text(type) || may_hold_any(type); }));
     /// The result of `CAST` keeps the `Nullable` of the argument, and of the other conversions the `NULL` of a `Dynamic` or `Variant`.
     if (setting == FunctionResultSetting(Setting::cast_keep_nullable))
     {
@@ -713,6 +714,10 @@ bool conversionResultDependsOnSetting(
     /// A time without an explicit time zone is written as text in the time zone of the session, e.g. `toString([dt])`. Not counted
     /// for a `Dynamic` value that may hold one: keys on `CAST(json.a, 'String')` would not be used by any session with a time zone.
     if (has_type(from, has_implicit_time_zone) && has_type(to, is_text))
+        return true;
+
+    /// A value becomes `JSON` through text, with such a time written in the time zone of the session.
+    if (written_as_json && has_type(from, has_implicit_time_zone))
         return true;
 
     /// A type inferred from text can be a `DateTime` in the time zone of the session, e.g. a path of `CAST(s AS JSON)`.
@@ -775,7 +780,7 @@ bool comparisonResultDependsOnSetting(const FunctionResultSetting & setting, con
         auto has_bool = [](const DataTypePtr & type)
         {
             return anyInTypeTree(*type, [](const IDataType & element)
-                { return element.getName() == "Bool" || isDynamic(element) || isVariant(element) || isObject(element); });
+                { return isWrittenAsBool(element) || isDynamic(element) || isVariant(element) || isObject(element); });
         };
         auto has_text_or_any = [](const DataTypePtr & type)
         {
@@ -859,6 +864,11 @@ bool defaultTextResultDependsOnSetting(const FunctionResultSetting & setting, co
         return time_zone && !time_zone->hasExplicitTimeZone();
     };
     return std::ranges::any_of(arguments, [&](const DataTypePtr & type) { return anyInTypeTree(*type, has_implicit_time_zone); });
+}
+
+bool isWrittenAsBool(const IDataType & type)
+{
+    return type.getName() == "Bool" || typeid_cast<const SerializationBool *>(type.getDefaultSerialization().get());
 }
 
 bool isDecimalOrNullableDecimal(const DataTypePtr & type)

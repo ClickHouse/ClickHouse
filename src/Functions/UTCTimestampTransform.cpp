@@ -63,7 +63,8 @@ namespace
         {
             if (!(setting == FunctionResultSetting(Setting::session_timezone)) || arguments.size() < 2 || !arguments[1].column)
                 return true;
-            return assert_cast<const ColumnConst &>(*arguments[1].column).getValue<String>().empty();
+            const Field time_zone = (*arguments[1].column)[0];
+            return time_zone.isNull() || time_zone.safeGet<String>().empty();
         }
 
         [[nodiscard]] String getSignatureString() const override
