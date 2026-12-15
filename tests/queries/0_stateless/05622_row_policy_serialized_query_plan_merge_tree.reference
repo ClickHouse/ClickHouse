@@ -9,7 +9,9 @@ the query reads the policy column
 Distributed table
 7
 the policy and FINAL
+the policy before FINAL
 1	1
+the policy after FINAL
 the policy has a subquery
 0
 3

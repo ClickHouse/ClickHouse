@@ -31,7 +31,9 @@ INSERT INTO t_final_05622 VALUES (1, 9);
 DROP ROW POLICY IF EXISTS policy_final_05622 ON t_final_05622;
 CREATE ROW POLICY policy_final_05622 ON t_final_05622 FOR SELECT USING y < 5 TO CURRENT_USER;
 
+SELECT 'the policy before FINAL';
 SELECT x, y FROM cluster('test_shard_localhost', currentDatabase(), t_final_05622) FINAL SETTINGS apply_row_policy_after_final = 0;
+SELECT 'the policy after FINAL';
 SELECT x, y FROM cluster('test_shard_localhost', currentDatabase(), t_final_05622) FINAL SETTINGS apply_row_policy_after_final = 1;
 
 SELECT 'the policy has a subquery';
