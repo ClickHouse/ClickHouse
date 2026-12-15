@@ -97,8 +97,8 @@ public:
 
     bool isDeltaLakeConfiguration() const override
     {
-#if USE_PARQUET && USE_DELTA_KERNEL_RS
-        return std::is_same_v<DataLakeMetadata, DeltaLakeMetadataDeltaKernel>;
+#if USE_PARQUET
+        return std::is_same_v<DataLakeMetadata, DeltaLakeMetadata>;
 #else
         return false;
 #endif
