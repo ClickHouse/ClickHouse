@@ -5170,6 +5170,20 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
                         return true;
                     if (projection_part->as<QueryNode>() || projection_part->as<UnionNode>())
                         return false;
+                    /** An identifier naming an alias stands for the expression of the alias, which may produce a list,
+                      * as `vals` in `WITH untuple((1, 2)) AS vals SELECT vals AS x`, so its columns are not known.
+                      */
+                    if (const auto * part_identifier = projection_part->as<IdentifierNode>())
+                    {
+                        const auto & identifier = part_identifier->getIdentifier();
+                        for (const auto & identifier_name : {identifier.getFullName(), identifier.empty() ? String{} : identifier.front()})
+                        {
+                            if (!identifier_name.empty()
+                                && (join_tree_aliases.contains(identifier_name) || find_scope_alias(identifier_name).first))
+                                return true;
+                        }
+                        return false;
+                    }
                     if (const auto * part_function = projection_part->as<FunctionNode>())
                     {
                         const auto & part_function_name = part_function->getFunctionName();
