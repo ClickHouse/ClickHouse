@@ -642,7 +642,13 @@ void NetCDFOutputFormat::consume(Chunk chunk)
         if (const auto * nullable = typeid_cast<const ColumnNullable *>(column.get()))
         {
             if (variable.null_map)
-                variable.null_map->insertRangeFrom(nullable->getNullMapColumn(), 0, chunk_rows);
+            {
+                /// A column without NULLs may have no null map at all.
+                if (const auto * null_map_column = nullable->tryGetNullMapColumn())
+                    variable.null_map->insertRangeFrom(*null_map_column, 0, chunk_rows);
+                else
+                    variable.null_map->insertManyDefaults(chunk_rows);
+            }
             column = nullable->getNestedColumnPtr();
         }
         else if (variable.null_map)
