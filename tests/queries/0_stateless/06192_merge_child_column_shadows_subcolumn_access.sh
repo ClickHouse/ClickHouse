@@ -57,6 +57,8 @@ CREATE TABLE dmrg (id UInt32, t Tuple(a UInt8)) ENGINE = Merge(currentDatabase()
 
 GRANT SELECT ON $CLICKHOUSE_DATABASE.dmrg TO $user;
 GRANT SELECT(id, t) ON $CLICKHOUSE_DATABASE.dist TO $user;
+-- With serialize_query_plan = 1 the initiator plans the shard query as this user.
+GRANT SELECT(id) ON $CLICKHOUSE_DATABASE.dsrc TO $user;
 "
 
 echo "=== SELECT(id, t) on a Distributed child does not read its t.a ==="
