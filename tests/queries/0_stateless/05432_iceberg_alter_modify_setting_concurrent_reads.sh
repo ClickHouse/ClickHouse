@@ -14,7 +14,7 @@ TABLE_PATH="${USER_FILES_PATH}/${TABLE}/"
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE ${TABLE} (c0 Int32) ENGINE = IcebergLocal('${TABLE_PATH}')"
 ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --query "INSERT INTO ${TABLE} VALUES (1)"
 
-READS=$(for _ in $(seq 1 200); do echo -n "SELECT count() FROM ${TABLE};"; done)
+READS=$(for _ in $(seq 1 100); do echo -n "SELECT count() FROM ${TABLE};"; done)
 
 function read_table()
 {

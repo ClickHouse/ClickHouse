@@ -1,4 +1,6 @@
--- Tags: no-ordinary-database, no-replicated-database
+-- Tags: no-ordinary-database, no-replicated-database, no-random-detach
+-- Tag no-random-detach: a refresh of the materialized view runs in the background and fails with `UNKNOWN_TABLE` when
+--   the source table is detached by a concurrent query of the test
 -- Refreshable MVs with non-replicated target tables are refused on a Replicated database
 -- (the refresh runs on one replica but the table is replaced on others), so we restrict
 -- this case to Atomic databases.
