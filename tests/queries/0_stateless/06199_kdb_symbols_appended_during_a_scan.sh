@@ -85,10 +85,11 @@ $CLICKHOUSE_LOCAL --enable_kdb 1 --max_threads 1 --max_block_size 1 -q "
 pid_of_lists=$!
 
 # The first byte of a result: the query has read rows of the first partition, and the list of symbols with them.
-exec 3< "$DIR/result_of_t"
-exec 4< "$DIR/result_of_lists"
-first_byte_of_t=$(dd bs=1 count=1 <&3 2>/dev/null)
-first_byte_of_lists=$(dd bs=1 count=1 <&4 2>/dev/null)
+# The shell chooses the descriptors: the descriptor 3 is the trace of the test (see `shell_config.sh`).
+exec {fd_of_t}< "$DIR/result_of_t"
+exec {fd_of_lists}< "$DIR/result_of_lists"
+first_byte_of_t=$(dd bs=1 count=1 <&"$fd_of_t" 2>/dev/null)
+first_byte_of_lists=$(dd bs=1 count=1 <&"$fd_of_lists" 2>/dev/null)
 
 # The second partition of every table gets a row with a symbol that the list did not have: `B`, then `C`.
 $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
@@ -106,13 +107,13 @@ function summary()
 }
 
 echo '--- The query that was reading the table of ClickHouse'
-{ printf '%s' "$first_byte_of_t"; cat <&3; } | summary
-exec 3<&-
+{ printf '%s' "$first_byte_of_t"; cat <&"$fd_of_t"; } | summary
+exec {fd_of_t}<&-
 wait "$pid_of_t" && echo 'It is done'
 
 echo '--- The query that was reading the table with a serialized list'
-{ printf '%s' "$first_byte_of_lists"; cat <&4; } | summary
-exec 4<&-
+{ printf '%s' "$first_byte_of_lists"; cat <&"$fd_of_lists"; } | summary
+exec {fd_of_lists}<&-
 wait "$pid_of_lists" && echo 'It is done'
 
 echo '--- The next queries'
