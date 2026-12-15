@@ -41,7 +41,8 @@ struct ColumnDistinctValues
     /// `ndv` if known, otherwise the row count of the column's relation; 0 when neither is known.
     UInt64 upper_bound = 0;
     /// The column is a unique key of its relation: it has as many distinct values as the relation has rows.
-    /// A distinct count that a filter on the relation has cut to the row count does not tell this.
+    /// A distinct count that a filter on the relation has cut to the row count does not tell this,
+    /// and neither does a distinct count measured before the relation lost rows.
     bool is_unique_key = false;
 
     /// The range that encloses the values of the column, when the statistics have it for a discrete type.
@@ -99,7 +100,7 @@ inline ColumnDistinctValues getColumnStats(
     {
         const UInt64 ndv = joinKeyDistinctValues(it->second, relation_stat.estimated_rows);
         const bool is_unique_key = relation_stat.estimated_rows && ndv >= *relation_stat.estimated_rows
-            && !it->second.ndv_provenance.has(EstimatedRowCountClamp);
+            && !it->second.ndv_provenance.has(EstimatedRowCountClamp) && !it->second.ndv_provenance.has(RowSubset);
         return {ndv, ndv, is_unique_key};
     }
     return {{}, relation_stat.estimated_rows.value_or(0)};
