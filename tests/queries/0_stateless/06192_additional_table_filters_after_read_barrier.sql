@@ -10,6 +10,9 @@ DROP ROW POLICY IF EXISTS p_06192_policy ON t_policy;
 DROP ROW POLICY IF EXISTS p_06192_alias ON t_alias_policy;
 DROP ROW POLICY IF EXISTS p_06192_set ON v_set_intersect;
 DROP TABLE IF EXISTS m;
+DROP TABLE IF EXISTS m_view;
+DROP TABLE IF EXISTS v_merge_child;
+DROP TABLE IF EXISTS t_merge_view_base;
 DROP TABLE IF EXISTS d;
 DROP TABLE IF EXISTS v;
 DROP TABLE IF EXISTS t;
@@ -77,6 +80,13 @@ WHERE explain ILIKE '%Prewhere filter column%';
 
 CREATE TABLE m (tenant String, payload String) ENGINE = Merge(currentDatabase(), '^t$');
 SELECT 'merge', count() FROM m PREWHERE toUInt64(payload) > 10 SETTINGS additional_table_filters = {'m': 'tenant = \'a\''};
+CREATE TABLE t_merge_view_base (tenant String, payload String) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_merge_view_base VALUES ('a', '5'), ('a', '20'), ('b', 'secret'), ('a', '30');
+CREATE VIEW v_merge_child AS SELECT tenant, payload FROM t_merge_view_base;
+CREATE TABLE m_view (tenant String, payload String) ENGINE = Merge(currentDatabase(), '^v_merge_child$');
+SELECT 'merge over view', count() FROM m_view WHERE toUInt64(payload) > 10
+SETTINGS short_circuit_function_evaluation = 'disable', enable_multiple_prewhere_read_steps = 0,
+    additional_table_filters = {'m_view': 'tenant = \'a\''};
 
 CREATE TABLE t_view_base (tenant String, payload String) ENGINE = Memory;
 INSERT INTO t_view_base VALUES ('a', '5'), ('a', '20'), ('b', 'secret'), ('a', '30');
@@ -132,6 +142,9 @@ DROP ROW POLICY p_06192_set ON v_set_intersect;
 DROP ROW POLICY p_06192_policy ON t_policy;
 DROP ROW POLICY p_06192_alias ON t_alias_policy;
 DROP TABLE m;
+DROP TABLE m_view;
+DROP TABLE v_merge_child;
+DROP TABLE t_merge_view_base;
 DROP TABLE d;
 DROP TABLE v;
 DROP TABLE t;

@@ -280,7 +280,7 @@ public:
     /// because whether anything is distributed also depends on the rest of the plan. Creates the child plans.
     bool mayBeExpandedForParallelReplicas(const std::function<bool(const ReadFromMergeTree &)> & can_ship_read);
 
-    void addFilter(FilterDAGInfo filter);
+    void addFilter(FilterDAGInfo filter, bool row_level_filter_after_read);
 
 private:
     const size_t required_max_block_size;
@@ -380,8 +380,16 @@ private:
     /// It's needed to guarantee lifetime for child steps to be the same as for this step (mainly for EXPLAIN PIPELINE).
     std::optional<std::vector<ChildPlan>> child_plans;
 
+    struct PushedDownFilter
+    {
+        FilterDAGInfo info;
+        bool row_level_filter_after_read = false;
+    };
+
     /// Store filters pushed down from query plan optimization. Filters are added on top of child plans.
-    std::vector<FilterDAGInfo> pushed_down_filters;
+    std::vector<PushedDownFilter> pushed_down_filters;
+
+    static void addPushedDownFilterStep(QueryPlan & plan, const PushedDownFilter & filter);
 
     std::vector<ChildPlan> createChildrenPlans(SelectQueryInfo & query_info_) const;
 

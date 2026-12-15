@@ -2131,14 +2131,15 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
                 return 0;
 
             String pushed_column = pushed->dag.getOutputs()[pushed->filter_pos]->result_name;
-            parallel_replicas_local_plan->addFilter({std::move(pushed->dag), std::move(pushed_column), pushed->remove_filter});
+            parallel_replicas_local_plan->addFilter(
+                {std::move(pushed->dag), std::move(pushed_column), pushed->remove_filter}, filter->isRowLevelFilterAfterRead());
             filter->updateInputHeader(parallel_replicas_local_plan->getOutputHeader());
             return 2;
         }
 
         // actual push down will be done when plan for local parallel replica will be optimized
         FilterDAGInfo info{filter->getExpression().clone(), filter->getFilterColumnName(), filter->removesFilterColumn()};
-        parallel_replicas_local_plan->addFilter(std::move(info));
+        parallel_replicas_local_plan->addFilter(std::move(info), filter->isRowLevelFilterAfterRead());
         std::swap(*parent_node, *child_node);
         return 1;
     }
@@ -2146,7 +2147,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
     if (auto * read_from_merge = typeid_cast<ReadFromMerge *>(child.get()))
     {
         FilterDAGInfo info{filter->getExpression().clone(), filter->getFilterColumnName(), filter->removesFilterColumn()};
-        read_from_merge->addFilter(std::move(info));
+        read_from_merge->addFilter(std::move(info), filter->isRowLevelFilterAfterRead());
         std::swap(*parent_node, *child_node);
         return 1;
     }

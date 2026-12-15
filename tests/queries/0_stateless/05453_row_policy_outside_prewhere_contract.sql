@@ -13,6 +13,9 @@ DROP TABLE IF EXISTS m_bare_policy;
 DROP TABLE IF EXISTS m_alias;
 DROP TABLE IF EXISTS m_alias_prewhere;
 DROP TABLE IF EXISTS m_log_bare;
+DROP TABLE IF EXISTS m_view_child;
+DROP VIEW IF EXISTS v_merge_child;
+DROP TABLE IF EXISTS t_merge_view_base;
 DROP TABLE IF EXISTS t_memory;
 DROP TABLE IF EXISTS t_file;
 DROP TABLE IF EXISTS t_order_sensitive_policy;
@@ -160,6 +163,15 @@ SELECT count() FROM t_log_bare WHERE toUInt64(payload) > 10 AND toUInt64(payload
     SETTINGS additional_table_filters = {'t_log_bare': 'payload != \'zzz\''};
 SELECT count() FROM m_log_bare WHERE toUInt64(payload) > 10 AND toUInt64(payload) < 100;
 
+SELECT '-- a Merge child that is a view';
+CREATE TABLE t_merge_view_base (tenant String, payload String) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_merge_view_base VALUES ('a', '5'), ('a', '20'), ('b', 'secret'), ('a', '30');
+CREATE VIEW v_merge_child AS SELECT tenant, payload FROM t_merge_view_base;
+CREATE TABLE m_view_child (tenant String, payload String) ENGINE = Merge(currentDatabase(), '^v_merge_child$');
+CREATE ROW POLICY p_05453_merge_view ON m_view_child USING tenant = 'a' TO ALL;
+SELECT count() FROM m_view_child WHERE toUInt64(payload) > 10
+    SETTINGS short_circuit_function_evaluation = 'disable', enable_multiple_prewhere_read_steps = 0;
+
 SELECT '-- a serialized query plan';
 SELECT count() FROM cluster('test_shard_localhost', currentDatabase(), t_memory) WHERE toUInt64(payload) > 10
     SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0;
@@ -193,12 +205,16 @@ DROP ROW POLICY p_05453_alias ON t_alias;
 DROP ROW POLICY p_05453_alias_prewhere ON t_alias_prewhere;
 DROP ROW POLICY p_05453_log ON t_log_bare;
 DROP ROW POLICY p_05453_sealed ON v_sealed;
+DROP ROW POLICY p_05453_merge_view ON m_view_child;
 DROP TABLE m_child_policy;
 DROP TABLE m_own_policy;
 DROP TABLE m_bare_policy;
 DROP TABLE m_alias;
 DROP TABLE m_alias_prewhere;
 DROP TABLE m_log_bare;
+DROP TABLE m_view_child;
+DROP VIEW v_merge_child;
+DROP TABLE t_merge_view_base;
 DROP TABLE t_memory;
 DROP TABLE t_file;
 DROP TABLE t_order_sensitive_policy;

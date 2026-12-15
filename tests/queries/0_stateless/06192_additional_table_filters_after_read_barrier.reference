@@ -12,6 +12,7 @@ array join where	2
 array join where lowered	2
 pushable filter keeps prewhere	1
 merge	2
+merge over view	2
 distributed	2
 serialized plan	2
 serialized plan merge tree	2

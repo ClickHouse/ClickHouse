@@ -1147,13 +1147,15 @@ static QueryPlanOptimizationSettings getChildPlanOptimizationSettings(
     return optimization_settings;
 }
 
-void ReadFromMerge::addFilter(FilterDAGInfo filter)
+void ReadFromMerge::addFilter(FilterDAGInfo filter, bool row_level_filter_after_read)
 {
     output_header = std::make_shared<const Block>(FilterTransform::transformHeader(
             *output_header,
             &filter.actions,
             filter.column_name,
             filter.do_remove_column));
+
+    PushedDownFilter pushed_down_filter{std::move(filter), row_level_filter_after_read};
 
     if (child_plans)
     {
@@ -1163,20 +1165,28 @@ void ReadFromMerge::addFilter(FilterDAGInfo filter)
             if (!child.plan.isInitialized())
                 continue;
 
-            auto filter_step = std::make_unique<FilterStep>(
-                child.plan.getCurrentHeader(),
-                filter.actions.clone(),
-                filter.column_name,
-                filter.do_remove_column);
-
-            child.plan.addStep(std::move(filter_step));
+            addPushedDownFilterStep(child.plan, pushed_down_filter);
 
             /// Push down this newly added filter if possible
             child.plan.optimize(getChildPlanOptimizationSettings(context, query_info, child.plan));
         }
     }
 
-    pushed_down_filters.push_back(std::move(filter));
+    pushed_down_filters.push_back(std::move(pushed_down_filter));
+}
+
+void ReadFromMerge::addPushedDownFilterStep(QueryPlan & plan, const PushedDownFilter & filter)
+{
+    auto filter_step = std::make_unique<FilterStep>(
+        plan.getCurrentHeader(),
+        filter.info.actions.clone(),
+        filter.info.column_name,
+        filter.info.do_remove_column);
+
+    if (filter.row_level_filter_after_read)
+        filter_step->markAsRowLevelFilterAfterRead();
+
+    plan.addStep(std::move(filter_step));
 }
 
 /// Mirrors the `passed_residual_cpu_step` check that `optimizeReadInOrder` does for a direct
@@ -1827,16 +1837,8 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                     is_smallest_column_requested,
                     column_names_to_read);
 
-                for (const auto & filter_info : pushed_down_filters)
-                {
-                    auto filter_step = std::make_unique<FilterStep>(
-                        child.plan.getCurrentHeader(),
-                        filter_info.actions.clone(),
-                        filter_info.column_name,
-                        filter_info.do_remove_column);
-
-                    child.plan.addStep(std::move(filter_step));
-                }
+                for (const auto & filter : pushed_down_filters)
+                    addPushedDownFilterStep(child.plan, filter);
 
                 removeDelayedMaterializingCTEsStepFor(child.plan, outer_materialized_ctes);
 
@@ -2851,8 +2853,8 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
     if (!filter_dag && !pushed_down_filters.empty())
     {
         ActionsDAG::NodeRawConstPtrs filter_nodes;
-        for (const auto & filter_info : pushed_down_filters)
-            filter_nodes.push_back(&filter_info.actions.findInOutputs(filter_info.column_name));
+        for (const auto & filter : pushed_down_filters)
+            filter_nodes.push_back(&filter.info.actions.findInOutputs(filter.info.column_name));
         pushed_down_filters_dag = ActionsDAG::buildFilterActionsDAG(filter_nodes);
         if (pushed_down_filters_dag)
             filter_dag = &*pushed_down_filters_dag;
@@ -3542,8 +3544,8 @@ void ReadFromMerge::setPreferMultipleStreams()
 
 void ReadFromMerge::applyFilters(ActionDAGNodes added_filter_nodes)
 {
-    for (const auto & filter_info : pushed_down_filters)
-        added_filter_nodes.nodes.push_back(&filter_info.actions.findInOutputs(filter_info.column_name));
+    for (const auto & filter : pushed_down_filters)
+        added_filter_nodes.nodes.push_back(&filter.info.actions.findInOutputs(filter.info.column_name));
 
     SourceStepWithFilter::applyFilters(added_filter_nodes);
 
