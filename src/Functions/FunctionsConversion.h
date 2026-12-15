@@ -4808,9 +4808,10 @@ public:
     [[nodiscard]] bool resultDependsOnSetting(
         const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
     {
-        /// The text is parsed in `parsing_mode`.
+        /// The text is parsed in `parsing_mode`, and a `DateTime64` out of range is an error.
         if (setting == FunctionResultSetting(Setting::cast_string_to_date_time_mode)
-            || setting == FunctionResultSetting(Setting::date_time_input_format))
+            || setting == FunctionResultSetting(Setting::date_time_input_format)
+            || (to_datetime64 && setting == FunctionResultSetting(Setting::date_time_overflow_behavior)))
             return false;
         return arguments.empty() || conversionResultDependsOnSetting(setting, arguments[0], result_type);
     }

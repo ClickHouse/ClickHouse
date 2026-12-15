@@ -5,3 +5,10 @@ to time expected	72
 to time	72
 date trunc	1
 or zero	1
+folded if expected	49
+folded if	49
+row policy final	[]
+kql bin	1
+date trunc month	1
+variant explicit zone	1
+or zero 64	1

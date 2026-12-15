@@ -20,6 +20,7 @@ namespace Poco { class Logger; }
 namespace DB
 {
 
+struct Settings;
 class ASTFunction;
 class MergeTreeData;
 struct StorageInMemoryMetadata;
@@ -46,6 +47,7 @@ public:
         const Names & queried_columns_,
         const std::optional<NameSet> & supported_columns_,
         bool supported_columns_include_subcolumns_,
+        const Settings & settings,
         LoggerPtr log_);
 
     struct FilterActionsOptimizeResult
@@ -231,7 +233,7 @@ private:
 };
 
 /// The sorting key columns a condition may filter by before `FINAL` without changing its result
-NameSet getSortingKeyNamesSafeBeforeFinal(const StorageSnapshotPtr & storage_snapshot);
+NameSet getSortingKeyNamesSafeBeforeFinal(const StorageSnapshotPtr & storage_snapshot, const Settings & settings);
 
 
 }

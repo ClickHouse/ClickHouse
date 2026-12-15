@@ -11,8 +11,10 @@ wrap="f_wrap_${CLICKHOUSE_DATABASE}"
 tuple_type="f_tuple_type_${CLICKHOUSE_DATABASE}"
 column="f_column_${CLICKHOUSE_DATABASE}"
 folded="f_folded_${CLICKHOUSE_DATABASE}"
+dead_inner="f_dead_inner_${CLICKHOUSE_DATABASE}"
+dead_outer="f_dead_outer_${CLICKHOUSE_DATABASE}"
 
-trap '$CLICKHOUSE_CLIENT -q "DROP FUNCTION IF EXISTS $bool_text; DROP FUNCTION IF EXISTS $wrap; DROP FUNCTION IF EXISTS $leaf; DROP FUNCTION IF EXISTS $tuple_type; DROP FUNCTION IF EXISTS $column; DROP FUNCTION IF EXISTS $folded"' EXIT
+trap '$CLICKHOUSE_CLIENT -q "DROP FUNCTION IF EXISTS $bool_text; DROP FUNCTION IF EXISTS $wrap; DROP FUNCTION IF EXISTS $leaf; DROP FUNCTION IF EXISTS $tuple_type; DROP FUNCTION IF EXISTS $column; DROP FUNCTION IF EXISTS $folded; DROP FUNCTION IF EXISTS $dead_outer; DROP FUNCTION IF EXISTS $dead_inner"' EXIT
 
 # A SAMPLE BY key calling a UDF passed by name to a higher-order function prunes by the stored key only if the settings of the
 # functions in the UDF did not change.
@@ -65,9 +67,19 @@ DETACH TABLE t_column_named_as_udf;
 ATTACH TABLE t_column_named_as_udf;
 SELECT 'column named as udf', count() FROM t_column_named_as_udf;
 
+-- An unreachable branch is not checked, also when it passes an invalid UDF by name.
+CREATE TABLE t_udf_in_unreachable_branch (x UInt64) ENGINE = MergeTree ORDER BY x + if(1, 1, arrayMap($dead_outer, [x])[1]);
+INSERT INTO t_udf_in_unreachable_branch VALUES (42);
+DETACH TABLE t_udf_in_unreachable_branch;
+CREATE FUNCTION $dead_inner AS y -> y;
+CREATE FUNCTION $dead_outer AS y -> $dead_inner(y, y);
+ATTACH TABLE t_udf_in_unreachable_branch;
+SELECT 'udf in unreachable branch', x FROM t_udf_in_unreachable_branch;
+
 DROP TABLE t_udf_by_name;
 DROP TABLE t_nested_udf_by_name;
 DROP TABLE t_udf_tuple_alias;
 DROP TABLE t_column_named_as_udf;
 DROP TABLE t_udf_in_folded_call;
+DROP TABLE t_udf_in_unreachable_branch;
 "

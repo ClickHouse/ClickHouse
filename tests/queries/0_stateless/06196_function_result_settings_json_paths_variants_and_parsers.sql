@@ -52,3 +52,60 @@ INSERT INTO t_or_zero VALUES ('2024-01-01 01:00:00');
 SELECT 'or zero', count() FROM t_or_zero WHERE toDateTimeOrZero(s, 'UTC') = '2024-01-01 01:00:00'
 SETTINGS force_primary_key = 1, cast_string_to_date_time_mode = 'best_effort', date_time_input_format = 'best_effort';
 DROP TABLE t_or_zero;
+
+-- A folded `if` has the common type of its branches.
+DROP TABLE IF EXISTS t_folded_if_sample;
+CREATE TABLE t_folded_if_sample (n UInt64) ENGINE = MergeTree
+ORDER BY cityHash64(n, toTypeName(if(1, toInt64(1), toFloat64(1.5)))) SAMPLE BY cityHash64(n, toTypeName(if(1, toInt64(1), toFloat64(1.5))))
+SETTINGS index_granularity = 1;
+INSERT INTO t_folded_if_sample SELECT number FROM numbers(100);
+SELECT 'folded if expected', count() FROM t_folded_if_sample
+WHERE cityHash64(n, toTypeName(if(1, toInt64(1), toFloat64(1.5)))) < 9223372036854775808
+SETTINGS allow_lossy_numeric_supertype = 1, use_primary_key = 0;
+SELECT 'folded if', count() FROM t_folded_if_sample SAMPLE 0.5 SETTINGS allow_lossy_numeric_supertype = 1;
+DROP TABLE t_folded_if_sample;
+
+-- A row policy on a key that the query computes differently is applied after `FINAL`.
+DROP TABLE IF EXISTS t_policy_final;
+CREATE TABLE t_policy_final (b Bool, v UInt8) ENGINE = ReplacingMergeTree(v) ORDER BY roundToExp2(length(toString(b)))
+SETTINGS index_granularity = 1;
+INSERT INTO t_policy_final SETTINGS optimize_on_insert = 0 VALUES (true, 1), (false, 2);
+DROP ROW POLICY IF EXISTS policy_final_06196 ON t_policy_final;
+CREATE ROW POLICY policy_final_06196 ON t_policy_final FOR SELECT USING roundToExp2(length(toString(b))) = 2 TO ALL;
+SELECT 'row policy final', groupArray(v) FROM t_policy_final FINAL
+SETTINGS bool_true_representation = 'yes', apply_row_policy_after_final = 1;
+DROP ROW POLICY policy_final_06196 ON t_policy_final;
+DROP TABLE t_policy_final;
+
+-- `kqlBin` of a `Date` reads `session_timezone`.
+DROP TABLE IF EXISTS t_kql_bin_sample;
+CREATE TABLE t_kql_bin_sample (d Date) ENGINE = MergeTree
+ORDER BY toUInt8(intDiv(toUnixTimestamp64Second(assumeNotNull(kqlBin(d, toIntervalHour(1)))), 3600))
+SAMPLE BY toUInt8(intDiv(toUnixTimestamp64Second(assumeNotNull(kqlBin(d, toIntervalHour(1)))), 3600))
+SETTINGS index_granularity = 1;
+INSERT INTO t_kql_bin_sample VALUES ('2024-01-06');
+SELECT 'kql bin', count() FROM t_kql_bin_sample SAMPLE 0.5 SETTINGS session_timezone = 'Asia/Kolkata';
+DROP TABLE t_kql_bin_sample;
+
+-- Keys whose values these settings do not change stay usable.
+DROP TABLE IF EXISTS t_trunc_month;
+CREATE TABLE t_trunc_month (d DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY dateTrunc('month', d);
+INSERT INTO t_trunc_month VALUES ('1969-12-25 01:02:03.456');
+SELECT 'date trunc month', count() FROM t_trunc_month WHERE dateTrunc('month', d) = toDate32('1969-12-01')
+SETTINGS force_primary_key = 1, optimize_time_filter_with_preimage = 0, enable_extended_results_for_datetime_functions = 1;
+DROP TABLE t_trunc_month;
+
+DROP TABLE IF EXISTS t_variant_explicit_zone;
+CREATE TABLE t_variant_explicit_zone (v Variant(Date, DateTime('UTC'))) ENGINE = MergeTree
+ORDER BY assumeNotNull(formatDateTime(v, '%F', 'UTC')) SETTINGS allow_suspicious_variant_types = 1;
+INSERT INTO t_variant_explicit_zone SELECT toDate('2024-01-01');
+SELECT 'variant explicit zone', count() FROM t_variant_explicit_zone WHERE assumeNotNull(formatDateTime(v, '%F', 'UTC')) = '2024-01-01'
+SETTINGS force_primary_key = 1, session_timezone = 'Pacific/Kiritimati';
+DROP TABLE t_variant_explicit_zone;
+
+DROP TABLE IF EXISTS t_or_zero_64;
+CREATE TABLE t_or_zero_64 (s String) ENGINE = MergeTree ORDER BY toDateTime64OrZero(s, 3, 'UTC');
+INSERT INTO t_or_zero_64 VALUES ('2024-01-01 01:00:00');
+SELECT 'or zero 64', count() FROM t_or_zero_64 WHERE toDateTime64OrZero(s, 3, 'UTC') = toDateTime64('2024-01-01 01:00:00', 3, 'UTC')
+SETTINGS force_primary_key = 1, date_time_overflow_behavior = 'throw';
+DROP TABLE t_or_zero_64;

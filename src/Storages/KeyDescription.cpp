@@ -36,6 +36,11 @@
 namespace DB
 {
 
+namespace Setting
+{
+    extern const SettingsTimezone session_timezone;
+}
+
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
@@ -126,12 +131,14 @@ void collectResultSettings(
     VectorWithMemoryTracking<ASTPtr> udf_definitions;
 
     /// Adds the settings of `registered` that apply to `built`, or all of them without it, to those of `expression`.
-    auto add_settings = [&](const auto & registered, const IFunctionBase * built, const String & expression)
+    auto add_settings = [&](const auto & registered, const IFunctionBase * built, const String & expression, bool with_time_zone = true)
     {
         auto entry = std::ranges::find(result_settings, expression, &ResultSettingsOfExpression::expression);
         for (size_t i = 0; i < registered.settings.size(); ++i)
         {
             if (built && !built->resultDependsOnSetting(registered.settings[i]))
+                continue;
+            if (!with_time_zone && registered.settings[i] == FunctionResultSetting(Setting::session_timezone))
                 continue;
             if (entry == result_settings.end())
             {
@@ -199,8 +206,14 @@ void collectResultSettings(
         if (node)
             enclosing.push_back(node);
 
-        /// A conditional without a node was folded into one of its branches and counts nothing.
         const bool conditional = function && (function->name == "if" || function->name == "multiIf");
+        /// A conditional without a node was folded, and its result has the common type of its branches. Its branches count the
+        /// zone of their results, and counting it here too would disable keys such as `if(toTypeName(x) = 'String', x, '')`.
+        if (conditional && !call && conditional_depth == 0 && !enclosing.empty())
+        {
+            if (const auto * registered = FunctionFactory::instance().tryGetResultSettings(function->name))
+                add_settings(*registered, nullptr, enclosing.back()->result_name, /*with_time_zone=*/ false);
+        }
         if (function && !enclosing.empty() && !(conditional && !call))
         {
             const IFunctionBase * built = call && call->type == ActionsDAG::ActionType::FUNCTION ? call->function_base.get() : nullptr;
@@ -257,7 +270,8 @@ void collectResultSettings(
                     /// the body of a SQL UDF count theirs. Not a column, e.g. of the same name as a UDF.
                     const bool folded_by_name = !body && !call && identifier && !enclosing.empty() && !nodes.contains(identifier->name());
                     const auto * registered = folded_by_name ? FunctionFactory::instance().tryGetResultSettings(identifier->name()) : nullptr;
-                    const auto * udf = folded_by_name && !registered ? try_get_udf_lambda(identifier->name()) : nullptr;
+                    /// Not in a branch of a conditional, which can be unreachable and invalid.
+                    const auto * udf = folded_by_name && !registered && conditional_depth == 0 ? try_get_udf_lambda(identifier->name()) : nullptr;
                     if (registered)
                         add_settings(*registered, nullptr, enclosing.back()->result_name);
                     else if (udf && udf->name == "lambda" && udf->arguments && udf->arguments->children.size() == 2

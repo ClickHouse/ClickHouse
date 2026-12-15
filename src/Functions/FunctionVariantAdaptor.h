@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Common/VectorWithMemoryTracking.h>
 #include <Functions/IFunction.h>
 
 namespace DB
@@ -97,8 +96,7 @@ private:
     ColumnsWithTypeAndName build_arguments;
     DataTypePtr return_type;
     size_t variant_argument_index;
-    /// The functions built for the alternatives that the function accepts.
-    VectorWithMemoryTracking<FunctionBasePtr> alternative_functions;
+    bool alternatives_depend_on_session_timezone = false;
 };
 
 

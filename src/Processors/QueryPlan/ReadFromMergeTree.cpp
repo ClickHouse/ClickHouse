@@ -4135,7 +4135,7 @@ bool ReadFromMergeTree::isRowPolicyDeferredAfterFinal() const
     if (!context->getSettingsRef()[Setting::apply_row_policy_after_final])
         return false;
 
-    NameSet sorting_key_set = getSortingKeyNamesSafeBeforeFinal(storage_snapshot);
+    NameSet sorting_key_set = getSortingKeyNamesSafeBeforeFinal(storage_snapshot, context->getSettingsRef());
 
     const auto * filter_output = &query_info.row_level_filter->actions.findInOutputs(
         query_info.row_level_filter->column_name);
@@ -6853,7 +6853,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     /// that passes the filter is dropped. Erased here, because the pruning predicate is built from all the descriptors left.
     if (query_info.isFinal())
     {
-        const NameSet safe_columns = getSortingKeyNamesSafeBeforeFinal(storage_snapshot);
+        const NameSet safe_columns = getSortingKeyNamesSafeBeforeFinal(storage_snapshot, context->getSettingsRef());
         std::erase_if(
             runtime_filters_for_data_read,
             [&](const auto & descr)

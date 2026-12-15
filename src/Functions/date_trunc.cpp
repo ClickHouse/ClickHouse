@@ -28,7 +28,6 @@ namespace ErrorCodes
 
 namespace Setting
 {
-    extern const SettingsBool enable_extended_results_for_datetime_functions;
     extern const SettingsUInt64 function_date_trunc_return_type_behavior;
     extern const SettingsTimezone session_timezone;
 }
@@ -71,9 +70,7 @@ public:
         /// A sub-second unit always gives a `DateTime64`.
         const bool sub_second = datepart_kind == IntervalKind::Kind::Millisecond || datepart_kind == IntervalKind::Kind::Microsecond
             || datepart_kind == IntervalKind::Kind::Nanosecond;
-        if (sub_second
-            && (setting == FunctionResultSetting(Setting::function_date_trunc_return_type_behavior)
-                || setting == FunctionResultSetting(Setting::enable_extended_results_for_datetime_functions)))
+        if (sub_second && setting == FunctionResultSetting(Setting::function_date_trunc_return_type_behavior))
             return false;
         /// Only the result type of a `DateTime64` or a `Date32` changes with it.
         if (setting == FunctionResultSetting(Setting::function_date_trunc_return_type_behavior))
@@ -125,8 +122,7 @@ public:
     static constexpr auto name = "dateTrunc";
 
     static constexpr FunctionResultSetting result_settings[]
-        = {Setting::function_date_trunc_return_type_behavior, Setting::enable_extended_results_for_datetime_functions,
-           Setting::session_timezone};
+        = {Setting::function_date_trunc_return_type_behavior, Setting::session_timezone};
 
     explicit FunctionDateTruncOverloadResolver(ContextPtr context)
         /// `dateTrunc` has its own result type, and its results must not depend on `to_start_of_interval_preserves_argument_type`,

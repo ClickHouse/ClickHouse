@@ -129,7 +129,7 @@ bool typeContainsFloat(const DataTypePtr & type)
 
 /// -0.0 compares equal to 0.0 and NaN payloads compare equal to each other, so a condition
 /// over a float sorting key column can tell apart rows of one dedup group and drop its winner
-NameSet getSortingKeyNamesSafeBeforeFinal(const StorageSnapshotPtr & storage_snapshot)
+NameSet getSortingKeyNamesSafeBeforeFinal(const StorageSnapshotPtr & storage_snapshot, const Settings & settings)
 {
     const auto & sorting_key = storage_snapshot->metadata->getSortingKey();
 
@@ -144,9 +144,11 @@ NameSet getSortingKeyNamesSafeBeforeFinal(const StorageSnapshotPtr & storage_sna
         return {path};
     }
 
+    /// A key column that the query computes differently than the stored values tells apart rows of one dedup group.
+    const NameSet changed = sorting_key.getExpressionsWithChangedResultSettings(settings);
     NameSet names;
     for (size_t i = 0; i < sorting_key.column_names.size(); ++i)
-        if (!typeContainsFloat(sorting_key.data_types[i]))
+        if (!typeContainsFloat(sorting_key.data_types[i]) && !changed.contains(sorting_key.column_names[i]))
             names.insert(sorting_key.column_names[i]);
     return names;
 }
@@ -169,13 +171,14 @@ MergeTreeWhereOptimizer::MergeTreeWhereOptimizer(
     const Names & queried_columns_,
     const std::optional<NameSet> & supported_columns_,
     bool supported_columns_include_subcolumns_,
+    const Settings & settings,
     LoggerPtr log_)
     : estimator(estimator_)
     , table_columns(getTableColumns(storage_snapshot, queried_columns_))
     , queried_columns{queried_columns_}
     , supported_columns{supported_columns_}
     , supported_columns_include_subcolumns{supported_columns_include_subcolumns_}
-    , sorting_key_names{getSortingKeyNamesSafeBeforeFinal(storage_snapshot)}
+    , sorting_key_names{getSortingKeyNamesSafeBeforeFinal(storage_snapshot, settings)}
     , primary_key_names_positions(fillNamesPositions(storage_snapshot->metadata->getPrimaryKey().column_names))
     , storage_metadata(storage_snapshot->metadata)
     , log{log_}
