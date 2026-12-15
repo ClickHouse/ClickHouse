@@ -43,6 +43,25 @@ SETTINGS convert_query_to_cnf = 1, max_block_size = 100, max_threads = 1;
 SELECT number FROM numbers(10) WHERE (blockSize() = 10 AND number < 3) OR number >= 7 ORDER BY number
 SETTINGS convert_query_to_cnf = 0, max_block_size = 100, max_threads = 1;
 
+SELECT 'a logical function on Dynamic and Variant';
+CREATE TEMPORARY TABLE typed (x UInt8, d Dynamic, v Variant(String, UInt8)) ENGINE = Memory;
+INSERT INTO typed VALUES (0, 'bad', 'bad'), (1, 0, 0::UInt8);
+SELECT x FROM typed WHERE (x = 1 AND NOT d) OR x = 0 ORDER BY x
+SETTINGS convert_query_to_cnf = 1, short_circuit_function_evaluation = 'force_enable';
+SELECT x FROM typed WHERE (x = 1 AND NOT d) OR x = 0 ORDER BY x
+SETTINGS convert_query_to_cnf = 0, short_circuit_function_evaluation = 'force_enable';
+SELECT x FROM typed WHERE (x = 1 AND NOT v) OR x = 0 ORDER BY x
+SETTINGS convert_query_to_cnf = 1, short_circuit_function_evaluation = 'force_enable';
+SELECT x FROM typed WHERE (x = 1 AND NOT v) OR x = 0 ORDER BY x
+SETTINGS convert_query_to_cnf = 0, short_circuit_function_evaluation = 'force_enable';
+TRUNCATE TABLE typed;
+INSERT INTO typed VALUES (0, 0, 0::UInt8), (1, 1, 1::UInt8);
+SELECT x FROM typed WHERE NOT NOT d ORDER BY x SETTINGS convert_query_to_cnf = 1;
+SELECT x FROM typed WHERE NOT NOT d ORDER BY x SETTINGS convert_query_to_cnf = 0;
+SELECT x FROM typed WHERE NOT NOT v ORDER BY x SETTINGS convert_query_to_cnf = 1;
+SELECT x FROM typed WHERE NOT NOT v ORDER BY x SETTINGS convert_query_to_cnf = 0;
+DROP TEMPORARY TABLE typed;
+
 DROP TEMPORARY TABLE data;
 CREATE TEMPORARY TABLE data (id UInt8, x Int32, s String) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO data VALUES (1, -3, 'bad'), (2, 0, 'true'), (3, 5, 'false');

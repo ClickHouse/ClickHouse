@@ -742,6 +742,17 @@ bool isLogicalFunctionName(std::string_view name)
     return name == "and" || name == "or" || name == "not";
 }
 
+/// A logical function on a `Dynamic` or `Variant` argument runs per stored type and can throw.
+bool hasDynamicOrVariantArgument(const FunctionNode & function_node)
+{
+    if (const auto function = function_node.getFunction())
+        for (const auto & type : function->getArgumentTypes())
+            if (isDynamic(type) || isVariant(type))
+                return true;
+
+    return false;
+}
+
 /// The CNF reorders atoms, so an atom can run on other rows than in the filter as written. That matters for a stateful,
 /// side-effecting or query-nondeterministic function anywhere, and for a guarded function that can throw: one in a later
 /// conjunct of the top-level `and` (conjuncts are filtered one after another), or executed lazily in the first conjunct.
@@ -801,7 +812,7 @@ bool conversionCanChangeEvaluatedRows(const QueryTreeNodePtr & filter, ShortCirc
         const bool lazy = laziness == Laziness::ALL
             || (laziness == Laziness::BY_FUNCTION && (has_lazy_child || function->isSuitableForShortCircuitArgumentsExecution(arguments)));
 
-        if (!isLogicalFunctionName(function_node->getFunctionName())
+        if ((!isLogicalFunctionName(function_node->getFunctionName()) || hasDynamicOrVariantArgument(*function_node))
             && (function->isStateful() || function->hasObservableSideEffects() || !function->isDeterministicInScopeOfQuery()
                 || (lazy && !is_first_atom && function->canThrow(arguments))))
             result = true;
@@ -818,6 +829,13 @@ bool conversionCanChangeEvaluatedRows(const QueryTreeNodePtr & filter, ShortCirc
 
         if (const auto * function_node = node->as<FunctionNode>(); function_node && isLogicalFunctionName(function_node->getFunctionName()))
         {
+            /// The conversion rebuilds it over the atoms, e.g. `not(not(d))` becomes the filter `d`.
+            if (hasDynamicOrVariantArgument(*function_node))
+            {
+                result = true;
+                return;
+            }
+
             for (const auto & argument : function_node->getArguments().getNodes())
                 self(argument);
             return;
@@ -832,7 +850,8 @@ bool conversionCanChangeEvaluatedRows(const QueryTreeNodePtr & filter, ShortCirc
     {
         checkStackSize();
 
-        if (const auto * function_node = node->as<FunctionNode>(); function_node && function_node->getFunctionName() == "and")
+        if (const auto * function_node = node->as<FunctionNode>();
+            function_node && function_node->getFunctionName() == "and" && !hasDynamicOrVariantArgument(*function_node))
         {
             for (const auto & argument : function_node->getArguments().getNodes())
                 self(argument);
