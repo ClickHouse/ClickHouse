@@ -285,7 +285,7 @@ bool ColumnAggregateFunction::structureEquals(const IColumn & to) const
     const IAggregateFunction & func_this = *func;
     const IAggregateFunction & func_to = *to_concrete->func;
 
-    return typeid(func_this) == typeid(func_to);
+    return typeidEquals(typeid(func_this), typeid(func_to));
 }
 
 
@@ -335,7 +335,7 @@ void ColumnAggregateFunction::doInsertRangeFrom(const IColumn & from, size_t sta
 }
 
 
-ColumnPtr ColumnAggregateFunction::filter(const Filter & filter, ssize_t result_size_hint) const
+ColumnPtr ColumnAggregateFunction::filter(FilterView filter, ssize_t result_size_hint) const
 {
     size_t size = data.size();
     if (size != filter.size())
@@ -361,7 +361,7 @@ ColumnPtr ColumnAggregateFunction::filter(const Filter & filter, ssize_t result_
     return res;
 }
 
-void ColumnAggregateFunction::filter(const Filter & filt)
+void ColumnAggregateFunction::filter(FilterView filt)
 {
     size_t size = data.size();
     if (size != filt.size())
@@ -392,7 +392,7 @@ void ColumnAggregateFunction::filter(const Filter & filt)
     data.resize_assume_reserved(write_pos);
 }
 
-void ColumnAggregateFunction::expand(const Filter & mask, bool inverted)
+void ColumnAggregateFunction::expand(FilterView mask, bool inverted)
 {
     ensureOwnership();
     Arena & arena = createOrGetArena();
@@ -457,7 +457,7 @@ void ColumnAggregateFunction::expand(const Filter & mask, bool inverted)
     data.swap(new_data);
 }
 
-ColumnPtr ColumnAggregateFunction::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnAggregateFunction::permute(PermutationView perm, size_t limit) const
 {
     return permuteImpl(*this, perm, limit);
 }
@@ -468,7 +468,7 @@ ColumnPtr ColumnAggregateFunction::index(const IColumn & indexes, size_t limit) 
 }
 
 template <typename Type>
-ColumnPtr ColumnAggregateFunction::indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const
+ColumnPtr ColumnAggregateFunction::indexImpl(PaddedSpan<const Type> indexes, size_t limit) const
 {
     chassert(limit <= indexes.size());
     auto res = createView();
@@ -510,7 +510,7 @@ void ColumnAggregateFunction::computeHashInto(size_t row_begin, size_t row_end, 
 void ColumnAggregateFunction::updateHashFast(SipHash & hash) const
 {
     WriteBufferFromOwnString wbuf;
-    const ColumnAggregateFunction::Container & vec = getData();
+    ColumnAggregateFunction::ContainerView vec = getData();
     func->serializeBatch(vec, 0, size(), wbuf);
     hash.update(wbuf.str().c_str(), wbuf.str().size());
 }
@@ -766,7 +766,7 @@ void ColumnAggregateFunction::popBackWithoutDestroy(size_t n)
     data.resize_assume_reserved(data.size() - n);
 }
 
-ColumnPtr ColumnAggregateFunction::replicate(const IColumn::Offsets & offsets) const
+ColumnPtr ColumnAggregateFunction::replicate(IColumn::OffsetsView offsets) const
 {
     size_t size = data.size();
     if (size != offsets.size())
@@ -792,7 +792,7 @@ ColumnPtr ColumnAggregateFunction::replicate(const IColumn::Offsets & offsets) c
     return res;
 }
 
-VectorWithMemoryTracking<MutableColumnPtr> ColumnAggregateFunction::scatter(size_t num_columns, const IColumn::Selector & selector) const
+VectorWithMemoryTracking<MutableColumnPtr> ColumnAggregateFunction::scatter(size_t num_columns, IColumn::SelectorView selector) const
 {
     /// Columns with scattered values will point to this column as the owner of values.
     VectorWithMemoryTracking<MutableColumnPtr> columns(num_columns);

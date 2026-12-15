@@ -43,6 +43,24 @@ struct QualifiedTableName
     /// but we parse DDL dictionary name (and similar things) this way for historical reasons.
     static std::optional<QualifiedTableName> tryParseFromString(const String & maybe_qualified_name);
     static QualifiedTableName parseFromString(const String & maybe_qualified_name);
+
+    /// Binds an unqualified `name` to `database` if `exists(qualified_name)` holds. The bound name is passed on as one
+    /// string, so it is kept only if it parses back, which a database name with a dot does not. Otherwise `name` is
+    /// returned as written.
+    template <typename Exists>
+    static QualifiedTableName qualifyWithDatabaseIfExists(const String & name, const String & database, Exists && exists)
+    {
+        auto parsed = tryParseFromString(name);
+        if (!parsed)
+            return {.database = {}, .table = name};
+        if (!parsed->database.empty() || database.empty())
+            return *parsed;
+
+        QualifiedTableName qualified{database, parsed->table};
+        if (tryParseFromString(qualified.getFullName()) != qualified || !exists(qualified))
+            return *parsed;
+        return qualified;
+    }
 };
 
 }
