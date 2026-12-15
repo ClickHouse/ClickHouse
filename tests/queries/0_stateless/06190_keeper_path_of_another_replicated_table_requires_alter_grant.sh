@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database
+# Tags: zookeeper, no-replicated-database, no-shared-merge-tree
 # no-replicated-database: the test run with a `Replicated` database changes the paths in Keeper that the queries give,
 # and the test is about these paths. The tables of a `Replicated` database have a test of their own.
+# no-shared-merge-tree: the test is about the path of a `ReplicatedMergeTree` table in Keeper.
 
 # A table that is defined with a path in Keeper that another table uses is one more replica of that table,
 # so whoever may define it may read and change that table. With

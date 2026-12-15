@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-replicated-database
+# Tags: zookeeper, no-parallel, no-replicated-database, no-shared-merge-tree
 # no-parallel: Keeper answers a read of a node of another identity with `ZNOAUTH`, which ends the session that the server
 # has in Keeper (`ZooKeeper::receiveEvent`), and the tests that run at the same time use this session.
 # no-replicated-database: the test run with a `Replicated` database changes the paths in Keeper that the queries give,
 # and the test is about these paths.
+# no-shared-merge-tree: the test is about the path of a `ReplicatedMergeTree` table in Keeper.
 
 # A node that another identity of Keeper has created with its access control list cannot be read by the server.
 # So what uses a path that has such a node, in the path itself or above it, is not known. With

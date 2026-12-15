@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-ordinary-database, no-fasttest, no-replicated-database
+# Tags: zookeeper, no-ordinary-database, no-fasttest, no-replicated-database, no-shared-merge-tree
 # no-ordinary-database: a `KeeperMap` table needs a UUID, and only a database with UUIDs creates a table with a temporary name.
 # no-fasttest: needs Keeper.
 # no-replicated-database: the test run with a `Replicated` database changes the paths in Keeper that the queries give,
 # and the test is about these paths.
+# no-shared-merge-tree: the test is about the path of a `ReplicatedMergeTree` table in Keeper.
 
 # `CREATE TABLE ... AS SELECT` and `CREATE OR REPLACE TABLE` create the table with a temporary name and rename it
 # afterwards. The name that such a table records in its path in Keeper, and the name that is compared with the names of

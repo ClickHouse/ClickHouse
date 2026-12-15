@@ -23,6 +23,9 @@ function cleanup()
 }
 trap cleanup EXIT
 
+# The log of the requests to Keeper is read from here on: the whole log can have more rows than a query may read.
+start_time=$($CLICKHOUSE_CLIENT -q "SELECT toUnixTimestamp(now())")
+
 $CLICKHOUSE_CLIENT -q "CREATE DATABASE ${database} ENGINE = Replicated('${path}', 's1', 'r1')"
 
 echo "--- the name that the database keeps in its path"
@@ -37,10 +40,11 @@ $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS zookeeper_log"
 $CLICKHOUSE_CLIENT -q "
     SELECT count() > 0
     FROM system.zookeeper_log
-    WHERE event_date >= yesterday() AND type = 'Request' AND op_num = 'Create'
+    WHERE event_date >= yesterday() AND event_time >= fromUnixTimestamp(${start_time}) AND type = 'Request' AND op_num = 'Create'
         AND path = '${path}/first_replica_database_name'
         AND (session_id, xid) IN (
             SELECT session_id, xid
             FROM system.zookeeper_log
-            WHERE event_date >= yesterday() AND type = 'Request' AND op_num = 'Create' AND path = '${path}')
+            WHERE event_date >= yesterday() AND event_time >= fromUnixTimestamp(${start_time})
+                AND type = 'Request' AND op_num = 'Create' AND path = '${path}')
 "

@@ -297,10 +297,13 @@ BlockIO InterpreterRenameQuery::executeToDatabase(const ASTRenameQuery &, const 
         /// It is done before anything is renamed: if a table cannot be loaded, or cannot take its name out of Keeper,
         /// the database is not renamed. These are requests to Keeper for every such table, so they are done here,
         /// without the mutex of the database. The iterator waits for the tables that the server is still loading
-        /// after its start.
+        /// after its start. An external database has no such tables, and listing its tables may query a remote catalog.
         NamesOfRenamedTablesInKeeper names_in_keeper(getContext());
-        for (auto iterator = db->getTablesIterator(getContext()); iterator->isValid(); iterator->next())
-            names_in_keeper.withdraw(iterator->table());
+        if (!db->isExternal())
+        {
+            for (auto iterator = db->getTablesIterator(getContext()); iterator->isValid(); iterator->next())
+                names_in_keeper.withdraw(iterator->table());
+        }
 
         db->renameDatabase(getContext(), new_name);
 

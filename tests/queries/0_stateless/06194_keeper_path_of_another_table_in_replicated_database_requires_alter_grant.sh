@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper
+# Tags: zookeeper, no-shared-merge-tree
+# no-shared-merge-tree: the test is about the path of a `ReplicatedMergeTree` table in Keeper.
 
 # With `access_control_improvements.keeper_path_of_another_object_requires_alter_grant`, which the configuration
 # of the tests enables, a table that is defined with a path in Keeper that another table uses requires the `ALTER` grant
