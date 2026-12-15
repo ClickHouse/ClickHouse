@@ -505,8 +505,8 @@ void SymbolDomain::update(FileReader & file)
     if (size <= loaded_size)
         return;
 
-    PODArray<char> buf(size - loaded_size);
-    file.read(loaded_size, buf.data(), buf.size());
+    PODArray<char> buf;
+    file.readTo(buf, loaded_size, size - loaded_size);
     parse(buf.data(), buf.size());
 }
 

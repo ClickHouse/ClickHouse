@@ -365,8 +365,8 @@ UInt64 countSplayedTableRows(const String & table_path)
 FlatTable readFlatTable(const String & path, const std::function<FlatColumnRequest(const String &)> & get_request)
 {
     FileReader file(path);
-    PODArray<char> content(file.size());
-    file.read(0, content.data(), content.size());
+    PODArray<char> content;
+    file.readTo(content, 0, file.size());
     Object object = parseObjectFile(std::string_view(content.data(), content.size()), path);
 
     /// A keyed table is a dictionary from the table of keys to the table of the other columns.

@@ -1210,3 +1210,4 @@ SELECT max(price) FROM trade_by_sym WHERE date = '2024-01-02' AND sym = 'AAPL' A
 }
 
 }
+- A compressed file tells the size of its content itself. The memory is taken for the blocks that have been decompressed, not for that size: a small file that tells more than its blocks have is found at its first wrong block, also when it is read as a whole, as the list of symbols, the names of the columns and a table in one file are.

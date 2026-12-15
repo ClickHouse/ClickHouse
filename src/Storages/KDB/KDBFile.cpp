@@ -208,6 +208,9 @@ std::optional<CompressedFileInfo> readCompressedFileInfo(int fd, const String & 
         block.algorithm = unalignedLoadLittleEndian<UInt32>(entry + 4);
         if (block.algorithm & algorithm_encrypted_flag)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The file {} is encrypted, which is not supported", path);
+        /// Every block has content, and no codec keeps it in no bytes.
+        if (!block.size)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "The block {} of the compressed file {} is empty", i, path);
         offset += block.size;
         if (offset > tail_offset)
             throw Exception(ErrorCodes::INCORRECT_DATA, "The blocks of the compressed file {} do not fit in the file", path);
@@ -738,6 +741,31 @@ void FileReader::read(UInt64 offset, char * to, size_t size)
     }
 }
 
+void FileReader::readTo(PODArray<char> & to, UInt64 offset, size_t size)
+{
+    checkRange(offset, size);
+    to.clear();
+
+    if (!compressed)
+    {
+        /// The file has these bytes.
+        to.resize(size);
+        readFromFile(offset, to.data(), size);
+        return;
+    }
+
+    UInt64 block_size = compressed->params.block_size;
+    while (size)
+    {
+        size_t part = std::min<UInt64>(size, block_size - offset % block_size);
+        size_t old_size = to.size();
+        to.resize(old_size + part);
+        read(offset, to.data() + old_size, part);
+        offset += part;
+        size -= part;
+    }
+}
+
 const char * FileReader::view(UInt64 offset, size_t size)
 {
     checkRange(offset, size);
@@ -753,8 +781,7 @@ const char * FileReader::view(UInt64 offset, size_t size)
     }
 
     /// The range lies in more than one page.
-    scratch.resize(size);
-    read(offset, scratch.data(), size);
+    readTo(scratch, offset, size);
     return scratch.data();
 }
 

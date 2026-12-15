@@ -322,8 +322,8 @@ UInt64 countColumnRows(const String & path)
     if (info.layout != ColumnLayout::Serialized)
         return info.rows;
 
-    PODArray<char> content(file.size());
-    file.read(0, content.data(), content.size());
+    PODArray<char> content;
+    file.readTo(content, 0, file.size());
     Object object = parseObjectFile(std::string_view(content.data(), content.size()), path);
     if (object.is_atom || object.type == TypeCode::Table || object.type == TypeCode::Dict)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -429,8 +429,7 @@ ColumnReader::ColumnReader(const String & path_, const String & root_, SymbolDom
         case ColumnLayout::Serialized:
         {
             /// The column is made when it is read, so that a column that cannot be read does not prevent from reading the other ones.
-            serialized_content.resize(file.size());
-            file.read(0, serialized_content.data(), serialized_content.size());
+            file.readTo(serialized_content, 0, file.size());
             Object object = parseObjectFile(std::string_view(serialized_content.data(), serialized_content.size()), path);
             auto inferred = inferKind(object, path);
             kind = inferred ? *inferred : getKindOfEmptyLists(hint);
@@ -473,8 +472,7 @@ ColumnPtr ColumnReader::read(UInt64 offset, UInt64 count, UInt64 max_repeated_ob
 
 ColumnPtr ColumnReader::readValues(UInt64 offset, UInt64 count)
 {
-    buffer.resize(count * info.item_size);
-    file.read(info.data_offset + offset * info.item_size, buffer.data(), buffer.size());
+    file.readTo(buffer, info.data_offset + offset * info.item_size, count * info.item_size);
 
     ColumnBuilder builder(kind);
     builder.appendValues(buffer.data(), count);
@@ -483,8 +481,7 @@ ColumnPtr ColumnReader::readValues(UInt64 offset, UInt64 count)
 
 ColumnPtr ColumnReader::readEnum(UInt64 offset, UInt64 count)
 {
-    buffer.resize(count * info.item_size);
-    file.read(info.data_offset + offset * info.item_size, buffer.data(), buffer.size());
+    file.readTo(buffer, info.data_offset + offset * info.item_size, count * info.item_size);
     return makeEnumColumn(count, "row", offset);
 }
 
@@ -625,8 +622,7 @@ std::optional<String> ColumnReader::readPartedIndexImpl(PartedIndex & index)
     if (static_cast<UInt8>(header[2]) != TypeCode::Long || unalignedLoadLittleEndian<UInt64>(header + 8) != groups + 1)
         return "the file does not end with the first rows of the groups";
 
-    buffer.resize(starts_size);
-    file.read(starts_header_offset + vector_header_size, buffer.data(), buffer.size());
+    file.readTo(buffer, starts_header_offset + vector_header_size, starts_size);
     index.starts.resize(groups + 1);
     for (UInt64 i = 0; i <= groups; ++i)
         index.starts[i] = unalignedLoadLittleEndian<UInt64>(buffer.data() + i * 8);
@@ -636,8 +632,7 @@ std::optional<String> ColumnReader::readPartedIndexImpl(PartedIndex & index)
         if (index.starts[i] >= index.starts[i + 1])
             return "the groups are not one after another";
 
-    buffer.resize(values_size);
-    file.read(values_offset, buffer.data(), buffer.size());
+    file.readTo(buffer, values_offset, values_size);
     if (info.layout == ColumnLayout::Enum)
     {
         index.values = makeEnumColumn(groups, "group of the index", 0);
@@ -655,8 +650,7 @@ ColumnPtr ColumnReader::readNested(UInt64 offset, UInt64 count)
 {
     /// The file has the end of the list of every row, counted in values from the start of the file of values.
     size_t has_previous = offset ? 1 : 0;
-    buffer.resize((count + has_previous) * 8);
-    file.read(info.data_offset + (offset - has_previous) * 8, buffer.data(), buffer.size());
+    file.readTo(buffer, info.data_offset + (offset - has_previous) * 8, (count + has_previous) * 8);
 
     size_t value_size = valueSize(kind.type);
     UInt64 max_end = companion->size() / value_size;
@@ -673,8 +667,8 @@ ColumnPtr ColumnReader::readNested(UInt64 offset, UInt64 count)
     }
 
     UInt64 start = ends[0];
-    PODArray<char> values((ends[count] - start) * value_size);
-    companion->read(start * value_size, values.data(), values.size());
+    PODArray<char> values;
+    companion->readTo(values, start * value_size, (ends[count] - start) * value_size);
 
     ColumnBuilder builder(kind);
     if (kind.type == TypeCode::Char)
@@ -768,11 +762,11 @@ std::optional<ColumnKind> ColumnReader::inferArenaKind(UInt64 slot, size_t depth
         return {};
 
     /// Any item can be the one that tells: the items before it can be empty lists without a type.
-    PODArray<UInt64> slots(object.count);
-    companion->read(object.data_offset, reinterpret_cast<char *>(slots.data()), object.count * 8);
+    PODArray<char> slots;
+    companion->readTo(slots, object.data_offset, object.count * 8);
     for (size_t i = 0; i < object.count; ++i)
     {
-        if (auto res = inferArenaKind(unalignedLoadLittleEndian<UInt64>(&slots[i]), depth + 1, lists_without_kind))
+        if (auto res = inferArenaKind(unalignedLoadLittleEndian<UInt64>(slots.data() + i * 8), depth + 1, lists_without_kind))
         {
             ++res->depth;
             return res;
@@ -834,8 +828,7 @@ void ColumnReader::appendArenaObject(ColumnBuilder & builder, UInt64 slot, size_
         }
         else if (kind.type == TypeCode::Symbol)
         {
-            buffer.resize(object.count * 4);
-            companion->read(object.data_offset, buffer.data(), buffer.size());
+            companion->readTo(buffer, object.data_offset, object.count * 4);
             for (size_t i = 0; i < object.count; ++i)
                 builder.appendString(getArenaSymbol(buffer.data() + i * 4));
             builder.finishArray(level);
@@ -863,10 +856,10 @@ void ColumnReader::appendArenaObject(ColumnBuilder & builder, UInt64 slot, size_
             return;
         }
 
-        PODArray<UInt64> slots(object.count);
-        companion->read(object.data_offset, reinterpret_cast<char *>(slots.data()), object.count * 8);
+        PODArray<char> slots;
+        companion->readTo(slots, object.data_offset, object.count * 8);
         for (size_t i = 0; i < object.count; ++i)
-            appendArenaObject(builder, unalignedLoadLittleEndian<UInt64>(&slots[i]), level + 1);
+            appendArenaObject(builder, unalignedLoadLittleEndian<UInt64>(slots.data() + i * 8), level + 1);
         builder.finishArray(level);
         return;
     }

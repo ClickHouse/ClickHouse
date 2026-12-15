@@ -92,6 +92,12 @@ public:
     /// Reads exactly `size` bytes from `offset`. Throws if the content is shorter than that.
     void read(UInt64 offset, char * to, size_t size);
 
+    /// The same, and `to` becomes these bytes. This is how to read what is as large as the file tells: the whole file,
+    /// an index, the values of the lists of some rows. A compressed file tells the size of its content itself, and it can tell
+    /// much more than its blocks have, so the memory is taken block by block, as the blocks are decompressed:
+    /// a file that promises more than it has ends with an exception at its first wrong block, not with the memory of the promise.
+    void readTo(PODArray<char> & to, UInt64 offset, size_t size);
+
     /// Returns `size` bytes from `offset`. The pointer is valid until the next call of a method.
     const char * view(UInt64 offset, size_t size);
 
