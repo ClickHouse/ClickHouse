@@ -273,6 +273,15 @@ std::pair<String, String> getSourceAccessSubjects(AccessTypeObjects::Source sour
         return {uri, escapeGlobCharacters(uri)};
     }
 
+    /// An Arrow Flight endpoint is the gRPC target `host:port`, used as written. gRPC decodes `%` escapes and ends the host at
+    /// `?`, so only the characters of a host name, an IP address and a port give a subject.
+    if (source == AccessTypeObjects::Source::ARROW_FLIGHT)
+    {
+        if (!std::ranges::all_of(uri, [](char c) { return isAlphaNumericASCII(c) || std::string_view("-._:[]").contains(c); }))
+            return {};
+        return {uri, uri};
+    }
+
     /// A fragment is never part of the accessed location.
     if (uri.contains('#'))
         return {};
