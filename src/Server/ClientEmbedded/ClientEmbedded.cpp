@@ -137,9 +137,17 @@ bool ClientEmbedded::isEmbeeddedClient() const
 
 void ClientEmbedded::restoreSettingsAfterQuery(const Settings &)
 {
-    /// The query may have changed the settings of the session (`SET`, `SET profile`, `EXECUTE AS`), so take them from there.
+    /// The query may have changed the session (`SET`, `SET profile`, `SET ROLE`, `USE`, `EXECUTE AS`), so take its state from there:
+    /// the client context also evaluates the expressions in the data of an `INSERT`.
+    if (const auto user_id = global_context->getUserID(); user_id && user_id != client_context->getUserID())
+        client_context->setUser(*user_id, /* external_roles_= */ {}, global_context->getAuthenticationGrants(), global_context->getAuthenticationValidUntil());
+    client_context->setCurrentUserName(global_context->getClientInfo().current_user);
+    client_context->setInitialUserName(global_context->getClientInfo().initial_user);
+    client_context->setCurrentRoles(global_context->getCurrentRoles(), /* check_grants= */ false);
     client_context->setSettingsConstraintsAndCurrentProfiles(global_context->getSettingsConstraintsAndCurrentProfiles());
     client_context->setSettings(global_context->getSettingsRef());
+    if (const String database = global_context->getCurrentDatabase(); database != client_context->getCurrentDatabase())
+        client_context->setCurrentDatabase(database);
 }
 
 

@@ -666,6 +666,7 @@ def _run_in_terminal(sock, statement, marker):
     if ":) " not in output.split(marker, 1)[1]:
         prompt = _read_pty_until(sock, timeout=10, marker=":) ")
         assert ":) " in prompt, f"no prompt after {statement!r}: {output + prompt!r}"
+        output += prompt
     return output
 
 
@@ -733,6 +734,13 @@ def test_session_settings_follow_server_side_changes():
                 "SELECT 'logs_marker' SETTINGS send_logs_level = 'debug' FORMAT TSV",
                 "executeQuery",
             )
+            # Only the logs of the sources that match the regexp of the query are sent.
+            output = _run_in_terminal(
+                sock,
+                "SELECT 'regexp_marker' SETTINGS send_logs_level = 'debug', send_logs_source_regexp = '^nonexistent_source$' FORMAT TSV",
+                "regexp_marker\r\n",
+            )
+            assert "executeQuery" not in output, output
 
             _run_in_terminal(sock, "EXECUTE AS terminal_ro_target", "Ok.")
             _run_in_terminal(
@@ -746,7 +754,9 @@ def test_session_settings_follow_server_side_changes():
         finally:
             sock.close()
 
-        assert instance.query("SELECT count() FROM default.execute_as_terminal_t") == "0\n"
+        assert (
+            instance.query("SELECT count() FROM default.execute_as_terminal_t") == "0\n"
+        )
 
         # The same statements over the native protocol.
         assert (
