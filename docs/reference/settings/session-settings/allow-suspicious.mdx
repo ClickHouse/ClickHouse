@@ -27,13 +27,15 @@ If it is set to true, allow to specify meaningless compression codecs.
 
 In CREATE TABLE statement allows creating columns of type FixedString(n) with n > 256. FixedString with length >= 256 is suspicious and most likely indicates a misuse
 
-## allow_suspicious_indices {#allow_suspicious_indices}
+## allow_suspicious_indexes {#allow_suspicious_indexes}
+
+**Aliases**: `allow_suspicious_indices`
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "23.4"},{"label": "0"},{"label": "If true, index can defined with identical expressions"}]}]}/>
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Added an alias for setting `allow_suspicious_indices`."}]}, {"id": "row-2","items": [{"label": "23.4"},{"label": "0"},{"label": "If true, index can defined with identical expressions"}]}]}/>
 
-Reject primary/secondary indexes and sorting keys with identical expressions
+Reject primary/secondary indexes and sorting keys with identical expressions, and sorting, primary or sampling key, secondary index or projection sorting key expressions with the name of a stored column
 
 ## allow_suspicious_low_cardinality_types {#allow_suspicious_low_cardinality_types}
 
@@ -69,6 +71,8 @@ Allow suspicious `PRIMARY KEY`/`ORDER BY` for MergeTree (i.e. SimpleAggregateFun
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "23.12"},{"label": "0"},{"label": "It is a new setting, and in previous versions the behavior was equivalent to allowing."}]}]}/>
 
 Reject TTL expressions that don't depend on any of table's columns. It indicates a user error most of the time.
+
+Since version 26.12, also reject a TTL with a part that has the name of a stored column, for example `DELETE WHERE a = b` next to a column named `a = b`. Such a TTL uses the column in place of that part, or the other way around.
 
 ## allow_suspicious_types_in_group_by {#allow_suspicious_types_in_group_by}
 

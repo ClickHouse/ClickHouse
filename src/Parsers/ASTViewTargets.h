@@ -4,6 +4,9 @@
 #include <Interpreters/StorageID.h>
 #include <Core/UUID.h>
 
+#include <optional>
+#include <Common/VectorWithMemoryTracking.h>
+
 namespace Poco::JSON { class Object; }
 
 namespace DB
@@ -39,8 +42,13 @@ struct ViewTarget
         /// The "tags" table for a TimeSeries table, contains identifiers for each combination of a metric name and tags (labels).
         Tags,
 
-        /// The "metrics" table for a TimeSeries table, contains general information (metadata) about metrics.
-        Metrics,
+        /// The optional "time ranges" table of a TimeSeries table: the minimum and the maximum timestamp of each time series,
+        /// used to filter time series by time. Tables of earlier versions kept these columns in the "tags" table.
+        TimeRanges,
+
+        /// The "metric families" table for a TimeSeries table, contains general information (metadata) about metric families.
+        /// The keyword `METRICS` is an old name of this target, it's kept for compatibility.
+        MetricFamilies,
     };
 
     explicit ViewTarget(Kind kind_);
@@ -77,7 +85,7 @@ struct ViewTarget
 class ASTViewTargets : public IAST
 {
 public:
-    std::vector<ViewTarget> targets;
+    VectorWithMemoryTracking<ViewTarget> targets;
 
     /// Manipulates AST of the target table which has query parameters in its definition.
     /// Passing nullptr to setTableASTWithQueryParams removes that AST.
@@ -108,14 +116,14 @@ public:
     /// That engine can be seen for example after "ENGINE" in a statement like CREATE MATERIALIZED VIEW ... ENGINE ...
     void setInnerEngine(ViewTarget::Kind kind, ASTPtr new_inner_engine);
     ASTStorage * getInnerEngine(ViewTarget::Kind kind) const;
-    std::vector<ASTStorage *> getInnerEngines() const;
+    VectorWithMemoryTracking<ASTStorage *> getInnerEngines() const;
 
     /// Sets the column list for the inner target table.
     void setInnerColumns(ViewTarget::Kind kind, ASTPtr new_inner_columns);
     ASTColumns * getInnerColumns(ViewTarget::Kind kind) const;
 
     /// Returns a list of all kinds of views in this ASTViewTargets.
-    std::vector<ViewTarget::Kind> getKinds() const;
+    VectorWithMemoryTracking<ViewTarget::Kind> getKinds() const;
 
     /// Returns information about a target table.
     /// The function returns null if such target doesn't exist.
@@ -131,13 +139,22 @@ public:
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
+    /// Writes the JSON representation. `time_series_version` may be set for a TimeSeries table (see TimeSeriesVersion.h),
+    /// it affects the names of the target kinds.
+    void writeJSON(WriteBuffer & out, std::optional<UInt64> time_series_version) const;
+
     /// Formats information only about a specific target table.
-    void formatTarget(ViewTarget::Kind kind, WriteBuffer & ostr, const FormatSettings & s, FormatState & state, FormatStateStacked frame) const;
-    static void formatTarget(const ViewTarget & target, WriteBuffer & ostr, const FormatSettings & s, FormatState & state, FormatStateStacked frame);
+    /// `time_series_version` may be set for a TimeSeries table (see TimeSeriesVersion.h), it affects the keywords.
+    void formatTarget(ViewTarget::Kind kind, WriteBuffer & ostr, const FormatSettings & s, FormatState & state, FormatStateStacked frame, std::optional<UInt64> time_series_version = {}) const;
+    static void formatTarget(const ViewTarget & target, WriteBuffer & ostr, const FormatSettings & s, FormatState & state, FormatStateStacked frame, std::optional<UInt64> time_series_version = {});
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & s, FormatState & state, FormatStateStacked frame) const override;
     void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override;
+
+private:
+    /// Rebuilds `children` from `targets` in the order `formatTarget` writes the clauses.
+    void normalizeChildrenOrder();
 };
 
 }

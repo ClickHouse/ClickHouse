@@ -3,6 +3,7 @@
 #include <IO/ReadBuffer.h>
 #include <IO/ReadHelpers.h>
 
+#include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/NetException.h>
 
 namespace DB
@@ -16,7 +17,7 @@ void readHeaders(
     size_t max_value_length,
     size_t max_total_size)
 {
-    char ch = 0;  // silence uninitialized warning from gcc-*
+    char ch = 0;
     std::string name;
     std::string value;
 
@@ -87,9 +88,73 @@ void readHeaders(
         skipToNextLineOrEOF(in);
 
         Poco::trimRightInPlace(value);
-        headers.add(name, Poco::Net::MessageHeader::decodeWord(value));
+        std::string decoded_value = Poco::Net::MessageHeader::decodeWord(value);
+        /// RFC 2047 decoding can produce bytes that are forbidden in a field value (RFC 9110, section 5.5),
+        /// e.g. `=0D=0A` would become a line break that splits the header when it is written out again.
+        if (decoded_value.find_first_of(std::string_view("\r\n\0", 3)) != std::string::npos)
+            throw Poco::Net::MessageException(fmt::format("Value of field \"{}\" contains CR, LF or NUL", name));
+        headers.add(name, decoded_value);
         ++fields;
     }
+}
+
+
+void readHTTPRequestHead(ReadBuffer & in, Poco::Net::HTTPRequest & request, const HTTPRequestHeadLimits & limits)
+{
+    static constexpr size_t max_method_length = 32;
+    static constexpr size_t max_version_length = 8;
+
+    char ch = 0;
+    std::string method;
+    std::string uri;
+    std::string version;
+
+    method.reserve(16);
+    uri.reserve(64);
+    version.reserve(16);
+
+    if (in.eof())
+        throw Poco::Net::NoMessageException();
+
+    skipWhitespaceIfAny(in);
+
+    if (in.eof())
+        throw Poco::Net::MessageException("No HTTP request header");
+
+    while (in.read(ch) && !Poco::Ascii::isSpace(ch) && method.size() <= max_method_length)
+        method += ch;
+
+    if (method.size() > max_method_length)
+        throw Poco::Net::MessageException("HTTP request method invalid or too long");
+
+    skipWhitespaceIfAny(in);
+
+    while (in.read(ch) && !Poco::Ascii::isSpace(ch) && uri.size() <= limits.max_uri_size)
+        uri += ch;
+
+    if (uri.size() > limits.max_uri_size)
+        throw Poco::Net::MessageException("HTTP request URI invalid or too long");
+
+    skipWhitespaceIfAny(in);
+
+    while (in.read(ch) && !Poco::Ascii::isSpace(ch) && version.size() <= max_version_length)
+        version += ch;
+
+    if (version.size() > max_version_length)
+        throw Poco::Net::MessageException(fmt::format("Invalid HTTP version string: {}", version));
+
+    // since HTTP always use Windows-style EOL '\r\n' we always can safely skip to '\n'
+
+    skipToNextLineOrEOF(in);
+
+    readHeaders(
+        request, in, limits.max_fields_number, limits.max_field_name_size, limits.max_field_value_size, limits.max_request_header_size);
+
+    skipToNextLineOrEOF(in);
+
+    request.setMethod(method);
+    request.setURI(uri);
+    request.setVersion(version);
 }
 
 }

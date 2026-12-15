@@ -1,15 +1,17 @@
 #include <Storages/MergeTree/MergePlainMergeTreeTask.h>
-#include <Common/CurrentThread.h>
+#include <Storages/MergeTree/StatisticsCache.h>
 #include <Common/ThreadGroupSwitcher.h>
 
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeyTxn.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeyTxnCommit.h>
 #include <Storages/StorageMergeTree.h>
 #include <Storages/MergeTree/MergeTreeDataMergerMutator.h>
-#include <Interpreters/TransactionLog.h>
+#include <Interpreters/TransactionManager.h>
 #include <Common/setThreadName.h>
-#include <Common/ProfileEventsScope.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadFuzzer.h>
+#include <Common/FailPoint.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ThreadStatus.h>
 #include <Interpreters/Context.h>
@@ -18,15 +20,60 @@
 namespace DB
 {
 
+namespace FailPoints
+{
+    extern const char unique_key_merge_pause_before_commit[];
+    extern const char mt_merge_task_pause_before_transaction_commit[];
+}
+
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
 }
 
 
+MergePlainMergeTreeTask::MergePlainMergeTreeTask(
+    StorageMergeTree & storage_,
+    StorageMetadataPtr metadata_snapshot_,
+    bool deduplicate_,
+    Names deduplicate_by_columns_,
+    bool cleanup_,
+    MergeMutateSelectedEntryPtr merge_mutate_entry_,
+    TableLockHolder table_lock_holder_,
+    IExecutableTask::TaskResultCallback & task_result_callback_,
+    ThreadGroupPtr query_thread_group_)
+    : storage(storage_)
+    , metadata_snapshot(std::move(metadata_snapshot_))
+    , deduplicate(deduplicate_)
+    , deduplicate_by_columns(std::move(deduplicate_by_columns_))
+    , cleanup(cleanup_)
+    , merge_mutate_entry(std::move(merge_mutate_entry_))
+    , table_lock_holder(std::move(table_lock_holder_))
+    , future_part(merge_mutate_entry->future_part)
+    , task_result_callback(task_result_callback_)
+{
+    for (auto & item : future_part->parts)
+        priority.value += item->getBytesOnDisk();
+
+    task_context = createTaskContext();
+    thread_group = ThreadGroup::createForMergeMutate(task_context, std::move(query_thread_group_));
+
+    merge_list_entry = storage.getContext()->getMergeList().insert(
+        storage.getStorageID(),
+        future_part,
+        task_context,
+        thread_group);
+    (*merge_list_entry)->setAssigned();
+}
+
 StorageID MergePlainMergeTreeTask::getStorageID() const
 {
     return storage.getStorageID();
+}
+
+void MergePlainMergeTreeTask::setWaitingForPoolSlot(bool waiting) noexcept
+{
+    (*merge_list_entry)->setWaitingForPoolSlot(waiting);
 }
 
 void MergePlainMergeTreeTask::onCompleted()
@@ -38,16 +85,9 @@ void MergePlainMergeTreeTask::onCompleted()
 bool MergePlainMergeTreeTask::executeStep()
 {
     auto component_guard = Coordination::setCurrentComponent("MergePlainMergeTreeTask::executeStep");
-    /// All metrics will be saved in the thread_group, including all scheduled tasks.
-    /// In profile_counters only metrics from this thread will be saved.
-    ProfileEventsScope profile_events_scope(&profile_counters);
 
     /// Make out memory tracker a parent of current thread memory tracker
-    std::optional<ThreadGroupSwitcher> switcher;
-    if (merge_list_entry)
-    {
-        switcher.emplace((*merge_list_entry)->thread_group, ThreadName::MERGE_MUTATE, /*allow_existing_group*/ true);
-    }
+    ThreadGroupSwitcher switcher(thread_group, ThreadName::MERGE_MUTATE, /*allow_existing_group*/ true);
 
     switch (state)
     {
@@ -91,14 +131,18 @@ bool MergePlainMergeTreeTask::executeStep()
 
 void MergePlainMergeTreeTask::prepare()
 {
-    future_part = merge_mutate_entry->future_part;
     stopwatch_ptr = std::make_unique<Stopwatch>();
 
-    task_context = createTaskContext();
-    merge_list_entry = storage.getContext()->getMergeList().insert(
-        storage.getStorageID(),
-        future_part,
-        task_context);
+    /// Reads and commits under its own transaction, which replaces the one a background merge was selected under.
+    if (metadata_snapshot->hasUniqueKey())
+    {
+        const MergeTreeTransactionPtr query_txn = txn_holder.getTransaction() ? nullptr : txn;
+        txn_holder = beginUniqueKeyTransaction(query_txn, "OPTIMIZE", future_part->parts);
+        txn = txn_holder.getTransaction();
+    }
+
+    /// The merge has been listed in `system.merges` since it was assigned; its execution starts now.
+    (*merge_list_entry)->onExecutionStart();
 
     storage.writePartLog(
         PartLogElement::MERGE_PARTS_START, {}, 0,
@@ -106,7 +150,7 @@ void MergePlainMergeTreeTask::prepare()
 
     write_part_log = [this] (const ExecutionStatus & execution_status)
     {
-        auto profile_counters_snapshot = std::make_shared<ProfileEvents::Counters::Snapshot>(profile_counters.getPartiallyAtomicSnapshot());
+        auto profile_counters_snapshot = std::make_shared<ProfileEvents::Counters::Snapshot>(thread_group->performance_counters.getPartiallyAtomicSnapshot());
         auto projections_duration_ms = merge_task ? merge_task->grabProjectionsMergeTime() : std::map<String, UInt64>{};
         storage.writePartLog(
             PartLogElement::MERGE_PARTS,
@@ -119,19 +163,6 @@ void MergePlainMergeTreeTask::prepare()
             std::move(profile_counters_snapshot),
             {},
             projections_duration_ms);
-    };
-
-    transfer_profile_counters_to_initial_query = [this, query_thread_group = CurrentThread::getGroup()] ()
-    {
-        if (query_thread_group)
-        {
-            auto task_thread_group = (*merge_list_entry)->thread_group;
-            auto task_counters_snapshot = task_thread_group->performance_counters.getPartiallyAtomicSnapshot();
-
-            auto & query_counters = query_thread_group->performance_counters;
-            for (ProfileEvents::Event i = ProfileEvents::Event(0); i < ProfileEvents::end(); ++i)
-                query_counters.incrementNoTrace(i, task_counters_snapshot[i]);
-        }
     };
 
     merge_task = storage.merger_mutator.mergePartsToTemporaryPart(
@@ -153,12 +184,30 @@ void MergePlainMergeTreeTask::prepare()
 
 void MergePlainMergeTreeTask::finish()
 {
-    new_part = merge_task->getFuture().get();
+    new_part = merge_task->takeResultPart();
     new_part->getDataPartStorage().commitTransaction();
 
-    MergeTreeData::Transaction transaction(storage, txn.get());
-    storage.merger_mutator.renameMergedTemporaryPart(new_part, future_part->parts, txn, transaction);
-    transaction.commit();
+    if (metadata_snapshot->hasUniqueKey())
+    {
+        /// Holds open the window between the merge's snapshot and its commit, where a kill is a late one.
+        FailPointInjection::pauseFailPoint(FailPoints::unique_key_merge_pause_before_commit);
+
+        UniqueKeyTxnCommit::merge(
+            storage,
+            {.transaction = txn_holder,
+            .source_parts = future_part->parts,
+            .merged_part = new_part,
+            .read_snapshot = merge_task->getDeleteBitmapSnapshot(),
+            .merged_part_offsets = merge_task->getUniqueKeyMergedPartOffsets()});
+        /// Committed or rolled back already, so the commit below is the stock path's alone.
+        txn_holder = {};
+    }
+    else
+    {
+        MergeTreeData::Transaction transaction(storage, txn.get());
+        storage.merger_mutator.renameMergedTemporaryPart(new_part, future_part->parts, txn, transaction);
+        transaction.commit();
+    }
 
     ThreadFuzzer::maybeInjectSleep();
     ThreadFuzzer::maybeInjectMemoryLimitException();
@@ -184,18 +233,24 @@ void MergePlainMergeTreeTask::finish()
         new_part->moveIndexToCache(*prewarm_caches.primary_index_cache);
     }
 
+    if (prewarm_caches.statistics_cache)
+        new_part->loadStatisticsToCache(*prewarm_caches.statistics_cache);
+
     write_part_log({});
 
     StorageMergeTree::incrementMergedPartsProfileEvent(new_part->getType());
-    transfer_profile_counters_to_initial_query();
 
     if (auto txn_ = txn_holder.getTransaction())
     {
         /// Explicitly commit the transaction if we own it (it's a background merge, not OPTIMIZE)
-        TransactionLog::instance().commitTransaction(txn_, /* throw_on_unknown_status */ false);
+        FailPointInjection::pauseFailPoint(FailPoints::mt_merge_task_pause_before_transaction_commit);
+        TransactionManager::instance().commitTransaction(txn_, /* throw_on_unknown_status */ false);
         ThreadFuzzer::maybeInjectSleep();
         ThreadFuzzer::maybeInjectMemoryLimitException();
     }
+
+    /// While still under the merge's tracker, which its writer buffers were charged to; before `finalize`, as in `cancel`.
+    merge_task.reset();
 
     merge_mutate_entry->finalize();
 }
@@ -222,7 +277,8 @@ ContextMutablePtr MergePlainMergeTreeTask::createTaskContext() const
 {
     auto context = Context::createCopy(storage.getContext()->getBackgroundContext());
     context->makeQueryContextForMerge(*storage.getSettings());
-    auto query_id = getQueryId();
+    /// Called from the constructor, hence the qualified name.
+    auto query_id = MergePlainMergeTreeTask::getQueryId();
     context->setCurrentQueryId(query_id);
     return context;
 }

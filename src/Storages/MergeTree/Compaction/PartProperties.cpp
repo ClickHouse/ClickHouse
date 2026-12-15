@@ -23,8 +23,14 @@ std::optional<PartProperties::GeneralTTLInfo> buildGeneralTTLInfo(StorageMetadat
 
     return PartProperties::GeneralTTLInfo{
         .has_any_non_finished_ttls = part->ttl_infos.hasAnyNonFinishedTTLs(),
-        .part_min_ttl = part->ttl_infos.part_min_ttl,
+        .has_any_non_finished_row_delete_ttls = part->ttl_infos.hasAnyNonFinishedRowDeleteTTLs(),
+        .has_any_non_finished_group_by_ttls = part->ttl_infos.hasAnyNonFinishedGroupByTTLs(),
+        .has_any_non_finished_column_ttls = part->ttl_infos.hasAnyNonFinishedColumnTTLs(),
         .part_max_ttl = part->ttl_infos.part_max_ttl,
+        .row_delete_min_ttl = part->ttl_infos.getMinimalNonFinishedRowDeleteTTL(),
+        .group_by_min_ttl = part->ttl_infos.getMinimalNonFinishedGroupByTTL(),
+        .group_by_min_of_max_ttl = part->ttl_infos.getMinimalNonFinishedGroupByMaxTTL(),
+        .column_min_ttl = part->ttl_infos.getMinimalNonFinishedColumnTTL(),
     };
 }
 
@@ -50,7 +56,7 @@ std::optional<PartProperties::RecompressTTLInfo> buildRecompressTTLInfo(StorageM
 
         /// FIXME: Implement in other way -- not string comparison
         const std::string next_codec = astToString(ttl_description->recompression_codec);
-        const std::string current_codec = astToString(part->default_codec->getFullCodecDesc());
+        const std::string current_codec = astToString(part->default_codec->getFullCodecDescription());
 
         return PartProperties::RecompressTTLInfo{
             .will_change_codec = (next_codec != current_codec),
@@ -65,8 +71,9 @@ std::set<std::string> getCalculatedProjectionNames(const MergeTreeDataPartPtr & 
 {
     std::set<std::string> projection_names;
 
+    /// A broken projection that may hold lightweight-deleted rows still counts: its part has `_row_exists`, so a merge rebuilds or drops it.
     for (auto && [name, projection_part] : part->getProjectionParts())
-        if (!projection_part->is_broken)
+        if (!projection_part->is_broken || !part->getProjectionPartDeletedRowsReason(*projection_part).empty())
             projection_names.insert(name);
 
     return projection_names;

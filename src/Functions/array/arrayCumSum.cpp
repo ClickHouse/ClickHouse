@@ -17,6 +17,12 @@ namespace ErrorCodes
 
 struct ArrayCumSumImpl
 {
+    /// Authoritative — array of cumulative sums; the result element type widens to fit the
+    /// running total (e.g. `Array(UInt8)` → `Array(UInt64)`) via the `arraySumResult` type function.
+    static constexpr auto signature =
+        "(Function((Any, ...), T : Number), Array, ...) -> Array(arraySumResult(T))"
+        " OR (Array(T : Number)) -> Array(arraySumResult(T))";
+
     static bool needBoolean() { return false; }
     static bool needExpression() { return false; }
     static bool needOneArray() { return false; }
@@ -28,36 +34,42 @@ struct ArrayCumSumImpl
         if (which.isUInt())
         {
             if (which.isNativeUInt())
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
             if (which.isUInt128())
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt128>());
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt128>());
             if (which.isUInt256())
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt256>());
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt256>());
+            if (which.isUInt512())
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt512>());
             UNREACHABLE();
         }
 
         if (which.isInt())
         {
             if (which.isNativeInt())
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt64>());
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt64>());
             if (which.isInt128())
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt128>());
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt128>());
             if (which.isInt256())
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt256>());
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt256>());
+            if (which.isInt512())
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt512>());
             UNREACHABLE();
         }
 
         if (which.isFloat())
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>());
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>());
         if (which.isDecimal())
         {
             UInt32 scale = getDecimalScale(*expression_return);
             DataTypePtr nested;
-            if (which.isDecimal256())
-                nested = std::make_shared<DataTypeDecimal<Decimal256>>(DecimalUtils::max_precision<Decimal256>, scale);
+            if (which.isDecimal512())
+                nested = make_intrusive<DataTypeDecimal<Decimal512>>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal512>), scale);
+            else if (which.isDecimal256())
+                nested = make_intrusive<DataTypeDecimal<Decimal256>>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal256>), scale);
             else
-                nested = std::make_shared<DataTypeDecimal<Decimal128>>(DecimalUtils::max_precision<Decimal128>, scale);
-            return std::make_shared<DataTypeArray>(nested);
+                nested = make_intrusive<DataTypeDecimal<Decimal128>>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal128>), scale);
+            return make_intrusive<DataTypeArray>(nested);
         }
 
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "arrayCumSum cannot add values of type {}", expression_return->getName());
@@ -115,7 +127,7 @@ struct ArrayCumSumImpl
                 return false;
 
             const Element x = column_const->template getValue<Element>();
-            const IColumn::Offsets & offsets = array.getOffsets();
+            IColumn::OffsetsView offsets = array.getOffsets();
 
             typename ColVecResult::MutablePtr res_nested;
             if constexpr (is_decimal<Element>)
@@ -133,8 +145,8 @@ struct ArrayCumSumImpl
             return true;
         }
 
-        const typename ColVecType::Container & data = column->getData();
-        const IColumn::Offsets & offsets = array.getOffsets();
+        typename ColVecType::ContainerView data = column->getData();
+        IColumn::OffsetsView offsets = array.getOffsets();
 
         typename ColVecResult::MutablePtr res_nested;
         if constexpr (is_decimal<Element>)
@@ -161,7 +173,9 @@ struct ArrayCumSumImpl
             || executeType<Int128, Int128>(mapped, array, res) || executeType<Int256, Int256>(mapped, array, res)
             || executeType<Float32, Float64>(mapped, array, res) || executeType<Float64, Float64>(mapped, array, res)
             || executeType<Decimal32, Decimal128>(mapped, array, res) || executeType<Decimal64, Decimal128>(mapped, array, res)
-            || executeType<Decimal128, Decimal128>(mapped, array, res) || executeType<Decimal256, Decimal256>(mapped, array, res))
+            || executeType<Decimal128, Decimal128>(mapped, array, res) || executeType<Decimal256, Decimal256>(mapped, array, res)
+            || executeType<Decimal512, Decimal512>(mapped, array, res)
+            || executeType<UInt512, UInt512>(mapped, array, res) || executeType<Int512, Int512>(mapped, array, res))
             return res;
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Unexpected column for arrayCumSum: {}", mapped->getName());
     }

@@ -77,6 +77,7 @@
             <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1,tlsv1_2</disableProtocols>
             <certificateFile>/etc/clickhouse-server/config.d/server.crt</certificateFile>
             <privateKeyFile>/etc/clickhouse-server/config.d/server.key</privateKeyFile>
+            <cipherSuites>TLS_AES_256_GCM_SHA384</cipherSuites>
         </https_tls1_3>
         <https_no_tls1_3>
             <type>tls</type>
@@ -98,8 +99,6 @@
     </protocols>
 
     <!--tcp_port>9010</tcp_port--> 
-
-    <validate_tcp_client_information>true</validate_tcp_client_information>
 
     <query_log>
         <database>system</database>
