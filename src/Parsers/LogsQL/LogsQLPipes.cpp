@@ -18,12 +18,10 @@
 #include <Parsers/ASTWindowDefinition.h>
 #include <Parsers/SelectUnionMode.h>
 
-#include <Common/UTF8Helpers.h>
 #include <Common/re2.h>
 
 #include <Common/Exception.h>
 #include <Poco/String.h>
-#include <Poco/Unicode.h>
 
 #include <cctype>
 #include <charconv>
@@ -112,11 +110,11 @@ String trimText(const char * begin, const char * end)
     return String(begin, end);
 }
 
-/// Convert Go-style regexp replacement references to ClickHouse's \0-\9 syntax.
-String translateRegexpReplacement(const String & replacement, const re2::RE2 & regexp)
+/// Convert LogsQL numbered capture references to ClickHouse's \0-\9 syntax.
+String translateRegexpReplacement(const String & replacement, int capture_count)
 {
     String result;
-    const auto & named_groups = regexp.NamedCapturingGroups();
+    result.reserve(replacement.size());
 
     for (size_t i = 0; i < replacement.size();)
     {
@@ -146,16 +144,10 @@ String translateRegexpReplacement(const String & replacement, const re2::RE2 & r
         size_t end = begin;
         while (end < replacement.size())
         {
-            const auto code_point = UTF8::convertUTF8ToCodePoint(replacement.data() + end, replacement.size() - end);
-            if (!code_point)
+            const char c = replacement[end];
+            if ((c < '0' || c > '9') && (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && c != '_')
                 break;
-            Poco::Unicode::CharacterProperties properties;
-            Poco::Unicode::properties(*code_point, properties);
-            /// Go regexp names include Unicode letters and decimal digits, but not other numbers.
-            if (*code_point != '_' && properties.category != Poco::Unicode::UCP_LETTER
-                && properties.type != Poco::Unicode::UCP_DECIMAL_NUMBER)
-                break;
-            end += UTF8::seqLength(static_cast<UInt8>(replacement[end]));
+            ++end;
         }
 
         if (end == begin || (braced && (end == replacement.size() || replacement[end] != '}')))
@@ -165,34 +157,18 @@ String translateRegexpReplacement(const String & replacement, const re2::RE2 & r
             continue;
         }
 
-        const String name = replacement.substr(begin, end - begin);
+        const std::string_view name(replacement.data() + begin, end - begin);
         i = end + (braced ? 1 : 0);
 
-        int group = -1;
-        if (name[0] >= '0' && name[0] <= '9')
-        {
-            /// Go treats leading zeros and names like $1x as unmatched references.
-            if (name.size() > 1 && name[0] == '0')
-                continue;
-            auto [ptr, ec] = std::from_chars(name.data(), name.data() + name.size(), group);
-            if (ec != std::errc{} || ptr != name.data() + name.size())
-                continue;
-        }
-        else if (auto it = named_groups.find(name); it != named_groups.end())
-        {
-            group = it->second;
-            /// Go chooses the first participating capture, which cannot be known at parse time.
-            for (const auto & [index, group_name] : regexp.CapturingGroupNames())
-            {
-                if (index != group && group_name == name)
-                    throw Exception(
-                        ErrorCodes::NOT_IMPLEMENTED,
-                        "LogsQL regexp replacement cannot refer to duplicate capturing group name '{}'",
-                        name);
-            }
-        }
+        if (name[0] < '0' || name[0] > '9')
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "LogsQL regexp replacement does not support named group references");
 
-        if (group < 0 || group > regexp.NumberOfCapturingGroups())
+        /// Leading zeros and names such as $1x do not refer to a numeric capture in Go.
+        if (name.size() > 1 && name[0] == '0')
+            continue;
+        int group = -1;
+        auto [ptr, ec] = std::from_chars(name.data(), name.data() + name.size(), group);
+        if (ec != std::errc{} || ptr != name.data() + name.size() || group > capture_count)
             continue;
         if (group > 9)
             throw Exception(
@@ -203,7 +179,6 @@ String translateRegexpReplacement(const String & replacement, const re2::RE2 & r
         result += '\\';
         result += static_cast<char>('0' + group);
     }
-
     return result;
 }
 
@@ -1732,7 +1707,7 @@ void LogsQLParser::parsePipeReplace(Layer & layer, bool is_regexp)
         re2::RE2 checked_regexp(args[0], re2::RE2::Quiet);
         if (!checked_regexp.ok())
             throwSyntaxError(fmt::format("invalid regexp {} in the replace_regexp pipe: {}", args[0], checked_regexp.error()));
-        replacement = translateRegexpReplacement(replacement, checked_regexp);
+        replacement = translateRegexpReplacement(replacement, checked_regexp.NumberOfCapturingGroups());
     }
 
     String function = is_regexp
