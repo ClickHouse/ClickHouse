@@ -1,10 +1,9 @@
+without a distributed plan: 100000 rows
 workers
-33333
-100000	800000
+charged as without a distributed plan
 QUOTA_EXCEEDED
 QUOTA_EXCEEDED
 in-process
-33333
-100000	800000
+charged as without a distributed plan
 QUOTA_EXCEEDED
 QUOTA_EXCEEDED
