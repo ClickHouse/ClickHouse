@@ -24,7 +24,9 @@ It is also given the last queries you ran in the session, with their results tru
 
 ## Prerequisites {#prerequisites}
 
-The assistant needs a model provider. The quickest way is an Anthropic or OpenAI key in an environment variable:
+The assistant needs a model provider. The quickest way is to start asking: when nothing is configured, the first question offers to set a provider up - an API key of Anthropic or OpenAI that you paste, the sign-in of the `ant` command-line tool of Anthropic, or a model server of your own such as Ollama. You can run the same setup at any time with `? login` - see [choosing a provider interactively](/concepts/features/interfaces/client#ai-sql-generation-login).
+
+A key in an environment variable works as well:
 
 ```bash
 export ANTHROPIC_API_KEY=your_api_key
@@ -32,7 +34,9 @@ export ANTHROPIC_API_KEY=your_api_key
 export OPENAI_API_KEY=your_api_key
 ```
 
-Alternatively, you can [provide a configuration file](/concepts/features/interfaces/client#ai-sql-generation-configuration). When neither is set, the assistant uses the [`aiGenerate`](/sql-reference/functions/ai-functions) function of the server you are connected to. This takes two things on the server: default credentials configured for AI functions (the `ai_function_text_default_credentials` setting), and AI functions not being disabled (the `allow_ai_functions` setting, which is on by default). Without the credentials the assistant is not available - see [providers](/concepts/features/interfaces/client#ai-sql-generation-providers).
+The assistant uses the default model of the provider. Type `? model` to see the models that the provider offers and to choose another one, or `? model <name>` to set one by its name - see [choosing a model](/concepts/features/interfaces/client#ai-sql-generation-model).
+
+Alternatively, you can [provide a configuration file](/concepts/features/interfaces/client#ai-sql-generation-configuration). When none of these is set, the assistant uses the [`aiGenerate`](/sql-reference/functions/ai-functions) function of the server you are connected to. This takes two things on the server: default credentials configured for AI functions (the `ai_function_text_default_credentials` setting), and AI functions not being disabled (the `allow_ai_functions` setting, which is on by default) - see [providers](/concepts/features/interfaces/client#ai-sql-generation-providers).
 
 ## Connecting to the ClickHouse SQL playground {#connecting-to-the-clickhouse-sql-playground}
 

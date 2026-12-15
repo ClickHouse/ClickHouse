@@ -83,7 +83,7 @@ public:
 
     /// Scatter rows from the row-major buffer into columns in layout order.
     [[nodiscard]] MutableColumns scatterRows(size_t start, size_t length) const;
-    [[nodiscard]] MutableColumns scatterRows(const PaddedPODArray<UInt64> & row_nums) const;
+    [[nodiscard]] MutableColumns scatterRows(PaddedSpan<const UInt64> row_nums) const;
 
     [[nodiscard]] const FieldLayout & getFieldLayout(size_t input_col_index) const;
     [[nodiscard]] FieldPlanes getPlanes(const FieldLayout & field) const;
