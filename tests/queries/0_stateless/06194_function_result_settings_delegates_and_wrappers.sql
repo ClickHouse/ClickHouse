@@ -14,6 +14,13 @@ DROP TABLE IF EXISTS t_folded_float_array;
 DROP TABLE IF EXISTS t_parse_explicit_zone;
 DROP TABLE IF EXISTS t_date_diff_explicit_zone;
 DROP TABLE IF EXISTS t_tuple_of_expression;
+DROP TABLE IF EXISTS t_unreachable_branch;
+DROP TABLE IF EXISTS t_unix_timestamp_explicit_zone;
+DROP TABLE IF EXISTS t_point_in_polygon;
+DROP TABLE IF EXISTS t_json_comparison;
+DROP TABLE IF EXISTS t_json_bool;
+DROP TABLE IF EXISTS t_json_int;
+DROP TABLE IF EXISTS t_map_as_tuples;
 
 SET session_timezone = 'UTC', date_time_output_format = 'simple', allow_simdjson = 1, output_format_values_escape_quote_with_quote = 0;
 
@@ -91,6 +98,46 @@ SETTINGS force_primary_key = 1, enable_named_columns_in_function_tuple = 0;
 SELECT 'tuple of an expression named', count() FROM t_tuple_of_expression WHERE tupleElement(tuple(x + 1), 1) = 2
 SETTINGS force_primary_key = 1, enable_named_columns_in_function_tuple = 1;
 
+SET session_timezone = 'UTC', json_type_escape_dots_in_keys = 0, output_format_json_map_as_array_of_tuples = 1;
+
+CREATE TABLE t_unreachable_branch (x UInt32, s String) ENGINE = MergeTree ORDER BY (x + if(1, 1, locate('x', s)))
+SETTINGS index_granularity = 1;
+INSERT INTO t_unreachable_branch VALUES (1, 'xyz'), (2, 'yyy');
+CREATE TABLE t_unix_timestamp_explicit_zone (s String) ENGINE = MergeTree ORDER BY toUnixTimestamp(s, 'UTC');
+INSERT INTO t_unix_timestamp_explicit_zone VALUES ('2024-01-01 00:00:00');
+CREATE TABLE t_point_in_polygon (x Int64, y Int64) ENGINE = MergeTree ORDER BY pointInPolygon((x, y), [(0, 0), (0, 10), (10, 0)])
+SETTINGS index_granularity = 1;
+INSERT INTO t_point_in_polygon VALUES (1, 1);
+CREATE TABLE t_json_comparison (j JSON, INDEX idx 17 + equals(j, '{"a.b":1.5}') TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_json_comparison VALUES ('{"a":{"b":1.5}}');
+CREATE TABLE t_json_bool (s String) ENGINE = MergeTree ORDER BY JSONExtractBool(s, 'a');
+INSERT INTO t_json_bool VALUES ('{"a":true}');
+CREATE TABLE t_json_int (s String) ENGINE = MergeTree ORDER BY JSONExtract(s, 'a', 'Int64');
+INSERT INTO t_json_int VALUES ('{"a":1}');
+CREATE TABLE t_map_as_tuples (m Map(UInt8, Nullable(UInt8))) ENGINE = MergeTree ORDER BY toJSONString(m) SETTINGS index_granularity = 1;
+INSERT INTO t_map_as_tuples SELECT map(toUInt8(1), CAST(NULL AS Nullable(UInt8)));
+
+SELECT 'json comparison expected', count() FROM t_json_comparison WHERE 17 + equals(j, '{"a.b":1.5}') = 17
+SETTINGS json_type_escape_dots_in_keys = 1, use_skip_indexes = 0;
+SELECT 'json comparison', count() FROM t_json_comparison WHERE 17 + equals(j, '{"a.b":1.5}') = 17 SETTINGS json_type_escape_dots_in_keys = 1;
+SELECT 'map as tuples expected', count() FROM t_map_as_tuples WHERE toJSONString(m) = '[[1,null]]'
+SETTINGS output_format_json_named_tuples_as_objects = 0, use_primary_key = 0;
+SELECT 'map as tuples', count() FROM t_map_as_tuples WHERE toJSONString(m) = '[[1,null]]' SETTINGS output_format_json_named_tuples_as_objects = 0;
+
+SELECT 'unreachable branch', count() FROM t_unreachable_branch WHERE x = 1
+SETTINGS force_primary_key = 1, function_locate_has_mysql_compatible_argument_order = 0;
+SELECT 'conditional with an invalid branch in another time zone', count() FROM t_conditional_with_invalid_branch WHERE s = 'a'
+SETTINGS force_primary_key = 1, session_timezone = 'Pacific/Kiritimati';
+SELECT 'unix timestamp with an explicit zone', count() FROM t_unix_timestamp_explicit_zone WHERE toUnixTimestamp(s, 'UTC') = 1704067200
+SETTINGS force_primary_key = 1, session_timezone = 'Asia/Tokyo';
+SELECT 'point in polygon', count() FROM t_point_in_polygon WHERE pointInPolygon((x, y), [(0, 0), (0, 10), (10, 0)]) = 1
+SETTINGS force_primary_key = 1, validate_polygons = 0;
+SELECT 'json bool', count() FROM t_json_bool WHERE JSONExtractBool(s, 'a') = 1 SETTINGS force_primary_key = 1, precise_float_parsing = 1;
+SELECT 'json int', count() FROM t_json_int WHERE JSONExtract(s, 'a', 'Int64') = 1
+SETTINGS force_primary_key = 1, json_extract_named_tuples_as_objects = 0;
+SELECT 'null before a constant of another type', splitByChar(NULL, 'abc', 'oops'), toUTCTimestamp(NULL, 42);
+
 DROP TABLE t_concat_one_argument;
 DROP TABLE t_tuple_to_json_parser;
 DROP TABLE t_tuple_to_json_time;
@@ -102,3 +149,10 @@ DROP TABLE t_folded_float_array;
 DROP TABLE t_parse_explicit_zone;
 DROP TABLE t_date_diff_explicit_zone;
 DROP TABLE t_tuple_of_expression;
+DROP TABLE t_unreachable_branch;
+DROP TABLE t_unix_timestamp_explicit_zone;
+DROP TABLE t_point_in_polygon;
+DROP TABLE t_json_comparison;
+DROP TABLE t_json_bool;
+DROP TABLE t_json_int;
+DROP TABLE t_map_as_tuples;

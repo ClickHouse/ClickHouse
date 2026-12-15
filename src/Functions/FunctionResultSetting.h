@@ -86,7 +86,10 @@ struct CapturedResultSettings
     M(String, bool_true_representation) \
     M(String, bool_false_representation) \
     M(Bool, precise_float_parsing) \
-    M(Bool, input_format_read_datetime_number_as_raw_value)
+    M(Bool, input_format_read_datetime_number_as_raw_value) \
+    M(Bool, json_type_escape_dots_in_keys) \
+    M(Bool, type_json_use_partial_match_to_skip_paths_by_regexp) \
+    M(Bool, input_format_json_try_infer_numbers_from_strings)
 
 /// More settings of inferring the type of a value from `JSON` text, for a `Dynamic`, `Variant` or `JSON` result. See
 /// `conversionResultDependsOnSetting`.

@@ -64,7 +64,7 @@ namespace
             if (!(setting == FunctionResultSetting(Setting::session_timezone)) || arguments.size() < 2 || !arguments[1].column)
                 return true;
             const Field time_zone = (*arguments[1].column)[0];
-            return time_zone.isNull() || time_zone.safeGet<String>().empty();
+            return time_zone.getType() != Field::Types::String || time_zone.safeGet<String>().empty();
         }
 
         [[nodiscard]] String getSignatureString() const override

@@ -967,8 +967,6 @@ void clearPointInPolygonCache()
     preprocessedPolygonsCache<PointInPolygonWithGridF64, PointInMultiPolygonRTreeWithGrid>().clear();
 }
 
-constexpr FunctionResultSetting result_settings[] = {Setting::validate_polygons};
-
 REGISTER_FUNCTION(PointInPolygon)
 {
     FunctionDocumentation::Description description = R"(
@@ -1019,9 +1017,7 @@ Checks whether the point belongs to the polygon on the plane.
     factory.registerFunction(
         "pointInPolygon",
         &FunctionPointInPolygon<PointInPolygonWithGridF64, PointInMultiPolygonRTreeWithGrid>::create,
-        documentation,
-        FunctionFactory::Case::Sensitive,
-        result_settings);
+        documentation);
 }
 
 }

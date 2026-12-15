@@ -18,3 +18,14 @@ parse with an explicit zone	1
 date diff with an explicit zone	1
 tuple of an expression	1
 tuple of an expression named	1
+json comparison expected	1
+json comparison	1
+map as tuples expected	1
+map as tuples	1
+unreachable branch	1
+conditional with an invalid branch in another time zone	1
+unix timestamp with an explicit zone	1
+point in polygon	1
+json bool	1
+json int	1
+null before a constant of another type	\N	\N

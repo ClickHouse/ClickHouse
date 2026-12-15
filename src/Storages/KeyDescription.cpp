@@ -145,20 +145,22 @@ void collectResultSettings(
         if (node)
             enclosing.push_back(node);
 
-        if (function && !enclosing.empty())
+        /// A conditional without a node was folded, and a call without a node in its branches may be unreachable and dropped
+        /// without building it, e.g. `if(1, 'a', toDateTime())`. They count nothing.
+        const bool conditional = function && (function->name == "if" || function->name == "multiIf");
+        if (function && !enclosing.empty() && !((conditional || conditional_depth > 0) && !call))
         {
             const IFunctionBase * built = call && call->type == ActionsDAG::ActionType::FUNCTION ? call->function_base.get() : nullptr;
+            const auto * registered_by_name = FunctionFactory::instance().tryGetResultSettings(function->name);
             /// A call folded into a constant has no node to ask. With only literal arguments it is built again, as the analyzer
-            /// built it to fold it, and otherwise all its declared settings count. Not in a branch of a conditional, which the
-            /// analyzer may have dropped without building it, e.g. `if(1, 'a', toDateTime())`.
+            /// built it to fold it, and otherwise all its declared settings count.
             FunctionBasePtr folded;
-            if (!built && conditional_depth == 0)
+            if (!built && registered_by_name)
             {
                 folded = tryBuildCallOfLiterals(*function, context);
                 built = folded.get();
             }
             /// The settings of the function that computes the result count too, e.g. of `toString` for `concat` of one argument.
-            const auto * registered_by_name = FunctionFactory::instance().tryGetResultSettings(function->name);
             const auto * registered_by_built = built ? FunctionFactory::instance().tryGetResultSettings(built->getName()) : nullptr;
             for (const auto * registered : {registered_by_name, registered_by_built == registered_by_name ? nullptr : registered_by_built})
             {
@@ -181,7 +183,6 @@ void collectResultSettings(
             }
         }
 
-        const bool conditional = function && (function->name == "if" || function->name == "multiIf");
         conditional_depth += conditional;
         if (function && function->arguments)
         {

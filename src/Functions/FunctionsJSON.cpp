@@ -847,8 +847,11 @@ public:
             auto may_hold_any = [](const IDataType & type) { return isDynamic(type) || isVariant(type) || isObject(type); };
             return anyInTypeTree(*arguments[0], [&](const IDataType & type) { return isStringOrFixedString(type) || may_hold_any(type); })
                 && anyInTypeTree(*getResultType(), [&](const IDataType & type)
-                    { return isNumber(type) || isDecimal(type) || may_hold_any(type); });
+                    { return (isNumber(type) && !isWrittenAsBool(type)) || isDecimal(type) || may_hold_any(type); });
         }
+        if (setting == FunctionResultSetting(Setting::json_extract_named_tuples_as_objects))
+            return anyInTypeTree(*getResultType(), [](const IDataType & type)
+                { return isTuple(type) || isDynamic(type) || isVariant(type) || isObject(type); });
         return conversionResultDependsOnSetting(setting, arguments[0], getResultType());
     }
 

@@ -107,7 +107,9 @@ public:
         if (arguments.size() <= max_substrings_position)
             return false;
         const auto & max_substrings = arguments[max_substrings_position].column;
-        return !max_substrings || max_substrings->isNullAt(0) || max_substrings->getUInt(0) != 0;
+        if (!max_substrings || !isNativeInteger(arguments[max_substrings_position].type))
+            return true;
+        return max_substrings->getUInt(0) != 0;
     }
 
     /// Per-Generator opt-in to declarative signatures: when the Generator defines a

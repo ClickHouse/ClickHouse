@@ -1577,7 +1577,7 @@ public:
     [[nodiscard]] bool resultDependsOnSettingOfConstants(
         const FunctionResultSetting & /*setting*/, const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/) const override
     {
-        if (arguments.size() < 3 || !isQBit(arguments[0].type) || !arguments[2].column || arguments[2].column->isNullAt(0))
+        if (arguments.size() < 3 || !isQBit(arguments[0].type) || !arguments[2].column || !isNativeInteger(arguments[2].type))
             return true;
         return arguments[2].column->getUInt(0) == 1;
     }
