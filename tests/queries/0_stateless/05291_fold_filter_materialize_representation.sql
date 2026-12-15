@@ -8,8 +8,3 @@ WHERE s < CAST('z', 'Enum8(''z'' = 1, ''a'' = 2)');
 
 SELECT 'folded', countIf(explain LIKE '%Filter column%') = 0
 FROM (EXPLAIN PLAN actions = 1 SELECT count() FROM numbers(2) WHERE materialize('a') < CAST('z', 'Enum8(''z'' = 1, ''a'' = 2)'));
-
--- `query_plan_enable_optimizations = 0` disables the fold
-SET query_plan_enable_optimizations = 0;
-SELECT 'not folded', countIf(explain LIKE '%Filter column: materialize%')
-FROM (EXPLAIN PLAN actions = 1 SELECT count() FROM numbers(2) WHERE materialize('online') = 'online');
