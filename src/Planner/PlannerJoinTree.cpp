@@ -1255,9 +1255,9 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
 
     auto const & storage_id = storage->getStorageID();
 
-    for (size_t position = 0; position < additional_filters.size(); ++position)
+    for (const auto & additional_filter : additional_filters)
     {
-        const auto & tuple = additional_filters[position].safeGet<Tuple>();
+        const auto & tuple = additional_filter.safeGet<Tuple>();
         auto const & table = tuple.at(0).safeGet<String>();
         auto const & filter = tuple.at(1).safeGet<String>();
 
@@ -1274,7 +1274,6 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
                 settings[Setting::max_query_size],
                 settings[Setting::max_parser_depth],
                 settings[Setting::max_parser_backtracks]);
-            table_expression_query_info.additional_filter_position = position;
             return;
         }
     }

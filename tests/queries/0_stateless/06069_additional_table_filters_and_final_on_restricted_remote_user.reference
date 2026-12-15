@@ -32,3 +32,10 @@ Setting additional_table_filters should not be changed
 [1]
 [1]
 [1]
+-- the remote user cannot set additional_table_filters: its filters for a table that it does not read do not reach the shard user
+[1,2,3]
+[2]
+necessary to have the grant SELECT(hidden) ON dist5
+-- a readonly user with two entries in its profile reads a Distributed table, the shards run the query as the same user
+1
+1

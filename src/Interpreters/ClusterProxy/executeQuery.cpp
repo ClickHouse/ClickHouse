@@ -1,3 +1,5 @@
+#include <Access/ContextAccess.h>
+#include <Access/SettingsConstraintsAndProfileIDs.h>
 #include <Core/ProtocolDefines.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <memory>
@@ -373,7 +375,6 @@ static ContextMutablePtr updateSettingsAndClientInfoForCluster(const Cluster & c
     const Settings & settings,
     const StorageID & main_table,
     ASTPtr additional_filter_ast,
-    std::optional<size_t> additional_filter_position,
     LoggerPtr log,
     const DistributedSettings * distributed_settings)
 {
@@ -465,6 +466,25 @@ static ContextMutablePtr updateSettingsAndClientInfoForCluster(const Cluster & c
 
     new_settings[Setting::run_query_in_background] = false;
 
+    /// A secondary query takes `additional_table_filters` that its user cannot set (see `TCPHandler::processQuery`) for the
+    /// tables read here. The next server would apply them as its own user, so this user's own value is passed on instead.
+    if (context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY)
+    {
+        /// The settings that `TCPHandler` clamps the passed ones to. A query without a session starts from the profile.
+        Settings own_settings;
+        if (context->hasSessionContext())
+            own_settings = context->getSessionContext()->getSettingsCopy();
+        else
+        {
+            own_settings = context->getGlobalContext()->getSettingsCopy();
+            own_settings.applyChanges(context->getAccess()->getDefaultSettings());
+        }
+        SettingsChanges changes{{"additional_table_filters", Field(settings[Setting::additional_table_filters].value)}};
+        context->getSettingsConstraintsAndCurrentProfiles()->constraints.clamp(own_settings, changes, SettingSource::QUERY);
+        if (changes.empty())
+            new_settings[Setting::additional_table_filters] = own_settings[Setting::additional_table_filters];
+    }
+
     /// Setting additional_table_filters may be applied to Distributed table.
     /// In case if query is executed up to WithMergableState on remote shard, it is impossible to filter on initiator.
     /// We need to propagate the setting, but change the table name from distributed to source.
@@ -476,11 +496,8 @@ static ContextMutablePtr updateSettingsAndClientInfoForCluster(const Cluster & c
         Tuple tuple;
         tuple.push_back(main_table.getShortName());
         tuple.push_back(additional_filter_ast->formatWithSecretsOneLine());
-        /// Right after the entry it is translated from: the first entry that matches a table is used, so a later
-        /// entry for the remote table cannot replace it.
-        auto & filters = new_settings[Setting::additional_table_filters].value;
-        size_t position = additional_filter_position ? std::min(*additional_filter_position + 1, filters.size()) : filters.size();
-        filters.insert(filters.begin() + position, std::move(tuple));
+        new_settings[Setting::additional_table_filters].value.push_back(std::move(tuple));
+        new_settings[Setting::additional_table_filters].changed = true;
     }
 
     if (context->canUseTaskBasedParallelReplicas() && is_remote_function)
@@ -550,7 +567,6 @@ ContextMutablePtr updateSettingsForCluster(const Cluster & cluster, ContextPtr c
         settings,
         main_table,
         /* additional_filter_ast= */ {},
-        /* additional_filter_position= */ {},
         /* log= */ {},
         /* distributed_settings= */ {});
 }
@@ -614,7 +630,7 @@ void executeQuery(
 
     auto cluster = query_info.getCluster();
     auto new_context = updateSettingsAndClientInfoForCluster(*cluster, is_remote_function, context,
-        settings, main_table, query_info.additional_filter_ast, query_info.additional_filter_position, log, &distributed_settings);
+        settings, main_table, query_info.additional_filter_ast, log, &distributed_settings);
     if (context->getSettingsRef()[Setting::allow_experimental_parallel_reading_from_replicas].value
         && context->getSettingsRef()[Setting::allow_experimental_parallel_reading_from_replicas].value
            != new_context->getSettingsRef()[Setting::allow_experimental_parallel_reading_from_replicas].value)

@@ -91,4 +91,29 @@ for entry in "'t': '1'" "'$db.t': '1'" "'$db.t': 'k = 2'"; do
 done
 $CLICKHOUSE_CLIENT -q "DROP USER $ro_dist"
 
+echo "-- the remote user cannot set additional_table_filters: its filters for a table that it does not read do not reach the shard user"
+proxy="proxy_${db}"
+$CLICKHOUSE_CLIENT -q "
+    DROP USER IF EXISTS $proxy;
+    CREATE USER $proxy IDENTIFIED WITH no_password SETTINGS readonly = 1, prefer_localhost_replica = 0, serialize_query_plan = 0;
+    CREATE TABLE t5 (k UInt64, hidden UInt8) ENGINE = MergeTree ORDER BY k;
+    INSERT INTO t5 VALUES (1, 0), (2, 1), (3, 0);
+    CREATE TABLE dist5 AS t5 ENGINE = Distributed(test_shard_localhost, $db, t5);
+    GRANT SELECT(k), SHOW COLUMNS ON $db.dist5 TO $proxy;"
+for entry in "'$db.t5': 'hidden = 1'" "'$db.dist5': 'k = 2'"; do
+    $CLICKHOUSE_CLIENT -q "SELECT arraySort(groupArray(k)) FROM remote('127.0.0.2', $db.dist5, '$proxy', '') SETTINGS serialize_query_plan = 0, additional_table_filters = {$entry}"
+done
+$CLICKHOUSE_CLIENT -q "SELECT k FROM remote('127.0.0.2', $db.dist5, '$proxy', '') SETTINGS serialize_query_plan = 0, additional_table_filters = {'$db.dist5': 'hidden = 1'}" 2>&1 | grep -o -m1 "necessary to have the grant SELECT(hidden) ON $db.dist5" | sed "s/ $db\./ /"
+$CLICKHOUSE_CLIENT -q "DROP USER $proxy"
+
+echo "-- a readonly user with two entries in its profile reads a Distributed table, the shards run the query as the same user"
+ro_atf2="ro_atf2_${db}"
+$CLICKHOUSE_CLIENT -q "
+    DROP USER IF EXISTS $ro_atf2;
+    CREATE USER $ro_atf2 IDENTIFIED WITH no_password
+        SETTINGS readonly = 1, prefer_localhost_replica = 0, serialize_query_plan = 0, additional_table_filters = '{''$db.dist'':''k = 1'', ''t'':''k = 1''}';
+    GRANT SELECT ON $db.* TO $ro_atf2;"
+${CLICKHOUSE_CLIENT_BINARY} --host "$CLICKHOUSE_HOST" --port "$CLICKHOUSE_PORT_TCP" --database "$db" --user "$ro_atf2" -q "SELECT k FROM dist ORDER BY k"
+$CLICKHOUSE_CLIENT -q "DROP USER $ro_atf2"
+
 $CLICKHOUSE_CLIENT -q "DROP USER $ro, $pinned, $ro_final, $prof"
