@@ -6,6 +6,7 @@
 #include <Formats/FormatFilterInfo.h>
 #include <Interpreters/Context.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
+#include <IO/CompressionMethod.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/Archives/ArchiveEntryPositions.h>
 #include <Core/Settings.h>
@@ -202,6 +203,10 @@ ObjectInfos ObjectIteratorSplitByBuckets::splitToBuckets(const ObjectInfoPtr & o
     /// Dropping it here would make `bucket` granularity return no rows.
     auto splitter = FormatFactory::instance().getSplitter(object_info->getFileFormat().value_or(configuration->format));
     if (!splitter)
+        return {object_info};
+
+    /// A compressed file is read only from its start.
+    if (chooseCompressionMethod(object_info->getFileName(), configuration->compression_method) != CompressionMethod::None)
         return {object_info};
 
     ObjectInfos result;

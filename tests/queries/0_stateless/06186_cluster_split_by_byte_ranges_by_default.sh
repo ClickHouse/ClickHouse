@@ -7,6 +7,7 @@
 # An Iceberg file is cut on the `split_offsets` of the manifest, so the initiator does not read its footer.
 # Neither does it for a smaller file of a listing, whose size is known from the listing,
 # nor for a smaller file of a list of keys, whose size it gets with one metadata request.
+# A file compressed as a whole stays one task.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -115,5 +116,22 @@ read_s3 keys_missing --s3_ignore_file_doesnt_exist=1
 echo "--- keys: tasks, the initiator read footers"
 print_tasks 's3_keys_batch_1'
 print_tasks 's3_keys_default'
+
+# A compressed file stays one task: its footer cannot be read without decompressing the whole file.
+for i in 0 1; do
+    ${CLICKHOUSE_CLIENT} --output_format_parquet_row_group_size=10000 --max_insert_threads=1 --s3_truncate_on_insert=1 \
+        --query "INSERT INTO FUNCTION s3(s3_conn, filename = '${S3_DIR}/gz/f${i}.parquet.gz', format = 'Parquet', structure = 'id Int64, s String')
+                 SELECT number + ${i} * 50000, toString(number) FROM numbers(50000)"
+    ${CLICKHOUSE_CLIENT} --output_format_parquet_row_group_size=10000 --max_insert_threads=1 --s3_truncate_on_insert=1 \
+        --query "INSERT INTO FUNCTION s3(s3_conn, filename = '${S3_DIR}/gzip_method/f${i}.parquet', format = 'Parquet', structure = 'id Int64, s String', compression_method = 'gzip')
+                 SELECT number + ${i} * 50000, toString(number) FROM numbers(50000)"
+done
+S3_FN="s3Cluster('test_cluster_two_shards_localhost', s3_conn, filename = '${S3_DIR}/gz/*.parquet.gz', format = 'Parquet', structure = 'id Int64, s String')"
+read_s3 compressed_by_extension --cluster_table_function_buckets_batch_size=1 --use_parquet_metadata_cache=0
+S3_FN="s3Cluster('test_cluster_two_shards_localhost', s3_conn, filename = '${S3_DIR}/gzip_method/*.parquet', format = 'Parquet', structure = 'id Int64, s String', compression_method = 'gzip')"
+read_s3 compressed_by_method --cluster_table_function_buckets_batch_size=1 --use_parquet_metadata_cache=0
+
+echo "--- compressed: tasks, the initiator read footers"
+print_tasks 's3_compressed%'
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE ${TABLE}"

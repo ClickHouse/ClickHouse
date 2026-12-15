@@ -11102,6 +11102,7 @@ This setting defines the granularity of work distribution across the cluster:
 - `file` — each task processes an entire file.
 - `bucket` — tasks are created per internal data block within a file (for example, Parquet row groups).
   Formats without internal blocks, such as `CSV`, stay one task per file.
+  A file compressed as a whole, such as `.parquet.gz`, stays one task.
   A file stays one task if its size is known from the table metadata, the listing or one metadata request and is at most [`cluster_table_function_buckets_batch_size`](#cluster_table_function_buckets_batch_size), or if it would be split into one batch.
   If a server of the cluster is of a version before 26.11, files are not split.
 
