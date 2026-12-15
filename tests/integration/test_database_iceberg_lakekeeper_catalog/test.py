@@ -494,7 +494,7 @@ def test_s3_named_collection_credentials(started_cluster):
             f"access_key_id = '{minio_access_key}', secret_access_key = 'wrong_secret_key'"
         )
         node.query(create_database, settings=settings)
-        with pytest.raises(Exception):
+        with pytest.raises(QueryRuntimeException, match="S3_ERROR"):
             node.query(f"SELECT id, data FROM {db_name}.`{namespace[0]}.{table_name}` ORDER BY id")
 
         # The key of the collection is changed, and the same database reads the data without being attached again.
@@ -517,8 +517,10 @@ def test_s3_named_collection_credentials(started_cluster):
         try:
             node.query(f"CREATE TABLE {copy_table} AS {db_name}.`{namespace[0]}.{table_name}`")
         except QueryRuntimeException as e:
-            # The copy has no storage credentials, so it can fail to read the storage, but not to parse the definition.
-            assert "UNKNOWN_FORMAT" not in str(e), str(e)
+            # The copy has no storage credentials. ClickHouse may refuse implicit credentials,
+            # or MinIO may reject the anonymous metadata read.
+            error = str(e)
+            assert "S3_ERROR" in error or ("ACCESS_DENIED" in error and "S3 access from user queries" in error), error
         finally:
             node.query(f"DROP TABLE IF EXISTS {copy_table}")
 
@@ -526,6 +528,19 @@ def test_s3_named_collection_credentials(started_cluster):
         node.query(f"DETACH DATABASE {db_name}")
         node.query(f"ATTACH DATABASE {db_name}")
         assert node.query(f"SELECT count() FROM {db_name}.`{namespace[0]}.{table_name}`") == "3\n"
+
+        # A pathless CREATE must validate the current collection before Lakekeeper creates the table.
+        new_table = f"{test_ref}_new"
+        create_table = f"CREATE TABLE {db_name}.`{namespace[0]}.{new_table}` (id Int64) ENGINE = IcebergS3"
+        node.query(f"ALTER NAMED COLLECTION {collection} SET use_environment_credentials = true")
+        with pytest.raises(QueryRuntimeException, match="BAD_ARGUMENTS") as exc:
+            node.query(create_table, settings=settings)
+        assert "use_environment_credentials" in str(exc.value)
+        assert namespace + (new_table,) not in catalog.list_tables(namespace)
+
+        node.query(f"ALTER NAMED COLLECTION {collection} SET use_environment_credentials = false")
+        node.query(create_table, settings=settings)
+        assert namespace + (new_table,) in catalog.list_tables(namespace)
     finally:
         node.query(f"DROP DATABASE IF EXISTS {db_name}")
         node.query(f"DROP NAMED COLLECTION IF EXISTS {collection}")
@@ -558,7 +573,7 @@ def test_s3_named_collection_credentials_rotation_with_compaction(started_cluste
 
     try:
         node.query(
-            f"CREATE NAMED COLLECTION {collection} AS url = 'http://minio1:9001/warehouse-rest/', "
+            f"CREATE NAMED COLLECTION {collection} AS url = 'http://minio1:9001/other/' OVERRIDABLE, "
             f"access_key_id = '{minio_access_key}', secret_access_key = '{minio_secret_key}'"
         )
         node.query(
@@ -569,6 +584,14 @@ def test_s3_named_collection_credentials_rotation_with_compaction(started_cluste
         )
 
         read_data = f"SELECT sum(id) FROM {full_table_name}"
+        assert node.query(read_data) == "6\n"
+
+        # Changing only the URL lock must take effect even when the keys and the cached table are unchanged.
+        node.query(f"ALTER NAMED COLLECTION {collection} SET url = 'http://minio1:9001/other/' NOT OVERRIDABLE")
+        with pytest.raises(QueryRuntimeException, match="BAD_ARGUMENTS") as exc:
+            node.query(read_data)
+        assert "Override not allowed for 'url'" in str(exc.value)
+        node.query(f"ALTER NAMED COLLECTION {collection} SET url = 'http://minio1:9001/warehouse-rest/' NOT OVERRIDABLE")
         assert node.query(read_data) == "6\n"
 
         # Move one character between the keys. Their concatenation stays the same, but the cached

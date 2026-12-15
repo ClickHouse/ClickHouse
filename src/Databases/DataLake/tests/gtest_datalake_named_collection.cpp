@@ -3,12 +3,14 @@
 #if USE_AVRO && USE_PARQUET
 
 #include <Databases/DataLake/DatabaseDataLake.h>
+#include <Databases/DataLake/S3CredentialsFromNamedCollection.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Parsers/ASTCreateNamedCollectionQuery.h>
 #include <Parsers/ASTDropNamedCollectionQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Storages/ObjectStorage/S3/Configuration.h>
 #include <base/scope_guard.h>
 #include <Common/Exception.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
@@ -24,6 +26,38 @@ namespace ErrorCodes
 {
 extern const int NAMED_COLLECTION_IS_USED;
 }
+
+#if USE_AWS_S3
+namespace S3AuthSetting
+{
+extern const S3AuthSettingsString access_key_id;
+extern const S3AuthSettingsBool no_sign_request;
+extern const S3AuthSettingsSecretString secret_access_key;
+extern const S3AuthSettingsSecretString session_token;
+}
+
+TEST(DatabaseDataLake, NamedCollectionCredentialsDoNotSelectAnS3Signature)
+{
+    const auto check = [](std::string_view access_key_id, std::string_view session_token)
+    {
+        const DataLake::S3Credentials credentials(access_key_id, "test_secret", session_token);
+        ASTs args{make_intrusive<ASTLiteral>("http://localhost:9000/bucket/table/")};
+        DataLake::addNamedCollectionCredentialsToEngineArgs(credentials, args);
+
+        StorageS3Configuration configuration;
+        StorageObjectStorageConfiguration::initialize(configuration, args, getContext().context, /*with_table_structure=*/false);
+        const auto & auth = configuration.getAuthSettings();
+        EXPECT_FALSE(auth[S3AuthSetting::no_sign_request].value);
+        EXPECT_EQ(auth[S3AuthSetting::access_key_id].value, access_key_id);
+        EXPECT_EQ(auth[S3AuthSetting::secret_access_key].value, credentials.getSecretAccessKey());
+        EXPECT_EQ(auth[S3AuthSetting::session_token].value, session_token);
+    };
+
+    check("NOSIGN", "");
+    check("auto", "");
+    check("key", "auto");
+}
+#endif
 
 TEST(DatabaseDataLake, DetachReleasesNamedCollectionWithLiveCatalogSnapshot)
 {

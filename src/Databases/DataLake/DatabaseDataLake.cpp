@@ -52,7 +52,6 @@
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #include <Storages/ObjectStorage/S3/S3SecretArguments.h>
 #include <Storages/ConstraintsDescription.h>
-#include <Storages/NamedCollectionsHelpers.h>
 #include <Databases/DataLake/S3CredentialsFromNamedCollection.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Storages/StorageFactory.h>
@@ -942,11 +941,9 @@ std::shared_ptr<StorageObjectStorageConfiguration> DatabaseDataLake::getConfigur
     }
 }
 
-std::string DatabaseDataLake::getStorageEndpointForTable(const DataLake::TableMetadata & table_metadata) const
+std::string
+DatabaseDataLake::getStorageEndpointForTable(const DatabaseDataLakeSettings & settings, const DataLake::TableMetadata & table_metadata)
 {
-    const auto settings_version = database_settings.get();
-    const DatabaseDataLakeSettings & settings = *settings_version;
-
     auto endpoint_from_settings = settings[DatabaseDataLakeSetting::storage_endpoint].value;
     auto table_url = endpoint_from_settings.empty()
         ? table_metadata.getLocation()
@@ -975,16 +972,6 @@ namespace
 
 /// `DataLakeCatalog('url', s3_collection)`: the second argument of the engine is an identifier, the name of a named collection.
 bool isNamedCollectionArgument(const ASTPtr & arg) { return arg->as<ASTIdentifier>() != nullptr; }
-
-/// Endpoints that differ only by the slash at the end are the same.
-bool isSameEndpoint(std::string_view lhs, std::string_view rhs)
-{
-    while (lhs.ends_with('/'))
-        lhs.remove_suffix(1);
-    while (rhs.ends_with('/'))
-        rhs.remove_suffix(1);
-    return lhs == rhs;
-}
 
 /// Tells a changed key of the S3 named collection from an unchanged one, without keeping the keys themselves.
 UInt64 getCredentialsFingerprint(const DataLake::S3Credentials & credentials)
@@ -1017,7 +1004,7 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
 
     if (table_metadata.hasLocation())
     {
-        auto table_endpoint = getStorageEndpointForTable(table_metadata);
+        auto table_endpoint = getStorageEndpointForTable(settings, table_metadata);
         LOG_DEBUG(log, "Table endpoint {}", table_endpoint);
         if (table_endpoint.starts_with(DataLake::FILE_PATH_PREFIX))
             table_endpoint = table_endpoint.substr(DataLake::FILE_PATH_PREFIX.length());
@@ -1027,16 +1014,13 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
             result.args[0] = make_intrusive<ASTLiteral>(table_endpoint);
     }
 
-    auto storage_type_from_catalog = catalog.getStorageType();
-    if (storage_type_from_catalog.has_value())
-    {
-        result.storage_type = storage_type_from_catalog.value();
-    }
-    else
-    {
-        if (table_metadata.hasLocation() || !lightweight)
-            result.storage_type = table_metadata.getStorageType();
-    }
+    /// A REST catalog's default location need not have the same scheme as this table.
+    if (storage_credentials_collection && table_metadata.hasLocation())
+        result.storage_type = table_metadata.getStorageType();
+    else if (auto storage_type_from_catalog = catalog.getStorageType())
+        result.storage_type = *storage_type_from_catalog;
+    else if (table_metadata.hasLocation() || !lightweight)
+        result.storage_type = table_metadata.getStorageType();
 
     /// `DataLakeCatalog('url', s3_collection)`: the credentials are the keys of an S3 named collection.
     /// They are read here, when a table is loaded, and not when the database is created,
@@ -1044,25 +1028,18 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
     /// when the database is created, and the users of the database do not need a privilege on it.
     /// They are the credentials of the tables on S3, so a table on another storage cannot be read with them.
     /// The storage type is not known yet when the tables are only listed (`lightweight`), and nothing is read then.
-    if (storage_credentials_collection)
+    if (storage_credentials_collection && (!lightweight || result.storage_type == DatabaseDataLakeStorageType::S3))
     {
-        if (result.storage_type == DatabaseDataLakeStorageType::S3)
-        {
-            const auto collection_credentials = DataLake::getS3CredentialsFromNamedCollection(storage_credentials_collection->collection_name);
-            collection_credentials->addCredentialsToEngineArgs(result.args);
-            result.credentials_fingerprint = getCredentialsFingerprint(*collection_credentials);
-            /// As with the static credentials of the database settings, they are authoritative:
-            /// the credentials vended by the catalog must not replace them.
-            result.static_credentials_applied = true;
-        }
-        else if (!lightweight)
-        {
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "The named collection `{}` with S3 credentials is an argument of the database engine, "
-                "but the table is not stored on S3",
-                storage_credentials_collection->collection_name);
-        }
+        DataLake::checkS3StorageType(storage_credentials_collection->collection_name, result.storage_type);
+        result.credentials_collection = DataLake::getStorageCredentialsCollection(storage_credentials_collection->collection_name);
+        const auto & configured_endpoint = settings[DatabaseDataLakeSetting::storage_endpoint].value;
+        auto endpoint = configured_endpoint.empty() ? table_metadata.getEndpoint() : configured_endpoint;
+        if (endpoint.empty() && table_metadata.hasLocation())
+            endpoint = table_metadata.getLocation();
+        const auto credentials = DataLake::getS3CredentialsFromNamedCollection(*result.credentials_collection, endpoint);
+        DataLake::addNamedCollectionCredentialsToEngineArgs(credentials, result.args);
+        result.credentials_fingerprint = getCredentialsFingerprint(credentials);
+        result.static_credentials_applied = true;
     }
 
     /// Only one arg means the user gave no credentials in CREATE DATABASE. Find them elsewhere.
@@ -1264,6 +1241,18 @@ static std::optional<String> chooseTableEngineName(DataLake::DataLakeTableFormat
     return std::nullopt;
 }
 
+void DatabaseDataLake::checkNewTableCredentials(
+    const DatabaseDataLakeSettings & settings, std::optional<DatabaseDataLakeStorageType> type) const
+{
+    if (!storage_credentials_collection)
+        return;
+
+    if (type)
+        DataLake::checkS3StorageType(storage_credentials_collection->collection_name, *type);
+    const auto collection = DataLake::getStorageCredentialsCollection(storage_credentials_collection->collection_name);
+    std::ignore = DataLake::getS3CredentialsFromNamedCollection(*collection, settings[DatabaseDataLakeSetting::storage_endpoint].value);
+}
+
 String DatabaseDataLake::getDefaultTableEngineName(const String & name) const
 {
     const auto settings_version = database_settings.get();
@@ -1279,6 +1268,8 @@ String DatabaseDataLake::getDefaultTableEngineName(const String & name) const
         if (!catalog->assignsLocationToNewNamespaces())
             throw cannotTellNewTableLocation(name);
 
+        /// The namespace does not have a location yet. Check the collection before creating it.
+        checkNewTableCredentials(settings, std::nullopt);
         catalog->createNamespaceIfNotExists(namespace_name);
         table_metadata = tryGetNewTableMetadata(settings, *catalog, name);
         if (!table_metadata)
@@ -1316,6 +1307,7 @@ ASTs DatabaseDataLake::getEngineArgsForNewTable(const String & name, ObjectStora
         if (!catalog->assignsLocationToNewNamespaces())
             throw cannotTellNewTableLocation(name);
 
+        checkNewTableCredentials(settings, engine_type);
         catalog->createNamespaceIfNotExists(namespace_name);
         table_metadata = tryGetNewTableMetadata(settings, *catalog, name);
         if (!table_metadata)
@@ -1418,15 +1410,16 @@ StoragePtr DatabaseDataLake::maybeCreateTableInExternalCatalog(ContextPtr contex
 
     const auto [namespace_name, table_name] = DataLake::parseTableName(name);
 
-    /// Verify the engine and catalog have the same storage type. Without a catalog-wide location, the namespace location tells it.
-    if (const auto catalog_storage_type = catalog->getStorageType())
-    {
-        checkStorageTypeMatchesEngine(name, *engine_storage_type, *catalog_storage_type);
-    }
-    else
+    /// The catalog creates the table before the first load. Reject an incompatible engine or a collection
+    /// invalidated by `ALTER` before making any changes in the catalog.
+    checkNewTableCredentials(settings, *engine_storage_type);
+
+    /// For an S3 collection prefer the namespace location to a catalog-wide default, just as on read.
+    auto storage_type = catalog->getStorageType();
+    if (storage_credentials_collection || !storage_type)
     {
         auto table_metadata = tryGetNewTableMetadata(settings, *catalog, name);
-        if (!table_metadata && catalog->assignsLocationToNewNamespaces())
+        if (!table_metadata && !storage_type && catalog->assignsLocationToNewNamespaces())
         {
             /// The namespace location appears only once the namespace exists.
             catalog->createNamespaceIfNotExists(namespace_name);
@@ -1434,8 +1427,10 @@ StoragePtr DatabaseDataLake::maybeCreateTableInExternalCatalog(ContextPtr contex
         }
 
         if (table_metadata)
-            checkStorageTypeMatchesEngine(name, *engine_storage_type, table_metadata->getStorageType());
+            storage_type = table_metadata->getStorageType();
     }
+    if (storage_type)
+        checkStorageTypeMatchesEngine(name, *engine_storage_type, *storage_type);
 
     auto storage_settings = std::make_shared<DataLakeStorageSettings>();
     storage_settings->loadFromSettingsChanges(settings.allChanged());
@@ -1569,8 +1564,12 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
     });
 
     const bool with_vended_credentials = settings[DatabaseDataLakeSetting::vended_credentials].value;
-    if (with_vended_credentials)
-        table_metadata = table_metadata.withStorageCredentials();
+    /// Do not ask Unity for temporary keys we will discard. REST can supply the S3 endpoint
+    /// in its storage config even when the keys come from a named collection.
+    if (with_vended_credentials && !storage_credentials_collection)
+        table_metadata.withStorageCredentials();
+    else if (with_vended_credentials && settings[DatabaseDataLakeSetting::storage_endpoint].value.empty())
+        table_metadata.withStorageEndpoint();
 
     if (!catalog->tryGetTableMetadata(namespace_name, table_name, table_metadata))
     {
@@ -2321,7 +2320,7 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
     auto storage_engine_arguments = storage->engine->arguments;
     if (table_metadata.isDefaultReadableTable())
     {
-        auto table_endpoint = getStorageEndpointForTable(table_metadata);
+        auto table_endpoint = getStorageEndpointForTable(settings, table_metadata);
         if (table_endpoint.starts_with(DataLake::FILE_PATH_PREFIX))
             table_endpoint = table_endpoint.substr(DataLake::FILE_PATH_PREFIX.length());
 
@@ -2496,14 +2495,8 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
             {
                 const auto collection = collections.get(collection_name, args.context);
                 args.context->checkAccess(AccessType::SHOW_NAMED_COLLECTIONS_SECRETS, collection->getName());
-                std::ignore = DataLake::getS3CredentialsFromNamedCollection(*collection);
-
-                /// The `storage_endpoint` setting replaces the `url` of the collection as the destination of the keys,
-                /// so it is an override of `url` like in the table engines and functions: refused if `url` is `NOT OVERRIDABLE`.
-                const std::string_view storage_endpoint = database_settings[DatabaseDataLakeSetting::storage_endpoint].value;
-                if (!storage_endpoint.empty() && collection->has("url")
-                    && !isSameEndpoint(collection->getOrDefault<String>("url", ""), storage_endpoint))
-                    checkNamedCollectionOverride(*collection, "url", args.context, s3DatabaseSecretArguments());
+                std::ignore = DataLake::getS3CredentialsFromNamedCollection(
+                    *collection, database_settings[DatabaseDataLakeSetting::storage_endpoint].value, args.context);
             }
             engine_args.pop_back();
         }
@@ -2726,13 +2719,18 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
     /// right now we assume it's a S3 url
     auto secret_arguments = s3DatabaseSecretArguments();
     secret_arguments.secret_settings = DataLake::settingsToHide();
-    factory.registerDatabase("DataLakeCatalog", create_fn, std::move(secret_arguments), {
-        .supports_arguments = true,
-        .supports_settings = true,
-        .is_external = true,
-        .has_builtin_setting_fn = DatabaseDataLakeSettings::hasBuiltin,
-    }, Documentation{
-        .description = R"DOCS_MD(
+    factory.registerDatabase(
+        "DataLakeCatalog",
+        create_fn,
+        std::move(secret_arguments),
+        {
+            .supports_arguments = true,
+            .supports_settings = true,
+            .is_external = true,
+            .has_builtin_setting_fn = DatabaseDataLakeSettings::hasBuiltin,
+        },
+        Documentation{
+            .description = R"DOCS_MD(
 The `DataLakeCatalog` database engine enables you to connect ClickHouse to external
 data catalogs and query open table format data without the need for data duplication.
 This transforms ClickHouse into a powerful query engine that works seamlessly with
@@ -2908,7 +2906,10 @@ ENGINE = DataLakeCatalog('http://lakekeeper:8181/catalog', my_s3_collection)
 SETTINGS catalog_type = 'rest', warehouse = 'demo', storage_endpoint = 'http://minio:9002/warehouse-rest';
 ```
 
-The collection supplies `access_key_id`, `secret_access_key` and the optional `session_token`. The catalog supplies the data location. If you set `storage_endpoint` to a value different from the collection's `url`, the collection must allow `url` overrides.
+The collection supplies `access_key_id`, `secret_access_key` and the optional `session_token`. The catalog supplies the data location.
+ClickHouse checks the collection's `url` on every table load, including after `ALTER NAMED COLLECTION`.
+If the database's `storage_endpoint` differs from `url`, the collection must allow `url` overrides.
+Without `storage_endpoint`, ClickHouse checks the endpoint supplied by the catalog or, if absent, the table location.
 The `disk` setting is incompatible with an S3 named collection because a disk supplies its own credentials.
 The keys of other kinds of authentication (`role_arn`, `no_sign_request`, `use_environment_credentials` and similar) are not supported and cause an exception.
 The credentials are used for the tables stored on S3, and replace the credentials vended by the catalog. A table on another storage cannot be read with them and causes an exception.
@@ -2960,8 +2961,8 @@ SELECT count() from database_name.table_name;
     `onelake_client_id`/`onelake_client_secret`. ClickHouse does not refresh the token, so the
     database must be recreated after it expires.
 )DOCS_MD",
-        .syntax = "ENGINE = DataLakeCatalog('catalog_url'[, 'user', 'password' | s3_named_collection]) SETTINGS catalog_type = '...'",
-        .related = {}});
+            .syntax = "ENGINE = DataLakeCatalog('catalog_url'[, 'user', 'password' | s3_named_collection]) SETTINGS catalog_type = '...'",
+            .related = {}});
 }
 
 }

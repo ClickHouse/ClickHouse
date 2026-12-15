@@ -1,24 +1,26 @@
 #pragma once
 
+#include <Databases/DataLake/DatabaseDataLakeStorageType.h>
 #include <Databases/DataLake/StorageCredentials.h>
+#include <Interpreters/Context_fwd.h>
+#include <Common/NamedCollections/NamedCollections_fwd.h>
 
-#include <memory>
-
-namespace DB
-{
-class NamedCollection;
-}
+#include <string_view>
 
 namespace DataLake
 {
 
-/// The storage credentials of an S3 named collection: the access key with the secret, and the session token if there is one.
-/// The tables get them as engine arguments, so the keys of the collection that authenticate in another way cannot be applied.
-/// They are refused with `BAD_ARGUMENTS`, because they would be ignored silently otherwise.
-std::shared_ptr<S3Credentials> getS3CredentialsFromNamedCollection(const DB::NamedCollection & collection);
+/// For a database that was authorized when it was created. Its readers need no grants on the collection.
+DB::NamedCollectionPtr getStorageCredentialsCollection(const String & collection_name);
 
-/// The same for the collection with the given name, as it is now. A key of the collection that is changed
-/// later applies to the next call. Does not check the access of the user to the collection.
-std::shared_ptr<S3Credentials> getS3CredentialsFromNamedCollection(const String & collection_name);
+void checkS3StorageType(const String & collection_name, DB::DatabaseDataLakeStorageType type);
+
+/// Check the destination and extract the keys from the same snapshot. Only DDL checks the user's privileges.
+S3Credentials getS3CredentialsFromNamedCollection(
+    const DB::NamedCollection & collection, std::string_view storage_endpoint, const DB::ContextPtr & ddl_context = {});
+
+/// Keep the keys named. The positional S3 parser can interpret an access key as `NOSIGN` or a format
+/// and a session token as a format, and even report the secret as an unknown format.
+void addNamedCollectionCredentialsToEngineArgs(const S3Credentials & credentials, DB::ASTs & args);
 
 }

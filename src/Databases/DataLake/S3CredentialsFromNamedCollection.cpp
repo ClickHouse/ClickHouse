@@ -2,6 +2,11 @@
 
 #include <Databases/DataLake/DataLakeConstants.h>
 #include <Interpreters/Context.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
+#include <Storages/NamedCollectionsHelpers.h>
+#include <Storages/ObjectStorage/S3/S3SecretArguments.h>
 #include <Common/Exception.h>
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
@@ -34,10 +39,43 @@ constexpr std::array UNSUPPORTED_S3_COLLECTION_KEYS
        "google_adc_refresh_token",
        "google_service_account_key"};
 
+std::string_view trimTrailingSlashes(std::string_view endpoint)
+{
+    while (endpoint.ends_with('/'))
+        endpoint.remove_suffix(1);
+    return endpoint;
 }
 
-std::shared_ptr<S3Credentials> getS3CredentialsFromNamedCollection(const DB::NamedCollection & collection)
+}
+
+DB::NamedCollectionPtr getStorageCredentialsCollection(const String & collection_name)
 {
+    return DB::NamedCollectionFactory::instance().get(collection_name, DB::Context::getGlobalContextInstance());
+}
+
+void checkS3StorageType(const String & collection_name, DB::DatabaseDataLakeStorageType type)
+{
+    if (type != DB::DatabaseDataLakeStorageType::S3)
+        throw DB::Exception(
+            DB::ErrorCodes::BAD_ARGUMENTS,
+            "The named collection `{}` with S3 credentials is an argument of the database engine, "
+            "but the table is not stored on S3",
+            collection_name);
+}
+
+S3Credentials getS3CredentialsFromNamedCollection(
+    const DB::NamedCollection & collection, std::string_view storage_endpoint, const DB::ContextPtr & ddl_context)
+{
+    /// An `ALTER NAMED COLLECTION` can lock or change the URL without changing the keys.
+    if (!storage_endpoint.empty() && collection.has("url")
+        && trimTrailingSlashes(collection.get<String>("url")) != trimTrailingSlashes(storage_endpoint))
+    {
+        if (ddl_context)
+            DB::checkNamedCollectionOverride(collection, "url", ddl_context, DB::s3DatabaseSecretArguments());
+        else
+            DB::checkNamedCollectionOverrideLock(collection, "url");
+    }
+
     for (const auto * key : UNSUPPORTED_S3_COLLECTION_KEYS)
     {
         if (collection.has(key))
@@ -69,14 +107,23 @@ std::shared_ptr<S3Credentials> getS3CredentialsFromNamedCollection(const DB::Nam
             collection.getName(),
             DATABASE_ENGINE_NAME);
 
-    return std::make_shared<S3Credentials>(access_key_id, secret_access_key, session_token);
+    return S3Credentials(access_key_id, secret_access_key, session_token);
 }
 
-std::shared_ptr<S3Credentials> getS3CredentialsFromNamedCollection(const String & collection_name)
+void addNamedCollectionCredentialsToEngineArgs(const S3Credentials & credentials, DB::ASTs & args)
 {
-    /// The database was authorized when it was created. Its readers need no grants on the collection.
-    const auto collection = DB::NamedCollectionFactory::instance().get(collection_name, DB::Context::getGlobalContextInstance());
-    return getS3CredentialsFromNamedCollection(*collection);
+    if (args.size() != 1)
+        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Storage credentials specified in AST already");
+
+    const auto add = [&](const String & name, std::string_view value)
+    {
+        args.push_back(
+            DB::makeASTOperator("equals", DB::make_intrusive<DB::ASTIdentifier>(name), DB::make_intrusive<DB::ASTLiteral>(String(value))));
+    };
+    add("access_key_id", credentials.getAccessKeyId());
+    add("secret_access_key", credentials.getSecretAccessKey());
+    if (!credentials.getSessionToken().empty())
+        add("session_token", credentials.getSessionToken());
 }
 
 }

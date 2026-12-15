@@ -591,7 +591,10 @@ GlueCatalog::ObjectStorageWithPath GlueCatalog::createObjectStorageForEarlyTable
         /// As for the tables of the database, the credentials of the named collection are authoritative.
         if (!storage_credentials_collection.empty())
         {
-            getS3CredentialsFromNamedCollection(storage_credentials_collection)->addCredentialsToEngineArgs(args);
+            checkS3StorageType(storage_credentials_collection, parseStorageTypeFromLocation(s3_location));
+            const auto collection = getStorageCredentialsCollection(storage_credentials_collection);
+            const auto & endpoint = settings.storage_endpoint.empty() ? s3_location : settings.storage_endpoint;
+            addNamedCollectionCredentialsToEngineArgs(getS3CredentialsFromNamedCollection(*collection, endpoint), args);
         }
         else if (table_metadata.hasStorageCredentials())
         {

@@ -4,6 +4,15 @@
 
 #include <gtest/gtest.h>
 
+#if USE_PARQUET
+#include <Core/UUID.h>
+#include <Databases/DataLake/DatabaseDataLake.h>
+#include <Parsers/ASTCreateNamedCollectionQuery.h>
+#include <Parsers/ASTDropNamedCollectionQuery.h>
+#include <base/scope_guard.h>
+#include <Common/NamedCollections/NamedCollectionsFactory.h>
+#endif
+
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 #include <Common/tests/gtest_global_context.h>
@@ -63,6 +72,8 @@ constexpr int DEFAULT_TOKEN_EXPIRES_IN_SECONDS = 3600;
 enum class CatalogShape
 {
     TopLevelTable,
+    /// The catalog defaults to Azure but serves an S3 table with a custom endpoint and vended keys.
+    S3TableWithAzureDefault,
     NestedTableThenEmptySibling,
     Empty,
     /// Flat-namespace catalog (Databricks Delta Sharing style) that ignores the `parent` filter and
@@ -265,6 +276,8 @@ public:
                 writeJSON(response, R"({"defaults":{},"overrides":{"snapshot-loading-mode":"all"}})");
             else if (shape == CatalogShape::SnapshotLoadingModeUnknownOverride)
                 writeJSON(response, R"({"defaults":{},"overrides":{"snapshot-loading-mode":"bogus"}})");
+            else if (shape == CatalogShape::S3TableWithAzureDefault)
+                writeJSON(response, R"({"defaults":{"default-base-location":"abfss://wh@lake.dfs.core.windows.net/"},"overrides":{}})");
             else
                 writeJSON(response, R"({"defaults":{},"overrides":{}})");
             return;
@@ -446,6 +459,16 @@ public:
 
         if (path == "/v1/namespaces/namespace/tables/table_a")
         {
+            if (shape == CatalogShape::S3TableWithAzureDefault && request.get("X-Iceberg-Access-Delegation", "") == "vended-credentials")
+            {
+                writeJSON(
+                    response,
+                    R"({"metadata":{"format-version":2,"location":"s3://bucket/table_a","current-schema-id":0,)"
+                    R"("schemas":[{"type":"struct","schema-id":0,"identifier-field-ids":[1],)"
+                    R"("fields":[{"id":1,"name":"a","required":true,"type":"long"}]}]},)"
+                    R"("config":{"s3.endpoint":"https://storage.example.com","s3.access-key-id":"key","s3.secret-access-key":"secret"}})");
+                return;
+            }
             writeJSON(
                 response,
                 R"({"metadata-location":"s3://bucket/table_a/metadata/v1.metadata.json",)"
@@ -883,6 +906,76 @@ TEST(RestCatalog, TryGetTableMetadataDistinguishesMissingTableFromOtherErrors)
     EXPECT_THROW(catalog.tryGetTableMetadata("namespace", "unauthorized_table", unauthorized), DB::HTTPException);
     EXPECT_THROW(catalog.existsTable("namespace", "unauthorized_table"), DB::HTTPException);
 }
+
+TEST(RestCatalog, LoadTableCanRequestTheS3EndpointWithoutTakingVendedCredentials)
+{
+    RestCatalogTestServer server(CatalogShape::S3TableWithAzureDefault);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context);
+    EXPECT_EQ(catalog->getStorageType(), StorageType::Azure);
+
+    auto endpoint_only = TableMetadata().withLocation().withStorageEndpoint();
+    ASSERT_TRUE(catalog->tryGetTableMetadata("namespace", "table_a", endpoint_only));
+    EXPECT_EQ(endpoint_only.getStorageType(), StorageType::S3);
+    EXPECT_EQ(endpoint_only.getEndpoint(), "https://storage.example.com");
+    EXPECT_FALSE(endpoint_only.hasStorageCredentials());
+
+    auto vended = TableMetadata().withLocation().withStorageCredentials();
+    ASSERT_TRUE(catalog->tryGetTableMetadata("namespace", "table_a", vended));
+    EXPECT_EQ(vended.getEndpoint(), endpoint_only.getEndpoint());
+    EXPECT_TRUE(vended.hasStorageCredentials());
+}
+
+#if USE_PARQUET
+TEST(RestCatalog, S3CollectionChecksTheTableEndpointDespiteAzureDefault)
+{
+    RestCatalogTestServer server(CatalogShape::S3TableWithAzureDefault);
+    const auto context = getContext().context;
+    auto & collections = DB::NamedCollectionFactory::instance();
+    const String name = "test_rest_catalog_locked_url";
+    auto create = DB::make_intrusive<DB::ASTCreateNamedCollectionQuery>();
+    create->collection_name = name;
+    create->changes.emplace_back("url", DB::Field("https://other.example.com"));
+    create->overridability["url"] = false;
+    create->changes.emplace_back("access_key_id", DB::Field("key"));
+    create->changes.emplace_back("secret_access_key", DB::Field("secret"));
+    collections.createFromSQL(*create);
+    SCOPE_EXIT({
+        auto drop = DB::make_intrusive<DB::ASTDropNamedCollectionQuery>();
+        drop->collection_name = name;
+        collections.removeFromSQL(*drop, /*check_dependencies=*/false);
+    });
+
+    DB::DatabaseDataLakeSettings settings;
+    settings.applyChanges({{"catalog_type", "rest"}, {"warehouse", "warehouse"}});
+    const String engine = "ENGINE = DataLakeCatalog('" + server.getUrl() + "'";
+    DB::DatabaseDataLake database(
+        "test_rest_db",
+        server.getUrl(),
+        settings,
+        DB::parseDatabaseEngineDefinition(engine + ", " + name + ")"),
+        DB::parseDatabaseEngineDefinition(engine + ")"),
+        collections.addDatabaseDependency(name, "test_rest_db"),
+        DB::UUIDHelpers::Nil,
+        /*allow_server_credentials_in_user_queries_=*/false,
+        /*is_loading_from_existing_metadata_=*/false,
+        /*is_fresh_definition=*/true,
+        /*defer_catalog_initialization=*/false);
+
+    /// The table is on S3, so we must reach the URL check even though the catalog defaults to Azure.
+    try
+    {
+        database.tryGetTable("namespace.table_a", context);
+        FAIL() << "expected a locked URL to reject the endpoint supplied by the catalog";
+    }
+    catch (const DB::Exception & e)
+    {
+        EXPECT_EQ(e.code(), DB::ErrorCodes::BAD_ARGUMENTS);
+        EXPECT_NE(e.message().find("Override not allowed for 'url'"), String::npos) << e.message();
+    }
+}
+#endif
 
 TEST(RestCatalog, TryGetTableMetadataAuthErrorPropagates)
 {

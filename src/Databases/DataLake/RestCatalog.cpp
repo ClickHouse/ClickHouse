@@ -1872,7 +1872,9 @@ bool RestCatalog::getTableMetadataImpl(
     LOG_DEBUG(log, "Checking table {} in namespace {}", table_name, namespace_name);
 
     DB::HTTPHeaderEntries headers;
-    if (result.requiresCredentials())
+    /// A database with its own keys can still need `s3.endpoint` from the same response.
+    const bool request_storage_config = result.requiresCredentials() || result.requiresStorageEndpoint();
+    if (request_storage_config)
     {
         /// Header `X-Iceberg-Access-Delegation` tells catalog to include storage credentials in LoadTableResponse.
         /// Value can be one of the two:
@@ -1936,16 +1938,21 @@ bool RestCatalog::getTableMetadataImpl(
         result.setSchema(*schema);
     }
 
-    if (result.isDefaultReadableTable() && result.requiresCredentials() && object->has("config"))
+    if (result.isDefaultReadableTable() && request_storage_config && object->has("config"))
     {
         auto config_object = object->get("config").extract<Poco::JSON::Object::Ptr>();
         if (!config_object)
             throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot parse config result");
-        auto [parsed_credentials, parsed_endpoint] = getCredentialsAndEndpoint(config_object, location);
-        if (parsed_credentials)
-            result.setStorageCredentials(parsed_credentials);
-        if (!parsed_endpoint.empty())
-            result.setEndpoint(parsed_endpoint);
+        if (result.requiresCredentials())
+        {
+            auto [parsed_credentials, parsed_endpoint] = getCredentialsAndEndpoint(config_object, location);
+            if (parsed_credentials)
+                result.setStorageCredentials(parsed_credentials);
+            if (!parsed_endpoint.empty())
+                result.setEndpoint(parsed_endpoint);
+        }
+        else if (result.isS3Location() && config_object->has("s3.endpoint"))
+            result.setEndpoint(config_object->getValue<String>("s3.endpoint"));
     }
 
     if (result.requiresDataLakeSpecificProperties())

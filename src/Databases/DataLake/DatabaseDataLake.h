@@ -4,15 +4,16 @@
 #if USE_AVRO && USE_PARQUET
 
 #include <Databases/DataLake/DataLakeConstants.h>
-#include <Databases/DatabasesCommon.h>
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Databases/DataLake/ICatalog.h>
+#include <Databases/DatabasesCommon.h>
 #include <Disks/DiskType.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
+#include <Poco/Net/HTTPBasicCredentials.h>
 #include <Common/MultiVersion.h>
+#include <Common/NamedCollections/NamedCollections_fwd.h>
 #include <Common/SecretString.h>
 #include <Common/SettingsChanges.h>
-#include <Poco/Net/HTTPBasicCredentials.h>
 
 #include <condition_variable>
 #include <mutex>
@@ -179,13 +180,18 @@ private:
         DataLakeStorageSettingsPtr storage_settings,
         DataLake::DataLakeTableFormat table_format) const;
 
-    std::string getStorageEndpointForTable(const DataLake::TableMetadata & table_metadata) const;
+    static std::string
+    getStorageEndpointForTable(const DatabaseDataLakeSettings & settings, const DataLake::TableMetadata & table_metadata);
+
+    void checkNewTableCredentials(const DatabaseDataLakeSettings & settings, std::optional<DatabaseDataLakeStorageType> type) const;
 
     struct TableEngineArgs
     {
         ASTs args;
         DatabaseDataLakeStorageType storage_type = DatabaseDataLakeStorageType::Other;
         bool static_credentials_applied = false;
+        /// Kept only until the table is published. An `ALTER` replaces the collection object.
+        NamedCollectionPtr credentials_collection;
         /// Tells whether the credentials of the named collection have changed. 0 if there are none.
         UInt64 credentials_fingerprint = 0;
     };
