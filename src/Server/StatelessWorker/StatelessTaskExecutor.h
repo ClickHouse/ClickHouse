@@ -21,7 +21,7 @@
 
 namespace CurrentMetrics
 {
-    extern const Metric StatelessWorkerQueryControllers;
+    extern const Metric StatelessWorkerOpenQueries;
 }
 
 namespace DB
@@ -223,7 +223,7 @@ private:
         /// Every task started under the token. An erased task stays as null, so a repeated start is ignored.
         UnorderedMapWithMemoryTracking<String, TaskStatePtr> tasks;
         QueryWakeupPtr wakeup = std::make_shared<QueryWakeup>();
-        CurrentMetrics::Increment metric_increment{CurrentMetrics::StatelessWorkerQueryControllers};
+        CurrentMetrics::Increment metric_increment{CurrentMetrics::StatelessWorkerOpenQueries};
     };
 
     /// The entry of `token` if it belongs to `unique_query_id` and is not released, nullptr otherwise.
@@ -231,8 +231,9 @@ private:
 
     static void renewLocked(QueryEntry & query);
 
-    /// Closes the query to new starts and returns the cancellations of its tasks.
-    VectorWithMemoryTracking<TaskCancellationPtr> closeQueryLocked(QueryEntry & query) TSA_REQUIRES(tasks_mutex);
+    /// Closes the query to new starts and appends the cancellations of its tasks to `cancellations`, which the caller reserves for
+    /// them, so nothing throws once the query is closed.
+    void closeQueryLocked(QueryEntry & query, VectorWithMemoryTracking<TaskCancellationPtr> & cancellations) TSA_REQUIRES(tasks_mutex);
 
     /// Whether a status poll of the query replies at once: one of its tasks has ended, or has failed and the failure is not reported.
     bool hasUrgentNewsLocked(const QueryEntry & query) TSA_REQUIRES(tasks_mutex);

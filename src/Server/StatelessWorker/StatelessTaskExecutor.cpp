@@ -517,15 +517,13 @@ std::optional<TaskLogsPayload> drainLogs(const InternalTextLogsQueuePtr & logs_q
 
 }
 
-VectorWithMemoryTracking<StatelessTaskExecutor::TaskCancellationPtr> StatelessTaskExecutor::closeQueryLocked(QueryEntry & query)
+void StatelessTaskExecutor::closeQueryLocked(QueryEntry & query, VectorWithMemoryTracking<TaskCancellationPtr> & cancellations)
 {
     query.open = false;
-    VectorWithMemoryTracking<TaskCancellationPtr> cancellations;
     for (const auto & [_, task_state] : query.tasks)
         if (task_state)
             cancellations.push_back(task_state->cancellation);
     query.wakeup->notify();
-    return cancellations;
 }
 
 namespace
@@ -674,7 +672,8 @@ void StatelessTaskExecutor::cancelQuery(const String & unique_query_id, const St
             LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cancelling query {}: token {} is unknown", unique_query_id, token);
             return;
         }
-        cancellations = closeQueryLocked(*query);
+        cancellations.reserve(query->tasks.size());
+        closeQueryLocked(*query, cancellations);
         renewLocked(*query);
     }
     LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cancelled the {} tasks of query {} under token {}", cancellations.size(), unique_query_id, token);
@@ -695,7 +694,8 @@ void StatelessTaskExecutor::cleanupQuery(const String & unique_query_id, const S
             LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cleaning up query {}: token {} is unknown", unique_query_id, token);
             return;
         }
-        cancellations = closeQueryLocked(*query);
+        cancellations.reserve(query->tasks.size());
+        closeQueryLocked(*query, cancellations);
         query->released = true;
         dropped = dropEndedTasksLocked(*query);
         if (dropped.running == 0)
@@ -734,6 +734,13 @@ std::optional<std::chrono::steady_clock::time_point> StatelessTaskExecutor::expi
     VectorWithMemoryTracking<TaskCancellationPtr> cancellations;
     {
         std::lock_guard lock(tasks_mutex);
+        /// Reserved before any query is released: a released query is not cancelled again, so its cancellations must not be lost.
+        size_t expired_tasks = 0;
+        for (const auto & [_, query] : queries)
+            if (!query.released && now >= query.expires_at)
+                expired_tasks += query.tasks.size();
+        cancellations.reserve(expired_tasks);
+
         for (auto it = queries.begin(); it != queries.end();)
         {
             auto & [token, query] = *it;
@@ -745,11 +752,11 @@ std::optional<std::chrono::steady_clock::time_point> StatelessTaskExecutor::expi
                     ++it;
                     continue;
                 }
-                auto cancelled = closeQueryLocked(query);
+                const size_t cancelled_before = cancellations.size();
+                closeQueryLocked(query, cancellations);
                 query.released = true;
                 LOG_WARNING(getLogger("StatelessTaskExecutor"), "Query {} under token {} expired: it was not renewed for {} ms, {} tasks cancelled",
-                    query.unique_query_id, token, query.lease_ms, cancelled.size());
-                cancellations.insert(cancellations.end(), cancelled.begin(), cancelled.end());
+                    query.unique_query_id, token, query.lease_ms, cancellations.size() - cancelled_before);
             }
             if (dropEndedTasksLocked(query).running != 0)
             {
@@ -779,8 +786,13 @@ void StatelessTaskExecutor::shutdown()
 
     std::lock_guard lock(tasks_mutex);
     for (auto & [_, query] : queries)
-        for (const auto & cancellation : closeQueryLocked(query))
+    {
+        VectorWithMemoryTracking<TaskCancellationPtr> cancellations;
+        cancellations.reserve(query.tasks.size());
+        closeQueryLocked(query, cancellations);
+        for (const auto & cancellation : cancellations)
             cancellation->cancel();
+    }
 
     for (const auto & [token, query] : queries)
         for (const auto & [task_id, task_state] : query.tasks)

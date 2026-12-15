@@ -91,21 +91,21 @@ function print_cases()
         FORMAT PrettyCompactMonoBlock"
 }
 
-function query_controllers()
+function open_queries()
 {
-    $CLICKHOUSE_CLIENT --query "SELECT value FROM system.metrics WHERE metric = 'StatelessWorkerQueryControllers'"
+    $CLICKHOUSE_CLIENT --query "SELECT value FROM system.metrics WHERE metric = 'StatelessWorkerOpenQueries'"
 }
 
-# Prints the number of query controllers above `$1` once it stops falling (at most 20 seconds).
-# Earlier tests can leave controllers, so a test compares with the number before its query.
-function query_controllers_left()
+# Prints the number of open queries above `$1` once it stops falling (at most 20 seconds).
+# Earlier tests can leave open queries, so a test compares with the number before its query.
+function open_queries_left()
 {
-    local controllers
+    local open
     for _ in {1..200}
     do
-        controllers=$(query_controllers)
-        (( controllers <= $1 )) && break
+        open=$(open_queries)
+        (( open <= $1 )) && break
         sleep 0.1
     done
-    echo "$(( controllers > $1 ? controllers - $1 : 0 ))"
+    echo "$(( open > $1 ? open - $1 : 0 ))"
 }

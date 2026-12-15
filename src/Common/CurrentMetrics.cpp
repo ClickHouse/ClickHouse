@@ -638,7 +638,7 @@
     M(StatelessWorkerInUse, "Number of stateless workers currently in use by running queries.") \
     M(StatelessWorkerIdle, "Number of stateless workers currently held by the server but not used by any running query.") \
     M(StatelessWorkerServerActiveTasks, "Number of query execution tasks currently active on a stateless worker (accepted from a tenant and not yet released).") \
-    M(StatelessWorkerQueryControllers, "Number of distributed queries opened on this stateless worker by `open_query` and not dropped yet, each holding one of its `stateless_worker_server.max_queries` slots.") \
+    M(StatelessWorkerOpenQueries, "Number of distributed queries opened on this stateless worker by `open_query` and not dropped yet, each holding one of its `stateless_worker_server.max_queries` slots.") \
     M(StatelessWorkerDiscoveryFreeWorkers, "Number of stateless workers that are registered and available to be leased, as tracked by the stateless worker discovery service.") \
     M(StatelessWorkerDiscoveryLeasedWorkers, "Number of stateless workers currently leased to tenants, as tracked by the stateless worker discovery service.") \
     M(StatelessWorkerDiscoveryDyingWorkers, "Number of stateless workers that have been evicted and are awaiting removal, as tracked by the stateless worker discovery service.") \
