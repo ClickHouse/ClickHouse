@@ -315,8 +315,14 @@ void checkNoRowPolicyForMutationOnCluster(
     /// `check_subqueries` means that the hosts do not run the query as this user.
     checkNoRowPolicyForMutatedTable(database, table, context, /*hosts_run_without_user=*/ check_subqueries);
 
+    if (check_subqueries)
+        checkNoRowPolicyForMutationSubqueries(mutation_ast, database, context);
+}
+
+void checkNoRowPolicyForMutationSubqueries(const ASTPtr & mutation_ast, const String & database, const ContextPtr & context)
+{
     /// No row policy restricts the user, so there are no rows that the mutation could reach around a policy.
-    if (!check_subqueries || !context->hasRestrictingRowPolicyFilter(RowPolicyFilterType::SELECT_FILTER))
+    if (!context->hasRestrictingRowPolicyFilter(RowPolicyFilterType::SELECT_FILTER))
         return;
 
     /// Read the subqueries as a host is going to read them: with the common table expressions expanded, and with
@@ -395,7 +401,7 @@ void checkNoRowPolicyForMutationOnCluster(
     catch (Exception & e)
     {
         e.addMessage("While checking that no row policy restricts for the user the rows that the subqueries of the mutation read. "
-            "The other hosts do not run the query as the initiating user, so the initiator has to check it");
+            "The other hosts or replicas do not run the query as the initiating user, so the initiator has to check it");
         throw;
     }
 

@@ -123,6 +123,11 @@ void checkNoRowPolicyForMutationOnCluster(
     const ContextPtr & context,
     bool check_subqueries);
 
+/// The part of `checkNoRowPolicyForMutationOnCluster` that builds the subqueries of the mutation as the user, and rejects
+/// the mutation if they read rows restricted for the user. For the places where the query is executed elsewhere
+/// without the user: the hosts of an `ON CLUSTER` query, and the other replicas of a `Replicated` database.
+void checkNoRowPolicyForMutationSubqueries(const ASTPtr & mutation_ast, const String & database, const ContextPtr & context);
+
 /// Create an input stream that will read data from storage and apply mutation commands (UPDATEs, DELETEs, MATERIALIZEs)
 /// to this data.
 class MutationsInterpreter
