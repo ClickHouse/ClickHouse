@@ -885,11 +885,16 @@ void updateInterfacesWithoutCredentials(const Poco::Util::AbstractConfiguration 
 /// and before the new interserver credentials are installed (`InterserverIOHTTPHandler` checks every request against
 /// the installed credentials): otherwise a query running concurrently with the reload could loop back into an
 /// interserver interface that already accepts connections without credentials while remote sources are still allowed.
+/// Both the new credentials and the currently installed ones are checked: a newly started listener authenticates
+/// requests against the installed credentials until the new ones are installed, so if the old configuration had no
+/// interserver listener and no credentials, a new listener accepts connections without credentials in between,
+/// even when the new configuration sets `interserver_http_credentials`.
 /// It never lifts the restriction: that is done by `updateInterserverCredentials` after the reload.
 void restrictRemoteSourcesBeforeInterserverReload(const Poco::Util::AbstractConfiguration & config, const ContextMutablePtr & global_context)
 {
     const auto new_credentials = InterserverCredentials::make(config, "interserver_http_credentials");
-    if (interserverInterfaceAcceptsNoCredentials(config, new_credentials.get()))
+    if (interserverInterfaceAcceptsNoCredentials(config, new_credentials.get())
+        || interserverInterfaceAcceptsNoCredentials(config, global_context->getInterserverCredentials().get()))
         global_context->getAccessControl().setInterserverInterfaceAcceptsNoCredentials(true);
 }
 
