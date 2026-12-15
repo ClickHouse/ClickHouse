@@ -247,7 +247,7 @@ void ParquetV3BlockInputFormat::readFileFooterIfNeeded()
         footer_cache_key = getMetadataCacheKey();
         if (footer_cache_key)
         {
-            if (usesSharedFooter() && !shared_file_footer)
+            if (usesSharedFooter())
             {
                 std::tie(footer_cache_cell, footer_cache_hit, shared_file_footer)
                     = metadata_cache->getOrSetSharedFooter(*footer_cache_key, load_footer);
@@ -255,8 +255,6 @@ void ParquetV3BlockInputFormat::readFileFooterIfNeeded()
             else
             {
                 std::tie(footer_cache_cell, footer_cache_hit) = metadata_cache->getOrSetMetadata(*footer_cache_key, load_footer);
-                if (shared_file_footer && shared_file_footer->footer != footer_cache_cell->footer)
-                    shared_file_footer = metadata_cache->shareFileFooter(*footer_cache_key, footer_cache_cell);
             }
             if (shared_file_footer)
             {

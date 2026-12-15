@@ -1098,8 +1098,6 @@ TEST(ParquetLazyColumnChunks, KeptOffsetIndexesAddKeepsNoneOnException)
 }
 #endif
 
-#endif
-
 TEST(ParquetLazyColumnChunks, RowGroupIndexSelectsLikeLinearScan)
 {
     constexpr size_t num_row_groups = 1000;
@@ -1161,3 +1159,5 @@ TEST(ParquetLazyColumnChunks, RowGroupIndexSelectsLikeLinearScan)
     negative.row_groups[7].__set_num_rows(-1);
     EXPECT_EQ(errorCode([&] { Reader::buildFirstRows(*makeFooter(negative)); }), ErrorCodes::INCORRECT_DATA);
 }
+
+#endif
