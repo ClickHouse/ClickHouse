@@ -20,3 +20,14 @@ ${CLICKHOUSE_LOCAL} --query "DESC file('${DATA_FILE}.bson', BSONEachRow); SELECT
 echo "--- a zero byte in a name is written as \\u0000"
 ${CLICKHOUSE_LOCAL} --query "SELECT map('a' || char(0) || 'b', 1) AS m FORMAT BSONEachRow" < /dev/null \
     | ${CLICKHOUSE_LOCAL} --input-format BSONEachRow --table test --structure "m Map(String, UInt32)" --query "SELECT * FROM test"
+
+echo "--- FixedString map keys are written without their zero padding"
+${CLICKHOUSE_LOCAL} --output_format_trim_fixed_string=0 --query "
+    SELECT CAST(map('a', 1, 'abcd', 2, '', 3), 'Map(FixedString(4), Int32)') AS m,
+        [CAST(map('b', 4), 'Map(LowCardinality(FixedString(4)), Int32)')] AS n, map('k', toFixedString('v', 4)) AS v
+    INTO OUTFILE '${DATA_FILE}.fs.bson' TRUNCATE FORMAT BSONEachRow" < /dev/null
+${CLICKHOUSE_LOCAL} --query "
+    SELECT arrayMap(k -> hex(k), mapKeys(m)), m, n, hex(v['k'])
+    FROM file('${DATA_FILE}.fs.bson', BSONEachRow,
+        'm Map(FixedString(4), Int32), n Array(Map(LowCardinality(FixedString(4)), Int32)), v Map(String, FixedString(4))')" < /dev/null
+${CLICKHOUSE_LOCAL} --query "SELECT m, n FROM file('${DATA_FILE}.fs.bson', BSONEachRow)" < /dev/null

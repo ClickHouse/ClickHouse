@@ -7,3 +7,6 @@ t	Map(String, Nullable(Int32))
 1	x	9.5	{'url':'http://a/b','dir/name':'v','q"k':'w'}	{'a/b':1,'e"f':2}
 --- a zero byte in a name is written as \u0000
 {'a\\u0000b':1}
+--- FixedString map keys are written without their zero padding
+['61000000','61626364','00000000']	{'a\0\0\0':1,'abcd':2,'\0\0\0\0':3}	[{'b\0\0\0':4}]	76000000
+{'a':1,'abcd':2,'':3}	[{'b':4}]

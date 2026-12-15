@@ -68,6 +68,10 @@ BSONEachRowRowOutputFormat::BSONEachRowRowOutputFormat(
     WriteBuffer & out_, SharedHeader header_, const FormatSettings & settings_)
     : IRowOutputFormat(header_, out_), settings(settings_)
 {
+    /// A BSON element name cannot contain a zero byte: write `FixedString` `Map` keys without their zero
+    /// padding, which the input format restores.
+    settings.trim_fixed_string = true;
+
     const auto & sample = getPort(PortKind::Main).getHeader();
     fields.reserve(sample.columns());
     for (const auto & field : sample.getNamesAndTypes())
