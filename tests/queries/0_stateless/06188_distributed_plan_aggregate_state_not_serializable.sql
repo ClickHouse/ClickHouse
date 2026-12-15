@@ -39,10 +39,15 @@ SELECT count() FROM t_flame_graph_traces PREWHERE k > length(finalizeAggregation
 SELECT count() FROM t_flame_graph_traces AS a JOIN t_flame_graph_traces AS b ON a.k = b.k AND length(finalizeAggregation(materialize((SELECT flameGraphState(['a']) SETTINGS make_distributed_plan = 0)))) > 0 SETTINGS distributed_plan_fallback_to_local_execution = 0; -- { serverError SUPPORT_IS_DISABLED }
 SELECT k, x FROM (SELECT k, 1 AS x FROM t_flame_graph_traces) ORDER BY k WITH FILL INTERPOLATE (x AS x + length(finalizeAggregation(materialize((SELECT flameGraphState(['a']) SETTINGS make_distributed_plan = 0))))) SETTINGS distributed_plan_fallback_to_local_execution = 0; -- { serverError SUPPORT_IS_DISABLED }
 
+-- Nor a state held in the state of another function.
+SELECT finalizeAggregation(tupleElement(finalizeAggregation(materialize((SELECT anyState(tuple(initializeAggregation('flameGraphState', [toString(number)]), number::Dynamic)) FROM numbers(1) SETTINGS make_distributed_plan = 0))), 1)) FROM numbers(2);
+SELECT finalizeAggregation(tupleElement(finalizeAggregation(materialize((SELECT anyState(tuple(initializeAggregation('flameGraphState', [toString(number)]), number::Dynamic)) FROM numbers(1) SETTINGS make_distributed_plan = 0))), 1)) FROM numbers(2) SETTINGS distributed_plan_fallback_to_local_execution = 0; -- { serverError SUPPORT_IS_DISABLED }
+
 -- The same plans with a serializable state are distributed.
 SELECT arrayJoin(flameGraphDistinct(trace)) AS line FROM t_flame_graph_traces ORDER BY line SETTINGS distributed_plan_fallback_to_local_execution = 0;
 SELECT length(groupArray(trace)) FROM t_flame_graph_traces SETTINGS distributed_plan_fallback_to_local_execution = 0;
 SELECT length(groupArray(trace)) FROM (SELECT [1, 2]::Array(UInt64) AS trace) SETTINGS distributed_plan_fallback_to_local_execution = 0;
 SELECT finalizeAggregation(materialize((SELECT sumState(1) SETTINGS make_distributed_plan = 0))) FROM numbers(2) SETTINGS distributed_plan_fallback_to_local_execution = 0;
+SELECT finalizeAggregation(finalizeAggregation(materialize((SELECT anyState(initializeAggregation('sumState', number)) FROM numbers(1) SETTINGS make_distributed_plan = 0)))) FROM numbers(2) SETTINGS distributed_plan_fallback_to_local_execution = 0;
 
 DROP TABLE t_flame_graph_traces;

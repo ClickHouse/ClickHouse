@@ -340,9 +340,16 @@ static AggregateFunctionPtr findUnserializableState(const IDataType & type)
     AggregateFunctionPtr function;
     anyInTypeTree(type, [&](const IDataType & subtype)
     {
-        if (const auto * state_type = typeid_cast<const DataTypeAggregateFunction *>(&subtype);
-            state_type && !state_type->getFunction()->isStateSerializable())
+        const auto * state_type = typeid_cast<const DataTypeAggregateFunction *>(&subtype);
+        if (!state_type)
+            return false;
+        if (!state_type->getFunction()->isStateSerializable())
             function = state_type->getFunction();
+        else
+            /// A state may hold values of the argument types, e.g. the state of `any`.
+            for (const auto & argument_type : state_type->getArgumentsDataTypes())
+                if ((function = findUnserializableState(*argument_type)))
+                    break;
         return function != nullptr;
     });
     return function;
