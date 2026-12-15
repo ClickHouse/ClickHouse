@@ -60,9 +60,10 @@ struct MergeTreeDataPartTTLInfos
 
     TTLInfoMap group_by_ttl;
 
-    /// The latest time when the delete or recompression TTL was applied to the data of the part, zero if never.
-    /// Only the TTL merges set it, to `time_of_merge`. Without `persist_ttl_merge_times` it is not kept.
+    /// The latest time when the delete, `GROUP BY` or recompression TTL was applied to the data of the part, zero if never.
+    /// Only the TTL merges set it, to `time_of_merge`, each one for its own kind. Without `persist_ttl_merge_times` it is not kept.
     time_t delete_ttl_applied_at = 0;
+    time_t group_by_ttl_applied_at = 0;
     time_t recompression_ttl_applied_at = 0;
 
     /// Return the smallest max recompression TTL value
@@ -78,15 +79,28 @@ struct MergeTreeDataPartTTLInfos
     /// Has any TTLs which are not calculated on completely expired parts.
     [[nodiscard]] bool hasAnyNonFinishedTTLs() const;
 
-    /// Has any row TTL (table, `WHERE` or `GROUP BY`) which is not calculated on a completely expired part.
-    [[nodiscard]] bool hasAnyNonFinishedRowTTLs() const;
-
     /// Has any column TTL which is not calculated on a completely expired part. A column TTL can only
     /// be honoured by rewriting the part, never by dropping it, so it is tracked separately.
     [[nodiscard]] bool hasAnyNonFinishedColumnTTLs() const;
 
     /// The earliest time at which a column TTL becomes due. Zero if there is no unfinished column TTL.
     [[nodiscard]] time_t getMinimalNonFinishedColumnTTL() const;
+
+    /// Has any TTL deleting rows (table or `WHERE`) which is not calculated on a completely expired part.
+    [[nodiscard]] bool hasAnyNonFinishedRowDeleteTTLs() const;
+
+    /// The earliest time at which a row expires for an unfinished TTL deleting rows (table or `WHERE`). Zero if there is none.
+    [[nodiscard]] time_t getMinimalNonFinishedRowDeleteTTL() const;
+
+    /// Has any `GROUP BY` TTL which is not calculated on a completely expired part.
+    [[nodiscard]] bool hasAnyNonFinishedGroupByTTLs() const;
+
+    /// The earliest time at which a row expires for an unfinished `GROUP BY` TTL. Zero if there is none.
+    [[nodiscard]] time_t getMinimalNonFinishedGroupByTTL() const;
+
+    /// The earliest time at which all the rows of the part have expired for some unfinished `GROUP BY` TTL:
+    /// the minimum of their `max` bounds. Zero if there is no unfinished `GROUP BY` TTL.
+    [[nodiscard]] time_t getMinimalNonFinishedGroupByMaxTTL() const;
 
     void updatePartMinMaxTTL(const MergeTreeDataPartTTLInfo & ttl_info)
     {
@@ -120,7 +134,7 @@ struct MergeTreeDataPartTTLInfos
     /// Has anything to store in `ttl.txt`: the TTL bounds or the times when the TTL was applied.
     [[nodiscard]] bool needWriteTTLFile() const
     {
-        return hasAnyTTLBounds() || delete_ttl_applied_at || recompression_ttl_applied_at;
+        return hasAnyTTLBounds() || delete_ttl_applied_at || group_by_ttl_applied_at || recompression_ttl_applied_at;
     }
 };
 
