@@ -548,8 +548,6 @@ private:
     std::atomic<uint64_t> truncation_epoch{0};
 
     ReadAheadSettings readahead_settings;
-    /// `LogFileSettings::prefill_next_file`: the active file on a local latest log disk can be prefilled with zeros.
-    const bool prefill_next_file;
     mutable std::mutex readers_mutex;
     std::unordered_map<int32_t, std::shared_ptr<ReadAheadReader>> peer_readers TSA_GUARDED_BY(readers_mutex);
     std::unique_ptr<ThreadPool> readahead_pool TSA_GUARDED_BY(readers_mutex);

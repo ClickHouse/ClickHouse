@@ -48,6 +48,7 @@ namespace ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
     extern const int BAD_ARGUMENTS;
+    extern const int CORRUPTED_DATA;
 }
 
 namespace CoordinationSetting
@@ -5542,8 +5543,8 @@ TYPED_TEST(CoordinationChangelogTest, ZeroTailAfterTornRecord)
     }
 }
 
-/// A zero tail before a gap in the sequence of files ends the log there, the way a read error does:
-/// the files after the gap are removed, and nothing is thrown.
+/// A zero tail before a gap in the sequence of files means lost records, as a clean end before a gap does: the start throws
+/// `CORRUPTED_DATA` and removes nothing.
 TYPED_TEST(CoordinationChangelogTest, ZeroTailBeforeGap)
 {
     if (this->enable_compression)
@@ -5560,28 +5561,18 @@ TYPED_TEST(CoordinationChangelogTest, ZeroTailBeforeGap)
         /// changelog_1_5.bin, changelog_6_10.bin, changelog_11_15.bin; changelog_6_10.bin is lost
         writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 12);
         fs::remove("./logs/changelog_6_10.bin");
-        const std::string first_file = "./logs/changelog_1_5.bin";
-        const auto data_size = fs::file_size(first_file);
-        appendZeroBytes(first_file, 1024 * 1024);
+        appendZeroBytes("./logs/changelog_1_5.bin", 1024 * 1024);
 
-        const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
+        try
         {
-            std::unique_ptr<DB::Changelog> changelog;
-            ASSERT_NO_THROW(changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial));
-            expectZeroTailEntries(*changelog, 5);
-            EXPECT_EQ(fs::file_size(first_file), data_size);
-            EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before + 1);
-            EXPECT_FALSE(fs::exists("./logs/changelog_11_15.bin"));
-
-            /// The end of the log is not continued in the file that has the gap behind it.
-            const auto status = changelogStatus(*changelog, "changelog_1_5.bin");
-            ASSERT_TRUE(status.has_value());
-            EXPECT_TRUE(status->is_broken);
-            appendZeroTailEntries(*changelog, 6, 6);
+            openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
+            ADD_FAILURE() << "the start did not throw";
         }
-
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
-        expectZeroTailEntries(*changelog, 6);
+        catch (const DB::Exception & e)
+        {
+            EXPECT_EQ(e.code(), DB::ErrorCodes::CORRUPTED_DATA);
+        }
+        EXPECT_TRUE(fs::exists("./logs/changelog_11_15.bin"));
     }
 }
 
@@ -5671,6 +5662,38 @@ TYPED_TEST(CoordinationChangelogTest, EmptyFileThenCompressLogs)
     EXPECT_FALSE(fs::exists("./logs/changelog_6_10.bin"));
     EXPECT_TRUE(fs::exists("./logs/changelog_6_10.bin.zstd"));
 
+    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, compressed_settings, /*force_serial=*/true);
+    expectZeroTailEntries(*changelog, 7);
+}
+
+TYPED_TEST(CoordinationChangelogTest, ZeroTailOnlyFileThenCompressLogsAfterTruncateFailure)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+
+    writeZeroTailEntries(this->log, this->keeper_context, zeroTailSettings(/*rotate_interval=*/5), 1, 5);
+
+    /// A process killed just after rotation can leave a prefilled file with no records.
+    appendZeroBytes("./logs/changelog_6_10.bin", 64 * 1024);
+
+    const auto compressed_settings = zeroTailSettings(/*rotate_interval=*/5, /*compress_logs=*/true);
+    {
+        std::unique_ptr<DB::Changelog> changelog;
+        {
+            DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_zero_tail_truncate_error);
+            SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_zero_tail_truncate_error));
+            changelog = openZeroTailChangelog(this->log, this->keeper_context, compressed_settings, /*force_serial=*/true);
+        }
+
+        expectZeroTailEntries(*changelog, 5);
+        appendZeroTailEntries(*changelog, 6, 7);
+    }
+
+    EXPECT_TRUE(fs::exists("./logs/changelog_6_10.bin.zstd"));
+    EXPECT_FALSE(fs::exists("./logs/changelog_6_10.bin"));
     auto changelog = openZeroTailChangelog(this->log, this->keeper_context, compressed_settings, /*force_serial=*/true);
     expectZeroTailEntries(*changelog, 7);
 }
@@ -6367,61 +6390,65 @@ TYPED_TEST(CoordinationChangelogTest, FinalizeTruncateFailsWithoutPrefill)
         EXPECT_TRUE(sameEntry(changelog->entryAt(i), i <= 3 ? prefillEntry(i) : rewrittenEntry(i))) << "index " << i;
 }
 
-/// The commit read-ahead parks at the end of the active prefilled file. Its read buffer must not keep the zeros that it read after
-/// the last record: the next cursor starts at the same position, and the new records must be decoded, not the old zeros.
+/// The commit read-ahead parks at the end of the active file, and the next cursor starts at the same position. Its read buffer must
+/// not keep the zeros of a prefilled file, nor the end that a file without prefill had when the buffer was opened.
 TYPED_TEST(CoordinationChangelogTest, PrefillNextFileCommitReadAheadAfterPark)
 {
     if (this->enable_compression)
         GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
 
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-    auto settings = prefillSettings(/*rotate_interval=*/1000);
-    settings.latest_logs_cache_size_threshold = 1;
-
-    const auto prefilled_before = prefilledFiles();
-    DB::KeeperLogStore changelog(
-        settings,
-        DB::FlushSettings(),
-        DB::ReadAheadSettings{.enabled = false, .serve_wait_timeout_ms = 5000, .commit_window_bytes = 64 * 1024 * 1024},
-        this->keeper_context);
-    changelog.init(0, 0);
-    ASSERT_EQ(prefilledFiles(), prefilled_before + 1);
-
-    const auto append = [&](uint64_t first, uint64_t last)
+    for (const bool prefill : {true, false})
     {
-        for (uint64_t i = first; i <= last; ++i)
+        SCOPED_TRACE(prefill ? "prefill" : "no prefill");
+        ChangelogDirTest test("./logs");
+        this->setLogDirectory("./logs");
+        auto settings = prefillSettings(/*rotate_interval=*/1000, prefill);
+        settings.latest_logs_cache_size_threshold = 1;
+
+        const auto prefilled_before = prefilledFiles();
+        DB::KeeperLogStore changelog(
+            settings,
+            DB::FlushSettings(),
+            DB::ReadAheadSettings{.enabled = false, .serve_wait_timeout_ms = 5000, .commit_window_bytes = 64 * 1024 * 1024},
+            this->keeper_context);
+        changelog.init(0, 0);
+        ASSERT_EQ(prefilledFiles(), prefilled_before + (prefill ? 1 : 0));
+
+        const auto append = [&](uint64_t first, uint64_t last)
         {
-            auto entry = prefillEntry(i);
-            changelog.append(entry);
-        }
-        changelog.end_of_append_batch(0, 0);
-        waitDurableLogs(changelog);
-        /// The next flush moves the durable entries out of the latest logs cache, so that they are read from the file
-        changelog.end_of_append_batch(0, 0);
-        waitDurableLogs(changelog);
-    };
-    const auto read_for_commit = [&](uint64_t first, uint64_t last)
-    {
-        for (uint64_t i = first; i <= last; ++i)
-            EXPECT_TRUE(sameEntry(changelog.entry_at_ext(i, /*for_commit=*/true), prefillEntry(i))) << "index " << i;
-    };
+            for (uint64_t i = first; i <= last; ++i)
+            {
+                auto entry = prefillEntry(i);
+                changelog.append(entry);
+            }
+            changelog.end_of_append_batch(0, 0);
+            waitDurableLogs(changelog);
+            /// The next flush moves the durable entries out of the latest logs cache, so that they are read from the file
+            changelog.end_of_append_batch(0, 0);
+            waitDurableLogs(changelog);
+        };
+        const auto read_for_commit = [&](uint64_t first, uint64_t last)
+        {
+            for (uint64_t i = first; i <= last; ++i)
+                EXPECT_TRUE(sameEntry(changelog.entry_at_ext(i, /*for_commit=*/true), prefillEntry(i))) << "index " << i;
+        };
 
-    const auto readers_before = profileEventValue(ProfileEvents::KeeperLogsReadAheadReadersCreated);
-    const auto from_read_ahead_before = profileEventValue(ProfileEvents::KeeperLogsEntryReadFromCommitReadAhead);
+        const auto readers_before = profileEventValue(ProfileEvents::KeeperLogsReadAheadReadersCreated);
+        const auto from_read_ahead_before = profileEventValue(ProfileEvents::KeeperLogsEntryReadFromCommitReadAhead);
 
-    append(1, 20);
-    ASSERT_TRUE(endsWithZeroHeader("./logs/changelog_1_1000.bin"));
-    /// The fill decodes up to the last record and parks
-    read_for_commit(1, 20);
+        append(1, 20);
+        ASSERT_EQ(endsWithZeroHeader("./logs/changelog_1_1000.bin"), prefill);
+        /// The fill decodes up to the last record and parks
+        read_for_commit(1, 20);
 
-    append(21, 40);
-    read_for_commit(21, 40);
+        append(21, 40);
+        read_for_commit(21, 40);
 
-    /// One reader for both reads: a decode error would retire it, and the next miss would make a new one
-    EXPECT_EQ(profileEventValue(ProfileEvents::KeeperLogsReadAheadReadersCreated), readers_before + 1);
-    /// Almost all entries come from the read-ahead
-    EXPECT_GE(profileEventValue(ProfileEvents::KeeperLogsEntryReadFromCommitReadAhead), from_read_ahead_before + 30);
+        /// One reader for both reads: a decode error would retire it, and the next miss would make a new one
+        EXPECT_EQ(profileEventValue(ProfileEvents::KeeperLogsReadAheadReadersCreated), readers_before + 1);
+        /// Almost all entries come from the read-ahead
+        EXPECT_GE(profileEventValue(ProfileEvents::KeeperLogsEntryReadFromCommitReadAhead), from_read_ahead_before + 30);
+    }
 }
 
 /// The rotation at the start of the changelog waits for the first spare: the first file of a new changelog is prefilled, and the
