@@ -2317,7 +2317,7 @@ Possible values:
 - 0 — The replacement is disabled.
 - Positive integer — The minimum number of queries in a chain.
 )", 0, \
-        {"26.12", 0, 16, "New setting to replace a long chain of `UNION ALL` / `UNION DISTINCT` of queries that select only literals with a single query from the `values` table function. The previous value is 0, so `compatibility` with the versions before 26.12 keeps such chains as they are written."}) \
+        {"27.1", 0, 16, "New setting to replace a long chain of `UNION ALL` / `UNION DISTINCT` of queries that select only literals with a single query from the `values` table function. The previous value is 0, so `compatibility` with the versions before 27.1 keeps such chains as they are written."}) \
     \
     DECLARE(UInt64, min_bytes_to_use_direct_io, 0, R"(
 The minimum data volume required for using direct I/O access to the storage disk.
