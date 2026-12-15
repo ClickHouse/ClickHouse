@@ -3,7 +3,10 @@
 #include <Access/AccessControl.h>
 #include <Access/RowPolicy.h>
 #include <Common/quoteString.h>
+#include <Common/typeid_cast.h>
 #include <Core/Names.h>
+#include <DataTypes/DataTypeNested.h>
+#include <DataTypes/NestedUtils.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
@@ -114,6 +117,12 @@ void checkRowPoliciesBeforeAlter(const StorageID & table_id, const ColumnsDescri
     for (const auto & command : commands)
         if (!command.ignore && (command.type == AlterCommand::ADD_COLUMN || command.type == AlterCommand::RENAME_COLUMN))
             created.push_back(command.type == AlterCommand::ADD_COLUMN ? command.column_name : command.rename_to);
+
+    /// a nested column also creates the names of its elements
+    for (const auto & command : commands)
+        if (!command.ignore && command.type == AlterCommand::ADD_COLUMN && command.data_type && isNested(command.data_type))
+            for (const auto & element : typeid_cast<const DataTypeNestedCustomName &>(*command.data_type->getCustomName()).getNames())
+                created.push_back(Nested::concatenateName(command.column_name, element));
 
     const auto & access_control = context->getAccessControl();
     for (const auto & id : access_control.findAll<RowPolicy>())

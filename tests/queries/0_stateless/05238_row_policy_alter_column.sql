@@ -63,6 +63,14 @@ ALTER TABLE tr DROP COLUMN x, ADD COLUMN x UInt32 DEFAULT 1;
 ALTER TABLE tr DROP COLUMN x, RENAME COLUMN y TO x;
 SELECT 'created again', arraySort(groupArray(id)) FROM tr;
 
+-- a nested column created again brings back its elements
+CREATE TABLE tc (id UInt32, n Nested(x UInt8)) ENGINE = MergeTree ORDER BY id;
+CREATE ROW POLICY pc ON tc USING length(n.x) > 0 TO ALL;
+ALTER TABLE tc DROP COLUMN n.x, ADD COLUMN n Nested(y UInt8); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE tc DROP COLUMN n.x, ADD COLUMN n Nested(x UInt8);
+SELECT 'nested created again', count() FROM tc;
+DROP ROW POLICY pc ON tc;
+
 -- with prefer_column_name_to_alias a reader binds x to the column, so the drop would widen the filter
 CREATE TABLE ta (id UInt32, x UInt32) ENGINE = MergeTree ORDER BY id;
 CREATE ROW POLICY pa ON ta USING (1 AS x) = x TO ALL;
