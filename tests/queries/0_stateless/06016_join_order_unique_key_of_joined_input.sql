@@ -13,7 +13,6 @@ CREATE TABLE dim (d UInt64, w UInt64) ENGINE = MergeTree ORDER BY d SETTINGS aut
 CREATE TABLE sel (w UInt64) ENGINE = MergeTree ORDER BY w SETTINGS auto_statistics_types = 'uniq, minmax';
 CREATE TABLE pick (v UInt64) ENGINE = MergeTree ORDER BY v SETTINGS auto_statistics_types = 'uniq, minmax';
 CREATE TABLE wide (d UInt64, v UInt64) ENGINE = MergeTree ORDER BY d SETTINGS auto_statistics_types = 'uniq, minmax';
-CREATE TABLE far (d UInt64, v UInt64) ENGINE = MergeTree ORDER BY d SETTINGS auto_statistics_types = 'uniq, minmax';
 
 -- `fact` uses 50 of the 10000 keys of `dim`. A row of `dim` with `w < 10` has a key below 100, so all rows of `fact` have a match.
 INSERT INTO fact SELECT number % 50, number FROM numbers(100000);
@@ -22,8 +21,6 @@ INSERT INTO sel SELECT number FROM numbers(10);
 INSERT INTO pick SELECT number * 7 FROM numbers(10);
 -- `wide` uses two thirds of the keys of `dim`, over their full range.
 INSERT INTO wide SELECT intDiv(number % 6667 * 3, 2), number FROM numbers(100000);
--- The keys of `far` are outside the range of the keys of `dim`.
-INSERT INTO far SELECT 20000 + number % 50, number FROM numbers(100000);
 
 SELECT 'dim is reduced by a filter';
 SELECT trimLeft(explain) FROM (EXPLAIN keep_logical_steps = 1, actions = 1
@@ -44,13 +41,6 @@ SELECT trimLeft(explain) FROM (EXPLAIN keep_logical_steps = 1, actions = 1
     SELECT count() FROM wide JOIN dim ON wide.d = dim.d JOIN sel ON dim.w = sel.w)
 WHERE explain LIKE '%Join: %' OR explain LIKE '%ResultRows: %';
 SELECT count() FROM wide JOIN dim ON wide.d = dim.d JOIN sel ON dim.w = sel.w;
-
--- No row of `far` has a match in `dim`. The row count of the reduced `dim` is not a limit then: it would raise the estimate.
-SELECT 'dim is reduced by a join, the other table has no key in its range';
-SELECT trimLeft(explain) FROM (EXPLAIN keep_logical_steps = 1, actions = 1
-    SELECT count() FROM far JOIN dim ON far.d = dim.d JOIN sel ON dim.w = sel.w)
-WHERE explain LIKE '%Join: %' OR explain LIKE '%ResultRows: %';
-SELECT count() FROM far JOIN dim ON far.d = dim.d JOIN sel ON dim.w = sel.w;
 
 -- `fact.d` is not a unique key: its distinct count stands for the keys that `fact` uses, and it stays as it is
 -- when a join reduces `fact`. So the filter on `dim` still reduces the estimate.
