@@ -323,6 +323,11 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
             return BlockIO{};
         });
 
+    factory.registerSimpleCommand(Type::CLEAR_SKIPPING_INDEX_CACHE, AccessType::SYSTEM_DROP_SKIPPING_INDEX_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    {
+        context.system_context->clearSkippingIndexCache();
+    });
+
     factory.registerSimpleCommand(Type::CLEAR_TEXT_INDEX_TOKENS_CACHE, AccessType::SYSTEM_DROP_TEXT_INDEX_TOKENS_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
     {
         context.system_context->clearTextIndexTokensCache();
