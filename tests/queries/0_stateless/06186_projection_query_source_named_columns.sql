@@ -18,7 +18,9 @@ CREATE TABLE t_projection_query_source
     PROJECTION p_alias (SELECT k % 3 AS g, sum(al2) GROUP BY g),
     PROJECTION p_nested (SELECT k % 3 AS g, sum(arraySum(n.x)) GROUP BY g),
     PROJECTION p_where (SELECT k, `d.e`, m WHERE al1 > 3 ORDER BY k),
-    PROJECTION p_count (SELECT count())
+    PROJECTION p_count (SELECT count()),
+    PROJECTION p_count_star (SELECT k % 5 AS g5, count(*) GROUP BY g5),
+    PROJECTION p_tuple_strict (SELECT k % 7 AS g7, uniqExact(tuple(* EXCEPT STRICT (unused))) GROUP BY g7)
 )
 ENGINE = MergeTree ORDER BY k
 SETTINGS materialize_projections_on_insert = 1;
@@ -30,6 +32,10 @@ SELECT k % 3 AS g, sum(al2) FROM t_projection_query_source GROUP BY g ORDER BY g
 SELECT k % 3 AS g, sum(al2) FROM t_projection_query_source GROUP BY g ORDER BY g SETTINGS optimize_use_projections = 0;
 SELECT k % 3 AS g, sum(arraySum(n.x)) FROM t_projection_query_source GROUP BY g ORDER BY g SETTINGS optimize_use_projections = 1, force_optimize_projection_name = 'p_nested';
 SELECT k % 3 AS g, sum(arraySum(n.x)) FROM t_projection_query_source GROUP BY g ORDER BY g SETTINGS optimize_use_projections = 0;
+SELECT k % 5 AS g5, count(*) FROM t_projection_query_source GROUP BY g5 ORDER BY g5 SETTINGS optimize_use_projections = 1, force_optimize_projection_name = 'p_count_star';
+SELECT k % 5 AS g5, count(*) FROM t_projection_query_source GROUP BY g5 ORDER BY g5 SETTINGS optimize_use_projections = 0;
+SELECT k % 7 AS g7, uniqExact(tuple(* EXCEPT STRICT (unused))) FROM t_projection_query_source GROUP BY g7 ORDER BY g7 SETTINGS optimize_use_projections = 1, force_optimize_projection_name = 'p_tuple_strict';
+SELECT k % 7 AS g7, uniqExact(tuple(* EXCEPT STRICT (unused))) FROM t_projection_query_source GROUP BY g7 ORDER BY g7 SETTINGS optimize_use_projections = 0;
 SELECT min(k), max(k), count() FROM t_projection_query_source SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, force_optimize_projection_name = '_minmax_count_projection';
 SELECT count(), sum(k), sum(`d.e`), sum(m) FROM mergeTreeProjection(currentDatabase(), 't_projection_query_source', 'p_where');
 SELECT count(), sum(k), sum(`d.e`), sum(m) FROM t_projection_query_source WHERE al1 > 3;
@@ -46,6 +52,10 @@ SELECT k % 3 AS g, sum(al2) FROM t_projection_query_source GROUP BY g ORDER BY g
 SELECT k % 3 AS g, sum(al2) FROM t_projection_query_source GROUP BY g ORDER BY g SETTINGS optimize_use_projections = 0;
 SELECT k % 3 AS g, sum(arraySum(n.x)) FROM t_projection_query_source GROUP BY g ORDER BY g SETTINGS optimize_use_projections = 1, force_optimize_projection_name = 'p_nested';
 SELECT k % 3 AS g, sum(arraySum(n.x)) FROM t_projection_query_source GROUP BY g ORDER BY g SETTINGS optimize_use_projections = 0;
+SELECT k % 5 AS g5, count(*) FROM t_projection_query_source GROUP BY g5 ORDER BY g5 SETTINGS optimize_use_projections = 1, force_optimize_projection_name = 'p_count_star';
+SELECT k % 5 AS g5, count(*) FROM t_projection_query_source GROUP BY g5 ORDER BY g5 SETTINGS optimize_use_projections = 0;
+SELECT k % 7 AS g7, uniqExact(tuple(* EXCEPT STRICT (unused))) FROM t_projection_query_source GROUP BY g7 ORDER BY g7 SETTINGS optimize_use_projections = 1, force_optimize_projection_name = 'p_tuple_strict';
+SELECT k % 7 AS g7, uniqExact(tuple(* EXCEPT STRICT (unused))) FROM t_projection_query_source GROUP BY g7 ORDER BY g7 SETTINGS optimize_use_projections = 0;
 SELECT min(k), max(k), count() FROM t_projection_query_source SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, force_optimize_projection_name = '_minmax_count_projection';
 SELECT count(), sum(k), sum(`d.e`), sum(m) FROM mergeTreeProjection(currentDatabase(), 't_projection_query_source', 'p_where');
 SELECT count(), sum(k), sum(`d.e`), sum(m) FROM t_projection_query_source WHERE al1 > 3;

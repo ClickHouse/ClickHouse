@@ -8,6 +8,7 @@
 #include <Columns/FilterDescription.h>
 #include <Common/iota.h>
 #include <Common/quoteString.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -756,11 +757,11 @@ StoragePtr ProjectionDescription::createQuerySource(const StorageInMemoryMetadat
     auto virtuals = MergeTreeData::createVirtuals(&table_metadata.partition_key);
 
     /// a matcher can name any column
-    if (findColumnMatcherInExpression(*query_ast))
+    if (findColumnMatcherInProjectionQuery(*query_ast))
         return createProjectionQuerySource(columns, std::move(virtuals));
 
     /// `required_columns` has each stored column that the query names; the query can also name the columns a part does not store
-    NameSet source_column_names;
+    UnorderedSetWithMemoryTracking<String> source_column_names;
     for (const auto & column_name : required_columns)
         if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name))
             source_column_names.insert(column->getNameInStorage());

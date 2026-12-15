@@ -1,12 +1,12 @@
 #include <Interpreters/WhatIf/HypotheticalObjectStore.h>
 
 #include <Access/Common/AccessFlags.h>
-#include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 #include <Analyzer/MatcherNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/ExpressionContainsColumnMatcher.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTColumnsMatcher.h>
@@ -17,8 +17,6 @@
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
-
-#include <Poco/String.h>
 
 #include <fmt/ranges.h>
 
@@ -186,21 +184,6 @@ Names expand(const IAST & matcher, const ColumnsDescription & columns)
         if (node.isMatchingColumn(column.name))
             names.push_back(column.name);
     return names;
-}
-
-/// as `resolveFunction` and `TranslateQualifiedNamesMatcher`, `*` is removed from the arguments of `count` and `countState`,
-/// also with combinators that keep the argument types, so `count(*)` reads no column
-bool removesAsterisk(const ASTFunction & function)
-{
-    String name = function.name;
-    while (const auto combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(name))
-    {
-        if (combinator->transformsArgumentTypes())
-            return false;
-        name.resize(name.size() - combinator->getName().size());
-    }
-    const auto lowercase = Poco::toLower(name);
-    return (lowercase == "count" || lowercase == "countstate") && Poco::toLower(function.name) != "countdistinct";
 }
 
 void bindExpansions(const ASTPtr & ast, const ColumnsDescription & columns, const ContextPtr & context, HypotheticalBinding & binding)
