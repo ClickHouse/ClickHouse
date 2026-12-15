@@ -2197,6 +2197,10 @@ public:
     /// Throws if there is no such policy, or if its disk is being unregistered. The policy and the
     /// registration are looked up together, so the policy cannot appear or disappear in between.
     CustomDiskRegistrationPtr getCustomDiskRegistrationOfStoragePolicy(const String & policy_name) const;
+    /// The disk `name`, for `SYSTEM WAIT BLOBS CLEANUP`. If there is no such disk, but a custom disk with this name has been
+    /// released (the last table or database using it is gone), waits until it is shut down, which drains its queue of blobs
+    /// to remove (`BlobKillerThread::shutdown`), and returns nullptr. Throws `UNKNOWN_DISK` if there is no such disk otherwise.
+    DiskPtr getDiskOrWaitForReleasedCustomDisk(const String & name) const;
     /// Unregisters a custom disk. Called by ~CustomDiskRegistration, do not call directly.
     void releaseCustomDisk(const String & name) const;
 

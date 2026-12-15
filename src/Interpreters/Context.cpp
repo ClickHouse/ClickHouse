@@ -9203,6 +9203,26 @@ CustomDiskRegistrationPtr Context::getCustomDiskRegistrationOfStoragePolicy(cons
     return nullptr;
 }
 
+DiskPtr Context::getDiskOrWaitForReleasedCustomDisk(const String & name) const
+{
+    {
+        std::lock_guard lock(shared->storage_policies_mutex);
+        /// A disk found here is not shut down while it is referenced, see `CustomDiskRegistry::scheduleShutdown`.
+        if (auto disk = getDiskSelector(lock)->tryGet(name))
+            return disk;
+    }
+
+    if (!shared->custom_disk_registry.wasReleased(name))
+        throw Exception(ErrorCodes::UNKNOWN_DISK, "Unknown disk {}", name);
+
+    if (!shared->custom_disk_registry.waitForShutdown(name, /* settings_hash = */ 0))
+        throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
+            "The custom disk '{}' is not used by any table or database anymore, but it is still referenced and not shut down, "
+            "so its blobs pending removal are not removed yet", name);
+
+    return nullptr;
+}
+
 void Context::releaseCustomDisk(const String & name) const
 {
     std::optional<CustomDiskRegistry::PendingShutdown> pending;

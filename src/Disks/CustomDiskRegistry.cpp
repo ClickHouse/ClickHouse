@@ -181,6 +181,11 @@ CustomDiskRegistry::PendingShutdown CustomDiskRegistry::release(const String & n
     if (disk && !shutdown_called && !thread)
         thread = std::make_unique<ThreadFromGlobalPoolNoTracingContextPropagation>([this] { run(); });
 
+    /// If something below throws, the name stays here, which is harmless: `wasReleased` only makes
+    /// `SYSTEM WAIT BLOBS CLEANUP` wait for the shutdown of a disk with this name, and there is none.
+    if (disk)
+        released_names.insert(name);
+
     auto pending_name = names_pending_shutdown.insert(name);
     if (disk)
     {
@@ -217,6 +222,12 @@ void CustomDiskRegistry::rememberBuiltDefinition(UInt128 settings_hash)
 {
     std::lock_guard lock(mutex);
     built_definitions.insert(settings_hash);
+}
+
+bool CustomDiskRegistry::wasReleased(const String & name) const
+{
+    std::lock_guard lock(mutex);
+    return released_names.contains(name);
 }
 
 bool CustomDiskRegistry::isBuiltDefinition(UInt128 settings_hash) const

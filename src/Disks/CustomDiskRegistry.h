@@ -112,6 +112,10 @@ public:
     void rememberBuiltDefinition(UInt128 settings_hash);
     bool isBuiltDefinition(UInt128 settings_hash) const;
 
+    /// Whether a disk named `name` has been released by this server. The name stays known after the disk is shut down, so
+    /// that `SYSTEM WAIT BLOBS CLEANUP` can tell such a disk from an unknown one, see `Context::getDiskOrWaitForReleasedCustomDisk`.
+    bool wasReleased(const String & name) const;
+
     /// Waits for the scheduled shutdowns and shuts down the disks still waiting for their references to
     /// go away. The disks released after that are shut down in place.
     void shutdown();
@@ -147,6 +151,8 @@ private:
     std::map<String, DiskPtr> lingering_disks TSA_GUARDED_BY(mutex);
     std::set<UInt128> definitions_loaded_from_existing_metadata TSA_GUARDED_BY(mutex);
     std::set<UInt128> built_definitions TSA_GUARDED_BY(mutex);
+    /// The names of the disks passed to `release`, see `wasReleased`.
+    std::set<String> released_names TSA_GUARDED_BY(mutex);
     /// The disks passed to `release`, see `getRetiringDisks`. A disk is destroyed only after it is shut
     /// down, so it is retiring while its pointer has not expired.
     std::multimap<String, std::weak_ptr<IDisk>> retiring_disks TSA_GUARDED_BY(mutex);
