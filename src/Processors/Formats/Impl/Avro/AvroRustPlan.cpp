@@ -173,6 +173,8 @@ bool canBeDeserializedFromFixed(const DataTypePtr & type, size_t size)
         case TypeIndex::UInt128:
         case TypeIndex::Int256:
         case TypeIndex::UInt256:
+        case TypeIndex::Int512:
+        case TypeIndex::UInt512:
             return type->getSizeOfValueInMemory() == size;
         default:
             return false;
@@ -1233,6 +1235,8 @@ Plan::Impl::Reader Plan::Impl::createReaderImpl(Node node, const DataTypePtr & t
                 return createDecimalReader<DataTypeDecimal128>(node, type);
             if (target.isDecimal256())
                 return createDecimalReader<DataTypeDecimal256>(node, type);
+            if (target.isDecimal512())
+                return createDecimalReader<DataTypeDecimal512>(node, type);
             if (target.isDateTime64())
                 return createDecimalReader<DataTypeDateTime64>(node, type);
             break;
@@ -1594,6 +1598,8 @@ Plan::Impl::Reader Plan::Impl::createReaderImpl(Node node, const DataTypePtr & t
                 return createDecimalReader<DataTypeDecimal128>(node, type);
             if (target.isDecimal256())
                 return createDecimalReader<DataTypeDecimal256>(node, type);
+            if (target.isDecimal512())
+                return createDecimalReader<DataTypeDecimal512>(node, type);
             if (target.isDateTime64())
                 return createDecimalReader<DataTypeDateTime64>(node, type);
             break;
