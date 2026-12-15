@@ -60,8 +60,8 @@ import { PrivatePreviewBadge } from "/snippets/zh/components/PrivatePreviewBadge
 
 | 设置                                             | 必需值           | 用途                                                           |
 | ---------------------------------------------- | ------------- | ------------------------------------------------------------ |
-| `make_distributed_plan`                        | Yes           | 启用实验性的分布式查询计划。使用 按需计算 时必需。                                   |
-| `distributed_plan_workers_num`                 | Yes           | 为该查询租用的工作线程数量。若为 `0` (默认值) ，查询将在你的 service 上运行，而不是在工作线程池上运行。 |
+| `make_distributed_plan`                        | Yes           | 启用分布式查询计划。使用 按需计算 时必需。                                       |
+| `distributed_plan_workers_num`                 | Yes           | 为该查询租用的工作线程数量。若为 `0` (默认值) ，查询将在你的 服务 上运行，而不是在工作线程池上运行。 |
 | `enable_parallel_replicas`                     | Yes (设置为 `0`) | 并行副本与分布式查询计划不兼容。                                             |
 | `distributed_plan_fallback_to_local_execution` | No (默认为 `0`)  | 当查询计划无法分布式执行时，回退到本地执行 (仅在启用 `make_distributed_plan` 时生效)     |
 
@@ -285,7 +285,7 @@ On-Demand Compute 只是一个起点。正在推进或后续计划的工作包�
 
 <AccordionGroup>
   <Accordion title="按需计算是开源的吗？">
-    不是。它是一种 ClickHouse Cloud 架构：ClickHouse server (分布式查询计划) 、data plane (工作线程池与 lease) 以及 control plane。Experimental 的 `make_distributed_plan` 设置和 CBO 在 ClickHouse OSS 中也有，但共享工作线程池和 stateless 执行仅在 Cloud 中提供。
+    不是。它是一种 ClickHouse Cloud 架构：ClickHouse server (分布式查询计划) 、data plane (工作线程对象池与 租用) 以及 control plane。`make_distributed_plan` 设置和 CBO 在 ClickHouse OSS 中也有，但共享工作线程对象池和 stateless 执行仅在 Cloud 中提供。
   </Accordion>
 
   <Accordion title="加入私有预览是否需要特定版本？">
@@ -293,31 +293,31 @@ On-Demand Compute 只是一个起点。正在推进或后续计划的工作包�
   </Accordion>
 
   <Accordion title="定价会是怎样的？">
-    目前我们还没有可公开的定价方案，但在私有预览期间该 feature 可免费使用。定价理念将与 ClickHouse Cloud 一致：按使用的 compute 计费，而非按扫描的数据量或读取的行数计费。具体费率将在定价正式推出前公布。
+    目前我们还没有可公开的定价方案，但在私有预览期间该 功能 可免费使用。定价理念将与 ClickHouse Cloud 一致：按使用的 计算资源 计费，而非按扫描的数据量或读取的行数计费。具体费率将在定价正式推出前公布。
   </Accordion>
 
   <Accordion title="我可以将其用于 production 吗？">
-    你可以运行真实 workload，但这是私有预览：存在已知和未知的限制，并且工作线程池的 availability 不提供 SLO/SLA 保障。
+    你可以运行真实 工作负载，但这是私有预览：存在已知和未知的限制，并且工作线程对象池的 可用性 不提供 SLO/SLA 保障。
   </Accordion>
 
-  <Accordion title="这与为我的 service 启用 autoscaling 有何不同？">
-    Autoscaling 改变的是分配给主节点 service 的 compute。在私有预览期间，按需计算让符合条件的 `SELECT` 查询临时使用托管池中的工作线程，而不改变主服务的规格。Autoscaling 管理的是持续的 service 容量，按需计算提供的则是针对特定 workloads 的临时 compute。
+  <Accordion title="这与为我的 服务 启用 autoscaling 有何不同？">
+    Autoscaling 改变的是分配给主服务的 计算资源。在私有预览期间，按需计算让符合条件的 `SELECT` 查询临时使用托管对象池中的工作线程，而不改变主服务的规格。Autoscaling 管理的是持续的 服务 容量，按需计算提供的则是针对特定 工作负载 的临时 计算资源。
   </Accordion>
 
   <Accordion title="我可以在哪里提问？">
-    请联系你的 account team，他们会为你对接按需计算的产品经理。
+    请联系你的 客户团队，他们会为你对接按需计算的产品经理。
   </Accordion>
 
   <Accordion title="我可以在哪里报告缺陷？">
-    提交支持 ticket (严重等级 3) 或直接反馈给产品经理。请附上 `query_id`、你的 Service ID 以及完整的 exception 信息。
+    提交支持 ticket (严重等级 3) 或直接反馈给产品经理。请附上 `query_id`、你的 服务 ID 以及完整的 异常 信息。
   </Accordion>
 
   <Accordion title="其他 ClickHouse Cloud 服务能访问到运行我查询的工作线程吗？">
-    不能。当某个工作线程被 lease 给你的 service 时，平台仅允许该工作线程与你的 service 之间的流量，并阻断其他所有 service 的访问。未分配的工作线程以及被 lease 给其他 service 的工作线程与你的 service 之间没有网络路径。参见[网络隔离](#network-isolation)。
+    不能。当某个工作线程被 租用 给你的 服务 时，平台仅允许该工作线程与你的 服务 之间的流量，并阻断其他所有 服务 的访问。未分配的工作线程以及被 租用 给其他 服务 的工作线程与你的 服务 之间没有网络路径。参见[网络隔离](#network-isolation)。
   </Accordion>
 
-  <Accordion title="我的查询结束后，工作线程会被其他 service 复用吗？">
-    不会。lease 结束时，该工作线程会被销毁并替换为一个全新的工作线程，而不会移交给下一个 service。
+  <Accordion title="我的查询结束后，工作线程会被其他 服务 复用吗？">
+    不会。租用 结束时，该工作线程会被销毁并替换为一个全新的工作线程，而不会移交给下一个 服务。
   </Accordion>
 
   <Accordion title="ClickHouse BYOC 或 ClickHouse Private 中是否提供此功能？">

@@ -7,42 +7,42 @@
       "versionId": "0f9b91265b0dfbb4de975eca2322968762cda0420e553134dbdf77c1bac90f8d",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-15T20:10:36.104Z",
+          "updatedAt": "2026-12-15T20:14:33.147Z",
           "fileName": "docs.json",
           "postProcessHash": "e319aff2c08a93a2a00cbf0d43361ddee19474e6946a0fb6a9a9c03fb2511549"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-15T20:10:35.823Z",
+          "updatedAt": "2026-12-15T20:14:32.851Z",
           "fileName": "docs.json",
           "postProcessHash": "e319aff2c08a93a2a00cbf0d43361ddee19474e6946a0fb6a9a9c03fb2511549"
         },
         "ja": {
-          "updatedAt": "2026-12-15T20:10:35.681Z",
+          "updatedAt": "2026-12-15T20:14:32.707Z",
           "fileName": "docs.json",
           "postProcessHash": "e319aff2c08a93a2a00cbf0d43361ddee19474e6946a0fb6a9a9c03fb2511549"
         },
         "zh": {
-          "updatedAt": "2026-12-15T20:10:35.964Z",
+          "updatedAt": "2026-12-15T20:14:32.999Z",
           "fileName": "docs.json",
           "postProcessHash": "e319aff2c08a93a2a00cbf0d43361ddee19474e6946a0fb6a9a9c03fb2511549"
         },
         "ko": {
-          "updatedAt": "2026-12-15T20:10:35.752Z",
+          "updatedAt": "2026-12-15T20:14:32.780Z",
           "fileName": "docs.json",
           "postProcessHash": "e319aff2c08a93a2a00cbf0d43361ddee19474e6946a0fb6a9a9c03fb2511549"
         },
         "es": {
-          "updatedAt": "2026-12-15T20:10:35.604Z",
+          "updatedAt": "2026-12-15T20:14:32.630Z",
           "fileName": "docs.json",
           "postProcessHash": "e319aff2c08a93a2a00cbf0d43361ddee19474e6946a0fb6a9a9c03fb2511549"
         },
         "ru": {
-          "updatedAt": "2026-12-15T20:10:35.893Z",
+          "updatedAt": "2026-12-15T20:14:32.924Z",
           "fileName": "docs.json",
           "postProcessHash": "e319aff2c08a93a2a00cbf0d43361ddee19474e6946a0fb6a9a9c03fb2511549"
         },
         "ar": {
-          "updatedAt": "2026-12-15T20:10:36.035Z",
+          "updatedAt": "2026-12-15T20:14:33.075Z",
           "fileName": "docs.json",
           "postProcessHash": "e319aff2c08a93a2a00cbf0d43361ddee19474e6946a0fb6a9a9c03fb2511549"
         }
@@ -75714,47 +75714,47 @@
     },
     {
       "fileId": "db76255c0877048a4b333951f278521dd28fc1ab252bc64cfdb785211ce63c8f",
-      "versionId": "bdc4da792e3ef0935db1c68be97219d9c9d5e141366a5b26ce985c0ae5ed4d19",
+      "versionId": "feadeb5da531b885edcb8a352d0a1f259bfeb1972b913a19de6a0ba4bcdfa00c",
       "translations": {
-        "fr": {
-          "updatedAt": "2026-12-13T23:45:58.272Z",
-          "fileName": "fr/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "e461ceafc05730115d09bf3cd0262ad7b5a1e2c6ca095d84747f03bf2b57f2aa"
-        },
-        "ru": {
-          "updatedAt": "2026-12-13T23:45:58.273Z",
-          "fileName": "ru/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "e6b071a85dcbccb121cbe136f3aef31a123c4bbd52aa4ce653f3ffeadb7d572b"
-        },
         "ja": {
-          "updatedAt": "2026-12-13T23:45:58.273Z",
+          "updatedAt": "2026-12-15T20:14:35.845Z",
           "fileName": "ja/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "8d4b36716346a9235632f7b8f36daa5655c8f23cc5872b38bbc65c15fff64c9d"
+          "postProcessHash": "fc119260975da12ea1c45230c1d9f98a7e8edfd823bd1096f547016ef85d2de9"
+        },
+        "fr": {
+          "updatedAt": "2026-12-15T20:14:35.846Z",
+          "fileName": "fr/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
+          "postProcessHash": "f573a0ba26420fa3b38c1a198f2183f6a348d533bf304614b63ff9abbdd227c2"
         },
         "ko": {
-          "updatedAt": "2026-12-13T23:45:58.273Z",
+          "updatedAt": "2026-12-15T20:14:35.846Z",
           "fileName": "ko/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "a618da3a67972a00b4ba29b2a4900348360750f6d46cbbb8ac60619011e6451d"
+          "postProcessHash": "0f83844ff358ae6354d78743e8deb49a26072ab0cc0abed8a86bd84c73685f27"
         },
         "zh": {
-          "updatedAt": "2026-12-13T23:45:58.274Z",
+          "updatedAt": "2026-12-15T20:14:35.846Z",
           "fileName": "zh/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "22333a4b40701d1f3e155ca06315270dfb4d35c1e997ee242bc9a57ce267e104"
+          "postProcessHash": "9d395272e6444982044c38458cd1ef507fb717b806f8a6eb97f642a0db9d2ba4"
+        },
+        "ru": {
+          "updatedAt": "2026-12-15T20:14:35.846Z",
+          "fileName": "ru/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
+          "postProcessHash": "786a9831e7399a21cca4f3c214331d3fd224fad722aa467af32b57ee5f816df6"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-13T23:45:58.274Z",
+          "updatedAt": "2026-12-15T20:14:35.846Z",
           "fileName": "pt-BR/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "abf6dd1beed1e719b6af9ded6f0cd9b94c9a25fa3403309e3626be392f6dc257"
-        },
-        "ar": {
-          "updatedAt": "2026-12-13T23:45:58.274Z",
-          "fileName": "ar/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "04b015a384aa3b7406ff95952f81ef16cc9f26b2d3cf0a35a5c509ce3d149661"
+          "postProcessHash": "68f4de4479559bb11980d9a4179d53da2014f21952087fd1a934b1e43e2a1040"
         },
         "es": {
-          "updatedAt": "2026-12-13T23:45:58.274Z",
+          "updatedAt": "2026-12-15T20:14:35.846Z",
           "fileName": "es/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "560522762fdc9381f3849875848d5a0323bdc871e88fa0bc931d071fddfe0c19"
+          "postProcessHash": "a7c86b168503e060d36f36c5db8ec7d97496b709eaf305759983944f9f90cc88"
+        },
+        "ar": {
+          "updatedAt": "2026-12-15T20:14:35.847Z",
+          "fileName": "ar/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
+          "postProcessHash": "75a30a5d00098d15720ed260237224af51a8bed6d813048015275bf199a24866"
         }
       },
       "fileName": "guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx"
@@ -137712,47 +137712,47 @@
     },
     {
       "fileId": "93d225c5c2da176737ec162c60d7011a399f339b0b9f27acc3b636585f9b4849",
-      "versionId": "02f8f4e1bd061ec1921047c987f588e63864006709971d28b4e22c7c64ba81f7",
+      "versionId": "e03a8628cdeebbf6e097af383233c063867f8680f3056056b03d3cfc83aae20c",
       "translations": {
-        "ar": {
-          "updatedAt": "2026-12-01T23:24:10.038Z",
-          "fileName": "ar/products/cloud/features/infrastructure/on-demand-compute.mdx",
-          "postProcessHash": "62b379dcaeb0fc11f6a5f31325017aa917780b91706d5e88ea8f9458a39d9d54"
-        },
-        "zh": {
-          "updatedAt": "2026-12-01T23:24:10.041Z",
-          "fileName": "zh/products/cloud/features/infrastructure/on-demand-compute.mdx",
-          "postProcessHash": "b37a282fcc0e5c46877f857f740abfaa98f714f3dc2258ffa6880bff2d4f4cf1"
-        },
         "es": {
-          "updatedAt": "2026-12-01T23:24:10.047Z",
+          "updatedAt": "2026-12-15T20:14:35.847Z",
           "fileName": "es/products/cloud/features/infrastructure/on-demand-compute.mdx",
-          "postProcessHash": "c82d0d416d4ce08d0a365c5df67917c04ae7623f633a85bace08780290c6e58b"
-        },
-        "ru": {
-          "updatedAt": "2026-12-01T23:24:10.048Z",
-          "fileName": "ru/products/cloud/features/infrastructure/on-demand-compute.mdx",
-          "postProcessHash": "5d6a7a78eaef042d312859110b8058d36acd26501cb35570b32e7eafe3850b9b"
-        },
-        "fr": {
-          "updatedAt": "2026-12-01T23:24:10.080Z",
-          "fileName": "fr/products/cloud/features/infrastructure/on-demand-compute.mdx",
-          "postProcessHash": "7de8f8b6ce4fb419e3c35787d9831d1a7c3e93d0a13a68b8fe66a204b9c93924"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-01T23:24:10.081Z",
-          "fileName": "pt-BR/products/cloud/features/infrastructure/on-demand-compute.mdx",
-          "postProcessHash": "d48c6f61256daa81d758e0a840f7fe95ddb76b8020edde950f3442b4f4743608"
-        },
-        "ko": {
-          "updatedAt": "2026-12-01T23:24:10.083Z",
-          "fileName": "ko/products/cloud/features/infrastructure/on-demand-compute.mdx",
-          "postProcessHash": "be09c7bdbd515e0ad8f862a029ea4ad028912c92db47d49000a711002a30879b"
+          "postProcessHash": "f79b25b0ba5967fa952ea41278655907a777b8d55916b57f67d65e6294c2f4c8"
         },
         "ja": {
-          "updatedAt": "2026-12-01T23:24:10.089Z",
+          "updatedAt": "2026-12-15T20:14:35.847Z",
           "fileName": "ja/products/cloud/features/infrastructure/on-demand-compute.mdx",
-          "postProcessHash": "acb7caa733fd11c2d7ab6c138c636a04a98e8454b7fb23c5b4db7fc7abdf438c"
+          "postProcessHash": "de3e3b7deca256177c0d10f6508b6328c4979e848c0ac5b9e1b20a27757bf306"
+        },
+        "ar": {
+          "updatedAt": "2026-12-15T20:14:35.847Z",
+          "fileName": "ar/products/cloud/features/infrastructure/on-demand-compute.mdx",
+          "postProcessHash": "d02bfcfb87a3d8f4194eb80e2918d0b786ed5eadbb86d092129388b236bb64d7"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-15T20:14:35.847Z",
+          "fileName": "pt-BR/products/cloud/features/infrastructure/on-demand-compute.mdx",
+          "postProcessHash": "4b540217c2474c3ffd756dbc7c98f2f50dd45250941b3cf0c4ba8a5b1d68d481"
+        },
+        "fr": {
+          "updatedAt": "2026-12-15T20:14:35.847Z",
+          "fileName": "fr/products/cloud/features/infrastructure/on-demand-compute.mdx",
+          "postProcessHash": "14a16f135a2acfbe54d519e8aa72ead323b5d6bd674c974b5dcdc51163df171e"
+        },
+        "ko": {
+          "updatedAt": "2026-12-15T20:14:35.847Z",
+          "fileName": "ko/products/cloud/features/infrastructure/on-demand-compute.mdx",
+          "postProcessHash": "e1561a540d7542d123b9a742c700d25fdc72cd48ebe1f11dd0b2753ee488e6d4"
+        },
+        "zh": {
+          "updatedAt": "2026-12-15T20:14:35.848Z",
+          "fileName": "zh/products/cloud/features/infrastructure/on-demand-compute.mdx",
+          "postProcessHash": "94142939003c250f9c1d6662681b7430bbc0e136dd10b50029f07aff7ea87808"
+        },
+        "ru": {
+          "updatedAt": "2026-12-15T20:14:35.848Z",
+          "fileName": "ru/products/cloud/features/infrastructure/on-demand-compute.mdx",
+          "postProcessHash": "3e60b230df2e6126c5fb577912ca2cd79d1c0df63462e678b9643953ae032251"
         }
       },
       "fileName": "products/cloud/features/infrastructure/on-demand-compute.mdx"

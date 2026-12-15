@@ -40,7 +40,7 @@ ClickHouse は、[W3C 勧告](https://www.w3.org/TR/trace-context/)で説明さ�
 
 ### 分散実行計画タスクのスパン {#spans-of-distributed-plan-tasks}
 
-実験的な `make_distributed_plan` 設定を使用すると、クエリはステージからなる実行計画に分割され、各ステージはさらにタスクに分割されて、HTTP 経由でステートレスワーカーに送出されます。ディスパッチリクエストは `traceparent` および `tracestate` ヘッダーでトレースコンテキストを伝搬するため、worker 上のスパンはイニシエーターのトレースに組み込まれます。
+`make_distributed_plan` 設定を使用すると、クエリはステージからなる実行計画に分割され、各ステージはさらにタスクに分割されて、HTTP 経由でステートレスワーカーに送出されます。ディスパッチリクエストは `traceparent` および `tracestate` ヘッダーでトレースコンテキストを伝搬するため、worker 上のスパンはイニシエーターのトレースに組み込まれます。
 
 * `StatelessWorkerClient::sendTaskBatch` (種類 `CLIENT`) — イニシエーター上で、`start_tasks` リクエストごとに 1 つ作成されるスパンです。各リクエストには、1 つの worker 向けのタスクが 1 つ以上のステージ分まとめて含まれます。対象となるのはリクエストのみで、タスク自体は worker 上で非同期に実行され、その完了はポーリングによって確認されます。属性: `clickhouse.distributed.query_id`、`clickhouse.distributed.task_count`、`clickhouse.distributed.stage_count`、`clickhouse.initial_query_id`、`clickhouse.target_host`、およびディスパッチが失敗した場合は `clickhouse.exception`。
 * `InterserverIOHTTPHandler` (種類 `SERVER`) — トレースコンテキストを伝搬するリクエストの worker 側のスパンで、`clickhouse.uri`、`http.method`、`clickhouse.http_status` を持ちます。タスクの開始前にリクエストが失敗した場合 (認証の失敗やエンドポイントでの例外など) は、このスパンに `clickhouse.exception` と `clickhouse.exception_code` が記録され、このスパンがディスパッチに関する worker 側の唯一のトレースとなります。`traceparent` ヘッダーを持たないリクエスト (例えばレプリカ間のパーツの取得処理) はトレースされません。
