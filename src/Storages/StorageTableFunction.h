@@ -49,11 +49,8 @@ public:
 
         auto nested_storage = get_nested();
         nested_storage->startup();
-        {
-            std::lock_guard resolved_lock{resolved_nested_mutex};
-            nested_storage->renameInMemory(getStorageID());
-            nested = nested_storage;
-        }
+        nested_storage->renameInMemory(getStorageID());
+        nested = nested_storage;
         get_nested = {};
         return nested;
     }
@@ -72,62 +69,6 @@ public:
     StoragePolicyPtr getStoragePolicy() const override { return nullptr; }
     bool storesDataOnDisk() const override { return false; }
     bool supportsReplication() const override { return false; }
-
-    /// A table function that has not been resolved yet holds no data and has started no background
-    /// activity, so size and lock queries have a correct answer that does not require resolving it.
-    ActionLock getActionLock(StorageActionBlockType action_type) override
-    {
-        auto storage = nestedIfResolved();
-        return storage ? storage->getActionLock(action_type) : ActionLock{};
-    }
-
-    Strings getDataPaths() const override
-    {
-        auto storage = nestedIfResolved();
-        return storage ? storage->getDataPaths() : Strings{};
-    }
-
-    ColumnSizeByName getColumnSizes() const override
-    {
-        auto storage = nestedIfResolved();
-        return storage ? storage->getColumnSizes() : ColumnSizeByName{};
-    }
-
-    ColumnSizeByName getColumnSizes(const Names & columns, bool calculate_subcolumn_sizes) const override
-    {
-        auto storage = nestedIfResolved();
-        return storage ? storage->getColumnSizes(columns, calculate_subcolumn_sizes) : ColumnSizeByName{};
-    }
-
-    std::optional<ColumnSizeByName> tryGetColumnSizes(const ContextPtr & query_context) const override
-    {
-        auto storage = nestedIfResolved();
-        return storage ? storage->tryGetColumnSizes(query_context) : ColumnSizeByName{};
-    }
-
-    std::optional<UInt64> totalRows(ContextPtr query_context) const override
-    {
-        auto storage = nestedIfResolved();
-        return storage ? storage->totalRows(query_context) : std::nullopt;
-    }
-
-    std::optional<UInt64> totalBytes(ContextPtr query_context) const override
-    {
-        auto storage = nestedIfResolved();
-        return storage ? storage->totalBytes(query_context) : std::nullopt;
-    }
-
-    std::optional<UInt64> lifetimeRows() const override
-    {
-        auto storage = nestedIfResolved();
-        return storage ? storage->lifetimeRows() : std::nullopt;
-    }
-
-    std::optional<UInt64> lifetimeBytes() const override
-    {
-        auto storage = nestedIfResolved();
-        return storage ? storage->lifetimeBytes() : std::nullopt;
-    }
 
     void startup() override { }
     void shutdown(bool is_drop) override
@@ -243,14 +184,13 @@ public:
         return storage->write(query, metadata_snapshot, context, async_insert);
     }
 
-    /// `RENAME` calls this with the database mutex held, so it must not take `nested_mutex`,
-    /// which `getNestedImpl` holds while the table function looks up tables.
     void renameInMemory(const StorageID & new_table_id) override
     {
-        std::lock_guard lock{resolved_nested_mutex};
-        IStorage::renameInMemory(new_table_id); // NOLINT(bugprone-parent-virtual-call)
+        std::lock_guard lock{nested_mutex};
         if (nested)
-            nested->renameInMemory(new_table_id);
+            StorageProxy::renameInMemory(new_table_id);
+        else
+            IStorage::renameInMemory(new_table_id); /// NOLINT
     }
 
     bool isView() const override { return false; }
@@ -261,18 +201,7 @@ public:
     void checkTableSizeBelowDropLimit([[ maybe_unused ]] ContextPtr query_context) const override {}
 
 private:
-    /// The nested storage if the table function has already been resolved, otherwise null.
-    /// Never forward while holding `nested_mutex`: a nested size query can read remote metadata,
-    /// and every read and write of this table takes the same mutex.
-    StoragePtr nestedIfResolved() const
-    {
-        std::lock_guard lock{nested_mutex};
-        return nested;
-    }
-
     mutable std::recursive_mutex nested_mutex;
-    /// `nested` is written holding both mutexes and read holding either.
-    mutable std::mutex resolved_nested_mutex;
     mutable GetNestedStorageFunc get_nested;
     mutable StoragePtr nested;
     const bool add_conversion;

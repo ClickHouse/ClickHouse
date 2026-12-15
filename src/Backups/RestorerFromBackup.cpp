@@ -30,8 +30,6 @@
 #include <Parsers/parseQuery.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageFactory.h>
-#include <TableFunctions/TableFunctionFactory.h>
-#include <Common/FailPoint.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/escapeForFileName.h>
 #include <Common/quoteString.h>
@@ -63,12 +61,6 @@ namespace Setting
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool restore_replicated_merge_tree_to_shared_merge_tree;
     extern const SettingsBool restore_replace_external_engines_to_null;
-    extern const SettingsBool restore_replace_external_table_functions_to_null;
-}
-
-namespace FailPoints
-{
-    extern const char restore_pause_before_data_restore_tasks[];
 }
 
 namespace ErrorCodes
@@ -97,33 +89,6 @@ namespace
     bool isSystemFunctionsTableName(const QualifiedTableName & table_name)
     {
         return (table_name.database == DatabaseCatalog::SYSTEM_DATABASE) && (table_name.table == "functions");
-    }
-
-    /// Whether a specified name corresponds to the system table backing WORKLOAD entities.
-    bool isSystemWorkloadsTableName(const QualifiedTableName & table_name)
-    {
-        return (table_name.database == DatabaseCatalog::SYSTEM_DATABASE) && (table_name.table == "workloads");
-    }
-
-    /// Whether a specified name corresponds to the system table backing RESOURCE entities.
-    bool isSystemResourcesTableName(const QualifiedTableName & table_name)
-    {
-        return (table_name.database == DatabaseCatalog::SYSTEM_DATABASE) && (table_name.table == "resources");
-    }
-
-    /// Engine name if the database is skipped by the restore, so neither it nor any table under it
-    /// is created; empty otherwise.
-    String getSkippedDatabaseEngine(const ASTPtr & create_database_query, const ContextPtr & context)
-    {
-        if (!context->getSettingsRef()[Setting::restore_replace_external_engines_to_null] || !create_database_query)
-            return {};
-
-        const auto & create = create_database_query->as<const ASTCreateQuery &>();
-        if (create.storage && create.storage->engine
-            && DatabaseFactory::instance().isDatabaseExternal(create.storage->engine->name))
-            return create.storage->engine->name;
-
-        return {};
     }
  }
 
@@ -366,34 +331,6 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                     if (table_info.has_data && restore_settings.shouldRestoreFunctions())
                         required_access.emplace_back(AccessType::CREATE_FUNCTION);
                 }
-                else if (isSystemWorkloadsTableName(table_name))
-                {
-                    /// CREATE_WORKLOAD privilege is required to restore WORKLOAD entities from the "system.workloads" table.
-                    /// (RESTORE creates them via storeEntity(), bypassing InterpreterCreateWorkloadQuery's own access check.)
-                    if (table_info.has_data && restore_settings.shouldRestoreTableData())
-                    {
-                        required_access.emplace_back(AccessType::CREATE_WORKLOAD);
-                        /// In 'replace' mode a restored entity can overwrite an existing one (storeEntity() with
-                        /// replace_if_exists), which is a DROP followed by a CREATE, so it also requires DROP_WORKLOAD
-                        /// -- mirroring the access required by CREATE OR REPLACE WORKLOAD.
-                        if (restore_settings.create_workloads_and_resources == RestoreWorkloadsAndResourcesCreationMode::kReplace)
-                            required_access.emplace_back(AccessType::DROP_WORKLOAD);
-                    }
-                }
-                else if (isSystemResourcesTableName(table_name))
-                {
-                    /// CREATE_RESOURCE privilege is required to restore RESOURCE entities from the "system.resources" table.
-                    /// (RESTORE creates them via storeEntity(), bypassing InterpreterCreateResourceQuery's own access check.)
-                    if (table_info.has_data && restore_settings.shouldRestoreTableData())
-                    {
-                        required_access.emplace_back(AccessType::CREATE_RESOURCE);
-                        /// In 'replace' mode a restored entity can overwrite an existing one (storeEntity() with
-                        /// replace_if_exists), which is a DROP followed by a CREATE, so it also requires DROP_RESOURCE
-                        /// -- mirroring the access required by CREATE OR REPLACE RESOURCE.
-                        if (restore_settings.create_workloads_and_resources == RestoreWorkloadsAndResourcesCreationMode::kReplace)
-                            required_access.emplace_back(AccessType::DROP_RESOURCE);
-                    }
-                }
                 /// Privileges required to restore ACL system tables are checked separately
                 /// (see access_restore_task->getRequiredAccess() below).
                 continue;
@@ -408,23 +345,6 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             if (restore_settings.create_table != RestoreTableCreationMode::kMustExist
                 && (is_temporary || !context->getSettingsRef()[Setting::restore_replace_external_engines_to_null]))
                 required_access.append_range(StorageFactory::instance().getExportAccess(create));
-
-            /// A skipped database creates none of its tables, so their targets are never written to.
-            const auto database_it = database_infos.find(table_name.database);
-            const bool database_skipped = (database_it != database_infos.end())
-                && !getSkippedDatabaseEngine(database_it->second.create_database_query, context).empty();
-
-            /// The restored `CREATE` runs as internal, so `getRequiredAccess` imposes nothing; targets are authorized here.
-            if (restore_settings.create_table != RestoreTableCreationMode::kMustExist && create.targets && !database_skipped)
-            {
-                for (const auto & target : create.targets->targets)
-                {
-                    const auto & target_id = target.table_id;
-                    if (target_id)
-                        required_access.emplace_back(
-                            AccessType::SELECT | AccessType::INSERT, target_id.database_name, target_id.table_name);
-                }
-            }
 
             if (is_temporary)
             {
@@ -443,25 +363,6 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                     flags |= AccessType::CREATE_VIEW;
                 else
                     flags |= AccessType::CREATE_TABLE;
-
-                /// The hosts of `RESTORE ... ON CLUSTER` create the table without the user, so the grant of a table
-                /// function it is created `AS` is checked here. Only a value in the query reaches every host: a host
-                /// may drop a session value.
-                if (mode == Mode::CHECK_ACCESS_ONLY && create.as_table_function)
-                {
-                    const auto properties = TableFunctionFactory::instance().tryGetProperties(
-                        create.as_table_function->as<const ASTFunction &>().name);
-                    /// The hosts replace the function as `setEngine` does.
-                    const bool hosts_replace_table_function_to_null
-                        = context->getSettingsRef()[Setting::restore_replace_external_table_functions_to_null]
-                        && restore_settings.core_settings.tryGet("restore_replace_external_table_functions_to_null") != nullptr
-                        && !(properties && properties->allow_readonly);
-                    if (hosts_replace_table_function_to_null)
-                        required_access.emplace_back(AccessType::TABLE_ENGINE, "Null");
-                    else if (auto access = InterpreterCreateQuery::getRequiredAccessOfTableFunction(
-                                 create.as_table_function->ptr(), context))
-                        required_access.push_back(std::move(*access));
-                }
             }
 
             if (restore_settings.shouldRestoreTableData() && table_info.has_data)
@@ -591,15 +492,21 @@ void RestorerFromBackup::createAndCheckDatabaseImpl(const String & database_name
     /// Skip external database engines (e.g. MySQL, PostgreSQL, S3, DataLakeCatalog) when
     /// restore_replace_external_engines_to_null is set - there is no meaningful way to
     /// replace a database engine with Null, so we skip both creation and verification.
+    if (context->getSettingsRef()[Setting::restore_replace_external_engines_to_null])
     {
         std::lock_guard lock{mutex};
-        const String skipped_engine = getSkippedDatabaseEngine(database_infos.at(database_name).create_database_query, context);
-        if (!skipped_engine.empty())
+        const auto & database_info = database_infos.at(database_name);
+        if (database_info.create_database_query)
         {
-            LOG_TRACE(log, "Skipping external database {} with engine {} because restore_replace_external_engines_to_null is set",
-                backQuoteIfNeed(database_name), skipped_engine);
-            skipped_databases.emplace(database_name);
-            return;
+            const auto & create = database_info.create_database_query->as<const ASTCreateQuery &>();
+            if (create.storage && create.storage->engine
+                && DatabaseFactory::instance().isDatabaseExternal(create.storage->engine->name))
+            {
+                LOG_TRACE(log, "Skipping external database {} with engine {} because restore_replace_external_engines_to_null is set",
+                    backQuoteIfNeed(database_name), create.storage->engine->name);
+                skipped_databases.emplace(database_name);
+                return;
+            }
         }
     }
 
@@ -1228,10 +1135,6 @@ void RestorerFromBackup::addDataRestoreTask(DataRestoreTask && new_task)
 
 void RestorerFromBackup::runDataRestoreTasks()
 {
-    /// Every earlier stage has joined its own tasks, so this is the first point where a test can
-    /// arm a fail point and be sure the next task to reach it is one of several concurrent ones.
-    FailPointInjection::pauseFailPoint(FailPoints::restore_pause_before_data_restore_tasks);
-
     /// Iterations are required here because data restore tasks are allowed to call addDataRestoreTask() and add other data restore tasks.
     for (;;)
     {

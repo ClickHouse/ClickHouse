@@ -86,13 +86,6 @@ public:
 
     virtual bool canBeUsedToCreateTable() const { return true; }
 
-    /// Whether the storage this table function returns is chosen by the current user's grants
-    /// (e.g. `viewIfPermitted`). Such a function cannot appear anywhere in a persisted table
-    /// definition, not even nested in an argument of another table function such as `remote`:
-    /// the persisted definition is later resolved with no user or under the connection's
-    /// credentials, so the branch that must depend on the reader's grants cannot be decided.
-    virtual bool dependsOnCurrentUserGrants() const { return false; }
-
     /// The name of the named collection the table function arguments were resolved from, or an empty
     /// string. When a permanent table is created from the table function (`CREATE TABLE ... AS f(...)`),
     /// the table is registered as a dependency of the collection so that `DROP NAMED COLLECTION` is
@@ -101,9 +94,9 @@ public:
     /// query do not register anything.
     virtual String getUsedNamedCollectionName() const { return {}; }
 
-    /// The function sets the expression of `INSERT INTO FUNCTION ... PARTITION BY`.
-    /// Only the interpreter of `INSERT INTO FUNCTION` calls it.
-    void setPartitionBy(const ASTPtr & partition_by_) { partition_by = partition_by_; }
+    // INSERT INTO TABLE FUNCTION ... PARTITION BY
+    // Set partition by expression so `ITableFunctionObjectStorage` can construct a proper representation
+    virtual void setPartitionBy(const ASTPtr &) {}
 
     /// Create storage according to the query.
     /// `check_create_temporary_table` is passed as false by database engines that resolve their
@@ -122,11 +115,11 @@ public:
     /// Use this instead of `getActualTableStructure` from outside `execute`.
     ColumnsDescription getActualTableStructureWithAccess(ContextPtr context, bool is_insert_query) const;
 
-    /// The source whose READ/WRITE grants the function needs (e.g. S3, FILE), if any.
-    virtual std::optional<AccessTypeObjects::Source> getSourceAccessObject() const;
-
     /// Check that the user has the required source access (e.g. READ ON MYSQL, WRITE ON S3).
     void checkSourceAccess(ContextPtr context, bool is_insert_query) const;
+
+    /// Whether `checkSourceAccess` passes, without throwing.
+    bool isSourceAccessGranted(ContextPtr context, bool is_insert_query) const;
 
     /// Check the `CREATE TEMPORARY TABLE` grant, required to use a table function unless it is allowed
     /// in readonly mode and the query is not an insert.
@@ -143,10 +136,6 @@ public:
     /// Check the `TABLE ENGINE` grant, for engines that opt in via `requiresTableEngineGrant`.
     void checkEngineAccess(ContextPtr context) const;
 
-    /// The function returns the name of the table engine that this function uses, as the `TABLE ENGINE` grant names it:
-    /// a cluster function is checked as its non-clustered engine. It is empty when the function has no engine.
-    [[nodiscard]] String getEngineNameForAccessCheck() const;
-
     /// `uri` normalized by Poco; an unparsable URI becomes empty.
     static String normalizeURIForAccessCheck(const String & uri);
 
@@ -160,9 +149,7 @@ public:
     virtual ~ITableFunction() = default;
 
 protected:
-    /// Set only for `INSERT INTO FUNCTION ... PARTITION BY`. Each partition's destination then comes from the data,
-    /// so it needs its own write access check.
-    ASTPtr partition_by;
+    virtual std::optional<AccessTypeObjects::Source> getSourceAccessObject() const;
 
 private:
     virtual StoragePtr executeImpl(

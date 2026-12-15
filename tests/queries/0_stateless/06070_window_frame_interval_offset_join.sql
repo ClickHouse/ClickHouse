@@ -1,5 +1,8 @@
 -- A window with INTERVAL frame offsets below a join. The hash table statistics of the join are keyed by a hash of the
 -- steps below it, which is computed with the query plan serialization: the INTERVAL kinds must not be rejected there.
+-- The old query analysis of this release still passes only the count of units, so the test needs the analyzer.
+
+SET enable_analyzer = 1;
 
 DROP TABLE IF EXISTS test_window_interval_offset_join;
 CREATE TABLE test_window_interval_offset_join (d Date, val UInt32) ENGINE = MergeTree ORDER BY d;

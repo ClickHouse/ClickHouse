@@ -5,6 +5,8 @@
 # background, to push the data to materialized views, it reads with a context that has no user, so an expression
 # in the data would run with unrestricted access on behalf of whoever wrote the data, e.g. a subquery would
 # read any table. Only literals are accepted there: a value that is not a literal is a broken record.
+# In this version, `FileLog` does not skip broken records in the default `handle_error_mode` (the stream gets
+# stuck on them), so the background streaming uses `handle_error_mode = 'stream'` and keeps the errors.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -61,31 +63,24 @@ $CLICKHOUSE_CLIENT --user "${READER}" -q "
 
 echo "--- The background streaming to a materialized view does not interpret the expressions at all"
 $CLICKHOUSE_CLIENT -q "
-    CREATE TABLE dst (k UInt64, v String, raw Nullable(String), error Nullable(String)) ENGINE = MergeTree ORDER BY k;
+    CREATE TABLE dst (k UInt64, v String, error String) ENGINE = MergeTree ORDER BY k;
 
     CREATE TABLE file_log_views (k UInt64, v String)
     ENGINE = FileLog('${DATA_DIR}/views/', 'Values')
     SETTINGS poll_directory_watch_events_backoff_max = 1000, handle_error_mode = 'stream';
 
-    -- One view: \`FileLog\` starts streaming as soon as the first view is attached, so a second view could miss the records.
     CREATE MATERIALIZED VIEW mv TO dst AS
-        SELECT k, v,
-            if(_error IS NULL, NULL, replaceAll(_raw_record, '${CLICKHOUSE_DATABASE}.', '')) AS raw,
-            if(_error IS NULL, NULL, extract(_error, 'Only literals are accepted')) AS error
-        FROM file_log_views;
+        SELECT k, v, extract(ifNull(_error, ''), 'Only literals are accepted') AS error FROM file_log_views;
 "
 
-# A record that is not consumed in the background stops the whole stream in the default `handle_error_mode` of this version,
-# so the records with the expressions are streamed as broken ones, with their error.
-# The last record and the four broken ones tell that all of them were consumed.
+# The records with the expressions are broken ones, so the last record tells that all of them were consumed.
 for _ in $(seq 1 600); do
-    [ "$($CLICKHOUSE_CLIENT -q "SELECT countIf(k = 31) >= 1 AND countIf(error IS NOT NULL) >= 4 FROM dst")" = 1 ] && break
+    [ "$($CLICKHOUSE_CLIENT -q "SELECT count() FROM dst WHERE k = 31")" -ge 1 ] && break
     sleep 0.5
 done
 
 $CLICKHOUSE_CLIENT -q "
-    SELECT k, v FROM dst WHERE error IS NULL ORDER BY k;
-    SELECT raw, error FROM dst WHERE error IS NOT NULL ORDER BY raw;
+    SELECT * FROM dst ORDER BY k;
 
     DROP TABLE mv SYNC;
     DROP TABLE file_log_views SYNC;

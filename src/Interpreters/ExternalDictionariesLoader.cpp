@@ -163,21 +163,9 @@ void ExternalDictionariesLoader::reloadDictionary(const std::string & dictionary
     loadOrReload(resolved_dictionary_name);
 }
 
-void ExternalDictionariesLoader::reloadDictionary(const QualifiedTableName & dictionary_name) const
-{
-    std::string resolved_dictionary_name = resolveDictionaryName(dictionary_name);
-    loadOrReload(resolved_dictionary_name);
-}
-
 bool ExternalDictionariesLoader::unloadDictionary(const std::string & dictionary_name, ContextPtr local_context) const
 {
     std::string resolved_dictionary_name = resolveDictionaryName(dictionary_name, local_context->getCurrentDatabase());
-    return unload(resolved_dictionary_name);
-}
-
-bool ExternalDictionariesLoader::unloadDictionary(const QualifiedTableName & dictionary_name) const
-{
-    std::string resolved_dictionary_name = resolveDictionaryName(dictionary_name);
     return unload(resolved_dictionary_name);
 }
 
@@ -333,25 +321,16 @@ ExternalDictionariesLoader::ResolvedDictionaryName ExternalDictionariesLoader::r
     if (has(dictionary_name))
         return {dictionary_name, QualifiedTableName::tryParseFromString(dictionary_name).value_or(QualifiedTableName{.database = {}, .table = dictionary_name})};
 
-    /// The same resolution as `resolveDictionaryNameFromDatabaseCatalog`, keeping the name with the database filled in.
+    /// The name with the database filled in, as `resolveDictionaryNameFromDatabaseCatalog` qualifies it.
+    auto key = resolveDictionaryNameFromDatabaseCatalog(dictionary_name, current_database_name);
     auto qualified_name = QualifiedTableName::tryParseFromString(dictionary_name);
     if (!qualified_name)
-        return {dictionary_name, QualifiedTableName{.database = {}, .table = dictionary_name}};
+        return {std::move(key), QualifiedTableName{.database = {}, .table = dictionary_name}};
 
     if (qualified_name->database.empty())
         qualified_name->database = current_database_name;
 
-    return {resolveDictionaryNameFromDatabaseCatalog(*qualified_name), *qualified_name};
-}
-
-std::string ExternalDictionariesLoader::resolveDictionaryName(const QualifiedTableName & dictionary_name) const
-{
-    std::string resolved_name = resolveDictionaryNameFromDatabaseCatalog(dictionary_name);
-
-    if (has(resolved_name))
-        return resolved_name;
-
-    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Dictionary ({}) not found", backQuote(dictionary_name.getFullName()));
+    return {std::move(key), std::move(*qualified_name)};
 }
 
 std::string ExternalDictionariesLoader::resolveDictionaryNameFromDatabaseCatalog(const std::string & name, const std::string & current_database_name) const
@@ -375,25 +354,19 @@ std::string ExternalDictionariesLoader::resolveDictionaryNameFromDatabaseCatalog
             return res;
 
         qualified_name->database = current_database_name;
+        res = current_database_name + '.' + name;
     }
-
-    return resolveDictionaryNameFromDatabaseCatalog(*qualified_name);
-}
-
-std::string ExternalDictionariesLoader::resolveDictionaryNameFromDatabaseCatalog(const QualifiedTableName & name) const
-{
-    String res = name.getFullName();
 
     /// Only a database with its own tables can contain a DDL dictionary. Do not ask any other database for the table:
     /// the name is resolved before access is checked, and e.g. a `PostgreSQL` database would query its remote server.
-    if (name.database.empty())
+    if (qualified_name->database.empty())
         return res;
-    auto database = DatabaseCatalog::instance().tryGetDatabase(name.database);
+    auto database = DatabaseCatalog::instance().tryGetDatabase(qualified_name->database);
     if (!database || database->isExternal())
         return res;
 
     auto [db, table] = DatabaseCatalog::instance().tryGetDatabaseAndTable(
-        {name.database, name.table},
+        {qualified_name->database, qualified_name->table},
         const_pointer_cast<Context>(getContext()));
 
     if (!db)

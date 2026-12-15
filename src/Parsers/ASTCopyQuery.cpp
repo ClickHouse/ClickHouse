@@ -11,6 +11,7 @@ void ASTCopyQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setting
     {
         /// The inner query is a standalone query in its own parentheses. Format it on one line, with
         /// the default settings, except that its secrets are hidden unless `show_secrets` is set.
+        /// Only `COPY (query) TO` is parsed, so the direction is always `TO STDOUT`.
         FormatSettings subquery_settings(/*one_line_=*/true);
         subquery_settings.show_secrets = settings.show_secrets;
         ostr << "COPY (";
@@ -33,10 +34,7 @@ ASTPtr ASTCopyQuery::clone() const
 
 void ASTCopyQuery::setSubquery(ASTPtr subquery_ast_)
 {
-    if (!subquery_ast_)
-        return;
-    subquery_ast = std::move(subquery_ast_);
-    children.push_back(subquery_ast);
+    set(subquery_ast, std::move(subquery_ast_));
 }
 
 String toString(ASTCopyQuery::Formats format)

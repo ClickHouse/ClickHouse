@@ -15,10 +15,8 @@
 #include <Interpreters/ApplyWithSubqueryVisitor.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterSelectWithUnionQuery.h>
-#include <Interpreters/MarkTableIdentifiersVisitor.h>
-#include <Interpreters/QueryAliasesVisitor.h>
+#include <Interpreters/InterpreterWatchQuery.h>
 #include <Interpreters/QueryLog.h>
-#include <Interpreters/QueryNormalizer.h>
 #include <Interpreters/TranslateQualifiedNamesVisitor.h>
 #include <Interpreters/processColumnTransformers.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -46,6 +44,7 @@
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageProxy.h>
+#include <Storages/WindowView/StorageWindowView.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/logger_useful.h>
 #include <Common/checkStackSize.h>
@@ -124,7 +123,6 @@ namespace ErrorCodes
     extern const int QUERY_IS_PROHIBITED;
     extern const int TOO_LARGE_DISTRIBUTED_DEPTH;
     extern const int EMPTY_LIST_OF_COLUMNS_PASSED;
-    extern const int LOGICAL_ERROR;
 }
 
 InterpreterInsertQuery::InterpreterInsertQuery(
@@ -220,6 +218,8 @@ Block InterpreterInsertQuery::getSampleBlock(
     /// If the query does not include information about columns
     if (!query.columns)
     {
+        if (auto * window_view = dynamic_cast<StorageWindowView *>(table.get()))
+            return window_view->getInputHeader();
         if (no_destination)
             return metadata_snapshot->getSampleBlockWithVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
         return metadata_snapshot->getSampleBlockNonMaterialized();
@@ -472,7 +472,7 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(ASTInsertQuery &
     auto insert_dependencies = InsertDependenciesBuilder::create(
         table, query_ptr, std::make_shared<const Block>(std::move(query_sample_block)),
         async_insert, /*skip_destination_table*/ no_destination, max_insert_threads,
-        context, /*preserve_input_order=*/ select_streams == 1);
+        context);
 
     const auto & settings = context->getSettingsRef();
     bool squash_with_strict_limits = settings[Setting::use_strict_insert_block_limits] && !async_insert;
@@ -705,8 +705,6 @@ static bool isInsertSelectTrivialEnoughForDistributedExecution(const ASTInsertQu
             && !select_query->orderBy()
             && !select_query->limitBy()
             && !select_query->limitLength()
-            && !select_query->limitAfter()
-            && !select_query->limitUntil()
             && !hasAggregateFunctions(select_query));
     }
     return false;
@@ -723,7 +721,8 @@ std::optional<QueryPipeline> InterpreterInsertQuery::buildInsertSelectPipelinePa
         return {};
 
     /// Create a context with automatic_parallel_replicas_mode disabled upfront.
-    /// INSERT SELECT should use parallel replicas regardless of automatic mode.
+    /// INSERT SELECT should use parallel replicas regardless of automatic mode,
+    /// and followers need automatic_parallel_replicas_mode == 0 to participate in coordinated reading.
     auto context = Context::createCopy(getContext());
     context->setSetting("automatic_parallel_replicas_mode", Field{0});
 
@@ -746,33 +745,16 @@ std::optional<QueryPipeline> InterpreterInsertQuery::buildInsertSelectPipelinePa
     if (settings[Setting::parallel_replicas_local_plan] && settings[Setting::parallel_replicas_insert_select_local_pipeline]
         && settings[Setting::parallel_replicas_prefer_local_replica])
     {
-        /// The local pipeline executes inside the initiator's pipeline and shares the initiator's 'QueryStatus',
-        /// so it cannot be bounded by 'max_execution_time_leaf' (the leaf timeout is substituted into
-        /// 'max_execution_time' only for remote replicas, which build their own 'QueryStatus' from the shipped
-        /// settings). Skip the local pipeline when the leaf timeout contract differs from the initiator's timeout
-        /// contract so that all leaf reading happens on remote replicas — the same approach as for SELECT in
-        /// 'updateContextForParallelReplicas'.
-        if (ClusterProxy::leafTimeoutRequiresRemoteOnlyLeafReading(settings))
-        {
-            LOG_TRACE(
-                logger,
-                "Not using the local insert select pipeline because the leaf timeout contract differs from the "
-                "initiator's: the local pipeline shares the initiator's query status and cannot use the leaf "
-                "timeout separately");
-        }
-        else
-        {
-            auto [local_pipeline, parallel_replicas_info] = buildLocalInsertSelectPipelineForParallelReplicas(query, table, context);
-            auto coordinator = parallel_replicas_info.coordinator;
-            auto local_replica_index = parallel_replicas_info.local_replica_index;
-            return ClusterProxy::executeInsertSelectWithParallelReplicas(
-                query,
-                context,
-                std::move(local_pipeline),
-                std::move(coordinator),
-                std::move(parallel_replicas_info.connection_pools),
-                local_replica_index);
-        }
+        auto [local_pipeline, parallel_replicas_info] = buildLocalInsertSelectPipelineForParallelReplicas(query, table, context);
+        auto coordinator = parallel_replicas_info.coordinator;
+        auto local_replica_index = parallel_replicas_info.local_replica_index;
+        return ClusterProxy::executeInsertSelectWithParallelReplicas(
+            query,
+            context,
+            std::move(local_pipeline),
+            std::move(coordinator),
+            std::move(parallel_replicas_info.connection_pools),
+            local_replica_index);
     }
 
     return ClusterProxy::executeInsertSelectWithParallelReplicas(query, context);
@@ -1176,66 +1158,37 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
 
     std::optional<ActionsDAG> filter_dag;
     const ActionsDAG::Node * predicate = nullptr;
-    if (select_query && (select_query->prewhere() || select_query->where()))
+    if (select_query)
     {
-        /// The metadata and the snapshot are acquired outside of the `try` block below:
-        /// a failure there is a real storage-side problem rather than an expected miss of
-        /// the best-effort condition analysis, so it has to propagate.
-        const auto columns = src_snapshot->getColumns(GetColumnsOptions(GetColumnsOptions::All).withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All));
+        ASTPtr condition_ast;
+        if (select_query->prewhere() && select_query->where())
+            condition_ast = makeASTOperator("and", select_query->prewhere()->clone(), select_query->where()->clone());
+        else if (select_query->prewhere())
+            condition_ast = select_query->prewhere()->clone();
+        else if (select_query->where())
+            condition_ast = select_query->where()->clone();
 
-        try
+        if (condition_ast)
         {
-            /// `PREWHERE` and `WHERE` can reference aliases introduced in the `WITH` clause or in the `SELECT` list,
-            /// as in `WITH splitByChar(' ', line) AS values SELECT ... WHERE length(values) >= 3`.
-            /// The condition is analyzed here in isolation from the rest of the query, so the aliases have to be
-            /// substituted first - otherwise the analysis below would not be able to resolve them.
-            /// It is done on a copy, because the original AST has already been serialized for the remote nodes.
-            NameSet source_columns_set;
-            for (const auto & column : columns)
-                source_columns_set.insert(column.name);
-
-            ASTPtr select_copy = select_query->clone();
-            Aliases aliases;
-            QueryAliasesVisitor(aliases).visit(select_copy);
-            MarkTableIdentifiersVisitor::Data mark_identifiers_data{aliases};
-            MarkTableIdentifiersVisitor(mark_identifiers_data).visit(select_copy);
-            QueryNormalizer::Data normalizer_data(
-                aliases,
-                source_columns_set,
-                /*ignore_alias_=*/ false,
-                QueryNormalizer::ExtractedSettings(settings),
-                /*allow_self_aliases_=*/ true);
-            QueryNormalizer(normalizer_data).visit(select_copy);
-
-            const auto & normalized_select = select_copy->as<ASTSelectQuery &>();
-
-            ASTPtr condition_ast;
-            if (normalized_select.prewhere() && normalized_select.where())
-                condition_ast = makeASTOperator("and", normalized_select.prewhere()->clone(), normalized_select.where()->clone());
-            else if (normalized_select.prewhere())
-                condition_ast = normalized_select.prewhere()->clone();
-            else
-                condition_ast = normalized_select.where()->clone();
-
-            auto syntax = TreeRewriter(local_context).analyze(condition_ast, columns);
-            filter_dag = ExpressionAnalyzer(condition_ast, syntax, local_context).getActionsDAG(true, true);
-            predicate = filter_dag->getOutputs().at(0);
-        }
-        catch (...)
-        {
-            /// Filter extraction is best-effort: the condition is analyzed here in isolation
-            /// from the rest of the query, so the analysis can legitimately fail (e.g. the
-            /// predicate references columns qualified with a table alias, which is not
-            /// resolvable in this isolated pass). Fall back to no pruning so the query still
-            /// executes correctly. This is an expected outcome for some queries rather than
-            /// an error, hence the low log level. A logical error, however, indicates a bug
-            /// rather than an expected miss, so it is logged prominently.
-            tryLogCurrentException(
-                logger,
-                "Cannot build the filter expression for pruning in INSERT ... SELECT; continuing without pruning",
-                getCurrentExceptionCode() == ErrorCodes::LOGICAL_ERROR ? LogsLevel::error : LogsLevel::debug);
-            filter_dag.reset();
-            predicate = nullptr;
+            try
+            {
+                const auto metadata = src_storage_cluster->getInMemoryMetadataPtr(local_context, false);
+                const auto snapshot = src_storage_cluster->getStorageSnapshot(metadata, local_context);
+                const auto columns = snapshot->getColumns(GetColumnsOptions(GetColumnsOptions::All).withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All));
+                auto syntax = TreeRewriter(local_context).analyze(condition_ast, columns);
+                filter_dag = ExpressionAnalyzer(condition_ast, syntax, local_context).getActionsDAG(true, true);
+                predicate = filter_dag->getOutputs().at(0);
+            }
+            catch (...)
+            {
+                /// Filter extraction is best-effort: if DAG construction fails for any reason
+                /// (e.g. the predicate references columns or functions not available in this
+                /// isolated analysis pass), silently fall back to no pruning so the query
+                /// still executes correctly.
+                tryLogCurrentException(logger, "Failed to build filter DAG for partition pruning in INSERT ... SELECT; continuing without pruning");
+                filter_dag.reset();
+                predicate = nullptr;
+            }
         }
     }
     auto extension = src_storage_cluster->getTaskIteratorExtension(

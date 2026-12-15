@@ -1,17 +1,13 @@
 -- Every load of the column statistics of a data part from disk is reported by the profile events
 -- `LoadedPartStatistics` (number of loads) and `LoadedPartStatisticsMicroseconds`, whatever needs
--- the statistics: part pruning by statistics, answering `min`, `max` and `count` from statistics,
--- the ordering of `PREWHERE` conditions or the ordering of joins.
+-- the statistics: part pruning by statistics, the ordering of `PREWHERE` conditions or the ordering
+-- of joins.
 
 SET enable_analyzer = 1;
 SET enable_parallel_replicas = 0;
 SET async_insert = 0;
 SET materialize_statistics_on_insert = 1, materialize_statistics_on_insert_max_table_size = 0;
 SET use_query_cache = 0, use_query_condition_cache = 0;
--- Everything the answering of `min` and `max` from statistics depends on.
-SET optimize_use_projections = 1, optimize_use_implicit_projections = 1;
-SET optimize_aggregation_in_order = 0, force_aggregation_in_order = 0;
-SET aggregate_functions_null_for_empty = 0;
 -- Everything the ordering of `PREWHERE` conditions and of joins by statistics depends on. Without
 -- the statistics cache every query loads the statistics of its parts.
 SET optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
@@ -37,48 +33,38 @@ INSERT INTO tab_dim SELECT number, toString(number) FROM numbers(10);
 INSERT INTO tab_dim SELECT number, toString(number) FROM numbers(10);
 
 -- An insert keeps the estimates of the part it writes in memory, and they are all that part pruning
--- and `min`, `max` need. Parts that are attached have to load their statistics from disk, like the
--- parts of a table after a server restart.
+-- needs. Parts that are attached have to load their statistics from disk, like the parts of a table
+-- after a server restart.
 ALTER TABLE tab DETACH PARTITION ID 'all';
 ALTER TABLE tab ATTACH PARTITION ID 'all';
 
 -- Test partition pruning by statistics
 SELECT 'statistics disabled', count() FROM tab WHERE b > 1000
-SETTINGS use_statistics = 0, use_statistics_for_part_pruning = 0, use_statistics_for_min_max_aggregation = 0, log_comment = '06136_pruning_disabled';
+SETTINGS use_statistics = 0, use_statistics_for_part_pruning = 0, log_comment = '06136_pruning_disabled';
 
 SELECT 'pruning cold', count() FROM tab WHERE b > 1000
-SETTINGS use_statistics = 0, use_statistics_for_part_pruning = 1, use_statistics_for_min_max_aggregation = 0, log_comment = '06136_pruning_cold';
+SETTINGS use_statistics = 0, use_statistics_for_part_pruning = 1, log_comment = '06136_pruning_cold';
 
 SELECT 'pruning warm', count() FROM tab WHERE b > 1000
-SETTINGS use_statistics = 0, use_statistics_for_part_pruning = 1, use_statistics_for_min_max_aggregation = 0, log_comment = '06136_pruning_warm';
+SETTINGS use_statistics = 0, use_statistics_for_part_pruning = 1, log_comment = '06136_pruning_warm';
 
 ALTER TABLE tab DETACH PARTITION ID 'all';
 ALTER TABLE tab ATTACH PARTITION ID 'all';
 
--- Test min/max aggregation by statistics
-SELECT 'statistics disabled', min(b), max(b) FROM tab
-SETTINGS use_statistics = 0, use_statistics_for_part_pruning = 0, use_statistics_for_min_max_aggregation = 0, log_comment = '06136_min_max_disabled';
-
-SELECT 'min max cold', min(b), max(b) FROM tab
-SETTINGS use_statistics = 0, use_statistics_for_part_pruning = 0, use_statistics_for_min_max_aggregation = 1, log_comment = '06136_min_max_cold';
-
-SELECT 'min max warm', min(b), max(b) FROM tab
-SETTINGS use_statistics = 0, use_statistics_for_part_pruning = 0, use_statistics_for_min_max_aggregation = 1, log_comment = '06136_min_max_warm';
-
 -- Test PREWHERE reordering by statistics
 --     The ordering of `PREWHERE` conditions does not use the estimates kept in the parts.
 SELECT 'statistics disabled', count() FROM tab WHERE b > 150 AND c = 3
-SETTINGS use_statistics = 0, use_statistics_for_part_pruning = 0, use_statistics_for_min_max_aggregation = 0, log_comment = '06136_prewhere_disabled';
+SETTINGS use_statistics = 0, use_statistics_for_part_pruning = 0, log_comment = '06136_prewhere_disabled';
 
 SELECT 'prewhere', count() FROM tab WHERE b > 150 AND c = 3
-SETTINGS use_statistics = 1, use_statistics_for_part_pruning = 0, use_statistics_for_min_max_aggregation = 0, log_comment = '06136_prewhere';
+SETTINGS use_statistics = 1, use_statistics_for_part_pruning = 0, log_comment = '06136_prewhere';
 
 --     Neither does the ordering of joins, which loads the statistics of the parts of both tables.
 SELECT 'statistics disabled', count() FROM tab AS l JOIN tab_dim AS r ON l.a = r.id
-SETTINGS use_statistics = 0, use_statistics_for_part_pruning = 0, use_statistics_for_min_max_aggregation = 0, log_comment = '06136_join_disabled';
+SETTINGS use_statistics = 0, use_statistics_for_part_pruning = 0, log_comment = '06136_join_disabled';
 
 SELECT 'join', count() FROM tab AS l JOIN tab_dim AS r ON l.a = r.id
-SETTINGS use_statistics = 1, use_statistics_for_part_pruning = 0, use_statistics_for_min_max_aggregation = 0, log_comment = '06136_join';
+SETTINGS use_statistics = 1, use_statistics_for_part_pruning = 0, log_comment = '06136_join';
 
 SYSTEM FLUSH LOGS query_log;
 
@@ -98,7 +84,6 @@ FROM system.query_log
 WHERE current_database = currentDatabase()
     AND type = 'QueryFinish'
     AND log_comment IN ('06136_pruning_disabled', '06136_pruning_cold', '06136_pruning_warm',
-        '06136_min_max_disabled', '06136_min_max_cold', '06136_min_max_warm',
         '06136_prewhere_disabled', '06136_prewhere', '06136_join_disabled', '06136_join')
 ORDER BY event_time_microseconds;
 

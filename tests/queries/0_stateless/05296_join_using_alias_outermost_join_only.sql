@@ -3,6 +3,7 @@
 -- took the key from its left table. Only the outermost JOIN keeps the alias lookup; USING keys at different levels of the
 -- join tree follow the same rule.
 
+SET enable_analyzer = 1;
 SET analyzer_compatibility_join_using_top_level_identifier = 1;
 SET joined_subquery_requires_alias = 0;
 

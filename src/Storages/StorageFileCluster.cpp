@@ -106,10 +106,7 @@ void StorageFileCluster::updateBeforeRead(const ContextPtr & context)
 }
 
 void StorageFileCluster::updateQueryToSendIfNeeded(
-    DB::ASTPtr & query,
-    const StorageSnapshotPtr & storage_snapshot,
-    const DB::ContextPtr & context,
-    bool add_structure_and_format)
+    DB::ASTPtr & query, const StorageSnapshotPtr & storage_snapshot, const DB::ContextPtr & context, bool add_structure_and_format)
 {
     auto * table_function = extractTableFunctionFromSelectQuery(query);
     if (!table_function)

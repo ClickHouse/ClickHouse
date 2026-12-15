@@ -1,6 +1,9 @@
 -- The query plan format of this release has no room for the INTERVAL kinds of window frame offsets, so a remote
 -- query with a serialized plan is rejected rather than applying the counts as days on the remote side. A remote
 -- query sent as text gives the same results as a local one.
+-- The old query analysis of this release still passes only the count of units, so the test needs the analyzer.
+
+SET enable_analyzer = 1;
 
 DROP TABLE IF EXISTS test_window_interval_offset_serialized;
 CREATE TABLE test_window_interval_offset_serialized (d Date, val UInt32) ENGINE = MergeTree ORDER BY d;

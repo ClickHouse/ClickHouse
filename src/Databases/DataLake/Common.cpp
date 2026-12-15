@@ -79,7 +79,6 @@ std::vector<std::string_view> splitTypeArguments(std::string_view type_str)
 
 DB::DataTypePtr getType(std::string_view type_name, bool nullable, const String & prefix)
 {
-    /// Catalog controls nesting depth of this type string.
     checkStackSize();
 
     /// Views keep memory linear in nesting depth.

@@ -23,8 +23,6 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/VirtualColumnsDescription.h>
 
-#include <Poco/Net/SocketAddress.h>
-
 
 namespace DB
 {

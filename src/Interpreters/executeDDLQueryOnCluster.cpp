@@ -35,7 +35,6 @@ namespace Setting
     extern const SettingsInt64 distributed_ddl_task_timeout;
     extern const SettingsBool throw_on_unsupported_query_inside_transaction;
     extern const SettingsBool ignore_on_cluster_for_replicated_database;
-    extern const SettingsUInt64 distributed_ddl_entry_format_version;
 }
 
 namespace ServerSetting
@@ -64,23 +63,6 @@ bool isSupportedAlterTypeForOnClusterDDLQuery(int type)
     };
 
     return !unsupported_alter_types.contains(type);
-}
-
-
-static bool needsDefaultDatabaseForBareDictionaryOnCluster(const ASTPtr & query_ptr)
-{
-    const auto * system_query = query_ptr->as<ASTSystemQuery>();
-    if (!system_query)
-        return false;
-
-    if (system_query->type != ASTSystemQuery::Type::RELOAD_DICTIONARY
-        && system_query->type != ASTSystemQuery::Type::UNLOAD_DICTIONARY)
-        return false;
-
-    if (!system_query->table || system_query->database)
-        return false;
-
-    return true;
 }
 
 
@@ -154,8 +136,7 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
     bool need_replace_current_database = std::any_of(
         access_to_check.begin(),
         access_to_check.end(),
-        [](const AccessRightsElement & elem) { return elem.isEmptyDatabase(); })
-        || needsDefaultDatabaseForBareDictionaryOnCluster(query_ptr);
+        [](const AccessRightsElement & elem) { return elem.isEmptyDatabase(); });
 
     bool use_local_default_database = false;
     const String & current_database = context->getCurrentDatabase();
@@ -270,16 +251,6 @@ bool maybeRemoveOnCluster(const ASTPtr & query_ptr, ContextPtr context)
     }
 
     return false;
-}
-
-bool distributedDDLWorkersUseInitiatorUser(ContextPtr context)
-{
-    /// The same condition as in `executeDDLQueryOnCluster` and `DDLLogEntry::setSettingsIfRequired`: the user is
-    /// written to the entry only with the server setting on, and read by the hosts only from `INITIATOR_USER_VERSION`.
-    /// `setSettingsIfRequired` never lowers the configured version below `INITIATOR_USER_VERSION`.
-    return context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles]
-        && context->getSettingsRef()[Setting::distributed_ddl_entry_format_version] >= DDLLogEntry::INITIATOR_USER_VERSION
-        && !context->getUserName().empty();
 }
 
 }

@@ -1,5 +1,8 @@
 -- with no read step in the plan, EXPLAIN WHATIF finds the table only when the query reads one MergeTree table, as the plan does
 
+-- the old analyzer finds the table only when it is the one table in FROM
+SET enable_analyzer = 1;
+
 DROP TABLE IF EXISTS t_empty;
 DROP TABLE IF EXISTS t_other;
 CREATE TABLE t_empty (a UInt64, arr Array(UInt64)) ENGINE = MergeTree ORDER BY a;

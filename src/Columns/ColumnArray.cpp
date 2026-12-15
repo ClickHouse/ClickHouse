@@ -230,12 +230,6 @@ UInt64 ColumnArray::getNumberOfDefaultRows() const
     return result;
 }
 
-bool ColumnArray::hasOnlyTypeDefaults() const
-{
-    const auto & offsets_data = getOffsets();
-    return offsets_data.empty() || offsets_data.back() == 0;
-}
-
 void ColumnArray::insertData(const char * pos, size_t length)
 {
     /// Similarly - only for arrays of fixed length values.
@@ -320,6 +314,15 @@ void ColumnArray::deserializeAndInsertFromArena(ReadBuffer & in, const IColumn::
         getData().deserializeAndInsertFromArena(in, settings);
 
     getOffsets().push_back(getOffsets().back() + array_size);
+}
+
+void ColumnArray::skipSerializedInArena(ReadBuffer & in) const
+{
+    size_t array_size = 0;
+    readBinaryLittleEndian<size_t>(array_size, in);
+
+    for (size_t i = 0; i < array_size; ++i)
+        getData().skipSerializedInArena(in);
 }
 
 void ColumnArray::updateHashWithValue(size_t n, SipHash & hash) const
@@ -437,11 +440,12 @@ void ColumnArray::insertDefault()
 
 void ColumnArray::insertManyDefaults(size_t length)
 {
-    /// Not `IColumn::insertManyDefaults`: its `reserve(size() + length)` would also size the nested column, which a
-    /// default array never fills. Only the offsets grow, so only they are pre-sized.
-    auto & offsets_data = getOffsets();
-    const auto last_offset = offsets_data.back(); /// By value: `resize_fill` may reallocate.
-    offsets_data.resize_fill(offsets_data.size() + length, last_offset);
+    /// Not IColumn::insertManyDefaults: its reserve(size() + length) would size the nested column for elements
+    /// that default arrays never hold, and ColumnArray::reserve passes that count down unchanged. Appending the
+    /// offsets grows them geometrically instead, so repeated calls stay amortized without reserving nested data.
+    auto last_offset = getOffsets().back();
+    for (size_t i = 0; i < length; ++i)
+        getOffsets().push_back(last_offset);
 }
 
 
@@ -569,12 +573,9 @@ void ColumnArray::prepareForSquashing(const VectorWithMemoryTracking<ColumnPtr> 
     source_data_columns.reserve(source_columns.size());
     for (const auto & source_column : source_columns)
     {
-        const auto * source_array_column = typeid_cast<const ColumnArray *>(source_column.get());
-        if (!source_array_column)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Source column for squashing of {} is not Array, but {}", getName(), source_column->getName());
-
-        new_size += source_array_column->size();
-        source_data_columns.push_back(source_array_column->getDataPtr());
+        const auto & source_array_column = assert_cast<const ColumnArray &>(*source_column);
+        new_size += source_array_column.size();
+        source_data_columns.push_back(source_array_column.getDataPtr());
     }
 
     getOffsets().reserve_exact(new_size * factor);
@@ -1659,24 +1660,14 @@ void ColumnArray::chooseDynamicStructureForMerge(const VectorWithMemoryTracking<
     VectorWithMemoryTracking<ColumnPtr> nested_source_columns;
     nested_source_columns.reserve(source_columns.size());
     for (const auto & source_column : source_columns)
-    {
-        const auto * source_array = typeid_cast<const ColumnArray *>(source_column.get());
-        if (!source_array)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Source column for merge of {} is not Array, but {}", getName(), source_column->getName());
-
-        nested_source_columns.push_back(source_array->getDataPtr());
-    }
+        nested_source_columns.push_back(assert_cast<const ColumnArray &>(*source_column).getDataPtr());
 
     data->chooseDynamicStructureForMerge(nested_source_columns, max_dynamic_subcolumns);
 }
 
 void ColumnArray::takeExactDynamicStructureFrom(const IColumn & source)
 {
-    const auto * source_array = typeid_cast<const ColumnArray *>(&source);
-    if (!source_array)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot take dynamic structure for {} from {}: it is not Array", getName(), source.getName());
-
-    data->takeExactDynamicStructureFrom(source_array->getData());
+    data->takeExactDynamicStructureFrom(assert_cast<const ColumnArray &>(source).getData());
 }
 
 void ColumnArray::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns)

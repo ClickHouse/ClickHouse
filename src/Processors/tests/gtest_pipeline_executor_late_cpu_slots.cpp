@@ -4,7 +4,7 @@
 #include <Common/ConcurrencyControl.h>
 #include <base/scope_guard.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Processors/Executors/Runtime/PipelineExecutor.h>
+#include <Processors/Executors/PipelineExecutor.h>
 #include <Processors/ISource.h>
 #include <Processors/Sinks/EmptySink.h>
 
@@ -216,7 +216,8 @@ TEST(PipelineExecutor, RequestedThreadsKeptWhileAsyncTasksPending)
         close(fds[0]);
         close(fds[1]);
     });
-    PendingAsyncProcessor processor(fds[0]);
+    Processors processors{std::make_shared<PendingAsyncProcessor>(fds[0])};
+    ExecutingGraph::Node node(processors.begin(), 0);
 
     ExecutorTasks tasks;
     tasks.init(num_streams, 1, std::make_shared<GrantedAllocation>(num_streams), false, false, nullptr, nullptr);
@@ -225,7 +226,7 @@ TEST(PipelineExecutor, RequestedThreadsKeptWhileAsyncTasksPending)
 
     ExecutorTasks::Queue queue;
     ExecutorTasks::Queue async_queue;
-    async_queue.push(&processor);
+    async_queue.push(&node);
     tasks.pushTasks(queue, async_queue, tasks.getThreadContext(0));
     EXPECT_TRUE(tasks.hasThreadsToSpawn());
 

@@ -174,7 +174,7 @@ bool canReadTextIndexInPart(const IMergeTreeIndex & index, const IMergeTreeDataP
     ///
     /// This must be the same check as the one in the index readers (`getDeserializedFormat`), and not
     /// `IMergeTreeDataPart::hasSecondaryIndex`, which also accepts index files that are not in the checksums.
-    if (!index.getDeserializedFormat(part_info, index.getFileName()))
+    if (!index.getDeserializedFormat(*part_info.getDataPart(), index.getFileName()))
         return false;
 
     /// Patches are joined by the keys read in the first step, which the text index reader cannot read.

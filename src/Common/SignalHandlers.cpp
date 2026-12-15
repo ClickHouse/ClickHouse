@@ -157,7 +157,7 @@ static void signalHandler(int sig, siginfo_t * info, void * context)
     writePODBinary(stack_trace, out);
     writeVectorBinary(Exception::enable_job_stack_trace ? Exception::getThreadFramePointers() : empty_stack, out);
     writeBinary(static_cast<UInt32>(getThreadId()), out);
-    writePODBinary(current_thread.get(), out);
+    writePODBinary(current_thread, out);
 #if defined(OS_LINUX)
     writeBinary(static_cast<UInt8>(terminate_current_exception_trace_size), out);
     for (size_t i = 0; i < terminate_current_exception_trace_size; ++i)
@@ -576,26 +576,6 @@ void SignalListener::onTerminate(std::string_view message, UInt32 thread_num) co
     }
 }
 
-/// Prints an instruction address in the same representation as the symbolized lines below it, so that
-/// the two are comparable and the printed value survives ASLR of a position-independent executable.
-/// An address that does not resolve to a loaded object has no such form and is not printed.
-static void writeResolvedAddress(const void * addr, WriteBuffer & out)
-{
-    const auto resolved = StackTrace::resolveAddress(addr);
-    if (!resolved.address)
-    {
-        writeString("<unknown>", out);
-        return;
-    }
-
-    writePointerHex(resolved.address, out);
-    if (resolved.kind == StackTrace::AddressKind::OtherObject)
-    {
-        writeString(" in ", out);
-        writeString(resolved.object, out);
-    }
-}
-
 void SignalListener::onFault(
     int sig,
     const siginfo_t & info,
@@ -618,8 +598,7 @@ try
     LOG_FATAL(log, "(version {}{}, build id: {}, git hash: {}, architecture: {}) (from thread {}) Received signal {} ({})",
               VERSION_STRING, VERSION_OFFICIAL, build_id(), GIT_HASH, Poco::Environment::osArchitecture(),
               thread_num, sig,
-              /// `si_pid` and `si_uid` are set only for signals sent by a process; for a fault they overlap `si_addr`.
-              info.si_code > 0 || info.si_pid == getpid() ? "internal" : fmt::format("signal sent by pid {} from user {}", info.si_pid, info.si_uid));
+              info.si_pid == getpid() ? "internal" : fmt::format("signal sent by pid {} from user {}", info.si_pid, info.si_uid));
 
     std::string signal_description = "Unknown signal";
 
@@ -646,7 +625,7 @@ try
         for (size_t i = stack_trace.getOffset(); i < stack_trace.getSize(); ++i)
         {
             writeChar(' ', bare_stacktrace);
-            writeResolvedAddress(stack_trace.getFramePointers()[i], bare_stacktrace);
+            writePointerHex(stack_trace.getFramePointers()[i], bare_stacktrace);
         }
 
         LOG_FATAL(log, fmt::runtime(bare_stacktrace.str()));
@@ -709,7 +688,7 @@ try
                                 [&bare_stacktrace](const void * ptr)
                                 {
                                     writeChar(' ', bare_stacktrace);
-                                    writeResolvedAddress(ptr, bare_stacktrace);
+                                    writePointerHex(ptr, bare_stacktrace);
                                 }
                 );
 
@@ -768,9 +747,7 @@ try
 
     if (daemon)
          daemon->flushTextLogs();
-    /// These handlers are installed before the global context is created, so it can still be absent during startup.
-    if (auto global_context = Context::getGlobalContextInstance())
-        global_context->handleCrash();
+    Context::getGlobalContextInstance()->handleCrash();
 
     /// Send crash report to developers (if configured)
     if (daemon)

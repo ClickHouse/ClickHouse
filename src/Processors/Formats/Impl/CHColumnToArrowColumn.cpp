@@ -214,7 +214,7 @@ namespace DB
                 status = builder.AppendNull();
             else
             {
-                std::string_view value = write_column->getDataAt(value_i);
+                const std::string_view value = write_column->getDataAt(value_i);
                 checkStringSizeFitsArrowOffsets(value.size(), write_column->getName(), format_name);
                 status = builder.Append(value);
             }

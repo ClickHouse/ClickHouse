@@ -33,7 +33,6 @@ namespace DB
         }
     }
 
-
     RedisSource::RedisSource(
         RedisConnectionPtr connection_,
         const RedisArray & keys_,
@@ -46,8 +45,7 @@ namespace DB
         , storage_type(storage_type_)
         , max_block_size{max_block_size_}
     {
-        /// For a simple storage: the key and the value.
-        /// For a hash map: the key of the hash, the field of the hash, and the value.
+        /// The key and the value, or for a hash map, the key of the hash, the field of the hash, and the value.
         checkNumberOfColumns(*sample_block, storage_type == RedisStorageType::HASH_MAP ? 3 : 2);
         description.init(*sample_block);
     }
@@ -102,8 +100,6 @@ namespace DB
                 case ValueType::vtFloat64:
                     insert<Float64>(column, string_value);
                     break;
-                case ValueType::vtEnum8:
-                case ValueType::vtEnum16:
                 case ValueType::vtString:
                     assert_cast<ColumnString &>(column).insert(parse<String>(string_value));
                     break;

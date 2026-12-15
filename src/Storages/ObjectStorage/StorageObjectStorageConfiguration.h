@@ -97,7 +97,7 @@ public:
     virtual std::string getTypeName() const = 0;
     /// Engine name: S3, HDFS, Azure.
     virtual std::string getEngineName() const = 0;
-    /// Keys of a named collection that choose where its stored credentials are sent, see `checkNamedCollectionOverride`.
+    /// The keys of a named collection that choose where the engine sends the stored credentials, see `checkNamedCollectionOverride`.
     virtual std::vector<String> getNamedCollectionDestinationKeys() const = 0;
     /// Sometimes object storages have something similar to chroot or namespace, for example
     /// buckets in S3. If object storage doesn't have any namepaces return empty string.
@@ -110,11 +110,6 @@ public:
 
     /// Raw URI, specified by a user. Used in permission check.
     virtual const String & getRawURI() const = 0;
-
-    /// The function returns the URI of the object at `write_path` in the form the source access check uses, so that a
-    /// write to a path computed at write time is checked against the same filtered grants. It returns an empty string
-    /// when the raw URI does not end with the raw path, and then only an unfiltered grant allows the write.
-    [[nodiscard]] virtual String getURIForAccessCheck(const String & write_path) const;
 
     const Path & getPathForRead() const;
     // Path used for writing, it should not be globbed and might contain a partition key
@@ -136,8 +131,6 @@ public:
     virtual String getDataSourceDescription() const = 0;
     virtual String getNamespace() const = 0;
 
-    virtual String getDataSourceDescriptionForNamespace(const String &) const { return getDataSourceDescription(); }
-
     virtual StorageObjectStorageQuerySettings getQuerySettings(const ContextPtr &) const = 0;
 
     /// Add/replace structure and format arguments in the AST arguments if they have 'auto' values.
@@ -158,8 +151,6 @@ public:
 
     virtual bool isDataLakeConfiguration() const { return false; }
     virtual bool isIcebergConfiguration() const { return false; }
-
-    virtual bool supportsFullyQualifiedPaths() const { return false; }
 
     virtual bool supportsTotalRows(ContextPtr, ObjectStorageType) const { return false; }
     virtual std::optional<size_t> totalRows(ContextPtr) { return {}; }
@@ -207,8 +198,6 @@ public:
     virtual bool supportsFileIterator() const { return false; }
     virtual bool supportsParallelInsert() const { return false; }
     virtual bool supportsWrites() const { return true; }
-
-    virtual bool supportsCreateFromExistingTableInCatalog() const { return false; }
 
     virtual bool supportsPartialPathPrefix() const { return true; }
 

@@ -29,7 +29,7 @@ namespace DB
 
 namespace Setting
 {
-    extern const SettingsBool allow_url_wildcard_from_index_pages;
+    extern const SettingsBool allow_experimental_url_wildcard_from_index_pages;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsBool parallel_replicas_for_cluster_engines;
     extern const SettingsString cluster_for_parallel_replicas;
@@ -47,13 +47,13 @@ namespace
 {
     void checkExperimentalURLWildcardFromIndexPages(const ContextPtr & context)
     {
-        if (context->getSettingsRef()[Setting::allow_url_wildcard_from_index_pages])
+        if (context->getSettingsRef()[Setting::allow_experimental_url_wildcard_from_index_pages])
             return;
 
         throw Exception(
             ErrorCodes::SUPPORT_IS_DISABLED,
             "Wildcard expansion for `url` from HTTP index pages is experimental. "
-            "Set `allow_url_wildcard_from_index_pages = 1` to enable it");
+            "Set `allow_experimental_url_wildcard_from_index_pages = 1` to enable it");
     }
 
     ASTs makeWebObjectStorageEngineArgs(
@@ -124,7 +124,7 @@ void TableFunctionURL::parseArguments(const ASTPtr & ast, ContextPtr context)
 
 void TableFunctionURL::parseArgumentsImpl(ASTs & args, const ContextPtr & context)
 {
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context, {"url", "headers"}))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context, /*destination_keys=*/ {"url", "headers"}))
     {
         StorageURL::processNamedCollectionResult(configuration, *named_collection);
 
@@ -138,7 +138,7 @@ void TableFunctionURL::parseArgumentsImpl(ASTs & args, const ContextPtr & contex
 
         /// Resolving the stored `url` against `url_base` replaces it, which could send the stored credentials to another host.
         if (StorageURL::resolveURLBase(filename, context->getSettingsRef()[Setting::url_base].value) != filename)
-            checkNamedCollectionOverride(*named_collection, "url", context, {"url", "headers"});
+            checkNamedCollectionOverride(*named_collection, "url", context, /*destination_keys=*/ {"url", "headers"});
     }
     else
     {
@@ -280,8 +280,6 @@ StoragePtr TableFunctionURL::executeImpl(
         ContextMutablePtr delegate_context = Context::createCopy(context);
         delegate_context->setSetting("parallel_replicas_for_cluster_engines", false);
 
-        /// The delegate creates the storage, so it needs the `PARTITION BY` expression to write partitions.
-        delegate->setPartitionBy(partition_by);
         return delegate->execute(
             ast_function,
             delegate_context,
@@ -327,6 +325,12 @@ bool TableFunctionURL::hasStaticStructure() const
 {
     /// ITableFunctionFileLike::hasStaticStructure() is private; replicate its logic for the URL path.
     return delegate ? delegate->hasStaticStructure() : (structure != "auto");
+}
+
+void TableFunctionURL::setPartitionBy(const ASTPtr & partition_by_)
+{
+    if (delegate)
+        delegate->setPartitionBy(partition_by_);
 }
 
 StoragePtr TableFunctionURL::getStorage(
@@ -591,7 +595,7 @@ Example:
 ```sql
 SELECT count()
 FROM url('https://ftp.gnu.org/gnu/wget/wget-1.21*.tar.gz', 'RawBLOB')
-SETTINGS max_threads = 1, allow_url_wildcard_from_index_pages = 1;
+SETTINGS max_threads = 1, allow_experimental_url_wildcard_from_index_pages = 1;
 ```
 
 ## Virtual Columns {#virtual-columns}

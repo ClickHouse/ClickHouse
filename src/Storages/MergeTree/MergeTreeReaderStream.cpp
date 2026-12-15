@@ -78,6 +78,10 @@ void MergeTreeReaderStream::init()
     if (!read_settings.local_fs_settings.buffer_size || !read_settings.remote_fs_settings.buffer_size)
         throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Cannot read to empty buffer.");
 
+    /// The reader bounds its reads at the right offset of its last mark, see `adjustRightMark`. Knowing it up front
+    /// lets a pipeline stage that reads before the bound is set, such as the encryption header, already use it.
+    const size_t right_offset = getRightOffset(getLastMark(all_mark_ranges));
+
     auto build_read_buffer = [&]() -> std::unique_ptr<ReadBufferFromFileBase>
     {
         ReadPipeline pipeline;
@@ -86,6 +90,8 @@ void MergeTreeReaderStream::init()
             read_settings,
             estimated_sum_mark_range_bytes,
             pipeline);
+        if (right_offset)
+            pipeline.setInitialReadUntilPosition(right_offset);
 
         return pipeline.build();
     };
@@ -106,7 +112,7 @@ void MergeTreeReaderStream::init()
     {
         auto buffer = std::make_unique<CachedCompressedReadBuffer>(
             std::string(fs::path(data_part_storage->getFullPath()) / (path_prefix + data_file_extension)),
-            [this, estimated_sum_mark_range_bytes, read_settings]()
+            [this, estimated_sum_mark_range_bytes, read_settings, right_offset]()
                 -> std::unique_ptr<ReadBufferFromFileBase>
             {
                 auto local_component_guard = Coordination::setCurrentComponent("MergeTreeReaderStream::create_buffer");
@@ -116,6 +122,8 @@ void MergeTreeReaderStream::init()
                     read_settings,
                     estimated_sum_mark_range_bytes,
                     pipeline);
+                if (right_offset)
+                    pipeline.setInitialReadUntilPosition(right_offset);
 
                 return pipeline.build();
             },
@@ -154,14 +162,6 @@ void MergeTreeReaderStream::init()
 void MergeTreeReaderStream::seekToMarkAndColumn(size_t row_index, size_t column_position)
 {
     init();
-
-    /// All marks of an empty file point to its beginning, so don't load them.
-    if (file_size == 0)
-    {
-        seekToMark(MarkInCompressedFile{0, 0});
-        return;
-    }
-
     loadMarks();
 
     const auto & mark = marks_getter->getMark(row_index, column_position);
@@ -222,11 +222,6 @@ size_t findNextDifferentMark(const MergeTreeMarksGetter & marks, size_t from, si
 
 bool MergeTreeReaderStream::hasAtMostNDistinctMarks(size_t max_transitions) const
 {
-    /// All marks of an empty file point to its beginning, so there is at most one distinct mark,
-    /// and there is no need to load them.
-    if (file_size == 0)
-        return (marks_count == 0 ? 0 : 1) <= max_transitions;
-
     auto marks = marks_loader->loadMarks();
 
     size_t num_distinct = 0;
@@ -297,10 +292,6 @@ size_t MergeTreeReaderStreamSingleColumn::getRightOffset(size_t right_mark)
 
     /// Special case, can happen in Collapsing/Replacing engines
     if (marks_count == 0)
-        return 0;
-
-    /// All marks of an empty file point to its beginning, so don't load them.
-    if (file_size == 0)
         return 0;
 
     chassert(right_mark <= marks_count);
@@ -393,10 +384,6 @@ size_t MergeTreeReaderStreamSingleColumn::getRightOffset(size_t right_mark)
 
 std::pair<size_t, size_t> MergeTreeReaderStreamSingleColumn::estimateMarkRangeBytes(const MarkRanges & mark_ranges)
 {
-    /// All marks of an empty file point to its beginning, so don't load them.
-    if (file_size == 0)
-        return {0, 0};
-
     loadMarks();
 
     size_t max_range_bytes = 0;

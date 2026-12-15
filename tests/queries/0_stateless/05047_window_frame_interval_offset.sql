@@ -1,4 +1,7 @@
 -- Interval constants are accepted as RANGE window frame offsets and are applied in their own unit.
+-- The old query analysis of this release still passes only the count of units, so the test needs the analyzer.
+
+SET enable_analyzer = 1;
 
 DROP TABLE IF EXISTS test_window_interval_offset;
 CREATE TABLE test_window_interval_offset (dt Date, ts DateTime('UTC'), val UInt32) ENGINE = MergeTree ORDER BY dt;

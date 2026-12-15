@@ -59,15 +59,10 @@ public:
     /// function (`url`, `s3`, ...) that `parallel_replicas_for_cluster_engines` converted into this cluster
     /// storage into its `*Cluster` variant with the cluster name argument, so that the nodes take their read
     /// tasks from the initiator instead of reading every file on their own. Called by `read` and by the
-    /// distributed `INSERT ... SELECT` in `InterpreterInsertQuery`, which forwards the query the same way.
-    ///
-    /// `add_structure_and_format` tells whether to add the structure and format arguments. A `SELECT` needs them:
-    /// the initiator merges the streams of the nodes, so they must all produce its header. A forwarded
-    /// `INSERT ... SELECT` keeps the arguments as written: every node inserts on its own, and with an omitted or
-    /// `'auto'` structure it takes the structure from the insertion table
-    /// (`use_structure_from_insertion_table_in_table_functions`), which carries the `DEFAULT` expressions for the
-    /// fields missing in the files. The structure of the storage has names and types only, so adding it would make
-    /// the nodes fill those fields with the default values of their types.
+    /// distributed `INSERT ... SELECT` in `InterpreterInsertQuery`.
+    /// A `SELECT` needs the structure and format so all nodes produce the initiator's header. For a forwarded
+    /// `INSERT ... SELECT`, leave the arguments as written: an omitted or `'auto'` structure then takes the
+    /// destination table's columns and `DEFAULT` expressions on each node.
     virtual void updateQueryToSendIfNeeded(
         ASTPtr & /*query*/,
         const StorageSnapshotPtr & /*storage_snapshot*/,

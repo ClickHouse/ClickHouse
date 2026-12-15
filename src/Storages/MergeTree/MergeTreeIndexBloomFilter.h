@@ -52,10 +52,12 @@ public:
         {
             /// Atoms of a Boolean expression.
             FUNCTION_EQUALS,
+            FUNCTION_NOT_EQUALS,
             FUNCTION_HAS,
             FUNCTION_HAS_ANY,
             FUNCTION_HAS_ALL,
             FUNCTION_IN,
+            FUNCTION_NOT_IN,
             FUNCTION_UNKNOWN, /// Can take any value.
             /// Operators of the logical expression.
             FUNCTION_NOT,
@@ -77,7 +79,6 @@ public:
         ContextPtr context_,
         const Block & header_,
         size_t hash_functions_,
-        NameSet columns_shadowing_map_subcolumns_,
         IsShadowingJSONSubcolumn is_shadowing_json_subcolumn_,
         ActionsDAG::NodeRawConstPtrs index_nodes_);
 
@@ -96,7 +97,6 @@ public:
 private:
     const Block & header;
     const size_t hash_functions;
-    const NameSet columns_shadowing_map_subcolumns;
     const IsShadowingJSONSubcolumn is_shadowing_json_subcolumn;
     /// By position in `header`.
     const ActionsDAG::NodeRawConstPtrs index_nodes;

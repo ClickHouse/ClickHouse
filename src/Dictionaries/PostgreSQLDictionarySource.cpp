@@ -433,7 +433,7 @@ SOURCE(POSTGRESQL(
 ```xml
 <source>
   <postgresql>
-      <host>postgresql-hostname</host>
+      <host>postgresql-hostname</hoat>
       <port>5432</port>
       <user>clickhouse</user>
       <password>qwerty</password>

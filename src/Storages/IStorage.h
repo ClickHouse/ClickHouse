@@ -30,12 +30,6 @@ namespace DB
 
 using StorageActionBlockType = size_t;
 
-/// The function checks that the user may write to the destination of a partition of `INSERT INTO FUNCTION ... PARTITION BY`,
-/// and throws otherwise. The table function checks only the URI template, but a partition id comes from the inserted data
-/// and can point outside the granted path: with `WRITE ON URL('^http://host/allowed/.*$')`, the partition id
-/// `../protected/x` writes to `http://host/protected/x`.
-using PartitionedWriteAccessCheck = std::function<void(const ContextPtr & context, const String & uri)>;
-
 class ASTCreateQuery;
 class ASTInsertQuery;
 
@@ -45,9 +39,6 @@ class AlterCommands;
 class MutationCommands;
 struct PartitionCommand;
 using PartitionCommands = std::vector<PartitionCommand>;
-
-class DDLGuard;
-using DDLGuardPtr = std::unique_ptr<DDLGuard>;
 
 class IProcessor;
 using ProcessorPtr = std::shared_ptr<IProcessor>;
@@ -187,9 +178,6 @@ public:
     /// If false, each INSERT query will call write() only once.
     /// Different INSERT queries may write in parallel regardless of this value.
     virtual bool supportsParallelInsert() const { return false; }
-
-    /// Whether splitting a single input stream among parallel sinks can change the result.
-    virtual bool isInsertOrderSensitive() const { return false; }
 
     /// Returns true if the storage supports deduplication of inserted data blocks.
     virtual bool supportsDeduplication() const { return false; }
@@ -418,6 +406,14 @@ public:
      *
      * It is guaranteed that the structure of the table will not change over the lifetime of the returned streams (that is, there will not be ALTER, RENAME and DROP).
      */
+    virtual Pipe watch(
+        const Names & /*column_names*/,
+        const SelectQueryInfo & /*query_info*/,
+        ContextPtr /*context*/,
+        QueryProcessingStage::Enum & /*processed_stage*/,
+        size_t /*max_block_size*/,
+        size_t /*num_streams*/);
+
     /// Returns true if FINAL modifier must be added to SELECT query depending on required columns.
     /// It's needed for ReplacingMergeTree wrappers such as MaterializedPostrgeSQL
     virtual bool needRewriteQueryWithFinal(const Names & /*column_names*/) const { return false; }
@@ -463,10 +459,6 @@ private:
     virtual bool parallelizeOutputAfterReading(ContextPtr) const { return !isSystemStorage(); }
 
 public:
-    /// Returns an upper bound on the number of sources created for a read request.
-    /// The default is conservative: a storage may create one source per requested stream.
-    virtual size_t getMaxReadStreams(size_t num_streams, ContextPtr) { return num_streams; }
-
     /// Other version of read which adds reading step to query plan.
     /// Default implementation creates ReadFromStorageStep and uses usual read.
     /// Can be called after `shutdown`, but not after `drop`.
@@ -561,15 +553,8 @@ public:
 
     /** ALTER tables in the form of column changes that do not affect the change
       * to Storage or its parameters. Executes under alter lock (lockForAlter).
-      *
-      * `ddl_guard` serializes with RENAME/EXCHANGE TABLES, null when the caller already holds it.
-      * Storages that wait on replicas or mutations may `ddl_guard.reset()` once the change is durably submitted.
       */
-    virtual void alter(
-        const AlterCommands & params,
-        ContextPtr context,
-        AlterLockHolder & alter_lock_holder,
-        DDLGuardPtr & ddl_guard);
+    virtual void alter(const AlterCommands & params, ContextPtr context, AlterLockHolder & alter_lock_holder);
 
     /// Updates metadata that can be changed by other processes
     /// Return true if external metadata exists and was updated.
@@ -667,16 +652,6 @@ public:
     /// Might be called multiple times; only the first call needs to be processed.
     /// Data in memory need to be persistent. Any background work that affects other tables
     /// (e.g. materialized view refreshes that create/drop tables) needs to be stopped.
-    /** Hand over rows that are still buffered in memory, before any database is shut down.
-      *
-      * A `Buffer` table writes into another table, which may live in another database or be another
-      * `Buffer`. Databases shut down one at a time in name order, so by the time a `Buffer` prepares
-      * for shutdown its destination can already be gone, and one pass moves rows at most one link
-      * down a chain. `DatabaseCatalog` therefore calls this for every table first, repeating while
-      * rows keep moving; the return value is the number of buffers this call actually flushed.
-      */
-    virtual size_t flushBufferedRowsBeforeShutdown() { return 0; }
-
     virtual void flushAndPrepareForShutdown() {}
 
     /// Asks table to stop executing some action identified by action_type
@@ -867,19 +842,6 @@ public:
         ContextPtr context,
         std::shared_ptr<IStorage> storage_);
 
-    /// The class lets only table functions set the partitioned write access check:
-    /// the setter requires the key, and only `ITableFunction` can create one.
-    class PartitionedWriteAccessKey
-    {
-        friend class ITableFunction;
-        PartitionedWriteAccessKey() = default;
-    };
-
-    void setPartitionedWriteAccessCheck(PartitionedWriteAccessCheck check, const PartitionedWriteAccessKey &)
-    {
-        partitioned_write_access_check = std::move(check);
-    }
-
 private:
     /// Lock required for alter queries (lockForAlter).
     /// Allows to execute only one simultaneous alter query.
@@ -890,13 +852,6 @@ private:
     /// DROP-like queries take this lock for write (lockExclusively), to be sure
     /// that all table threads finished.
     mutable RWLock drop_lock = RWLockImpl::create();
-
-    /// The write access check for each partition of `INSERT INTO FUNCTION ... PARTITION BY`. It is kept in the storage
-    /// because the destinations of partitions are known only when the storage writes. Only table functions set it.
-    PartitionedWriteAccessCheck partitioned_write_access_check;
-
-protected:
-    [[nodiscard]] const PartitionedWriteAccessCheck & getPartitionedWriteAccessCheck() const { return partitioned_write_access_check; }
 };
 
 }

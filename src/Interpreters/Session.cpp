@@ -425,19 +425,6 @@ void Session::checkIfUserIsStillValid() const
     }
 }
 
-std::shared_ptr<const AccessRightsElements> Session::getAuthenticationGrants() const
-{
-    const auto & grants = user_authenticated_with.getGrants();
-    if (grants.structurallyEmpty())
-        return nullptr;
-    return std::make_shared<const AccessRightsElements>(grants);
-}
-
-time_t Session::getAuthenticationValidUntil() const
-{
-    return user_authenticated_with.getValidUntil();
-}
-
 void Session::onAuthenticationFailure(const std::optional<String> & user_name, const Poco::Net::SocketAddress & address_, const Exception & e)
 {
     LOG_DEBUG(log, "Authentication failed with error: {}", e.what());
@@ -607,7 +594,7 @@ ContextMutablePtr Session::makeSessionContext()
     prepared_client_info.reset();
 
     /// Set user information for the new context: current profiles, roles, access rights.
-    new_session_context->setUser(*user_id, external_roles, getAuthenticationGrants(), getAuthenticationValidUntil());
+    new_session_context->setUser(*user_id, external_roles);
 
     /// Session context is ready.
     session_context = new_session_context;
@@ -671,24 +658,11 @@ ContextMutablePtr Session::makeSessionContext(const String & session_name_, std:
     {
         const UUID session_user_id = new_session_context->getUserID().value_or(*user_id);
         /// External roles belong to the credential, so the user switched to by `EXECUTE AS` does not get them.
-        new_session_context->setUser(
-            session_user_id,
-            session_user_id == *user_id ? external_roles : std::vector<UUID>{},
-            getAuthenticationGrants(),
-            getAuthenticationValidUntil());
+        new_session_context->setUser(session_user_id, session_user_id == *user_id ? external_roles : std::vector<UUID>{});
         max_sessions_for_user = new_session_context->getSettingsRef()[Setting::max_sessions_for_user];
     }
     else
     {
-        /// The session context is reused, but the current connection could be authenticated with
-        /// a different authentication method than the one which created the session. The access rights
-        /// limit must correspond to the method used by this connection: otherwise reattaching to a named session
-        /// would allow a credential with the GRANTS clause to use the full access rights of the user.
-        new_session_context->setAuthenticationGrants(getAuthenticationGrants());
-        /// The per-method expiry follows the same reasoning: the reused context must fail closed on the
-        /// expiry of the method used by this connection, not the one that originally created the session.
-        new_session_context->setAuthenticationValidUntil(getAuthenticationValidUntil());
-
         // Always get setting from profile
         // profile can be changed by ALTER PROFILE during single session
         auto settings = access->getDefaultSettings();
@@ -833,11 +807,7 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
     {
         const UUID context_user_id = session_context ? session_context->getUserID().value_or(*user_id) : *user_id;
         /// External roles belong to the credential, so the user switched to by `EXECUTE AS` does not get them.
-        query_context->setUser(
-            context_user_id,
-            context_user_id == *user_id ? effective_external_roles : std::vector<UUID>{},
-            getAuthenticationGrants(),
-            getAuthenticationValidUntil());
+        query_context->setUser(context_user_id, context_user_id == *user_id ? effective_external_roles : std::vector<UUID>{});
     }
 
     if (apply_initiator_roles && user_id)

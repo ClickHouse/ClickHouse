@@ -31,9 +31,6 @@ using FileCachePtr = std::shared_ptr<FileCache>;
 using AsyncReadCountersPtr = std::shared_ptr<AsyncReadCounters>;
 using FilesystemReadPrefetchesLogPtr = std::shared_ptr<FilesystemReadPrefetchesLog>;
 
-/// Cached: `getLogger` takes a process-global mutex, and a read pipeline is built per read buffer.
-LoggerPtr getReadPipelineLogger();
-
 /// ReadPipeline: a declarative specification for creating a read buffer chain.
 ///
 /// Instead of imperatively nesting read buffers (the "matryoshka" pattern),
@@ -163,6 +160,11 @@ public:
     /// read from the encryption header. It must return the decryption key.
     void needDecryption(String path, size_t buffer_size, KeyFinderFunc key_finder);
 
+    /// The end of the first range the caller will read, in the coordinates of the decrypted file. The decryption
+    /// stage reads the header before the caller sets its range, so it bounds the source with this position first:
+    /// otherwise the source request starts unbounded and is reopened when the caller sets the range.
+    void setInitialReadUntilPosition(size_t position) { initial_read_until_position = position; }
+
     /// Let the `ReaderExecutor` path reuse held source connections, bounded by this limit. When it is
     /// not set, the executor uses the stateless one-shot path.
     void needLongConnectionLimit(std::shared_ptr<LongConnectionLimit> limit);
@@ -238,10 +240,11 @@ private:
     std::optional<DistributedCacheStage> distributed_cache;
     std::optional<AsyncPrefetchStage> async_prefetch;
     VectorWithMemoryTracking<DecryptionStage> decryption_stages;
+    std::optional<size_t> initial_read_until_position;
     /// Global encryption-header cache for the executor; null unless a random-object-key disk set it.
     std::shared_ptr<EncryptionHeaderCache> encryption_header_cache;
 
-    LoggerPtr log = getReadPipelineLogger();
+    LoggerPtr log = getLogger("ReadPipeline");
 
     /// Experimental `ReaderExecutor` path (gated by `use_reader_executor`). Returns nullptr when the
     /// setting is off, the source variant is not supported, or a stage the executor cannot handle is

@@ -125,7 +125,7 @@ protected:
     std::unordered_map<String, ASTPtr> lazy_replicated_create_queries TSA_GUARDED_BY(mutex);
 
 private:
-    bool shouldLazyLoad(const ASTCreateQuery & query, const QualifiedTableName & name, LoadingStrictnessLevel mode) const;
+    bool shouldLazyLoad(const ASTCreateQuery & query, LoadingStrictnessLevel mode) const;
     void loadTableLazy(
         ContextMutablePtr local_context,
         const QualifiedTableName & name,
@@ -134,11 +134,7 @@ private:
 
     void convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const QualifiedTableName & qualified_name, const String & file_name);
     void restoreMetadataAfterConvertingToReplicated(StoragePtr table, const QualifiedTableName & name);
-    /// The flag lives in the table's data directory. Take the create query for a table that is not
-    /// attached yet: the data path then comes from the UUID in the query, whereas the name overload
-    /// resolves the path through the database's attached-table map.
-    String getConvertToReplicatedFlagPath(const ASTCreateQuery & create_query);
-    String getConvertToReplicatedFlagPath(const String & table_name);
+    String getConvertToReplicatedFlagPath(const String & name, bool tableStarted);
     StoragePolicyPtr getStoragePolicyFromCreateQuery(const ASTCreateQuery & create_query, bool create_custom_disk) const;
 };
 

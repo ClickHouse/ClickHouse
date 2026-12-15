@@ -2,9 +2,9 @@
 #include <Storages/StorageDistributed.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Access/Common/RowPolicyDefs.h>
 #include <Access/ContextAccess.h>
 #include <Access/EnabledRowPolicies.h>
-#include <Access/Common/RowPolicyDefs.h>
 
 #include <Databases/IDatabase.h>
 
@@ -69,7 +69,6 @@
 #include <Analyzer/WindowFunctionsUtils.h>
 #include <Analyzer/Utils.h>
 
-#include <Planner/CollectSets.h>
 #include <Planner/Planner.h>
 #include <Planner/Utils.h>
 
@@ -306,9 +305,7 @@ ContextPtr getContextToAnalyzeShardingKeyOfUser(const ContextPtr & global_contex
     auto context = Context::createCopy(global_context);
     context->setUser(
         *user_id,
-        query_context->getExternalRoles(),
-        query_context->getAuthenticationGrants(),
-        query_context->getAuthenticationValidUntil());
+        query_context->getExternalRoles());
     /// The current roles include the external roles, which are not granted locally, so they are set without the grant check.
     context->setCurrentRoles(query_context->getCurrentRoles(), /* check_grants = */ false);
     /// The limits of the query apply to the subqueries of the key.
@@ -665,11 +662,6 @@ bool StorageDistributed::isShardingKeySuitsQueryTreeNodeExpression(
 {
     ColumnsWithTypeAndName empty_input_columns;
     ColumnNodePtrWithHashSet empty_correlated_columns_set;
-
-    /// The set registry of a planner context derived per child table is empty, and
-    /// `PlannerActionsVisitor` resolves `IN` through it.
-    collectSets(expr, *query_info.planner_context);
-
     // When comparing sharding key expressions, we need to ignore table qualifiers in column names
     // because the sharding key is defined without table qualifiers, but the query expression
     // may have internal table aliases (e.g. __table1.id). Setting use_column_identifier_as_action_node_name=false
@@ -767,8 +759,7 @@ std::optional<QueryProcessingStage::Enum> StorageDistributed::getOptimizedQueryP
 
     // LIMIT
     // OFFSET
-    // LIMIT AFTER/UNTIL (the no-count forms leave hasLimit() false but must still be applied once on the initiator)
-    if (query_node.hasLimit() || query_node.hasOffset() || query_node.hasLimitAfter() || query_node.hasLimitUntil())
+    if (query_node.hasLimit() || query_node.hasOffset())
         return default_stage;
 
     // Only simple SELECT FROM GROUP BY sharding_key can use Complete state.
@@ -851,8 +842,7 @@ std::optional<QueryProcessingStage::Enum> StorageDistributed::getOptimizedQueryP
 
     // LIMIT
     // OFFSET
-    // LIMIT AFTER/UNTIL (the no-count forms leave limitLength() false but must still be applied once on the initiator)
-    if (select.limitLength() || select.limitOffset() || select.limitAfter() || select.limitUntil())
+    if (select.limitLength() || select.limitOffset())
         return default_stage;
 
     // Only simple SELECT FROM GROUP BY sharding_key can use Complete state.
@@ -1653,7 +1643,7 @@ void StorageDistributed::checkAlterIsPossible(const AlterCommands & commands, Co
     checkShardingKeyExistsAndIsNumeric(sharding_key, local_context, new_metadata.columns.getAllPhysical());
 }
 
-void StorageDistributed::alter(const AlterCommands & params, ContextPtr local_context, AlterLockHolder &, DDLGuardPtr &)
+void StorageDistributed::alter(const AlterCommands & params, ContextPtr local_context, AlterLockHolder &)
 {
     auto table_id = getStorageID();
 
@@ -2410,10 +2400,10 @@ void registerStorageDistributed(StorageFactory & factory)
     },
     Documentation{
         .description = R"DOCS_MD(
-<Warning title="Distributed engine in Cloud">
+:::warning Distributed engine in Cloud
 To create a distributed table engine in ClickHouse Cloud, you can use the [`remote` and `remoteSecure`](/reference/functions/table-functions/remote) table functions.
 The `Distributed(...)` syntax cannot be used in ClickHouse Cloud.
-</Warning>
+:::
 
 Tables with Distributed engine do not store any data of their own, but allow distributed query processing on multiple servers.
 Reading is automatically parallelized. During a read, the table indexes on remote servers are used if they exist.
@@ -2498,7 +2488,7 @@ The target may also be a table function, for example `Remote('127.0.0.1', number
 | `background_insert_max_sleep_time_ms`      | The same as [`distributed_background_insert_max_sleep_time_ms`](/reference/settings/session-settings/distributed-background#distributed_background_insert_max_sleep_time_ms)                                                                             | `0`           |
 | `flush_on_detach`                          | Flush data to remote nodes on `DETACH`/`DROP`/server shutdown.                                                                                                                                                                        | `true`        |
 
-<Note>
+:::note
 **Durability settings** (`fsync_...`):
 
 - Affect only background `INSERT`s (i.e. `distributed_foreground_insert=false`) when data is first stored on the initiator node disk and later, in the background, when sent to shards.
@@ -2510,7 +2500,7 @@ For **Insert limit settings** (`..._insert`) see also:
 - [`distributed_foreground_insert`](/reference/settings/session-settings/distributed#distributed_foreground_insert) setting
 - [`prefer_localhost_replica`](/reference/settings/session-settings/prefer#prefer_localhost_replica) setting
 - `bytes_to_throw_insert` handled before `bytes_to_delay_insert`, so you should not set it to the value less then `bytes_to_delay_insert`
-</Note>
+:::
 
 **Example**
 
@@ -2620,10 +2610,6 @@ First, you can define which servers to write which data to and perform the write
 
 Second, you can perform `INSERT` statements on a `Distributed` table. In this case, the table will distribute the inserted data across the servers itself. In order to write to a `Distributed` table, it must have the `sharding_key` parameter configured (except if there is only one shard).
 
-<Tip>
-For compatible `INSERT ... SELECT` queries between `Distributed` tables that use the same cluster, [`parallel_distributed_insert_select`](/reference/settings/session-settings/parallel#parallel_distributed_insert_select) can execute the query in parallel on each shard.
-</Tip>
-
 Each shard can have a `<weight>` defined in the config file. By default, the weight is `1`. Data is distributed across shards in the amount proportional to the shard weight. All shard weights are summed up, then each shard's weight is divided by the total to determine each shard's proportion. For example, if there are two shards and the first has a weight of 1 while the second has a weight of 2, the first will be sent one third (1 / 3) of inserted rows and the second will be sent two thirds (2 / 3).
 
 Each shard can have the `internal_replication` parameter defined in the config file. If this parameter is set to `true`, the write operation selects the first healthy replica and writes data to it. Use this if the tables underlying the `Distributed` table are replicated tables (e.g. any of the `Replicated*MergeTree` table engines). One of the table replicas will receive the write, and it will be replicated to the other replicas automatically.
@@ -2659,9 +2645,9 @@ To learn more about how distributed `in` and `global in` queries are processed, 
 
 `_shard_num` — Contains the `shard_num` value from the table `system.clusters`. Type: [UInt32](/reference/data-types/int-uint).
 
-<Note>
+:::note
 Since [`remote`](/reference/functions/table-functions/remote) and [`cluster`](/reference/functions/table-functions/cluster) table functions internally create temporary Distributed table, `_shard_num` is available there too.
-</Note>
+:::
 
 **See Also**
 
@@ -2733,9 +2719,7 @@ void registerStorageRemote(StorageFactory & factory)
         /// These access checks validate the user-supplied definition and must run when it is first
         /// introduced: a `CREATE`, a user `ATTACH` query that carries a full definition, or a backup
         /// `RESTORE` (which brings in a new definition under the restoring user). When the table is
-        /// loaded from already-validated metadata that lives on this server (server startup, or a
-        /// `Replicated` database replaying a definition it stored in Keeper, which shares `args.mode`
-        /// with an ordinary secondary-replica `CREATE` and so is carried on the context instead),
+        /// loaded from already-validated metadata that lives on this server (server startup),
         /// re-running them is unnecessary. The inference still runs unconditionally when the structure
         /// was omitted, because then it is the only source of the table's columns.
         ///
@@ -2765,16 +2749,14 @@ void registerStorageRemote(StorageFactory & factory)
         /// they cannot access. Any other failure means the target could not be analyzed (and therefore
         /// cannot be read either, so there is nothing to leak), so the restore proceeds with the columns
         /// carried in the backup metadata.
-        const bool loading_from_existing_metadata = isLoadingFromExistingMetadata(args.mode)
-            || args.query.attach_short_syntax
-            || args.getLocalContext()->isRecoveryFromStoredMetadata();
+        const bool loading_from_existing_metadata = isLoadingFromExistingMetadata(args.mode) || args.query.attach_short_syntax;
 
         ColumnsDescription columns = args.columns;
 
         /// The table-function target must be analyzed under the user's context whenever the definition is
         /// freshly introduced (`CREATE`, a full-definition `ATTACH`, or backup `RESTORE`) and can route
         /// back to a local shard; only loads of already-validated stored metadata (server startup, short
-        /// `ATTACH`, `Replicated` database recovery) skip it.
+        /// `ATTACH`) skip it.
         const bool analyze_table_function_target
             = has_local_shard && parsed.remote_table_function_ptr && !loading_from_existing_metadata;
 

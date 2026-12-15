@@ -74,8 +74,7 @@ public:
     void alter(
         const AlterCommands & params,
         ContextPtr local_context,
-        AlterLockHolder & table_lock_holder,
-        DDLGuardPtr & ddl_guard) override;
+        AlterLockHolder & table_lock_holder) override;
 
     /// Truncate target table
     void truncate(
@@ -172,11 +171,6 @@ public:
     {
         auto target = tryGetTargetTable();
         return target && target->supportsParallelInsert();
-    }
-    bool isInsertOrderSensitive() const override
-    {
-        auto target = tryGetTargetTable();
-        return !target || target->isInsertOrderSensitive();
     }
     bool supportsDeduplication() const override
     {

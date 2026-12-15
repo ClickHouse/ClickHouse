@@ -24,9 +24,8 @@ public:
     } type{};
 
     String table_name;
-    /// The inner query of `COPY (query) TO ...`, null for `COPY table`. It is the only child of this
-    /// node, so the secrets in it (such as the password of `remote`) are found and hidden when the
-    /// query is formatted and logged, as in any other query.
+    /// The inner query of `COPY (query) TO STDOUT`, null for `COPY table`. It is the only child of this
+    /// node, so the secrets in it are found and hidden as in any other query.
     ASTPtr subquery_ast;
     Strings column_names;
     enum class Formats : uint8_t

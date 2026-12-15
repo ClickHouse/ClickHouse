@@ -134,8 +134,6 @@ struct BufferWriteIdentity
     std::optional<UUID> user_id;
     std::vector<UUID> current_roles;
     std::vector<UUID> external_roles;
-    std::shared_ptr<const AccessRightsElements> authentication_grants;
-    time_t authentication_valid_until = 0;
     String current_user;
     String initial_user;
     String authenticated_user;
@@ -148,16 +146,9 @@ struct BufferWriteIdentity
 
     [[nodiscard]] bool hasSameFlushIdentity(const BufferWriteIdentity & other) const
     {
-        /// By content: equal limits of different sessions are different objects.
-        const auto grants = [](const BufferWriteIdentity & identity)
-        {
-            return identity.authentication_grants ? std::optional(identity.authentication_grants->toStringPrecise()) : std::nullopt;
-        };
-        return std::tie(user_id, current_roles, external_roles, authentication_valid_until,
-                        current_user, initial_user, authenticated_user, quota_key)
-                == std::tie(other.user_id, other.current_roles, other.external_roles, other.authentication_valid_until,
-                            other.current_user, other.initial_user, other.authenticated_user, other.quota_key)
-            && grants(*this) == grants(other);
+        return std::tie(user_id, current_roles, external_roles, current_user, initial_user, authenticated_user, quota_key)
+            == std::tie(other.user_id, other.current_roles, other.external_roles, other.current_user, other.initial_user,
+                        other.authenticated_user, other.quota_key);
     }
 };
 
@@ -172,8 +163,6 @@ std::shared_ptr<const BufferWriteIdentity> captureWriteIdentity(const ContextPtr
     {
         identity->current_roles = context->getCurrentRoles();
         identity->external_roles = context->getExternalRoles();
-        identity->authentication_grants = context->getAuthenticationGrants();
-        identity->authentication_valid_until = context->getAuthenticationValidUntil();
     }
     const auto & client_info = context->getClientInfo();
     identity->current_user = client_info.current_user;
@@ -195,7 +184,7 @@ void restoreWriteIdentity(const ContextMutablePtr & insert_context, const Buffer
 
     const String database = insert_context->getCurrentDatabase();
     Settings settings = insert_context->getSettingsCopy();
-    insert_context->setUser(*identity.user_id, identity.external_roles, identity.authentication_grants, identity.authentication_valid_until);
+    insert_context->setUser(*identity.user_id, identity.external_roles);
     /// External roles are not granted locally.
     insert_context->setCurrentRoles(identity.current_roles, /*check_grants=*/ false);
     /// `setUser` switches to the default database of the user; keep the one of the buffer context, which may be none.
@@ -1078,21 +1067,6 @@ void StorageBuffer::startup()
 }
 
 
-size_t StorageBuffer::flushBufferedRowsBeforeShutdown()
-{
-    /// Sequential and without the threshold check: this runs once per shutdown, before any database
-    /// is gone, and every buffer that holds anything has to move now. The destination may be another
-    /// `Buffer` that is drained by a later pass of the caller's loop.
-    size_t buffers_flushed = 0;
-    for (auto & buffer : buffers)
-    {
-        if (flushBuffer(buffer, /*check_thresholds=*/ false, /*locked=*/ false))
-            ++buffers_flushed;
-    }
-    return buffers_flushed;
-}
-
-
 void StorageBuffer::flushAndPrepareForShutdown()
 {
     if (!flush_handle)
@@ -1643,7 +1617,7 @@ std::optional<UInt64> StorageBuffer::totalBytes(ContextPtr) const
     return total_writes.bytes;
 }
 
-void StorageBuffer::alter(const AlterCommands & params, ContextPtr local_context, AlterLockHolder &, DDLGuardPtr &)
+void StorageBuffer::alter(const AlterCommands & params, ContextPtr local_context, AlterLockHolder &)
 {
     auto table_id = getStorageID();
     checkAlterIsPossible(params, local_context);
@@ -1704,7 +1678,7 @@ void registerStorageBuffer(StorageFactory & factory)
         if (engine_args.size() < 9 || engine_args.size() > 12)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
                             "Storage Buffer requires from 9 to 12 parameters: "
-                            "destination_database, destination_table, num_buckets, min_time, max_time, min_rows, "
+                            " destination_database, destination_table, num_buckets, min_time, max_time, min_rows, "
                             "max_rows, min_bytes, max_bytes[, flush_time, flush_rows, flush_bytes].");
 
         // Table and database name arguments accept expressions, evaluate them.
@@ -1797,9 +1771,9 @@ void registerStorageBuffer(StorageFactory & factory)
         .description = R"DOCS_MD(
 Buffers the data to write in RAM, periodically flushing it to another table. During the read operation, data is read from the buffer and the other table simultaneously.
 
-<Note>
+:::note
 A recommended alternative to the Buffer Table Engine is enabling [asynchronous inserts](/concepts/features/operations/insert/asyncinserts).
-</Note>
+:::
 
 ```sql
 Buffer(database, table, num_layers, min_time, max_time, min_rows, max_rows, min_bytes, max_bytes [,flush_time [,flush_rows [,flush_bytes]]])
@@ -1875,9 +1849,9 @@ If the set of columns in the Buffer table does not match the set of columns in a
 If the types do not match for one of the columns in the Buffer table and a subordinate table, an error message is entered in the server log, and the buffer is cleared.
 The same happens if the subordinate table does not exist when the buffer is flushed.
 
-<Note>
+:::note
 Running ALTER on the Buffer table in releases made before 26 Oct 2021 will cause a `Block structure mismatch` error (see [#15117](https://github.com/ClickHouse/ClickHouse/issues/15117) and [#30565](https://github.com/ClickHouse/ClickHouse/pull/30565)), so deleting the Buffer table and then recreating is the only option. Check that this error is fixed in your release before trying to run ALTER on the Buffer table.
-</Note>
+:::
 
 Buffered data is flushed on behalf of the user who inserted it, so the flush writes only what that user may write, as a direct `INSERT` would: into the destination table, every table the data is forwarded to, such as the destination of a nested Buffer table, the target of an `Alias` table, or the table of a local shard of a `Distributed` table, and, as their definers, the targets of materialized views. An `INSERT` into a Buffer table checks the `INSERT` privilege on the destination table; the rest is checked when the data is flushed. The flush runs with the settings of the profile named by the `buffer_profile` configuration parameter, except `readonly`, `allow_ddl` and `allow_introspection_functions`, which restrict access and are taken from the profile of the user.
 

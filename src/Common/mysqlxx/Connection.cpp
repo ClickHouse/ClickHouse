@@ -18,10 +18,10 @@
 #include <ctime>
 #include <memory>
 #include <optional>
+#include <poll.h>
 #include <ranges>
 #include <string>
 #include <string_view>
-#include <poll.h>
 
 static inline const char* ifNotEmpty(const char* s)
 {
@@ -343,9 +343,9 @@ void Connection::connect(const char* db,
         /// Sets UTF-8 as default encoding. See https://mariadb.com/kb/en/mysql_set_character_set/
         if (mysql_set_character_set(driver.get(), "utf8mb4"))
             throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
-
-        disableNoBackslashEscapes(driver.get());
     }
+
+    disableNoBackslashEscapes(driver.get());
 
     is_connected = true;
 }
@@ -374,7 +374,8 @@ bool Connection::ping()
     if (!is_connected)
         return false;
 
-    /// A ping can wait for the network like a connect.
+    /// With MYSQL_OPT_RECONNECT set, a dropped link makes ma_simple_command reconnect via
+    /// mariadb_reconnect -> mysql_real_connect, so a ping can block like a connect.
     ScopedCancellationAwareIoWait io_wait_guard(driver.get());
     return !mysql_ping(driver.get());
 }

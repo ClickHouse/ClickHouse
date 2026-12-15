@@ -44,10 +44,11 @@ public:
     bool supportsReadingSubsetOfColumns(const ContextPtr & context) override;
     NameSet getVirtualsToCheckBeforeUsingStructureHint() const override;
     bool hasStaticStructure() const override;
+    void setPartitionBy(const ASTPtr & partition_by_) override;
 
     static void updateStructureAndFormatArgumentsIfNeeded(ASTs & args, const String & structure_, const String & format_, const ContextPtr & context, bool with_structure)
     {
-        if (auto collection = tryGetNamedCollectionWithOverrides(args, context, {"url", "headers"}))
+        if (auto collection = tryGetNamedCollectionWithOverrides(args, context, /*destination_keys=*/ {"url", "headers"}))
         {
             /// In case of named collection, just add key-value pairs "format='...', structure='...'"
             /// at the end of arguments to override existed format and structure with "auto" values.
