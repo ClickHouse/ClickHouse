@@ -12254,7 +12254,7 @@ Possible values:
 
 Exact sets and dense bitsets keep their usual behavior with any value (see `join_runtime_filter_exact_values_limit`). `join_runtime_bloom_filter_bytes` lists the joins that can build the filter.
 )", 0, \
-        {"26.12", "off", "auto", "New setting. A join can build the runtime Bloom filter at the size its build side needs."}) \
+        {"27.1", "off", "auto", "New setting. A join can build the runtime Bloom filter at the size its build side needs."}) \
     DECLARE(Bool, enable_join_runtime_filters_index_analysis, true, R"(
 Prune granules on the probe side of a JOIN with the runtime filter collected from the build side, see `enable_join_runtime_filters`.
 Only has an effect if `use_skip_indexes_on_data_read = 1`.
