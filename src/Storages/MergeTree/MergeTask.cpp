@@ -1682,7 +1682,7 @@ static bool keepsValueOfKeptRows(const QueryTreeNodePtr & node, const ColumnsDes
     return std::ranges::all_of(node->getChildren(), [&](const auto & child) { return !child || keepsValueOfKeptRows(child, columns, parts); });
 }
 
-/// a filtered projection stores expression results, so all of them must keep their values
+/// the sorting key, the filter and stored expressions must keep their values
 static bool keepsValuesOfKeptRows(
     const ProjectionDescription & projection,
     const StorageInMemoryMetadata & metadata,
@@ -1697,13 +1697,17 @@ static bool keepsValuesOfKeptRows(
         return identifier && identifier->name() == "_part_offset" && identifier->tryGetAlias().empty();
     };
 
+    /// only a filtered projection stores the results of its expressions
+    const bool stores_expressions = projection.where_clause_ast != nullptr;
+
     if (select.with() || !names_stored_columns(select.where()) || !names_stored_columns(select.orderBy())
-        || !std::ranges::all_of(select.select()->children, [&](const auto & ast) { return names_part_offset(ast) || names_stored_columns(ast); }))
+        || (stores_expressions
+            && !std::ranges::all_of(select.select()->children, [&](const auto & ast) { return names_part_offset(ast) || names_stored_columns(ast); })))
         return false;
 
     auto query_tree = buildProjectionQueryTree(projection.query_ast, projection.createQuerySource(metadata), createContextForStoredDefinition(context));
     const auto & query = query_tree->as<QueryNode &>();
-    auto keeps_value = [&](const QueryTreeNodePtr & node) { return keepsValueOfKeptRows(node, metadata.getColumns(), parts); };
+    auto keeps_value = [&](const QueryTreeNodePtr & node) { return !node || keepsValueOfKeptRows(node, metadata.getColumns(), parts); };
     auto is_part_offset = [](const QueryTreeNodePtr & node)
     {
         const auto * column = node->as<ColumnNode>();
@@ -1711,7 +1715,8 @@ static bool keepsValuesOfKeptRows(
     };
 
     return !query.hasGroupBy() && keeps_value(query.getWhere()) && keeps_value(query.getOrderByNode())
-        && std::ranges::all_of(query.getProjection().getNodes(), [&](const auto & node) { return is_part_offset(node) || keeps_value(node); });
+        && (!stores_expressions
+            || std::ranges::all_of(query.getProjection().getNodes(), [&](const auto & node) { return is_part_offset(node) || keeps_value(node); }));
 }
 
 static bool readsAliasColumn(const IAST & ast, const ColumnsDescription & columns)
@@ -1893,7 +1898,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             && !projection.with_block_number
             && !projection.with_block_offset
             /// A projection `WHERE` may depend on `_part_offset`, which the merge changes.
-            && (!projection.where_clause_ast
+            && ((!projection.where_clause_ast && global_ctx->metadata_snapshot->hasSortingKey())
                 || keepsValuesOfKeptRows(projection, *global_ctx->metadata_snapshot, global_ctx->future_part->parts, global_ctx->context))
             && !some_source_column_expired;
 

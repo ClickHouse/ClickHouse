@@ -20,9 +20,13 @@ filter on a column that the parts do not store
 filter on a column with a changed type
 42
 0
+sorting key on a column with a changed type
+1
+1
 merged, rebuilt
 t_proj_changed_type	0	1
 t_proj_filter_rebuilt	0	7
 t_proj_filter_stored	1	0
 t_proj_no_key	1	0
+t_proj_no_key_changed_type	0	1
 t_proj_unstored_column	0	1
