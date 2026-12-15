@@ -43,6 +43,8 @@ bool decimalScaleMatches(const IColumn & col, const IDataType & type)
         col_scale = c128->getScale();
     else if (const auto * c256 = typeid_cast<const ColumnDecimal<Decimal256> *>(&col))
         col_scale = c256->getScale();
+    else if (const auto * c512 = typeid_cast<const ColumnDecimal<Decimal512> *>(&col))
+        col_scale = c512->getScale();
     else if (const auto * cdt = typeid_cast<const ColumnDecimal<DateTime64> *>(&col))
         col_scale = cdt->getScale();
     else if (const auto * ctime = typeid_cast<const ColumnDecimal<Time64> *>(&col))

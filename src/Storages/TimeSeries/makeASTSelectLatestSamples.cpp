@@ -1,6 +1,7 @@
 #include <Storages/TimeSeries/makeASTSelectLatestSamples.h>
 
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/TimeSeries/PrometheusStaleMarker.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -22,7 +23,6 @@ namespace
     constexpr const char * GROUP_COLUMN = "group";
     constexpr const char * LAST_VALUE_COLUMN = "last_value";
     constexpr const char * LAST_TIMESTAMP_COLUMN = "last_timestamp";
-    constexpr UInt64 STALE_NAN_BITS = 0x7ff0000000000002ULL;
 
     /// SELECT timeSeriesIdToGroup(id) AS group, timestamp, value
     /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, <min_time>, <max_time>, 'timestamp_and_value')
@@ -72,7 +72,7 @@ ASTPtr makeASTSelectLatestSamples(
 {
     chassert(!selectors.empty());
 
-    auto time_type = std::make_shared<DataTypeDateTime64>(time_scale);
+    auto time_type = make_intrusive<DataTypeDateTime64>(time_scale);
 
     /// The range is (time - lookback_delta, time]. The table function converts the bounds to the scale of the table itself,
     /// rounding them towards the inside of the range.
@@ -121,22 +121,13 @@ ASTPtr makeASTSelectLatestSamples(
     builder.having = makeASTFunction(
         "notEquals",
         makeASTFunction("reinterpretAsUInt64", makeASTFunction("toFloat64", make_intrusive<ASTIdentifier>(LAST_VALUE_COLUMN))),
-        make_intrusive<ASTLiteral>(STALE_NAN_BITS));
+        make_intrusive<ASTLiteral>(PROMETHEUS_STALE_MARKER_BITS));
 
-    /// ORDER BY arrayFirst(tag -> tag.1 = '__name__', tags).2, tags
+    /// ORDER BY tags['__name__'], tags
     builder.order_by.push_back(makeASTFunction(
-        "tupleElement",
-        makeASTFunction(
-            "arrayFirst",
-            makeASTFunction(
-                "lambda",
-                makeASTFunction("tuple", make_intrusive<ASTIdentifier>("tag")),
-                makeASTFunction(
-                    "equals",
-                    makeASTFunction("tupleElement", make_intrusive<ASTIdentifier>("tag"), make_intrusive<ASTLiteral>(UInt64{1})),
-                    make_intrusive<ASTLiteral>(String{TimeSeriesTagNames::MetricName}))),
-            make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Tags)),
-        make_intrusive<ASTLiteral>(UInt64{2})));
+        "arrayElement",
+        make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Tags),
+        make_intrusive<ASTLiteral>(String{TimeSeriesTagNames::MetricName})));
     builder.order_by.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Tags));
     builder.order_direction = 1;
 

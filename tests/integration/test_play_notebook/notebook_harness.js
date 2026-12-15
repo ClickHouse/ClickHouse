@@ -849,6 +849,39 @@ async function main() {
               out.cell_html !== null && !dangerous.test(out.cell_html)
               && out.cell_html.includes('&lt;img') && out.cell_html.includes('&lt;script&gt;'),
               out.cell_html);
+        /// A code span is stashed before the image and link rules run, so its quotes must still be
+        /// escaped when it ends up inside one of their attribute values - as must the quotes of an
+        /// image placed in a link target.
+        const in_attribute = evalJSON(r.sandbox, `
+            const cases = {
+                image_alt: '![x\\u0060" onerror=alert(1) x="\\u0060](missing.png)',
+                image_url: '![x](a.png\\u0060"onerror=alert(1)//\\u0060)',
+                link_url: '[x](https://e.com/\\u0060"onmouseover=alert(1) x="\\u0060)',
+                image_in_link_url: '[x](![y](onmouseover=alert\\u00601\\u0060))',
+                code_in_alt: '![the \\u0060foo\\u0060 fn](pic.png)',
+            };
+            const rendered = {};
+            for (const [k, v] of Object.entries(cases)) rendered[k] = renderMarkdown(v);
+            return rendered;
+        `);
+        check(scenario, 'a code span in an image alt cannot break out of the attribute',
+              in_attribute.image_alt
+              === '<p><img src="missing.png" alt="x<code>&quot; onerror=alert(1) x=&quot;</code>"></p>',
+              in_attribute.image_alt);
+        check(scenario, 'a code span in an image target cannot break out of the attribute',
+              in_attribute.image_url === '<p><img src="a.png<code>&quot;onerror=alert(1)//</code>" alt="x"></p>',
+              in_attribute.image_url);
+        check(scenario, 'a code span in a link target cannot break out of the attribute',
+              in_attribute.link_url === '<p><a href="https://e.com/<code>&quot;onmouseover=alert(1) x=&quot;</code>"'
+              + ' target="_blank" rel="noopener noreferrer">x</a></p>',
+              in_attribute.link_url);
+        check(scenario, 'an image in a link target cannot break out of the attribute',
+              in_attribute.image_in_link_url === '<p><a href="<img src=&quot;onmouseover=alert<code>1</code>&quot;'
+              + ' alt=&quot;y&quot;>" target="_blank" rel="noopener noreferrer">x</a></p>',
+              in_attribute.image_in_link_url);
+        check(scenario, 'an image whose alt holds a code span still renders',
+              in_attribute.code_in_alt === '<p><img src="pic.png" alt="the <code>foo</code> fn"></p>',
+              in_attribute.code_in_alt);
     }
 
     /// Contract 3a: block structure of the Markdown renderer. A block quote ends at the first
@@ -1721,6 +1754,51 @@ async function main() {
               !out.doc.includes('"gone"'), out.doc);
         check(scenario, 'a binding whose placeholder survived is still saved',
               out.doc.includes('"kept": "2"'), out.doc);
+    }
+
+    /// Contract: a cell whose tab is in the background still samples its IO rate, so a running
+    /// query that stopped moving data does not show its old rate when the tab is opened again.
+    {
+        const scenario = 'background-cell-samples-io';
+        const r = await runScenario(js, { href: base });
+        const out = await evalJSONAsync(r.sandbox, `
+            const tab = getActiveTab();
+            const cell = tab.cells[0];
+            const owner = activeTabId;
+            /// The stub progress element samples the IO rate like \`QueryProgressElement._sampleIo\`.
+            progressEl._last_elapsed_ns = 0;
+            progressEl.renderPayloadFrom = (state) => sampleIoRate(state, progressEl._last_elapsed_ns);
+            progressEl.renderResourcesFrom = (state) => sampleIoRate(state, progressEl._last_elapsed_ns);
+            progressEl.adoptResourceState = () => {};
+            cell.progress = { elapsed_ns: 0 };
+            const ev = (name, obj) => 'event: ' + name + '\\ndata: ' + JSON.stringify(obj) + '\\n\\n';
+            /// 1 MB is read in the first two seconds, then the tab is in the background for 18 seconds
+            /// and only progress packets arrive.
+            const steps = [
+                [owner, ev('progress', { elapsed_ns: '1000000000' })],
+                [owner, ev('profile_events', [{ thread_id: '0', host_name: 'h', name: 'OSReadBytes', value: '1000000' }])],
+                [owner, ev('progress', { elapsed_ns: '2000000000' })],
+            ];
+            for (let s = 3; s <= 20; ++s)
+                steps.push(['another-tab', ev('progress', { elapsed_ns: String(s * 1e9) })]);
+            let i = 0;
+            let rate_in_foreground = null;
+            const encoder = new TextEncoder();
+            const response = { body: { getReader: () => ({ read: async () => {
+                if (i === 3) rate_in_foreground = cell.resources.io;
+                if (i >= steps.length) { activeTabId = owner; return { done: true, value: undefined }; }
+                const [active, text] = steps[i++];
+                activeTabId = active;
+                return { done: false, value: encoder.encode(text) };
+            } }) } };
+            const noop = () => {};
+            const target = { update: noop, appendLog: noop, updateMetrics: noop, finalizeMetrics: noop, flushFragment: noop };
+            await readEventStream(response, target, new AbortController(), cell, tab.reqNum, false, false, '');
+            return { rate_in_foreground, rate_after: cell.resources.io };
+        `);
+        check(scenario, 'the rate is about 1 MB/s while the data is read',
+              out.rate_in_foreground > 900000 && out.rate_in_foreground < 1100000, out);
+        check(scenario, 'the rate falls while the tab is in the background', out.rate_after < 1000, out);
     }
 
     if (failures) {
