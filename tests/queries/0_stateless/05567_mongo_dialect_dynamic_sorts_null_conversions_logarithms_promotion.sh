@@ -93,8 +93,11 @@ ${CLICKHOUSE_CLIENT} --query "
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM mongo_shadowed"
 
 echo '-- consecutive unions under a small AST budget'
+# Each union adds a check of a constant size, about 90 elements for one field (the categories and the
+# names of the tuple elements of both types), so eight of them fit in 1500. A check that copied the
+# preceding pipeline would double the query with every union, to tens of thousands of elements.
 union='{"$unionWith" : {"coll" : "mongo_flag", "pipeline" : [{"$project" : {"x" : {"$literal" : 1}}}]}}'
-mongo --max_ast_elements 1000 --query "db.mongo_flag.aggregate([{\"\$project\" : {\"x\" : {\"\$literal\" : 1}}}, $union, $union, $union, $union, $union, $union, $union, $union, {\"\$count\" : \"n\"}]);"
+mongo --max_ast_elements 1500 --query "db.mongo_flag.aggregate([{\"\$project\" : {\"x\" : {\"\$literal\" : 1}}}, $union, $union, $union, $union, $union, $union, $union, $union, {\"\$count\" : \"n\"}]);"
 
 ${CLICKHOUSE_CLIENT} --query "
     DROP TABLE mongo_dyn;

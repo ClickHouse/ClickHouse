@@ -1120,14 +1120,9 @@ ASTPtr makeCollectionColumns(const std::string & database, const std::string & c
 {
     auto column_element = [](UInt64 index)
     { return makeASTFunction("tupleElement", make_intrusive<ASTIdentifier>("__mongo_column"), makeLiteral(Field(index))); };
-    /** The names of the elements of the named tuples in the type of a column, which are names of
-      * fields as well: a named tuple is a document, while a union converts `Tuple(x Int32)` and
-      * `Tuple(y Int32)` to their common type `Tuple(Int32)`, which drops the names, and an unnamed
-      * tuple is an array. An element name follows the `(` of a `Tuple` or a `, ` and is followed by
-      * a space and its type, which no argument of another type is.
-      */
-    auto tuple_element_names = makeASTFunction(
-        "extractAll", column_element(3), makeLiteral(Field(String(R"re((?:Tuple\(|,[ ])(`(?:[^`\\]|\\.)*`|[A-Za-z_][A-Za-z0-9_]*)[ ])re"))));
+    /// The names of the elements of the named tuples in the type of a column are names of fields as
+    /// well, see `makeMongoTupleElementNames`.
+    auto tuple_element_names = makeMongoTupleElementNames(column_element(3));
     auto lambda = makeASTFunction(
         "lambda",
         makeASTFunction("tuple", make_intrusive<ASTIdentifier>("__mongo_column")),
@@ -1317,21 +1312,20 @@ void translateUnionWith(SelectChain & chain, const rapidjson::Value & stage, con
     auto other_select = other.build();
 
     /** The types of the fields are only known when the query is analyzed, so the query checks that no
-      * field is a boolean on one side and a number on the other (see `makeMongoTypeCategory`). The types
+      * field is a boolean on one side and a number on the other (see `makeMongoTypeCategory`), and that no document of a field loses its field names. The types
       * of their fields come from a scalar subquery that reads none of their documents, which yields
-      * one row thanks to the aggregation: `(SELECT [<category of toTypeName(any(<field>))>, ...] FROM
+      * one row thanks to the aggregation: `(SELECT [toTypeName(any(<field>)), ...] FROM
       * (<theirs>) WHERE 0)`, and the check is made in our pipeline, where the types of our fields are
       * constants. Both are constants, so the check is done when the query is analyzed. The probe
       * copies the other pipeline, not ours: ours holds every stage and union before this one, and a
       * copy of it in every union would double the query with each consecutive `$unionWith`.
       */
-    auto our_categories = makeASTFunction("array");
-    auto their_categories = makeASTFunction("array");
+    auto our_types = makeASTFunction("array");
+    auto their_types = makeASTFunction("array");
     for (const auto & name : ours.names)
     {
-        our_categories->arguments->children.push_back(makeMongoTypeCategory(makeASTFunction("toTypeName", make_intrusive<ASTIdentifier>(name))));
-        their_categories->arguments->children.push_back(
-            makeMongoTypeCategory(makeASTFunction("toTypeName", makeASTFunction("any", make_intrusive<ASTIdentifier>(name)))));
+        our_types->arguments->children.push_back(makeASTFunction("toTypeName", make_intrusive<ASTIdentifier>(name)));
+        their_types->arguments->children.push_back(makeASTFunction("toTypeName", makeASTFunction("any", make_intrusive<ASTIdentifier>(name))));
     }
     /** The probe is a copy of the other pipeline, which is also kept as the branch of the union. A
       * `$unionWith` nested in the pipeline of another one is thus copied twice, and each level of
@@ -1349,15 +1343,26 @@ void translateUnionWith(SelectChain & chain, const rapidjson::Value & stage, con
             max_union_probe_elements);
     SelectChain probe(makeSubquery(other_select->clone()));
     probe.select_list = make_intrusive<ASTExpressionList>();
-    probe.select_list->children.push_back(std::move(their_categories));
+    probe.select_list->children.push_back(std::move(their_types));
     probe.where = makeLiteral(Field(UInt64(0)));
+    /// The names of the fields of a document a field holds are checked as well, see `makeMongoTupleNamesDiffer`.
+    auto our_type = make_intrusive<ASTIdentifier>("__mongo_ours");
+    auto their_type = make_intrusive<ASTIdentifier>("__mongo_theirs");
+    auto incompatible = makeASTFunction(
+        "lambda",
+        makeASTFunction("tuple", our_type->clone(), their_type->clone()),
+        makeASTFunction(
+            "or",
+            makeMongoCategoriesConvertBoolean(makeMongoTypeCategory(our_type), makeMongoTypeCategory(their_type)),
+            makeMongoTupleNamesDiffer(our_type, their_type)));
     auto check = makeASTFunction(
         "equals",
         makeASTFunction(
             "throwIf",
-            makePairsBooleanWithNumber(std::move(our_categories), makeSubquery(probe.build())),
+            makeASTFunction("arrayExists", std::move(incompatible), std::move(our_types), makeSubquery(probe.build())),
             makeLiteral(Field(String("'$unionWith' requires that no field is a boolean in one of the pipelines and a number in the other, "
-                                     "because the union would convert the booleans into numbers")))),
+                                     "and that the documents the fields hold have the same field names in both pipelines, "
+                                     "because the union would convert the booleans into numbers and the documents into arrays")))),
         makeLiteral(Field(UInt64(0))));
 
     if (!chain.onlyFiltered())

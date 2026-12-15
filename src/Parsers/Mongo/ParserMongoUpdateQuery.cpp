@@ -486,7 +486,9 @@ namespace
   * that does not survive the move would be lost. The move is only allowed when the type of the
   * target holds every value of the type of the source: when it is the common type of both, which
   * the type of an array of the two is of, and when no boolean becomes a number or the other way
-  * around, see `makeMongoCategoriesConvertBoolean`. The type names are constants, so the check fails
+  * around, see `makeMongoCategoriesConvertBoolean`, and no document loses the names of its fields,
+  * see `makeMongoTupleNamesDiffer`: the common type of `Tuple(x Int32)` and `Tuple(Int64)` is the
+  * unnamed tuple, which is an array. The type names are constants, so the check fails
   * while the mutation is validated, before it is submitted.
   */
 ASTPtr makeRenamedValue(const std::string & source, const std::string & target)
@@ -506,7 +508,10 @@ ASTPtr makeRenamedValue(const std::string & source, const std::string & target)
         makeASTFunction(
             "or",
             makeASTFunction("notEquals", std::move(common_type), std::move(target_array_type)),
-            makeMongoCategoriesConvertBoolean(type_category(source), type_category(target))),
+            makeMongoCategoriesConvertBoolean(type_category(source), type_category(target)),
+            makeMongoTupleNamesDiffer(
+                makeASTFunction("toTypeName", make_intrusive<ASTIdentifier>(source)),
+                makeASTFunction("toTypeName", make_intrusive<ASTIdentifier>(target)))),
         fmt::format("'$rename' cannot move the field '{}' to the field '{}', whose type does not hold every value of its type", source, target));
 }
 

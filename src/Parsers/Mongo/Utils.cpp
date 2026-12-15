@@ -6,6 +6,7 @@
 #include <string>
 
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTOrderByElement.h>
 #include <Common/StringUtils.h>
@@ -891,6 +892,110 @@ ASTPtr withFoldedCheck(ASTPtr value, ASTPtr failed, const String & message)
         make_intrusive<ASTLiteral>(Field(UInt64(1))));
 }
 
+namespace
+{
+
+bool isNumericField(Field::Types::Which type)
+{
+    switch (type)
+    {
+        case Field::Types::UInt64:
+        case Field::Types::Int64:
+        case Field::Types::Float64:
+        case Field::Types::UInt128:
+        case Field::Types::Int128:
+        case Field::Types::UInt256:
+        case Field::Types::Int256:
+        case Field::Types::Decimal32:
+        case Field::Types::Decimal64:
+        case Field::Types::Decimal128:
+        case Field::Types::Decimal256:
+            return true;
+        default:
+            return false;
+    }
+}
+
+/** Whether the scalars of the array `ast`, at any level of its nested arrays, are all literals, and
+  * whether one of them is a boolean and another one a number.
+  */
+void collectBooleansAndNumbers(const ASTPtr & ast, bool & only_literals, bool & has_boolean, bool & has_number)
+{
+    if (const auto * function = ast->as<ASTFunction>(); function && function->name == "array" && function->arguments)
+    {
+        for (const auto & argument : function->arguments->children)
+            collectBooleansAndNumbers(argument, only_literals, has_boolean, has_number);
+        return;
+    }
+    const auto * literal = ast->as<ASTLiteral>();
+    if (!literal)
+    {
+        only_literals = false;
+        return;
+    }
+    if (literal->value.getType() == Field::Types::Bool)
+        has_boolean = true;
+    else if (isNumericField(literal->value.getType()))
+        has_number = true;
+}
+
+}
+
+ASTPtr makeMongoArrayKeepingBooleans(ASTPtr array)
+{
+    const auto * function = array->as<ASTFunction>();
+    if (!function || function->name != "array" || !function->arguments || function->arguments->children.size() < 2)
+        return array;
+    const auto & elements = function->arguments->children;
+
+    bool only_literals = true;
+    bool has_boolean = false;
+    bool has_number = false;
+    collectBooleansAndNumbers(array, only_literals, has_boolean, has_number);
+    if (only_literals)
+    {
+        if (!has_boolean || !has_number)
+            return array;
+        bool changed = false;
+        return makeDynamicElementsForm(array, /* mixed = */ true, changed);
+    }
+
+    /// The types of fields are only known when the query is analyzed. An element that is neither a
+    /// literal nor a field is not copied, so that nested arrays do not multiply the query.
+    for (const auto & element : elements)
+        if (!element->as<ASTLiteral>() && !element->as<ASTIdentifier>())
+            return array;
+
+    auto dynamic_form = makeASTFunction("array");
+    auto categories = makeASTFunction("array");
+    for (const auto & element : elements)
+    {
+        ASTPtr value = element;
+        if (const auto * literal = element->as<ASTLiteral>())
+        {
+            const auto & field = literal->value;
+            if (field.getType() == Field::Types::Int64
+                || (field.getType() == Field::Types::UInt64 && field.safeGet<UInt64>() <= static_cast<UInt64>(std::numeric_limits<Int64>::max())))
+                value = makeASTFunction("CAST", element->clone(), make_intrusive<ASTLiteral>(Field(String("Int64"))));
+        }
+        dynamic_form->arguments->children.push_back(
+            makeASTFunction("CAST", value->clone(), make_intrusive<ASTLiteral>(Field(String("Dynamic")))));
+        categories->arguments->children.push_back(makeMongoTypeCategory(makeASTFunction("toTypeName", element->clone())));
+    }
+    /// The categories of the elements differ, and one of them holds a boolean: the distinct ones,
+    /// joined by `|`, have both a `|` and a `Bool`. This is also so when the other element is a
+    /// `Dynamic`, which keeps the booleans anyway, and is then converted to a `Dynamic` without harm.
+    auto converts_boolean = makeASTFunction(
+        "match",
+        makeASTFunction("arrayStringConcat", makeASTFunction("arrayDistinct", std::move(categories)), make_intrusive<ASTLiteral>(Field(String("|")))),
+        make_intrusive<ASTLiteral>(Field(String(R"(Bool.*\||\|.*Bool)"))));
+    return makeASTFunction(
+        "tupleElement",
+        makeASTFunction("tuple", std::move(dynamic_form), std::move(array)),
+        makeASTFunction(
+            "if", std::move(converts_boolean), make_intrusive<ASTLiteral>(Field(UInt64(1))), make_intrusive<ASTLiteral>(Field(UInt64(2)))));
+}
+
 ASTPtr makeMongoTypeCategory(const ASTPtr & type_name)
 {
     /// No lambda, so that the analyzer folds it also while a mutation is validated, and the type name
@@ -917,6 +1022,30 @@ ASTPtr makeMongoCategoriesConvertBoolean(const ASTPtr & ours, const ASTPtr & the
             "match",
             makeASTFunction("concat", ours->clone(), theirs->clone()),
             make_intrusive<ASTLiteral>(Field(String("^[^D]*Bool[^D]*$")))));
+}
+
+ASTPtr makeMongoTupleElementNames(const ASTPtr & type_name)
+{
+    return makeASTFunction(
+        "extractAll",
+        type_name->clone(),
+        make_intrusive<ASTLiteral>(Field(String(R"re((?:Tuple\(\s*|,\s+)(`(?:[^`\\]|\\.)*`|[A-Za-z_][A-Za-z0-9_]*)[ ])re"))));
+}
+
+ASTPtr makeMongoTupleNamesDiffer(const ASTPtr & ours, const ASTPtr & theirs)
+{
+    auto mentions_tuple = [](const ASTPtr & type_name)
+    {
+        return makeASTFunction(
+            "greater",
+            makeASTFunction("position", type_name->clone(), make_intrusive<ASTLiteral>(Field(String("Tuple(")))),
+            make_intrusive<ASTLiteral>(Field(UInt64(0))));
+    };
+    return makeASTFunction(
+        "and",
+        mentions_tuple(ours),
+        mentions_tuple(theirs),
+        makeASTFunction("notEquals", makeMongoTupleElementNames(ours), makeMongoTupleElementNames(theirs)));
 }
 
 ASTPtr makeRepresentableConstant(ASTPtr value, ASTPtr type, const String & message)

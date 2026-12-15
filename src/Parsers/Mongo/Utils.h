@@ -196,6 +196,34 @@ ASTPtr makeMongoTypeCategory(const ASTPtr & type_name);
   */
 ASTPtr makeMongoCategoriesConvertBoolean(const ASTPtr & ours, const ASTPtr & theirs);
 
+/** The array expression `array` of an aggregation, such that it keeps its booleans next to numbers.
+  * The common type of the elements of a ClickHouse `array` converts them: `[true, 2]` is an
+  * `Array(Bool)` `[true, true]`, while Mongo keeps the elements as they are. So when one element is a
+  * boolean and another one a number, the elements are converted to `Dynamic`: statically when all of
+  * them, also in nested arrays, are literals, and otherwise, when every element is a literal or a
+  * field, by a choice that the query folds when it is analyzed, from the types of the elements.
+  * Another array is kept as it is.
+  */
+ASTPtr makeMongoArrayKeepingBooleans(ASTPtr array);
+
+/** The names of the elements of the named tuples that a type named by `type_name` mentions, in order,
+  * as an `Array(String)`. A named tuple is a document, and the names of its elements are names of
+  * fields, while an unnamed tuple is an array. An element name follows the `(` of a `Tuple` or a `,`
+  * and white space - `toTypeName` puts each element of a named tuple on a line of its own - and is
+  * followed by a space and its type, which no argument of another type is.
+  */
+ASTPtr makeMongoTupleElementNames(const ASTPtr & type_name);
+
+/** Whether converting the values of a field of the type named by `ours` and of one of the type named
+  * by `theirs` to their common type, or to `theirs`, may lose the names of the fields of a document:
+  * both types mention a `Tuple`, and the names of their tuple elements differ. The common type of
+  * `Tuple(x Int32)` and `Tuple(y Int32)` or `Tuple(Int64)` is an unnamed tuple, which is an array
+  * rather than a document. A `Dynamic` holds a tuple with its names, so a type without a `Tuple` keeps
+  * them. This rejects some conversions that would keep the names, such as the one of a
+  * `Tuple(a Tuple(x Int32))` into a `Tuple(a Dynamic)`, rather than let one of them lose them.
+  */
+ASTPtr makeMongoTupleNamesDiffer(const ASTPtr & ours, const ASTPtr & theirs);
+
 /** The most operands an arithmetic operator such as `$add` takes. ClickHouse has only the binary
   * operations, so the operands of one operator become a tree of them. The tree is balanced, so its
   * depth is only the logarithm of the number of operands, but each operand is still repeated in

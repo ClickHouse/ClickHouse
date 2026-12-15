@@ -2454,7 +2454,7 @@ ASTPtr parseMongoAggregateExpression(const rapidjson::Value & value)
         elements.reserve(value.Size());
         for (const auto & element : value.GetArray())
             elements.push_back(parseMongoAggregateExpression(element));
-        return makeFunction("array", std::move(elements));
+        return makeMongoArrayKeepingBooleans(makeFunction("array", std::move(elements)));
     }
 
     if (value.IsObject())
