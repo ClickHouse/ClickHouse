@@ -13,8 +13,6 @@
 
 #include <functional>
 #include <map>
-#include <Common/MapWithMemoryTracking.h>
-#include <Common/SetWithMemoryTracking.h>
 
 
 namespace DB
@@ -123,11 +121,11 @@ ASTPtr caseInsensitivePosition(const ASTPtr & haystack, const ASTPtr & needle)
     return makeASTFunction("positionCaseInsensitiveUTF8", asString(haystack), asString(needle));
 }
 
-const MapWithMemoryTracking<String, Entry> & scalarFunctions()
+const std::map<String, Entry> & scalarFunctions()
 {
-    static const MapWithMemoryTracking<String, Entry> functions = []
+    static const std::map<String, Entry> functions = []
     {
-        MapWithMemoryTracking<String, Entry> result;
+        std::map<String, Entry> result;
 
         /// ---- Conditional ------------------------------------------------------------
         result.emplace("iif", rename("if", 3, 3));
@@ -161,9 +159,8 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
             Entry{1, 1, [](const ASTs & a) -> ASTPtr { return makeASTFunction("notEquals", asString(a[0]), litS("")); }});
 
         /// ---- Strings ----------------------------------------------------------------
-        /// `strlen` is the length in characters and `string_size` is the size in bytes.
         result.emplace("strlen", rename("lengthUTF8", 1, 1));
-        result.emplace("string_size", rename("length", 1, 1));
+        result.emplace("string_size", rename("lengthUTF8", 1, 1));
         /// Case mapping in Kusto is Unicode, so these are the UTF-8 functions rather than the
         /// ASCII ones - which means they are only available in a build with ICU.
         result.emplace("toupper", rename("upperUTF8", 1, 1));
@@ -681,7 +678,7 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
                 3,
                 [](const ASTs & arguments) -> ASTPtr
                 {
-                    static const MapWithMemoryTracking<String, String> periods{
+                    static const std::map<String, String> periods{
                         {"year", "addYears"},         {"quarter", "addQuarters"},
                         {"month", "addMonths"},       {"week", "addWeeks"},
                         {"day", "addDays"},           {"hour", "addHours"},
@@ -704,7 +701,7 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
                 2,
                 [](const ASTs & arguments) -> ASTPtr
                 {
-                    static const MapWithMemoryTracking<String, String> parts{
+                    static const std::map<String, String> parts{
                         {"year", "toYear"},           {"quarter", "toQuarter"},
                         {"month", "toMonth"},         {"week_of_year", "toISOWeek"},
                         {"weekofyear", "toISOWeek"},  {"day", "toDayOfMonth"},
@@ -713,7 +710,7 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
                     };
                     /// The sub-second parts are cumulative rather than disjoint: for
                     /// `.7654321` Kusto answers 765, 765432 and 765432100.
-                    static const MapWithMemoryTracking<String, Int64> fractions{
+                    static const std::map<String, Int64> fractions{
                         {"millisecond", 1000}, {"microsecond", 1000000}, {"nanosecond", 1000000000},
                     };
 
@@ -809,18 +806,14 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
                 1,
                 1,
                 [](const ASTs & a) -> ASTPtr
-                {
-                    return makeASTFunction("toDateTime64", makeASTFunction("divide", a[0], lit(Float64(1000000))), lit(UInt64(7)), litS("UTC"));
-                }});
+                { return makeASTFunction("toDateTime64", makeASTFunction("divide", a[0], litI(1000000)), litI(7), litS("UTC")); }});
         result.emplace(
             "unixtime_nanoseconds_todatetime",
             Entry{
                 1,
                 1,
                 [](const ASTs & a) -> ASTPtr
-                {
-                    return makeASTFunction("toDateTime64", makeASTFunction("divide", a[0], lit(Float64(1000000000))), lit(UInt64(7)), litS("UTC"));
-                }});
+                { return makeASTFunction("toDateTime64", makeASTFunction("divide", a[0], litI(1000000000)), litI(7), litS("UTC")); }});
         result.emplace("week_of_year", Entry{1, 1, [](const ASTs & a) -> ASTPtr { return makeASTFunction("toISOWeek", a[0]); }});
         result.emplace(
             "unixtime_seconds_todatetime",
@@ -831,9 +824,7 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
                 1,
                 1,
                 [](const ASTs & a) -> ASTPtr
-                {
-                    return makeASTFunction("toDateTime64", makeASTFunction("divide", a[0], lit(Float64(1000))), lit(UInt64(7)), litS("UTC"));
-                }});
+                { return makeASTFunction("toDateTime64", makeASTFunction("divide", a[0], litI(1000)), litI(7), litS("UTC")); }});
         result.emplace(
             "datetime_diff",
             Entry{
@@ -1302,11 +1293,11 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
     return functions;
 }
 
-const MapWithMemoryTracking<String, Entry> & aggregateFunctions()
+const std::map<String, Entry> & aggregateFunctions()
 {
-    static const MapWithMemoryTracking<String, Entry> functions = []
+    static const std::map<String, Entry> functions = []
     {
-        MapWithMemoryTracking<String, Entry> result;
+        std::map<String, Entry> result;
 
         result.emplace("count", rename("count", 0, 0));
         result.emplace("sum", rename("sum", 1, 1));
@@ -1426,9 +1417,9 @@ ASTPtr kqlCaseInsensitiveEquals(const ASTPtr & left, const ASTPtr & right)
         makeASTFunction("equals", caseInsensitivePosition(left, right), litI(1)));
 }
 
-static const SetWithMemoryTracking<String> & unsupportedKQLFunctions()
+static const std::set<String> & unsupportedKQLFunctions()
 {
-    static const SetWithMemoryTracking<String> names{
+    static const std::set<String> names{
         "array_rotate_left", "array_rotate_right", "array_shift_left", "array_shift_right",
         "array_sort_asc", "array_sort_desc", "bag_has_key", "bag_keys", "bag_merge", "bag_pack",
         "bag_pack_columns", "bag_remove_keys", "bag_set_key", "bag_unpack",

@@ -22,7 +22,7 @@ public:
 
         if (query_node->hasOrderBy())
         {
-            QueryTreeNodeConstRawPtrWithLocalHashSet unique_expressions_nodes_set;
+            QueryTreeNodeConstRawPtrWithHashSet unique_expressions_nodes_set;
             QueryTreeNodes result_nodes;
 
             auto & query_order_by_nodes = query_node->getOrderBy().getNodes();
@@ -38,14 +38,9 @@ public:
                     continue;
                 }
 
-                const auto * expression = sort_node_typed.getExpression().get();
-                if (unique_expressions_nodes_set.contains(expression))
-                    continue;
-
-                /// Different values can be equal with a collation, so the following keys are not redundant after it.
-                if (!sort_node_typed.getCollator())
-                    unique_expressions_nodes_set.emplace(expression);
-                result_nodes.push_back(sort_node);
+                auto [_, inserted] = unique_expressions_nodes_set.emplace(sort_node_typed.getExpression().get());
+                if (inserted)
+                    result_nodes.push_back(sort_node);
             }
 
             query_order_by_nodes = std::move(result_nodes);
@@ -53,7 +48,7 @@ public:
 
         if (query_node->hasLimitBy())
         {
-            QueryTreeNodeConstRawPtrWithLocalHashSet unique_expressions_nodes_set;
+            QueryTreeNodeConstRawPtrWithHashSet unique_expressions_nodes_set;
             QueryTreeNodes result_nodes;
 
             auto & query_limit_by_nodes = query_node->getLimitBy().getNodes();

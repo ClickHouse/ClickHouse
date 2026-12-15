@@ -13,6 +13,8 @@ user="user_06184_${CLICKHOUSE_DATABASE}"
 user_client="$CLICKHOUSE_CLIENT --user $user --password password"
 db="${CLICKHOUSE_DATABASE}"
 dir="${CLICKHOUSE_TEST_UNIQUE_NAME}"
+# The `FileLog` engine in this release requires an absolute path inside `user_files_path`.
+abs_dir="${USER_FILES_PATH}/${dir}"
 
 mkdir -p "${USER_FILES_PATH}/${dir:?}"
 echo "line" > "${USER_FILES_PATH}/${dir:?}/a.txt"
@@ -33,7 +35,7 @@ $CLICKHOUSE_CLIENT --multiline -q "
     CREATE USER $user IDENTIFIED WITH plaintext_password BY 'password';
 
     CREATE TABLE secret (path String, format String) ENGINE = MergeTree ORDER BY path;
-    INSERT INTO secret VALUES ('$dir', 'LineAsString');
+    INSERT INTO secret VALUES ('$abs_dir', 'LineAsString');
 
     GRANT CREATE TABLE, DROP TABLE, SHOW TABLES ON $db.file_log_path TO $user;
     GRANT CREATE TABLE, DROP TABLE, SHOW TABLES ON $db.file_log_format TO $user;
@@ -41,7 +43,7 @@ $CLICKHOUSE_CLIENT --multiline -q "
 "
 
 create_path="CREATE TABLE $db.file_log_path (line String) ENGINE = FileLog((SELECT any(path) FROM $db.secret), 'LineAsString')"
-create_format="CREATE TABLE $db.file_log_format (line String) ENGINE = FileLog('$dir', (SELECT any(format) FROM $db.secret))"
+create_format="CREATE TABLE $db.file_log_format (line String) ENGINE = FileLog('$abs_dir', (SELECT any(format) FROM $db.secret))"
 
 echo "--- the user has no grant on the table used in the arguments"
 result -q "$create_path"
@@ -53,7 +55,7 @@ $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $db.secret TO $user"
 result -q "$create_path"
 result -q "$create_format"
 $CLICKHOUSE_CLIENT -q "
-    SELECT name, replaceOne(engine_full, '$dir', 'dir') FROM system.tables
+    SELECT name, replaceOne(engine_full, '$abs_dir', 'dir') FROM system.tables
     WHERE database = currentDatabase() AND name LIKE 'file_log%' ORDER BY name"
 
 $CLICKHOUSE_CLIENT --multiline -q "
