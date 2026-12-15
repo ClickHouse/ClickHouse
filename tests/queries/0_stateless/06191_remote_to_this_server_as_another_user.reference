@@ -1,22 +1,22 @@
 remote() to this server as another user
-ACCESS_DENIED
-ACCESS_DENIED
-ACCESS_DENIED
-ACCESS_DENIED
+REFUSED
+REFUSED
+REFUSED
+REFUSED
 remote() to this server as the same user
 1
 4
 Remote table engine
-ACCESS_DENIED
-ACCESS_DENIED
-ACCESS_DENIED
-ACCESS_DENIED
+REFUSED
+REFUSED
+REFUSED
+REFUSED
 3
 1
 3
 5
 cluster of a Replicated database
-ACCESS_DENIED
+REFUSED
 1
-ACCESS_DENIED
+REFUSED
 1

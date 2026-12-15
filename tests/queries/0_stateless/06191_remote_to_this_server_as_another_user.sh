@@ -20,13 +20,20 @@ $CLICKHOUSE_CLIENT --query "
     CREATE USER ${bob} IDENTIFIED WITH no_password;
     GRANT SELECT, INSERT, CREATE TABLE ON ${CLICKHOUSE_DATABASE}.* TO ${svc};
     GRANT REMOTE ON *.*, CREATE TEMPORARY TABLE ON *.* TO ${svc}, ${bob};
+    GRANT SELECT, SHOW COLUMNS ON system.one TO ${svc}, ${bob};
 "
+
+# Prints `REFUSED` only for the refusal of a query to this server itself: any other error prints nothing.
+function refused()
+{
+    grep -o -m1 -E '^[0-9]+$|Refusing to send a query to this server itself' | sed 's/^Refusing.*/REFUSED/'
+}
 
 function run()
 {
     local user=$1
     local query=$2
-    $CLICKHOUSE_CLIENT --user "$user" --query "$query" 2>&1 | grep -o -m1 -E '^[0-9]+$|ACCESS_DENIED'
+    $CLICKHOUSE_CLIENT --user "$user" --query "$query" 2>&1 | refused
 }
 
 as_svc="remote('127.0.0.2:${CLICKHOUSE_PORT_TCP}', ${CLICKHOUSE_DATABASE}, t, '${svc}', '')"
@@ -43,7 +50,7 @@ run "$svc" "INSERT INTO FUNCTION ${as_svc} VALUES (3)"
 run "$svc" "SELECT count() FROM remote('127.0.0.{2,3}:${CLICKHOUSE_PORT_TCP}', ${CLICKHOUSE_DATABASE}, t, '${svc}', '')"
 
 echo "Remote table engine"
-$CLICKHOUSE_CLIENT --query "CREATE TABLE r_default (x UInt64) ENGINE = Remote('127.0.0.2:${CLICKHOUSE_PORT_TCP}', ${CLICKHOUSE_DATABASE}, t, '${svc}', '')" 2>&1 | grep -o -m1 'ACCESS_DENIED'
+$CLICKHOUSE_CLIENT --query "CREATE TABLE r_default (x UInt64) ENGINE = Remote('127.0.0.2:${CLICKHOUSE_PORT_TCP}', ${CLICKHOUSE_DATABASE}, t, '${svc}', '')" 2>&1 | refused
 run "$svc" "CREATE TABLE r_svc (x UInt64) ENGINE = Remote('127.0.0.2:${CLICKHOUSE_PORT_TCP}', ${CLICKHOUSE_DATABASE}, t, '${svc}', '')"
 $CLICKHOUSE_CLIENT --query "GRANT SELECT, INSERT ON ${CLICKHOUSE_DATABASE}.r_svc TO ${bob}"
 run "$bob" "SELECT x FROM r_svc"
