@@ -6470,7 +6470,8 @@ def prepare_paused_snapshot_load(started_cluster, table_name):
 
 def release_paused_snapshot_load(instance):
     # Wake up the paused worker thread, so it finishes the kernel call and frees its handles.
-    instance.query(f"SYSTEM NOTIFY FAILPOINT {SNAPSHOT_LOAD_PAUSE_FAILPOINT}")
+    # Disabling wakes a paused thread and is a no-op if the failpoint was never armed, unlike
+    # `SYSTEM NOTIFY FAILPOINT`, which throws without a wait channel and would mask the test's error.
     instance.query(f"SYSTEM DISABLE FAILPOINT {SNAPSHOT_LOAD_PAUSE_FAILPOINT}")
 
 
@@ -6664,11 +6665,41 @@ def test_kill_waiter_on_shared_snapshot_load(started_cluster):
                 break
             time.sleep(0.1)
 
+        # Counted when the query starts waiting for a snapshot load.
+        killed_is_waiting = False
+        for _ in range(300):
+            if killed_future.done():
+                break
+            if (
+                int(
+                    instance.query(
+                        f"SELECT sum(ProfileEvents['DeltaLakeSnapshotInitializations']) FROM system.processes WHERE query_id = '{killed_id}'"
+                    )
+                )
+                >= 1
+            ):
+                killed_is_waiting = True
+                break
+            time.sleep(0.1)
+        assert killed_is_waiting and not killed_future.done()
+
+        # Both queries wait for one load: a load of its own for the second query would be paused
+        # as well and show up as a second worker. Workers of loads released by earlier tests may
+        # still be finishing, so wait for the count to settle.
+        for _ in range(300):
+            if get_snapshot_load_workers(instance) == 1:
+                break
+            time.sleep(0.1)
+        assert get_snapshot_load_workers(instance) == 1
+
         # The killed query is a plain waiter (the load was started by the first query);
         # it must be cancellable although the kernel call has not returned yet.
         instance.query(f"KILL QUERY WHERE query_id = '{killed_id}' ASYNC")
         error = killed_future.result(timeout=60)
         assert "QUERY_WAS_CANCELLED" in error, error
+        # The other query still waits for the load, so it is not given up as stuck.
+        assert get_stuck_snapshot_loads(instance) == 0
+        assert get_snapshot_load_workers(instance) == 1
         # The build keeps running and the first waiter is still waiting for it.
         assert (
             instance.query(
@@ -7010,9 +7041,11 @@ def test_create_table_concurrent_race_verification_timeout(started_cluster):
         instance.query(f"SYSTEM NOTIFY FAILPOINT {failpoint}")
         thread.join()
     finally:
-        instance.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
-        release_paused_snapshot_load(instance)
-        thread.join()
+        try:
+            instance.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+            release_paused_snapshot_load(instance)
+        finally:
+            thread.join()
 
     error = create_result[0]
     if isinstance(error, BaseException):
