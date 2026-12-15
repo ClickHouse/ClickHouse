@@ -60,7 +60,6 @@
 namespace DB::CoordinationSetting
 {
     extern const CoordinationSettingsBool compress_snapshots_with_zstd_format;
-    extern const CoordinationSettingsUInt64 min_request_size_for_cache;
     extern const CoordinationSettingsUInt64 snapshot_transfer_chunk_size;
     extern const CoordinationSettingsBool snapshot_transfer_remote_disk_streaming;
 }
@@ -1662,7 +1661,6 @@ TEST_P(CoordinationTest, ApplySnapshotAfterDiscardingDivergedLog)
 
             auto settings = std::make_shared<DB::CoordinationSettings>();
             (*settings)[DB::CoordinationSetting::compress_snapshots_with_zstd_format] = true;
-            (*settings)[DB::CoordinationSetting::min_request_size_for_cache] = 1;
             auto ctx = ::makeKeeperContext(GetParam(), settings);
             ctx->setLocalLogsPreprocessed();
             ctx->setDigestEnabled(true);
@@ -1701,11 +1699,13 @@ TEST_P(CoordinationTest, ApplySnapshotAfterDiscardingDivergedLog)
                 return request;
             };
             /// As in the PreAppendLogLeader branch of `KeeperServer::callbackFunc`.
-            const auto leader_pre_append = [&](nuraft::buffer & data)
+            const auto leader_pre_append = [&](const LogEntryPtr & entry)
             {
                 DB::KeeperStateMachine::ZooKeeperLogSerializationVersion serialization_version{};
                 size_t patched_fields_offset = 0;
-                auto batch = state_machine->parseRequestBatch(data, /*final=*/false, &serialization_version, &patched_fields_offset);
+                auto & data = entry->get_buf();
+                auto batch = state_machine->parseRequestBatch(
+                    data, /*final=*/false, &serialization_version, &patched_fields_offset, entry.get());
                 batch->first_zxid = state_machine->getNextZxid();
                 auto digest = state_machine->preprocessBatch(*batch, /*lock_mutex=*/true);
                 ASSERT_TRUE(digest.has_value());
@@ -1725,7 +1725,7 @@ TEST_P(CoordinationTest, ApplySnapshotAfterDiscardingDivergedLog)
                 make_entry(1, 4, make_set("/node", "old_4"))};
             for (size_t i = 0; i < old_entries.size(); ++i)
             {
-                leader_pre_append(old_entries[i]->get_buf());
+                leader_pre_append(old_entries[i]);
                 changelog.append(old_entries[i]);
                 state_machine->pre_commit(i + 2, old_entries[i]->get_buf());
             }
@@ -1888,11 +1888,13 @@ TEST_P(CoordinationTest, StartupDiscardsLogNotContinuingSnapshot)
                     request->version = -1;
                     return request;
                 };
-                const auto leader_pre_append = [&](nuraft::buffer & data)
+                const auto leader_pre_append = [&](const LogEntryPtr & entry)
                 {
                     DB::KeeperStateMachine::ZooKeeperLogSerializationVersion serialization_version{};
                     size_t patched_fields_offset = 0;
-                    auto batch = state_machine->parseRequestBatch(data, /*final=*/false, &serialization_version, &patched_fields_offset);
+                    auto & data = entry->get_buf();
+                    auto batch = state_machine->parseRequestBatch(
+                        data, /*final=*/false, &serialization_version, &patched_fields_offset, entry.get());
                     batch->first_zxid = state_machine->getNextZxid();
                     auto digest = state_machine->preprocessBatch(*batch, /*lock_mutex=*/true);
                     ASSERT_TRUE(digest.has_value());
@@ -1912,7 +1914,7 @@ TEST_P(CoordinationTest, StartupDiscardsLogNotContinuingSnapshot)
                     make_entry(old_term, 4, make_set("/node", "old_4"))};
                 for (size_t i = 0; i < old_entries.size(); ++i)
                 {
-                    leader_pre_append(old_entries[i]->get_buf());
+                    leader_pre_append(old_entries[i]);
                     changelog.append(old_entries[i]);
                     state_machine->pre_commit(i + 2, old_entries[i]->get_buf());
                 }
