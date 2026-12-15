@@ -70,6 +70,10 @@ CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tg
 CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tgt EMPTY
     AS SELECT k FROM es_src
     SETTINGS max_execution_time = 1, timeout_overflow_mode = 'break'; -- { serverError NOT_IMPLEMENTED }
+-- The mode `any` of `group_by_overflow_mode` skips the keys that do not fit, so it is a partial result too.
+CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tgt EMPTY
+    AS SELECT k FROM es_src GROUP BY k
+    SETTINGS max_rows_to_group_by = 1, group_by_overflow_mode = 'any'; -- { serverError NOT_IMPLEMENTED }
 SET result_overflow_mode = 'break';
 CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tgt EMPTY
     AS SELECT k FROM es_src; -- { serverError NOT_IMPLEMENTED }

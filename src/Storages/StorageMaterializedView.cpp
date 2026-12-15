@@ -146,11 +146,16 @@ void checkSettingsOfIncrementalRefresh(const Settings & query_settings)
     /// The exception is `read_overflow_mode` and `read_overflow_mode_leaf`: the streaming read of `MergeTree` applies
     /// `max_rows_to_read` and `max_bytes_to_read` as the budget of a read round, so it stops between rounds and reports
     /// the cursor after the rows it has read, and the following refresh continues from there.
+    /// The mode `any` of `group_by_overflow_mode` also returns a partial result: the keys that do not fit are skipped.
     auto check_overflow_mode = [](const char * name, OverflowMode mode)
     {
         if (mode == OverflowMode::BREAK)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "The setting `{}` = 'break' is not supported in the query of an incremental refresh, "
+                "because a partial result would lose the rows of the source", name);
+        if (mode == OverflowMode::ANY)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "The setting `{}` = 'any' is not supported in the query of an incremental refresh, "
                 "because a partial result would lose the rows of the source", name);
     };
     check_overflow_mode("group_by_overflow_mode", query_settings[Setting::group_by_overflow_mode]);
