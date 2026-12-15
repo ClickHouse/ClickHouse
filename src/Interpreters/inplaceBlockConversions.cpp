@@ -48,6 +48,7 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageDummy.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 
@@ -227,41 +228,6 @@ std::vector<std::pair<String, String>> getReferencesToSubcolumns(
 
 namespace
 {
-
-/// A default expression may reference a subcolumn of another column, e.g. `c.n.x` of the column `c.n`.
-/// When that column is missing from the block, it is computed by its own default expression under its
-/// name as an alias. An identifier is bound to an alias by its first part, so `c.n.x` cannot be bound to
-/// the alias `c.n`. Rewrite such a reference as an explicit `getSubcolumn` of its column, which then is
-/// a required column of the default expression as well.
-/// A reference whose owning column is in the block is rewritten too: the column may be in the block only
-/// because the caller generated it, e.g. `addMissingDefaults` fills an omitted column without a default with
-/// the default value of its type before it evaluates the defaults. The analyzer would bind `c.n.x` to an input
-/// subcolumn, which the caller can extract only from the columns it was given, not from a generated one.
-/// Only a reference which is itself a column of the block is left as is.
-/// Identifiers bound to aliases or lambda parameters of the expression itself are not references to columns.
-/// `defined_column` is the column whose default expression it is: it does not own the references (see `tryGetColumnOwningSubcolumn`).
-void replaceReferencesToSubcolumnsOfMissingColumns(
-    ASTPtr & ast, const Block & block, const ColumnsDescription & columns, const String & defined_column)
-{
-    forEachUnboundIdentifier(ast, [&](ASTPtr & identifier_ast, const ASTIdentifier & identifier)
-    {
-        const String & name = identifier.name();
-        if (block.has(name) || columns.has(name))
-            return;
-
-        auto owner = tryGetColumnOwningSubcolumn(columns, name, defined_column);
-        /// A reference to a subcolumn of the defined column itself can never be evaluated: leave it as is.
-        if (!owner || owner->first == defined_column)
-            return;
-
-        auto subcolumn = makeASTFunction(
-            "getSubcolumn",
-            make_intrusive<ASTIdentifier>(owner->first),
-            make_intrusive<ASTLiteral>(owner->second));
-        subcolumn->setAlias(identifier.tryGetAlias());
-        identifier_ast = std::move(subcolumn);
-    });
-}
 
 /// The parameters of `lambda(tuple(x, y), body)`, see `RequiredSourceColumnsMatcher`.
 std::vector<ASTPtr *> getLambdaParameters(ASTFunction & lambda)
@@ -643,6 +609,79 @@ void replaceIdentifierWithSubcolumnExtraction(
         replaceIdentifierWithSubcolumnExtraction(child, name, column_name, subcolumn_name, lambda_parameters, callable_names);
 }
 
+/// Replace the references `name` to a subcolumn in a default expression with `getSubcolumn(column_name, 'subcolumn_name')`,
+/// keeping the bindings of the other identifiers and function calls, see `replaceIdentifierWithSubcolumnExtraction`.
+/// Returns false if the expression has an alias `name`: the identifiers refer to it then, and nothing is replaced.
+bool replaceReferencesToSubcolumn(ASTPtr & expression, const String & name, const String & column_name, const String & subcolumn_name)
+{
+    /// An alias with this name in the expression (`plus(p.size0, 9 AS p.size0)`) is found before the columns,
+    /// also in the bodies of the lambdas that do not bind the name themselves, so the identifiers refer to it.
+    NameSet expression_aliases;
+    collectLambdaBodyAliases(expression, expression_aliases);
+    if (expression_aliases.contains(name))
+        return false;
+
+    /// The function `getSubcolumn` of the replacement must not call a callable alias with its name
+    /// outside of the lambdas, see `collectLambdaBodyLambdaAliases`.
+    if (hasFreeReference(expression, name, {}))
+    {
+        NameSet callable_aliases;
+        collectLambdaBodyLambdaAliases(expression, callable_aliases);
+        if (callable_aliases.contains("getSubcolumn"))
+        {
+            NameSet used_names;
+            collectIdentifierNames(expression, used_names);
+            String new_name = "__alias_getSubcolumn";
+            while (used_names.contains(new_name))
+                new_name += "_";
+            renameLambdaParameterReferences(expression, "getSubcolumn", new_name, {}, /*rename_calls=*/ true, callable_aliases);
+            renameLambdaBodyAliases(expression, "getSubcolumn", new_name);
+        }
+    }
+
+    NameSet callable_names;
+    collectLambdaBodyLambdaAliases(expression, callable_names);
+    replaceIdentifierWithSubcolumnExtraction(expression, name, column_name, subcolumn_name, {}, callable_names);
+    return true;
+}
+
+/// A default expression may reference a subcolumn of another column, e.g. `c.n.x` of the column `c.n`.
+/// When that column is missing from the block, it is computed by its own default expression under its
+/// name as an alias. An identifier is bound to an alias by its first part, so `c.n.x` cannot be bound to
+/// the alias `c.n`. Rewrite such a reference as an explicit `getSubcolumn` of its column, which then is
+/// a required column of the default expression as well.
+/// A reference whose owning column is in the block is rewritten too: the column may be in the block only
+/// because the caller generated it, e.g. `addMissingDefaults` fills an omitted column without a default with
+/// the default value of its type before it evaluates the defaults. The analyzer would bind `c.n.x` to an input
+/// subcolumn, which the caller can extract only from the columns it was given, not from a generated one.
+/// Only a reference which is itself a column of the block is left as is.
+/// Identifiers bound to aliases or lambda parameters of the expression itself are not references to columns.
+/// The replacement keeps the bindings of the other names, e.g. a lambda parameter named like the owning column
+/// is renamed, so that it does not capture the column (see `replaceReferencesToSubcolumn`).
+/// `defined_column` is the column whose default expression it is: it does not own the references (see `tryGetColumnOwningSubcolumn`).
+void replaceReferencesToSubcolumnsOfMissingColumns(
+    ASTPtr & ast, const Block & block, const ColumnsDescription & columns, const String & defined_column)
+{
+    /// The references to replace: the name of the subcolumn, the owning column and the name of the subcolumn in it.
+    MapWithMemoryTracking<String, std::pair<String, String>> references;
+    forEachUnboundIdentifier(ast, [&](ASTPtr &, const ASTIdentifier & identifier)
+    {
+        const String & name = identifier.name();
+        if (references.contains(name) || block.has(name) || columns.has(name))
+            return;
+
+        auto owner = tryGetColumnOwningSubcolumn(columns, name, defined_column);
+        /// A reference to a subcolumn of the defined column itself can never be evaluated: leave it as is.
+        if (!owner || owner->first == defined_column)
+            return;
+
+        references.emplace(name, std::move(*owner));
+    });
+
+    for (const auto & [name, owner] : references)
+        replaceReferencesToSubcolumn(ast, name, owner.first, owner.second);
+}
+
 /// Add all required expressions for missing columns calculation
 void addDefaultRequiredExpressionsRecursively(
     const Block & block,
@@ -696,34 +735,9 @@ void addDefaultRequiredExpressionsRecursively(
             if (block.has(column_name))
                 continue;
 
-            /// An alias with this name in the expression (`plus(p.size0, 9 AS p.size0)`) is found before the columns,
-            /// also in the bodies of the lambdas that do not bind the name themselves, so the identifiers refer to it.
-            NameSet expression_aliases;
-            collectLambdaBodyAliases(column_default_expr, expression_aliases);
-            if (expression_aliases.contains(name))
+            if (!replaceReferencesToSubcolumn(column_default_expr, name, column_name, subcolumn->getSubcolumnName()))
                 continue;
 
-            /// The function `getSubcolumn` of the replacement must not call a callable alias with its name
-            /// outside of the lambdas, see `collectLambdaBodyLambdaAliases`.
-            if (hasFreeReference(column_default_expr, name, {}))
-            {
-                NameSet callable_aliases;
-                collectLambdaBodyLambdaAliases(column_default_expr, callable_aliases);
-                if (callable_aliases.contains("getSubcolumn"))
-                {
-                    NameSet used_names;
-                    collectIdentifierNames(column_default_expr, used_names);
-                    String new_name = "__alias_getSubcolumn";
-                    while (used_names.contains(new_name))
-                        new_name += "_";
-                    renameLambdaParameterReferences(column_default_expr, "getSubcolumn", new_name, {}, /*rename_calls=*/ true, callable_aliases);
-                    renameLambdaBodyAliases(column_default_expr, "getSubcolumn", new_name);
-                }
-            }
-
-            NameSet callable_names;
-            collectLambdaBodyLambdaAliases(column_default_expr, callable_names);
-            replaceIdentifierWithSubcolumnExtraction(column_default_expr, name, column_name, subcolumn->getSubcolumnName(), {}, callable_names);
             required_columns_names.erase(name);
             required_columns_names.insert(column_name);
         }
