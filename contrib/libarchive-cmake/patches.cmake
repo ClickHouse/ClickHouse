@@ -39,3 +39,41 @@ patch_libarchive_source(archive_read_support_format_7zip.c
     [[/* PPMd and Deflate can still produce output after consuming all input. */
         if ((o_avail_in == 0 && zip->codec != _7Z_PPMD && zip->codec != _7Z_DEFLATE) ||
             t_avail_out == 0) {]])
+
+patch_libarchive_source(archive_read_support_format_tar.c
+    [[size_t added = 0;
+		int count;
+
+		for (sb = tar->sparse_list; sb != NULL; sb = sb->next) {
+			if (!sb->hole) {
+				archive_entry_sparse_add_entry(entry,
+				    sb->offset, sb->remaining);
+				added++;
+			}
+		}
+		count = archive_entry_sparse_count(entry);
+		if (count < 0 || (size_t)count != added) {]]
+    [[const int64_t size = archive_entry_size(entry);
+        int64_t first = -1, end = 0;
+        size_t ranges = 0;
+        int count;
+
+        /* Count contiguous ranges so we can still detect a failed allocation
+         * in `archive_entry_sparse_add_entry`, which returns void. */
+        for (sb = tar->sparse_list; sb != NULL; sb = sb->next) {
+            if (sb->hole)
+                continue;
+            if (sb->offset < end || sb->offset > size || sb->remaining > size - sb->offset)
+                break;
+            if (ranges == 0)
+                first = sb->offset;
+            if (ranges == 0 || sb->offset != end)
+                ranges++;
+            end = sb->offset + sb->remaining;
+            archive_entry_sparse_add_entry(entry, sb->offset, sb->remaining);
+        }
+        /* A single range covering the whole file is normalized to a non-sparse entry. */
+        if (ranges == 1 && first == 0 && end == size)
+            ranges = 0;
+        count = archive_entry_sparse_count(entry);
+        if (sb != NULL || count < 0 || (size_t)count != ranges) {]])
