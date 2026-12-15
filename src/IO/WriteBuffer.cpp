@@ -35,19 +35,24 @@ WriteBuffer::~WriteBuffer()
     }
 }
 
-NO_INLINE void WriteBuffer::throwWriteToFinalizedBuffer()
+NO_INLINE void WriteBufferFastPath::throwWriteToFinalizedBuffer()
 {
     throw Exception{ErrorCodes::LOGICAL_ERROR, "Cannot write to finalized buffer"};
 }
 
-NO_INLINE void WriteBuffer::throwWriteToCanceledBuffer(int code)
+NO_INLINE void WriteBufferFastPath::throwWriteToCanceledBuffer(int code)
 {
     throw Exception{code, "Cannot write to canceled buffer"};
 }
 
-void WriteBuffer::writeSlow(const char * from, size_t n)
+NO_INLINE void WriteBufferFastPath::nextOutOfLine()
 {
-    if (finalized)
+    static_cast<WriteBuffer &>(*this).next();
+}
+
+void WriteBufferFastPath::writeSlow(const char * from, size_t n)
+{
+    if (static_cast<const WriteBuffer &>(*this).finalized)
         throwWriteToFinalizedBuffer();
 
     if (canceled)
@@ -68,9 +73,9 @@ void WriteBuffer::writeSlow(const char * from, size_t n)
     }
 }
 
-void WriteBuffer::writeSlow(char x)
+void WriteBufferFastPath::writeSlow(char x)
 {
-    if (finalized)
+    if (static_cast<const WriteBuffer &>(*this).finalized)
         throwWriteToFinalizedBuffer();
 
     /// `write(const char *, size_t)` reports `CANNOT_WRITE_AFTER_BUFFER_CANCELED` for the same condition.
