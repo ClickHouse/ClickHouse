@@ -879,8 +879,6 @@ ASTPtr parseAdditionalResultFilter(const Settings & settings)
     return additional_result_filter_ast;
 }
 
-/// AST-level counterpart of `containsFunctionVolatileInScopeOfQuery`, for filters that are not part of the
-/// query tree. A function that is not found in `FunctionFactory` is treated as volatile (fail-close).
 bool astContainsFunctionVolatileInScopeOfQuery(const ASTPtr & ast, const ContextPtr & context)
 {
     if (!ast)
