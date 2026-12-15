@@ -59,7 +59,6 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
     {"allow_commit_order_projection", trueOrFalseSetting},
     {"allow_dimensions_outside_sorting_key", trueOrFalseSetting},
     {"allow_experimental_replacing_merge_with_cleanup", trueOrFalseSetting},
-    {"allow_experimental_text_index_phrase_search", trueOrFalseSetting},
     {"allow_floating_point_partition_key", trueOrFalseSetting},
     {"allow_minmax_index_for_json", trueOrFalseSetting},
     {"allow_nullable_key", trueOrFalseSetting},
@@ -158,10 +157,10 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
     {"enable_mixed_granularity_parts", trueOrFalseSetting},
     {"enable_replacing_merge_with_cleanup_for_min_age_to_force_merge", trueOrFalseSetting},
     {"enable_row_mask_update_coalescing", trueOrFalseSetting},
+    {"enable_text_index_phrase_search", trueOrFalseSetting},
     {"enable_the_endpoint_id_with_zookeeper_name_prefix", trueOrFalseSetting},
     {"enable_vertical_merge_algorithm", trueOrFalseSetting},
     {"enforce_index_structure_match_on_partition_manipulation", trueOrFalseSetting},
-    {"escape_index_filenames", trueOrFalseSetting},
     {"escape_variant_subcolumn_filenames", trueOrFalseSetting},
     {"exclude_deleted_rows_for_part_size_in_merge", trueOrFalseSetting},
     {"exclude_materialize_skip_indexes_on_merge",
@@ -412,6 +411,13 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
          false)},
     {"min_bytes_for_compact_part", bytesRangeSetting},
     {"min_bytes_for_full_part_storage", bytesRangeSetting},
+    {"min_bytes_for_full_part_storage_on_object_storage", bytesRangeSetting},
+    {"min_bytes_for_object_shared_data_main_serialization_version",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         { return std::to_string(rg.thresholdGenerator<uint64_t>(0.3, 0.3, 0, UINT32_C(100) * UINT32_C(1024) * UINT32_C(1024))); },
+         {"0", "1"},
+         false)},
     {"min_bytes_for_wide_part",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &)
@@ -523,7 +529,7 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
          },
          {"'map'", "'map_with_buckets'", "'advanced'", "'advanced_chunked'"},
          false)},
-    {"object_shared_data_serialization_version_for_zero_level_parts",
+    {"object_shared_data_serialization_version_for_small_parts",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &)
          {
@@ -751,6 +757,7 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
     {"use_adaptive_write_buffer_for_dynamic_subcolumns", trueOrFalseSetting},
     {"use_compact_variant_discriminators_serialization", trueOrFalseSetting},
     {"use_const_adaptive_granularity", trueOrFalseSetting},
+    {"use_object_shared_data_serialization_version_for_small_parts_on_insert", trueOrFalseSetting},
     {"use_primary_key_cache", trueOrFalseSetting},
     {"vertical_merge_algorithm_min_bytes_to_activate", bytesRangeSetting},
     {"vertical_merge_algorithm_min_columns_to_activate",
@@ -1036,8 +1043,10 @@ static std::unordered_map<String, CHSetting> ytsaurusTableSettings = {
     {"enable_heavy_proxy_redirection", trueOrFalseSetting},
     {"encode_utf8", trueOrFalseSetting},
     {"force_read_table", trueOrFalseSetting},
+    {"input_row_limit", highRangeSetting},
     {"max_streams", highRangeNonZeroSetting},
     {"min_rows_for_spawn_stream", rowsRangeSetting},
+    {"output_row_limit", highRangeSetting},
     {"skip_unknown_columns", trueOrFalseSetting},
     {"transaction_timeout_ms", highRangeSetting},
     {"use_lock", trueOrFalseSetting},
@@ -1242,9 +1251,11 @@ static std::unordered_map<String, CHSetting> timeSeriesTableSettings = {
     {"samples_partition_by", timeSeriesPartitionBySetting},
     {"store_min_time_and_max_time", trueOrFalseSetting},
     {"store_time_ranges", trueOrFalseSetting},
+    {"tags_bucket_step_seconds", timeSeriesSecondsSetting},
     {"tags_deduplication_cache_expiration_seconds", timeSeriesSecondsSetting},
     {"tags_deduplication_cache_size_bytes", bytesRangeSetting},
     {"tags_index_granularity", highRangeNonZeroSetting},
+    {"tags_partition_by", timeSeriesPartitionBySetting},
     {"tags_to_columns",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &)
@@ -2027,12 +2038,17 @@ void loadFuzzerTableSettings(const FuzzConfig & fc, const bool has_cloud_feature
          {ExecutablePool, executableTableSettings},
          {FileLog, fileLogTableSettings}});
 
-    /// These change the rows a read returns: a metadata pin keeps an old snapshot, incremental reads return only new data,
-    /// and Memory limits drop the oldest blocks on insert
+    /// These change the rows a read returns: a metadata pin keeps an old snapshot or none (a UUID no metadata file has),
+    /// incremental reads return only new data, and Memory limits drop the oldest blocks on insert
     oracleTableSettings.insert(allTableSettings.begin(), allTableSettings.end());
     for (auto & [_, settings] : oracleTableSettings)
     {
-        for (const auto & name : {"iceberg_metadata_file_path", "paimon_incremental_read", "max_rows_to_keep", "max_bytes_to_keep"})
+        for (const auto & name :
+             {"iceberg_metadata_file_path",
+              "iceberg_metadata_table_uuid",
+              "paimon_incremental_read",
+              "max_rows_to_keep",
+              "max_bytes_to_keep"})
         {
             settings.erase(name);
         }

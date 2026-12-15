@@ -21,6 +21,7 @@
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/Sources/LazyFinalSharedState.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
@@ -113,7 +114,7 @@ static void addIsDeletedFilter(QueryPlan & plan, const String & is_deleted_colum
             "This is a bug in `createNonIntersectingPlan`.",
             is_deleted_column);
 
-    auto zero_type = std::make_shared<DataTypeUInt8>();
+    auto zero_type = make_intrusive<DataTypeUInt8>();
     auto zero_column = zero_type->createColumnConst(0, Field(UInt8(0)));
     const auto * zero_node = &dag.addColumn(std::move(zero_column), std::move(zero_type), "__is_deleted_zero");
 
@@ -237,6 +238,8 @@ static std::optional<QueryPlan> createNonIntersectingPlan(
     non_final_reading->disableQueryConditionCache();
     /// The parts keep their numbering, so the lazy read of the columns the read leaves out reads these rows as well.
     non_final_reading->shareLazyReadOf(*reading_step);
+    /// The JOIN runtime filters were attached to the read before this optimization, see `collectAppliedJoinRuntimeFilters`.
+    non_final_reading->copyJoinRuntimeFilterIndexAnalysisDescriptors(*reading_step);
 
     /// `optimizeReadInOrder` runs before this optimization and may have already opted the original
     /// read out of `PrefetchingConcatProcessor` (aggregation-, distinct- or `LIMIT BY`-in-order, or a
@@ -487,6 +490,10 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
     if (!filter_step && !reading_step->getPrewhereInfo() && !reading_step->getRowLevelFilter())
         return;
 
+    /// The key set built below would skip rows that a stateful function sees before the filter.
+    if ((filter_step && hasRowDependentFunctions(filter_step->getExpression())) || hasRowDependentFilters(*reading_step))
+        return;
+
     const auto & metadata_snapshot = reading_step->getStorageMetadata();
     const auto & primary_key = metadata_snapshot->getPrimaryKey();
 
@@ -696,6 +703,8 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
 
         /// This is an internal read — don't pollute or use the query condition cache.
         set_reading->disableQueryConditionCache();
+        /// A granule that a JOIN runtime filter skips holds no row the join needs, so the set loses no key of such a row.
+        set_reading->copyJoinRuntimeFilterIndexAnalysisDescriptors(*reading_step);
 
         /// Same as for `non_final_reading` above: preserve the `PrefetchingConcatProcessor` opt-out
         /// that `optimizeReadInOrder` has possibly already applied to the original read, and the
