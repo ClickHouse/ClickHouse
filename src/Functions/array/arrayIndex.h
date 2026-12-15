@@ -1934,13 +1934,18 @@ private:
     /// Whether `column`, a plain Dynamic or Variant column, holds values of one alternative only,
     /// which peeling takes as it is (see isFlatAlternative), or one the peel exposes and that is not a
     /// container, such as a Tuple(Dynamic), whose own values peel the same way in every subset of their
-    /// rows. Such a column peels the same way in every subset of its rows: a subset selects a subset of
+    /// rows, or only NULLs. Such a column peels the same way in every subset of its rows: a subset selects a subset of
     /// the alternative's values, and the rows the peel exposes as holding none are hidden below it.
     static bool hasOneAlternativePeelingAlike(const IColumn & column, const DataTypePtr & type)
     {
         auto erased = getPlainErasedColumn(column, type);
         if (!erased)
             return false;
+
+        /// Every subset of a column holding only NULLs holds only NULLs too, which the peel answers from
+        /// the null maps alone, as groupPeelsAlike accepts for a group.
+        if (erased->variant_column->hasOnlyNulls())
+            return true;
 
         auto discriminator = erased->variant_column->getGlobalDiscriminatorOfOneNoneEmptyVariant();
         if (!discriminator)
