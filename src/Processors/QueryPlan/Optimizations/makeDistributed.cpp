@@ -10,6 +10,8 @@
 #include <Columns/ColumnConst.h>
 #include <Core/Block.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
+#include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
@@ -223,6 +225,7 @@ Strings makeListOfShardsForReadStep(const IQueryPlanStep * read_step);
 String dumpQueryPlanShort(const QueryPlan & query_plan);
 DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes nodes, QueryPlan::Node * root, const QueryPlanOptimizationSettings & optimization_settings);
 std::optional<PreformattedMessage> getReasonAggregationCannotBeDistributed(QueryPlan::Node & node, bool enable_cascades_optimizer);
+std::optional<PreformattedMessage> getReasonOutputCannotBeShipped(const IQueryPlanStep & step);
 std::optional<PreformattedMessage> getReasonCascadesCannotDistribute(const IQueryPlanStep & step);
 std::optional<PreformattedMessage> getReasonStepCannotBeDistributed(const IQueryPlanStep & step);
 std::optional<PreformattedMessage>
@@ -330,6 +333,32 @@ std::optional<PreformattedMessage> getReasonAggregationCannotBeDistributed(Query
     return {};
 }
 
+/// True if the output of the step holds an aggregate function state that cannot be serialized, e.g. a `-State`
+/// result or the result of a window function: an exchange may ship that column.
+std::optional<PreformattedMessage> getReasonOutputCannotBeShipped(const IQueryPlanStep & step)
+{
+    if (!step.hasOutputHeader())
+        return {};
+
+    for (const auto & column : *step.getOutputHeader())
+    {
+        AggregateFunctionPtr function;
+        anyInTypeTree(*column.type, [&](const IDataType & type)
+        {
+            if (const auto * state_type = typeid_cast<const DataTypeAggregateFunction *>(&type);
+                state_type && !state_type->getFunction()->isStateSerializable())
+                function = state_type->getFunction();
+            return function != nullptr;
+        });
+        if (function)
+            return PreformattedMessage::create(
+                "make_distributed_plan does not support the aggregate function {}: its state cannot be serialized",
+                function->getName());
+    }
+
+    return {};
+}
+
 std::optional<PreformattedMessage> getReasonCascadesCannotDistribute(const IQueryPlanStep & step)
 {
     /// These reads have no `clone` support, and the Cascades plan builder clones every step of
@@ -414,6 +443,9 @@ getReasonNodeCannotBeDistributed(QueryPlan::Node & node, const QueryPlanOptimiza
         return reason;
 
     if (auto reason = getReasonAggregationCannotBeDistributed(node, optimization_settings.enable_cascades_optimizer); reason.has_value())
+        return reason;
+
+    if (auto reason = getReasonOutputCannotBeShipped(step); reason.has_value())
         return reason;
 
     if (optimization_settings.enable_cascades_optimizer)

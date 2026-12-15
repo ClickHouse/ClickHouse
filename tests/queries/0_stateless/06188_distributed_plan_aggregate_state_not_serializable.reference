@@ -5,6 +5,11 @@ main;a 2
 main;b 1
 1	['main;a 2']
 2	['main;b 1']
+1	['main;a 1']
+2	['main;b 1']
+['main;a 2']
+['main;a 2']
+['main;b 1']
 main;a 1
 main;b 1
 3

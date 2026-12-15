@@ -25,6 +25,12 @@ SELECT flameGraphArgMax(trace, k) FROM t_flame_graph_traces SETTINGS distributed
 SELECT flameGraphMap(map('x', trace)) FROM t_flame_graph_traces SETTINGS distributed_plan_fallback_to_local_execution = 0; -- { serverError SUPPORT_IS_DISABLED }
 SELECT flameGraphTuple(tuple(trace)) FROM t_flame_graph_traces SETTINGS distributed_plan_fallback_to_local_execution = 0; -- { serverError SUPPORT_IS_DISABLED }
 
+-- A column that holds such a state cannot be shipped either: a `-State` result through `-Distinct`, or a window function.
+SELECT k, finalizeAggregation(s) FROM (SELECT k, flameGraphStateDistinct(trace) AS s FROM t_flame_graph_traces GROUP BY k) ORDER BY k;
+SELECT finalizeAggregation(flameGraphState(trace) OVER (PARTITION BY k ORDER BY trace)) AS s FROM t_flame_graph_traces ORDER BY s;
+SELECT k, finalizeAggregation(s) FROM (SELECT k, flameGraphStateDistinct(trace) AS s FROM t_flame_graph_traces GROUP BY k) ORDER BY k SETTINGS distributed_plan_fallback_to_local_execution = 0; -- { serverError SUPPORT_IS_DISABLED }
+SELECT finalizeAggregation(flameGraphState(trace) OVER (PARTITION BY k)) FROM t_flame_graph_traces SETTINGS distributed_plan_fallback_to_local_execution = 0; -- { serverError SUPPORT_IS_DISABLED }
+
 -- The same plans with a serializable state are distributed.
 SELECT arrayJoin(flameGraphDistinct(trace)) AS line FROM t_flame_graph_traces ORDER BY line SETTINGS distributed_plan_fallback_to_local_execution = 0;
 SELECT length(groupArray(trace)) FROM t_flame_graph_traces SETTINGS distributed_plan_fallback_to_local_execution = 0;
