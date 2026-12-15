@@ -1897,10 +1897,10 @@ void InterpreterCreateQuery::validateTableStructure(const ASTCreateQuery & creat
     }
 }
 
-SharedHeader InterpreterCreateQuery::getMaterializedViewSampleBlock(const ASTCreateQuery & create) const
+SharedHeader InterpreterCreateQuery::getMaterializedViewSampleBlock(const ASTCreateQuery & create, const ContextPtr & local_context)
 {
     /// We should treat SELECT as an initial query in order to properly analyze it.
-    auto context = Context::createCopy(getContext());
+    auto context = Context::createCopy(local_context);
     context->setQueryKindInitial();
     context->setAllowCompoundTableIdentifierQualification(false);
 
@@ -1912,6 +1912,30 @@ SharedHeader InterpreterCreateQuery::getMaterializedViewSampleBlock(const ASTCre
     return InterpreterSelectQueryAnalyzer::getSampleBlock(create.select->clone(),
         context,
         SelectQueryOptions{}.analyze().createView().checkSubqueryTableAccess());
+}
+
+void InterpreterCreateQuery::checkAccessForTablesOfMaterializedView(const ASTPtr & create_query, const ContextPtr & local_context)
+{
+    const auto & create = create_query->as<const ASTCreateQuery &>();
+    try
+    {
+        (void)getMaterializedViewSampleBlock(create, local_context);
+    }
+    catch (Exception & e)
+    {
+        if (e.code() == ErrorCodes::ACCESS_DENIED)
+            throw;
+
+        /// The query cannot be analyzed, for example a table or a named collection is missing. Then the rights are checked
+        /// for every table that it names. A table function checks its rights when the view runs.
+        const auto dependencies = getDependenciesFromCreateQuery(
+            local_context->getGlobalContext(), {create.getDatabase(), create.getTable()}, create_query,
+            local_context->getCurrentDatabase(), /*can_throw*/ false, /*validate_current_database*/ false);
+        for (const auto & table : dependencies.dependencies)
+            local_context->checkAccess(AccessType::SELECT, table.database, table.table);
+        if (dependencies.mv_from_dependency)
+            local_context->checkAccess(AccessType::SELECT, *dependencies.mv_from_dependency);
+    }
 }
 
 void InterpreterCreateQuery::validateMaterializedViewColumnsAndEngine(const ASTCreateQuery & create, const TableProperties & properties)
@@ -1955,7 +1979,7 @@ void InterpreterCreateQuery::validateMaterializedViewColumnsAndEngine(const ASTC
     {
         try
         {
-            input_block = getMaterializedViewSampleBlock(create);
+            input_block = getMaterializedViewSampleBlock(create, getContext());
         }
         catch (Exception & e)
         {
@@ -3002,24 +3026,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     else if (create.select && create.is_materialized_view && is_restore_from_backup && !is_secondary_query)
     {
         /// A restore does not validate the view, but checks the rights for the tables that its query reads, as `CREATE` does.
-        try
-        {
-            (void)getMaterializedViewSampleBlock(create);
-        }
-        catch (Exception & e)
-        {
-            if (e.code() == ErrorCodes::ACCESS_DENIED)
-                throw;
-
-            /// The query cannot be analyzed, for example a table or a named collection is missing. Then the rights are checked
-            /// for every table that it names. A table function checks its rights when the view runs.
-            const auto dependencies = getDependenciesFromCreateQuery(
-                getContext()->getGlobalContext(), {create.getDatabase(), create.getTable()}, query_ptr, getContext()->getCurrentDatabase());
-            for (const auto & table : dependencies.dependencies)
-                getContext()->checkAccess(AccessType::SELECT, table.database, table.table);
-            if (dependencies.mv_from_dependency)
-                getContext()->checkAccess(AccessType::SELECT, *dependencies.mv_from_dependency);
-        }
+        checkAccessForTablesOfMaterializedView(query_ptr, getContext());
     }
 
     bool is_storage_replicated = false;

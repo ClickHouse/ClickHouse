@@ -137,6 +137,9 @@ public:
     /// `created_without_user`: the hosts create the view without a user, as for `RESTORE ... ON CLUSTER`.
     static AccessRightsElements getSQLSecurityAccess(const ASTCreateQuery & create, const ContextPtr & context_, bool created_without_user = false);
 
+    /// Checks the rights for the tables that the query of a materialized view reads, as the user of the context.
+    static void checkAccessForTablesOfMaterializedView(const ASTPtr & create_query, const ContextPtr & local_context);
+
     /// Check access right, validate definer statement and replace `CURRENT USER` with actual name.
     static void processSQLSecurityOption(ContextMutablePtr context_, ASTSQLSecurity & sql_security, bool is_materialized_view = false, LoadingStrictnessLevel mode = LoadingStrictnessLevel::CREATE);
 
@@ -166,7 +169,7 @@ private:
     void materializeBlockColumnSettings(ASTCreateQuery & create) const;
     void validateTableStructure(const ASTCreateQuery & create, const TableProperties & properties, LoadingStrictnessLevel mode) const;
     /// Analyzes the query of a materialized view as the user. Throws without the rights for a table that it reads.
-    [[nodiscard]] SharedHeader getMaterializedViewSampleBlock(const ASTCreateQuery & create) const;
+    [[nodiscard]] static SharedHeader getMaterializedViewSampleBlock(const ASTCreateQuery & create, const ContextPtr & local_context);
     void validateMaterializedViewColumnsAndEngine(const ASTCreateQuery & create, const TableProperties & properties);
     void setEngine(ASTCreateQuery & create) const;
     [[nodiscard]] AccessRightsElements getRequiredAccess() const;

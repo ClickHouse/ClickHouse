@@ -1,0 +1,19 @@
+--- a restore without ON CLUSTER and CREATE ... ON CLUSTER are refused
+grant SELECT ON default.secret
+grant SELECT ON default.secret
+--- RESTORE ... ON CLUSTER is refused
+grant SELECT ON default.secret
+grant SELECT ON default.secret
+grant SELECT ON default.secret
+--- no view was created
+0
+--- a view over a table restored with it needs SELECT on that table, as without ON CLUSTER
+grant SELECT ON default.r_src
+restored
+1
+--- with SELECT on secret, the views are restored on the cluster
+restored
+restored
+restored
+--- the view restored from the backup sends the rows of secret to sink
+1
