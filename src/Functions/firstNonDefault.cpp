@@ -136,7 +136,9 @@ ColumnPtr executeLazyNumbers(ColumnsWithTypeAndName & arguments, const DataTypeP
         if (i != first)
             maskedExecute(argument, mask);
 
-        /// Keep the original nullability because zero is a value for `Nullable` arguments.
+        /// Numeric widening preserves zero. The common decimal scale is the maximum input scale,
+        /// so conversion never truncates a nonzero value. Keep the original nullability because
+        /// zero is a value for `Nullable` arguments.
         const auto column = castColumn(argument, argument.type->isNullable() ? result_type : number_type)->convertToFullIfWrapped();
         const auto * nullable = typeid_cast<const ColumnNullable *>(column.get());
         const auto & values = assert_cast<const ColumnVectorOrDecimal<T> &>(nullable ? nullable->getNestedColumn() : *column);
@@ -282,14 +284,11 @@ public:
 
             evaluated = input_arguments;
             const auto & nested_type = removeNullable(*result_type);
-            const auto preserves_default = [&](const ColumnWithTypeAndName & arg)
+            const auto is_number = [](const ColumnWithTypeAndName & arg)
             {
-                const auto & type = removeNullable(*arg.type);
-                /// Widening integers and floats preserves zero. Rescaling decimals can overflow,
-                /// so use the original column to check defaults when decimal types differ.
-                return isDecimal(nested_type) ? type.equals(nested_type) : isNumber(type);
+                return isNumber(removeNullable(*arg.type));
             };
-            if (isNumber(nested_type) && std::ranges::all_of(evaluated, preserves_default))
+            if (isNumber(nested_type) && std::ranges::all_of(evaluated, is_number))
             {
                 ColumnPtr result;
                 auto execute_numeric = [&]<typename T>(TypePair<void, T>)

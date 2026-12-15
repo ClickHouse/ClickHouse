@@ -84,5 +84,15 @@
         FROM numbers(50000000)
     </query>
 
+    <query>
+        SELECT sum(firstNonDefault(toDecimal64(number % 2, 2), toDecimal64(number % 3, 3)))
+        FROM numbers(50000000)
+    </query>
+
+    <query>
+        SELECT sum(firstNonDefault(toDecimal32(number % 2, 2), toDecimal64(number % 3, 2)))
+        FROM numbers(50000000)
+    </query>
+
     <drop_query>DROP TABLE IF EXISTS first_non_default_casts</drop_query>
 </test>
