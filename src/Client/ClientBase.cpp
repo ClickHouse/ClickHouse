@@ -1602,6 +1602,11 @@ void ClientBase::initClientContext(ContextMutablePtr context)
     client_context->setQueryParameters(query_parameters);
 }
 
+void ClientBase::restoreSettingsAfterQuery(const Settings & settings_before_query)
+{
+    client_context->setSettings(settings_before_query);
+}
+
 bool ClientBase::isFileDescriptorSuitableForInput(int fd)
 {
     struct stat file_stat{};
@@ -3591,7 +3596,7 @@ void ClientBase::processParsedSingleQuery(
                     have_error = true;
                 }
             }
-            client_context->setSettings(old_settings);
+            restoreSettingsAfterQuery(old_settings);
             connection->setFormatSettings(getNativeWireFormatSettings(client_context));
         });
         /// Capture the dialect this query was parsed with, and whether it is a SQL `SET` escape, *before*

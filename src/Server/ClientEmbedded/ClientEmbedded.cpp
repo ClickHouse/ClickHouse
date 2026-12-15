@@ -135,6 +135,14 @@ bool ClientEmbedded::isEmbeeddedClient() const
 }
 
 
+void ClientEmbedded::restoreSettingsAfterQuery(const Settings &)
+{
+    /// The query may have changed the settings of the session (`SET`, `SET profile`, `EXECUTE AS`), so take them from there.
+    client_context->setSettingsConstraintsAndCurrentProfiles(global_context->getSettingsConstraintsAndCurrentProfiles());
+    client_context->setSettings(global_context->getSettingsRef());
+}
+
+
 int ClientEmbedded::run(const NameToNameMap & envVars, const String & first_query)
 try
 {
@@ -224,7 +232,8 @@ try
         toProgressOption(getClientConfiguration().getString("progress-table", "default")));
     initKeystrokeInterceptor();
 
-    initClientContext(session->sessionContext());
+    /// A copy, so that the settings the client applies for a single query do not reach the session.
+    initClientContext(Context::createCopy(global_context));
     /// Note, QueryScope will be initialized in the LocalConnection
 
     if (is_interactive)
