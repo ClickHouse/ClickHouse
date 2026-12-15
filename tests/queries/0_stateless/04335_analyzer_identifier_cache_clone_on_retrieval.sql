@@ -33,3 +33,9 @@ FROM numbers(4)
 GROUP BY ROLLUP(a)
 ORDER BY a
 SETTINGS group_by_use_nulls = 1;
+
+SELECT '-- a list alias with a subquery referenced twice is not shared: matcher chosen by a constant if/multiIf, untuple';
+SELECT if(1, * APPLY (x -> (SELECT isNull(x))), number) AS r FROM zeros(3) WHERE r = 0 AND r != 3;
+SELECT multiIf(1, * APPLY (x -> (SELECT isNull(x))), number) AS r FROM zeros(3) WHERE r = 0 AND r != 3;
+SELECT untuple(tuple(number IN (SELECT 1), number)) AS t, t, t FROM numbers(3) ORDER BY number;
+SELECT if(1, * APPLY (x -> isNull(x)), number) AS r FROM zeros(3) WHERE r = 0 AND r != 3;
