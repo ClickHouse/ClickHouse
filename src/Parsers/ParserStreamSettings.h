@@ -6,7 +6,7 @@
 namespace DB
 {
 
-/// Parses the `STREAM [CURSOR '{...}']` suffix of a table expression and produces an `ASTStreamSettings`.
+/// Parses the `STREAM [CURSOR '{...}' | TAIL]` suffix of a table expression and produces an `ASTStreamSettings`.
 class ParserStreamSettings : public IParserBase
 {
 public:
