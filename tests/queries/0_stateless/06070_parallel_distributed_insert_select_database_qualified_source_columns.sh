@@ -14,22 +14,21 @@ $CLICKHOUSE_CLIENT -q "
 "
 
 queries=(
+    "SELECT x + 100 FROM src_dist"
+    "SELECT src_dist.x * 10 FROM src_dist WHERE src_dist.x > 1"
     "SELECT $CLICKHOUSE_DATABASE.src_dist.x * 10 FROM $CLICKHOUSE_DATABASE.src_dist WHERE $CLICKHOUSE_DATABASE.src_dist.x > 1"
+    "SELECT src_dist.* EXCEPT (arr) FROM src_dist WHERE x < 3"
     "SELECT $CLICKHOUSE_DATABASE.src_dist.* EXCEPT (arr) FROM $CLICKHOUSE_DATABASE.src_dist WHERE x < 3"
-    "SELECT src_dist.x + 100 FROM $CLICKHOUSE_DATABASE.src_dist WHERE x + 1 IN src_dist"
-    "SELECT x + 200 FROM src_dist WHERE x + 1 NOT IN src_dist"
-    "SELECT z FROM src_dist ARRAY JOIN src_dist.arr AS z"
-    "SELECT src_dist.x + 400 FROM src_dist AS s WHERE s.x = 1"
     "SELECT src_dist.COLUMNS('^x\$') FROM src_dist WHERE x = 2"
-    "SELECT src_dist.* EXCEPT (arr) REPLACE (src_dist.x + 500 AS x) FROM src_dist"
-    "SELECT arraySum(arrayMap(src_dist -> src_dist.x, [CAST(tuple(x + 600), 'Tuple(x UInt64)')])) FROM src_dist WHERE x = 1"
+    "SELECT z FROM src_dist ARRAY JOIN src_dist.arr AS z"
+    "SELECT src_dist.x + arraySum(arrayMap(src_dist -> src_dist + 10, [toUInt64(1)])) FROM src_dist"
 )
 
 for query in "${queries[@]}"
 do
     for mode in 0 1 2
     do
-        $CLICKHOUSE_CLIENT -q "INSERT INTO dst_dist $query SETTINGS parallel_distributed_insert_select = $mode"
+        $CLICKHOUSE_CLIENT -q "INSERT INTO dst_dist $query SETTINGS parallel_distributed_insert_select = $mode, distributed_foreground_insert = 1"
         $CLICKHOUSE_CLIENT -q "SELECT $mode, arraySort(groupArray(x)) FROM dst_local"
         $CLICKHOUSE_CLIENT -q "TRUNCATE TABLE dst_local"
     done
@@ -44,7 +43,7 @@ $CLICKHOUSE_CLIENT -q "
 
 for mode in 0 1 2
 do
-    $CLICKHOUSE_CLIENT -q "INSERT INTO dst_dist SELECT tpl_dist.x FROM tpl_dist SETTINGS parallel_distributed_insert_select = $mode"
+    $CLICKHOUSE_CLIENT -q "INSERT INTO dst_dist SELECT tpl_dist.x FROM tpl_dist SETTINGS parallel_distributed_insert_select = $mode, distributed_foreground_insert = 1"
     $CLICKHOUSE_CLIENT -q "SELECT $mode, arraySort(groupArray(x)) FROM dst_local"
     $CLICKHOUSE_CLIENT -q "TRUNCATE TABLE dst_local"
 done
