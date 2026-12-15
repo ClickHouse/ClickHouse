@@ -973,6 +973,10 @@ bool coalesceQueryResultCacheHerd(
     {
         if (process_list_elem && process_list_elem->isKilled())
             return true;
+        /// With `timeout_overflow_mode = 'break'` the query is not killed when `max_execution_time` elapses: stop waiting,
+        /// so the query reaches its own break-mode handling instead of waiting past its deadline.
+        if (process_list_elem && !process_list_elem->checkTimeLimitSoft())
+            return true;
         if (client_connected_callback && !client_connected_callback())
         {
             query_context->killCurrentQuery();

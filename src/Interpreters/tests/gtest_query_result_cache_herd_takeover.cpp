@@ -38,6 +38,30 @@ auto neverCancelled()
     return []() { return false; };
 }
 
+/// `acquireOrWaitHerdToken` calls the cancellation callback only from its wait loop, after it sees the token still running.
+/// So once the callback has been called, the waiter is known to wait for the token (not to have acquired it itself).
+auto countingNeverCancelled(std::atomic<size_t> & polls)
+{
+    return [&polls]()
+    {
+        ++polls;
+        return false;
+    };
+}
+
+/// Returns false if the waiter has not polled within a minute, so a broken test fails instead of hanging.
+bool waitUntilPolled(const std::atomic<size_t> & polls)
+{
+    const auto give_up_at = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (polls == 0)
+    {
+        if (std::chrono::steady_clock::now() >= give_up_at)
+            return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
 QueryResultCache::CoalescingKey makeKey(const IASTHash & hash = ast_hash, bool is_subquery = false)
 {
     return QueryResultCache::CoalescingKey{hash, user, {}, /*share_between_users=*/ false, is_subquery};
@@ -64,17 +88,16 @@ TEST(QueryResultCacheHerdTakeover, WaiterLearnsThatTheExecutorSucceeded)
     ASSERT_EQ(executor.outcome, Outcome::Acquired);
     ASSERT_TRUE(executor.token);
 
+    std::atomic<size_t> polls = 0;
+    std::atomic<Outcome> waiter_outcome{Outcome::Independent};
+    std::thread waiter([&] { waiter_outcome = cache.acquireOrWaitHerdToken(key, long_timeout, "waiter", countingNeverCancelled(polls)).outcome; });
+
     /// The token is completed on a thread different from the one which acquired it, like a pipeline thread does.
-    std::thread releaser([&] { cache.releaseHerdToken(key, executor.token, /*succeeded=*/ true); });
+    EXPECT_TRUE(waitUntilPolled(polls));
+    cache.releaseHerdToken(key, executor.token, /*succeeded=*/ true);
+    waiter.join();
 
-    auto waiter = cache.acquireOrWaitHerdToken(key, long_timeout, "waiter", neverCancelled());
-    releaser.join();
-
-    /// Either the waiter saw the finished execution, or it came after the release and became the executor itself.
-    if (waiter.outcome == Outcome::Acquired)
-        cache.releaseHerdToken(key, waiter.token, /*succeeded=*/ true);
-    else
-        EXPECT_EQ(waiter.outcome, Outcome::OwnerSucceeded);
+    EXPECT_EQ(waiter_outcome.load(), Outcome::OwnerSucceeded);
 }
 
 TEST(QueryResultCacheHerdTakeover, WaiterTakesOverAfterTheExecutorFailed)
@@ -85,18 +108,15 @@ TEST(QueryResultCacheHerdTakeover, WaiterTakesOverAfterTheExecutorFailed)
     auto executor = cache.acquireOrWaitHerdToken(key, long_timeout, "executor", neverCancelled());
     ASSERT_EQ(executor.outcome, Outcome::Acquired);
 
-    std::thread waiter_thread([&]
-    {
-        auto waiter = cache.acquireOrWaitHerdToken(key, long_timeout, "waiter", neverCancelled());
-        /// Either the waiter saw the failed execution, or it came after the release and became the executor itself.
-        if (waiter.outcome == Outcome::Acquired)
-            cache.releaseHerdToken(key, waiter.token, /*succeeded=*/ false);
-        else
-            EXPECT_EQ(waiter.outcome, Outcome::OwnerFailed);
-    });
+    std::atomic<size_t> polls = 0;
+    std::atomic<Outcome> waiter_outcome{Outcome::Independent};
+    std::thread waiter([&] { waiter_outcome = cache.acquireOrWaitHerdToken(key, long_timeout, "waiter", countingNeverCancelled(polls)).outcome; });
 
+    EXPECT_TRUE(waitUntilPolled(polls));
     cache.releaseHerdToken(key, executor.token, /*succeeded=*/ false);
-    waiter_thread.join();
+    waiter.join();
+
+    EXPECT_EQ(waiter_outcome.load(), Outcome::OwnerFailed);
 
     /// The key is free again, the waiter can take over.
     auto takeover = cache.acquireOrWaitHerdToken(key, long_timeout, "waiter", neverCancelled());
@@ -142,15 +162,13 @@ TEST(QueryResultCacheHerdTakeover, TimedOutWaiterKeepsTheExecutorToken)
     EXPECT_EQ(cache.acquireOrWaitHerdToken(key, std::chrono::milliseconds(1), "later", neverCancelled()).outcome, Outcome::Independent);
 
     /// A waiter with a long timeout learns that the executor succeeded once it releases its token.
-    std::atomic<Outcome> patient_outcome{Outcome::Acquired};
-    std::atomic<bool> patient_started{false};
+    std::atomic<size_t> patient_polls = 0;
+    std::atomic<Outcome> patient_outcome{Outcome::Independent};
     std::thread patient([&]
     {
-        patient_started = true;
-        patient_outcome = cache.acquireOrWaitHerdToken(key, long_timeout, "patient_waiter", neverCancelled()).outcome;
+        patient_outcome = cache.acquireOrWaitHerdToken(key, long_timeout, "patient_waiter", countingNeverCancelled(patient_polls)).outcome;
     });
-    while (!patient_started)
-        std::this_thread::yield();
+    EXPECT_TRUE(waitUntilPolled(patient_polls));
 
     /// Still the executor's token: an impatient waiter can't acquire it even while the patient waiter is waiting.
     EXPECT_EQ(cache.acquireOrWaitHerdToken(key, std::chrono::milliseconds(1), "impatient_waiter_2", neverCancelled()).outcome, Outcome::Independent);
@@ -158,9 +176,7 @@ TEST(QueryResultCacheHerdTakeover, TimedOutWaiterKeepsTheExecutorToken)
     cache.releaseHerdToken(key, executor.token, /*succeeded=*/ true);
     patient.join();
 
-    /// The patient waiter either waited for the executor or, if it was scheduled only after the release, became the next executor.
-    const Outcome outcome = patient_outcome;
-    EXPECT_TRUE(outcome == Outcome::OwnerSucceeded || outcome == Outcome::Acquired);
+    EXPECT_EQ(patient_outcome.load(), Outcome::OwnerSucceeded);
 }
 
 TEST(QueryResultCacheHerdTakeover, CancelledWaiterReturnsImmediately)
