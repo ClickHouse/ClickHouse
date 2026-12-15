@@ -1,5 +1,6 @@
 #include <Processors/Formats/Impl/ParallelParsingInputFormat.h>
 #include <IO/ReadHelpers.h>
+#include <IO/ConcatReadBuffer.h>
 #include <IO/WithFileName.h>
 #include <Common/CurrentThread.h>
 #include <Common/setThreadName.h>
@@ -41,6 +42,9 @@ void ParallelParsingInputFormat::segmentatorThreadFunction()
             chassert(unit.status == READY_TO_INSERT);
 
             bool have_more_data = segmentUnit(unit);
+            if (unit.status == READ_SEQUENTIALLY)
+                break;
+
             scheduleParserThreadForUnitWithNumber(segmentator_ticket_number);
             ++segmentator_ticket_number;
 
@@ -65,15 +69,34 @@ bool ParallelParsingInputFormat::segmentUnit(ProcessingUnit & unit)
     unit.segment.resize(0);
 
     size_t segment_start = getDataOffsetMaybeCompressed(*in);
-    auto [have_more_data, currently_read_rows] = file_segmentation_engine(*in, unit.segment, min_chunk_bytes, max_block_size);
-
-    unit.original_segment_size = getDataOffsetMaybeCompressed(*in) - segment_start;
     unit.offset = successfully_read_rows_count;
+    auto result = file_segmentation_engine(*in, unit.segment, min_chunk_bytes, max_block_size);
+    if (!result)
+    {
+        /// Leave this unit in the queue. No worker may parse or reuse its unfinished segment.
+        std::lock_guard lock(mutex);
+        unit.status = READ_SEQUENTIALLY;
+        reader_condvar.notify_all();
+        return false;
+    }
+
+    auto [have_more_data, currently_read_rows] = *result;
+    unit.original_segment_size = getDataOffsetMaybeCompressed(*in) - segment_start;
     successfully_read_rows_count += currently_read_rows;
 
     unit.is_last = !have_more_data;
     unit.status = READY_TO_PARSE;
     return have_more_data;
+}
+
+InputFormatPtr ParallelParsingInputFormat::createParser(ReadBuffer & buffer, size_t offset)
+{
+    auto input_format = internal_parser_creator(buffer);
+    input_format->setRowsReadBefore(offset);
+    input_format->setErrorsLogger(errors_logger);
+    input_format->setSerializationHints(serialization_hints);
+    input_format->setColumnMapper(column_mapper);
+    return input_format;
 }
 
 void ParallelParsingInputFormat::parserThreadFunction(size_t current_ticket_number)
@@ -92,11 +115,7 @@ void ParallelParsingInputFormat::parserThreadFunction(size_t current_ticket_numb
 
         ReadBuffer read_buffer(unit.segment.data(), unit.segment.size(), 0);
 
-        InputFormatPtr input_format = internal_parser_creator(read_buffer);
-        input_format->setRowsReadBefore(unit.offset);
-        input_format->setErrorsLogger(errors_logger);
-        input_format->setSerializationHints(serialization_hints);
-        input_format->setColumnMapper(column_mapper);
+        auto input_format = createParser(read_buffer, unit.offset);
 
         InternalParser parser(input_format);
 
@@ -161,6 +180,23 @@ void ParallelParsingInputFormat::onBackgroundException()
     segmentator_condvar.notify_all();
 }
 
+Chunk ParallelParsingInputFormat::readSequential()
+{
+    auto chunk = sequential_parser->getChunk();
+    if (!chunk)
+    {
+        parsing_finished = true;
+        return {};
+    }
+
+    if (const auto * missing = sequential_parser->getMissingValues())
+        last_block_missing_values = *missing;
+    else
+        last_block_missing_values.clear();
+    last_approx_bytes_read_for_chunk = sequential_parser->getApproxBytesReadForChunk();
+    return chunk;
+}
+
 Chunk ParallelParsingInputFormat::read()
 {
     /// Delayed launching of segmentator thread
@@ -172,12 +208,11 @@ Chunk ParallelParsingInputFormat::read()
                 return {};
         }
 
-        file_segmentation_engine = file_segmentation_engine_creator(format_settings);
-
         /// Unit 0 must be parsed before any other parser starts: they need its column mapping.
         bool have_more_data = segmentUnit(processing_units[0]);
         ++segmentator_ticket_number;
-        parserThreadFunction(0);
+        if (processing_units[0].status != READ_SEQUENTIALLY)
+            parserThreadFunction(0);
 
         if (have_more_data && !parsing_finished)
         {
@@ -201,6 +236,9 @@ Chunk ParallelParsingInputFormat::read()
         return {};
     }
 
+    if (sequential_parser)
+        return readSequential();
+
     const auto inserter_unit_number = reader_ticket_number % processing_units.size();
     auto * unit = &processing_units[inserter_unit_number];
 
@@ -211,7 +249,8 @@ Chunk ParallelParsingInputFormat::read()
             // We have read out all the Blocks from the previous Processing Unit,
             // wait for the current one to become ready.
             std::unique_lock<std::mutex> lock(mutex);
-            reader_condvar.wait(lock, [&]() { return unit->status == READY_TO_READ || parsing_finished; });
+            reader_condvar.wait(
+                lock, [&]() { return unit->status == READY_TO_READ || unit->status == READ_SEQUENTIALLY || parsing_finished; });
 
             if (parsing_finished)
             {
@@ -224,6 +263,20 @@ Chunk ParallelParsingInputFormat::read()
                 }
 
                 return {};
+            }
+
+            if (unit->status == READ_SEQUENTIALLY)
+            {
+                lock.unlock();
+                /// Replay the entire unsubmitted segment, including any complete rows before the oversized one.
+                auto prefix = std::make_unique<ReadBuffer>(unit->segment.data(), unit->segment.size(), 0);
+                auto tail = std::make_unique<ConcatReadBuffer>(std::move(prefix), wrapReadBufferReference(*in));
+                auto format = createParser(*tail, unit->offset);
+                if (reader_ticket_number)
+                    format->setColumnMapping(column_mapping);
+                format->addBuffer(std::move(tail));
+                sequential_parser.emplace(std::move(format));
+                return readSequential();
             }
 
             chassert(unit->status == READY_TO_READ);

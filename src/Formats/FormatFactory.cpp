@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <Common/DateLUT.h>
 #include <Formats/FormatSettings.h>
+#include <Formats/JSONUtils.h>
 #include <Formats/FormatParserSharedResources.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Interpreters/Context.h>
@@ -689,21 +690,30 @@ InputFormatPtr FormatFactory::getInputImpl(
             (ReadBuffer & input) -> InputFormatPtr
             { return input_getter(input, format_sample, row_input_format_params, format_settings); };
 
+        ParallelParsingInputFormat::Segmenter segmenter;
+        if (is_json)
+        {
+            /// Only `JSON` may switch to the sequential row reader. Explicit `JSONEachRow` keeps its size check.
+            segmenter = [limit = format_settings.json.max_row_size_for_json_each_row](
+                            ReadBuffer & input, Memory<> & memory, size_t min_bytes, size_t max_rows)
+            { return JSONUtils::trySegmentJSONEachRow(input, memory, min_bytes, max_rows, limit); };
+        }
+        else
+            segmenter = creators.file_segmentation_engine_creator(format_settings);
+
         /// TODO: Try using parser_shared_resources->parsing_runner instead of creating a ThreadPool in
         ///       ParallelParsingInputFormat.
         ParallelParsingInputFormat::Params params{
             buf,
             format_sample,
             parser_creator,
-            parallel_creators.file_segmentation_engine_creator,
-            name,
-            format_settings,
+            std::move(segmenter),
             max_parsing_threads,
             settings[Setting::min_chunk_bytes_for_parallel_parsing],
             max_block_size,
             context->getApplicationType() == Context::ApplicationType::SERVER};
 
-        format = std::make_shared<ParallelParsingInputFormat>(params);
+        format = std::make_shared<ParallelParsingInputFormat>(std::move(params));
         /// Forwarded to every per-segment parser.
         if (format_filter_info && format_filter_info->column_mapper)
             format->setColumnMapper(format_filter_info->column_mapper);

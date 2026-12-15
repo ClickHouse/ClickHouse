@@ -81,14 +81,15 @@ public:
     /* Used to recreate parser on every new data piece.*/
     using InternalParserCreator = std::function<InputFormatPtr(ReadBuffer & buf)>;
 
+    /// A missing result hands the current segment and unread input to the reader in ticket order.
+    using Segmenter = std::function<std::optional<std::pair<bool, size_t>>(ReadBuffer &, Memory<> &, size_t, size_t)>;
+
     struct Params
     {
         ReadBuffer & in;
         Block header;
         InternalParserCreator internal_parser_creator;
-        FormatFactory::FileSegmentationEngineCreator file_segmentation_engine_creator;
-        String format_name;
-        FormatSettings format_settings;
+        Segmenter file_segmentation_engine;
         size_t max_threads;
         size_t min_chunk_bytes;
         size_t max_block_size;
@@ -98,9 +99,7 @@ public:
     explicit ParallelParsingInputFormat(Params params)
         : IInputFormat(std::make_shared<const Block>(std::move(params.header)), &params.in)
         , internal_parser_creator(params.internal_parser_creator)
-        , file_segmentation_engine_creator(params.file_segmentation_engine_creator)
-        , format_name(params.format_name)
-        , format_settings(params.format_settings)
+        , file_segmentation_engine(std::move(params.file_segmentation_engine))
         , min_chunk_bytes(params.min_chunk_bytes)
         , max_block_size(params.max_block_size)
         , last_block_missing_values(getPort().getHeader().columns())
@@ -152,6 +151,7 @@ private:
         /// We have to wait for all threads to finish before calling IInputFormat::onFinish()
         /// because segmentator thread still uses owned buffers.
         finishAndWait();
+        sequential_parser.reset();
         IInputFormat::onFinish();
     }
 
@@ -174,9 +174,9 @@ private:
     class InternalParser
     {
     public:
-        explicit InternalParser(const InputFormatPtr & input_format_)
-        : input_format(input_format_)
-        , port(input_format->getPort().getHeader(), input_format.get())
+        explicit InternalParser(InputFormatPtr input_format_)
+            : input_format(std::move(input_format_))
+            , port(input_format->getPort().getHeader(), input_format.get())
         {
             connect(input_format->getPort(), port);
             port.setNeeded();
@@ -209,19 +209,15 @@ private:
         }
 
         const BlockMissingValues * getMissingValues() const { return input_format->getMissingValues(); }
+        size_t getApproxBytesReadForChunk() const { return input_format->getApproxBytesReadForChunk(); }
 
     private:
-        const InputFormatPtr & input_format;
+        InputFormatPtr input_format;
         InputPort port;
     };
 
     const InternalParserCreator internal_parser_creator;
-    /// Function to segment the file. Then "parsers" will parse that segments.
-    FormatFactory::FileSegmentationEngineCreator file_segmentation_engine_creator;
-    /// Created once per stream: an engine may keep state across segments (e.g. Avro caches the file header).
-    FormatFactory::FileSegmentationEngine file_segmentation_engine;
-    const String format_name;
-    const FormatSettings format_settings;
+    const Segmenter file_segmentation_engine;
     const size_t min_chunk_bytes;
     const size_t max_block_size;
 
@@ -265,7 +261,8 @@ private:
     {
         READY_TO_INSERT,
         READY_TO_PARSE,
-        READY_TO_READ
+        READY_TO_READ,
+        READ_SEQUENTIALLY
     };
 
     struct ChunkExt
@@ -296,6 +293,10 @@ private:
     /// We use deque instead of vector, because it does not require a move
     /// constructor, which is absent for atomics that are inside ProcessingUnit.
     DequeWithMemoryTracking<ProcessingUnit> processing_units;
+    std::optional<InternalParser> sequential_parser;
+
+    InputFormatPtr createParser(ReadBuffer & buffer, size_t offset);
+    Chunk readSequential();
 
     /// Compute it to have a more understandable error message.
     size_t successfully_read_rows_count{0};
