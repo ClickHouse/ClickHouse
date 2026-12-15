@@ -2682,32 +2682,41 @@ static void checkQueryIsAllowedOnIntrospectionPort(const IAST & ast, const Conte
             ASTSystemQuery::typeToString(system_query->type));
 }
 
-void fillHTTPResponseHeaders(const Map & additional_http_headers, QueryResultDetails & result_details)
+bool fillHTTPResponseHeaders(const Map & additional_http_headers, QueryResultDetails & result_details, bool throw_if_invalid)
 {
+    auto error = [&](FormatStringHelper<> message)
+    {
+        if (throw_if_invalid)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, std::move(message));
+        result_details.additional_headers.clear();
+        return false;
+    };
+
     for (const auto & key_value : additional_http_headers)
     {
         if (key_value.getType() != Field::Types::Tuple
             || key_value.safeGet<Tuple>().size() != 2)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The value of the `http_response_headers` setting must be a Map");
+            return error("The value of the `http_response_headers` setting must be a Map");
 
         if (key_value.safeGet<Tuple>().at(0).getType() != Field::Types::String)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The keys of the `http_response_headers` setting must be Strings");
+            return error("The keys of the `http_response_headers` setting must be Strings");
 
         if (key_value.safeGet<Tuple>().at(1).getType() != Field::Types::String)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The values of the `http_response_headers` setting must be Strings");
+            return error("The values of the `http_response_headers` setting must be Strings");
 
         String key = key_value.safeGet<Tuple>().at(0).safeGet<String>();
         String value = key_value.safeGet<Tuple>().at(1).safeGet<String>();
 
         if (key.empty() || !std::all_of(key.begin(), key.end(), isHTTPTokenChar))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The keys of the `http_response_headers` setting must be valid HTTP header names");
+            return error("The keys of the `http_response_headers` setting must be valid HTTP header names");
 
         if (std::any_of(value.begin(), value.end(), isControlOrDeleteASCII))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The values of the `http_response_headers` setting cannot contain ASCII control characters");
+            return error("The values of the `http_response_headers` setting cannot contain ASCII control characters");
 
         if (!result_details.additional_headers.emplace(key, value).second)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "There are duplicate entries in the `http_response_headers` setting");
+            return error("There are duplicate entries in the `http_response_headers` setting");
     }
+    return true;
 }
 
 
@@ -3285,16 +3294,7 @@ static BlockIO executeQueryImpl(
                 const bool may_repair_session_value = set_query && InterpreterSetQuery::changesHTTPResponseHeaders(*set_query)
                     && context->hasSessionContext()
                     && headers == context->getSessionContext()->getSettingsRef()[Setting::http_response_headers].value;
-                try
-                {
-                    fillHTTPResponseHeaders(headers, result_details);
-                }
-                catch (const Exception & e)
-                {
-                    if (!may_repair_session_value || e.code() != ErrorCodes::BAD_ARGUMENTS)
-                        throw;
-                    result_details.additional_headers.clear();
-                }
+                fillHTTPResponseHeaders(headers, result_details, /* throw_if_invalid= */ !may_repair_session_value);
             }
 
             const bool run_query_in_background = settings[Setting::run_query_in_background].value;
