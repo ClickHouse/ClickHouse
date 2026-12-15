@@ -50,7 +50,7 @@ SELECT
     ProfileEvents['TextIndexDictionaryBytesRead'] AS bytes
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase()
-  AND type = 'QueryFinish' AND log_comment LIKE '06188_%';
+  AND type = 'QueryFinish' AND log_comment IN ('06188_first', '06188_middle', '06188_last', '06188_below', '06188_scan');
 
 SELECT log_comment, blocks, bytes > 0 FROM stats ORDER BY log_comment;
 
