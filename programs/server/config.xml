@@ -663,10 +663,6 @@
     <!-- Work factor for bcrypt_password authentication type -->
     <bcrypt_workfactor>12</bcrypt_workfactor>
 
-    <!-- Maximum work factor of bcrypt hashes in CREATE USER and ALTER USER (bcrypt_hash, or bcrypt_password with bcrypt_workfactor).
-         Checking a password costs 2^workfactor iterations, so this bounds the cost of an authentication attempt. -->
-    <max_bcrypt_workfactor>16</max_bcrypt_workfactor>
-
     <!-- Complexity requirements for user passwords.
          Note: ClickHouse Cloud https://clickhouse.com/cloud is always configured for strong passwords.
       -->
