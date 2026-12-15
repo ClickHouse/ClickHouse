@@ -7,42 +7,42 @@
       "versionId": "47823ce1355a73a482671f8ca915fe39d5142d58f6050f94701d6285b989145d",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-15T00:43:05.824Z",
+          "updatedAt": "2026-12-15T00:46:21.757Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-15T00:43:05.433Z",
+          "updatedAt": "2026-12-15T00:46:21.303Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         },
         "zh": {
-          "updatedAt": "2026-12-15T00:43:05.631Z",
+          "updatedAt": "2026-12-15T00:46:21.530Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         },
         "ko": {
-          "updatedAt": "2026-12-15T00:43:05.333Z",
+          "updatedAt": "2026-12-15T00:46:21.183Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         },
         "es": {
-          "updatedAt": "2026-12-15T00:43:05.124Z",
+          "updatedAt": "2026-12-15T00:46:20.913Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         },
         "ja": {
-          "updatedAt": "2026-12-15T00:43:05.228Z",
+          "updatedAt": "2026-12-15T00:46:21.064Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         },
         "ar": {
-          "updatedAt": "2026-12-15T00:43:05.728Z",
+          "updatedAt": "2026-12-15T00:46:21.649Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         },
         "ru": {
-          "updatedAt": "2026-12-15T00:43:05.531Z",
+          "updatedAt": "2026-12-15T00:46:21.413Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         }
@@ -81569,47 +81569,47 @@
     },
     {
       "fileId": "2089d5c11b61ea142a0a3bb5280dee453fd05967b3bc2fb3420bb0598ce6034f",
-      "versionId": "e254a22b5a609fad59962f92ef64e963a3114307469503330cced7cc7cac8318",
+      "versionId": "39cde9e303218293c4e244e44753dd0a5378f0a4fa4a8ce2b5689f38fad07eda",
       "translations": {
+        "zh": {
+          "updatedAt": "2026-12-15T00:46:28.932Z",
+          "fileName": "zh/products/cloud/features/autoscaling/overview.mdx",
+          "postProcessHash": "bc7fe9644ee019e444a718975229b157e25687e21e8da78c1ba2a611ad511169"
+        },
         "ja": {
-          "updatedAt": "2026-11-25T16:59:39.611Z",
+          "updatedAt": "2026-12-15T00:46:28.932Z",
           "fileName": "ja/products/cloud/features/autoscaling/overview.mdx",
-          "postProcessHash": "e8325d4db9c14406ca7ba51398de991cd708d3194329a728602dbc415cc4ffec"
+          "postProcessHash": "51f19a38c2e93bc7c48ac873878dc49866a93794d552e07c47d634ea7fc3ce01"
         },
         "ko": {
-          "updatedAt": "2026-11-25T16:59:39.623Z",
+          "updatedAt": "2026-12-15T00:46:28.932Z",
           "fileName": "ko/products/cloud/features/autoscaling/overview.mdx",
-          "postProcessHash": "d019ac817336e57aeedea49ba0daba0de095899532e3d67285732680b4c7bcd3"
+          "postProcessHash": "494ddcc5572f720fd422ba971ed3c83f4303bdb3892796bc701cfd328f53663c"
         },
         "es": {
-          "updatedAt": "2026-11-25T16:59:39.719Z",
+          "updatedAt": "2026-12-15T00:46:28.932Z",
           "fileName": "es/products/cloud/features/autoscaling/overview.mdx",
-          "postProcessHash": "1d8f2b6ac177fa84d1fd987bcb3eedefd0aa8b7b784d2edf016f36b1868a0b12"
-        },
-        "ru": {
-          "updatedAt": "2026-11-25T16:59:39.731Z",
-          "fileName": "ru/products/cloud/features/autoscaling/overview.mdx",
-          "postProcessHash": "a7935ae4052ed929a8580e19bf719cd38ead0ecb9375a8f1e6c0ca9ebe25285e"
-        },
-        "ar": {
-          "updatedAt": "2026-11-25T16:59:39.815Z",
-          "fileName": "ar/products/cloud/features/autoscaling/overview.mdx",
-          "postProcessHash": "8c6a126de1c92126a756e3f24d032801b2a6c3f13ffb94d280335f6b4bbd4d03"
-        },
-        "zh": {
-          "updatedAt": "2026-11-25T16:59:39.856Z",
-          "fileName": "zh/products/cloud/features/autoscaling/overview.mdx",
-          "postProcessHash": "4abd3f8b730648a19f76dee635a4db27ce1c189157038268c244e1cbbf25b078"
+          "postProcessHash": "e54f1908527b1686fffafd149781a123dd740e61af4accfe8ac7ce360e18b49b"
         },
         "fr": {
-          "updatedAt": "2026-11-25T16:59:39.857Z",
+          "updatedAt": "2026-12-15T00:46:28.933Z",
           "fileName": "fr/products/cloud/features/autoscaling/overview.mdx",
-          "postProcessHash": "ca4f0a50862a77b5935c389f30b0396d6bb647cbc61aa666a86f1065760957db"
+          "postProcessHash": "ceb87c5e6b5ba67c8fe174574335228bee6096bd5bf981bdb1eefef229cbfc1e"
+        },
+        "ru": {
+          "updatedAt": "2026-12-15T00:46:28.933Z",
+          "fileName": "ru/products/cloud/features/autoscaling/overview.mdx",
+          "postProcessHash": "8f283fc63466dbe6f096c7086c61f0610018940addc428929801af6534c6f808"
         },
         "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.873Z",
+          "updatedAt": "2026-12-15T00:46:28.933Z",
           "fileName": "pt-BR/products/cloud/features/autoscaling/overview.mdx",
-          "postProcessHash": "67a7e45953f211bbe37d6a90720f17e255e91aff84ba2a213685e328109e7915"
+          "postProcessHash": "ab53cef2ae1c03233331b85630d5f044d3700e1de0a14ab9080d082c65ed7684"
+        },
+        "ar": {
+          "updatedAt": "2026-12-15T00:46:28.933Z",
+          "fileName": "ar/products/cloud/features/autoscaling/overview.mdx",
+          "postProcessHash": "6f10c10d21a95987610e05433603cc03cfd7fb55575fe503b33ee560696cab9c"
         }
       },
       "fileName": "products/cloud/features/autoscaling/overview.mdx"
@@ -133476,47 +133476,47 @@
     },
     {
       "fileId": "2fda107eed1f281ebe879c83c5a18ba5986b77198ec4525be0e0f2f3bda443e9",
-      "versionId": "a8058ff13acad7b6afbb53ce798fcca651e2b062be571ca4dec868f461a8cf6d",
+      "versionId": "e84829ef44a91d01c81efaaa6541c220903647fe6b5b8c5e8e6888be0761fdd5",
       "translations": {
-        "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.168Z",
-          "fileName": "pt-BR/products/cloud/features/autoscaling/horizontal-autoscaling.mdx",
-          "postProcessHash": "94abc656338b9c8c5340af107c16b6d6fa753183c4e7962a25671c1b5113f0da"
-        },
-        "es": {
-          "updatedAt": "2026-11-25T16:59:39.267Z",
-          "fileName": "es/products/cloud/features/autoscaling/horizontal-autoscaling.mdx",
-          "postProcessHash": "453552a9b67f26417acd1ff4066071e3e61925fa0abdd9cf2f8a40719c1e7e3b"
-        },
-        "ru": {
-          "updatedAt": "2026-11-25T16:59:39.272Z",
-          "fileName": "ru/products/cloud/features/autoscaling/horizontal-autoscaling.mdx",
-          "postProcessHash": "b89313d0c1b344c6a0ee4484f0cc9ddf06b57fe7f6692d6d7941ce83875a6ada"
+        "ja": {
+          "updatedAt": "2026-12-15T00:46:28.930Z",
+          "fileName": "ja/products/cloud/features/autoscaling/horizontal-autoscaling.mdx",
+          "postProcessHash": "c7256b0bd229c0700b7652bd91beed97e629d2807cb8c7823c7c3b46ffe4276c"
         },
         "ko": {
-          "updatedAt": "2026-11-25T16:59:39.274Z",
+          "updatedAt": "2026-12-15T00:46:28.930Z",
           "fileName": "ko/products/cloud/features/autoscaling/horizontal-autoscaling.mdx",
-          "postProcessHash": "b7913df073c8c0962a09b9cfdfd3a9ec1321bcd65833777eb5b42c1b9ef3394b"
+          "postProcessHash": "52820cf5e8e29879a38f6baaeb79d83f98bc3e5e2602b3a6c21203741b51ce88"
         },
-        "fr": {
-          "updatedAt": "2026-11-25T16:59:39.525Z",
-          "fileName": "fr/products/cloud/features/autoscaling/horizontal-autoscaling.mdx",
-          "postProcessHash": "b900d739aa5a70e1946bebc0794c4d6bd91ed5e2a372387904385865df5a75e9"
+        "es": {
+          "updatedAt": "2026-12-15T00:46:28.930Z",
+          "fileName": "es/products/cloud/features/autoscaling/horizontal-autoscaling.mdx",
+          "postProcessHash": "a8bc302138ed9884e0fddd0c1c37b72c736d12466a3b00f7406dc281c4e76ea3"
         },
         "zh": {
-          "updatedAt": "2026-11-25T16:59:39.730Z",
+          "updatedAt": "2026-12-15T00:46:28.931Z",
           "fileName": "zh/products/cloud/features/autoscaling/horizontal-autoscaling.mdx",
-          "postProcessHash": "e95be018e5f952a45c5222ef83b2c01993114e83aca02b7ec80d04f15d0b29ea"
+          "postProcessHash": "e3252d13cb5e58f8e46d85d3545d5f83f693ffd8b1832969bbfc9d465d96392c"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-15T00:46:28.931Z",
+          "fileName": "pt-BR/products/cloud/features/autoscaling/horizontal-autoscaling.mdx",
+          "postProcessHash": "3e0a99a8978c346d95d3fba01c15517a357fdc179be4daff2e0c0dccdec45b64"
+        },
+        "fr": {
+          "updatedAt": "2026-12-15T00:46:28.931Z",
+          "fileName": "fr/products/cloud/features/autoscaling/horizontal-autoscaling.mdx",
+          "postProcessHash": "15ee294af9993f845f6175b0b8c085dc6d418eefab445b821c7adb4b463dcf8b"
+        },
+        "ru": {
+          "updatedAt": "2026-12-15T00:46:28.931Z",
+          "fileName": "ru/products/cloud/features/autoscaling/horizontal-autoscaling.mdx",
+          "postProcessHash": "200dfb3a8c6ea000e92331db615cde627df4dc043eb74f654c7f5a5ea6f55189"
         },
         "ar": {
-          "updatedAt": "2026-11-25T16:59:39.744Z",
+          "updatedAt": "2026-12-15T00:46:28.932Z",
           "fileName": "ar/products/cloud/features/autoscaling/horizontal-autoscaling.mdx",
-          "postProcessHash": "55da8b922752e3b71159076b3828b37ce88fb414cc39e9a8fe48639fbbe51fcd"
-        },
-        "ja": {
-          "updatedAt": "2026-11-25T16:59:39.753Z",
-          "fileName": "ja/products/cloud/features/autoscaling/horizontal-autoscaling.mdx",
-          "postProcessHash": "1937acdac73bfcf4d24e4410cd65c34648a065e7cf875206cbe55435bbec8c84"
+          "postProcessHash": "9f101ab135b2c083e5d183241d6fc76c709ea1d71515cba60c6c7c3c92611fb3"
         }
       },
       "fileName": "products/cloud/features/autoscaling/horizontal-autoscaling.mdx"

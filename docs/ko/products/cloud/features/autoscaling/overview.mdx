@@ -32,12 +32,12 @@ import { ScalePlanFeatureBadge } from "/snippets/ko/components/ScalePlanFeatureB
 | [On-Demand Compute](/ko/products/cloud/features/infrastructure/on-demand-compute) | 기존 서비스와 엔드포인트를 통해 관리형 풀에서 worker를 일시적으로 할당합니다.                             | 서비스 크기를 변경하지 않고 조건을 충족하는 `SELECT` 쿼리에 추가 컴퓨트가 필요한 경우 |
 
 <Note>
-  스케일링 지원 범위는 서비스 tier와 프로필에 따라 다릅니다. [수평 자동 스케일링](/ko/products/cloud/features/autoscaling/horizontal-autoscaling)은 베타 단계입니다. On-Demand Compute는 비공개 프리뷰 단계이며, 조건을 충족하는 `SELECT` 쿼리만 지원합니다.
+  스케일링 지원 범위는 서비스 tier와 프로필에 따라 다릅니다. On-Demand Compute는 비공개 프리뷰 단계이며, 조건을 충족하는 `SELECT` 쿼리만 지원합니다.
 </Note>
 
 ## ClickHouse Cloud에서 스케일링이 작동하는 방식 {#how-scaling-works-in-clickhouse-cloud}
 
-ClickHouse Cloud는 Scale 및 Enterprise tier 서비스에서 수동 수평 스케일링을 지원합니다. Scale tier 서비스는 수직 자동 스케일링도 지원하며, Enterprise tier의 수직 자동 스케일링 지원 여부는 아래에 설명된 대로 프로필에 따라 다릅니다. [수평 자동 스케일링](/ko/products/cloud/features/autoscaling/horizontal-autoscaling)은 Scale 및 Enterprise tier 서비스에서 베타로 제공됩니다.
+ClickHouse Cloud는 Scale 및 Enterprise tier 서비스에서 수동 수평 스케일링을 지원합니다. Scale tier 서비스는 수직 자동 스케일링도 지원하며, Enterprise tier의 수직 자동 스케일링 지원 여부는 아래에 설명된 대로 프로필에 따라 다릅니다. [수평 자동 스케일링](/ko/products/cloud/features/autoscaling/horizontal-autoscaling)은 Scale 및 Enterprise tier 서비스에서 제공됩니다.
 
 Enterprise tier 서비스의 스케일링은 다음과 같이 작동합니다:
 
