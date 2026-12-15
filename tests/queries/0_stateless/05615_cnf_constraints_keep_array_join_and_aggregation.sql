@@ -24,6 +24,8 @@ SELECT count() FROM (SELECT a FROM t_cnf_aj GROUP BY a HAVING (a > 0 AND arrayJo
 SELECT count() FROM (SELECT 1 FROM t_cnf_aj HAVING sum(a) > 0 OR NOT sum(a) > 0);
 SELECT count() FROM (SELECT 1 FROM t_cnf_aj WHERE a > 100 HAVING sum(a) > 0 OR NOT sum(a) > 0);
 SELECT (SELECT 1 FROM t_cnf_aj HAVING sum(a) > 0 OR NOT sum(a) > 0);
+SELECT count() FROM (SELECT 1 FROM t_cnf_aj HAVING sum(a) = 1 OR sum(a) <> 1);
+SELECT count() FROM (SELECT 1 FROM t_cnf_aj HAVING (sum(a) = 1 OR 1) AND (sum(a) <> 1 OR 1));
 SELECT count() FROM (SELECT 1 FROM t_cnf_aj HAVING count() = 6 AND (sum(arrayJoin([1, 2])) > 0 OR NOT sum(arrayJoin([1, 2])) > 0) AND arrayJoin([1, 2]) > 0);
 
 CREATE TABLE t_cnf_aj_subst (k UInt64, a UInt64, b UInt64, CONSTRAINT c_eq ASSUME a = b) ENGINE = MergeTree ORDER BY k;
