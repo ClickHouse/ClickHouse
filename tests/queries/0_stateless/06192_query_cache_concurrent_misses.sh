@@ -89,7 +89,7 @@ for mode in success takeover timeout; do
         expected=4
     fi
     deadline=$((SECONDS + 30))
-    while true; do
+    while clickhouse_test_time_left; do
         counts=$($CLICKHOUSE_CLIENT --query "
             SYSTEM FLUSH LOGS query_log;
             SELECT '$mode',

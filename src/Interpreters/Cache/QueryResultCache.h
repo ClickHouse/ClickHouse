@@ -233,7 +233,7 @@ public:
         friend class QueryResultCache;
         struct State;
         std::shared_ptr<QueryResultCache> cache;
-        UInt128 id;
+        UInt128 id{};
         std::shared_ptr<State> state;
     };
 
