@@ -58,43 +58,22 @@ HashJoin::Type toTwoLevelType(HashJoin::Type type)
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wused-but-marked-unused"
-UInt64 xxh3(std::string_view value)
-{
-    return XXH_INLINE_XXH3_64bits(value.data(), value.size());
-}
-#pragma clang diagnostic pop
-
-/// The first 32 bytes of the default secret of XXH3.
-constexpr std::array<UInt64, 4> sketch_secret{0xbe4ba423396cfeb8ULL, 0x1cad21f72c81017cULL, 0xdb979083e96dd4deULL, 0x1f67b3b7a4a44072ULL};
-
-/// The 64-bit hash of a map key that `JoinKeySketch` takes. A key of up to 8 bytes takes `joinKeySketchHash`. A key of 16 or
-/// 32 bytes sums the folded 128-bit products of its pairs of words, each word mixed with a word of the secret, and ends as XXH3
-/// does. A string key takes XXH3.
+/// The 64-bit hash of a map key that `JoinKeySketch` takes. A key of up to 8 bytes takes `joinKeySketchHash`, any other key
+/// XXH3 of its bytes.
 template <typename Key>
-ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW UInt64 sketchHash(const Key & key)
+ALWAYS_INLINE UInt64 sketchHash(const Key & key)
 {
     if constexpr (std::unsigned_integral<Key>)
         return joinKeySketchHash(key);
-    else if constexpr (std::is_same_v<Key, UInt128> || std::is_same_v<Key, UInt256>)
-    {
-        UInt64 hash = 0;
-        for (size_t i = 0; i < std::size(key.items); i += 2)
-        {
-            const auto product
-                = static_cast<unsigned __int128>(key.items[i] ^ sketch_secret[i]) * (key.items[i + 1] ^ sketch_secret[i + 1]);
-            hash += static_cast<UInt64>(product) ^ static_cast<UInt64>(product >> 64);
-        }
-        hash ^= hash >> 37;
-        hash *= 0x165667919E3779F9ULL;
-        hash ^= hash >> 32;
-        return hash;
-    }
+    else if constexpr (std::is_same_v<Key, std::string_view>)
+        return XXH_INLINE_XXH3_64bits(key.data(), key.size());
     else
     {
-        static_assert(std::is_same_v<Key, std::string_view>);
-        return xxh3(key);
+        static_assert(std::is_same_v<Key, UInt128> || std::is_same_v<Key, UInt256>);
+        return XXH_INLINE_XXH3_64bits(&key, sizeof(key));
     }
 }
+#pragma clang diagnostic pop
 
 /// Prefetches the bytes that a key getter reads for the key of a row: the values of each key column of fixed-size values and the
 /// chars of each `String` key column, also inside a `Nullable`.
@@ -126,8 +105,8 @@ public:
         line_rows_mask = std::bit_floor(std::max<size_t>(1, line_bytes / row_bytes)) - 1;
     }
 
-    /// Whether the `i`-th row of a pass starts a cache line of the widest of these columns.
-    [[nodiscard]] ALWAYS_INLINE bool startsLine(size_t i) const { return (i & line_rows_mask) == 0; }
+    /// The rows of the widest of these columns that fit in a cache line, a power of two.
+    [[nodiscard]] size_t lineRows() const { return line_rows_mask + 1; }
 
     ALWAYS_INLINE void prefetch(size_t row) const
     {
@@ -423,9 +402,24 @@ void HashJoinTable::sketchKeysTyped(const InsertRows & rows, JoinKeySketch & ske
         key_getter.prepareRange({selector[0], selector[num_rows - 1] + 1}, key_getter.skipOrAllSelected(keep ? nullptr : skip));
     }
 
-    /// This pass is the first to read the keys of a block, so it prefetches them `ahead_rows` rows ahead.
+    /// This pass is the first to read the key columns of a block, so on x86 it prefetches them `ahead_rows` rows ahead, once
+    /// per cache line. A key getter that packed the keys before this pass reads its own array, not the columns. The hardware
+    /// prefetcher of ARM keeps up with the columns.
     static constexpr size_t ahead_rows = 256;
     const KeyBytesPrefetcher prefetcher(std::span(rows.key_columns.data(), rows.key_columns.size() - is_asof_join));
+    const bool prefetch = [&]
+    {
+#if defined(__x86_64__)
+        if constexpr (PreparedKeyGetter<KeyGetter>)
+            return false;
+        else if constexpr (requires { key_getter.prepared_keys; })
+            return key_getter.prepared_keys.empty();
+        else
+            return true;
+#else
+        return false;
+#endif
+    }();
     Arena scratch_pool;
     const auto sketch_row = [&](size_t row, bool skipped) ALWAYS_INLINE
     {
@@ -438,27 +432,35 @@ void HashJoinTable::sketchKeysTyped(const InsertRows & rows, JoinKeySketch & ske
             sketch.insert(sketchHash(key));
     };
 
+    /// Without the prefetch, the outer loops run once.
+    const size_t step = prefetch ? prefetcher.lineRows() : num_rows;
     if (selector.isContinuousRange() && !skip)
     {
         const auto [first, last] = selector.getRange();
-        for (size_t row = first; row < last; ++row)
+        for (size_t line = first; line < last; line += step)
         {
-            if (prefetcher.startsLine(row) && row + ahead_rows < last)
-                prefetcher.prefetch(row + ahead_rows);
-            sketch_row(row, /*skipped=*/false);
+            if (prefetch && line + ahead_rows < last)
+                prefetcher.prefetch(line + ahead_rows);
+            const size_t line_end = std::min(last, line + step);
+            for (size_t row = line; row < line_end; ++row)
+                sketch_row(row, /*skipped=*/false);
         }
     }
     else
     {
-        for (size_t i = 0; i < num_rows; ++i)
+        for (size_t line = 0; line < num_rows; line += step)
         {
-            if (prefetcher.startsLine(i) && i + ahead_rows < num_rows)
-                prefetcher.prefetch(selector[i + ahead_rows]);
-            const size_t row = selector[i];
-            const bool skipped = skip && skip[row];
-            if (skipped && !keep)
-                continue;
-            sketch_row(row, skipped);
+            if (prefetch && line + ahead_rows < num_rows)
+                prefetcher.prefetch(selector[line + ahead_rows]);
+            const size_t line_end = std::min(num_rows, line + step);
+            for (size_t i = line; i < line_end; ++i)
+            {
+                const size_t row = selector[i];
+                const bool skipped = skip && skip[row];
+                if (skipped && !keep)
+                    continue;
+                sketch_row(row, skipped);
+            }
         }
     }
     sketch.markChanged();
