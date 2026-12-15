@@ -8,6 +8,7 @@
 #include <Parsers/Lexer.h>
 #include <Parsers/TokenIterator.h>
 #include <Parsers/hideSecretsInUnparsedQuery.h>
+#include <Common/SensitiveDataMasker.h>
 #include <Common/StringUtils.h>
 #include <Common/levenshteinDistance.h>
 #include <Common/typeid_cast.h>
@@ -134,8 +135,38 @@ struct QuotedQuery
     /// The part of the query that begins at the token `from`, to be shown without highlighting.
     [[nodiscard]] String textFrom(const Token & from) const
     {
-        return hideSecretsInUnparsedQuery(
-            begin, std::max(text_end, from.end), from.begin, std::max(end, from.end), hide_quoted_identifiers, nullptr, max_size);
+        const char * shown_end = std::max(end, from.end);
+        const char * looked_at_end = std::max(text_end, from.end);
+
+        /// `query_masking_rules` are applied to the error message, but they are written for the text of the query
+        /// as it is, and a rule can stop matching it after the secrets are hidden here: in
+        /// `remote('h', 'db', 't', 'user', password)` the rule `'user', \w+` would no longer find the password.
+        /// So the rules are applied first, to the part of the query that the message can show. It is not known
+        /// in advance how much of it is shown: a long string literal is shown as a short placeholder.
+        if (auto masker = SensitiveDataMasker::getInstance())
+        {
+            const std::string_view shown_part(from.begin, shown_end - from.begin);
+            if (masker->hasSensitiveData(shown_part))
+            {
+                String masked_part(shown_part);
+                masker->wipeSensitiveData(masked_part);
+
+                /// The text before and after is kept, to tell whether the quotes are paired.
+                String text;
+                text.reserve((from.begin - begin) + masked_part.size() + (looked_at_end - shown_end));
+                text.append(begin, from.begin);
+                text += masked_part;
+                const size_t to = text.size();
+                text.append(shown_end, looked_at_end);
+
+                const char * text_begin = text.data();
+                return hideSecretsInUnparsedQuery(
+                    text_begin, text_begin + text.size(), text_begin + (from.begin - begin), text_begin + to,
+                    hide_quoted_identifiers, nullptr, max_size);
+            }
+        }
+
+        return hideSecretsInUnparsedQuery(begin, looked_at_end, from.begin, shown_end, hide_quoted_identifiers, nullptr, max_size);
     }
 
     /// A token, to be shown by itself.
