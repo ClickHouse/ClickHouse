@@ -48,6 +48,10 @@ T15 parts	1
 T15	100	100
 T15 info	1	1
 T15 w	1
+T16 parts	1
+T16	100	100
+T16 info	1	1
+T16 merged	50	50
 partial	t1	1	1
 partial	t2	1	1
 partial	t3	1	1
@@ -63,3 +67,5 @@ partial	t12	1	1
 partial	t13	1	1
 partial	t14	1	1
 partial	t15	1	1
+partial	t16	1	1
+partial	t16	1	1

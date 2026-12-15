@@ -217,6 +217,24 @@ FROM system.parts WHERE database = currentDatabase() AND table = 't15' AND activ
 SELECT 'T15 w', column_ttl_min = toDateTime('2105-01-01 00:00:00', 'UTC') FROM system.parts_columns
 WHERE database = currentDatabase() AND table = 't15' AND active AND column = 'w';
 
+-- T16: `RENAME COLUMN` of the input of a `DELETE WHERE` and a `GROUP BY` TTL before the mutation.
+CREATE TABLE t16 (k UInt64, d1 DateTime('UTC'), d2 DateTime('UTC'), w String TTL d1 + INTERVAL 10 YEAR, v String)
+ENGINE = MergeTree ORDER BY k
+TTL d2 + INTERVAL 1 SECOND DELETE WHERE k % 2 = 0, d2 + INTERVAL 2 SECOND GROUP BY k SET v = any(v)
+SETTINGS min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+SYSTEM STOP TTL MERGES t16;
+INSERT INTO t16 SELECT number, toDateTime('2090-01-01 00:00:00', 'UTC'), toDateTime('2020-01-01 00:00:00', 'UTC'), toString(number), toString(number)
+FROM numbers(100) SETTINGS max_block_size = 1000, min_insert_block_size_rows = 1000, max_insert_block_size = 1000;
+SELECT 'T16 parts', count() FROM system.parts WHERE database = currentDatabase() AND table = 't16' AND active;
+ALTER TABLE t16 RENAME COLUMN d2 TO d3 SETTINGS mutations_sync = 2;
+ALTER TABLE t16 UPDATE d1 = toDateTime('2095-01-01 00:00:00', 'UTC') WHERE 1 SETTINGS mutations_sync = 2;
+SELECT 'T16', count(), countIf(d1 = toDateTime('2095-01-01 00:00:00', 'UTC')) FROM t16;
+SELECT 'T16 info', rows_where_ttl_info.min = [toDateTime('2020-01-01 00:00:01', 'UTC')], group_by_ttl_info.min = [toDateTime('2020-01-01 00:00:02', 'UTC')]
+FROM system.parts WHERE database = currentDatabase() AND table = 't16' AND active;
+SYSTEM START TTL MERGES t16;
+OPTIMIZE TABLE t16 FINAL;
+SELECT 'T16 merged', count(), countIf(k % 2 = 1) FROM t16;
+
 -- Every mutation above rewrote only some columns of its part.
 SYSTEM FLUSH LOGS part_log;
 SELECT 'partial', table, ProfileEvents['MutationSomePartColumns'] > 0, ProfileEvents['MutationAllPartColumns'] = 0

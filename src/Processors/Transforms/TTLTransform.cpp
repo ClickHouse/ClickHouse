@@ -268,11 +268,23 @@ TTLTransform::TTLTransform(
         if (metadata_snapshot_->hasRowsTTL())
             carried_ttl_infos->table_ttl = old_ttl_infos.table_ttl;
 
-        for (const auto & where_ttl : metadata_snapshot_->getRowsWhereTTLs())
-            carry_ttl_info(carried_ttl_infos->rows_where_ttl, old_ttl_infos.rows_where_ttl, where_ttl.result_column);
+        /// The rows do not change, so every source entry is kept. An entry no rule matches, e.g. one keyed by
+        /// the old name of a renamed input, keeps the part due for the TTL merge that recalculates it.
+        auto carry_row_ttl_infos = [](TTLInfoMap & to, TTLInfoMap from, const TTLDescriptions & descriptions)
+        {
+            for (const auto & description : descriptions)
+            {
+                if (auto it = findTTLInfoForExpression(from, description.result_column); it != from.end())
+                {
+                    to[description.result_column] = it->second;
+                    from.erase(it);
+                }
+            }
+            to.insert(from.begin(), from.end());
+        };
 
-        for (const auto & group_by_ttl : metadata_snapshot_->getGroupByTTLs())
-            carry_ttl_info(carried_ttl_infos->group_by_ttl, old_ttl_infos.group_by_ttl, group_by_ttl.result_column);
+        carry_row_ttl_infos(carried_ttl_infos->rows_where_ttl, old_ttl_infos.rows_where_ttl, metadata_snapshot_->getRowsWhereTTLs());
+        carry_row_ttl_infos(carried_ttl_infos->group_by_ttl, old_ttl_infos.group_by_ttl, metadata_snapshot_->getGroupByTTLs());
     }
     else
     {
