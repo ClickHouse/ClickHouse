@@ -140,6 +140,8 @@ set(SRCS
     "${LIBRARY_DIR}/libarchive/xxhash.c"
 )
 
+include("${CMAKE_CURRENT_SOURCE_DIR}/patches.cmake")
+
 add_library(_libarchive ${SRCS})
 if (OS_SUNOS)
     target_include_directories(_libarchive PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/illumos)
