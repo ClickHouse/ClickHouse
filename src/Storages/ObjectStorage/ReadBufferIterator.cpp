@@ -142,7 +142,9 @@ std::optional<ColumnsDescription> ReadBufferIterator::tryGetColumnsFromCache(
 void ReadBufferIterator::setNumRowsToLastFile(size_t num_rows)
 {
     /// Same as `StorageObjectStorageSource::addNumRowsToCache`: the key does not include the compression method.
-    if (query_settings.schema_inference_use_cache && isCompressionMethodHintAuto(configuration->compression_method))
+    /// A file of `sftp` is read only up to its size at the listing, see `ObjectInfo::read_bounded_by_listed_size`.
+    if (query_settings.schema_inference_use_cache && isCompressionMethodHintAuto(configuration->compression_method)
+        && object_storage->getType() != ObjectStorageType::SFTP)
         schema_cache.addNumRows(getKeyForSchemaCache(*current_object_info, *format), num_rows);
 }
 

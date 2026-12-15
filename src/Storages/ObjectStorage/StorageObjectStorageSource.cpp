@@ -2038,14 +2038,16 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 if (auto listed_size = object_info->getFileSizeHint())
                 {
                     auto metadata = *object_info->getObjectMetadata();
-                    if (!metadata.is_size_known || metadata.size_bytes != *listed_size)
-                        object_info->read_bounded_by_listed_size = true;
                     metadata.size_bytes = *listed_size;
                     metadata.is_size_known = true;
                     object_info->setObjectMetadata(metadata);
                 }
             }
         }
+
+        /// `SFTPObjectStorage::readObject` reads a file only up to its size in the metadata, see `read_bounded_by_listed_size`.
+        if (object_storage->getType() == ObjectStorageType::SFTP)
+            object_info->read_bounded_by_listed_size = true;
 
         if (query_settings.skip_empty_files && object_info->getObjectMetadata()->size_bytes == 0
             && object_info->getObjectMetadata()->is_size_known)
