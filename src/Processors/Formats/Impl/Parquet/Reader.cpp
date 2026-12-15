@@ -5792,7 +5792,8 @@ ColumnPtr & Reader::getOrFormOutputColumn(const RowGroup & row_group, RowSubgrou
             offset_in_cached_column = row_subgroup.start_row_idx - chunk * COLUMNS_CACHE_CHUNK_ROWS;
             chassert(offset_in_cached_column + row_subgroup.filter.rows_total <= (*cached_column)->size());
         }
-        /// A column served from the columns cache is formed here, i.e. during prewhere or delivery.
+        /// A column served from the columns cache is formed here, i.e. during prewhere or delivery, or in a task of the
+        /// main step if rows are copied out of the cache (see `ReadManager::addTasksToReadColumns`).
         if (!state.column && cached_column)
         {
             /// The rows of the subgroup that passed the filters so far. A subgroup that is the whole
@@ -5846,6 +5847,34 @@ ColumnPtr & Reader::getOrFormOutputColumn(const RowGroup & row_group, RowSubgrou
     chassert(state.column);
     chassert(state.column->size() == row_subgroup.filter.rows_pass);
     return state.column;
+}
+
+bool Reader::copiesOutputColumnFromColumnsCache(const RowGroup & row_group, const RowSubgroup & row_subgroup, size_t idx_in_output_block) const
+{
+    if (row_subgroup.filter.rows_pass == 0)
+        return false;
+    if (row_group.cached_columns.empty() || row_group.cached_columns[idx_in_output_block].empty())
+        return false;
+    if (row_subgroup.output.at(idx_in_output_block).column)
+        return false;
+
+    /// The same conditions as in `getOrFormOutputColumn`.
+    const size_t chunk = row_subgroup.start_row_idx / COLUMNS_CACHE_CHUNK_ROWS;
+    const ColumnPtr & cached_column = row_group.cached_columns[idx_in_output_block].at(chunk);
+    const bool is_whole_chunk = row_subgroup.filter.rows_pass == row_subgroup.filter.rows_total
+        && row_subgroup.start_row_idx == chunk * COLUMNS_CACHE_CHUNK_ROWS
+        && row_subgroup.filter.rows_total == cached_column->size();
+    return !is_whole_chunk;
+}
+
+double Reader::estimateCachedColumnMemoryBytes(const RowGroup & row_group, const RowSubgroup & row_subgroup, size_t idx_in_output_block) const
+{
+    const size_t chunk = row_subgroup.start_row_idx / COLUMNS_CACHE_CHUNK_ROWS;
+    const ColumnPtr & cached_column = row_group.cached_columns.at(idx_in_output_block).at(chunk);
+    if (cached_column->empty())
+        return 0;
+    return static_cast<double>(cached_column->byteSize()) * static_cast<double>(row_subgroup.filter.rows_pass)
+        / static_cast<double>(cached_column->size());
 }
 
 Chunk Reader::formChunk(const RowGroup & row_group, RowSubgroup & row_subgroup)
