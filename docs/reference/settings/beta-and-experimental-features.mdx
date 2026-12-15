@@ -65,16 +65,18 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 
 | Name | Default |
 |------|--------|
-| [adaptive_codec_selection_period](/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) | `8` |
 | [compute_exact_num_defaults_for_sparse_columns](/reference/settings/merge-tree-settings/other#compute_exact_num_defaults_for_sparse_columns) | `1` |
-| [enable_adaptive_codec_selection](/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection) | `0` |
+| [enable_text_index_phrase_search](/reference/settings/merge-tree-settings/enable#enable_text_index_phrase_search) | `1` |
 | [packed_skip_index_max_bytes](/reference/settings/merge-tree-settings/other#packed_skip_index_max_bytes) | `1048576` |
+| [use_columns_cache](/reference/settings/session-settings/use#use_columns_cache) | `0` |
 | [enable_reads_from_columns_cache](/reference/settings/session-settings/enable#enable_reads_from_columns_cache) | `1` |
 | [enable_writes_to_columns_cache](/reference/settings/session-settings/enable#enable_writes_to_columns_cache) | `1` |
 | [columns_cache_max_estimated_bytes_to_write_to_cache](/reference/settings/session-settings/columns-cache#columns_cache_max_estimated_bytes_to_write_to_cache) | `0` |
 | [columns_cache_max_bytes_to_write_to_cache](/reference/settings/session-settings/columns-cache#columns_cache_max_bytes_to_write_to_cache) | `0` |
 | [framing_output_format](/reference/settings/session-settings/other#framing_output_format) | `None` |
 | [enable_join_transitive_predicates](/reference/settings/session-settings/enable-join#enable_join_transitive_predicates) | `1` |
+| [reserve_memory](/reference/settings/session-settings/other#reserve_memory) | `0` |
+| [min_bytes_to_spill](/reference/settings/session-settings/min-bytes#min_bytes_to_spill) | `67108864` |
 | [geotoh3_argument_order](/reference/settings/session-settings/other#geotoh3_argument_order) | `lat_lon` |
 | [optimize_trivial_count_with_sparsity_filter](/reference/settings/session-settings/optimize-trivial#optimize_trivial_count_with_sparsity_filter) | `1` |
 | [enable_lightweight_update](/reference/settings/session-settings/enable-lightweight#enable_lightweight_update) | `1` |
@@ -103,7 +105,7 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [ai_function_max_concurrent_requests_per_thread](/reference/settings/session-settings/ai-function#ai_function_max_concurrent_requests_per_thread) | `8` |
 | [ai_function_text_default_credentials](/reference/settings/session-settings/ai-function#ai_function_text_default_credentials) | `` |
 | [ai_function_embedding_default_credentials](/reference/settings/session-settings/ai-function#ai_function_embedding_default_credentials) | `` |
-| [ai_function_allow_insecure_endpoint](/reference/settings/session-settings/ai-function#ai_function_allow_insecure_endpoint) | `0` |
+| [use_ai_call_result_cache](/reference/settings/session-settings/use#use_ai_call_result_cache) | `1` |
 | [enable_pco_codec](/reference/settings/session-settings/enable#enable_pco_codec) | `0` |
 | [enable_zxc_codec](/reference/settings/session-settings/enable#enable_zxc_codec) | `0` |
 | [enable_kusto_dialect](/reference/settings/session-settings/enable#enable_kusto_dialect) | `0` |
@@ -121,7 +123,6 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 |------|--------|
 | [allow_commit_order_projection](/reference/settings/merge-tree-settings/allow#allow_commit_order_projection) | `0` |
 | [allow_experimental_replacing_merge_with_cleanup](/reference/settings/merge-tree-settings/allow-experimental#allow_experimental_replacing_merge_with_cleanup) | `0` |
-| [allow_experimental_text_index_phrase_search](/reference/settings/merge-tree-settings/allow-experimental#allow_experimental_text_index_phrase_search) | `0` |
 | [allow_remote_fs_zero_copy_replication](/reference/settings/merge-tree-settings/allow#allow_remote_fs_zero_copy_replication) | `0` |
 | [cache_temporarily_for_merges](/reference/settings/merge-tree-settings/other#cache_temporarily_for_merges) | `0` |
 | [distributed_index_analysis_min_indexes_bytes_to_activate](/reference/settings/merge-tree-settings/distributed-index#distributed_index_analysis_min_indexes_bytes_to_activate) | `1073741824` |
@@ -148,7 +149,7 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [reader_executor_window_size](/reference/settings/session-settings/reader-executor#reader_executor_window_size) | `8388608` |
 | [reader_executor_block_size](/reference/settings/session-settings/reader-executor#reader_executor_block_size) | `1048576` |
 | [reader_executor_plan_look_ahead](/reference/settings/session-settings/reader-executor#reader_executor_plan_look_ahead) | `16777216` |
-| [use_columns_cache](/reference/settings/session-settings/use#use_columns_cache) | `0` |
+| [compile_regular_expressions_to_bitstreams](/reference/settings/session-settings/compile#compile_regular_expressions_to_bitstreams) | `0` |
 | [group_by_top_k_optimization_observation_rows](/reference/settings/session-settings/group-by#group_by_top_k_optimization_observation_rows) | `65536` |
 | [log_query_plans](/reference/settings/session-settings/log-query#log_query_plans) | `0` |
 | [log_query_plans_probability](/reference/settings/session-settings/log-query#log_query_plans_probability) | `1` |
@@ -163,8 +164,6 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [ast_fuzzer_any_query](/reference/settings/session-settings/ast-fuzzer#ast_fuzzer_any_query) | `0` |
 | [ast_fuzzer_oracle](/reference/settings/session-settings/ast-fuzzer#ast_fuzzer_oracle) | `0` |
 | [allow_fuzz_query_functions](/reference/settings/session-settings/allow#allow_fuzz_query_functions) | `0` |
-| [reserve_memory](/reference/settings/session-settings/other#reserve_memory) | `0` |
-| [min_bytes_to_spill](/reference/settings/session-settings/min-bytes#min_bytes_to_spill) | `67108864` |
 | [resumable_backup_from_snapshot](/reference/settings/session-settings/other#resumable_backup_from_snapshot) | `0` |
 | [allow_url_wildcard_from_index_pages](/reference/settings/session-settings/allow#allow_url_wildcard_from_index_pages) | `0` |
 | [enable_materialized_cte](/reference/settings/session-settings/enable#enable_materialized_cte) | `0` |
@@ -175,7 +174,6 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [allow_kafka_offsets_storage_in_keeper](/reference/settings/session-settings/allow#allow_kafka_offsets_storage_in_keeper) | `0` |
 | [enable_lateral_join](/reference/settings/session-settings/enable#enable_lateral_join) | `0` |
 | [read_from_filesystem_cache_if_exists_otherwise_cache_temporarily](/reference/settings/session-settings/read-from#read_from_filesystem_cache_if_exists_otherwise_cache_temporarily) | `0` |
-| [parallel_replicas_plan_based](/reference/settings/session-settings/parallel-replicas#parallel_replicas_plan_based) | `0` |
 | [parallel_replicas_allow_merge_tables](/reference/settings/session-settings/parallel-replicas#parallel_replicas_allow_merge_tables) | `0` |
 | [distributed_index_analysis_on_stateless_workers](/reference/settings/session-settings/distributed-index-analysis#distributed_index_analysis_on_stateless_workers) | `0` |
 | [enable_table_namespaces](/reference/settings/session-settings/enable#enable_table_namespaces) | `0` |
@@ -195,7 +193,11 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [enable_quantized_codec](/reference/settings/session-settings/enable#enable_quantized_codec) | `0` |
 | [enable_sz3_codec](/reference/settings/session-settings/enable#enable_sz3_codec) | `0` |
 | [enable_wallaby_codec](/reference/settings/session-settings/enable#enable_wallaby_codec) | `0` |
+| [enable_t64_codec_mask_variants](/reference/settings/session-settings/enable#enable_t64_codec_mask_variants) | `0` |
 | [enable_gdeflate_codec](/reference/settings/session-settings/enable#enable_gdeflate_codec) | `0` |
+| [enable_minlz_codec](/reference/settings/session-settings/enable#enable_minlz_codec) | `0` |
+| [enable_misa77_codec](/reference/settings/session-settings/enable#enable_misa77_codec) | `0` |
+| [allow_experimental_codecs_in_received_data](/reference/settings/session-settings/allow-experimental#allow_experimental_codecs_in_received_data) | `0` |
 | [throw_on_unsupported_query_inside_transaction](/reference/settings/session-settings/throw-on#throw_on_unsupported_query_inside_transaction) | `1` |
 | [wait_changes_become_visible_after_commit_mode](/reference/settings/session-settings/other#wait_changes_become_visible_after_commit_mode) | `wait_unknown` |
 | [wait_changes_become_visible_timeout_ms](/reference/settings/session-settings/other#wait_changes_become_visible_timeout_ms) | `10000` |
@@ -207,6 +209,8 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [enable_streaming_queries](/reference/settings/session-settings/enable#enable_streaming_queries) | `0` |
 | [stop_refreshable_materialized_views_on_startup](/reference/settings/session-settings/other#stop_refreshable_materialized_views_on_startup) | `0` |
 | [enable_database_materialized_postgresql](/reference/settings/session-settings/enable#enable_database_materialized_postgresql) | `0` |
+| [enable_database_overlay](/reference/settings/session-settings/enable#enable_database_overlay) | `0` |
+| [enable_database_cluster](/reference/settings/session-settings/enable#enable_database_cluster) | `0` |
 | [enable_database_hms_catalog](/reference/settings/session-settings/enable#enable_database_hms_catalog) | `0` |
 | [enable_prql_dialect](/reference/settings/session-settings/enable#enable_prql_dialect) | `0` |
 | [enable_polyglot_dialect](/reference/settings/session-settings/enable#enable_polyglot_dialect) | `0` |
@@ -234,10 +238,14 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [distributed_plan_force_exchange_kind](/reference/settings/session-settings/distributed-plan#distributed_plan_force_exchange_kind) | `` |
 | [distributed_plan_exchange_compression_method](/reference/settings/session-settings/distributed-plan#distributed_plan_exchange_compression_method) | `LZ4` |
 | [distributed_plan_exchange_zstd_compression_level](/reference/settings/session-settings/distributed-plan#distributed_plan_exchange_zstd_compression_level) | `1` |
+| [distributed_plan_exchange_max_held_state_packet_bytes](/reference/settings/session-settings/distributed-plan#distributed_plan_exchange_max_held_state_packet_bytes) | `65536` |
 | [distributed_plan_max_rows_to_broadcast](/reference/settings/session-settings/distributed-plan#distributed_plan_max_rows_to_broadcast) | `20000` |
+| [distributed_plan_worker_query_lease_ms](/reference/settings/session-settings/distributed-plan#distributed_plan_worker_query_lease_ms) | `10000` |
 | [distributed_plan_read_in_order](/reference/settings/session-settings/distributed-plan#distributed_plan_read_in_order) | `0` |
 | [distributed_plan_join_runtime_filters](/reference/settings/session-settings/distributed-plan#distributed_plan_join_runtime_filters) | `0` |
 | [distributed_plan_max_buffered_log_rows](/reference/settings/session-settings/distributed-plan#distributed_plan_max_buffered_log_rows) | `100000` |
+| [enable_mssql](/reference/settings/session-settings/enable#enable_mssql) | `0` |
+| [enable_oracle](/reference/settings/session-settings/enable#enable_oracle) | `0` |
 | [enable_ytsaurus_table_engine](/reference/settings/session-settings/enable#enable_ytsaurus_table_engine) | `0` |
 | [enable_ytsaurus_table_function](/reference/settings/session-settings/enable#enable_ytsaurus_table_function) | `0` |
 | [enable_ytsaurus_dictionary_source](/reference/settings/session-settings/enable#enable_ytsaurus_dictionary_source) | `0` |
@@ -256,6 +264,10 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [webassembly_udf_input_split_memory_ratio](/reference/settings/session-settings/webassembly-udf#webassembly_udf_input_split_memory_ratio) | `0.5` |
 | [webassembly_udf_max_instances](/reference/settings/session-settings/webassembly-udf#webassembly_udf_max_instances) | `32` |
 | [enable_eval_table_function](/reference/settings/session-settings/enable#enable_eval_table_function) | `0` |
+| [allow_experimental_gpu_aggregation](/reference/settings/session-settings/allow-experimental#allow_experimental_gpu_aggregation) | `0` |
+| [gpu_aggregation_batch_bytes](/reference/settings/session-settings/gpu-aggregation#gpu_aggregation_batch_bytes) | `268435456` |
+| [gpu_aggregation_hash_table](/reference/settings/session-settings/gpu-aggregation#gpu_aggregation_hash_table) | `1` |
+| [gpu_aggregation_readers](/reference/settings/session-settings/gpu-aggregation#gpu_aggregation_readers) | `0` |
 
 ## Private preview settings {#private-preview-settings}
 

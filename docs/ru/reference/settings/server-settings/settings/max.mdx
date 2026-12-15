@@ -42,6 +42,16 @@ import SettingsInfoBlock from "/snippets/ru/components/SettingsInfoBlock/Setting
   Значение `0` означает использование всех ядер.
 </Note>
 
+## max_cache_dictionary_update_thread_pool_size {#max_cache_dictionary_update_thread_pool_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="1000" changeable_without_restart="No" />
+
+Максимальное общее число потоков, обновляющих словари со структурами хранения типа `cache` (`cache`, `complex_key_cache`, `ssd_cache`, `complex_key_ssd_cache`). Все такие словари используют эти потоки совместно. Словарь занимает поток только на время запроса ключей из своего источника, а собственный лимит для каждого словаря задаётся параметром структуры `max_threads_for_updates`.
+
+Когда все потоки заняты, словарь, у которого уже выполняется обновление, передаёт новый запрос этому обновлению. Словарь, у которого обновление не выполняется, ожидает освобождения потока не дольше, чем задано параметром структуры `update_queue_push_timeout_milliseconds`. После этого поиск и остальные запросы этого словаря, стоящие в очереди, завершаются с ошибкой `CANNOT_SCHEDULE_TASK`. Это относится и к поиску, который читает ключи с истекшим сроком действия при включённом `allow_read_expired_keys`.
+
+Изменение этой настройки вступает в силу только после перезапуска сервера.
+
 ## max_connections {#max_connections}
 
 <SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />Максимальное число подключений к серверу.
@@ -178,6 +188,10 @@ import SettingsInfoBlock from "/snippets/ru/components/SettingsInfoBlock/Setting
 ```xml
 <max_session_timeout>3600</max_session_timeout>
 ```
+
+## max_shared_merge_tree_cache_hints_thread_pool_size {#max_shared_merge_tree_cache_hints_thread_pool_size}
+
+<SettingsInfoBlock type="UInt64" default_value="128" changeable_without_restart="Yes" />Число потоков, общих для всех таблиц, которые заполняют дисковый кэш метаданных частей `SharedMergeTree` при запуске таблицы.
 
 ## max_temporary_data_on_disk_size {#max_temporary_data_on_disk_size}
 

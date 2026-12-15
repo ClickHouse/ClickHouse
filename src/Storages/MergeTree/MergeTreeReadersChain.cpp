@@ -2,6 +2,7 @@
 #include <Storages/MergeTree/MergeTreeReadersChain.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/KeyDescription.h>
+#include <Storages/StorageSnapshot.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
@@ -9,6 +10,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/NestedUtils.h>
 #include <Functions/IFunction.h>
 
 #include <algorithm>
@@ -78,6 +80,13 @@ MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeT
             }
             last_query_prewhere_reader_index = i;
         }
+    }
+
+    if (!range_readers.empty())
+    {
+        const auto & reader_settings = range_readers.front().getReader()->getMergeTreeReaderSettings();
+        collect_prewhere_dropped_marks = reader_settings.use_query_condition_cache
+            && reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere.has_value();
     }
 }
 
@@ -529,7 +538,17 @@ void MergeTreeReadersChain::finalizeCompletedPrewhereGranule()
     /// it, rejected every surviving row, and no synthesized dynamic filter contaminated it (which would mean
     /// the user predicate alone cannot be shown to empty the granule).
     if (prewhere_pending_read && !prewhere_pending_survived && !prewhere_pending_contaminated)
+    {
         ProfileEvents::increment(ProfileEvents::GranulesSkippedByPrewhereReaders);
+        if (collect_prewhere_dropped_marks)
+        {
+            const size_t mark = *prewhere_pending_mark;
+            if (!prewhere_dropped_marks.empty() && prewhere_dropped_marks.back().end == mark)
+                ++prewhere_dropped_marks.back().end;
+            else
+                prewhere_dropped_marks.emplace_back(mark, mark + 1);
+        }
+    }
 
     prewhere_pending_mark.reset();
     prewhere_pending_read = false;
@@ -903,7 +922,22 @@ ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(const Block & head
 
             String column_name_in_patch = column.name;
             if (alter_conversions && alter_conversions->isColumnRenamed(column.name))
+            {
                 column_name_in_patch = alter_conversions->getColumnOldName(column.name);
+            }
+            else if (alter_conversions && !alter_conversions->getRenameMap().empty())
+            {
+                /// A rename is recorded for the column, not for its subcolumns.
+                auto options = GetColumnsOptions(GetColumnsOptions::All).withSubcolumns();
+                auto column_in_storage = patch_reader->getReader()->getStorageSnapshot()->tryGetColumn(options, column.name);
+
+                if (column_in_storage && column_in_storage->isSubcolumn()
+                    && alter_conversions->isColumnRenamed(column_in_storage->getNameInStorage()))
+                {
+                    auto old_name = alter_conversions->getColumnOldName(column_in_storage->getNameInStorage());
+                    column_name_in_patch = Nested::concatenateName(old_name, column_in_storage->getSubcolumnName());
+                }
+            }
 
             /// Sorting key columns are never updated.
             if (sorting_key_columns.contains(column_name_in_patch))
