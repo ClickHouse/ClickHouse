@@ -39,7 +39,7 @@ ORDER BY id
 SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
 INSERT INTO t_skip_per_task_coarse SELECT * FROM t_skip_per_task;
 
--- A text index is evaluated per part.
+-- The tasks of a part share the analysis of a text index, and each reads the postings of its own rows.
 CREATE TABLE t_skip_per_task_text
 (
     id UInt64,
@@ -105,15 +105,15 @@ SYSTEM FLUSH LOGS query_log;
 
 -- Per task, every mark is evaluated once, by the task that reads it. Per part, no task evaluates any, and every replica
 -- that reads a part evaluates all its marks, so at least the marks of the table are evaluated. The replicas log their own
--- queries. The text index is evaluated per part: its table has the same marks.
+-- queries. The table with the text index has the same marks.
 WITH (SELECT sum(marks) FROM system.parts WHERE database = currentDatabase() AND table = 't_skip_per_task' AND active) AS marks
 SELECT
     i.log_comment,
     multiIf(
-        i.log_comment IN ('06138_parts', '06138_text'),
+        i.log_comment = '06138_parts',
             countIf(NOT q.is_initial_query) > 0 AND sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarks']) >= marks,
         sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarks']) = marks),
-    sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarksPerTask']) = if(i.log_comment IN ('06138_parts', '06138_text'), 0, marks)
+    sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarksPerTask']) = if(i.log_comment = '06138_parts', 0, marks)
 FROM system.query_log AS q
 INNER JOIN
 (

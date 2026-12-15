@@ -1020,7 +1020,8 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
         query_condition_cache_read_ranges,
         createIndexReadRangesRefiner(index_build_context, storage_snapshot->metadata, context->getSettingsRef())));
 
-    setEvaluateSkipIndexesPerTask(index_build_context);
+    if (setEvaluateSkipIndexesPerTask(index_build_context))
+        index_build_context->addTextIndexParts(pool->getPerPartInfos());
 
     /// Default mode needs the announcement response only for the analyzed ranges, so it is requested only by a follower
     /// whose read-time skip-index reader would otherwise evaluate over whole parts.
@@ -1078,10 +1079,12 @@ bool ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildC
         return false;
 
     index_build_context->evaluate_skip_indexes_per_task = true;
-    /// Every task evaluating the indexes over its own ranges needs no ranges of the whole part.
+    /// Every task evaluating the indexes over its own ranges needs no ranges of the whole part, unless they analyze a text
+    /// index over them.
     if (max_granularity == 1)
     {
-        index_build_context->needs_analyzed_ranges = false;
+        if (!index_build_context->index_reader_pool->hasTextIndex())
+            index_build_context->needs_analyzed_ranges = false;
         LOG_DEBUG(log, "Skip indexes are evaluated per read task");
         return true;
     }
@@ -1457,6 +1460,7 @@ Pipe ReadFromMergeTree::readInOrder(
         bool all_parts_evaluated_per_task = false;
         if (setEvaluateSkipIndexesPerTask(index_build_context))
         {
+            index_build_context->addTextIndexParts(in_order_pool->getPerPartInfos());
             /// The pool starts every part with tasks of 1, 2, 4... marks, so the first task of a part would decide per
             /// part, while its later tasks may be large enough. Then the tasks of the parts of this split evaluate over
             /// their own ranges, the first ones reading a few granules more. Each split of the read has its own pool.
@@ -1473,8 +1477,9 @@ Pipe ReadFromMergeTree::readInOrder(
         /// The response tells us exactly which parts this stream owns: phantom parts are skipped
         /// during source construction below, so the pool never sees `getTask` for them.
         /// Ordered modes always get the response; the flag only says what this replica uses it for.
-        const bool wants_analyzed_ranges
-            = index_build_context && index_build_context->needs_analyzed_ranges && !all_parts_evaluated_per_task;
+        /// The tasks of a part analyze a text index over the analyzed ranges of the part.
+        const bool wants_analyzed_ranges = index_build_context && index_build_context->needs_analyzed_ranges
+            && (!all_parts_evaluated_per_task || index_build_context->index_reader_pool->hasTextIndex());
         auto response = extension.sendInitialRequest(
             mode,
             in_order_pool->buildAnnouncementDescriptions(),

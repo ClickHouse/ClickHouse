@@ -182,6 +182,71 @@ void MergeTreeIndexBuildContext::setPartsEvaluatedPerTask(const RangesInDataPart
     }
 }
 
+void MergeTreeIndexBuildContext::addTextIndexParts(const std::vector<MergeTreeReadTaskInfoPtr> & infos)
+{
+    if (!index_reader_pool->hasTextIndex())
+        return;
+
+    for (const auto & info : infos)
+    {
+        if (!read_ranges.contains(info->part_index_in_query) || text_index_parts.contains(info->part_index_in_query))
+            continue;
+        text_index_parts.emplace(info->part_index_in_query, TextIndexPart{std::make_unique<TextIndexGranulesOfPart>(), info});
+        text_index_parts_order.push_back(info->part_index_in_query);
+    }
+    std::ranges::sort(text_index_parts_order);
+}
+
+void MergeTreeIndexBuildContext::prepareTextIndexGranules(size_t part_index, const StorageMetadataPtr & metadata_snapshot) const
+{
+    /// The caller holds the mutex of the part.
+    const auto build = [&](size_t index_of_part, const TextIndexPart & part)
+    {
+        if (part.granules->ready.load(std::memory_order_acquire))
+            return;
+        const auto & alter_conversions = part.info->alter_conversions;
+        index_reader_pool->buildTextIndexGranules(
+            part.info->data_part_info,
+            read_ranges.at(index_of_part).ranges,
+            metadata_snapshot,
+            alter_conversions->getColumnsInvalidatingIndexes(),
+            alter_conversions->getValueUpdatedColumns(),
+            *part.granules);
+        part.granules->ready.store(true, std::memory_order_release);
+    };
+
+    const auto & part = text_index_parts.at(part_index);
+    while (!part.granules->ready.load(std::memory_order_acquire))
+    {
+        if (std::unique_lock lock(part.granules->mutex, std::try_to_lock); lock.owns_lock())
+        {
+            build(part_index, part);
+            return;
+        }
+
+        bool built_another = false;
+        for (const size_t other_index : text_index_parts_order)
+        {
+            const auto & other = text_index_parts.at(other_index);
+            if (other.granules->ready.load(std::memory_order_acquire))
+                continue;
+            std::unique_lock lock(other.granules->mutex, std::try_to_lock);
+            if (!lock.owns_lock())
+                continue;
+            build(other_index, other);
+            built_another = true;
+            break;
+        }
+
+        if (!built_another)
+        {
+            std::lock_guard lock(part.granules->mutex);
+            build(part_index, part);
+            return;
+        }
+    }
+}
+
 MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResult(const MergeTreeReadTask & task) const
 {
     const size_t part_index = task.getInfo().part_index_in_query;
@@ -205,6 +270,12 @@ MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResu
 
     if (evaluate_for_task)
     {
+        if (auto it = text_index_parts.find(part_index); it != text_index_parts.end())
+        {
+            prepareTextIndexGranules(part_index, task.getMainReader().getStorageSnapshot()->metadata);
+            if (auto * readers = task.getSkipIndexReaders())
+                readers->text_index_granules = it->second.granules.get();
+        }
         const auto & alter_conversions = task.getInfo().alter_conversions;
         auto result = index_reader_pool->buildSkipIndexReadResult(
             task.getInfo().data_part_info,
