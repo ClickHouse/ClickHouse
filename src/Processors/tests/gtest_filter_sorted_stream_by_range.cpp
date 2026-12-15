@@ -98,7 +98,7 @@ public:
         CountingRangeExecutableFunction::RowPredicate predicate_,
         std::shared_ptr<std::atomic<size_t>> eval_count_)
         : arg_types({std::move(arg_type_)})
-        , result_type(std::make_shared<DataTypeUInt8>())
+        , result_type(make_intrusive<DataTypeUInt8>())
         , predicate(std::move(predicate_))
         , eval_count(std::move(eval_count_))
     {
@@ -138,7 +138,7 @@ TransformHarness makeHarness(
 {
     Block header_block{
         ColumnWithTypeAndName(key_type->createColumn(), key_type, "k"),
-        ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "payload"),
+        ColumnWithTypeAndName(ColumnUInt64::create(), make_intrusive<DataTypeUInt64>(), "payload"),
     };
     auto header = std::make_shared<const Block>(header_block);
     auto eval_count = std::make_shared<std::atomic<size_t>>(0);
@@ -189,20 +189,20 @@ UUID makeTestUUID(UInt64 high, UInt64 low)
 
 DataTypePtr makeTimeSeriesIdType()
 {
-    return std::make_shared<DataTypeTuple>(DataTypes{
-        std::make_shared<DataTypeUInt64>(),
-        std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeUUID>()),
+    return make_intrusive<DataTypeTuple>(DataTypes{
+        make_intrusive<DataTypeUInt64>(),
+        make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeUUID>()),
     });
 }
 
 ColumnPtr makeTimeSeriesIdColumn(const std::vector<std::pair<UInt64, UUID>> & values, size_t extra_dict_entries = 0)
 {
     auto col_u64 = ColumnUInt64::create();
-    auto col_lc = DataTypeLowCardinality(std::make_shared<DataTypeUUID>()).createColumn();
+    auto col_lc = DataTypeLowCardinality(make_intrusive<DataTypeUUID>()).createColumn();
 
     if (extra_dict_entries > 0)
     {
-        auto tmp_lc = DataTypeLowCardinality(std::make_shared<DataTypeUUID>()).createColumn();
+        auto tmp_lc = DataTypeLowCardinality(make_intrusive<DataTypeUUID>()).createColumn();
         for (size_t i = 0; i < extra_dict_entries; ++i)
             tmp_lc->insert(Field(makeTestUUID(0xFFFF, i + 1)));
         for (const auto & [_, uuid] : values)
@@ -260,7 +260,7 @@ std::shared_ptr<MarkRangesInfo> attachMarkRangesInfo(Chunk & chunk, size_t rows_
 
 TEST(FilterSortedStreamByRange, UInt64AllPassAllDropStraddleAndMarkRangesCoW)
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = make_intrusive<DataTypeUInt64>();
     auto lower = makeUInt64Column({10});
     auto upper = makeUInt64Column({20});
     auto predicate = [](const IColumn & col, size_t row)
@@ -346,7 +346,7 @@ TEST(FilterSortedStreamByRange, UInt64AllPassAllDropStraddleAndMarkRangesCoW)
 
 TEST(FilterSortedStreamByRange, DescendingMonotonicChunksAndConstantKeys)
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = make_intrusive<DataTypeUInt64>();
     auto lower = makeUInt64Column({10});
     auto upper = makeUInt64Column({20});
     auto predicate = [](const IColumn & col, size_t row)
@@ -417,7 +417,7 @@ TEST(FilterSortedStreamByRange, DescendingMonotonicChunksAndConstantKeys)
 
 TEST(FilterSortedStreamByRange, StringAndOpenBounds)
 {
-    auto type = std::make_shared<DataTypeString>();
+    auto type = make_intrusive<DataTypeString>();
 
     /// Open lower bound `(-inf, "m"]`.
     {
@@ -507,7 +507,7 @@ TEST(FilterSortedStreamByRange, TupleWithWideLowCardinalityDictionary)
 
 TEST(FilterSortedStreamByRange, ConstSparseAndReplicatedColumnWrappers)
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = make_intrusive<DataTypeUInt64>();
     auto lower = makeUInt64Column({10});
     auto upper = makeUInt64Column({20});
     auto pred = [](const IColumn & col, size_t row)
@@ -561,9 +561,9 @@ TEST(FilterSortedStreamByRange, ConstSparseAndReplicatedColumnWrappers)
 
     /// Constant `ColumnTuple` wrapped in `ColumnConst` (`ColumnConst` wraps tuples as a whole).
     {
-        auto tuple_type = std::make_shared<DataTypeTuple>(DataTypes{
-            std::make_shared<DataTypeUInt64>(),
-            std::make_shared<DataTypeUInt64>(),
+        auto tuple_type = make_intrusive<DataTypeTuple>(DataTypes{
+            make_intrusive<DataTypeUInt64>(),
+            make_intrusive<DataTypeUInt64>(),
         });
         auto make_tuple_col = [](const std::vector<std::pair<UInt64, UInt64>> & vals) -> ColumnPtr
         {
@@ -606,7 +606,7 @@ TEST(FilterSortedStreamByRange, ConstSparseAndReplicatedColumnWrappers)
 
 TEST(FilterSortedStreamByRange, VirtualRowTotalsCancellationAndFailClosedTypes)
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = make_intrusive<DataTypeUInt64>();
     auto lower = makeUInt64Column({10});
     auto upper = makeUInt64Column({20});
     auto pred = [](const IColumn & col, size_t row)
@@ -666,7 +666,7 @@ TEST(FilterSortedStreamByRange, VirtualRowTotalsCancellationAndFailClosedTypes)
 
     /// Nullable key fails closed (`hasKeyRange() == false`) to `filter_transform`.
     {
-        auto nullable_type = std::make_shared<DataTypeNullable>(type);
+        auto nullable_type = make_intrusive<DataTypeNullable>(type);
         auto make_nullable_col = [&](const std::vector<std::optional<UInt64>> & vals)
         {
             auto col = nullable_type->createColumn();
@@ -699,7 +699,7 @@ TEST(FilterSortedStreamByRange, VirtualRowTotalsCancellationAndFailClosedTypes)
 
     /// Float64 key fails closed (`hasKeyRange() == false`) to `filter_transform` (NaN safety).
     {
-        auto float_type = std::make_shared<DataTypeFloat64>();
+        auto float_type = make_intrusive<DataTypeFloat64>();
         auto make_f64 = [](const std::vector<Float64> & vals)
         {
             auto col = ColumnFloat64::create();
@@ -724,7 +724,7 @@ TEST(FilterSortedStreamByRange, VirtualRowTotalsCancellationAndFailClosedTypes)
 
     /// Array(Nullable(UInt64)) key fails closed (`hasKeyRange() == false`) even if passed directly.
     {
-        auto arr_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeNullable>(type));
+        auto arr_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeNullable>(type));
         auto arr_lower = arr_type->createColumn();
         arr_lower->insert(Field(Array{Field(UInt64(10))}));
         auto arr_upper = arr_type->createColumn();
@@ -771,7 +771,7 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
         ColumnsDescription cols;
         auto id_type = makeTimeSeriesIdType();
         cols.add(ColumnDescription("id", id_type));
-        cols.add(ColumnDescription("bucket", std::make_shared<DataTypeUInt64>()));
+        cols.add(ColumnDescription("bucket", make_intrusive<DataTypeUInt64>()));
         ASTPtr order_by = makeASTFunction("tuple", make_intrusive<ASTIdentifier>("id"), make_intrusive<ASTIdentifier>("bucket"));
         auto pk = KeyDescription::getKeyFromAST(order_by, cols, {}, context);
 
@@ -791,8 +791,8 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
     /// and disabled for multi-column borders.
     {
         ColumnsDescription cols;
-        cols.add(ColumnDescription("k", std::make_shared<DataTypeUInt64>()));
-        cols.add(ColumnDescription("b", std::make_shared<DataTypeUInt64>()));
+        cols.add(ColumnDescription("k", make_intrusive<DataTypeUInt64>()));
+        cols.add(ColumnDescription("b", make_intrusive<DataTypeUInt64>()));
         ASTPtr order_by = makeASTFunction("tuple", make_intrusive<ASTIdentifier>("k"), make_intrusive<ASTIdentifier>("b"));
         auto pk = KeyDescription::getKeyFromAST(order_by, cols, {}, context);
 
@@ -824,8 +824,8 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
     /// 3. String leading key -> KeyRange enabled.
     {
         ColumnsDescription cols;
-        cols.add(ColumnDescription("k", std::make_shared<DataTypeString>()));
-        cols.add(ColumnDescription("b", std::make_shared<DataTypeUInt64>()));
+        cols.add(ColumnDescription("k", make_intrusive<DataTypeString>()));
+        cols.add(ColumnDescription("b", make_intrusive<DataTypeUInt64>()));
         ASTPtr order_by = makeASTFunction("tuple", make_intrusive<ASTIdentifier>("k"), make_intrusive<ASTIdentifier>("b"));
         auto pk = KeyDescription::getKeyFromAST(order_by, cols, {}, context);
 
@@ -843,8 +843,8 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
     /// 4. Computed expression leading key (`plus(k, 1)`) -> KeyRange disabled.
     {
         ColumnsDescription cols;
-        cols.add(ColumnDescription("k", std::make_shared<DataTypeUInt64>()));
-        cols.add(ColumnDescription("b", std::make_shared<DataTypeUInt64>()));
+        cols.add(ColumnDescription("k", make_intrusive<DataTypeUInt64>()));
+        cols.add(ColumnDescription("b", make_intrusive<DataTypeUInt64>()));
         ASTPtr order_by = makeASTFunction(
             "tuple",
             makeASTFunction("plus", make_intrusive<ASTIdentifier>("k"), make_intrusive<ASTLiteral>(UInt64(1))),
@@ -865,8 +865,8 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
     /// 5. Descending leading key (`k DESC, b ASC`) -> KeyRange disabled.
     {
         ColumnsDescription cols;
-        cols.add(ColumnDescription("k", std::make_shared<DataTypeUInt64>()));
-        cols.add(ColumnDescription("b", std::make_shared<DataTypeUInt64>()));
+        cols.add(ColumnDescription("k", make_intrusive<DataTypeUInt64>()));
+        cols.add(ColumnDescription("b", make_intrusive<DataTypeUInt64>()));
         auto desc_elem = make_intrusive<ASTStorageOrderByElement>();
         desc_elem->direction = -1;
         desc_elem->children.push_back(make_intrusive<ASTIdentifier>("k"));
@@ -890,7 +890,7 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
     /// 6. Float64 and Nullable(UInt64) leading keys -> KeyRange disabled.
     {
         ColumnsDescription cols;
-        cols.add(ColumnDescription("k", std::make_shared<DataTypeFloat64>()));
+        cols.add(ColumnDescription("k", make_intrusive<DataTypeFloat64>()));
         ASTPtr order_by = make_intrusive<ASTIdentifier>("k");
         auto pk = KeyDescription::getKeyFromAST(order_by, cols, {}, context);
 
@@ -906,7 +906,7 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
     }
     {
         ColumnsDescription cols;
-        cols.add(ColumnDescription("k", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>())));
+        cols.add(ColumnDescription("k", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>())));
         ASTPtr order_by = make_intrusive<ASTIdentifier>("k");
         auto pk = KeyDescription::getKeyFromAST(order_by, cols, {}, context);
 
@@ -924,8 +924,8 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
     /// 7. Aliased leading key (`k AS a`) -> KeyRange disabled.
     {
         ColumnsDescription cols;
-        cols.add(ColumnDescription("k", std::make_shared<DataTypeUInt64>()));
-        cols.add(ColumnDescription("b", std::make_shared<DataTypeUInt64>()));
+        cols.add(ColumnDescription("k", make_intrusive<DataTypeUInt64>()));
+        cols.add(ColumnDescription("b", make_intrusive<DataTypeUInt64>()));
         auto aliased_k = make_intrusive<ASTIdentifier>("k");
         aliased_k->setAlias("a");
         ASTPtr order_by = makeASTFunction("tuple", std::move(aliased_k), make_intrusive<ASTIdentifier>("b"));
@@ -959,8 +959,8 @@ TEST(FilterSortedStreamByRange, DISABLED_MicrobenchTimeSeriesTupleLC)
     auto id_type = makeTimeSeriesIdType();
     ColumnsDescription cols;
     cols.add(ColumnDescription("id", id_type));
-    cols.add(ColumnDescription("ts", std::make_shared<DataTypeInt64>()));
-    cols.add(ColumnDescription("v", std::make_shared<DataTypeFloat64>()));
+    cols.add(ColumnDescription("ts", make_intrusive<DataTypeInt64>()));
+    cols.add(ColumnDescription("v", make_intrusive<DataTypeFloat64>()));
 
     using Borders = VectorWithMemoryTracking<VectorWithMemoryTracking<Field>>;
     Borders borders;
