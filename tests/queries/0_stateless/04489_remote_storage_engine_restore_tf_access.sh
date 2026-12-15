@@ -56,7 +56,9 @@ ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM system.tables WHERE database =
 echo "-- restore with access to the local table-function target: allowed"
 ${CLICKHOUSE_CLIENT} --query "GRANT SELECT, INSERT ON $db.protected_target TO $user"
 ${CLICKHOUSE_CLIENT} --user "$user" --query "RESTORE TABLE $db.t_remote FROM $backup FORMAT Null"
-${CLICKHOUSE_CLIENT} --user "$user" --query "SELECT x FROM $db.t_remote ORDER BY x"
+# The local shard is read in-process: over TCP the server would connect to itself as `default` on behalf of the user,
+# which is refused.
+${CLICKHOUSE_CLIENT} --user "$user" --prefer_localhost_replica 1 --query "SELECT x FROM $db.t_remote ORDER BY x"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE $db.t_remote SYNC"
 
 # Absent target: a valid backup whose table-function target no longer exists must still be restorable,

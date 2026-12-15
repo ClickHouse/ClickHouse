@@ -83,6 +83,7 @@ GRANT SELECT ON $db.dist_policy_view TO $user;
 GRANT SELECT ON $db.dist_ck_policy_view TO $user;
 GRANT SELECT ON $db.dist_view TO $user;
 GRANT SELECT ON $db.view_over_dist TO $user;
+GRANT REMOTE, CREATE TEMPORARY TABLE ON *.* TO $user;
 EOF
 
 echo "--- an outer expression is not evaluated on the hidden rows"
@@ -94,9 +95,10 @@ for view in definer_view none_view policy_view view_policy_view; do
 done
 
 echo "--- nor on a remote server"
-# A local replica would run the query as the initiator, the definer of the view, rather than as the user.
+# Runs as the user: a connection of the server to itself is refused when it authenticates as a user other than the
+# user of the query. `prefer_localhost_replica = 0` keeps the read on the remote side, which reads the view as that user.
 for serialize in 0 1; do
-    ${CLICKHOUSE_CLIENT} --serialize_query_plan "$serialize" --prefer_localhost_replica 0 --query "
+    ${CLICKHOUSE_CLIENT} --user "$user" --serialize_query_plan "$serialize" --prefer_localhost_replica 0 --query "
         SELECT secret FROM remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', '$db', 'definer_view', '$user', '')
         WHERE throwIf(secret = 'HIDDEN', 'LEAKED') = 0" 2>&1
 done

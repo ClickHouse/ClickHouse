@@ -32,6 +32,7 @@ GRANT CREATE TEMPORARY TABLE ON *.* TO $user2_name;
 CREATE USER $user3_name IDENTIFIED WITH plaintext_password BY 'password';
 GRANT dictGet ON $CLICKHOUSE_DATABASE.d TO $user3_name;
 GRANT CREATE TEMPORARY TABLE ON *.* TO $user3_name;
+GRANT REMOTE ON *.* TO $user3_name;
 GRANT SHOW COLUMNS ON system.one TO $user3_name;
 CREATE ROW POLICY rp ON $CLICKHOUSE_DATABASE.d FOR SELECT USING tenant = 'A' TO $user_name, $user3_name;
 CREATE ROW POLICY rp_others ON $CLICKHOUSE_DATABASE.d FOR SELECT USING 1 TO ALL EXCEPT $user_name, $user2_name, $user3_name;
@@ -85,10 +86,12 @@ run_as "$user_name" "SELECT count() FROM numbers(3) WHERE dictGet('d', 'tenant',
 run_as "$user_name" "SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT count() FROM numbers(3) WHERE dictGet('d', 'tenant', number) LIKE 'B%' SETTINGS optimize_inverse_dictionary_lookup = 1) WHERE explain ILIKE '%table_function_name: dictionary%'"
 $CLICKHOUSE_CLIENT -q "SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT count() FROM numbers(3) WHERE dictGet('d', 'tenant', number) LIKE 'B%' SETTINGS optimize_inverse_dictionary_lookup = 1) WHERE explain ILIKE '%table_function_name: dictionary%'"
 $CLICKHOUSE_CLIENT -q "SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT count() FROM numbers(3) WHERE dictGet('d_plain', 'tenant', number) LIKE 'B%' SETTINGS optimize_inverse_dictionary_lookup = 1) WHERE explain ILIKE '%table_function_name: dictionary%'"
-run_as "$user_name" "SELECT count() FROM remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', system.one) WHERE dictGet('$CLICKHOUSE_DATABASE.d', 'tenant', toUInt64(dummy + 2)) LIKE 'B%' SETTINGS optimize_inverse_dictionary_lookup = 0, prefer_localhost_replica = 0"
-run_as "$user_name" "SELECT count() FROM remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', system.one) WHERE dictGet('$CLICKHOUSE_DATABASE.d', 'tenant', toUInt64(dummy + 2)) LIKE 'B%' SETTINGS optimize_inverse_dictionary_lookup = 1, prefer_localhost_replica = 0"
-run_as "" "SELECT count() FROM remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', system, one, '$user3_name', 'password') WHERE dictGet('$CLICKHOUSE_DATABASE.d', 'tenant', toUInt64(dummy + 2)) LIKE 'B%' SETTINGS optimize_inverse_dictionary_lookup = 0, prefer_localhost_replica = 0"
-run_as "" "SELECT count() FROM remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', system, one, '$user3_name', 'password') WHERE dictGet('$CLICKHOUSE_DATABASE.d', 'tenant', toUInt64(dummy + 2)) LIKE 'B%' SETTINGS optimize_inverse_dictionary_lookup = 1, prefer_localhost_replica = 0"
+# The remote queries run as the user they connect as: a connection of the server to itself is refused when it
+# authenticates as a user other than the user of the query.
+run_as "$user_name" "SELECT count() FROM remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', system.one, '$user_name', 'password') WHERE dictGet('$CLICKHOUSE_DATABASE.d', 'tenant', toUInt64(dummy + 2)) LIKE 'B%' SETTINGS optimize_inverse_dictionary_lookup = 0, prefer_localhost_replica = 0"
+run_as "$user_name" "SELECT count() FROM remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', system.one, '$user_name', 'password') WHERE dictGet('$CLICKHOUSE_DATABASE.d', 'tenant', toUInt64(dummy + 2)) LIKE 'B%' SETTINGS optimize_inverse_dictionary_lookup = 1, prefer_localhost_replica = 0"
+run_as "$user3_name" "SELECT count() FROM remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', system, one, '$user3_name', 'password') WHERE dictGet('$CLICKHOUSE_DATABASE.d', 'tenant', toUInt64(dummy + 2)) LIKE 'B%' SETTINGS optimize_inverse_dictionary_lookup = 0, prefer_localhost_replica = 0"
+run_as "$user3_name" "SELECT count() FROM remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', system, one, '$user3_name', 'password') WHERE dictGet('$CLICKHOUSE_DATABASE.d', 'tenant', toUInt64(dummy + 2)) LIKE 'B%' SETTINGS optimize_inverse_dictionary_lookup = 1, prefer_localhost_replica = 0"
 run_as "$user2_name" "SELECT count() FROM numbers(3) WHERE dictGet('d', 'tenant', number) LIKE 'B%' SETTINGS optimize_inverse_dictionary_lookup = 1"
 
 echo "-- a user the policy does not restrict reads as before"

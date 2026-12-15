@@ -70,18 +70,28 @@ $CLICKHOUSE_CLIENT -q "
     GRANT SELECT, INSERT ON $remote_db.* TO $user;
     GRANT INSERT ON $CLICKHOUSE_DATABASE.copy_local TO $user;
 "
+# The denial must come from this access check, not from the refusal of a connection of the server to itself as
+# `default` on behalf of the caller, which would deny it too if the check were missing.
 echo -n "remote database proxy "
 "${client[@]}" --parallel_distributed_insert_select 2 \
     -q "INSERT INTO $remote_db.copy_local SELECT * FROM $remote_db.secret_local" |&
-    grep -o -m1 'ACCESS_DENIED' || echo 'NOT DENIED'
+    grep 'Not enough privileges' | grep -o -m1 'ACCESS_DENIED' || echo 'NOT DENIED'
 
-# ...and works once SELECT on the underlying table is granted.
-$CLICKHOUSE_CLIENT -q "GRANT SELECT ON $CLICKHOUSE_DATABASE.secret_local TO $user"
+# ...and works once SELECT on the underlying table is granted. This uses a `Remote` database that authenticates as
+# the caller: a connection of the server to itself is refused when it authenticates as a user other than the user of
+# the query.
+remote_db_user="${CLICKHOUSE_DATABASE}_remote_user"
+$CLICKHOUSE_CLIENT -q "
+    CREATE DATABASE $remote_db_user ENGINE = Remote('127.0.0.1', '$CLICKHOUSE_DATABASE', '$user', '');
+    GRANT SELECT, INSERT ON $remote_db_user.* TO $user;
+    GRANT SELECT ON $CLICKHOUSE_DATABASE.secret_local TO $user;
+"
 "${client[@]}" --parallel_distributed_insert_select 2 \
-    -q "INSERT INTO $remote_db.copy_local SELECT * FROM $remote_db.secret_local"
+    -q "INSERT INTO $remote_db_user.copy_local SELECT * FROM $remote_db_user.secret_local"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM copy_local"
 
 $CLICKHOUSE_CLIENT -q "
     DROP DATABASE $remote_db;
+    DROP DATABASE $remote_db_user;
     DROP USER $user;
 "

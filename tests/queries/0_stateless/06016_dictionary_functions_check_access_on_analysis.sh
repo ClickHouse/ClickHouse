@@ -81,9 +81,12 @@ ${CLICKHOUSE_CLIENT} --query "GRANT dictGet ON ${CLICKHOUSE_DATABASE}.* TO ${use
 as_user "CREATE TABLE c2 (id UInt64, v String DEFAULT dictGetString('no_such_dictionary', 'value', id)) ENGINE = MergeTree ORDER BY id"
 
 # A shard resolves such a name in its default database, so the grant for the dictionary there allows the query.
+# The shard is reached through a cluster of the server configuration, so it runs as `default` and the denial below
+# comes from the initiator: a connection of the server to itself with credentials from a query is refused when it
+# authenticates as a user other than the user of the query.
 echo "--- dictionary in the default database of the server"
 dictionary_in_default="d_${CLICKHOUSE_TEST_UNIQUE_NAME}"
-query_over_shard="SELECT dictHas('${dictionary_in_default}', toUInt64(dummy + 1)) FROM remote('127.0.0.2', system.one) SETTINGS prefer_localhost_replica = 0"
+query_over_shard="SELECT dictHas('${dictionary_in_default}', toUInt64(dummy + 1)) FROM cluster('test_shard_localhost', system.one) SETTINGS prefer_localhost_replica = 0"
 ${CLICKHOUSE_CLIENT} -m --query "
     DROP DICTIONARY IF EXISTS default.${dictionary_in_default};
     CREATE DICTIONARY default.${dictionary_in_default} (id UInt64, value String)

@@ -313,28 +313,32 @@ usage 10 "$SELECTED_ROWS_USAGE"
 refused_query 10 "SELECT sum(number) FROM numbers(1)"
 
 # In the last three cases the peer is queried by an intermediate server, which is this server reached
-# as 127.0.0.2, a remote address. In the first two, it sends its progress once, at the end of the query.
+# over TCP (`prefer_localhost_replica = 0`). In the first two, it sends its progress once, at the end of the query.
+# The intermediate server runs as `default`, with credentials from a cluster of the server configuration: with
+# `remote` it would have to run as the user of the query (a connection of the server to itself is refused when it
+# authenticates as another user), and would charge the quota itself.
 
 echo "-- 11: the rows read by a peer, added by an intermediate server to the rows it read itself, wrap around"
 create_user 11 "read_rows = 100"
-refused_query 11 "SELECT sum(number) FROM remote('127.0.0.2',
+refused_query 11 "SELECT sum(number) FROM cluster('test_shard_localhost',
     view(SELECT number FROM numbers(60) UNION ALL SELECT x FROM ${CLICKHOUSE_DATABASE}.peer_read_rows))
-    SETTINGS interactive_delay = 1000000000"
+    SETTINGS interactive_delay = 1000000000, prefer_localhost_replica = 0"
 usage 11 "$READ_ROWS_USAGE"
 refused_query 11 "SELECT sum(number) FROM numbers(1)"
 
 echo "-- 12: the bytes read by a peer, added by an intermediate server to the bytes it read itself, wrap around"
 create_user 12 "read_bytes = 1000"
-refused_query 12 "SELECT sum(number) FROM remote('127.0.0.2',
+refused_query 12 "SELECT sum(number) FROM cluster('test_shard_localhost',
     view(SELECT number FROM numbers(60) UNION ALL SELECT x FROM ${CLICKHOUSE_DATABASE}.peer_read_bytes))
-    SETTINGS interactive_delay = 1000000000"
+    SETTINGS interactive_delay = 1000000000, prefer_localhost_replica = 0"
 usage 12 "$READ_BYTES_USAGE"
 refused_query 12 "SELECT sum(number) FROM numbers(1)"
 
 echo "-- 13: the rows read by a peer while an intermediate server inserts, reported back as an increment, become negative"
 create_user 13 "SelectedRows = 100"
 ${CLICKHOUSE_CLIENT} -q "GRANT INSERT ON ${CLICKHOUSE_DATABASE}.insert_src TO ${U}_13"
-query 13 "INSERT INTO FUNCTION remote('127.0.0.2', ${CLICKHOUSE_DATABASE}.insert_src) SETTINGS async_insert = 0 VALUES (1)"
+query 13 "INSERT INTO FUNCTION cluster('test_shard_localhost', ${CLICKHOUSE_DATABASE}.insert_src)
+    SETTINGS async_insert = 0, prefer_localhost_replica = 0 VALUES (1)"
 # The increment of the intermediate server is an `Int64`, so it saturates at 2^63 - 1.
 usage 13 "profile_events['SelectedRows'] >= 9223372036854775807, max_profile_events['SelectedRows']"
 refused_query 13 "SELECT sum(number) FROM numbers(1)"

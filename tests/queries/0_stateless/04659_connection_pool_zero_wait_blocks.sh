@@ -16,9 +16,11 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 QUERY_PREFIX="04659_${CLICKHOUSE_DATABASE}_$(random_str 8)"
 
 # The pool is keyed on host, port, user and pool size, so a user of its own keeps concurrent runs out
-# of each other's pool.
+# of each other's pool. The queries that use the pool run as this user too: a connection of the server to itself
+# is refused when it authenticates as a user other than the user of the query.
 POOL_USER="u_${QUERY_PREFIX}"
 ${CLICKHOUSE_CLIENT} --query "CREATE USER ${POOL_USER} IDENTIFIED WITH no_password"
+${CLICKHOUSE_CLIENT} --query "GRANT CREATE TEMPORARY TABLE, REMOTE ON *.* TO ${POOL_USER}"
 trap '${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS ${POOL_USER}"; rm -f "${CLICKHOUSE_TMP}/${QUERY_PREFIX}"_*_waiter.log' EXIT
 
 function running() {
@@ -65,7 +67,7 @@ function contend() {
 
     # Sleeps far longer than the handshake below needs, so the connection stays held until the kill
     # frees it. The per block sleep cap is what bounds the row count.
-    timeout 60 ${CLICKHOUSE_CLIENT} --query_id "${holder}" --query "
+    timeout 60 ${CLICKHOUSE_CLIENT} --user "${POOL_USER}" --query_id "${holder}" --query "
         SELECT count() FROM remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', numbers(30), '${POOL_USER}', '') WHERE sleepEachRow(1)
         SETTINGS prefer_localhost_replica = 0, distributed_connections_pool_size = 1,
                  connection_pool_max_wait_ms = ${wait_ms}, function_sleep_max_microseconds_per_block = 60000000
@@ -79,7 +81,7 @@ function contend() {
     local waiter_log="${CLICKHOUSE_TMP}/${waiter}.log"
     : > "${waiter_log}"
 
-    timeout 60 ${CLICKHOUSE_CLIENT} --query_id "${waiter}" --send_logs_level=information --server_logs_file="${waiter_log}" --query "
+    timeout 60 ${CLICKHOUSE_CLIENT} --user "${POOL_USER}" --query_id "${waiter}" --send_logs_level=information --server_logs_file="${waiter_log}" --query "
         SELECT count() FROM remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', numbers(1), '${POOL_USER}', '') WHERE sleepEachRow(1)
         SETTINGS prefer_localhost_replica = 0, distributed_connections_pool_size = 1,
                  connection_pool_max_wait_ms = ${wait_ms}, function_sleep_max_microseconds_per_block = 60000000
@@ -200,7 +202,7 @@ function cancel_waiter() {
 
     # The holder does not wait, so the value is inert for it; it is kept identical to the waiter's so
     # the pair is queueing under one configuration.
-    timeout 60 ${CLICKHOUSE_CLIENT} --query_id "${holder}" --query "
+    timeout 60 ${CLICKHOUSE_CLIENT} --user "${POOL_USER}" --query_id "${holder}" --query "
         SELECT count() FROM remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', numbers(50), '${POOL_USER}', '') WHERE sleepEachRow(1)
         SETTINGS prefer_localhost_replica = 0, distributed_connections_pool_size = 1,
                  connection_pool_max_wait_ms = ${pool_wait_ms}, function_sleep_max_microseconds_per_block = 60000000
@@ -213,7 +215,7 @@ function cancel_waiter() {
     # timeout once the connection comes back, which is the regression this arm pins.
     [[ ${mode} == soft ]] && limit=", max_execution_time = 5"
 
-    timeout 40 ${CLICKHOUSE_CLIENT} --query_id "${waiter}" --query "
+    timeout 40 ${CLICKHOUSE_CLIENT} --user "${POOL_USER}" --query_id "${waiter}" --query "
         SELECT count() FROM remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', numbers(1), '${POOL_USER}', '')
         SETTINGS prefer_localhost_replica = 0, distributed_connections_pool_size = 1,
                  connection_pool_max_wait_ms = ${pool_wait_ms}${limit}

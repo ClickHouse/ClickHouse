@@ -29,13 +29,17 @@ ${CLICKHOUSE_CLIENT} --query "GRANT REMOTE, CREATE TEMPORARY TABLE ON *.* TO ${u
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE t_04758_dialect (x UInt64) ENGINE = MergeTree ORDER BY x"
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO t_04758_dialect VALUES (1)"
 
+# The distributed queries run as that user: a connection of the server to itself is refused when it authenticates as a
+# user other than the user of the query. The initiator speaks ClickHouse-SQL only because the client sets `dialect`
+# explicitly; the senders used to clear the `changed` flag of their override, which dropped it from the wire whatever the
+# initiator had.
 # `remote()` SELECT through both senders. Two addresses, so two shards of one row each. A `Distributed`
 # table is deliberately not covered: it connects as the cluster's configured user, whose `dialect` is
 # the default one, so it cannot reach a shard that parses differently.
 echo -n 'select_multiplexed: '
-${CLICKHOUSE_CLIENT} --use_hedged_requests 0 --query "SELECT count() FROM remote('127.0.0.{1,2}:${CLICKHOUSE_PORT_TCP}', currentDatabase(), 't_04758_dialect', '${user}')"
+${CLICKHOUSE_CLIENT} --user "${user}" --dialect clickhouse --use_hedged_requests 0 --query "SELECT count() FROM remote('127.0.0.{1,2}:${CLICKHOUSE_PORT_TCP}', currentDatabase(), 't_04758_dialect', '${user}')"
 echo -n 'select_hedged: '
-${CLICKHOUSE_CLIENT} --use_hedged_requests 1 --query "SELECT count() FROM remote('127.0.0.{1,2}:${CLICKHOUSE_PORT_TCP}', currentDatabase(), 't_04758_dialect', '${user}')"
+${CLICKHOUSE_CLIENT} --user "${user}" --dialect clickhouse --use_hedged_requests 1 --query "SELECT count() FROM remote('127.0.0.{1,2}:${CLICKHOUSE_PORT_TCP}', currentDatabase(), 't_04758_dialect', '${user}')"
 
 # Positive control, so the cases above cannot pass vacuously: the very same user, asked directly rather
 # than as a shard, must have the server parse ClickHouse-SQL with the KQL parser and reject it. That
@@ -47,7 +51,7 @@ ${CLICKHOUSE_CLIENT} --user "${user}" --query "SELECT 1" 2>&1 | grep -o -m1 "SYN
 
 # Distributed INSERT goes through `RemoteInserter`.
 echo -n 'insert_remote: '
-${CLICKHOUSE_CLIENT} --query "INSERT INTO FUNCTION remote('127.0.0.2:${CLICKHOUSE_PORT_TCP}', currentDatabase(), 't_04758_dialect', '${user}') VALUES (2)" && echo OK
+${CLICKHOUSE_CLIENT} --user "${user}" --dialect clickhouse --query "INSERT INTO FUNCTION remote('127.0.0.2:${CLICKHOUSE_PORT_TCP}', currentDatabase(), 't_04758_dialect', '${user}') VALUES (2)" && echo OK
 echo -n 'count_after_insert: '
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM t_04758_dialect"
 

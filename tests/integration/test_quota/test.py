@@ -18,6 +18,9 @@ instance = cluster.add_instance(
         "configs/users.d/user_with_no_quota.xml",
     ],
 )
+# A server of its own, so that a distributed query of `instance` reaches it as another user: a server
+# refuses a connection to itself that authenticates as a user other than the user of the query.
+remote_instance = cluster.add_instance("remote_instance")
 
 
 def check_system_quotas(canonical):
@@ -1883,3 +1886,53 @@ def test_quota_on_profile_events_from_users_xml():
 
     # Restore a clean config so later periodic reloads do not fail.
     copy_quota_xml("no_quotas.xml")
+
+
+def test_quota_on_profile_events_charges_remote_reports_clamped_by_remote_user():
+    # The settings of a secondary query are clamped to the constraints of the user under which the
+    # remote server runs it, so a `send_profile_events = 0 CONST` constraint of that user turns the
+    # setting off. The remote server still reports its profile events to the initiator, which charges
+    # them to the quota of the initiating user.
+    remote_instance.query("CREATE TABLE src (a UInt32) ENGINE = MergeTree ORDER BY a")
+    remote_instance.query("INSERT INTO src SELECT number FROM numbers(10)")
+    remote_instance.query("OPTIMIZE TABLE src FINAL")
+    remote_instance.query("CREATE TABLE dst (a UInt32) ENGINE = MergeTree ORDER BY a")
+    remote_instance.query("CREATE USER remote_user SETTINGS send_profile_events = 0 CONST")
+    remote_instance.query("GRANT SELECT ON default.src TO remote_user")
+    remote_instance.query("GRANT INSERT ON default.dst TO remote_user")
+
+    instance.query("CREATE USER initiator")
+    instance.query("GRANT CREATE TEMPORARY TABLE, REMOTE ON *.* TO initiator")
+    # The quota is assigned only to the initiating user, so only the reports of the remote server charge it.
+    instance.query(
+        "CREATE QUOTA q_remote_reports FOR INTERVAL 100 year MAX SelectedParts = 1000, MergeTreeDataWriterRows = 1000 TO initiator"
+    )
+
+    try:
+        assert (
+            instance.query(
+                "SELECT sum(a) FROM remote('remote_instance:9000', default.src, 'remote_user', '') "
+                "SETTINGS use_statistics_for_sum_avg_aggregation = 0",
+                user="initiator",
+            )
+            == "45\n"
+        )
+        instance.query(
+            "INSERT INTO FUNCTION remote('remote_instance:9000', default.dst, 'remote_user', '') VALUES (1), (2), (3)",
+            user="initiator",
+            settings={"async_insert": 0},
+        )
+        assert remote_instance.query("SELECT count() FROM dst") == "3\n"
+        assert (
+            instance.query(
+                "SELECT profile_events['SelectedParts'], profile_events['MergeTreeDataWriterRows'] "
+                "FROM system.quotas_usage WHERE quota_name = 'q_remote_reports'"
+            )
+            == "1\t3\n"
+        )
+    finally:
+        instance.query("DROP QUOTA IF EXISTS q_remote_reports")
+        instance.query("DROP USER IF EXISTS initiator")
+        remote_instance.query("DROP USER IF EXISTS remote_user")
+        remote_instance.query("DROP TABLE IF EXISTS src")
+        remote_instance.query("DROP TABLE IF EXISTS dst")

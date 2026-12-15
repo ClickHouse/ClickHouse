@@ -16,12 +16,15 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # The pool is keyed on host, port, credentials and pool size, so a run gets a pool of its own by
 # connecting as a user of its own. That is what lets concurrent copies of this test hold their own
 # connection instead of queueing behind one, which is what no-parallel would otherwise be for.
+# The queries that use the pool run as this user too: a connection of the server to itself is refused when it
+# authenticates as a user other than the user of the query.
 USER="u_${CLICKHOUSE_DATABASE}"
 
 ${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS ${USER}"
 ${CLICKHOUSE_CLIENT} --query "CREATE USER ${USER} IDENTIFIED WITH no_password"
 # INSERT is for arm C, whose write leg runs on the remote side as this user.
 ${CLICKHOUSE_CLIENT} --query "GRANT SELECT, INSERT ON ${CLICKHOUSE_DATABASE}.* TO ${USER}"
+${CLICKHOUSE_CLIENT} --query "GRANT CREATE TEMPORARY TABLE, REMOTE ON *.* TO ${USER}"
 
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE t (x UInt64) ENGINE = MergeTree ORDER BY x"
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO t SELECT number FROM numbers(10)"
@@ -69,7 +72,7 @@ function wait_holding() {
 # default, so the holder itself never waits on a finite deadline and cannot be the thing that fails.
 function hold_pool() {
     local holder="${PREFIX}_${1}_holder"
-    timeout 120 ${CLICKHOUSE_CLIENT} --query_id "${holder}" --query "
+    timeout 120 ${CLICKHOUSE_CLIENT} --user "${USER}" --query_id "${holder}" --query "
         SELECT count() FROM remote('${ADDR}', '${CLICKHOUSE_DATABASE}', 'hold', '${USER}', '')
         WHERE sleepEachRow(1)
         SETTINGS ${COMMON}, connection_pool_max_wait_ms = 0, use_hedged_requests = 0,
@@ -101,7 +104,7 @@ function arm_a() {
     local out rc=0
 
     hold_pool "${label}"
-    out=$(timeout 60 ${CLICKHOUSE_CLIENT} --query_id "${PREFIX}_${label}_victim" --query "
+    out=$(timeout 60 ${CLICKHOUSE_CLIENT} --user "${USER}" --query_id "${PREFIX}_${label}_victim" --query "
         SELECT sum(x), count() FROM remote('${ADDR},${ALT}', '${CLICKHOUSE_DATABASE}', 't', '${USER}', '')
         SETTINGS ${COMMON}, connection_pool_max_wait_ms = 300, skip_unavailable_shards = 1,
                  skip_unavailable_shards_mode = 'unavailable', use_hedged_requests = ${hedged}
@@ -121,7 +124,7 @@ function arm_b() {
     local out rc=0
 
     hold_pool "${label}"
-    out=$(timeout 60 ${CLICKHOUSE_CLIENT} --query_id "${PREFIX}_${label}_victim" --query "
+    out=$(timeout 60 ${CLICKHOUSE_CLIENT} --user "${USER}" --query_id "${PREFIX}_${label}_victim" --query "
         SELECT sum(x), count() FROM remote('${ADDR}|${ALT}', '${CLICKHOUSE_DATABASE}', 't', '${USER}', '')
         SETTINGS ${COMMON}, connection_pool_max_wait_ms = 300, skip_unavailable_shards = 1,
                  skip_unavailable_shards_mode = 'unavailable', use_hedged_requests = ${hedged},
@@ -134,7 +137,7 @@ function arm_b() {
 }
 
 function insert_select() {
-    timeout 60 ${CLICKHOUSE_CLIENT} --query_id "${1}" --query "
+    timeout 60 ${CLICKHOUSE_CLIENT} --user "${USER}" --query_id "${1}" --query "
         INSERT INTO FUNCTION remote('${ADDR},${ALT}', '${CLICKHOUSE_DATABASE}', 'dst', '${USER}', '')
         SELECT * FROM remote('${ADDR},${ALT}', '${CLICKHOUSE_DATABASE}', 't', '${USER}', '')
         SETTINGS ${COMMON}, parallel_distributed_insert_select = 2, connection_pool_max_wait_ms = 300,
@@ -182,7 +185,7 @@ function arm_c() {
 # documented, and it is what a fix that just raised the minimum entry count would break.
 function arm_d() {
     local out rc=0
-    out=$(timeout 60 ${CLICKHOUSE_CLIENT} --query_id "${PREFIX}_d_victim" --query "
+    out=$(timeout 60 ${CLICKHOUSE_CLIENT} --user "${USER}" --query_id "${PREFIX}_d_victim" --query "
         SELECT sum(x), count() FROM remote('${ADDR},127.0.0.1:1', '${CLICKHOUSE_DATABASE}', 't', '${USER}', '')
         SETTINGS ${COMMON}, connection_pool_max_wait_ms = 300, skip_unavailable_shards = 1,
                  skip_unavailable_shards_mode = 'unavailable', use_hedged_requests = 1

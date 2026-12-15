@@ -82,6 +82,72 @@ def test_worker_checks_set_row_policy(started_cluster):
     assert_set_policy_error(error, "default.set_rp")
 
 
+def test_worker_checks_table_access_of_serialized_plan(started_cluster):
+    # A shard which executes a query, serialized as a plan or not, must check the access of its own user to
+    # the tables it reads. The initiator runs as `default` with full access, so only the worker can refuse.
+    # The worker runs as another user, which needs a separate server: a server refuses a connection to
+    # itself which authenticates as a user other than the user of the query.
+    db = "spta"
+    user = "spta_user"
+    try:
+        for node in (initiator, worker):
+            node.query(f"CREATE DATABASE {db}")
+            node.query(
+                f"CREATE TABLE {db}.front (id Int64) ENGINE = MergeTree ORDER BY id"
+            )
+            node.query(
+                f"CREATE TABLE {db}.hidden (id Int64, s String) ENGINE = MergeTree ORDER BY id"
+            )
+            node.query(f"INSERT INTO {db}.front VALUES (1), (2)")
+            node.query(f"INSERT INTO {db}.hidden VALUES (1, 'a')")
+            node.query(
+                f"CREATE VIEW {db}.pv AS SELECT id, s FROM {db}.hidden WHERE id = {{p:Int64}}"
+            )
+        worker.query(f"CREATE USER {user} IDENTIFIED WITH no_password")
+        worker.query(f"GRANT SELECT ON {db}.front TO {user}")
+
+        front = f"remote('worker:9000', {db}, front, '{user}', '')"
+        join = f"{front} AS a INNER JOIN {db}.hidden AS b USING (id)"
+        view_join = f"{front} AS a INNER JOIN {db}.pv(p = 1) AS b USING (id)"
+
+        def check(query, expected):
+            for serialize in (0, 1):
+                settings = {
+                    "serialize_query_plan": serialize,
+                    "enable_parallel_replicas": 0,
+                    "automatic_parallel_replicas_mode": 0,
+                }
+                if expected is None:
+                    error = initiator.query_and_get_error(query, settings=settings)
+                    assert "ACCESS_DENIED" in error
+                    assert user in error
+                else:
+                    assert initiator.query(query, settings=settings) == expected
+
+        check(f"SELECT count() FROM {front}", "2\n")
+        check(f"SELECT count() FROM {join}", None)
+
+        # Seeing the table is not enough: the shard must check `SELECT` on the columns it reads.
+        worker.query(f"GRANT SHOW COLUMNS ON {db}.hidden TO {user}")
+        check(f"SELECT b.s FROM {join}", None)
+        worker.query(f"REVOKE SHOW COLUMNS ON {db}.hidden FROM {user}")
+
+        worker.query(f"GRANT SELECT(id) ON {db}.hidden TO {user}")
+        check(f"SELECT b.s FROM {join}", None)
+        check(f"SELECT count() FROM {join}", "1\n")
+
+        # A parameterized view is read directly as well.
+        worker.query(f"GRANT SELECT ON {db}.hidden TO {user}")
+        worker.query(f"GRANT SHOW COLUMNS ON {db}.pv TO {user}")
+        check(f"SELECT b.s FROM {view_join}", None)
+        worker.query(f"GRANT SELECT ON {db}.pv TO {user}")
+        check(f"SELECT b.s FROM {view_join}", "a\n")
+    finally:
+        worker.query(f"DROP USER IF EXISTS {user}")
+        for node in (initiator, worker):
+            node.query(f"DROP DATABASE IF EXISTS {db} SYNC")
+
+
 def test_mutation_checks_set_row_policy_without_validation(started_cluster):
     initiator.query("CREATE TABLE local_set_rp (k UInt64) ENGINE = Set")
     initiator.query("INSERT INTO local_set_rp VALUES (1), (2)")

@@ -9,6 +9,7 @@ import pytest
 from helpers.client import QueryRuntimeException
 from helpers.cluster import ClickHouseCluster
 from helpers.config_cluster import mysql_pass
+from helpers.test_tools import assert_eq_with_retry
 
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 
@@ -808,3 +809,169 @@ def test_clickhouse_local_without_credentials(started_cluster):
     node4.query("DROP DICTIONARY test.without_credentials SYNC", **as_default)
     node4.query("DROP DICTIONARY test.with_credentials SYNC", **as_default)
     node4.query("DROP USER dictionary_creator", **as_default)
+
+
+# The periodic updater of dictionaries wakes every 5 seconds, so a check with `LIFETIME(1)` can take that long.
+DICTIONARY_UPDATE_RETRIES = {"retry_count": 60, "sleep_time": 1}
+
+
+def test_clickhouse_remote_invalidate_query(started_cluster):
+    # The source is on another server, so the invalidate query is sent through `RemoteQueryExecutor`,
+    # and the structure of its result is unknown in advance.
+    as_default = {"user": "default", "password": "default"}
+    dict_info = "FROM system.dictionaries WHERE database = 'test' AND name = 'invalidate_query_dict'"
+    # Invalidate queries seen by the source server.
+    checks = (
+        "SELECT count() FROM system.query_log WHERE type != 'QueryStart' "
+        "AND query LIKE 'SELECT max(upd) FROM test.invalidate_query_src%'"
+    )
+
+    def count_checks():
+        node4.query("SYSTEM FLUSH LOGS query_log", **as_default)
+        return int(node4.query(checks, **as_default))
+
+    node3.query("DROP DICTIONARY IF EXISTS test.invalidate_query_dict SYNC")
+    node4.query("DROP TABLE IF EXISTS test.invalidate_query_src SYNC", **as_default)
+    try:
+        node4.query(
+            "CREATE TABLE test.invalidate_query_src (id UInt64, val String, upd DateTime) ENGINE = Memory",
+            **as_default,
+        )
+        node4.query(
+            "INSERT INTO test.invalidate_query_src VALUES (1, 'a', '2020-01-01 00:00:00')",
+            **as_default,
+        )
+        node3.query(
+            """
+            CREATE DICTIONARY test.invalidate_query_dict (id UInt64, val String)
+            PRIMARY KEY id
+            SOURCE(CLICKHOUSE(HOST 'node4' PORT 9000 USER 'default' PASSWORD 'default' DB 'test'
+                TABLE 'invalidate_query_src' INVALIDATE_QUERY 'SELECT max(upd) FROM test.invalidate_query_src'))
+            LAYOUT(FLAT())
+            LIFETIME(1)
+            """
+        )
+        assert (
+            node3.query(
+                "SELECT dictGet('test.invalidate_query_dict', 'val', toUInt64(1))"
+            )
+            == "a\n"
+        )
+
+        # The first periodic check always reloads: there is no previous invalidate query response to compare with.
+        # The reloaded dictionary is a new object, so its `query_count` is 0 again (the `dictGet` above made it 1).
+        assert_eq_with_retry(
+            node3, f"SELECT query_count {dict_info}", "0", **DICTIONARY_UPDATE_RETRIES
+        )
+
+        # A new row that does not change the invalidate query result.
+        node4.query(
+            "INSERT INTO test.invalidate_query_src VALUES (2, 'b', '2019-01-01 00:00:00')",
+            **as_default,
+        )
+        c0 = count_checks()
+        for _ in range(DICTIONARY_UPDATE_RETRIES["retry_count"]):
+            if count_checks() >= c0 + 2:
+                break
+            time.sleep(DICTIONARY_UPDATE_RETRIES["sleep_time"])
+        assert count_checks() >= c0 + 2
+        # Two checks have passed since the insert, the dictionary must not have been reloaded.
+        assert (
+            node3.query("SELECT dictHas('test.invalidate_query_dict', toUInt64(2))")
+            == "0\n"
+        )
+
+        # A new row that changes the invalidate query result.
+        node4.query(
+            "INSERT INTO test.invalidate_query_src VALUES (3, 'c', '2021-01-01 00:00:00')",
+            **as_default,
+        )
+        assert_eq_with_retry(
+            node3,
+            "SELECT dictHas('test.invalidate_query_dict', toUInt64(3))",
+            "1",
+            **DICTIONARY_UPDATE_RETRIES,
+        )
+        assert (
+            node3.query(
+                "SELECT dictGet('test.invalidate_query_dict', 'val', toUInt64(2)), "
+                "dictGet('test.invalidate_query_dict', 'val', toUInt64(3))"
+            )
+            == "b\tc\n"
+        )
+        assert node3.query(f"SELECT last_exception {dict_info}") == "\n"
+    finally:
+        node3.query("DROP DICTIONARY IF EXISTS test.invalidate_query_dict SYNC")
+        node4.query("DROP TABLE IF EXISTS test.invalidate_query_src SYNC", **as_default)
+
+
+def test_clickhouse_remote_invalidate_query_sparse_column(started_cluster):
+    # The result of an invalidate query is not always a full column: a column of a `MergeTree` table with many
+    # default values is read as a sparse column. The result was written to text by the serialization of the type,
+    # which works only with a full column, and the first periodic check of the dictionary ended in a segmentation
+    # fault. Here the invalidate query is sent to another server through `RemoteQueryExecutor`.
+    as_default = {"user": "default", "password": "default"}
+    dict_info = "FROM system.dictionaries WHERE database = 'test' AND name = 'sparse_invalidate_dict'"
+
+    node3.query("DROP DICTIONARY IF EXISTS test.sparse_invalidate_dict SYNC")
+    node4.query("DROP TABLE IF EXISTS test.sparse_invalidate_src SYNC", **as_default)
+    try:
+        node4.query(
+            """
+            CREATE TABLE test.sparse_invalidate_src (id UInt64, val String, tag String, pair Tuple(String, UInt64))
+            ENGINE = MergeTree ORDER BY id SETTINGS ratio_of_defaults_for_sparse_serialization = 0.5
+            """,
+            **as_default,
+        )
+        node4.query(
+            "INSERT INTO test.sparse_invalidate_src SELECT number, 'v' || number, if(number = 0, 'first', ''), "
+            "(if(number = 0, 'first', ''), 0) FROM numbers(1000)",
+            **as_default,
+        )
+        # The column `tag` is sparse.
+        assert (
+            node4.query(
+                "SELECT serialization_kind FROM system.parts_columns WHERE database = 'test' "
+                "AND table = 'sparse_invalidate_src' AND active AND column = 'tag'",
+                **as_default,
+            )
+            == "Sparse\n"
+        )
+
+        node3.query(
+            """
+            CREATE DICTIONARY test.sparse_invalidate_dict (id UInt64, val String)
+            PRIMARY KEY id
+            SOURCE(CLICKHOUSE(HOST 'node4' PORT 9000 USER 'default' PASSWORD 'default' DB 'test'
+                TABLE 'sparse_invalidate_src' INVALIDATE_QUERY 'SELECT tag FROM test.sparse_invalidate_src LIMIT 1'))
+            LAYOUT(FLAT())
+            LIFETIME(1)
+            """
+        )
+        assert (
+            node3.query(
+                "SELECT dictGet('test.sparse_invalidate_dict', 'val', toUInt64(1))"
+            )
+            == "v1\n"
+        )
+
+        # The first periodic check always reloads: there is no previous response of the invalidate query to compare
+        # with. The reloaded dictionary is a new object, so its `query_count` is 0 again (the `dictGet` above made it 1).
+        assert_eq_with_retry(
+            node3, f"SELECT query_count {dict_info}", "0", **DICTIONARY_UPDATE_RETRIES
+        )
+        assert (
+            node3.query(f"SELECT status, query_count, last_exception {dict_info}")
+            == "LOADED\t0\t\n"
+        )
+        assert (
+            node3.query(
+                "SELECT dictGet('test.sparse_invalidate_dict', 'val', toUInt64(2))"
+            )
+            == "v2\n"
+        )
+    finally:
+        node3.query("DROP DICTIONARY IF EXISTS test.sparse_invalidate_dict SYNC")
+        node4.query(
+            "DROP TABLE IF EXISTS test.sparse_invalidate_src SYNC", **as_default
+        )

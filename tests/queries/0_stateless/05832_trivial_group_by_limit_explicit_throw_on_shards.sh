@@ -27,9 +27,12 @@ $CLICKHOUSE_CLIENT -q "
     DROP USER IF EXISTS $user;
     CREATE USER $user IDENTIFIED WITH no_password SETTINGS optimize_trivial_group_by_limit_query = 1 CONST;
     GRANT SELECT ON ${CLICKHOUSE_DATABASE}.* TO $user;
+    GRANT CREATE TEMPORARY TABLE, REMOTE ON *.* TO $user;
 "
 
 check "pinned in the profile, local" "SELECT x FROM t GROUP BY x LIMIT 5" --user "$user"
-check "pinned in the profile of the shard" "SELECT x FROM remote('127.0.0.2', currentDatabase(), t, '$user', '') GROUP BY x LIMIT 5"
+# Runs as `$user`: a connection of the server to itself is refused when it authenticates as a user other than the user
+# of the query.
+check "pinned in the profile of the shard" "SELECT x FROM remote('127.0.0.2', currentDatabase(), t, '$user', '') GROUP BY x LIMIT 5" --user "$user"
 
 $CLICKHOUSE_CLIENT -q "DROP USER $user; DROP TABLE t;"
