@@ -156,6 +156,22 @@ void collectResultSettings(
                 add_settings(*registered, body_node.function_base.get(), expression);
         }
     };
+    /// The lambda of the definition of the SQL UDF `name`, with the UDFs called in its body inlined, as the analyzer inlines them.
+    auto try_get_udf_lambda = [&](const String & name) -> const ASTFunction *
+    {
+        ASTPtr definition = UserDefinedSQLFunctionFactory::instance().tryGet(name);
+        const auto * create_function = definition ? definition->as<ASTCreateSQLFunctionQuery>() : nullptr;
+        if (!create_function || !create_function->function_core)
+            return nullptr;
+        ASTPtr lambda = create_function->function_core->clone();
+        UserDefinedSQLFunctionVisitor::visit(lambda, context);
+        udf_definitions.push_back(lambda);
+        return lambda->as<ASTFunction>();
+    };
+    static const NodesByName no_nodes;
+    /// The UDFs passed by name whose bodies are being visited, e.g. of `f` for `CREATE FUNCTION f AS x -> arrayMap(g, x)`.
+    VectorWithMemoryTracking<String> visited_udfs;
+
     /// `lambda_body`: the nodes of the body of the lambda around `ast_node`, if any. A call there has no node in `dag`.
     /// `at_position`: the node in the same position under the node of the parent, for a call whose name differs from the AST, e.g. of
     /// `toString` for `concat` of one argument, or of a call with a constant inside, which the analyzer names by its type.
@@ -219,18 +235,7 @@ void collectResultSettings(
                 /// Only where a lambda is passed, so a column with the name of a UDF stays a column.
                 const auto * identifier = arguments[i]->as<ASTIdentifier>();
                 if (identifier && !argument && same_arity && tryGetLambdaBody(*call->children[i]))
-                {
-                    ASTPtr definition = UserDefinedSQLFunctionFactory::instance().tryGet(identifier->name());
-                    const auto * create_function = definition ? definition->as<ASTCreateSQLFunctionQuery>() : nullptr;
-                    if (create_function && create_function->function_core)
-                    {
-                        /// The UDFs called in its body are inlined, as the analyzer inlines them.
-                        ASTPtr lambda = create_function->function_core->clone();
-                        UserDefinedSQLFunctionVisitor::visit(lambda, context);
-                        udf_definitions.push_back(lambda);
-                        argument = lambda->as<ASTFunction>();
-                    }
-                }
+                    argument = try_get_udf_lambda(identifier->name());
                 if (argument && argument->name == "lambda")
                 {
                     /// The body of each lambda is in the node of the higher-order function's argument, e.g. `x -> toString(x)` in
@@ -248,12 +253,20 @@ void collectResultSettings(
                     const ActionsDAG * body = same_arity ? tryGetLambdaBody(*call->children[i]) : nullptr;
                     if (body && !enclosing.empty())
                         add_settings_of_body(*body, enclosing.back()->result_name);
-                    /// A function passed by name without a node to ask, e.g. folded, counts all its declared settings.
-                    const auto * registered = !body && !call && identifier && !enclosing.empty()
-                        ? FunctionFactory::instance().tryGetResultSettings(identifier->name())
-                        : nullptr;
+                    /// A function passed by name without a node to ask, e.g. folded, counts all its declared settings, and the calls in
+                    /// the body of a SQL UDF count theirs. Not a column, e.g. of the same name as a UDF.
+                    const bool folded_by_name = !body && !call && identifier && !enclosing.empty() && !nodes.contains(identifier->name());
+                    const auto * registered = folded_by_name ? FunctionFactory::instance().tryGetResultSettings(identifier->name()) : nullptr;
+                    const auto * udf = folded_by_name && !registered ? try_get_udf_lambda(identifier->name()) : nullptr;
                     if (registered)
                         add_settings(*registered, nullptr, enclosing.back()->result_name);
+                    else if (udf && udf->name == "lambda" && udf->arguments && udf->arguments->children.size() == 2
+                             && !std::ranges::contains(visited_udfs, identifier->name()))
+                    {
+                        visited_udfs.push_back(identifier->name());
+                        self(*udf->arguments->children[1], &no_nodes, nullptr);
+                        visited_udfs.pop_back();
+                    }
                     self(*arguments[i], lambda_body, same_arity ? call->children[i] : nullptr);
                 }
             }

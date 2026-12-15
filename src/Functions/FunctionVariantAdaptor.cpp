@@ -32,7 +32,9 @@ bool FunctionBaseVariantAdaptor::resultDependsOnSetting(const FunctionResultSett
     if (setting != FunctionResultSetting(Setting::session_timezone))
         return true;
     auto has_date_or_implicit_time_zone = [](const IDataType & type) { return isDateOrDate32(type) || hasImplicitTimeZone(type); };
-    return std::ranges::any_of(arguments, [&](const DataTypePtr & type) { return anyInTypeTree(*type, has_date_or_implicit_time_zone); });
+    /// The function of an alternative can read the zone without a time argument, e.g. `parseDateTime` of a `String`.
+    return std::ranges::any_of(arguments, [&](const DataTypePtr & type) { return anyInTypeTree(*type, has_date_or_implicit_time_zone); })
+        || std::ranges::any_of(alternative_functions, [&](const FunctionBasePtr & function) { return function->resultDependsOnSetting(setting); });
 }
 
 namespace ErrorCodes
@@ -694,6 +696,7 @@ FunctionBaseVariantAdaptor::FunctionBaseVariantAdaptor(
             /// Strip LowCardinality from result type for consistency with executeImpl,
             /// where we also strip LC from nested function results.
             result_types.push_back(removeLowCardinality(func_base->getResultType()));
+            alternative_functions.push_back(func_base);
         }
         catch (const Exception & e)
         {

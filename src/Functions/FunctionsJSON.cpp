@@ -59,6 +59,7 @@ namespace Setting
     extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
     extern const SettingsDateTimeInputFormat date_time_input_format;
     extern const SettingsUInt64 input_format_json_max_depth;
+    extern const SettingsUInt64Auto max_dynamic_subcolumns_in_json_type_parsing;
     extern const SettingsBool input_format_json_infer_incomplete_types_as_strings;
     extern const SettingsBool type_json_skip_duplicate_key_detection;
     extern const SettingsBool input_format_json_infer_array_of_dynamic_from_array_of_different_types;
@@ -1913,7 +1914,7 @@ constexpr FunctionResultSetting json_raw_settings[] = {
 constexpr FunctionResultSetting json_typed_settings[] = {
     Setting::json_type_escape_dots_in_keys, Setting::type_json_skip_null_typed_paths, Setting::input_format_json_max_depth,
     Setting::type_json_skip_duplicated_paths, Setting::type_json_allow_duplicated_key_with_literal_and_nested_object,
-    Setting::type_json_skip_duplicate_key_detection,
+    Setting::type_json_skip_duplicate_key_detection, Setting::max_dynamic_subcolumns_in_json_type_parsing,
     Setting::input_format_read_datetime_number_as_raw_value, Setting::input_format_json_try_infer_numbers_from_strings,
     Setting::input_format_try_infer_dates, Setting::input_format_try_infer_datetimes,
     Setting::input_format_try_infer_datetimes_only_datetime64, Setting::schema_inference_make_columns_nullable,

@@ -68,6 +68,13 @@ public:
     {
         if (arguments.size() < 2)
             return true;
+        /// A sub-second unit always gives a `DateTime64`.
+        const bool sub_second = datepart_kind == IntervalKind::Kind::Millisecond || datepart_kind == IntervalKind::Kind::Microsecond
+            || datepart_kind == IntervalKind::Kind::Nanosecond;
+        if (sub_second
+            && (setting == FunctionResultSetting(Setting::function_date_trunc_return_type_behavior)
+                || setting == FunctionResultSetting(Setting::enable_extended_results_for_datetime_functions)))
+            return false;
         /// Only the result type of a `DateTime64` or a `Date32` changes with it.
         if (setting == FunctionResultSetting(Setting::function_date_trunc_return_type_behavior))
         {

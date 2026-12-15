@@ -10,8 +10,9 @@ leaf="f_leaf_${CLICKHOUSE_DATABASE}"
 wrap="f_wrap_${CLICKHOUSE_DATABASE}"
 tuple_type="f_tuple_type_${CLICKHOUSE_DATABASE}"
 column="f_column_${CLICKHOUSE_DATABASE}"
+folded="f_folded_${CLICKHOUSE_DATABASE}"
 
-trap '$CLICKHOUSE_CLIENT -q "DROP FUNCTION IF EXISTS $bool_text; DROP FUNCTION IF EXISTS $wrap; DROP FUNCTION IF EXISTS $leaf; DROP FUNCTION IF EXISTS $tuple_type; DROP FUNCTION IF EXISTS $column"' EXIT
+trap '$CLICKHOUSE_CLIENT -q "DROP FUNCTION IF EXISTS $bool_text; DROP FUNCTION IF EXISTS $wrap; DROP FUNCTION IF EXISTS $leaf; DROP FUNCTION IF EXISTS $tuple_type; DROP FUNCTION IF EXISTS $column; DROP FUNCTION IF EXISTS $folded"' EXIT
 
 # A SAMPLE BY key calling a UDF passed by name to a higher-order function prunes by the stored key only if the settings of the
 # functions in the UDF did not change.
@@ -45,6 +46,17 @@ SELECT 'udf tuple alias expected', count() FROM t_udf_tuple_alias WHERE cityHash
 SETTINGS enable_named_columns_in_function_tuple = 1, use_primary_key = 0;
 SELECT 'udf tuple alias', count() FROM t_udf_tuple_alias SAMPLE 0.5 SETTINGS enable_named_columns_in_function_tuple = 1;
 
+-- Also inside a call folded into a constant.
+CREATE FUNCTION $folded AS x -> tuple(x AS one);
+CREATE TABLE t_udf_in_folded_call (n UInt64) ENGINE = MergeTree
+ORDER BY cityHash64(n, toTypeName(arrayMap($folded, [n]))) SAMPLE BY cityHash64(n, toTypeName(arrayMap($folded, [n])))
+SETTINGS index_granularity = 1;
+INSERT INTO t_udf_in_folded_call SELECT number FROM numbers(100) SETTINGS enable_named_columns_in_function_tuple = 0;
+SELECT 'udf in folded call expected', count() FROM t_udf_in_folded_call
+WHERE cityHash64(n, toTypeName(arrayMap($folded, [n]))) < 9223372036854775808
+SETTINGS enable_named_columns_in_function_tuple = 1, use_primary_key = 0;
+SELECT 'udf in folded call', count() FROM t_udf_in_folded_call SAMPLE 0.5 SETTINGS enable_named_columns_in_function_tuple = 1;
+
 -- A column with the name of a UDF is a column.
 CREATE TABLE t_column_named_as_udf ($column UInt64) ENGINE = MergeTree ORDER BY plus($column, 1);
 INSERT INTO t_column_named_as_udf VALUES (1);
@@ -57,4 +69,5 @@ DROP TABLE t_udf_by_name;
 DROP TABLE t_nested_udf_by_name;
 DROP TABLE t_udf_tuple_alias;
 DROP TABLE t_column_named_as_udf;
+DROP TABLE t_udf_in_folded_call;
 "

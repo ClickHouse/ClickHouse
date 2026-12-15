@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Settings.h>
 #include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionHelpers.h>
@@ -14,6 +15,11 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
 }
 
+namespace Setting
+{
+    extern const SettingsBool use_legacy_to_time;
+}
+
 /// See DateTimeTransforms.h
 template <typename ToDataType, typename Transform>
 class FunctionDateOrDateTimeToSomething final : public IFunctionDateOrDateTime<Transform>
@@ -25,6 +31,12 @@ public:
     [[nodiscard]] bool resultDependsOnSetting(
         const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
     {
+        /// `toTime` is this function only with `use_legacy_to_time`.
+        if constexpr (std::is_same_v<Transform, ToTimeWithFixedDateImpl>)
+        {
+            if (setting == FunctionResultSetting(Setting::use_legacy_to_time))
+                return true;
+        }
         return arguments.size() < 2 && dateResultDependsOnSetting(setting, arguments);
     }
 

@@ -3,6 +3,11 @@
 namespace DB
 {
 
+namespace Setting
+{
+    extern const SettingsBool use_legacy_to_time;
+}
+
 REGISTER_FUNCTION(Conversion)
 {
     /// toUInt8 documentation
@@ -1226,7 +1231,15 @@ SELECT toTime(toDateTime(52225, 'UTC'))
     FunctionDocumentation::Category category_toTime = FunctionDocumentation::Category::TypeConversion;
     FunctionDocumentation documentation_toTime = {description_toTime, syntax_toTime, arguments_toTime, {}, returned_value_toTime, examples_toTime, introduced_in_toTime, category_toTime};
 
-    factory.registerFunction<detail::FunctionToTime>(documentation_toTime, FunctionFactory::Case::Sensitive, getConversionResultSettings(ConversionResultKind::DateTime));
+    /// `use_legacy_to_time` makes `toTime` another function, see `FunctionFactory::tryGetImpl`.
+    static const auto to_time_settings = []
+    {
+        const auto conversion = getConversionResultSettings(ConversionResultKind::DateTime);
+        VectorWithMemoryTracking<FunctionResultSetting> list(conversion.begin(), conversion.end());
+        list.emplace_back(Setting::use_legacy_to_time);
+        return list;
+    }();
+    factory.registerFunction<detail::FunctionToTime>(documentation_toTime, FunctionFactory::Case::Sensitive, to_time_settings);
 
     FunctionDocumentation::Description description_toTime64 = R"(
 Converts an input value to type [Time64](/reference/data-types/time64).

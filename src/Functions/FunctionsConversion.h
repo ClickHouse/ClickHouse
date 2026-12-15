@@ -105,6 +105,7 @@ namespace Setting
     extern const SettingsBool precise_float_parsing;
     extern const SettingsBool date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands;
     extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
+    extern const SettingsDateTimeInputFormat date_time_input_format;
 }
 
 namespace ErrorCodes
@@ -4807,6 +4808,10 @@ public:
     [[nodiscard]] bool resultDependsOnSetting(
         const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
     {
+        /// The text is parsed in `parsing_mode`.
+        if (setting == FunctionResultSetting(Setting::cast_string_to_date_time_mode)
+            || setting == FunctionResultSetting(Setting::date_time_input_format))
+            return false;
         return arguments.empty() || conversionResultDependsOnSetting(setting, arguments[0], result_type);
     }
 
