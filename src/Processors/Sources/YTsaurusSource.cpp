@@ -89,7 +89,8 @@ static String cursorTuple(std::string_view cursor, String & parameters)
     String placeholders;
     while (!cursor.empty())
     {
-        std::string_view value, floating_point;
+        std::string_view value;
+        std::string_view floating_point;
         if (!re2::RE2::Consume(&cursor, scalar, &value, &floating_point))
             throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid scalar in YTsaurus pagination cursor");
         if (!floating_point.empty())

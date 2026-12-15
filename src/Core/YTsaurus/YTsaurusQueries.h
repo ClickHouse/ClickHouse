@@ -29,8 +29,8 @@ struct IYTsaurusQuery
     virtual ~IYTsaurusQuery() = default;
     /// Follows: https://ytsaurus.tech/docs/en/user-guide/proxy/http-reference#http_method
     [[nodiscard]] virtual String getHTTPMethod() const = 0;
-    virtual std::string_view getYsonParameters() const { return {}; }
-    virtual std::optional<std::string_view> getApiVersion() const { return std::nullopt; }
+    [[nodiscard]] virtual std::string_view getYsonParameters() const { return {}; }
+    [[nodiscard]] virtual std::optional<std::string_view> getApiVersion() const { return std::nullopt; }
     virtual bool isHeavyQuery() { return false; }
 };
 
@@ -88,9 +88,9 @@ struct YTsaurusGetQuery : public IYTsaurusQuery
 
 struct YTsaurusGenerateTimestampQuery : public IYTsaurusQuery
 {
-    String getQueryName() const override { return "generate_timestamp"; }
-    String getHTTPMethod() const override { return Poco::Net::HTTPRequest::HTTP_GET; }
-    QueryParameters getQueryParameters() const override { return {}; }
+    [[nodiscard]] String getQueryName() const override { return "generate_timestamp"; }
+    [[nodiscard]] String getHTTPMethod() const override { return Poco::Net::HTTPRequest::HTTP_GET; }
+    [[nodiscard]] QueryParameters getQueryParameters() const override { return {}; }
 };
 
 struct YTsaurusGetTabletInfosQuery : public YTsaurusGetQuery
@@ -101,11 +101,11 @@ struct YTsaurusGetTabletInfosQuery : public YTsaurusGetQuery
     {
     }
 
-    std::optional<std::string_view> getApiVersion() const override { return "v4"; }
-    std::string_view getYsonParameters() const override { return parameters; }
+    [[nodiscard]] std::optional<std::string_view> getApiVersion() const override { return "v4"; }
+    [[nodiscard]] std::string_view getYsonParameters() const override { return parameters; }
 
-    String getQueryName() const override { return "get_tablet_infos"; }
-    String getHTTPMethod() const override { return Poco::Net::HTTPRequest::HTTP_POST; }
+    [[nodiscard]] String getQueryName() const override { return "get_tablet_infos"; }
+    [[nodiscard]] String getHTTPMethod() const override { return Poco::Net::HTTPRequest::HTTP_POST; }
 
     String parameters;
 };
@@ -137,7 +137,7 @@ struct YTsaurusSelectRowsQuery : public IYTsaurusHeavyQuery
         return options.yson_parameters.empty() ? Poco::Net::HTTPRequest::HTTP_GET : Poco::Net::HTTPRequest::HTTP_POST;
     }
 
-    std::string_view getYsonParameters() const override { return options.yson_parameters; }
+    [[nodiscard]] std::string_view getYsonParameters() const override { return options.yson_parameters; }
 
     [[nodiscard]] String constructQuery() const
     {

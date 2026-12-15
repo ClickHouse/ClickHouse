@@ -89,7 +89,7 @@ public:
             UInt64 end;
         };
 
-        YTsaurusNodeType type;
+        YTsaurusNodeType type = YTsaurusNodeType::ANOTHER;
         String id;
         Names column_names;
         Names key_columns;
