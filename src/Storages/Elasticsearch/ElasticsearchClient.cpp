@@ -18,6 +18,8 @@
 #include <base/types.h>
 #include <fmt/format.h>
 
+#include <array>
+
 namespace ProfileEvents
 {
     extern const Event ElasticsearchPointInTimeCloseFailures;
@@ -40,6 +42,8 @@ namespace ErrorCodes
 
 namespace
 {
+
+constexpr std::array<std::string_view, 2> sort_keys = {"_doc", "_shard_doc"};
 
 String responseExcerpt(const Poco::JSON::Object::Ptr & response)
 {
@@ -132,13 +136,16 @@ std::unique_ptr<ElasticsearchSearchResponse> ElasticsearchClient::searchIndex(co
     request_body.set("pit", point_in_time);
 
     Poco::JSON::Array sort;
-    Poco::JSON::Object shard_doc;
-    shard_doc.set("_shard_doc", "asc");
-    sort.add(shard_doc);
+    for (const auto key : sort_keys)
+    {
+        Poco::JSON::Object sort_key;
+        sort_key.set(std::string(key), "asc");
+        sort.add(sort_key);
+    }
     request_body.set("sort", sort);
 
-    if (last_document_order_no)
-        request_body.set("search_after", last_document_order_no);
+    if (last_sort_values)
+        request_body.set("search_after", last_sort_values);
 
     request_body.set("track_total_hits", false);
 
@@ -181,10 +188,14 @@ void ElasticsearchClient::finishPage(const ElasticsearchSearchResponse & respons
         throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot parse 'sort' of the last Elasticsearch hit: {}", e.displayText());
     }
 
-    if (!sort_values || sort_values->size() != 1 || sort_values->isNull(0) || !sort_values->get(0).isInteger())
+    bool valid_sort = sort_values && sort_values->size() == sort_keys.size();
+    for (unsigned i = 0; valid_sort && i < sort_keys.size(); ++i)
+        valid_sort = !sort_values->isNull(i) && sort_values->get(i).isInteger();
+
+    if (!valid_sort)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Elasticsearch response has no valid 'sort' in the last hit: {}", response.lastSort());
 
-    last_document_order_no = sort_values;
+    last_sort_values = sort_values;
 }
 
 void ElasticsearchClient::setPointInTime()

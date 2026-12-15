@@ -453,6 +453,22 @@ def test_paging():
     )
     assert "max_result_window" in error
 
+    for number_of_shards in (1, 3):
+        create_index_with_documents(
+            "paging_many",
+            [{"id": i} for i in range(1000)],
+            number_of_shards=number_of_shards,
+        )
+        table_function = elasticsearch_table_function(
+            "paging_many", extra_arguments="SETTINGS page_size = 7"
+        )
+        assert (
+            node.query(
+                f"SELECT count(), uniqExact(_id), sum(document.id::Int64) FROM {table_function}"
+            )
+            == "1000\t1000\t499500\n"
+        )
+
 
 def test_settings():
     create_index_with_documents("settings", [{"id": i} for i in range(5)])
