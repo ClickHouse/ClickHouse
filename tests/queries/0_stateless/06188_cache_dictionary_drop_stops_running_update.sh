@@ -6,7 +6,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # Dropping a `cache` or `ssd_cache` dictionary stops its update that is in progress.
 # The sources return one row per block, one row per 0.1 s, so a full read takes 30 s.
-# ast_fuzzer_runs = 0: the stress profile enables the server-side AST fuzzer, which must not get the slow sources.
+# The stress profile enables the server-side AST fuzzer, which must not get the slow sources, and skips some DROP queries.
 
 files="$CLICKHOUSE_USER_FILES/${CLICKHOUSE_DATABASE}"
 trap 'rm -f "${CLICKHOUSE_USER_FILES:?}/${CLICKHOUSE_DATABASE:?}"_*.bin' EXIT
@@ -26,9 +26,9 @@ $CLICKHOUSE_CLIENT -m -q "
 
 # The lookup gives up after one second, the update goes on reading its source, then the dictionary is dropped.
 $CLICKHOUSE_CLIENT -m -q "SET ast_fuzzer_runs = 0; SELECT dictGet('d_simple', 'value', number) FROM numbers(10) FORMAT Null" 2>&1 | grep -o -m1 'TIMEOUT_EXCEEDED'
-$CLICKHOUSE_CLIENT -m -q "SET ast_fuzzer_runs = 0; DROP DICTIONARY d_simple"
+$CLICKHOUSE_CLIENT -m -q "SET ast_fuzzer_runs = 0, ignore_drop_queries_probability = 0; DROP DICTIONARY d_simple"
 $CLICKHOUSE_CLIENT -m -q "SET ast_fuzzer_runs = 0; SELECT dictGet('d_complex', 'value', tuple(toString(number))) FROM numbers(10) FORMAT Null" 2>&1 | grep -o -m1 'TIMEOUT_EXCEEDED'
-$CLICKHOUSE_CLIENT -m -q "SET ast_fuzzer_runs = 0; DROP DICTIONARY d_complex"
+$CLICKHOUSE_CLIENT -m -q "SET ast_fuzzer_runs = 0, ignore_drop_queries_probability = 0; DROP DICTIONARY d_complex"
 
 # The source query of each update was stopped by the drop, before the source returned all its rows.
 $CLICKHOUSE_CLIENT -m -q "
