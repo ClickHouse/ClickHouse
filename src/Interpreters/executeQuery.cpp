@@ -24,6 +24,7 @@
 
 #include <Interpreters/normalizeDivision.h>
 #include <Interpreters/AsynchronousInsertQueue.h>
+#include <Interpreters/QueryLogIndexAnalysis.h>
 #include <Interpreters/Cache/QueryResultCache.h>
 #include <Interpreters/Cache/QueryResultCacheOnDisk.h>
 #include <IO/BufferWithOwnMemory.h>
@@ -212,6 +213,7 @@ namespace Setting
     extern const SettingsUInt64 log_queries_cut_to_length;
     extern const SettingsUInt64 log_query_plans_max_size;
     extern const SettingsBool log_queries;
+    extern const SettingsBool log_index_analysis;
     extern const SettingsMilliseconds log_queries_min_query_duration_ms;
     extern const SettingsLogQueriesType log_queries_min_type;
     extern const SettingsFloat log_queries_probability;
@@ -1148,6 +1150,8 @@ static void logQueryFinishImpl(
             if (auto query_log = context->getQueryLog())
             {
                 attachQueryPlan(context, elem);
+                if (auto index_analysis_collector = context->getQueryLogIndexAnalysisCollector())
+                    elem.index_analysis = index_analysis_collector->take();
                 query_log->add([&](QueryLogElement & e) { e = elem; });
                 logSQLSecurityOverriddenBodies(*query_log, elem, *context->getQueryAccessInfoPtr(), settings[Setting::log_queries_cut_to_length]);
             }
@@ -1155,6 +1159,7 @@ static void logQueryFinishImpl(
 
         /// Already logged; `elem` lives on in a `BlockIO` callback and this snapshot would outlive the query.
         elem.profile_counters.reset();
+        elem.index_analysis = {};
     }
 
     if (query_span && query_span->isTraceEnabled())
@@ -1326,8 +1331,12 @@ void logQueryException(
             elem.query_settings = settings.changedToFlatMap(/* show_secrets */ false);
 
         attachQueryPlan(context, elem);
+        /// The analysis of the reads that started before the failure, with the counters of the part of the read that ran.
+        if (auto index_analysis_collector = context->getQueryLogIndexAnalysisCollector())
+            elem.index_analysis = index_analysis_collector->take();
         query_log->add([&](QueryLogElement & e) { e = elem; });
         logSQLSecurityOverriddenBodies(*query_log, elem, *context->getQueryAccessInfoPtr(), settings[Setting::log_queries_cut_to_length]);
+        elem.index_analysis = {};
     }
 
     if (query_span)
@@ -1496,6 +1505,10 @@ void logExceptionBeforeStart(
                     " (the setting was changed for the query).");
 
             attachQueryPlan(context, elem);
+            /// The reads analyzed before the failure, as the ones of scalar subqueries evaluated during the analysis of the
+            /// query.
+            if (auto index_analysis_collector = context->getQueryLogIndexAnalysisCollector())
+                elem.index_analysis = index_analysis_collector->take();
             query_log->add([&](QueryLogElement & e) { e = elem; });
             logSQLSecurityOverriddenBodies(*query_log, elem, *context->getQueryAccessInfoPtr(), settings[Setting::log_queries_cut_to_length]);
         }
@@ -3740,6 +3753,11 @@ static BlockIO executeQueryImpl(
 
                 if (QueryPlanLogCapture::canCapturePlan(context, out_ast, query, internal))
                     context->enablePlanLogCapture(QueryPlanLogCapture::collectedStatisticsFromSettings(settings));
+
+                /// The stages are logged in the `system.query_log` row, so without that row there is nothing to collect.
+                if (settings[Setting::log_index_analysis] && settings[Setting::log_queries] && !internal && context->getQueryLog())
+                    context->enableQueryLogIndexAnalysis(
+                        out_ast && QueryLogIndexAnalysisCollector::canLogConditions(*out_ast, query, context->getQueryParameters()));
 
                 if (out_ast)
                     interpreter = InterpreterFactory::instance().get(
