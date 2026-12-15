@@ -22,6 +22,7 @@ CREATE TABLE t_subquery (x UInt8) ENGINE = URL((SELECT 'http://127.0.0.1:1/a.csv
 CREATE TABLE t_subquery_nested (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', (SELECT 'a.csv')), CSV); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_set (x UInt8) ENGINE = Set;
 CREATE TABLE t_in_table (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(1 IN t_set)), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_in_table_qualified (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(1 IN {CLICKHOUSE_DATABASE:Identifier}.t_set)), CSV); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_in_outer_alias (x UInt8) ENGINE = GenerateRandom(tupleElement(((t_set AS a), arrayCount(t_set -> 1 IN a, [[1]])), 2)); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_remote_table (x UInt8) ENGINE = Remote('127.0.0.1', currentDatabase(), getMacro('replica')); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_remote_nc (x UInt8) ENGINE = Remote(remote2, database = 'default', user = 'default', concat('pass', 'word') = getMacro('replica')); -- { serverError BAD_ARGUMENTS }
@@ -50,6 +51,7 @@ CREATE TABLE t_local (x UInt8) ENGINE = Memory;
 CREATE TABLE t_merge (x UInt8) ENGINE = Merge(currentDatabase(), '^t_local$');
 CREATE TABLE t_distributed (x UInt8) ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_local, rand());
 CREATE TABLE t_remote (x UInt8) ENGINE = Remote('127.0.0.1', currentDatabase(), t_local, rand());
+CREATE TABLE t_remote_quoted (x UInt8) ENGINE = Remote('127.0.0.1', `system.one`, rand());
 CREATE TABLE t_remote_nc_key (x UInt8) ENGINE = Remote(remote2, sharding_key = rand());
 CREATE TABLE t_executable (x UInt8) ENGINE = Executable('no_such_script.py', TabSeparated, (SELECT now()));
 CREATE TABLE t_mysql (x UInt8) ENGINE = MySQL('127.0.0.1:1', 'db', (SELECT x FROM t WHERE d < now()), 'user', 'password');
@@ -63,6 +65,7 @@ CREATE TABLE t_remote_nc_user (x UInt8) ENGINE = Remote(remote2, user = 'default
 CREATE TABLE t_lambda (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(today -> today + 1, [1]))), CSV);
 CREATE TABLE t_lambda_body (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(today -> today, [1]))), CSV);
 CREATE TABLE t_in_lambda (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(t_set -> 1 IN t_set, [[1, 2]]))), CSV);
+CREATE TABLE t_in_lambda_member (x UInt8) ENGINE = GenerateRandom(arrayCount(t -> 1 IN t.items, [CAST(tuple([1]), 'Tuple(items Array(UInt8))')]));
 CREATE TABLE t_alias (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString((toDate('2000-01-01') AS today) = today)), CSV);
 CREATE TABLE t_alias_in (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(([1, 2] AS t_set, 1 IN t_set))), CSV);
 CREATE TABLE t_alias_in_root (x UInt8) ENGINE = GenerateRandom(length([1] AS t_set) IN t_set);

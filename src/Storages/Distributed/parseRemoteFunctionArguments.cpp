@@ -505,7 +505,7 @@ bool isRemoteExpressionArgument(const ASTs & all_args, size_t position)
     /// the password are string literals, so any other argument is the sharding key.
     const auto * identifier = args[1]->as<ASTIdentifier>();
     const auto * literal = get_string_literal(args[1]);
-    const bool table_is_second = is_table_function(args[1]) || (identifier && identifier->compound())
+    const bool table_is_second = is_table_function(args[1]) || (identifier && identifier->name().contains('.'))
         || (literal && literal->contains('.'));
     if (*arg_num == 2 && !table_is_second)
         return false;

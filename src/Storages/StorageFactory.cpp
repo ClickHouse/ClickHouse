@@ -146,6 +146,12 @@ enum class ArgumentPosition : uint8_t
 
 using Names = UnorderedSetWithMemoryTracking<String>;
 
+/// The part of a name that a lambda parameter or an alias binds: `t` of `t.items`.
+const String & firstNamePart(const ASTIdentifier & identifier)
+{
+    return identifier.name_parts.empty() ? identifier.name() : identifier.name_parts.front();
+}
+
 /// `bound` and the names that the parameters of a lambda with `arguments` bind.
 Names bindLambdaParameters(const ASTs & arguments, Names bound)
 {
@@ -224,7 +230,7 @@ public:
         {
             auto [from, name] = to_check.back();
             to_check.pop_back();
-            if (from->bound.contains(name->name()))
+            if (from->bound.contains(firstNamePart(*name)))
                 continue;
             if (!from->binds(*name))
                 return false;
@@ -275,7 +281,7 @@ private:
         const auto * function = node.as<ASTFunction>();
         if (identifier)
         {
-            const auto & name = identifier->name_parts.empty() ? identifier->name() : identifier->name_parts.front();
+            const auto & name = firstNamePart(*identifier);
             if (!bound.contains(name))
                 names.insert(name);
         }
@@ -346,7 +352,7 @@ std::optional<String> findNonDeterministicName(
     if (functionIsInOrGlobalInOperator(function->name) && arguments.size() == 2)
     {
         const auto * set = arguments[1]->as<ASTIdentifier>();
-        if ((set && !bound.contains(set->name()) && !(aliases && aliases->bindsValue(*set))) || arguments[1]->as<ASTTableIdentifier>())
+        if ((set && !bound.contains(firstNamePart(*set)) && !(aliases && aliases->bindsValue(*set))) || arguments[1]->as<ASTTableIdentifier>())
             return "reads a table with IN";
     }
 
