@@ -8,7 +8,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 db="${CLICKHOUSE_DATABASE}"
 db2="${CLICKHOUSE_DATABASE_2}"
-variants="none select_all show_table show_db show_all"
+variants="none select_all show_table show_db show_system show_all"
 
 $CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS ${db2}"
 $CLICKHOUSE_CLIENT -q "CREATE DATABASE ${db2}"
@@ -32,6 +32,7 @@ for variant in $variants; do
     case "$variant" in
         show_table) $CLICKHOUSE_CLIENT -q "GRANT SHOW ROW POLICIES ON ${db}.t_policy, SHOW ROW POLICIES ON ${db2}.t_plain TO ${user}" ;;
         show_db) $CLICKHOUSE_CLIENT -q "GRANT SHOW ROW POLICIES ON ${db}.*, SHOW ROW POLICIES ON ${db2}.* TO ${user}" ;;
+        show_system) $CLICKHOUSE_CLIENT -q "GRANT SHOW ROW POLICIES ON system.* TO ${user}" ;;
         show_all) $CLICKHOUSE_CLIENT -q "GRANT SHOW ROW POLICIES ON *.* TO ${user}" ;;
     esac
 done
