@@ -1825,7 +1825,8 @@ Chunk StorageObjectStorageSource::generate()
             && !reader.getInputFormat()->isJoinRuntimeFilterApplied()
             && !hasAttachedDeletes(*reader.getObjectInfo())
             && !reader.getObjectInfo()->rows_to_read
-            && !reader.getObjectInfo()->file_bucket_info)
+            && !reader.getObjectInfo()->file_bucket_info
+            && !reader.getObjectInfo()->read_bounded_by_listed_size)
             addNumRowsToCache(*reader.getObjectInfo(), total_rows_in_file);
 
         total_rows_in_file = 0;
@@ -2037,6 +2038,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 if (auto listed_size = object_info->getFileSizeHint())
                 {
                     auto metadata = *object_info->getObjectMetadata();
+                    if (!metadata.is_size_known || metadata.size_bytes != *listed_size)
+                        object_info->read_bounded_by_listed_size = true;
                     metadata.size_bytes = *listed_size;
                     metadata.is_size_known = true;
                     object_info->setObjectMetadata(metadata);
@@ -2221,6 +2224,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
     std::optional<size_t> num_rows_from_cache
         = need_only_count && !headers_requested && !object_info->file_bucket_info
+            && !object_info->read_bounded_by_listed_size
             && context_->getSettingsRef()[Setting::use_cache_for_count_from_files]
         ? try_get_num_rows_from_cache() : std::nullopt;
 
