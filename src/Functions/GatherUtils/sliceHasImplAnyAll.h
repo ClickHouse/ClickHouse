@@ -79,6 +79,9 @@ inline ALWAYS_INLINE bool hasNull(const UInt8 * null_map, size_t null_map_size)
 
 /// Searches `value` in blocks of 128 bytes. A block is a few whole-vector comparisons and one test of the combined mask,
 /// so the search exits early without a branch per element. A 32-byte vector is one AVX2 register or two NEON registers.
+///
+/// On AArch64, long slices of 4 and 8-byte elements are searched in chunks of 512 bytes by a plain loop instead, which the
+/// compiler unrolls to 8 or 16 NEON comparisons per iteration.
 template <bool has_null_map, typename T>
 ALWAYS_INLINE bool sliceContains(const NumericArraySlice<T> & slice, const UInt8 * null_map, T value)
 {
@@ -131,6 +134,42 @@ ALWAYS_INLINE bool sliceContains(const NumericArraySlice<T> & slice, const UInt8
         return anyLaneSet(found & significant);
     };
 
+#if defined(__aarch64__)
+    if constexpr (sizeof(T) >= 4)
+    {
+        /// Larger chunks were not faster and do more work when the value is near the front.
+        static constexpr size_t chunk = 512 / sizeof(T);
+        auto chunk_contains = [&](size_t begin) ALWAYS_INLINE
+        {
+            bool found = false;
+            /// Debug builds and sanitizer instrumentation of the loads prevent vectorization, and a requested but failed one is
+            /// an error (`-Wpass-failed`).
+#if !defined(DEBUG_OR_SANITIZER_BUILD)
+#pragma clang loop vectorize(enable) vectorize_width(16) interleave_count(2)
+#endif
+            for (size_t i = begin; i < begin + chunk; ++i)
+                found |= (slice.data[i] == value) & (!has_null_map || !null_map[i]);
+            return found;
+        };
+
+        if (slice.size >= lanes + chunk)
+        {
+            if (vector_contains(0))
+                return true;
+
+            size_t i = lanes;
+            for (; i + chunk <= slice.size; i += chunk)
+            {
+                if (chunk_contains(i))
+                    return true;
+            }
+
+            /// The last chunk overlaps the previous one.
+            return i < slice.size && chunk_contains(slice.size - chunk);
+        }
+    }
+#endif
+
     if (slice.size < lanes)
     {
         bool found = false;
@@ -155,6 +194,10 @@ ALWAYS_INLINE bool sliceContains(const NumericArraySlice<T> & slice, const UInt8
         return i < slice.size && vector_contains(slice.size - lanes);
     }
 
+#if defined(__aarch64__)
+    /// Opaque start: otherwise the index reuses the register of the test above and every block load waits for that test.
+    __asm__("" : "+r"(i));
+#endif
     for (; i + block_size <= slice.size; i += block_size)
     {
         if (block_contains(i))
@@ -307,7 +350,7 @@ template <
     ArraySearchType search_type,
     typename FirstSliceType,
     typename SecondSliceType,
-    bool (*isEqual)(const FirstSliceType &, const SecondSliceType &, size_t, size_t)>
+    typename IsEqual>
 bool sliceHasImplAnyAll(const FirstSliceType & first, const SecondSliceType & second, const UInt8 * first_null_map, const UInt8 * second_null_map)
 {
     const bool has_first_null_map = first_null_map != nullptr;
@@ -344,7 +387,7 @@ bool sliceHasImplAnyAll(const FirstSliceType & first, const SecondSliceType & se
             if (has_first_null_map && first_null_map[j])
                 continue;
 
-            if (isEqual(first, second, j, i))
+            if (IsEqual{}(first, second, j, i))
             {
                 has = true;
                 break;

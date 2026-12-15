@@ -41,7 +41,7 @@ public:
       */
     BlockIO execute() override;
 
-    StorageID getDatabaseTable() const;
+    [[nodiscard]] StorageID getDatabaseTable() const;
 
     static void extendQueryLogElemImpl(QueryLogElement & elem, ContextPtr context_);
 
@@ -57,7 +57,21 @@ public:
         bool no_destination = false,
         bool allow_materialized = false);
 
-    bool supportsTransactions() const override { return true; }
+    /// Calls `IStorage::checkInsertIsAllowed` before the columns of the insert are expanded by `getSampleBlock`.
+    /// If `check_insert_grant` is set and the user cannot insert into any column of the table that the insert can write into
+    /// (`MATERIALIZED` columns count only with `allow_materialized`), throws `ACCESS_DENIED` for the table itself instead,
+    /// so that neither the storage check nor the column expansion names what the table hides (e.g. the target of an `Alias`
+    /// table and its columns). If the user can insert only into some of the columns, the storage check is not done, so that
+    /// it runs after the exact columns of the insert are checked. Returns whether the storage check was done.
+    static bool checkStorageInsertAccessBeforeColumnExpansion(
+        const ASTInsertQuery & query,
+        const StoragePtr & table,
+        const StorageMetadataPtr & metadata_snapshot,
+        ContextPtr context_,
+        bool check_insert_grant,
+        bool allow_materialized);
+
+    [[nodiscard]] bool supportsTransactions() const override { return true; }
 
     /// Skip the target-table `INSERT` access check for this query. Used only for the internal populate of
     /// `CREATE TABLE ... AS SELECT` published via `doCreateOrReplaceTable`: the target is a random
@@ -65,6 +79,9 @@ public:
     /// privilege is verified up front by the caller. The source `SELECT` access is still checked as the user.
     /// Never set this for a user-visible target table.
     void setSkipTargetInsertAccessCheck(bool skip) { skip_target_insert_access_check = skip; }
+
+    /// The pipeline is built only to be printed by `EXPLAIN PIPELINE` and is not executed.
+    void setExplainOnly(bool value) { explain_only = value; }
 
     static bool shouldAddSquashingForStorage(const StoragePtr & table, ContextPtr context);
 
@@ -95,7 +112,8 @@ public:
         const StoragePtr & table,
         size_t max_threads_,
         bool no_squash_,
-        bool async_insert_);
+        bool async_insert_,
+        ProcessorPtr * returning_output = nullptr);
 
 private:
     static Block getSampleBlock(
@@ -121,6 +139,14 @@ private:
     size_t max_threads = 0;
     size_t max_insert_threads = 0;
 
+    /// For INSERT ... RETURNING: the processor with the copy of the data written into the table.
+    ProcessorPtr returning_output;
+    /// The insert pushes to dependent materialized views sequentially (`parallel_view_processing = 0`),
+    /// so the combined pipeline with the RETURNING query must not widen it.
+    bool returning_insert_views_serial = false;
+    bool explain_only = false;
+    void addReturning(ASTInsertQuery & query, const StoragePtr & table, BlockIO & res);
+
     /// `destination_lock` is moved into the async insert queue transform when that route is taken, so the
     /// transform can drop it as soon as the queue has the block; the caller is left with an empty holder.
     QueryPipeline buildInsertSelectPipeline(
@@ -131,12 +157,12 @@ private:
     QueryPipeline buildInsertPipeline(ASTInsertQuery & query, StoragePtr table);
 
     std::optional<QueryPipeline> buildInsertSelectPipelineParallelReplicas(ASTInsertQuery & query, StoragePtr table);
-    std::pair<QueryPipeline, ClusterProxy::LocalPlanParallelReplicasInfo>
+    std::optional<std::pair<QueryPipeline, ClusterProxy::LocalPlanParallelReplicasInfo>>
     buildLocalInsertSelectPipelineForParallelReplicas(ASTInsertQuery & query, const StoragePtr & table, ContextPtr select_context);
 
     // if applicable, build pipeline for replicated MergeTree from cluster storage
-    std::optional<QueryPipeline>
-    distributedWriteIntoReplicatedMergeTreeOrDataLakeFromClusterStorage(const ASTInsertQuery & query, ContextPtr local_context);
+    std::optional<QueryPipeline> distributedWriteIntoReplicatedMergeTreeOrDataLakeFromClusterStorage(
+        const ASTInsertQuery & query, const ASTPtr & original_select, ContextPtr local_context);
 };
 
 }

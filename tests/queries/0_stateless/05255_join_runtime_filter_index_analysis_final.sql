@@ -2,7 +2,6 @@
 -- describes the rows stored in it, not the rows that survive the merge, so pruning by the
 -- probe key would let a superseded row win.
 
-SET enable_analyzer = 1;
 SET enable_join_runtime_filters = 1;
 SET enable_join_runtime_filters_index_analysis = 1;
 SET use_skip_indexes_on_data_read = 1;
@@ -44,7 +43,7 @@ SELECT
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'
     AND log_comment IN ('05255_final', '05255_no_final')
-    AND event_date >= yesterday() AND event_time > now() - INTERVAL 1 HOUR
+    AND event_date >= yesterday() AND event_time > now() - INTERVAL 10 MINUTE
 ORDER BY log_comment;
 
 DROP TABLE final_fact;
