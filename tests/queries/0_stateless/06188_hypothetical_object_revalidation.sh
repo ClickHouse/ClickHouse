@@ -103,6 +103,26 @@ for select in "* EXCEPT STRICT b" "* REPLACE STRICT (a + 1 AS b)"; do
     done
 done
 
+echo "--- a subquery over a table of the same database, then EXPLAIN WHATIF in another database ---"
+$CLICKHOUSE_CLIENT -n -q "
+    SET enable_parallel_replicas = 0, optimize_use_projections = 1;
+    DROP TABLE IF EXISTS t; DROP TABLE IF EXISTS t_twin; DROP TABLE IF EXISTS lookup;
+    DROP DATABASE IF EXISTS ${CLICKHOUSE_DATABASE}_other;
+    CREATE DATABASE ${CLICKHOUSE_DATABASE}_other;
+    CREATE TABLE lookup (x UInt64) ENGINE = Memory;
+    INSERT INTO lookup VALUES (9);
+    CREATE TABLE t (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a SETTINGS ${table_settings};
+    CREATE TABLE t_twin AS t;
+    INSERT INTO t SELECT number, number FROM numbers(1000);
+    CREATE HYPOTHETICAL PROJECTION p ON t (SELECT a, b + (SELECT max(x) FROM lookup) AS c ORDER BY c);
+    USE ${CLICKHOUSE_DATABASE}_other;
+    SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM ${CLICKHOUSE_DATABASE}.t WHERE b + 9 = 42)
+    WHERE explain LIKE 'With %' OR explain LIKE '  status:%';
+    ALTER TABLE ${CLICKHOUSE_DATABASE}.t_twin ADD PROJECTION p (SELECT a, b + (SELECT max(x) FROM lookup) AS c ORDER BY c);
+    SELECT 'twin: ok';
+"
+$CLICKHOUSE_CLIENT -q "DROP DATABASE ${CLICKHOUSE_DATABASE}_other; DROP TABLE lookup;"
+
 echo "--- without SHOW COLUMNS an estimate with a hypothetical index is denied ---"
 user="u_06188_${CLICKHOUSE_DATABASE}"
 url="${CLICKHOUSE_URL}&user=${user}&session_id=sess_06188_${CLICKHOUSE_DATABASE}&session_timeout=60"

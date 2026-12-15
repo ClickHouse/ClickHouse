@@ -32,6 +32,10 @@ hypothetical projection `p_c`
 * EXCEPT STRICT b, ALIAS: (BAD_ARGUMENTS), twin: (BAD_ARGUMENTS)
 * REPLACE STRICT (a + 1 AS b), MATERIALIZED: (BAD_ARGUMENTS), twin: (BAD_ARGUMENTS)
 * REPLACE STRICT (a + 1 AS b), ALIAS: (BAD_ARGUMENTS), twin: (BAD_ARGUMENTS)
+--- a subquery over a table of the same database, then EXPLAIN WHATIF in another database ---
+With p (normal projection, hypothetical):
+status:       applicable
+twin: ok
 --- without SHOW COLUMNS an estimate with a hypothetical index is denied ---
 ACCESS_DENIED
 SHOW COLUMNS

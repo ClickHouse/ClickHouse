@@ -3,6 +3,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
+#include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
@@ -103,8 +104,10 @@ BlockIO createHypotheticalProjection(
             return {};
     }
 
-    /// SQL UDFs are expanded first, as for `ALTER TABLE ... ADD PROJECTION`
+    /// SQL UDFs are expanded and tables qualified with the database of the table, as for `ALTER TABLE ... ADD PROJECTION`,
+    /// so the stored declaration does not depend on the current database of the `EXPLAIN WHATIF` that validates it again
     ASTPtr expanded_projection_decl = expandUserDefinedSQLFunctions(query.projection_decl, context);
+    AddDefaultDatabaseVisitor(context, table_id.getDatabaseName()).visit(expanded_projection_decl);
 
     store.addProjection(
         table_id, buildHypotheticalProjection(expanded_projection_decl, merge_tree, metadata, context), query.if_not_exists);
@@ -134,8 +137,9 @@ BlockIO createHypotheticalIndex(
             return {};
     }
 
-    /// SQL UDFs are expanded first, as for `ALTER TABLE ... ADD INDEX`
+    /// SQL UDFs are expanded and tables qualified with the database of the table, as for `ALTER TABLE ... ADD INDEX`
     ASTPtr expanded_index_decl = expandUserDefinedSQLFunctions(query.index_decl, context);
+    AddDefaultDatabaseVisitor(context, table_id.getDatabaseName()).visit(expanded_index_decl);
 
     auto index_desc = describeHypotheticalIndex(expanded_index_decl, metadata, context);
     checkHypotheticalIndexColumnsAccess(index_desc, expanded_index_decl, table_id, metadata, context);
