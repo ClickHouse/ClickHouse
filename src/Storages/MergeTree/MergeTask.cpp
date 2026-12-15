@@ -1673,7 +1673,7 @@ static bool keepsValueOfKeptRows(const QueryTreeNodePtr & node, const ColumnsDes
     if (const auto * function = node->as<FunctionNode>())
     {
         auto resolved_function = function->getFunction();
-        if (!resolved_function || !resolved_function->isDeterministic())
+        if (!resolved_function || !resolved_function->isDeterministic() || function->getResultType()->hasDynamicStructure())
             return false;
     }
     else if (node->getNodeType() != QueryTreeNodeType::LIST && node->getNodeType() != QueryTreeNodeType::SORT)
@@ -1682,41 +1682,20 @@ static bool keepsValueOfKeptRows(const QueryTreeNodePtr & node, const ColumnsDes
     return std::ranges::all_of(node->getChildren(), [&](const auto & child) { return !child || keepsValueOfKeptRows(child, columns, parts); });
 }
 
-/// the sorting key, the filter and stored expressions must keep their values
-static bool keepsValuesOfKeptRows(
+/// the projection parts are merged by the sorting key, so it must keep its values
+static bool keepsSortingKeyOfKeptRows(
     const ProjectionDescription & projection,
     const StorageInMemoryMetadata & metadata,
     const MergeTreeData::DataPartsVector & parts,
     const ContextPtr & context)
 {
     const auto & select = projection.query_ast->as<ASTSelectQuery &>();
-    auto names_stored_columns = [&](const ASTPtr & ast) { return !ast || namesOnlyStoredColumns(*ast, metadata.getColumns()); };
-    auto names_part_offset = [](const ASTPtr & ast)
-    {
-        const auto * identifier = ast->as<ASTIdentifier>();
-        return identifier && identifier->name() == "_part_offset" && identifier->tryGetAlias().empty();
-    };
-
-    /// only a filtered projection stores the results of its expressions
-    const bool stores_expressions = projection.where_clause_ast != nullptr;
-
-    if (select.with() || !names_stored_columns(select.where()) || !names_stored_columns(select.orderBy())
-        || (stores_expressions
-            && !std::ranges::all_of(select.select()->children, [&](const auto & ast) { return names_part_offset(ast) || names_stored_columns(ast); })))
+    if (select.with() || (select.orderBy() && !namesOnlyStoredColumns(*select.orderBy(), metadata.getColumns())))
         return false;
 
     auto query_tree = buildProjectionQueryTree(projection.query_ast, projection.createQuerySource(metadata), createContextForStoredDefinition(context));
-    const auto & query = query_tree->as<QueryNode &>();
-    auto keeps_value = [&](const QueryTreeNodePtr & node) { return !node || keepsValueOfKeptRows(node, metadata.getColumns(), parts); };
-    auto is_part_offset = [](const QueryTreeNodePtr & node)
-    {
-        const auto * column = node->as<ColumnNode>();
-        return column && !column->hasExpression() && column->getColumnName() == "_part_offset";
-    };
-
-    return !query.hasGroupBy() && keeps_value(query.getWhere()) && keeps_value(query.getOrderByNode())
-        && (!stores_expressions
-            || std::ranges::all_of(query.getProjection().getNodes(), [&](const auto & node) { return is_part_offset(node) || keeps_value(node); }));
+    const auto & order_by = query_tree->as<QueryNode &>().getOrderByNode();
+    return !order_by || keepsValueOfKeptRows(order_by, metadata.getColumns(), parts);
 }
 
 static bool readsAliasColumn(const IAST & ast, const ColumnsDescription & columns)
@@ -1898,9 +1877,10 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             && !projection.with_block_number
             && !projection.with_block_offset
             /// A projection `WHERE` may depend on `_part_offset`, which the merge changes.
-            && ((!projection.where_clause_ast && global_ctx->metadata_snapshot->hasSortingKey())
-                || keepsValuesOfKeptRows(projection, *global_ctx->metadata_snapshot, global_ctx->future_part->parts, global_ctx->context))
-            && !some_source_column_expired;
+            && !projection.where_clause_ast
+            && !some_source_column_expired
+            && (global_ctx->metadata_snapshot->hasSortingKey()
+                || keepsSortingKeyOfKeptRows(projection, *global_ctx->metadata_snapshot, global_ctx->future_part->parts, global_ctx->context));
 
         /// The IGNORE mode is checked here purely for backward compatibility.
         /// However, if the projection contains `_parent_part_offset`, it must still be rebuilt,

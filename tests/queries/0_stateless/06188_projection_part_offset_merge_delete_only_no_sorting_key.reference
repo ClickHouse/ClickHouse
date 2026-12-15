@@ -1,0 +1,11 @@
+no sorting key
+15000
+15000
+0
+14999
+sorting key on a column with a changed type
+1
+1
+merged, rebuilt
+t_proj_no_key	1	0
+t_proj_no_key_changed_type	0	1
