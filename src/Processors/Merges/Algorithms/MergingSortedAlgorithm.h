@@ -105,8 +105,7 @@ private:
     template <typename TSortingQueue>
     Status mergeBatchImpl(TSortingQueue & queue);
 
-    /// Instantiated for every queue type of `queue_variants`, so they are defined in one translation unit per strategy:
-    /// `MergingSortedAlgorithmDefaultQueue.cpp` and `MergingSortedAlgorithmBatchQueue.cpp`.
+    /// One translation unit per strategy (`MergingSortedAlgorithm{Default,Batch}Queue.cpp`): each instantiates every queue type.
     void initializeDefaultQueue();
     void pushToDefaultQueue(size_t source_num);
     Status mergeDefaultQueue();
