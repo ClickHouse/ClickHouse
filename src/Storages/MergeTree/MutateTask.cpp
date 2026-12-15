@@ -1567,7 +1567,8 @@ getColumnsForNewDataPart(
     const MutationCommands & commands_for_removes,
     size_t num_removes_from_commands,
     bool rewrites_all_columns,
-    bool changes_storage_type)
+    bool changes_storage_type,
+    const StorageInMemoryMetadata & metadata)
 {
     MutationCommands all_commands;
     all_commands.insert(all_commands.end(), commands_for_interpreter.begin(), commands_for_interpreter.end());
@@ -1863,22 +1864,51 @@ getColumnsForNewDataPart(
             /// by the column names in the source part, while the rewritten columns have the names after the
             /// mutation, so a renamed column looks its statistic up under its old name, as the serialization
             /// infos above do.
-            auto source_statistics = source_part->loadStatistics();
-            ColumnsStatistics statistics;
+            /// Only the statistics of the candidate columns are loaded, and not those that this mutation rebuilds
+            /// explicitly (`MATERIALIZE STATISTICS`): the rebuild must not depend on reading the statistics it replaces.
+            bool rebuilds_all_statistics = false;
+            NameSet rebuilt_statistics;
+            for (const auto & command : commands_for_interpreter)
+            {
+                if (command.type != MutationCommand::MATERIALIZE_STATISTICS)
+                    continue;
+                if (command.statistics_columns.empty())
+                    rebuilds_all_statistics = true;
+                rebuilt_statistics.insert(command.statistics_columns.begin(), command.statistics_columns.end());
+            }
+
+            const NameSet excluded_columns = getColumnsExcludedFromAutomaticLowCardinality(metadata);
+            NameSet source_names_to_load;
+            std::vector<std::pair<String, String>> column_to_source_name;
             for (const auto & column : rewritten_columns)
             {
+                if (!isStringOrFixedString(column.type) || excluded_columns.contains(column.name)
+                    || rebuilds_all_statistics || rebuilt_statistics.contains(column.name))
+                    continue;
+
                 auto rename_it = renamed_columns_to_from.find(column.name);
                 /// The source part's column of this name was renamed away, so its statistic is not this column's.
                 if (rename_it == renamed_columns_to_from.end() && renamed_columns_from_to.contains(column.name))
                     continue;
 
                 const String & source_name = rename_it == renamed_columns_to_from.end() ? column.name : rename_it->second;
-                if (auto stats_it = source_statistics.find(source_name); stats_it != source_statistics.end())
-                    statistics.emplace(column.name, stats_it->second);
+                source_names_to_load.insert(source_name);
+                column_to_source_name.emplace_back(column.name, source_name);
+            }
+
+            ColumnsStatistics statistics;
+            if (!source_names_to_load.empty())
+            {
+                auto source_statistics = source_part->loadStatistics(source_names_to_load);
+                for (const auto & [column_name, source_name] : column_to_source_name)
+                {
+                    if (auto stats_it = source_statistics.find(source_name); stats_it != source_statistics.end())
+                        statistics.emplace(column_name, stats_it->second);
+                }
             }
 
             auto low_cardinality_candidates = chooseColumnsForAutomaticLowCardinality(
-                rewritten_columns, statistics, max_uniq_number_for_low_cardinality);
+                rewritten_columns, statistics, max_uniq_number_for_low_cardinality, excluded_columns);
 
             appendAutomaticLowCardinalityKind(new_serialization_infos, rewritten_columns, low_cardinality_candidates, settings);
         }
@@ -5859,7 +5889,8 @@ bool MutateTask::prepare()
         : MutationHelpers::getColumnsForNewDataPart(
             ctx->source_part, ctx->updated_header, ctx->storage_columns, ctx->metadata_snapshot->virtuals.getSampleBlock(VirtualsKind::Persistent, VirtualsMaterializationPlace::Reader).getNamesAndTypesList(),
             ctx->source_part->getSerializationInfos(), ctx->for_interpreter, ctx->for_file_renames,
-            ctx->num_for_file_renames_from_commands, rewrites_all_columns, ctx->changes_storage_type);
+            ctx->num_for_file_renames_from_commands, rewrites_all_columns, ctx->changes_storage_type,
+            *ctx->metadata_snapshot);
 
     /// A part cannot be left with no columns: it could not be loaded or read.
     if (new_columns.empty())

@@ -8,15 +8,24 @@ namespace DB
 {
 
 class ColumnsStatistics;
+struct StorageInMemoryMetadata;
 
 /// Automatic `LowCardinality` serialization: a `String`/`FixedString` column that has a cardinality
 /// statistic (`uniq` or `uniq_v2`) with an estimate not exceeding @max_uniq_number_for_low_cardinality
 /// is stored in dictionary-encoded form, while keeping its declared data type.
 /// Returns the subset of @columns that qualifies. The feature is disabled when the threshold is zero.
+/// The columns in @excluded_columns never qualify, see `getColumnsExcludedFromAutomaticLowCardinality`.
 NameSet chooseColumnsForAutomaticLowCardinality(
     const NamesAndTypesList & columns,
     const ColumnsStatistics & statistics,
-    UInt64 max_uniq_number_for_low_cardinality);
+    UInt64 max_uniq_number_for_low_cardinality,
+    const NameSet & excluded_columns);
+
+/// The storage columns that must not be stored with automatic `LowCardinality` serialization, because
+/// the server itself reads a subcolumn of them from the parts: a subcolumn used in the partition, sorting,
+/// primary or sampling key (read by `FINAL` and by merges) or in a skip index (read by `MATERIALIZE INDEX`).
+/// The substreams of the declared type of such a column do not exist in an encoded part.
+NameSet getColumnsExcludedFromAutomaticLowCardinality(const StorageInMemoryMetadata & metadata);
 
 /// Appends the `LowCardinality` kind to the serialization infos of @column_names, creating the missing
 /// entries. `SerializationInfoByName` creates entries only for columns eligible for sparse serialization,

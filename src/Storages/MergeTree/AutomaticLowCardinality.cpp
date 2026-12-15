@@ -1,7 +1,9 @@
 #include <Storages/MergeTree/AutomaticLowCardinality.h>
 
 #include <DataTypes/IDataType.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Storages/Statistics/Statistics.h>
+#include <Storages/StorageInMemoryMetadata.h>
 
 namespace DB
 {
@@ -9,7 +11,8 @@ namespace DB
 NameSet chooseColumnsForAutomaticLowCardinality(
     const NamesAndTypesList & columns,
     const ColumnsStatistics & statistics,
-    UInt64 max_uniq_number_for_low_cardinality)
+    UInt64 max_uniq_number_for_low_cardinality,
+    const NameSet & excluded_columns)
 {
     NameSet result;
     if (max_uniq_number_for_low_cardinality == 0)
@@ -17,7 +20,7 @@ NameSet chooseColumnsForAutomaticLowCardinality(
 
     for (const auto & [column_name, column_type] : columns)
     {
-        if (!isStringOrFixedString(column_type))
+        if (!isStringOrFixedString(column_type) || excluded_columns.contains(column_name))
             continue;
 
         auto stats_it = statistics.find(column_name);
@@ -30,6 +33,31 @@ NameSet chooseColumnsForAutomaticLowCardinality(
         result.insert(column_name);
     }
 
+    return result;
+}
+
+NameSet getColumnsExcludedFromAutomaticLowCardinality(const StorageInMemoryMetadata & metadata)
+{
+    NameSet result;
+    const auto & columns = metadata.getColumns();
+    auto add = [&](const Names & required_columns)
+    {
+        for (const auto & name : required_columns)
+        {
+            if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name); column && column->isSubcolumn())
+                result.insert(column->getNameInStorage());
+        }
+    };
+
+    add(metadata.getColumnsRequiredForPartitionKey());
+    add(metadata.getColumnsRequiredForSortingKey());
+    add(metadata.getColumnsRequiredForPrimaryKey());
+    add(metadata.getColumnsRequiredForSampling());
+    for (const auto & index : metadata.getSecondaryIndices())
+    {
+        if (index.expression)
+            add(index.expression->getRequiredColumns());
+    }
     return result;
 }
 

@@ -1137,7 +1137,8 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     /// form when it has a cardinality statistic (`uniq` or `uniq_v2`) with a low estimate. This uses only
     /// the existing statistics - it does not change statistics serialization.
     auto low_cardinality_candidates = chooseColumnsForAutomaticLowCardinality(
-        columns, statistics, (*data_settings)[MergeTreeSetting::max_uniq_number_for_low_cardinality]);
+        columns, statistics, (*data_settings)[MergeTreeSetting::max_uniq_number_for_low_cardinality],
+        getColumnsExcludedFromAutomaticLowCardinality(*metadata_snapshot));
 
     /// The entries have to exist before the data of the block is accumulated, so that the recorded
     /// number of defaults is the real one.

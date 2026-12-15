@@ -1158,7 +1158,8 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         auto low_cardinality_candidates = chooseColumnsForAutomaticLowCardinality(
             global_ctx->storage_columns,
             global_ctx->gathered_data.statistics,
-            max_uniq_number_for_low_cardinality);
+            max_uniq_number_for_low_cardinality,
+            getColumnsExcludedFromAutomaticLowCardinality(*global_ctx->metadata_snapshot));
 
         appendAutomaticLowCardinalityKind(infos, global_ctx->storage_columns, low_cardinality_candidates, info_settings);
     }
