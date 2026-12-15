@@ -6,7 +6,6 @@
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
 #include <Columns/ColumnConst.h>
-#include <Common/FieldAccurateComparison.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsLogical.h>
 #include <Functions/IFunctionAdaptors.h>
@@ -144,14 +143,7 @@ static bool matchDAGNodeToAST(const ActionsDAG::Node * node, const ASTPtr & ast)
     }
 
     if (const auto * literal = ast->as<ASTLiteral>())
-    {
-        if (node->type != ActionsDAG::ActionType::COLUMN || !node->column)
-            return false;
-        const auto * const_col = typeid_cast<const ColumnConst *>(node->column.get());
-        if (!const_col)
-            return false;
-        return accurateEquals(const_col->getField(), literal->value);
-    }
+        return isConstantOfLiteral(*node, literal->value);
 
     return false;
 }
@@ -466,7 +458,7 @@ static void appendAggregateFunctions(
     {
         const auto & aggregate = aggregates[i];
         const auto & match = matched_aggregates[i];
-        auto type = std::make_shared<DataTypeAggregateFunction>(aggregate.function, match.argument_types, aggregate.parameters);
+        auto type = make_intrusive<DataTypeAggregateFunction>(aggregate.function, match.argument_types, aggregate.parameters);
 
         /// The type of the state stored in the projection, as the aggregation header builds it. It can differ from the
         /// query's (e.g. `quantile(0.3)` in projection and `quantile(0.5)` in query), and then the cast below makes
@@ -475,7 +467,7 @@ static void appendAggregateFunctions(
         if (!input)
             input = &proj_dag.addInput(
                 match.description->column_name,
-                std::make_shared<DataTypeAggregateFunction>(match.description->function, match.argument_types, match.description->parameters));
+                make_intrusive<DataTypeAggregateFunction>(match.description->function, match.argument_types, match.description->parameters));
 
         const auto * node = input;
 
@@ -1299,7 +1291,7 @@ static Block makeBlockFromStatistics(
 
         block.insert(ColumnWithTypeAndName(
             std::move(column),
-            std::make_shared<DataTypeAggregateFunction>(function, function->getArgumentTypes(), stats_aggregate.aggregate->parameters),
+            make_intrusive<DataTypeAggregateFunction>(function, function->getArgumentTypes(), stats_aggregate.aggregate->parameters),
             stats_aggregate.aggregate->column_name));
     }
 
@@ -1780,7 +1772,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
 
         Block block_with_count{
             {createSingleCountStateColumn(agg_count, exact_count),
-             std::make_shared<DataTypeAggregateFunction>(agg_count, DataTypes{}, Array{}),
+             make_intrusive<DataTypeAggregateFunction>(agg_count, DataTypes{}, Array{}),
              candidates.only_count_column}};
 
         /// The exact count optimization may modify the `ReadFromMergeTree` to use `ReadFromPreparedSource`.

@@ -71,10 +71,12 @@ struct FilterAndOffsets
 
 /// View of an Array(LowCardinality(T))-shaped column: LC element indexes plus row offsets.
 /// Keep this header-only so callers can compile the row loops down to the same code as local loops.
-struct LowCardinalityArrayView
+/// It is an aggregate with a reference and a span, so it cannot be created without its members,
+/// while the check proposes to initialize them with `{}`.
+struct LowCardinalityArrayView /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
 {
     const ColumnLowCardinality & elements;
-    const ColumnArray::Offsets & offsets;
+    ColumnArray::OffsetsView offsets;
     size_t rows;
 
     template <typename Function>
