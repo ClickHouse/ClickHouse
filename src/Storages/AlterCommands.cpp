@@ -2662,8 +2662,17 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 }
                 if (command.clear)
                 {
-                    for (const auto & column : all_columns.getNested(command.column_name))
-                        cleared_columns.insert(column.name);
+                    /// A replayed entry may have been committed by a server that did not check the members of the group.
+                    if (all_columns.has(command.column_name) || isSecondaryDDLReplay(context))
+                        cleared_columns.insert(command.column_name);
+                    else
+                    {
+                        /// The members of a group are not always adjacent: `ADD COLUMN n.c` appends `n.c`.
+                        const String prefix = command.column_name + ".";
+                        for (const auto & column : all_columns)
+                            if (column.name.starts_with(prefix))
+                                cleared_columns.insert(column.name);
+                    }
                 }
                 if (!command.clear && !command.partition)
                     all_columns.remove(command.column_name);

@@ -20,3 +20,12 @@ ALTER TABLE t_clear_nested CLEAR COLUMN n IN PARTITION tuple(), RENAME COLUMN n.
 ALTER TABLE t_clear_nested CLEAR COLUMN s, RENAME COLUMN s.x TO s.z; -- { serverError NOT_IMPLEMENTED }
 SELECT * FROM t_clear_nested;
 DROP TABLE t_clear_nested;
+
+DROP TABLE IF EXISTS t_clear_nested_apart;
+CREATE TABLE t_clear_nested_apart (n Nested(a UInt8, b UInt8), k UInt8) ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000;
+ALTER TABLE t_clear_nested_apart ADD COLUMN n.c Array(UInt8);
+INSERT INTO t_clear_nested_apart VALUES ([1], [2], 3, [4]);
+ALTER TABLE t_clear_nested_apart CLEAR COLUMN n, RENAME COLUMN n.c TO n.d; -- { serverError NOT_IMPLEMENTED }
+SELECT * FROM t_clear_nested_apart;
+DROP TABLE t_clear_nested_apart;
