@@ -481,25 +481,36 @@ bool StorageMerge::supportsOptimizationToTupleElementSubcolumns() const
 std::optional<SerializationInfoByName> StorageMerge::tryGetSerializationHints(const StorageInMemoryMetadata & metadata_snapshot) const
 {
     std::optional<SerializationInfoByName> result;
-    traverseTablesUntil([&result, &metadata_snapshot](const auto & table)
+    try
     {
-        if (auto hints = table->tryGetSerializationHints(metadata_snapshot))
+        traverseTablesUntil([&result, &metadata_snapshot](const auto & table)
         {
-            if (result)
+            if (auto hints = table->tryGetSerializationHints(metadata_snapshot))
             {
-                for (const auto & [name, info] : *hints)
+                if (result)
                 {
-                    if (auto it = result->find(name); it != result->end())
-                        it->second->add(*info);
-                    else
-                        result->emplace(name, info->clone());
+                    for (const auto & [name, info] : *hints)
+                    {
+                        if (auto it = result->find(name); it != result->end())
+                            it->second->add(*info);
+                        else
+                            result->emplace(name, info->clone());
+                    }
                 }
+                else
+                    result.emplace(std::move(*hints));
             }
-            else
-                result.emplace(std::move(*hints));
-        }
-        return false;
-    });
+            return false;
+        });
+    }
+    catch (const Exception & e)
+    {
+        /// The hints are a best-effort introspection (`system.columns`), like `tryGetColumnSizes`:
+        /// a dropped source database or the internal database of temporary tables must not break it.
+        if (e.code() == ErrorCodes::UNKNOWN_DATABASE || e.code() == ErrorCodes::DATABASE_ACCESS_DENIED)
+            return std::nullopt;
+        throw;
+    }
     return result;
 }
 
