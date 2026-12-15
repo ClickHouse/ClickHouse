@@ -23,6 +23,7 @@
 #include <IO/WriteHelpers.h>
 
 #include <Common/Concepts.h>
+#include <Common/memcpySmall.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/TypeList.h>
@@ -30,6 +31,7 @@
 #include <Core/DecimalFunctions.h>
 #include <Core/Settings.h>
 
+#include <array>
 #include <limits>
 #include <type_traits>
 #include <concepts>
@@ -153,18 +155,34 @@ public:
     // Holds literal characters that will be copied into the output. Used by the mysqlLiteral instruction.
     String literal;
 
+    /// Literal characters written after the output of the instruction. Only used in MySQL format syntax.
+    static constexpr size_t max_trailing_literal_size = 16;
+    std::array<char, max_trailing_literal_size> trailing_literal{};
+    UInt8 trailing_literal_size = 0;
+
     Instruction() = default;
 
     void setMysqlFunc(FuncMysql && func) { func_mysql = std::move(func); }
     void setJodaFunc(FuncJoda && func) { func_joda = std::move(func); }
     void setLiteral(std::string_view literal_) { literal = literal_; }
 
+    [[nodiscard]] bool tryAppendTrailingLiteral(std::string_view literal_)
+    {
+        if (trailing_literal_size + literal_.size() > max_trailing_literal_size)
+            return false;
+        memcpy(trailing_literal.data() + trailing_literal_size, literal_.data(), literal_.size());
+        trailing_literal_size += literal_.size();
+        return true;
+    }
+
     void perform(char *& dest, Time source, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & timezone)
     {
         size_t shift = func_mysql
                        ? std::invoke(func_mysql, this, dest, source, fractional_second, scale, timezone)
                        : std::invoke(func_joda, dest, source, fractional_second, scale, timezone);
-        dest += shift + extra_shift;
+        dest += shift;
+        memcpySmallAllowReadWriteOverflow15(dest, trailing_literal.data(), trailing_literal_size);
+        dest += trailing_literal_size + extra_shift;
     }
 
 private:
@@ -1338,6 +1356,8 @@ public:
 
         auto add_literal_instruction = [&](std::string_view literal)
         {
+            if (!instructions.empty() && instructions.back().tryAppendTrailingLiteral(literal))
+                return;
             Instruction<T> instruction;
             instruction.setMysqlFunc(&Instruction<T>::mysqlLiteral);
             instruction.setLiteral(literal);
