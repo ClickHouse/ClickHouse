@@ -26,6 +26,7 @@
 
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/QueryTreePassManager.h>
+#include <Analyzer/Passes/DisableParallelReplicasPass.h>
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
@@ -71,6 +72,8 @@ extern const SettingsBool use_concurrency_control;
 extern const SettingsBool parallel_replicas_local_plan;
 extern const SettingsString cluster_for_parallel_replicas;
 extern const SettingsBool make_distributed_plan;
+extern const SettingsBool enable_shared_storage_snapshot_in_query;
+extern const SettingsBool parallel_replicas_plan_based;
 }
 
 namespace
@@ -235,10 +238,32 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
         eligibility_context->setSetting("automatic_parallel_replicas_mode", Field{0});
         eligibility_context->setSetting("enable_parallel_replicas", Field{1});
 
+        /// Adopting the plan hands its reads the index analysis of the single-node plan, which is only valid
+        /// for the very snapshot it was made on, and `transplantAnalysisToAllReads` declines otherwise. Without
+        /// a query-wide snapshot every plan takes its own, so the plan built here could never be adopted, and
+        /// statistics collected for it in `automatic_parallel_replicas_mode = 2` would never be used.
+        if (!eligibility_context->getSettingsRef()[Setting::enable_shared_storage_snapshot_in_query])
+        {
+            LOG_TRACE(
+                logger,
+                "Setting 'enable_shared_storage_snapshot_in_query' is disabled. Skipping building query plan with parallel replicas.");
+            return PlanWithParallelReplicas{.plan = nullptr, .skip_reason = PlanWithParallelReplicas::SkipReason::Settings};
+        }
+
         if (!eligibility_context->canUseParallelReplicasOnInitiator())
         {
             LOG_TRACE(logger, "Parallel replicas cannot be used for this query. Skipping building query plan with parallel replicas.");
             return PlanWithParallelReplicas{.plan = nullptr, .skip_reason = PlanWithParallelReplicas::SkipReason::Settings};
+        }
+
+        /// A correlated subquery makes `DisableParallelReplicasPass` turn parallel replicas off in the query tree of
+        /// this plan. When it turns them off everywhere, the planner reads nothing with them. Plan-based parallel
+        /// replicas choose the read while optimizing the plan instead, so leave that to the build.
+        if (!eligibility_context->getSettingsRef()[Setting::parallel_replicas_plan_based]
+            && disablesParallelReplicasInWholeTree(single_node_query_tree))
+        {
+            LOG_TRACE(logger, "A correlated subquery disables parallel replicas in the whole query. Skipping building query plan with parallel replicas.");
+            return PlanWithParallelReplicas{.plan = nullptr, .skip_reason = PlanWithParallelReplicas::SkipReason::QueryShape};
         }
 
         if (!canQueryPossiblyUseParallelReplicas(single_node_query_tree, eligibility_context))

@@ -585,11 +585,22 @@ static std::unique_ptr<HTTPResponseReadBuffer> receiveHTTPResponseImpl(
 {
     try
     {
-        do
+        /// Interim `1xx` responses, such as `103 Early Hints`, come before the response to the
+        /// request and are dropped (RFC 9110, section 15.2). Their number is limited, because the
+        /// receive timeout applies to each read and not to the whole header.
+        for (int interim_responses = 0;; ++interim_responses)
         {
             response.clear();
             readHTTPResponseHeader(session, response);
-        } while (response.getStatus() == Poco::Net::HTTPResponse::HTTP_CONTINUE);
+            if (response.getStatus() == Poco::Net::HTTPResponse::HTTP_SWITCHING_PROTOCOLS)
+                throw Poco::Net::MessageException(
+                    "Unexpected HTTP response 101 Switching Protocols to a request that does not ask for a protocol upgrade");
+            if (!response.isInterim())
+                break;
+            if (interim_responses == Poco::Net::HTTPResponse::MAX_INTERIM_RESPONSES)
+                throw Poco::Net::MessageException(
+                    "More than " + std::to_string(Poco::Net::HTTPResponse::MAX_INTERIM_RESPONSES) + " interim HTTP responses");
+        }
     }
     catch (const Poco::Exception &)
     {

@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/ArrayJoinStep.h>
+#include <Interpreters/SetSerialization.h>
 #include <DataTypes/DataTypeArray.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/array/emptyArrayToSingle.h>
@@ -239,7 +240,7 @@ void ArrayJoinStep::serialize(Serialization & ctx) const
     if (serialize_filter)
     {
         if (ctx.for_cache_key)
-            writeIntBinary(element_filter->getOutputIdentity(element_filter_column_name, ctx.input_header), ctx.out);
+            writeIntBinary(element_filter->getOutputIdentity(element_filter_column_name, ctx.input_header, ctx.registry.for_autopr_plan_matching), ctx.out);
         else
             writeStringBinary(element_filter_column_name, ctx.out);
         element_filter->serialize(ctx.out, ctx.registry, ctx.input_header);

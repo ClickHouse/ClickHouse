@@ -80,7 +80,7 @@ FORMAT Null SETTINGS log_comment = 'undecided_no_rows_4', automatic_parallel_rep
 -- sizes, the second, which builds the plan again at once, orders both plans alike, matches them and collects
 -- statistics. The third decides from them.
 SET use_statistics = 1, enable_join_runtime_filters = 0, query_plan_propagate_predicate_across_join = 0,
-    parallel_replicas_plan_based = 0, optimize_move_to_prewhere = 1;
+    parallel_replicas_plan_based = 0, optimize_move_to_prewhere = 1, automatic_parallel_replicas_ignore_thresholds = 0;
 SELECT count(), sum(d.v), sum(a.v), sum(b.v)
 FROM t_undecided_wd AS d
 INNER JOIN (SELECT id, k, v FROM t_undecided_wt WHERE id < 20000) AS a ON d.id = a.id

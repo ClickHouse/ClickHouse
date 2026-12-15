@@ -275,6 +275,10 @@ private:
 
     void validateGroupByKeyType(const DataTypePtr & group_by_key_type, const IdentifierResolveScope & scope) const;
 
+    /// With `group_by_use_nulls`, replaces the GROUP BY keys converted to Nullable inside an expression that is
+    /// an argument of an aggregate or `grouping` function, or a part of the argument, with the original keys.
+    static void restoreNullableGroupByKeysInAggregateFunctionArgument(QueryTreeNodePtr & node, IdentifierResolveScope & scope);
+
     void resolveInterpolateColumnsNodeList(QueryTreeNodePtr & interpolate_node_list, IdentifierResolveScope & scope);
 
     void resolveWindowNodeList(QueryTreeNodePtr & window_node_list, IdentifierResolveScope & scope);

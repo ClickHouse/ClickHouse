@@ -252,6 +252,7 @@ class ConvertOrLikeChainVisitor : public InDepthQueryTreeVisitorWithContext<Conv
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<ConvertOrLikeChainVisitor>;
+    static constexpr bool collects_group_by_key_readers = true;
     using Base::Base;
 
     explicit ConvertOrLikeChainVisitor(FunctionOverloadResolverPtr or_function_resolver_,
@@ -282,6 +283,9 @@ public:
     {
         auto * function_node = node->as<FunctionNode>();
         if (!function_node || function_node->getFunctionName() != "or")
+            return;
+
+        if (readsGroupByKey(node))
             return;
 
         /// Prevent infinite recursion - don't process the same OR node twice

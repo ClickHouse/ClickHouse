@@ -53,6 +53,25 @@ void setTimeSeriesVersion(ASTCreateQuery & query, UInt64 version)
 }
 
 
+UInt64 getTimeSeriesVersionForFormatting(const ASTCreateQuery & query)
+{
+    if (query.attach && !hasExplicitTimeSeriesVersion(query))
+        return 0;
+    return getTimeSeriesVersion(query);
+}
+
+
+void removeTimeSeriesVersionIfZero(ASTCreateQuery & query)
+{
+    if (!hasExplicitTimeSeriesVersion(query) || (getTimeSeriesVersion(query) != 0))
+        return;
+    auto & changes = query.storage->settings->changes;
+    std::erase_if(changes, [](const SettingChange & change) { return change.name == "version"; });
+    if (changes.empty())
+        query.storage->reset(query.storage->settings);
+}
+
+
 UInt64 getTimeSeriesRecentSamplesTTL(const ASTCreateQuery & query, bool for_restore)
 {
     if (const auto * value = tryGetSettingValue(query, "recent_samples_ttl_seconds"))

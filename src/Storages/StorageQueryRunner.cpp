@@ -82,6 +82,7 @@ namespace QueryRunnerSetting
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int INCORRECT_QUERY;
     extern const int NOT_IMPLEMENTED;
     extern const int USER_EXPIRED;
 }
@@ -799,7 +800,14 @@ StorageQueryRunner::StorageQueryRunner(
         storage_metadata.setSQLSecurity(sql_security_->as<ASTSQLSecurity &>());
 
         if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
+        {
+            if (!storage_metadata.definer)
+                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                    "Cannot resolve DEFINER = CURRENT_USER of {} {} without a current user. "
+                    "If the definer is a user named `CURRENT_USER`, quote it in the stored definition",
+                    getName(), table_id_.getNameForLogs());
             DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
+        }
     }
     else if (cluster_name.empty())
         storage_metadata.sql_security_type = SQLSecurityType::INVOKER;

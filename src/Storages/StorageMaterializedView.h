@@ -46,6 +46,7 @@ public:
     bool canMoveConditionsToPrewhere() const override { return getTargetTable()->canMoveConditionsToPrewhere(); }
     bool supportsFinal() const override { return getTargetTable()->supportsFinal(); }
     bool supportsParallelInsert() const override { return getTargetTable()->supportsParallelInsert(); }
+    bool isInsertOrderSensitive() const override { return getTargetTable()->isInsertOrderSensitive(); }
     bool supportsSubcolumns() const override { return getTargetTable()->supportsSubcolumns(); }
     /// readImpl forwards the already-analyzed query tree straight to the target table, so the
     /// initiator must not rewrite functions to subcolumns when the target opts out (e.g. Distributed).
