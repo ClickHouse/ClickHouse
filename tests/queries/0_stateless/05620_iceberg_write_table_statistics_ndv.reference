@@ -1,6 +1,9 @@
 two inserts union their sketches
 id:1 s:150/150 d:75/75 n:30/30 dec:300/300 ts:600/600 f:750/750 b:2/2
 snapshots: 2, entries: 1, files: 2
+a failed write of the statistics file keeps the parent's entry and file, and the insert commits
+no statistics
+snapshots: 2, entries: 1, files: 1
 an insert with the setting off writes no statistics
 no statistics
 nor does the next insert, whose parent has rows but no sketches

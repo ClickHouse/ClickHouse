@@ -4,6 +4,7 @@
 # Each commit kind writes the theta-sketch statistics of its snapshot. Each case prints `column:ndv/exact` from the
 # statistics of the current snapshot against `uniqExact`. A union commit replaces the parent's statistics entry and keeps
 # its file: in `counts` lines, keeping the parent entry makes the entry count grow with the snapshot count.
+# An insert whose statistics file fails to write commits without statistics, keeping the parent's entry and file.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -74,6 +75,12 @@ echo "two inserts union their sketches"
 run t_insert "INSERT INTO t_insert $(values 0 20000); INSERT INTO t_insert $(values 10000 20000);"
 stats t_insert "${NAMES}"
 counts t_insert
+
+echo "a failed write of the statistics file keeps the parent's entry and file, and the insert commits"
+run t_failed_write "INSERT INTO t_failed_write $(values 0 1000);"
+run t_failed_write "SYSTEM ENABLE FAILPOINT iceberg_writes_lose_statistics_write_response; INSERT INTO t_failed_write $(values 1000 1000);"
+stats t_failed_write "${NAMES}"
+counts t_failed_write
 
 echo "an insert with the setting off writes no statistics"
 run t_off "INSERT INTO t_off $(values 0 1000);"
