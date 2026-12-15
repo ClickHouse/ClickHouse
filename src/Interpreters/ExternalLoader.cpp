@@ -719,6 +719,7 @@ public:
     {
         std::vector<LoadablePtr> objects; /// Destroyed after `mutex` is unlocked.
         std::lock_guard lock{mutex};
+        objects.reserve(infos.size());
         for (auto & [_, info] : infos)
         {
             objects.push_back(info.object);
