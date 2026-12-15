@@ -11,8 +11,9 @@ SET session_timezone = 'UTC';
 DROP TABLE IF EXISTS ts_duplicate;
 DROP TABLE IF EXISTS ts_alias;
 
+-- Version 12 is the latest version whose tags table stores one row per time series (version 13 and later store a row per time bucket).
 CREATE TABLE ts_duplicate ENGINE = TimeSeries
-SETTINGS store_time_ranges = 0, recent_samples_ttl_seconds = 0, tags_deduplication_cache_size_bytes = 0
+SETTINGS version = 12, store_time_ranges = 0, recent_samples_ttl_seconds = 0, tags_deduplication_cache_size_bytes = 0
 TAGS ENGINE = MergeTree ORDER BY (metric_name, id);
 
 INSERT INTO ts_duplicate (metric_name, tags, samples) VALUES ('m', {}, [(toDateTime64(100, 3), 1.)]);
@@ -31,7 +32,7 @@ INNER JOIN timeSeriesSelector(ts_duplicate, 'm', 0, 500, 'tags') AS s ON d.id = 
 GROUP BY s.tags;
 
 CREATE TABLE ts_alias ENGINE = TimeSeries
-SETTINGS store_time_ranges = 0, recent_samples_ttl_seconds = 0, tags_to_columns = {'host': 'series_tags', 'job': '_series_tags'};
+SETTINGS version = 12, store_time_ranges = 0, recent_samples_ttl_seconds = 0, tags_to_columns = {'host': 'series_tags', 'job': '_series_tags'};
 
 INSERT INTO ts_alias (metric_name, tags, samples) VALUES
     ('m', {'host': 'h1', 'job': 'j1'}, [(toDateTime64(100, 3), 1.)]),

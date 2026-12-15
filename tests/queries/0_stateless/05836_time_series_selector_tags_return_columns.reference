@@ -88,3 +88,7 @@ ts_hist h [0, 1000]	3	3	0	0
 -- too few arguments
 -- the table by name is required
 -- the selector by name is required
+-- a table of version 14 with bucketed tags
+3
+{'__name__':'m','host':'h1'}
+ts_bucketed m	1	1	0	0

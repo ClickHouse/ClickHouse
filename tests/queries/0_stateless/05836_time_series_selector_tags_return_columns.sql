@@ -20,8 +20,10 @@ DROP TABLE IF EXISTS ts_old;
 DROP TABLE IF EXISTS ts_ranges;
 DROP TABLE IF EXISTS ts_hist;
 
-CREATE TABLE ts_cols ENGINE = TimeSeries SETTINGS tags_to_columns = {'job': 'job_column', 'instance': 'instance_column'}, recent_samples_ttl_seconds = 0;
-CREATE TABLE ts_plain ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0;
+-- The tables are of version 12, the latest version whose tags table stores one row per time series
+-- (version 13 and later store a row of a time series per time bucket); the version 14 case is tested at the end.
+CREATE TABLE ts_cols ENGINE = TimeSeries SETTINGS version = 12, tags_to_columns = {'job': 'job_column', 'instance': 'instance_column'}, recent_samples_ttl_seconds = 0;
+CREATE TABLE ts_plain ENGINE = TimeSeries SETTINGS version = 12, recent_samples_ttl_seconds = 0;
 CREATE TABLE ts_old ENGINE = TimeSeries SETTINGS version = 10, recent_samples_ttl_seconds = 0;
 
 INSERT INTO ts_cols (metric_name, tags, samples) VALUES
@@ -162,7 +164,7 @@ SELECT (SELECT count() FROM timeSeriesSelector(ts_cols, 'up')) = (SELECT count()
 -- A time series hidden by the time ranges table: it is written directly into the inner tables with a time range far from its samples.
 -- The tables are qualified because an asynchronous insert through a table function resolves an unqualified name in the default database.
 SELECT '-- time ranges table';
-CREATE TABLE ts_ranges ENGINE = TimeSeries TAGS INNER COLUMNS (id UInt64);
+CREATE TABLE ts_ranges ENGINE = TimeSeries SETTINGS version = 12 TAGS INNER COLUMNS (id UInt64);
 INSERT INTO ts_ranges (metric_name, tags, samples) VALUES ('m', map('host', 'h2'), [(toDateTime64(2000, 3), 3.)]);
 INSERT INTO FUNCTION timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_ranges) (id, metric_name, tags) VALUES (1, 'm', map('__name__', 'm', 'host', 'h1'));
 INSERT INTO FUNCTION timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts_ranges) (id, samples, bucket, min_time, max_time) VALUES
@@ -194,7 +196,7 @@ ORDER BY s.tags;
 -- A table storing native histograms: 'samples' returns the float samples (the default of `store_tags_in_context` is false),
 -- and 'tags' returns the time series with samples of either kind, as the stored time ranges cover both kinds.
 SELECT '-- a table storing native histograms';
-CREATE TABLE ts_hist ENGINE = TimeSeries SETTINGS samples_bucket_step_seconds = 60, recent_samples_ttl_seconds = 0;
+CREATE TABLE ts_hist ENGINE = TimeSeries SETTINGS version = 12, samples_bucket_step_seconds = 60, recent_samples_ttl_seconds = 0;
 INSERT INTO ts_hist (metric_name, tags, samples) VALUES ('h', map('kind', 'float'), [(toDateTime64(100, 3), 1.)]);
 INSERT INTO ts_hist (metric_name, tags, histograms)
 SELECT 'h', map('kind', 'histogram'), CAST([(toDateTime64(110, 3), 5, 2.5, [(0, 5)])], 'Array(Tuple(timestamp DateTime64(3), count_int Int64, sum Float64, positive_int Array(Tuple(Int32, Int64))))');
@@ -240,8 +242,21 @@ SELECT * FROM timeSeriesSelector(selector = 'up'); -- { serverError NUMBER_OF_AR
 SELECT '-- the selector by name is required';
 SELECT * FROM timeSeriesSelector(table = 'ts_cols'); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 
+-- A table of version 14 (the latest version): its tags table stores a row of a time series per time bucket with samples of it,
+-- but 'tags' still returns one row per time series.
+SELECT '-- a table of version 14 with bucketed tags';
+CREATE TABLE ts_bucketed ENGINE = TimeSeries SETTINGS version = 14, recent_samples_ttl_seconds = 0;
+INSERT INTO ts_bucketed (metric_name, tags, samples) VALUES ('m', map('host', 'h1'), [(toDateTime64(100, 3), 1.), (toDateTime64(90000, 3), 2.), (toDateTime64(200000, 3), 3.)]);
+SELECT count() FROM timeSeriesTags(ts_bucketed);
+SELECT tags FROM timeSeriesSelector(ts_bucketed, 'm', return_columns = 'tags');
+SELECT 'ts_bucketed m' AS test, countIf(notEmpty(s_tags)) AS num_tags, countIf(notEmpty(p_tags)) AS num_samples,
+    countIf(notEmpty(s_tags) AND notEmpty(p_tags) AND s_tags != p_tags) AS different, countIf(empty(s_tags) AND notEmpty(p_tags)) AS missing_in_tags
+FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector(ts_bucketed, 'm', return_columns = 'tags')) AS s
+FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector(ts_bucketed, 'm', 0, 300000, 'samples', store_tags_in_context = true) GROUP BY id) AS p USING (id);
+
 DROP TABLE ts_cols;
 DROP TABLE ts_plain;
 DROP TABLE ts_old;
 DROP TABLE ts_ranges;
 DROP TABLE ts_hist;
+DROP TABLE ts_bucketed;
