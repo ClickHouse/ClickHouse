@@ -128,10 +128,6 @@ struct IObjectIterator
     /// The predicate of the JOIN runtime filters every row of the read passes, set before the first `next`.
     /// An iterator may skip the objects that cannot contain any of their keys once it is built.
     virtual void setJoinRuntimeFilters(std::shared_ptr<const RuntimeFilterPruningPredicate> /*predicate*/) {}
-
-    /// The TopN dynamic filter of the read. An iterator may hand out the objects it has not handed out yet in the order
-    /// of their bounds of the sort column and skip those beyond the threshold.
-    virtual void setTopKFilter(std::shared_ptr<const FormatTopKFilterInfo> /*top_k_filter*/) {}
 };
 
 using ObjectIterator = std::shared_ptr<IObjectIterator>;
@@ -161,11 +157,6 @@ public:
     void setJoinRuntimeFilters(std::shared_ptr<const RuntimeFilterPruningPredicate> predicate) override
     {
         iterator->setJoinRuntimeFilters(std::move(predicate));
-    }
-
-    void setTopKFilter(std::shared_ptr<const FormatTopKFilterInfo> top_k_filter) override
-    {
-        iterator->setTopKFilter(std::move(top_k_filter));
     }
 
 private:
@@ -216,11 +207,6 @@ public:
     {
         emit_profile_events = value;
         iterator->setEmitProfileEvents(value);
-    }
-
-    void setTopKFilter(std::shared_ptr<const FormatTopKFilterInfo> top_k_filter) override
-    {
-        iterator->setTopKFilter(std::move(top_k_filter));
     }
 
 private:

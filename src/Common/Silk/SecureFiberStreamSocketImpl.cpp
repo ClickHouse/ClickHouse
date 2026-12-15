@@ -215,7 +215,7 @@ bool SecureFiberStreamSocketImpl::pollImpl(Poco::Timespan & timeout, int mode)
     timeout = (elapsed < timeout) ? (timeout - elapsed) : Poco::Timespan(0);
 
     if (r)
-        throwIoError(r, "poll");
+        error(r, "poll");
 
     return triggered != 0;
 }

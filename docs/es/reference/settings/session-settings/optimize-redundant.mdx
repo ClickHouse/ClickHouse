@@ -21,14 +21,6 @@ Estos ajustes están disponibles en [system.settings](/es/reference/system-table
 
 Detecta condiciones de comparación conflictivas y redundantes en la misma expresión dentro de cadenas AND. Por ejemplo, `a < 1 AND a > 5` se reescribiría como `false`. Una contradicción entre dos `equals` sobre la misma expresión (por ejemplo, `a = 1 AND a = 2`) se detecta con independencia de esta configuración.
 
-## optimize_redundant_distinct_in_aggregate_functions {#optimize_redundant_distinct_in_aggregate_functions}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nueva configuración para eliminar DISTINCT de las funciones de agregación que ignoran valores idénticos, sin construir un conjunto de valores distintos."}]}]} />
-
-Elimina `DISTINCT` de las funciones de agregación cuyo resultado no depende de los duplicados; por ejemplo, `min(DISTINCT x)` se reescribe como `min(x)`. Se aplica a `min`, `max`, `any`, la familia `uniq` (excepto `uniqUpTo`), `groupUniqArray`, `groupBitOr`, `groupBitAnd` y `groupBitmap`. No se aplica a los argumentos `LowCardinality` ni a las consultas secundarias de las consultas distribuidas.
-
 ## optimize_redundant_functions_in_order_by {#optimize_redundant_functions_in_order_by}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

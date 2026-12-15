@@ -103,23 +103,6 @@ Se `force_primary_key=1`, o ClickHouse verifica se a consulta tem uma condição
 
 A verificação se aplica à chave primária da própria tabela. Uma projeção só atende à consulta quando a consulta também restringe os intervalos de dados pela chave da própria projeção; caso contrário, a projeção é ignorada e a leitura é feita na tabela. Se uma projeção for forçada com [force&#95;optimize&#95;projection](/pt-BR/reference/settings/session-settings/force-optimize#force_optimize_projection) e sua chave não for usada, a consulta lançará uma exceção.
 
-## force_primary_key_reverse_order {#force_primary_key_reverse_order}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nova configuração de testes que força todas as colunas de ORDER BY para DESC, a fim de realizar testes de estresse da funcionalidade de chave reversa"}]}]} />
-
-Força automaticamente todas as colunas de ORDER BY em CREATE TABLE para DESC, para fins de teste.
-Quando habilitada, todas as colunas em ORDER BY são definidas como DESC, independentemente da direção original.
-Isso é útil para submeter a funcionalidade de chave reversa a testes de estresse em todos os testes funcionais.
-A reescrita é ignorada em `CREATE TABLE ... CLONE AS ...` e na restauração a partir de um backup, pois
-essas operações anexam partes de dados existentes que estão fisicamente ordenadas na ordem original.
-Tabelas criadas com a sintaxe obsoleta de `MergeTree`, em que a sorting key é um argumento do motor
-(por exemplo, `MergeTree(date, key, 8192)`), não são afetadas, pois essa sintaxe não oferece suporte a chaves `DESC`.
-As tabelas internas da tabela oculta `TimeSeries` por trás de uma visão materializada com `ENGINE = TimeSeries` sempre mantêm
-a chave original, pois suas definições não são persistidas na definição da visão e são geradas novamente
-ao restaurar a partir de um backup.
-
 ## force_read_through_distributed_cache {#force_read_through_distributed_cache}
 
 <CloudOnlyBadge />

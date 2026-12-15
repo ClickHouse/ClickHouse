@@ -20,7 +20,6 @@ main_configs = [
     "configs/backups_allowed_path.xml",  # Needed by the File() destination of test_backup_on_cluster_internal_writer_fsyncs.
     "configs/query_thread_log.xml",  # The common integration config removes query_thread_log; that test needs it.
     "configs/lesser_timeouts.xml",  # Default timeouts are quite big (a few minutes), the tests don't need them to be that big.
-    "configs/allow_concurrent_backups.xml",
 ]
 
 # node3 holds a different named-collections encryption key (and a different Keeper path), to model
@@ -1454,7 +1453,7 @@ def test_system_named_collections_key_mismatch():
     node1.query("DROP NAMED COLLECTION backup_nc_mismatch")
 
     # node3 does not hold the key the collections were encrypted with: the restore must fail
-    # before anything is restored, naming the fingerprint of the missing key in the message.
+    # before anything is restored, with both key fingerprints in the message.
     expected_error = "encrypted with a key with fingerprint"
     assert expected_error in node3.query_and_get_error(
         f"RESTORE TABLE system.named_collections FROM {backup_name}"
