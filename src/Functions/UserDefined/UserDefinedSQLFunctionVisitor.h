@@ -35,8 +35,8 @@ private:
     /// What the names of the parameters of a SQL function mean in a part of its body.
     struct Scope;
 
-    /// Returns whether a call was replaced.
-    static bool visit(ASTPtr & ast, ContextPtr context_, ExpandedASTBudget & budget);
+    /// Returns whether a call was replaced. With `keep_root`, `ast` itself is not replaced, only the calls below it.
+    static bool visit(ASTPtr & ast, ContextPtr context_, ExpandedASTBudget & budget, bool keep_root = false);
 
     /// `outer_scope` is the scope of the place of the call, if the call is in the body of another SQL function.
     static ASTPtr tryToReplaceFunction(
