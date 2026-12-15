@@ -171,6 +171,8 @@ public:
     static VectorWithMemoryTracking<size_t> getVariantsDeserializeTextOrder(const DataTypes & variant_types);
 
 private:
+    static VectorWithMemoryTracking<std::pair<size_t, bool>> getVariantsDeserializeTextAttempts(const DataTypes & variant_types);
+
     friend SerializationVariantElement;
     friend SerializationVariantElementNullMap;
 
@@ -271,7 +273,10 @@ private:
     VariantTypes variant_types;
     VariantSerializations variant_serializations;
     std::vector<String> variant_names;
-    VectorWithMemoryTracking<size_t> deserialize_text_order;
+    /// The variants in the order of getVariantsDeserializeTextOrder, each with the value of FormatSettings::saturate_time_on_overflow
+    /// to try it with: within one nesting depth, variants holding `Time` or `Time64` take an out-of-range integer only if no variant
+    /// of that depth accepts it.
+    VectorWithMemoryTracking<std::pair<size_t, bool>> deserialize_text_attempts;
     /// Name of Variant data type for better exception messages.
     String variant_name;
 };

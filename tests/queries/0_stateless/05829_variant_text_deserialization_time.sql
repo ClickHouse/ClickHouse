@@ -49,6 +49,13 @@ SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(DateTime,
 SELECT toString(v), variantType(v) FROM format(Values, 'v Variant(DateTime, Time)', '(1700000000)');
 SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(String, LowCardinality(Time))', '{"v":1700000000}') SETTINGS allow_suspicious_low_cardinality_types = 1;
 SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(String, Array(Nullable(Time)))', '{"v":[1700000000, null]}');
+SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(Array(String), Array(Time))', '{"v":[1700000000]}\n{"v":[42]}') ORDER BY 1;
+SELECT toString(v), variantType(v) FROM format(Values, 'v Variant(Array(DateTime), Array(Time))', '([1700000000])');
+SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(Tuple(String), Tuple(Time))', '{"v":[1700000000]}');
+SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(Map(String, String), Map(String, Time))', '{"v":{"a":1700000000}}');
+SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(Array(UUID), Array(Time))', '{"v":[1700000000]}');
+SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(Array(Variant(Time)), Array(String))', '{"v":[1700000000]}');
+SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(Array(String), Array(Variant(Int8, Time)))', '{"v":[1700000000]}');
 SELECT toString(v), variantType(v) FROM format(TSV, 'v Variant(String, Time)', '1700000000');
 SET input_format_json_read_numbers_as_strings = 0;
 SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(String, Time)', '{"v":42}\n{"v":1700000000}\n{"v":-1700000000}') ORDER BY 1;

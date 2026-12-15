@@ -56,6 +56,14 @@ Out of range
 2023-11-14 22:13:20	DateTime
 1700000000	String
 [\'999:59:59\',NULL]	Array(Nullable(Time))
+[\'00:00:42\']	Array(Time)
+[\'1700000000\']	Array(String)
+[\'2023-11-14 22:13:20\']	Array(DateTime)
+(\'1700000000\')	Tuple(String)
+{\'a\':\'1700000000\'}	Map(String, String)
+[\'999:59:59\']	Array(Time)
+[\'1700000000\']	Array(String)
+[\'1700000000\']	Array(String)
 1700000000	String
 -999:59:59	Time
 00:00:42	Time
