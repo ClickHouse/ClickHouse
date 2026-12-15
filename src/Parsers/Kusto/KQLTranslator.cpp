@@ -191,6 +191,14 @@ public:
         stage = Stage::Project;
     }
 
+    /// A filter in this SELECT is analyzed together with aggregation aliases.
+    ASTPtr whereBeforeAggregation() const
+    {
+        if (stage == Stage::Where)
+            return select->where();
+        return {};
+    }
+
     void setAggregation(ASTs columns, ASTs group_by)
     {
         if (stage >= Stage::Aggregate)
@@ -592,11 +600,18 @@ private:
                             pending.push_back(child);
                     }
                 };
+                bool has_precomputed_keys = false;
                 for (const auto & named : op.by_expressions)
                 {
-                    reserve_referenced_names(named.expression);
                     if (!named.alias.empty())
                         reserved_names.insert(named.alias);
+                    else if (const auto * identifier = named.expression->as<ASTIdentifier>())
+                        reserved_names.insert(identifier->shortName());
+
+                    /// Computed keys read their inputs in an inner SELECT, where
+                    /// the generated output names cannot shadow those inputs.
+                    if (!named.alias.empty() || !named.expression->as<ASTIdentifier>())
+                        has_precomputed_keys = true;
                 }
                 for (const auto & named : op.expressions)
                 {
@@ -604,6 +619,12 @@ private:
                     if (!named.alias.empty())
                         reserved_names.insert(named.alias);
                 }
+
+                /// Without computed keys, a preceding WHERE remains in the same SELECT.
+                /// Reserve its input columns so generated aliases do not replace them.
+                if (!has_precomputed_keys)
+                    if (ASTPtr filter = builder.whereBeforeAggregation())
+                        reserve_referenced_names(filter);
 
                 SetWithMemoryTracking<String> output_names;
                 const auto unique_default_name = [&](const String & base)
