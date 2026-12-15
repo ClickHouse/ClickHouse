@@ -14,6 +14,11 @@ SELECT groupArray(x) FROM (SELECT x FROM t_float_decimal_key_condition WHERE NOT
 SELECT groupArray(x) FROM (SELECT x FROM t_float_decimal_key_condition WHERE CAST('0.1' AS Decimal(10, 1)) < x ORDER BY x);
 SELECT groupArray(x) FROM (SELECT x FROM t_float_decimal_key_condition WHERE x = CAST('0.5' AS Nullable(Decimal(10, 1))) ORDER BY x);
 
+-- `DateTime64` and `Time64` are compared with floats as `Float64` too.
+SELECT groupArray(x) FROM (SELECT x FROM t_float_decimal_key_condition WHERE x != toDateTime64('1970-01-01 00:00:00.1', 1, 'UTC') ORDER BY x);
+SELECT groupArray(x) FROM (SELECT x FROM t_float_decimal_key_condition WHERE x != toTime64('00:00:00.1', 1) ORDER BY x);
+SELECT groupArray(x) FROM (SELECT x FROM t_float_decimal_key_condition WHERE x = toDateTime64('1970-01-01 00:00:00.5', 1, 'UTC') ORDER BY x);
+
 INSERT INTO FUNCTION file(currentDatabase() || '_float_decimal_key_condition.parquet', Parquet)
 SELECT x FROM t_float_decimal_key_condition ORDER BY x
 SETTINGS output_format_parquet_row_group_size = 1, engine_file_truncate_on_insert = 1;

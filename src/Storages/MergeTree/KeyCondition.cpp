@@ -6151,9 +6151,9 @@ void KeyCondition::extractBinaryComparisonAtoms(
             return;
     }
 
-    /// Row comparisons between `Decimal` and floating-point values promote both operands to `Float64`.
-    /// Normalize the constant before key transforms can round it to the key type.
-    if (isDecimal(constant_type) && isFloat(key_type))
+    /// Row comparisons between `Decimal` (also `DateTime64` and `Time64`) and floating-point values promote
+    /// both operands to `Float64`. Normalize the constant before key transforms can round it to the key type.
+    if (isColumnedAsDecimal(constant_type) && isFloat(key_type))
     {
         const auto comparison_type = make_intrusive<DataTypeFloat64>();
         /// A `ColumnConst` wrapper can have zero rows in the filter DAG.
