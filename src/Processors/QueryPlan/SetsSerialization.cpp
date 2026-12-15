@@ -118,6 +118,7 @@ void QueryPlan::serializeSets(SerializedSetsRegistry & registry, WriteBuffer & o
         if (auto * from_storage = typeid_cast<FutureSetFromStorage *>(set.get()))
         {
             writeIntBinary(SetSerializationKind::StorageSet, out);
+            /// NOLINT(storage-live-name): `FutureSetFromStorage`, not a storage
             const auto & storage_id = from_storage->getStorageID();
             if (!storage_id)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "FutureSetFromStorage without storage id");

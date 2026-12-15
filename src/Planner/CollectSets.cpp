@@ -83,19 +83,19 @@ public:
         auto & sets = planner_context.getPreparedSets();
 
         /// Tables and table functions are replaced with subquery at Analysis stage, except special Set table.
-        auto * second_argument_table = in_second_argument->as<TableNode>();
-        StorageSet * storage_set = second_argument_table != nullptr ? castStorage<StorageSet>(second_argument_table->getStorage(), DeferredTable::Load).get() : nullptr;
+        auto * second_argument_table_node = in_second_argument->as<TableNode>();
+        StorageSet * storage_set = second_argument_table_node != nullptr ? castStorage<StorageSet>(second_argument_table_node->getStorage(), DeferredTable::Load).get() : nullptr;
 
         if (storage_set)
         {
-            storage_set->checkNoRowPolicy(planner_context.getQueryContext(), second_argument_table->getStorageID());
+            storage_set->checkNoRowPolicy(planner_context.getQueryContext(), second_argument_table_node->getStorageID());
 
             /// Handle storage_set as ready set.
             auto set_key = in_second_argument->getTreeHash({.ignore_cte = true});
             if (sets.findStorage(set_key))
                 return;
             auto ast = in_second_argument->toAST();
-            sets.addFromStorage(set_key, std::move(ast), storage_set->getSet(), second_argument_table->getStorageID());
+            sets.addFromStorage(set_key, std::move(ast), storage_set->getSet(), second_argument_table_node->getStorageID());
         }
         else if (const auto * constant_node = in_second_argument->as<ConstantNode>())
         {
@@ -138,7 +138,7 @@ public:
             auto ast = in_second_argument->toAST();
 #if CLICKHOUSE_CLOUD
             if (storage_set->getName() == "SharedSet")
-                sets.addFromStorage(set_key, std::move(ast), static_cast<StorageSharedSet *>(storage_set)->getSet(planner_context.getQueryContext()), second_argument_table->getStorageID());
+                sets.addFromStorage(set_key, std::move(ast), static_cast<StorageSharedSet *>(storage_set)->getSet(planner_context.getQueryContext()), second_argument_table_node->getStorageID());
             else
 #endif
             sets.addFromTuple(set_key, std::move(ast), std::move(set), settings);

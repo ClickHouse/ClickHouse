@@ -183,6 +183,7 @@ TableFunctionMergeTreeIndex::ResolvedSource TableFunctionMergeTreeIndex::resolve
     context->checkAccess(AccessType::SHOW_TABLES, source_table_id);
     auto source_table = resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(source_table_id, context));
     StorageID found_table_id = source_table_id;
+    /// NOLINT(storage-live-name): only the UUID, which a rename does not change
     found_table_id.uuid = source_table->getStorageID().uuid;
     const auto metadata_handle = source_table->getInMemoryMetadataPtr(context, false);
     StorageMetadataPtr metadata_snapshot = metadata_handle;

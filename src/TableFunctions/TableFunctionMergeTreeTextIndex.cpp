@@ -123,6 +123,7 @@ TableFunctionMergeTreeTextIndex::ResolvedIndex TableFunctionMergeTreeTextIndex::
     /// The metadata of an `Alias` is its target's, so the index below is the target's index.
     checkSourceStorageAccess(context, source_table_ptr, source_table_id, AccessType::SHOW_COLUMNS);
     StorageID found_source_table_id = source_table_id;
+    /// NOLINT(storage-live-name): only the UUID, which a rename does not change
     found_source_table_id.uuid = source_table_ptr->getStorageID().uuid;
     const auto metadata_handle = source_table_ptr->getInMemoryMetadataPtr(context, false);
     StorageMetadataPtr metadata_snapshot = metadata_handle;

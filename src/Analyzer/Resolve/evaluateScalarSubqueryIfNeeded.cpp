@@ -71,6 +71,7 @@ bool subtreeHasViewSource(const IQueryTreeNode * node, const Context & context)
 
     if (const auto * table_node = node->as<TableNode>())
     {
+        /// NOLINT(storage-live-name): compares with the source of the view, both by their current names
         if (table_node->getStorageID().getFullNameNotQuoted() == context.getViewSource()->getStorageID().getFullNameNotQuoted())
             return true;
     }

@@ -433,7 +433,7 @@ bool optimizeTrivialCountFromTextIndex(QueryPlan::Node & node, QueryPlan::Nodes 
 
     if (!matched->reading->getQueryInfo().is_internal && matched->reading->getContext()->hasQueryContext())
         matched->reading->getContext()->getQueryContext()->addUsedDataSkippingIndex(
-            matched->reading->getMergeTreeData().getStorageID(), search_query->index.index->index.name);
+            matched->reading->getResolvedStorageID(), search_query->index.index->index.name);
 
     auto & source_node = nodes.emplace_back();
     source_node.step = std::make_unique<ReadFromTextIndexCount>(

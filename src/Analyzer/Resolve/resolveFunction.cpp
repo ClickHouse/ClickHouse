@@ -704,17 +704,17 @@ bool hasLateAttachedTableFilter(
         resolved_table = std::move(resolve_result.resolved_identifier);
     }
 
-    const auto * table = resolved_table ? resolved_table->as<TableNode>() : nullptr;
-    if (!table || !table->getStorage())
+    const auto * found_table_node = resolved_table ? resolved_table->as<TableNode>() : nullptr;
+    if (!found_table_node || !found_table_node->getStorage())
         return true;
 
-    const auto storage_id = table->getStorageID();
+    const auto storage_id = found_table_node->getStorageID();
     if (!storage_id.hasDatabase())
         return true;
 
     const auto has_nontrivial_row_policy = [&](const ContextPtr & context)
     {
-        return getEffectiveRowPolicyFilter(*table->getStorage(), storage_id, context) != nullptr;
+        return getEffectiveRowPolicyFilter(*found_table_node->getStorage(), storage_id, context) != nullptr;
     };
 
     /// A scalar query can have its own context. Check both contexts even though they normally

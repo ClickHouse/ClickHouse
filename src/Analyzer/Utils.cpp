@@ -138,6 +138,7 @@ bool isStorageUsedInTree(const StoragePtr & storage, const IQueryTreeNode * root
         if (table_node || table_function_node)
         {
             const auto & table_storage = table_node ? table_node->getStorage() : table_function_node->getStorage();
+            /// NOLINT(storage-live-name): compares with the storage being looked for, by its current name
             if (table_storage && (table_node ? table_node->getStorageID() : table_function_node->getStorageID()) == storage->getStorageID())
                 return true;
         }

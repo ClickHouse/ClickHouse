@@ -106,6 +106,7 @@ StoragePtr TableFunctionMergeTreeProjection::executeImpl(
 
     /// The name the source table was found by, with the UUID of the table that was found: a concurrent rename does not change it.
     StorageID found_source_table_id = source_table_id;
+    /// NOLINT(storage-live-name): only the UUID, which a rename does not change
     found_source_table_id.uuid = source_table->getStorageID().uuid;
 
     StorageID storage_id(getDatabaseName(), table_name);

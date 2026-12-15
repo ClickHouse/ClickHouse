@@ -339,52 +339,52 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
             "Expected table identifier to contain 1 or 2 parts. Actual '{}'",
             table_identifier.getFullName());
 
-    std::shared_ptr<TableNode> result;
+    std::shared_ptr<TableNode> result_node;
     if (!table_identifier.isCompound())
     {
-        result = tryResolveTableIdentifier("", table_identifier[0], context, replaced_storage);
+        result_node = tryResolveTableIdentifier("", table_identifier[0], context, replaced_storage);
     }
     else if (!allow_table_namespaces)
     {
-        result = tryResolveTableIdentifier(table_identifier[0], table_identifier[1], context, replaced_storage);
+        result_node = tryResolveTableIdentifier(table_identifier[0], table_identifier[1], context, replaced_storage);
     }
     else
     {
-        std::shared_ptr<TableNode> current_database_result;
+        std::shared_ptr<TableNode> current_database_result_node;
         if (allow_compound_table_identifier_qualification && canBeTablePathInCurrentDatabase(table_identifier, context))
-            current_database_result = tryResolveTableIdentifier("", table_identifier.getFullName(), context, replaced_storage);
+            current_database_result_node = tryResolveTableIdentifier("", table_identifier.getFullName(), context, replaced_storage);
 
         IdentifierView table_identifier_view = table_identifier;
         table_identifier_view.popFirst();
-        auto specified_database_result = tryResolveTableIdentifier(
+        auto specified_database_result_node = tryResolveTableIdentifier(
             table_identifier[0], std::string(table_identifier_view.getFullName()), context, replaced_storage);
 
-        if (current_database_result && specified_database_result)
+        if (current_database_result_node && specified_database_result_node)
         {
-            const bool current_visible = isTableMetadataVisible(*current_database_result, context);
-            const bool specified_visible = isTableMetadataVisible(*specified_database_result, context);
+            const bool current_visible = isTableMetadataVisible(*current_database_result_node, context);
+            const bool specified_visible = isTableMetadataVisible(*specified_database_result_node, context);
 
             /// A table the user cannot see does not make the name ambiguous.
             if (current_visible && specified_visible)
                 throw Exception(ErrorCodes::AMBIGUOUS_IDENTIFIER,
                     "Ambiguous table identifier '{}'", table_identifier.getFullName());
             if (current_visible)
-                return current_database_result;
+                return current_database_result_node;
             if (specified_visible)
-                return specified_database_result;
+                return specified_database_result_node;
 
             /// Neither is visible: deny the table the identifier means without table namespaces.
-            context->checkAccess(AccessType::SELECT, specified_database_result->getStorageID());
-            return specified_database_result;
+            context->checkAccess(AccessType::SELECT, specified_database_result_node->getStorageID());
+            return specified_database_result_node;
         }
 
-        result = current_database_result ? std::move(current_database_result) : std::move(specified_database_result);
+        result_node = current_database_result_node ? std::move(current_database_result_node) : std::move(specified_database_result_node);
     }
 
     /// The standard check reports the table-level requirement without naming any column.
-    if (result && !isTableMetadataVisible(*result, context))
-        context->checkAccess(AccessType::SELECT, result->getStorageID());
-    return result;
+    if (result_node && !isTableMetadataVisible(*result_node, context))
+        context->checkAccess(AccessType::SELECT, result_node->getStorageID());
+    return result_node;
 }
 
 std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
@@ -399,7 +399,9 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     /// and the RETURNING query reads the inserted data from the view source.
     if (auto view_source = context->getViewSource();
         view_source && !context->isViewInnerQuery()
+        /// NOLINT(storage-live-name): compares with the source of the view, both by their current names
         && view_source->getStorageID().database_name == database_name
+        /// NOLINT(storage-live-name): compares with the source of the view, both by their current names
         && view_source->getStorageID().table_name == table_name
         && !DatabaseCatalog::instance().isDatabaseExist(database_name))
         return std::make_shared<TableNode>(view_source, context);
@@ -455,6 +457,7 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
         /// Adopt the replacement's identity so TableNode stays resolvable by UUID.
         /// Copy only uuid since table_name might be meanwhile replaced in very rare scenario by renameInMemory
         if (storage)
+            /// NOLINT(storage-live-name): only the UUID, which a rename does not change
             storage_id.uuid = storage->getStorageID().uuid;
     }
     if (!storage)
@@ -463,6 +466,7 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     /// The table the query got can have another UUID than the one `resolveStorageID` found for the name: a concurrent
     /// `EXCHANGE TABLES` can happen in between, and the per-query storage cache returns the table it pinned to the name
     /// earlier in the query. Keep the name the query used, with the UUID of the table it got.
+    /// NOLINT(storage-live-name): only the UUID, which a rename does not change
     if (const auto uuid = storage->getStorageID().uuid; uuid != UUIDHelpers::Nil)
         storage_id.uuid = uuid;
 
@@ -487,6 +491,7 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     StorageSnapshotPtr storage_snapshot;
     if (auto view_source = context->getViewSource();
         view_source && view_source == replaced_storage && !context->isViewInnerQuery()
+        /// NOLINT(storage-live-name): compares with the source of the view, both by their current names
         && view_source->getStorageID().getFullNameNotQuoted() == storage_id.getFullNameNotQuoted())
     {
         storage_snapshot = storage->getStorageSnapshotWithoutData(metadata_snapshot, context);

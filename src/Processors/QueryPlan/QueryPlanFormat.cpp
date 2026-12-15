@@ -294,6 +294,7 @@ namespace QueryPlanFormat
 
             if (const auto * from_storage = typeid_cast<const FutureSetFromStorage *>(future_set.get()))
             {
+                /// NOLINT(storage-live-name): `FutureSetFromStorage`, not a storage
                 if (auto storage_id = from_storage->getStorageID())
                     return storage_id->getFullNameNotQuoted();
                 return trimColumnIdentifier(set_node->result_name);
@@ -630,14 +631,19 @@ namespace QueryPlanFormat
         {
             const auto & step_name = node->step->getName();
             if (step_name == "ReadFromMergeTree")
+                /// NOLINT(storage-live-name): a read step of the plan, not a storage
                 return static_cast<const ReadFromMergeTree *>(node->step.get())->getStorageID().getFullNameNotQuoted();
             if (step_name == "ReadFromRemoteParallelReplicas")
+                /// NOLINT(storage-live-name): a read step of the plan, not a storage
                 return static_cast<const ReadFromParallelRemoteReplicasStep *>(node->step.get())->getStorageID().getFullNameNotQuoted();
             if (step_name == "ReadFromStorage")
+                /// NOLINT(storage-live-name): `EXPLAIN` shows the current name
                 return static_cast<const ReadFromStorageStep *>(node->step.get())->getStorage()->getStorageID().getFullNameNotQuoted();
             if (step_name == "ReadFromDictionary")
+                /// NOLINT(storage-live-name): `EXPLAIN` shows the current name
                 return static_cast<const ReadFromDictionaryStep *>(node->step.get())->getStorage()->getStorageID().getFullNameNotQuoted();
             if (step_name == "ReadFromMemoryStorage")
+                /// NOLINT(storage-live-name): `EXPLAIN` shows the current name
                 return static_cast<const ReadFromMemoryStorageStep *>(node->step.get())->getStorage()->getStorageID().getFullNameNotQuoted();
             if (step_name == "ReadFromTable")
                 return static_cast<const ReadFromTableStep *>(node->step.get())->getTable();

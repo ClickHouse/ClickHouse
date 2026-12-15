@@ -1114,12 +1114,14 @@ static void validateWatermarkSettings(
         if (isStreamColumnName(table_column.name))
             throw Exception(ErrorCodes::ILLEGAL_STREAM,
                 "Table {} has a column '{}', which is the name of a stream column, so it cannot be read with WATERMARK",
+                /// NOLINT(storage-live-name): for a message
                 storage_snapshot->storage.getStorageID().getFullNameNotQuoted(),
                 table_column.name);
 
     /// Watermark target column must exist in table.
     const auto column = columns.tryGetColumn(GetColumnsOptions::AllPhysical, watermark.time_attribute_column);
     if (!column)
+        /// NOLINT(storage-live-name): for a message
         throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK column '{}' not found in table {}", watermark.time_attribute_column, storage_snapshot->storage.getStorageID().getFullNameNotQuoted());
 
     if (!isDateOrDate32OrDateTimeOrDateTime64(column->type))
@@ -6478,12 +6480,12 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
     QueryExpressionsAliasVisitor & expressions_visitor,
     bool nested_table_function)
 {
-    auto & table_function_node_typed = table_function_node->as<TableFunctionNode &>();
+    auto & typed_table_function_node = table_function_node->as<TableFunctionNode &>();
 
     if (!nested_table_function)
-        expressions_visitor.visit(table_function_node_typed.getArgumentsNode());
+        expressions_visitor.visit(typed_table_function_node.getArgumentsNode());
 
-    const auto & table_function_name = table_function_node_typed.getTableFunctionName();
+    const auto & table_function_name = typed_table_function_node.getTableFunctionName();
 
     /// The `eval` table function executes its argument at analysis time and generates a new query.
     /// Inside arguments of other table functions (e.g. `remote('host', eval(...))`) the argument
@@ -6568,11 +6570,11 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
     if (!table_function_ptr)
     {
         auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(
-            table_function_name, table_function_node_typed.isCompoundName(), scope_context);
+            table_function_name, typed_table_function_node.isCompoundName(), scope_context);
 
         /// Collect parameterized view arguments
         NameToNameMap view_params;
-        for (const auto & argument : table_function_node_typed.getArguments())
+        for (const auto & argument : typed_table_function_node.getArguments())
         {
             if (auto * arg_func = argument->as<FunctionNode>())
             {
@@ -6611,12 +6613,12 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
 
         if (parameterized_view_storage)
         {
-            VectorWithMemoryTracking<size_t> skip_analysis_arguments_indexes(table_function_node_typed.getArguments().getNodes().size());
+            VectorWithMemoryTracking<size_t> skip_analysis_arguments_indexes(typed_table_function_node.getArguments().getNodes().size());
             iota(skip_analysis_arguments_indexes.data(), skip_analysis_arguments_indexes.size(), size_t{0});
-            table_function_node_typed.resolve({}, parameterized_view_storage, scope_context, std::move(skip_analysis_arguments_indexes));
+            typed_table_function_node.resolve({}, parameterized_view_storage, scope_context, std::move(skip_analysis_arguments_indexes));
             IdentifierResolver::checkAccessToTableMetadata(
-                table_function_node_typed.getStorage(), table_function_node_typed.getStorageID(),
-                table_function_node_typed.getStorageSnapshot(), scope_context);
+                typed_table_function_node.getStorage(), typed_table_function_node.getStorageID(),
+                typed_table_function_node.getStorageSnapshot(), scope_context);
             return;
         }
 
@@ -6637,7 +6639,7 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
     table_function_arguments_in_resolve_process = true;
     SCOPE_EXIT({ table_function_arguments_in_resolve_process = previous_table_function_arguments_in_resolve_process; });
 
-    auto & table_function_arguments = table_function_node_typed.getArguments().getNodes();
+    auto & table_function_arguments = typed_table_function_node.getArguments().getNodes();
     size_t table_function_arguments_size = table_function_arguments.size();
 
     for (size_t table_function_argument_index = 0; table_function_argument_index < table_function_arguments_size; ++table_function_argument_index)
@@ -6672,7 +6674,7 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         {
             /// An argument already marked unresolved must stay marked: `resolve` below overwrites the whole
             /// index set, and traversal helpers rely on it to not descend into a not-fully-resolved subtree.
-            const auto & previous_unresolved_indexes = table_function_node_typed.getUnresolvedArgumentIndexes();
+            const auto & previous_unresolved_indexes = typed_table_function_node.getUnresolvedArgumentIndexes();
             if (std::find(previous_unresolved_indexes.begin(), previous_unresolved_indexes.end(), table_function_argument_index)
                 != previous_unresolved_indexes.end())
                 skip_analysis_arguments_indexes.push_back(table_function_argument_index);
@@ -6775,9 +6777,9 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         }
     }
 
-    table_function_node_typed.getArguments().getNodes() = std::move(result_table_function_arguments);
+    typed_table_function_node.getArguments().getNodes() = std::move(result_table_function_arguments);
 
-    auto table_function_ast = table_function_node_typed.toAST();
+    auto table_function_ast = typed_table_function_node.toAST();
     table_function_ptr->parseArguments(table_function_ast, scope_context);
 
     uint64_t use_structure_from_insertion_table_in_table_functions
@@ -6963,7 +6965,7 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
     if (const auto * merge_storage = typeid_cast<const StorageMerge *>(table_function_storage.get());
         merge_storage && scope_context->getClientInfo().query_kind != ClientInfo::QueryKind::SECONDARY_QUERY)
     {
-        auto & argument_nodes = table_function_node_typed.getArguments().getNodes();
+        auto & argument_nodes = typed_table_function_node.getArguments().getNodes();
         auto database_node = std::make_shared<ConstantNode>(merge_storage->getSourceDatabaseNameOrRegexp());
         if (argument_nodes.size() == 1)
             argument_nodes.insert(argument_nodes.begin(), std::move(database_node));
@@ -6971,7 +6973,7 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
             argument_nodes[0] = std::move(database_node);
     }
 
-    table_function_node_typed.resolve(std::move(table_function_ptr), std::move(table_function_storage), scope_context, std::move(skip_analysis_arguments_indexes));
+    typed_table_function_node.resolve(std::move(table_function_ptr), std::move(table_function_storage), scope_context, std::move(skip_analysis_arguments_indexes));
 }
 
 /// Resolve array join node in scope

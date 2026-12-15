@@ -313,10 +313,10 @@ public:
                 column_node->formatASTForErrorMessage(),
                 query_node->formatASTForErrorMessage());
 
-        auto * table_column_source = column_source->as<TableNode>();
-        auto * table_function_column_source = column_source->as<TableFunctionNode>();
+        auto * table_column_source_node = column_source->as<TableNode>();
+        auto * table_function_column_source_node = column_source->as<TableFunctionNode>();
 
-        if (!table_column_source && !table_function_column_source)
+        if (!table_column_source_node && !table_function_column_source_node)
             throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                 "Invalid column {} in PREWHERE. Expected column source to be table or table function. Actual {}. In query {}",
                 column_node->formatASTForErrorMessage(),
@@ -333,16 +333,16 @@ public:
 
         if (!table_expression)
         {
-            const auto & storage = table_column_source ? table_column_source->getStorage() : table_function_column_source->getStorage();
+            const auto & storage = table_column_source_node ? table_column_source_node->getStorage() : table_function_column_source_node->getStorage();
             /// A view does not execute `PREWHERE` itself. The planner moves it into the read of the table of the view.
             if (!storage->supportsPrewhere() && !typeid_cast<const StorageView *>(storage.get()))
                 throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                     "Storage {} (table {}) does not support PREWHERE",
                     storage->getName(),
-                    (table_column_source ? table_column_source->getStorageID() : table_function_column_source->getStorageID()).getNameForLogs());
+                    (table_column_source_node ? table_column_source_node->getStorageID() : table_function_column_source_node->getStorageID()).getNameForLogs());
 
             table_storage_snapshot
-                = table_column_source ? table_column_source->getStorageSnapshot() : table_function_column_source->getStorageSnapshot();
+                = table_column_source_node ? table_column_source_node->getStorageSnapshot() : table_function_column_source_node->getStorageSnapshot();
             table_expression = std::move(column_source);
             table_supported_prewhere_columns = storage->supportedPrewhereColumns();
             table_supported_prewhere_columns_include_subcolumns = storage->supportedPrewhereColumnsIncludeSubcolumns();

@@ -15,6 +15,7 @@ RecursiveCTETable::RecursiveCTETable(TemporaryTableHolderPtr holder_,
 
 StorageID RecursiveCTETable::getStorageID() const
 {
+    /// NOLINT(storage-live-name): the temporary table of a recursive CTE is not renamed
     return storage->getStorageID();
 }
 
