@@ -135,7 +135,7 @@ bool ClientEmbedded::isEmbeeddedClient() const
 }
 
 
-void ClientEmbedded::restoreSettingsAfterQuery(const Settings &)
+void ClientEmbedded::resetClientContextAfterQuery(const Settings & settings_before_query)
 {
     /// The query may have changed the session (`SET`, `SET profile`, `SET ROLE`, `USE`, `EXECUTE AS`), so take its state from there:
     /// the client context also evaluates the expressions in the data of an `INSERT`.
@@ -146,6 +146,9 @@ void ClientEmbedded::restoreSettingsAfterQuery(const Settings &)
     client_context->setCurrentRoles(global_context->getCurrentRoles(), /* check_grants= */ false);
     client_context->setSettingsConstraintsAndCurrentProfiles(global_context->getSettingsConstraintsAndCurrentProfiles());
     client_context->setSettings(global_context->getSettingsRef());
+    /// The session does not have the settings that the AI agent pins for all statements of its query.
+    for (const auto & name : settings_pinned_for_running_query)
+        client_context->setSetting(name, settings_before_query.get(name));
     if (const String database = global_context->getCurrentDatabase(); database != client_context->getCurrentDatabase())
         client_context->setCurrentDatabase(database);
 }

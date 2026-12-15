@@ -51,7 +51,7 @@ protected:
                         const std::vector<Arguments> &) override {}
     void processConfig() override {}
     bool isEmbeeddedClient() const override;
-    void restoreSettingsAfterQuery(const Settings & settings_before_query) override;
+    void resetClientContextAfterQuery(const Settings & settings_before_query) override;
 
 private:
     void cleanup();

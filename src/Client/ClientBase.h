@@ -484,8 +484,8 @@ protected:
     /// Used to check certain things that are considered unsafe for the embedded client
     virtual bool isEmbeeddedClient() const = 0;
 
-    /// Called after each query to drop the settings that were applied to the client context for it.
-    virtual void restoreSettingsAfterQuery(const Settings & settings_before_query);
+    /// Called after each query to reset the client context: by default, to the settings it had before the query.
+    virtual void resetClientContextAfterQuery(const Settings & settings_before_query);
 
     /// Throws if `pager_command` is not empty on a platform where a pager cannot be started.
     static void checkPagerIsSupported(const String & pager_command);

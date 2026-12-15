@@ -784,3 +784,81 @@ def test_session_settings_follow_server_side_changes():
         instance.query("DROP TABLE IF EXISTS default.execute_as_terminal_t")
         instance.query("DROP USER IF EXISTS terminal_ro_target, terminal_caller")
         instance.query("DROP SETTINGS PROFILE IF EXISTS terminal_profile")
+
+
+def test_insert_data_expressions_follow_the_session():
+    """With `async_insert = 0` the embedded client evaluates the expressions in the data of an
+    `INSERT` itself, so they must run with the user, the roles and the current database that
+    `EXECUTE AS`, `SET ROLE` and `USE` gave the session.
+    """
+    password = "values_caller_password"
+    for query in [
+        "CREATE DATABASE terminal_values_db",
+        "CREATE TABLE terminal_values_db.in_db (x UInt8) ENGINE = MergeTree ORDER BY x",
+        "INSERT INTO terminal_values_db.in_db VALUES (1), (2)",
+        "CREATE TABLE default.terminal_values_role_t (x UInt8) ENGINE = MergeTree ORDER BY x",
+        "INSERT INTO default.terminal_values_role_t VALUES (1), (2), (3)",
+        "CREATE TABLE default.terminal_values_target_t (x UInt8) ENGINE = MergeTree ORDER BY x",
+        "INSERT INTO default.terminal_values_target_t VALUES (1), (2), (3), (4)",
+        "CREATE TABLE default.terminal_values_log (tag String, who String, n UInt64) ENGINE = MergeTree ORDER BY tag",
+        "CREATE ROLE terminal_values_role",
+        "GRANT SELECT ON default.terminal_values_role_t TO terminal_values_role",
+        f"CREATE USER terminal_values_caller IDENTIFIED WITH plaintext_password BY '{password}'",
+        "GRANT terminal_values_role TO terminal_values_caller",
+        "SET DEFAULT ROLE NONE TO terminal_values_caller",
+        "GRANT INSERT ON default.terminal_values_log TO terminal_values_caller",
+        "GRANT SELECT ON terminal_values_db.in_db TO terminal_values_caller",
+        "CREATE USER terminal_values_target IDENTIFIED WITH no_password",
+        "GRANT INSERT ON default.terminal_values_log TO terminal_values_target",
+        "GRANT SELECT ON default.terminal_values_target_t TO terminal_values_target",
+        "GRANT IMPERSONATE ON terminal_values_target TO terminal_values_caller",
+    ]:
+        instance.query(query)
+
+    try:
+        sock = _open_ws(instance.ip_address, 8123)
+        try:
+            _ws_send_text(
+                sock,
+                json.dumps(
+                    {
+                        "type": "auth",
+                        "user": "terminal_values_caller",
+                        "password": password,
+                    }
+                ),
+            )
+            output = _read_pty_until(sock, timeout=20, marker=":) ")
+            assert ":) " in output, f"no prompt from the embedded client: {output!r}"
+
+            for statement in [
+                # With `async_insert`, the server evaluates the data of an `INSERT`, not the client.
+                "SET async_insert = 0",
+                "SET ROLE terminal_values_role",
+                "INSERT INTO default.terminal_values_log VALUES ('role', 'caller', (SELECT count() FROM default.terminal_values_role_t))",
+                "USE terminal_values_db",
+                "INSERT INTO default.terminal_values_log VALUES ('database', 'caller', (SELECT count() FROM in_db))",
+                "EXECUTE AS terminal_values_target",
+                "INSERT INTO default.terminal_values_log VALUES ('user', currentUser(), (SELECT count() FROM default.terminal_values_target_t))",
+            ]:
+                # The client prints "Ok." also before the exception of a refused statement.
+                output = _run_in_terminal(sock, statement, "Ok.")
+                assert "Received exception" not in output, f"{statement!r}: {output!r}"
+        finally:
+            sock.close()
+
+        assert (
+            instance.query(
+                "SELECT tag, who, n FROM default.terminal_values_log ORDER BY tag"
+            )
+            == "database\tcaller\t2\nrole\tcaller\t3\nuser\tterminal_values_target\t4\n"
+        )
+    finally:
+        instance.query(
+            "DROP TABLE IF EXISTS default.terminal_values_log, default.terminal_values_role_t, default.terminal_values_target_t"
+        )
+        instance.query("DROP DATABASE IF EXISTS terminal_values_db")
+        instance.query(
+            "DROP USER IF EXISTS terminal_values_caller, terminal_values_target"
+        )
+        instance.query("DROP ROLE IF EXISTS terminal_values_role")
