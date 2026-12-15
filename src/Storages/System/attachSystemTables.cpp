@@ -1211,6 +1211,8 @@ The contents are session-scoped: each connection sees only its own hypothetical 
 
 The current `(database, table)` are resolved by UUID at query time, so they reflect `RENAME TABLE` and entries for dropped tables are hidden automatically.
 
+Since version 27.1, a temporary table is shown with an empty `database` and its name in the session, as in `system.tables`.
+
 .examples
 ```sql
 CREATE HYPOTHETICAL INDEX i1 ON t (b) TYPE bloom_filter(0.01)  GRANULARITY 1;
@@ -1240,6 +1242,8 @@ Lists every hypothetical (what-if) projection defined in the current session. Se
 The contents are session-scoped: each connection sees only its own hypothetical projections, and the table is empty when none have been created in the current session.
 
 The current `(database, table)` are resolved by UUID at query time, so they reflect `RENAME TABLE` and entries for dropped tables are hidden automatically.
+
+Since version 27.1, a temporary table is shown with an empty `database` and its name in the session, as in `system.tables`.
 
 .examples
 ```sql
