@@ -3135,6 +3135,18 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         && explicitGroupByOverflowModeIsLost(passed_settings, state->query_context->getSettingsRef()))
         state->query_context->setSetting("group_by_overflow_mode", passed_settings.get("group_by_overflow_mode"));
 
+    /// The clamp above may also disable the requirement of the initiator of an incremental refresh that the cursor of
+    /// this shard does not depend on the replica (e.g. a constraint of the user of this shard fixes it to false). The
+    /// check in `runImpl` compares with the value after the clamp, so it would not notice this, and the next refresh
+    /// could apply the cursor to the table on another replica, skipping or duplicating rows. Reject the query instead.
+    if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
+        && passed_settings[Setting::report_streaming_cursor]
+        && passed_settings[Setting::streaming_cursor_requires_replica_independent_table]
+        && !state->query_context->getSettingsRef()[Setting::streaming_cursor_requires_replica_independent_table])
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The setting `streaming_cursor_requires_replica_independent_table` that the initiator of the query requires "
+            "is disabled by the settings constraints of the user on this server");
+
     /// Sets the default database if it wasn't set earlier for the session context. This runs after
     /// the passed settings are applied, so the database explicitly carried by the query packet wins
     /// over a `database` setting that may have arrived with the passed settings; `setCurrentDatabase`
