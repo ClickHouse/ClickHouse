@@ -61,25 +61,11 @@ void LogFileImpl::writeBinaryImpl(const char * data, size_t size, bool flush)
 	}
 }
 
-void LogFileImpl::truncateImpl(UInt64 size)
-{
-	/// Through the descriptor: the file may have been renamed or removed meanwhile.
-	_str.rdbuf()->truncate(size);
-	_str.clear();
-}
-
-void LogFileImpl::discardBufferImpl()
-{
-	_str.rdbuf()->discardBuffer();
-	_str.clear();
-}
-
 UInt64 LogFileImpl::sizeImpl() const
 {
 	if (!_str.good())
 		throw FileException(_path);
-	/// Not `tellp`: it writes the buffer, and a failure there would bypass the handling in `LogFile::write`.
-	return (UInt64) _str.rdbuf()->writePosition();
+	return (UInt64) _str.tellp();
 }
 
 

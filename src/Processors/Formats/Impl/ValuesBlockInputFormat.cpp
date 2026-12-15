@@ -320,20 +320,18 @@ bool ValuesBlockInputFormat::tryReadValue(IColumn & column, size_t column_idx)
     {
         Exception::SuppressErrorCodesScope suppress_error_codes;
         bool read = true;
-        const auto & type = types[column_idx];
         if (checkStringByFirstCharacterAndAssertTheRestCaseInsensitive("DEFAULT", *buf))
         {
-            if (type->isDefaultInsertTrivial())
-                column.insertDefault();
-            else
-                type->insertDefaultInto(column);
+            column.insertDefault();
             read = false;
         }
         else
         {
+            const auto & type = types[column_idx];
             const auto & serialization = serializations[column_idx];
-            if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type))
-                read = SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(column, *buf, format_settings, serialization, type.get());
+            /// Let Enum conversion functions handle the null value.
+            if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type) && !isEnum(type))
+                read = SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(column, *buf, format_settings, serialization);
             else
                 serialization->deserializeTextQuoted(column, *buf, format_settings);
         }
@@ -567,7 +565,7 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
         throw Exception(
             ErrorCodes::INCORRECT_DATA,
             "Cannot parse the value of column {} of type {} here: {}. Only literals are accepted: SQL expressions "
-            "are not interpreted in the data read without a user (e.g. consumed by a streaming table engine "
+            "are not interpreted in the data read without a user (consumed by a streaming table engine "
             "or loaded by a dictionary), because no access rights would apply to them",
             backQuote(header.getByPosition(column_idx).name),
             type.getName(),
@@ -580,16 +578,11 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
         /// Check if we can use fast streaming parser instead if using templates
         bool rollback_on_exception = false;
         bool ok = false;
-        bool read = true;
         try
         {
             Exception::SuppressErrorCodesScope suppress_error_codes;
             const auto & serialization = serializations[column_idx];
-            const auto & column_type = types[column_idx];
-            if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(column_type))
-                read = SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(column, *buf, format_settings, serialization, column_type.get());
-            else
-                serialization->deserializeTextQuoted(column, *buf, format_settings);
+            serialization->deserializeTextQuoted(column, *buf, format_settings);
             rollback_on_exception = true;
             skipWhitespaceIfAny(*buf);
             if (checkDelimiterAfterValue(column_idx))
@@ -607,7 +600,7 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
         if (ok)
         {
             parser_type_for_column[column_idx] = ParserType::Streaming;
-            return read;
+            return true;
         }
         if (rollback_on_exception)
             column.popBack(1);
@@ -806,16 +799,20 @@ void ValuesBlockInputFormat::readSuffix()
 
 void ValuesBlockInputFormat::resetParser()
 {
-    for (size_t i = 0; i < num_columns; ++i)
+    if (got_exception)
     {
-        templates[i].reset();
-        parser_type_for_column[i] = ParserType::Streaming;
-        attempts_to_deduce_template[i] = 0;
-        attempts_to_deduce_template_cached[i] = 0;
-        rows_parsed_using_template[i] = 0;
+        /// In case of exception always reset the templates and parser type,
+        /// because they may be in the invalid state.
+        for (size_t i = 0; i < num_columns; ++i)
+        {
+            templates[i].reset();
+            parser_type_for_column[i] = ParserType::Streaming;
+        }
     }
 
     IInputFormat::resetParser();
+    // I'm not resetting parser modes here.
+    // There is a good chance that all messages have the same format.
     total_rows = 0;
 }
 
@@ -918,7 +915,7 @@ void registerInputFormatValues(FormatFactory & factory)
         const FormatSettings & settings)
     {
         return std::make_shared<ValuesBlockInputFormat>(buf, std::make_unique<const Block>(header), params, settings);
-    }, /*supports_reset_parser=*/ true);
+    });
 
     factory.setDocumentation("Values", Documentation{
         .description = R"DOCS_MD(
@@ -997,28 +994,16 @@ An expression is evaluated with the access rights of the user who runs the query
 the same way as if it were written in the query itself. For example, a subquery in
 the data can read only the tables which that user can read.
 
-When the server reads the data, it interprets the expressions only where the access
-rights of a user apply to them. Where none apply, only literals are accepted, regardless
-of the settings. A value that is not a literal is then a parsing error.
-
-No user's access rights apply, for example, to the data read by:
-
-- a streaming table engine ([Kafka](/reference/engines/table-engines/integrations/kafka),
-  [RabbitMQ](/reference/engines/table-engines/integrations/rabbitmq),
-  [NATS](/reference/engines/table-engines/integrations/nats),
-  [S3Queue](/reference/engines/table-engines/integrations/s3queue),
-  [FileLog](/reference/engines/table-engines/special/filelog) and the like) when it
-  feeds materialized views;
-- the source of a [dictionary](/reference/statements/create/dictionary) (a file, a
-  response of an HTTP server, the output of a command);
-- a mutation;
-- a distributed DDL query that does not run as its initiator (see the server setting
-  `distributed_ddl_use_initial_user_and_roles`);
-- a startup script without a user;
-- a view or another object with `SQL SECURITY NONE`.
-
-`clickhouse-client` and `clickhouse-local` interpret the expressions in the data they
-parse themselves, e.g. in an inline `INSERT ... VALUES`.
+A streaming table engine ([Kafka](/reference/engines/table-engines/integrations/kafka),
+[RabbitMQ](/reference/engines/table-engines/integrations/rabbitmq),
+[NATS](/reference/engines/table-engines/integrations/nats),
+[S3Queue](/reference/engines/table-engines/integrations/s3queue),
+[FileLog](/reference/engines/table-engines/special/filelog) and the like) consumes the
+data on its own when it feeds materialized views, and there is no user whose access rights
+could apply. The same is true for the source of a [dictionary](/reference/statements/create/dictionary)
+(a file, a response of an HTTP server, the output of a command). Expressions are never
+interpreted in such data, regardless of the settings: only literals are accepted, and a
+value that is not a literal is a parsing error.
 
 ### Selecting data {#selecting-data}
 
