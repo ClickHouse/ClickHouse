@@ -53,6 +53,8 @@ function probe()
         SELECT 'implicit', arraySort(groupArray(name)) FROM system.data_skipping_indices WHERE database = '${db}' AND table = 't_implicit';
         SELECT 'constraint', name, type, expression FROM system.constraints WHERE database = '${db}' AND table = 't_objects';
         SELECT 'alias', name, query FROM system.projections WHERE database = '${db}' AND table = 't_alias';
+        SELECT 'alias index', name, expr FROM system.data_skipping_indices WHERE database = '${db}' AND table = 't_alias' ORDER BY name;
+        SELECT 'alias constraint', name, expression FROM system.constraints WHERE database = '${db}' AND table = 't_alias';
     "
 }
 
