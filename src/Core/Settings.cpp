@@ -3456,7 +3456,7 @@ With a value above 0, the join order optimizer uses the resulting number of rows
 
 Possible values: from 0 to 1.
 )", 0, \
-        {"26.12", 0., 0., "New setting. A table with a filter that neither an index nor column statistics estimate has no estimated number of rows, unless the setting is above 0."}) \
+        {"27.1", 0., 0., "New setting. A table with a filter that neither an index nor column statistics estimate has no estimated number of rows, unless the setting is above 0."}) \
     \
     DECLARE(Bool, enable_join_transitive_predicates, true, R"(
 Infer transitive equi-join predicates from existing join conditions.
