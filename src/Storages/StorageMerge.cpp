@@ -230,6 +230,19 @@ bool isSubcolumnOfAliasColumn(const ColumnsDescription & storage_columns, const 
     return tryGetSubcolumnOfAliasColumn(storage_columns, name).has_value();
 }
 
+bool readsOnlyPhysicalColumns(const IAST & ast, const ColumnsDescription & columns)
+{
+    if (const auto * identifier = ast.as<ASTIdentifier>())
+        return columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, identifier->name());
+
+    for (const auto & child : ast.children)
+    {
+        if (!readsOnlyPhysicalColumns(*child, columns))
+            return false;
+    }
+    return true;
+}
+
 }
 
 StorageMerge::DatabaseNameOrRegexp::DatabaseNameOrRegexp(
@@ -2094,9 +2107,10 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
     const bool select_only_required_columns
         = common_processed_stage == QueryProcessingStage::FetchColumns && storage->isRemote();
 
-    /// The planner applies this table's `additional_table_filters` above the read too; a volatile filter must be evaluated once.
-    if (select_only_required_columns
-        && astContainsFunctionVolatileInScopeOfQuery(modified_query_info.additional_filter_ast, modified_context))
+    /// The planner applies this table's `additional_table_filters` above the read too, computing its ALIAS columns again.
+    if (select_only_required_columns && modified_query_info.additional_filter_ast
+        && (astContainsFunctionVolatileInScopeOfQuery(modified_query_info.additional_filter_ast, modified_context)
+            || !readsOnlyPhysicalColumns(*modified_query_info.additional_filter_ast, merge_storage_snapshot->metadata->getColumns())))
         modified_query_info.additional_filter_ast = nullptr;
 
     if (modified_query_info.table_expression)

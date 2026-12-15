@@ -305,3 +305,5 @@ select count() between 45000 and 55000 from atf_merge_big settings additional_ta
 1
 select count() between 45000 and 55000 from atf_merge_big array join [1] as one settings additional_table_filters = {'atf_merge_big' : 'rand64() % 2 = 0'};
 1
+select count() between 45000 and 55000 from atf_merge_big settings additional_table_filters = {'atf_merge_big' : 'coin = 0'};
+1
