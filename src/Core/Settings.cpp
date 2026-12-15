@@ -1600,7 +1600,7 @@ The functions that depend on the time zone are controlled separately by the sett
 
 The setting is checked in `CREATE TABLE` and in `ALTER TABLE` queries that add such a function to a key or to an index. Existing tables are loaded regardless of it, and other `ALTER TABLE` queries of a table that already has such a function are not affected.
 )", FEATURE_GATE, \
-        {"26.12", true, false, "New setting. Functions whose result can change with the configuration of the server, with a new release, or with a redefinition of a user-defined object are no longer allowed in the keys and the data skipping indices of MergeTree tables by default"}) \
+        {"27.1", true, false, "New setting. Functions whose result can change with the configuration of the server, with a new release, or with a redefinition of a user-defined object are no longer allowed in the keys and the data skipping indices of MergeTree tables by default"}) \
     DECLARE(Bool, allow_time_zone_dependent_functions_in_keys, true, R"(
 Allow the partition key, the sorting key (`ORDER BY`, `PRIMARY KEY`, `SAMPLE BY`) and the data skipping indices of a `MergeTree` table to use a function whose result depends on a time zone other than UTC.
 
@@ -1616,7 +1616,7 @@ The check knows about the functions that round or extract a part of a date or a 
 
 The setting is checked in `CREATE TABLE` and in `ALTER TABLE` queries that add such a function to a key or to an index. Existing tables are loaded regardless of it.
 )", FEATURE_GATE, \
-        {"26.12", true, true, "New setting to forbid the functions that depend on a time zone other than UTC in the keys and the data skipping indices of MergeTree tables"}) \
+        {"27.1", true, true, "New setting to forbid the functions that depend on a time zone other than UTC in the keys and the data skipping indices of MergeTree tables"}) \
     DECLARE(Bool, allow_reserved_column_names, false, R"(
 Allow a column of a `MergeTree`-family table to have the name of one of the table's virtual columns (for example `_part`, `_part_offset` or `_table`) in `CREATE TABLE`, `ATTACH TABLE` with a full definition, and `ALTER TABLE ... ADD COLUMN` and `RENAME COLUMN`. Such a column hides the virtual column. Tables that already have such a column are loaded regardless of this setting. Names of persistent virtual columns are always rejected.
 )", FEATURE_GATE, \
