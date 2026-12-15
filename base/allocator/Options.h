@@ -225,6 +225,10 @@ struct Options
     /// Disabling large size classes is the default behavior; configurable mainly for debugging.
     /// jemalloc: opt_disable_large_size_classes
     bool disable_large_size_classes = true;
+    /// With per-CPU arenas: read the current CPU at every choice of the arena, and not only after another thread has used
+    /// the arena of this thread. This is what jemalloc does since "Remove last-thread shortcut from per-CPU arena
+    /// selection"; without it a thread that was moved to another CPU keeps its arena until another thread uses it.
+    bool per_cpu_arena_follow_cpu = false;
     /// Never settable in ClickHouse's configuration (`config_utrace`, `config_abort_on_out_of_memory`, `config_enable_cxx` are
     /// false; FreeBSD ppc64le has `JEMALLOC_ENABLE_CXX`, but only `experimental_infallible_new` depends on it).
     /// jemalloc: opt_utrace, opt_xmalloc, opt_experimental_infallible_new

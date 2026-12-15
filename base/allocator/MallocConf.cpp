@@ -811,7 +811,8 @@ void ConfigurationPair::process()
         || handleInteger<size_t>(options.sanitizer_guard_large, "san_guard_large", 0, SIZE_MAX, false, false, false)
         /// Disabling large size classes is now the default behavior in jemalloc. Although it is configurable in
         /// MALLOC_CONF, this is mainly for debugging purposes and should not be tuned.
-        || handleBool(options.disable_large_size_classes, "disable_large_size_classes"))
+        || handleBool(options.disable_large_size_classes, "disable_large_size_classes")
+        || handleBool(options.per_cpu_arena_follow_cpu, "percpu_arena_follow_cpu"))
         return;
 
     reportError("Invalid conf pair");

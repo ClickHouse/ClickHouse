@@ -19,7 +19,7 @@ Not implemented: the HPA page allocator, SEC, allocation with `sbrk` (DSS), `pro
 the huge arena (`huge_arena_pac_thp:true` is reported as unsupported and disabled, like `hpa:true`). The `mallctl` nodes of these features report
 jemalloc's values for disabled features.
 
-Added to jemalloc (two options that jemalloc rejects as invalid):
+Added to jemalloc (three options that jemalloc rejects as invalid):
 
 - `thp:auto` asks for transparent huge pages for all memory of the allocator, as `thp:always` does, but only if the
   system mode of huge pages is `madvise` and `/sys/kernel/mm/transparent_hugepage/khugepaged/max_ptes_none` is 0.
@@ -30,12 +30,37 @@ Added to jemalloc (two options that jemalloc rejects as invalid):
   The value is read once, at startup.
 - `thp_dirty_decay_ms` replaces `dirty_decay_ms` if `thp:auto` has enabled huge pages. With huge pages a shorter
   decay returns memory without a loss of speed; without them it costs page faults.
+- `percpu_arena_follow_cpu` chooses how a thread follows its CPU with per-CPU arenas. With `false` (the default) the
+  current CPU is read only if another thread has used the arena of the thread since (the "last thread" shortcut of
+  `arenaChooseImpl`), so a thread that the scheduler has moved to another CPU keeps its arena while no other thread
+  uses it. With `true` the current CPU is read at every choice of the arena, and the thread moves to the arena of its
+  CPU at once. See "Differences from the fork" below.
 
 Both are resolved by the pages boot (`resolveTransparentHugePagesAuto` in `Pages.cpp`), before anything reads the
 options, so `opt.thp` and `opt.dirty_decay_ms` report the effective values. ClickHouse's configuration string has
 `thp:auto,thp_dirty_decay_ms:2000` for this allocator (see `contrib/jemalloc-cmake`), so the behavior differs from
 jemalloc on a system with `max_ptes_none` equal to 0, and only there. The configuration string of the standalone
 project, which the tests compare with jemalloc, does not have them.
+
+## Differences from the fork
+
+`contrib/jemalloc` was synced with upstream jemalloc on 2026-11-17 (283 upstream commits). This allocator mirrors the
+fork before the sync, so "identical to jemalloc" above is about that version. Two of the upstream changes are visible
+in ClickBench (`contrib/alt-allocator-cmake/README.md` has the measurements):
+
+- "Remove last-thread shortcut from per-CPU arena selection". The fork reads the current CPU at every choice of the
+  arena. This allocator uses the shortcut unless `percpu_arena_follow_cpu:true` is set. With the shortcut the freed
+  memory stays in fewer arenas and more of it is reused: where the scheduler moves threads often and a query does not
+  use all CPUs (`c6a.metal`), the peak RSS of sequential queries is 15 to 18% lower with 12 to 17% fewer page faults.
+  Under a concurrent load the shortcut costs about 3% of QPS if the automatic NUMA balancing of the kernel is on
+  (`kernel.numa_balancing`), and at most 1.6% if it is off.
+- "Adapt tcache fill and retention". The fork has fill and retention targets per size class. This allocator has the
+  previous garbage collection of the thread caches (`threadCacheGCSmall`, `threadCacheGCLarge`: flush 3/4 of the items
+  that were not used since the previous collection), and its thread caches hold a fifth to a third less memory at the
+  same speed.
+
+The fork before the sync differs from the fork after it in the same two ways, so neither is a property of this
+implementation.
 
 ## Design
 

@@ -582,6 +582,23 @@ TEST(Configuration, TransparentHugePagesAuto)
     resetState();
 }
 
+/// The option `percpu_arena_follow_cpu` is not in jemalloc: jemalloc always follows the CPU since it removed the
+/// "last thread" shortcut, and always used the shortcut before.
+TEST(Configuration, PerCPUArenaFollowCPU)
+{
+    parseEnv("");
+    CHECK(!options.per_cpu_arena_follow_cpu);
+    parseEnv("percpu_arena_follow_cpu:true");
+    CHECK(options.per_cpu_arena_follow_cpu);
+    CHECK_STREQ(messages, "");
+    parseEnv("percpu_arena_follow_cpu:true,percpu_arena_follow_cpu:false");
+    CHECK(!options.per_cpu_arena_follow_cpu);
+    parseEnv("percpu_arena_follow_cpu:1");
+    CHECK_STREQ(messages, "<jemalloc>: Invalid conf value: percpu_arena_follow_cpu:1\n");
+    CHECK(!options.per_cpu_arena_follow_cpu);
+    resetState();
+}
+
 TEST(Configuration, Junk)
 {
     parseEnv("junk:alloc");

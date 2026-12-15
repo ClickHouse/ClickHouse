@@ -244,7 +244,8 @@ ALLOCATOR_ALWAYS_INLINE Arena * arenaChooseImpl(ThreadState & thread_state, Aren
     /// Note that for percpu arena, if the current arena is outside of the auto percpu arena range, (i.e. thread is
     /// assigned to a manually managed arena), then percpu arena is skipped.
     if (config::have_per_cpu_arena && perCPUArenaEnabled(options.per_cpu_arena) && !internal
-        && (arenaIdxGet(result) < perCPUArenaIdxLimit(options.per_cpu_arena)) && (result->last_thread != &thread_state))
+        && (arenaIdxGet(result) < perCPUArenaIdxLimit(options.per_cpu_arena))
+        && (options.per_cpu_arena_follow_cpu || result->last_thread != &thread_state))
     {
         unsigned idx = perCPUArenaChooseClamped();
         if (arenaIdxGet(result) != idx)
@@ -252,7 +253,8 @@ ALLOCATOR_ALWAYS_INLINE Arena * arenaChooseImpl(ThreadState & thread_state, Aren
             perCPUArenaUpdate(thread_state, idx);
             result = thread_state.arena;
         }
-        result->last_thread = &thread_state;
+        if (!options.per_cpu_arena_follow_cpu)
+            result->last_thread = &thread_state;
     }
 
     return result;
