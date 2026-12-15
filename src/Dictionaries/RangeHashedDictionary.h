@@ -105,7 +105,9 @@ namespace impl
     {
     public:
         RangeColumnWriter(std::span<char> data_, bool flip_highest_bit)
-            : data(data_)
+            : begin(data_.data())
+            , pos(data_.data())
+            , end(data_.data() + data_.size())
         {
             if constexpr (!std::is_floating_point_v<RangeStorageType>)
             {
@@ -116,28 +118,69 @@ namespace impl
 
         ALWAYS_INLINE void write(RangeStorageType value)
         {
-            if (unlikely(data.size() - pos < sizeof(ColumnValue)))
-                throwRangeColumnSizeMismatch(data.size() / sizeof(ColumnValue), pos / sizeof(ColumnValue) + 1);
+            if (unlikely(static_cast<size_t>(end - pos) < sizeof(ColumnValue)))
+                throwRangeColumnSizeMismatch(size(), written() + 1);
 
             if constexpr (std::is_floating_point_v<RangeStorageType>)
-                unalignedStore<ColumnValue>(data.data() + pos, value);
+                unalignedStore<ColumnValue>(pos, value);
             else
-                unalignedStore<ColumnValue>(data.data() + pos, static_cast<ColumnValue>(value ^ highest_bit_mask));
+                unalignedStore<ColumnValue>(pos, static_cast<ColumnValue>(value ^ highest_bit_mask));
 
             pos += sizeof(ColumnValue);
         }
 
         void finish() const
         {
-            if (pos != data.size())
-                throwRangeColumnSizeMismatch(data.size() / sizeof(ColumnValue), pos / sizeof(ColumnValue));
+            if (pos != end)
+                throwRangeColumnSizeMismatch(size(), written());
         }
 
     private:
-        std::span<char> data;
-        size_t pos = 0;
+        size_t size() const { return static_cast<size_t>(end - begin) / sizeof(ColumnValue); }
+        size_t written() const { return static_cast<size_t>(pos - begin) / sizeof(ColumnValue); }
+
+        char * begin;
+        char * pos;
+        char * end;
         RangeStorageType highest_bit_mask{};
     };
+
+    /// Not inlined into `read`, so that the loop keeps its state in registers.
+    template <typename ColumnValue, typename RangeStorageType, typename Container, typename InvalidIntervals, typename Keys>
+    NO_INLINE void writeRanges(
+        const Container & container,
+        const InvalidIntervals & invalid_intervals_container,
+        Keys & keys,
+        PaddedPODArray<UInt64> & key_to_index,
+        std::span<char> range_min_data,
+        std::span<char> range_max_data,
+        bool flip_highest_bit)
+    {
+        RangeColumnWriter<ColumnValue, RangeStorageType> range_min_writer(range_min_data, flip_highest_bit);
+        RangeColumnWriter<ColumnValue, RangeStorageType> range_max_writer(range_max_data, flip_highest_bit);
+
+        for (const auto & key : container)
+        {
+            for (const auto & [interval, index] : key.getMapped())
+            {
+                keys.emplace_back(key.getKey());
+                key_to_index.emplace_back(index);
+                range_min_writer.write(interval.left);
+                range_max_writer.write(interval.right);
+            }
+        }
+
+        for (const auto & invalid_interval_with_key : invalid_intervals_container)
+        {
+            keys.emplace_back(invalid_interval_with_key.key);
+            key_to_index.emplace_back(invalid_interval_with_key.attribute_value_index);
+            range_min_writer.write(invalid_interval_with_key.interval.left);
+            range_max_writer.write(invalid_interval_with_key.interval.right);
+        }
+
+        range_min_writer.finish();
+        range_max_writer.finish();
+    }
 }
 
 template <DictionaryKeyType dictionary_key_type>
@@ -1084,30 +1127,8 @@ Pipe RangeHashedDictionary<dictionary_key_type>::read(const Names & column_names
 
         auto fill = [&]<typename ColumnValue>(ColumnValue)
         {
-            impl::RangeColumnWriter<ColumnValue, RangeStorageType> range_min_writer(range_min_data, flip_highest_bit);
-            impl::RangeColumnWriter<ColumnValue, RangeStorageType> range_max_writer(range_max_data, flip_highest_bit);
-
-            for (const auto & key : container)
-            {
-                for (const auto & [interval, index] : key.getMapped())
-                {
-                    keys.emplace_back(key.getKey());
-                    key_to_index_column_data.emplace_back(index);
-                    range_min_writer.write(interval.left);
-                    range_max_writer.write(interval.right);
-                }
-            }
-
-            for (const auto & invalid_interval_with_key : invalid_intervals_container)
-            {
-                keys.emplace_back(invalid_interval_with_key.key);
-                key_to_index_column_data.emplace_back(invalid_interval_with_key.attribute_value_index);
-                range_min_writer.write(invalid_interval_with_key.interval.left);
-                range_max_writer.write(invalid_interval_with_key.interval.right);
-            }
-
-            range_min_writer.finish();
-            range_max_writer.finish();
+            impl::writeRanges<ColumnValue, RangeStorageType>(
+                container, invalid_intervals_container, keys, key_to_index_column_data, range_min_data, range_max_data, flip_highest_bit);
         };
 
         /// The values of fewer than 32 bits are stored as `Int32` too.
