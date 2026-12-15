@@ -385,13 +385,15 @@ TEST(MergeSorter, ByteSizeOfMergedRowsDoesNotCountReplicatedColumnWithArray)
     /// A chunk may hold `Replicated` the column the header shows plain. Counting it by `IColumn::byteSizeAt` would
     /// visit an `Array` in it element by element: such a column is not counted, any other exactly.
     const auto low_cardinality_string = []
-    { return std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()); };
+    { return DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>()); };
     const auto array_of_empty_tuples = []
-    { return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{})); };
-    const auto array_of_strings = [] { return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()); };
+    { return DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeTuple>(DataTypes{})); };
+    const auto array_of_strings = []
+    { return DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeString>()); };
     const auto string_map = []
-    { return std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()); };
-    const auto tuple_of = [](const DataTypes & elements) { return std::make_shared<DataTypeTuple>(elements); };
+    { return DB::make_intrusive<DataTypeMap>(
+        DB::make_intrusive<DataTypeString>(), DB::make_intrusive<DataTypeString>()); };
+    const auto tuple_of = [](const DataTypes & elements) { return DB::make_intrusive<DataTypeTuple>(elements); };
     const Tuple with_array{Array{Tuple{}, Tuple{}}, Field("a")};
     /// Appends one row to a column.
     const auto value_of = [](const Field & value) { return [value](IColumn & column) { column.insert(value); }; };
@@ -400,14 +402,14 @@ TEST(MergeSorter, ByteSizeOfMergedRowsDoesNotCountReplicatedColumnWithArray)
     /// field makes a `Tuple` be counted by `byteSizeAt` rather than by offsets.
     const std::vector<std::tuple<DataTypePtr, std::function<void(IColumn &)>, bool>> cases{
         {array_of_empty_tuples(), value_of(Array{Tuple{}}), false},
-        {tuple_of({std::make_shared<DataTypeString>(), low_cardinality_string()}),
+        {tuple_of({DB::make_intrusive<DataTypeString>(), low_cardinality_string()}),
             value_of(Tuple{Field("s"), Field("a")}), true},
         {tuple_of({array_of_empty_tuples(), low_cardinality_string()}), value_of(with_array), false},
         {tuple_of({array_of_strings(), low_cardinality_string()}),
             value_of(Tuple{Array{Field("x")}, Field("a")}), false},
         {tuple_of({string_map(), low_cardinality_string()}),
             value_of(Tuple{Map{Tuple{Field("k"), Field("v")}}, Field("a")}), false},
-        {std::make_shared<DataTypeNullable>(tuple_of({array_of_empty_tuples(), low_cardinality_string()})),
+        {DB::make_intrusive<DataTypeNullable>(tuple_of({array_of_empty_tuples(), low_cardinality_string()})),
             value_of(with_array), false},
         {tuple_of({tuple_of({array_of_empty_tuples()}), low_cardinality_string()}),
             value_of(Tuple{Tuple{Array{Tuple{}}}, Field("a")}), false}};
@@ -417,7 +419,7 @@ TEST(MergeSorter, ByteSizeOfMergedRowsDoesNotCountReplicatedColumnWithArray)
     {
         SCOPED_TRACE(type->getName());
         const auto header = std::make_shared<const Block>(Block{
-            ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "key"),
+            ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
             ColumnWithTypeAndName(type, "value")});
         const size_t rows = 4;
         auto plain = type->createColumn();
