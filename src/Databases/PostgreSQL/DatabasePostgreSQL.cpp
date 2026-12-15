@@ -807,14 +807,14 @@ void registerDatabasePostgreSQL(DatabaseFactory & factory)
         /// the definition is given: a stored definition was checked when it was written, and a key that the collection marks
         /// `NOT OVERRIDABLE` later must not make the database fail to load, also at the startup of the server.
         auto named_collection = tryGetNamedCollectionWithOverrides(
-            engine_args, args.context, /*throw_unknown_collection=*/ true, /*complex_args=*/ nullptr,
+            engine_args, args.context, mysqlPostgreSQLSecretArguments(3), /*throw_unknown_collection=*/ true, /*complex_args=*/ nullptr,
             /*dependent_table_id=*/ nullptr, is_stored_definition ? nullptr : engine_define->settings);
         if (named_collection)
         {
             configuration = StoragePostgreSQL::processNamedCollectionResult(
                 *named_collection, &postgresql_settings, args.context,
                 globCaller(fmt::format("Database engine '{}'", engine_name)), /*require_table=*/ false);
-            use_table_cache = named_collection->getOrDefault<UInt64>("use_table_cache", 0);
+            use_table_cache = named_collection->getOrDefault<bool>("use_table_cache", false);
         }
         else
         {
