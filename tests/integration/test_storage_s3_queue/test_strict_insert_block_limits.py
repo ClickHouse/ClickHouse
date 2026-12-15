@@ -1,5 +1,4 @@
 import logging
-import time
 import uuid
 
 import pytest
@@ -10,6 +9,7 @@ from helpers.s3_queue_common import (
     create_table,
     create_mv,
 )
+from helpers.test_tools import assert_eq_with_retry
 
 
 @pytest.fixture(scope="module")
@@ -25,7 +25,6 @@ def started_cluster():
                 "configs/zookeeper.xml",
                 "configs/s3queue_log.xml",
             ],
-            stay_alive=True,
         )
 
         logging.info("Starting cluster...")
@@ -62,11 +61,10 @@ def test_strict_insert_block_limits_without_mv_deduplication(started_cluster):
     )
     create_mv(node, table_name, dst_table_name)
 
-    def get_count():
-        return int(node.query(f"SELECT count() FROM {dst_table_name}"))
-
-    for _ in range(60):
-        if get_count() == expected_rows:
-            break
-        time.sleep(1)
-    assert get_count() == expected_rows
+    assert_eq_with_retry(
+        node,
+        f"SELECT count() FROM {dst_table_name}",
+        str(expected_rows),
+        retry_count=120,
+        sleep_time=0.5,
+    )
