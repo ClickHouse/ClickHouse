@@ -661,9 +661,15 @@ Chunk ParquetV3BlockInputFormat::read()
         return chunk;
     }
 
+    /// Rows and bytes of the chunks that the deferred `PREWHERE` filtered out entirely, reported with the next chunk.
+    size_t skipped_rows_read = 0;
+    size_t skipped_bytes_read = 0;
     while (true)
     {
         auto res = reader->read();
+        previous_block_missing_values = std::move(res.block_missing_values);
+        previous_approx_bytes_read_for_chunk = skipped_bytes_read + res.virtual_bytes_read;
+        previous_approx_rows_read_for_chunk = skipped_rows_read + res.virtual_rows_read;
         if (!res.chunk)
         {
             if (offset_indexes_cache_cell)
@@ -671,16 +677,16 @@ Chunk ParquetV3BlockInputFormat::read()
                 metadata_cache->keepOffsetIndexes(*footer_cache_key, offset_indexes_cache_cell, reader->reader.takeReadOffsetIndexes());
                 offset_indexes_cache_cell.reset();
             }
-            previous_block_missing_values = std::move(res.block_missing_values);
-            previous_approx_bytes_read_for_chunk = res.virtual_bytes_read;
+            approx_rows_and_bytes_read_after_last_chunk = {previous_approx_rows_read_for_chunk, previous_approx_bytes_read_for_chunk};
             return {};
         }
 
-        previous_block_missing_values = std::move(res.block_missing_values);
-        previous_approx_bytes_read_for_chunk = res.virtual_bytes_read;
-
         if (!applyDeferredPrewhere(res.chunk))
+        {
+            skipped_rows_read = previous_approx_rows_read_for_chunk;
+            skipped_bytes_read = previous_approx_bytes_read_for_chunk;
             continue;
+        }
 
         return std::move(res.chunk);
     }
@@ -819,6 +825,8 @@ void ParquetV3BlockInputFormat::resetParser()
     deferred_prewhere_column_name.clear();
     deferred_prewhere_filter_column_position = 0;
     previous_block_missing_values.clear();
+    previous_approx_rows_read_for_chunk = 0;
+    approx_rows_and_bytes_read_after_last_chunk = {};
     IInputFormat::resetParser();
 }
 

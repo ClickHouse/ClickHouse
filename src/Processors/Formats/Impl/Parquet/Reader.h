@@ -532,11 +532,16 @@ struct Reader
 
         /// Initially `filter` is based only on column index, then it's updated after running prewhere.
         RowSet filter;
+        /// `filter.rows_pass` before the filter steps (the TopN filter, the row-level filter and `PREWHERE`): the rows
+        /// that are read, reported as read even if these steps filter them out (see
+        /// `ReadManager::ReadResult::virtual_rows_read`). Fewer than `filter.rows_total` with lazy materialization,
+        /// which reads only the requested rows.
+        size_t rows_pass_before_prewhere = 0;
 
         VectorWithMemoryTracking<ColumnSubchunk> columns;
         BlockMissingValues block_missing_values;
 
-        VectorWithMemoryTracking<OutputColumnState> output; // parallel to extended_sample_block
+        VectorWithMemoryTracking<OutputColumnState> output; // parallel to extended_sample_block, followed by prewhere_intermediates
         VectorWithMemoryTracking<ColumnPtr> formed_output_columns; // parallel to output_columns
         /// Parallel to `formed_output_columns`: whether the cached column was formed inside an
         /// `Array`, so it has one row per array element rather than per row of the subgroup.
@@ -660,7 +665,7 @@ struct Reader
     {
         ExpressionActions actions;
         std::optional<String> filter_column_name {};
-        VectorWithMemoryTracking<size_t> input_idxs {}; // indices in extended_sample_block
+        VectorWithMemoryTracking<size_t> input_idxs {}; // indices in extended_sample_block, or past its end for prewhere_intermediates
         VectorWithMemoryTracking<std::pair<String, size_t>> idxs_in_output_block {};
         /// A step of PREWHERE, as opposed to the row-level filter and the TopN filter.
         /// Not run in a row group with `filter_passes_all_rows`.
@@ -719,6 +724,9 @@ struct Reader
     DataTypes extended_sample_block_data_types; // = extended_sample_block.getDataTypes()
     VectorWithMemoryTracking<Step> steps;
     bool defer_prewhere_execution = false;
+    /// Columns that a PREWHERE step computes only for a later step. Row subgroups keep them in the `output`
+    /// slots after the columns of `extended_sample_block`, in this order.
+    VectorWithMemoryTracking<NameAndTypePair> prewhere_intermediates;
 
     /// Per-column KeyConditions for page-level filter push-down (column index).
     /// Stored here to keep the shared_ptrs alive, since raw pointers from them
@@ -976,6 +984,9 @@ struct Reader
     Chunk formChunk(const RowGroup & row_group, RowSubgroup & row_subgroup);
     /// The compressed bytes of the columns read, for `num_rows` rows of the row group.
     size_t approxBytesRead(const RowGroup & row_group, size_t num_rows) const;
+    /// The same, but only for the columns that the filter steps up to `last_step` (counted from 1) read: what a row
+    /// subgroup in which these steps dropped every row has read.
+    size_t approxBytesReadByFilterSteps(const RowGroup & row_group, size_t num_rows, size_t last_step) const;
 
     /// Serves every column of `sample_block` read from the file from the columns cache in every row group; false if a chunk is missing.
     bool serveFromColumnsCacheOnly();
