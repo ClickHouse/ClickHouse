@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <Interpreters/FileCache/FileCacheSettings.h>
 
 #include <Core/BaseSettings.h>
@@ -10,7 +9,6 @@
 #include <Common/filesystemHelpers.h>
 #include <Storages/System/MutableColumnsAndConstraints.h>
 #include <Interpreters/FileCache/FileCache.h>
-#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <boost/algorithm/string/case_conv.hpp>
@@ -22,7 +20,7 @@ namespace fs = std::filesystem;
 
 /// Keys that belong to the disk configuration layer (IDisk), not to the cache layer.
 /// They must be skipped when loading cache settings to avoid UNKNOWN_SETTING errors.
-[[clang::no_destroy]] static const std::set<std::string> non_cache_keys = {"type", "disk", "name", "data_background_cleanup", "thread_pool_size", "skip_access_check"};
+static const std::set<std::string> non_cache_keys = {"type", "disk", "name", "data_background_cleanup", "thread_pool_size", "skip_access_check"};
 
 namespace DB
 {
@@ -49,17 +47,14 @@ namespace ErrorCodes
     DECLARE(UInt64, background_download_max_file_segment_size, FILECACHE_DEFAULT_MAX_FILE_SEGMENT_SIZE_WITH_BACKGROUND_DOWLOAD, "Alignment-rounded prefetch threshold for an already-started segment, not a cap on total segment size. Below this size, background download fills up to the value rounded up to boundary_alignment. Once downloaded_size reaches it, background download continues up to downloaded_size rounded up to boundary_alignment", 0) \
     DECLARE(NonZeroUInt64, load_metadata_threads, FILECACHE_DEFAULT_LOAD_METADATA_THREADS, "Maximum number of threads used to load cache metadata at server startup", 0) \
     DECLARE(Bool, load_metadata_asynchronously, false, "Enables asynchronous loading of metadata on server startup", 0) \
-    DECLARE(NonZeroUInt64, background_cleanup_threads, FILECACHE_DEFAULT_BACKGROUND_CLEANUP_THREADS, "Maximum number of background cleanup threads. The cleanup removes each key which has no file segments left: the key from the cache metadata, its directory on disk together with any files which the cache does not know, and then the key prefix directory and the user directory if they became empty. It also removes the empty key directories found at server startup. One thread always runs, the others are started when cleanup tasks pile up and stop when none is left", 0) \
-    DECLARE(NonZeroUInt64, background_cleanup_elements_per_thread, FILECACHE_DEFAULT_BACKGROUND_CLEANUP_ELEMENTS_PER_THREAD, "One more background cleanup thread is started when the number of keys waiting for cleanup reaches this value multiplied by the number of running cleanup threads", 0) \
     DECLARE(Double, keep_free_space_size_ratio, FILECACHE_DEFAULT_FREE_SPACE_SIZE_RATIO, "A ratio of free space which cache would try to uphold in the background", 0) \
     DECLARE(Double, keep_free_space_elements_ratio, FILECACHE_DEFAULT_FREE_SPACE_ELEMENTS_RATIO, "A ratio of free elements which cache would try to uphold in the background", 0) \
-    DECLARE(UInt64, keep_free_space_remove_batch, FILECACHE_DEFAULT_FREE_SPACE_REMOVE_BATCH, "A remove batch size of cache elements made by background thread which upholds free space/elements ratio. 0 means that a batch is not limited", 0) \
+    DECLARE(UInt64, keep_free_space_remove_batch, FILECACHE_DEFAULT_FREE_SPACE_REMOVE_BATCH, "A remove batch size of cache elements made by background thread which upholds free space/elements ratio", 0) \
     DECLARE(NonZeroUInt64, keep_free_space_eviction_threads, FILECACHE_DEFAULT_FREE_SPACE_EVICTION_THREADS, "Number of threads which perform the actual file segment removal (filesystem deletion) for the background free space/elements ratio keeping. The single background thread collects eviction candidates and frees their priority queue entries, while these threads do the lock-free removal in parallel", 0) \
-    DECLARE(UInt64, keep_free_space_state_lock_timeout_ms, 1000, "Timeout in milliseconds to acquire the cache state lock in the background thread which upholds free space/elements ratio. When the timeout expires, the attempt is skipped and retried later. 0 means a single attempt without waiting", 0) \
     DECLARE(NonZeroUInt64, invalidated_entries_cleanup_interval_ms, 10000, "Idle interval in milliseconds of the background task which purges invalidated (lazily-removed) priority queue entries", 0) \
     DECLARE(NonZeroUInt64, invalidated_entries_cleanup_threshold, 1000, "Number of accumulated invalidated priority queue entries which triggers their background removal", 0) \
     DECLARE(NonZeroUInt64, invalidated_entries_cleanup_remove_batch, FILECACHE_DEFAULT_FREE_SPACE_REMOVE_BATCH, "Maximum number of invalidated priority queue entries removed under a single write lock per background iteration", 0) \
-    DECLARE(Bool, enable_filesystem_query_cache_limit, false, "Deprecated setting, ignored. The per-query cache write limit was removed", SettingsTierType::OBSOLETE) \
+    DECLARE(Bool, enable_filesystem_query_cache_limit, false, "Enable limiting maximum size of cache which can be written within a query", 0) \
     DECLARE(UInt64, cache_hits_threshold, 0, "Deprecated setting", 0) \
     DECLARE(Bool, enable_bypass_cache_with_threshold, false, "Undocumented. Not recommended for use", 0) \
     DECLARE(UInt64, bypass_cache_threshold, FILECACHE_BYPASS_THRESHOLD, "Undocumented. Not recommended for use", 0) \
@@ -81,7 +76,6 @@ namespace ErrorCodes
     DECLARE(Bool, expose_prometheus_eviction_metrics_per_user, false, "Additionally expose per-user-id eviction metrics. Requires `expose_prometheus_eviction_metrics`. Cardinality grows with distinct evicting users.", 0) \
     DECLARE(Bool, use_real_disk_size, false, "Account cached file reservations of this cache in filesystem block-aligned units (an approximation of the physical on-disk size, not the exact allocated size) instead of reserved bytes. This affects `current_size` of this cache. The process-wide `FilesystemCacheSize` metric and the eviction-size profile events sum over all caches, so they uniformly reflect the reservation footprint only when all caches use the same mode. Restart is required to change this setting.", 0) \
     DECLARE(NonZeroUInt64, drop_cache_threads, FILECACHE_DEFAULT_DROP_CACHE_THREADS, "Maximum number of threads used to remove cache keys in parallel on `SYSTEM DROP FILESYSTEM CACHE`. Value 1 means the removal is performed by the query thread alone", 0) \
-    DECLARE(UInt64, efficiency_window_sec, 600, "Length of the cache efficiency window in seconds, at most 86400 (one day). In each window the cache splits its bytes into active (served from the cache in the window), passive (not served, in file segments with a cache hit in the window) and idle (in file segments with no cache hit in the window). 0 disables the tracking and the `FilesystemCacheEvictedNoHitBytes` event. Takes effect only after a server restart. Only bytes served from the cache count; a read that fills the cache does not. A hit counts the bytes that the cache fills into the read buffer (one buffer, `prefetch_buffer_size` by default, cut at the end of the read), not the bytes that the query decompresses.", 0) \
 
 DECLARE_SETTINGS_TRAITS(FileCacheSettingsTraits, LIST_OF_FILE_CACHE_SETTINGS, FILE_CACHE_SETTINGS_SUPPORTED_TYPES)
 IMPLEMENT_SETTINGS_TRAITS(FileCacheSettingsTraits, LIST_OF_FILE_CACHE_SETTINGS, FileCacheSettings, FileCacheSetting)
@@ -116,7 +110,7 @@ ColumnsDescription FileCacheSettings::getColumnsDescription()
 
     result.add(
         ColumnDescription(
-            "cache_name", make_intrusive<DataTypeString>(), "Cache name"));
+            "cache_name", std::make_shared<DataTypeString>(), "Cache name"));
 
     for (const auto & setting : impl.all())
     {
@@ -126,15 +120,15 @@ ColumnsDescription FileCacheSettings::getColumnsDescription()
         {
             const auto type_name = setting.getTypeName();
             if (type_name == "UInt64" || type_name == "NonZeroUInt64")
-                return make_intrusive<DataTypeUInt64>();
+                return std::make_shared<DataTypeUInt64>();
             else if (type_name == "String")
-                return make_intrusive<DataTypeString>();
+                return std::make_shared<DataTypeString>();
             else if (type_name == "Bool")
-                return make_intrusive<DataTypeUInt8>();
+                return std::make_shared<DataTypeUInt8>();
             else if (type_name == "Double")
-                return make_intrusive<DataTypeFloat64>();
+                return std::make_shared<DataTypeFloat64>();
             else if (type_name == "FileCachePolicy")
-                return make_intrusive<DataTypeString>();
+                return std::make_shared<DataTypeString>();
             else
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected type: {}", type_name);
         }();
@@ -144,12 +138,12 @@ ColumnsDescription FileCacheSettings::getColumnsDescription()
 
     result.add(
         ColumnDescription(
-            "is_initialized", make_intrusive<DataTypeUInt8>(), "Indicates whether cache was successfully initialized"));
+            "is_initialized", std::make_shared<DataTypeUInt8>(), "Indicates whether cache was successfully initialized"));
 
     result.add(
         ColumnDescription(
             "current_size",
-            make_intrusive<DataTypeUInt64>(),
+            std::make_shared<DataTypeUInt64>(),
             "Current cache size: the space currently charged to or held by the cache priority queue. "
             "It consists of the reserved sizes of the cache file segments plus the space temporarily held "
             "while a reservation or an eviction is in progress, so it can momentarily exceed the sum over "
@@ -158,32 +152,7 @@ ColumnsDescription FileCacheSettings::getColumnsDescription()
             "block-aligned units instead, so the value approximates the space the cache occupies on disk"));
     result.add(
         ColumnDescription(
-            "current_elements_num", make_intrusive<DataTypeUInt64>(), "Current cache elements (file segments) number"));
-    result.add(
-        ColumnDescription(
-            "active_bytes", make_intrusive<DataTypeUInt64>(), "Unique bytes served from the cache in the last full efficiency window, rounded up to 64 KiB granules. Only bytes served from the cache count; a read that fills the cache does not. A hit counts the bytes that the cache fills into the read buffer (one buffer, `prefetch_buffer_size` by default, cut at the end of the read), not the bytes that the query decompresses."));
-    result.add(
-        ColumnDescription(
-            "passive_bytes", make_intrusive<DataTypeUInt64>(), "Bytes not served from the cache in the last full efficiency window, in file segments with at least one cache hit in it"));
-    result.add(
-        ColumnDescription(
-            "idle_bytes", make_intrusive<DataTypeUInt64>(), "Bytes of file segments with no cache hit in the last full efficiency window; temporary data is not counted"));
-    result.add(
-        ColumnDescription(
-            "large_segments_active_bytes", make_intrusive<DataTypeUInt64>(), "The part of `active_bytes` in file segments with a range larger than `boundary_alignment`"));
-    result.add(
-        ColumnDescription(
-            "large_segments_passive_bytes", make_intrusive<DataTypeUInt64>(), "The part of `passive_bytes` in file segments with a range larger than `boundary_alignment`"));
-    result.add(
-        ColumnDescription(
-            "large_segments_idle_bytes", make_intrusive<DataTypeUInt64>(), "The part of `idle_bytes` in file segments with a range larger than `boundary_alignment`"));
-    const auto map_type = make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeUInt64>());
-    result.add(
-        ColumnDescription(
-            "file_segments_by_size", map_type, "The number of file segments by the size of their range. The key is the inclusive upper bound of the size bucket in bytes, or `inf`. Temporary data is not counted"));
-    result.add(
-        ColumnDescription(
-            "bytes_by_segment_size", map_type, "Bytes by the size of the file segment range. The key is the inclusive upper bound of the size bucket in bytes, or `inf`. Temporary data is not counted"));
+            "current_elements_num", std::make_shared<DataTypeUInt64>(), "Current cache elements (file segments) number"));
 
     return result;
 }
@@ -203,26 +172,6 @@ void FileCacheSettings::dumpToSystemSettingsColumns(
     res_columns[i++]->insert(cache->isInitialized());
     res_columns[i++]->insert(cache->getUsedCacheSize());
     res_columns[i++]->insert(cache->getFileSegmentsNum());
-
-    const auto efficiency = cache->getEfficiency().getSnapshot();
-    res_columns[i++]->insert(efficiency.active_bytes);
-    res_columns[i++]->insert(efficiency.passive_bytes);
-    res_columns[i++]->insert(efficiency.idle_bytes);
-    res_columns[i++]->insert(efficiency.large_active_bytes);
-    res_columns[i++]->insert(efficiency.large_passive_bytes);
-    res_columns[i++]->insert(efficiency.large_idle_bytes);
-
-    Map segments_by_size;
-    Map bytes_by_size;
-    const auto buckets = cache->getSegmentSizes().getBuckets();
-    for (size_t bucket = 0; bucket < buckets.size(); ++bucket)
-    {
-        const String name = FileCacheSegmentSizes::getBucketName(bucket);
-        segments_by_size.push_back(Tuple{name, buckets[bucket].segments});
-        bytes_by_size.push_back(Tuple{name, buckets[bucket].bytes});
-    }
-    res_columns[i++]->insert(segments_by_size);
-    res_columns[i++]->insert(bytes_by_size);
 }
 
 void FileCacheSettings::loadFromConfig(
@@ -253,13 +202,13 @@ void FileCacheSettings::loadFromConfig(
 
     if ((*this)[FileCacheSetting::path].changed)
     {
-        if (pathFromString((*this)[FileCacheSetting::path].value).is_relative())
+        if (fs::path((*this)[FileCacheSetting::path].value).is_relative())
         {
             if (cache_path_prefix_if_relative.empty())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Cache path prefix for relative paths was not provided");
 
             is_path_relative_in_config = true;
-            (*this)[FileCacheSetting::path] = pathToGenericString(pathFromString(cache_path_prefix_if_relative) / pathFromString((*this)[FileCacheSetting::path].value));
+            (*this)[FileCacheSetting::path] = fs::path(cache_path_prefix_if_relative) / (*this)[FileCacheSetting::path].value;
         }
     }
     else
@@ -282,13 +231,13 @@ void FileCacheSettings::loadFromCollection(
         impl->set(key, collection.get<String>(key));
     }
 
-    if (pathFromString((*this)[FileCacheSetting::path].value).is_relative())
+    if (fs::path((*this)[FileCacheSetting::path].value).is_relative())
     {
         if (cache_path_prefix_if_relative.empty())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Cache path prefix for relative paths was not provided");
 
         is_path_relative_in_config = true;
-        (*this)[FileCacheSetting::path] = pathToGenericString(pathFromString(cache_path_prefix_if_relative) / pathFromString((*this)[FileCacheSetting::path].value));
+        (*this)[FileCacheSetting::path] = fs::path(cache_path_prefix_if_relative) / (*this)[FileCacheSetting::path].value;
     }
 
     warnAboutObsoleteSettings();
@@ -314,7 +263,7 @@ void FileCacheSettings::validate()
     if (!settings[FileCacheSetting::path].changed)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "`path` is required parameter of cache configuration");
 
-    if (pathFromString((*this)[FileCacheSetting::path].value).is_relative())
+    if (fs::path((*this)[FileCacheSetting::path].value).is_relative())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "`path` was not normalized to absolute: {}", (*this)[FileCacheSetting::path].value);
 
     if (!settings[FileCacheSetting::max_size].changed && !settings[FileCacheSetting::max_size_ratio_to_total_space].changed)
@@ -326,30 +275,8 @@ void FileCacheSettings::validate()
     if (settings[FileCacheSetting::max_size].changed && settings[FileCacheSetting::max_size] == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "`max_size` cannot be 0");
 
-    if (!(settings[FileCacheSetting::keep_free_space_size_ratio] >= 0 && settings[FileCacheSetting::keep_free_space_size_ratio] <= 1))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "`keep_free_space_size_ratio` must be in range [0, 1]");
-
-    if (!(settings[FileCacheSetting::keep_free_space_elements_ratio] >= 0 && settings[FileCacheSetting::keep_free_space_elements_ratio] <= 1))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "`keep_free_space_elements_ratio` must be in range [0, 1]");
-
-    if (!(settings[FileCacheSetting::check_cache_probability] >= 0 && settings[FileCacheSetting::check_cache_probability] <= 1))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "`check_cache_probability` must be in range [0, 1]");
-
-    if (settings[FileCacheSetting::use_split_cache]
-        && !(settings[FileCacheSetting::split_cache_ratio] > 0 && settings[FileCacheSetting::split_cache_ratio] < 1))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "`split_cache_ratio` must be in range (0, 1)");
-
     if (settings[FileCacheSetting::overcommit_eviction_evict_step] == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "`overcommit_eviction_evict_step` cannot be zero");
-
-    /// A longer window is of no use for the efficiency metrics, and the bound keeps the window length in milliseconds
-    /// from overflowing.
-    constexpr UInt64 max_efficiency_window_sec = 86400;
-    if (settings[FileCacheSetting::efficiency_window_sec] > max_efficiency_window_sec)
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "`efficiency_window_sec` ({}) must not exceed {} (one day)",
-            settings[FileCacheSetting::efficiency_window_sec].value, max_efficiency_window_sec);
 
     if (settings[FileCacheSetting::use_split_cache] && isOvercommitPolicy(settings[FileCacheSetting::cache_policy]))
         throw Exception(
@@ -371,7 +298,7 @@ void FileCacheSettings::validate()
         if (settings[FileCacheSetting::max_size_ratio_to_total_space] <= 0 || settings[FileCacheSetting::max_size_ratio_to_total_space] > 1)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "`max_size_ratio_to_total_space` must be in range (0, 1]");
 
-        fs::create_directories(pathFromString(settings[FileCacheSetting::path].value));
+        fs::create_directories(settings[FileCacheSetting::path].value);
         struct statvfs stat = getStatVFS(settings[FileCacheSetting::path]);
         const auto total_space = stat.f_blocks * stat.f_frsize;
         settings[FileCacheSetting::max_size] =
@@ -383,41 +310,6 @@ void FileCacheSettings::validate()
             settings[FileCacheSetting::max_size_ratio_to_total_space].value,
             settings[FileCacheSetting::path].value,
             settings[FileCacheSetting::max_size].value, total_space);
-    }
-
-    /// With an SLRU policy, a file segment must fit whole into each SLRU queue
-    /// (of both the data and the system part with `use_split_cache`).
-    const auto policy = settings[FileCacheSetting::cache_policy].value;
-    if (policy == FileCachePolicy::SLRU || policy == FileCachePolicy::SLRU_OVERCOMMIT)
-    {
-        if (!(settings[FileCacheSetting::slru_size_ratio] > 0 && settings[FileCacheSetting::slru_size_ratio] < 1))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "`slru_size_ratio` must be in range (0, 1)");
-
-        /// The same rounding as in `SplitFileCachePriority` and `SLRUFileCachePriority`.
-        auto get_ratio = [](size_t total, double ratio)
-        {
-            return static_cast<size_t>(std::lround(static_cast<double>(total) * ratio));
-        };
-
-        const size_t max_size = settings[FileCacheSetting::max_size];
-        const double ratio = settings[FileCacheSetting::slru_size_ratio];
-        auto get_smallest_queue_size = [&](size_t size) { return std::min(get_ratio(size, ratio), get_ratio(size, 1 - ratio)); };
-
-        size_t smallest_queue_size = get_smallest_queue_size(max_size);
-        if (settings[FileCacheSetting::use_split_cache])
-        {
-            const double system_ratio = settings[FileCacheSetting::split_cache_ratio];
-            smallest_queue_size = std::min(
-                get_smallest_queue_size(get_ratio(max_size, 1 - system_ratio)),
-                get_smallest_queue_size(get_ratio(max_size, system_ratio)));
-        }
-
-        if (settings[FileCacheSetting::max_file_segment_size] > smallest_queue_size)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "`max_file_segment_size` ({}) must not exceed the size of each SLRU queue ({} with `max_size` {}): "
-                "a file segment must fit whole into the protected and the probationary queue",
-                settings[FileCacheSetting::max_file_segment_size].value, smallest_queue_size, max_size);
     }
 }
 

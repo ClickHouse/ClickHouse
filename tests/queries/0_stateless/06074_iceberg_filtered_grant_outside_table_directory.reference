@@ -55,6 +55,10 @@ own
 -- through a cluster with an interserver secret, whose nodes run as the user
 own
 ACCESS_DENIED
+-- Delta Lake through a cluster whose nodes run as the cluster user, and through one whose nodes run as the user
+ACCESS_DENIED
+1
+2
 -- an insert into a table whose metadata names a data directory elsewhere
 ACCESS_DENIED
 0
@@ -76,9 +80,6 @@ secret
 -- local, the path of the table without the trailing slash
 own
 ACCESS_DENIED
--- local, a path relative to the user files
-rel
+-- a table created from the function checks the grant to resolve its structure, not for its files
 ACCESS_DENIED
--- a table created from the function does not check the grant for its files
-created
 secret

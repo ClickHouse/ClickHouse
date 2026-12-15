@@ -1,7 +1,6 @@
 #include <Access/AccessBackup.h>
 #include <Access/AccessChangesNotifier.h>
 #include <Access/AccessControl.h>
-#include <Access/Authentication.h>
 #include <Access/ContextAccess.h>
 #include <Access/DiskAccessStorage.h>
 #include <Access/EnabledRolesInfo.h>
@@ -10,7 +9,6 @@
 #include <Access/LDAPAccessStorage.h>
 #include <Access/MemoryAccessStorage.h>
 #include <Access/MultipleAccessStorage.h>
-#include <Access/OneTimePasswordUsageTracker.h>
 #include <Access/QuotaCache.h>
 #include <Access/QuotaUsage.h>
 #include <Access/ReplicatedAccessStorage.h>
@@ -25,32 +23,22 @@
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/IRestoreCoordination.h>
 #include <Backups/RestorerFromBackup.h>
-#include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <IO/Operators.h>
 #include <base/range.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
-#include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/quoteString.h>
 #include <Common/re2.h>
-#include <Common/typeid_cast.h>
 
 #include <Poco/AccessExpireCache.h>
 #include <boost/algorithm/string/join.hpp>
-#include <base/pathToString.h>
 #include <filesystem>
 #include <mutex>
 
 
 namespace DB
 {
-namespace ServerSetting
-{
-    extern const ServerSettingsBool totp_track_used_codes_in_keeper;
-    extern const ServerSettingsString totp_used_codes_keeper_path;
-}
-
 namespace ErrorCodes
 {
     extern const int UNKNOWN_ELEMENT_IN_CONFIG;
@@ -58,7 +46,6 @@ namespace ErrorCodes
     extern const int AUTHENTICATION_FAILED;
     extern const int REQUIRED_SECOND_FACTOR;
     extern const int REQUIRED_PASSWORD;
-    extern const int WRONG_PASSWORD;
     extern const int CANNOT_COMPILE_REGEXP;
     extern const int BAD_ARGUMENTS;
     extern const int ACCESS_ENTITY_ALREADY_EXISTS;
@@ -322,7 +309,6 @@ AccessControl::AccessControl()
       quota_cache(std::make_unique<QuotaCache>(*this)),
       settings_profiles_cache(std::make_unique<SettingsProfilesCache>(*this)),
       external_authenticators(std::make_unique<ExternalAuthenticators>()),
-      one_time_password_usage_tracker(std::make_unique<OneTimePasswordUsageTracker>()),
       custom_settings_prefixes(std::make_unique<CustomSettingsPrefixes>()),
       changes_notifier(std::make_unique<AccessChangesNotifier>()),
       password_rules(std::make_unique<PasswordComplexityRules>())
@@ -389,22 +375,6 @@ void AccessControl::setupFromMainConfig(const Poco::Util::AbstractConfiguration 
     setEnableUserNameAccessType(config_.getBool("access_control_improvements.enable_user_name_access_type", true));
 
     setThrowOnInvalidReplicatedAccessEntities(config_.getBool("access_control_improvements.throw_on_invalid_replicated_access_entities", false));
-
-    /// Defaults to false for backwards compatibility — some deployments create SQL policies targeting `default`.
-    setForbidSQLAccessEntitiesTargetingUsersConfig(config_.getBool("access_control_improvements.forbid_sql_access_entities_targeting_users_config", false));
-
-    /// Defaults to false for backwards compatibility: such dictionaries used to read as the `default` user with an empty password.
-    setDictionariesWithoutCredentialsUseSQLSecurity(config_.getBool("access_control_improvements.dictionaries_without_credentials_use_sql_security", false));
-
-    ServerSettings server_settings;
-    server_settings.loadSettingsFromConfig(config_);
-    if (server_settings[ServerSetting::totp_track_used_codes_in_keeper])
-    {
-        if (!zkutil::hasZooKeeperConfig(config_))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `totp_track_used_codes_in_keeper` requires ZooKeeper or ClickHouse Keeper to be configured");
-        one_time_password_usage_tracker = std::make_unique<OneTimePasswordUsageTracker>(
-            get_zookeeper_function_, server_settings[ServerSetting::totp_used_codes_keeper_path]);
-    }
 
     addStoragesFromMainConfig(config_, config_path_, get_zookeeper_function_);
 
@@ -560,7 +530,7 @@ void AccessControl::addStoragesFromUserDirectoriesConfig(
         else if (type == UsersConfigAccessStorage::STORAGE_TYPE)
         {
             String path = config.getString(prefix + ".path");
-            if (pathFromString(path).is_relative() && std::filesystem::exists(pathFromString(config_dir + path)))
+            if (std::filesystem::path{path}.is_relative() && std::filesystem::exists(config_dir + path))
                 path = config_dir + path;
             bool allow_backup = config.getBool(prefix + ".allow_backup", false); /// We don't backup users.xml by default.
             addUsersConfigStorage(name, path, include_from_path, dbms_dir, get_zookeeper_function, allow_backup);
@@ -597,7 +567,7 @@ void AccessControl::addStoragesFromMainConfig(
     if (!disk_storage_dir.empty())
         addDiskStorage(DiskAccessStorage::STORAGE_TYPE, disk_storage_dir, /* readonly= */ false, /* allow_backup= */ true);
 
-    String config_dir = pathToGenericString(pathFromString(config_path).remove_filename());
+    String config_dir = std::filesystem::path{config_path}.remove_filename().string();
     String dbms_dir = config.getString("path", DBMS_DEFAULT_PATH);
     String include_from_path = config.getString("include_from", "");
     bool has_user_directories = config.has("user_directories");
@@ -610,7 +580,7 @@ void AccessControl::addStoragesFromMainConfig(
         if (!has_user_directories)
             users_config_path = config_path;
     }
-    else if (pathFromString(users_config_path).is_relative() && std::filesystem::exists(pathFromString(config_dir + users_config_path)))
+    else if (std::filesystem::path{users_config_path}.is_relative() && std::filesystem::exists(config_dir + users_config_path))
         users_config_path = config_dir + users_config_path;
 
     if (!users_config_path.empty())
@@ -629,18 +599,6 @@ void AccessControl::addStoragesFromMainConfig(
 
     if (has_user_directories)
         addStoragesFromUserDirectoriesConfig(config, "user_directories", config_dir, dbms_dir, include_from_path, get_zookeeper_function);
-
-    checkNoDottedNameCollisionsOfUsersConfig();
-}
-
-
-void AccessControl::checkNoDottedNameCollisionsOfUsersConfig() const
-{
-    for (const auto & storage : getStorages())
-    {
-        if (auto users_config_storage = typeid_cast<std::shared_ptr<const UsersConfigAccessStorage>>(storage))
-            users_config_storage->checkNoDottedNameCollisionsWithOtherStorages();
-    }
 }
 
 
@@ -658,6 +616,11 @@ scope_guard AccessControl::subscribeForChanges(AccessEntityType type, const OnCh
 scope_guard AccessControl::subscribeForChanges(const UUID & id, const OnChangedHandler & handler) const
 {
     return changes_notifier->subscribeForChanges(id, handler);
+}
+
+scope_guard AccessControl::subscribeForChanges(const std::vector<UUID> & ids, const OnChangedHandler & handler) const
+{
+    return changes_notifier->subscribeForChanges(ids, handler);
 }
 
 bool AccessControl::insertImpl(const UUID & id, const AccessEntityPtr & entity, bool replace_if_exists, bool throw_if_exists, UUID * conflicting_id)
@@ -973,12 +936,6 @@ AuthResult AccessControl::authenticate(const Credentials & credentials, const Po
 
         const auto auth_result = MultipleAccessStorage::authenticate(credentials, address, *external_authenticators, client_info,
                                                                      allow_no_password, allow_plaintext_password);
-
-        /// The code is marked as used only after the whole authentication succeeded: the credential checks in the storages
-        /// are pure, so a failed attempt (e.g. a wrong password combined with a valid code) cannot consume a valid code.
-        if (!Authentication::consumeOneTimePassword(credentials, auth_result.user_name, auth_result.authentication_data, *one_time_password_usage_tracker))
-            throw Exception(ErrorCodes::WRONG_PASSWORD, "The one-time password has already been used");
-
         if (authentication_quota)
             authentication_quota->reset(QuotaType::FAILED_SEQUENTIAL_AUTHENTICATIONS);
 
@@ -990,33 +947,17 @@ AuthResult AccessControl::authenticate(const Credentials & credentials, const Po
 
         int error_code = ErrorCodes::AUTHENTICATION_FAILED;
 
-        if ((credentials.getUserName().empty() || credentials.getUserName() == "default")
-            && credentials.allowInteractiveBasicAuthenticationInTheBrowser())
-            error_code = ErrorCodes::REQUIRED_PASSWORD;
+        WriteBufferFromOwnString message;
+        message << credentials.getUserName() << ": Authentication failed: password is incorrect, or there is no user with such name";
 
-        /// Preserve the second factor authentication error code.
-        if (getCurrentExceptionCode() == ErrorCodes::REQUIRED_SECOND_FACTOR)
-            error_code = ErrorCodes::REQUIRED_SECOND_FACTOR;
+        /// Better exception message for usability.
+        /// It is typical when users install ClickHouse, type some password and instantly forget it.
+        if (credentials.getUserName().empty() || credentials.getUserName() == "default")
+        {
+            if (credentials.allowInteractiveBasicAuthenticationInTheBrowser())
+                error_code = ErrorCodes::REQUIRED_PASSWORD;
 
-        /// We use the same message for all authentication failures because we don't want to give away any unnecessary information for security reasons.
-        /// Only the log ((*), above) will show the exact reason. Note that (*) logs at information level instead of the default error level as
-        /// authentication failures are not an unusual event.
-        throw Exception(PreformattedMessage{getAuthenticationFailedMessage(credentials.getUserName()),
-            "{}: Authentication failed: password is incorrect, or there is no user with such name",
-            std::vector<std::string>{credentials.getUserName()}}, error_code);
-    }
-}
-
-String AccessControl::getAuthenticationFailedMessage(const String & user_name)
-{
-    WriteBufferFromOwnString message;
-    message << user_name << ": Authentication failed: password is incorrect, or there is no user with such name";
-
-    /// Better exception message for usability.
-    /// It is typical when users install ClickHouse, type some password and instantly forget it.
-    if (user_name.empty() || user_name == "default")
-    {
-        message << R"(
+            message << R"(
 
 If you use ClickHouse Cloud, the password can be reset at https://clickhouse.cloud/
 on the settings page for the corresponding service.
@@ -1027,9 +968,19 @@ and deleting this file will reset the password.
 See also /etc/clickhouse-server/users.xml on the server where ClickHouse is installed.
 
 )";
-    }
+        }
 
-    return message.str();
+        /// Preserve the second factor authentication error code.
+        if (getCurrentExceptionCode() == ErrorCodes::REQUIRED_SECOND_FACTOR)
+            error_code = ErrorCodes::REQUIRED_SECOND_FACTOR;
+
+        /// We use the same message for all authentication failures because we don't want to give away any unnecessary information for security reasons.
+        /// Only the log ((*), above) will show the exact reason. Note that (*) logs at information level instead of the default error level as
+        /// authentication failures are not an unusual event.
+        throw Exception(PreformattedMessage{message.str(),
+            "{}: Authentication failed: password is incorrect, or there is no user with such name",
+            std::vector<std::string>{credentials.getUserName()}}, error_code);
+    }
 }
 
 AccessControl::StoragePtr AccessControl::getStorageForRestore()
@@ -1308,21 +1259,6 @@ std::shared_ptr<const SettingsProfilesInfo> AccessControl::getEnabledSettingsInf
 std::shared_ptr<const SettingsProfilesInfo> AccessControl::getSettingsProfileInfo(const UUID & profile_id)
 {
     return settings_profiles_cache->getSettingsProfileInfo(profile_id);
-}
-
-
-bool AccessControl::isEntityFromUsersConfig(const UUID & id) const
-{
-    auto storage = findStorage(id);
-    return storage && (strcmp(storage->getStorageType(), UsersConfigAccessStorage::STORAGE_TYPE) == 0);
-}
-
-
-bool AccessControl::shouldSkipSQLAccessEntityForUser(const UUID & policy_id, const UUID & user_id) const
-{
-    return doesForbidSQLAccessEntitiesTargetingUsersConfig()
-        && isEntityFromUsersConfig(user_id)
-        && !isEntityFromUsersConfig(policy_id);
 }
 
 
