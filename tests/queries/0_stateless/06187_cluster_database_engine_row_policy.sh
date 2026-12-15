@@ -8,6 +8,7 @@ CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --enable_database_cluster=1"
 
 # A read through a `Cluster` database must apply the row policy of the current user on the remote
 # server, like a `Distributed` table does. `prefer_localhost_replica = 0` sends the query over the network.
+# `serialize_query_plan = 1` skips row policies on remote server: https://github.com/ClickHouse/ClickHouse/issues/112891
 
 NO_SECRET_DB="${CLICKHOUSE_DATABASE}_no_secret"
 WITH_SECRET_DB="${CLICKHOUSE_DATABASE}_with_secret"
@@ -27,10 +28,10 @@ ${CLICKHOUSE_CLIENT} --query "
 "
 
 echo '-- cluster without a secret: the user sees only the allowed rows'
-${CLICKHOUSE_CLIENT} --user "${TEST_USER}" --query "SELECT id FROM ${NO_SECRET_DB}.t ORDER BY id SETTINGS prefer_localhost_replica = 0"
+${CLICKHOUSE_CLIENT} --user "${TEST_USER}" --query "SELECT id FROM ${NO_SECRET_DB}.t ORDER BY id SETTINGS prefer_localhost_replica = 0, serialize_query_plan = 0"
 
 echo '-- cluster with a secret: the user sees only the allowed rows'
-${CLICKHOUSE_CLIENT} --user "${TEST_USER}" --query "SELECT DISTINCT id FROM ${WITH_SECRET_DB}.t ORDER BY id SETTINGS prefer_localhost_replica = 0"
+${CLICKHOUSE_CLIENT} --user "${TEST_USER}" --query "SELECT DISTINCT id FROM ${WITH_SECRET_DB}.t ORDER BY id SETTINGS prefer_localhost_replica = 0, serialize_query_plan = 0"
 
 ${CLICKHOUSE_CLIENT} --query "
     DROP DATABASE ${NO_SECRET_DB};
