@@ -70,6 +70,7 @@
 #include <Poco/Util/LayeredConfiguration.h>
 
 #include <algorithm>
+#include <atomic>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <memory>
@@ -1277,12 +1278,26 @@ void HTTPHandler::processQuery(
         context->setClientConnectedCallback(client_connected);
         /// Called for every block read: check the socket (a syscall) at most once per `interactive_delay`, like `TCPHandler`.
         /// Read the setting at call time, so that the `SETTINGS` clause of the query (applied later in `executeQuery`) takes effect.
-        auto last_peer_check = std::make_shared<AtomicStopwatch>();
-        append_callback([&context, client_connected, last_peer_check](const Progress &)
+        /// The first call always checks, so that a client that is already gone is noticed even if the query reads
+        /// all its data within the first interval and then spends a long time in processing without further callbacks.
+        struct PeerCheckThrottle
         {
-            const double peer_check_interval_seconds = static_cast<double>(context->getSettingsRef()[Setting::interactive_delay]) / 1'000'000;
-            if (!last_peer_check->compareAndRestart(peer_check_interval_seconds))
-                return;
+            AtomicStopwatch last_check;
+            std::atomic<bool> checked_once{false};
+        };
+        auto peer_check_throttle = std::make_shared<PeerCheckThrottle>();
+        append_callback([&context, client_connected, peer_check_throttle](const Progress &)
+        {
+            if (peer_check_throttle->checked_once.exchange(true, std::memory_order_relaxed))
+            {
+                const double peer_check_interval_seconds = static_cast<double>(context->getSettingsRef()[Setting::interactive_delay]) / 1'000'000;
+                if (!peer_check_throttle->last_check.compareAndRestart(peer_check_interval_seconds))
+                    return;
+            }
+            else
+            {
+                peer_check_throttle->last_check.restart();
+            }
             if (!client_connected())
                 context->killCurrentQuery();
         });
