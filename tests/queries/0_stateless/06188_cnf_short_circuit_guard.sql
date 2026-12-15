@@ -63,6 +63,8 @@ SELECT x FROM typed WHERE NOT NOT v ORDER BY x SETTINGS convert_query_to_cnf = 0
 DROP TEMPORARY TABLE typed;
 
 DROP TEMPORARY TABLE data;
+-- Parallel replicas cannot read a temporary MergeTree table, the replicas do not receive it (#74229).
+SET enable_parallel_replicas = 0;
 CREATE TEMPORARY TABLE data (id UInt8, x Int32, s String) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO data VALUES (1, -3, 'bad'), (2, 0, 'true'), (3, 5, 'false');
 
