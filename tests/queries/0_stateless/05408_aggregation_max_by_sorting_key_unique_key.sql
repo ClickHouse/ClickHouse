@@ -4,6 +4,8 @@
 -- Here the last granule of the run `k = 1` is overwritten with `k = 2`, so its rows are hidden in the first part.
 -- `granules` prints the `MaxBySortingKey` step of `EXPLAIN indexes = 1`, or 'not applied'.
 
+-- Disable force_primary_key_reverse_order: Test output depends on the physical sort order or on index analysis of an ascending key
+SET force_primary_key_reverse_order = 0;
 SET enable_unique_key = 1;
 SET enable_parallel_replicas = 0;
 -- One part per `INSERT`, so that the number of granules is deterministic.

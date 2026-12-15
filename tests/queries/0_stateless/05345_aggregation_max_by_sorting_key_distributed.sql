@@ -5,10 +5,15 @@
 -- Every query is run with the optimization off and on: the results must be equal, and with it on both shards
 -- read fewer rows.
 
+-- Disable force_primary_key_reverse_order: Test output depends on the physical sort order or on index analysis of an ascending key
+SET force_primary_key_reverse_order = 0;
 SET enable_parallel_replicas = 0;
 -- The injection splits the read ranges with `PartsSplitter` after this optimization, which can read skipped granules
 -- again: the result is the same, but the rows read are not.
 SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
+-- Reading in order for `optimize_aggregation_in_order` splits the kept ranges among the streams, and with 2 streams the
+-- `min` query reads one more granule: the result is the same, but the rows read are not.
+SET optimize_aggregation_in_order = 0;
 -- One part per `INSERT`, so that the number of granules is deterministic.
 SET max_block_size = 65409, max_insert_block_size = 1048449, min_insert_block_size_rows = 1048449, min_insert_block_size_bytes = 0;
 

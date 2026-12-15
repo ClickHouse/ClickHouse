@@ -3,6 +3,8 @@
 -- rows, so it does not prove a granule unnecessary. The optimization is not applied.
 -- `granules` prints the `MaxBySortingKey` step of `EXPLAIN indexes = 1`, or 'not applied'.
 
+-- Disable force_primary_key_reverse_order: Test output depends on the physical sort order or on index analysis of an ascending key
+SET force_primary_key_reverse_order = 0;
 SET enable_parallel_replicas = 0;
 SET query_plan_lower_array_join_function = 0;
 -- One part per `INSERT`, so that the number of granules is deterministic.

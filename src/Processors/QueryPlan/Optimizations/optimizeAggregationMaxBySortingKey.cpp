@@ -304,6 +304,10 @@ static void tryApply(
     const auto table_metadata = reading->getMergeTreeData().getInMemoryMetadataPtr(reading->getContext(), /*bypass_metadata_cache=*/ false);
     if (metadata->hasUniqueKey() || table_metadata->hasUniqueKey())
         return;
+    /// A masking policy rewrites the columns inside the reader, so the runs and the order by the stored key would not hold
+    /// for the read values.
+    if (reading->getMergeTreeData().hasEnabledMaskingPolicies(reading->getContext()))
+        return;
     /// The reader computes `DEFAULT` and `MATERIALIZED` expressions for the rows of parts that do not have the column
     /// (e.g. added by `ALTER TABLE ... ADD COLUMN`), or that are converted to a new type, and a function there may depend
     /// on all rows read (`rowNumberInAllBlocks`), also through a referenced column (`DEFAULT x` with `x ALIAS
@@ -604,8 +608,9 @@ static void tryApply(
             {
                 rows_after.assign(num_selected, 0);
                 size_t rows_from_next = 0;
-                for (size_t i = num_selected; i-- > 0;)
+                for (size_t next = num_selected; next > 0; --next)
                 {
+                    const size_t i = next - 1;
                     const size_t granule = selected[i];
                     rows_after[i] = (i + 1 < num_selected && same_prefix(granule, selected[i + 1])) ? rows_from_next : 0;
                     rows_from_next = known_rows(granule, continues_run(granule)) + rows_after[i];

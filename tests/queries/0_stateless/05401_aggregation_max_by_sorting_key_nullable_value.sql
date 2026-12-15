@@ -5,6 +5,8 @@
 -- The only non-NULL value is in the middle granule of the run, which the optimization would skip.
 -- `granules` prints the `MaxBySortingKey` step of `EXPLAIN indexes = 1`, or 'not applied'.
 
+-- Disable force_primary_key_reverse_order: Test output depends on the physical sort order or on index analysis of an ascending key
+SET force_primary_key_reverse_order = 0;
 SET enable_parallel_replicas = 0;
 -- One part per `INSERT`, so that the number of granules is deterministic.
 SET max_block_size = 65409, max_insert_block_size = 1048449, min_insert_block_size_rows = 1048449, min_insert_block_size_bytes = 0;
