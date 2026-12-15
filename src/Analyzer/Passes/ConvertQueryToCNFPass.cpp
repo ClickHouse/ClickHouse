@@ -742,11 +742,9 @@ bool isLogicalFunctionName(std::string_view name)
     return name == "and" || name == "or" || name == "not";
 }
 
-/// The CNF puts the atoms in another order, so it can run any atom on fewer or on more rows than the filter as written.
-/// A stateful, side-effecting or query-nondeterministic function anywhere in the filter therefore keeps it as written.
-/// A function that can throw keeps it only when it is guarded and not in the first atom: it is in a conjunct of the top-level
-/// `and` after the first one (they are filtered one after another), or short-circuit evaluation executes it lazily in the
-/// first one (the laziness of `mustFollowPrecedingConditions` in MergeTreeWhereOptimizer.cpp).
+/// The CNF reorders atoms, so an atom can run on other rows than in the filter as written. That matters for a stateful,
+/// side-effecting or query-nondeterministic function anywhere, and for a guarded function that can throw: one in a later
+/// conjunct of the top-level `and` (conjuncts are filtered one after another), or executed lazily in the first conjunct.
 bool conversionCanChangeEvaluatedRows(const QueryTreeNodePtr & filter, ShortCircuitFunctionEvaluation short_circuit_function_evaluation)
 {
     enum class Laziness : uint8_t
@@ -873,7 +871,6 @@ void optimizeNode(QueryTreeNodePtr & node, const TableExpressionNodes & table_ex
     if (containsCorrelatedSubquery(node))
         return;
 
-    /// The CNF could run a guarded function that can throw, or a stateful, side-effecting or nondeterministic one, on other rows.
     if (conversionCanChangeEvaluatedRows(node, settings[Setting::short_circuit_function_evaluation]))
         return;
 
