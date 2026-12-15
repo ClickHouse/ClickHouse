@@ -10374,7 +10374,7 @@ Skip whole Iceberg manifest files whose partition summaries in the manifest list
     DECLARE(Bool, use_kdb_sort_order, true, R"(
 Use the order of the rows of kdb+ tables to read only the rows that the conditions of a query can hold for: the key of a table with the [KDB](/reference/engines/table-engines/integrations/kdb) engine (`ORDER BY`), and the attributes `s#` (sorted) and `p#` (parted) of the columns in the files. If it is disabled, all rows of the partitions that a query reads are read and filtered.
 )", 0, \
-        {"26.12", true, true, "New setting."}) \
+        {"27.1", true, true, "New setting."}) \
     DECLARE(Bool, use_join_runtime_filters_for_iceberg_pruning, true, R"(
 Skip the Parquet row groups and pages of any read from object storage (`s3`, `azureBlobStorage`, `hdfs` and their table engines, `Iceberg`, `DeltaLake`, `Hudi`), and whole data files of an Iceberg table, that cannot contain a key of a JOIN runtime filter (see [enable_join_runtime_filters](#enable_join_runtime_filters)). Once the build side of the join finishes, the filter's keys (or their min/max range, if the set is too large) are checked against the column bounds in the Iceberg manifest files, the row group statistics and the page index. Files requested earlier are read in full. Row groups and pages are pruned only by a key the file stores under the column's own name, so not by a Hive partition column, a virtual column, a Delta Lake column stored under another name or a column with a default expression.
 
@@ -12335,7 +12335,7 @@ Enable the `MSSQL` table engine and the `mssql` table function for integration w
     DECLARE(Bool, enable_kdb, false, R"(
 Enable the `KDB` table engine and the `kdb` table function for reading and writing the tables of kdb+ databases.
 )", EXPERIMENTAL, \
-        {"26.12", false, false, "New setting."}) \
+        {"27.1", false, false, "New setting."}) \
     DECLARE(Bool, enable_oracle, false, R"(
 Enable the `Oracle` table engine and the `oracle` table function for integration with Oracle Database.
 )", EXPERIMENTAL, \

@@ -994,7 +994,10 @@ ColumnPtr convertColumnImpl(const ColumnPtr & column, const DataTypePtr & from, 
                 return converted;
             /// A null is the default value of the type of the column, not what the default value of another type is converted to:
             /// an empty string and not a zero that is written as a string.
-            return replaceNullsWithDefault(converted, nullable.getNullMapData(), to->getDefault());
+            auto null_map = nullable.tryGetNullMapData();
+            if (!null_map)
+                return converted;
+            return replaceNullsWithDefault(converted, *null_map, to->getDefault());
         }
     }
 

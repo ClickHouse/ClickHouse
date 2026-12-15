@@ -123,6 +123,13 @@ ColumnPtr castForWrite(const ColumnWithTypeAndName & column, const ColumnKind & 
     return res->convertToFullColumnIfConst();
 }
 
+/// The bytes of the null map of a column, or nothing for a column without a null map: it has no nulls.
+const UInt8 * getNullMapOrNothing(const ColumnNullable & column)
+{
+    auto null_map = column.tryGetNullMapData();
+    return null_map ? null_map->data() : nullptr;
+}
+
 String serializeUInt64(UInt64 value)
 {
     String res(8, '\0');
@@ -237,7 +244,7 @@ private:
                     }
                 }
                 else
-                    serializeValues(kind.type, nullable.getNestedColumn(), nullable.getNullMapData().data(), begin, count, values);
+                    serializeValues(kind.type, nullable.getNestedColumn(), getNullMapOrNothing(nullable), begin, count, values);
             }
 
             return writeVector(count);
@@ -331,7 +338,7 @@ void serializeNestedLists(const ColumnKind & kind, const IColumn & lists, UInt64
 
     const auto & array = assert_cast<const ColumnArray &>(lists);
     const auto & nullable = assert_cast<const ColumnNullable &>(array.getData());
-    serializeValues(kind.type, nullable.getNestedColumn(), nullable.getNullMapData().data(), 0, nullable.size(), values);
+    serializeValues(kind.type, nullable.getNestedColumn(), getNullMapOrNothing(nullable), 0, nullable.size(), values);
     const auto & offsets = array.getOffsets();
     for (size_t i = 0; i < rows; ++i)
         unalignedStoreLittleEndian<UInt64>(ends.data() + i * 8, last_end + offsets[i]);
@@ -1285,7 +1292,7 @@ std::unique_ptr<ColumnFiles> TableWriter::createColumn(
         ColumnPtr values = castForWrite(column, kind);
         const auto & nullable = assert_cast<const ColumnNullable &>(*values);
         PODArray<char> data;
-        serializeValues(kind.type, nullable.getNestedColumn(), nullable.getNullMapData().data(), 0, rows, data);
+        serializeValues(kind.type, nullable.getNestedColumn(), getNullMapOrNothing(nullable), 0, rows, data);
         bool is_sorted = set_sorted && hasKnownOrder(kind.type) && areValuesSorted(kind.type, data.data(), rows);
 
         auto & file = files->files.emplace_back(std::make_unique<FileWriter>(column_path, compression, replace));
@@ -1345,7 +1352,7 @@ void TableWriter::appendValuesColumn(
     ColumnPtr values = castForWrite(column, {info.type, 0});
     const auto & nullable = assert_cast<const ColumnNullable &>(*values);
     PODArray<char> data;
-    serializeValues(info.type, nullable.getNestedColumn(), nullable.getNullMapData().data(), 0, rows, data);
+    serializeValues(info.type, nullable.getNestedColumn(), getNullMapOrNothing(nullable), 0, rows, data);
 
     /// The attribute `s#` stays if the values do not decrease with the new rows either.
     bool keeps_order = false;
