@@ -67,9 +67,31 @@ echo "an insert with the setting off writes no statistics"
 run t_off "INSERT INTO t_off $(values 0 1000);"
 run t_off "INSERT INTO t_off $(values 1000 1000) SETTINGS iceberg_write_table_statistics_ndv = 0;"
 stats t_off "${NAMES}"
-echo "nor does the next insert, whose parent has rows but no sketches"
-run t_off "INSERT INTO t_off $(values 2000 1000);"
+echo "an insert and an update on a parent with rows but no sketches sketch nothing"
+# A commit that sketched its rows logs that its parent has no sketches.
+logs=$(run t_off "INSERT INTO t_off $(values 2000 1000); ALTER TABLE t_off UPDATE s = 'updated' WHERE id = 1;" --send_logs_level=debug 2>&1) \
+    || echo "failed: ${logs}"
+echo "commits that sketched: $(grep -c "parent snapshot has rows but no sketches" <<< "${logs}")"
 stats t_off "${NAMES}"
+echo "after TRUNCATE, an insert writes the sketches of its rows"
+run t_off "TRUNCATE TABLE t_off; INSERT INTO t_off $(values 0 1000);"
+stats t_off "${NAMES}"
+
+echo "a malformed statistics entry lets an insert and an update commit without statistics"
+local_query "CREATE TABLE t_malformed (id Int64, s String) ENGINE = IcebergLocal('${WORK_DIR}/t_malformed/');
+    INSERT INTO t_malformed SELECT number, toString(number % 10) FROM numbers(1000);"
+python3 - "$(find "${WORK_DIR}/t_malformed/metadata/" -name '*.metadata.json' | sort -V | tail -n 1)" <<'PYEOF'
+import json, sys
+path = sys.argv[1]
+metadata = json.load(open(path))
+metadata['statistics'].insert(0, None)
+json.dump(metadata, open(path, 'w'))
+PYEOF
+local_query "CREATE TABLE t_malformed ENGINE = IcebergLocal('${WORK_DIR}/t_malformed/');
+    INSERT INTO t_malformed SELECT number + 1000, toString(number % 10) FROM numbers(1000);
+    ALTER TABLE t_malformed UPDATE s = 'updated' WHERE id = 1;
+    SELECT count(), countIf(s = 'updated') FROM t_malformed;"
+stats t_malformed "id s"
 
 echo "a parent blob kept from an earlier snapshot is not unioned"
 local_query "CREATE TABLE t_stale (id Int64, s String) ENGINE = IcebergLocal('${WORK_DIR}/t_stale/');

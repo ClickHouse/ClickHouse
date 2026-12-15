@@ -426,7 +426,8 @@ void IcebergWriteSession::readLatestMetadata()
     if (partititon_spec->getArray(Iceberg::f_fields)->size() > 0)
         partitioner = ChunkPartitioner(partititon_spec->getArray(Iceberg::f_fields), current_schema->getArray(Iceberg::f_fields), context, header_with_sort_columns);
 
-    write_column_sketches = shouldWriteIcebergTableStatisticsNdv(context, catalog);
+    write_column_sketches
+        = shouldWriteIcebergTableStatisticsNdv(context, catalog) && canWriteIcebergTableStatisticsNdvOnCurrentSnapshot(metadata);
 }
 
 IcebergWriteSession::~IcebergWriteSession()
