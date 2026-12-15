@@ -5,3 +5,6 @@ window_batches	1	1
 agg_multiblock_parity	1	1	1	1
 agg_multiblock_events	1	1	1	1
 guard_throw_skipped	1	1
+non_mask_update_events	1	1	1	1
+named_tuple_parity	1	1	1	1	1	1	1	1	1
+named_tuple_events	1	1	1	1	1

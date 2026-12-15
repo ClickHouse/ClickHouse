@@ -118,6 +118,19 @@ SQL
 done
 
 $CLICKHOUSE_CLIENT --multiquery <<'SQL'
+DROP TABLE IF EXISTS t_non_mask_update;
+CREATE TABLE t_non_mask_update (id UInt64, payload UInt64) ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
+         enable_row_mask_update_coalescing = 0, enable_row_mask_typed_set_union = 1;
+INSERT INTO t_non_mask_update SELECT number, 0 FROM numbers(1, 6);
+ALTER TABLE t_non_mask_update
+    UPDATE payload = 10 WHERE id IN (1, 2),
+    UPDATE payload = 20 WHERE id IN (3, 4)
+    SETTINGS mutations_sync = 2;
+SQL
+wait_part_log "t_non_mask_update"
+
+$CLICKHOUSE_CLIENT --multiquery <<'SQL'
 SYSTEM FLUSH LOGS part_log;
 SELECT 'matrix_parity',
     (SELECT groupArray((id, _row_exists)) FROM (SELECT id, _row_exists FROM t_matrix_0 ORDER BY id SETTINGS apply_deleted_mask = 0))
@@ -166,5 +179,119 @@ SELECT 'guard_throw_skipped',
     = (SELECT groupArray((k, _row_exists)) FROM (SELECT k, _row_exists FROM t_guard_throw_1 ORDER BY k SETTINGS apply_deleted_mask = 0)),
     (SELECT sum(ProfileEvents['RowMaskReadySubquerySetUnionBatches']) FROM system.part_log WHERE database = currentDatabase() AND table = 't_guard_throw_1' AND event_type = 'MutatePart') = 0;
 
-DROP TABLE t_matrix_0, t_matrix_1, t_win_0, t_win_1, t_agg_0, t_agg_1, t_guard_throw_0, t_guard_throw_1;
+SELECT 'non_mask_update_events',
+    (SELECT groupArray((id, payload)) FROM (SELECT id, payload FROM t_non_mask_update ORDER BY id)) = [(1, 10), (2, 10), (3, 20), (4, 20), (5, 0), (6, 0)],
+    (SELECT count() FROM system.part_log WHERE database = currentDatabase() AND table = 't_non_mask_update' AND event_type = 'MutatePart' AND error = 0) >= 1,
+    (SELECT sum(ProfileEvents['RowMaskTypedSetUnionPrechecks']) FROM system.part_log WHERE database = currentDatabase() AND table = 't_non_mask_update' AND event_type = 'MutatePart') = 0,
+    (SELECT sum(ProfileEvents['RowMaskReadySubquerySetUnionBatches']) FROM system.part_log WHERE database = currentDatabase() AND table = 't_non_mask_update' AND event_type = 'MutatePart') = 0;
+
+DROP TABLE t_matrix_0, t_matrix_1, t_win_0, t_win_1, t_agg_0, t_agg_1, t_guard_throw_0, t_guard_throw_1, t_non_mask_update;
+SQL
+
+local_agg_engine="Aggregating""MergeTree"
+local_mem_engine="Mem""ory"
+$CLICKHOUSE_LOCAL --enable_named_columns_in_function_tuple 1 --multiquery <<SQL
+CREATE TABLE ev_snap (step String, batches UInt64, prechecks UInt64) ENGINE = ${local_mem_engine};
+CREATE TABLE t_named_cnt1_0 (id UInt64, a UInt64, b UInt64, s AggregateFunction(sum, UInt64)) ENGINE = ${local_agg_engine} ORDER BY (id, a, b)
+SETTINGS index_granularity = 1024, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
+         enable_row_mask_update_coalescing = 0, enable_row_mask_typed_set_union = 0, count_affected_rows_in_mutations = 1;
+CREATE TABLE t_named_cnt1_1 AS t_named_cnt1_0 SETTINGS enable_row_mask_typed_set_union = 1;
+CREATE TABLE t_named_cnt0_0 AS t_named_cnt1_0 SETTINGS count_affected_rows_in_mutations = 0;
+CREATE TABLE t_named_cnt0_1 AS t_named_cnt0_0 SETTINGS enable_row_mask_typed_set_union = 1;
+CREATE TABLE t_named_same_0 AS t_named_cnt1_0;
+CREATE TABLE t_named_same_1 AS t_named_cnt1_1;
+CREATE TABLE t_named_lit_0 AS t_named_cnt1_0;
+CREATE TABLE t_named_lit_1 AS t_named_cnt1_1;
+CREATE TABLE t_named_lit_same_1 AS t_named_cnt1_1;
+
+INSERT INTO t_named_cnt1_0
+SELECT id, a, b, sumState(toUInt64(1))
+FROM (
+    SELECT toUInt64(1) AS id, toUInt64(1) AS a, toUInt64(2) AS b
+    UNION ALL SELECT toUInt64(2), toUInt64(2), toUInt64(1)
+    UNION ALL SELECT toUInt64(10 + number), toUInt64(50000 + number), toUInt64(50000 + number) FROM numbers(70000)
+    UNION ALL SELECT toUInt64(80001), toUInt64(10), toUInt64(20)
+    UNION ALL SELECT toUInt64(80002), toUInt64(20), toUInt64(10)
+    UNION ALL SELECT toUInt64(90000), toUInt64(99), toUInt64(99)
+) GROUP BY id, a, b;
+INSERT INTO t_named_cnt1_1 SELECT * FROM t_named_cnt1_0;
+INSERT INTO t_named_cnt0_0 SELECT * FROM t_named_cnt1_0;
+INSERT INTO t_named_cnt0_1 SELECT * FROM t_named_cnt1_0;
+INSERT INTO t_named_same_0 SELECT * FROM t_named_cnt1_0;
+INSERT INTO t_named_same_1 SELECT * FROM t_named_cnt1_0;
+INSERT INTO t_named_lit_0 SELECT * FROM t_named_cnt1_0 WHERE a < 100;
+INSERT INTO t_named_lit_1 SELECT * FROM t_named_lit_0;
+INSERT INTO t_named_lit_same_1 SELECT * FROM t_named_lit_0;
+
+INSERT INTO ev_snap SELECT 's0', sumIf(value, event = 'RowMaskReadySubquerySetUnionBatches'), sumIf(value, event = 'RowMaskTypedSetUnionPrechecks') FROM system.events;
+ALTER TABLE t_named_cnt1_0
+    UPDATE _row_exists = 0 WHERE id IN (SELECT toUInt64(90000)),
+    UPDATE _row_exists = 0 WHERE tuple(a, b) IN (SELECT tuple(toUInt64(10) AS x, toUInt64(20) AS y)),
+    UPDATE _row_exists = 0 WHERE tuple(a AS y, b AS x) IN (SELECT tuple(toUInt64(1) AS x, toUInt64(2) AS y))
+    SETTINGS mutations_sync = 2;
+ALTER TABLE t_named_cnt1_1
+    UPDATE _row_exists = 0 WHERE id IN (SELECT toUInt64(90000)),
+    UPDATE _row_exists = 0 WHERE tuple(a, b) IN (SELECT tuple(toUInt64(10) AS x, toUInt64(20) AS y)),
+    UPDATE _row_exists = 0 WHERE tuple(a AS y, b AS x) IN (SELECT tuple(toUInt64(1) AS x, toUInt64(2) AS y))
+    SETTINGS mutations_sync = 2;
+INSERT INTO ev_snap SELECT 's1', sumIf(value, event = 'RowMaskReadySubquerySetUnionBatches'), sumIf(value, event = 'RowMaskTypedSetUnionPrechecks') FROM system.events;
+
+ALTER TABLE t_named_cnt0_0
+    UPDATE _row_exists = 0 WHERE id IN (SELECT toUInt64(90000)),
+    UPDATE _row_exists = 0 WHERE tuple(a, b) IN (SELECT tuple(toUInt64(10) AS x, toUInt64(20) AS y)),
+    UPDATE _row_exists = 0 WHERE tuple(a AS y, b AS x) IN (SELECT tuple(toUInt64(1) AS x, toUInt64(2) AS y))
+    SETTINGS mutations_sync = 2;
+ALTER TABLE t_named_cnt0_1
+    UPDATE _row_exists = 0 WHERE id IN (SELECT toUInt64(90000)),
+    UPDATE _row_exists = 0 WHERE tuple(a, b) IN (SELECT tuple(toUInt64(10) AS x, toUInt64(20) AS y)),
+    UPDATE _row_exists = 0 WHERE tuple(a AS y, b AS x) IN (SELECT tuple(toUInt64(1) AS x, toUInt64(2) AS y))
+    SETTINGS mutations_sync = 2;
+INSERT INTO ev_snap SELECT 's2', sumIf(value, event = 'RowMaskReadySubquerySetUnionBatches'), sumIf(value, event = 'RowMaskTypedSetUnionPrechecks') FROM system.events;
+
+ALTER TABLE t_named_same_0
+    UPDATE _row_exists = 0 WHERE id IN (SELECT toUInt64(90000)),
+    UPDATE _row_exists = 0 WHERE tuple(a AS y, b AS x) IN (SELECT tuple(toUInt64(10) AS x, toUInt64(20) AS y)),
+    UPDATE _row_exists = 0 WHERE tuple(a AS y, b AS x) IN (SELECT tuple(toUInt64(1) AS x, toUInt64(2) AS y))
+    SETTINGS mutations_sync = 2;
+ALTER TABLE t_named_same_1
+    UPDATE _row_exists = 0 WHERE id IN (SELECT toUInt64(90000)),
+    UPDATE _row_exists = 0 WHERE tuple(a AS y, b AS x) IN (SELECT tuple(toUInt64(10) AS x, toUInt64(20) AS y)),
+    UPDATE _row_exists = 0 WHERE tuple(a AS y, b AS x) IN (SELECT tuple(toUInt64(1) AS x, toUInt64(2) AS y))
+    SETTINGS mutations_sync = 2;
+INSERT INTO ev_snap SELECT 's3', sumIf(value, event = 'RowMaskReadySubquerySetUnionBatches'), sumIf(value, event = 'RowMaskTypedSetUnionPrechecks') FROM system.events;
+
+ALTER TABLE t_named_lit_0
+    UPDATE _row_exists = 0 WHERE tuple(a, b) IN (tuple(toUInt64(10) AS x, toUInt64(20) AS y), tuple(toUInt64(99) AS x, toUInt64(99) AS y)),
+    UPDATE _row_exists = 0 WHERE tuple(a AS y, b AS x) IN (tuple(toUInt64(1) AS x, toUInt64(2) AS y), tuple(toUInt64(1) AS x, toUInt64(2) AS y))
+    SETTINGS mutations_sync = 2;
+ALTER TABLE t_named_lit_1
+    UPDATE _row_exists = 0 WHERE tuple(a, b) IN (tuple(toUInt64(10) AS x, toUInt64(20) AS y), tuple(toUInt64(99) AS x, toUInt64(99) AS y)),
+    UPDATE _row_exists = 0 WHERE tuple(a AS y, b AS x) IN (tuple(toUInt64(1) AS x, toUInt64(2) AS y), tuple(toUInt64(1) AS x, toUInt64(2) AS y))
+    SETTINGS mutations_sync = 2;
+INSERT INTO ev_snap SELECT 's4', sumIf(value, event = 'RowMaskReadySubquerySetUnionBatches'), sumIf(value, event = 'RowMaskTypedSetUnionPrechecks') FROM system.events;
+
+ALTER TABLE t_named_lit_same_1
+    UPDATE _row_exists = 0 WHERE tuple(a AS y, b AS x) IN (tuple(toUInt64(10) AS x, toUInt64(20) AS y), tuple(toUInt64(99) AS x, toUInt64(99) AS y)),
+    UPDATE _row_exists = 0 WHERE tuple(a AS y, b AS x) IN (tuple(toUInt64(1) AS x, toUInt64(2) AS y), tuple(toUInt64(1) AS x, toUInt64(2) AS y))
+    SETTINGS mutations_sync = 2;
+INSERT INTO ev_snap SELECT 's5', sumIf(value, event = 'RowMaskReadySubquerySetUnionBatches'), sumIf(value, event = 'RowMaskTypedSetUnionPrechecks') FROM system.events;
+
+SELECT 'named_tuple_parity',
+    (SELECT groupArray((a, b)) FROM (SELECT a, b FROM t_named_cnt1_1 WHERE a < 100 ORDER BY a, b)) = [(1, 2), (20, 10)],
+    (SELECT count() FROM t_named_cnt1_0) = (SELECT count() FROM t_named_cnt1_1),
+    (SELECT groupArray(affected_rows) FROM system.mutations WHERE table = 't_named_cnt1_1') = [1, 1, 1],
+    (SELECT groupArray((a, b)) FROM (SELECT a, b FROM t_named_cnt0_1 WHERE a < 100 ORDER BY a, b)) = [(1, 2), (20, 10)],
+    (SELECT count() FROM t_named_cnt0_0) = (SELECT count() FROM t_named_cnt0_1),
+    (SELECT groupArray((a, b)) FROM (SELECT a, b FROM t_named_same_1 WHERE a < 100 ORDER BY a, b)) = [(1, 2), (10, 20)],
+    (SELECT count() FROM t_named_same_0) = (SELECT count() FROM t_named_same_1),
+    (SELECT groupArray((a, b)) FROM (SELECT a, b FROM t_named_lit_1 ORDER BY a, b)) = [(2, 1), (20, 10)],
+    (SELECT groupArray((a, b, _row_exists)) FROM (SELECT a, b, _row_exists FROM t_named_lit_0 ORDER BY a, b SETTINGS apply_deleted_mask = 0))
+    = (SELECT groupArray((a, b, _row_exists)) FROM (SELECT a, b, _row_exists FROM t_named_lit_1 ORDER BY a, b SETTINGS apply_deleted_mask = 0));
+
+SELECT 'named_tuple_events',
+    (SELECT batches FROM ev_snap WHERE step = 's1') = (SELECT batches FROM ev_snap WHERE step = 's0'),
+    (SELECT batches FROM ev_snap WHERE step = 's2') = (SELECT batches FROM ev_snap WHERE step = 's1'),
+    (SELECT batches FROM ev_snap WHERE step = 's3') > (SELECT batches FROM ev_snap WHERE step = 's2'),
+    (SELECT prechecks FROM ev_snap WHERE step = 's4') = (SELECT prechecks FROM ev_snap WHERE step = 's3'),
+    (SELECT prechecks FROM ev_snap WHERE step = 's5') > (SELECT prechecks FROM ev_snap WHERE step = 's4');
 SQL

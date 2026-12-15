@@ -180,6 +180,7 @@ public:
 
     [[nodiscard]] static bool isDiscreteFixedWidthKeyType(const DataTypePtr & type);
     [[nodiscard]] static bool sameExactKeyType(const DataTypePtr & lhs, const DataTypePtr & rhs);
+    [[nodiscard]] bool canGrowWithinLimits(size_t additional_rows, size_t max_result_bytes, size_t extra_bytes = 0) const;
 
     /// Copies ready in-memory fixed-width `Set`s (or fixed-width `Tuple` `Set`s) into a new `Set`
     /// without explicit elements. Returns null when any source has spilled or exceeds spill thresholds,

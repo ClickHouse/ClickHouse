@@ -5525,31 +5525,55 @@ bool MutateTask::prepare()
         && isWidePart(ctx->source_part) && isPerFilePartStorage(ctx->source_part->getDataPartStorage())
         && !MutationHelpers::hasDynamicColumnsWithoutRecordedSubstreams(ctx->source_part)
         && !MutationHelpers::haveMutationsOfDynamicColumns(ctx->source_part, ctx->commands_for_part);
-    const auto check_row_mask_commands = [&](const MutationCommands & commands, bool allow_readonly)
+    const auto inspect_row_mask_commands = [&](const MutationCommands & commands) -> std::pair<bool, bool>
     {
-        if (commands.size() < 2 || commands.size() > max_coalescing_commands)
-            return false;
+        if (commands.size() < 2 || commands.size() > max_coalescing_commands
+            || !ctx->metadata_snapshot || ctx->metadata_snapshot->getColumns().hasPhysical(RowExistsColumn::name))
+            return {false, false};
         UInt64 input_bytes = 0;
+        bool all_row_mask_updates = true;
+        size_t row_mask_updates = 0;
         for (const auto & command : commands)
         {
-            const bool allowed_readonly = allow_readonly && (command.type == MutationCommand::MATERIALIZE_INDEX
-                || command.type == MutationCommand::MATERIALIZE_PROJECTION || command.type == MutationCommand::MATERIALIZE_STATISTICS);
-            const auto alter = command.ast();
+            const bool allowed_readonly = command.type == MutationCommand::MATERIALIZE_INDEX
+                || command.type == MutationCommand::MATERIALIZE_PROJECTION || command.type == MutationCommand::MATERIALIZE_STATISTICS;
             if (command.has_partition || command.ast_text.size() > max_coalescing_ast_bytes - input_bytes
-                || (command.type != MutationCommand::UPDATE && !allowed_readonly)
-                || (command.type == MutationCommand::UPDATE && !alter) || (alter && (alter->partition || alter->partitions)))
-                return false;
+                || (command.type != MutationCommand::UPDATE && !allowed_readonly))
+                return {false, false};
             input_bytes += command.ast_text.size();
+
+            const auto alter = command.ast();
+            if ((command.type == MutationCommand::UPDATE && !alter) || (alter && (alter->partition || alter->partitions)))
+                return {false, false};
+            if (command.type != MutationCommand::UPDATE)
+            {
+                all_row_mask_updates = false;
+                continue;
+            }
+            const auto * assignment = (alter->update_assignments && alter->update_assignments->children.size() == 1)
+                ? alter->update_assignments->children[0]->as<ASTAssignment>()
+                : nullptr;
+            const auto * assigned_value = assignment ? assignment->expression()->as<ASTLiteral>() : nullptr;
+            const bool is_row_mask_update = alter->predicate && assignment && assignment->column_name == RowExistsColumn::name
+                && assigned_value && assigned_value->value == Field(UInt64(0)) && assigned_value->tryGetAlias().empty();
+            if (is_row_mask_update)
+                ++row_mask_updates;
+            else
+                all_row_mask_updates = false;
         }
-        return true;
+        return {all_row_mask_updates && row_mask_updates >= 2, row_mask_updates >= 2};
     };
-    const auto check_both_streams = [&](bool allow_readonly)
+    bool can_unite_row_mask_precheck = false;
+    bool can_unite_row_mask_stages = false;
+    if (unite_row_mask_sets_enabled)
     {
-        return unite_row_mask_sets_enabled && check_row_mask_commands(ctx->commands_for_part, allow_readonly)
-            && (commands_for_execution == &ctx->commands_for_part || check_row_mask_commands(*commands_for_execution, allow_readonly));
-    };
-    const bool can_unite_row_mask_precheck = check_both_streams(false);
-    const bool can_unite_row_mask_stages = check_both_streams(true);
+        const auto [orig_precheck, orig_stages] = inspect_row_mask_commands(ctx->commands_for_part);
+        const auto [exec_precheck, exec_stages] = (commands_for_execution == &ctx->commands_for_part)
+            ? std::pair{orig_precheck, orig_stages}
+            : inspect_row_mask_commands(*commands_for_execution);
+        can_unite_row_mask_precheck = orig_precheck && exec_precheck;
+        can_unite_row_mask_stages = orig_stages && exec_stages;
+    }
 
     const auto check_operation_is_not_cancelled = [&my_ctx = *ctx](const Progress &) { my_ctx.checkOperationIsNotCanceled(); };
     const auto cancel_mutate_entry = [&my_ctx = *ctx] { (*my_ctx.mutate_entry)->is_cancelled.store(true, std::memory_order_relaxed); };

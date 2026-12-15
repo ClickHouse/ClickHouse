@@ -364,6 +364,7 @@ def test_rollup_subquery_is_not_coalesced():
 
 
 def test_typed_set_union_respects_background_set_limit():
+    node.query("DROP TABLE IF EXISTS t_typed_union_limit")
     node.query(
         "CREATE TABLE t_typed_union_limit (n UInt64) ENGINE = MergeTree ORDER BY n "
         "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
@@ -371,10 +372,30 @@ def test_typed_set_union_respects_background_set_limit():
     )
     node.query("INSERT INTO t_typed_union_limit VALUES (1), (2), (3), (4), (5)")
     node.query(
-        "ALTER TABLE t_typed_union_limit UPDATE _row_exists = 0 WHERE n IN (1), UPDATE _row_exists = 0 WHERE n IN (2), "
-        "UPDATE _row_exists = 0 WHERE n IN (SELECT toUInt64(3)), UPDATE _row_exists = 0 WHERE n IN (SELECT toUInt64(4)) SETTINGS mutations_sync = 2"
+        "ALTER TABLE t_typed_union_limit "
+        "UPDATE _row_exists = 0 WHERE n IN (1), "
+        "UPDATE _row_exists = 0 WHERE n IN (2) "
+        "SETTINGS mutations_sync = 2"
+    )
+    node.query(
+        "ALTER TABLE t_typed_union_limit "
+        "UPDATE _row_exists = 0 WHERE n IN (SELECT toUInt64(3)), "
+        "UPDATE _row_exists = 0 WHERE n IN (SELECT toUInt64(4)) "
+        "SETTINGS mutations_sync = 2"
     )
     assert node.query("SELECT n FROM t_typed_union_limit ORDER BY n") == "5\n"
+    node.query("SYSTEM FLUSH LOGS part_log")
+    assert (
+        node.query(
+            "SELECT "
+            "sum(ProfileEvents['RowMaskTypedSetUnionPrechecks']) = 0, "
+            "sum(ProfileEvents['RowMaskReadySubquerySetUnionBatches']) = 0 "
+            "FROM system.part_log "
+            "WHERE database = currentDatabase() AND table = 't_typed_union_limit' "
+            "AND event_type = 'MutatePart' AND error = 0"
+        )
+        == "1\t1\n"
+    )
 
 
 def test_typed_set_union_preserves_short_circuit_throwing_guards():

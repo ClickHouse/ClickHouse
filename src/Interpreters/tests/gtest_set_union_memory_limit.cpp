@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -127,6 +128,19 @@ TEST(SetMemoryLimit, AvailableMemoryAndTightHardLimitSkips)
         auto united = Set::tryUniteReadyFixedWidthSets(u64_sets, makeKeyHeader(u64), 2 * rows_per_source, 0, 0);
         ASSERT_NE(united, nullptr);
         EXPECT_EQ(united->getTotalRowCount(), 2 * rows_per_source);
+
+        auto empty_u64 = std::make_shared<Set>(SizeLimits{}, 0, false);
+        empty_u64->setHeader(makeKeyHeader(u64));
+        EXPECT_TRUE(empty_u64->canGrowWithinLimits(64, 0, 0));
+        EXPECT_FALSE(empty_u64->canGrowWithinLimits(64, 1, 0));
+        auto empty_str = std::make_shared<Set>(SizeLimits{}, 0, false);
+        empty_str->setHeader(makeKeyHeader(make_intrusive<DataTypeString>()));
+        EXPECT_FALSE(empty_str->canGrowWithinLimits(16, 0, 0));
+        CurrentThread::flushUntrackedMemory();
+        tracker.setHardLimit(tracker.get() + 64 * 1024);
+        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
+        EXPECT_TRUE(empty_u64->canGrowWithinLimits(16, 0, 0));
+        EXPECT_FALSE(empty_u64->canGrowWithinLimits(16, 0, 64 * 1024));
     });
 }
 
