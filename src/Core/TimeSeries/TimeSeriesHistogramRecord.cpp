@@ -308,7 +308,8 @@ void TimeSeriesHistogramRecord::deserialize(PODArray<char> & to, ReadBuffer & in
 
     swapBytesOfArraysOnBigEndian(record);
 
-    /// The hint and the flavour go to columns of `Enum8` and `Bool`, which hold no other values.
+    /// The domains of `Enum8` and `Bool` are smaller than those of the `Int8` and `UInt8` columns that store them, and the columns
+    /// accept any value, so a hint or a flavour outside its type has to be rejected here.
     if (record.counter_reset_hint > static_cast<UInt8>(TimeSeriesHistogramCounterResetHint::Gauge))
         throw Exception(ErrorCodes::INCORRECT_DATA,
             "Cannot deserialize data: a histogram has the counter reset hint {}", static_cast<UInt32>(record.counter_reset_hint));

@@ -51,30 +51,24 @@ public:
         return TimeSeriesHistogramsColumns::getHistogramGridType();
     }
 
-    explicit AggregateFunctionTimeSeriesHistogramGridWriter(IColumn & column)
+    AggregateFunctionTimeSeriesHistogramGridWriter(IColumn & column, size_t grid_size_)
         : array(typeid_cast<ColumnArray &>(column))
         , elements(typeid_cast<ColumnNullable &>(array.getData()))
         , null_map(elements.getNullMapColumn())
         , payloads(makeTimeSeriesHistogramPayloadColumnsViewFromPayloadTuple(typeid_cast<ColumnTuple &>(elements.getNestedColumn())))
+        , grid_size(grid_size_)
     {
     }
 
-    /// Reserves space for `rows_count` more rows with `elements_count` grid points in all of them.
-    void reserve(size_t rows_count, size_t elements_count)
+    /// Reserves space for `rows_count` more rows, of which `rows_with_histograms` can have histograms.
+    void reserve(size_t rows_count, size_t rows_with_histograms)
     {
         array.getOffsets().reserve(array.getOffsets().size() + rows_count);
 
-        const size_t size = elements.size() + elements_count;
-        null_map.getData().reserve_exact(size);
-        for (IColumn * const column : payloads.getPayloadColumnsInStoredOrder())
-        {
-            /// Only the offsets of the buckets and of the custom values: how many of them the histograms have is not known
-            /// in advance, and many of these arrays stay empty, e.g. the ones of the other flavour.
-            if (auto * const array_column = typeid_cast<ColumnArray *>(column))
-                array_column->getOffsets().reserve_exact(size);
-            else
-                column->reserve(size);
-        }
+        /// The memory of the elements is reserved at the first stored histogram (see `openRow`): a row can end up
+        /// without histograms, e.g. if the newest histogram in the lookback window of a grid point is stale, and
+        /// a batch of such rows must not take memory for elements that are never written.
+        candidate_rows_with_histograms = rows_with_histograms;
     }
 
     void addRow()
@@ -102,6 +96,8 @@ public:
     void finishRow()
     {
         array.getOffsets().push_back(elements.size());
+        if (candidate_rows_with_histograms)
+            --candidate_rows_with_histograms;
     }
 
     /// Adds a row without histograms.
@@ -115,15 +111,33 @@ private:
     /// Once per row, so it stays out of the inlined `store`.
     NO_INLINE void openRow(size_t grid_index)
     {
+        reserveElements();
         for (size_t i = 0; i < grid_index; ++i)
             elements.insertDefault();
         row_opened = true;
+    }
+
+    void reserveElements()
+    {
+        const size_t size = elements.size() + candidate_rows_with_histograms * grid_size;
+        null_map.getData().reserve_exact(size);
+        for (IColumn * const column : payloads.getPayloadColumnsInStoredOrder())
+        {
+            /// Only the offsets of the buckets and of the custom values: how many of them the histograms have is not known
+            /// in advance, and many of these arrays stay empty, e.g. the ones of the other flavour.
+            if (auto * const array_column = typeid_cast<ColumnArray *>(column))
+                array_column->getOffsets().reserve_exact(size);
+            else
+                column->reserve(size);
+        }
     }
 
     ColumnArray & array;
     ColumnNullable & elements;
     ColumnUInt8 & null_map;                                         /// Of `elements`.
     const TimeSeriesHistogramPayloadColumnsMutableView payloads;    /// Over the nested tuple of `elements`.
+    const size_t grid_size = 0;
+    size_t candidate_rows_with_histograms = 0;
     bool row_opened = false;
 };
 
@@ -183,7 +197,7 @@ public:
     AggregateFunctionTimeSeriesResultWriter(IColumn & column, size_t grid_size_)
         : grid_size(grid_size_)
         , values(typeid_cast<ColumnTuple &>(column).getColumn(0), grid_size)
-        , histograms(typeid_cast<ColumnTuple &>(column).getColumn(1))
+        , histograms(typeid_cast<ColumnTuple &>(column).getColumn(1), grid_size)
     {
     }
 
@@ -192,7 +206,7 @@ public:
     void reserve(size_t rows_count, size_t rows_with_values, size_t rows_with_histograms)
     {
         values.reserve(rows_count, rows_with_values);
-        histograms.reserve(rows_count, rows_with_histograms * grid_size);
+        histograms.reserve(rows_count, rows_with_histograms);
     }
 
     /// A row without a result at any grid point.
