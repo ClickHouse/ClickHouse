@@ -529,7 +529,7 @@ void validateTreeSize(const QueryTreeNodePtr & node,
             nodes_to_process.emplace_back(constant_node->getSourceExpression(), false);
     }
 
-    if (tree_size > max_size || node_to_tree_size.size() > max_size)
+    if (tree_size > max_size)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Query tree is too big. Maximum: {}",
             max_size);

@@ -50,8 +50,6 @@ void assertNoArrayJoinOutside(const QueryTreeNodePtr & node,
 
 /** Validate tree size. If size of tree is greater than max size throws exception.
   * Additionally for each node in tree, update node to tree size map.
-  * The map holds all the nodes validated with it. If it holds more than max size nodes, throws exception too:
-  * this bounds the nodes that were resolved and then dropped.
   */
 void validateTreeSize(const QueryTreeNodePtr & node,
     size_t max_size,

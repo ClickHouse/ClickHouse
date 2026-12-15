@@ -1,5 +1,9 @@
 the results of the lambdas are dropped
 1
+the lambdas return their arguments
+1
+the copies of the lambdas are counted for the whole query
+4	2
 the copies of the aliases are counted together
 0	0	0	0	0	0
 the uses of an alias are counted together
