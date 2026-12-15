@@ -5,21 +5,18 @@
 
 if (SANITIZE STREQUAL "memory")
     set (ENABLE_EMBEDDED_COMPILER_DEFAULT OFF)
-    set (ENABLE_DWARF_PARSER_DEFAULT OFF)
 else()
     set (ENABLE_EMBEDDED_COMPILER_DEFAULT ${ENABLE_LIBRARIES})
-    set (ENABLE_DWARF_PARSER_DEFAULT ${ENABLE_LIBRARIES})
 endif()
 
 option (ENABLE_EMBEDDED_COMPILER "Enable JIT compilation" ${ENABLE_EMBEDDED_COMPILER_DEFAULT})
-option (ENABLE_DWARF_PARSER "Enable DWARF input format" ${ENABLE_DWARF_PARSER_DEFAULT})
 option (ENABLE_BLAKE3 "Enable BLAKE3 function" ${ENABLE_LIBRARIES})
 
 if (ENABLE_GPU AND NOT ENABLE_EMBEDDED_COMPILER)
     message(FATAL_ERROR "ENABLE_GPU requires ENABLE_EMBEDDED_COMPILER: the GPU engine compiles its expressions with LLVM")
 endif()
 
-if (NOT ENABLE_EMBEDDED_COMPILER AND NOT ENABLE_DWARF_PARSER AND NOT ENABLE_BLAKE3)
+if (NOT ENABLE_EMBEDDED_COMPILER AND NOT ENABLE_BLAKE3)
     message(STATUS "Not using LLVM")
     return()
 endif()
@@ -338,6 +335,11 @@ set(LLVM_COMPILE_DEFINITIONS
 #   another library, `LLVMDebugInfoDWARF`, and is not affected.
 # - `LLVM_DISABLE_ASM_PRINTING`: the instruction printer, the assembly streamer and the assembly parser.
 #   The GPU engine compiles to PTX, which is text, so it keeps them.
+# - `LLVM_DISABLE_OPTIONAL_PASSES`: the passes that the default optimization pipeline adds only when they are asked
+#   for: with a profile (PGO, sample PGO, MemProf), with options that are off by default (the Attributor, NewGVN,
+#   the IR outliner, ...), and the passes for OpenMP and coroutines, which do nothing on code without them. The JIT
+#   and the GPU engine optimize their modules with this pipeline and never ask for them, so the generated code is the
+#   same (about 3.5 MiB of the binary).
 # Turn the option off to print the assembly of the compiled code (`PRINT_ASSEMBLY` in `CHJIT.cpp`).
 option (LLVM_TRIM_FOR_JIT "Leave out the parts of LLVM that the JIT never runs" ON)
 if (LLVM_TRIM_FOR_JIT)
@@ -346,6 +348,7 @@ if (LLVM_TRIM_FOR_JIT)
         LLVM_DISABLE_FAST_ISEL
         LLVM_DISABLE_PIPELINE_PARSING
         LLVM_DISABLE_DEBUG_INFO_EMISSION
+        LLVM_DISABLE_OPTIONAL_PASSES
     )
     if (NOT LLVM_ENABLE_NVPTX)
         list (APPEND LLVM_COMPILE_DEFINITIONS LLVM_DISABLE_ASM_PRINTING)
@@ -1042,7 +1045,7 @@ endif()
 #
 # Create the interface library that ClickHouse links against
 #
-if (NOT ENABLE_EMBEDDED_COMPILER AND NOT ENABLE_DWARF_PARSER)
+if (NOT ENABLE_EMBEDDED_COMPILER)
     set (REQUIRED_LLVM_LIBRARIES LLVMSupport)
 else()
     set (REQUIRED_LLVM_LIBRARIES

@@ -1,3 +1,4 @@
+#include <Columns/ColumnLowCardinality.h>
 #include <Core/Block.h>
 #include <Core/SortCursor.h>
 #include <Core/callOnTypeIndex.h>
@@ -21,6 +22,51 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int LOGICAL_ERROR;
+}
+
+namespace
+{
+
+/// Whether `SortQueueVariants` has the queues of the cursors that are specialized for this type of a column.
+/// It does not have them for the 512-bit types, see the comment at `SortQueueVariants::QueueVariants`.
+template <typename ColumnType>
+constexpr bool has_specialized_sort_queue = true;
+
+template <> constexpr bool has_specialized_sort_queue<ColumnVector<UInt512>> = false;
+template <> constexpr bool has_specialized_sort_queue<ColumnVector<Int512>> = false;
+template <> constexpr bool has_specialized_sort_queue<ColumnDecimal<Decimal512>> = false;
+
+SortCursorImpl::SortValueColumn makeSortValueColumn(const IColumn * column, const UInt8 * null_map)
+{
+    SortCursorImpl::SortValueColumn result{.column = column, .null_map = null_map};
+    if (const auto * low_cardinality_column = typeid_cast<const ColumnLowCardinality *>(column))
+    {
+        const auto & dictionary = low_cardinality_column->getDictionary();
+        result.values = low_cardinality_column->getIndexes().getRawData().data();
+        result.values_type = TypeIndex::LowCardinality;
+        result.index_size = static_cast<UInt8>(low_cardinality_column->getSizeOfIndexType());
+        result.dictionary_has_null = dictionary.nestedColumnIsNullable();
+        result.dictionary_values = dictionary.getNestedNotNullableColumn().get();
+        return result;
+    }
+
+    auto set_values = [&]<typename T>()
+    {
+        if (const auto * vector_column = typeid_cast<const ColumnVector<T> *>(column))
+        {
+            result.values = vector_column->getData().data();
+            result.values_type = TypeToTypeIndex<T>;
+            return true;
+        }
+        return false;
+    };
+    set_values.template operator()<UInt8>() || set_values.template operator()<UInt16>() || set_values.template operator()<UInt32>()
+        || set_values.template operator()<UInt64>() || set_values.template operator()<Int8>() || set_values.template operator()<Int16>()
+        || set_values.template operator()<Int32>() || set_values.template operator()<Int64>()
+        || set_values.template operator()<Float32>() || set_values.template operator()<Float64>();
+    return result;
+}
+
 }
 
 void SortCursorImpl::reset(const Block & block, IColumnPermutation * perm)
@@ -51,9 +97,9 @@ void SortCursorImpl::reset(const Columns & columns, const Block & block, UInt64 
         sort_columns.push_back(columns[column_number].get());
 
         if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(sort_columns.back()))
-            sort_value_columns.push_back({&nullable_column->getNestedColumn(), nullable_column->getNullMapData().data()});
+            sort_value_columns.push_back(makeSortValueColumn(&nullable_column->getNestedColumn(), nullable_column->getNullMapRawDataOrZeros()));
         else
-            sort_value_columns.push_back({sort_columns.back(), nullptr});
+            sort_value_columns.push_back(makeSortValueColumn(sort_columns.back(), nullptr));
 
 #if USE_EMBEDDED_COMPILER
         if (desc.compiled_sort_description)
@@ -99,8 +145,9 @@ SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, c
                     using ColumnDataType = typename Types::LeftType;
                     using ColumnType = typename ColumnDataType::ColumnType;
 
-                    initializeQueues<SpecializedSingleColumnSortCursor<ColumnType>>();
-                    return true;
+                    if constexpr (has_specialized_sort_queue<ColumnType>)
+                        initializeQueues<SpecializedSingleColumnSortCursor<ColumnType>>();
+                    return has_specialized_sort_queue<ColumnType>;
                 });
         }
         else
@@ -115,8 +162,9 @@ SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, c
                     using ColumnDataType = typename Types::LeftType;
                     using ColumnType = typename ColumnDataType::ColumnType;
 
-                    initializeQueues<SpecializedSingleNullableColumnSortCursor<ColumnType>>();
-                    return true;
+                    if constexpr (has_specialized_sort_queue<ColumnType>)
+                        initializeQueues<SpecializedSingleNullableColumnSortCursor<ColumnType>>();
+                    return has_specialized_sort_queue<ColumnType>;
                 });
         }
 
