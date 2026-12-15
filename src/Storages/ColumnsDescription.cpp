@@ -1701,22 +1701,17 @@ std::optional<Block> validateDefaultsWithAnalyzer(
         if (action.type == ActionsDAG::ActionType::ARRAY_JOIN)
             throw Exception(ErrorCodes::THERE_IS_NO_DEFAULT_VALUE, "Unsupported default value that requires ARRAY JOIN action");
 
-    /// The analysis above only derives types, so an expression that fails every time it is computed can pass it, e.g. a
-    /// cast, whose type is its target type whatever it converts from. Executing the expressions on empty columns finds it;
-    /// an error that depends on the values cannot happen without rows. A function that may act on its environment even
-    /// for 0 rows (not foldable, e.g. `aiGenerate`) or is not deterministic (e.g. `dictGet`) is not executed: after its
-    /// arguments are executed, a placeholder stands for it. A query computes its header the same way
-    /// (`ActionsDAG::updateHeader`), so what fails here fails every query that computes the column, even in a branch of
-    /// `if` that no row takes.
+    /// Analysis only derives types, so a default that always fails, such as an impossible cast, passes it. Executing the
+    /// expressions on empty columns finds such failures, but not the ones that depend on values. A function that may act on
+    /// its environment or is not deterministic is not executed: its arguments are, and a placeholder stands for it. A query
+    /// computes its header the same way, so a default rejected here fails every query that computes it.
     if (reject_always_failing_defaults && !context->getSettingsRef()[Setting::allow_default_expressions_that_always_fail])
     {
         auto is_lambda
             = [](const ActionsDAG::Node & node) { return typeid_cast<const DataTypeFunction *>(node.result_type.get()) != nullptr; };
         auto is_safe_function
             = [](const IFunctionBase & function) { return function.isSuitableForConstantFolding() && function.isDeterministic(); };
-        /// A lambda is as safe as its body, and only its caller runs it. With constant arguments, the caller runs it on the
-        /// constant data even without rows, e.g. `arrayMap(x -> aiGenerate(x), ['a'])`, so a caller of an unsafe lambda is
-        /// unsafe too, and a failure in the body of that lambda is not found.
+        /// An unsafe lambda makes its caller unsafe: with constant arguments, the caller runs it even without rows.
         auto is_unsafe = [&](const ActionsDAG::Node & node)
         {
             if (node.type != ActionsDAG::ActionType::FUNCTION || is_lambda(node))
@@ -1736,11 +1731,8 @@ std::optional<Block> validateDefaultsWithAnalyzer(
             if (node.type == ActionsDAG::ActionType::INPUT)
                 node_to_column[&node] = {node.result_type->createColumn(), node.result_type, node.result_name};
 
-        /// The outputs are evaluated children first, so that a failure is reported for the innermost default that contains it:
-        /// with `b DEFAULT a`, the expression of `d DEFAULT b + 1` contains that of `b`, and a failure in it names `b`. Another
-        /// output's expression reaches the node that computes `b`, not `b`'s output, which can be an `ALIAS` of it (the renaming
-        /// above), so the outputs are keyed by the node under their aliases, and each output is evaluated when the walk over
-        /// all the outputs reaches that node.
+        /// Children first, so that a failure names the innermost default containing it. The outputs are keyed by the node under
+        /// their aliases, because another default reaches that node, not the alias.
         UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, VectorWithMemoryTracking<size_t>> outputs_of_node;
         for (size_t i = 0; i != outputs.size(); ++i)
             outputs_of_node[skipAliases(outputs[i])].push_back(i);
@@ -1757,9 +1749,7 @@ std::optional<Block> validateDefaultsWithAnalyzer(
                 {
                     try
                     {
-                        /// Children first: the arguments of an unsafe function are executed before the placeholder replaces
-                        /// it, so that a failure under it is found too (the evaluation does not enter a node that already has
-                        /// a column).
+                        /// Arguments first, so that a failure under an unsafe function is still found.
                         visitNodesPostOrder(
                             {outputs[i]},
                             [&](const ActionsDAG::Node * node)
@@ -1775,9 +1765,7 @@ std::optional<Block> validateDefaultsWithAnalyzer(
                                 std::ignore = ActionsDAG::evaluatePartialResult(
                                     node_to_column, arguments, /*input_rows_count=*/0, {.throw_on_error = true});
 
-                                /// The constant the analysis computed, or else an empty column: never a made-up value,
-                                /// which a function above could act on, e.g. a zero divisor that does not happen with the
-                                /// real value.
+                                /// The constant from the analysis, or an empty column: never a made-up value a function above could act on.
                                 ColumnPtr placeholder = node->column;
                                 if (!placeholder)
                                     placeholder = node->result_type->createColumn();
@@ -1790,10 +1778,7 @@ std::optional<Block> validateDefaultsWithAnalyzer(
                     }
                     catch (Exception & e)
                     {
-                        /// A column with a type also has an output for its default before the conversion to the type,
-                        /// under the made-up name `<column>_tmp_alter<random>` (see `getDefaultExpressionInfoInto`), which
-                        /// is never a column of the table. A failure in the default is found with that output, and is
-                        /// reported for the column.
+                        /// `<column>_tmp_alter<random>` is the output before the conversion to the type: report it for its column.
                         String column = projection_columns[i].name;
                         if (!table_column_names.contains(column))
                             column = column.substr(0, column.rfind("_tmp_alter"));

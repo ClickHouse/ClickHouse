@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # Tags: zookeeper
 
-# The rest of https://github.com/ClickHouse/ClickHouse/issues/44150: after the `ALTER` with a default that always fails,
-# the issue drops the column and adds it again with the right type. Then the column was not visible, and a further
-# `ADD COLUMN` failed with `CANNOT_ASSIGN_ALTER`. Both replicas must have the new column instead. The first `ALTER` is
-# rejected now, so the setting lets it through, as on the server of the issue.
+# The second half of https://github.com/ClickHouse/ClickHouse/issues/44150: after the column is dropped and added again, both replicas have it.
+# The first `ALTER` is rejected now, so the setting lets it through.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

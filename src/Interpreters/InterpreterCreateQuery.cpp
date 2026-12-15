@@ -844,9 +844,7 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
     /// We try to avoid that validation while restoring from a backup because it might be slow or troublesome
     /// (for example, a default expression can contain dictGet() and that dictionary can access remote servers or
     /// require different users to authenticate).
-    /// Defaults that always fail are rejected only in a definition the user writes now, including a full `ATTACH TABLE`: a
-    /// stored or replayed one may predate the check. `mode` excludes loading, replicas of a `Replicated` database and
-    /// recovery from Keeper; the caller also excludes the replays that `mode` does not show, with `check_always_failing_defaults`.
+    /// Only a definition the user writes now is checked: a stored or replayed one may predate the check.
     const bool is_new_user_definition = isFreshDefinition(mode) && !is_restore_from_backup;
     if (!default_expr_info.expr_list->children.empty()
         && (default_expr_info.has_columns_with_default_without_type || is_new_user_definition))

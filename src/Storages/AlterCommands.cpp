@@ -2615,7 +2615,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         backQuote(column_name));
             }
 
-            /// Later commands of the same `ALTER`, such as a type change that checks the default, see the column as `apply` leaves it.
+            /// Keep `all_columns` as `apply` leaves it, so that a later type change in this `ALTER` checks the current default.
             if (command.to_remove == AlterCommand::RemoveProperty::DEFAULT
                 || command.to_remove == AlterCommand::RemoveProperty::MATERIALIZED
                 || command.to_remove == AlterCommand::RemoveProperty::ALIAS)
@@ -2893,9 +2893,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     if (!is_parameterized_view && all_columns.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot DROP or CLEAR all columns");
 
-    /// The defaults this `ALTER` writes, and the stored ones of the columns whose type it writes, must be executable,
-    /// which is checked only on the initiating execution, like the constraint check above: a secondary replay must apply
-    /// what its initiator committed, possibly with a version without this check.
+    /// Only on the initiator, like the constraint check: a replay applies what the initiator committed.
     validateColumnsDefaultsAndGetSampleBlock(
         default_expr_list,
         all_columns.getAll(),

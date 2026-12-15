@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
-# A default expression that fails every time it is computed is rejected when a table is defined
-# (`06134_default_expression_type_check` covers that), but a table that an older server stored with such a default
-# must keep working: it loads, its data is readable, unrelated `ALTER` queries work, a backup of it restores, and a
-# refreshable materialized view over it refreshes. What writes the default anew is still rejected: a copy of the
-# table, a full-definition `ATTACH`, and a `MODIFY COLUMN` that restates its type.
-#
-# Such a definition can no longer be written through SQL, so the stored metadata of tables created with a valid
-# default is edited into the form an older server wrote.
+# A table stored with a default that always fails, before the check, keeps working; writing that default anew is rejected.
+# SQL can no longer write such a definition, so the stored metadata is edited.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -63,13 +57,11 @@ SELECT 'refreshed', id, b FROM db.tgt;
 -- The view refreshes at every start of clickhouse-local, so no later run may exit while a refresh is in progress.
 DROP TABLE db.mv;
 
--- What writes the default anew is rejected: a copy of the table,
+-- Writing the default anew is rejected: a copy of the table, a full \`ATTACH\`, a \`MODIFY COLUMN\` of the type.
 CREATE TABLE db.copy AS db.src; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 CREATE TABLE db.clone CLONE AS db.src; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT 'copies', count() FROM system.tables WHERE database = 'db' AND name IN ('copy', 'clone');
--- a full-definition \`ATTACH\`,
 ATTACH TABLE db.full (v Array(Float32), b Float32 DEFAULT v) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
--- and a \`MODIFY COLUMN\` that restates the type of the column.
 ALTER TABLE db.src MODIFY COLUMN b Float32 CODEC(ZSTD); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
 -- The setting lets such a definition through.

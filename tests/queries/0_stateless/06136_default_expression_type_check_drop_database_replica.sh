@@ -5,9 +5,8 @@
 # Tag no-ordinary-database: tables of a `Replicated` database are restored by their UUID.
 # Tag no-parallel: `SYSTEM DROP DATABASE REPLICA ... FROM ZKPATH` inspects the metadata of all databases of the server.
 
-# `SYSTEM DROP DATABASE REPLICA ... FROM ZKPATH ... WITH TABLES` re-creates the tables of the dropped replica
-# from the definitions stored in Keeper. Such a definition can have a default that always fails, stored before
-# these defaults were rejected: the re-created table must be accepted as it is, like any replayed definition.
+# `SYSTEM DROP DATABASE REPLICA ... WITH TABLES` re-creates tables from the definitions in Keeper,
+# so a stored default that always fails must be accepted.
 # https://github.com/ClickHouse/ClickHouse/issues/44150
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -28,8 +27,7 @@ TABLE_ZK_PATH=$($CLICKHOUSE_CLIENT -q "SELECT zookeeper_path FROM system.replica
 
 # Another replica of the table keeps its metadata in Keeper after the database is dropped.
 $CLICKHOUSE_CLIENT --allow_default_expressions_that_always_fail=1 -q "
-    -- The path is the default one of the table above. It contains the UUID of the table, so it is unique
-    -- and does not need the prefix, which is mentioned only as the name of this replica.
+    -- The default path of the table contains its UUID, so it is unique without the prefix.
     CREATE TABLE t_keep (v Array(Float32), b Float32 DEFAULT v)
     ENGINE = ReplicatedMergeTree('$TABLE_ZK_PATH', 'r_keep_$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX') ORDER BY tuple();
 "

@@ -1,6 +1,4 @@
--- A `DEFAULT`/`MATERIALIZED`/`ALIAS`/`EPHEMERAL` expression that fails every time it is computed (e.g. its type cannot be
--- converted to the declared column type) is rejected at `CREATE`/`ALTER` time, not deferred to `SELECT`/`INSERT`.
--- Tables stored before the check: `06135_default_expression_type_check_stored_definition`.
+-- A column default that fails every time it is computed is rejected at `CREATE`/`ALTER` time.
 -- https://github.com/ClickHouse/ClickHouse/issues/44150
 
 DROP TABLE IF EXISTS t_44150;
@@ -22,8 +20,7 @@ DROP TABLE IF EXISTS t_44150_mv_src;
 DROP TABLE IF EXISTS t_44150_mv_dst;
 DROP DICTIONARY IF EXISTS d_44150;
 
--- A `compatibility` with an earlier version turns the check off. It changes only settings the session has not set
--- itself, so it comes before any `SET allow_default_expressions_that_always_fail` in this test.
+-- `compatibility` changes only settings the session has not set, so it comes first.
 SET compatibility = '26.12';
 CREATE TABLE t_44150_compat (v Array(Float32), b Float32 DEFAULT v) ENGINE = MergeTree ORDER BY tuple();
 SET compatibility = '';
@@ -51,8 +48,7 @@ CREATE TABLE t_44150_str (str String, n UInt32 MATERIALIZED str) ENGINE = MergeT
 INSERT INTO t_44150_str(str) VALUES ('123');
 SELECT n FROM t_44150_str;
 
--- A type-only `ALTER MODIFY COLUMN` keeps the existing default, which must convert to the new type.
--- Converting the data (`String` -> `Float32`) is content-dependent and allowed, but `vector` cannot become `Float32`.
+-- A type-only `MODIFY COLUMN` checks the existing default against the new type.
 CREATE TABLE t_44150_modify (vector Array(Float32), s String DEFAULT vector) ENGINE = MergeTree ORDER BY tuple();
 ALTER TABLE t_44150_modify MODIFY COLUMN s Float32; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
@@ -62,8 +58,7 @@ ALTER TABLE t_44150_modify MODIFY COLUMN s UInt64;
 INSERT INTO t_44150_modify (vector) VALUES ([1, 2, 3]);
 SELECT s FROM t_44150_modify;
 
--- A later command of the same `ALTER` sees the default as the earlier ones leave it: a type change checks the default
--- the column has at that point, not the one stored before the `ALTER`.
+-- Within one `ALTER`, a type change checks the default that the earlier commands leave.
 -- A removed default leaves nothing to check.
 CREATE TABLE t_44150_remove (v Array(Float32), b String DEFAULT v) ENGINE = MergeTree ORDER BY tuple();
 ALTER TABLE t_44150_remove MODIFY COLUMN b REMOVE DEFAULT, MODIFY COLUMN b Float32;
@@ -123,9 +118,7 @@ ALTER TABLE t_44150_alter ADD COLUMN ok Float32 DEFAULT v[1];
 -- A `MODIFY COLUMN` of only the default keeps the type of the column.
 ALTER TABLE t_44150_alter MODIFY COLUMN ok DEFAULT v; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
--- A function that may not run at DDL time is not executed: one that is not evaluated during constant folding
--- (`aiGenerate`), and one that is not deterministic (`rand`, `dictGet`). What stands for it has no value: `intDiv` by it
--- does not divide by a made-up zero. The dictionary is never loaded.
+-- A function that is not foldable or not deterministic is not executed, and no made-up value stands for it.
 CREATE DICTIONARY d_44150 (k UInt64, v String) PRIMARY KEY k SOURCE(NULL()) LAYOUT(FLAT()) LIFETIME(0);
 CREATE TABLE t_44150_safe
 (
@@ -139,8 +132,7 @@ CREATE TABLE t_44150_safe
 -- Its arguments are executed, though: one that always fails fails every query that computes the column.
 CREATE TABLE t_44150_expr (k UInt64, v Array(Float32), o String DEFAULT dictGetOrDefault('d_44150', 'v', k, toString(toFloat32(v)))) ENGINE = MergeTree ORDER BY k; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
--- A lambda is as safe as its body, and a function that applies an unsafe lambda is not executed either: with constant
--- arguments it would run the body on the constant data even without rows (here: `aiGenerate`, requiring credentials).
+-- A function that applies an unsafe lambda is not executed either.
 CREATE TABLE t_44150_lambda
 (
     k UInt64,
@@ -169,8 +161,7 @@ CREATE TABLE t_44150_values
 ) ENGINE = MergeTree ORDER BY tuple();
 SELECT 'values accepted';
 
--- The setting turns the check off; the default then fails when it is computed, even in a branch that no row takes:
--- an `INSERT` computes the header of the defaults first.
+-- The setting turns the check off: the default fails when it is computed instead.
 SET allow_default_expressions_that_always_fail = 1;
 CREATE TABLE t_44150_allowed (v Array(Float32), b Float32 DEFAULT v) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE t_44150_branch (v Array(Float32), s Float32 DEFAULT if(length(v) > 100, toFloat32(v), 0)) ENGINE = MergeTree ORDER BY tuple();
@@ -182,8 +173,7 @@ INSERT INTO t_44150_branch (v) VALUES ([1]); -- { serverError ILLEGAL_TYPE_OF_AR
 -- The structure of a table function is not checked: the default is computed only for the fields missing from the data.
 SELECT * FROM format(CSV, 'v Array(Float32), b Float32 DEFAULT v', '"[1]",2');
 
--- An ordinary view and a `TO` materialized view never compute their column defaults, so a default there that would
--- always fail is not rejected.
+-- An ordinary view and a `TO` materialized view never compute their defaults, so they are not checked.
 CREATE VIEW v_44150 (v Array(Float32), b Float32 DEFAULT v) AS SELECT [toFloat32(1)] AS v, toFloat32(2) AS b;
 CREATE TABLE t_44150_mv_src (v Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE t_44150_mv_dst (v Array(Float32), b Float32) ENGINE = MergeTree ORDER BY tuple();
