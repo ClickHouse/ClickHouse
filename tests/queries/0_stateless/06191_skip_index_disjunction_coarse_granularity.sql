@@ -1,5 +1,3 @@
--- Tags: no-parallel-replicas
--- no-parallel-replicas: use_skip_indexes_on_data_read is not supported with parallel replicas
 -- Random settings limits: merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability=(0, 0)
 -- `PartsSplitter` fault injection reads the granule on each layer border twice, which changes `read_rows`.
 
@@ -60,7 +58,7 @@ SELECT count() FROM t_g4 WHERE id >= 32065 AND (x = 1 OR y = 1);
 
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, read_rows FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('06191_t_g4', '06191_t_mixed')
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query AND log_comment IN ('06191_t_g4', '06191_t_mixed')
 ORDER BY log_comment;
 
 SELECT 'Full scan';
