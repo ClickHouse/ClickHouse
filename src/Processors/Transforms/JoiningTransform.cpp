@@ -132,7 +132,11 @@ IProcessor::Status JoiningTransform::prepare()
         {
             auto & probe = inputs.front();
             probe.setNeeded();
-            if (!probe.isFinished())
+
+            /// A chunk without rows tells nothing about the left side, so the next one is looked at. The port is not needed
+            /// after `pull(true)`, and its producer is not told about it: with a return at this point nothing would wake
+            /// this transform up, neither the next chunk nor the end of the left side.
+            while (!has_input && !probe.isFinished())
             {
                 if (!probe.hasData())
                     return Status::NeedData;
@@ -140,9 +144,10 @@ IProcessor::Status JoiningTransform::prepare()
                 has_virtual_row = isVirtualRow(input_chunk);
                 has_input = input_chunk.hasRows() || has_virtual_row;
                 if (!has_input)
-                    return Status::NeedData;
+                    probe.setNeeded();
             }
-            else
+
+            if (!has_input)
             {
                 build_finished_input->close();
                 stream_probe_empty = true;
