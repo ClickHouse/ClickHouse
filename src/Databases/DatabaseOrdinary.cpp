@@ -158,11 +158,31 @@ struct TableWithNamedDiskReferences
     NameSet referenced_disks;
 };
 
+/// The storage policy of a `Distributed` table, its fifth engine argument, if it is a string literal.
+std::optional<String> tryGetDistributedStoragePolicyName(const ASTCreateQuery & create_query)
+{
+    if (!create_query.storage || !create_query.storage->engine || create_query.storage->engine->name != "Distributed")
+        return {};
+
+    const auto & arguments = create_query.storage->engine->arguments;
+    if (!arguments || arguments->children.size() < 5)
+        return {};
+
+    const auto * literal = arguments->children[4]->as<ASTLiteral>();
+    if (!literal || literal->value.getType() != Field::Types::String)
+        return {};
+    return literal->value.safeGet<String>();
+}
+
 /// Fills `defined` and `referenced` from the storage settings of the table: the inline `disk(...)` definition,
 /// a `disk` setting with the name of a disk, and the implicit storage policy of a disk (`storage_policy = '__<disk>'`),
-/// which may belong to a disk defined inline by another table.
+/// which may belong to a disk defined inline by another table. The same policy may be the storage policy of a `Distributed` table.
 void collectCustomDiskNames(const ASTCreateQuery & create_query, const ContextPtr & context, NameSet & defined, NameSet & referenced)
 {
+    if (auto policy_name = tryGetDistributedStoragePolicyName(create_query);
+        policy_name && policy_name->starts_with(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX))
+        referenced.insert(policy_name->substr(strlen(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX)));
+
     if (!create_query.storage || !create_query.storage->settings)
         return;
 
@@ -207,14 +227,18 @@ bool hasInlineDiskDefinition(const ASTCreateQuery & create_query)
 
 /// The disks that the storage settings of the table refer to by name and that do not exist now: with the `disk` setting
 /// or with the implicit storage policy of the disk (`storage_policy = '__<disk>'`). Unlike `collectCustomDiskNames`,
-/// it resolves nothing.
+/// it resolves nothing. The same is done for the storage policy of a `Distributed` table.
 NameSet getMissingDisksReferencedByName(const ASTCreateQuery & create_query, const ContextPtr & context)
 {
+    NameSet missing;
+    if (auto policy_name = tryGetDistributedStoragePolicyName(create_query);
+        policy_name && policy_name->starts_with(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX) && !context->tryGetStoragePolicy(*policy_name))
+        missing.insert(policy_name->substr(strlen(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX)));
+
     if (!create_query.storage || !create_query.storage->settings)
-        return {};
+        return missing;
 
     const auto & changes = create_query.storage->settings->changes;
-    NameSet missing;
     /// The implicit storage policy is created by the table defining the disk after the disk itself, and the table
     /// requires the policy to exist (see `MergeTreeSettings::resolveDiskSetting`). So the disk counts as missing until
     /// its policy exists: while the defining table is being loaded by another query, the disk may exist already.
@@ -231,6 +255,59 @@ NameSet getMissingDisksReferencedByName(const ASTCreateQuery & create_query, con
             missing.insert(disk_name);
     }
     return missing;
+}
+
+/// Calls `process` for the tables defining the disks `missing_disks` inline with `disk(...)`, and for the tables defining the
+/// disks those refer to by name (e.g. a disk wrapped by a `cache` disk) and that are not in `disks`, so that an unrelated
+/// table that cannot be loaded does not affect others. A table is processed after the tables defining the disks it refers to.
+/// `Table` has the fields `defined_disks`, `referenced_disks` (see `collectCustomDiskNames`) and `selected` (initially false).
+template <typename Table, typename Process>
+void forEachTableDefiningDisks(std::vector<Table> & tables, const NameSet & missing_disks, const DisksMap & disks, Process && process)
+{
+    NameSet needed = missing_disks;
+    bool changed = true;
+    while (changed)
+    {
+        changed = false;
+        for (auto & table : tables)
+        {
+            if (table.selected
+                || !std::any_of(table.defined_disks.begin(), table.defined_disks.end(), [&](const String & name) { return needed.contains(name); }))
+                continue;
+
+            table.selected = true;
+            changed = true;
+            for (const auto & name : table.referenced_disks)
+            {
+                if (!disks.contains(name))
+                    needed.insert(name);
+            }
+        }
+    }
+    std::erase_if(tables, [](const Table & table) { return !table.selected; });
+
+    while (!tables.empty())
+    {
+        auto is_defined_by_other_table = [&](const Table & table, const String & name)
+        {
+            return std::any_of(tables.begin(), tables.end(), [&](const Table & other)
+            {
+                return &other != &table && other.defined_disks.contains(name);
+            });
+        };
+        auto ready = std::find_if(tables.begin(), tables.end(), [&](const Table & table)
+        {
+            return std::none_of(table.referenced_disks.begin(), table.referenced_disks.end(),
+                [&](const String & name) { return is_defined_by_other_table(table, name); });
+        });
+        /// With a cycle of references, processing the table reports the missing disk.
+        if (ready == tables.end())
+            ready = tables.begin();
+
+        auto table = std::move(*ready);
+        tables.erase(ready);
+        process(table);
+    }
 }
 
 /// With `lazy_load_tables`, a table defining a disk inline with `disk(...)` creates the disk only when it is loaded on first
@@ -613,6 +690,12 @@ void DatabaseOrdinary::loadTablesMetadata(ContextPtr local_context, ParsedTables
             lazy_replicated_create_queries[qualified_name.table] = ast;
         }
 
+        if (database_metadata_disk_settings[DatabaseMetadataDiskSetting::lazy_load_tables] && hasInlineDiskDefinition(*create_query))
+        {
+            std::lock_guard lock(mutex);
+            lazy_create_queries_defining_disks_of_metadata_scan.push_back(ast);
+        }
+
         {
             SelectIntersectExceptQueryVisitor::Data data{local_context->getSettingsRef()[Setting::intersect_default_mode], local_context->getSettingsRef()[Setting::except_default_mode]};
             SelectIntersectExceptQueryVisitor{data}.visit(ast);
@@ -883,6 +966,16 @@ void DatabaseOrdinary::loadTableFromMetadata(
 
     LOG_TRACE(log, "Loading table {}", name.getFullName());
 
+    /// With `lazy_load_tables`, a table defining a disk inline is loaded only on first access, and creates the disk only then.
+    /// A table loaded eagerly (e.g. `Distributed`) that refers to such a disk by name needs the disk now. Destroyed after the
+    /// table is created, which holds registrations of its own then.
+    CustomDiskRegistrations disk_registrations_of_lazy_tables;
+    if (database_metadata_disk_settings[DatabaseMetadataDiskSetting::lazy_load_tables] && !hasInlineDiskDefinition(query))
+    {
+        if (auto missing_disks = getMissingDisksReferencedByName(query, local_context); !missing_disks.empty())
+            disk_registrations_of_lazy_tables = createDisksDefinedByLazyTables(missing_disks);
+    }
+
     constexpr size_t max_tries = 3;
     size_t tries = 0;
     time_t sleep_time = 1;
@@ -1082,56 +1175,51 @@ void DatabaseOrdinary::loadLazyTablesDefiningDisks(const NameSet & missing_disks
         tables.push_back(std::move(table_defining_disks));
     }
 
-    /// Only the tables defining the missing disks are loaded, and the tables defining the disks those refer to by name
-    /// (e.g. a disk wrapped by a `cache` disk), so that an unrelated table that cannot be loaded does not affect others.
-    auto disks = getContext()->getDisksMap();
-    NameSet needed = missing_disks;
-    bool changed = true;
-    while (changed)
+    forEachTableDefiningDisks(tables, missing_disks, getContext()->getDisksMap(), [](const TableDefiningDisks & table)
     {
-        changed = false;
-        for (auto & table : tables)
-        {
-            if (table.selected
-                || !std::any_of(table.defined_disks.begin(), table.defined_disks.end(), [&](const String & name) { return needed.contains(name); }))
-                continue;
+        if (!table.table->is_dropped && !table.table->is_detached && !table.table->getLoadedTable())
+            table.table->getNested();
+    });
+}
 
-            table.selected = true;
-            changed = true;
-            for (const auto & name : table.referenced_disks)
-            {
-                if (!disks.contains(name))
-                    needed.insert(name);
-            }
-        }
-    }
-    std::erase_if(tables, [](const TableDefiningDisks & table) { return !table.selected; });
-
-    /// A table is loaded after the selected tables defining the disks it refers to. The loading of such a table waits for
-    /// no other table, so waiting for it cannot form a cycle.
-    while (!tables.empty())
+CustomDiskRegistrations DatabaseOrdinary::createDisksDefinedByLazyTables(const NameSet & missing_disks) const
+{
+    struct TableDefiningDisks
     {
-        auto is_defined_by_other_table = [&](const TableDefiningDisks & table, const String & name)
-        {
-            return std::any_of(tables.begin(), tables.end(), [&](const TableDefiningDisks & other)
-            {
-                return &other != &table && other.defined_disks.contains(name);
-            });
-        };
-        auto ready = std::find_if(tables.begin(), tables.end(), [&](const TableDefiningDisks & table)
-        {
-            return std::none_of(table.referenced_disks.begin(), table.referenced_disks.end(),
-                [&](const String & name) { return is_defined_by_other_table(table, name); });
-        });
-        /// With a cycle of references, the loading reports the missing disk.
-        if (ready == tables.end())
-            ready = tables.begin();
+        ASTPtr create_query;
+        NameSet defined_disks;
+        NameSet referenced_disks;
+        bool selected = false;
+    };
 
-        auto table = ready->table;
-        tables.erase(ready);
-        if (!table->is_dropped && !table->is_detached && !table->getLoadedTable())
-            table->getNested();
+    std::vector<ASTPtr> create_queries;
+    {
+        std::lock_guard lock(mutex);
+        create_queries = lazy_create_queries_defining_disks_of_metadata_scan;
     }
+
+    std::vector<TableDefiningDisks> tables;
+    tables.reserve(create_queries.size());
+    for (auto & create_query : create_queries)
+    {
+        TableDefiningDisks table_defining_disks{.create_query = std::move(create_query), .defined_disks = {}, .referenced_disks = {}};
+        collectCustomDiskNames(
+            table_defining_disks.create_query->as<const ASTCreateQuery &>(), getContext(),
+            table_defining_disks.defined_disks, table_defining_disks.referenced_disks);
+        tables.push_back(std::move(table_defining_disks));
+    }
+
+    /// The disks are created as the metadata scan creates them without `lazy_load_tables`, see `convertMergeTreeToReplicatedIfNeeded`.
+    /// A table loaded later reuses the disk of the same definition.
+    CustomDiskRegistrations registrations;
+    forEachTableDefiningDisks(tables, missing_disks, getContext()->getDisksMap(), [&](const TableDefiningDisks & table)
+    {
+        CustomDiskRegistrationPtr registration;
+        getStoragePolicyFromCreateQuery(table.create_query->as<const ASTCreateQuery &>(), /* create_custom_disk = */ true, registration);
+        if (registration)
+            registrations.push_back(std::move(registration));
+    });
+    return registrations;
 }
 
 LoadTaskPtr DatabaseOrdinary::loadTableFromMetadataAsync(
@@ -1376,6 +1464,7 @@ void DatabaseOrdinary::releaseCustomDiskRegistrationsOfMetadataScan()
     {
         std::lock_guard lock(mutex);
         registrations.swap(custom_disk_registrations_of_metadata_scan);
+        lazy_create_queries_defining_disks_of_metadata_scan.clear();
     }
     /// Destroying a registration may release a disk, which must not be done under `mutex`.
     registrations.clear();
