@@ -124,6 +124,12 @@ NamedCollectionPtr NamedCollectionFactory::tryGet(const std::string & collection
     return tryGet(collection_name);
 }
 
+bool NamedCollectionFactory::isCurrent(const NamedCollection & collection) const
+{
+    std::lock_guard lock(mutex);
+    return tryGet(collection.getName(), lock).get() == &collection;
+}
+
 NamedCollectionsMap NamedCollectionFactory::getAllVisible(const ContextPtr & context)
 {
     loadIfNot();

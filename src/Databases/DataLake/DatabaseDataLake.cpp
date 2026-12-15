@@ -72,10 +72,11 @@
 
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
-#include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTDataType.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/ProfileEvents.h>
@@ -187,6 +188,7 @@ namespace FailPoints
     extern const char lightweight_show_tables[];
     extern const char datalake_try_get_table_return_nullptr[];
     extern const char datalake_try_get_table_throw[];
+    extern const char datalake_pause_before_cache_insert[];
     extern const char datalake_get_tables_throw[];
 }
 
@@ -1502,13 +1504,13 @@ StoragePtr DatabaseDataLake::tryGetTable(const String & name, ContextPtr context
     return tryGetTableImpl(name, context_, false, false);
 }
 
-void DatabaseDataLake::evictStatefulTable(const String & name) const
+void DatabaseDataLake::evictStatefulTable(const String & name, const StoragePtr & expected) const
 {
     StoragePtr storage;
     {
         std::lock_guard lock(stateful_tables_mutex);
         auto it = stateful_tables.find(name);
-        if (it == stateful_tables.end())
+        if (it == stateful_tables.end() || (expected && it->second.storage != expected))
             return;
         storage = std::move(it->second.storage);
         stateful_tables.erase(it);
@@ -1529,6 +1531,17 @@ void DatabaseDataLake::finishStatefulTablesShutdown(size_t count) const
 
 StoragePtr DatabaseDataLake::tryGetTableImpl(
     const String & name, ContextPtr context_, bool lightweight, bool ignore_if_not_iceberg, bool use_stateful_tables) const
+{
+    while (true)
+    {
+        if (auto storage = tryLoadTable(name, context_, lightweight, ignore_if_not_iceberg, use_stateful_tables))
+            return *storage;
+        CurrentThread::checkIfNotCancelled();
+    }
+}
+
+std::optional<StoragePtr> DatabaseDataLake::tryLoadTable(
+    const String & name, const ContextPtr & context_, bool lightweight, bool ignore_if_not_iceberg, bool use_stateful_tables) const
 {
     auto parsed = DataLake::tryParseTableName(name);
     if (!parsed)
@@ -1629,18 +1642,32 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
         && storage_type != DatabaseDataLakeStorageType::HDFS
         && (*storage_settings)[DataLakeStorageSetting::allow_experimental_iceberg_compaction]
         && catalog->getTableFormat(table_metadata) == DataLake::DataLakeTableFormat::ICEBERG;
+    const auto version_changed = [&]
+    {
+        const auto & collection = table_engine_args.credentials_collection;
+        return database_settings.get() != settings_version || (collection && !NamedCollectionFactory::instance().isCurrent(*collection));
+    };
+    const auto matches = [&](const StatefulTable & cached)
+    {
+        return cached.endpoint == table_endpoint && cached.uuid == table_uuid && cached.settings_version == settings_version
+            && cached.credentials_fingerprint == table_engine_args.credentials_fingerprint;
+    };
     if (want_stateful)
     {
         StoragePtr cached_storage;
+        StoragePtr stale_storage;
         {
             std::lock_guard lock(stateful_tables_mutex);
+            if (shutdown_called)
+                return nullptr;
             if (auto it = stateful_tables.find(name); it != stateful_tables.end())
             {
-                const auto & cached = it->second;
-                /// A rotated key of the named collection with the storage credentials must not leave the old one in the cached table.
-                if (cached.endpoint == table_endpoint && cached.uuid == table_uuid && cached.settings_version == settings_version
-                    && cached.credentials_fingerprint == table_engine_args.credentials_fingerprint)
-                    cached_storage = cached.storage;
+                if (matches(it->second))
+                    cached_storage = it->second.storage;
+                else if (version_changed())
+                    return std::nullopt;
+                else
+                    stale_storage = it->second.storage;
             }
         }
         if (cached_storage)
@@ -1650,7 +1677,9 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
                 object_storage_table->getObjectStorageConfiguration()->setExplicitMetadataFilePath(explicit_metadata_location);
             return cached_storage;
         }
-        evictStatefulTable(name);
+        /// A concurrent load may already have replaced this entry. Never evict its replacement.
+        if (stale_storage)
+            evictStatefulTable(name, stale_storage);
     }
     /// A table on a `disk` is authorized for it by `DataLakeConfiguration::fromDisk`, but the configuration selection
     /// and the conversion of the location below already read the disk, and the latter reports its bucket and key
@@ -1795,45 +1824,39 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
 
     if (want_stateful)
     {
+        FailPointInjection::pauseFailPoint(FailPoints::datalake_pause_before_cache_insert);
         StoragePtr cached_storage;
-        bool settings_changed = false;
-        bool cached_credentials_changed = false;
         {
             std::lock_guard lock(stateful_tables_mutex);
-            /// `applySettingsChanges` publishes the new settings before `shutdownStatefulTables` takes the cached tables
-            /// under this lock. So the storage is started only under this lock, together with the check of the settings and
-            /// with caching it: a storage built with the previous settings is either cached and started before that, and
-            /// then shut down there, or never started, so its background jobs do not run after `ALTER DATABASE` returns.
-            settings_changed = database_settings.get() != settings_version;
-            if (!settings_changed)
+            /// A load can outlive `DROP DATABASE` or `DETACH`. Never restart background jobs after shutdown.
+            if (shutdown_called)
+                return nullptr;
+            /// Check under the same lock as publication, even on a cache miss. An older load can finish
+            /// after a rotation. Its storage was never started and needs no shutdown.
+            if (version_changed())
+                return std::nullopt;
+
+            auto [it, inserted] = stateful_tables.emplace(
+                name,
+                StatefulTable{result_storage, table_endpoint, table_uuid, settings_version, table_engine_args.credentials_fingerprint});
+            if (inserted)
             {
-                auto [it, inserted] = stateful_tables.emplace(
-                    name, StatefulTable{result_storage, table_endpoint, table_uuid, settings_version, table_engine_args.credentials_fingerprint});
-                if (inserted)
+                try
                 {
-                    try
-                    {
-                        /// Only schedules the background jobs, so it does not hold the lock for long.
-                        result_storage->startup();
-                    }
-                    catch (...)
-                    {
-                        stateful_tables.erase(it);
-                        throw;
-                    }
+                    /// Only schedules the background jobs, so it does not hold the lock for long.
+                    result_storage->startup();
                 }
-                /// Another query cached the table while ours was built. It may have read other keys of the named collection
-                /// with the storage credentials: the old ones if the keys were rotated between the two queries. Then the table
-                /// is built again: the keys are read anew, and the cached table is replaced if its keys are not the current ones.
-                else if (it->second.credentials_fingerprint != table_engine_args.credentials_fingerprint)
-                    cached_credentials_changed = true;
-                else
-                    cached_storage = it->second.storage;
+                catch (...)
+                {
+                    stateful_tables.erase(it);
+                    throw;
+                }
             }
+            else if (!matches(it->second))
+                return std::nullopt;
+            else
+                cached_storage = it->second.storage;
         }
-        /// Our storage was not started in all of these cases, so it needs no shutdown.
-        if (settings_changed || cached_credentials_changed)
-            return tryGetTableImpl(name, context_, lightweight, ignore_if_not_iceberg, use_stateful_tables);
         if (cached_storage)
         {
             /// Lost a race to another query; keep the already-cached storage and drop ours.
@@ -2248,7 +2271,7 @@ void DatabaseDataLake::applySettingsChanges(const SettingsChanges & settings_cha
     /// look them up again, for example once the compaction is disabled. `tryGetTableImpl` does not cache a table
     /// that it built with the previous settings after this.
     if (table_settings_changed)
-        shutdownStatefulTables();
+        shutdownStatefulTables(/*permanent=*/false);
 }
 
 ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
@@ -2340,18 +2363,20 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
 
 void DatabaseDataLake::shutdown()
 {
-    shutdownStatefulTables();
+    shutdownStatefulTables(/*permanent=*/true);
 
     /// A snapshot of `system.databases` can keep this object alive after `DROP DATABASE` returns.
     if (storage_credentials_collection)
         NamedCollectionFactory::instance().removeDatabaseDependency(storage_credentials_collection);
 }
 
-void DatabaseDataLake::shutdownStatefulTables()
+void DatabaseDataLake::shutdownStatefulTables(bool permanent)
 {
     std::unordered_map<String, StatefulTable> tables;
     {
         std::lock_guard lock(stateful_tables_mutex);
+        if (permanent)
+            shutdown_called = true;
         tables.swap(stateful_tables);
         stateful_tables_shutting_down += tables.size();
     }

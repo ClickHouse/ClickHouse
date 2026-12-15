@@ -80,6 +80,9 @@ public:
     NamedCollectionPtr get(const std::string & collection_name, const ContextPtr & context);
     NamedCollectionPtr tryGet(const std::string & collection_name, const ContextPtr & context);
 
+    /// Whether a snapshot obtained from `get` is still the loaded version. Does not load any collection.
+    bool isCurrent(const NamedCollection & collection) const;
+
     /// The check of `get` and `tryGet`, for an object which uses a collection without reading it now (a reused disk).
     /// An empty name is refused.
     static void checkAccess(const std::string & collection_name, const ContextPtr & context);

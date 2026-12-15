@@ -10,6 +10,7 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 NC_NAME="test_datalake_s3_nc_${CLICKHOUSE_DATABASE}"
 DB_NAME="${CLICKHOUSE_DATABASE}_datalake"
+OTHER_DB="${DB_NAME}_other"
 
 # ast_fuzzer_runs = 0: the stress profile enables the server-side AST fuzzer, which can clone a statement
 # that works with the named collection.
@@ -29,8 +30,16 @@ function check_create_database_error()
     if [[ "$error" == *"$1"* && "$error" == *"$2"* ]]; then echo "OK"; else echo "FAIL: $error"; fi
 }
 
-$CLICKHOUSE_CLIENT --ast_fuzzer_runs 0 -q "DROP DATABASE IF EXISTS ${DB_NAME}"
-$CLICKHOUSE_CLIENT --ast_fuzzer_runs 0 -q "DROP NAMED COLLECTION IF EXISTS ${NC_NAME}"
+function cleanup()
+{
+    $CLICKHOUSE_CLIENT --ast_fuzzer_runs 0 -m -q "
+        DROP DATABASE IF EXISTS ${DB_NAME};
+        DROP DATABASE IF EXISTS ${OTHER_DB};
+        DROP NAMED COLLECTION IF EXISTS ${NC_NAME};"
+}
+
+trap cleanup EXIT
+cleanup
 
 echo "A collection that does not exist"
 check_create_database_error "NAMED_COLLECTION_DOESNT_EXIST" "${NC_NAME}"
@@ -68,6 +77,10 @@ $CLICKHOUSE_CLIENT --ast_fuzzer_runs 0 --allow_database_iceberg 1 --check_named_
     CREATE NAMED COLLECTION ${NC_NAME} AS access_key_id = 'new_key', secret_access_key = 'new_secret';
     SET check_named_collection_dependencies = 1;
     DROP NAMED COLLECTION ${NC_NAME}; -- { serverError NAMED_COLLECTION_IS_USED }
+    ATTACH DATABASE ${OTHER_DB} ENGINE = DataLakeCatalog('http://localhost:1/catalog', ${NC_NAME})
+        SETTINGS catalog_type = 'rest', warehouse = 'demo';
     DROP DATABASE ${DB_NAME};
+    DROP NAMED COLLECTION ${NC_NAME}; -- { serverError NAMED_COLLECTION_IS_USED }
+    DROP DATABASE ${OTHER_DB};
     DROP NAMED COLLECTION ${NC_NAME};
 "

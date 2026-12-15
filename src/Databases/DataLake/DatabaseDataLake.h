@@ -235,11 +235,15 @@ private:
     StoragePtr tryGetTableImpl(
         const String & name, ContextPtr context, bool lightweight, bool ignore_if_not_iceberg, bool use_stateful_tables = true) const;
 
-    void evictStatefulTable(const String & name) const;
+    /// An empty optional means a concurrent change requires a retry. A null storage means the table is absent.
+    std::optional<StoragePtr> tryLoadTable(
+        const String & name, const ContextPtr & context_, bool lightweight, bool ignore_if_not_iceberg, bool use_stateful_tables) const;
+
+    void evictStatefulTable(const String & name, const StoragePtr & expected = {}) const;
 
     /// Shuts down all the cached tables with background compaction, and waits for the tables that were taken from the cache
     /// before and that another thread still shuts down. A query builds them again.
-    void shutdownStatefulTables();
+    void shutdownStatefulTables(bool permanent);
 
     /// Called when the shutdown of `count` tables counted in `stateful_tables_shutting_down` is done.
     void finishStatefulTablesShutdown(size_t count) const;
@@ -255,6 +259,7 @@ private:
     };
 
     mutable std::mutex stateful_tables_mutex;
+    bool shutdown_called TSA_GUARDED_BY(stateful_tables_mutex) = false;
     mutable std::unordered_map<String, StatefulTable> stateful_tables TSA_GUARDED_BY(stateful_tables_mutex);
     /// The tables taken from `stateful_tables` whose shutdown is not done yet. The cache is the only registry of the started
     /// tables, so `shutdownStatefulTables` waits for these too: the background jobs of a table with the previous settings

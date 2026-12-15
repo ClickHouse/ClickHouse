@@ -584,6 +584,20 @@ def test_s3_named_collection_credentials_rotation_with_compaction(started_cluste
         )
 
         read_data = f"SELECT sum(id) FROM {full_table_name}"
+        # Rotate the collection while the first storage is being built. The load must retry
+        # with the current collection even when no other query has populated the cache.
+        failpoint = "datalake_pause_before_cache_insert"
+        node.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+        try:
+            loading = node.get_query_request(read_data, timeout=120)
+            node.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE", timeout=60)
+            node.query(f"ALTER NAMED COLLECTION {collection} SET no_sign_request = true")
+        finally:
+            node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+        with pytest.raises(QueryRuntimeException, match="BAD_ARGUMENTS") as exc:
+            loading.get_answer()
+        assert "no_sign_request" in str(exc.value)
+        node.query(f"ALTER NAMED COLLECTION {collection} SET no_sign_request = false")
         assert node.query(read_data) == "6\n"
 
         # Changing only the URL lock must take effect even when the keys and the cached table are unchanged.

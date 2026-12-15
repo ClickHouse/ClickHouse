@@ -5,6 +5,7 @@
 #include <Databases/DataLake/DatabaseDataLake.h>
 #include <Databases/DataLake/S3CredentialsFromNamedCollection.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Parsers/ASTAlterNamedCollectionQuery.h>
 #include <Parsers/ASTCreateNamedCollectionQuery.h>
 #include <Parsers/ASTDropNamedCollectionQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -58,6 +59,38 @@ TEST(DatabaseDataLake, NamedCollectionCredentialsDoNotSelectAnS3Signature)
     check("key", "auto");
 }
 #endif
+
+TEST(DatabaseDataLake, NamedCollectionSnapshotAfterSessionTokenRotation)
+{
+    const auto context = getContext().context;
+    auto & collections = NamedCollectionFactory::instance();
+    const String name = "test_datalake_session_token";
+    auto create = make_intrusive<ASTCreateNamedCollectionQuery>();
+    create->collection_name = name;
+    create->changes.emplace_back("access_key_id", Field("key"));
+    create->changes.emplace_back("secret_access_key", Field("secret"));
+    create->changes.emplace_back("session_token", Field("old"));
+    collections.createFromSQL(*create);
+    SCOPE_EXIT({
+        auto drop = make_intrusive<ASTDropNamedCollectionQuery>();
+        drop->collection_name = name;
+        drop->if_exists = true;
+        collections.removeFromSQL(*drop, /*check_dependencies=*/false);
+    });
+
+    const auto previous = collections.get(name, context);
+    ASSERT_TRUE(collections.isCurrent(*previous));
+    auto alter = make_intrusive<ASTAlterNamedCollectionQuery>();
+    alter->collection_name = name;
+    alter->changes.emplace_back("session_token", Field("new"));
+    collections.updateFromSQL(*alter);
+
+    const auto current = DataLake::getStorageCredentialsCollection(name);
+    EXPECT_FALSE(collections.isCurrent(*previous));
+    EXPECT_TRUE(collections.isCurrent(*current));
+    const auto credentials = DataLake::getS3CredentialsFromNamedCollection(*current, "s3://bucket");
+    EXPECT_EQ(credentials.getSessionToken(), "new");
+}
 
 TEST(DatabaseDataLake, DetachReleasesNamedCollectionWithLiveCatalogSnapshot)
 {
