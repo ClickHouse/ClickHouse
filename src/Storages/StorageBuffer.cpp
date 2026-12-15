@@ -1308,7 +1308,7 @@ bool StorageBuffer::supportsSubcolumns() const
     if (!destination)
         return true;
 
-    /// read() passes the requested subcolumns to the destination, so it must be able to read them (StripeLog can not),
+    /// read passes the requested subcolumns to the destination, so it must be able to read them (StripeLog can not),
     /// and resolve them to the same columns.
     if (!destination->supportsSubcolumns())
         return false;

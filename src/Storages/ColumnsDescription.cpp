@@ -1777,7 +1777,7 @@ bool targetShadowsSubcolumns(const ColumnsDescription & target_columns, const Co
     };
 
     /// A shadowing name is a dotted column of the target or one of its static subcolumns (that is where our dynamic paths
-    /// can collide), or one of our static subcolumns.
+    /// can collide), or a static subcolumn of one of our dotted columns.
     for (const auto & target_column : target_columns)
     {
         if (!target_column.name.contains('.'))
@@ -1791,6 +1791,9 @@ bool targetShadowsSubcolumns(const ColumnsDescription & target_columns, const Co
 
     for (const auto & column : columns)
     {
+        if (!column.name.contains('.'))
+            continue;
+
         for (const auto & subcolumn : columns.getSubcolumns(column.name))
             if (is_shadowed(subcolumn.name))
                 return true;
