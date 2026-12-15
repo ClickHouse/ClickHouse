@@ -6,18 +6,18 @@ namespace Silk
 {
 
 /// While active, std::mutex and std::condition_variable wait by blocking the OS thread instead of suspending the fiber.
-class SuspensionBlocker
+class ExternalThreadingSuspensionBlocker
 {
 public:
-    SuspensionBlocker()
+    ExternalThreadingSuspensionBlocker()
         : previous(std::exchange(active, true))
     {
     }
 
-    ~SuspensionBlocker() { active = previous; }
+    ~ExternalThreadingSuspensionBlocker() { active = previous; }
 
-    SuspensionBlocker(const SuspensionBlocker &) = delete;
-    SuspensionBlocker & operator=(const SuspensionBlocker &) = delete;
+    ExternalThreadingSuspensionBlocker(const ExternalThreadingSuspensionBlocker &) = delete;
+    ExternalThreadingSuspensionBlocker & operator=(const ExternalThreadingSuspensionBlocker &) = delete;
 
     static bool isActive() { return active; }
 

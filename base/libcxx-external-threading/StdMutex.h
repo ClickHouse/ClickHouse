@@ -1,6 +1,6 @@
 #pragma once
 
-#include <SilkSuspensionBlocker.h>
+#include <SilkExternalThreadingSuspensionBlocker.h>
 
 #include <silk/fibers/fiber.h>
 #include <silk/util/platform.h>
@@ -29,7 +29,7 @@ namespace ExternalThreading
 
 inline bool needSilkAwareWait()
 {
-    return silk::FiberScheduler::getCurrentFiberId().raw != 0 && !Silk::SuspensionBlocker::isActive();
+    return silk::FiberScheduler::getCurrentFiberId().raw != 0 && !Silk::ExternalThreadingSuspensionBlocker::isActive();
 }
 
 inline int64_t futexImpl(uint32_t * word, int op, uint32_t val, const timespec * timeout, uint32_t val3)
