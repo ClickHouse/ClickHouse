@@ -20,6 +20,7 @@
 
 #include <fmt/format.h>
 #include <Common/MapWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 
@@ -575,25 +576,66 @@ private:
                 ASTs precomputed;
                 size_t ordinal = 1;
 
+                /// Explicit aliases and bare group keys keep their names even if another
+                /// expression with the same default name comes before them.
+                SetWithMemoryTracking<String> reserved_names;
+                for (const auto & named : op.by_expressions)
+                {
+                    if (!named.alias.empty())
+                        reserved_names.insert(named.alias);
+                    else if (const auto * identifier = named.expression->as<ASTIdentifier>())
+                        reserved_names.insert(identifier->shortName());
+                }
+                for (const auto & named : op.expressions)
+                    if (!named.alias.empty())
+                        reserved_names.insert(named.alias);
+
+                SetWithMemoryTracking<String> output_names;
+                const auto unique_default_name = [&](const String & base)
+                {
+                    if (!reserved_names.contains(base) && output_names.insert(base).second)
+                        return base;
+                    for (size_t suffix = 1; ; ++suffix)
+                    {
+                        String candidate = fmt::format("{}{}", base, suffix);
+                        if (!reserved_names.contains(candidate) && output_names.insert(candidate).second)
+                            return candidate;
+                    }
+                };
+
                 for (const auto & named : op.by_expressions)
                 {
                     ASTPtr key = named.expression;
-                    const String name = named.alias.empty() ? defaultGroupKeyName(key, ordinal) : named.alias;
-
-                    /// A bare column groups by itself.
-                    if (key->as<ASTIdentifier>() && named.alias.empty())
+                    const auto * identifier = key->as<ASTIdentifier>();
+                    String name;
+                    if (!named.alias.empty())
                     {
-                        columns.push_back(key->clone());
+                        name = named.alias;
+                        output_names.insert(name);
+                    }
+                    else if (identifier)
+                    {
+                        name = identifier->shortName();
+                        if (!output_names.insert(name).second)
+                            name = unique_default_name(name);
+                    }
+                    else
+                        name = unique_default_name(defaultGroupKeyName(key, ordinal));
+
+                    /// A bare column groups by itself. Only duplicate output names need an alias.
+                    if (identifier && named.alias.empty())
+                    {
+                        ASTPtr projected = key->clone();
+                        if (name != identifier->shortName())
+                            projected->setAlias(name);
+                        columns.push_back(projected);
                         group_by.push_back(key->clone());
                         ++ordinal;
                         continue;
                     }
 
-                    /// Anything computed is evaluated one level down under a name of our own.
-                    /// Kusto names `bin(Timestamp, 1h)` after its source column, and grouping
-                    /// by `Timestamp` when `Timestamp AS` is also in the select list either
-                    /// fails to resolve or - under `prefer_column_name_to_alias` - silently
-                    /// groups by the raw column instead of the binned value.
+                    /// Compute expressions before aggregating, under names that cannot
+                    /// shadow the source columns used by other grouping keys.
                     const String internal = fmt::format("__kql_groupkey_{}", ordinal);
                     ++ordinal;
 
@@ -618,7 +660,14 @@ private:
                 for (const auto & named : op.expressions)
                 {
                     ASTPtr aggregate = named.expression->clone();
-                    const String name = named.alias.empty() ? defaultAggregateName(aggregate) : named.alias;
+                    String name;
+                    if (!named.alias.empty())
+                    {
+                        name = named.alias;
+                        output_names.insert(name);
+                    }
+                    else if (const String default_name = defaultAggregateName(aggregate); !default_name.empty())
+                        name = unique_default_name(default_name);
                     if (!name.empty())
                         aggregate->setAlias(name);
                     columns.push_back(aggregate);
