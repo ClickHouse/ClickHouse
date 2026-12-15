@@ -7871,6 +7871,14 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     checkParquetPartsAllowed(projection->with_settings->changes, local_context);
             }
             else if (command.type == AlterCommand::MODIFY_PROJECTION
+                && !old_metadata.projections.has(command.projection_name)
+                && new_metadata.projections.has(command.projection_name))
+            {
+                /// The projection is added by the same ALTER: as for `ADD PROJECTION`, every explicit override of its
+                /// final definition is a change.
+                checkParquetPartsAllowed(new_metadata.projections.get(command.projection_name).settings_changes, local_context);
+            }
+            else if (command.type == AlterCommand::MODIFY_PROJECTION
                 && old_metadata.projections.has(command.projection_name)
                 && new_metadata.projections.has(command.projection_name))
             {
