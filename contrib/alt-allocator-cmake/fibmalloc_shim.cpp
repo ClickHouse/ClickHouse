@@ -8,6 +8,39 @@
 
 #include <fibmalloc.hpp>
 
+#if defined(FIB_CH_STATS)
+/// Counters by the binary logarithm of the size, filled by the patched fibmalloc (`patches/fibmalloc_clickhouse.py`) and by
+/// this file; `bench/fibstats.py` reads them from a running server. Rows: a mapping of its own taken from the cache of the
+/// thread, mapped anew, freed by its owner, freed by another thread, unmapped; `realloc` in place, `realloc` with a copy; `calloc`;
+/// mapped outside the address space reservation of fibmalloc (these are also counted as mapped anew); in the bin of 2 MiB,
+/// also the windows (the regions for blocks up to 256 KiB) that were mapped and unmapped.
+extern "C" unsigned long fib_ch_stats[12][48];
+unsigned long fib_ch_stats[12][48];
+
+/// Also printed when the process exits normally: a line per size bin that was used.
+extern "C" int dprintf(int fd, const char * format, ...);
+
+[[gnu::destructor]] static void fibPrintStats()
+{
+    for (unsigned bin = 0; bin < 48; ++bin)
+    {
+        bool used = false;
+        for (unsigned row = 0; row < 12; ++row)
+            used |= fib_ch_stats[row][bin] != 0;
+        if (used)
+            dprintf(2, "fib_ch_stats bin %u: cached %lu mapped %lu freed_local %lu freed_remote %lu unmapped %lu"
+                " realloc_kept %lu realloc_moved %lu calloc %lu outside %lu windows_mapped %lu windows_unmapped %lu\n", bin,
+                fib_ch_stats[0][bin], fib_ch_stats[1][bin], fib_ch_stats[2][bin], fib_ch_stats[3][bin], fib_ch_stats[4][bin],
+                fib_ch_stats[5][bin], fib_ch_stats[6][bin], fib_ch_stats[7][bin], fib_ch_stats[8][bin], fib_ch_stats[9][bin],
+                fib_ch_stats[10][bin]);
+    }
+}
+#endif
+/// The patched fibmalloc defines the macro; this is for the sources as they are upstream.
+#if !defined(FIB_CH_COUNT)
+#define FIB_CH_COUNT(row, bin) (static_cast<void>(0))
+#endif
+
 namespace
 {
 
@@ -45,6 +78,7 @@ void * fib_alt_calloc(usize number, usize size) noexcept
             *res = 0;
         return res;
     }
+    FIB_CH_COUNT(7, micron::log2_floor(number * size));
     return abc::calloc(number, size);
 }
 
@@ -61,8 +95,11 @@ void * fib_alt_realloc(void * ptr, usize size) noexcept
 
 #if defined(FIB_CH_REALLOC_IN_PLACE)
     /// `abc::realloc` keeps the block when the new size fits into it.
-    return abc::realloc(ptr, size);
+    void * res = abc::realloc(ptr, size);
+    FIB_CH_COUNT(res == ptr ? 5 : 6, micron::log2_floor(size));
+    return res;
 #else
+    FIB_CH_COUNT(6, micron::log2_floor(size));
     /// The same as the `realloc` that fibmalloc exports for C: always a new block and a copy.
     byte * old = static_cast<byte *>(ptr);
     byte * base = abc::__aligned_base_of(old);

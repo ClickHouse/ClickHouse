@@ -12,11 +12,17 @@ The sources of the allocators are not in the repository. Point `ALT_ALLOCATOR_SO
 | `tcmalloc` | `0c30c0f90303` (the new one, with per-CPU caches) | https://github.com/google/tcmalloc |
 | `snmalloc` | 0.7.6 | https://github.com/microsoft/snmalloc |
 | `rpmalloc` | 2.0.1 | https://github.com/mjansson/rpmalloc |
+| `fibmalloc` | `a7d1b6729e15` (branch `release`, 2026-12-15), with the `micron` library at `e9d603dae6c2` that it pins | https://github.com/rfgplk/fibmalloc |
 
 ```
-cmake ... -DENABLE_JEMALLOC=0 -DALT_ALLOCATOR=<mimalloc|tcmalloc|snmalloc|rpmalloc> -DALT_ALLOCATOR_SOURCE_DIR=<checkout>
+cmake ... -DENABLE_JEMALLOC=0 -DALT_ALLOCATOR=<mimalloc|tcmalloc|snmalloc|rpmalloc|fibmalloc> -DALT_ALLOCATOR_SOURCE_DIR=<checkout>
           [-DALT_ALLOCATOR_DEFINES="A=1;B=2"]
 ```
+
+fibmalloc is a set of C++23 headers inside the headers of `micron`: its `ALT_ALLOCATOR_SOURCE_DIR` is not the checkout but the
+include tree that `patches/fibmalloc_clickhouse.py <checkout> <directory>` makes (it runs `scripts/standalone.py --headers-only`
+of the checkout). The script is needed for the stock allocator too: with clang on AArch64 and `+crypto` a header of `micron`
+uses builtins that clang does not have. `fibmalloc_shim.cpp` adapts the allocator to the interface.
 
 The allocator is called through `include/alt_allocator.h` from `src/Common/AllocationInterceptors.h`, `src/Common/memory.h`
 and `src/Common/malloc.cpp` in the same way as jemalloc: directly, with memory tracking around the calls.
@@ -99,6 +105,11 @@ writes `/work/results/<run>.jsonl`.
 | `report.py --run <run>` | sums, geometric means of ratios, QPS, CPU time, page faults, RSS; leaves out the first QPS test of a run recorded without the discarded test |
 | `idle.py <variant> <label>` | memory of an idle server after a load; `KHUGE_FAST=1` makes khugepaged scan the process continuously, `KHUGE_MAX_PTES_NONE=0` sets its threshold for the time of the test |
 | `profq.py`, `aview.py`, `acmp.py` | a system-wide profile of the QPS test with hardware counters, and a comparison of two profiles by symbol |
+| `prof.sh <variant> <label> <loops> <query>...`, `hotq.py <run>...` | a system-wide profile of hot runs of the given queries with hardware counters (cycles, instructions, cache misses, TLB walks) and the counts of the memory system calls; `PROF_EVENT=dtlb_walk` samples on a hardware event instead of the time (compare with `ACMP_FREQ=100 acmp.py`); `hotq.py` lists the hot time of every query by variant, to choose the queries |
+| `qoffcpu.sh <variant> <label>`, `offcpu.py` | where the threads of the server are blocked under the QPS load (`sched:sched_switch` with call chains): the blocked time by reason, such as a futex of ClickHouse, the address space lock of the kernel in a mapping call or in a page fault, preemption |
+| `qsys.sh <variant> <label>`, `sysdur.py` | how long `mmap`, `munmap`, `mprotect`, `madvise` and `mremap` take under the QPS load: calls per second, time inside the calls per second of wall time, the longest calls with their sizes |
+| `sysusers.py <kernel frame regex>` | which user code is behind the samples of a profile that are inside the kernel functions matching the pattern |
+| `fibstat.sh`, `fibstats.py` | the counters of a fibmalloc built with `FIB_CH_STATS` (large allocations by size: from a cache, mapped, freed by the owner or by another thread, unmapped; `realloc` kept or moved); the server also prints them when it exits |
 | `memq.py --run <run> --variants a,b`, `memq_report.py <run>` | the peak RSS and the page faults of every query separately on a long-lived server: the peak is reset before every try (`/proc/<pid>/clear_refs`); `--extra=--max_threads=N` passes a setting to the client |
 | `memts.py --run <run> --variant a --mode hot\|load\|qps:<s>\|q:<n>`, `memts_report.py <run> [--summary]` | time series over one test: the RSS, the allocator statistics (`system.jemalloc_stats`, parsed by `jstats.py`: allocated, active, dirty, metadata, thread caches, and how the memory is spread over the arenas), the server metrics; what the peak consists of |
 | `migr.sh <variant>` | how often the scheduler moves threads between CPUs during the hot queries (`MIGR_EXTRA=--max_threads=N` for another number of query threads) |

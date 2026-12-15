@@ -1,44 +1,62 @@
 {
  "fibmalloc": {
-  "bin": "fibmalloc"
- },
- "fibmalloc_p": {
-  "bin": "fibmalloc_p"
- },
- "fibmalloc_p1": {
-  "bin": "fibmalloc_p1"
- },
- "fibmalloc_p2": {
-  "bin": "fibmalloc_p2"
- },
- "fibmalloc_p3": {
-  "bin": "fibmalloc_p3"
- },
- "fibmalloc_p4": {
-  "bin": "fibmalloc_p4"
- },
- "fibmalloc_p5": {
-  "bin": "fibmalloc_p5"
- },
- "fibmalloc_p6": {
-  "bin": "fibmalloc_p6"
+  "bin": "fibmalloc",
+  "defines": ""
  },
  "fibmalloc_p7": {
-  "bin": "fibmalloc_p7"
- },
- "fibmalloc_p8": {
-  "bin": "fibmalloc_p8"
- },
- "fibmalloc_p9": {
-  "bin": "fibmalloc_p9"
+  "bin": "fibmalloc_p7",
+  "defines": "FIB_CH_DIRECT_CACHE_SLOTS=256;FIB_CH_REALLOC_IN_PLACE=1"
  },
  "fibmalloc_p10": {
-  "bin": "fibmalloc_p10"
+  "bin": "fibmalloc_p10",
+  "defines": "FIB_CH_DIRECT_CACHE_SLOTS=256;FIB_CH_REALLOC_IN_PLACE=1;MICRON_ABC_VA_RESERVE_SIZE=17592186044416"
  },
- "fibmalloc_p11": {
-  "bin": "fibmalloc_p11"
+ "fibmalloc_p14": {
+  "bin": "fibmalloc_p14",
+  "defines": "FIB_CH_DIRECT_CACHE_SLOTS=8;FIB_CH_DIRECT_SHARED=1;FIB_CH_REALLOC_IN_PLACE=1;MICRON_ABC_VA_RESERVE_SIZE=17592186044416;FIB_CH_DIRECT_SHARED_BYTES=34359738368"
  },
- "fibmalloc_p12": {
-  "bin": "fibmalloc_p12"
+ "fibmalloc_p16": {
+  "bin": "fibmalloc_p16",
+  "defines": "FIB_CH_DIRECT_CACHE_SLOTS=8;FIB_CH_DIRECT_SHARED=1;FIB_CH_REALLOC_IN_PLACE=1;MICRON_ABC_VA_RESERVE_SIZE=17592186044416;FIB_CH_DIRECT_SHARED_BYTES=34359738368;FIB_CH_NO_EXTERNAL=1"
+ },
+ "fibmalloc_p34": {
+  "bin": "fibmalloc_p34",
+  "defines": "FIB_CH_DIRECT_CACHE_SLOTS=8;FIB_CH_DIRECT_SHARED=1;FIB_CH_REALLOC_IN_PLACE=1;MICRON_ABC_VA_RESERVE_SIZE=17592186044416;FIB_CH_NO_EXTERNAL=1;FIB_CH_NUMA=1;FIB_CH_DIRECT_SHARED_BYTES=34359738368"
+ },
+ "fibmalloc_p39": {
+  "bin": "fibmalloc_p39",
+  "defines": "FIB_CH_DIRECT_CACHE_SLOTS=8;FIB_CH_DIRECT_SHARED=1;FIB_CH_REALLOC_IN_PLACE=1;MICRON_ABC_VA_RESERVE_SIZE=17592186044416;FIB_CH_NO_EXTERNAL=1;FIB_CH_NUMA=1;FIB_CH_DIRECT_SHARED_BYTES=34359738368;FIB_CH_MADVISE_RELEASE=1"
+ },
+ "fibmalloc_p52": {
+  "bin": "fibmalloc_p52",
+  "defines": "FIB_CH_DIRECT_CACHE_SLOTS=8;FIB_CH_DIRECT_SHARED=1;FIB_CH_REALLOC_IN_PLACE=1;MICRON_ABC_VA_RESERVE_SIZE=17592186044416;FIB_CH_NO_EXTERNAL=1;FIB_CH_NUMA=1;FIB_CH_DIRECT_SHARED_BYTES=34359738368;FIB_CH_MADVISE_RELEASE=1;FIB_CH_NUMA_ARENAS=1"
+ },
+ "fibmalloc_p53": {
+  "bin": "fibmalloc_p53",
+  "defines": "FIB_CH_DIRECT_CACHE_SLOTS=8;FIB_CH_DIRECT_SHARED=1;FIB_CH_REALLOC_IN_PLACE=1;MICRON_ABC_VA_RESERVE_SIZE=17592186044416;FIB_CH_NO_EXTERNAL=1;FIB_CH_NUMA=1;FIB_CH_DIRECT_SHARED_BYTES=34359738368;FIB_CH_NUMA_ARENAS=1"
+ },
+ "jemalloc_n0": {
+  "bin": "jemalloc",
+  "wrap": [
+   "numactl",
+   "--cpunodebind=0",
+   "--membind=0"
+  ]
+ },
+ "fibmalloc_p14_n0": {
+  "bin": "fibmalloc_p14",
+  "wrap": [
+   "numactl",
+   "--cpunodebind=0",
+   "--membind=0"
+  ]
+ },
+ "fibmalloc_p39_n0": {
+  "bin": "fibmalloc_p39",
+  "wrap": [
+   "numactl",
+   "--cpunodebind=0",
+   "--membind=0"
+  ]
  }
 }
