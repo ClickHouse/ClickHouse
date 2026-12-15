@@ -1137,6 +1137,11 @@ curl -sS --globoff -H 'Accept: application/json' --no-buffer \
 
 مسار الملف المستخدَم لتسجيل الأخطاء أثناء قراءة تنسيقات النص (CSV، TSV).
 
+على الخادم، يجب أن يقع الملف داخل الدليل `user_files`، ويُحدَّد المسار النسبي انطلاقًا منه.
+
+بدءًا من الإصدار 26.12، يتطلب الاستعلام الذي يكتب إلى الملف أذونات `WRITE ON FILE`، ويُرفض في وضع readonly
+(أي عندما تكون قيمة `readonly` أكبر من 0، وهو ما يقتضيه كل طلب HTTP GET)، كما هو الحال مع `rename_files_after_processing`.
+
 ## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

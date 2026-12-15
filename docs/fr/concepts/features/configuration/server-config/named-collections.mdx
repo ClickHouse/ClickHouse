@@ -26,13 +26,15 @@ est fourni pour chaque type.
 
 Pour surcharger un paramètre stocké dans une collection nommée, le privilège `SHOW NAMED COLLECTIONS SECRETS` sur cette collection est requis, sauf si le paramètre est explicitement marqué `OVERRIDABLE` en SQL ou `overridable="true"` en XML. Les clés marquées `NOT OVERRIDABLE` en SQL ou `overridable="false"` en XML ne peuvent pas être surchargées. L’ajout d’un paramètre absent de la collection ne nécessite pas ce privilège supplémentaire, sauf si ce paramètre détermine la destination des identifiants stockés, comme `url` pour `url` et `s3`, ou `host` et `port` pour `remote` et les bases de données externes. Les alias, tels que `addresses_expr` pour `host`, sont considérés comme des surcharges du paramètre stocké.
 
+Une source du dictionnaire reposant sur une collection qui stocke les données à lire (`table`, `query`, `db` ou `database`, `schema`, `where`) nécessite également ce privilège pour ajouter du SQL à ses requêtes : `where`, `query`, `invalidate_query`, `update_field` ou l’`EXPRESSION` d’un attribut. Pour la source `clickhouse`, un paramètre de la clause `SETTINGS` du dictionnaire compte également, à l’exception de `dictionary_lazy_load`. Le privilège n’est pas nécessaire si chacune de ces clés stockées est explicitement marquée `OVERRIDABLE`.
+
 ```sql
 GRANT SHOW NAMED COLLECTIONS SECRETS ON my_collection TO my_user;
 ```
 
 Cette vérification requiert uniquement le privilège ; elle ne dépend pas des paramètres qui contrôlent l’affichage des secrets. Le paramètre `allow_named_collection_override_by_default` est obsolète et n’a aucun effet.
 
-Les sources de dictionnaire obéissent à la même règle. Le privilège est vérifié lors de la création, du rattachement ou de la restauration du dictionnaire. Lors du chargement du dictionnaire, seules les clés marquées `NOT OVERRIDABLE` sont imposées.
+Les sources du dictionnaire obéissent à la même règle. Le privilège est vérifié lors de la création, du rattachement ou de la restauration du dictionnaire. Lors du chargement du dictionnaire, seules les clés marquées `NOT OVERRIDABLE` sont imposées.
 
 ## Stocker des collections nommées dans la base de données système {#storing-named-collections-in-the-system-database}
 

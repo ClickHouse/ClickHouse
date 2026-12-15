@@ -658,12 +658,12 @@ Cela s&#39;applique également aux fusions et aux mutations.
 
 Ajoute une clause `WHERE` à la requête en l’enveloppant dans une sous-requête. Plusieurs filtres sont combinés avec AND. L’interface HTTP autorise plusieurs paramètres d’URL `filter`, combinés avec AND dans l’ordre, ainsi qu’avec la valeur de ce paramètre.
 
-Il s’agit d’un paramètre de construction de requête appliqué par le moteur à la requête analysée (en l’enveloppant dans une table dérivée). Il se combine donc avec la requête existante et fonctionne avec tous les protocoles : il peut être fourni via le paramètre d’URL HTTP, une clause `SETTINGS` dans la requête ou un profil utilisateur.
+Il s’agit d’un paramètre de construction de requête appliqué par le moteur à la requête analysée (en l’enveloppant dans une table dérivée). Il se combine donc avec la requête existante et fonctionne avec tous les protocoles : il peut être fourni via le paramètre d’URL HTTP, une clause `SETTINGS` dans la requête ou un profil utilisateur.
 
-Il s’applique aux requêtes `SELECT` / `UNION` qui produisent des résultats. Pour une requête d’écriture (`INSERT … SELECT`, `CREATE … AS SELECT`), il ne prend effet que si le `SELECT` source l’inclut dans sa propre clause `SETTINGS` ; une valeur héritée d’un profil ou d’une session, ou définie sur l’instruction `INSERT` / `CREATE` elle-même, ne se propage pas au `SELECT` source — comme pour tout autre paramètre.
+Il s’applique aux requêtes `SELECT` / `UNION` qui produisent des résultats. Pour une requête d’écriture (`INSERT … SELECT`, `CREATE … AS SELECT`), il ne prend effet que si le `SELECT` source l’inclut dans sa propre clause `SETTINGS` ; une valeur héritée d’un profil ou d’une session, ou définie sur l’instruction `INSERT` / `CREATE` elle-même, ne se propage pas au `SELECT` source — comme pour tout autre paramètre.
 
 <Danger>
-  `filter` n’est **pas** un mécanisme de contrôle d’accès et ne doit pas être utilisé à la place des [politiques de sécurité au niveau des lignes](/fr/concepts/features/security/access-rights#row-policy-management) ou du paramètre `additional_table_filters`. Il ajoute uniquement une clause `WHERE` à la sous-requête enveloppante ; les données sous-jacentes sont donc toujours lues et traitées avant l’application du filtre — une requête peut observer les lignes exclues par le filtre pendant leur traitement (par exemple, avec `throwIf` afin de divulguer des informations par le biais du chemin d’erreur). Utilisez la sécurité au niveau des lignes ou `additional_table_filters` pour restreindre les lignes auxquelles un utilisateur peut accéder.
+  `filter` n’est **pas** un mécanisme de contrôle d’accès et ne doit pas être utilisé à la place des [politiques de sécurité au niveau des lignes](/fr/concepts/features/security/access-rights#row-policy-management). Il ajoute uniquement une clause `WHERE` à la sous-requête enveloppante ; les données sous-jacentes sont donc toujours lues et traitées avant l’application du filtre : une requête peut observer les lignes exclues par le filtre pendant leur traitement (par exemple, avec `throwIf` afin de divulguer des informations par le biais du chemin d’erreur). Utilisez la sécurité au niveau des lignes pour restreindre les lignes auxquelles un utilisateur peut accéder.
 </Danger>
 
 ## final {#final}
@@ -1926,7 +1926,7 @@ Les définitions existantes et les requêtes `ATTACH` conservent leur sémantiqu
 
 <SettingsInfoBlock type="SQLSecurityViewIsolation" default_value="opaque" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "nouveau paramètre"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "Ajout de la valeur `transparent`, qui lit les vues comme avant la version 26.10. Le paramètre lui-même est disponible depuis les versions 26.10.26 et 26.11.14."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "opaque"},{"label": "Les vues avec `SQL SECURITY DEFINER` ou `NONE` qui masquent des lignes sont scellées depuis la version 26.10. Lorsque `compatibility` est défini sur une version antérieure à 26.10, elles sont lues comme auparavant, afin que les déploiements existants conservent leurs performances."}]}]} />
 
 Contrôle la manière dont ClickHouse lit une vue `SQL SECURITY DEFINER` ou `SQL SECURITY NONE` qui masque des lignes à l&#39;utilisateur qui l&#39;interroge.
 
@@ -1936,6 +1936,11 @@ Valeurs possibles :
 
 * `opaque` : ClickHouse lit l&#39;intégralité de la vue, puis applique les conditions de votre requête au résultat.
 * `key_lookup` : ClickHouse applique en amont, dans la vue, les conditions de la forme `column = constant` ou `column IN (constants)`, si `column` fait partie de la clé primaire ou de la clé de partition de la table `MergeTree` sous-jacente.
+* `transparent` : la vue est lue comme avant la version 26.10 : les conditions de votre requête, `ORDER BY ... LIMIT` et les autres optimisations s&#39;appliquent à l&#39;intérieur de la vue, et `EXPLAIN` affiche son plan. C&#39;est la valeur utilisée lorsque `compatibility` est défini sur une version antérieure à 26.10, de sorte qu&#39;un serveur qui fixe `compatibility` conserve les performances qu&#39;il avait avant la mise à niveau.
+
+<Warning>
+  Avec `transparent`, une expression figurant dans les conditions de votre requête peut être évaluée sur les lignes que la vue masque, et les révéler, par exemple via un message d&#39;exception. Ne l&#39;utilisez pas pour des vues qui masquent des lignes à des utilisateurs capables d&#39;écrire leurs propres requêtes.
+</Warning>
 
 Avec `opaque`, `max_rows_to_read` et `max_bytes_to_read` comptabilisent tout ce que lit la vue. Les expressions de la vue sont également calculées pour les lignes que votre requête exclurait, si bien qu&#39;un `CAST` de `NULL` vers un type non `Nullable` peut échouer.
 
@@ -1945,7 +1950,7 @@ Avec `opaque`, `max_rows_to_read` et `max_bytes_to_read` comptabilisent tout ce 
   `key_lookup` sacrifie l&#39;isolation au profit de la performance. En comparant la quantité de données lues par ses requêtes, un utilisateur peut déterminer si des lignes masquées contiennent une valeur de clé donnée. Ne l&#39;utilisez pas si vos valeurs de clé sont confidentielles.
 </Warning>
 
-Définissez ce paramètre dans les paramètres du définisseur. Pour une vue `SQL SECURITY NONE`, définissez-le dans le profil par défaut ou, si le paramètre du serveur `system_profile` est défini, dans le profil qu&#39;il désigne. La valeur définie par l&#39;utilisateur qui lit la vue est ignorée.
+Définissez ce paramètre dans les paramètres du définisseur. Pour une vue `SQL SECURITY NONE`, définissez-le dans le profil par défaut ou, si le paramètre du serveur `system_profile` est défini, dans le profil qu&#39;il désigne. La valeur définie par l&#39;utilisateur qui lit la vue est ignorée, tout comme son paramètre `compatibility` : seul le paramètre `compatibility` du définisseur (ou du profil, pour une vue `SQL SECURITY NONE`) peut sélectionner `transparent`. Une valeur définie explicitement à cet endroit l&#39;emporte sur `compatibility` : avec `compatibility = '26.8'` et `sql_security_view_isolation = 'opaque'`, les vues restent scellées.
 
 ### Quelles vues masquent des lignes {#which-views-hide-rows}
 
@@ -1958,6 +1963,8 @@ Depuis la version 26.10, ClickHouse considère que toute vue ordinaire `DEFINER`
 Depuis la version 26.10.5, une vue `DEFINER` n&#39;est pas non plus considérée comme masquant des lignes lorsque le définisseur l&#39;interroge directement, avec exactement ses rôles par défaut, dans une requête initiale (et non dans une requête envoyée par un autre serveur), en l&#39;absence de politique de ligne sur la vue et de limite `GRANTS` liée à la méthode d&#39;authentification.
 
 Les vues `SQL SECURITY INVOKER` ne sont jamais interprétées de cette manière, mais le lecteur doit disposer du privilège `SELECT` sur les tables sous-jacentes.
+
+Avec `transparent`, aucune vue n&#39;est considérée comme masquant des lignes.
 
 ## statistics_max_set_size_for_exact_selectivity_estimation {#statistics_max_set_size_for_exact_selectivity_estimation}
 

@@ -80,6 +80,16 @@ import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge
 ما لم يكن catalog معاملاتي هو الذي يكتب البيانات الوصفية للجدول. أما اللقطات التي يقرؤها استعلام على أي نسخة متماثلة فتبقى
 إلى أن يحين تشغيل لاحق. ولا يكون لهذا الإعداد أي أثر في الجداول ذات إصدار التنسيق 1.
 
+## enable_database_cluster {#enable_database_cluster}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد. كان محرك قاعدة البيانات `Cluster` متاحًا دون الحاجة إلى إعداد في الإصدارين 26.10 و26.11، وأصبح الآن تجريبيًا."}]}]} />
+
+يتيح إنشاء قواعد بيانات باستخدام `Engine = Cluster(...)`.
+
 ## enable_database_hms_catalog {#enable_database_hms_catalog}
 
 <ExperimentalBadge />
@@ -103,6 +113,16 @@ import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "تمت إضافة اسم بديل للإعداد `allow_experimental_database_materialized_postgresql`."}]}]} />
 
 يتيح إنشاء قواعد بيانات باستخدام `Engine = MaterializedPostgreSQL(...)`.
+
+## enable_database_overlay {#enable_database_overlay}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد. كان محرك قاعدة البيانات `Overlay` متاحًا دون الحاجة إلى إعداد في الإصدارين 26.10 و26.11، وقد أصبح الآن تجريبيًا."}]}]} />
+
+يتيح إنشاء قواعد بيانات باستخدام `Engine = Overlay(...)`.
 
 ## enable_database_paimon_rest_catalog {#enable_database_paimon_rest_catalog}
 

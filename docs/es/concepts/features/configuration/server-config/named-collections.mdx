@@ -8,12 +8,12 @@ doc_type: 'reference'
 
 Las colecciones con nombre ofrecen una forma de almacenar colecciones de pares clave-valor para
 configurar integraciones con fuentes externas. Puede usar colecciones con nombre con
-diccionarios, tables, funciones de table y almacenamiento de objetos.
+diccionarios, tablas, funciones de table y almacenamiento de objetos.
 
 <Note>
   Las colecciones con nombre creadas mediante DDL están en vista previa privada en ClickHouse Cloud. Póngase en contacto con Support para habilitarlas en su servicio. La habilitación se realiza por servicio: todo servicio nuevo comienza con las colecciones con nombre creadas mediante DDL deshabilitadas, aunque otros servicios de la misma organización ya las tengan habilitadas, así que póngase en contacto con Support para cada servicio que las necesite. Las colecciones con nombre definidas en archivos de configuración no están disponibles porque los usuarios no pueden modificar los archivos de configuración del servidor en ClickHouse Cloud.
 
-  Las copias de seguridad de ClickHouse Cloud aún no admiten colecciones con nombre, por lo que la restauración de tables o diccionarios que las utilizan falla. Consulte [compatibilidad de Cloud](/es/products/cloud/guides/cloud-compatibility#named-collections) para saber qué hacer si necesita restaurar una copia de seguridad.
+  Las copias de seguridad de ClickHouse Cloud aún no admiten colecciones con nombre, por lo que la restauración de tablas o diccionarios que las utilizan falla. Consulte [compatibilidad de Cloud](/es/products/cloud/guides/cloud-compatibility#named-collections) para saber qué hacer si necesita restaurar una copia de seguridad.
 </Note>
 
 Las colecciones con nombre pueden configurarse mediante DDL o en archivos de configuración, y se aplican
@@ -21,16 +21,18 @@ cuando se inicia ClickHouse. Simplifican la creación de objetos y permiten ocul
 a usuarios sin acceso administrativo.
 
 Las claves de una colección con nombre deben coincidir con los nombres de los parámetros de la
-función, el motor de table, la base de datos, etc. correspondientes. En los ejemplos de abajo, se
+función, el motor de tabla, la base de datos, etc. correspondientes. En los ejemplos de abajo, se
 enlaza la lista de parámetros para cada tipo.
 
 Para sobrescribir un parámetro almacenado en una colección con nombre se requiere el privilegio `SHOW NAMED COLLECTIONS SECRETS` sobre esa colección, a menos que el parámetro esté marcado explícitamente como `OVERRIDABLE` en SQL o con `overridable="true"` en XML. Las claves marcadas como `NOT OVERRIDABLE` en SQL o con `overridable="false"` en XML no pueden sobrescribirse. Añadir un parámetro que la colección no almacena no requiere este privilegio adicional, a menos que el parámetro determine adónde se envían las credenciales almacenadas, como `url` para `url` y `s3`, o `host` y `port` para `remote` y las bases de datos externas. Los alias, como `addresses_expr` para `host`, cuentan como sobrescrituras del parámetro almacenado.
+
+Un origen de diccionario basado en una colección que almacena qué datos leer (`table`, `query`, `db` o `database`, `schema`, `where`) también necesita este privilegio para añadir SQL a sus consultas: `where`, `query`, `invalidate_query`, `update_field` o una `EXPRESSION` de un atributo. En el caso del origen `clickhouse`, también cuenta cualquier ajuste de la cláusula `SETTINGS` del diccionario, excepto `dictionary_lazy_load`. El privilegio no es necesario si todas esas claves almacenadas están marcadas explícitamente como `OVERRIDABLE`.
 
 ```sql
 GRANT SHOW NAMED COLLECTIONS SECRETS ON my_collection TO my_user;
 ```
 
-Esta comprobación solo requiere el privilegio; no depende de los parámetros de configuración que controlan la visualización de secretos. El parámetro de configuración `allow_named_collection_override_by_default` está obsoleto y no tiene ningún efecto.
+Esta comprobación solo requiere el privilegio; no depende de los ajustes que controlan la visualización de secretos. El ajuste `allow_named_collection_override_by_default` está obsoleto y no tiene ningún efecto.
 
 Las fuentes de diccionarios siguen la misma regla. El privilegio se comprueba al crear, adjuntar o restaurar el diccionario. Al cargar el diccionario, solo se aplican las claves marcadas como `NOT OVERRIDABLE`.
 

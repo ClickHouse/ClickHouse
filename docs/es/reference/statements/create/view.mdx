@@ -229,6 +229,7 @@ A partir de la versión 26.10, una vista normal con `SQL SECURITY DEFINER` o `SQ
 Por ejemplo, una vista con `FINAL`, `GROUP BY` o una columna calculada se lee por completo.
 En ese caso, las condiciones de su consulta se aplican al resultado de la vista, por lo que la consulta puede llegar a leer muchos más datos.
 A partir de la versión 26.10.5, el definidor puede consultar una vista con `SQL SECURITY DEFINER` sin leerla por completo, siempre que se cumplan ciertas condiciones.
+Si los ajustes del definidor (o el perfil predeterminado, en el caso de una vista con `SQL SECURITY NONE`) incluyen un valor de `compatibility` anterior a 26.10, dicha vista se lee como antes de 26.10.
 Consulte [`sql_security_view_isolation`](/es/reference/settings/session-settings/other#sql_security_view_isolation) para conocer las condiciones exactas y las soluciones alternativas.
 
 ### Ejemplos {#examples}

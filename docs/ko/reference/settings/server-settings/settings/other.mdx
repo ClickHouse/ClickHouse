@@ -307,10 +307,7 @@ ClickHouse가 구성을 다시 로드하고 새로운 변경 사항이 있는지
 
 ## disk_transaction_wait_for_blob_removal {#disk_transaction_wait_for_blob_removal}
 
-<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="아니요" />
-
-디스크별 `wait_for_blob_removal` 설정의 기본값입니다.
-활성화되면 서버는 백그라운드 blob 제거가 완료될 때까지 기다린 후 작업을 확인합니다.
+<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />디스크별 `wait_for_blob_removal` 설정의 이전 기본값입니다. 이 설정은 사용 중단 권고 상태이며 아무런 효과가 없습니다. 디스크 트랜잭션(transaction)은 백그라운드 블롭 삭제를 기다리지 않으며, 그 대신 삭제 대기 중인 블롭(Blob) 큐는 `persistent_removal_log` 디스크 설정을 통해 영구 저장됩니다.
 
 ## display_secrets_in_show_and_select {#display_secrets_in_show_and_select}
 

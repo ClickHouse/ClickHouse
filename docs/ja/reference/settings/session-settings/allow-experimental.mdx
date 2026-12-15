@@ -26,6 +26,16 @@ v26.9 以降、この設定は廃止されています。アナライザは無�
 
 アナライザは、v24.3 以降デフォルトで使用されているクエリ分析およびプランニングのインフラストラクチャです。v26.9 でこの設定は唯一サポートされる値である `1` に固定され、`compatibility` 設定でも元に戻せなくなりました。v26.10 では、この設定によって切り替えられていた旧クエリ分析が削除されました。後方互換性のため、`0` を設定してもエラーにはならず、`1` に置き換えられます。そのため、`enable_analyzer = 0` を設定したままのクエリ、セッション設定、設定プロファイル、クライアント設定も引き続き動作し、アナライザが使用されます。旧クエリ分析でのクエリの動作やパフォーマンスと比較するには、v26.9 より前の ClickHouse バージョンを使用してください。
 
+## allow_experimental_codecs_in_received_data {#allow_experimental_codecs_in_received_data}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "クライアントまたは別のサーバーから受信した圧縮済みデータに含まれる、実験的およびベータの圧縮コーデックを拒否するための新しい設定です。`compatibility` の値にかかわらず、デフォルト値のままにしてください。"}]}]} />
+
+クライアントまたは別のサーバーから受信した圧縮済みデータ (ネイティブプロトコルの `Data` パケット、`decompress=1` を指定した HTTPリクエストのリクエストボディ、および他のサーバーへのクエリの結果) に含まれる、実験的およびベータの圧縮コーデック (`enable_<codec>_codec` 設定で有効化されるもの、ならびに `T64` の `byte_mask` および `bit_mask` バリアント) の圧縮ブロックを受け入れます。これらのコーデックのデコーダは、信頼できないソースからのデータを扱えるようには作られていません。この設定が無効の場合、このようなコーデックのブロックは、`Multiple` 内にネストされている場合も含めて例外を発生させて拒否されます。ClickHouse 自体がネットワーク経由で送信するのは `NONE`、`LZ4`、`LZ4HC`、`ZSTD` コーデックのみです (`network_compression_method` を参照) 。データパーツ、レプリケーション、バックアップ、およびテーブル定義の `CODEC` 句には影響しません。
+
 ## allow_experimental_gpu_aggregation {#allow_experimental_gpu_aggregation}
 
 <ExperimentalBadge />

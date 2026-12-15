@@ -1437,10 +1437,6 @@ GCS ディスクに対する GCS API の ListObjects 呼び出し回数。
 
 GCS ディスクに対する GCS API の再開可能なアップロード (WriteObject) の呼び出し回数。
 
-### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
-
-メタデータトランザクションのコミット後、保留中のブロブ削除の完了を待機した時間
-
 ### DiskPlainRewritableAzureDirectoryCreated {#diskplainrewritableazuredirectorycreated}
 
 AzureObjectStorage 用の &#39;plain&#95;rewritable&#39; メタデータストレージによって作成されたディレクトリの数。
@@ -6456,6 +6452,10 @@ Setのサイズが `statistics_max_set_size_for_exact_selectivity_estimation` �
 ### SelectivityEstimatorInSetNotBuilt {#selectivityestimatorinsetnotbuilt}
 
 Set がまだ構築されておらず、かつ Set を補完するためのサブクエリを実行できないため、selectivity estimator が解析できなかった `IN` 条件の数
+
+### SelectivityEstimatorMergedStatistics {#selectivityestimatormergedstatistics}
+
+選択度推定器にマージされた、データパーツまたはデータレイクファイルのカラムの統計情報の数。バージョン 26.12 以降で利用できます。
 
 ### SelectQueriesWithPrimaryKeyUsage {#selectquerieswithprimarykeyusage}
 

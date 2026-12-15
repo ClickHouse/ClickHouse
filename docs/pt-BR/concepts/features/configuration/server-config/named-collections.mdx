@@ -26,6 +26,8 @@ a lista de parâmetros de cada tipo.
 
 Sobrescrever um parâmetro armazenado em uma coleção nomeada exige o privilégio `SHOW NAMED COLLECTIONS SECRETS` nessa coleção, a menos que o parâmetro esteja explicitamente marcado como `OVERRIDABLE` em SQL ou `overridable="true"` em XML. Chaves marcadas como `NOT OVERRIDABLE` em SQL ou `overridable="false"` em XML não podem ser sobrescritas. Adicionar um parâmetro que não esteja armazenado na coleção não exige esse privilégio adicional, a menos que o parâmetro determine para onde as credenciais armazenadas são enviadas, como `url` para `url` e `s3`, ou `host` e `port` para `remote` e os bancos de dados externos. Aliases, como `addresses_expr` para `host`, contam como substituições do parâmetro armazenado.
 
+Uma fonte de dicionário baseada em uma coleção que armazena quais dados devem ser lidos (`table`, `query`, `db` ou `database`, `schema`, `where`) também precisa desse privilégio para adicionar SQL às suas consultas: `where`, `query`, `invalidate_query`, `update_field` ou uma `EXPRESSION` de um atributo. Para a fonte `clickhouse`, uma configuração na cláusula `SETTINGS` do dicionário também é considerada, exceto `dictionary_lazy_load`. O privilégio não é necessário se todas essas chaves armazenadas estiverem explicitamente marcadas como `OVERRIDABLE`.
+
 ```sql
 GRANT SHOW NAMED COLLECTIONS SECRETS ON my_collection TO my_user;
 ```

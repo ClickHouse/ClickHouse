@@ -130,6 +130,7 @@ CREATE USER [IF NOT EXISTS | OR REPLACE] name1 [, name2 [,...]] [ON CLUSTER clus
    ```
 
    이 방법에서는 비밀번호 길이가 72자로 제한됩니다.
+   비밀번호에는 0 바이트(zero byte)를 포함할 수 없습니다.
    해시 계산과 비밀번호 검증에 필요한 연산량과 시간을 정의하는 bcrypt work factor 매개변수는 서버 구성에서 수정할 수 있습니다:
 
    ```xml
@@ -142,7 +143,7 @@ CREATE USER [IF NOT EXISTS | OR REPLACE] name1 [, name2 [,...]] [ON CLUSTER clus
   인증 빈도가 높은 애플리케이션의 경우,
   더 높은 work factor에서 발생하는
   bcrypt의 계산 오버헤드를 고려하여
-  다른 인증 방식을 검토하십시오.
+  다른 인증 방법을 검토하십시오.
 </Warning>
 
 6. 비밀번호 타입은 생략할 수도 있습니다:

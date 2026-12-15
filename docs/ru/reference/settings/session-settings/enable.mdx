@@ -80,6 +80,16 @@ import { PrivatePreviewBadge } from "/snippets/ru/components/PrivatePreviewBadge
 их, если только метаданные таблицы не записывает транзакционный каталог. Снимки, которые в данный момент читает запрос на любой реплике, сохраняются
 до следующего запуска. Для таблицы с версией формата 1 ничего не делает.
 
+## enable_database_cluster {#enable_database_cluster}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Новая настройка. В версиях 26.10 и 26.11 движок баз данных `Cluster` был доступен без отдельной настройки, а теперь он является экспериментальным."}]}]} />
+
+Разрешает создавать базы данных с `Engine = Cluster(...)`.
+
 ## enable_database_hms_catalog {#enable_database_hms_catalog}
 
 <ExperimentalBadge />
@@ -103,6 +113,16 @@ import { PrivatePreviewBadge } from "/snippets/ru/components/PrivatePreviewBadge
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Добавлен псевдоним настройки `allow_experimental_database_materialized_postgresql`."}]}]} />
 
 Разрешает создавать базы данных с движком `Engine = MaterializedPostgreSQL(...)`.
+
+## enable_database_overlay {#enable_database_overlay}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Новая настройка. В версиях 26.10 и 26.11 движок баз данных `Overlay` был доступен без отдельной настройки, а теперь он является экспериментальным."}]}]} />
+
+Разрешает создавать базы данных с `Engine = Overlay(...)`.
 
 ## enable_database_paimon_rest_catalog {#enable_database_paimon_rest_catalog}
 

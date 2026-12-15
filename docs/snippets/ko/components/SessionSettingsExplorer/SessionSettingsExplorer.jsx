@@ -1,7 +1,7 @@
 const SessionSettingsExplorer = ({ href: baseRoute }) => {
-  // Mintlify의 프로덕션 렌더러는 모듈 범위 바인딩을 유지하지 않고
-  // 내보낸 컴포넌트를 평가합니다. 지연 상태(lazy state)는 생성된 데이터를
-  // 해당 평가 범위에 유지하면서 마운트당 한 번만 구성합니다.
+  // Mintlify의 프로덕션 렌더러는 모듈 스코프 바인딩을 유지하지 않고
+  // 내보낸 컴포넌트를 평가합니다. 지연 상태(lazy state)를 사용하면 생성된 데이터를
+  // 해당 평가 스코프에 유지하면서 마운트당 한 번만 생성합니다.
   const [entries] = useState(() => [
     {
       label: "additional_*",
@@ -123,9 +123,10 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "allow_experimental_*",
-      count: 7,
+      count: 8,
       settings: [
         { name: "allow_experimental_analyzer", path: "/allow-experimental#allow_experimental_analyzer", default: "1" },
+        { name: "allow_experimental_codecs_in_received_data", path: "/allow-experimental#allow_experimental_codecs_in_received_data", default: "0" },
         { name: "allow_experimental_gpu_aggregation", path: "/allow-experimental#allow_experimental_gpu_aggregation", default: "0" },
         { name: "allow_experimental_hash_functions", path: "/allow-experimental#allow_experimental_hash_functions", default: "0" },
         { name: "allow_experimental_iceberg_compaction", path: "/allow-experimental#allow_experimental_iceberg_compaction", default: "0" },
@@ -777,15 +778,17 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "enable_*",
-      count: 86,
+      count: 88,
       settings: [
         { name: "enable_adaptive_aggregator", path: "/enable#enable_adaptive_aggregator", default: "1" },
         { name: "enable_add_distinct_to_in_subqueries", path: "/enable#enable_add_distinct_to_in_subqueries", default: "0" },
         { name: "enable_automatic_decision_for_merging_across_partitions_for_final", path: "/enable#enable_automatic_decision_for_merging_across_partitions_for_final", default: "1" },
         { name: "enable_cascades_optimizer", path: "/enable#enable_cascades_optimizer", default: "0" },
         { name: "enable_cleanup_old_data_files_compaction", path: "/enable#enable_cleanup_old_data_files_compaction", default: "0" },
+        { name: "enable_database_cluster", path: "/enable#enable_database_cluster", default: "0" },
         { name: "enable_database_hms_catalog", path: "/enable#enable_database_hms_catalog", default: "0" },
         { name: "enable_database_materialized_postgresql", path: "/enable#enable_database_materialized_postgresql", default: "0" },
+        { name: "enable_database_overlay", path: "/enable#enable_database_overlay", default: "0" },
         { name: "enable_database_paimon_rest_catalog", path: "/enable#enable_database_paimon_rest_catalog", default: "0" },
         { name: "enable_early_constant_folding", path: "/enable#enable_early_constant_folding", default: "1" },
         { name: "enable_elasticsearch", path: "/enable#enable_elasticsearch", default: "0" },
@@ -1247,7 +1250,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "iceberg_insert_max_bytes_in_data_file", path: "/iceberg-insert#iceberg_insert_max_bytes_in_data_file", default: "536870912" },
         { name: "iceberg_insert_max_data_files_in_upload", path: "/iceberg-insert#iceberg_insert_max_data_files_in_upload", default: "8" },
         { name: "iceberg_insert_max_partitions", path: "/iceberg-insert#iceberg_insert_max_partitions", default: "100" },
-        { name: "iceberg_insert_max_rows_in_data_file", path: "/iceberg-insert#iceberg_insert_max_rows_in_data_file", default: "1000000" },
+        { name: "iceberg_insert_max_rows_in_data_file", path: "/iceberg-insert#iceberg_insert_max_rows_in_data_file", default: "100000000000" },
         { name: "iceberg_insert_max_sort_buffer_bytes", path: "/iceberg-insert#iceberg_insert_max_sort_buffer_bytes", default: "1073741824" },
         { name: "iceberg_insert_merge_manifests", path: "/iceberg-insert#iceberg_insert_merge_manifests", default: "1" },
         { name: "iceberg_insert_single_manifest_for_all_partitions", path: "/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions", default: "0" },
@@ -3632,7 +3635,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
       {isSearching && (
         <div className="mt-2 text-right text-xs text-gray-500 dark:text-gray-400">
           <span>
-            일치하는 설정 {matchingCount}{matchingCount === 1 ? "개" : "개"}
+            일치하는 {matchingCount === 1 ? "설정" : "설정"} {matchingCount}개
           </span>
         </div>
       )}

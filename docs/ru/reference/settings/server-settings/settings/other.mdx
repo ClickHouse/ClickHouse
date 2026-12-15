@@ -307,10 +307,7 @@ ClickHouse перезагружает встроенные словари каж
 
 ## disk_transaction_wait_for_blob_removal {#disk_transaction_wait_for_blob_removal}
 
-<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />
-
-Значение по умолчанию для настройки `wait_for_blob_removal` для каждого диска.
-Если настройка включена, сервер ожидает завершения фонового удаления blob, прежде чем подтвердить операцию.
+<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />Прежнее значение по умолчанию для настройки `wait_for_blob_removal` для каждого диска. Настройка устарела и ни на что не влияет: дисковые транзакции не ожидают завершения фонового удаления бинарных объектов, а очередь бинарных объектов, ожидающих удаления, теперь сохраняется с помощью настройки диска `persistent_removal_log`.
 
 ## display_secrets_in_show_and_select {#display_secrets_in_show_and_select}
 

@@ -80,6 +80,16 @@ les fichiers qui ne sont référencés par aucun autre snapshot. Elle retire ég
 sauf si un catalogue transactionnel écrit les métadonnées de la table. Les snapshots en cours de lecture par une requête sur une réplique quelconque sont conservés
 jusqu&#39;à une exécution ultérieure. Ce paramètre n&#39;a aucun effet sur les tables utilisant la version 1 du format.
 
+## enable_database_cluster {#enable_database_cluster}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre. Le moteur de base de données `Cluster` était disponible sans paramètre dédié dans les versions 26.10 et 26.11 ; il est désormais expérimental."}]}]} />
+
+Permet de créer des bases de données avec `Engine = Cluster(...)`.
+
 ## enable_database_hms_catalog {#enable_database_hms_catalog}
 
 <ExperimentalBadge />
@@ -103,6 +113,16 @@ Autorise le moteur de base de données `DataLakeCatalog` avec `catalog_type = 'h
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Ajout d’un alias de paramètre `allow_experimental_database_materialized_postgresql`."}]}]} />
 
 Permet de créer des bases de données avec `Engine = MaterializedPostgreSQL(...)`.
+
+## enable_database_overlay {#enable_database_overlay}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre. Le moteur de base de données `Overlay` était disponible sans paramètre dans les versions 26.10 et 26.11 ; il est désormais expérimental."}]}]} />
+
+Permet de créer des bases de données avec `Engine = Overlay(...)`.
 
 ## enable_database_paimon_rest_catalog {#enable_database_paimon_rest_catalog}
 

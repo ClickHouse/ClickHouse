@@ -1438,10 +1438,6 @@ Tiempo total que una consulta permaneció en suspensión temporal para respetar 
 
 Número de llamadas a la API de GCS para cargas reanudables (WriteObject) en un disco de GCS.
 
-### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
-
-Tiempo de espera hasta que se complete la eliminación pendiente del blob tras confirmar la transacción de metadatos
-
 ### DiskPlainRewritableAzureDirectoryCreated {#diskplainrewritableazuredirectorycreated}
 
 Número de directorios creados por el almacenamiento de metadatos &#39;plain&#95;rewritable&#39; de AzureObjectStorage.
@@ -6457,6 +6453,10 @@ Número de condiciones `IN` cuya selectividad se estimó a partir del tamaño y 
 ### SelectivityEstimatorInSetNotBuilt {#selectivityestimatorinsetnotbuilt}
 
 Cantidad de condiciones `IN` que el estimador de selectividad no pudo analizar porque el Set aún no estaba construido y no debe ejecutar la subconsulta para rellenarlo
+
+### SelectivityEstimatorMergedStatistics {#selectivityestimatormergedstatistics}
+
+Número de estadísticas de una columna de una parte de datos o de un archivo de lago de datos que se han fusionado en un estimador de selectividad. Disponible desde la versión 26.12.
 
 ### SelectQueriesWithPrimaryKeyUsage {#selectquerieswithprimarykeyusage}
 

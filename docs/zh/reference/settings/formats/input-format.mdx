@@ -1136,6 +1136,11 @@ Parquet 读取器 输出的平均块字节数
 
 读取文本格式 (CSV、TSV) 时，用于记录错误的文件路径。
 
+在服务器上，该文件必须位于 `user_files` 目录内，相对路径将基于该目录进行解析。
+
+自 26.12 版本起，写入该文件的查询需要 `WRITE ON FILE` 授权，并且在 readonly 模式下会被拒绝
+(即 `readonly` 大于 0，所有 HTTP GET 请求均隐含此条件) ，这一点与 `rename_files_after_processing` 相同。
+
 ## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

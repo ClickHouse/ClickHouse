@@ -76,6 +76,16 @@ import { PrivatePreviewBadge } from "/snippets/ja/components/PrivatePreviewBadge
 ただし、トランザクション対応のカタログがテーブルのメタデータを書き込む場合、メタデータファイルは削除しません。いずれかのレプリカでクエリが読み取り中のスナップショットは、
 後続の実行まで保持されます。フォーマットバージョン 1 のテーブルでは何も行いません。
 
+## enable_database_cluster {#enable_database_cluster}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新しい設定。`Cluster` データベースエンジンは 26.10 および 26.11 では設定なしで利用できましたが、現在は実験的機能となっています。"}]}]} />
+
+`Engine = Cluster(...)` を指定したデータベースの作成を許可します。
+
 ## enable_database_hms_catalog {#enable_database_hms_catalog}
 
 <ExperimentalBadge />
@@ -99,6 +109,16 @@ import { PrivatePreviewBadge } from "/snippets/ja/components/PrivatePreviewBadge
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "設定 `allow_experimental_database_materialized_postgresql` の別名を追加しました。"}]}]} />
 
 `Engine = MaterializedPostgreSQL(...)` を使用したデータベースの作成を許可します。
+
+## enable_database_overlay {#enable_database_overlay}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新しい設定。`Overlay` データベースエンジンは 26.10 および 26.11 では設定なしで利用できましたが、現在は実験的機能となっています。"}]}]} />
+
+`Engine = Overlay(...)` を指定したデータベースの作成を許可します。
 
 ## enable_database_paimon_rest_catalog {#enable_database_paimon_rest_catalog}
 

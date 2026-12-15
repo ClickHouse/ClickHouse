@@ -307,10 +307,7 @@ import { CloudNotSupportedBadge } from "/snippets/ar/components/CloudNotSupporte
 
 ## disk_transaction_wait_for_blob_removal {#disk_transaction_wait_for_blob_removal}
 
-<SettingsInfoBlock type="منطقي" default_value="1" changeable_without_restart="لا" />
-
-القيمة الافتراضية لإعداد `wait_for_blob_removal` لكل قرص.
-عند تفعيله، ينتظر الخادم اكتمال إزالة الـ blob في الخلفية قبل الإقرار بالعملية.
+<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />القيمة الافتراضية السابقة لإعداد `wait_for_blob_removal` لكل قرص. تم إهمال هذا الإعداد ولم يعد له أي تأثير: إذ لا تنتظر معاملات القرص اكتمال إزالة الـ blob في الخلفية، وبدلاً من ذلك يتولى إعداد القرص `persistent_removal_log` حفظ قائمة انتظار الـ blobs المعلّقة للحذف بشكل دائم.
 
 ## display_secrets_in_show_and_select {#display_secrets_in_show_and_select}
 

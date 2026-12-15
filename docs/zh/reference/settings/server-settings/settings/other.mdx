@@ -307,10 +307,7 @@ ClickHouse 重新加载配置并检查是否有新更改的频率
 
 ## disk_transaction_wait_for_blob_removal {#disk_transaction_wait_for_blob_removal}
 
-<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />
-
-每个 disk 的 `wait_for_blob_removal` 设置的默认值。
-启用后，server 会在确认该操作前等待后台 blob 删除完成。
+<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />每个 磁盘 的 `wait_for_blob_removal` 设置以前的默认值。该设置已弃用且不再起作用：磁盘 事务不会等待后台 二进制大对象 删除，待删除的二进制大对象的队列改由 磁盘 设置 `persistent_removal_log` 进行持久化。
 
 ## display_secrets_in_show_and_select {#display_secrets_in_show_and_select}
 

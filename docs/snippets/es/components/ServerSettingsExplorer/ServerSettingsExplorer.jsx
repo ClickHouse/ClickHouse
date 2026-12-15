@@ -424,9 +424,10 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "format_*",
-      count: 2,
+      count: 3,
       settings: [
         { name: "format_parsing_thread_pool_queue_size", path: "/format#format_parsing_thread_pool_queue_size", default: "10000" },
+        { name: "format_schema_cache_max_entries", path: "/format#format_schema_cache_max_entries", default: "1000" },
         { name: "format_schema_path", path: "/format#format_schema_path", default: "/var/lib/clickhouse/format_schemas/" }
       ],
       children: []

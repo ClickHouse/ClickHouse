@@ -74,6 +74,16 @@ import { PrivatePreviewBadge } from "/snippets/zh/components/PrivatePreviewBadge
 `expire_snapshots` 相同：将这些快照从表元数据中移除，并删除不再被任何其他快照引用的文件。它还会将同样在该时长之前被替换的元数据文件从元数据日志中丢弃并删除，
 除非表的元数据由事务性目录写入。任意副本上的查询正在读取的快照会保留，留待后续某次运行时再处理。对于格式版本为 1 的表，该设置不起作用。
 
+## enable_database_cluster {#enable_database_cluster}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置。`Cluster` 数据库引擎在 26.10 和 26.11 中无需启用任何设置即可使用，现已改为实验性功能。"}]}]} />
+
+允许使用 `Engine = Cluster(...)` 创建数据库。
+
 ## enable_database_hms_catalog {#enable_database_hms_catalog}
 
 <ExperimentalBadge />
@@ -97,6 +107,16 @@ import { PrivatePreviewBadge } from "/snippets/zh/components/PrivatePreviewBadge
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "为设置 `allow_experimental_database_materialized_postgresql` 添加了设置别名。"}]}]} />
 
 允许创建使用 `Engine = MaterializedPostgreSQL(...)` 的数据库。
+
+## enable_database_overlay {#enable_database_overlay}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置。`Overlay` 数据库引擎在 26.10 和 26.11 中无需启用任何设置即可使用，现已调整为实验性功能。"}]}]} />
+
+允许使用 `Engine = Overlay(...)` 创建数据库。
 
 ## enable_database_paimon_rest_catalog {#enable_database_paimon_rest_catalog}
 

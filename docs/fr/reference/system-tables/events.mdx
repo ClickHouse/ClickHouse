@@ -1438,10 +1438,6 @@ Durée totale pendant laquelle une requête a été mise en veille afin de respe
 
 Nombre d&#39;appels à l&#39;API GCS pour un téléversement avec reprise (WriteObject) sur un disque GCS.
 
-### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
-
-Temps passé à attendre la suppression d’un blob en attente après le commit de la transaction de métadonnées
-
 ### DiskPlainRewritableAzureDirectoryCreated {#diskplainrewritableazuredirectorycreated}
 
 Nombre de répertoires créés par le stockage de métadonnées « plain&#95;rewritable » pour AzureObjectStorage.
@@ -6457,6 +6453,10 @@ Nombre de conditions `IN` dont la sélectivité a été estimée à partir de la
 ### SelectivityEstimatorInSetNotBuilt {#selectivityestimatorinsetnotbuilt}
 
 Nombre de conditions `IN` que l&#39;estimateur de sélectivité n&#39;a pas pu analyser car le set n&#39;était pas encore construit, et qu&#39;il ne doit pas exécuter la sous-requête permettant de le remplir
+
+### SelectivityEstimatorMergedStatistics {#selectivityestimatormergedstatistics}
+
+Nombre de statistiques de colonne d&#39;une part ou d&#39;un fichier de lac de données fusionnées dans un estimateur de sélectivité. Disponible depuis la version 26.12.
 
 ### Requêtes SELECT utilisant la clé primaire {#selectquerieswithprimarykeyusage}
 

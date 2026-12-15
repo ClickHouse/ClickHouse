@@ -192,11 +192,11 @@ materialized view가 `TO [db.]name` 구문을 사용하는 경우, 뷰를 `DETAC
 다음 표는 뷰(view)에서 `SELECT`할 때 어떤 사용자에게 어떤 권한이 필요한지 설명합니다.
 SQL 보안 옵션과 관계없이, 어떤 경우에도 뷰(view)를 읽으려면 여전히 `GRANT SELECT ON <view>` 권한이 필요합니다.
 
-| SQL 보안 옵션   | 뷰(view)                                         | Materialized 뷰(view)                                                       |
-| --------------- | -------------------------------------------- | ----------------------------------------------------------------------- |
+| SQL 보안 옵션       | 뷰(view)                                            | materialized view                                                                |
+| --------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | `DEFINER alice` | `alice`는 뷰(view)의 원본 테이블에 대한 `SELECT` 권한이 있어야 합니다. | `alice`는 뷰(view)의 원본 테이블에 대한 `SELECT` 권한과 뷰(view)의 대상 테이블에 대한 `INSERT` 권한이 있어야 합니다. |
-| `INVOKER`       | 사용자는 뷰(view)의 원본 테이블에 대한 `SELECT` 권한이 있어야 합니다.     | materialized 뷰(view)에는 `SQL SECURITY INVOKER`를 지정할 수 없습니다.                 |
-| `NONE`          | -                                            | -                                                                       |
+| `INVOKER`       | 사용자는 뷰(view)의 원본 테이블에 대한 `SELECT` 권한이 있어야 합니다.     | materialized view에는 `SQL SECURITY INVOKER`를 지정할 수 없습니다.                          |
+| `NONE`          | -                                                  | -                                                                                   |
 
 <Note>
   `SQL SECURITY NONE`은 더 이상 권장되지 않는 옵션입니다. `SQL SECURITY NONE`으로 뷰(view)를 생성할 수 있는 권한이 있는 사용자는 임의의 쿼리를 실행할 수 있습니다.
@@ -205,14 +205,14 @@ SQL 보안 옵션과 관계없이, 어떤 경우에도 뷰(view)를 읽으려면
 
 `DEFINER`/`SQL SECURITY`를 지정하지 않으면 결과는 [`ignore_empty_sql_security_in_create_view_query`](/ko/reference/settings/server-settings/settings/other#ignore_empty_sql_security_in_create_view_query) 서버 설정에 따라 달라집니다.
 
-기본값이 `true`이면 쿼리가 작성된 그대로 저장되고 뷰(view)에는 비어 있는 SQL 보안 유형이 적용됩니다. 일반 뷰(view)는 호출자의 권한으로 실행되며, 명시적으로 대상 테이블을 지정한 materialized 뷰(view)에서는 해당 대상 테이블에 대한 접근 검사가 건너뛰어집니다. 즉, 원본 테이블에 삽입할 때 대상 테이블에 대한 `INSERT` 권한이 필요하지 않으며, 뷰(view)에서 읽을 때도 해당 대상 테이블에 대한 `SELECT` 권한이 필요하지 않습니다.
+기본값이 `true`이면 쿼리가 작성된 그대로 저장되고 뷰(view)에는 비어 있는 SQL 보안 유형이 적용됩니다. 일반 뷰(view)는 호출자의 권한으로 실행되며, 명시적으로 대상 테이블을 지정한 materialized view에서는 해당 대상 테이블에 대한 접근 검사가 건너뛰어집니다. 즉, 원본 테이블에 삽입할 때 대상 테이블에 대한 `INSERT` 권한이 필요하지 않으며, 뷰(view)에서 읽을 때도 해당 대상 테이블에 대한 `SELECT` 권한이 필요하지 않습니다.
 
 `false`이면 생성 시 다음 기본값이 뷰(view) 정의에 기록됩니다:
 
-* `SQL SECURITY`: 일반 뷰(view)에는 `INVOKER`([`default_normal_view_sql_security`](/ko/reference/settings/session-settings/default#default_normal_view_sql_security)로 구성 가능), materialized 뷰(view)에는 `DEFINER`([`default_materialized_view_sql_security`](/ko/reference/settings/session-settings/default#default_materialized_view_sql_security)로 구성 가능)
+* `SQL SECURITY`: 일반 뷰(view)에는 `INVOKER`([`default_normal_view_sql_security`](/ko/reference/settings/session-settings/default#default_normal_view_sql_security)로 구성 가능), materialized view에는 `DEFINER`([`default_materialized_view_sql_security`](/ko/reference/settings/session-settings/default#default_materialized_view_sql_security)로 구성 가능)
 * `DEFINER`: `CURRENT_USER`([`default_view_definer`](/ko/reference/settings/session-settings/default#default_view_definer)로 구성 가능)
 
-갱신 가능 구체화 뷰(view)는 설정과 관계없이 항상 이러한 기본값을 적용받습니다.
+갱신 가능 materialized view는 설정과 관계없이 항상 이러한 기본값을 적용받습니다.
 
 뷰(view)는 서버 시작 시 ATTACH되거나 다시 로드될 때 저장된 정의의 SQL 보안 유형을 유지하므로, `DEFINER`/`SQL SECURITY` 없이 저장된 뷰(view)는 비어 있는 SQL 보안 유형을 유지합니다.
 
@@ -229,6 +229,7 @@ ALTER TABLE MODIFY SQL SECURITY { DEFINER | INVOKER | NONE } [DEFINER = { user |
 예를 들어 `FINAL`, `GROUP BY` 또는 계산된 컬럼이 포함된 뷰(view)는 전체를 읽습니다.
 이때 쿼리의 조건은 뷰(view)의 결과에 적용되므로 쿼리가 훨씬 더 많은 데이터를 읽게 될 수 있습니다.
 버전 26.10.5부터는 일부 조건을 만족하면 정의자(Definer)가 `SQL SECURITY DEFINER` 뷰(view)를 전체를 읽지 않고도 쿼리할 수 있습니다.
+정의자의 설정(`SQL SECURITY NONE` 뷰(view)는 기본 프로필(default profile))에서 `compatibility` 설정이 26.10 이전 버전으로 지정되어 있으면 이러한 뷰(view)는 26.10 이전과 같은 방식으로 읽습니다.
 정확한 조건과 해결 방법은 [`sql_security_view_isolation`](/ko/reference/settings/session-settings/other#sql_security_view_isolation)을 참고하십시오.
 
 ### 예시 {#examples}

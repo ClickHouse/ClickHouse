@@ -307,10 +307,7 @@ As configurações padrão são:
 
 ## disk_transaction_wait_for_blob_removal {#disk_transaction_wait_for_blob_removal}
 
-<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />
-
-Valor padrão da configuração `wait_for_blob_removal` por disco.
-Quando habilitada, o servidor aguarda a conclusão da remoção de blob em segundo plano antes de confirmar a operação.
+<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />Antigo valor default da configuração `wait_for_blob_removal` por disco. A configuração está obsoleta e não tem efeito: as transações de disco não aguardam a remoção de blobs em segundo plano, e a fila de blobs pendentes de remoção passa a ser persistida pela configuração de disco `persistent_removal_log`.
 
 ## display_secrets_in_show_and_select {#display_secrets_in_show_and_select}
 

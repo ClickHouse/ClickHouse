@@ -130,6 +130,7 @@ CREATE USER [IF NOT EXISTS | OR REPLACE] name1 [, name2 [,...]] [ON CLUSTER clus
    ```
 
    この方式では、パスワードの長さは 72 文字までに制限されます。
+   パスワードにゼロバイトを含めることはできません。
    ハッシュの計算とパスワード検証に必要な計算量と時間を定義する bcrypt の work factor パラメーターは、サーバー設定で変更できます。
 
    ```xml

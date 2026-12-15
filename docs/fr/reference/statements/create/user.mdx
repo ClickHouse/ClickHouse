@@ -78,13 +78,13 @@ Les exigences de complexité des mots de passe peuvent être modifiées dans [co
 
 ## Exemples {#examples}
 
-1. Le nom d&#39;utilisateur suivant est `name1` et ne nécessite pas de mot de passe, ce qui n&#39;offre évidemment guère de sécurité :
+1. Le nom d&#39;utilisateur suivant est `name1` et ne nécessite pas de mot de passe, ce qui n&#39;offre évidemment guère de sécurité :
 
    ```sql
    CREATE USER name1 NOT IDENTIFIED
    ```
 
-2. Pour spécifier un mot de passe en clair :
+2. Pour spécifier un mot de passe en clair :
 
    ```sql
    CREATE USER name2 IDENTIFIED WITH plaintext_password BY 'my_password'
@@ -94,13 +94,13 @@ Les exigences de complexité des mots de passe peuvent être modifiées dans [co
   Le mot de passe est stocké dans un fichier texte SQL dans `/var/lib/clickhouse/access`. Il n&#39;est donc pas recommandé d&#39;utiliser `plaintext_password`. Préférez plutôt `sha256_password`, comme indiqué ci-dessous...
 </Tip>
 
-3. L&#39;option la plus courante consiste à utiliser un mot de passe haché avec SHA-256. ClickHouse hachera le mot de passe pour vous lorsque vous spécifiez `IDENTIFIED WITH sha256_password`. Par exemple :
+3. L&#39;option la plus courante consiste à utiliser un mot de passe haché avec SHA-256. ClickHouse hachera le mot de passe pour vous lorsque vous spécifiez `IDENTIFIED WITH sha256_password`. Par exemple :
 
    ```sql
    CREATE USER name3 IDENTIFIED WITH sha256_password BY 'my_password'
    ```
 
-   L&#39;utilisateur `name3` peut désormais se connecter avec `my_password`, mais le mot de passe est stocké sous la forme de la valeur de hachage ci-dessus. Le fichier SQL suivant a été créé dans `/var/lib/clickhouse/access` et est exécuté au démarrage du serveur :
+   L&#39;utilisateur `name3` peut désormais se connecter avec `my_password`, mais le mot de passe est stocké sous la forme de la valeur de hachage ci-dessus. Le fichier SQL suivant a été créé dans `/var/lib/clickhouse/access` et est exécuté au démarrage du serveur :
 
    ```bash
    /var/lib/clickhouse/access $ cat 3843f510-6ebd-a52d-72ac-e021686d8a93.sql
@@ -111,13 +111,13 @@ Les exigences de complexité des mots de passe peuvent être modifiées dans [co
   Si vous avez déjà créé une valeur de hachage et la valeur de sel correspondante pour un nom d&#39;utilisateur, vous pouvez utiliser `IDENTIFIED WITH sha256_hash BY 'hash'` ou `IDENTIFIED WITH sha256_hash BY 'hash' SALT 'salt'`. Pour l&#39;identification avec `sha256_hash` à l&#39;aide de `SALT`, le hachage doit être calculé à partir de la concaténation de &#39;password&#39; et de &#39;salt&#39;.
 </Tip>
 
-4. `double_sha1_password` n&#39;est généralement pas nécessaire, mais s&#39;avère pratique lorsque vous travaillez avec des clients qui l&#39;exigent (comme l&#39;interface MySQL) :
+4. `double_sha1_password` n&#39;est généralement pas nécessaire, mais s&#39;avère pratique lorsque vous travaillez avec des clients qui l&#39;exigent (comme l&#39;interface MySQL) :
 
    ```sql
    CREATE USER name4 IDENTIFIED WITH double_sha1_password BY 'my_password'
    ```
 
-   ClickHouse génère et exécute la requête suivante :
+   ClickHouse génère et exécute la requête suivante :
 
    ```response
    CREATE USER name4 IDENTIFIED WITH double_sha1_hash BY 'CCD3A959D6A004B9C3807B728BC2E55B67E10518'
@@ -130,7 +130,8 @@ Les exigences de complexité des mots de passe peuvent être modifiées dans [co
    ```
 
    La longueur du mot de passe est limitée à 72 caractères avec cette méthode.
-   Le paramètre de facteur de coût de bcrypt, qui définit la quantité de calculs et le temps nécessaires pour calculer le hachage et vérifier le mot de passe, peut être modifié dans la configuration du serveur :
+   Le mot de passe ne peut pas contenir d&#39;octet nul.
+   Le paramètre de facteur de coût de bcrypt, qui définit la quantité de calculs et le temps nécessaires pour calculer le hachage et vérifier le mot de passe, peut être modifié dans la configuration du serveur :
 
    ```xml
    <bcrypt_workfactor>12</bcrypt_workfactor>
@@ -144,27 +145,27 @@ Les exigences de complexité des mots de passe peuvent être modifiées dans [co
   coût de calcul de bcrypt avec des facteurs de coût élevés.
 </Warning>
 
-6. Le type de mot de passe peut également être omis :
+6. Le type de mot de passe peut également être omis :
 
    ```sql
    CREATE USER name6 IDENTIFIED BY 'my_password'
    ```
 
-   Dans ce cas, ClickHouse utilisera le type de mot de passe par défaut spécifié dans la configuration du serveur :
+   Dans ce cas, ClickHouse utilisera le type de mot de passe par défaut spécifié dans la configuration du serveur :
 
    ```xml
    <default_password_type>sha256_password</default_password_type>
    ```
 
-   Les types de mot de passe disponibles sont : `plaintext_password`, `sha256_password`, `double_sha1_password`.
+   Les types de mot de passe disponibles sont : `plaintext_password`, `sha256_password`, `double_sha1_password`.
 
-7. Plusieurs méthodes d&#39;authentification peuvent être spécifiées :
+7. Plusieurs méthodes d&#39;authentification peuvent être spécifiées :
 
    ```sql
    CREATE USER user1 IDENTIFIED WITH plaintext_password by '1', bcrypt_password by '2', plaintext_password by '3''
    ```
 
-Remarques :
+Remarques :
 
 1. Les anciennes versions de ClickHouse peuvent ne pas prendre en charge la syntaxe associée à plusieurs méthodes d’authentification. Par conséquent, si le serveur ClickHouse contient de tels utilisateurs et qu’il est rétrogradé vers une version qui ne la prend pas en charge, ces utilisateurs deviendront inutilisables et certaines opérations liées aux utilisateurs ne fonctionneront plus. Pour effectuer une rétrogradation proprement, il faut configurer tous les utilisateurs pour qu’ils n’utilisent qu’une seule méthode d’authentification avant la rétrogradation. Sinon, si le serveur a été rétrogradé sans suivre la procédure appropriée, les utilisateurs défectueux doivent être supprimés.
 2. `no_password` ne peut pas coexister avec d’autres méthodes d’authentification pour des raisons de sécurité. Par conséquent, vous ne pouvez spécifier

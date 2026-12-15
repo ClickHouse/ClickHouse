@@ -660,10 +660,10 @@ Añade una cláusula `WHERE` a la consulta envolviéndola en una subconsulta. Va
 
 Esta es una configuración para la construcción de consultas que el motor aplica a la consulta analizada (envolviéndola como una tabla derivada), por lo que se combina con la consulta existente y funciona con todos los protocolos: puede proporcionarse mediante el parámetro URL HTTP, una cláusula `SETTINGS` dentro de la consulta o un perfil de usuario.
 
-Afecta a las consultas `SELECT` / `UNION` que producen resultados. En una consulta de escritura (`INSERT … SELECT`, `CREATE … AS SELECT`), solo surte efecto cuando el `SELECT` de origen la incluye en su propia cláusula `SETTINGS`; un valor heredado de un perfil o una sesión, o establecido en la propia instrucción `INSERT` / `CREATE`, no se propaga al `SELECT` de origen; se aplica la misma regla de no propagación que a cualquier otra configuración.
+Afecta a las consultas `SELECT` / `UNION` que producen resultados. En una consulta de escritura (`INSERT … SELECT`, `CREATE … AS SELECT`), solo surte efecto cuando el `SELECT` de origen la incluye en su propia cláusula `SETTINGS`; un valor heredado de un perfil o una sesión, o establecido en la propia sentencia `INSERT` / `CREATE`, no se propaga al `SELECT` de origen; se aplica la misma regla de no propagación que a cualquier otra configuración.
 
 <Danger>
-  `filter` **no** es un mecanismo de control de acceso y no debe utilizarse como sustituto de las [políticas de seguridad a nivel de fila](/es/concepts/features/security/access-rights#row-policy-management) ni de la configuración `additional_table_filters`. Solo añade un `WHERE` a la subconsulta envolvente, por lo que los datos subyacentes se siguen leyendo y procesando antes de aplicar el filtro; una consulta puede observar las filas excluidas por el filtro durante el procesamiento (por ejemplo, con `throwIf` para filtrar información a través de la ruta de error). Use seguridad a nivel de fila o `additional_table_filters` cuando el objetivo sea restringir las filas a las que puede acceder un usuario.
+  `filter` **no** es un mecanismo de control de acceso y no debe utilizarse como sustituto de las [políticas de seguridad a nivel de fila](/es/concepts/features/security/access-rights#row-policy-management). Solo añade un `WHERE` a la subconsulta envolvente, por lo que los datos subyacentes se siguen leyendo y procesando antes de aplicar el filtro: una consulta puede observar las filas excluidas por el filtro durante el procesamiento (por ejemplo, con `throwIf` para filtrar información a través de la ruta de error). Use seguridad a nivel de fila cuando el objetivo sea restringir las filas a las que puede acceder un usuario.
 </Danger>
 
 ## final {#final}
@@ -1926,7 +1926,7 @@ Las definiciones existentes y las consultas `ATTACH` conservan su semántica de 
 
 <SettingsInfoBlock type="SQLSecurityViewIsolation" default_value="opaque" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "Nueva configuración"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "Se añadió el valor `transparent`, que lee las vistas como antes de la versión 26.10. El parámetro de configuración en sí está disponible desde las versiones 26.10.26 y 26.11.14."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "opaque"},{"label": "Las vistas con `SQL SECURITY DEFINER` o `NONE` que ocultan filas están selladas desde la versión 26.10. Con `compatibility` establecido en una versión anterior a la 26.10, se leen como antes, para que las implementaciones existentes mantengan su rendimiento."}]}]} />
 
 Controla cómo ClickHouse lee una vista `SQL SECURITY DEFINER` o `SQL SECURITY NONE` que oculta filas al usuario que la consulta.
 
@@ -1936,6 +1936,11 @@ Valores posibles:
 
 * `opaque`: ClickHouse lee la vista completa y, a continuación, aplica al resultado las condiciones de su consulta.
 * `key_lookup`: ClickHouse traslada a la vista las condiciones de la forma `column = constant` o `column IN (constants)`, siempre que `column` forme parte de la clave primaria o de la clave de partición de la tabla `MergeTree` subyacente.
+* `transparent`: la vista se lee como antes de la versión 26.10: las condiciones de su consulta, `ORDER BY ... LIMIT` y otras optimizaciones llegan al interior de la vista, y `EXPLAIN` muestra su plan. Es el valor que se aplica cuando `compatibility` está establecido en una versión anterior a la 26.10, de modo que un servidor que fija `compatibility` conserva el rendimiento que tenía antes de la actualización.
+
+<Warning>
+  Con `transparent`, una expresión en las condiciones de su consulta puede evaluarse sobre las filas que oculta la vista y revelarlas, por ejemplo, a través de un mensaje de excepción. No lo utilice para vistas que ocultan filas a usuarios que pueden escribir sus propias consultas.
+</Warning>
 
 Con `opaque`, `max_rows_to_read` y `max_bytes_to_read` contabilizan todo lo que lee la vista. Las expresiones de la vista también se calculan para las filas que su consulta descartaría, por lo que un `CAST` de `NULL` a un tipo que no sea `Nullable` puede fallar.
 
@@ -1945,7 +1950,7 @@ Con `opaque`, `max_rows_to_read` y `max_bytes_to_read` contabilizan todo lo que 
   `key_lookup` sacrifica aislamiento a cambio de rendimiento. Un usuario puede comparar cuántos datos leen sus consultas para deducir si las filas ocultas contienen un valor de clave determinado. No lo utilice si sus valores de clave son confidenciales.
 </Warning>
 
-Establezca este parámetro de configuración en los ajustes del definidor. Para una vista `SQL SECURITY NONE`, establézcalo en el perfil predeterminado o, si está definido, en el perfil indicado por el ajuste del servidor `system_profile`. El valor del lector se ignora.
+Establezca este parámetro de configuración en los ajustes del definidor. Para una vista `SQL SECURITY NONE`, establézcalo en el perfil predeterminado o, si está definido, en el perfil indicado por el ajuste del servidor `system_profile`. El valor del lector se ignora, al igual que su `compatibility`: solo el `compatibility` de los ajustes del definidor (o del perfil, en el caso de una vista `SQL SECURITY NONE`) selecciona `transparent`. Un valor establecido explícitamente allí prevalece sobre `compatibility`: con `compatibility = '26.8'` y `sql_security_view_isolation = 'opaque'`, las vistas permanecen selladas.
 
 ### Qué vistas ocultan filas {#which-views-hide-rows}
 
@@ -1958,6 +1963,8 @@ Desde la versión 26.10, ClickHouse considera que toda vista normal `DEFINER` o 
 Desde la versión 26.10.5, tampoco se considera que una vista `DEFINER` oculte filas cuando el definidor la consulta directamente, con exactamente sus roles predeterminados, en una consulta inicial (no enviada desde otro servidor), sin ninguna política de filas sobre la vista y sin ningún límite de `GRANTS` asociado al método de autenticación.
 
 Las vistas `SQL SECURITY INVOKER` nunca se tratan de esta manera, pero el lector necesita el permiso `SELECT` sobre las tablas subyacentes.
+
+Con `transparent`, no se considera que ninguna vista oculte filas.
 
 ## statistics_max_set_size_for_exact_selectivity_estimation {#statistics_max_set_size_for_exact_selectivity_estimation}
 

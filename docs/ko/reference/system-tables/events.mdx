@@ -1437,10 +1437,6 @@ GCS 디스크에 대한 GCS API ListObjects 호출 횟수입니다.
 
 GCS 디스크에서 발생한 GCS API 재개 가능 업로드(WriteObject) 호출 횟수입니다.
 
-### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
-
-메타데이터 트랜잭션을 커밋한 후, 대기 중인 blob 제거를 기다리는 데 소요된 시간
-
 ### DiskPlainRewritableAzureDirectoryCreated {#diskplainrewritableazuredirectorycreated}
 
 AzureObjectStorage용 &#39;plain&#95;rewritable&#39; 메타데이터 저장소가 생성한 디렉터리 수입니다.
@@ -6456,6 +6452,10 @@ MergeTree 테이블에서 읽기 위해 선택된 모든 데이터 파트의 (�
 ### SelectivityEstimatorInSetNotBuilt {#selectivityestimatorinsetnotbuilt}
 
 집합이 아직 구성되지 않았고, 이를 채우기 위한 서브쿼리를 실행할 수 없어 selectivity estimator가 분석하지 못한 `IN` 조건의 수
+
+### SelectivityEstimatorMergedStatistics {#selectivityestimatormergedstatistics}
+
+selectivity estimator에 머지된 데이터 파트(data part) 또는 데이터 레이크 파일의 컬럼 통계 개수입니다. 버전 26.12부터 사용할 수 있습니다.
 
 ### SelectQueriesWithPrimaryKeyUsage {#selectquerieswithprimarykeyusage}
 

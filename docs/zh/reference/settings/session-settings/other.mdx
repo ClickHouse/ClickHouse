@@ -641,7 +641,7 @@ ClickHouse 会从该表的过时副本中选择最合适的一个。
 它会影响产生结果的 `SELECT` / `UNION` 查询。对于写入查询 (`INSERT … SELECT`、`CREATE … AS SELECT`) ，仅当源 `SELECT` 在自身的 `SETTINGS` 子句中指定此设置时才会生效；从 profile 或 session 继承的值，或在 `INSERT` / `CREATE` 语句本身中设置的值，不会传播到源 `SELECT`——这与其他所有设置的非传播规则相同。
 
 <Danger>
-  `filter` **不是**访问控制机制，不得用作 [行级安全策略](/zh/concepts/features/security/access-rights#row-policy-management) 或 `additional_table_filters` 设置的替代方案。它只会在包装子查询的外层添加 `WHERE`，因此在应用过滤器前，底层数据仍会被读取和处理——查询在处理过程中仍可能观察到被过滤掉的行 (例如，使用 `throwIf` 通过错误路径泄露信息) 。如需限制用户可访问的行，请使用行级安全或 `additional_table_filters`。
+  `filter` **不是**访问控制机制，不得用作 [行级安全策略](/zh/concepts/features/security/access-rights#row-policy-management) 的替代方案。它只会在包装子查询的外层添加 `WHERE`，因此在应用过滤器前，底层数据仍会被读取和处理：查询在处理过程中仍可能观察到被过滤掉的行 (例如，使用 `throwIf` 通过错误路径泄露信息) 。如需限制用户可访问的行，请使用行级安全。
 </Danger>
 
 ## final {#final}
@@ -1898,7 +1898,7 @@ TCPHandler 收到查询后休眠的时长
 
 <SettingsInfoBlock type="SQLSecurityViewIsolation" default_value="opaque" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "新增设置"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "新增取值 `transparent`，以 26.10 之前的方式读取视图。该设置本身自 26.10.26 和 26.11.14 起可用。"}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "opaque"},{"label": "自 26.10 起，会隐藏行的 `SQL SECURITY DEFINER` 或 `NONE` 视图会被封存。当 `compatibility` 设置为 26.10 之前的版本时，这些视图仍按原有方式读取，使现有部署保持原有性能。"}]}]} />
 
 控制 ClickHouse 如何读取会对查询用户隐藏部分行的 `SQL SECURITY DEFINER` 或 `SQL SECURITY NONE` 视图。
 
@@ -1908,6 +1908,11 @@ TCPHandler 收到查询后休眠的时长
 
 * `opaque`：ClickHouse 先读取整个视图，再将查询中的条件应用于结果。
 * `key_lookup`：如果 `column` 属于底层 `MergeTree` 表的主键或分区键，ClickHouse 会将形如 `column = constant` 或 `column IN (constants)` 的条件下推到视图中。
+* `transparent`：以 26.10 之前的方式读取视图：查询中的条件、`ORDER BY ... LIMIT` 以及其他优化会作用到视图内部，`EXPLAIN` 也会显示视图的执行计划。当 `compatibility` 设置为 26.10 之前的版本时即采用此取值，因此固定了 `compatibility` 的服务端在升级后仍能保持原有性能。
+
+<Warning>
+  使用 `transparent` 时，查询条件中的表达式可能会在视图所隐藏的行上求值，从而泄露这些行，例如通过异常消息泄露。如果视图需要对能够自行编写查询的用户隐藏行，请勿使用此取值。
+</Warning>
 
 使用 `opaque` 时，`max_rows_to_read` 和 `max_bytes_to_read` 会统计视图读取的全部数据。视图中的表达式也会对查询原本会过滤掉的行进行计算，因此将 `NULL` `CAST` 为非 `Nullable` 类型时可能会失败。
 
@@ -1917,7 +1922,7 @@ TCPHandler 收到查询后休眠的时长
   `key_lookup` 以牺牲隔离性为代价换取性能。用户可以通过比较自己的查询所读取的数据量，推断隐藏行中是否包含某个特定键值。如果您的键值属于机密信息，请勿使用此设置。
 </Warning>
 
-请在 definer 的设置中配置此项。对于 `SQL SECURITY NONE` 视图，请在默认配置文件中设置；如果设置了 `system_profile` 服务器设置，则在其指定的 profile 中设置。读取器一方的设置值会被忽略。
+请在 definer 的设置中配置此项。对于 `SQL SECURITY NONE` 视图，请在默认配置文件中设置；如果设置了 `system_profile` 服务端设置，则在其指定的 profile 中设置。读取器一方的设置值会被忽略，读取器一方的 `compatibility` 同样会被忽略：只有 definer 设置中的 `compatibility` (对于 `SQL SECURITY NONE` 视图，则为相应 profile 中的 `compatibility`) 才能启用 `transparent`。在此处显式设置的值优先于 `compatibility`：当 `compatibility = '26.8'` 且 `sql_security_view_isolation = 'opaque'` 时，视图仍保持封存。
 
 ### 哪些视图会隐藏行 {#which-views-hide-rows}
 
@@ -1927,9 +1932,11 @@ TCPHandler 收到查询后休眠的时长
 * 不包含任何其他子句 (例如 `WHERE`、`FINAL`、`SAMPLE`、`GROUP BY` 或 `LIMIT`) ，也不包含计算列；
 * 表上没有来自 definer 的行策略，视图上也没有来自读取器的行策略。
 
-自 26.10.5 起，如果 definer 直接查询某个 `DEFINER` 视图，且满足以下条件，该视图同样不会被视为会隐藏行：恰好使用其默认角色，查询为初始查询 (而非从其他服务器发来的查询) ，视图上没有行策略，也没有基于身份验证方法的 `GRANTS` 限制。
+自 26.10.5 起，如果 definer 直接查询某个 `DEFINER` 视图，且满足以下条件，该视图同样不会被视为会隐藏行：恰好使用其默认角色，查询为初始查询 (而非从其他服务端发来的查询) ，视图上没有行策略，也没有基于身份验证方法的 `GRANTS` 限制。
 
 `SQL SECURITY INVOKER` 视图从不按这种方式处理，但读取器需要拥有底层表的 `SELECT` 权限。
+
+设置为 `transparent` 时，任何视图都不会被视为会隐藏行。
 
 ## statistics_max_set_size_for_exact_selectivity_estimation {#statistics_max_set_size_for_exact_selectivity_estimation}
 

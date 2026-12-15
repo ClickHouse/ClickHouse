@@ -229,6 +229,7 @@ Depuis la version 26.10, une vue ordinaire avec `SQL SECURITY DEFINER` ou `SQL S
 Par exemple, une vue comportant `FINAL`, `GROUP BY` ou une colonne calculée est lue intégralement.
 Les conditions de votre requête s’appliquent alors au résultat de la vue, si bien que la requête peut lire beaucoup plus de données.
 Depuis la version 26.10.5, le définisseur peut, sous certaines conditions, interroger une vue `SQL SECURITY DEFINER` sans la lire intégralement.
+Si le paramètre `compatibility` est défini sur une version antérieure à 26.10 dans les paramètres du définisseur (ou dans le profil par défaut pour une vue `SQL SECURITY NONE`), une telle vue est lue comme avant la version 26.10.
 Consultez [`sql_security_view_isolation`](/fr/reference/settings/session-settings/other#sql_security_view_isolation) pour connaître les conditions exactes et les solutions de contournement.
 
 ### Exemples {#examples}

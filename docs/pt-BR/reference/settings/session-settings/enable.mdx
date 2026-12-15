@@ -80,6 +80,16 @@ os arquivos que não são referenciados por nenhum outro snapshot. Ela também r
 a menos que um catálogo transacional grave os metadados da tabela. Os snapshots que estiverem sendo lidos por uma consulta em qualquer réplica são mantidos
 até uma execução posterior. Não tem efeito em tabelas na versão do formato 1.
 
+## enable_database_cluster {#enable_database_cluster}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nova configuração. O motor de banco de dados `Cluster` estava disponível sem necessidade de configuração nas versões 26.10 e 26.11 e agora é experimental."}]}]} />
+
+Permite criar bancos de dados com `Engine = Cluster(...)`.
+
 ## enable_database_hms_catalog {#enable_database_hms_catalog}
 
 <ExperimentalBadge />
@@ -103,6 +113,16 @@ Permite o uso do motor de banco de dados `DataLakeCatalog` com `catalog_type = '
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Adicionado um nome alternativo para a configuração `allow_experimental_database_materialized_postgresql`."}]}]} />
 
 Permite criar bancos de dados com `Engine = MaterializedPostgreSQL(...)`.
+
+## enable_database_overlay {#enable_database_overlay}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nova configuração. O motor de banco de dados `Overlay` estava disponível sem uma configuração nas versões 26.10 e 26.11 e agora é experimental."}]}]} />
+
+Permite criar bancos de dados com `Engine = Overlay(...)`.
 
 ## enable_database_paimon_rest_catalog {#enable_database_paimon_rest_catalog}
 

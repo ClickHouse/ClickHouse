@@ -1137,6 +1137,11 @@ formatos escapados/de texto completo não são afetados: neles, um número `Date
 
 Caminho do arquivo usado para registrar erros ao ler formatos de texto (CSV, TSV).
 
+No servidor, o arquivo deve estar dentro do diretório `user_files`, e um caminho relativo é resolvido em relação a ele.
+
+A partir da versão 26.12, uma consulta que grava no arquivo exige a concessão `WRITE ON FILE` e é recusada no modo readonly
+(`readonly` acima de 0, o que está implícito em toda requisição HTTP GET), assim como ocorre com `rename_files_after_processing`.
+
 ## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

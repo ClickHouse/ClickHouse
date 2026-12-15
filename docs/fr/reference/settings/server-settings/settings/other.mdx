@@ -307,10 +307,7 @@ Les paramètres par défaut sont :
 
 ## disk_transaction_wait_for_blob_removal {#disk_transaction_wait_for_blob_removal}
 
-<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="Non" />
-
-Valeur par défaut du paramètre `wait_for_blob_removal` pour chaque disque.
-Lorsqu&#39;il est activé, le serveur attend que la suppression du blob en arrière-plan soit terminée avant de confirmer l&#39;opération.
+<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />Ancienne valeur par défaut du paramètre `wait_for_blob_removal` pour chaque disque. Ce paramètre est déconseillé et n&#39;a aucun effet : les transactions sur disque n&#39;attendent pas la suppression des blobs en arrière-plan, et la file d’attente des blobs en attente de suppression est désormais persistée par le paramètre de disque `persistent_removal_log`.
 
 ## display_secrets_in_show_and_select {#display_secrets_in_show_and_select}
 

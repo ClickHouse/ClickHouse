@@ -1437,10 +1437,6 @@ GCS 磁盘上 GCS API ListObjects 的调用次数。
 
 GCS 磁盘发起的 GCS API 可续传上传 (WriteObject) 调用次数。
 
-### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
-
-提交元数据事务后，等待待删除 blob 被移除所花费的时间
-
 ### DiskPlainRewritableAzureDirectoryCreated {#diskplainrewritableazuredirectorycreated}
 
 由 AzureObjectStorage 使用的 &#39;plain&#95;rewritable&#39; 元数据存储创建的目录数量。
@@ -6456,6 +6452,10 @@ schema 推断期间，请求的 source 在缓存中但 schema 不在缓存中的
 ### SelectivityEstimatorInSetNotBuilt {#selectivityestimatorinsetnotbuilt}
 
 选择性估算器无法分析的 `IN` 条件数量，原因是对应的 Set 尚未构建，而估算器又不能执行子查询来填充它
+
+### SelectivityEstimatorMergedStatistics {#selectivityestimatormergedstatistics}
+
+已合并到选择性估算器中的列统计信息数量，这些统计信息来自数据分区片段或数据湖文件中的某一列。自 26.12 版本起可用。
 
 ### 使用主键的 SELECT 查询数 {#selectquerieswithprimarykeyusage}
 

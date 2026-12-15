@@ -1136,6 +1136,11 @@ Protobufフォーマットのスキーマ推論時に、サポートされてい
 
 テキストフォーマット (CSV、TSV) の読み取り中に発生したエラーを記録するために使用するファイルのパス。
 
+サーバー上では、ファイルは `user_files` ディレクトリ内に配置する必要があり、相対パスはこのディレクトリを基準に解決されます。
+
+バージョン 26.12 以降、`rename_files_after_processing` と同様に、このファイルに書き込むクエリには `WRITE ON FILE` 権限が必要となり、readonly モード
+(`readonly` が 0 より大きい状態。HTTP GET リクエストはすべてこれに該当します) では拒否されます。
+
 ## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

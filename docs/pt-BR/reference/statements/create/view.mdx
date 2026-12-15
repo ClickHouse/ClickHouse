@@ -192,10 +192,10 @@ Para excluir uma VIEW, use [DROP VIEW](/pt-BR/reference/statements/drop#drop-vie
 A tabela a seguir mostra quais permissões são necessárias para cada usuário ao consultar uma visão.
 Observe que, independentemente da opção de segurança SQL, em todos os casos ainda é necessário ter `GRANT SELECT ON <view>` para poder lê-la.
 
-| Opção de segurança SQL | visão                                                                  | visão materializada                                                                                                       |
+| Opção de segurança SQL | visão                                                                 | visão materializada                                                                                                      |
 | ---------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `DEFINER alice`        | `alice` deve ter a concessão `SELECT` na tabela de origem da visão.   | `alice` deve ter a concessão `SELECT` na tabela de origem da visão e a concessão `INSERT` na tabela de destino da visão. |
-| `INVOKER`              | O usuário deve ter a concessão `SELECT` na tabela de origem da visão. | `SQL SECURITY INVOKER` não pode ser especificado para visões materializadas.                                              |
+| `INVOKER`              | O usuário deve ter a concessão `SELECT` na tabela de origem da visão. | `SQL SECURITY INVOKER` não pode ser especificado para visões materializadas.                                             |
 | `NONE`                 | -                                                                     | -                                                                                                                        |
 
 <Note>
@@ -207,12 +207,12 @@ Se `DEFINER`/`SQL SECURITY` não forem especificados, o resultado dependerá da 
 
 Com seu valor padrão de `true`, a consulta é armazenada conforme escrita e a visão recebe um tipo de segurança SQL vazio. Uma visão normal é então executada com as permissões do invocador e, para uma visão materializada com uma tabela de destino especificada explicitamente, as verificações de acesso nessa tabela de destino são ignoradas: inserir na tabela de origem não exige o privilégio `INSERT` na tabela de destino, e ler a visão não exige o privilégio `SELECT` nela.
 
-Com `false`, os seguintes valores padrão são gravados na definição da visão no momento da criação:
+Com `false`, os seguintes valores padrão são gravados na definição da view no momento da criação:
 
 * `SQL SECURITY`: `INVOKER` para visões normais (configurável por [`default_normal_view_sql_security`](/pt-BR/reference/settings/session-settings/default#default_normal_view_sql_security)) e `DEFINER` para visões materializadas (configurável por [`default_materialized_view_sql_security`](/pt-BR/reference/settings/session-settings/default#default_materialized_view_sql_security))
 * `DEFINER`: `CURRENT_USER` (configurável por [`default_view_definer`](/pt-BR/reference/settings/session-settings/default#default_view_definer))
 
-Visões materializadas atualizáveis sempre recebem esses valores padrão, independentemente da configuração.
+Views materializadas atualizáveis sempre recebem esses valores padrão, independentemente da configuração.
 
 Uma visão mantém o tipo de segurança SQL de sua definição armazenada quando é anexada ou recarregada na inicialização do servidor, portanto, uma visão armazenada sem `DEFINER`/`SQL SECURITY` mantém o tipo de segurança SQL vazio.
 
@@ -229,6 +229,7 @@ A partir da versão 26.10, uma visão normal com `SQL SECURITY DEFINER` ou `SQL 
 Por exemplo, uma visão com `FINAL`, `GROUP BY` ou uma coluna calculada é lida por completo.
 Nesse caso, as condições da sua consulta são aplicadas ao resultado da visão, e a consulta pode acabar lendo muito mais dados.
 A partir da versão 26.10.5, o definidor pode consultar uma visão com `SQL SECURITY DEFINER` sem lê-la por completo, sob determinadas condições.
+Com uma configuração `compatibility` anterior a 26.10 nas configurações do definidor (ou no perfil padrão, no caso de uma visão com `SQL SECURITY NONE`), essa visão é lida como antes da versão 26.10.
 Consulte [`sql_security_view_isolation`](/pt-BR/reference/settings/session-settings/other#sql_security_view_isolation) para conhecer as condições exatas e as soluções alternativas.
 
 ### Exemplos {#examples}

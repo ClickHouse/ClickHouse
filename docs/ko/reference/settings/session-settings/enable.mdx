@@ -76,6 +76,16 @@ import { PrivatePreviewBadge } from "/snippets/ko/components/PrivatePreviewBadge
 단, 트랜잭션 방식의 카탈로그(Catalog)가 테이블의 메타데이터를 기록하는 경우는 제외합니다. 어느 레플리카에서든 쿼리가 읽고 있는 스냅샷은
 다음 실행 때까지 유지됩니다. 형식 버전 1 테이블에서는 아무 작업도 수행하지 않습니다.
 
+## enable_database_cluster {#enable_database_cluster}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "새 설정입니다. `Cluster` 데이터베이스 엔진은 26.10 및 26.11에서는 별도 설정 없이 사용할 수 있었으나, 현재는 Experimental 기능입니다."}]}]} />
+
+`Engine = Cluster(...)`를 사용하여 데이터베이스를 생성할 수 있도록 허용합니다.
+
 ## enable_database_hms_catalog {#enable_database_hms_catalog}
 
 <ExperimentalBadge />
@@ -99,6 +109,16 @@ import { PrivatePreviewBadge } from "/snippets/ko/components/PrivatePreviewBadge
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "설정 별칭 `allow_experimental_database_materialized_postgresql`이(가) 추가되었습니다."}]}]} />
 
 `Engine = MaterializedPostgreSQL(...)`을 사용하는 데이터베이스를 생성할 수 있도록 허용합니다.
+
+## enable_database_overlay {#enable_database_overlay}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "새 설정입니다. `Overlay` 데이터베이스 엔진은 26.10 및 26.11에서는 별도 설정 없이 사용할 수 있었으나, 이제는 Experimental 기능입니다."}]}]} />
+
+`Engine = Overlay(...)`로 데이터베이스를 생성할 수 있도록 허용합니다.
 
 ## enable_database_paimon_rest_catalog {#enable_database_paimon_rest_catalog}
 

@@ -54,6 +54,13 @@ doc_type: 'reference'
     </grpc>
 ```
 
+## الحدود {#grpc-limits}
+
+بدءًا من الإصدار 26.12، تُخدَم استدعاءات gRPC بالطريقة نفسها التي تُخدَم بها اتصالات البروتوكولات الأخرى:
+
+* تُنفَّذ في خيوط التنفيذ التي تخدم اتصالات العملاء، بحد أقصى [`max_connections`](/ar/reference/settings/server-settings/settings/max#max_connections) في آنٍ واحد. وعندما تكون جميعها مشغولة، ينتظر الاستدعاء الجديد، أما إذا بلغ عدد الاستدعاءات المنتظرة [`listen_backlog`](/ar/reference/settings/server-settings/settings/listen#listen_backlog)، فإنه يُلغى.
+* يُلغى استدعاء التدفق إذا لم تصل أول رسالة `QueryInfo` منه خلال [`handshake_timeout_milliseconds`](/ar/reference/settings/server-settings/settings/other#handshake_timeout_milliseconds). وبالطريقة نفسها، يُلغى الاستدعاء الذي يفشل قبل المصادقة، كأن تكون كلمة المرور خاطئة، إذا لم يتلقَّ عميله رسالة الخطأ خلال هذه المدة.
+
 ## المصادقة {#grpc-authentication}
 
 تتم مصادقة الاستعلام باستخدام الحقلين `user_name` و`password` في `QueryInfo` (ويحدد الحقل `quota` مفتاح الحصة). الحقل `user_name` اختياري: فعندما يكون فارغًا، تتم مصادقة الاستعلام على أنه المستخدم المحدد في [إعداد الخادم](/ar/reference/settings/server-settings/settings) `default_session_user` (وهو `default` ما لم تتم تهيئته بخلاف ذلك) باستخدام كلمة المرور المقدَّمة، والتي قد تكون فارغة، تمامًا كما هو الحال مع طلب HTTP لا يتضمن المَعلمة `user`. واسم المستخدم الفارغ ليس سوى اسم بديل لذلك المستخدم: إذ تُطبَّق عليه كلمة المرور الخاصة به و`networks` وسائر عمليات التحقق من الوصول كالمعتاد، ومن ثَمّ فإن قبول الاستعلام الذي لا يتضمن بيانات اعتماد أو رفضه تحدده تهيئة ذلك المستخدم. وإذا عُيِّن `default_session_user` إلى سلسلة فارغة، فستُرفض الاستعلامات التي لا تتضمن `user_name`، وإذا كان القسم `session_log` مفعّلًا في تكوين الخادم، فسيُسجَّل الرفض في [`system.session_log`](/ar/reference/system-tables/session_log) بوصفه حدث `LoginFailure` بقيمة `user` فارغة.

@@ -20,6 +20,8 @@ doc_type: 'reference'
 
 名前付きコレクションに保存されたパラメータをオーバーライドするには、そのコレクションに対する `SHOW NAMED COLLECTIONS SECRETS` 権限が必要です。ただし、パラメータに SQL で `OVERRIDABLE`、または XML で `overridable="true"` が明示的に指定されている場合は除きます。SQL で `NOT OVERRIDABLE`、または XML で `overridable="false"` が指定されたキーはオーバーライドできません。コレクションに保存されていないパラメータを追加する場合、この追加権限は不要です。ただし、そのパラメータが保存された認証情報の送信先を決めるものである場合は除きます。たとえば、`url` および `s3` における `url`、`remote` および外部データベースにおける `host` と `port` がこれに該当します。`host` に対する `addresses_expr` のような別名も、保存されたパラメータのオーバーライドとして扱われます。
 
+読み取るデータを指定するキー (`table`、`query`、`db` または `database`、`schema`、`where`) を保存しているコレクションを使用する辞書ソースでも、クエリに SQL を追加するにはこの権限が必要です。対象となるのは `where`、`query`、`invalidate_query`、`update_field`、または属性の `EXPRESSION` です。`clickhouse` ソースの場合は、辞書の `SETTINGS` 句に含まれる設定も対象となります (`dictionary_lazy_load` を除く) 。該当する保存済みキーがすべて明示的に `OVERRIDABLE` と指定されている場合、この権限は不要です。
+
 ```sql
 GRANT SHOW NAMED COLLECTIONS SECRETS ON my_collection TO my_user;
 ```

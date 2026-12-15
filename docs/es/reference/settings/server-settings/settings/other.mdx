@@ -307,10 +307,7 @@ Los ajustes predeterminados son:
 
 ## disk_transaction_wait_for_blob_removal {#disk_transaction_wait_for_blob_removal}
 
-<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />
-
-Valor predeterminado de la configuración `wait_for_blob_removal` para cada disco.
-Cuando está habilitada, el servidor espera a que se complete la eliminación de blobs en segundo plano antes de confirmar la operación.
+<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />Antiguo valor predeterminado de la configuración `wait_for_blob_removal` para cada disco. La configuración está obsoleta y no tiene ningún efecto: las transacciones de disco no esperan a que se complete la eliminación de blobs en segundo plano, y la cola de blobs pendientes de eliminación se persiste, en su lugar, mediante la configuración de disco `persistent_removal_log`.
 
 ## display_secrets_in_show_and_select {#display_secrets_in_show_and_select}
 

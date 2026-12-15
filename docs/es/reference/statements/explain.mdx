@@ -1339,9 +1339,9 @@ EXPLAIN ESTIMATE SELECT * FROM ttt;
 
 ### EXPLAIN WHATIF {#explain-whatif}
 
-Estima el beneficio que tendría un índice de omisión hipotético en una consulta `SELECT`, *sin* materializar el índice en disco. Defina uno o más candidatos con [`CREATE HYPOTHETICAL INDEX`](/es/reference/statements/hypothetical-index#create-hypothetical-index) y, a continuación, ejecute `EXPLAIN WHATIF SELECT ...` para ver, para cada candidato, su aplicabilidad, las marcas leídas estimadas, los bytes estimados y la proporción de omisión.
+Estima el beneficio que tendría un índice de omisión hipotético en una consulta `SELECT`, *sin* materializar el índice en disco. Defina uno o más candidatos con [`CREATE HYPOTHETICAL INDEX`](/es/reference/statements/hypothetical-index#create-hypothetical-index) y, a continuación, ejecute `EXPLAIN WHATIF SELECT ...` para ver si cada candidato es aplicable. Una estimación que lee gránulos también indica las marcas leídas estimadas, los bytes estimados y la proporción de omisión. En cambio, una estimación basada en estadísticas de columna indica `row_selectivity`.
 
-En tablas grandes, la estimación del índice lee una muestra de ventanas de índice (consulte `index_scan_budget_rows`). Una ventana son los `GRANULARITY` gránulos que cubre un gránulo de índice. La estimación extrapola el recuento muestreado a la línea base, y `marks_span` indica el rango que permite el error de muestreo.
+En tablas grandes, la estimación del índice lee una muestra de ventanas de índice (consulte `index_scan_budget_rows`). Una ventana son los `GRANULARITY` gránulos que cubre un gránulo de índice. La estimación extrapola el recuento muestreado al valor de referencia, y `marks_span` indica el rango que permite el error de muestreo.
 
 Las proyecciones hipotéticas definidas con [`CREATE HYPOTHETICAL PROJECTION`](/es/reference/statements/hypothetical-projection#create-hypothetical-projection) también son candidatas. En el caso de una proyección normal, la estimación construye su índice primario en memoria sobre las partes que leería la consulta. Descarta el índice del mismo modo en que el optimizador descarta una proyección materializada. En el caso de una proyección de agregación, la estimación primero agrega las filas de cada parte en una fila por grupo, como en una parte de proyección materializada. Una proyección de agregación solo se estima a partir de un escaneo completo. Cuando una parte tiene más grupos que el valor de `max_rows_to_group_by` de la consulta, la estimación es `unsupported`.
 
@@ -1361,7 +1361,7 @@ EXPLAIN WHATIF [empirical = 0] SELECT ...
 
 * `index_scan_budget_rows` — número de filas que puede leer la estimación de un índice antes de recurrir a una muestra de ventanas del índice. Valor predeterminado: `10000000`. `0` significa sin límite. `max_rows_to_read` puede reducirlo. Una muestra lee al menos unas 30 ventanas y una por parte, y cuando `max_rows_to_read` no lo permite, la estimación empírica es `unsupported`.
 * `projection_scan_budget_rows` — número de filas que puede leer la estimación de una proyección antes de recurrir a una muestra de gránulos. Valor predeterminado: `10000000`. `0` significa sin límite; `max_rows_to_read` puede reducirlo. Una muestra lee al menos unas 30 gránulos y uno por parte, y cuando `max_rows_to_read` no lo permite, la estimación es `unsupported`.
-* `empirical` — `1` (valor predeterminado) evalúa el índice en memoria sobre los gránulos descartados por la línea base para medir la proporción de gránulos que se pueden omitir (un límite superior). `0` omite este procedimiento. Si la evaluación empírica no produce un resultado (porque está deshabilitada o porque el índice no puede evaluarse en memoria), el estimador recurre a las [estadísticas](/es/reference/engines/table-engines/mergetree-family/mergetree#column-statistics) de columna. Si tampoco están disponibles, ofrece un resumen que solo indica si el índice es aplicable.
+* `empirical` — `1` (valor predeterminado) evalúa el índice en memoria sobre los gránulos descartados por el valor de referencia para medir la proporción de gránulos que se pueden omitir (un límite superior). `0` omite este procedimiento. Si la evaluación empírica no produce un resultado (porque está deshabilitada o porque el índice no puede evaluarse en memoria), el estimador recurre a las [estadísticas](/es/reference/engines/table-engines/mergetree-family/mergetree#column-statistics) de columna. Si tampoco están disponibles, ofrece un resumen que solo indica si el índice es aplicable.
 
 **Salida**
 
@@ -1382,6 +1382,7 @@ With idx_b (minmax, hypothetical):
 
 Estimation:
   source:           empirical | statistical | applicability_only
+  row_selectivity:  0.1%            (only when source = statistical)
   empirical_status: ok | unsupported | disabled
   empirical_reason: <reason>        (only when empirical_status = unsupported)
   sampled_parts:    50 / 100        (only when source = empirical)
@@ -1390,14 +1391,15 @@ Estimation:
 ```
 
 * `source` — cómo se generó la estimación.
-  * `empirical`: construyó el índice en memoria sobre los gránulos descartados por la línea base y contó los gránulos que el índice omitiría. Este es un límite superior; consulta las limitaciones en [`CREATE HYPOTHETICAL INDEX`](/es/reference/statements/hypothetical-index#limitations).
-  * `statistical`: se deriva de las estadísticas de columna. Se usa cuando `empirical` está deshabilitado (`empirical = 0`) o cuando `empirical` no pudo producir un resultado, y hay estadísticas de columna definidas en las columnas relevantes.
-  * `applicability_only`: el índice es aplicable al predicado, pero ni la estimación `empirical` ni la `statistical` produjeron un resultado (p. ej., `empirical = 0` y no hay estadísticas de columna definidas). Informa `skip_ratio: 0.0%` como límite conservador.
+  * `empirical`: construyó el índice en memoria sobre los gránulos descartados por el valor de referencia y contó los gránulos que el índice omitiría. Este es un límite superior; consulta las limitaciones en [`CREATE HYPOTHETICAL INDEX`](/es/reference/statements/hypothetical-index#limitations).
+  * `statistical`: se deriva de las estadísticas de columna. Se usa cuando `empirical` está deshabilitado (`empirical = 0`) o cuando `empirical` no pudo producir un resultado, y hay estadísticas de columna definidas en las columnas relevantes. Informa `row_selectivity`, pero no `marks`, `est_bytes` ni `skip_ratio`.
+  * `applicability_only`: el índice es aplicable al predicado, pero ni la estimación `empirical` ni la `statistical` produjeron un resultado (p. ej., `empirical = 0` y no hay estadísticas de columna definidas). Desde la versión 26.12, no informa `marks`, `est_bytes` ni `skip_ratio`, ya que no se midió nada.
 * `empirical_reason` — por qué no pudo ejecutarse la estimación empírica. Se muestra solo con `empirical_status: unsupported`. Por ejemplo, un valor distinto de cero para `merge_tree_min_rows_for_seek` o `merge_tree_min_bytes_for_seek` hace que una lectura real fusione intervalos de marcas, algo que el recuento por gránulo no modela, por lo que la estimación recurre a `statistical` o `applicability_only`.
-* `sampled_parts` / `sampled_marks` — `<baseline-pruned> / <total in the table>`. Muestra qué fracción de la tabla quedó tras el descarte por PK, partición e índices existentes; es decir, la entrada del índice hipotético. Para una estimación de índice a partir de una muestra, el primer número de `sampled_marks` cuenta solo las marcas de la línea de base dentro de las ventanas muestreadas, por lo que es menor que el valor de `marks` de la línea de base. Para una proyección, `sampled_marks` es `<marks read> / <marks in the parts the query reads>`, y un primer número menor que el segundo indica que la estimación usó una muestra.
-* `est_bytes` — una estimación de los bytes leídos, derivada del tamaño medio de fila de la tabla, por lo que es aproximada y varía según el almacenamiento y la compresión. La línea de base aparece solo cuando la consulta lee filas; la línea por candidato, solo cuando se conoce la estimación de bytes de la línea de base.
+* `row_selectivity`: la proporción de filas de las partes seleccionadas que pasan el filtro, calculada a partir de las estadísticas de columna. No es una proporción de gránulos: las filas que pasan el filtro pueden estar repartidas en cualquier número de gránulos. Se muestra solo con `source: statistical`. Desde la versión 26.12, la fuente `statistical` informa `row_selectivity` en lugar de `marks`, `est_bytes` y `skip_ratio`.
+* `sampled_parts` / `sampled_marks` — `<baseline-pruned> / <total in the table>`. Muestra qué fracción de la tabla quedó tras la poda por PK, partición e índices existentes; es decir, la entrada del índice hipotético. Para una estimación de índice a partir de una muestra, el primer número de `sampled_marks` cuenta solo las marcas del valor de referencia dentro de las ventanas muestreadas, por lo que es menor que el valor de `marks` del valor de referencia. Para una proyección, `sampled_marks` es `<marks read> / <marks in the parts the query reads>`, y un primer número menor que el segundo indica que la estimación usó una muestra.
+* `est_bytes`: una estimación de los bytes leídos, derivada del tamaño medio de fila de la tabla, por lo que es aproximada y varía según el almacenamiento y la compresión. El valor de referencia aparece solo cuando la consulta lee filas; la línea por candidato, solo cuando el candidato tiene `marks` y se conoce la estimación de bytes del valor de referencia.
 
-La configuración se escribe en línea entre `WHATIF` y `SELECT`; no hay palabra clave `SETTINGS` (esto coincide con cómo otras variantes de `EXPLAIN` aceptan sus opciones).
+El parámetro de configuración se escribe en línea entre `WHATIF` y `SELECT`; no hay palabra clave `SETTINGS` (esto coincide con cómo otras variantes de `EXPLAIN` aceptan sus opciones).
 
 Si no hay índices hipotéticos ni proyecciones hipotéticas definidos para la tabla, `EXPLAIN WHATIF` informa `status: not_applicable` con una sugerencia para crear uno.
 
@@ -1461,18 +1463,16 @@ EXPLAIN WHATIF empirical = 0 SELECT * FROM t WHERE b < 10;
 ```text
 With idx_b (minmax, hypothetical):
   status:       applicable
-  marks:        1
-  est_bytes:    1.66 KiB
-  skip_ratio:   99.9%
 
 Estimation:
   source:           statistical
+  row_selectivity:  0.1%
   empirical_status: disabled
 ```
 
-El número proviene de la selectividad de las estadísticas de columna para `b < 10` (aproximadamente 10 filas de 10000) y se muestra como un límite superior de `skip_ratio`. No hay `sampled_parts` / `sampled_marks`: no se leyó ningún dato.
+El número proviene de la selectividad de las estadísticas de columna para `b < 10` (aproximadamente 10 filas de 10000). Es una proporción de filas, no de gránulos, por lo que el informe no incluye `marks` ni `skip_ratio`. No hay `sampled_parts` / `sampled_marks`, ya que no se leyó ningún dato.
 
-Si ninguna de las dos vías está disponible (p. ej., `empirical = 0` y no hay estadísticas de columna definidas), el estimador informa `source: applicability_only` y un `skip_ratio: 0.0%` conservador.
+Si ninguna de las dos vías está disponible (p. ej., `empirical = 0` y no hay estadísticas de columna definidas), el estimador informa `source: applicability_only` y no incluye `marks`, `est_bytes` ni `skip_ratio`.
 
 **Proyecciones hipotéticas**
 
