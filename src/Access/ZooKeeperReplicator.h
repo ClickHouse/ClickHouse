@@ -89,7 +89,8 @@ private:
     void createRootNodes(const zkutil::ZooKeeperPtr & zookeeper);
 
     bool refresh();
-    void refreshEntities(const zkutil::ZooKeeperPtr & zookeeper, bool all);
+    /// Returns the number of Keeper reads it made.
+    size_t refreshEntities(const zkutil::ZooKeeperPtr & zookeeper, bool all);
     void refreshEntity(const zkutil::ZooKeeperPtr & zookeeper, const UUID & id);
     void refreshEntityImpl(const zkutil::ZooKeeperPtr & zookeeper, const UUID & id) TSA_REQUIRES(refresh_mutex);
 

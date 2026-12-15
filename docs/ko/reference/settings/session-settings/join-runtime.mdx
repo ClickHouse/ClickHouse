@@ -19,7 +19,9 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "524288"},{"label": "JOIN 런타임 필터가 Production 티어 기능이 되었습니다."}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "524288"},{"label": "새로운 설정"}]}]} />
 
-JOIN 런타임 필터에 사용되는 블룸 필터의 크기(바이트)입니다(enable&#95;join&#95;runtime&#95;filters 설정 참조).
+JOIN 런타임 필터(Runtime Filter)에 사용되는 블룸 필터의 크기(바이트)입니다(enable&#95;join&#95;runtime&#95;filters 설정 참조).
+
+서버 간에 전송되지 않는 런타임 필터(Runtime Filter)는 크기를 32바이트의 배수로 내림하며, 최소 32바이트를 유지합니다.
 
 ## join_runtime_bloom_filter_hash_functions {#join_runtime_bloom_filter_hash_functions}
 
@@ -27,7 +29,9 @@ JOIN 런타임 필터에 사용되는 블룸 필터의 크기(바이트)입니�
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "3"},{"label": "JOIN 런타임 필터가 Production 티어 기능이 되었습니다."}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "3"},{"label": "새로운 설정"}]}]} />
 
-JOIN 런타임 필터에 사용되는 블룸 필터의 해시 함수 개수입니다(enable&#95;join&#95;runtime&#95;filters 설정 참조).
+JOIN 런타임 필터(Runtime Filter)에 사용되는 블룸 필터의 해시 함수 개수입니다(enable&#95;join&#95;runtime&#95;filters 설정 참조).
+
+이 설정은 서버 간에 전송되는 런타임 필터(Runtime Filter)에만 적용됩니다(`distributed_plan_join_runtime_filters` 참조). 그 외의 런타임 필터(Runtime Filter)는 32바이트 블록을 구성하는 8개 워드 각각에 비트를 하나씩 설정합니다.
 
 ## join_runtime_bloom_filter_max_ratio_of_set_bits {#join_runtime_bloom_filter_max_ratio_of_set_bits}
 
@@ -36,6 +40,8 @@ JOIN 런타임 필터에 사용되는 블룸 필터의 해시 함수 개수입�
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "0.7"},{"label": "JOIN 런타임 필터가 Production 티어 기능이 되었습니다."}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0.7"},{"label": "새로운 설정"}]}]} />
 
 런타임 블룸 필터에서 1로 설정된 비트 수가 이 비율을 초과하면, 오버헤드를 줄이기 위해 필터가 완전히 비활성화됩니다.
+
+서버 간에 전송되지 않는 런타임 필터(Runtime Filter)는 키당 8개의 비트를 설정하므로, 대신 위양성률이 거의 같아지는 지점에서 비활성화됩니다. 즉, 1로 설정된 비트의 비율이 이 비율을 `join_runtime_bloom_filter_hash_functions` / 8 제곱한 값(기본 설정에서는 0.875)을 초과하면 비활성화됩니다.
 
 ## join_runtime_filter_blocks_to_skip_before_reenabling {#join_runtime_filter_blocks_to_skip_before_reenabling}
 
