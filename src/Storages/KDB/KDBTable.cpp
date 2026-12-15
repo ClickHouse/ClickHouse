@@ -2,7 +2,9 @@
 
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/ErrnoException.h>
 #include <Common/Exception.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/filesystemHelpers.h>
 #include <IO/ReadBufferFromFile.h>
@@ -13,6 +15,8 @@
 
 #include <filesystem>
 
+#include <sys/stat.h>
+
 
 namespace fs = std::filesystem;
 
@@ -22,6 +26,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_STAT;
     extern const int DATABASE_ACCESS_DENIED;
     extern const int INCORRECT_DATA;
 }
@@ -304,6 +309,35 @@ TableLocation locateTable(
     {
         return std::tie(lhs.partition_value, lhs.path) < std::tie(rhs.partition_value, rhs.path);
     });
+
+    /// A partition can be in several segments, and its rows are the rows of all of them. But a directory that two paths lead to
+    /// (a symbolic link in a segment to a partition of another one) would be read twice, like a segment that is listed twice.
+    /// So the directories of one partition are told apart as the file system tells them: by the device and the inode.
+    for (size_t begin = 0; begin < res.parts.size();)
+    {
+        size_t end = begin + 1;
+        while (end < res.parts.size() && res.parts[end].partition_value == res.parts[begin].partition_value)
+            ++end;
+
+        if (end - begin > 1)
+        {
+            MapWithMemoryTracking<std::pair<UInt64, UInt64>, size_t> directories;
+            for (size_t i = begin; i < end; ++i)
+            {
+                const String & part_path = res.parts[i].path;
+                struct stat directory{};
+                if (0 != stat(part_path.c_str(), &directory))
+                    ErrnoException::throwFromPath(ErrorCodes::CANNOT_STAT, part_path, "Cannot execute stat for the directory {}", part_path);
+
+                auto [it, inserted] = directories.emplace(std::pair<UInt64, UInt64>(directory.st_dev, directory.st_ino), i);
+                if (!inserted)
+                    throw Exception(ErrorCodes::INCORRECT_DATA,
+                        "The directories {} and {} of the kdb+ table {} are one directory, so its rows would be read twice",
+                        res.parts[it->second].path, part_path, table_name);
+            }
+        }
+        begin = end;
+    }
 
     res.exists = true;
     res.form = TableForm::Partitioned;

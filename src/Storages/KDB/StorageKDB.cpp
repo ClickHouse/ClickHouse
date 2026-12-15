@@ -1421,6 +1421,8 @@ A partition has a table if the directory of the table has the file `.d` there. A
 
 If the directory of the database has the file `par.txt`, its lines are the directories of the segments, where the partitions are. A line is an absolute path or a path from the directory of the database. On a server every segment has to be inside of `user_files_path` as well. A directory that is listed twice, in whatever way it is written, is an error: the rows of its tables would be read twice.
 
+A partition can be in several segments, and then its rows are the rows of all of them. The directories of the table in these segments have to be different directories. If two paths lead to one directory (a segment has a symbolic link to a partition of another segment, or to the directory of the table in it), it is an error as well, for every query to the table. A symbolic link to a partition under another name is another partition with the same rows.
+
 A new partition is created in the segment with the number that is the remainder of the division of the value of the partition, as kdb+ counts it, by the number of the segments. It is what `.Q.par` of kdb+ does.
 
 ## Data types {#data-types}
