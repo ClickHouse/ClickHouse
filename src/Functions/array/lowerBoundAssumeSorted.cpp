@@ -16,6 +16,7 @@
 #include <Interpreters/castColumn.h>
 #include <Common/FunctionDocumentation.h>
 #include <Common/assert_cast.h>
+#include <base/arithmeticOverflow.h>
 
 #include <ranges>
 
@@ -26,6 +27,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+    extern const int TOO_LARGE_ARRAY_SIZE;
 }
 
 namespace
@@ -477,6 +479,15 @@ private:
             if (args.x_is_const)
             {
                 const size_t needles_per_row = args.needle_arrays->getOffsets()[0];
+                size_t total = 0;
+                if (common::mulOverflow(needles_per_row, input_rows_count, total))
+                    throw Exception(
+                        ErrorCodes::TOO_LARGE_ARRAY_SIZE,
+                        "Too many results of function {}: {} needles in each of {} rows",
+                        getName(),
+                        needles_per_row,
+                        input_rows_count);
+
                 auto replicated = ColumnArray::ColumnOffsets::create(input_rows_count);
                 for (size_t row = 0; row < input_rows_count; ++row)
                     replicated->getData()[row] = (row + 1) * needles_per_row;
