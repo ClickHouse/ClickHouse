@@ -37,8 +37,9 @@ INSERT INTO t_int_div_short_circuit VALUES (1, 5.), (2, inf), (-9223372036854775
 SELECT i FROM t_int_div_short_circuit PREWHERE isFinite(x) AND intDiv(x, 2) >= 0 ORDER BY i;
 SELECT x FROM t_int_div_short_circuit PREWHERE i > -100 AND intDiv(i, -1) < 100 ORDER BY x;
 -- With query_plan_merge_filters = 0, a PREWHERE step filters the rows of the next step only if that step may throw.
-SELECT i FROM t_int_div_short_circuit PREWHERE i != 2 AND intDiv(x, 2) >= 0 ORDER BY i SETTINGS enable_multiple_prewhere_read_steps = 1, query_plan_merge_filters = 0;
-SELECT x FROM t_int_div_short_circuit PREWHERE x > 0 AND intDiv(i, -1) < 100 ORDER BY x SETTINGS enable_multiple_prewhere_read_steps = 1, query_plan_merge_filters = 0;
+-- With 'disable' the AND of an unsplit PREWHERE is eager, so only that step filter keeps the rejected rows from the division.
+SELECT i FROM t_int_div_short_circuit PREWHERE i != 2 AND intDiv(x, 2) >= 0 ORDER BY i SETTINGS enable_multiple_prewhere_read_steps = 1, query_plan_merge_filters = 0, short_circuit_function_evaluation = 'disable';
+SELECT x FROM t_int_div_short_circuit PREWHERE x > 0 AND intDiv(i, -1) < 100 ORDER BY x SETTINGS enable_multiple_prewhere_read_steps = 1, query_plan_merge_filters = 0, short_circuit_function_evaluation = 'disable';
 DROP TABLE t_int_div_short_circuit;
 
 SELECT 'negative divisor';
