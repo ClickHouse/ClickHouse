@@ -91,9 +91,24 @@ std::vector<Document> DistinctHandler::handle(const std::vector<OpMessageSection
     /// values of the pipeline are unwrapped, deduplicated again (two arrays are free to share
     /// elements) and returned in ascending order, which Mongo promises and a `GROUP BY` alone
     /// does not.
+    ///
+    /// A `Dynamic` or a `Variant` holds an array in some rows and a scalar in others, and
+    /// `flatten([x])` of it is an `Array(Dynamic)` whose element keeps the array in one piece, so
+    /// its value is converted to `Array(Dynamic)` row by row instead: the held array itself, or the
+    /// array of the one value. Only the expression for the type of the column has to be valid for
+    /// it, and its type is the type of the result, so the other one is replaced with
+    /// `__mongo_unreachable`, which names no column (see `makeBySingleValueOrArray`): the analyzer
+    /// replaces an `if` of a constant condition with the branch it selects when the other one
+    /// cannot be analyzed.
+    static constexpr auto may_hold_array = "(startsWith(toTypeName(_id), 'Dynamic') OR startsWith(toTypeName(_id), 'Variant('))";
+    static constexpr auto dynamic_elements
+        = "CAST(if(startsWith(dynamicType(CAST(_id, 'Dynamic')), 'Array('), CAST(_id, 'Dynamic'), "
+          "CAST([CAST(_id, 'Dynamic')], 'Dynamic')), 'Array(Dynamic)')";
     sql_query = fmt::format(
-        "SELECT DISTINCT arrayJoin(flatten([_id])) AS _id FROM ({}) ORDER BY _id ASC "
-        "SETTINGS allow_suspicious_types_in_order_by = 1 FORMAT JSON",
+        "SELECT DISTINCT arrayJoin(if({0}, if({0}, {1}, __mongo_unreachable), if({0}, __mongo_unreachable, flatten([_id])))) AS _id "
+        "FROM ({2}) ORDER BY _id ASC SETTINGS allow_suspicious_types_in_order_by = 1 FORMAT JSON",
+        may_hold_array,
+        dynamic_elements,
         sql_query);
 
     /// Mongo reads a collection that does not exist as empty rather than raising an error, so

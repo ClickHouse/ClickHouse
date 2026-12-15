@@ -1624,6 +1624,43 @@ def test_distinct_on_an_array_field_returns_the_elements(started_cluster):
     assert collection.distinct("name") == ["alpha", "beta"]
 
 
+def test_distinct_on_a_dynamic_field_returns_the_elements_of_held_arrays(started_cluster):
+    """A `Dynamic` column holds an array in some rows and a scalar in others. `distinct`
+    contributes the elements of a held array, not the array, and a scalar as it is."""
+    node = cluster.instances["node"]
+    node.query("CREATE DATABASE IF NOT EXISTS db", password="123")
+    node.query("DROP TABLE IF EXISTS db.distinct_dynamic", password="123")
+    node.query(
+        "CREATE TABLE db.distinct_dynamic (id Int32, v Dynamic) ENGINE = MergeTree ORDER BY id",
+        password="123",
+    )
+    node.query(
+        "INSERT INTO db.distinct_dynamic SELECT 1, CAST(NULL, 'Dynamic') "
+        "UNION ALL SELECT 2, CAST([toInt64(1), toInt64(2)], 'Dynamic') "
+        "UNION ALL SELECT 3, CAST(toInt64(3), 'Dynamic') "
+        "UNION ALL SELECT 4, CAST([toInt64(2), toInt64(4)], 'Dynamic')",
+        password="123",
+    )
+    # Grouping by a `Dynamic` needs `allow_suspicious_types_in_group_by` in the profile of the user.
+    node.query("DROP USER IF EXISTS mongo_dynamic_group", password="123")
+    node.query(
+        "CREATE USER mongo_dynamic_group IDENTIFIED WITH plaintext_password BY 'mongo_pass' "
+        "SETTINGS allow_suspicious_types_in_group_by = 1",
+        password="123",
+    )
+    node.query("GRANT SELECT, SHOW ON db.* TO mongo_dynamic_group", password="123")
+
+    collection = make_client(user="mongo_dynamic_group", password="mongo_pass", database="db")["db"]["distinct_dynamic"]
+    values = collection.distinct("v")
+    assert sorted(value for value in values if value is not None) == [1, 2, 3, 4]
+    assert values.count(None) == 1
+    assert len(values) == 5
+    assert collection.distinct("v", {"id": {"$gte": 3}}) == [2, 3, 4]
+
+    node.query("DROP USER mongo_dynamic_group", password="123")
+    node.query("DROP TABLE db.distinct_dynamic", password="123")
+
+
 def test_mutations_on_a_missing_collection_are_noops(started_cluster):
     """Mongo treats a mutation of a namespace that does not exist the same way as a read of it:
     nothing matches, so `update_many` and `delete_many` report zero affected documents instead
