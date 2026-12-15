@@ -148,8 +148,8 @@ select count() > 0 from (explain select count() from atf_merge_dist settings add
 
 -- { echoOff }
 
-create table atf_big (key Int32, value Int32, coin UInt8 alias rand64() % 2) engine = MergeTree order by key;
-insert into atf_big select number, number from numbers(100000);
+create table atf_big (key Int32, value Int32, coin UInt8 alias rand64() % 2, tup Tuple(b UInt8), `tup.b` UInt8 alias rand64() % 2) engine = MergeTree order by key;
+insert into atf_big (key, value) select number, number from numbers(100000);
 create table atf_big_dist as atf_big engine = Distributed(test_shard_localhost, currentDatabase(), atf_big);
 create table atf_merge_big as atf_big engine = Merge(currentDatabase(), '^(atf_local|atf_big_dist)$');
 
@@ -158,3 +158,4 @@ create table atf_merge_big as atf_big engine = Merge(currentDatabase(), '^(atf_l
 select count() between 45000 and 55000 from atf_merge_big settings additional_table_filters = {'atf_merge_big' : 'rand64() % 2 = 0'};
 select count() between 45000 and 55000 from atf_merge_big array join [1] as one settings additional_table_filters = {'atf_merge_big' : 'rand64() % 2 = 0'};
 select count() between 45000 and 55000 from atf_merge_big settings additional_table_filters = {'atf_merge_big' : 'coin = 0'};
+select count() between 45000 and 55000 from atf_merge_big settings additional_table_filters = {'atf_merge_big' : '`tup.b` = 0'};

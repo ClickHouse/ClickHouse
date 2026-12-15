@@ -233,7 +233,12 @@ bool isSubcolumnOfAliasColumn(const ColumnsDescription & storage_columns, const 
 bool readsOnlyPhysicalColumns(const IAST & ast, const ColumnsDescription & columns)
 {
     if (const auto * identifier = ast.as<ASTIdentifier>())
-        return columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, identifier->name());
+    {
+        /// A column named like a subcolumn of another column shadows that subcolumn.
+        if (columns.has(identifier->name()))
+            return columns.hasPhysical(identifier->name());
+        return columns.hasSubcolumn(GetColumnsOptions::AllPhysical, identifier->name());
+    }
 
     for (const auto & child : ast.children)
     {
