@@ -281,7 +281,8 @@ static size_t getSizeOfColumnsOrOfSmallestColumn(const IMergeTreeDataPart & part
     return data_compressed_size ? data_compressed_size : part.getBytesOnDisk();
 }
 
-static size_t getSizeOfColumns(const IMergeTreeDataPart & part, const Names & columns_to_read, const Settings & settings)
+static size_t getSizeOfColumns(
+    const IMergeTreeDataPart & part, const Names & columns_to_read, const ColumnsDescription & table_columns, const Settings & settings)
 {
     /// For compact parts we don't know individual column sizes, let's use whole part size as approximation
     if (part.getType() == MergeTreeDataPartType::Compact)
@@ -290,7 +291,7 @@ static size_t getSizeOfColumns(const IMergeTreeDataPart & part, const Names & co
     size_t data_compressed_size = 0;
     for (const auto & col_name : columns_to_read)
     {
-        auto column = part.tryGetColumn(col_name);
+        auto column = part.tryGetColumnForTable(col_name, table_columns);
         if (column)
         {
             if (column->isSubcolumn() && settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading])
@@ -311,7 +312,8 @@ static size_t getSizeOfColumns(const IMergeTreeDataPart & part, const Names & co
 /// Returns 0 when nothing is known about the columns (they are absent from the part), so that
 /// such a read is not charged for the whole part. The sizes of the columns of a compact part are
 /// not known, so the whole part is charged: an overestimate, which only makes the gate stricter.
-static size_t getUncompressedSizeOfColumns(const IMergeTreeDataPart & part, const Names & columns_to_read, const Settings & settings)
+static size_t getUncompressedSizeOfColumns(
+    const IMergeTreeDataPart & part, const Names & columns_to_read, const ColumnsDescription & table_columns, const Settings & settings)
 {
     if (part.getType() == MergeTreeDataPartType::Compact)
         return part.getBytesUncompressedOnDisk();
@@ -319,7 +321,7 @@ static size_t getUncompressedSizeOfColumns(const IMergeTreeDataPart & part, cons
     size_t data_uncompressed_size = 0;
     for (const auto & col_name : columns_to_read)
     {
-        auto column = part.tryGetColumn(col_name);
+        auto column = part.tryGetColumnForTable(col_name, table_columns);
         if (!column)
             continue;
 
@@ -369,7 +371,7 @@ static size_t getUncompressedSizeOfColumnsOfReaders(
     const IMergeTreeDataPart & part,
     [[maybe_unused]] const MergeTreeDataPartInfoForReaderPtr & part_info,
     const ColumnsOfReaders & columns_of_readers,
-    [[maybe_unused]] const StorageSnapshotPtr & storage_snapshot,
+    const StorageSnapshotPtr & storage_snapshot,
     [[maybe_unused]] const MergeTreeReaderSettings & reader_settings,
     const Settings & settings)
 {
@@ -395,7 +397,7 @@ static size_t getUncompressedSizeOfColumnsOfReaders(
         for (const auto & column : *columns)
             columns_to_read.push_back(column.name);
 
-    return getUncompressedSizeOfColumns(part, columns_to_read, settings);
+    return getUncompressedSizeOfColumns(part, columns_to_read, storage_snapshot->metadata->getColumns(), settings);
 }
 
 /// Estimate the uncompressed bytes a read pool will produce for the columns of the readers of one part,
@@ -433,13 +435,16 @@ static bool partCanWriteToColumnsCache(const IMergeTreeDataPart & part)
 }
 
 /// Columns from different prewhere steps are read independently, so it makes sense to use the heaviest set of columns among them as an estimation.
-static Names
-getHeaviestSetOfColumnsAmongPrewhereSteps(const IMergeTreeDataPart & part, const NamesAndTypesLists & prewhere_steps_columns, const Settings & settings)
+static Names getHeaviestSetOfColumnsAmongPrewhereSteps(
+    const IMergeTreeDataPart & part,
+    const NamesAndTypesLists & prewhere_steps_columns,
+    const ColumnsDescription & table_columns,
+    const Settings & settings)
 {
     const auto it = std::ranges::max_element(
         prewhere_steps_columns,
         [&](const auto & lhs, const auto & rhs)
-        { return getSizeOfColumns(part, lhs.getNames(), settings) < getSizeOfColumns(part, rhs.getNames(), settings); });
+        { return getSizeOfColumns(part, lhs.getNames(), table_columns, settings) < getSizeOfColumns(part, rhs.getNames(), table_columns, settings); });
     return it->getNames();
 }
 
@@ -449,7 +454,7 @@ static size_t getSizeOfColumnsOfTasks(
     const IMergeTreeDataPart & part,
     const Names & columns_to_read,
     const MergeTreeReadTaskInfo & read_task_info,
-    [[maybe_unused]] const StorageSnapshotPtr & storage_snapshot,
+    const StorageSnapshotPtr & storage_snapshot,
     [[maybe_unused]] const MergeTreeReaderSettings & reader_settings,
     bool by_prewhere_columns,
     const Settings & settings)
@@ -488,9 +493,11 @@ static size_t getSizeOfColumnsOfTasks(
     }
 #endif
 
+    const auto & table_columns = storage_snapshot->metadata->getColumns();
     if (by_prewhere_columns)
-        return getSizeOfColumns(part, getHeaviestSetOfColumnsAmongPrewhereSteps(part, prewhere_steps_columns, settings), settings);
-    return getSizeOfColumns(part, columns_to_read, settings);
+        return getSizeOfColumns(
+            part, getHeaviestSetOfColumnsAmongPrewhereSteps(part, prewhere_steps_columns, table_columns, settings), table_columns, settings);
+    return getSizeOfColumns(part, columns_to_read, table_columns, settings);
 }
 
 static std::pair<size_t, size_t> // (min_marks_per_task, avg_mark_bytes)
@@ -683,7 +690,7 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
         Block sample_block_from_part;
         for (const auto & column_name : all_column_names)
         {
-            if (auto column_in_part = data_part_info->tryGetColumn(column_name))
+            if (auto column_in_part = data_part_info->tryGetColumnForTable(column_name, storage_snapshot->metadata->getColumns()))
                 sample_block_from_part.insert(ColumnWithTypeAndName(column_in_part->type->createColumn(), column_in_part->type, column_in_part->name));
         }
 
@@ -691,6 +698,7 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
             data_part_info,
             Names(all_column_names.begin(), all_column_names.end()),
             sample_block_from_part,
+            storage_snapshot->metadata,
             settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading]);
     }
 
