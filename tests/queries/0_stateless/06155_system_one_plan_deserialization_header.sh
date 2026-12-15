@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# A `system.one` read step of a query plan, `ReadFromSystemOne` or `ReadFromStorage`, produces a single `UInt8` column,
+# so its output header must be exactly that column: a plan that declares another header is refused with `INCORRECT_DATA`
+# while it is read, and so is a `ReadFromStorage` step of another storage. The server keeps serving, and well-formed
+# plans are executed.
+# The raw protocol client is the one of 05770_filling_step_interpolate_forged_types.sh.
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+python3 - <<'PYEOF'
+import os
+import socket
+E = os.environ.get
+HOST, PORT = E("CLICKHOUSE_HOST", "127.0.0.1"), int(E("CLICKHOUSE_PORT_TCP", "9000"))
+USER, PASSWORD = E("CLICKHOUSE_USER", "default"), E("CLICKHOUSE_PASSWORD", "")
+DATABASE = E("CLICKHOUSE_DATABASE", "default")
+CLIENT = "system one plan deserialization header"
+REVISION = 54482   # pinned, so the revision-gated fields of the handshake are fixed
+VERSION = 21       # DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION, pinned so the byte layout is fixed too
+U8, U64, UNNAMED_TUPLE, NULLABLE = b"\x01", b"\x04", b"\x1f", b"\x23"   # BinaryTypeIndex
+
+
+def vu(x):
+    out = bytearray()
+    while True:
+        out.append((x & 0x7F) | (0x80 if x > 0x7F else 0))
+        x >>= 7
+        if not x:
+            return bytes(out)
+
+def sb(s):
+    return vu(len(s)) + s.encode()
+
+def rv(f):
+    x = shift = 0
+    while True:
+        c = f.read(1)[0]
+        x |= (c & 0x7F) << shift
+        shift += 7
+        if not c & 0x80:
+            return x
+
+def skip_hello(f):
+    assert rv(f) == 0
+    for kind in "SVVVVSSVSS":   # name, 4 versions, timezone, display name, patch, 2 chunked modes
+        rv(f) if kind == "V" else f.read(rv(f))
+    for _ in range(rv(f) * 2):  # password complexity rules, two strings each
+        f.read(rv(f))
+    f.read(8)                   # nonce
+    while f.read(rv(f)):        # server settings, an empty name terminates
+        rv(f)
+        f.read(rv(f))
+    rv(f), rv(f)                # query plan serialization and cluster function versions
+
+def header(columns):
+    return vu(len(columns)) + b"".join(sb(n) + t for n, t in columns)
+
+def skip_block(f):
+    # A block from the server: the name of an external table, the block info, and the columns in the `Native` format.
+    # Returns the number of rows.
+    f.read(rv(f))
+    while field := rv(f):   # the numbered fields of the block info: is_overflows, bucket_num, out_of_order_buckets
+        f.read(1 if field == 1 else 4 if field == 2 else 4 * rv(f))
+    columns, rows = rv(f), rv(f)
+    for _ in range(columns):
+        f.read(rv(f))                           # the name of the column
+        type_ = f.read(rv(f)).decode().split("(")[0]
+        f.read(1)                               # no custom serialization
+        if type_ == "String":
+            for _ in range(rows):
+                f.read(rv(f))
+        elif rows:
+            f.read(rows * {"UInt8": 1, "Int8": 1, "Enum8": 1, "UInt32": 4, "DateTime": 4, "UInt64": 8, "Int64": 8}[type_])
+    return rows
+
+def last_packet(f):
+    # Skip the packets of a running query up to the one that ends it, `Exception` or `EndOfStream`, counting the rows of the data.
+    rows = 0
+    while True:
+        packet = rv(f)
+        if packet in (1, 10, 14):   # Data, Log, ProfileEvents
+            n = skip_block(f)
+            rows += n if packet == 1 else 0
+        elif packet == 3:           # Progress: seven numbers at this revision
+            [rv(f) for _ in range(7)]
+        elif packet == 6:           # ProfileInfo
+            rv(f), rv(f), rv(f), f.read(1), rv(f), f.read(2), rv(f)
+        else:
+            return packet, rows
+
+def run(label, step, payload, columns):
+    # A plan of a single step with no children, then the empty block that ends the external tables of the query,
+    # so that the server executes the plan if it accepts it.
+    plan = (vu(VERSION) + vu(0) + b"\x00" + vu(0)                         # version, max_threads, concurrency, no children
+            + sb(step) + vu(0) + sb("") + header(columns) + vu(0)          # name, per-step version, description, header, settings
+            + payload + vu(0))                                             # the step itself, no sets
+    qid = os.urandom(16).hex()
+    info = (b"\x01" + sb(USER) + sb(qid) + sb("127.0.0.1:9000") + bytes(8) + b"\x01"
+            + sb("os_user") + sb("host") + sb(CLIENT) + vu(24) + vu(9) + vu(REVISION) + sb("")
+            + vu(0) + vu(1) + bytes(7))   # depth, patch, no tracing/replicas/script/jwt
+    with socket.socket() as s:
+        s.settimeout(60)
+        s.connect((HOST, PORT))
+        f = s.makefile("rb")
+        s.sendall(vu(0) + sb(CLIENT) + vu(24) + vu(9) + vu(REVISION)
+                  + sb(DATABASE) + sb(USER) + sb(PASSWORD))
+        skip_hello(f)
+        s.sendall(sb("") + sb("notchunked") + sb("notchunked") + vu(0)   # addendum
+                  + vu(1) + sb(qid) + info + sb("") + sb("") + sb("")
+                  + vu(7) + b"\x00" + sb("SELECT 1") + sb("")   # 7 == QueryProcessingStage::QueryPlan
+                  + vu(13) + plan
+                  + vu(2) + sb("") + b"\x01\x00\x02\xff\xff\xff\xff\x00" + vu(0) + vu(0))   # Data, an empty block
+        packet, rows = last_packet(f)
+        if packet == 5:   # EndOfStream
+            print(label, "executed", rows)
+        elif packet == 2:   # Exception
+            code = int.from_bytes(f.read(4), "little")
+            print(label, {117: "INCORRECT_DATA"}.get(code, code))
+        else:
+            print(label, f"unexpected packet {packet}")
+
+HEADERS = [
+    ("UInt8", [("dummy", U8)]),
+    ("Nullable(UInt64)", [("dummy", NULLABLE + U64)]),
+    ("Nullable(UInt8)", [("dummy", NULLABLE + U8)]),
+    ("Tuple(UInt8)", [("dummy", UNNAMED_TUPLE + vu(1) + U8)]),
+    ("two columns", [("dummy", U8), ("x", U8)]),
+    ("no columns", []),
+]
+# A registered step is read by its name, whichever step the planner builds for `system.one`.
+for step, payload in (("ReadFromSystemOne", b""), ("ReadFromStorage", sb("SystemOne"))):
+    for label, columns in HEADERS:
+        run(f"{step} {label}", step, payload, columns)
+run("ReadFromStorage of another storage", "ReadFromStorage", sb("Memory"), [("dummy", U8)])
+PYEOF
+
+${CLICKHOUSE_CLIENT} --query "SELECT 'server alive', 1"
