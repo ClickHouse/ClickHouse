@@ -729,8 +729,7 @@ Strings collectHiddenValues(std::string_view unmasked, std::string_view masked)
                 while (value_end != std::string_view::npos && is_escaped(value_end))
                     value_end = unmasked.find(anchor, value_end + 1);
             }
-            /// A quoted marker over string literals followed by something else, like `'x', 'key', unhex('...')`, ends
-            /// outside quotes and brackets: the anchor can also follow a literal inside it.
+            /// A quoted marker can hide literals and an expression, like `'x', 'k', unhex('...')`: the anchor can follow an inner literal.
             const size_t marker_begin = j - HIDDEN_SECRET.size();
             if (marker_begin > 0 && masked[marker_begin - 1] == '\'' && anchor.starts_with('\'') && i > 0
                 && unmasked[i - 1] == '\'')
