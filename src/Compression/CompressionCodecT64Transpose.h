@@ -4,6 +4,7 @@
 #include <type_traits>
 #include <utility>
 #include <base/defines.h>
+#include <base/simd.h>
 #include <base/types.h>
 #include <base/unaligned.h>
 
@@ -150,8 +151,6 @@ reverseTransposeMatrixBytes(const UInt64 * matrix, char * dst, UInt32 tail, T co
 namespace simd
 {
 
-using ByteVec = UInt8 __attribute__((vector_size(64)));
-
 /// Move the byte at position 8 * j + b to 8 * b + j, i.e. transpose the 8x8 tile of bytes formed by
 /// eight consecutive 64-bit lanes. Self-inverse, so one helper serves both directions. The vector is
 /// passed by pointer: a 64-byte vector argument is split across registers without AVX-512, which
@@ -159,7 +158,7 @@ using ByteVec = UInt8 __attribute__((vector_size(64)));
 template <size_t... i>
 ALWAYS_INLINE void transposeByteLanes(UInt64 * lanes, std::index_sequence<i...>)
 {
-    ByteVec vec;
+    UInt8x64 vec;
     memcpy(&vec, lanes, sizeof(vec));
     vec = __builtin_shufflevector(vec, vec, (8 * (i % 8) + i / 8)...);
     memcpy(lanes, &vec, sizeof(vec));
