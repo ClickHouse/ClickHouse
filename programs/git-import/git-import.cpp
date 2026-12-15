@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -19,7 +18,6 @@
 #include <Common/StringUtils.h>
 #include <Common/ShellCommand.h>
 #include <Common/re2.h>
-#include <Common/shellQuote.h>
 #include <base/find_symbols.h>
 
 #include <IO/ReadHelpers.h>
@@ -174,7 +172,7 @@ clickhouse-client --query "INSERT INTO git.commits FORMAT TSV" < commits.tsv
 clickhouse-client --query "INSERT INTO git.file_changes FORMAT TSV" < file_changes.tsv
 clickhouse-client --query "INSERT INTO git.line_changes FORMAT TSV" < line_changes.tsv
 
-Check out this presentation: https://presentations.clickhouse.com/2020-matemarketing/
+Check out this presentation: https://presentations.clickhouse.com/matemarketing_2020/
 )";
 
 namespace po = boost::program_options;
@@ -812,11 +810,11 @@ static void processFileChanges(
             skipWhitespaceIfAny(in);
         }
 
-        char change_type = {};
+        char change_type;
         readChar(change_type, in);
 
         /// For rename and copy there is a number called "score". We ignore it.
-        int score = {};
+        int score;
 
         switch (change_type)
         {
@@ -861,7 +859,7 @@ static void processFileChanges(
             readText(file_change.path, in);
         }
 
-        file_change.file_extension = pathToGenericString(std::filesystem::path(file_change.path).extension());
+        file_change.file_extension = std::filesystem::path(file_change.path).extension();
         /// It gives us extension in form of '.cpp'. There is a reason for it but we remove initial dot for simplicity.
         if (!file_change.file_extension.empty() && file_change.file_extension.front() == '.')
             file_change.file_extension = file_change.file_extension.substr(1, std::string::npos);
@@ -1070,7 +1068,7 @@ static void processCommit(
     Commit commit;
     commit.hash = hash;
 
-    time_t commit_time = {};
+    time_t commit_time;
     readText(commit_time, in);
     commit.time = LocalDateTime(commit_time);
     assertChar('\0', in);
@@ -1127,12 +1125,9 @@ static void processCommit(
   */
 static auto gitShow(const std::string & hash)
 {
-    /// `hash` is parsed from `git log --pretty=%H` output, which is hex-only today,
-    /// but quote it anyway so a future format change or a hand-crafted hash list
-    /// cannot inject shell syntax through `/bin/sh -c`.
     std::string command = fmt::format(
         "git show --raw --pretty='format:%ct%x00%aN%x00%P%x00%s%x00' --patch --unified=0 {}",
-        shellQuote(hash));
+        hash);
 
     return ShellCommand::execute(command);
 }
@@ -1199,13 +1194,12 @@ static void processLog(const Options & options)
 
 }
 
-int mainEntryClickHouseGitImport(int argc, char ** argv);
 int mainEntryClickHouseGitImport(int argc, char ** argv)
 try
 {
     using namespace DB;
 
-    po::options_description desc = createOptionsDescription("Allowed options", getTerminalWidth());
+    po::options_description desc("Allowed options", getTerminalWidth());
     desc.add_options()
         ("help,h", "produce help message")
         ("skip-commits-without-parents", po::value<bool>()->default_value(true),
@@ -1234,11 +1228,11 @@ try
     if (options.contains("help"))
     {
         std::cout << documentation << '\n'
-            << "Usage: clickhouse git-import\n"
+            << "Usage: " << argv[0] << '\n'
             << desc << '\n'
             << "\nExample:\n"
             << "\nclickhouse git-import --skip-paths 'generated\\.cpp|^(contrib|docs?|website|libs/(libcityhash|liblz4|libdivide|libvectorclass|libdouble-conversion|libcpuid|libzstd|libfarmhash|libmetrohash|libpoco|libwidechar_width))/' --skip-commits-with-messages '^Merge branch '\n";
-        return 0;
+        return 1;
     }
 
     processLog(Options(options));

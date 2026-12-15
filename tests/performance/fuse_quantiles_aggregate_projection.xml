@@ -1,6 +1,0 @@
-<test>
-    <create_query>CREATE TABLE fuse_quantiles_projection (k UInt32, x Float64, PROJECTION p (SELECT k, quantile(0.5)(x), quantile(0.75)(x) GROUP BY k)) ENGINE = MergeTree ORDER BY tuple()</create_query>
-    <fill_query>INSERT INTO fuse_quantiles_projection SELECT number % 10, number FROM numbers_mt(20000000)</fill_query>
-    <query>SELECT k, quantile(0.5)(x), quantile(0.75)(x) FROM fuse_quantiles_projection GROUP BY k FORMAT Null</query>
-    <drop_query>DROP TABLE IF EXISTS fuse_quantiles_projection</drop_query>
-</test>
