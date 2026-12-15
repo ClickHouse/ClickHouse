@@ -126,6 +126,10 @@ public:
     /// The same for `leader_election`, which `StorageReplicatedMergeTree` refuses to attach with.
     static bool hasLeaderElectionAsReplicated(const ASTCreateQuery & create_query, ContextPtr local_context);
 
+    /// Whether the table has `leader_election = 1` as it is (not replicated): from its stored definition, or, if that
+    /// does not set it, from the server's `merge_tree` defaults. Both conversion entrypoints refuse such a table too.
+    static bool hasLeaderElectionAsNotReplicated(const ASTCreateQuery & create_query, ContextPtr local_context);
+
     /// For a conversion back to a not replicated table (`ATTACH TABLE ... AS NOT REPLICATED`): when the server's
     /// `merge_tree` defaults enable `leader_election` and the definition does not set it, set `leader_election = 0` in the
     /// definition. The source `ReplicatedMergeTree` had it off (the `replicated_merge_tree` defaults may override the

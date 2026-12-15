@@ -5129,12 +5129,15 @@ void InterpreterCreateQuery::convertMergeTreeTableIfPossible(ASTCreateQuery & cr
             backQuoteIfNeed(create.getTable()));
 
     /// The same for `leader_election`: `StorageReplicatedMergeTree` refuses to attach with it, so
-    /// converting would leave a persisted definition that cannot be attached any more.
-    if (to_replicated && DatabaseOrdinary::hasLeaderElectionAsReplicated(create, getContext()))
+    /// converting would leave a persisted definition that cannot be attached any more. A table whose
+    /// own effective value enables it is refused as well, see `DatabaseOrdinary::hasLeaderElectionAsNotReplicated`.
+    if (to_replicated
+        && (DatabaseOrdinary::hasLeaderElectionAsReplicated(create, getContext())
+            || DatabaseOrdinary::hasLeaderElectionAsNotReplicated(create, getContext())))
         throw Exception(
             ErrorCodes::NOT_IMPLEMENTED,
-            "Cannot attach table {} as replicated: it would have `leader_election = 1` (from its definition or the server's "
-            "`merge_tree` / `replicated_merge_tree` defaults), which is not supported for ReplicatedMergeTree.",
+            "Cannot attach table {} as replicated: it has or would have `leader_election = 1` (from its definition or the "
+            "server's `merge_tree` / `replicated_merge_tree` defaults), which is not supported for ReplicatedMergeTree.",
             backQuoteIfNeed(create.getTable()));
 
     /// The other direction: keep the source's effective `leader_election = 0`, see the comment of the function.

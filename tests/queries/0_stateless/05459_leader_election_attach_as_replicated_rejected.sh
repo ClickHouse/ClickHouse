@@ -24,7 +24,7 @@ $CLICKHOUSE_CLIENT -q "
 "
 
 $CLICKHOUSE_CLIENT -q "DETACH TABLE t_le_attach_as_replicated"
-$CLICKHOUSE_CLIENT -q "ATTACH TABLE t_le_attach_as_replicated AS REPLICATED" 2>&1 | grep -o 'it would have `leader_election = 1`' | head -n 1
+$CLICKHOUSE_CLIENT -q "ATTACH TABLE t_le_attach_as_replicated AS REPLICATED" 2>&1 | grep -o 'would have `leader_election = 1`' | head -n 1
 
 $CLICKHOUSE_CLIENT -q "ATTACH TABLE t_le_attach_as_replicated"
 $CLICKHOUSE_CLIENT -q "SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = 't_le_attach_as_replicated'"
@@ -47,7 +47,7 @@ $CLICKHOUSE_CLIENT -q "
 "
 
 $CLICKHOUSE_CLIENT -q "DETACH TABLE t_le_attach_as_replicated_repeated"
-$CLICKHOUSE_CLIENT -q "ATTACH TABLE t_le_attach_as_replicated_repeated AS REPLICATED" 2>&1 | grep -o 'it would have `leader_election = 1`' | head -n 1
+$CLICKHOUSE_CLIENT -q "ATTACH TABLE t_le_attach_as_replicated_repeated AS REPLICATED" 2>&1 | grep -o 'would have `leader_election = 1`' | head -n 1
 
 $CLICKHOUSE_CLIENT -q "ATTACH TABLE t_le_attach_as_replicated_repeated"
 $CLICKHOUSE_CLIENT -q "SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = 't_le_attach_as_replicated_repeated'"
