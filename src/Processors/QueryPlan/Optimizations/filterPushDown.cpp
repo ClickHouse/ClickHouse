@@ -1962,6 +1962,11 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
         if (!canBeEvaluatedOnFewerRows(row_policy_filter->getExpression()))
             return 0;
 
+        /// So must the filter above, whose other conditions now see only the rows the copied ones pass: e.g. `sleepEachRow`
+        /// throws depending on the number of rows in its block.
+        if (hasOrderSensitiveFunctions(filter->getExpression()))
+            return 0;
+
         /// The columns the policy passes through unchanged. They are computed below it, on all rows anyway.
         const auto & policy_actions = row_policy_filter->getExpression();
         const auto & policy_input_header = *row_policy_filter->getInputHeaders().front();

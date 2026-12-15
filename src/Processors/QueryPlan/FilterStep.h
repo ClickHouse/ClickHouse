@@ -33,6 +33,11 @@ bool canBeEvaluatedOnMoreRows(const ActionsDAG & dag);
 /// varying the condition tells which rows the policy throws for. The same conditions as in `canBeEvaluatedOnMoreRows`.
 bool canBeEvaluatedOnFewerRows(const ActionsDAG & dag);
 
+/// Does the DAG compute something that must not be evaluated on fewer rows than in the original order: a stateful
+/// function, one with observable side effects (`sleepEachRow`) or one that is not deterministic in the scope of the query?
+/// The same rule as for moving atoms to the front of an AND chain.
+bool hasOrderSensitiveFunctions(const ActionsDAG & dag);
+
 /// Implements WHERE, HAVING operations. See FilterTransform.
 class FilterStep : public ITransformingStep
 {

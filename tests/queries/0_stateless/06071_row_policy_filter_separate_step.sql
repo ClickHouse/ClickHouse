@@ -30,6 +30,13 @@ SELECT count() FROM cluster('test_shard_localhost', system, one) WHERE toUInt64(
 SELECT count() FROM cluster('test_shard_localhost', system, one) WHERE toUInt64(9) IN (SELECT a FROM t_log WHERE throwIf(a = 9, 'hidden row') = 0)
     SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0;
 
+-- The conditions copied below the policy do not reduce the rows of the other conditions of the filter above, when
+-- they must not be evaluated on fewer rows: `sleepEachRow` gets the five rows of the policy and throws.
+SELECT count() FROM t_log WHERE sleepEachRow(0.001) = 0 AND a > 2
+    SETTINGS max_threads = 1, query_plan_merge_filters = 0, function_sleep_max_microseconds_per_block = 3000; -- { serverError TOO_SLOW }
+SELECT count() FROM t_log WHERE sleepEachRow(0.001) = 0 AND a > 2
+    SETTINGS max_threads = 1, function_sleep_max_microseconds_per_block = 3000; -- { serverError TOO_SLOW }
+
 DROP ROW POLICY p ON t_log;
 
 -- A policy that depends on the position of a row in its block decides differently if other rows are removed before it:

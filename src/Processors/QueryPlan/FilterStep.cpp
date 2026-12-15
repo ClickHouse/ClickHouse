@@ -402,6 +402,11 @@ static bool hasOrderSensitiveFunctions(const ActionsDAG::Node * atom)
     });
 }
 
+bool hasOrderSensitiveFunctions(const ActionsDAG & dag)
+{
+    return std::ranges::any_of(dag.getOutputs(), [](const ActionsDAG::Node * output) { return hasOrderSensitiveFunctions(output); });
+}
+
 /// Try to split the left most AND atom to a separate DAG.
 /// With `reorder`, the left most atom that can be moved to the front of the chain is preferred.
 static std::optional<ActionsAndName> trySplitSingleAndFilter(ActionsDAG & dag, const std::string & filter_name, bool reorder)
