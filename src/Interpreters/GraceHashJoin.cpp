@@ -1582,9 +1582,9 @@ size_t GraceHashJoin::beginNextBucketBuildStep()
             break;
     }
 
-    /// In legacy mode the size limits spill as well, and the estimate that `addBlockToJoinImpl` checks may miss the tables that
-    /// the last round builds.
-    if (!spill_budget && table_join->legacyJoinSizeLimitsTriggerSpilling())
+    /// In legacy mode the size limits spill as well, and the estimate that `addBlockToJoinImpl` checks can trail the newest rows
+    /// or miss the tables that the last round builds.
+    if (table_join->legacyJoinSizeLimitsTriggerSpilling())
     {
         try
         {
