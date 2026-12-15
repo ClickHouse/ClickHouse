@@ -4,6 +4,7 @@
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
 
+#include <Poco/ArchiveStrategy.h>
 #include <Poco/AutoPtr.h>
 #include <Poco/Exception.h>
 #include <Poco/FileChannel.h>
@@ -418,4 +419,44 @@ TEST_F(FileChannelRotation, CompressArchivedFile)
     EXPECT_NE(std::string::npos, archived.find(old_content));
     EXPECT_EQ(std::string::npos, archived.find("logged after rotation"));
     EXPECT_NE(std::string::npos, readFile(path).find("logged after rotation"));
+}
+
+namespace
+{
+
+/// The background thread for the compression cannot start, as when `pthread_create` fails.
+class CompressionCannotStart : public Poco::ArchiveByNumberStrategy
+{
+public:
+    void compressArchived(const std::string & archived) override
+    {
+        throw Poco::SystemException("cannot start a thread to compress " + archived);
+    }
+};
+
+}
+
+TEST_F(FileChannelRotation, CompressionCannotStartAfterRotation)
+{
+    auto channel = makeChannel("1K", /* compress */ true);
+    channel->setArchiveStrategy(std::make_unique<CompressionCannotStart>());
+    const std::string old_content = jsonRecord(std::string(2048, 'x'));
+    ASSERT_NO_THROW(channel->log(makeMessage(old_content)));
+
+    /// The file is rotated, then the compression of the archived file cannot start.
+    StderrCapture errors;
+    ASSERT_NO_THROW(channel->log(makeMessage(jsonRecord("first message after rotation"))));
+    /// The new file is far below the limit, so it is not rotated again.
+    ASSERT_NO_THROW(channel->log(makeMessage(jsonRecord("second message after rotation"))));
+    channel->close();
+
+    EXPECT_FALSE(std::filesystem::exists(path + ".1"));
+    EXPECT_NE(std::string::npos, readFile(path + ".0").find(old_content));
+    const std::string current = readFile(path);
+    EXPECT_NE(std::string::npos, current.find("first message after rotation"));
+    EXPECT_NE(std::string::npos, current.find("second message after rotation"));
+    EXPECT_TRUE(allLinesAreJsonRecords(current));
+    const std::string stderr_text = errors.take();
+    EXPECT_EQ(1u, countOccurrences(stderr_text, "Cannot compress archived log file"));
+    EXPECT_EQ(0u, countOccurrences(stderr_text, rotation_failed));
 }

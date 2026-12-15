@@ -184,6 +184,10 @@ public:
     void log(const Message & msg);
     /// Logs the given message to the file.
 
+    void setArchiveStrategy(std::unique_ptr<ArchiveStrategy> strategy);
+    /// Replaces the archive strategy, for example with a custom one.
+    /// The `archive` and `times` properties replace it again.
+
     void setProperty(const std::string & name, const std::string & value);
     /// Sets the property with the given name.
     ///
@@ -249,7 +253,6 @@ protected:
     void unsafeOpen();
 
 private:
-    void unsafeRotate();
     void unsafeRotateIfDue();
     std::unique_ptr<LogFile> newLogFile();
     void archiveCorrupted(const std::string & path);

@@ -233,6 +233,16 @@ void FileChannel::setRotation(const std::string& rotation)
 }
 
 
+void FileChannel::setArchiveStrategy(std::unique_ptr<ArchiveStrategy> strategy)
+{
+	poco_check_ptr (strategy.get());
+	FastMutex::ScopedLock lock(_mutex);
+
+	strategy->compress(_compress && !_streamCompress);
+	_pArchiveStrategy = std::move(strategy);
+}
+
+
 void FileChannel::setArchive(const std::string& archive)
 {
 	std::unique_ptr<ArchiveStrategy> pStrategy;
@@ -336,13 +346,6 @@ void FileChannel::unsafeOpen()
 }
 
 
-void FileChannel::unsafeRotate()
-{
-	_pArchiveStrategy->archive(_pFile, _streamCompress);
-	purge();
-}
-
-
 namespace
 {
 std::string currentExceptionText()
@@ -388,16 +391,18 @@ void FileChannel::unsafeRotateIfDue()
 	if (!_pArchiveStrategy)
 		return;
 
-	bool rotated = false;
+	std::string archived;
 	try
 	{
-		if (_rotationPending || (_pRotateStrategy && _pRotateStrategy->mustRotate(_pFile.get())))
+		if (!_rotationPending && !(_pRotateStrategy && _pRotateStrategy->mustRotate(_pFile.get())))
 		{
-			_rotationPending = true;
-			unsafeRotate();
-			_rotationPending = false;
-			rotated = true;
+			_rotationFailureReported = false;
+			return;
 		}
+		_rotationPending = true;
+		archived = _pArchiveStrategy->archive(_pFile, _streamCompress);
+		/// The new file is in place: a failure below must not rotate it again.
+		_rotationPending = false;
 	}
 	catch (...)
 	{
@@ -413,10 +418,22 @@ void FileChannel::unsafeRotateIfDue()
 	}
 
 	_rotationFailureReported = false;
+	/// Purge before the compression starts: while it runs, the archive exists twice, with and without `.gz`.
+	purge();
+
+	try
+	{
+		_pArchiveStrategy->compressArchived(archived);
+	}
+	catch (...)
+	{
+		writeToStderr("Cannot compress archived log file " + archived + ", it stays uncompressed: " + currentExceptionText() + "\n");
+	}
+
 	// we must call mustRotate() again to give the
 	// RotateByIntervalStrategy a chance to write its timestamp
 	// to the new file.
-	if (rotated && _pRotateStrategy)
+	if (_pRotateStrategy)
 		_pRotateStrategy->mustRotate(_pFile.get());
 }
 

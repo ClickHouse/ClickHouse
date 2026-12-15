@@ -137,7 +137,7 @@ std::unique_ptr<LogFile> ArchiveStrategy::openFile(const std::string& base, bool
 }
 
 
-void ArchiveStrategy::rotateFile(
+std::string ArchiveStrategy::rotateFile(
 	std::unique_ptr<LogFile>& file,
 	const std::string& base,
 	const std::string& ext,
@@ -150,7 +150,7 @@ void ArchiveStrategy::rotateFile(
 	{
 		/// The file was removed from outside, so there is nothing to archive.
 		file = openFile(base, streamCompress);
-		return;
+		return {};
 	}
 
 	/// Open the new file first: if this fails, nothing is renamed and the current file stays as it is.
@@ -195,12 +195,16 @@ void ArchiveStrategy::rotateFile(
 	}
 
 	file = std::move(next);
+	return archived;
+}
 
-	if (_compress)
-	{
-		if (!_pCompressor) _pCompressor = new ArchiveCompressor;
-		_pCompressor->compress(archived);
-	}
+
+void ArchiveStrategy::compressArchived(const std::string& path)
+{
+	if (!_compress || path.empty())
+		return;
+	if (!_pCompressor) _pCompressor = new ArchiveCompressor;
+	_pCompressor->compress(path);
 }
 
 
@@ -237,7 +241,7 @@ ArchiveByNumberStrategy::~ArchiveByNumberStrategy()
 }
 
 
-void ArchiveByNumberStrategy::archive(std::unique_ptr<LogFile> & file, bool streamCompress)
+std::string ArchiveByNumberStrategy::archive(std::unique_ptr<LogFile> & file, bool streamCompress)
 {
 	std::string base = file->path();
 	std::string ext = "";
@@ -248,7 +252,7 @@ void ArchiveByNumberStrategy::archive(std::unique_ptr<LogFile> & file, bool stre
 		ext = ".lz4";
 	}
 
-	rotateFile(file, base, ext, base + ".0" + ext, streamCompress, [&]
+	return rotateFile(file, base, ext, base + ".0" + ext, streamCompress, [&]
 	{
 		int n = -1;
 		std::string path;
