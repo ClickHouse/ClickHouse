@@ -32,8 +32,6 @@ public:
     [[nodiscard]] String getName() const override { return "ReadFromStorage"; }
 
     [[nodiscard]] const StoragePtr & getStorage() const { return storage; }
-    [[nodiscard]] const ContextPtr & getContext() const { return context; }
-    [[nodiscard]] const SelectQueryInfo & getQueryInfo() const { return query_info; }
 
     void serialize(Serialization & ctx) const override;
     /// serialize is implemented only for StorageSystemOne.
@@ -47,8 +45,5 @@ private:
     ContextPtr context;
     SelectQueryInfo query_info;
 };
-
-/// Throws INCORRECT_DATA unless `header` is a single UInt8 column, the only column a `system.one` source produces.
-void checkSystemOneHeader(const Block & header, std::string_view step_name);
 
 }

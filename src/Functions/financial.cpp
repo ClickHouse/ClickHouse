@@ -407,8 +407,8 @@ public:
         if (!cashflow_array || !date_array)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Both cashflow and date arguments must be arrays");
 
-        ColumnArray::OffsetsView cashflow_offsets = cashflow_array->getOffsets();
-        ColumnArray::OffsetsView date_offsets = date_array->getOffsets();
+        const ColumnArray::Offsets & cashflow_offsets = cashflow_array->getOffsets();
+        const ColumnArray::Offsets & date_offsets = date_array->getOffsets();
         if (cashflow_offsets.size() != date_offsets.size())
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cashflow and date arrays must have the same number of rows");
 
@@ -507,7 +507,7 @@ public:
         const auto * cashflow_array = checkAndGetColumn<ColumnArray>(cashflow_col.get());
         if (!cashflow_array)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Cashflow argument must be an array");
-        ColumnArray::OffsetsView cashflow_offsets = cashflow_array->getOffsets();
+        const ColumnArray::Offsets & cashflow_offsets = cashflow_array->getOffsets();
 
         double guess = 0.1;
         if (arguments.size() > 1)
@@ -600,8 +600,8 @@ public:
         if (!cashflow_array || !date_array)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Both cashflow and date arguments must be arrays");
 
-        ColumnArray::OffsetsView cashflow_offsets = cashflow_array->getOffsets();
-        ColumnArray::OffsetsView date_offsets = date_array->getOffsets();
+        const ColumnArray::Offsets & cashflow_offsets = cashflow_array->getOffsets();
+        const ColumnArray::Offsets & date_offsets = date_array->getOffsets();
         if (cashflow_offsets.size() != date_offsets.size())
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cashflow and date arrays must have the same number of rows");
 
@@ -712,7 +712,7 @@ public:
         auto result_col = ColumnVector<Float64>::create(input_rows_count);
         auto & result_data = result_col->getData();
 
-        ColumnArray::OffsetsView cashflow_offsets = cashflow_array->getOffsets();
+        const ColumnArray::Offsets & cashflow_offsets = cashflow_array->getOffsets();
 
         auto process_array = [&]<typename CashFlowCol>(const CashFlowCol * cashflow_values, const auto & rate_pod)
         {

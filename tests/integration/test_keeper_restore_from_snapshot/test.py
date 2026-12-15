@@ -31,7 +31,6 @@ node3 = cluster.add_instance(
 def started_cluster():
     try:
         cluster.start()
-        keeper_utils.wait_nodes(cluster, [node1, node2, node3])
 
         yield cluster
 

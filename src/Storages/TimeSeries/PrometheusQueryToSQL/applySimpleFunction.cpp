@@ -123,7 +123,7 @@ SQLQueryPiece applySimpleFunction(
                 }
 
                 res.store_method = StoreMethod::VECTOR_GRID;
-                res.metric_name_count = argument.metric_name_count;
+                res.metric_name_dropped = argument.metric_name_dropped;
 
                 break;
             }
