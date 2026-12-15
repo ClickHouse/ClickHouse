@@ -46,7 +46,7 @@ SELECT 3000000 + number, number * 1013, (number + 1) * 1013 * 7 + 3, 30000 + num
 SELECT '-- join kinds, UInt64 key';
 SELECT 'INNER k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_grace_inner_k';
 SELECT 'INNER ANY k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER ANY JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_grace_inner_any_k';
-SELECT 'RIGHT k', count(), sum(cityHash64(b.m, b.v)) FROM lazy_grace_probe AS p RIGHT JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_grace_right_k';
+SELECT 'RIGHT k', count(), sum(cityHash64(p.m, b.m, b.v)) FROM lazy_grace_probe AS p RIGHT JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_grace_right_k';
 SELECT 'LEFT SEMI k', count(), sum(cityHash64(p.m)) FROM lazy_grace_probe AS p LEFT SEMI JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_grace_left_semi_k';
 SELECT 'RIGHT SEMI k', count(), sum(cityHash64(b.m, b.v)) FROM lazy_grace_probe AS p RIGHT SEMI JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_grace_right_semi_k';
 SELECT 'RIGHT ANTI k', count(), sum(cityHash64(b.m, b.v)) FROM lazy_grace_probe AS p RIGHT ANTI JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_grace_right_anti_k';
