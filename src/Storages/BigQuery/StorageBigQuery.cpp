@@ -1,21 +1,17 @@
 #include <Storages/BigQuery/StorageBigQuery.h>
 
 #include <Core/Names.h>
-#include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/FunctionSecretArgumentsFinder.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Processors/ISource.h>
-#include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/Sinks/SinkToStorage.h>
 #include <QueryPipeline/Pipe.h>
-#include <Storages/BigQuery/BigQueryArrowConversions.h>
 #include <Storages/BigQuery/BigQueryClient.h>
 #include <Storages/BigQuery/BigQueryConversions.h>
-#include <Storages/BigQuery/ReadFromBigQueryStorage.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Common/Exception.h>
@@ -26,20 +22,12 @@
 
 #include <fmt/ranges.h>
 
-#include <algorithm>
 #include <ranges>
 #include <sstream>
 #include <string_view>
-#include <unordered_set>
 
 namespace DB
 {
-
-namespace Setting
-{
-    extern const SettingsBool bigquery_use_storage_read_api;
-    extern const SettingsMaxThreads max_threads;
-}
 
 namespace ErrorCodes
 {
@@ -47,7 +35,6 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int NOT_IMPLEMENTED;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -447,101 +434,6 @@ const BigQueryFields & StorageBigQuery::getFields(ContextPtr query_context, bool
     return *fields;
 }
 
-NameSet StorageBigQuery::getUnreadableColumns(const ContextPtr & query_context) const
-{
-    if (!query_context->getSettingsRef()[Setting::bigquery_use_storage_read_api])
-        return {};
-#if USE_BIGQUERY_STORAGE_API
-    bool snapshot_is_live = false;
-    NameSet result;
-    for (const auto & field : getFields(query_context, snapshot_is_live))
-        if (!bigQueryFieldIsReadableAsArrow(field))
-            result.insert(field.name);
-    return result;
-#else
-    return {};
-#endif
-}
-
-void StorageBigQuery::read(
-    QueryPlan & query_plan,
-    const Names & column_names,
-    const StorageSnapshotPtr & storage_snapshot,
-    SelectQueryInfo & query_info,
-    ContextPtr context,
-    QueryProcessingStage::Enum processed_stage,
-    size_t max_block_size,
-    size_t num_streams)
-{
-    if (!context->getSettingsRef()[Setting::bigquery_use_storage_read_api])
-    {
-        IStorage::read(query_plan, column_names, storage_snapshot, query_info, context, processed_stage, max_block_size, num_streams);
-        return;
-    }
-
-#if USE_BIGQUERY_STORAGE_API
-    storage_snapshot->check(column_names);
-
-    bool snapshot_is_live = false;
-    const auto & analyzed_fields = getFields(context, snapshot_is_live);
-    const auto & columns = storage_snapshot->metadata->getColumns();
-
-    /// The record batches of the Storage Read API name their columns, so the columns are requested and
-    /// returned in the order of the query, and the positional pitfalls of `tabledata.list` (see the other
-    /// `read`) do not exist here. That the table still has the types the columns were analyzed with is
-    /// checked against the schema of the read session, when it is created.
-    ///
-    /// But the schema of the session does not tell everything the conditions sent to BigQuery depend on:
-    /// a `STRING` column is the same Arrow type with a collation and without one, while BigQuery compares
-    /// its values by the collation. The snapshot can be arbitrarily older than this query (it is kept for
-    /// the lifetime of the storage), so the fields are taken from the schema as it is now, as the other
-    /// `read` does for its check. When this very call established the snapshot, it is the current schema.
-    /// What remains is the time between this request and the creation of the session: a collation that
-    /// changes within it is not noticed, because nothing in the session tells it.
-    const auto current_fields = snapshot_is_live ? analyzed_fields : fetchTableSchema(configuration, context, token_provider);
-
-    BigQueryFields selected;
-    selected.reserve(column_names.size());
-    for (const auto & name : column_names)
-    {
-        checkColumnMatchesSchema(columns.getPhysical(name), analyzed_fields);
-        const auto & analyzed_field = *findBigQueryField(analyzed_fields, name);
-        const auto * field = findBigQueryField(current_fields, name);
-        if (!field || !bigQueryFieldsIdentical(*field, analyzed_field))
-            throw Exception(
-                ErrorCodes::INCORRECT_DATA,
-                "The schema of the BigQuery table `{}.{}` changed between query analysis and execution: "
-                "the column '{}' no longer matches the analyzed schema; re-create the table or re-run the query",
-                configuration.dataset, configuration.table, name);
-        checkBigQueryFieldIsReadableAsArrow(*field);
-        selected.push_back(*field);
-    }
-
-    /// A stream is a connection of its own with a thread that reads it, so the server is asked for as many
-    /// streams as the query has threads. For a remote storage `num_streams` can be `max_distributed_connections`
-    /// instead, which is meant for the connections to the shards of a cluster, and is far more than that.
-    const size_t max_streams = std::max<size_t>(1, std::min<size_t>(num_streams, context->getSettingsRef()[Setting::max_threads]));
-
-    query_plan.addStep(std::make_unique<ReadFromBigQueryStorage>(
-        column_names,
-        query_info,
-        storage_snapshot,
-        context,
-        std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(column_names)),
-        configuration,
-        token_provider,
-        std::move(selected),
-        max_block_size,
-        max_streams,
-        log));
-#else
-    throw Exception(
-        ErrorCodes::SUPPORT_IS_DISABLED,
-        "The setting `bigquery_use_storage_read_api` is enabled, but ClickHouse is built without the BigQuery Storage Read API "
-        "(it requires gRPC)");
-#endif
-}
-
 Pipe StorageBigQuery::read(
     const Names & column_names,
     const StorageSnapshotPtr & storage_snapshot,
@@ -757,102 +649,6 @@ BigQueryConfiguration StorageBigQuery::getConfiguration(ASTs & engine_args, Cont
     return BigQueryConfiguration::fromArguments(engine_args, context, table_id);
 }
 
-namespace
-{
-
-void findBigQuerySecretArguments(FunctionSecretArgumentsFinder & finder)
-{
-    /// bigquery('project', 'dataset', 'table'[, 'access_token'][, key = value, ...])
-    /// bigquery(named_collection[, key = value, ...])
-    /// `BigQueryConfiguration::fromArguments` folds arbitrary constant expressions for the
-    /// positional arguments and for both sides of the `key = value` arguments (via
-    /// `getKeyValueFromAST`), so none of them has to be a plain literal, and `key = value`
-    /// arguments can be interleaved with positional ones. The finder cannot evaluate
-    /// expressions, so every argument whose meaning is not evident from the AST alone
-    /// fails closed and is hidden whole.
-
-    /// The keys whose values never carry credentials; the values of the other known keys
-    /// (`access_token`, `service_account_key`, `client_secret`, `refresh_token`), of unknown
-    /// keys (rejected, but logged before validation), and of keys that are constant
-    /// expressions rather than literals are hidden.
-    static constexpr std::string_view plain_keys[]
-        = {"project", "dataset", "table", "client_id", "billing_project", "base_url", "storage_api_url", "token_url"};
-
-    /// The positional arguments fill these slots in this order, exactly as
-    /// `BigQueryConfiguration::fromArguments` does; a slot already claimed by a `key = value`
-    /// argument makes the query invalid, but it is logged before validation rejects it.
-    static constexpr std::string_view positional_slots[] = {"project", "dataset", "table", "access_token"};
-
-    const size_t start = finder.isNamedCollectionName(0) ? 1 : 0;
-
-    /// The first pass reads the keys: a positional argument is only non-secret when the slot it
-    /// lands on is not claimed by a named argument, and the named arguments can follow it.
-    std::unordered_set<std::string_view> named_slots;
-    bool all_keys_readable = true;
-    for (size_t i = start; i < finder.function->arguments->size(); ++i)
-    {
-        const auto equals_func = finder.function->arguments->at(i)->getFunction();
-        if (!equals_func || equals_func->name() != "equals")
-            continue;
-
-        String key;
-        if (equals_func->arguments && equals_func->arguments->size() == 2
-            && FunctionSecretArgumentsFinder::tryGetStringFromArgument(*equals_func->arguments->at(0), &key))
-        {
-            const auto * slot = std::find(std::begin(positional_slots), std::end(positional_slots), key);
-            if (slot != std::end(positional_slots))
-                named_slots.emplace(*slot);
-        }
-        else
-        {
-            /// A key we cannot read may claim any slot, so no positional argument can be trusted.
-            all_keys_readable = false;
-        }
-    }
-
-    size_t num_positional = 0;
-    for (size_t i = start; i < finder.function->arguments->size(); ++i)
-    {
-        const auto equals_func = finder.function->arguments->at(i)->getFunction();
-        if (equals_func && equals_func->name() == "equals")
-        {
-            String key;
-            if (equals_func->arguments && equals_func->arguments->size() == 2
-                && FunctionSecretArgumentsFinder::tryGetStringFromArgument(*equals_func->arguments->at(0), &key))
-            {
-                if (std::find(std::begin(plain_keys), std::end(plain_keys), key) == std::end(plain_keys))
-                    finder.markSecretArgument(i, /* argument_is_named= */ true);
-            }
-            else
-            {
-                /// A key we cannot read (e.g. `concat('access', '_token') = '...'`) may name a
-                /// credential, and echoing the key expression is not safe either.
-                finder.markSecretArgument(i);
-            }
-        }
-        else
-        {
-            const size_t slot_index = num_positional;
-            ++num_positional;
-            /// Only the positional arguments landing on the free 'project', 'dataset' and 'table'
-            /// slots are not secret: the 4th slot is the access token, and anything past it - a
-            /// positional argument after a named collection, a 5th positional, or one whose slot
-            /// is already taken by a `key = value` argument - is invalid, but the query is logged
-            /// before validation rejects it.
-            if (start == 1 || !all_keys_readable || slot_index >= 3 || named_slots.contains(positional_slots[slot_index]))
-                finder.markSecretArgument(i);
-        }
-    }
-}
-
-}
-
-SecretArgumentsSpec bigQuerySecretArguments()
-{
-    /// Accepts positional arguments after named ones and models their slots itself.
-    return {.custom = findBigQuerySecretArguments, .custom_reads_named_arguments = true};
-}
-
 void registerStorageBigQuery(StorageFactory & factory);
 void registerStorageBigQuery(StorageFactory & factory)
 {
@@ -863,12 +659,11 @@ void registerStorageBigQuery(StorageFactory & factory)
             auto configuration = StorageBigQuery::getConfiguration(args.engine_args, args.getLocalContext(), &args.table_id);
             /// Skipped for a stored definition so that a forbidden header does not block server startup;
             /// requests still check it.
-            if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()))
+            if (isFreshTableDefinition(args.mode, args.query.attach_short_syntax) && !args.getLocalContext()->isRecoveryFromStoredMetadata())
                 configuration.checkHeaders(args.getLocalContext());
             return std::make_shared<StorageBigQuery>(
                 args.table_id, std::move(configuration), args.columns, args.constraints, args.comment, args.getLocalContext());
         },
-        bigQuerySecretArguments(),
         {
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::BIGQUERY,
@@ -877,7 +672,7 @@ void registerStorageBigQuery(StorageFactory & factory)
             .description = R"DOCS_MD(
 The `BigQuery` engine allows reading from and writing to a table in [Google BigQuery](https://cloud.google.com/bigquery), including public datasets.
 
-Reading uses the BigQuery REST API (`tabledata.list`) or, with the setting `bigquery_use_storage_read_api`, the much faster [BigQuery Storage Read API](/reference/functions/table-functions/bigquery#storage-read-api), which reads several streams in parallel and pushes the selection of the columns and the conditions of `WHERE` down to BigQuery. Either way only native tables can be read (views, materialized views and external tables cannot). Writing uses streaming inserts (`tabledata.insertAll`), which requires billing to be enabled for the project.
+Reading uses the BigQuery REST API (`tabledata.list`), so only native tables can be read (views, materialized views and external tables cannot). Writing uses streaming inserts (`tabledata.insertAll`), which requires billing to be enabled for the project.
 
 Writes are not atomic: a large `INSERT` is sent in batches (at most 500 rows per request, and also split to stay under BigQuery's 10 MB request-size limit), a single request may itself partially succeed (BigQuery can commit some rows of a request while rejecting the others with `insertErrors`), and a later batch may be rejected after earlier batches were accepted — in both cases the already-committed rows stay in BigQuery while the query reports an error. Each row carries a stable `insertId` (derived from the query id and the row's ordinal position) so that BigQuery best-effort deduplicates retried rows; because the `insertId` depends on the ordinal position, re-running the same `INSERT` deduplicates only when it presents the rows in the same order (for example single-threaded, with `max_threads = 1` and `max_insert_threads = 1`). See the [`bigquery` table function limitations](/reference/functions/table-functions/bigquery#limitations) for details.
 
@@ -893,7 +688,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name
 ENGINE = BigQuery(project, dataset, table[, access_token][, key = value, ...])
 ```
 
-The column list is optional: when omitted, the structure is inferred from the BigQuery table schema. When specified, the columns can be a subset of the BigQuery columns, and each column must be declared with the exact type the BigQuery schema maps to (see the [data type mapping](/reference/functions/table-functions/bigquery#data-type-mapping)). A table whose definition omits a `REQUIRED` BigQuery field without a default value expression can be read but not written to: BigQuery streaming inserts reject rows that omit such a field, so such an `INSERT` is rejected up front. When the omitted `REQUIRED` field declares a `defaultValueExpression`, BigQuery fills the default in and the table stays writable. A `NULLABLE` `RECORD` is mapped to `Nullable(Tuple(...))` so `NULL` records round-trip losslessly. When declaring columns explicitly, a `RECORD` field may instead be declared as a plain `Tuple(...)`, at the cost of coercing a whole-record `NULL` to a default tuple; the only accepted difference from the inferred type is dropping a `Nullable` that wraps a `RECORD`'s `Tuple`, and only at that same record — the nullability cannot be moved to a different (inner or outer) record.
+The column list is optional: when omitted, the structure is inferred from the BigQuery table schema. When specified, the columns can be a subset of the BigQuery columns, and each column must be declared with the exact type the BigQuery schema maps to (see the [data type mapping](/reference/functions/table-functions/bigquery#data-type-mapping)). A table whose definition omits a `REQUIRED` BigQuery field without a default value expression can be read but not written to: BigQuery streaming inserts reject rows that omit such a field, so such an `INSERT` is rejected up front. When the omitted `REQUIRED` field declares a `defaultValueExpression`, BigQuery fills the default in and the table stays writable. A `NULLABLE` `RECORD` is mapped to `Nullable(Tuple(...))` so `NULL` records round-trip losslessly; creating such a table (whether the structure is inferred or declared explicitly) requires the `enable_nullable_tuple_type` setting, as for any `Nullable(Tuple)` column. When declaring columns explicitly, a `RECORD` field may instead be declared as a plain `Tuple(...)` to avoid the setting, at the cost of coercing a whole-record `NULL` to a default tuple; the only accepted difference from the inferred type is dropping a `Nullable` that wraps a `RECORD`'s `Tuple`, and only at that same record — the nullability cannot be moved to a different (inner or outer) record.
 
 **Engine parameters**
 

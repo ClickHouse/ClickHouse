@@ -282,6 +282,12 @@ def test_attach_projection_part_offset_setting_disabled(started_cluster):
     )
     assert "BAD_ARGUMENTS" in node.query_and_get_error("ALTER TABLE t_04545_rbo RESET SETTING enable_block_offset_column"), "MISSING block_offset reset rejection"
 
+    # (7) control: disabling enable_block_number_column on a table WITHOUT a commit-order projection
+    # stays allowed (nothing depends on the column).
+    node.query("DROP TABLE IF EXISTS t_04545_plain SYNC")
+    node.query("CREATE TABLE t_04545_plain (a UInt64) ENGINE = MergeTree ORDER BY a SETTINGS enable_block_number_column = 1")
+    node.query("ALTER TABLE t_04545_plain MODIFY SETTING enable_block_number_column = 0")
+
     # (8) a mixed ALTER that both ADDs a commit-order projection and enables the gate must succeed: the
     # gate is validated against the effective post-ALTER settings, not the stale live value.
     node.query("DROP TABLE IF EXISTS t_04545_mix SYNC")
@@ -303,9 +309,55 @@ def test_attach_projection_part_offset_setting_disabled(started_cluster):
         "t_04545_bo",
         "t_04545_rbn",
         "t_04545_rbo",
+        "t_04545_plain",
         "t_04545_mix",
         "t_04545_addoff",
     ]:
         node.query(f"DROP TABLE IF EXISTS {table} SYNC")
 
 
+def test_window_view_attach_wrapped_interval(started_cluster):
+    # Converted from stateless test 05019_window_view_attach_wrapped_interval.sh.
+    #
+    # A `WINDOW VIEW` stored before interval validation was added can hold an interval that
+    # overflows when it is converted to seconds. The short `ATTACH` loads stored metadata and
+    # must accept it (otherwise the view becomes permanently unattachable across an upgrade),
+    # while a full-definition `ATTACH` is `CREATE`-like user input and stays rejected.
+    settings = {
+        "allow_experimental_window_view": 1,
+        "allow_experimental_analyzer": 0,
+    }
+    view = "window_view_attach_wrapped_interval"
+
+    node.query(f"DROP TABLE IF EXISTS {view}", settings=settings)
+    node.query(
+        f"CREATE WINDOW VIEW {view} ENGINE = Memory"
+        " AS SELECT count() AS c, tumble(now(), toIntervalDay(1), 'UTC') AS w FROM system.one GROUP BY w",
+        settings=settings,
+    )
+
+    metadata_path = node.query(f"SELECT metadata_path FROM system.tables WHERE database = 'default' AND name = '{view}'").strip()
+    node.query(f"DETACH TABLE {view}", settings=settings)
+
+    # Edit the metadata through `clickhouse disks`: with a remote database disk the `.sql` is
+    # not on the local filesystem at all.
+    metadata = read_metadata(node, metadata_path)
+    assert "toIntervalDay(1)" in metadata, f"'toIntervalDay(1)' not found in {view} metadata before rewrite"
+    write_metadata(node, metadata_path, metadata.replace("toIntervalDay(1)", "toIntervalDay(2147483648)"))
+    db_disk_name = get_database_disk_name(node)
+    if db_disk_name != "default":
+        # A plain-rewritable database disk caches metadata; reload it to see the change.
+        node.query(f"SYSTEM CLEAR DISK METADATA CACHE {db_disk_name}")
+    assert "toIntervalDay(2147483648)" in read_metadata(node, metadata_path), f"'toIntervalDay(2147483648)' not present in {view} metadata after rewrite"
+
+    node.query(f"ATTACH TABLE {view}", settings=settings)
+    assert node.query(f"SELECT count() FROM system.tables WHERE database = 'default' AND name = '{view}'") == "1\n"
+
+    node.query(f"DROP TABLE {view} SYNC", settings=settings)
+
+    # A full-definition `ATTACH` of the same unsafe interval is user input and stays rejected.
+    assert "BAD_ARGUMENTS" in node.query_and_get_error(
+        f"ATTACH WINDOW VIEW {view} ENGINE = Memory"
+        " AS SELECT count() AS c, tumble(now(), toIntervalDay(2147483648), 'UTC') AS w FROM system.one GROUP BY w",
+        settings=settings,
+    )

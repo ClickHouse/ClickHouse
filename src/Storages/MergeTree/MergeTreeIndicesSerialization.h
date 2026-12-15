@@ -25,10 +25,9 @@ inline bool looksLikePackedSkipIndexFile(std::string_view name)
 }
 
 class IMergeTreeIndexCondition;
-class IMergeTreeDataPartInfoForReader;
+class IMergeTreeDataPart;
 struct IMergeTreeIndex;
 struct MarkRanges;
-struct IndexReadTask;
 
 /// Represents a substream of a merge tree index.
 /// By default skip indexes have one substream (skp_idx_<name>.idx),
@@ -77,15 +76,12 @@ using MergeTreeIndexInputStreams = std::map<MergeTreeIndexSubstream::Type, Merge
 
 struct MergeTreeIndexDeserializationState
 {
-    MergeTreeIndexVersion version = 0;
-    const IMergeTreeIndexCondition * condition = nullptr;
-    const IMergeTreeDataPartInfoForReader & part_info;
+    MergeTreeIndexVersion version;
+    const IMergeTreeIndexCondition * condition;
+    const IMergeTreeDataPart & part;
     const IMergeTreeIndex & index;
-    const MarkRanges * readable_ranges = nullptr;
-    bool text_index_read_postings = true;
-    /// The read task of the index if the query reads its virtual columns.
-    const IndexReadTask * index_read_task = nullptr;
-    const MergeTreeReaderSettings & reader_settings;
+    const MarkRanges * readable_ranges;
+    bool skip_postings_deserialization;
 };
 
 }

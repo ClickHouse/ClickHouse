@@ -13,7 +13,7 @@
 
  namespace DB {
 
-std::vector<AsyncInsertInfoPtr> scatterAsyncInsertInfoBySelector(DeduplicationInfo::Ptr insert_info, IColumn::SelectorView selector, size_t partition_num);
+std::vector<AsyncInsertInfoPtr> scatterAsyncInsertInfoBySelector(DeduplicationInfo::Ptr insert_info, const IColumn::Selector & selector, size_t partition_num);
 
 class AsyncInsertsTest : public ::testing::TestPartResult
 {};

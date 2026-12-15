@@ -7,7 +7,7 @@ namespace DB
 
 bool DataTypeDate::equals(const IDataType & rhs) const
 {
-    return typeidEquals(typeid(rhs), typeid(*this));
+    return typeid(rhs) == typeid(*this);
 }
 
 SerializationPtr DataTypeDate::doGetSerialization(const SerializationInfoSettings &) const
