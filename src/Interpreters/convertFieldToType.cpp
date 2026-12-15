@@ -684,7 +684,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             from_type_hint = unwrapped_hint;
     }
 
-    if (from_type_hint && from_type_hint->equals(type))
+    if (from_type_hint && from_type_hint->equals(type) && (WhichDataType(*from_type_hint).isEnum() || !hasEnum(from_type_hint)))
     {
         return src;
     }

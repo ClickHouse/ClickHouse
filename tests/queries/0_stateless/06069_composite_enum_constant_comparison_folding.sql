@@ -32,3 +32,19 @@ SETTINGS optimize_redundant_comparisons = 0;
 SELECT toUInt8(a.1.2), a.1.2 = true
 FROM values('a Tuple(Tuple(Enum8(''z'' = 1), Bool), UInt16)',
             ((CAST('z' AS Enum8('z' = 1)), toUInt8(2)), toUInt8(1)));
+
+-- The same normalization when the hint equals the target type.
+SELECT toUInt8(t.2), t.2 = true
+FROM (SELECT CAST(tuple(CAST('z' AS Enum8('z' = 1)), toUInt8(2)) AS Tuple(Enum8('z' = 1), Bool)) AS t);
+
+SELECT toUInt8(t[1].2), t[1].2 = true
+FROM (SELECT CAST([tuple(CAST('z' AS Enum8('z' = 1)), toUInt8(2))] AS Array(Tuple(Enum8('z' = 1), Bool))) AS t);
+
+SELECT toUInt8(t['k'].2), t['k'].2 = true
+FROM (SELECT CAST(map('k', tuple(CAST('z' AS Enum8('z' = 1)), toUInt8(2))) AS Map(String, Tuple(Enum8('z' = 1), Bool))) AS t);
+
+DROP TABLE IF EXISTS t_composite_enum_bool;
+CREATE TABLE t_composite_enum_bool (t Tuple(Enum8('z' = 1), Bool)) ENGINE = Memory;
+INSERT INTO t_composite_enum_bool VALUES ((CAST('z' AS Enum8('z' = 1)), toUInt8(2)));
+SELECT toUInt8(t.2), t.2 = true FROM t_composite_enum_bool;
+DROP TABLE t_composite_enum_bool;
