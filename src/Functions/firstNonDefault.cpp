@@ -104,17 +104,34 @@ ColumnPtr getDefaultRowsProbe(const ColumnWithTypeAndName & argument)
 template <typename T>
 ColumnPtr executeLazyNumbers(ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t rows)
 {
+    /// Only a column with both default and non-default rows needs a mask.
+    size_t first = 0;
+    for (; first < arguments.size(); ++first)
+    {
+        auto & argument = arguments[first];
+        executeColumnIfNeeded(argument);
+        const auto defaults = argument.column->getNumberOfDefaultRows();
+        if (defaults == 0)
+            return castColumn(argument, result_type);
+        if (defaults != rows)
+            break;
+    }
+    if (first == arguments.size())
+    {
+        auto defaults = result_type->createColumn();
+        defaults->insertManyDefaults(rows);
+        return defaults;
+    }
+
     const auto number_type = removeNullable(result_type);
     auto result = ColumnVector<T>::create(rows, T{});
     auto unresolved = ColumnUInt8::create(rows, static_cast<UInt8>(1));
     auto & data = result->getData();
     auto & mask = unresolved->getData();
-    size_t remaining = rows;
-    for (auto & argument : arguments)
+    for (size_t i = first; i < arguments.size(); ++i)
     {
-        if (remaining == rows)
-            executeColumnIfNeeded(argument);
-        else
+        auto & argument = arguments[i];
+        if (i != first)
             maskedExecute(argument, mask);
 
         /// Widening native numbers preserves zero. Keep the original nullability because
@@ -122,7 +139,7 @@ ColumnPtr executeLazyNumbers(ColumnsWithTypeAndName & arguments, const DataTypeP
         const auto column = castColumn(argument, argument.type->isNullable() ? result_type : number_type)->convertToFullIfWrapped();
         const auto * nullable = typeid_cast<const ColumnNullable *>(column.get());
         const auto & values = assert_cast<const ColumnVector<T> &>(nullable ? nullable->getNestedColumn() : *column);
-        remaining = 0;
+        size_t remaining = 0;
         for (size_t row = 0; row < rows; ++row)
         {
             const bool is_default = nullable ? nullable->isNullAt(row) : values.isDefaultAt(row);
