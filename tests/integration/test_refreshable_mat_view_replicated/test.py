@@ -959,9 +959,13 @@ def test_refresh_request_is_shared_and_durable(fn3_setup_tables):
     assert requested_znode(zk, path, 1) is None
 
     # Dropped with a request pending: the coordination znode must go all the same.
+    # The last replica to drop removes it, so wait until every replica has finished its drop, not only committed it.
     node.query("SYSTEM STOP REPLICATED VIEW test_rmv")
     node.query("SYSTEM REFRESH VIEW test_rmv")
-    node.query("DROP TABLE test_rmv ON CLUSTER default SYNC")
+    node.query(
+        "DROP TABLE test_rmv ON CLUSTER default SYNC",
+        settings={"database_replicated_enforce_synchronous_settings": 1},
+    )
     zk.sync(path)
     assert zk.exists(path) is None
 

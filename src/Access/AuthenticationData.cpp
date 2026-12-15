@@ -11,23 +11,23 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/Access/ASTPublicSSHKey.h>
 #include <Storages/checkAndGetLiteralArgument.h>
-#include <Poco/LRUCache.h>
 
 #include <fmt/format.h>
 
 #include <algorithm>
 
 #include <boost/algorithm/hex.hpp>
-#include <Poco/SHA1Engine.h>
 
 #include "config.h"
+
+#include <Common/OpenSSLHelpers.h>
+#include <openssl/sha.h>
 
 #if USE_SSL
 #    include <openssl/rand.h>
 #    include <openssl/err.h>
 #    include <Common/Crypto/Bcrypt.h>
 #    include <Common/Crypto/X509Certificate.h>
-#    include <Common/OpenSSLHelpers.h>
 #endif
 
 namespace CurrentMetrics
@@ -79,10 +79,9 @@ AuthenticationData::Digest AuthenticationData::Util::encodeScramSHA256(std::stri
 
 AuthenticationData::Digest AuthenticationData::Util::encodeSHA1(std::string_view text)
 {
-    Poco::SHA1Engine engine;
-    engine.update(text.data(), text.size());
-    const auto & digest = engine.digest();
-    return Digest(digest.begin(), digest.end());
+    Digest digest(SHA_DIGEST_LENGTH);
+    DB::encodeSHA1(text.data(), text.size(), digest.data());
+    return digest;
 }
 
 AuthenticationData::Digest AuthenticationData::Util::encodeBcrypt(std::string_view text [[maybe_unused]], int workfactor [[maybe_unused]])
@@ -92,6 +91,10 @@ AuthenticationData::Digest AuthenticationData::Util::encodeBcrypt(std::string_vi
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "bcrypt does not support passwords with a length of more than 72 bytes");
+
+    /// `Bcrypt::hashPassword` ends a password at its first zero byte, so it would hash only the bytes before it.
+    if (text.contains('\0'))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "bcrypt does not support passwords containing a zero byte");
 
     const auto bcrypt_hash = Bcrypt::hashPassword(text, workfactor);
 
