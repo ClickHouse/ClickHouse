@@ -27,7 +27,7 @@ arm_release_build = next(
 # Requiring the artifact orders it after the build.
 docs_autogen_job = Job.Config(
     name="Docs autogenerate",
-    runs_on=RunnerLabels.FUNC_TESTER_ARM,
+    runs_on=RunnerLabels.ARM_MEDIUM,
     command="python3 ./ci/jobs/docs_autogen_nightly.py",
     requires=[ArtifactNames.CH_ARM_RELEASE],
     enable_gh_auth=True,

@@ -17,8 +17,12 @@
 2
 1
 1
--- the last bucket ends at the maximum of the timestamp type
-4294967295
-9223372036854775807
-1
-1
+-- samples at the limits of the timestamp type: the last bucket ends at the maximum of the type
+0	[1]
+4294967295	[2]
+-9223369200000000000	[1]
+9223372036854775807	[2]
+[1]
+[2]
+[1]
+[2]
