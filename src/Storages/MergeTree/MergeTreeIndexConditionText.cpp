@@ -1203,9 +1203,8 @@ static String serializeFieldAsText(const Field & value, const DataTypePtr & type
     return buf.str();
 }
 
-/// `path.:`Type`` reads the default of `Type` where the path is missing or has another type, so a needle equal to
-/// it cannot prune. A subcolumn of the read, such as `.size0`, is not the stored text. `path[].key` is named like
-/// one but reads the elements of the stored array.
+/// `path.:`Type`` reads the default of `Type` where the path is missing or has another type: a needle equal to it
+/// cannot prune. A subcolumn of the read is not the stored text; `path[].key` reads the elements of the stored array.
 struct TypedRead
 {
     bool is_subcolumn_of_read = false;
@@ -1337,8 +1336,7 @@ static bool hasFixedString(const DataTypePtr & type)
     return false;
 }
 
-/// A declared type that holds a `JSON` or a `Dynamic`: the index renders such a value as a whole, at its own format
-/// settings and with the paths of the INSERT session. The type of an undeclared path is not known here.
+/// A declared type that holds a `JSON` or a `Dynamic`: the index renders such a value as a whole, at its own settings and paths.
 static bool typeHoldsJSONOrDynamic(const std::optional<DataTypePtr> & type)
 {
     const auto holds = [](const IDataType & nested) { return WhichDataType(nested).isObject() || WhichDataType(nested).isDynamic(); };
@@ -1465,9 +1463,8 @@ static bool jsonPathMayHoldTimeZoneDependentText(
 }
 
 /// The index renders a non-finite number inside a nested object as a quoted string, a text conversion as `null`.
-/// `element_at(i)` is a character of the needle, or -1 for `_` of a `LIKE` pattern. Whether placed at some offset over
-/// a site `X null Y` (X in ":[,", Y in ",}]") it agrees with the site wherever they overlap, and the overlap touches
-/// the `null`.
+/// Whether `element_at(i)`, a character of the needle or -1 for `_` of a `LIKE` pattern, agrees with a site `X null Y`
+/// (X in ":[,", Y in ",}]") wherever they overlap, placed at any offset, and the overlap touches the `null`.
 template <typename ElementAt>
 static bool mayCoverNonFiniteNumber(size_t size, const ElementAt & element_at)
 {
@@ -1546,18 +1543,15 @@ static bool needleMayCoverNonFiniteNumber(const Element & element, const Field &
     return false;
 }
 
-/// Whether the argument or the node is `toString()` or a cast to `String`.
 static bool isStringConversionOfJSONPath(const RPNBuilderTreeNode & argument, const RPNBuilderTreeNode & node)
 {
     return stringConversionOfJSONPath(argument) || stringConversionOfJSONPath(node);
 }
 
 /// Whether a conversion of the JSON path compares the stored text, rendered at the declared default format settings.
-/// `argument` is the argument as written, `node` the matched path after a lossless conversion is unwrapped;
-/// `needle_misses_preprocessor`: the preprocessor of the index ran over the stored text but does not run over the
-/// needle the same way: it is not a case conversion of the column, or the needle is an array of verbatim tokens;
-/// `postprocessor_changes_tokens`: the postprocessor of the index is not a case conversion, so a needle is looked up
-/// by tokens other than the ones the tokenizer gave.
+/// `argument` is the argument as written, `node` the matched path after a lossless conversion is unwrapped.
+/// `needle_misses_preprocessor`: the needle is an array of verbatim tokens, or the preprocessor is not a case
+/// conversion of the column. `postprocessor_changes_tokens`: the postprocessor is not a case conversion of the column.
 static bool conversionOfJSONPathIsSafeToPrune(
     const RPNBuilderTreeNode & argument,
     const RPNBuilderTreeNode & node,
@@ -1569,8 +1563,7 @@ static bool conversionOfJSONPathIsSafeToPrune(
 {
     const auto path_type = getTypedPathType(json_info, json_argument_types);
 
-    /// A conversion of a `Nullable` subcolumn to a non-nullable type fails on a NULL: pruning would turn the
-    /// failure into a result.
+    /// A conversion of a `Nullable` subcolumn to a non-nullable type fails on a NULL: pruning would turn it into a result.
     const auto subcolumn = node.isFunction() ? node.toFunctionNode().getArgumentAt(0) : node;
     const auto * subcolumn_dag = subcolumn.getDAGNode();
     const bool nullable_subcolumn = (subcolumn_dag && isNullableOrLowCardinalityNullable(subcolumn_dag->result_type))
@@ -1836,8 +1829,7 @@ bool MergeTreeIndexConditionText::buildFunctionNode(
             && WhichDataType(removeLowCardinalityAndNullable(argument_node.getDAGNode()->result_type)).isStringOrFixedString())
             is_special_text_index_function = true;
 
-        /// A `Variant` or `Dynamic` constant compares by its active alternative, which the text searched for does
-        /// not keep.
+        /// A `Variant` or `Dynamic` constant compares by its active alternative, which the text searched for does not keep.
         const WhichDataType needle_type(*removeLowCardinalityAndNullable(value_type));
         if (needle_type.isVariant() || needle_type.isDynamic())
             return false;

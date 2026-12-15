@@ -59,8 +59,7 @@ public:
 
     [[nodiscard]] bool hasActions() const { return actions.has_value(); }
 
-    /// The postprocessor is `lower`, `upper`, `lowerUTF8` or `upperUTF8` applied directly to the index column: every
-    /// token survives it, only in another case.
+    /// The postprocessor is `lower`, `upper`, `lowerUTF8` or `upperUTF8` applied directly to the index column: every token survives it.
     [[nodiscard]] bool isCaseConversion() const { return is_case_conversion; }
 
     /// Non-null when the postprocessor is an `if`/`multiIf(token IN/NOT IN (<string literals>), '', token)`
