@@ -76,7 +76,7 @@ INNER JOIN t_keys_fixed_chunks_fan_out AS r ON l.f3 = r.f3 AND l.u = r.u
 SETTINGS join_algorithm = 'parallel_hash', max_threads = 8, max_joined_block_size_rows = 1000;
 SELECT 'join hash build with NULL keys f3n, u', count(), sum(cityHash64(toString((l.a, l.q, r.k)))) FROM t_keys_fixed_chunks AS l
 INNER JOIN (SELECT f3n, u, a % 5 AS k FROM t_keys_fixed_chunks WHERE q = 1) AS r ON l.f3 = r.f3n AND l.u = r.u
-SETTINGS join_algorithm = 'hash';
+SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = false;
 SELECT 'asof join build with NULL asof keys f3, u', count(), sum(cityHash64(toString((l.a, l.q, r.t)))) FROM t_keys_fixed_chunks AS l
 ASOF INNER JOIN
 (
@@ -163,23 +163,23 @@ INNER JOIN (SELECT c32, b, c, a % 5 AS k FROM t_keys_fixed_chunks WHERE q = 1) A
 SETTINGS join_algorithm = 'parallel_hash', max_threads = 32;
 SELECT 'join hash probe with 99% NULL keys a, b, c99', count(), sum(cityHash64(toString((l.a, l.q, r.k)))) FROM t_keys_fixed_chunks AS l
 INNER JOIN (SELECT DISTINCT a, b, c, a % 5 AS k FROM t_keys_fixed_chunks WHERE q = 1) AS r ON l.a = r.a AND l.b = r.b AND l.c99 = r.c
-SETTINGS join_algorithm = 'hash';
+SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = false;
 SELECT 'join hash OR with 99% NULL keys a, b, c99', count(), sum(cityHash64(toString((l.a, l.q, r.k)))) FROM t_keys_fixed_chunks AS l
 INNER JOIN (SELECT DISTINCT a, b, c, a % 5 AS k FROM t_keys_fixed_chunks WHERE q = 1) AS r
 ON (l.a = r.a AND l.b = r.b AND l.c99 = r.c) OR (l.a = r.a AND l.b = r.b AND l.c50 = r.c)
-SETTINGS join_algorithm = 'hash';
+SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = false;
 -- The second disjunct searches the rows that the first did not match, by row lists: 1% of the rows.
 SELECT 'left any join hash OR over row lists a, b, c', count(), sum(cityHash64(toString((l.a, l.q, r.k)))) FROM t_keys_fixed_chunks AS l
 LEFT ANY JOIN (SELECT DISTINCT a, b, c, a % 5 AS k FROM t_keys_fixed_chunks WHERE a % 100 != 0) AS r
 ON (l.a = r.a AND l.b = r.b AND l.c = r.c) OR (l.a + 1 = r.a AND l.b + 7 = r.b AND l.c + 13 = r.c)
-SETTINGS join_algorithm = 'hash';
+SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = false;
 SELECT 'left join hash with an ON filter on the probe a, b, c', count(), sum(cityHash64(toString((l.a, l.q, r.k)))) FROM t_keys_fixed_chunks AS l
 LEFT JOIN (SELECT DISTINCT a, b, c, a % 5 AS k FROM t_keys_fixed_chunks WHERE q = 1) AS r ON l.a = r.a AND l.b = r.b AND l.c = r.c AND l.a % 100 = 0
-SETTINGS join_algorithm = 'hash';
+SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = false;
 -- A nullable key without NULLs, a residual condition and a build too small to prefetch: the probe is resumed many times.
 SELECT 'left join hash resumed with a residual condition a, b, toNullable(c)', count(), sum(cityHash64(toString((l.a, l.q, r.q)))) FROM t_keys_fixed_chunks AS l
 LEFT JOIN (SELECT a, b, c, q FROM t_keys_fixed_chunks WHERE a < 1000) AS r ON l.a = r.a AND l.b = r.b AND toNullable(l.c) = r.c AND l.q < r.q
-SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial', max_joined_block_size_rows = 100;
+SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial', max_joined_block_size_rows = 100, query_plan_join_swap_table = false;
 SELECT 'in order a, c32, b', count(), sum(cityHash64(toString((a, c32, b, n)))) FROM
 (SELECT a, c32, b, count() AS n FROM t_keys_fixed_chunks_in_order GROUP BY a, c32, b)
 SETTINGS optimize_aggregation_in_order = 1, optimize_read_in_order = 1, max_threads = 1;
