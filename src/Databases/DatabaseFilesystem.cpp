@@ -99,6 +99,7 @@ public:
     }
 
     StoragePtr getNested() const override { return nested; }
+    StoragePtr tryGetNested() const override { return nested; }
     String getName() const override { return nested->getName(); }
 
     /// Forward the delegate's planner-visible capability contracts, as `StorageURLDatabaseTable` does:
