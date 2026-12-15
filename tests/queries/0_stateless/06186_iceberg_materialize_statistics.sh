@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, long
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option) and DataSketches
+# - long: about 100 clickhouse-local runs, which add up past the 180s flaky-check cap under ASan
 # MATERIALIZE STATISTICS makes the sketches of the current snapshot exact, reading only the files added after an exact base.
 # `materialize` prints the files it read; `stats` prints `column:ndv/distinct@N` against `uniqExact`, where `@N` is
 # the `clickhouse-exact-schema-id` of the sketch and `@-` a sketch that is not exact (a commit's).
