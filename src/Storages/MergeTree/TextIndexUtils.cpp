@@ -1472,7 +1472,7 @@ void MergeTextIndexesTask::flushPostingList()
         return;
     }
 
-    output_infos.push_back(token_info);
+    output_infos.push_back(std::move(token_info));
 }
 
 void MergeTextIndexesTask::flushDictionaryBlock()
@@ -1588,8 +1588,8 @@ bool MergeTextIndexesTask::executeStep()
             }
 
             /// Postings and positions are decoded lazily on flush.
-            /// Copy the info because the dictionary block it points into may be replaced before that.
-            current_token_sources.push_back({source_num, source_block.token_infos[row]});
+            /// Move the info out because the dictionary block may be replaced before that; each row of a block is visited once.
+            current_token_sources.emplace_back(source_num, std::move(source_block.token_infos[row]));
         }
 
         if (!current->isLast(batch_size))
