@@ -313,7 +313,17 @@ def test_authentication(sftp):
 def test_local_ssh_configuration(sftp):
     # `clickhouse-local` reads the configuration files of `ssh` of its user, as `ssh` does. A server does not.
     path = f"{sftp.data}/a.csv"
-    directory = "/root/.ssh"
+    # The home directory of the OS user that runs both `clickhouse-local` and the server in the container
+    # (the user of the tests, not necessarily `root`), as libssh finds it: from the user database, otherwise `$HOME`.
+    home = node.exec_in_container(
+        [
+            "bash",
+            "-c",
+            'h=$(getent passwd "$(id -u)" | cut -d: -f6); printf "%s" "${h:-$HOME}"',
+        ]
+    ).strip()
+    assert home, "The OS user of the container has no home directory"
+    directory = f"{home.rstrip('/')}/.ssh"
     files = {
         "config": f"""
 Host warehouse
@@ -595,16 +605,26 @@ def test_parquet(sftp):
 
 def test_table_engine(sftp):
     node.query("DROP TABLE IF EXISTS sftp_table")
+    # The cache is cleared first, so that an entry left by an earlier query cannot stand for the one of `CREATE TABLE`.
+    node.query("SYSTEM DROP SCHEMA CACHE FOR SFTP")
+    cached = "SELECT count() FROM system.schema_inference_cache WHERE storage = 'SFTP'"
+    assert node.query(cached) == "0\n"
     node.query(
         f"CREATE TABLE sftp_table ENGINE = SFTP('{sftp.endpoint}{sftp.data}/a.csv', 'CSVWithNames', password = '{sftp.password}', host_key = '{sftp.host_key}')"
     )
     try:
+        # The structure was inferred from the file by `CREATE TABLE`, and it is cached.
+        assert (
+            node.query(
+                f"SELECT count() FROM system.schema_inference_cache WHERE storage = 'SFTP' AND source LIKE '%{sftp.data}/a.csv%' AND schema IS NOT NULL"
+            )
+            != "0\n"
+        )
+
         expected = "1\tone\n2\ttwo\n3\tthree\n"
         assert node.query("SELECT * FROM sftp_table ORDER BY id") == expected
 
-        # The structure was inferred from the file. It is cached, and the cache can be cleared.
-        cached = "SELECT count() FROM system.schema_inference_cache WHERE storage = 'SFTP'"
-        assert node.query(cached) != "0\n"
+        # The cache can be cleared.
         node.query("SYSTEM DROP SCHEMA CACHE FOR SFTP")
         assert node.query(cached) == "0\n"
 

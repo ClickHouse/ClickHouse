@@ -1090,6 +1090,7 @@ class ClickHouseCluster:
         # available when with_sftp == True: an OpenSSH server, the files of `sftp_user` are in `sftp_home`
         self.sftp_host = "sftp1"
         self.sftp_port = 2222
+        # The same as in `compose/docker_compose_sftp.yml`, where they are fixed.
         self.sftp_user = "clickhouse"
         self.sftp_password = "p@ss:w/rd"
         self.sftp_home = "/config"
@@ -2370,10 +2371,6 @@ class ClickHouseCluster:
 
     def setup_sftp_cmd(self, instance, env_variables, docker_compose_yml_dir):
         self.with_sftp = True
-        # The service is started with the env file of the cluster, so the credentials go there and not into the variables
-        # of the instance: with `instance_env_variables=True`, those are written only into the env file of the instance.
-        self.env_variables["SFTP_USER"] = self.sftp_user
-        self.env_variables["SFTP_PASSWORD"] = self.sftp_password
         self.base_cmd.extend(
             ["--file", p.join(docker_compose_yml_dir, "docker_compose_sftp.yml")]
         )
