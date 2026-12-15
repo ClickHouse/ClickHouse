@@ -1,6 +1,7 @@
 # pylint: disable=unused-argument
 # pylint: disable=redefined-outer-name
 
+import concurrent.futures
 import os
 import threading
 import time
@@ -114,6 +115,12 @@ def test_local_absolute_path_on_disk():
 
     result = node_local.query(
         "SELECT * FROM file('/test_user_files_disk1/abs_test.csv', 'CSV', 'x String')"
+    )
+    assert result.strip() == "abs1"
+
+    # A redundant separator after the disk root names the same file, as it does without a policy.
+    result = node_local.query(
+        "SELECT * FROM file('/test_user_files_disk1//abs_test.csv', 'CSV', 'x String')"
     )
     assert result.strip() == "abs1"
 
@@ -1283,13 +1290,11 @@ def test_encrypted_disk_aliased_appends_and_truncate():
         )
 
     names = ["aliased_appends.csv", "aliased_appends_link.csv"]
-    threads = [
-        threading.Thread(target=insert, args=(names[i % 2], i)) for i in range(4)
-    ]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
+        futures = [executor.submit(insert, names[i % 2], i) for i in range(4)]
+        # `result` rethrows the exception of a failed insert.
+        for future in futures:
+            future.result()
 
     expected_sum = 1000000 + sum(i * 100 + n for i in range(4) for n in range(10))
     assert (
@@ -1303,8 +1308,8 @@ def test_encrypted_disk_aliased_appends_and_truncate():
     node_encrypted.query(
         "CREATE TABLE aliased_truncate (x UInt64) ENGINE = File(CSV, 'aliased_appends.csv')"
     )
-    insert_thread = threading.Thread(target=insert, args=("aliased_appends_link.csv", 7))
-    insert_thread.start()
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    insert_future = executor.submit(insert, "aliased_appends_link.csv", 7)
     # Truncate while the append is running.
     for _ in range(200):
         if node_encrypted.query(
@@ -1312,7 +1317,9 @@ def test_encrypted_disk_aliased_appends_and_truncate():
         ).strip() != "0":
             break
     node_encrypted.query("TRUNCATE TABLE aliased_truncate")
-    insert_thread.join()
+    # Both queries must succeed; otherwise an empty file would pass the check below.
+    insert_future.result()
+    executor.shutdown()
 
     # The append either completes before the truncation or starts after it; in both cases the
     # file stays readable and contains whole inserts.

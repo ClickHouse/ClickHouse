@@ -1019,6 +1019,29 @@ std::vector<std::string> listFilesWithRegexpMatching(
 
 bool diskPathsAreFilesystemPaths(const IDisk & disk);
 
+/// The size of a file on a user-files disk, or `std::nullopt` if the file has vanished, e.g. it was
+/// removed by a concurrent rotation between an existence check and this call. An object-storage disk
+/// reports a missing file as `FILE_DOESNT_EXIST`, while `DiskLocal` lets `std::filesystem` throw.
+/// Every other error propagates.
+std::optional<size_t> tryGetUserFilesDiskFileSize(const IDisk & disk, const String & path)
+{
+    try
+    {
+        return disk.getFileSize(path);
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() != ErrorCodes::FILE_DOESNT_EXIST)
+            throw;
+    }
+    catch (const fs::filesystem_error & e)
+    {
+        if (e.code() != std::errc::no_such_file_or_directory)
+            throw;
+    }
+    return std::nullopt;
+}
+
 /// Disk-based version of listFilesWithRegexpMatchingImpl.
 /// Paths are disk-relative (no leading slash).
 /// `active_frames` holds the (canonical directory, remaining pattern) pairs of the directories on the
@@ -1058,17 +1081,15 @@ void listFilesWithRegexpMatchingOnDisk(
         const std::string key = fs::path(path).lexically_normal().string();
         if (!matched_paths.emplace(key).second)
             return;
-        try
+        /// The entry can disappear between the existence check and `getFileSize` under
+        /// concurrent rotation/deletion. Skip vanished entries; other errors propagate.
+        if (const auto size = tryGetUserFilesDiskFileSize(*disk, path))
         {
-            total_bytes_to_read += disk->getFileSize(path);
+            total_bytes_to_read += *size;
             result.push_back(path);
         }
-        catch (const Exception & e)
+        else
         {
-            /// The entry can disappear between the existence check and `getFileSize` under
-            /// concurrent rotation/deletion. Skip vanished entries; rethrow other errors.
-            if (e.code() != ErrorCodes::FILE_DOESNT_EXIST)
-                throw;
             matched_paths.erase(key);
         }
     };
@@ -1408,7 +1429,11 @@ std::pair<DiskPtr, String> splitUserFilesAbsolutePath(const String & absolute_pa
         String relative;
         if (absolute_path.starts_with(disk_prefix))
         {
-            relative = absolute_path.substr(disk_prefix.size());
+            /// `disk_prefix` ends at a component boundary, so any further leading separators are
+            /// redundant (`<root>//x.csv` names the same file as `<root>/x.csv`). Drop them, or
+            /// `normalizeDiskRelativePath` would reject the remainder as an absolute path.
+            const size_t relative_begin = std::min(absolute_path.find_first_not_of('/', disk_prefix.size()), absolute_path.size());
+            relative = absolute_path.substr(relative_begin);
         }
         else if (absolute_path.size() + 1 == disk_prefix.size()
                  && disk_prefix.starts_with(absolute_path))
@@ -1759,7 +1784,10 @@ Strings getPathsListOnDisk(
     validateDiskRelativePathBoundary(target_disk, relative_pattern);
 
     const String disk_prefix = getDiskPathWithSlash(target_disk);
-    if (target_disk->existsDirectory(relative_pattern))
+    /// On a plain object storage (`s3_plain`) an object `report.csv` and a key `report.csv/detail.csv`
+    /// can coexist, and the latter makes `report.csv` a directory too. The exact object wins, as on a
+    /// local disk, where a path cannot be both.
+    if (!target_disk->existsFile(relative_pattern) && target_disk->existsDirectory(relative_pattern))
     {
         /// Expand directory into its files.
         for (auto it = target_disk->iterateDirectory(relative_pattern); it->isValid(); it->next())
@@ -1772,37 +1800,22 @@ Strings getPathsListOnDisk(
                 continue;
             if (target_disk->existsFile(entry_rel))
             {
-                try
+                /// File can disappear between `existsFile` and `getFileSize` under
+                /// concurrent rotation/deletion. Skip vanished entries; other errors propagate.
+                if (const auto size = tryGetUserFilesDiskFileSize(*target_disk, entry_rel))
                 {
-                    total_bytes_to_read += target_disk->getFileSize(entry_rel);
+                    total_bytes_to_read += *size;
                     absolute_paths.push_back(disk_prefix + entry_rel);
-                }
-                catch (const Exception & e)
-                {
-                    /// File can disappear between `existsFile` and `getFileSize` under
-                    /// concurrent rotation/deletion. Skip vanished entries; rethrow other errors.
-                    if (e.code() != ErrorCodes::FILE_DOESNT_EXIST)
-                        throw;
                 }
             }
         }
         return absolute_paths;
     }
 
+    /// Tolerate a concurrent deletion between `existsFile` and `getFileSize`;
+    /// the path is still returned so the caller surfaces any read error.
     if (target_disk->existsFile(relative_pattern))
-    {
-        try
-        {
-            total_bytes_to_read += target_disk->getFileSize(relative_pattern);
-        }
-        catch (const Exception & e)
-        {
-            /// Tolerate a concurrent deletion between `existsFile` and `getFileSize`;
-            /// the path is still returned so the caller surfaces any read error.
-            if (e.code() != ErrorCodes::FILE_DOESNT_EXIST)
-                throw;
-        }
-    }
+        total_bytes_to_read += tryGetUserFilesDiskFileSize(*target_disk, relative_pattern).value_or(0);
     absolute_paths.push_back(disk_prefix + relative_pattern);
     return absolute_paths;
 }
@@ -5409,20 +5422,11 @@ public:
                 /// check followed by a size lookup. The two operations are not atomic,
                 /// so a concurrent removal between them would otherwise turn into a
                 /// spurious insert failure. Tolerate that single race here by
-                /// catching `FILE_DOESNT_EXIST` from `getFileSize`; rethrow everything
-                /// else so transient backend errors do not silently overwrite data.
+                /// treating a vanished file as absent in `tryGetUserFilesDiskFileSize`; other errors
+                /// propagate, so transient backend errors do not silently overwrite data.
                 if (user_files_disk->existsFile(user_files_disk_relative_path))
                 {
-                    try
-                    {
-                        existing_size = user_files_disk->getFileSize(user_files_disk_relative_path);
-                    }
-                    catch (const Exception & e)
-                    {
-                        if (e.code() != ErrorCodes::FILE_DOESNT_EXIST)
-                            throw;
-                        existing_size = 0;
-                    }
+                    existing_size = tryGetUserFilesDiskFileSize(*user_files_disk, user_files_disk_relative_path).value_or(0);
 
                     /// Append only when there is existing content whose format prefix must
                     /// be preserved. A zero-byte object has no prefix, so rewrite it instead.
@@ -5750,20 +5754,15 @@ SinkToStoragePtr StorageFile::write(
         if (write_disk)
         {
             /// `existsFile` and `getFileSize` are not atomic; tolerate a concurrent removal
-            /// between them by catching `FILE_DOESNT_EXIST` and treating the file as absent,
+            /// between them by treating a vanished file as absent in `tryGetUserFilesDiskFileSize`,
             /// matching the pattern in `StorageFileSink::initialize`. Rethrow everything else
             /// so transient backend errors do not turn into spurious insert decisions.
             if (write_disk->existsFile(write_relative_path))
             {
-                try
+                if (const auto size = tryGetUserFilesDiskFileSize(*write_disk, write_relative_path))
                 {
-                    existing_file_size = write_disk->getFileSize(write_relative_path);
+                    existing_file_size = *size;
                     got_file_size = true;
-                }
-                catch (const Exception & e)
-                {
-                    if (e.code() != ErrorCodes::FILE_DOESNT_EXIST)
-                        throw;
                 }
             }
         }
