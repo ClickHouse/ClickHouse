@@ -426,7 +426,7 @@ Possible values:
 
 This setting is only effective when `serialization_info_version` is set to "with_types" or newer.
 )", 0, \
-        {"26.12", "basic", "basic", "New value `compact_null_map`"}, \
+        {"27.1", "basic", "basic", "New value `compact_null_map`"}, \
         {"25.12", "basic", "basic", "New setting"}) \
     DECLARE(MergeTreeObjectSerializationVersion, object_serialization_version, "v3", R"(
 Serialization version for JSON data type. Required for compatibility.
