@@ -2,7 +2,8 @@
 # Tags: no-fasttest
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option) and DataSketches
 # Each commit kind writes the theta-sketch statistics of its snapshot. Each case prints `column:ndv/exact` from the
-# statistics of the current snapshot against `uniqExact`.
+# statistics of the current snapshot against `uniqExact`. A union commit replaces the parent's statistics entry and keeps
+# its file: in `counts` lines, keeping the parent entry makes the entry count grow with the snapshot count.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -59,9 +60,20 @@ stats()
             toString(x.2) || '/' || toString(exact[x.1])), ndvs), ' '))"
 }
 
+# $1: table. Prints the counts of snapshots, statistics entries and statistics files.
+counts()
+{
+    local metadata files
+    metadata=$(find "${WORK_DIR}/$1/metadata/" -name '*.metadata.json' | sort -V | tail -n 1)
+    files=$(find "${WORK_DIR}/$1/metadata/" -name '*.stats' | wc -l)
+    local_query "SELECT 'snapshots: ' || length(JSONExtractArrayRaw(json, 'snapshots')) || ', entries: '
+        || length(JSONExtractArrayRaw(json, 'statistics')) || ', files: ${files}' FROM file('${metadata}', 'JSONAsString')"
+}
+
 echo "two inserts union their sketches"
 run t_insert "INSERT INTO t_insert $(values 0 20000); INSERT INTO t_insert $(values 10000 20000);"
 stats t_insert "${NAMES}"
+counts t_insert
 
 echo "an insert with the setting off writes no statistics"
 run t_off "INSERT INTO t_off $(values 0 1000);"
@@ -140,6 +152,7 @@ stats t_large "id s"
 echo "a delete keeps the parent's sketches"
 run t_delete "INSERT INTO t_delete $(values 0 20000); ALTER TABLE t_delete DELETE WHERE id < 10000;"
 stats t_delete "${NAMES}"
+counts t_delete
 
 echo "an update adds the new values"
 run t_update "INSERT INTO t_update $(values 0 20000); ALTER TABLE t_update UPDATE s = 'updated', n = 1000 WHERE id = 1;"
@@ -168,9 +181,11 @@ run_partitioned()
 echo "optimize ... manifest keeps the parent's sketches"
 run_partitioned t_manifest "OPTIMIZE TABLE t_manifest MANIFEST SETTINGS allow_experimental_iceberg_compaction = 1, iceberg_manifest_min_count_to_compact = 1;"
 stats t_manifest "id s p"
+counts t_manifest
 echo "drop partition keeps the parent's sketches"
 run_partitioned t_drop "ALTER TABLE t_drop DROP PARTITION 1;"
 stats t_drop "id s p"
+counts t_drop
 
 echo "a column added to a table with rows gets the sketch of the new rows"
 local_query "CREATE TABLE t_add (id Int64) ENGINE = IcebergLocal('${WORK_DIR}/t_add/');
@@ -233,9 +248,8 @@ local_query "CREATE TABLE t_nested (id Int64, a Array(Int32), t Tuple(x Int32, y
     INSERT INTO t_nested SELECT number + 1000, [number % 3], (number % 5, toString(number)), map('k', number % 7), toString(number % 10 + 10) FROM numbers(1000);"
 stats t_nested "id s"
 
-echo "expire_snapshots removes the statistics of the expired snapshots"
-# With the setting off the last insert keeps the entry of its parent, which expires. The first insert's file, whose entry
-# the second replaced, belongs to no snapshot and stays.
+echo "expire_snapshots deletes the file of the expired snapshot's entry and leaves the replaced one"
+# With the setting off the last insert keeps the entry of its parent, which expires.
 run t_insert "INSERT INTO t_insert SETTINGS iceberg_write_table_statistics_ndv = 0 $(values 30000 100);
     ALTER TABLE t_insert EXECUTE expire_snapshots(retention_period = '1ms', retain_last = 1);" \
     | grep statistics
