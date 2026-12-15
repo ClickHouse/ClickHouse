@@ -1052,6 +1052,18 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
                     continue;
                 if (columns_desc.getDefault(storage_column.name))
                     continue;  /// Conservatively keep DEFAULT-driven columns intact.
+                /// The source-part types do not describe all values the merge writes in these cases:
+                /// - a patch part applied on merge may set a subfield that every base part has pruned;
+                /// - a pending `RENAME COLUMN` means the source parts still store the column under the
+                ///   old name, so a lookup by the new name finds no leaves at all;
+                /// - a due `TTL ... GROUP BY ... SET` assignment may produce non-default subfield values;
+                /// - a column materialized by the merge is not read from the source parts.
+                /// Keep the full type for such columns.
+                if (columns_present_in_patch_parts.contains(storage_column.name)
+                    || renamed_column_targets.contains(storage_column.name)
+                    || group_by_ttl_set_columns.contains(storage_column.name)
+                    || missing_columns_to_materialize.contains(storage_column.name))
+                    continue;
                 if (typeIsAmbiguousForMergePrune(storage_column.type))
                     continue;  /// dotted-name Tuple or Map — see helper for rationale.
 
