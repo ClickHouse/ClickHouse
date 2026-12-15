@@ -127,15 +127,8 @@ int checkDistrustedCertificate(X509 * certificate)
 }
 
 
-void loadDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config, bool only_if_not_loaded)
+static std::vector<SPKIHash> parseDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config, bool only_if_not_loaded)
 {
-	if (only_if_not_loaded)
-	{
-		std::lock_guard lock(configured_keys_mutex);
-		if (configured_keys_loaded)
-			return;
-	}
-
 	const std::string prefix = "openSSL.distrustedPublicKeys";
 	Poco::Util::AbstractConfiguration::Keys names;
 	config.keys(prefix, names);
@@ -145,14 +138,15 @@ void loadDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config, 
 	std::vector<SPKIHash> keys;
 	for (const std::string & name : names)
 	{
-		if (name != "sha256" && !name.starts_with("sha256["))
-			throw SSLException("Configuration error: unknown element " + prefix + "." + name + ", expected 'sha256'");
-
 		const std::string value = Poco::trim(config.getString(prefix + "." + name));
 
-		/// Not substituted yet: the server reads `from_zk` after its first connection to ZooKeeper, then loads the list itself.
+		/// Not substituted yet, e.g. `<sha256 from_zk="..."/>` or `<include from_zk="..."/>`: the server reads `from_zk`
+		/// after its first connection to ZooKeeper, then loads the list itself.
 		if (value.empty() && only_if_not_loaded && config.has(prefix + "." + name + "[@from_zk]"))
 			continue;
+
+		if (name != "sha256" && !name.starts_with("sha256["))
+			throw SSLException("Configuration error: unknown element " + prefix + "." + name + ", expected 'sha256'");
 
 		std::optional<SPKIHash> hash = parseSPKIHash(value);
 		if (!hash)
@@ -160,6 +154,26 @@ void loadDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config, 
 				"SubjectPublicKeyInfo as 64 hexadecimal digits, got '" + value + "'");
 		keys.push_back(*hash);
 	}
+	return keys;
+}
+
+
+void validateDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config)
+{
+	parseDistrustedPublicKeys(config, /* only_if_not_loaded = */ false);
+}
+
+
+void loadDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config, bool only_if_not_loaded)
+{
+	if (only_if_not_loaded)
+	{
+		std::lock_guard lock(configured_keys_mutex);
+		if (configured_keys_loaded)
+			return;
+	}
+
+	std::vector<SPKIHash> keys = parseDistrustedPublicKeys(config, only_if_not_loaded);
 
 	std::lock_guard lock(configured_keys_mutex);
 	if (only_if_not_loaded && configured_keys_loaded)

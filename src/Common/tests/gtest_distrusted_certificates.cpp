@@ -149,6 +149,11 @@ TEST(DistrustedCertificates, FromConfiguration)
             fmt::format("<clickhouse><openSSL><distrustedPublicKeys>{}</distrustedPublicKeys></openSSL></clickhouse>", keys));
         Poco::Net::loadDistrustedPublicKeys(*config, only_if_not_loaded);
     };
+    auto validate = [](std::string_view keys)
+    {
+        Poco::Net::validateDistrustedPublicKeys(*DB::ConfigHelper::createFromXMLString(
+            fmt::format("<clickhouse><openSSL><distrustedPublicKeys>{}</distrustedPublicKeys></openSSL></clickhouse>", keys)));
+    };
     auto check = [](std::string_view pem) { return Poco::Net::checkDistrustedCertificate(parseCertificate(pem).get()); };
 
     load("");
@@ -170,11 +175,17 @@ TEST(DistrustedCertificates, FromConfiguration)
              "<sha265>376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01c</sha265>",
              /// A `from_zk` substitution that did not happen, e.g. because the node does not exist.
              R"(<sha256 from_zk="/missing_node"/>)",
+             R"(<include from_zk="/missing_node"/>)",
              "376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01c"})
     {
         EXPECT_THROW(load(invalid), Poco::Net::SSLException) << invalid;
+        EXPECT_THROW(validate(invalid), Poco::Net::SSLException) << invalid;
         EXPECT_EQ(check(emsign_root_g1), X509_V_ERR_CERT_REVOKED) << invalid;
     }
+
+    /// Validation does not replace the list.
+    validate("");
+    EXPECT_EQ(check(emsign_root_g1), X509_V_ERR_CERT_REVOKED);
 
     /// The first context of a program does not replace a list that the program has loaded itself.
     load("", /* only_if_not_loaded = */ true);

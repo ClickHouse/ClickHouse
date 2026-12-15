@@ -2868,7 +2868,7 @@ try
 
 #if USE_SSL
             /// Before `config().replace`: an invalid entry rejects the reload.
-            Poco::Net::loadDistrustedPublicKeys(*reload_config);
+            Poco::Net::validateDistrustedPublicKeys(*reload_config);
 #endif
 
             config().replace("default", loaded_config, PRIO_DEFAULT, true);
@@ -2883,6 +2883,11 @@ try
                 new_server_settings[ServerSetting::reader_executor_memory_pressure_elevated_level_pct],
                 new_server_settings[ServerSetting::reader_executor_memory_pressure_high_level_pct],
                 new_server_settings[ServerSetting::reader_executor_memory_pressure_critical_level_pct]);
+
+#if USE_SSL
+            /// After the last check that can reject the reload, before the first live setting.
+            Poco::Net::loadDistrustedPublicKeys(*reload_config);
+#endif
 
             DB::abort_on_logical_error.store(new_server_settings[ServerSetting::abort_on_logical_error], std::memory_order_relaxed);
 

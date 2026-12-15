@@ -46,6 +46,9 @@ namespace Net
     /// per key, absent or empty clears it. Throws `SSLException` on any other content and keeps the current list.
     /// With `only_if_not_loaded`, empty entries with a `from_zk` substitution that is not done yet are skipped.
 
+    NetSSL_API void validateDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config);
+    /// Throws what `loadDistrustedPublicKeys` would throw for `config`, and changes nothing.
+
 
 }
 } // namespace Poco::Net

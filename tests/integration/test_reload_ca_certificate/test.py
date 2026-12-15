@@ -341,6 +341,14 @@ def test_distrusted_public_keys(started_cluster):
         error = node.query_and_get_error(query, settings={"http_max_tries": 1})
         assert "certificate verify failed" in error, error
 
+        # An invalid entry rejects the reload, and the list stays.
+        content = "<clickhouse><openSSL><distrustedPublicKeys><sha256>not-a-hash</sha256></distrustedPublicKeys></openSSL></clickhouse>"
+        node.exec_in_container(["bash", "-c", f"echo '{content}' > {DISTRUSTED_KEYS_CONFIG}"])
+        error = node.query_and_get_error("SYSTEM RELOAD CONFIG")
+        assert "must be the SHA-256" in error, error
+        assert https_request_with_client_certificate("cert1") is None
+        assert https_request_with_client_certificate("cert2") == "1\n"
+
         set_distrusted_keys("ca2")
         assert https_request_with_client_certificate("cert2") is None
         assert https_request_with_client_certificate("cert1") == "1\n"
@@ -360,15 +368,24 @@ def test_distrusted_public_keys(started_cluster):
         node.query("SYSTEM RELOAD CONFIG")
 
 
-def test_distrusted_public_keys_from_zookeeper(started_cluster):
+@pytest.mark.parametrize(
+    "element, zookeeper_value",
+    [
+        pytest.param("sha256", "{key}", id="sha256"),
+        pytest.param("include", "<sha256>{key}</sha256>", id="include"),
+    ],
+)
+def test_distrusted_public_keys_from_zookeeper(started_cluster, element, zookeeper_value):
     """A `from_zk` entry is not substituted yet when the server first connects to ZooKeeper over TLS: the startup must not reject it."""
     instance = node_with_secure_zookeeper
     # The HTTPS port of `node` serves cert1 issued by ca1.
     query = "SELECT * FROM url('https://node:8443/?query=SELECT%201', 'TSV', 'x UInt8', headers('Connection'='close'))"
     assert instance.query(query) == "1\n"
 
-    instance.query(f"INSERT INTO system.zookeeper (name, path, value) VALUES ('distrusted_key', '/', '{spki_sha256('ca1')}')")
-    content = '<clickhouse><openSSL><distrustedPublicKeys><sha256 from_zk="/distrusted_key"/></distrustedPublicKeys></openSSL></clickhouse>'
+    zookeeper_node = f"distrusted_key_{element}"
+    value = zookeeper_value.format(key=spki_sha256("ca1"))
+    instance.query(f"INSERT INTO system.zookeeper (name, path, value) VALUES ('{zookeeper_node}', '/', '{value}')")
+    content = f'<clickhouse><openSSL><distrustedPublicKeys><{element} from_zk="/{zookeeper_node}"/></distrustedPublicKeys></openSSL></clickhouse>'
     instance.exec_in_container(["bash", "-c", f"echo '{content}' > {DISTRUSTED_KEYS_CONFIG}"])
     try:
         instance.restart_clickhouse()
