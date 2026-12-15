@@ -31,3 +31,6 @@ s	String
 30	3
 x
 z
+-- the input of an executable script for an empty input query: nothing, with or without send_chunk_header
+0
+0

@@ -23,7 +23,7 @@ read_back
 
 echo "-- the setting disabled, or an older compatibility: no output, as before"
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&default_format=Native&output_format_native_write_header_for_empty_result=0" --data-binary "$query" | wc -c
-${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&default_format=Native&compatibility=26.11" --data-binary "$query" | wc -c
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&default_format=Native&compatibility=26.12" --data-binary "$query" | wc -c
 
 echo "-- a result with rows is unchanged"
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&default_format=Native" --data-binary "SELECT 1 AS x, 'a' AS s" > "$out"
@@ -63,5 +63,25 @@ ${CLICKHOUSE_CLIENT} --query "INSERT INTO native_empty_insert VALUES (3, 'z', 30
 ${CLICKHOUSE_CLIENT} --query "SELECT c, a FROM native_empty_insert ORDER BY a"
 ${CLICKHOUSE_CLIENT} --query "SELECT b FROM native_empty_insert ORDER BY b"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE native_empty_insert"
+
+echo "-- the input of an executable script for an empty input query: nothing, with or without send_chunk_header"
+scripts_dir=$(mktemp -d "${CLICKHOUSE_TMP}/native_empty_scripts_XXXXXX")
+cat > "${scripts_dir}/no_input.sh" << 'SCRIPT'
+#!/usr/bin/env bash
+# Fails if the process gets any input.
+[ "$(wc -c)" -eq 0 ]
+SCRIPT
+chmod +x "${scripts_dir}/no_input.sh"
+cat > "${scripts_dir}/config.xml" << EOF
+<clickhouse>
+    <user_scripts_path>${scripts_dir}/</user_scripts_path>
+</clickhouse>
+EOF
+for send_chunk_header in 0 1; do
+    ${CLICKHOUSE_LOCAL} --config-file="${scripts_dir}/config.xml" --query "
+        SELECT count() FROM executable('no_input.sh', 'Native', 'n UInt64', (SELECT number FROM numbers(0)),
+            SETTINGS send_chunk_header = ${send_chunk_header}, check_exit_code = 1)"
+done
+rm -rf "${scripts_dir}"
 
 rm -f "$out"
