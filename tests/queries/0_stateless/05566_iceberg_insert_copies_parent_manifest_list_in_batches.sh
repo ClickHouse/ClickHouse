@@ -21,7 +21,8 @@ $CH -q "INSERT INTO ${TABLE} VALUES (1)"
 PARENT_LIST=$(echo "${TABLE_PATH}"/metadata/snap-*.avro)
 SNAPSHOT_ID=$($CH -q "SELECT added_snapshot_id FROM file('${PARENT_LIST}', 'Avro')")
 
-# Replace the parent list by one with 24000 entries. The manifests they name do not exist: the `INSERT` only copies them.
+# Replace the parent list by one with 24000 entries. The manifests they name do not exist: the `INSERT` only copies them,
+# so it must not read them as candidates for `iceberg_insert_merge_manifests`.
 $CH -q "
     INSERT INTO FUNCTION file('${PARENT_LIST}', 'Avro',
         'manifest_path String, manifest_length Int64, partition_spec_id Int32, content Int32, sequence_number Int64,
@@ -32,7 +33,7 @@ $CH -q "
         ${SNAPSHOT_ID}, 1, 0, 0, 1, 0, 0
     FROM numbers(24000)"
 
-$CH -q "INSERT INTO ${TABLE} VALUES (2)"
+$CH --iceberg_insert_merge_manifests=0 -q "INSERT INTO ${TABLE} VALUES (2)"
 
 NEW_LIST=
 for list in "${TABLE_PATH}"/metadata/snap-*.avro
