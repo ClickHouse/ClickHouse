@@ -7347,6 +7347,12 @@ void Context::setCurrentTransaction(MergeTreeTransactionPtr txn)
         merge_tree_transaction_holder = {};
 }
 
+void Context::resetCurrentTransactionOfCopy()
+{
+    chassert(this != session_context.lock().get() && this != query_context.lock().get());
+    merge_tree_transaction.reset();
+}
+
 MergeTreeTransactionPtr Context::getCurrentTransaction() const
 {
     return merge_tree_transaction;
