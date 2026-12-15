@@ -302,8 +302,7 @@ public:
         }
     }
 
-    /// The result of a comparison holds the value 1 where the comparison is true. It has the bit widths of the compared
-    /// vectors, so that it adds and scales like them, with 2 integer bits at least, so that 1 is not the sign bit.
+    /// A comparison result holds 1 where true; it has at least 2 integer bits, so that 1 is not the sign bit.
     void initializeComparisonResult(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs)
     {
         initialize(
