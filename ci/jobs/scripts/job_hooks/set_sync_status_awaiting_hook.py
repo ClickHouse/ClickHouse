@@ -13,6 +13,13 @@ def main():
         print(f"Not applicable for repo [{Info().repo_name}], skipping")
         return
 
+    # Backport PRs are not synced to the private repository, so the sync marker
+    # must not appear on them. The `Style check` job runs in the `BackportPR`
+    # workflow too, hence the explicit exclusion here.
+    if Info().workflow_name == "BackportPR":
+        print(f"Not applicable for workflow [{Info().workflow_name}], skipping")
+        return
+
     statuses = GH.get_commit_statuses()
     if statuses is None:
         print(f"Failed to fetch commit statuses, skip setting [{SYNC}]")
