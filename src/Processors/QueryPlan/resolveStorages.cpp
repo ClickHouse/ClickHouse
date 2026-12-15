@@ -212,9 +212,6 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         select_query_info.table_expression_modifiers = reading_from_table_function->getTableExpressionModifiers();
     }
 
-    if (select_query_info.table_expression_modifiers)
-        snapshot = snapshot->clone(extendMetadataWithModifiers(snapshot->metadata, *select_query_info.table_expression_modifiers), snapshot->data);
-
     select_query_info.setColumnIdentifiers(
         reading_from_table ? reading_from_table->getColumnIdentifiers() : reading_from_table_function->getColumnIdentifiers(), snapshot);
 
