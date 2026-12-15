@@ -182,6 +182,10 @@ The `remote` table function can be useful in the following cases:
 
 The same parameters can be used with the `Remote` and `RemoteSecure` table engines to create a persistent table instead of an ad-hoc one, see [Remote and RemoteSecure engines](/reference/engines/table-engines/special/distributed#distributed-remote-engines). The only difference is the `SETTINGS` clause: the engines take it after the engine definition, `ENGINE = Remote(...) SETTINGS skip_unavailable_shards = 1`, not among the arguments.
 
+### Connecting to this server {#connecting-to-this-server}
+
+The server refuses to send a query to itself as a user other than the user running the query, and the query fails with `ACCESS_DENIED`. Such a connection comes from a local address, so it would bypass the host restrictions of that user (`HOST LOCAL`). The server detects itself whatever address it is reached by, including a host name or a load balancer that routes to several servers. In that case the query fails only when it is routed to this server, and it does not fail over to another replica. To avoid this, connect as the user running the query, or use a cluster from `remote_servers`.
+
 ### Addresses {#addresses}
 
 ```text

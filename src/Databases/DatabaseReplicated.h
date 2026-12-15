@@ -209,6 +209,10 @@ private:
         SecretString cluster_password;
         SecretString cluster_secret;
         bool cluster_secure_connection{false};
+        /// The credentials come from a named collection of the server configuration, not from a user: without
+        /// `collection_name` the cluster connects as `default`, and a collection created with SQL is written by a user.
+        /// See `Connection::setCredentialsFromServerConfig`.
+        bool credentials_from_server_config{false};
     } cluster_auth_info;
 
     void fillClusterAuthInfo(const String & collection_name, const ContextPtr & local_context);

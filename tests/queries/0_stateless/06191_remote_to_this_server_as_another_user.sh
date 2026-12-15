@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Tags: zookeeper
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -52,5 +53,32 @@ run "$svc" "INSERT INTO r_svc SETTINGS distributed_foreground_insert = 1 VALUES 
 run "$svc" "SELECT count() FROM r_svc"
 
 $CLICKHOUSE_CLIENT --query "SELECT x FROM t ORDER BY x"
+
+# The cluster of a `Replicated` database includes this server. Without `collection_name` it connects as `default`,
+# and a named collection created with SQL is written by a user: neither comes from the server configuration.
+echo "cluster of a Replicated database"
+rdb="rdb_${CLICKHOUSE_DATABASE}"
+rdb_nc="rdb_nc_${CLICKHOUSE_DATABASE}"
+nc="nc_${CLICKHOUSE_DATABASE}"
+$CLICKHOUSE_CLIENT --query "
+    DROP DATABASE IF EXISTS ${rdb} SYNC;
+    DROP DATABASE IF EXISTS ${rdb_nc} SYNC;
+    DROP NAMED COLLECTION IF EXISTS ${nc};
+    CREATE NAMED COLLECTION ${nc} AS cluster_username = '${svc}', cluster_password = '';
+    CREATE DATABASE ${rdb} ENGINE = Replicated('/test/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/${rdb}', 's1', 'r1');
+    CREATE DATABASE ${rdb_nc} ENGINE = Replicated('/test/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/${rdb_nc}', 's1', 'r1')
+        SETTINGS collection_name = '${nc}';
+"
+over_tcp="SETTINGS prefer_localhost_replica = 0"
+run "$bob" "SELECT count() FROM cluster('${rdb}', system.one) ${over_tcp}"
+run "default" "SELECT count() FROM cluster('${rdb}', system.one) ${over_tcp}"
+run "$bob" "SELECT count() FROM cluster('${rdb_nc}', system.one) ${over_tcp}"
+run "$svc" "SELECT count() FROM cluster('${rdb_nc}', system.one) ${over_tcp}"
+
+$CLICKHOUSE_CLIENT --query "
+    DROP DATABASE ${rdb} SYNC;
+    DROP DATABASE ${rdb_nc} SYNC;
+    DROP NAMED COLLECTION ${nc};
+"
 
 $CLICKHOUSE_CLIENT --query "DROP TABLE r_svc; DROP USER ${svc}, ${bob}"

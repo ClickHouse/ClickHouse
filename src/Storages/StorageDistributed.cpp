@@ -1394,10 +1394,12 @@ SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadata
 
     /// An async insert only queues its blocks, which the background queue sends later: check the replicas now
     /// so that the insert fails instead of leaving blocks in the queue that are refused on every attempt.
+    /// The queue sends them on behalf of `initial_user`: `current_user` is not written into the queued blocks
+    /// (see `DistributedSink`), and it differs from `initial_user` in a secondary query without the cluster secret.
     if (!insert_sync)
         checkReplicasDoNotConnectToThisServerAsAnotherUser(
             *cluster,
-            Connection::getUserOfQuery(&local_context->getClientInfo()),
+            local_context->getClientInfo().initial_user,
             /* skip_local_replicas = */ settings[Setting::prefer_localhost_replica],
             local_context);
 

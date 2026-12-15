@@ -472,8 +472,7 @@ ClusterPtr DatabaseReplicated::updateCluster(bool all_groups, bool force_overwri
         Priority{1},
         cluster_name,
         cluster_auth_info.cluster_secret,
-        /// From a named collection (see `fillClusterAuthInfo`), which a query refers to but cannot write.
-        /* credentials_from_server_config = */ true};
+        /* credentials_from_server_config = */ cluster_auth_info.credentials_from_server_config};
 
     /// The shard-scope identity (see `Cluster::getShardScopeIdentity`) is keyed by the Keeper name and
     /// path rather than by `cluster_name`: `<db>` and `all_groups.<db>` are two spellings of this one
@@ -781,6 +780,8 @@ void DatabaseReplicated::fillClusterAuthInfo(const String & collection_name, con
     cluster_auth_info.cluster_password = collection->getOrDefault<SecretString>("cluster_password");
     cluster_auth_info.cluster_secret = collection->getOrDefault<SecretString>("cluster_secret");
     cluster_auth_info.cluster_secure_connection = collection->getOrDefault<bool>("cluster_secure_connection", false);
+    /// A collection from the configuration cannot be changed with SQL.
+    cluster_auth_info.credentials_from_server_config = collection->getSourceId() == NamedCollection::SourceId::CONFIG;
 }
 
 void DatabaseReplicated::tryConnectToZooKeeperAndInitDatabase(LoadingStrictnessLevel mode)
