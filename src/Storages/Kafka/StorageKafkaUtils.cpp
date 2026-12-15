@@ -13,6 +13,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Databases/DatabaseReplicatedHelpers.h>
 #include <Formats/FormatFactory.h>
+#include <IO/WriteHelpers.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -108,6 +109,36 @@ namespace ErrorCodes
 /// A single consumer can read any number of partitions, so no realistic setup ever needs this many.
 static constexpr UInt64 MAX_KAFKA_NUM_CONSUMERS = 10000;
 
+namespace
+{
+
+SecretArgumentsSpec kafkaSecretArguments()
+{
+    return {
+        /// Kafka(named_collection, kafka_sasl_password = '...'); the legacy positional form carries no
+        /// secret and makes the collection name optional, so a named argument can be the first one.
+        .secret_settings = Kafka::settingsToHide(),
+        .settings_as_arguments = true,
+        .custom = [](FunctionSecretArgumentsFinder & finder)
+        {
+            for (size_t i = 0; i < finder.function->arguments->size(); ++i)
+            {
+                const auto arg = finder.function->arguments->at(i)->getFunction();
+                if (!arg || arg->name() != "equals" || !arg->arguments || arg->arguments->size() != 2)
+                    continue;
+
+                String key;
+                if (FunctionSecretArgumentsFinder::tryGetStringFromArgument(*arg->arguments->at(0), &key)
+                    && KafkaConfigLoader::isSensitiveNamedCollectionKey(key))
+                    finder.markSecretArgument(i, /* argument_is_named= */ true);
+            }
+        },
+        .destination_keys = {"kafka_broker_list", "kafka.sasl.oauthbearer.token.endpoint.url"},
+    };
+}
+
+}
+
 void registerStorageKafka(StorageFactory & factory);
 void registerStorageKafka(StorageFactory & factory)
 {
@@ -123,6 +154,7 @@ void registerStorageKafka(StorageFactory & factory)
         auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
             args.getLocalContext(),
+            kafkaSecretArguments(),
             /*throw_unknown_collection=*/ true,
             /*complex_args=*/ nullptr,
             &args.table_id,
@@ -426,30 +458,12 @@ void registerStorageKafka(StorageFactory & factory)
     factory.registerStorage(
         "Kafka",
         creator_fn,
-        SecretArgumentsSpec{
-            /// Kafka(named_collection, kafka_sasl_password = '...'); the legacy positional form carries no
-            /// secret and makes the collection name optional, so a named argument can be the first one.
-            .secret_settings = Kafka::settingsToHide(),
-            .settings_as_arguments = true,
-            .custom = [](FunctionSecretArgumentsFinder & finder)
-            {
-                for (size_t i = 0; i < finder.function->arguments->size(); ++i)
-                {
-                    const auto arg = finder.function->arguments->at(i)->getFunction();
-                    if (!arg || arg->name() != "equals" || !arg->arguments || arg->arguments->size() != 2)
-                        continue;
-
-                    String key;
-                    if (FunctionSecretArgumentsFinder::tryGetStringFromArgument(*arg->arguments->at(0), &key)
-                        && KafkaConfigLoader::isSensitiveNamedCollectionKey(key))
-                        finder.markSecretArgument(i, /* argument_is_named= */ true);
-                }
-            },
-        },
+        kafkaSecretArguments(),
         StorageFactory::StorageFeatures{
             .supports_settings = true,
             .supports_sql_security = true,
             .source_access_type = AccessTypeObjects::Source::KAFKA,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = KafkaSettings::hasBuiltin,
         },
         Documentation{
@@ -522,7 +536,10 @@ Optional parameters:
 - `kafka_sasl_username` - SASL username for use with the `PLAIN` and `SASL-SCRAM-..` mechanisms.
 - `kafka_sasl_password` - SASL password for use with the `PLAIN` and `SASL-SCRAM-..` mechanisms.
 - `kafka_schema` — Parameter that must be used if the format requires a schema definition. For example, [Cap'n Proto](https://capnproto.org/) requires the path to the schema file and the name of the root `schema.capnp:Message` object.
-- `kafka_schema_registry_skip_bytes` — The number of bytes to skip from the beginning of each message when using schema registry with envelope headers (e.g., AWS Glue Schema Registry which includes a 19-byte envelope). Range: `[0, 255]`. Default: `0`.
+- `kafka_schema_registry_skip_bytes` - The number of bytes to skip at the beginning of each message before parsing it, to remove a schema registry header. Range: `[0, 255]`. Default: `0`.
+  - The AWS Glue Schema Registry header is 18 bytes: a version byte, a compression byte and a 16-byte schema version UUID.
+  - For uncompressed Protobuf records, the AWS Glue serializer also writes a message index after the header. The index takes one byte when it is below 128, so set `19` and use the `ProtobufSingle` format.
+  - Skipping does not fetch the schema or decompress the payload. Compressed AWS Glue records therefore cannot be parsed in their original format. The remaining bytes must be readable by `kafka_format` on their own.
 - `kafka_num_consumers` — The number of consumers per table. Specify more consumers if the throughput of one consumer is insufficient. The total number of consumers should not exceed the number of partitions in the topic, since only one consumer can be assigned per partition, and must not be greater than the number of physical cores on the server where ClickHouse is deployed. Default: `1`.
 - `kafka_max_block_size` — The maximum batch size (in messages) for poll. Default: [max_insert_block_size](/reference/settings/session-settings/max-insert#max_insert_block_size).
 - `kafka_skip_broken_messages` — Kafka message parser tolerance to schema-incompatible messages per block. If `kafka_skip_broken_messages = N` then the engine skips *N* Kafka messages that cannot be parsed (a message equals a row of data). Default: `0`.
@@ -1182,6 +1199,12 @@ String validateBrokerList(const String & broker_list, const ContextPtr & context
     return boost::algorithm::join(canonical_brokers, ",");
 }
 
+void checkBrokerAddress(const RemoteHostFilter & remote_host_filter, const String & host, UInt16 port)
+{
+    /// The name of a host has no colon, so a host with a colon is an IPv6 address.
+    remote_host_filter.checkHostAndPort(host.contains(':') ? "[" + host + "]" : host, toString(port));
+}
+
 SettingsChanges createSettingsAdjustments(KafkaSettings & kafka_settings, const String & schema_name)
 {
     SettingsChanges result;
@@ -1275,20 +1298,20 @@ VirtualColumnsDescription createVirtuals(StreamingHandleErrorMode handle_error_m
 {
     VirtualColumnsDescription desc;
 
-    desc.addEphemeral("_topic", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_key", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_offset", std::make_shared<DataTypeUInt64>(), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_partition", std::make_shared<DataTypeUInt64>(), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_timestamp", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime>()), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_timestamp_ms", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime64>(3)), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_headers.name", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_headers.value", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_topic", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_key", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_offset", make_intrusive<DataTypeUInt64>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_partition", make_intrusive<DataTypeUInt64>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_timestamp", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime>()), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_timestamp_ms", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime64>(3)), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_headers.name", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_headers.value", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
 
     if (handle_error_mode == StreamingHandleErrorMode::STREAM)
     {
-        desc.addEphemeral("_raw_message", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
-        desc.addEphemeral("_error", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+        desc.addEphemeral("_raw_message", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+        desc.addEphemeral("_error", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
     }
 
     return desc;

@@ -60,7 +60,7 @@ env:
   # The unresolved blocking review thread count of a PR, shared by both jobs.
   # Only threads started by the AI review count, and not those whose first
   # comment starts with a non-blocking severity tag. Keep the login and the
-  # pattern in sync with AI_REVIEW_BOT_LOGIN and NON_BLOCKING_THREAD_PATTERN in
+  # pattern in sync with _AI_REVIEW_BOT_LOGINS and NON_BLOCKING_THREAD_PATTERN in
   # ci/jobs/scripts/workflow_hooks/review_threads.py. The jq filter runs once
   # per page, so its outputs are summed.
   BLOCKING_THREADS_QUERY: |

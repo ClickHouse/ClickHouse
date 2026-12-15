@@ -81,6 +81,8 @@ enum class TemporaryDataBackend : uint8_t
     Disk,
     LocalCache,
     DistributedCache,
+    /// The scope writes no files.
+    None,
 };
 
 inline TemporaryDataBackend getTemporaryDataBackend(const VolumePtr &, const String & = {}) { return TemporaryDataBackend::Disk; }
@@ -151,6 +153,15 @@ struct TemporaryDataScopeRequest
 /// `root_max_size`, the limit of the whole temporary data, capped by `total_size`, the size of the temporary storage. 0
 /// for none, also when the ratio is given and neither size is known.
 size_t getTemporaryDataLimit(size_t max_size, double max_size_ratio, size_t root_max_size, std::optional<UInt64> total_size);
+
+/// For a process that must not write temporary data: every file throws `NOT_IMPLEMENTED` with `reason`.
+struct NoTemporaryFiles
+{
+    String reason;
+};
+
+TemporaryFileProvider createTemporaryFileProvider(NoTemporaryFiles no_files);
+inline TemporaryDataBackend getTemporaryDataBackend(const NoTemporaryFiles &) { return TemporaryDataBackend::None; }
 
 /*
  * Used to account amount of temporary data written to disk.
