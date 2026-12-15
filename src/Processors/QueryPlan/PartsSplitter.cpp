@@ -1413,7 +1413,7 @@ static void applyRangeFilterFromAST(
             auto stream_key_range = stream_type == Pipe::StreamType::Main ? key_range : std::nullopt;
             auto step = std::make_shared<FilterSortedStreamByRange>(
                 header, expression_actions, filter_function->getColumnName(), true, on_totals, std::move(stream_key_range));
-            step->setDescription(description);
+            step->setDescription(step->hasKeyRange() ? fmt::format("{} (key range)", description) : description);
             return step;
         });
 }

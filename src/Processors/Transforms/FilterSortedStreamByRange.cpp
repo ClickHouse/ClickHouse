@@ -269,49 +269,69 @@ FilterSortedStreamByRange::KeyRangeDecision FilterSortedStreamByRange::classifyB
     const IColumn & key = *columns[key_range->column_pos];
     const size_t last = rows - 1;
 
-    bool all_above_lower = true;
-    if (key_range->lower)
+    /// A layer with an ascending table key (`SplitPartsByRanges::in_reverse_order == false`) can still
+    /// read chunks in descending key order under `ReadType::InReverseOrder` (e.g. `FINAL` with
+    /// `optimize_read_in_reverse_order_final = 1`). Every chunk is monotonic in `key`, so `{0, last}`
+    /// are always its minimum and maximum rows; when `key[0] == key[last]`, all rows share one key.
+    size_t min_row = 0;
+    size_t max_row = 0;
+    if (rows > 1)
     {
-        auto cmp_first = tryCompareKeyAt(key, 0, *key_range->lower);
-        if (!cmp_first)
+        auto cmp_endpoints = tryCompareKeyAt(key, 0, key, last);
+        if (!cmp_endpoints)
             return KeyRangeDecision::NotApplicable;
 
-        if (*cmp_first <= 0)
+        if (*cmp_endpoints < 0)
         {
-            if (rows == 1)
-                return KeyRangeDecision::AllDropped;
-
-            auto cmp_last = tryCompareKeyAt(key, last, *key_range->lower);
-            if (!cmp_last)
-                return KeyRangeDecision::NotApplicable;
-
-            if (*cmp_last <= 0)
-                return KeyRangeDecision::AllDropped;
-
-            all_above_lower = false;
+            min_row = 0;
+            max_row = last;
+        }
+        else if (*cmp_endpoints > 0)
+        {
+            min_row = last;
+            max_row = 0;
         }
     }
 
-    if (!all_above_lower)
-        return KeyRangeDecision::Straddles;
+    if (key_range->lower)
+    {
+        auto cmp_min_lower = tryCompareKeyAt(key, min_row, *key_range->lower);
+        if (!cmp_min_lower)
+            return KeyRangeDecision::NotApplicable;
+
+        if (*cmp_min_lower <= 0)
+        {
+            if (min_row == max_row)
+                return KeyRangeDecision::AllDropped;
+
+            auto cmp_max_lower = tryCompareKeyAt(key, max_row, *key_range->lower);
+            if (!cmp_max_lower)
+                return KeyRangeDecision::NotApplicable;
+
+            if (*cmp_max_lower <= 0)
+                return KeyRangeDecision::AllDropped;
+
+            return KeyRangeDecision::Straddles;
+        }
+    }
 
     if (key_range->upper)
     {
-        auto cmp_last = tryCompareKeyAt(key, last, *key_range->upper);
-        if (!cmp_last)
+        auto cmp_max_upper = tryCompareKeyAt(key, max_row, *key_range->upper);
+        if (!cmp_max_upper)
             return KeyRangeDecision::NotApplicable;
 
-        if (*cmp_last <= 0)
+        if (*cmp_max_upper <= 0)
             return KeyRangeDecision::AllPass;
 
-        if (rows == 1)
+        if (min_row == max_row)
             return KeyRangeDecision::AllDropped;
 
-        auto cmp_first = tryCompareKeyAt(key, 0, *key_range->upper);
-        if (!cmp_first)
+        auto cmp_min_upper = tryCompareKeyAt(key, min_row, *key_range->upper);
+        if (!cmp_min_upper)
             return KeyRangeDecision::NotApplicable;
 
-        if (*cmp_first > 0)
+        if (*cmp_min_upper > 0)
             return KeyRangeDecision::AllDropped;
 
         return KeyRangeDecision::Straddles;

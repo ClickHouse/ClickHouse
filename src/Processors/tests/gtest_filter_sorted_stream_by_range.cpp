@@ -344,6 +344,77 @@ TEST(FilterSortedStreamByRange, UInt64AllPassAllDropStraddleAndMarkRangesCoW)
     }
 }
 
+TEST(FilterSortedStreamByRange, DescendingMonotonicChunksAndConstantKeys)
+{
+    auto type = std::make_shared<DataTypeUInt64>();
+    auto lower = makeUInt64Column({10});
+    auto upper = makeUInt64Column({20});
+    auto predicate = [](const IColumn & col, size_t row)
+    {
+        const UInt64 v = col.getUInt(row);
+        return v > 10 && v <= 20;
+    };
+
+    auto h = makeHarness(type, predicate, FilterSortedStreamByRange::KeyRange{0, lower, upper});
+
+    /// Descending chunk wholly inside `(10, 20]` (`ReadType::InReverseOrder`).
+    {
+        Chunk pass = makeChunk(makeUInt64Column({20, 15, 11}), {1, 2, 3});
+        h.transform->transform(pass);
+        EXPECT_EQ(h.eval_count->load(), 0u);
+        EXPECT_EQ(extractPayloads(pass), (std::vector<UInt64>{1, 2, 3}));
+    }
+
+    /// Descending chunks wholly outside `(10, 20]`.
+    {
+        Chunk drop_low = makeChunk(makeUInt64Column({10, 7, 3}), {4, 5, 6});
+        h.transform->transform(drop_low);
+        EXPECT_EQ(h.eval_count->load(), 0u);
+        EXPECT_EQ(drop_low.getNumRows(), 0u);
+
+        Chunk drop_high = makeChunk(makeUInt64Column({30, 25, 21}), {7, 8, 9});
+        h.transform->transform(drop_high);
+        EXPECT_EQ(h.eval_count->load(), 0u);
+        EXPECT_EQ(drop_high.getNumRows(), 0u);
+    }
+
+    /// Descending chunks straddling lower, upper, and both bounds.
+    {
+        Chunk straddle_low = makeChunk(makeUInt64Column({15, 11, 10, 8}), {10, 11, 12, 13});
+        h.transform->transform(straddle_low);
+        EXPECT_EQ(h.eval_count->load(), 1u);
+        EXPECT_EQ(extractPayloads(straddle_low), (std::vector<UInt64>{10, 11}));
+
+        Chunk straddle_high = makeChunk(makeUInt64Column({22, 20, 18}), {14, 15, 16});
+        h.transform->transform(straddle_high);
+        EXPECT_EQ(h.eval_count->load(), 2u);
+        EXPECT_EQ(extractPayloads(straddle_high), (std::vector<UInt64>{15, 16}));
+
+        Chunk straddle_both = makeChunk(makeUInt64Column({25, 20, 11, 10, 5}), {17, 18, 19, 20, 21});
+        h.transform->transform(straddle_both);
+        EXPECT_EQ(h.eval_count->load(), 3u);
+        EXPECT_EQ(extractPayloads(straddle_both), (std::vector<UInt64>{18, 19}));
+    }
+
+    /// Multi-row chunks with identical keys (`key[0] == key[last]`).
+    {
+        Chunk eq_pass = makeChunk(makeUInt64Column({15, 15, 15}), {30, 31, 32});
+        h.transform->transform(eq_pass);
+        EXPECT_EQ(h.eval_count->load(), 3u);
+        EXPECT_EQ(extractPayloads(eq_pass), (std::vector<UInt64>{30, 31, 32}));
+
+        Chunk eq_drop_low = makeChunk(makeUInt64Column({10, 10, 10}), {33, 34, 35});
+        h.transform->transform(eq_drop_low);
+        EXPECT_EQ(h.eval_count->load(), 3u);
+        EXPECT_EQ(eq_drop_low.getNumRows(), 0u);
+
+        Chunk eq_drop_high = makeChunk(makeUInt64Column({21, 21, 21}), {36, 37, 38});
+        h.transform->transform(eq_drop_high);
+        EXPECT_EQ(h.eval_count->load(), 3u);
+        EXPECT_EQ(eq_drop_high.getNumRows(), 0u);
+    }
+}
+
 TEST(FilterSortedStreamByRange, StringAndOpenBounds)
 {
     auto type = std::make_shared<DataTypeString>();
@@ -713,6 +784,7 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
         const auto * filter = find_range_filter(pipe);
         ASSERT_NE(filter, nullptr);
         EXPECT_TRUE(filter->hasKeyRange());
+        EXPECT_NE(filter->getDescription().find("(key range)"), String::npos);
     }
 
     /// 2. Plain UInt64 leading key -> KeyRange enabled in forward order, disabled in reverse order
@@ -765,6 +837,7 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
         const auto * filter = find_range_filter(pipe);
         ASSERT_NE(filter, nullptr);
         EXPECT_TRUE(filter->hasKeyRange());
+        EXPECT_NE(filter->getDescription().find("(key range)"), String::npos);
     }
 
     /// 4. Computed expression leading key (`plus(k, 1)`) -> KeyRange disabled.
@@ -786,6 +859,7 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
         const auto * filter = find_range_filter(pipe);
         ASSERT_NE(filter, nullptr);
         EXPECT_FALSE(filter->hasKeyRange());
+        EXPECT_EQ(filter->getDescription().find("(key range)"), String::npos);
     }
 
     /// 5. Descending leading key (`k DESC, b ASC`) -> KeyRange disabled.
@@ -810,6 +884,7 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
         const auto * filter = find_range_filter(pipe);
         ASSERT_NE(filter, nullptr);
         EXPECT_FALSE(filter->hasKeyRange());
+        EXPECT_EQ(filter->getDescription().find("(key range)"), String::npos);
     }
 
     /// 6. Float64 and Nullable(UInt64) leading keys -> KeyRange disabled.
@@ -827,6 +902,7 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
         const auto * filter = find_range_filter(pipe);
         ASSERT_NE(filter, nullptr);
         EXPECT_FALSE(filter->hasKeyRange());
+        EXPECT_EQ(filter->getDescription().find("(key range)"), String::npos);
     }
     {
         ColumnsDescription cols;
@@ -842,6 +918,7 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
         const auto * filter = find_range_filter(pipe);
         ASSERT_NE(filter, nullptr);
         EXPECT_FALSE(filter->hasKeyRange());
+        EXPECT_EQ(filter->getDescription().find("(key range)"), String::npos);
     }
 
     /// 7. Aliased leading key (`k AS a`) -> KeyRange disabled.
@@ -862,6 +939,7 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
         const auto * filter = find_range_filter(pipe);
         ASSERT_NE(filter, nullptr);
         EXPECT_FALSE(filter->hasKeyRange());
+        EXPECT_EQ(filter->getDescription().find("(key range)"), String::npos);
     }
 }
 
