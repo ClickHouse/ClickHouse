@@ -383,7 +383,7 @@ This optimization is most useful for `PARTITION BY` schemes where different part
 different subsets of a wide schema's subfields. Only applies to Wide parts; Compact parts always
 keep the full schema.
 )", 0, \
-        {"26.12", false, true, "New default-on optimization. When enabled, INSERT and merge omit stream files for named-Tuple subfields whose values in the part are entirely type-defaults; the part's `columns.txt` records a narrowed Tuple type."}) \
+        {"27.1", false, true, "New default-on optimization. When enabled, INSERT and merge omit stream files for named-Tuple subfields whose values in the part are entirely type-defaults; the part's `columns.txt` records a narrowed Tuple type."}) \
     DECLARE(MergeTreeSerializationInfoVersion, serialization_info_version, "with_types", R"(
 Serialization info version used when writing `serialization.json`.
 This setting is required for compatibility during cluster upgrades.

@@ -27,8 +27,11 @@ TTL d + INTERVAL 1 DAY GROUP BY id SET x = tuple(max(x.a), sum(x.a))
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
     enable_vertical_merge_algorithm = 0;
 
+-- Keep a background TTL merge from applying the `GROUP BY` before the first `SELECT`.
+SYSTEM STOP MERGES t_tsp_ttl;
 INSERT INTO t_tsp_ttl VALUES (1, '2000-01-01', (10, 0));
 SELECT 'ttl before', x FROM t_tsp_ttl;
+SYSTEM START MERGES t_tsp_ttl;
 OPTIMIZE TABLE t_tsp_ttl FINAL;
 SELECT 'ttl after', x FROM t_tsp_ttl;
 
