@@ -93,7 +93,7 @@ bool isNameOfSecret(std::string_view name)
 {
     String lower(name);
     for (char & c : lower)
-        c = toLowerIfAlphaASCII(c);
+        c = toLowerASCII(c);
 
     static constexpr std::string_view words[] =
     {

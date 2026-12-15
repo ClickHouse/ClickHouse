@@ -89,8 +89,7 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
 
         {"current_database", low_cardinality_string, "Name of the current database."},
         {"query", make_intrusive<DataTypeString>(), "Query string. The secrets of the query, such as passwords and the credentials in the arguments of table functions and table engines, "
-            "are replaced with `[HIDDEN]`. A query with a syntax error is parsed up to the error: the secrets are replaced the same way in that part of it, "
-            "and every string literal is replaced in the rest of it, because it is unknown what is secret there."},
+            "are replaced with `[HIDDEN]`. In a query with a syntax error this is best effort and must not be relied on."},
         {"formatted_query", make_intrusive<DataTypeString>(), "Formatted query string."},
         {"normalized_query_hash", make_intrusive<DataTypeUInt64>(), "A numeric hash value, such as it is identical for queries differ only by values of literals."},
         {"query_kind", low_cardinality_string, "Type of the query."},
