@@ -8,7 +8,6 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/SerializationJSON.h>
-#include <DataTypes/Serializations/SerializationInfoObject.h>
 #include <DataTypes/Serializations/SerializationObjectTypedPath.h>
 #include <DataTypes/Serializations/SerializationObjectTypedSharedDataPath.h>
 #include <DataTypes/Serializations/SerializationSubObjectTypedSharedData.h>
@@ -19,9 +18,7 @@
 #include <DataTypes/Serializations/SerializationNamed.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnObject.h>
-#include <Columns/ColumnBLOB.h>
 #include <Columns/ColumnDynamic.h>
-#include <Columns/ColumnReplicated.h>
 #include <Interpreters/castColumn.h>
 #include <Common/CurrentThread.h>
 #include <Common/SipHash.h>
@@ -227,48 +224,12 @@ bool DataTypeObject::equalsIgnoringSharedTypedPaths(const DataTypeObject & rhs) 
 
 SerializationPtr DataTypeObject::doGetSerialization(const SerializationInfoSettings & settings) const
 {
-    return getSerializationImpl(settings, nullptr, true);
-}
-
-SerializationPtr DataTypeObject::getSerialization(const SerializationInfo & info) const
-{
-    return getSerialization(info, true);
-}
-
-SerializationPtr DataTypeObject::getSerialization(const SerializationInfo & info, bool use_type_serialization_settings) const
-{
-    const auto * object_info = typeid_cast<const SerializationInfoObject *>(&info);
-    return wrapSerializationBasedOnKindStack(
-        getSerializationImpl(info.getSettings(), object_info, use_type_serialization_settings),
-        info.getKindStack(),
-        info.getSettings());
-}
-
-SerializationPtr DataTypeObject::getSerializationImpl(
-    const SerializationInfoSettings & settings,
-    const SerializationInfoObject * serialization_info,
-    bool use_type_serialization_settings) const
-{
     std::unordered_map<String, SerializationPtr> typed_paths_serializations;
     typed_paths_serializations.reserve(typed_paths.size());
     for (const auto & [path, type] : typed_paths)
-    {
-        if (serialization_info)
-        {
-            bool use_nested_type_serialization_settings
-                = use_type_serialization_settings && settings.propagate_types_serialization_versions_to_nested_types;
-            typed_paths_serializations[path]
-                = type->getSerialization(*serialization_info->getTypedPathInfo(path), use_nested_type_serialization_settings);
-        }
-        else
-        {
-            typed_paths_serializations[path] = use_type_serialization_settings && settings.propagate_types_serialization_versions_to_nested_types
-                ? type->getSerialization(settings)
-                : type->getDefaultSerialization();
-        }
-    }
+        typed_paths_serializations[path] = settings.propagate_types_serialization_versions_to_nested_types ? type->getSerialization(settings) : type->getDefaultSerialization();
 
-    SerializationPtr dynamic_serialization = use_type_serialization_settings && settings.propagate_types_serialization_versions_to_nested_types
+    SerializationPtr dynamic_serialization = settings.propagate_types_serialization_versions_to_nested_types
         ? getDynamicType()->getSerialization(settings)
         : getDynamicType()->getDefaultSerialization();
 
@@ -313,80 +274,6 @@ SerializationPtr DataTypeObject::getSerializationImpl(
                 buildJSONExtractTree<DummyJSONParser>(getPtr(), "JSON serialization"));
 #endif
     }
-}
-
-MutableSerializationInfoPtr DataTypeObject::createSerializationInfo(const SerializationInfoSettings & settings) const
-{
-    if (settings.version < MergeTreeSerializationInfoVersion::WITH_SUBCOLUMNS)
-        return IDataType::createSerializationInfo(settings);
-
-    Names paths;
-    MutableSerializationInfos infos;
-    paths.reserve(sorted_typed_paths.size());
-    infos.reserve(sorted_typed_paths.size());
-    for (const auto & [path, type] : sorted_typed_paths)
-    {
-        auto path_settings = settings;
-        if (!settings.shouldCollectSerializationInfo(*type))
-            path_settings.version = MergeTreeSerializationInfoVersion::WITH_TYPES;
-        /// A SHARED path is stored in the typed shared data of the part, whose reader decodes a path into a column
-        /// of the default layout, so a part never stores it with another kind.
-        if (shared_typed_paths.contains(path))
-            path_settings.choose_kind = false;
-        paths.push_back(path);
-        infos.push_back(type->createSerializationInfo(path_settings));
-    }
-
-    return std::make_shared<SerializationInfoObject>(std::move(infos), std::move(paths), settings);
-}
-
-SerializationInfoPtr DataTypeObject::getSerializationInfo(const IColumn & column, const SerializationInfoSettings & settings) const
-{
-    if (settings.version < MergeTreeSerializationInfoVersion::WITH_SUBCOLUMNS)
-        return IDataType::getSerializationInfo(column, settings);
-
-    if (const auto * column_const = checkAndGetColumn<ColumnConst>(&column))
-        return getSerializationInfo(column_const->getDataColumn(), settings);
-
-    if (const auto * column_replicated = checkAndGetColumn<ColumnReplicated>(&column))
-    {
-        auto info = const_pointer_cast<SerializationInfo>(getSerializationInfo(*column_replicated->getNestedColumn(), settings));
-        info->appendToKindStack(ISerialization::Kind::REPLICATED);
-        return info;
-    }
-
-    if (const auto * column_blob = checkAndGetColumn<ColumnBLOB>(&column))
-    {
-        auto info = const_pointer_cast<SerializationInfo>(getSerializationInfo(*column_blob->getWrappedColumn(), settings));
-        info->appendToKindStack(ISerialization::Kind::DETACHED);
-        return info;
-    }
-
-    const auto & column_object = assert_cast<const ColumnObject &>(column);
-    const auto & column_typed_paths = column_object.getTypedPaths();
-
-    Names paths;
-    MutableSerializationInfos infos;
-    paths.reserve(sorted_typed_paths.size());
-    infos.reserve(sorted_typed_paths.size());
-    for (const auto & [path, type] : sorted_typed_paths)
-    {
-        auto path_settings = settings;
-        if (!settings.shouldCollectSerializationInfo(*type))
-            path_settings.version = MergeTreeSerializationInfoVersion::WITH_TYPES;
-        paths.push_back(path);
-        infos.push_back(const_pointer_cast<SerializationInfo>(type->getSerializationInfo(*column_typed_paths.at(path), path_settings)));
-    }
-
-    return std::make_shared<SerializationInfoObject>(std::move(infos), std::move(paths), settings);
-}
-
-bool DataTypeObject::hasSparseSerializationSubcolumns(const SerializationInfoSettings & settings) const
-{
-    return std::any_of(typed_paths.begin(), typed_paths.end(), [&](const auto & path)
-    {
-        return settings.canUseSparseSerialization(*path.second) || path.second->hasSparseSerializationSubcolumns(settings);
-    });
 }
 
 String DataTypeObject::getSchemaFormatString() const
@@ -477,7 +364,7 @@ DataTypePtr DataTypeObject::doCloneWithChildren(const DataTypes & new_children) 
     for (size_t i = 0; i < sorted_typed_paths.size(); ++i)
         new_typed_paths.emplace(sorted_typed_paths[i].first, new_children[i]);
 
-    return std::make_shared<DataTypeObject>(
+    return make_intrusive<DataTypeObject>(
         schema_format, std::move(new_typed_paths), paths_to_skip, path_regexps_to_skip, max_dynamic_paths, max_dynamic_types, shared_typed_paths);
 }
 
@@ -741,7 +628,11 @@ ColumnPtr extractCombinedColumn(
 
 /// The reader of a SHARED path, or of a subcolumn of it, over the typed shared data of the part.
 SerializationPtr createSharedTypedPathSerialization(
-    const SerializationObject & object_serialization, const String & path, const SerializationPtr & nested, const String & path_subcolumn)
+    const SerializationObject & object_serialization,
+    const String & path,
+    const SerializationPtr & nested,
+    const String & path_subcolumn,
+    size_t path_subcolumn_array_level)
 {
     const auto & all_shared_typed_paths = object_serialization.getSharedTypedPaths();
     auto shared_it = std::lower_bound(
@@ -752,7 +643,33 @@ SerializationPtr createSharedTypedPathSerialization(
     if (shared_it == all_shared_typed_paths.end() || shared_it->name != path)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "SHARED path {} is missing in the serialization of the type", path);
     return SerializationObjectTypedSharedDataPath::create(
-        nested, *shared_it, shared_it - all_shared_typed_paths.begin(), all_shared_typed_paths.size(), path_subcolumn);
+        nested, *shared_it, shared_it - all_shared_typed_paths.begin(), all_shared_typed_paths.size(), path_subcolumn, path_subcolumn_array_level);
+}
+
+/// Skip rules are not inherited: they act only while parsing input, and they refer to paths of the root object.
+DataTypePtr createSubObjectType(
+    const String & prefix,
+    const DataTypeObject::TypedPathsMap & typed_paths,
+    const std::unordered_set<String> & shared_typed_paths,
+    DataTypeObject::SchemaFormat schema_format,
+    size_t max_dynamic_paths,
+    size_t max_dynamic_types)
+{
+    DataTypeObject::TypedPathsMap typed_sub_paths;
+    std::unordered_set<String> shared_typed_sub_paths;
+    for (const auto & [path, type] : typed_paths)
+    {
+        if (!path.starts_with(prefix))
+            continue;
+        String sub_path = path.substr(prefix.size());
+        /// Placement is a property of the stored data, so a path under the prefix keeps its SHARED mark.
+        if (shared_typed_paths.contains(path))
+            shared_typed_sub_paths.insert(sub_path);
+        typed_sub_paths.emplace(std::move(sub_path), type);
+    }
+    return make_intrusive<DataTypeObject>(
+        schema_format, std::move(typed_sub_paths), std::unordered_set<String>{}, std::vector<String>{},
+        max_dynamic_paths, max_dynamic_types, std::move(shared_typed_sub_paths));
 }
 
 /// Builds the sub-object type and serialization for a given path prefix.
@@ -765,28 +682,17 @@ std::pair<DataTypePtr, SerializationPtr> buildSubObjectTypeAndSerialization(
     const std::unordered_map<String, SerializationPtr> & all_typed_paths_serializations,
     const SerializationObjectTypedSharedData::SharedTypedPaths & all_shared_typed_paths,
     const DataTypeObject::SchemaFormat & schema_format,
-    const std::unordered_set<String> & paths_to_skip,
-    const std::vector<String> & path_regexps_to_skip,
     size_t max_dynamic_paths,
     size_t max_dynamic_types,
     const DataTypePtr & dynamic_type,
     const SerializationPtr & dynamic_serialization)
 {
-    DataTypeObject::TypedPathsMap typed_sub_paths;
-    std::unordered_set<String> shared_typed_sub_paths;
+    /// The shared paths are read together by the typed shared data serialization below.
     std::unordered_map<String, SerializationPtr> typed_sub_paths_serializations;
-    for (const auto & [path, type] : typed_paths)
+    for (const auto & [path, _] : typed_paths)
     {
-        if (path.starts_with(prefix))
-        {
-            typed_sub_paths[path.substr(prefix.size())] = type;
-            /// Placement is a property of the stored data, so a path under the prefix keeps its SHARED mark.
-            /// The shared paths are read together by the typed shared data serialization below.
-            if (shared_typed_paths.contains(path))
-                shared_typed_sub_paths.insert(path.substr(prefix.size()));
-            else
-                typed_sub_paths_serializations[path] = all_typed_paths_serializations.at(path);
-        }
+        if (path.starts_with(prefix) && !shared_typed_paths.contains(path))
+            typed_sub_paths_serializations[path] = all_typed_paths_serializations.at(path);
     }
 
     /// The shared paths under the prefix are adjacent in the sorted list.
@@ -805,8 +711,7 @@ std::pair<DataTypePtr, SerializationPtr> buildSubObjectTypeAndSerialization(
     if (!shared_typed_paths_under_prefix.empty())
         typed_shared_data_serialization = SerializationSubObjectTypedSharedData::create(prefix, std::move(shared_typed_paths_under_prefix), first_shared_path_index, all_shared_typed_paths.size());
 
-    auto sub_object_type = std::make_shared<DataTypeObject>(
-        schema_format, typed_sub_paths, paths_to_skip, path_regexps_to_skip, max_dynamic_paths, max_dynamic_types, shared_typed_sub_paths);
+    auto sub_object_type = createSubObjectType(prefix, typed_paths, shared_typed_paths, schema_format, max_dynamic_paths, max_dynamic_types);
     auto sub_object_serialization = SerializationSubObject::create(prefix, typed_sub_paths_serializations, dynamic_type, dynamic_serialization, typed_shared_data_serialization);
     return {std::move(sub_object_type), std::move(sub_object_serialization)};
 }
@@ -815,7 +720,22 @@ std::pair<DataTypePtr, SerializationPtr> buildSubObjectTypeAndSerialization(
 
 std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level, bool throw_if_null) const
 {
-    const auto & object_serialization = dynamic_cast<const SerializationObject &>(*removeNamedSerialization(data.serialization));
+    return resolveSubcolumn(subcolumn_name, data, initial_array_level, throw_if_null, /*allow_dynamic_subcolumns=*/ true);
+}
+
+std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getKnownDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level) const
+{
+    return resolveSubcolumn(subcolumn_name, data, initial_array_level, /*throw_if_null=*/ false, /*allow_dynamic_subcolumns=*/ false);
+}
+
+std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::resolveSubcolumn(
+    std::string_view subcolumn_name,
+    const SubstreamData & data,
+    size_t initial_array_level,
+    bool throw_if_null,
+    bool allow_dynamic_subcolumns) const
+{
+    const auto & object_serialization = removeNamedSerializationAndCast<SerializationObject>(data.serialization);
     const auto & typed_paths_serializations = object_serialization.getTypedPathsSerializations();
     const auto & dynamic_path_serialization = object_serialization.getDynamicPathSerialization();
 
@@ -840,7 +760,12 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInf
         /// If there is a type hint subcolumn and it matches the typed path's type
         /// (after normalizing JSON parameters), the hint is redundant — strip it.
         if (!split.type_hint.empty())
+        {
+            /// The type knows the typed path by its name alone, not by a spelling with a hint.
+            if (!allow_dynamic_subcolumns)
+                return nullptr;
             path_subcolumn = removeJSONTypeParameters(split.type_hint) == removeJSONTypeParameters(typed_it->second->getName()) ? split.remaining : split.fullSubcolumn();
+        }
     }
     else
     {
@@ -857,7 +782,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInf
             auto candidate_data = SubstreamData(typed_paths_serializations.at(candidate->first)).withType(candidate->second);
             if (data.column)
                 candidate_data.column = extractLiteralColumn(assert_cast<const ColumnObject &>(*data.column), candidate->first, max_dynamic_types);
-            nested_info = IDataType::getSubcolumnInfo(candidate_subcolumn, candidate_data, initial_array_level, false);
+            nested_info = IDataType::getSubcolumnInfo(candidate_subcolumn, candidate_data, initial_array_level, false, allow_dynamic_subcolumns);
             if (!nested_info)
                 continue;
 
@@ -867,6 +792,10 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInf
             break;
         }
     }
+
+    /// Without a typed path every reading of the name comes from the data.
+    if (typed_it == typed_paths.end() && !allow_dynamic_subcolumns)
+        return nullptr;
 
     /// A typed path wins over the other readings of its name: the special subcolumn of the distinct paths, and a
     /// sub-object or a combined subcolumn whose prefixed name coincides with a path.
@@ -882,7 +811,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInf
 
             auto res = std::make_unique<SubcolumnInfo>();
             res->data = SubstreamData(SerializationObjectDistinctPaths::create(typed_path_names));
-            res->data.type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+            res->data.type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
             /// If column was provided, we should create a column for the requested subcolumn.
             if (data.column)
             {
@@ -918,7 +847,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInf
             const String prefix = *sub_object_subcolumn + ".";
             auto [sub_object_type, sub_object_serialization] = buildSubObjectTypeAndSerialization(
                 prefix, typed_paths, shared_typed_paths, typed_paths_serializations, object_serialization.getSharedTypedPaths(), schema_format,
-                paths_to_skip, path_regexps_to_skip, max_dynamic_paths, max_dynamic_types, getDynamicType(), dynamic_path_serialization);
+                max_dynamic_paths, max_dynamic_types, getDynamicType(), dynamic_path_serialization);
 
             auto res = std::make_unique<SubcolumnInfo>();
             res->data = SubstreamData(sub_object_serialization);
@@ -956,7 +885,8 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInf
                     res->data.column = object_column.getTypedPaths().at(combined_path);
                 }
                 if (shared_typed_paths.contains(combined_path))
-                    res->data.serialization = createSharedTypedPathSerialization(object_serialization, combined_path, res->data.serialization, "");
+                    res->data.serialization = createSharedTypedPathSerialization(
+                        object_serialization, combined_path, res->data.serialization, /*path_subcolumn=*/ "", initial_array_level);
                 else
                     res->data.serialization = SerializationObjectTypedPath::create(res->data.serialization, combined_path);
                 res->substreams_path.emplace_back(ISerialization::Substream::ObjectCombinedPath);
@@ -969,9 +899,10 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInf
             auto dynamic_result_type = getDynamicType();
             auto [sub_object_type, sub_object_serialization] = buildSubObjectTypeAndSerialization(
                 prefix, typed_paths, shared_typed_paths, typed_paths_serializations, object_serialization.getSharedTypedPaths(), schema_format,
-                paths_to_skip, path_regexps_to_skip, max_dynamic_paths, max_dynamic_types, dynamic_result_type, dynamic_path_serialization);
+                max_dynamic_paths, max_dynamic_types, dynamic_result_type, dynamic_path_serialization);
 
-            auto literal_serialization = SerializationObjectDynamicPath::create(dynamic_path_serialization, combined_path, /*path_subcolumn=*/"", dynamic_result_type, dynamic_path_serialization, dynamic_result_type);
+            auto literal_serialization = SerializationObjectDynamicPath::create(
+                dynamic_path_serialization, combined_path, /*path_subcolumn=*/"", initial_array_level, dynamic_result_type, dynamic_path_serialization, dynamic_result_type);
 
             auto res = std::make_unique<SubcolumnInfo>();
             res->data = SubstreamData(SerializationObjectCombinedPath::create(
@@ -1002,7 +933,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInf
         path_subcolumn = split.fullSubcolumn();
         res = std::make_unique<SubcolumnInfo>();
         res->data = SubstreamData(dynamic_path_serialization);
-        res->data.type = std::make_shared<DataTypeDynamic>(max_dynamic_types);
+        res->data.type = make_intrusive<DataTypeDynamic>(max_dynamic_types);
     }
 
     if (data.column)
@@ -1024,23 +955,21 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInf
     if (!path_subcolumn.empty())
     {
         if (!nested_info)
-            nested_info = DB::IDataType::getSubcolumnInfo(path_subcolumn, res->data, initial_array_level, throw_if_null);
+            nested_info = DB::IDataType::getSubcolumnInfo(path_subcolumn, res->data, initial_array_level, throw_if_null, allow_dynamic_subcolumns);
         if (!nested_info)
             return nullptr;
-
-        /// The dynamic and the shared path readers resolve this name again against the path's type alone, at array
-        /// level zero, to extract the subcolumn from a path read from the shared data; an own typed path has streams
-        /// of its own and does not use it.
-        path_subcolumn = getSubcolumnNameForZeroArrayLevel(path_subcolumn, nested_info->substreams_path);
 
         res->data = std::move(nested_info->data);
         res->substreams_path.insert(
             res->substreams_path.end(), nested_info->substreams_path.begin(), nested_info->substreams_path.end());
     }
 
+    /// The dynamic and the shared path readers resolve the subcolumn name again against the path's type alone, at the
+    /// same array level, to extract it from a path read from the shared data; an own typed path has streams of its own.
     if (shared_typed_paths.contains(path))
     {
-        res->data.serialization = createSharedTypedPathSerialization(object_serialization, path, res->data.serialization, path_subcolumn);
+        res->data.serialization = createSharedTypedPathSerialization(
+            object_serialization, path, res->data.serialization, path_subcolumn, initial_array_level);
     }
     else if (typed_paths.contains(path))
     {
@@ -1048,16 +977,67 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInf
     }
     else
     {
-        res->data.serialization = SerializationObjectDynamicPath::create(res->data.serialization, path, path_subcolumn, getDynamicType(), dynamic_path_serialization, res->data.type);
+        res->data.serialization = SerializationObjectDynamicPath::create(
+            res->data.serialization, path, path_subcolumn, initial_array_level, getDynamicType(), dynamic_path_serialization, res->data.type);
     }
 
     return res;
 }
 
+namespace
+{
+
+/// The same type read from the same substreams. Two names of one subcolumn resolve to the same substreams path.
+bool isSameSubcolumn(const IDataType::SubcolumnInfo & lhs, const IDataType::SubcolumnInfo & rhs)
+{
+    auto is_same_substream = [](const ISerialization::Substream & lhs_substream, const ISerialization::Substream & rhs_substream)
+    {
+        return lhs_substream.type == rhs_substream.type && lhs_substream.name_of_substream == rhs_substream.name_of_substream
+            && lhs_substream.variant_element_name == rhs_substream.variant_element_name
+            && lhs_substream.object_path_name == rhs_substream.object_path_name && lhs_substream.bucket == rhs_substream.bucket;
+    };
+
+    return lhs.data.type->equals(*rhs.data.type) && std::ranges::equal(lhs.substreams_path, rhs.substreams_path, is_same_substream);
+}
+
+}
+
+String DataTypeObject::removeRedundantTypeHints(const IDataType & type, std::string_view subcolumn_name)
+{
+    String result(subcolumn_name);
+    std::optional<SubcolumnInfo> subcolumn_info;
+    for (size_t pos = result.find(".:`"); pos != String::npos; pos = result.find(".:`", pos))
+    {
+        ReadBufferFromMemory buf(std::string_view(result).substr(pos + 2));
+        String type_hint;
+        if (!tryReadBackQuotedString(type_hint, buf))
+            break;
+
+        /// The dot before the remaining subcolumn, if any, follows the hint and is kept.
+        size_t hint_end = pos + 2 + buf.count();
+        String candidate = result.substr(0, pos) + result.substr(hint_end);
+
+        if (!subcolumn_info)
+            subcolumn_info = type.tryGetSubcolumnInfo(result);
+        if (!subcolumn_info)
+            break;
+
+        /// Without the hint the name can resolve to another path: with typed paths `a Array(JSON)` and `a.b`,
+        /// ``a.:`Array(JSON)`.b`` reads `b` inside `a`, while `a.b` reads the typed path `a.b`.
+        auto candidate_info = type.tryGetSubcolumnInfo(candidate);
+        if (candidate_info && isSameSubcolumn(*subcolumn_info, *candidate_info))
+            result = std::move(candidate);
+        else
+            pos = hint_end;
+    }
+
+    return result;
+}
+
 static DataTypePtr createObject(const ASTPtr & arguments, const DataTypeObject::SchemaFormat & schema_format)
 {
     if (!arguments || arguments->children.empty())
-        return std::make_shared<DataTypeObject>(schema_format);
+        return make_intrusive<DataTypeObject>(schema_format);
 
     DataTypeObject::TypedPathsMap typed_paths;
     std::unordered_set<String> shared_typed_paths;
@@ -1138,13 +1118,13 @@ static DataTypePtr createObject(const ASTPtr & arguments, const DataTypeObject::
     }
 
     std::sort(path_regexps_to_skip.begin(), path_regexps_to_skip.end());
-    return std::make_shared<DataTypeObject>(schema_format, std::move(typed_paths), std::move(paths_to_skip), std::move(path_regexps_to_skip), max_dynamic_paths, max_dynamic_types, std::move(shared_typed_paths));
+    return make_intrusive<DataTypeObject>(schema_format, std::move(typed_paths), std::move(paths_to_skip), std::move(path_regexps_to_skip), max_dynamic_paths, max_dynamic_types, std::move(shared_typed_paths));
 }
 
 const DataTypePtr & DataTypeObject::getTypeOfSharedData()
 {
     /// Array(Tuple(String, String))
-    thread_local static DataTypePtr type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()}, Names{"paths", "values"}));
+    thread_local static DataTypePtr type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()}, Names{"paths", "values"}));
     return type;
 }
 
@@ -1181,12 +1161,12 @@ void DataTypeObject::updateHashImpl(SipHash & hash) const
 
 DataTypePtr DataTypeObject::getTypeOfNestedObjects() const
 {
-    return std::make_shared<DataTypeObject>(schema_format, max_dynamic_paths / NESTED_OBJECT_MAX_DYNAMIC_PATHS_REDUCE_FACTOR, max_dynamic_types / NESTED_OBJECT_MAX_DYNAMIC_TYPES_REDUCE_FACTOR);
+    return make_intrusive<DataTypeObject>(schema_format, max_dynamic_paths / NESTED_OBJECT_MAX_DYNAMIC_PATHS_REDUCE_FACTOR, max_dynamic_types / NESTED_OBJECT_MAX_DYNAMIC_TYPES_REDUCE_FACTOR);
 }
 
 DataTypePtr DataTypeObject::getDynamicType() const
 {
-    return std::make_shared<DataTypeDynamic>(max_dynamic_types);
+    return make_intrusive<DataTypeDynamic>(max_dynamic_types);
 }
 
 ColumnPtr DataTypeObject::extractCombinedSubcolumn(const String & path, const ColumnPtr & column, bool skip_null_typed_paths) const
@@ -1194,23 +1174,7 @@ ColumnPtr DataTypeObject::extractCombinedSubcolumn(const String & path, const Co
     const auto & object_column = assert_cast<const ColumnObject &>(*column);
     const String prefix = path + ".";
 
-    /// Build sub-object type: collect typed paths that start with prefix, with their SHARED marks.
-    TypedPathsMap typed_sub_paths;
-    std::unordered_set<String> shared_typed_sub_paths;
-    for (const auto & [p, type] : typed_paths)
-    {
-        if (p.starts_with(prefix))
-        {
-            typed_sub_paths[p.substr(prefix.size())] = type;
-            if (shared_typed_paths.contains(p))
-                shared_typed_sub_paths.insert(p.substr(prefix.size()));
-        }
-    }
-
-    /// Skip rules are only relevant while parsing input. This synthetic type represents descendants
-    /// that are already stored, and the original rules refer to paths relative to the root object.
-    auto sub_object_type = std::make_shared<DataTypeObject>(
-        schema_format, typed_sub_paths, std::unordered_set<String>{}, std::vector<String>{}, max_dynamic_paths, max_dynamic_types, shared_typed_sub_paths);
+    auto sub_object_type = createSubObjectType(prefix, typed_paths, shared_typed_paths, schema_format, max_dynamic_paths, max_dynamic_types);
     auto dynamic_result_type = getDynamicType();
 
     DataTypePtr literal_type;
@@ -1445,10 +1409,13 @@ SELECT json['a']['b'], json['c'], json['d'] FROM test;
 └────────────────────────────────────────────┴─────────────────────────┴─────────────────────────┘
 ```
 
-The bracket syntax works for `Nullable(JSON)` as well, and returns the same value and type as the
-equivalent dot syntax, following the same nullability rules as `json.key`: a path that can represent
-`NULL` (`Dynamic`, or a typed path that can be wrapped into `Nullable`) gives `NULL` for a `NULL` row,
-while a non-nullable typed path such as `Array` or `Map` keeps its default value there.
+The bracket syntax `json['key']` returns the value of the [combined sub-column](#reading-json-combined-sub-columns) `json.@key`,
+not of the literal sub-column `json.key`.
+For example, for `{"a" : {"b" : 1}}`, `json['a']` returns `{"b":1}`, while `json.a` returns `NULL`.
+
+The bracket syntax works for `Nullable(JSON)` as well, with the same nullability rules as `json.key`.
+A path that can represent `NULL` (`Dynamic`, or a typed path that can be wrapped into `Nullable`) gives `NULL` for a `NULL` row.
+A non-nullable typed path such as `Array` or `Map` keeps its default value there.
 
 Chained bracket access is flattened into a single JSON path when `optimize_functions_to_subcolumns`
 is enabled, so `json['a']['b']` reads the path `a.b` just like `json.a.b` does: a row where `a` holds
@@ -2098,8 +2065,11 @@ Currently, there are 4 different shared data structure serializations in MergeTr
 
 The serialization version is controlled by MergeTree
 settings [object_shared_data_serialization_version](/reference/settings/merge-tree-settings/object-shared#object_shared_data_serialization_version)
-and [object_shared_data_serialization_version_for_zero_level_parts](/reference/settings/merge-tree-settings/object-shared#object_shared_data_serialization_version_for_zero_level_parts)
-(zero level part is the part created during inserting data into the table, during merges parts have higher level).
+and [object_shared_data_serialization_version_for_small_parts](/reference/settings/merge-tree-settings/object-shared#object_shared_data_serialization_version_for_small_parts).
+The second one is used for small parts: parts created during inserts (unless
+[use_object_shared_data_serialization_version_for_small_parts_on_insert](/reference/settings/merge-tree-settings/use#use_object_shared_data_serialization_version_for_small_parts_on_insert)
+is disabled) and parts below the minimal size
+[min_bytes_for_object_shared_data_main_serialization_version](/reference/settings/merge-tree-settings/min-bytes#min_bytes_for_object_shared_data_main_serialization_version).
 
 Note: changing shared data structure serialization is supported only
 for `v3` [object serialization version](/reference/settings/merge-tree-settings/other#object_serialization_version)

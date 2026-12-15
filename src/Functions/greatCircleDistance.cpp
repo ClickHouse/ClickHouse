@@ -9,6 +9,7 @@
 #include <cmath>
 #include <memory>
 #include <numbers>
+#include <base/sanitizer_defs.h>
 
 
 namespace DB
@@ -121,7 +122,7 @@ struct Impl
         return cos_lut[i] + (cos_lut[i + 1] - cos_lut[i]) * y;
     }
 
-    [[nodiscard]] T fastSin(T x) const
+    [[nodiscard]] NO_SANITIZE_UNSIGNED_OVERFLOW T fastSin(T x) const
     {
         T y = std::abs(x) * (T(COS_LUT_SIZE) / T(PI) / T(2.0));
         size_t i = toIndex(y);
@@ -288,9 +289,9 @@ private:
         }
 
         if (has_float64 && !always_float32)
-            return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeFloat64>();
 
-        return std::make_shared<DataTypeFloat32>();
+        return make_intrusive<DataTypeFloat32>();
     }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override

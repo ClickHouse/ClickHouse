@@ -1224,7 +1224,11 @@ bool canStatisticsTrackMinMax(const DataTypePtr & data_type)
 
 bool canStatisticsTrackSum(const DataTypePtr & data_type)
 {
-    return WhichDataType(data_type).isIntegerOrDecimal();
+    /// `Nullable` is summed over the non-NULL values; `LowCardinality` is not supported.
+    /// The 512-bit types are left out: the state of their sum does not fit in `StatisticsBasicSumStateSize`,
+    /// and making it larger would grow the statistics of every other column.
+    WhichDataType which(removeNullable(data_type));
+    return which.isIntegerOrDecimal() && !which.isInt512() && !which.isUInt512() && !which.isDecimal512();
 }
 
 }

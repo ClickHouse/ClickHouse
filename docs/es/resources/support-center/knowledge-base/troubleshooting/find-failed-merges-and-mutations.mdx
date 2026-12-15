@@ -1,0 +1,196 @@
+---
+title: 'Cómo encontrar fusiones y mutaciones fallidas'
+sidebarTitle: 'Encontrar fusiones y mutaciones fallidas'
+slug: /resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations
+description: 'Las fusiones y mutaciones en segundo plano no aparecen en system.query_log. Sus fallos se pueden consultar en system.part_log, system.text_log, system.mutations y system.replication_queue.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'System Tables', 'Managing Data']
+keywords: ['failed merge', 'failed mutation', 'system.part_log', 'system.text_log', 'system.mutations', 'system.replication_queue', 'MergeMutate']
+---
+
+Las fusiones y mutaciones se ejecutan en segundo plano y no como consultas, por lo que sus errores no aparecen en `system.query_log`. Búsquelos en estas tablas:
+
+| Tabla                                                                    | Qué muestra                                                                                                  |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| [`system.part_log`](/es/reference/system-tables/part_log)                   | Una fila por intento, con el código y el mensaje de error, tanto para fusiones como para mutaciones          |
+| [`system.text_log`](/es/reference/system-tables/text_log)                   | Los mensajes de registro del servidor generados por los hilos en segundo plano, incluidas las trazas de pila |
+| [`system.mutations`](/es/reference/system-tables/mutations)                 | El fallo más reciente de cada mutación sin finalizar                                                         |
+| [`system.replication_queue`](/es/reference/system-tables/replication_queue) | En tablas replicadas, la última excepción de cada fusión o mutación en cola                                  |
+
+Las fusiones y mutaciones fallidas se reintentan, por lo que un mismo problema suele generar el mismo error muchas veces.
+
+## Configuración de ejemplo {#example-setup}
+
+Esta mutación nunca podrá completarse, porque uno de los valores no es un número:
+
+```sql
+CREATE TABLE readings
+(
+    id UInt64,
+    value String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO readings VALUES (1, '10'), (2, '20'), (3, 'n/a');
+
+ALTER TABLE readings UPDATE value = toString(toUInt32(value) * 2) WHERE 1;
+```
+
+El `ALTER` finaliza sin ningún error, ya que la mutación se ejecuta en segundo plano. Las tablas de registros que se usan a continuación se escriben con unos segundos de retraso. Para ver las filas más recientes de inmediato, ejecute primero `SYSTEM FLUSH LOGS`.
+
+## system.part_log {#system-part-log}
+
+Los intentos fallidos tienen un valor de `error` distinto de cero. El tipo de evento es `MergeParts` para una fusión y `MutatePart` para una mutación:
+
+```sql
+SELECT
+    event_type,
+    database,
+    table,
+    part_name,
+    merged_from,
+    errorCodeToName(error) AS error_name,
+    substring(exception, 1, 200) AS exception
+FROM system.part_log
+WHERE event_type IN ('MergeParts', 'MutatePart')
+    AND error != 0
+    AND event_date >= today() - 1
+ORDER BY event_time_microseconds DESC
+LIMIT 1
+FORMAT Vertical;
+```
+
+```text
+Row 1:
+──────
+event_type:  MutatePart
+database:    default
+table:       readings
+part_name:   all_1_1_0_2
+merged_from: ['all_1_1_0']
+error_name:  CANNOT_PARSE_TEXT
+exception:   Code: 6. DB::Exception: Cannot parse string 'n/a' as UInt32: syntax error at begin of string. Note: there are toUInt32OrZero and toUInt32OrNull functions, which returns zero/NULL instead of throwing e
+```
+
+`part_name` es la parte que la operación intentó crear, y `merged_from` enumera sus partes de origen. La columna `exception` contiene el mensaje completo con la traza de pila, por lo que la consulta lo trunca.
+
+Para obtener una visión general de qué está fallando y con qué frecuencia, agrupe las filas idénticas:
+
+```sql
+SELECT
+    hostName() AS host,
+    database,
+    table,
+    event_type,
+    errorCodeToName(error) AS error_name,
+    count() AS failures,
+    max(event_time) AS last_failure
+FROM system.part_log
+WHERE event_type IN ('MergeParts', 'MutatePart')
+    AND error != 0
+    AND event_date >= today() - 1
+GROUP BY ALL
+ORDER BY failures DESC;
+```
+
+Una fusión cancelada, por ejemplo mediante `SYSTEM STOP MERGES`, se registra con el error `ABORTED`. Esto no indica un fallo.
+
+## system.text_log {#system-text-log}
+
+Los hilos en segundo plano que ejecutan las fusiones y mutaciones se llaman `MergeMutate`, por lo que puede filtrar los mensajes de error por nombre de thread:
+
+```sql
+SELECT
+    thread_name,
+    logger_name,
+    substring(message, 1, 200) AS message
+FROM system.text_log
+WHERE level = 'Error'
+    AND thread_name ILIKE '%merge%'
+    AND message ILIKE '%exception%'
+    AND event_date >= today() - 1
+ORDER BY event_time_microseconds DESC
+LIMIT 2
+FORMAT Vertical;
+```
+
+```text
+Row 1:
+──────
+thread_name: MergeMutate
+logger_name: MergeTreeBackgroundExecutor
+message:     Exception while executing background task {880a4bff-c3d2-4440-a1ba-af29e4c9feab::all_1_1_0_2}: Code: 6. DB::Exception: Cannot parse string 'n/a' as UInt32: syntax error at begin of string. Note: there
+
+Row 2:
+──────
+thread_name: MergeMutate
+logger_name: virtual bool DB::MutatePlainMergeTreeTask::executeStep()
+message:     Code: 6. DB::Exception: Cannot parse string 'n/a' as UInt32: syntax error at begin of string. Note: there are toUInt32OrZero and toUInt32OrNull functions, which returns zero/NULL instead of throwing e
+```
+
+El identificador entre llaves es el UUID de la tabla, seguido del nombre de la parte. Seleccione el valor completo de `message` para leer la traza de pila.
+
+## system.mutations {#system-mutations}
+
+En el caso de las mutaciones, la comprobación más rápida es revisar la lista de mutaciones sin finalizar que han fallado al menos una vez:
+
+```sql
+SELECT
+    database,
+    table,
+    mutation_id,
+    command,
+    parts_to_do,
+    latest_failed_part,
+    latest_fail_error_code_name,
+    substring(latest_fail_reason, 1, 200) AS latest_fail_reason
+FROM system.mutations
+WHERE NOT is_done AND latest_fail_reason != ''
+FORMAT Vertical;
+```
+
+```text
+Row 1:
+──────
+database:                    default
+table:                       readings
+mutation_id:                 mutation_2.txt
+command:                     (UPDATE value = toString(toUInt32(value) * 2) WHERE 1)
+parts_to_do:                 1
+latest_failed_part:          all_1_1_0
+latest_fail_error_code_name: CANNOT_PARSE_TEXT
+latest_fail_reason:          Code: 6. DB::Exception: Cannot parse string 'n/a' as UInt32: syntax error at begin of string. Note: there are toUInt32OrZero and toUInt32OrNull functions, which returns zero/NULL instead of throwing e
+```
+
+Una mutación que no puede completarse se reintenta indefinidamente y bloquea las mutaciones que están en cola detrás de ella. Elimínela con [`KILL MUTATION`](/es/reference/statements/kill#kill-mutation):
+
+```sql
+KILL MUTATION WHERE database = 'default' AND table = 'readings' AND mutation_id = 'mutation_2.txt';
+```
+
+Véase también [Cómo resolver el error `TOO_MANY_MUTATIONS`](/es/resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error).
+
+## system.replication_queue {#system-replication-queue}
+
+En las tablas replicadas, las fusiones y mutaciones son entradas de la cola de replicación. Una entrada que falla muestra su último error en `last_exception` y el número de intentos en `num_tries`:
+
+```sql
+SELECT
+    database,
+    table,
+    type,
+    new_part_name,
+    num_tries,
+    last_exception_time,
+    last_exception
+FROM system.replication_queue
+WHERE type IN ('MERGE_PARTS', 'MUTATE_PART') AND last_exception != ''
+ORDER BY num_tries DESC;
+```
+
+## Notas {#notes}
+
+* Todas estas tablas describen el servidor que ejecuta la consulta. En un cluster, o en ClickHouse Cloud, consúltelas en todas las réplicas con la función de tabla [`clusterAllReplicas`](/es/reference/functions/table-functions/cluster), por ejemplo, `FROM clusterAllReplicas('default', system.part_log)`.
+* `system.part_log` y `system.text_log` solo existen si las secciones [`part_log`](/es/reference/settings/server-settings/settings/other#part_log) y [`text_log`](/es/reference/settings/server-settings/settings/other#text_log) están presentes en la configuración del servidor. El archivo de configuración que se incluye con ClickHouse contiene ambas.

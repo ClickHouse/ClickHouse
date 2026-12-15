@@ -2621,6 +2621,7 @@ message SystemCommand {
         /// Fail points are node-local, so no `ON CLUSTER`
         bool disable_all_failpoints = 126;
         ResetFileLog reset_filelog = 127;
+        bool drop_ai_call_result_cache = 128;
     }
 }
 
@@ -2685,6 +2686,7 @@ message Kill {
     enum KillEnum {
         QUERY = 1;
         MUTATION = 2;
+        TRANSACTION = 3;
     }
     required KillEnum command = 1;
     optional Cluster cluster = 2;

@@ -1,0 +1,33 @@
+-- the types
+Nullable(DateTime64(7, \'UTC\'))	Nullable(DateTime64(7, \'Asia/Kolkata\'))	Nullable(DateTime64(7, \'UTC\'))	Nullable(DateTime64(7, \'UTC\'))	Nullable(DateTime64(7, \'UTC\'))
+-- rows that differ from the general calculation, by the size of the bin
+1 tick	0	0	0	0	0	0	4000	6667	1
+1.5 ticks	0	0	0	0	0	0	4000	6667	1
+1 second	0	0	0	0	0	0	4000	6667	1
+1.5 seconds	0	0	0	0	0	0	4000	6667	1
+37 seconds	0	0	0	0	0	0	4000	6667	1
+1 minute	0	0	0	0	0	0	4000	6667	1
+1 day	0	0	0	0	0	0	4000	6667	1
+100 years	0	0	0	0	0	0	4000	6667	1
+zero	0	0	0	0	0	0	20000	20000	0
+negative	0	0	0	0	0	0	20000	20000	0
+-- rows that differ from toStartOfInterval
+0	0	0	0	0	0	0
+-- the same instant in another time zone
+0	Asia/Kolkata
+-- the first and the last second of a DateTime, a constant, an empty block
+1970-01-01 00:00:00.0000000
+1970-01-01 00:00:00.0000000
+1970-01-01 00:01:00.0000000
+2106-02-07 06:28:00.0000000
+2026-08-01 12:00:00.0000000	Nullable(DateTime64(7, \'UTC\'))
+0
+-- bin_at of a DateTime64 column, a fixed point before, inside and after the values
+0	0	0	0
+-- a block with a value whose calculation does not fit into 64 bits
+0	10000	0
+-- in the Kusto dialect
+16487	20000	1970-01-09 00:00:00.0000000	2106-02-07 00:00:00.0000000
+0	2005-07-06 10:27:03	2005-07-06 10:27:00.0000000	\N	1970-01-01 00:10:00.0000000
+1	2041-10-09 15:58:20	2041-10-09 15:58:00.0000000	2041-10-09 15:00:00.0000000	1970-01-01 00:01:00.0000000
+2	2099-06-08 04:49:39	2099-06-08 04:49:00.0000000	2099-06-08 04:00:00.0000000	1970-01-01 00:06:00.0000000
