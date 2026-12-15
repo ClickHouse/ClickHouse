@@ -280,9 +280,10 @@ static void tryApply(
     QueryDAG query;
     if (!query.build(input_node))
         return;
-    /// Stateful functions (`rowNumberInAllBlocks`, `runningDifference`, ...) depend on all rows they process, so their
-    /// values would change for the kept rows too.
-    if (query.dag && query.dag->hasStatefulFunctions())
+    /// Stateful functions (`rowNumberInAllBlocks`, `runningDifference`, ...) depend on all rows they process, and functions
+    /// that are not deterministic in scope of the query (`blockSize`, `rand`, ...) depend on the block or the call, so
+    /// their values would change for the kept rows too.
+    if (query.dag && query.dag->hasNonDeterministicOrStatefulFunctions())
         return;
 
     QueryPlan::Node * node = &input_node;
@@ -695,9 +696,10 @@ static void tryApplyToLimitBy(const LimitByStep & limit_by, QueryPlan::Node & li
     {
         /// `arrayJoin` above the sort (e.g. with `query_plan_lower_array_join_function = 0`) changes the number of
         /// rows: a row of the run that proves a granule unnecessary may produce none. Stateful functions depend on all
-        /// sorted rows, so they would change for the kept rows too.
+        /// sorted rows, and functions that are not deterministic in scope of the query (`blockSize`, ...) on the block,
+        /// so they would change for the kept rows too.
         if (node->children.size() != 1 || expression->getExpression().hasArrayJoin()
-            || expression->getExpression().hasStatefulFunctions())
+            || expression->getExpression().hasNonDeterministicOrStatefulFunctions())
             return;
         expressions.push_back(expression);
         node = node->children.front();
