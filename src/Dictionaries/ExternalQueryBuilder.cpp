@@ -1,6 +1,5 @@
 #include <Dictionaries/ExternalQueryBuilder.h>
 
-#include <boost/range/join.hpp>
 
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -358,7 +357,7 @@ std::string ExternalQueryBuilder::composeLoadKeysQuery(
         writeString("SELECT ", out);
 
         auto first = true;
-        for (const auto & key_or_attribute : boost::join(*dict_struct.key, dict_struct.attributes))
+        auto write_key_or_attribute = [&](const DictionaryAttribute & key_or_attribute)
         {
             if (!first)
                 writeString(", ", out);
@@ -372,7 +371,12 @@ std::string ExternalQueryBuilder::composeLoadKeysQuery(
             }
 
             writeQuoted(key_or_attribute.name, out);
-        }
+        };
+
+        for (const auto & key : *dict_struct.key)
+            write_key_or_attribute(key);
+        for (const auto & attribute : dict_struct.attributes)
+            write_key_or_attribute(attribute);
 
         writeString(" FROM ", out);
         if (!db.empty())

@@ -1,7 +1,7 @@
 #include <Backups/BackupDataFileNameGeneratorType.h>
 #include <Common/Exception.h>
 
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 
 namespace DB
 {

@@ -4,7 +4,7 @@
 #include <Common/Exception.h>
 #include <Formats/FormatSettings.h>
 
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 
 
 namespace DB

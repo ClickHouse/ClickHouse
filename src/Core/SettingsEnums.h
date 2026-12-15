@@ -29,6 +29,7 @@
 #include <Common/ShellCommandSettings.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
+#include <ranges>
 
 namespace DB
 {
@@ -90,7 +91,7 @@ constexpr auto getEnumValues();
             return it->second; \
         String msg; \
         bool need_comma = false; \
-        for (auto & name : map | boost::adaptors::map_keys) \
+        for (auto & name : map | std::views::keys) \
         { \
             if (std::exchange(need_comma, true)) \
                 msg += ", "; \
