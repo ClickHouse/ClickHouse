@@ -3654,6 +3654,7 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
                     }
                 }
             }
+            row_subgroup.rows_pass_before_prewhere = row_subgroup.filter.rows_pass;
 
             row_subgroup.columns.resize(primitive_columns.size());
             row_subgroup.output = VectorWithMemoryTracking<OutputColumnState>(extended_sample_block.columns());
@@ -5300,7 +5301,8 @@ ColumnPtr & Reader::getOrFormOutputColumn(const RowGroup & row_group, RowSubgrou
         }
         /// Normally output column is formed by decodePrimitiveColumn. But if the column is missing
         /// in the file, and we're returning default values, or if the column is served from the
-        /// columns cache, we form it here, i.e. during prewhere or delivery.
+        /// columns cache, we form it here, i.e. during prewhere or delivery, or in a task of the
+        /// main step if rows are copied out of the cache (see `ReadManager::addTasksToReadColumns`).
         chassert(state.column || cached_column || (info.primitive_start == info.primitive_end));
         if (!state.column && cached_column)
         {
@@ -5346,6 +5348,34 @@ ColumnPtr & Reader::getOrFormOutputColumn(const RowGroup & row_group, RowSubgrou
     return state.column;
 }
 
+bool Reader::copiesOutputColumnFromColumnsCache(const RowGroup & row_group, const RowSubgroup & row_subgroup, size_t idx_in_output_block) const
+{
+    if (row_subgroup.filter.rows_pass == 0)
+        return false;
+    if (row_group.cached_columns.empty() || row_group.cached_columns[idx_in_output_block].empty())
+        return false;
+    if (row_subgroup.output.at(idx_in_output_block).column)
+        return false;
+
+    /// The same conditions as in `getOrFormOutputColumn`.
+    const size_t chunk = row_subgroup.start_row_idx / COLUMNS_CACHE_CHUNK_ROWS;
+    const ColumnPtr & cached_column = row_group.cached_columns[idx_in_output_block].at(chunk);
+    const bool is_whole_chunk = row_subgroup.filter.rows_pass == row_subgroup.filter.rows_total
+        && row_subgroup.start_row_idx == chunk * COLUMNS_CACHE_CHUNK_ROWS
+        && row_subgroup.filter.rows_total == cached_column->size();
+    return !is_whole_chunk;
+}
+
+double Reader::estimateCachedColumnMemoryBytes(const RowGroup & row_group, const RowSubgroup & row_subgroup, size_t idx_in_output_block) const
+{
+    const size_t chunk = row_subgroup.start_row_idx / COLUMNS_CACHE_CHUNK_ROWS;
+    const ColumnPtr & cached_column = row_group.cached_columns.at(idx_in_output_block).at(chunk);
+    if (cached_column->empty())
+        return 0;
+    return static_cast<double>(cached_column->byteSize()) * static_cast<double>(row_subgroup.filter.rows_pass)
+        / static_cast<double>(cached_column->size());
+}
+
 Chunk Reader::formChunk(const RowGroup & row_group, RowSubgroup & row_subgroup)
 {
     Columns output(sample_block->columns());
@@ -5365,6 +5395,18 @@ size_t Reader::approxBytesRead(const RowGroup & row_group, size_t num_rows) cons
         selected_columns_compressed_bytes += size_t(
             getColumnChunk(row_group.row_group_idx, primitive_column.column_idx).meta_data.total_compressed_size);
     return selected_columns_compressed_bytes * num_rows / std::max(size_t(1), size_t(row_group.meta->num_rows));
+}
+
+size_t Reader::approxBytesReadByFilterSteps(const RowGroup & row_group, size_t num_rows, size_t last_step) const
+{
+    /// `first_step_to_calculate` is the step that reads the column first: 0 for the main step, which never runs here,
+    /// and `SIZE_MAX` for a column that is never read.
+    size_t filter_columns_compressed_bytes = 0;
+    for (const auto & primitive_column : primitive_columns)
+        if (primitive_column.first_step_to_calculate >= 1 && primitive_column.first_step_to_calculate <= last_step)
+            filter_columns_compressed_bytes += size_t(
+                getColumnChunk(row_group.row_group_idx, primitive_column.column_idx).meta_data.total_compressed_size);
+    return filter_columns_compressed_bytes * num_rows / std::max(size_t(1), size_t(row_group.meta->num_rows));
 }
 
 /// Shrinking reallocates a column, so it is skipped when only a little memory would be freed.
