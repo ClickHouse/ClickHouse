@@ -1009,7 +1009,7 @@ Status ArrowFlightServer::getFlightInfo(const AuthMiddleware & auth, const Fligh
         schema = ArrowIPC::frameMessage(table->schema);
         total_rows = table->num_rows;
         total_bytes = table->num_bytes;
-        auto ticket_info = calls_data->createTicket(table);
+        auto ticket_info = calls_data->createTicket(table, auth.getUserID());
         addEndpoint(result, ticket_info->ticket, ticket_info->expiration_time);
     }
     else
@@ -1027,7 +1027,7 @@ Status ArrowFlightServer::getFlightInfo(const AuthMiddleware & auth, const Fligh
         {
             total_rows += t->num_rows;
             total_bytes += t->num_bytes;
-            auto ticket_info = calls_data->createTicket(t);
+            auto ticket_info = calls_data->createTicket(t, auth.getUserID());
             addEndpoint(result, ticket_info->ticket, ticket_info->expiration_time);
         }
     }
@@ -1051,8 +1051,8 @@ Status ArrowFlightServer::getSchema(const AuthMiddleware & auth, const FlightDes
     if ((request.type() == FlightDescriptor::CMD) && hasPollDescriptorPrefix(request.cmd()))
     {
         const String & poll_descriptor = request.cmd();
-        FLIGHT_RETURN_NOT_OK(calls_data->extendPollDescriptorExpirationTime(poll_descriptor));
-        FLIGHT_ASSIGN_OR_RAISE(auto poll_info, calls_data->getPollDescriptorInfo(poll_descriptor))
+        FLIGHT_RETURN_NOT_OK(calls_data->extendPollDescriptorExpirationTime(poll_descriptor, auth.getUserID()));
+        FLIGHT_ASSIGN_OR_RAISE(auto poll_info, calls_data->getPollDescriptorInfo(poll_descriptor, auth.getUserID()))
         schema = poll_info->schema;
     }
     else
@@ -1134,9 +1134,9 @@ Status ArrowFlightServer::pollFlightInfo(const AuthMiddleware & auth, const Flig
     if ((request.type() == FlightDescriptor::CMD) && hasPollDescriptorPrefix(request.cmd()))
     {
         const String & poll_descriptor = request.cmd();
-        FLIGHT_RETURN_NOT_OK(evaluatePollDescriptor(poll_descriptor));
-        FLIGHT_RETURN_NOT_OK(calls_data->extendPollDescriptorExpirationTime(poll_descriptor));
-        FLIGHT_ASSIGN_OR_RAISE(poll_info, calls_data->getPollDescriptorInfo(poll_descriptor))
+        FLIGHT_RETURN_NOT_OK(evaluatePollDescriptor(poll_descriptor, auth.getUserID()));
+        FLIGHT_RETURN_NOT_OK(calls_data->extendPollDescriptorExpirationTime(poll_descriptor, auth.getUserID()));
+        FLIGHT_ASSIGN_OR_RAISE(poll_info, calls_data->getPollDescriptorInfo(poll_descriptor, auth.getUserID()))
         original_flight_descriptor = poll_info->original_flight_descriptor;
         query_id = poll_info->query_id;
         schema = poll_info->schema;
@@ -1157,7 +1157,7 @@ Status ArrowFlightServer::pollFlightInfo(const AuthMiddleware & auth, const Flig
 
         if (table)
         {
-            auto ticket_info = calls_data->createTicket(table);
+            auto ticket_info = calls_data->createTicket(table, auth.getUserID());
             protocol::PollInfo result;
             auto & flight_info = *result.mutable_info();
             addEndpoint(flight_info, ticket_info->ticket, ticket_info->expiration_time);
@@ -1196,7 +1196,7 @@ Status ArrowFlightServer::pollFlightInfo(const AuthMiddleware & auth, const Flig
 
         original_flight_descriptor = request;
         query_id = query_context->getCurrentQueryId();
-        auto next_info = calls_data->createPollDescriptor(std::move(poll_session), original_flight_descriptor, query_id);
+        auto next_info = calls_data->createPollDescriptor(std::move(poll_session), original_flight_descriptor, query_id, auth.getUserID());
         next_poll_descriptor = *next_info;
     }
 
@@ -1246,14 +1246,14 @@ Status ArrowFlightServer::pollFlightInfo(const AuthMiddleware & auth, const Flig
 ///
 /// NOTE: The current implementation doesn't allow to set a timeout to avoid blocking calls as it's suggested in the documentation
 /// for PollFlightInfo (see https://arrow.apache.org/docs/format/Flight.html#downloading-data-by-running-a-heavy-query).
-Status ArrowFlightServer::evaluatePollDescriptor(const String & poll_descriptor)
+Status ArrowFlightServer::evaluatePollDescriptor(const String & poll_descriptor, const UUID & user_id)
 {
-    FLIGHT_ASSIGN_OR_RAISE(auto poll_session, calls_data->startEvaluation(poll_descriptor))
+    FLIGHT_ASSIGN_OR_RAISE(auto poll_session, calls_data->startEvaluation(poll_descriptor, user_id))
 
     if (!poll_session)
     {
         /// Already evaluated.
-        FLIGHT_ASSIGN_OR_RAISE(auto info, calls_data->getPollDescriptorInfo(poll_descriptor))
+        FLIGHT_ASSIGN_OR_RAISE(auto info, calls_data->getPollDescriptorInfo(poll_descriptor, user_id))
         if (!info->evaluated)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Session is not attached to non-evaluated poll descriptor {}", poll_descriptor);
         return *info->status;
@@ -1278,7 +1278,7 @@ Status ArrowFlightServer::evaluatePollDescriptor(const String & poll_descriptor)
             Chunks chunks;
             chunks.emplace_back(Chunk{std::move(block).getColumns(), rows});
             auto table = ArrowFlight::flightTable(header, chunks, poll_session->queryContext(), poll_session->getSchema());
-            auto ticket_info = calls_data->createTicket(table);
+            auto ticket_info = calls_data->createTicket(table, user_id);
             ticket = ticket_info->ticket;
             break;
         }
@@ -1296,7 +1296,7 @@ Status ArrowFlightServer::evaluatePollDescriptor(const String & poll_descriptor)
         return error_status;
     }
 
-    auto info_res = calls_data->getPollDescriptorInfo(poll_descriptor);
+    auto info_res = calls_data->getPollDescriptorInfo(poll_descriptor, user_id);
     if (!info_res.ok())
     {
         if (ticket)
@@ -1323,7 +1323,7 @@ Status ArrowFlightServer::doGet(const AuthMiddleware & auth, const protocol::Tic
 
     if (hasTicketPrefix(request.ticket()))
     {
-        FLIGHT_ASSIGN_OR_RAISE(auto ticket_info, calls_data->getTicketInfo(request.ticket()))
+        FLIGHT_ASSIGN_OR_RAISE(auto ticket_info, calls_data->getTicketInfo(request.ticket(), auth.getUserID()))
         table = ticket_info->table;
         should_cancel_ticket = cancel_ticket_after_do_get;
     }
