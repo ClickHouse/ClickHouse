@@ -116,6 +116,9 @@ ORDER BY key
 
 [Nullable(T)](/ko/reference/data-types/nullable) 및 [LowCardinality()](/ko/reference/data-types/lowcardinality) 타입의 컬럼도 지원되며, `Array(Nullable(String or FixedString))`도 포함됩니다.
 
+`Array(Array(String))`과 같은 중첩 배열은 지원되지 않습니다.
+대신 [arrayFlatten](/ko/reference/functions/regular-functions/array-functions#arrayFlatten) 등으로 배열을 평탄화한 뒤, 평탄화된 배열(flattened array)에 인덱스를 생성하십시오.
+
 또는 기존 테이블에 텍스트 인덱스를 추가하려면:
 
 ```sql title="Query"
@@ -190,7 +193,26 @@ ALTER TABLE table DROP INDEX text_idx;
 * `array`는 토큰화를 수행하지 않습니다. 즉, 각 행 값 자체가 하나의 토큰입니다(함수 [array](/ko/reference/functions/regular-functions/array-functions#array) 참조). 다른 시스템과의 호환성을 위해 `keyword`를 `array`의 별칭으로 사용할 수 있습니다.
 * `keyValuePairs`는 `Map` 컬럼의 key-value 쌍을 하나의 토큰으로 결합합니다. 이를 통해 `WHERE map['key'] = 'value'`, `WHERE map['key'] IN ('value1', 'value2')` 또는 `WHERE mapContainsKeyValue(map, 'key', 'value')`와 같이 키와 값을 결합한 lookup을 수행할 수 있습니다([`keyValuePairs` 토크나이저](#tokenizer-key-value-pairs) 참조).
 
-사용 가능한 모든 토크나이저는 [system.tokenizers](/ko/reference/system-tables/tokenizers)에 나열되어 있습니다.
+사용 가능한 모든 토크나이저는 [system.tokenizers](/ko/reference/system-tables/tokenizers)에서 확인할 수 있습니다.
+
+각 토크나이저는 다음 버전부터 사용할 수 있습니다.
+
+| 토크나이저             | 지원 시작 버전                                |
+| ----------------- | --------------------------------------- |
+| `splitByNonAlpha` | 25.10                                   |
+| `splitByString`   | 25.10                                   |
+| `ngrams`          | 25.10                                   |
+| `sparseGrams`     | 25.10                                   |
+| `array`           | 25.10 (26.8부터 별칭 `keyword` 제공)          |
+| `asciiCJK`        | 26.4 (26.3에서는 `unicode_word`라는 이름으로 제공) |
+| `japanese`        | 26.8                                    |
+| `icu`             | 26.8                                    |
+| `chinese`         | 26.8                                    |
+| `splitByRegexp`   | 26.8 (26.9부터 `match_tokens` 인수 지원)      |
+| `keyValuePairs`   | 26.9                                    |
+
+텍스트 인덱스(Text indexes)는 버전 25.11까지는 실험적 기능이며, 버전 25.12와 26.1에서는 베타 기능입니다.
+버전 26.2부터는 일반 제공(GA)됩니다.
 
 ### 일본어 토크나이저 딕셔너리 {#japanese-tokenizer-dictionary}
 
@@ -709,6 +731,46 @@ SHOW CREATE TABLE table;
 매우 큰 인덱스 세분화 수준은 텍스트 인덱스가 파트 전체에 대해 생성되도록 보장합니다.
 명시적으로 지정된 인덱스 세분화 수준은 무시됩니다.
 
+### 하나의 컬럼에 여러 텍스트 인덱스 생성 {#multiple-text-indexes}
+
+각 인덱스 표현식에는 텍스트 인덱스를 최대 1개만 생성할 수 있습니다.
+같은 표현식에 두 번째 텍스트 인덱스를 생성하려고 하면, 다른 토크나이저나 전처리기를 사용하더라도 거부됩니다.
+
+```sql
+CREATE TABLE tab
+(
+    key UInt64,
+    str String,
+    INDEX idx_words str TYPE text(tokenizer = splitByNonAlpha),
+    INDEX idx_ngrams str TYPE text(tokenizer = ngrams(3))
+)
+ENGINE = MergeTree
+ORDER BY key; -- fails: Column `str` must not have more than one text index
+```
+
+동일한 컬럼에 대해 서로 다른 표현식으로 여러 텍스트 인덱스를 생성할 수 있습니다.
+
+```sql
+CREATE TABLE tab
+(
+    key UInt64,
+    str String,
+    INDEX idx_words str TYPE text(tokenizer = splitByNonAlpha),
+    INDEX idx_ngrams lower(str) TYPE text(tokenizer = ngrams(3))
+)
+ENGINE = MergeTree
+ORDER BY key;
+```
+
+각 쿼리는 검색 대상 표현식에 해당하는 인덱스를 사용합니다:
+
+```sql
+SELECT count() FROM tab WHERE hasToken(str, 'ClickHouse'); -- uses idx_words
+SELECT count() FROM tab WHERE hasAnyTokens(lower(str), 'cli'); -- uses idx_ngrams
+```
+
+예를 들어, 하나의 `Map` 컬럼에 `keyValuePairs` 인덱스, `mapKeys` 인덱스, `mapValues` 인덱스를 동시에 생성할 수 있습니다.
+
 ## 텍스트 인덱스 사용 {#using-a-text-index}
 
 SELECT 쿼리에서 텍스트 인덱스를 사용하는 방법은 간단합니다. 일반적인 문자열 검색 함수가 자동으로 인덱스를 활용하기 때문입니다.
@@ -1084,7 +1146,10 @@ SELECT * FROM logs WHERE has(mapValues(attributes), '192.168.1.1'); -- slow full
 
 #### `keyValuePairs` 토크나이저를 사용한 키-값 결합 조회 {#tokenizer-key-value-pairs}
 
-특정 값을 가진 특정 키를 검색하는 경우, 맵 컬럼 자체에 `keyValuePairs` 토크나이저를 사용하십시오:
+`keyValuePairs` 토크나이저는 버전 26.9부터 사용할 수 있습니다.
+`IN` 및 `mapContainsKeyValue` 함수를 사용한 조회는 버전 26.10부터 인덱스로 처리됩니다.
+
+특정 값을 가진 특정 키를 검색하는 경우, Map 컬럼 자체에 `keyValuePairs` 토크나이저를 사용하십시오:
 
 ```sql
 ALTER TABLE logs ADD INDEX attributes_kv_idx attributes TYPE text(tokenizer = keyValuePairs);
@@ -1109,14 +1174,14 @@ SELECT * FROM logs WHERE mapContainsKeyValue(attributes, 'level', 'error');
 
 다음과 같은 제약이 적용됩니다:
 
-* 인덱스는 키와 값이 `String` 또는 `LowCardinality(String)` 타입인 맵에 대해 생성해야 합니다.
+* 인덱스는 키와 값이 `String` 또는 `LowCardinality(String)` 타입인 Map에 대해 생성해야 합니다.
   `FixedString`은 거부됩니다. 컬럼에는 패딩 바이트가 저장되지만 검색에 사용되는 상수에는 저장되지 않아, 아무런 경고 없이 행을 놓칠 수 있기 때문입니다.
   `Nullable`은 인코딩이 빈 값과 `NULL`을 구분할 수 없기 때문에 거부됩니다.
 * `preprocessor`, `postprocessor`, `support_phrase_search` 인수는 테이블 생성 시 거부됩니다.
-* 현재까지는 맵 원소에 대한 `=` 및 `IN` 연산과 `mapContainsKeyValue`만 인덱스로 처리됩니다.
-  `mapContainsKey`, `mapContainsValue`, 이들의 `*Like` 변형 등 그 밖의 맵 검색은 브루트포스 스캔으로 폴백됩니다.
+* 현재까지는 Map 원소에 대한 `=` 및 `IN` 연산과 `mapContainsKeyValue`만 인덱스로 처리됩니다.
+  `mapContainsKey`, `mapContainsValue`, 이들의 `*Like` 변형 등 그 밖의 Map 검색은 브루트포스 스캔으로 폴백됩니다.
   인덱스는 패딩 바이트를 저장하지 않으므로, `FixedString` 타입의 검색 패턴도 마찬가지로 폴백됩니다.
-* `map['key'] IN (...)`은 맵 원소를 단독으로 비교할 때만 인덱스를 사용합니다. `(map['key'], id) IN (('error', 1))`은 브루트포스 스캔으로 폴백되는데, 토큰 합집합만으로는 행이 같은 집합 원소의 나머지 튜플 구성 요소와도 일치하는지 판단할 수 없기 때문입니다.
+* `map['key'] IN (...)`은 Map 원소를 단독으로 비교할 때만 인덱스를 사용합니다. `(map['key'], id) IN (('error', 1))`은 브루트포스 스캔으로 폴백되는데, 토큰 합집합만으로는 행이 같은 집합 원소의 나머지 튜플 구성 요소와도 일치하는지 판단할 수 없기 때문입니다.
   서브쿼리에서 생성된 집합은 그래뉼을 건너뛰는 데에는 사용되지만, 직접 읽기에는 사용되지 않습니다.
   `ENGINE = Set` 테이블에서 가져온 집합은 전혀 사용되지 않습니다. 쿼리가 실행되는 동안 해당 테이블에 동시 `INSERT`가 발생하면 집합이 변경되기 때문입니다.
 * `map['key']`는 키가 없을 때 값 타입의 기본값을 반환하므로, 해당 키를 포함하지 않아 토큰이 없는 행에 대해서도 `map['key'] = ''`가 참이 됩니다.

@@ -63,7 +63,7 @@ Dado um token de busca, essa estrutura de índice permite localizar rapidamente 
 
 ## Criando um índice de texto {#creating-a-text-index}
 
-Os índices de texto estão disponíveis de forma geral (GA) no ClickHouse 26.2 e versões mais recentes.
+Os índices de texto estão geralmente disponíveis (GA) no ClickHouse 26.2 e versões mais recentes.
 Nessas versões, não é necessário configurar nenhuma configuração especial para usar o índice de texto.
 Recomendamos fortemente usar versões do ClickHouse &gt;= 26.2 em produção.
 
@@ -115,6 +115,9 @@ ORDER BY key
 * [JSON](/pt-BR/reference/data-types/newjson) (por meio das funções [JSONAllPaths](/pt-BR/reference/functions/regular-functions/json-functions#JSONAllPaths) e [`JSONAllValues`](/pt-BR/reference/functions/regular-functions/json-functions#JSONAllValues)).
 
 Colunas do tipo [Nullable(T)](/pt-BR/reference/data-types/nullable) e [LowCardinality()](/pt-BR/reference/data-types/lowcardinality) também são suportadas, incluindo `Array(Nullable(String or FixedString))`.
+
+Arrays aninhados, como `Array(Array(String))`, não são suportados.
+Em vez disso, indexe um array achatado, por exemplo, com [arrayFlatten](/pt-BR/reference/functions/regular-functions/array-functions#arrayFlatten).
 
 Como alternativa, para adicionar um índice de texto a uma tabela existente:
 
@@ -191,6 +194,25 @@ ALTER TABLE table DROP INDEX text_idx;
 * `keyValuePairs` combina os pares chave-valor de uma coluna `Map` em um único token. Isso ajuda a realizar lookups combinados de chave-valor, como `WHERE map['key'] = 'value'`, `WHERE map['key'] IN ('value1', 'value2')` ou `WHERE mapContainsKeyValue(map, 'key', 'value')` (consulte [o tokenizador `keyValuePairs`](#tokenizer-key-value-pairs)).
 
 Todos os tokenizadores disponíveis estão listados em [system.tokenizers](/pt-BR/reference/system-tables/tokenizers).
+
+Os tokenizadores estão disponíveis a partir das seguintes versões:
+
+| Tokenizador       | Disponível desde                           |
+| ----------------- | ------------------------------------------ |
+| `splitByNonAlpha` | 25.10                                      |
+| `splitByString`   | 25.10                                      |
+| `ngrams`          | 25.10                                      |
+| `sparseGrams`     | 25.10                                      |
+| `array`           | 25.10 (alias `keyword` desde 26.8)         |
+| `asciiCJK`        | 26.4 (chamado `unicode_word` na 26.3)      |
+| `japanese`        | 26.8                                       |
+| `icu`             | 26.8                                       |
+| `chinese`         | 26.8                                       |
+| `splitByRegexp`   | 26.8 (argumento `match_tokens` desde 26.9) |
+| `keyValuePairs`   | 26.9                                       |
+
+Os índices de texto são experimentais até a versão 25.11 e estão em Beta nas versões 25.12 e 26.1.
+Eles estão geralmente disponíveis a partir da versão 26.2.
 
 ### Dicionário do tokenizador japonês {#japanese-tokenizer-dictionary}
 
@@ -709,6 +731,46 @@ SHOW CREATE TABLE table;
 A granularidade de índice enorme garante que o índice de texto seja criado para a parte inteira.
 Uma granularidade de índice especificada explicitamente é ignorada.
 
+### Vários índices de texto em uma coluna {#multiple-text-indexes}
+
+Cada expressão de índice pode ter no máximo um índice de texto.
+Um segundo índice de texto sobre a mesma expressão é rejeitado, mesmo que use outro tokenizador ou um pré-processador:
+
+```sql
+CREATE TABLE tab
+(
+    key UInt64,
+    str String,
+    INDEX idx_words str TYPE text(tokenizer = splitByNonAlpha),
+    INDEX idx_ngrams str TYPE text(tokenizer = ngrams(3))
+)
+ENGINE = MergeTree
+ORDER BY key; -- fails: Column `str` must not have more than one text index
+```
+
+É possível criar índices de texto em diferentes expressões sobre a mesma coluna:
+
+```sql
+CREATE TABLE tab
+(
+    key UInt64,
+    str String,
+    INDEX idx_words str TYPE text(tokenizer = splitByNonAlpha),
+    INDEX idx_ngrams lower(str) TYPE text(tokenizer = ngrams(3))
+)
+ENGINE = MergeTree
+ORDER BY key;
+```
+
+Cada consulta usa o índice da expressão em que faz a busca:
+
+```sql
+SELECT count() FROM tab WHERE hasToken(str, 'ClickHouse'); -- uses idx_words
+SELECT count() FROM tab WHERE hasAnyTokens(lower(str), 'cli'); -- uses idx_ngrams
+```
+
+Por exemplo, uma coluna `Map` pode ter, ao mesmo tempo, um índice `keyValuePairs`, um índice `mapKeys` e um índice `mapValues`.
+
 ## Usando um índice de texto {#using-a-text-index}
 
 Usar um índice de texto em consultas SELECT é simples, pois as funções comuns de busca em strings usarão o índice automaticamente.
@@ -1082,9 +1144,12 @@ SELECT * FROM logs WHERE has(mapValues(attributes), '192.168.1.1'); -- slow full
 A solução é um índice de texto na coluna [Map](/pt-BR/reference/data-types/map).
 Qual índice criar depende do que você pesquisa: uma chave junto com seu valor, ou chaves e valores de forma independente.
 
-#### Lookups combinados de chave-valor com o tokenizer `keyValuePairs` {#tokenizer-key-value-pairs}
+#### Consultas combinadas de chave-valor com o tokenizador `keyValuePairs` {#tokenizer-key-value-pairs}
 
-Use o tokenizer `keyValuePairs` na própria coluna `Map` quando precisar buscar uma chave específica que contenha um valor específico:
+O tokenizador `keyValuePairs` está disponível a partir da versão 26.9.
+Desde a versão 26.10, consultas com `IN` e com a função `mapContainsKeyValue` são respondidas a partir do índice.
+
+Use o tokenizador `keyValuePairs` na própria coluna `Map` quando precisar buscar uma chave específica que contenha um valor específico:
 
 ```sql
 ALTER TABLE logs ADD INDEX attributes_kv_idx attributes TYPE text(tokenizer = keyValuePairs);
@@ -1100,7 +1165,7 @@ SELECT * FROM logs WHERE attributes['level'] IN ('error', 'warning'); -- one ind
 SELECT * FROM logs WHERE mapContainsKeyValue(attributes, 'level', 'error');
 ```
 
-O tokenizer combina cada par `(key, value)` de uma linha em um único token, de modo que o índice saiba qual valor pertence a qual chave.
+O tokenizador combina cada par `(key, value)` de uma linha em um único token, de modo que o índice saiba qual valor pertence a qual chave.
 Os índices `mapKeys` e `mapValues` descritos abaixo não conseguem responder a esse tipo de consulta, porque indexam chaves e valores de forma independente: eles conseguem dizer que algum atributo de uma linha tem o valor `error`, mas não que se tratava do atributo `level`.
 
 Um par é armazenado como o token `key ‖ value ‖ length(key)`.

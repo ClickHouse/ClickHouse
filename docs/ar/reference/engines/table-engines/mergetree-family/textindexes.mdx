@@ -63,7 +63,7 @@ two    : [3]
 
 ## إنشاء فهرس نصي {#creating-a-text-index}
 
-أصبحت الفهارس النصية متاحةً بشكل عام (GA) في ClickHouse الإصدار 26.2 والإصدارات الأحدث.
+أصبحت الفهارس النصية متاحةً عمومًا (GA) في ClickHouse الإصدار 26.2 والإصدارات الأحدث.
 في هذه الإصدارات، لا حاجة إلى تهيئة أي إعدادات خاصة لاستخدام الفهرس النصي.
 نوصي بشدة باستخدام إصدارات ClickHouse ‏&gt;= 26.2 في بيئات الإنتاج.
 
@@ -115,6 +115,9 @@ ORDER BY key
 * [JSON](/ar/reference/data-types/newjson) (باستخدام الدالتين [JSONAllPaths](/ar/reference/functions/regular-functions/json-functions#JSONAllPaths) و[`JSONAllValues`](/ar/reference/functions/regular-functions/json-functions#JSONAllValues)).
 
 كما أن الأعمدة من النوع [Nullable(T)](/ar/reference/data-types/nullable) و[LowCardinality()](/ar/reference/data-types/lowcardinality) مدعومة أيضًا، بما في ذلك `Array(Nullable(String or FixedString))`.
+
+المصفوفات المتداخلة مثل `Array(Array(String))` غير مدعومة.
+ويمكنك عوضًا عن ذلك إنشاء فهرس على مصفوفة مسطّحة، على سبيل المثال باستخدام [arrayFlatten](/ar/reference/functions/regular-functions/array-functions#arrayFlatten).
 
 بدلًا من ذلك، لإضافة فهرس نصي إلى جدول موجود:
 
@@ -190,7 +193,26 @@ ALTER TABLE table DROP INDEX text_idx;
 * `array` لا يُجري أي تقسيم إلى رموز، أي إن كل قيمة في row هي رمز (راجع الدالة [array](/ar/reference/functions/regular-functions/array-functions#array)). للتوافق مع الأنظمة الأخرى، يتوفر `keyword` كاسم مستعار لـ `array`.
 * `keyValuePairs` يدمج key-value pairs الخاصة بـ column من النوع `Map` في رمز واحد. ويساعد ذلك على إجراء lookups مجمّعة للمفاتيح والقيم مثل `WHERE map['key'] = 'value'` أو `WHERE mapContainsKeyValue(map, 'key', 'value')` (راجع [مُقسِّم الرموز `keyValuePairs`](#tokenizer-key-value-pairs)).
 
-جميع مُقسِّمات الرموز المتاحة مُدرجة في [system.tokenizers](/ar/reference/system-tables/tokenizers).
+جميع مُقسِّمات الرموز المتاحة مُدرَجة في [system.tokenizers](/ar/reference/system-tables/tokenizers).
+
+تتوفر مُقسِّمات الرموز بدءًا من الإصدارات التالية:
+
+| مُقسِّم الرموز    | متاح بدءًا من                                |
+| ----------------- | -------------------------------------------- |
+| `splitByNonAlpha` | 25.10                                        |
+| `splitByString`   | 25.10                                        |
+| `ngrams`          | 25.10                                        |
+| `sparseGrams`     | 25.10                                        |
+| `array`           | 25.10 (الاسم البديل `keyword` بدءًا من 26.8) |
+| `asciiCJK`        | 26.4 (باسم `unicode_word` في 26.3)           |
+| `japanese`        | 26.8                                         |
+| `icu`             | 26.8                                         |
+| `chinese`         | 26.8                                         |
+| `splitByRegexp`   | 26.8 (الوسيطة `match_tokens` بدءًا من 26.9)  |
+| `keyValuePairs`   | 26.9                                         |
+
+الفهارس النصية تجريبية (Experimental) حتى الإصدار 25.11، وتجريبية (Beta) في الإصدارين 25.12 و26.1.
+وأصبحت متاحة عمومًا بدءًا من الإصدار 26.2.
 
 ### قاموس مُقسِّم الرموز الياباني {#japanese-tokenizer-dictionary}
 
@@ -665,6 +687,46 @@ SHOW CREATE TABLE table;
 تضمن حبيبية الفهرس الضخمة إنشاء الفهرس النصي لجزء البيانات بأكمله.
 ويُتجاهل أي حبيبية فهرس محددة صراحةً.
 
+### عدة فهارس نصية على عمود واحد {#multiple-text-indexes}
+
+لا يمكن أن يكون لتعبير الفهرس الواحد أكثر من فهرس نصي واحد.
+ويُرفض أي فهرس نصي ثانٍ على التعبير نفسه، حتى لو استخدم مُقسِّم رموز مختلفًا أو معالجًا مسبقًا:
+
+```sql
+CREATE TABLE tab
+(
+    key UInt64,
+    str String,
+    INDEX idx_words str TYPE text(tokenizer = splitByNonAlpha),
+    INDEX idx_ngrams str TYPE text(tokenizer = ngrams(3))
+)
+ENGINE = MergeTree
+ORDER BY key; -- fails: Column `str` must not have more than one text index
+```
+
+يُسمح بإنشاء فهارس نصية على تعابير مختلفة للعمود نفسه:
+
+```sql
+CREATE TABLE tab
+(
+    key UInt64,
+    str String,
+    INDEX idx_words str TYPE text(tokenizer = splitByNonAlpha),
+    INDEX idx_ngrams lower(str) TYPE text(tokenizer = ngrams(3))
+)
+ENGINE = MergeTree
+ORDER BY key;
+```
+
+يستخدم كل استعلام فهرسَ التعبير الذي يبحث فيه:
+
+```sql
+SELECT count() FROM tab WHERE hasToken(str, 'ClickHouse'); -- uses idx_words
+SELECT count() FROM tab WHERE hasAnyTokens(lower(str), 'cli'); -- uses idx_ngrams
+```
+
+على سبيل المثال، يمكن أن يكون لعمود واحد من النوع `Map` فهرس `keyValuePairs` وفهرس `mapKeys` وفهرس `mapValues` في آنٍ واحد.
+
 ## استخدام فهرس نصي {#using-a-text-index}
 
 استخدام فهرس نصي في استعلامات SELECT أمر مباشر، إذ تستفيد دوال البحث الشائعة في السلاسل النصية من الفهرس تلقائيًا.
@@ -1034,6 +1096,9 @@ SELECT * FROM logs WHERE has(mapValues(attributes), '192.168.1.1'); -- slow full
 
 #### عمليات lookup المدمجة للأزواج مفتاح-قيمة باستخدام مُقسِّم الرموز `keyValuePairs` {#tokenizer-key-value-pairs}
 
+يتوفر مُقسِّم الرموز `keyValuePairs` بدءًا من الإصدار 26.9.
+ويُجاب عن عمليات البحث باستخدام `IN` والدالة `mapContainsKeyValue` من الفهرس بدءًا من الإصدار 26.10.
+
 استخدم مُقسِّم الرموز `keyValuePairs` على column من النوع `Map` نفسه عند البحث عن key محدد يحمل قيمة محددة:
 
 ```sql
@@ -1043,12 +1108,15 @@ ALTER TABLE logs MATERIALIZE INDEX attributes_kv_idx;
 -- Finds all error logs:
 SELECT * FROM logs WHERE attributes['level'] = 'error'; -- fast, answered from the index alone
 
--- The same, but considering every entry of a repeated key:
+-- Finds all logs of both severities:
+SELECT * FROM logs WHERE attributes['level'] IN ('error', 'warning'); -- one index lookup per value
+
+-- The same as the first query, but considering every entry of a repeated key:
 SELECT * FROM logs WHERE mapContainsKeyValue(attributes, 'level', 'error');
 ```
 
 يدمج الـ مُقسِّم الرموز كل زوج `(key, value)` في الصف في رمز واحد، بحيث يعرف الفهرس أي قيمة تنتمي إلى أي مفتاح.
-أما الفهارس الخاصة بـ `mapKeys` و`mapValues` الموضّحة أدناه فلا تستطيع الإجابة عن مثل هذا الاستعلام، لأنها تُفهرس المفاتيح والقيم بشكل مستقل: فهي تستطيع أن تخبرك بأن أحد attributes الصف يحمل القيمة `error`، لكن لا تستطيع تحديد أنه كان attribute المسمّى `level`.
+أما الفهارس الخاصة بـ `mapKeys` و`mapValues` الموضّحة أدناه فلا تستطيع الإجابة عن مثل هذا الاستعلام، لأنها تُفهرس المفاتيح والقيم بشكل مستقل: فهي تستطيع أن تخبرك بأن إحدى سمات الصف تحمل القيمة `error`، لكن لا تستطيع تحديد أنها كانت السمة المسمّاة `level`.
 
 يُخزَّن الزوج على هيئة الرمز التالي: `key ‖ value ‖ length(key)`.
 ويجعل الطول الملحق في النهاية الحدّ الفاصل بين المفتاح والقيمة واضحًا لا لبس فيه، بحيث يمكن أن يحتوي كلاهما على بايتات عشوائية: فخلافًا لدمجهما بفاصل مثل `key=value`، لا يمكن لمفتاح أو قيمة يحتوي على الفاصل أن ينتج تطابقًا خاطئًا.
@@ -1060,11 +1128,14 @@ SELECT * FROM logs WHERE mapContainsKeyValue(attributes, 'level', 'error');
   يُرفض `FixedString` لأن الـ column يخزّن بايتات الـ padding بينما الثابت المبحوث عنه لا يحتوي عليها، ما قد يؤدي إلى تفويت صفوف بصمت.
   ويُرفض `Nullable` لأن الـ encoding لا يمكنه التمييز بين قيمة فارغة و`NULL`.
 * تُرفض الوسيطات `preprocessor` و`postprocessor` و`support_phrase_search` عند إنشاء الجدول.
-* حتى الآن، لا يُجاب من الفهرس إلا عن `=` على عنصر من الـ map وعن `mapContainsKeyValue`.
-  أما عمليات البحث الأخرى في الـ map، مثل `mapContainsKey` و`mapContainsValue` وبدائلها `*Like` و`IN`، فتعود إلى الفحص الشامل (brute-force scan).
+* حتى الآن، لا يُجاب من الفهرس إلا عن `=` و`IN` على عنصر من الـ Map وعن `mapContainsKeyValue`.
+  أما عمليات البحث الأخرى في الـ Map، مثل `mapContainsKey` و`mapContainsValue` وبدائلها `*Like`، فتعود إلى الفحص الشامل (brute-force scan).
   وينطبق الأمر نفسه على سلسلة البحث من النوع `FixedString`، إذ لا يخزّن الفهرس بايتات الـ padding الخاصة بها.
+* لا يستخدم `map['key'] IN (...)` الفهرس إلا عندما يُقارَن عنصر الـ Map بمفرده: إذ يعود `(map['key'], id) IN (('error', 1))` إلى الفحص الشامل (brute-force scan)، لأن اتحاد الرموز لا يمكنه تحديد ما إذا كان الصف قد طابق مكوّنات الـ tuple الأخرى لعنصر المجموعة نفسه.
+  وتُستخدم المجموعة الناتجة عن استعلام فرعي لتخطي حبيبات، ولكن ليس للقراءة المباشرة.
+  أما المجموعة الناتجة عن جدول `ENGINE = Set` فلا تُستخدم إطلاقًا، لأن عملية `INSERT` متزامنة في ذلك الجدول تغيّر المجموعة أثناء تنفيذ الاستعلام.
 * يُعيد `map['key']` القيمة الافتراضية لنوع القيمة عندما يكون المفتاح غير موجود، لذا فإن `map['key'] = ''` تكون true أيضًا للصفوف التي لا تحتوي على المفتاح وبالتالي ليس لها رمز.
-  ويعود مثل هذا الـ مسند إلى الفحص الشامل (brute-force scan).
+  ويعود مثل هذا الـ مسند إلى الفحص الشامل (brute-force scan)، وكذلك قائمة `IN` التي تحتوي على سلسلة فارغة.
   أما `mapContainsKeyValue(map, 'key', '')` فيُجاب عنه من الفهرس، لأنه لا يكون true إلا للصف الذي يحتوي على إدخال بقيمة فارغة.
 * إذا احتوى الصف على المفتاح نفسه أكثر من مرة، فإن `map['key']` هي قيمة أول ظهور له، ويطابق الفهرس ذلك الظهور.
   في المقابل، يأخذ `mapContainsKeyValue` كل إدخال في الحسبان، لذا فإن `mapContainsKeyValue(map('k', 'v1', 'k', 'v2'), 'k', 'v2')` تكون true بينما `map('k', 'v1', 'k', 'v2')['k'] = 'v2'` ليست كذلك.

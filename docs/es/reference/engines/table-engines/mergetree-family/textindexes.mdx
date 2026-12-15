@@ -116,6 +116,9 @@ Los índices de texto pueden definirse en columnas de estos tipos:
 
 También se admiten columnas de tipo [Nullable(T)](/es/reference/data-types/nullable) y [LowCardinality()](/es/reference/data-types/lowcardinality), incluido `Array(Nullable(String or FixedString))`.
 
+No se admiten arrays anidados como `Array(Array(String))`.
+En su lugar, indexe un array aplanado, por ejemplo, con [arrayFlatten](/es/reference/functions/regular-functions/array-functions#arrayFlatten).
+
 Como alternativa, para añadir un índice de texto a una tabla existente:
 
 ```sql title="Query"
@@ -191,6 +194,25 @@ ALTER TABLE table DROP INDEX text_idx;
 * `keyValuePairs` combina los key-value pairs de una columna `Map` en un único token. Esto ayuda a realizar lookups combinados de key-value como `WHERE map['key'] = 'value'`, `WHERE map['key'] IN ('value1', 'value2')` o `WHERE mapContainsKeyValue(map, 'key', 'value')` (consulte [el tokenizador `keyValuePairs`](#tokenizer-key-value-pairs)).
 
 Todos los tokenizadores disponibles se enumeran en [system.tokenizers](/es/reference/system-tables/tokenizers).
+
+Los tokenizadores están disponibles a partir de las siguientes versiones:
+
+| Tokenizador       | Disponible desde                           |
+| ----------------- | ------------------------------------------ |
+| `splitByNonAlpha` | 25.10                                      |
+| `splitByString`   | 25.10                                      |
+| `ngrams`          | 25.10                                      |
+| `sparseGrams`     | 25.10                                      |
+| `array`           | 25.10 (alias `keyword` desde 26.8)         |
+| `asciiCJK`        | 26.4 (denominado `unicode_word` en 26.3)   |
+| `japanese`        | 26.8                                       |
+| `icu`             | 26.8                                       |
+| `chinese`         | 26.8                                       |
+| `splitByRegexp`   | 26.8 (argumento `match_tokens` desde 26.9) |
+| `keyValuePairs`   | 26.9                                       |
+
+Los índices de texto son experimentales hasta la versión 25.11 y están en fase Beta en las versiones 25.12 y 26.1.
+Están disponibles de forma general a partir de la versión 26.2.
 
 ### Diccionario del tokenizador japonés {#japanese-tokenizer-dictionary}
 
@@ -709,6 +731,46 @@ SHOW CREATE TABLE table;
 La enorme granularidad del índice garantiza que el índice de texto se cree para toda la parte.
 Se ignora cualquier granularidad de índice especificada explícitamente.
 
+### Varios índices de texto en una columna {#multiple-text-indexes}
+
+Cada expresión de índice puede tener como máximo un índice de texto.
+Se rechaza un segundo índice de texto sobre la misma expresión, aunque utilice otro tokenizador o un preprocesador:
+
+```sql
+CREATE TABLE tab
+(
+    key UInt64,
+    str String,
+    INDEX idx_words str TYPE text(tokenizer = splitByNonAlpha),
+    INDEX idx_ngrams str TYPE text(tokenizer = ngrams(3))
+)
+ENGINE = MergeTree
+ORDER BY key; -- fails: Column `str` must not have more than one text index
+```
+
+Se permite crear índices de texto sobre distintas expresiones de una misma columna:
+
+```sql
+CREATE TABLE tab
+(
+    key UInt64,
+    str String,
+    INDEX idx_words str TYPE text(tokenizer = splitByNonAlpha),
+    INDEX idx_ngrams lower(str) TYPE text(tokenizer = ngrams(3))
+)
+ENGINE = MergeTree
+ORDER BY key;
+```
+
+Cada consulta utiliza el índice de la expresión en la que busca:
+
+```sql
+SELECT count() FROM tab WHERE hasToken(str, 'ClickHouse'); -- uses idx_words
+SELECT count() FROM tab WHERE hasAnyTokens(lower(str), 'cli'); -- uses idx_ngrams
+```
+
+Por ejemplo, una columna `Map` puede tener simultáneamente un índice `keyValuePairs`, un índice `mapKeys` y un índice `mapValues`.
+
 ## Uso de un índice de texto {#using-a-text-index}
 
 Usar un índice de texto en las consultas SELECT es sencillo, ya que las funciones habituales de búsqueda de cadenas aprovechan el índice automáticamente.
@@ -1084,6 +1146,9 @@ Qué índice crear depende de qué busques: una clave junto con su valor, o clav
 
 #### Búsquedas combinadas de clave-valor con el tokenizador `keyValuePairs` {#tokenizer-key-value-pairs}
 
+El tokenizador `keyValuePairs` está disponible desde la versión 26.9.
+Desde la versión 26.10, las búsquedas con `IN` y con la función `mapContainsKeyValue` se resuelven mediante el índice.
+
 Utilice el tokenizador `keyValuePairs` sobre la propia columna `Map` cuando busque una clave concreta que contenga un valor concreto:
 
 ```sql
@@ -1113,17 +1178,17 @@ Se aplican las siguientes restricciones:
   `FixedString` se rechaza porque la columna almacena los bytes de relleno mientras que la constante buscada no, lo que provocaría que se omitieran filas de forma silenciosa.
   `Nullable` se rechaza porque la codificación no permite distinguir un valor vacío de `NULL`.
 * Los argumentos `preprocessor`, `postprocessor` y `support_phrase_search` se rechazan al crear la tabla.
-* Por ahora, solo `=` e `IN` sobre un elemento de map y `mapContainsKeyValue` se resuelven mediante el índice.
+* Por ahora, solo `=` e `IN` sobre un elemento de un mapa y `mapContainsKeyValue` se resuelven mediante el índice.
   Otras búsquedas en map, como `mapContainsKey`, `mapContainsValue` y sus variantes `*Like`, recurren a un escaneo por fuerza bruta.
   Lo mismo ocurre con un needle de tipo `FixedString`, cuyos bytes de relleno no almacena el índice.
-* `map['key'] IN (...)` utiliza el índice solo cuando el elemento de map se compara por sí solo: `(map['key'], id) IN (('error', 1))` recurre a un escaneo por fuerza bruta, porque una unión de tokens no permite determinar si una fila coincidió con los demás componentes de la tupla del mismo elemento del conjunto.
+* `map['key'] IN (...)` utiliza el índice solo cuando el elemento de un mapa se compara por sí solo: `(map['key'], id) IN (('error', 1))` recurre a un escaneo por fuerza bruta, porque una unión de tokens no permite determinar si una fila coincidió con los demás componentes de la tupla del mismo elemento del conjunto.
   Un conjunto que procede de una subconsulta se utiliza para omitir gránulos, pero no para la lectura directa.
   Un conjunto que procede de una tabla `ENGINE = Set` no se utiliza en absoluto, porque un `INSERT` concurrente en esa tabla modifica el conjunto mientras se ejecuta la consulta.
 * `map['key']` devuelve el valor predeterminado del tipo del valor cuando la clave no existe, por lo que `map['key'] = ''` también es `true` para las filas que no contienen la clave y, por tanto, no tienen token.
   Un predicado de este tipo recurre a un escaneo por fuerza bruta, al igual que una lista `IN` que contenga la cadena vacía.
-  `mapContainsKeyValue(map, 'key', '')` se resuelve mediante el índice, porque solo es verdadero para una fila que contiene una entrada con un valor vacío.
+  `mapContainsKeyValue(map, 'key', '')` se resuelve mediante el índice, porque solo es true para una fila que contiene una entrada con un valor vacío.
 * Si una fila contiene la misma clave más de una vez, `map['key']` es el valor de su primera aparición, y el índice hace coincidir esa aparición.
-  `mapContainsKeyValue`, en cambio, tiene en cuenta todas las entradas, por lo que `mapContainsKeyValue(map('k', 'v1', 'k', 'v2'), 'k', 'v2')` es verdadero, mientras que `map('k', 'v1', 'k', 'v2')['k'] = 'v2'` no lo es.
+  `mapContainsKeyValue`, en cambio, tiene en cuenta todas las entradas, por lo que `mapContainsKeyValue(map('k', 'v1', 'k', 'v2'), 'k', 'v2')` es true, mientras que `map('k', 'v1', 'k', 'v2')['k'] = 'v2'` no lo es.
 
 #### Búsqueda de claves y valores con `mapKeys` y `mapValues` {#text-index-map-keys-and-values}
 

@@ -61,17 +61,17 @@ two    : [3]
 
 検索トークンを指定すると、この索引構造により一致するすべての行をすばやく見つけられます。
 
-## テキスト索引の作成 {#creating-a-text-index}
+## テキストインデックスの作成 {#creating-a-text-index}
 
-テキスト索引は、ClickHouse バージョン 26.2 以降で一般提供 (GA) されています。
-これらのバージョンでは、テキスト索引を使用するために特別な設定を行う必要はありません。
+テキストインデックスは、ClickHouse バージョン 26.2 以降で一般提供 (GA) されています。
+これらのバージョンでは、テキストインデックスを使用するために特別な設定を行う必要はありません。
 本番環境で使用する場合は、ClickHouse バージョン &gt;= 26.2 の利用を強く推奨します。
 
 <Note>
-  テキスト索引は、[compatibility](/ja/reference/settings/session-settings/compatibility#compatibility) 設定に関係なく、ClickHouse バージョン &gt;= 26.2 であれば使用できます。
+  テキストインデックスは、[compatibility](/ja/reference/settings/session-settings/compatibility#compatibility) 設定に関係なく、ClickHouse バージョン &gt;= 26.2 であれば使用できます。
 </Note>
 
-テキスト索引を作成するには、次の構文を使用します。
+テキストインデックスを作成するには、次の構文を使用します。
 
 ```sql title="Query"
 CREATE TABLE table
@@ -107,7 +107,7 @@ ENGINE = MergeTree
 ORDER BY key
 ```
 
-テキスト索引は、次の型のカラムに定義できます。
+テキストインデックスは、次の型のカラムに定義できます。
 
 * [String](/ja/reference/data-types/string) と [FixedString](/ja/reference/data-types/fixedstring)
 * [Array(String)](/ja/reference/data-types/array) と [Array(FixedString)](/ja/reference/data-types/array)
@@ -116,7 +116,10 @@ ORDER BY key
 
 [Nullable(T)](/ja/reference/data-types/nullable) 型および [LowCardinality()](/ja/reference/data-types/lowcardinality) 型のカラムにも対応しており、`Array(Nullable(String or FixedString))` も含まれます。
 
-また、既存のテーブルにテキスト索引を追加するには:
+`Array(Array(String))` のようなネストされた配列はサポートされていません。
+代わりに、[arrayFlatten](/ja/reference/functions/regular-functions/array-functions#arrayFlatten) などでフラット化した配列に索引を作成してください。
+
+また、既存のテーブルにテキストインデックスを追加するには:
 
 ```sql title="Query"
 ALTER TABLE table
@@ -153,7 +156,7 @@ ALTER TABLE table
 ALTER TABLE table MATERIALIZE INDEX text_idx SETTINGS mutations_sync = 2;
 ```
 
-テキスト索引を削除するには、次を実行します
+テキストインデックスを削除するには、次を実行します
 
 ```sql title="Query"
 ALTER TABLE table DROP INDEX text_idx;
@@ -190,7 +193,26 @@ ALTER TABLE table DROP INDEX text_idx;
 * `array` はトークン化を行いません。つまり、各行の値がトークンになります (関数 [array](/ja/reference/functions/regular-functions/array-functions#array) を参照) 。他のシステムとの互換性のため、`keyword` は `array` のエイリアスとして使用できます。
 * `keyValuePairs` は、`Map` カラムのキー・バリューのペアを 1 つのトークンにまとめます。これにより、`WHERE map['key'] = 'value'`、`WHERE map['key'] IN ('value1', 'value2')`、`WHERE mapContainsKeyValue(map, 'key', 'value')` のようなキーと値を組み合わせたルックアップを実行しやすくなります ([`keyValuePairs` トークナイザー](#tokenizer-key-value-pairs) を参照) 。
 
-使用可能なすべてのトークナイザーは [system.tokenizers](/ja/reference/system-tables/tokenizers) に一覧表示されています。
+利用可能なすべてのトークナイザーは [system.tokenizers](/ja/reference/system-tables/tokenizers) で確認できます。
+
+各トークナイザーが利用可能になったバージョンは以下のとおりです:
+
+| トークナイザー           | 利用可能になったバージョン                      |
+| ----------------- | ---------------------------------- |
+| `splitByNonAlpha` | 25.10                              |
+| `splitByString`   | 25.10                              |
+| `ngrams`          | 25.10                              |
+| `sparseGrams`     | 25.10                              |
+| `array`           | 25.10 (26.8 以降は別名 `keyword` も使用可能) |
+| `asciiCJK`        | 26.4 (26.3 での名称は `unicode_word`)   |
+| `japanese`        | 26.8                               |
+| `icu`             | 26.8                               |
+| `chinese`         | 26.8                               |
+| `splitByRegexp`   | 26.8 (引数 `match_tokens` は 26.9 以降) |
+| `keyValuePairs`   | 26.9                               |
+
+テキストインデックスは、バージョン 25.11 までは実験的機能、バージョン 25.12 および 26.1 ではベータ版です。
+バージョン 26.2 以降は一般提供されています。
 
 ### 日本語トークナイザー用のMeCab Dictionary {#japanese-tokenizer-dictionary}
 
@@ -709,6 +731,46 @@ SHOW CREATE TABLE table;
 この巨大なインデックス粒度により、テキスト索引はパーツ全体に対して作成されます。
 明示的に指定されたインデックス粒度は無視されます。
 
+### 1つのカラムに対する複数のテキストインデックス {#multiple-text-indexes}
+
+1つの索引式に作成できるテキスト索引は最大1つです。
+同じ式に2つ目のテキスト索引を作成しようとすると、別のトークナイザーやプリプロセッサを使用していても拒否されます：
+
+```sql
+CREATE TABLE tab
+(
+    key UInt64,
+    str String,
+    INDEX idx_words str TYPE text(tokenizer = splitByNonAlpha),
+    INDEX idx_ngrams str TYPE text(tokenizer = ngrams(3))
+)
+ENGINE = MergeTree
+ORDER BY key; -- fails: Column `str` must not have more than one text index
+```
+
+同じカラムに対して、異なる式に基づくテキストインデックスを複数作成できます:
+
+```sql
+CREATE TABLE tab
+(
+    key UInt64,
+    str String,
+    INDEX idx_words str TYPE text(tokenizer = splitByNonAlpha),
+    INDEX idx_ngrams lower(str) TYPE text(tokenizer = ngrams(3))
+)
+ENGINE = MergeTree
+ORDER BY key;
+```
+
+各クエリは、検索対象の 式 に対応する索引を使用します。
+
+```sql
+SELECT count() FROM tab WHERE hasToken(str, 'ClickHouse'); -- uses idx_words
+SELECT count() FROM tab WHERE hasAnyTokens(lower(str), 'cli'); -- uses idx_ngrams
+```
+
+例えば、1つの `Map` カラムに `keyValuePairs` 索引、`mapKeys` 索引、`mapValues` 索引を同時に作成できます。
+
 ## テキスト索引の使用 {#using-a-text-index}
 
 SELECT クエリでテキスト索引を使用するのは簡単で、一般的な文字列検索関数は自動的に索引を利用します。
@@ -1084,6 +1146,9 @@ SELECT * FROM logs WHERE has(mapValues(attributes), '192.168.1.1'); -- slow full
 
 #### `keyValuePairs` トークナイザーによるキー・バリューの複合ルックアップ {#tokenizer-key-value-pairs}
 
+`keyValuePairs` トークナイザーはバージョン 26.9 以降で利用できます。
+`IN` および関数 `mapContainsKeyValue` によるルックアップは、バージョン 26.10 以降、索引から回答されます。
+
 特定の値を持つ特定のキーを検索する場合は、`Map` カラム自体に `keyValuePairs` トークナイザーを使用します:
 
 ```sql
@@ -1117,7 +1182,7 @@ SELECT * FROM logs WHERE mapContainsKeyValue(attributes, 'level', 'error');
   `mapContainsKey`、`mapContainsValue`、それらの `*Like` バリアントなど、その他のマップ検索は総当たりスキャンにフォールバックします。
   `FixedString` 型の検索文字列も同様です。索引はそのパディングバイトを格納しないためです。
 * `map['key'] IN (...)` が索引を使用するのは、マップ要素が単独で比較される場合のみです。`(map['key'], id) IN (('error', 1))` は総当たりスキャンにフォールバックします。トークンの和集合では、行が同じ集合要素の他のタプル要素にも一致したかどうかを判別できないためです。
-  サブクエリから得られる集合はグラニュールのスキップには使用されますが、直接読み取りには使用されません。
+  サブクエリから得られる集合はグラニュールのスキップには使用されますが、direct readには使用されません。
   `ENGINE = Set` テーブルから得られる集合はまったく使用されません。そのテーブルへの同時実行の `INSERT` によって、クエリ実行中に集合が変化しうるためです。
 * キーが存在しない場合、`map['key']` は値型のデフォルト値を返すため、`map['key'] = ''` はキーを含まずトークンも持たない行に対しても true になります。
   このような述語は総当たりスキャンにフォールバックします。空文字列を含む `IN` リストも同様です。

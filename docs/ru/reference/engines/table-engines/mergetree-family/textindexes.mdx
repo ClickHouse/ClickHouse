@@ -116,6 +116,9 @@ ORDER BY key
 
 Также поддерживаются столбцы типа [Nullable(T)](/ru/reference/data-types/nullable) и [LowCardinality()](/ru/reference/data-types/lowcardinality), включая `Array(Nullable(String or FixedString))`.
 
+Вложенные массивы, такие как `Array(Array(String))`, не поддерживаются.
+Вместо этого индексируйте плоский массив, полученный, например, с помощью [arrayFlatten](/ru/reference/functions/regular-functions/array-functions#arrayFlatten).
+
 Кроме того, текстовый индекс можно добавить в существующую таблицу:
 
 ```sql title="Query"
@@ -191,6 +194,25 @@ ALTER TABLE table DROP INDEX text_idx;
 * `keyValuePairs` объединяет пары ключ-значение столбца типа `Map` в один токен. Это позволяет выполнять комбинированный поиск по ключу и значению, например `WHERE map['key'] = 'value'`, `WHERE map['key'] IN ('value1', 'value2')` или `WHERE mapContainsKeyValue(map, 'key', 'value')` (см. [токенизатор `keyValuePairs`](#tokenizer-key-value-pairs)).
 
 Все доступные токенизаторы перечислены в [system.tokenizers](/ru/reference/system-tables/tokenizers).
+
+Токенизаторы доступны начиная со следующих версий:
+
+| Токенизатор       | Доступен начиная с                            |
+| ----------------- | --------------------------------------------- |
+| `splitByNonAlpha` | 25.10                                         |
+| `splitByString`   | 25.10                                         |
+| `ngrams`          | 25.10                                         |
+| `sparseGrams`     | 25.10                                         |
+| `array`           | 25.10 (псевдоним `keyword` начиная с 26.8)    |
+| `asciiCJK`        | 26.4 (в 26.3 назывался `unicode_word`)        |
+| `japanese`        | 26.8                                          |
+| `icu`             | 26.8                                          |
+| `chinese`         | 26.8                                          |
+| `splitByRegexp`   | 26.8 (аргумент `match_tokens` начиная с 26.9) |
+| `keyValuePairs`   | 26.9                                          |
+
+До версии 25.11 включительно текстовые индексы являются экспериментальными, а в версиях 25.12 и 26.1 находятся в стадии бета.
+Начиная с версии 26.2 они общедоступны.
 
 ### Словарь японского токенизатора {#japanese-tokenizer-dictionary}
 
@@ -709,6 +731,46 @@ SHOW CREATE TABLE table;
 Огромная гранулярность индекса гарантирует, что текстовый индекс создается для всей части целиком.
 Явно указанная гранулярность индекса игнорируется.
 
+### Несколько текстовых индексов по одному столбцу {#multiple-text-indexes}
+
+Для каждого выражения индекса допускается не более одного текстового индекса.
+Попытка создать второй текстовый индекс по тому же выражению будет отклонена, даже если в нём используется другой токенизатор или препроцессор:
+
+```sql
+CREATE TABLE tab
+(
+    key UInt64,
+    str String,
+    INDEX idx_words str TYPE text(tokenizer = splitByNonAlpha),
+    INDEX idx_ngrams str TYPE text(tokenizer = ngrams(3))
+)
+ENGINE = MergeTree
+ORDER BY key; -- fails: Column `str` must not have more than one text index
+```
+
+Допускается создание нескольких текстовых индексов по разным выражениям над одним и тем же столбцом:
+
+```sql
+CREATE TABLE tab
+(
+    key UInt64,
+    str String,
+    INDEX idx_words str TYPE text(tokenizer = splitByNonAlpha),
+    INDEX idx_ngrams lower(str) TYPE text(tokenizer = ngrams(3))
+)
+ENGINE = MergeTree
+ORDER BY key;
+```
+
+Каждый запрос использует индекс того выражения, по которому выполняет поиск:
+
+```sql
+SELECT count() FROM tab WHERE hasToken(str, 'ClickHouse'); -- uses idx_words
+SELECT count() FROM tab WHERE hasAnyTokens(lower(str), 'cli'); -- uses idx_ngrams
+```
+
+Например, для одного столбца типа `Map` можно одновременно создать индексы `keyValuePairs`, `mapKeys` и `mapValues`.
+
 ## Использование текстового индекса {#using-a-text-index}
 
 Использовать текстовый индекс в запросах SELECT просто: распространённые функции поиска по строкам автоматически задействуют индекс.
@@ -1083,6 +1145,9 @@ SELECT * FROM logs WHERE has(mapValues(attributes), '192.168.1.1'); -- slow full
 Какой именно индекс создавать, зависит от того, что вы ищете: ключ вместе с его значением или ключи и значения независимо друг от друга.
 
 #### Комбинированный поиск по паре ключ-значение с токенизатором `keyValuePairs` {#tokenizer-key-value-pairs}
+
+Токенизатор `keyValuePairs` доступен начиная с версии 26.9.
+Поиск с помощью `IN` и функции `mapContainsKeyValue` обслуживается из индекса начиная с версии 26.10.
 
 Используйте токенизатор `keyValuePairs` непосредственно для самого столбца `Map`, если вам нужно найти конкретный ключ с конкретным значением:
 
