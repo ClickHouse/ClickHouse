@@ -66,6 +66,20 @@ Pronto! Agora você tem um cliente PostgreSQL conectado ao ClickHouse, e todos o
   Atualmente, o protocolo PostgreSQL oferece suporte apenas a senhas em texto simples.
 </Note>
 
+## Constantes de string e identificadores entre aspas {#string-constants}
+
+O servidor informa `standard_conforming_strings = on` e interpreta as consultas de acordo com as regras do PostgreSQL:
+
+* Em `'...'` e `"..."`, a barra invertida é um caractere comum. Para escrever uma aspa, use duas aspas: `'it''s'`.
+* `E'...'` aceita os escapes com barra invertida do PostgreSQL, por exemplo `E'a\tb'` e `E'it\'s'`.
+* Strings delimitadas por cifrão, como `$$a\b$$` e `$tag$...$tag$`, são suportadas.
+* Uma constante de string pode continuar na linha seguinte, como no PostgreSQL: `'a'`, uma quebra de linha e `'b'` resultam em `'ab'`.
+* `U&'...'` e `U&"..."` não são suportados.
+* Sintaxes que não existem no PostgreSQL mantêm o significado que têm no ClickHouse: comentários `//` e identificadores e strings entre backticks ou aspas Unicode. `#` seguido de espaço não é suportado, pois é um operador no PostgreSQL e um comentário no ClickHouse.
+* Dados em linha após `INSERT ... FORMAT <name>` não são suportados. Envie as linhas com [`COPY ... FROM STDIN`](#copy). `INSERT ... VALUES` é suportado.
+
+Por exemplo, `SELECT 'a\nb'` retorna quatro caracteres, enquanto `SELECT E'a\nb'` retorna `a`, uma quebra de linha e `b`.
+
 ## COPY {#copy}
 
 Introduzido em: v25.8.0

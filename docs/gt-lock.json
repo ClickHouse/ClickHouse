@@ -4,47 +4,47 @@
   "entries": [
     {
       "fileId": "b7b4169fa5b2e02aa17d40553a73c5d9520086753c501eeb926c63b162bb6d9e",
-      "versionId": "47823ce1355a73a482671f8ca915fe39d5142d58f6050f94701d6285b989145d",
+      "versionId": "0f9b91265b0dfbb4de975eca2322968762cda0420e553134dbdf77c1bac90f8d",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-15T03:19:19.306Z",
+          "updatedAt": "2026-12-15T03:23:38.572Z",
           "fileName": "docs.json",
-          "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
+          "postProcessHash": "a237bf1bbc8a0d332e678fda043991c65d89608373cd449f515e79536d6467d7"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-15T03:19:18.874Z",
+          "updatedAt": "2026-12-15T03:23:38.681Z",
           "fileName": "docs.json",
-          "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
-        },
-        "zh": {
-          "updatedAt": "2026-12-15T03:19:19.092Z",
-          "fileName": "docs.json",
-          "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
-        },
-        "ko": {
-          "updatedAt": "2026-12-15T03:19:18.766Z",
-          "fileName": "docs.json",
-          "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
-        },
-        "es": {
-          "updatedAt": "2026-12-15T03:19:18.533Z",
-          "fileName": "docs.json",
-          "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
+          "postProcessHash": "a237bf1bbc8a0d332e678fda043991c65d89608373cd449f515e79536d6467d7"
         },
         "ja": {
-          "updatedAt": "2026-12-15T03:19:18.656Z",
+          "updatedAt": "2026-12-15T03:23:38.785Z",
           "fileName": "docs.json",
-          "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
+          "postProcessHash": "a237bf1bbc8a0d332e678fda043991c65d89608373cd449f515e79536d6467d7"
         },
-        "ar": {
-          "updatedAt": "2026-12-15T03:19:19.199Z",
+        "zh": {
+          "updatedAt": "2026-12-15T03:23:38.890Z",
           "fileName": "docs.json",
-          "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
+          "postProcessHash": "a237bf1bbc8a0d332e678fda043991c65d89608373cd449f515e79536d6467d7"
+        },
+        "ko": {
+          "updatedAt": "2026-12-15T03:23:39.003Z",
+          "fileName": "docs.json",
+          "postProcessHash": "a237bf1bbc8a0d332e678fda043991c65d89608373cd449f515e79536d6467d7"
+        },
+        "es": {
+          "updatedAt": "2026-12-15T03:23:39.141Z",
+          "fileName": "docs.json",
+          "postProcessHash": "a237bf1bbc8a0d332e678fda043991c65d89608373cd449f515e79536d6467d7"
         },
         "ru": {
-          "updatedAt": "2026-12-15T03:19:18.978Z",
+          "updatedAt": "2026-12-15T03:23:39.248Z",
           "fileName": "docs.json",
-          "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
+          "postProcessHash": "a237bf1bbc8a0d332e678fda043991c65d89608373cd449f515e79536d6467d7"
+        },
+        "ar": {
+          "updatedAt": "2026-12-15T03:23:39.355Z",
+          "fileName": "docs.json",
+          "postProcessHash": "a237bf1bbc8a0d332e678fda043991c65d89608373cd449f515e79536d6467d7"
         }
       },
       "fileName": "docs.json"
@@ -14473,47 +14473,47 @@
     },
     {
       "fileId": "e8499f991cb07ef9c66212d6ccc58a71ddef8b8a880f0753f6526f9e7d260c74",
-      "versionId": "854b939c815885ab024d98c4382308e3b4b4c476b20db17e3afd492af50840b8",
+      "versionId": "fb0a71dd0ed28d962d1e5e8fc2e323e45370c0c14b0b1157d43e0378a633a302",
       "translations": {
-        "fr": {
-          "updatedAt": "2026-11-17T19:23:07.333Z",
-          "fileName": "fr/products/managed-postgres/security.mdx",
-          "postProcessHash": "a69f13439da690818c788b245f192c4a384358884dcb369dd8868fa2945ea8bc"
-        },
-        "es": {
-          "updatedAt": "2026-11-17T19:23:10.253Z",
-          "fileName": "es/products/managed-postgres/security.mdx",
-          "postProcessHash": "a330e7a56e87e8eb90098f0bfd4894dd9e85ad9785e969e5a9d9d5c0b8008f1f"
+        "zh": {
+          "updatedAt": "2026-12-15T03:23:38.447Z",
+          "fileName": "zh/products/managed-postgres/security.mdx",
+          "postProcessHash": "2cc02bc931ed7e57df494074e2b357eff4538cf69d41c96b34fb2d797efe6afc"
         },
         "ja": {
-          "updatedAt": "2026-11-17T19:23:10.266Z",
+          "updatedAt": "2026-12-15T03:23:38.449Z",
           "fileName": "ja/products/managed-postgres/security.mdx",
-          "postProcessHash": "2f7b9fad205e18fd9f365c0bfef09b61909ef6f78248ae7ef77bc526a600f898"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:10.272Z",
-          "fileName": "pt-BR/products/managed-postgres/security.mdx",
-          "postProcessHash": "485ddcf23201ff5d15d570a294c294e6361680ecdff5c9f799f392026a6e7fa2"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:10.467Z",
-          "fileName": "ru/products/managed-postgres/security.mdx",
-          "postProcessHash": "50ed4958c1abed552bfa569a9a3026ea940c9769ec25d3dcc97fd63fb37b0a76"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:10.483Z",
-          "fileName": "ko/products/managed-postgres/security.mdx",
-          "postProcessHash": "5a77064e85ed366d55c636e1d923bdf0615859090c17517634e6d3b8b80ceb64"
+          "postProcessHash": "1f8b3bbf8c48b23809096c15467a45c9c52196c580875f6c41a7187980a66121"
         },
         "ar": {
-          "updatedAt": "2026-11-17T19:23:10.525Z",
+          "updatedAt": "2026-12-15T03:23:38.450Z",
           "fileName": "ar/products/managed-postgres/security.mdx",
-          "postProcessHash": "82f91bcd2e0d71c22e0a51641223f467f8559d1c0c549454d3d2157bdc6c8ae6"
+          "postProcessHash": "a7165fa6978e4af8ecb07e2886a076913d8b7105fcd93b1f83828303ef521467"
         },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:10.596Z",
-          "fileName": "zh/products/managed-postgres/security.mdx",
-          "postProcessHash": "a8d8a0088537a3ab68fc0967a3e3739af05e91354177323d1d89d15ad7d48e1f"
+        "pt-BR": {
+          "updatedAt": "2026-12-15T03:23:38.450Z",
+          "fileName": "pt-BR/products/managed-postgres/security.mdx",
+          "postProcessHash": "2274cdb05fbba5ca3027ebc9a9c4a81fe09ccf4f2ab45332f7cfaf8b5fbb6ca0"
+        },
+        "es": {
+          "updatedAt": "2026-12-15T03:23:38.450Z",
+          "fileName": "es/products/managed-postgres/security.mdx",
+          "postProcessHash": "4474f7171c48043f352e43a3406929dd7ba7500a03b155880d039d91b68aba39"
+        },
+        "ru": {
+          "updatedAt": "2026-12-15T03:23:38.451Z",
+          "fileName": "ru/products/managed-postgres/security.mdx",
+          "postProcessHash": "ca8f7263756a0c51d8b3ebc3bdd08f42fd29dd1de9c4e415b4e7b5792056ac2f"
+        },
+        "ko": {
+          "updatedAt": "2026-12-15T03:23:38.452Z",
+          "fileName": "ko/products/managed-postgres/security.mdx",
+          "postProcessHash": "828d8f83d63b07ea88eb435b9929131d85402b298c8fec3706dce69f390af67a"
+        },
+        "fr": {
+          "updatedAt": "2026-12-15T03:23:38.453Z",
+          "fileName": "fr/products/managed-postgres/security.mdx",
+          "postProcessHash": "377edb9889e3c8c5ceae2d9813f1573f480e5d09a5bb09d71fcdc3966b43cdf9"
         }
       },
       "fileName": "products/managed-postgres/security.mdx"
@@ -14567,47 +14567,47 @@
     },
     {
       "fileId": "5c8efe636e55df0100a30183bfe64e250d4eba1a8b0661716414cec133927b58",
-      "versionId": "f81ee29ec7f288871c634cd59f5bc807e52a6c6c6b57f203fa04cf93c8895e95",
+      "versionId": "017981c982037a53509c60dffdc9d430a14ebb88c846aa6c967e2ec31ef00249",
       "translations": {
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:07.333Z",
-          "fileName": "ja/products/managed-postgres/terraform.mdx",
-          "postProcessHash": "7594725913208f5dd2c9236ee424cb59e11271524e9dc3b0b7311fd678e30d36"
+        "es": {
+          "updatedAt": "2026-12-15T03:23:38.448Z",
+          "fileName": "es/products/managed-postgres/terraform.mdx",
+          "postProcessHash": "021a27c1a51f175bdb454b439a361729b3910436c3212c21a3b6cc47e04ba6f2"
         },
         "ru": {
-          "updatedAt": "2026-11-17T19:23:07.334Z",
+          "updatedAt": "2026-12-15T03:23:38.448Z",
           "fileName": "ru/products/managed-postgres/terraform.mdx",
-          "postProcessHash": "916b4a6e8cb755bf3a3963ecd2116e0dce4266209d25aac8ad6e14824d8a17c3"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:07.334Z",
-          "fileName": "zh/products/managed-postgres/terraform.mdx",
-          "postProcessHash": "b40e229e01a9710fa11a0419ad4562644dc0556fd3a1c34e4e23a8466ce412e4"
-        },
-        "fr": {
-          "updatedAt": "2026-11-17T19:23:07.334Z",
-          "fileName": "fr/products/managed-postgres/terraform.mdx",
-          "postProcessHash": "81f7807b8b6a359aa3b631d07c75ad9f34b6435da4c8495baae0973580795db6"
+          "postProcessHash": "e664da56c2de9962a4be7ecb1c17239ef8e3c799d1ed70bd92c4d6b3f8f1e4e9"
         },
         "ar": {
-          "updatedAt": "2026-11-17T19:23:10.484Z",
+          "updatedAt": "2026-12-15T03:23:38.449Z",
           "fileName": "ar/products/managed-postgres/terraform.mdx",
-          "postProcessHash": "909469bb85e0b0340e68ad4f5aed214ed0befbda3f43039d4905fbfd1fc5d44a"
+          "postProcessHash": "841b4ca9fbc4953b1ed6571967512d710ae992604869e149d2bc0d2c6724f006"
         },
         "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:10.561Z",
+          "updatedAt": "2026-12-15T03:23:38.449Z",
           "fileName": "pt-BR/products/managed-postgres/terraform.mdx",
-          "postProcessHash": "8e4d5c8488f055846355a372beac3ece00f59512ac5d7641f7d82f2bfcf28d56"
+          "postProcessHash": "44fe037222ce3a3754ed7fad91836f6e9c8ef025fc014f45800d3e5d117a4dde"
+        },
+        "ja": {
+          "updatedAt": "2026-12-15T03:23:38.449Z",
+          "fileName": "ja/products/managed-postgres/terraform.mdx",
+          "postProcessHash": "4f10bb8b7d1546f98de3c0f804698e1cd84e81e4473f0cde3bb977e8e4ab9f0c"
+        },
+        "fr": {
+          "updatedAt": "2026-12-15T03:23:38.451Z",
+          "fileName": "fr/products/managed-postgres/terraform.mdx",
+          "postProcessHash": "3f086e07c4b2a5ee4a2a5ae58d4b61b90f1e9544defa15d5e69d4db8e423c7fe"
         },
         "ko": {
-          "updatedAt": "2026-11-17T19:23:10.596Z",
+          "updatedAt": "2026-12-15T03:23:38.451Z",
           "fileName": "ko/products/managed-postgres/terraform.mdx",
-          "postProcessHash": "f09617257a83b01e44fbaf30bdb11e6b60ff0fa2197f5f73d2b89f4b0053c968"
+          "postProcessHash": "c235f70454997ad6dc772e4330353438c651515e3f53337b14e66c51629aa8a5"
         },
-        "es": {
-          "updatedAt": "2026-11-17T19:23:10.620Z",
-          "fileName": "es/products/managed-postgres/terraform.mdx",
-          "postProcessHash": "693a3ae133c9909cfb38743151094a20968ac63a21c732b6d62f7c9ba00daba8"
+        "zh": {
+          "updatedAt": "2026-12-15T03:23:38.454Z",
+          "fileName": "zh/products/managed-postgres/terraform.mdx",
+          "postProcessHash": "69cab9667ee955d98e3c90a57bba5fd8df51af06a3f579e1fa34752a3fbee05a"
         }
       },
       "fileName": "products/managed-postgres/terraform.mdx"
@@ -82042,47 +82042,47 @@
     },
     {
       "fileId": "841a215248ca33617ce1b60662593f02527ce9f323463f4cd0517cb0ea92eaf2",
-      "versionId": "4424a48d3170722b344aa7a5905f235f8e7c11ff3b1b11330ae15950285ef22a",
+      "versionId": "4ffe62ba401c27e5a173af851c2fdb8ecba901e83873622d7c4df4e579bf87e3",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:09.543Z",
-          "fileName": "es/products/cloud/features/infrastructure/shared-merge-tree.mdx",
-          "postProcessHash": "6559b03bdfbb8470630ecb5ce660c8f413069bd9684ba725d2764e74ec652177"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:09.543Z",
-          "fileName": "ja/products/cloud/features/infrastructure/shared-merge-tree.mdx",
-          "postProcessHash": "c8c90cedc41534b8712bec9cd06abe38fb001657dd7bdb74c21d68b5175ba272"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:09.543Z",
-          "fileName": "ko/products/cloud/features/infrastructure/shared-merge-tree.mdx",
-          "postProcessHash": "75da72bc92eb38082ced14d3f7f483cb7418aa34c599c4c184494033ac7dc40c"
+        "ru": {
+          "updatedAt": "2026-12-15T03:23:38.450Z",
+          "fileName": "ru/products/cloud/features/infrastructure/shared-merge-tree.mdx",
+          "postProcessHash": "d3b5903ba510e0d96db1fb1f3e4838336c7fb6bfd11ee5cee3da949a90465899"
         },
         "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:09.543Z",
+          "updatedAt": "2026-12-15T03:23:38.451Z",
           "fileName": "pt-BR/products/cloud/features/infrastructure/shared-merge-tree.mdx",
-          "postProcessHash": "37e478d6732654ddccf67153477e29b8d63ca629531160426226bdab43bf6de7"
+          "postProcessHash": "15c517ff83b8eadeeadecfd0aabcbacbc19ede3237928266dd338988f5ed4dab"
         },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:09.543Z",
-          "fileName": "ru/products/cloud/features/infrastructure/shared-merge-tree.mdx",
-          "postProcessHash": "1e27ada3188855d17d76075dbd5025a68fc23fe6b9ebc9f238f468bf976d4ac4"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:09.544Z",
-          "fileName": "zh/products/cloud/features/infrastructure/shared-merge-tree.mdx",
-          "postProcessHash": "86437cc24c4e82fa8f214f4865dcabfe943a32d7c0ca1a44f842966e6e92e747"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:09.544Z",
-          "fileName": "ar/products/cloud/features/infrastructure/shared-merge-tree.mdx",
-          "postProcessHash": "501151a67ff73be1221447955fb607ead239c3e6cb163b6051d192218d639ec0"
+        "es": {
+          "updatedAt": "2026-12-15T03:23:38.452Z",
+          "fileName": "es/products/cloud/features/infrastructure/shared-merge-tree.mdx",
+          "postProcessHash": "3386e60b4a8e81fc86a3c2677597dc835b18a851b899b8e6689b085d2f68dd61"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:09.544Z",
+          "updatedAt": "2026-12-15T03:23:38.452Z",
           "fileName": "fr/products/cloud/features/infrastructure/shared-merge-tree.mdx",
-          "postProcessHash": "6b3b45cfccecb41b93076964bf7204c79d1549a5b3c947144b1256d56b7fe8dc"
+          "postProcessHash": "e6f8b0cc3f9032ae8bd82df95cc6296df57636549fccde84b2bf408b75fd07bf"
+        },
+        "ja": {
+          "updatedAt": "2026-12-15T03:23:38.452Z",
+          "fileName": "ja/products/cloud/features/infrastructure/shared-merge-tree.mdx",
+          "postProcessHash": "f69b5e34f9e5e9f1a276b5523ef2dd26d95c587c0f8c93c3731b2a6c48b54f26"
+        },
+        "ko": {
+          "updatedAt": "2026-12-15T03:23:38.453Z",
+          "fileName": "ko/products/cloud/features/infrastructure/shared-merge-tree.mdx",
+          "postProcessHash": "e0499ea5dc4c6bb5aef8880553dae433bb9dc8605232590fa4166c652a348132"
+        },
+        "zh": {
+          "updatedAt": "2026-12-15T03:23:38.575Z",
+          "fileName": "zh/products/cloud/features/infrastructure/shared-merge-tree.mdx",
+          "postProcessHash": "a53690f75b7446b43dcaa035d649029fa66537dc0cbe666d7d64948aed369f51"
+        },
+        "ar": {
+          "updatedAt": "2026-12-15T03:23:38.576Z",
+          "fileName": "ar/products/cloud/features/infrastructure/shared-merge-tree.mdx",
+          "postProcessHash": "d7b44d73ad83e334d7f118729d4ecb9f071d0a938ba4e547a67f26d20d4d0115"
         }
       },
       "fileName": "products/cloud/features/infrastructure/shared-merge-tree.mdx"
@@ -152001,47 +152001,47 @@
     },
     {
       "fileId": "96bcc559e8d5f4c422d87effff3d415d5fa0aa981f82713378aff0c4c9d477fd",
-      "versionId": "75c5dfc37875a476307659f0c8f649f9b556b3d389c7dca66b5d3df3f90e472e",
+      "versionId": "74589c1efa374ef1b8d716a74cabcaa157b0895148a9767ca9fb3acda385f298",
       "translations": {
-        "ru": {
-          "updatedAt": "2026-12-06T12:28:35.968Z",
-          "fileName": "ru/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
-          "postProcessHash": "0794e4a60971fb23498166171718f368db69238a6c8472ed44a0fe06e4383f6f"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-06T12:28:35.968Z",
-          "fileName": "pt-BR/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
-          "postProcessHash": "06ef76910ad79d5d10d9f76a3b99387d5fca23a2fb8a6e0a06f42a511a514187"
-        },
         "zh": {
-          "updatedAt": "2026-12-06T12:28:35.968Z",
+          "updatedAt": "2026-12-15T03:23:38.448Z",
           "fileName": "zh/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
-          "postProcessHash": "8af1d8b76700b8b3c8dfe4646128cdc3ff4f9f1dd5741bc0d6b971f9b4b5dc76"
-        },
-        "es": {
-          "updatedAt": "2026-12-06T12:28:35.968Z",
-          "fileName": "es/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
-          "postProcessHash": "c51847d13af5b01aae8c226081c047cde4e762063d35d7a6a6cb0ac78e8f2485"
-        },
-        "fr": {
-          "updatedAt": "2026-12-06T12:28:35.969Z",
-          "fileName": "fr/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
-          "postProcessHash": "093b8ee279fe55afa8d6324e459ebe431e24111adfdc50e71586a37f3cdb925b"
+          "postProcessHash": "03f201cf52a675aea848683f597289b10720bfaf72091c701e848c725da250e0"
         },
         "ja": {
-          "updatedAt": "2026-12-06T12:28:35.969Z",
+          "updatedAt": "2026-12-15T03:23:38.449Z",
           "fileName": "ja/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
-          "postProcessHash": "a4c985c23110f60fda3c9966eefa34c4c0ad34f154c97f1c45931778ed7808db"
+          "postProcessHash": "cf1d5f9cbf97f25cfb6ed95a944f082bb2e36cf19fa6890d4e3d077b5b5079c6"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-15T03:23:38.450Z",
+          "fileName": "pt-BR/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
+          "postProcessHash": "d4bb5fd992c8e3753bb7b23505d1075e6de9abf495c9cd443cb7f48922a3ead4"
         },
         "ko": {
-          "updatedAt": "2026-12-06T12:28:35.969Z",
+          "updatedAt": "2026-12-15T03:23:38.451Z",
           "fileName": "ko/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
-          "postProcessHash": "73f51a6d5b55f45ee420717d41d3274872343c5d8a742edde18f4d0547fa58f3"
+          "postProcessHash": "cd7c2e8ed809e5b3bf5a64685a2339e8aa6bc6a4eee7f421b30877ab88fcab05"
+        },
+        "es": {
+          "updatedAt": "2026-12-15T03:23:38.453Z",
+          "fileName": "es/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
+          "postProcessHash": "50b080a450d2ae87fdd2e97fa2e2ccdd00949f9c0e6a517c08b8b7aece1e7e0a"
+        },
+        "ru": {
+          "updatedAt": "2026-12-15T03:23:38.453Z",
+          "fileName": "ru/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
+          "postProcessHash": "718c2f654be5f0485c595937f0311aa9741b5ef99d52737280b6e23794d31520"
+        },
+        "fr": {
+          "updatedAt": "2026-12-15T03:23:38.454Z",
+          "fileName": "fr/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
+          "postProcessHash": "1cba5138de269ce2681fbcc65c8e6dd01175d8ada4239a377ffd7224f75a4ca1"
         },
         "ar": {
-          "updatedAt": "2026-12-06T12:28:35.969Z",
+          "updatedAt": "2026-12-15T03:23:38.454Z",
           "fileName": "ar/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
-          "postProcessHash": "d7bbdc71cc648e62818cd9a13ddbe3a4b2bb5edd1999a9ab0db9e536c14decd2"
+          "postProcessHash": "a7987b744e20a48142282e7f9b299b0059e933b8fa4310dab61b2bcb4f3c6be7"
         }
       },
       "fileName": "concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx"
@@ -159659,6 +159659,53 @@
         }
       },
       "fileName": "reference/functions/aggregate-functions/timeSeriesIntegralToGrid.mdx"
+    },
+    {
+      "fileId": "0b77b37e268699da01a3cec81978113a6e1ac90b7a74b9eadc457c9ac7779a6a",
+      "versionId": "cba31e51ad2b32111ab527db98d431946fc852da713efd0659fc8cd7031f1efb",
+      "translations": {
+        "ar": {
+          "updatedAt": "2026-12-15T03:23:39.004Z",
+          "fileName": "ar/products/managed-postgres/aws-privatelink.mdx",
+          "postProcessHash": "40cf05d47a58636a5862b852cfe1ffff002e0eb8770e3e142041caf3230602fa"
+        },
+        "zh": {
+          "updatedAt": "2026-12-15T03:23:39.356Z",
+          "fileName": "zh/products/managed-postgres/aws-privatelink.mdx",
+          "postProcessHash": "f5235df5cc221a60885c88001be6b23408c89760c25e763bb5df6407548c87d8"
+        },
+        "ru": {
+          "updatedAt": "2026-12-15T03:23:39.356Z",
+          "fileName": "ru/products/managed-postgres/aws-privatelink.mdx",
+          "postProcessHash": "c307658171ff18183749374930909812cdaa07f7a92649ef3b81c2a76cfaf448"
+        },
+        "ko": {
+          "updatedAt": "2026-12-15T03:23:39.357Z",
+          "fileName": "ko/products/managed-postgres/aws-privatelink.mdx",
+          "postProcessHash": "e06b2d24fedaaa196fd38d11b720515bfdcdafacd420aef6f5f42c861a65c8cc"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-15T03:23:39.357Z",
+          "fileName": "pt-BR/products/managed-postgres/aws-privatelink.mdx",
+          "postProcessHash": "f53ccb67ee0bb4ba0ae50908782a10b089d9bfc6f896407806875c60b4554998"
+        },
+        "ja": {
+          "updatedAt": "2026-12-15T03:23:39.357Z",
+          "fileName": "ja/products/managed-postgres/aws-privatelink.mdx",
+          "postProcessHash": "d00ca9fcabb7fdfa28adc54e9255e6f47bf4f60c7ce4ed5693b94e64b8472966"
+        },
+        "es": {
+          "updatedAt": "2026-12-15T03:23:39.358Z",
+          "fileName": "es/products/managed-postgres/aws-privatelink.mdx",
+          "postProcessHash": "39569ab19c3db9d4fae73d804788b9f37d27dd60aac82d91e7d3a4c45df170ac"
+        },
+        "fr": {
+          "updatedAt": "2026-12-15T03:23:39.358Z",
+          "fileName": "fr/products/managed-postgres/aws-privatelink.mdx",
+          "postProcessHash": "24265fef17d732db9c8003736739980e21536cfb2da15a215c5f2ade636305ff"
+        }
+      },
+      "fileName": "products/managed-postgres/aws-privatelink.mdx"
     }
   ]
 }
