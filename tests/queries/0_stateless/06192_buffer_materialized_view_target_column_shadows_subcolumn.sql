@@ -140,14 +140,15 @@ CREATE MATERIALIZED VIEW mv_ok TO dst_ok (id UInt32, s String, n Nullable(UInt8)
 SELECT id, s.size, n.null FROM buf_ok ORDER BY id;
 SELECT id, s.size, n.null FROM mv_ok ORDER BY id;
 -- Whether the destination read reads the whole column `n`, and whether `length(s)` is read as the subcolumn `s.size`.
-SELECT 'buf_ok', countIf(trimLeft(explain) = 'Header: n Nullable(UInt8)') > 0 FROM (EXPLAIN header = 1 SELECT n.null FROM buf_ok);
-SELECT 'mv_ok', countIf(trimLeft(explain) = 'Header: n Nullable(UInt8)') > 0 FROM (EXPLAIN header = 1 SELECT n.null FROM mv_ok);
-SELECT 'buf_ok', countIf(trimLeft(explain) = 'Header: s.size UInt64') > 0 FROM (EXPLAIN header = 1 SELECT length(s) FROM buf_ok SETTINGS optimize_functions_to_subcolumns = 1);
-SELECT 'mv_ok', countIf(trimLeft(explain) = 'Header: s.size UInt64') > 0 FROM (EXPLAIN header = 1 SELECT length(s) FROM mv_ok SETTINGS optimize_functions_to_subcolumns = 1);
-SELECT 'buf', countIf(trimLeft(explain) = 'Header: n Nullable(UInt8)') > 0 FROM (EXPLAIN header = 1 SELECT n.null FROM buf);
-SELECT 'mv', countIf(trimLeft(explain) = 'Header: n Nullable(UInt8)') > 0 FROM (EXPLAIN header = 1 SELECT n.null FROM mv);
-SELECT 'buf', countIf(trimLeft(explain) = 'Header: s.size UInt64') > 0 FROM (EXPLAIN header = 1 SELECT length(s) FROM buf SETTINGS optimize_functions_to_subcolumns = 1);
-SELECT 'mv', countIf(trimLeft(explain) = 'Header: s.size UInt64') > 0 FROM (EXPLAIN header = 1 SELECT length(s) FROM mv SETTINGS optimize_functions_to_subcolumns = 1);
+-- `endsWith`: with parallel replicas the read is a branch of a `Union`, and its lines start with `│`.
+SELECT 'buf_ok', countIf(endsWith(explain, 'Header: n Nullable(UInt8)')) > 0 FROM (EXPLAIN header = 1 SELECT n.null FROM buf_ok);
+SELECT 'mv_ok', countIf(endsWith(explain, 'Header: n Nullable(UInt8)')) > 0 FROM (EXPLAIN header = 1 SELECT n.null FROM mv_ok);
+SELECT 'buf_ok', countIf(endsWith(explain, 'Header: s.size UInt64')) > 0 FROM (EXPLAIN header = 1 SELECT length(s) FROM buf_ok SETTINGS optimize_functions_to_subcolumns = 1);
+SELECT 'mv_ok', countIf(endsWith(explain, 'Header: s.size UInt64')) > 0 FROM (EXPLAIN header = 1 SELECT length(s) FROM mv_ok SETTINGS optimize_functions_to_subcolumns = 1);
+SELECT 'buf', countIf(endsWith(explain, 'Header: n Nullable(UInt8)')) > 0 FROM (EXPLAIN header = 1 SELECT n.null FROM buf);
+SELECT 'mv', countIf(endsWith(explain, 'Header: n Nullable(UInt8)')) > 0 FROM (EXPLAIN header = 1 SELECT n.null FROM mv);
+SELECT 'buf', countIf(endsWith(explain, 'Header: s.size UInt64')) > 0 FROM (EXPLAIN header = 1 SELECT length(s) FROM buf SETTINGS optimize_functions_to_subcolumns = 1);
+SELECT 'mv', countIf(endsWith(explain, 'Header: s.size UInt64')) > 0 FROM (EXPLAIN header = 1 SELECT length(s) FROM mv SETTINGS optimize_functions_to_subcolumns = 1);
 
 SELECT 'Dynamic paths of a dotted column';
 CREATE TABLE dst_j (id UInt32, j JSON, `j.a` JSON) ENGINE = MergeTree ORDER BY id;
