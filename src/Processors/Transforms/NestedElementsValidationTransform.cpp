@@ -33,19 +33,17 @@ namespace
 struct ArraySizes
 {
     ArraySizes(const IColumn & column, const String & name)
+        : array(typeid_cast<const ColumnArray *>(&column))
+        , sizes(typeid_cast<const ColumnUInt64 *>(&column))
     {
-        if (const auto * array = typeid_cast<const ColumnArray *>(&column))
-            offsets = &array->getOffsets();
-        else if (const auto * column_sizes = typeid_cast<const ColumnUInt64 *>(&column))
-            sizes = &column_sizes->getData();
-        else
+        if (!array && !sizes)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} is neither an array nor array sizes: {}", name, column.dumpStructure());
     }
 
-    UInt64 operator[](size_t row) const { return offsets ? (*offsets)[row] - (*offsets)[static_cast<ssize_t>(row) - 1] : (*sizes)[row]; }
+    UInt64 operator[](size_t row) const { return array ? array->getSize(row) : sizes->getElement(row); }
 
-    const ColumnArray::Offsets * offsets = nullptr;
-    const ColumnUInt64::Container * sizes = nullptr;
+    const ColumnArray * array;
+    const ColumnUInt64 * sizes;
 };
 
 }

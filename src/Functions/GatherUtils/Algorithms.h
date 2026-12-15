@@ -13,6 +13,8 @@
 #include <Functions/GatherUtils/sliceHasImplAnyAll.h>
 #include <Common/PaddedSpan.h>
 
+#include <optional>
+
 
 namespace DB::ErrorCodes
 {
@@ -327,7 +329,9 @@ void NO_INLINE sliceDynamicOffsetUnbounded(Source && src, Sink && sink, const IC
 {
     const bool is_null = offset_column.onlyNull();
     const auto * nullable = typeid_cast<const ColumnNullable *>(&offset_column);
-    const ColumnUInt8::Container * null_map = nullable ? &nullable->getNullMapData() : nullptr;
+    std::optional<NullMapView> null_map;
+    if (nullable)
+        null_map = nullable->tryGetNullMapData();
     const IColumn * nested_column = nullable ? &nullable->getNestedColumn() : &offset_column;
 
     while (!src.isEnd())
@@ -359,24 +363,26 @@ NO_SANITIZE_UNSIGNED_OVERFLOW
 static void sliceDynamicOffsetBoundedImpl(Source && src, Sink && sink, const IColumn * offset_column, const IColumn * length_column)
 {
     const bool is_offset_null = !offset_column || offset_column->onlyNull();
-    const ColumnUInt8::Container * offset_null_map = nullptr;
+    std::optional<NullMapView> offset_null_map;
     const IColumn * offset_nested_column = nullptr;
 
     if (!is_offset_null)
     {
         const auto * offset_nullable = typeid_cast<const ColumnNullable *>(offset_column);
-        offset_null_map = offset_nullable ? &offset_nullable->getNullMapData() : nullptr;
+        if (offset_nullable)
+            offset_null_map = offset_nullable->tryGetNullMapData();
         offset_nested_column = offset_nullable ? &offset_nullable->getNestedColumn() : offset_column;
     }
 
     const bool is_length_null = !length_column || length_column->onlyNull();
-    const ColumnUInt8::Container * length_null_map = nullptr;
+    std::optional<NullMapView> length_null_map;
     const IColumn * length_nested_column = nullptr;
 
     if (!is_length_null)
     {
         const auto * length_nullable = typeid_cast<const ColumnNullable *>(length_column);
-        length_null_map = length_nullable ? &length_nullable->getNullMapData() : nullptr;
+        if (length_nullable)
+            length_null_map = length_nullable->tryGetNullMapData();
         length_nested_column = length_nullable ? &length_nullable->getNestedColumn() : length_column;
     }
 
@@ -486,11 +492,21 @@ inline ALWAYS_INLINE bool insliceEqualElements(const GenericArraySlice & first, 
     return first.elements->compareAt(first_ind + first.begin, second_ind + first.begin, *first.elements, -1) == 0;
 }
 
+/// `insliceEqualElements` as a function object, for the templates of the search algorithms.
+struct InsliceEqualElements
+{
+    template <typename SliceType>
+    ALWAYS_INLINE bool operator()(const SliceType & slice, size_t first_ind, size_t second_ind) const
+    {
+        return insliceEqualElements(slice, first_ind, second_ind);
+    }
+};
+
 template <
     ArraySearchType search_type,
     typename FirstSliceType,
     typename SecondSliceType,
-          bool (*isEqual)(const FirstSliceType &, const SecondSliceType &, size_t, size_t)>
+    typename IsEqual>
 bool sliceHasImplStartsEndsWith(const FirstSliceType & first, const SecondSliceType & second, const UInt8 * first_null_map, const UInt8 * second_null_map)
 {
     const bool has_first_null_map = first_null_map != nullptr;
@@ -506,7 +522,7 @@ bool sliceHasImplStartsEndsWith(const FirstSliceType & first, const SecondSliceT
         const bool is_second_null = has_second_null_map && second_null_map[second_index];
         if (is_first_null != is_second_null)
             return false;
-        if (!is_first_null && !is_second_null && !isEqual(first, second, first_index, second_index))
+        if (!is_first_null && !is_second_null && !IsEqual{}(first, second, first_index, second_index))
             return false;
     }
     return true;
@@ -541,8 +557,8 @@ VectorWithMemoryTracking<size_t> buildKMPPrefixFunction(const SliceType & patter
 
 template < typename FirstSliceType,
            typename SecondSliceType,
-           bool (*isEqual)(const FirstSliceType &, const SecondSliceType &, size_t, size_t),
-           bool (*isEqualUnary)(const SecondSliceType &, size_t, size_t)>
+           typename IsEqual,
+           typename IsEqualUnary>
 bool sliceHasImplSubstr(const FirstSliceType & first, const SecondSliceType & second, const UInt8 * first_null_map, const UInt8 * second_null_map)
 {
     if (second.size == 0)
@@ -560,13 +576,13 @@ bool sliceHasImplSubstr(const FirstSliceType & first, const SecondSliceType & se
         prefix_function = buildKMPPrefixFunction(second,
                 [null_map = second_null_map](const SecondSliceType & pattern, size_t i, size_t j)
                 {
-                    return !!null_map[i] == !!null_map[j] && (!!null_map[i] || isEqualUnary(pattern, i, j));
+                    return !!null_map[i] == !!null_map[j] && (!!null_map[i] || IsEqualUnary{}(pattern, i, j));
                 });
     }
     else
     {
         prefix_function = buildKMPPrefixFunction(second,
-                [](const SecondSliceType & pattern, size_t i, size_t j) { return isEqualUnary(pattern, i, j); });
+                [](const SecondSliceType & pattern, size_t i, size_t j) { return IsEqualUnary{}(pattern, i, j); });
     }
 
     size_t first_cur = 0;
@@ -578,7 +594,7 @@ bool sliceHasImplSubstr(const FirstSliceType & first, const SecondSliceType & se
 
         const bool cond_both_null_match = is_first_null && is_second_null;
         const bool cond_both_not_null = !is_first_null && !is_second_null;
-        if (cond_both_null_match || (cond_both_not_null && isEqual(first, second, first_cur, second_cur)))
+        if (cond_both_null_match || (cond_both_not_null && IsEqual{}(first, second, first_cur, second_cur)))
         {
             ++first_cur;
             ++second_cur;
@@ -601,23 +617,23 @@ template <
     ArraySearchType search_type,
     typename FirstSliceType,
     typename SecondSliceType,
-    bool (*isEqual)(const FirstSliceType &, const SecondSliceType &, size_t, size_t),
-    bool (*isEqualSecond)(const SecondSliceType &, size_t, size_t)>
+    typename IsEqual,
+    typename IsEqualSecond>
 bool sliceHasImpl(const FirstSliceType & first, const SecondSliceType & second, const UInt8 * first_null_map, const UInt8 * second_null_map)
 {
     if constexpr (search_type == ArraySearchType::Substr)
-        return sliceHasImplSubstr<FirstSliceType, SecondSliceType, isEqual, isEqualSecond>(first, second, first_null_map, second_null_map);
+        return sliceHasImplSubstr<FirstSliceType, SecondSliceType, IsEqual, IsEqualSecond>(first, second, first_null_map, second_null_map);
     else if constexpr (search_type == ArraySearchType::StartsWith || search_type == ArraySearchType::EndsWith)
-        return sliceHasImplStartsEndsWith<search_type, FirstSliceType, SecondSliceType, isEqual>(first, second, first_null_map, second_null_map);
+        return sliceHasImplStartsEndsWith<search_type, FirstSliceType, SecondSliceType, IsEqual>(first, second, first_null_map, second_null_map);
     else
-        return sliceHasImplAnyAll<search_type, FirstSliceType, SecondSliceType, isEqual>(first, second, first_null_map, second_null_map);
+        return sliceHasImplAnyAll<search_type, FirstSliceType, SecondSliceType, IsEqual>(first, second, first_null_map, second_null_map);
 }
 
 template <ArraySearchType search_type, typename T, typename U>
 bool sliceHas(const NumericArraySlice<T> & first, const NumericArraySlice<U> & second)
 {
-    auto impl = sliceHasImpl<search_type, NumericArraySlice<T>, NumericArraySlice<U>, sliceEqualElements<T, U>, insliceEqualElements<U>>;
-    return impl(first, second, nullptr, nullptr);
+    return sliceHasImpl<search_type, NumericArraySlice<T>, NumericArraySlice<U>, SliceEqualElements, InsliceEqualElements>(
+        first, second, nullptr, nullptr);
 }
 
 template <ArraySearchType search_type>
@@ -627,8 +643,8 @@ bool sliceHas(const GenericArraySlice & first, const GenericArraySlice & second)
     if (!first.elements->structureEquals(*second.elements))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Function sliceHas expects same column types for slices.");
 
-    auto impl = sliceHasImpl<search_type, GenericArraySlice, GenericArraySlice, sliceEqualElements, insliceEqualElements>;
-    return impl(first, second, nullptr, nullptr);
+    return sliceHasImpl<search_type, GenericArraySlice, GenericArraySlice, SliceEqualElements, InsliceEqualElements>(
+        first, second, nullptr, nullptr);
 }
 
 template <ArraySearchType search_type, typename U>
@@ -646,22 +662,22 @@ bool sliceHas(const NumericArraySlice<T> & /*first*/, const GenericArraySlice & 
 template <ArraySearchType search_type, typename FirstArraySlice, typename SecondArraySlice>
 bool sliceHas(const FirstArraySlice & first, const NullableSlice<SecondArraySlice> & second)
 {
-    auto impl = sliceHasImpl<search_type, FirstArraySlice, SecondArraySlice, sliceEqualElements, insliceEqualElements>;
-    return impl(first, second, nullptr, second.null_map);
+    return sliceHasImpl<search_type, FirstArraySlice, SecondArraySlice, SliceEqualElements, InsliceEqualElements>(
+        first, second, nullptr, second.null_map);
 }
 
 template <ArraySearchType search_type, typename FirstArraySlice, typename SecondArraySlice>
 bool sliceHas(const NullableSlice<FirstArraySlice> & first, const SecondArraySlice & second)
 {
-    auto impl = sliceHasImpl<search_type, FirstArraySlice, SecondArraySlice, sliceEqualElements, insliceEqualElements>;
-    return impl(first, second, first.null_map, nullptr);
+    return sliceHasImpl<search_type, FirstArraySlice, SecondArraySlice, SliceEqualElements, InsliceEqualElements>(
+        first, second, first.null_map, nullptr);
 }
 
 template <ArraySearchType search_type, typename FirstArraySlice, typename SecondArraySlice>
 bool sliceHas(const NullableSlice<FirstArraySlice> & first, const NullableSlice<SecondArraySlice> & second)
 {
-    auto impl = sliceHasImpl<search_type, FirstArraySlice, SecondArraySlice, sliceEqualElements, insliceEqualElements>;
-    return impl(first, second, first.null_map, second.null_map);
+    return sliceHasImpl<search_type, FirstArraySlice, SecondArraySlice, SliceEqualElements, InsliceEqualElements>(
+        first, second, first.null_map, second.null_map);
 }
 
 template <ArraySearchType search_type, typename FirstSource, typename SecondSource>
@@ -689,13 +705,13 @@ NO_SANITIZE_UNSIGNED_OVERFLOW
 void NO_INLINE resizeDynamicSize(ArraySource && array_source, ValueSource && value_source, Sink && sink, const IColumn & size_column)
 {
     const auto * size_nullable = typeid_cast<const ColumnNullable *>(&size_column);
-    const NullMap * size_null_map = size_nullable ? &size_nullable->getNullMapData() : nullptr;
+    const UInt8 * size_null_map = size_nullable ? size_nullable->getNullMapRawDataOrZeros() : nullptr;
     const IColumn * size_nested_column = size_nullable ? &size_nullable->getNestedColumn() : &size_column;
 
     while (!sink.isEnd())
     {
         size_t row_num = array_source.rowNum();
-        bool has_size = !size_null_map || (*size_null_map)[row_num];
+        bool has_size = !size_null_map || size_null_map[row_num];
 
         if (has_size)
         {

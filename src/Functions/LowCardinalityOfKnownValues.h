@@ -41,7 +41,7 @@ struct LowCardinalityOfKnownValues
 /// Whether every value of `dictionary` is referenced by some of `indexes`. The default value and NULL
 /// are not counted: they are in every dictionary, referenced or not.
 template <typename IndexType>
-bool allDictionaryValuesAreReferenced(const IColumnUnique & dictionary, const PaddedPODArray<IndexType> & indexes)
+bool allDictionaryValuesAreReferenced(const IColumnUnique & dictionary, PaddedSpan<const IndexType> indexes)
 {
     const size_t dictionary_size = dictionary.size();
     const size_t num_special_values = dictionary.getNestedTypeDefaultValueIndex() + 1;

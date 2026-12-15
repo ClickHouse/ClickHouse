@@ -1093,6 +1093,7 @@ do
             ${CHPC_RUNS:+--runs "$CHPC_RUNS"} ${PR_TO_TEST:+--pr-number "$PR_TO_TEST"} \
             --max-queries 0 --profile-seconds 0 --stop-merges \
             ${CHPC_TABLE_ENGINE:+--table-engine "$CHPC_TABLE_ENGINE"} \
+            ${CHPC_CODE_PLACEMENT_RUNS:+--code-placement-runs "$CHPC_CODE_PLACEMENT_RUNS"} \
             --queries-to-run $confirm_indexes \
             > "${confirm_dir}/$confirm_test-raw-$placement.tsv.tmp" \
             2> "${confirm_dir}/$confirm_test-err-$placement.log"
@@ -1103,6 +1104,15 @@ do
             rm -f "${confirm_dir}/$confirm_test-raw-$placement.tsv.tmp" ||:
         fi
     done
+
+    # The counters and the CPU samples of the runs for the code placement check (step 6) are in the
+    # system tables of the servers: read them while the servers are up. Without them there is no check.
+    if [ -n "${CHPC_CODE_PLACEMENT_RUNS:-}" ]
+    then
+        python3 "$script_dir/code_placement.py" collect --confirm-dir "$confirm_dir" \
+            --stack-placement "$placement" --port "$LEFT_SERVER_PORT" "$RIGHT_SERVER_PORT" \
+            || echo "confirm_changes: WARNING: cannot read the code placement runs at stack placement $placement"
+    fi
 done
 
 # Stop the servers again: the subsequent report stages run memory-heavy
@@ -1293,6 +1303,17 @@ then
 fi
 
 echo "confirm_changes: $(wc -l < ${confirm_dir}/unconfirmed-queries.tsv) of $flagged_count flagged queries did not reproduce after restart"
+
+# 6. A slowdown that did reproduce can still be not a property of the change: the same machine code that does
+# the same work, slower because the linker put it at other addresses. code_placement.py tells that from the
+# runs that the reruns made with --code-placement-runs and from the two executables, and writes its verdicts
+# to code-placement.tsv. A query without a row there, as after any failure here, keeps the verdict of the rerun.
+if [ -n "${CHPC_CODE_PLACEMENT_RUNS:-}" ]
+then
+    timeout --foreground -k 10 180 python3 "$script_dir/code_placement.py" verdict --confirm-dir "$confirm_dir" \
+        --binary left/clickhouse right/clickhouse \
+        || echo "confirm_changes: WARNING: the code placement check failed, the reproduced slowdowns keep their verdict"
+fi
 }
 
 # Analyze results
