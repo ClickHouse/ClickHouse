@@ -3368,6 +3368,7 @@ static bool isInAggregateOrGroupingFunctionScope(const IdentifierResolveScope & 
 ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope)
 {
     auto & matcher_node_typed = matcher_node->as<MatcherNode &>();
+    const IQueryTreeNode * matcher_node_before_expansion = matcher_node.get();
 
     std::unordered_map<std::string, QueryTreeNodePtr> replace_transformer_mappings;
 
@@ -3949,75 +3950,114 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
     if (original_ast)
         matcher_node->setOriginalAST(original_ast);
 
-    /// Apply REPLACE transformer mappings to WHERE and HAVING clauses of the current query
+    /// Apply REPLACE transformer mappings to the other clauses of the query the matcher is resolved in.
+    /// A matcher in a lambda body is resolved in a child scope and does not change the outer query.
     if (!replace_transformer_mappings.empty())
     {
         auto * query_scope = scope.getNearestQueryScope();
-        if (query_scope && query_scope->scope_node)
+        if (query_scope == &scope && query_scope->scope_node)
         {
             auto * query_node = query_scope->scope_node->as<QueryNode>();
             if (query_node)
             {
+                /// While a SELECT-list matcher is resolved, the list still holds the original elements; those before it are resolved.
+                auto & projection_nodes = query_node->getProjection().getNodes();
+                auto matcher_it = std::ranges::find_if(projection_nodes,
+                    [&](const auto & projection_node) { return projection_node.get() == matcher_node_before_expansion; });
+                /// The alias table holds clones of the aliased expressions made before this rewrite.
+                const bool refresh_alias_table = matcher_it != projection_nodes.end();
+                bool alias_table_refreshed = false;
+                auto & aliases = query_scope->aliases;
+
+                /// Refreshing an alias that a REPLACE expression may read would apply the replacement twice.
+                /// A lambda argument of the same name is not a read; an identifier in a subquery may be a correlated one.
+                std::function<bool(const QueryTreeNodePtr &, const String &)> may_read_alias = [&](const QueryTreeNodePtr & node, const String & name) -> bool
+                {
+                    if (!node)
+                        return false;
+                    if (const auto * identifier = node->as<IdentifierNode>())
+                    {
+                        const auto & full_name = identifier->getIdentifier().getFullName();
+                        return full_name == name || full_name.starts_with(name + '.');
+                    }
+                    if (const auto * lambda = node->as<LambdaNode>())
+                    {
+                        const auto & argument_names = lambda->getArguments().getNames();
+                        return std::ranges::find(argument_names, name) == argument_names.end() && may_read_alias(lambda->getExpression(), name);
+                    }
+                    if (const auto * function_node = node->as<FunctionNode>(); function_node && !function_node->getParameters().getNodes().empty()
+                        && isGroupConcatWithSeparatorArgument(*function_node, scope.context))
+                    {
+                        const auto & parameters_nodes = function_node->getParameters().getNodes();
+                        for (size_t i = 1; i < parameters_nodes.size(); ++i)
+                            if (may_read_alias(parameters_nodes[i], name))
+                                return true;
+                        return may_read_alias(function_node->getArgumentsNode(), name) || may_read_alias(function_node->getWindowNode(), name);
+                    }
+                    return std::ranges::any_of(node->getChildren(), [&](const auto & child) { return may_read_alias(child, name); });
+                };
+
+                std::function<bool(QueryTreeNodePtr &)> replace_recursive = [&](QueryTreeNodePtr & current) -> bool
+                {
+                    if (!current)
+                        return false;
+
+                    QueryTreeNodePtr * alias_table_clone = nullptr;
+                    String alias_name;
+                    if (refresh_alias_table && current->hasAlias())
+                    {
+                        alias_name = current->getAlias();
+                        auto alias_it = aliases.alias_name_to_expression_node.find(alias_name);
+                        bool has_duplicated_definitions = std::ranges::any_of(aliases.nodes_with_duplicated_aliases,
+                            [&](const auto & duplicated_alias_node) { return duplicated_alias_node->getAlias() == alias_name; });
+                        if (alias_it != aliases.alias_name_to_expression_node.end() && !has_duplicated_definitions
+                            && alias_it->second->isEqual(*current))
+                            alias_table_clone = &alias_it->second;
+                    }
+
+                    bool changed = false;
+                    if (auto * identifier = current->as<IdentifierNode>())
+                    {
+                        auto it = replace_transformer_mappings.find(identifier->getIdentifier().getFullName());
+                        if (it != replace_transformer_mappings.end())
+                        {
+                            current = it->second->clone();
+                            changed = true;
+                        }
+                    }
+                    else if (auto * function_node = current->as<FunctionNode>();
+                        function_node && !function_node->getParameters().getNodes().empty()
+                        && isGroupConcatWithSeparatorArgument(*function_node, scope.context))
+                    {
+                        /// The delimiter parameter is replaced by the separator argument, as in QueryExpressionsAliasVisitor.
+                        auto & parameters_nodes = function_node->getParameters().getNodes();
+                        for (size_t i = 1; i < parameters_nodes.size(); ++i)
+                            changed |= replace_recursive(parameters_nodes[i]);
+                        changed |= replace_recursive(function_node->getArgumentsNode());
+                        changed |= replace_recursive(function_node->getWindowNode());
+                    }
+                    else if (!current->as<LambdaNode>() && !current->as<MatcherNode>()
+                        && !isTableExpressionNodeType(current->getNodeType()))   /// table, table function, query, union
+                    {
+                        for (auto & child : current->getChildren())
+                            changed |= replace_recursive(child);   /// null children are handled at the top
+                    }
+
+                    if (changed && alias_table_clone)
+                    {
+                        bool read_by_replacement = std::ranges::any_of(replace_transformer_mappings,
+                            [&](const auto & mapping) { return may_read_alias(mapping.second, alias_name); });
+                        if (!read_by_replacement)
+                        {
+                            *alias_table_clone = current->clone();
+                            alias_table_refreshed = true;
+                        }
+                    }
+                    return changed;
+                };
+
                 auto replace_identifiers_in_node = [&](QueryTreeNodePtr & node) -> void
                 {
-                    if (!node) return;
-
-                    std::function<void(QueryTreeNodePtr &)> replace_recursive = [&](QueryTreeNodePtr & current) -> void
-                    {
-                        if (!current) return;
-
-                        if (auto * identifier = current->as<IdentifierNode>())
-                        {
-                            auto it = replace_transformer_mappings.find(identifier->getIdentifier().getFullName());
-                            if (it != replace_transformer_mappings.end())
-                            {
-                                current = it->second->clone();
-                                return;
-                            }
-                        }
-
-                        if (auto * function_node = current->as<FunctionNode>())
-                        {
-                            auto & arguments = function_node->getArguments().getNodes();
-                            for (auto & arg : arguments)
-                                replace_recursive(arg);
-
-                            /// Also process WindowNode for window functions like ROW_NUMBER() OVER (ORDER BY ...)
-                            if (function_node->getWindowNode())
-                            {
-                                auto window_node = function_node->getWindowNode();
-                                replace_recursive(window_node);
-                                function_node->getWindowNode() = window_node;
-                            }
-                        }
-                        else if (auto * list_node = current->as<ListNode>())
-                        {
-                            auto & nodes = list_node->getNodes();
-                            for (auto & child_node : nodes)
-                                replace_recursive(child_node);
-                        }
-                        else if (auto * sort_node = current->as<SortNode>())
-                        {
-                            if (auto & expression = sort_node->getExpression())
-                                replace_recursive(expression);
-                        }
-                        else if (auto * window_node = current->as<WindowNode>())
-                        {
-                            if (window_node->hasOrderBy())
-                            {
-                                auto order_by_node = window_node->getOrderByNode();
-                                replace_recursive(order_by_node);
-                                window_node->getOrderByNode() = order_by_node;
-                            }
-                            if (window_node->hasPartitionBy())
-                            {
-                                auto partition_by_node = window_node->getPartitionByNode();
-                                replace_recursive(partition_by_node);
-                                window_node->getPartitionByNode() = partition_by_node;
-                            }
-                        }
-                    };
-
                     replace_recursive(node);
                 };
 
@@ -4084,11 +4124,27 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     query_node->getWindowNode() = window_node;
                 }
 
+                if (query_node->hasQualify())
+                {
+                    auto qualify_node = query_node->getQualify();
+                    replace_identifiers_in_node(qualify_node);
+                    query_node->getQualify() = qualify_node;
+                }
+
+                if (refresh_alias_table)
+                {
+                    for (auto it = std::next(matcher_it); it != projection_nodes.end(); ++it)
+                        replace_recursive(*it);
+                }
+                else
                 {
                     auto projection_node = query_node->getProjectionNode();
                     replace_identifiers_in_node(projection_node);
                     query_node->getProjectionNode() = projection_node;
                 }
+
+                if (alias_table_refreshed)
+                    query_scope->clearIdentifierCache();
             }
         }
     }
