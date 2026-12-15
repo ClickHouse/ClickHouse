@@ -151,7 +151,7 @@ run -q "SELECT s FROM icebergS3(s3_conn, filename = '$DIR/secret/')"
 echo '-- a filtered grant reads its own table, also with a JOIN and through viewIfPermitted'
 as_user -q "SELECT s FROM $(f own)"
 # A JOIN keeps the function from its cluster variant, so the analyzer passes it a copy of the query context.
-as_user -q "SET parallel_replicas_for_cluster_engines = 1; SELECT s FROM $(f own) JOIN (SELECT 'own' AS s) USING s"
+as_user -q "SET parallel_replicas_for_cluster_engines = 1; SELECT s FROM $(f own) AS t JOIN (SELECT 'own' AS s) AS j USING s"
 as_user -q "SELECT s FROM viewIfPermitted(SELECT * FROM system.users ELSE $(f own))"
 echo '-- the manifest list is in another directory'
 as_user -q "SELECT s FROM $(f escape)"
@@ -209,6 +209,12 @@ $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log; SELECT count() FROM system.q
 echo '-- through a cluster with an interserver secret, whose nodes run as the user'
 as_user -q "SELECT s FROM icebergS3Cluster('test_cluster_interserver_secret', '$URL/mine/own/', 'test', 'testtest')"
 as_user -q "SELECT s FROM icebergS3Cluster('test_cluster_interserver_secret', '$URL/mine/escape/', 'test', 'testtest')"
+echo '-- Delta Lake through a cluster whose nodes run as the cluster user, and through one whose nodes run as the user'
+for file in _delta_log/00000000000000000000.json data.parquet; do
+    write_object "mine/delta/$file" < "$CUR_DIR/data_delta_lake/struct_column_mapping/$file"
+done
+as_user -q "SELECT c1.id FROM deltaLakeCluster('test_shard_localhost', '$URL/mine/delta/', 'test', 'testtest') ORDER BY 1"
+as_user -q "SELECT c1.id FROM deltaLakeCluster('test_cluster_interserver_secret', '$URL/mine/delta/', 'test', 'testtest') ORDER BY 1"
 
 echo '-- an insert into a table whose metadata names a data directory elsewhere'
 edit_metadata mine/wpath mine/wpath v100.metadata.json "
