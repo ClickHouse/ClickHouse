@@ -47,7 +47,7 @@ doc_type: 'reference'
   </Step>
 
   <Step title="账户/项目/订阅设置" id="account-setup">
-    初始 BYOC 设置可通过 [CloudFormation 模板 (AWS)](https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/cf-templates/byoc_v2.yaml)、[Terraform 模块 (GCP)](https://github.com/ClickHouse/terraform-byoc-onboarding/tree/main/modules/gcp) 或 [Terraform 模块 (Azure)](https://github.com/ClickHouse/terraform-byoc-onboarding/tree/main/modules/azure) 完成。该设置会创建一个具有高权限的身份 (IAM role/服务账号/服务主体) ，使 ClickHouse Cloud 中的 BYOC 控制器能够管理您的基础设施。
+    初始 BYOC 设置可通过 [CloudFormation 模板 (AWS)](https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/cf-templates/byoc_v2.yaml)、[Terraform 模块 (GCP)](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/google) 或 [Terraform 模块 (Azure)](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/azurerm) 完成。该设置会创建一个具有高权限的身份 (IAM role/服务账号/服务主体) ，使 ClickHouse Cloud 中的 BYOC 控制器能够管理您的基础设施。
 
     <Warning>
       **请严格按原样应用 onboarding 制品。** 未经 ClickHouse 明确批准，请勿修改 CloudFormation 模板或 Terraform 模块中的任何内容，包括重命名资源或添加 `PermissionsBoundary` 等参数。ClickHouse 自动化依赖这些制品创建的确切资源；支持的自定义项均以参数形式提供。尤其是在 AWS 上，除非 ClickHouse 已事先明确同意使用其他名称，否则 IAM role 必须保留默认名称 `ClickHouseManagementRole`，不得添加前缀或后缀。Terraform 模块在技术上提供了 `role_name` 输入参数，但 ClickHouse 自动化也必须配置为与其匹配。因此，未经协调便修改该参数 (或重命名 CloudFormation 模板中没有对应参数的 role) 会导致堆栈虽能成功应用，但基础设施配置会失败，因为 ClickHouse 无法 assume 预期的 role。
@@ -63,23 +63,28 @@ doc_type: 'reference'
       运行 ClickHouse 所需的存储桶、VPC/VNet、Kubernetes 集群和计算资源不包含在此初始设置中。它们将在下一步中预配。
     </Note>
 
+    <Note>
+      在 `v3.0.0` 之前，所有云环境的 Terraform 模块都从同一个代码仓库 [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding) 发布，分别为 `modules/aws`、`modules/gcp` 和 `modules/azure`。现在，每个云平台在 Terraform Registry 上都有各自独立的模块：[`ClickHouse/byoc-onboarding/aws`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws)、[`ClickHouse/byoc-onboarding/google`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/google) 和 [`ClickHouse/byoc-onboarding/azurerm`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/azurerm)，且 `v3.0.0` 创建的资源与 `v2.5.1` 完全相同。如需切换，请将现有 module 块的 `source` 替换为 registry 地址，添加 `version` 参数，然后运行 `terraform init`。请勿更改 module 块的名称，以确保 Terraform 状态中的资源地址不变。如果无法访问 Terraform Registry，请参阅各模块的 README，了解如何改为从 GitHub 获取模块。
+    </Note>
+
 #### AWS 的 Terraform 模块 {#terraform-module-aws}
 
-    如果您希望在 AWS 部署中使用 Terraform 而非 CloudFormation，请使用 [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding) 模块：
+    如果您希望在 AWS 部署中使用 Terraform 而非 CloudFormation，请使用 [`ClickHouse/byoc-onboarding/aws`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) 模块：
 
     ```hcl
     module "clickhouse_onboarding" {
-      source      = "github.com/ClickHouse/terraform-byoc-onboarding.git//modules/aws?ref=<version>"
+      source      = "ClickHouse/byoc-onboarding/aws"
+      version     = "<version>"
       external_id = "<external-id-provided-by-clickhouse>"
     }
     ```
 
-    将 `<version>` 替换为该模块[发布页面](https://github.com/ClickHouse/terraform-byoc-onboarding/releases)中的最新标签——始终使用最新发布版本。
+    将 `<version>` 替换为 [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) 或该模块[发布页面](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/releases)中的最新版本——始终使用最新发布版本。
 
     该模块会输出 `clickhouse_management_role_arn`。在标准流程中，您无需使用此值——Onboarding 会在 ClickHouse Cloud 控制台中继续进行——但请妥善保留：如果您的设置偏离默认配置 (例如需要协调自定义角色名称) ，ClickHouse 会要求您提供此值。
 
     <Note>
-      此模块此前以 tarball 形式发布在 `https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/tf/byoc.tar.gz`。该 URL 仍可使用，但已弃用——请改用上述 GitHub 模块。
+      此模块此前以 tarball 形式发布在 `https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/tf/byoc.tar.gz`。该 URL 仍可使用，但已弃用——请改用上述 Terraform Registry 模块。
     </Note>
 
 #### AWS 外部 ID {#aws-external-id}
