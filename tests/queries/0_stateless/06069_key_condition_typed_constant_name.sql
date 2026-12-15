@@ -5,6 +5,8 @@
 -- The test is about index analysis, so do not let the random settings split the ranges by the sorting key. The split
 -- calculates the key again in the time zone of the query, and it loses rows when it is not the time zone of the `INSERT`.
 SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
+-- A remote replica gets the query as text, which loses the payload of a NaN constant: a NaN is written as `nan`.
+SET enable_parallel_replicas = 0;
 
 DROP TABLE IF EXISTS t_pk;
 DROP TABLE IF EXISTS t_skip;
