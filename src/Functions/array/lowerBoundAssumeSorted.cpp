@@ -256,6 +256,16 @@ bool containsType(const DataTypePtr & type, const Predicate & predicate)
     return false;
 }
 
+/// The type of the values of an enum, or the type itself for other types.
+DataTypePtr enumValuesType(const DataTypePtr & type)
+{
+    if (isEnum8(type))
+        return make_intrusive<DataTypeInt8>();
+    if (isEnum16(type))
+        return make_intrusive<DataTypeInt16>();
+    return type;
+}
+
 /// The common type of the elements and the needles, except for the `Enum` types of the elements at any depth: the array is
 /// sorted by the values of the enum, and a conversion of the elements to `String` would not keep their order.
 DataTypePtr getCommonType(const DataTypePtr & elem, const DataTypePtr & needle)
@@ -279,16 +289,12 @@ DataTypePtr getCommonType(const DataTypePtr & elem, const DataTypePtr & needle)
     }
     else if (isEnum(elem_not_nullable))
     {
-        /// A number is compared with the values of the enum, and other needles, such as names, are converted to the enum.
-        if (isNumber(needle_not_nullable))
-        {
-            const DataTypePtr values = isEnum8(elem_not_nullable) ? DataTypePtr(make_intrusive<DataTypeInt8>()) : make_intrusive<DataTypeInt16>();
-            common = getLeastSupertype(DataTypes{values, needle_not_nullable});
-        }
+        /// A number or a value of another enum is compared with the values of the enum, and other needles, such as names,
+        /// are converted to the enum.
+        if (isNumber(needle_not_nullable) || (isEnum(needle_not_nullable) && !needle_not_nullable->equals(*elem_not_nullable)))
+            common = getLeastSupertype(DataTypes{enumValuesType(elem_not_nullable), enumValuesType(needle_not_nullable)});
         else
-        {
             common = elem_not_nullable;
-        }
     }
     else if (elem_array && needle_array)
     {
@@ -299,8 +305,10 @@ DataTypePtr getCommonType(const DataTypePtr & elem, const DataTypePtr & needle)
         DataTypes elements;
         for (size_t i = 0; i < elem_tuple->getElements().size(); ++i)
             elements.push_back(getCommonType(elem_tuple->getElement(i), needle_tuple->getElement(i)));
-        common = elem_tuple->hasExplicitNames() ? make_intrusive<DataTypeTuple>(elements, elem_tuple->getElementNames())
-                                                : make_intrusive<DataTypeTuple>(elements);
+        /// Tuples are compared by position, but a conversion to a tuple with names matches the elements by name.
+        const bool same_names = !needle_tuple->hasExplicitNames() || needle_tuple->getElementNames() == elem_tuple->getElementNames();
+        common = elem_tuple->hasExplicitNames() && same_names ? make_intrusive<DataTypeTuple>(elements, elem_tuple->getElementNames())
+                                                              : make_intrusive<DataTypeTuple>(elements);
     }
     else if (elem_map && needle_map)
     {

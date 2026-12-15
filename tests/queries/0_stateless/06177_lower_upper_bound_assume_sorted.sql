@@ -26,6 +26,8 @@ SELECT upperBoundAssumeSorted([1::UInt8, 2, 200], [-5::Int64, 1000]), lowerBound
 SELECT lowerBoundAssumeSorted(CAST([('b', 1), ('a', 1)], 'Array(Tuple(Enum8(\'b\' = 1, \'a\' = 2), UInt8))'), ('a', 1)),
     lowerBoundAssumeSorted(CAST([('a', 10), ('a', 200)], 'Array(Tuple(Enum8(\'a\' = 1), UInt8))'), ('a', 300::UInt16));
 SELECT lowerBoundAssumeSorted(CAST(['a', 'b'], 'Array(Enum8(\'a\' = 1, \'b\' = 2))'), 1.5), upperBoundAssumeSorted(CAST(['a', 'b'], 'Array(Enum8(\'a\' = 1, \'b\' = 2))'), 257::UInt16);
+SELECT lowerBoundAssumeSorted(CAST(['a', 'b'], 'Array(Enum8(\'a\' = 1, \'b\' = 2))'), CAST('z', 'Enum16(\'z\' = 257)')),
+    lowerBoundAssumeSorted(CAST([('a', 10), ('b', 20)], 'Array(Tuple(a Enum8(\'a\' = 1, \'b\' = 2), b UInt8))'), CAST((2, 20), 'Tuple(b UInt8, a UInt8)'));
 
 -- A `LowCardinality` needle is not searched on its dictionary.
 SELECT lowerBoundAssumeSorted(CAST(['a', 'b'], 'Array(Enum8(\'a\' = 1, \'b\' = 2))'), toLowCardinality(materialize('b'))), toTypeName(lowerBoundAssumeSorted([1, 2, 3], toLowCardinality(2)));
