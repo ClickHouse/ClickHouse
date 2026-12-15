@@ -3202,7 +3202,7 @@ Reach for them for the same jobs as `Distributed`, but when defining a cluster i
 
 `Remote` connects over the plain TCP port (`tcp_port`, `9000` by default) and `RemoteSecure` over a secure TLS connection on the secure TCP port (`tcp_port_secure`, `9440` by default), when the port is omitted.
 
-The engine is exposed as `Distributed` in `system.tables.engine`; use `SHOW CREATE TABLE` to see the `Remote` or `RemoteSecure` declaration you wrote. The password is masked (`[HIDDEN]`) in `SHOW CREATE TABLE` whether it is given positionally or through a named collection. A named collection additionally keeps the password out of the table's on-disk `.sql` metadata file and lets it be rotated in one place, which is why it is the recommended way to configure these engines.
+The engine is exposed as `Distributed` in `system.tables.engine`; use `SHOW CREATE TABLE` to see the `Remote` or `RemoteSecure` declaration you wrote. The password is masked (`[HIDDEN]`) in `SHOW CREATE TABLE` whether it is given positionally or through a named collection. A named collection additionally keeps the password out of the table's on-disk `.sql` metadata file and lets it be rotated in one place, which is why it is the recommended way to configure these engines. `ALTER NAMED COLLECTION` does not reach a table that already exists; such a table picks up the rotated value after a `DETACH TABLE` / `ATTACH TABLE` or a server restart.
 
 ## Creating a table {#creating-a-table}
 
@@ -3216,7 +3216,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name
 [SETTINGS name = value, ...]
 ```
 
-`RemoteSecure` takes the same arguments and connects over TLS. The table structure may be omitted, in which case it is inferred from the remote table.
+`RemoteSecure` takes the same arguments and connects over TLS. The table structure may be omitted, in which case it is inferred from the remote table. This is the persistent equivalent of `CREATE TABLE ... AS remote(...)`.
 
 The recommended way to supply the connection parameters is a [named collection](/concepts/features/configuration/server-config/named-collections) — see [Example of using named collections with the Remote/RemoteSecure table engines](/concepts/features/configuration/server-config/named-collections#example-of-using-named-collections-with-the-remoteremotesecure-table-engines), which also shows how a collection describes shards and replicas and the `sharding_key`.
 
@@ -3242,8 +3242,6 @@ CREATE TABLE remote_one ENGINE = Remote('127.0.0.1', system, one) SETTINGS skip_
 ```
 
 Note that the `remote` and `remoteSecure` table functions accept the `SETTINGS` clause among their arguments instead, `remote('127.0.0.1', system.one, SETTINGS skip_unavailable_shards = 1)`, because a table function has nowhere else to put it; the engines do not accept that form.
-
-This is the persistent equivalent of `CREATE TABLE ... AS remote(...)`.
 
 ### Read-only table-function targets {#read-only-table-function-targets}
 
