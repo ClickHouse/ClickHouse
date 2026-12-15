@@ -291,7 +291,7 @@ std::optional<PreformattedMessage> getReasonReadCannotBeDistributed(const ReadFr
 /// `force_aggregation_in_order` is set). It relies on its input arriving ordered by the
 /// group keys, which the exchanges do not preserve.
 /// Also true if contains a global GROUP BY limit since it can't be enforced once aggregation is split per bucket.
-/// Also true if an aggregate function's state cannot be serialized, since a split aggregation ships it.
+/// Also true if an aggregate function's state cannot be serialized, since a split aggregation may ship it.
 std::optional<PreformattedMessage> getReasonAggregationCannotBeDistributed(QueryPlan::Node & node, bool enable_cascades_optimizer)
 {
     auto * aggregating_step = typeid_cast<AggregatingStep *>(node.step.get());
@@ -308,7 +308,6 @@ std::optional<PreformattedMessage> getReasonAggregationCannotBeDistributed(Query
         return PreformattedMessage::create("make_distributed_plan does not support in-order aggregation");
     }
 
-    /// Every split of an aggregation sends partial states between tasks.
     for (const auto & aggregate : aggregating_step->getParams().aggregates)
     {
         if (!aggregate.function->isStateSerializable())
