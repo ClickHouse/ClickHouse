@@ -65,6 +65,8 @@
 #include <Interpreters/SharedDatabaseCatalog.h>
 #endif
 
+#include <unordered_set>
+
 namespace DB
 {
 
@@ -216,24 +218,34 @@ std::vector<std::optional<size_t>> getMetadataCommandRuns(const ASTAlterQuery & 
     return runs;
 }
 
-/// Whether a command of the statement that changes the SQL security is in the same run of metadata commands as the
-/// command at `position`, so that `runCommandSegments` commits the two together.
-bool changesSQLSecurityTogetherWith(const ASTAlterQuery & alter, size_t position)
+/// For each command of the statement, whether a command that changes the SQL security is in the same run of metadata
+/// commands, so that `runCommandSegments` commits the two together. Empty when the statement has no `MODIFY QUERY` or
+/// no command that changes the SQL security.
+std::vector<bool> getCommandsInRunWithSQLSecurityChange(const ASTAlterQuery & alter)
 {
     const auto & children = alter.command_list->children;
-    auto changes_sql_security = [&](size_t i) { return children[i]->as<const ASTAlterCommand &>().sql_security != nullptr; };
+    auto command_at = [&](size_t i) -> const ASTAlterCommand & { return children[i]->as<const ASTAlterCommand &>(); };
 
-    bool any = false;
-    for (size_t i = 0; i < children.size() && !any; ++i)
-        any = changes_sql_security(i);
-    if (!any)
-        return false;
+    bool modifies_query = false;
+    bool changes_sql_security = false;
+    for (size_t i = 0; i < children.size(); ++i)
+    {
+        modifies_query |= command_at(i).type == ASTAlterCommand::MODIFY_QUERY;
+        changes_sql_security |= command_at(i).sql_security != nullptr;
+    }
+    if (!modifies_query || !changes_sql_security)
+        return {};
 
     const auto runs = getMetadataCommandRuns(alter);
+    std::unordered_set<size_t> runs_with_change;
     for (size_t i = 0; i < children.size(); ++i)
-        if (changes_sql_security(i) && runs[i] && runs[i] == runs[position])
-            return true;
-    return false;
+        if (runs[i] && command_at(i).sql_security)
+            runs_with_change.insert(*runs[i]);
+
+    std::vector<bool> result(children.size());
+    for (size_t i = 0; i < children.size(); ++i)
+        result[i] = runs[i] && runs_with_change.contains(*runs[i]);
+    return result;
 }
 
 /// A `Replicated`-database host applies the statement without the submitting user. `ON CLUSTER` does
@@ -1133,6 +1145,7 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
     const ContextPtr context_for_source = alter.cluster.empty() ? getContext() : nullptr;
 
     const auto & children = alter.command_list->children;
+    const auto in_run_with_sql_security_change = getCommandsInRunWithSQLSecurityChange(alter);
     for (size_t i = 0; i < children.size(); ++i)
     {
         const auto & command = children[i]->as<ASTAlterCommand &>();
@@ -1149,7 +1162,8 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         /// A `MODIFY SQL SECURITY` committed together with the body decides what it will execute as, and
         /// `processSQLSecurityOption` has authorized exactly that. In another run the body can be committed while
         /// the security change is never applied, so the stored security is authorized as for a lone `MODIFY QUERY`.
-        if (command.type == ASTAlterCommand::MODIFY_QUERY && !changesSQLSecurityTogetherWith(alter, i))
+        if (command.type == ASTAlterCommand::MODIFY_QUERY
+            && (in_run_with_sql_security_change.empty() || !in_run_with_sql_security_change[i]))
             addRequiredAccessForModifyQuerySQLSecurity(required_access, storage);
     }
 
