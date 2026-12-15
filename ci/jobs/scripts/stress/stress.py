@@ -1168,7 +1168,10 @@ def detach_databases_in_background(
                 database = pending.get_nowait()
             except queue.Empty:
                 return
-            call(make_query_command(f"DETACH DATABASE {database}"), shell=True)
+            try:
+                call(make_query_command(f"DETACH DATABASE {database}"), shell=True)
+            except OSError as ex:
+                logging.error("Failed to start DETACH DATABASE %s: %s", database, ex)
 
     workers = [
         threading.Thread(target=detach, daemon=True)
@@ -1177,6 +1180,26 @@ def detach_databases_in_background(
     for worker in workers:
         worker.start()
     return workers, pending
+
+
+def stop_detaching(
+    workers: List[threading.Thread], pending: "queue.SimpleQueue[str]", timeout: float
+) -> bool:
+    """Issue no more `DETACH DATABASE` and wait up to `timeout` seconds for the clients still running.
+    Returns whether all of them exited."""
+    left = 0
+    while True:
+        try:
+            pending.get_nowait()
+        except queue.Empty:
+            break
+        left += 1
+    if left:
+        logging.warning("%d databases stay attached: DETACH did not keep up", left)
+    deadline = time.time() + timeout
+    for worker in workers:
+        worker.join(max(0.0, deadline - time.time()))
+    return not any(worker.is_alive() for worker in workers)
 
 
 def serving_server_pid() -> str:
@@ -1267,7 +1290,7 @@ def prepare_for_hung_check(drop_databases: bool, max_clients: int) -> bool:
     )
 
     detach_workers: List[threading.Thread] = []
-    unissued: Optional["queue.SimpleQueue[str]"] = None
+    unissued: "queue.SimpleQueue[str]" = queue.SimpleQueue()
     if drop_databases:
         for i in range(5):
             try:
@@ -1320,9 +1343,10 @@ def prepare_for_hung_check(drop_databases: bool, max_clients: int) -> bool:
         time.sleep(1)
 
     long_running = "elapsed > 300"
-    # A DETACH issued late in the wait can be stuck and still younger than 300 s. Not while some are still
-    # unissued: then the server is only slow, and the DETACHes in flight are fresh.
-    if unissued is not None and unissued.empty():
+    if detach_workers:
+        if not stop_detaching(detach_workers, unissued, timeout=60):
+            return True
+        # No DETACH client is left, so a DETACH still running is stuck or slow, whatever its age.
         long_running += " OR query LIKE 'DETACH DATABASE %'"
 
     # Even if all clickhouse-test processes are finished, there are probably some sh scripts,
