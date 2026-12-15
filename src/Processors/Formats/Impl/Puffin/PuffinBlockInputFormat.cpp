@@ -322,7 +322,7 @@ void parseBlobProperties(const Poco::JSON::Object::Ptr & blob_obj, PuffinBlob & 
     parseStringValuedProperties(props_obj, &blob.properties, /*for_blob=*/true, blob_index);
 }
 
-void parseFileMetadataProperties(const Poco::JSON::Object::Ptr & footer_obj, MapWithMemoryTracking<String, String> & properties)
+void validateFileMetadataProperties(const Poco::JSON::Object::Ptr & footer_obj)
 {
     if (!footer_obj->has("properties"))
         return;
@@ -334,10 +334,10 @@ void parseFileMetadataProperties(const Poco::JSON::Object::Ptr & footer_obj, Map
     if (!props_obj)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Puffin footer field 'properties' must be an object");
 
-    parseStringValuedProperties(props_obj, &properties, /*for_blob=*/false, /*blob_index=*/0);
+    parseStringValuedProperties(props_obj, /*out=*/nullptr, /*for_blob=*/false, /*blob_index=*/0);
 }
 
-void parseFooterJSON(const String & footer_json, size_t blob_region_end, PuffinFooter & footer)
+VectorWithMemoryTracking<PuffinBlob> parseFooterJSON(const String & footer_json, size_t blob_region_end)
 {
     Poco::JSON::Parser parser;
     Poco::Dynamic::Var root;
@@ -359,7 +359,7 @@ void parseFooterJSON(const String & footer_json, size_t blob_region_end, PuffinF
 
     auto obj = root.extract<Poco::JSON::Object::Ptr>();
 
-    parseFileMetadataProperties(obj, footer.properties);
+    validateFileMetadataProperties(obj);
 
     if (!obj->has("blobs") || obj->isNull("blobs"))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Puffin footer is missing required field 'blobs'");
@@ -368,6 +368,7 @@ void parseFooterJSON(const String & footer_json, size_t blob_region_end, PuffinF
     if (!blobs_arr)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Puffin footer field 'blobs' must be an array");
 
+    VectorWithMemoryTracking<PuffinBlob> blobs;
     for (size_t i = 0; i < blobs_arr->size(); ++i)
     {
         auto blob_obj = blobs_arr->getObject(static_cast<unsigned>(i));
@@ -419,11 +420,12 @@ void parseFooterJSON(const String & footer_json, size_t blob_region_end, PuffinF
 
         validatePuffinBlobBounds(blob.offset, blob.length, blob_region_end, i);
 
-        footer.blobs.push_back(std::move(blob));
+        blobs.push_back(std::move(blob));
     }
+    return blobs;
 }
 
-void readPuffinFooterFromSeekable(SeekableReadBuffer & seekable, size_t file_size, size_t max_payload_size, PuffinFooter & footer)
+VectorWithMemoryTracking<PuffinBlob> readPuffinFooterFromSeekable(SeekableReadBuffer & seekable, size_t file_size, size_t max_payload_size)
 {
     if (file_size < 16)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Puffin file too small");
@@ -486,7 +488,7 @@ void readPuffinFooterFromSeekable(SeekableReadBuffer & seekable, size_t file_siz
         footer_json = std::move(footer_payload);
 
     const size_t blob_region_end = payload_start - sizeof(PUFFIN_MAGIC);
-    parseFooterJSON(footer_json, blob_region_end, footer);
+    return parseFooterJSON(footer_json, blob_region_end);
 }
 
 }
@@ -501,7 +503,7 @@ PuffinFooter readPuffinFooter(ReadBuffer & buf, bool seekable_read, bool limit_f
 
     if (seekable_read && seekable && seekable->checkIfActuallySeekable() && file_size_opt)
     {
-        readPuffinFooterFromSeekable(*seekable, *file_size_opt, max_payload_size, result);
+        result.blobs = readPuffinFooterFromSeekable(*seekable, *file_size_opt, max_payload_size);
     }
     else
     {
@@ -519,7 +521,7 @@ PuffinFooter readPuffinFooter(ReadBuffer & buf, bool seekable_read, bool limit_f
         }
 
         ReadBufferFromMemory mem_buf(result.data.data(), result.data.size());
-        readPuffinFooterFromSeekable(mem_buf, result.data.size(), max_payload_size, result);
+        result.blobs = readPuffinFooterFromSeekable(mem_buf, result.data.size(), max_payload_size);
     }
 
     return result;

@@ -1128,11 +1128,11 @@ static bool writeMetadataFiles(
 
     auto hint_path = filename_generator.generateVersionHint();
     const bool use_version_hint = data_lake_settings[DataLakeStorageSetting::iceberg_use_version_hint];
-    IcebergStatisticsNdvFiles statistics_files;
+    std::optional<String> statistics_file_path;
     bool commit_outcome_unknown = false;
 
     auto cleanup = [object_storage, &delete_files, &data_files, deletion_vectors, &path_resolver, manifest_entries_in_storage,
-                    storage_manifest_list_name, &statistics_files]()
+                    storage_manifest_list_name, &statistics_file_path]()
     {
         try
         {
@@ -1147,8 +1147,8 @@ static bool writeMetadataFiles(
                 object_storage->removeObjectIfExists(StoredObject(manifest_filename_in_storage));
 
             object_storage->removeObjectIfExists(StoredObject(storage_manifest_list_name));
-            if (statistics_files.written)
-                object_storage->removeObjectIfExists(StoredObject(*statistics_files.written));
+            if (statistics_file_path)
+                object_storage->removeObjectIfExists(StoredObject(*statistics_file_path));
         }
         catch (...)
         {
@@ -1215,7 +1215,7 @@ static bool writeMetadataFiles(
 
         /// An UPDATE adds the new versions of the updated rows, a DELETE keeps the parent's sketches.
         if (write_statistics)
-            statistics_files = writeIcebergTableStatisticsNdv(
+            statistics_file_path = writeIcebergTableStatisticsNdv(
                 updated_rows_sketches, /*union_with_parent=*/ true, metadata, new_snapshot, filename_generator, path_resolver,
                 object_storage, context);
 
@@ -1278,7 +1278,6 @@ static bool writeMetadataFiles(
             cleanup();
         throw;
     }
-    removeReplacedIcebergStatisticsNdvFile(statistics_files, object_storage);
     return true;
 }
 

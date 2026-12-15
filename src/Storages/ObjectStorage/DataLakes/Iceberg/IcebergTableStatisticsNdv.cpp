@@ -22,7 +22,6 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Storages/ObjectStorage/Utils.h>
 
-#include <algorithm>
 #include <functional>
 #include <string_view>
 #include <unordered_map>
@@ -132,8 +131,6 @@ struct ParentSketches
     /// Fields added after the parent without an `initial-default`: a sketch of the new rows is complete for them. A primitive
     /// field added after the parent has the sketch of its default in `sketches`, empty without one.
     std::unordered_set<Int32> fields_null_in_parent;
-    /// The path of the parent's statistics file if ClickHouse wrote it.
-    std::optional<Iceberg::IcebergPathFromMetadata> clickhouse_file;
 };
 
 /// The NDV statistics file of a snapshot that a commit adds to the table metadata.
@@ -169,15 +166,15 @@ public:
         const auto parent_entry = findStatisticsEntry(parent_snapshot_id);
         if (!parent_entry)
             return {};
-        const auto parent_file = Iceberg::IcebergPathFromMetadata::deserialize(parent_entry->getValue<String>(Iceberg::f_statistics_path));
-        RelativePathWithMetadata object_info(resolver.resolve(parent_file));
+        const auto parent_path
+            = resolver.resolve(Iceberg::IcebergPathFromMetadata::deserialize(parent_entry->getValue<String>(Iceberg::f_statistics_path)));
+        RelativePathWithMetadata object_info(parent_path);
         auto buf = createReadBuffer(object_info, object_storage, context, getLogger("IcebergTableStatisticsNdv"));
         PuffinReader reader(*buf);
         auto changes = schemaChanges(parent_snapshot);
         const auto listed_fields = listedSketchFields(parent_entry, parent_snapshot_id);
         ParentSketches parent{
-            .has_rows = true, .sketches = std::move(changes.default_sketches), .fields_null_in_parent = std::move(changes.null_fields),
-            .clickhouse_file = isClickHouseStatisticsFile(reader) ? std::make_optional(parent_file) : std::nullopt};
+            .has_rows = true, .sketches = std::move(changes.default_sketches), .fields_null_in_parent = std::move(changes.null_fields)};
         for (const auto & blob : reader.getBlobs())
         {
             /// A file can keep the blobs of an earlier snapshot (Trino's `ANALYZE` of some columns): they miss later rows.
@@ -235,20 +232,6 @@ public:
                     statistics_entries->remove(i - 1);
         }
         statistics_entries->add(statistics_entry);
-    }
-
-    /// Whether an entry of `statistics` references the file `path`. Metadata may spell one file in several ways, so files
-    /// are matched by the object they name.
-    [[nodiscard]] bool isReferenced(const Iceberg::IcebergPathFromMetadata & path) const
-    {
-        const auto object = resolver.storageIdentity(path);
-        const auto entries = metadata->getArray(Iceberg::f_statistics);
-        for (unsigned i = 0; entries && i < entries->size(); ++i)
-            if (resolver.tryStorageIdentity(
-                    Iceberg::IcebergPathFromMetadata::deserialize(entries->getObject(i)->getValue<String>(Iceberg::f_statistics_path)))
-                == object)
-                return true;
-        return false;
     }
 
 private:
@@ -329,14 +312,6 @@ private:
         return sketch.serialize().bytes;
     }
 
-    /// Created by ClickHouse, with theta sketches only: a Puffin file can also hold deletion vectors, which manifests reference.
-    [[nodiscard]] static bool isClickHouseStatisticsFile(const PuffinReader & reader)
-    {
-        const auto created_by = reader.getProperties().find("created-by");
-        return created_by != reader.getProperties().end() && created_by->second.starts_with("ClickHouse ")
-            && std::ranges::all_of(reader.getBlobs(), [](const auto & blob) { return blob.type == PUFFIN_DATASKETCHES_THETA_BLOB_TYPE; });
-    }
-
     /// The fields of the theta sketches of `snapshot_id` that the statistics entry lists, as readers take them.
     [[nodiscard]] static std::unordered_set<Int32> listedSketchFields(const Poco::JSON::Object::Ptr & entry, Int64 snapshot_id)
     {
@@ -366,7 +341,7 @@ namespace
 {
 
 /// `finish_new_sketches` returns the sketches of the rows the commit writes; unset if it writes no rows.
-IcebergStatisticsNdvFiles writeStatisticsNdv(
+std::optional<String> writeStatisticsNdv(
     const std::function<IcebergColumnSketches::Finished()> & finish_new_sketches,
     bool union_with_parent,
     Poco::JSON::Object::Ptr metadata,
@@ -381,7 +356,6 @@ IcebergStatisticsNdvFiles writeStatisticsNdv(
     const Int64 snapshot_id = snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id);
     SnapshotStatisticsNdv snapshot_statistics(metadata, snapshot, resolver, object_storage, context);
     String statistics_file_path;
-    IcebergStatisticsNdvFiles files;
     try
     {
         ParentSketches parent;
@@ -425,13 +399,9 @@ IcebergStatisticsNdvFiles writeStatisticsNdv(
 
         const auto path = generator.generateStatisticsFileName(snapshot_id);
         statistics_file_path = resolver.resolve(path);
-        snapshot_statistics.write(sketches, path, /*replace_parent_entry=*/ parent.clickhouse_file.has_value());
-        /// The metadata references the written file from here on, so an error must not remove it.
-        files.written = std::exchange(statistics_file_path, {});
-        LOG_DEBUG(log, "Snapshot {}: wrote statistics file {} with {} columns", snapshot_id, *files.written, sketches.size());
-        if (parent.clickhouse_file && !snapshot_statistics.isReferenced(*parent.clickhouse_file))
-            files.replaced = resolver.resolve(*parent.clickhouse_file);
-        return files;
+        snapshot_statistics.write(sketches, path, /*replace_parent_entry=*/ union_with_parent);
+        LOG_DEBUG(log, "Snapshot {}: wrote statistics file {} with {} columns", snapshot_id, statistics_file_path, sketches.size());
+        return statistics_file_path;
     }
     catch (...)
     {
@@ -447,13 +417,13 @@ IcebergStatisticsNdvFiles writeStatisticsNdv(
                 tryLogCurrentException(log, fmt::format("Best-effort cleanup failed for {}", statistics_file_path));
             }
         }
-        return files;
+        return {};
     }
 }
 
 }
 
-IcebergStatisticsNdvFiles writeIcebergTableStatisticsNdv(
+std::optional<String> writeIcebergTableStatisticsNdv(
     IcebergColumnSketches * column_sketches,
     bool union_with_parent,
     Poco::JSON::Object::Ptr metadata,
@@ -469,7 +439,7 @@ IcebergStatisticsNdvFiles writeIcebergTableStatisticsNdv(
     return writeStatisticsNdv(finish_new_sketches, union_with_parent, metadata, snapshot, generator, resolver, object_storage, context);
 }
 
-IcebergStatisticsNdvFiles writeIcebergTableStatisticsNdv(
+std::optional<String> writeIcebergTableStatisticsNdv(
     const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & column_sketches,
     bool union_with_parent,
     Poco::JSON::Object::Ptr metadata,
@@ -496,22 +466,6 @@ IcebergStatisticsNdvFiles writeIcebergTableStatisticsNdv(
         return result;
     };
     return writeStatisticsNdv(union_sketches, union_with_parent, metadata, snapshot, generator, resolver, object_storage, context);
-}
-
-void removeReplacedIcebergStatisticsNdvFile(const IcebergStatisticsNdvFiles & files, const ObjectStoragePtr & object_storage)
-{
-    if (!files.replaced)
-        return;
-    const auto log = getLogger("IcebergTableStatisticsNdv");
-    try
-    {
-        object_storage->removeObjectIfExists(StoredObject(*files.replaced));
-        LOG_DEBUG(log, "Deleted replaced statistics file {}", *files.replaced);
-    }
-    catch (...)
-    {
-        tryLogCurrentException(log, fmt::format("Best-effort cleanup failed for {}", *files.replaced));
-    }
 }
 
 bool shouldWriteIcebergTableStatisticsNdv(const ContextPtr & context, const std::shared_ptr<DataLake::ICatalog> & catalog)

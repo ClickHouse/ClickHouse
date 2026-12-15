@@ -16,8 +16,6 @@ namespace DB
 struct PuffinFooter
 {
     VectorWithMemoryTracking<PuffinBlob> blobs;
-    /// The file properties, such as `created-by`.
-    MapWithMemoryTracking<String, String> properties;
     VectorWithMemoryTracking<UInt8> data;
 };
 

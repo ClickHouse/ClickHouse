@@ -39,7 +39,7 @@ id:2000/2000 s:20/20
 expire_snapshots removes the statistics of the expired snapshots
 deleted_statistics_files_count	1
 statistics entries: 0
-statistics files: 0
+statistics files: 1
 no statistics
 expire_snapshots keeps a statistics file that holds the deletion vectors of a retained snapshot, deletes one of an expired snapshot once
 injected statistics entries: 2

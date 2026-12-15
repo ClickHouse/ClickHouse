@@ -794,15 +794,11 @@ bool AlterDropPartitionExecutor::tryCommit(SnapshotState & state, const DropPlan
     auto [metadata_info, new_snapshot] = writeManifestList(state, plan, filename_generator, files_for_cleanup);
 
     /// DROP PARTITION writes no rows.
-    IcebergStatisticsNdvFiles statistics_files;
     if (write_statistics)
-    {
-        statistics_files = writeIcebergTableStatisticsNdv(
-            /*column_sketches=*/ nullptr, /*union_with_parent=*/ true, state.metadata_object, new_snapshot, filename_generator,
-            components.path_resolver, object_storage, context);
-        if (statistics_files.written)
-            files_for_cleanup.push_back(*statistics_files.written);
-    }
+        if (auto statistics_file_path = writeIcebergTableStatisticsNdv(
+                /*column_sketches=*/ nullptr, /*union_with_parent=*/ true, state.metadata_object, new_snapshot, filename_generator,
+                components.path_resolver, object_storage, context))
+            files_for_cleanup.push_back(*statistics_file_path);
 
     try
     {
@@ -816,7 +812,6 @@ bool AlterDropPartitionExecutor::tryCommit(SnapshotState & state, const DropPlan
     }
     if (!committed)
         return false;
-    removeReplacedIcebergStatisticsNdvFile(statistics_files, object_storage);
 
     LOG_INFO(
         log,

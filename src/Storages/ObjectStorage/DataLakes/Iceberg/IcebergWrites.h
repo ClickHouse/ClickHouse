@@ -176,8 +176,8 @@ private:
     std::vector<PartitionWriter *> writers_to_commit;
     /// Staged manifests and manifest lists eligible for cleanup before a commit or after a confirmed rejection.
     Strings manifest_entries_in_storage;
-    /// The statistics files of the commit attempt: `written` is removed if the commit fails, `replaced` after it succeeds.
-    IcebergStatisticsNdvFiles statistics_files;
+    /// Staged statistics eligible for cleanup before a commit or after a confirmed rejection.
+    std::optional<String> statistics_file_path;
     /// The manifests of the current commit attempt. Only their manifest-list entries are kept, not the entries of their data files.
     std::vector<Iceberg::ManifestListEntry> written_manifests;
 

@@ -234,7 +234,8 @@ local_query "CREATE TABLE t_nested (id Int64, a Array(Int32), t Tuple(x Int32, y
 stats t_nested "id s"
 
 echo "expire_snapshots removes the statistics of the expired snapshots"
-# With the setting off the last insert keeps the entry of its parent, which expires.
+# With the setting off the last insert keeps the entry of its parent, which expires. The first insert's file, whose entry
+# the second replaced, belongs to no snapshot and stays.
 run t_insert "INSERT INTO t_insert SETTINGS iceberg_write_table_statistics_ndv = 0 $(values 30000 100);
     ALTER TABLE t_insert EXECUTE expire_snapshots(retention_period = '1ms', retain_last = 1);" \
     | grep statistics

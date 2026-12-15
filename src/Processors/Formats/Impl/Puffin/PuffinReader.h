@@ -16,7 +16,6 @@ public:
     explicit PuffinReader(ReadBuffer & in_);
 
     [[nodiscard]] const VectorWithMemoryTracking<PuffinBlob> & getBlobs() const { return footer.blobs; }
-    [[nodiscard]] const MapWithMemoryTracking<String, String> & getProperties() const { return footer.properties; }
 
     [[nodiscard]] std::optional<String> readBlob(const PuffinBlob & blob) const;
 
