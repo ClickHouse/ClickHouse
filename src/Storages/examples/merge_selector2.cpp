@@ -9,6 +9,7 @@
 
 #include <Common/formatReadable.h>
 
+#include <unistd.h>
 #include <iomanip>
 #include <iostream>
 #include <ostream>

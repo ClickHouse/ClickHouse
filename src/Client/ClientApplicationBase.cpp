@@ -27,6 +27,7 @@
 #include <unordered_set>
 #include <string>
 #include <fmt/ranges.h>
+#include <unistd.h>
 #include <Common/StringUtils.h>
 
 using namespace std::literals;

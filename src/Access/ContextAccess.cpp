@@ -1175,7 +1175,7 @@ bool ContextAccess::checkAdminOptionImplHelper(const ContextPtr & context, const
     for (auto it = std::begin(role_ids); it != std::end(role_ids); ++it, ++i)
     {
         const UUID & role_id = *it;
-        if (info->enabled_roles_with_admin_option.count(role_id))
+        if (info->enabled_roles_with_admin_option.contains(role_id))
             continue;
 
         if (throw_if_denied)
@@ -1184,7 +1184,7 @@ bool ContextAccess::checkAdminOptionImplHelper(const ContextPtr & context, const
             if (!role_name)
                 role_name = "ID {" + toString(role_id) + "}";
 
-            if (info->enabled_roles.count(role_id))
+            if (info->enabled_roles.contains(role_id))
                 show_error(ErrorCodes::ACCESS_DENIED,
                            "Not enough privileges. "
                            "Role {} is granted, but without ADMIN option. "

@@ -6,6 +6,7 @@
 #include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
 #include <Common/logger_useful.h>
 #include <Common/Hex.h>
+#include <unistd.h>
 
 namespace DB
 {

@@ -168,7 +168,7 @@ namespace
             for (auto filter_type : collections::range(RowPolicyFilterType::MAX))
             {
                 const auto & type_info = RowPolicyFilterTypeInfo::get(filter_type);
-                if (commands.count(type_info.command))
+                if (commands.contains(type_info.command))
                 {
                     if (type_info.is_check && check)
                         res_filters.emplace_back(filter_type, *check);

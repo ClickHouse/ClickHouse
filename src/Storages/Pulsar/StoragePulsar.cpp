@@ -235,7 +235,7 @@ void checkServiceURLIsAllowed(const String & service_url, const ContextPtr & con
         rest = rest.substr(0, slash);
 
     std::vector<String> addresses;
-    splitByPredicate(addresses, String{rest}, [](char c) { return c == ','; });
+    splitByPredicate(addresses, rest, [](char c) { return c == ','; });
     for (auto & address : addresses)
     {
         address = std::string(trimWhitespace(address));

@@ -26,6 +26,7 @@
 
 #include <boost/program_options.hpp>
 
+#include <unistd.h>
 #include <atomic>
 #include <filesystem>
 #include <functional>

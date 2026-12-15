@@ -56,12 +56,12 @@ void GrantedRoles::revokeAdminOption(const std::vector<UUID> & roles_)
 
 bool GrantedRoles::isGranted(const UUID & role_) const
 {
-    return roles.count(role_);
+    return roles.contains(role_);
 }
 
 bool GrantedRoles::isGrantedWithAdminOption(const UUID & role_) const
 {
-    return roles_with_admin_option.count(role_);
+    return roles_with_admin_option.contains(role_);
 }
 
 

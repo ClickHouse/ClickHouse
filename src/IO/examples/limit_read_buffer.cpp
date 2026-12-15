@@ -4,6 +4,7 @@
 #include <IO/copyData.h>
 #include <IO/WriteHelpers.h>
 
+#include <unistd.h>
 #include <iostream>
 #include <string>
 #include <Examples/clickhouse_examples.h>

@@ -2,6 +2,7 @@
 #include <IO/WriteBufferFromFileDescriptor.h>
 #include <IO/WriteBufferFromString.h>
 
+#include <unistd.h>
 #include <iostream>
 #include <Examples/clickhouse_examples.h>
 

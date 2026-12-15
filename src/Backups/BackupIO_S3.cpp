@@ -175,7 +175,7 @@ private:
         const bool from_named_collection = named_collection_auth.has_value();
         /// A `gcp_oauth` is server-managed unless the named collection supplied it itself.
         const bool gcp_oauth_supplied_by_query = named_collection_auth
-            && equalsCaseInsensitive(String((*named_collection_auth)[S3AuthSetting::http_client]), "gcp_oauth");
+            && equalsCaseInsensitive((*named_collection_auth)[S3AuthSetting::http_client].value, "gcp_oauth");
 
         Aws::Auth::AWSCredentials credentials{Aws::String(access_key_id), Aws::String(secret_access_key)};
         NormalizedHTTPHeaderEntries headers;

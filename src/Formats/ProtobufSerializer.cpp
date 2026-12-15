@@ -3806,7 +3806,7 @@ namespace
             used_column_indices.reserve(num_columns);
             VectorWithMemoryTracking<size_t> used_column_indices_sorted_container;
             used_column_indices_sorted_container.reserve(num_columns);
-            std::flat_set<size_t, std::less<size_t>, VectorWithMemoryTracking<size_t>> used_column_indices_sorted(
+            std::flat_set<size_t, std::less<>, VectorWithMemoryTracking<size_t>> used_column_indices_sorted(
                 std::sorted_unique, std::move(used_column_indices_sorted_container));
             size_t sequential_column_index = 0;
 

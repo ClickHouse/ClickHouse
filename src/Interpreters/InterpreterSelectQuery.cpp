@@ -524,7 +524,7 @@ bool shouldIgnoreQuota(const StorageID & table_id)
     if (table_id.database_name == DatabaseCatalog::SYSTEM_DATABASE)
     {
         static const std::flat_set<String> tables_ignoring_quota{"quotas", "quota_limits", "quota_usage", "quotas_usage", "one"};
-        if (tables_ignoring_quota.count(table_id.table_name))
+        if (tables_ignoring_quota.contains(table_id.table_name))
             return true;
     }
     return false;

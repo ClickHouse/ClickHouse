@@ -206,8 +206,9 @@ namespace
                     /// convert float/integer string to float
                     Float64 base = 0;
                     std::string_view base_str = str.substr(token_front, token_tail - token_front);
-                    const char * base_str_end = base_str.data() + base_str.size();
-                    auto [base_str_parsed_end, error] = std::from_chars(base_str.data(), base_str_end, base);
+                    const char * base_str_begin = base_str.data();
+                    const char * base_str_end = base_str_begin + base_str.size();
+                    auto [base_str_parsed_end, error] = std::from_chars(base_str_begin, base_str_end, base);
                     if (error != std::errc{} || base_str_parsed_end != base_str_end)
                     {
                         throw Exception(
