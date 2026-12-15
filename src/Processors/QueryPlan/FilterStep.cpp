@@ -15,6 +15,8 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionsLogical.h>
 #include <Functions/IFunction.h>
+#include <Functions/logical.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <IO/Operators.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
@@ -426,53 +428,118 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(ActionsDAG & dag, c
     return splitSingleAndFilter(dag, atoms.front());
 }
 
-/// Combine `AND` conditions only if each can safely run on rows an earlier filter would discard.
+/// Can the node be evaluated on rows that an earlier filter would discard?
 /// For example, `number % 17` is safe on zero, but `intDiv(10, number)` needs a filter that excludes zero.
+static bool canEvaluateOnDiscardedRows(const ActionsDAG::Node & node)
+{
+    if (node.type == ActionsDAG::ActionType::ARRAY_JOIN || node.type == ActionsDAG::ActionType::PLACEHOLDER)
+        return false;
+    if (node.result_type && WhichDataType(node.result_type).isFunction())
+        return false;
+    if (node.type != ActionsDAG::ActionType::FUNCTION || node.column)
+        return true;
+
+    const auto & function = *node.function_base;
+    if (function.isStateful() || function.hasObservableSideEffects() || !function.isDeterministicInScopeOfQuery())
+        return false;
+
+    if (function.getName() == FunctionAnd::name)
+    {
+        for (const auto * child : node.children)
+            if (!isNativeNumber(removeNullable(child->result_type)))
+                return false;
+        return true;
+    }
+
+    DataTypesWithConstInfo arguments;
+    arguments.reserve(node.children.size());
+    for (const auto * child : node.children)
+        arguments.push_back({child->result_type, child->column != nullptr, child->column.get()});
+    return !function.canThrow(arguments);
+}
+
+/// Combine the remaining `AND` conditions into the final filter only if every node of the DAG can safely run
+/// on rows an earlier condition would discard. The final DAG also computes the other outputs of the step,
+/// so all its nodes are checked, not only the conditions.
 static bool canCombineRemainingAndFilters(const ActionsDAG & dag)
 {
     for (const auto & node : dag.getNodes())
-    {
-        if (node.type == ActionsDAG::ActionType::ARRAY_JOIN || node.type == ActionsDAG::ActionType::PLACEHOLDER)
+        if (!canEvaluateOnDiscardedRows(node))
             return false;
-        if (node.result_type && WhichDataType(node.result_type).isFunction())
-            return false;
-        if (node.type != ActionsDAG::ActionType::FUNCTION || node.column)
-            continue;
-
-        const auto & function = *node.function_base;
-        if (function.isStateful() || function.hasObservableSideEffects() || !function.isDeterministicInScopeOfQuery())
-            return false;
-
-        if (function.getName() == FunctionAnd::name)
-        {
-            for (const auto * child : node.children)
-                if (!isNativeNumber(removeNullable(child->result_type)))
-                    return false;
-            continue;
-        }
-
-        DataTypesWithConstInfo arguments;
-        arguments.reserve(node.children.size());
-        for (const auto * child : node.children)
-            arguments.push_back({child->result_type, child->column != nullptr, child->column.get()});
-        if (function.canThrow(arguments))
-            return false;
-    }
     return true;
+}
+
+/// Can the atoms be evaluated together by one filter? Its `and` accepts only numbers.
+static bool canEvaluateAndAtomsTogether(const ActionsDAG::NodeRawConstPtrs & atoms)
+{
+    for (const auto * atom : atoms)
+        if (!isNativeNumber(removeNullable(atom->result_type)))
+            return false;
+
+    return allReachableNodes(atoms, [](const ActionsDAG::Node * node) { return canEvaluateOnDiscardedRows(*node); });
+}
+
+/// Split the atoms to a separate DAG that filters by their conjunction.
+static ActionsAndName splitAndFilterGroup(ActionsDAG & dag, const ActionsDAG::NodeRawConstPtrs & atoms)
+{
+    auto split_result = dag.split(UnorderedSetWithMemoryTracking<const ActionsDAG::Node *>(atoms.begin(), atoms.end()), true, true);
+    dag = std::move(split_result.second);
+
+    ActionsDAG::NodeRawConstPtrs arguments;
+    arguments.reserve(atoms.size());
+    for (const auto * atom : atoms)
+        arguments.push_back(split_result.split_nodes_mapping.at(atom));
+
+    const auto & conjunction = split_result.first.addFunction(createInternalFunctionAndOverloadResolver(), std::move(arguments), {});
+    split_result.first.getOutputs().emplace(split_result.first.getOutputs().begin(), &conjunction);
+    auto name = conjunction.result_name;
+    return ActionsAndName{std::move(split_result.first), std::move(name)};
 }
 
 static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters(ActionsDAG & dag, const std::string & filter_name, bool reorder)
 {
     /// Each split copies the remaining DAG, so splitting every condition takes quadratic time.
-    /// Keep a few filters to discard rows early, then check once whether the rest can run together.
-    constexpr size_t max_split_atoms = 8;
+    /// The first conditions get a filter each to discard rows early. Then the conditions that can run
+    /// on rows an earlier condition would discard are split in groups: a group is evaluated in one expression,
+    /// so its size bounds the number of intermediate columns that are alive at once.
+    constexpr size_t max_single_atom_filters = 8;
+    constexpr size_t max_atoms_per_filter = 16;
     VectorWithMemoryTracking<ActionsAndName> res;
 
-    while (auto condition = trySplitSingleAndFilter(dag, filter_name, reorder))
+    while (true)
     {
-        res.push_back(std::move(*condition));
-        if (res.size() == max_split_atoms && canCombineRemainingAndFilters(dag))
+        if (res.size() >= max_single_atom_filters)
+        {
+            const auto * filter = &dag.findInOutputs(filter_name);
+            while (filter->type == ActionsDAG::ActionType::ALIAS)
+                filter = filter->children.at(0);
+
+            if (filter->type != ActionsDAG::ActionType::FUNCTION || filter->function_base->getName() != FunctionAnd::name)
+                break;
+
+            auto atoms = ActionsDAG::extractConjunctionAtomsInWrittenOrder(filter);
+            std::erase_if(atoms, isTrivialSubtree);
+
+            if (atoms.size() <= max_atoms_per_filter)
+            {
+                if (canCombineRemainingAndFilters(dag))
+                    break;
+            }
+            else
+            {
+                atoms.resize(max_atoms_per_filter);
+                if (canEvaluateAndAtomsTogether(atoms))
+                {
+                    res.push_back(splitAndFilterGroup(dag, atoms));
+                    continue;
+                }
+            }
+        }
+
+        auto condition = trySplitSingleAndFilter(dag, filter_name, reorder);
+        if (!condition)
             break;
+        res.push_back(std::move(*condition));
     }
 
     return res;
