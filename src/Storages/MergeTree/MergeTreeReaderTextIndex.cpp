@@ -291,28 +291,6 @@ void MergeTreeReaderTextIndex::readGranule()
     setIndexGranule(std::move(granule_ptr));
 }
 
-namespace
-{
-
-/// A flat list ranks documents by index, a compressed one through its block index.
-bool canUseRankCursor(const TokenPostingsInfo & info)
-{
-    return (info.header & PostingsSerialization::Flags::RawPostings) || (info.header & PostingsSerialization::Flags::HasBlockIndex);
-}
-
-bool canUseRankCursors(const VectorWithMemoryTracking<String> & tokens, const TokenToPostingsInfosMap & token_infos)
-{
-    for (const auto & token : tokens)
-    {
-        auto it = token_infos.find(token);
-        if (it != token_infos.end() && !canUseRankCursor(*it->second))
-            return false;
-    }
-    return true;
-}
-
-}
-
 void MergeTreeReaderTextIndex::classifyVirtualColumns()
 {
     is_always_true.resize(columns_to_read.size(), false);
@@ -360,27 +338,6 @@ void MergeTreeReaderTextIndex::classifyVirtualColumns()
                 }
 
                 use_fallback[i] = true;
-            }
-        }
-        else if (search_query->getSearchMode() == TextSearchMode::Phrase
-            && !canUseRankCursors(search_query->getTokens(), analyzer.getAllTokenInfos()))
-        {
-            /// Without a posting list codec there is no block index to walk, so the phrase is evaluated on the column.
-            if (search_query->getDirectReadMode() == TextIndexDirectReadMode::Hint)
-            {
-                is_always_true[i] = true;
-            }
-            else
-            {
-                initializeFallbackReader();
-                if (!fallback_reader || !fallback_expressions.contains(column.name))
-                {
-                    throw Exception(ErrorCodes::LOGICAL_ERROR,
-                        "The fallback reader or expression for phrase virtual column '{}' is not initialized", column.name);
-                }
-
-                use_fallback[i] = true;
-                ProfileEvents::increment(ProfileEvents::TextIndexPhraseFallbacks);
             }
         }
         else if (
