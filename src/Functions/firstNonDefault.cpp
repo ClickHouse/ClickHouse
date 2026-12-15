@@ -328,11 +328,11 @@ public:
 
             evaluated = input_arguments;
             const auto & nested_type = removeNullable(*result_type);
-            const auto is_number = [](const ColumnWithTypeAndName & arg)
+            const auto is_number_or_null = [](const ColumnWithTypeAndName & arg)
             {
-                return isNumber(removeNullable(*arg.type));
+                return isNumber(removeNullable(*arg.type)) || arg.type->onlyNull();
             };
-            if (isNumber(nested_type) && std::ranges::all_of(evaluated, is_number))
+            if (isNumber(nested_type) && std::ranges::all_of(evaluated, is_number_or_null))
             {
                 ColumnPtr result;
                 auto execute_numeric = [&]<typename T>(TypePair<void, T>)

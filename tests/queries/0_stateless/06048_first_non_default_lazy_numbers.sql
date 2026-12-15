@@ -11,3 +11,9 @@ SELECT reinterpretAsUInt64(firstNonDefault(a, toFloat64(b)))
 FROM values('a Float32, b UInt32', (-0., 1), (0., 2))
 ORDER BY b
 SETTINGS short_circuit_function_evaluation = 'force_enable';
+
+-- A literal `NULL` makes the result nullable without resolving any rows.
+SELECT firstNonDefault(NULL, a, NULL, toUInt32(b)) AS result
+FROM values('a UInt32, b String', (1, 'unused'), (0, '2'), (0, '0'))
+ORDER BY result
+SETTINGS short_circuit_function_evaluation = 'enable';
