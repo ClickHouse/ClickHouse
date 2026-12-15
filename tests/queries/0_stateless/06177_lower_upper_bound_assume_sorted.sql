@@ -33,10 +33,13 @@ FROM numbers(4);
 -- A comparison with NULL or NaN is not true, for elements and for needles.
 SELECT lowerBoundAssumeSorted([1, 2, NULL], NULL), upperBoundAssumeSorted([1, 2, NULL], 5), upperBoundAssumeSorted(arraySort([nan, 2., 1.]), [inf, nan]);
 
+-- A constant needle is compared as a constant, which converts a string to the type of the elements, and `Variant` elements.
+SELECT lowerBoundAssumeSorted([toDate('2020-01-01'), toDate('2020-01-03')], '2020-01-02'), lowerBoundAssumeSorted(arraySort(CAST([1, 2, 3], 'Array(Variant(UInt8, String))')), 2);
+
 -- A `LowCardinality` needle is not searched on its dictionary.
 SELECT lowerBoundAssumeSorted(CAST(['a', 'b'], 'Array(Enum8(\'a\' = 1, \'b\' = 2))'), toLowCardinality(materialize('b'))), toTypeName(lowerBoundAssumeSorted([1, 2, 3], toLowCardinality(2)));
 
--- The needle is an element or an array of elements, by depth.
-SELECT lowerBoundAssumeSorted([[1], [1, 2], [3]], [1, 2]), lowerBoundAssumeSorted([[1], [1, 2], [3]], [[1, 2], [3]]);
+-- The needle is an element or an array of elements, by depth, and NULL is an element.
+SELECT lowerBoundAssumeSorted([[1], [1, 2], [3]], [1, 2]), lowerBoundAssumeSorted([[1], [1, 2], [3]], [[1, 2], [3]]), lowerBoundAssumeSorted([[1]], NULL);
 SELECT lowerBoundAssumeSorted([1, 2], [[1]]); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
-SELECT lowerBoundAssumeSorted([1, 2], 'a'); -- { serverError NO_COMMON_TYPE }
+SELECT lowerBoundAssumeSorted([1, 2], 'a'); -- { serverError TYPE_MISMATCH }
