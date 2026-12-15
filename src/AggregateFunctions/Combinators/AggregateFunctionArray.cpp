@@ -4,6 +4,8 @@
 #include <DataTypes/DataTypeArray.h>
 #include <Common/typeid_cast.h>
 
+#include <absl/container/inlined_vector.h>
+
 namespace DB
 {
 struct Settings;
@@ -12,6 +14,26 @@ namespace ErrorCodes
 {
     extern const int TOO_FEW_ARGUMENTS_FOR_FUNCTION;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+}
+
+void AggregateFunctionArray::addRowFromCopies(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const
+{
+    IColumn::OffsetsView offsets = assert_cast<const ColumnArray &>(*columns[0]).getOffsets();
+    size_t size = offsets[row_num] - offsets[static_cast<ssize_t>(row_num) - 1];
+    if (size == 0)
+        return;
+
+    absl::InlinedVector<ColumnPtr, 5> copies(num_arguments);
+    absl::InlinedVector<const IColumn *, 5> nested(num_arguments);
+    for (size_t i = 0; i < num_arguments; ++i)
+    {
+        const ColumnArray & array_column = assert_cast<const ColumnArray &>(*columns[i]);
+        copies[i] = array_column.getData().cut(array_column.getOffsets()[static_cast<ssize_t>(row_num) - 1], size);
+        nested[i] = copies[i].get();
+    }
+
+    for (size_t i = 0; i < size; ++i)
+        nested_func->add(place, nested.data(), i, arena);
 }
 
 namespace
