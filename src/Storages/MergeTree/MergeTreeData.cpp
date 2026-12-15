@@ -4533,9 +4533,13 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
         }
     }
 
-    has_non_adaptive_index_granularity_parts = have_non_adaptive_parts;
-    has_lightweight_delete_parts = have_lightweight_in_parts;
-    transactions_enabled = have_parts_with_version_metadata;
+    /// Only the new parts were inspected, so the flags of the whole part set can only be set here.
+    if (have_non_adaptive_parts)
+        has_non_adaptive_index_granularity_parts = true;
+    if (have_lightweight_in_parts)
+        has_lightweight_delete_parts.store(true);
+    if (have_parts_with_version_metadata)
+        transactions_enabled.store(true);
 
     /// The rest are covered by a listed part. Forgotten only after it is committed, so their rows stay visible meanwhile.
     forget_unlisted_parts([](const IMergeTreeDataPart &) { return true; });
@@ -4705,7 +4709,17 @@ try
             is_async ? "asynchronously" : "synchronously");
     }
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(static_cast<size_t>((*getSettings())[MergeTreeSetting::sleep_before_loading_outdated_parts_ms])));
+    /// Stops at table shutdown like the loading below, so a long testing sleep does not delay the shutdown.
+    const UInt64 sleep_ms = (*getSettings())[MergeTreeSetting::sleep_before_loading_outdated_parts_ms];
+    for (UInt64 slept_ms = 0; slept_ms < sleep_ms; slept_ms += 100)
+    {
+        {
+            std::lock_guard lock(outdated_data_parts_mutex);
+            if (is_async && outdated_data_parts_loading_canceled)
+                return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(std::min<UInt64>(100, sleep_ms - slept_ms)));
+    }
     ThreadFuzzer::maybeInjectSleep();
 
     /// Acquire shared lock because 'relative_data_path' is used while loading parts.
@@ -4973,12 +4987,29 @@ void MergeTreeData::waitForOutdatedPartsToBeLoaded() const TSA_NO_THREAD_SAFETY_
 
     LOG_TRACE(log, "Will wait for outdated data parts to be loaded");
 
+    QueryStatusPtr query_status;
+    if (auto query_context = CurrentThread::tryGetQueryContext())
+        query_status = query_context->getProcessListElementSafe();
+
     std::unique_lock lock(outdated_data_parts_mutex);
 
-    outdated_data_parts_cv.wait(lock, [this]() TSA_NO_THREAD_SAFETY_ANALYSIS
+    /// Nothing notifies the condition variable on `KILL QUERY` or `max_execution_time`, so wait in slices to notice them.
+    /// The query is checked after the last slice too, because the caller changes the table right after the wait.
+    bool done = false;
+    while (!done)
     {
-        return outdated_data_parts_loading_finished || outdated_data_parts_loading_canceled;
-    });
+        done = outdated_data_parts_cv.wait_for(lock, std::chrono::seconds(1), [this]() TSA_NO_THREAD_SAFETY_ANALYSIS
+        {
+            return outdated_data_parts_loading_finished || outdated_data_parts_loading_canceled;
+        });
+
+        if (query_status)
+        {
+            lock.unlock();
+            query_status->checkTimeLimit(OverflowMode::THROW);
+            lock.lock();
+        }
+    }
 
     if (outdated_data_parts_loading_canceled)
         throw Exception(ErrorCodes::NOT_INITIALIZED, "Loading of outdated data parts was canceled");
@@ -8357,6 +8388,9 @@ void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, Setting
     auto checked_disk_registration
         = MergeTreeSettings::resolveDiskSetting(new_changes, local_context, /*is_loading_from_existing_metadata=*/!disk_setting_changed);
 
+    /// A `Replicated` database replay may carry a change an older initiator committed before the setting was read-only.
+    const bool check_readonly = !isSecondaryDDLReplay(local_context);
+
     bool found_disk_setting = false;
     bool found_storage_policy_setting = false;
 
@@ -8367,7 +8401,7 @@ void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, Setting
         MergeTreeSettings::checkCanSet(setting_name, new_value);
         const Field * current_value = current_changes.tryGet(setting_name);
 
-        if ((!current_value || *current_value != new_value) && isReadonlySetting(setting_name))
+        if (check_readonly && (!current_value || *current_value != new_value) && isReadonlySetting(setting_name))
         {
             throw Exception(ErrorCodes::READONLY_SETTING, "Setting '{}' is readonly for storage '{}'", setting_name, getName());
         }
@@ -8404,7 +8438,7 @@ void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, Setting
         const auto & setting_name = current_setting.name;
         const Field * new_value = new_changes.tryGet(setting_name);
         /// Prevent unsetting readonly setting
-        if (isReadonlySetting(setting_name) && !new_value)
+        if (check_readonly && isReadonlySetting(setting_name) && !new_value)
         {
             throw Exception(ErrorCodes::READONLY_SETTING, "Setting '{}' is readonly for storage '{}'", setting_name, getName());
         }
@@ -12645,7 +12679,7 @@ std::optional<std::set<String>> MergeTreeData::getPartitionIdsPrunedByPredicate(
         collectSourceColumns(expression, planner_context, /*keep_alias_columns=*/ false);
         collectSets(expression, *planner_context);
 
-        ColumnNodePtrWithHashSet empty_correlated_columns_set;
+        ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
         /// Use plain column names for the DAG inputs (instead of planner column identifiers
         /// like `__table1.x`), so that `PartitionPruner` can match them against the partition
         /// key expression columns.

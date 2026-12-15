@@ -128,6 +128,7 @@ bool ParserGrantQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     }
 
     AccessRightsElements elements;
+    Strings unknown_access_types;
     boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
 
     bool current_grants = false;
@@ -139,7 +140,9 @@ bool ParserGrantQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     }
     else
     {
-        if (!parseAccessRightsElementsWithoutOptions(pos, expected, elements) && !parseRoles(pos, expected, is_revoke, attach_mode, roles))
+        bool parsed_elements = attach_mode ? parseStoredAccessRightsElements(pos, expected, is_revoke, elements, unknown_access_types)
+                                           : parseAccessRightsElementsWithoutOptions(pos, expected, elements);
+        if (!parsed_elements && !parseRoles(pos, expected, is_revoke, attach_mode, roles))
             return false;
     }
 
@@ -209,6 +212,7 @@ bool ParserGrantQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     query->replace_access = replace_access;
     query->replace_granted_roles = replace_role;
     query->current_grants = current_grants;
+    query->unknown_access_types = std::move(unknown_access_types);
 
     return true;
 }
@@ -468,6 +472,7 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `CREATE HANDLER`
     - `DROP HANDLER`
     - `SHOW HANDLERS`
+  - [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   - [`INSERT`](#insert)
   - [`INTROSPECTION`](#introspection)
     - `addressToLine`
@@ -1032,6 +1037,27 @@ Allows a user to view secrets in `SHOW` and `SELECT` queries if both
 and
 [`format_display_secrets_in_show_and_select` format setting](/reference/settings/formats/format#format_display_secrets_in_show_and_select)
 are turned on.
+
+### INHERIT TABLE SECRETS {#inherit-table-secrets}
+
+Allows a user to execute `CREATE TABLE ... AS source_table` when the definition of `source_table` has secrets,
+for example a password in the arguments or in the settings of its engine, or a key in an expression.
+`SHOW CREATE TABLE` shows such secrets as `[HIDDEN]`. The new table uses them, though the user cannot see them.
+The new table reads and writes everything these secrets give access to,
+whatever privileges and row policies the user has on `source_table`.
+
+The privilege is granted on the source table. A user who can see the secrets does not need it:
+such a user has the [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect) privilege, and both the
+[`display_secrets_in_show_and_select` server setting](/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select)
+and the
+[`format_display_secrets_in_show_and_select` format setting](/reference/settings/formats/format#format_display_secrets_in_show_and_select)
+are turned on for the query.
+
+The privilege is checked only if the
+[`inherit_table_secrets_requires_grant`](/reference/settings/server-settings/settings/access-control#access_control_improvements)
+server setting is turned on. Otherwise such a query requires `SELECT` on the source table and no row policies on it.
+
+- `GRANT INHERIT TABLE SECRETS ON db.source_table TO john`
 
 ### NAMED COLLECTION ADMIN {#named-collection-admin}
 
