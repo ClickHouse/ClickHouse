@@ -1,0 +1,4 @@
+=== SELECT(id, t) authorizes t.a ===
+2	2
+=== SELECT(id, `t.a`) does not ===
+ACCESS_DENIED

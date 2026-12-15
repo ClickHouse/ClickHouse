@@ -1,0 +1,55 @@
+-- tuple
+1	(1)	1
+2	(2)	2
+1	1
+2	2
+1	1
+2	2
+1
+2
+2
+2	99	99
+-- merge tree
+1	0	3	x1
+2	0	3	x2
+1	0	3	x1
+2	0	3	x2
+2
+2
+1	0	3	x1	{"a":"x1"}
+2	0	3	x2	{"a":"x2"}
+2
+2
+0
+0
+-- nested
+1	1	(1)
+2	2	(2)
+-- qbit
+1	00
+2	00
+1	1
+2	1
+1	1
+2	1
+-- child without the column
+1	(1)	1
+2	(0)	99
+-- flattened nested child
+1	[7,8]
+-- alias and row policy
+1	0	1
+2	99	2
+1
+2
+1	1
+2	2
+1	0	1
+2	99	2
+-- distributed
+1	1
+2	2
+1	1
+2	2
+3
+3

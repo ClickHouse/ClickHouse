@@ -536,6 +536,13 @@ std::optional<NameSet> StorageMerge::supportedPrewhereColumns() const
             {
                 supported_columns.erase(column.name);
             }
+
+            /// A child column named like a subcolumn of a `Merge` column (`t.a` next to `t Tuple(a UInt8)`) is what a
+            /// PREWHERE evaluated by the child reads for that name, so no PREWHERE over the `Merge` column goes there.
+            if (!columns.has(column.name))
+                if (auto merge_column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column.name);
+                    merge_column && merge_column->isSubcolumn())
+                    supported_columns.erase(merge_column->getNameInStorage());
         }
 
         /// A column the child does not declare at all fails the same way: it is stripped from the
@@ -587,10 +594,27 @@ std::optional<String> getColumnToReadInsteadOfSubcolumn(
     return {};
 }
 
+/// The column `Merge` reads `column_name` as a subcolumn of, when the child resolves that name to a different column,
+/// e.g. a child column `t.a` next to `t Tuple(a UInt8)`. Empty when there is no such shadowing or the child lacks that column.
+std::optional<String> getColumnShadowedInChild(
+    const String & column_name, const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns)
+{
+    auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
+    if (!merge_column || !merge_column->isSubcolumn())
+        return {};
+    auto child_column = child_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
+    if (!child_column || child_column->getNameInStorage() == merge_column->getNameInStorage())
+        return {};
+    if (!child_columns.has(merge_column->getNameInStorage()))
+        return {};
+    return merge_column->getNameInStorage();
+}
+
 /// The name a child table reads to serve `column_name`: the name itself if the child declares it as a column or a
 /// subcolumn, otherwise the whole column it is derived from after the conversion to the `Merge` type (see
 /// `getColumnToReadInsteadOfSubcolumn`). Empty if the child does not read anything for it, then it gets a default.
-/// Both the read and the access check of a child use it, so the check authorizes exactly the column that is read.
+/// The read and the access check of a child both map the query's names through `getColumnShadowedInChild` first and
+/// then through this, so the check authorizes exactly the column that is read.
 std::optional<String> getChildColumnToRead(
     const String & column_name, const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns)
 {
@@ -1645,6 +1669,26 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             Names column_names_as_aliases;
             Names real_column_names = all_column_names;
 
+            /// The query's names have the `Merge` meaning, the names the child adds below for itself (its row policy) keep
+            /// the child's. So a subcolumn the child resolves to another column is mapped to its column here, before that.
+            if (std::ranges::any_of(real_column_names, [](const String & column_name) { return column_name.contains('.'); }))
+            {
+                const auto child_columns = nested_storage_snapshot->getAllColumnsDescription();
+                const auto & merge_columns = merge_storage_snapshot->metadata->getColumns();
+
+                Names column_names;
+                NameSet column_names_set;
+                column_names.reserve(real_column_names.size());
+                for (auto & column_name : real_column_names)
+                {
+                    if (auto shadowed_column = getColumnShadowedInChild(column_name, child_columns, merge_columns))
+                        column_name = std::move(*shadowed_column);
+                    if (column_names_set.insert(column_name).second)
+                        column_names.push_back(std::move(column_name));
+                }
+                real_column_names = std::move(column_names);
+            }
+
             /// If there are no real columns requested from this table, we will read the smallest column.
             /// We should remember it to not include this column in the result.
             bool is_smallest_column_requested = false;
@@ -2102,13 +2146,28 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
         /// is sent to the child for processing).
         const auto & storage_columns = storage_snapshot_->metadata->getColumns();
 
+        /// `required_column_names` carries the column of a name the child shadows (see `createChildrenPlans`), while the
+        /// query tree still refers to the name, so the name is replaced in the tree as well.
+        Names column_names_to_replace = required_column_names;
+        std::unordered_map<String, String> shadowed_columns;
+        for (const auto & column_name : all_column_names)
+        {
+            if (auto shadowed_column = getColumnShadowedInChild(column_name, storage_columns, merge_storage_snapshot->metadata->getColumns()))
+            {
+                column_names_to_replace.push_back(column_name);
+                shadowed_columns.emplace(column_name, std::move(*shadowed_column));
+            }
+        }
+
         std::unordered_map<std::string, QueryTreeNodePtr> column_name_to_node;
-        for (const auto & column_name : required_column_names)
+        for (const auto & column_name : column_names_to_replace)
         {
             if (column_name_to_node.contains(column_name))
                 continue;
 
-            if (storage_snapshot_->tryGetColumn(get_column_options, column_name))
+            const auto shadowed_column = shadowed_columns.find(column_name);
+            const bool is_shadowed = shadowed_column != shadowed_columns.end();
+            if (!is_shadowed && storage_snapshot_->tryGetColumn(get_column_options, column_name))
                 continue;
 
             /// The child can produce this value, so it must not be replaced by a default.
@@ -2127,7 +2186,9 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             /// A child that runs the query above `FetchColumns` (e.g. `Distributed`) evaluates this
             /// query tree itself, so the subcolumn is derived there from the whole column cast to the
             /// `Merge` type, as `convertAndFilterSourceStream` does for a child read at `FetchColumns`.
-            if (auto column_to_read = getColumnToReadInsteadOfSubcolumn(column_name, storage_columns, merge_storage_snapshot->metadata->getColumns()))
+            if (auto column_to_read = is_shadowed
+                    ? std::optional<String>(shadowed_column->second)
+                    : getColumnToReadInsteadOfSubcolumn(column_name, storage_columns, merge_storage_snapshot->metadata->getColumns()))
             {
                 auto child_column = storage_snapshot_->tryGetColumn(get_column_options, *column_to_read);
                 auto merge_root_column = merge_storage_snapshot->metadata->getColumns().tryGetColumn(GetColumnsOptions::All, *column_to_read);
@@ -2933,14 +2994,16 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
                                 child_metadata_snapshot = getChildMetadataSnapshot(storage, query_context);
                                 const auto & child_columns = child_metadata_snapshot->getColumns();
                                 /// A subcolumn that exists only in the `Merge` type of a column (e.g. `s.x` of a `String`
-                                /// child column `s` exposed as `JSON`) is read through the whole column, so authorize that
-                                /// column, the same one `createChildrenPlans` reads. A name the child reads nothing for
-                                /// is checked as is.
+                                /// child column `s` exposed as `JSON`), or that the child resolves to another column of its
+                                /// own, is read through the whole column, so authorize that column, the same one
+                                /// `createChildrenPlans` reads. A name the child reads nothing for is checked as is.
+                                const auto & merge_columns = merge_storage_snapshot->metadata->getColumns();
                                 Names columns_to_read;
                                 columns_to_read.reserve(columns_to_check.size());
                                 for (const auto & column_name : columns_to_check)
                                 {
-                                    auto column_to_read = getChildColumnToRead(column_name, child_columns, merge_storage_snapshot->metadata->getColumns());
+                                    auto shadowed_column = getColumnShadowedInChild(column_name, child_columns, merge_columns);
+                                    auto column_to_read = getChildColumnToRead(shadowed_column.value_or(column_name), child_columns, merge_columns);
                                     if (column_to_read)
                                         columns_to_read.push_back(std::move(*column_to_read));
                                     else
@@ -3172,13 +3235,18 @@ void ReadFromMerge::convertAndFilterSourceStream(
 
         for (const auto & required_column : header)
         {
+            /// A name the child shadows was read through its column (see `getColumnShadowedInChild`), so it is extracted
+            /// from that column even if the stream has the child's own column of that name for its row policy or aliases.
+            const bool is_shadowed
+                = getColumnShadowedInChild(required_column.name, snapshot->metadata->getColumns(), merge_columns).has_value();
+
             /// See `getColumnToReadInsteadOfSubcolumn`: the child either produces the name already,
             /// or it is a column of its own that the child does not have - and gets a default below.
-            if (child_header.has(required_column.name))
+            if (child_header.has(required_column.name) && !is_shadowed)
                 continue;
 
             /// A child that cannot read subcolumns returned the whole column (see `createChildrenPlans`).
-            if (!snapshot->storage.supportsSubcolumns())
+            if (!snapshot->storage.supportsSubcolumns() && !is_shadowed)
             {
                 auto child_column = snapshot->tryGetColumn(
                     GetColumnsOptions(GetColumnsOptions::All).withSubcolumns().withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All),
@@ -3235,6 +3303,9 @@ void ReadFromMerge::convertAndFilterSourceStream(
                 /// The column itself is not in the result unless the query asked for it too.
                 if (!header.has(name_in_storage))
                     columns_to_drop.insert(name_in_storage);
+                /// The child's own column of a name it shadows is replaced by the extracted subcolumn.
+                if (child_header.has(required_column.name))
+                    columns_to_drop.insert(required_column.name);
 
                 break;
             }
