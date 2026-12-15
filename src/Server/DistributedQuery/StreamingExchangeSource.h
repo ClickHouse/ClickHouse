@@ -30,6 +30,8 @@ using DistributedQueryCancellationPtr = std::shared_ptr<DistributedQueryCancella
 /// With `output_is_serialized` the source does not deserialize: it hands every packet on as one row
 /// of a `String` column, for the `StreamingExchangeDeserializingTransform` on every stream behind
 /// it, and only reads the end-of-stream marker itself.
+///
+/// Its rows are not counted as read: the producer task reports the rows it read.
 class StreamingExchangeSource final : public ISource
 {
 public:
@@ -43,7 +45,7 @@ public:
         String auth_token_ = {},
         bool output_is_serialized_ = false,
         bool advisory_ = false)
-        : ISource(output_is_serialized_ ? StreamingExchangeProtocol::packetStreamHeader() : header_)
+        : ISource(output_is_serialized_ ? StreamingExchangeProtocol::packetStreamHeader() : header_, /*enable_auto_progress=*/ false)
         , output_is_serialized(output_is_serialized_)
         , advisory(advisory_)
         , host(std::move(host_))
