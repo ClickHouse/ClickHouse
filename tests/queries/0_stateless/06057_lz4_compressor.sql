@@ -72,15 +72,39 @@ FROM lz4_compressor_library SETTINGS use_lz4_library_decompression = 0;
 SELECT 'library compressor, library decoder', sum(cityHash64(id, runs, random, low, delta, text, words, numbers, fraction, category, ifNull(optional, 0), hc)) = (SELECT hash FROM lz4_compressor_expected)
 FROM lz4_compressor_library SETTINGS use_lz4_library_decompression = 1;
 
--- A merge reads the parts of one compressor and writes with the other one.
-OPTIMIZE TABLE lz4_compressor_own FINAL SETTINGS use_lz4_library_compression = 1;
-OPTIMIZE TABLE lz4_compressor_library FINAL SETTINGS use_lz4_library_compression = 0;
+-- A merge runs in a context made from the background context of the server, not in the context of the `OPTIMIZE` query,
+-- so it compresses with the server's setting (ClickHouse's compressor by default) whatever the query sets.
+-- Here it reads the parts written by the library compressor.
+OPTIMIZE TABLE lz4_compressor_library FINAL;
 
 SELECT 'after merge, own decoder', sum(cityHash64(id, runs, random, low, delta, text, words, numbers, fraction, category, ifNull(optional, 0), hc)) = (SELECT hash FROM lz4_compressor_expected)
-FROM lz4_compressor_own SETTINGS use_lz4_library_decompression = 0;
+FROM lz4_compressor_library SETTINGS use_lz4_library_decompression = 0;
 
 SELECT 'after merge, library decoder', sum(cityHash64(id, runs, random, low, delta, text, words, numbers, fraction, category, ifNull(optional, 0), hc)) = (SELECT hash FROM lz4_compressor_expected)
 FROM lz4_compressor_library SETTINGS use_lz4_library_decompression = 1;
+
+-- An `INSERT SELECT` compresses in the context of the query: it reads the parts of one compressor and writes with the other one.
+DROP TABLE IF EXISTS lz4_compressor_rewritten_own;
+DROP TABLE IF EXISTS lz4_compressor_rewritten_library;
+CREATE TABLE lz4_compressor_rewritten_own AS lz4_compressor_own;
+CREATE TABLE lz4_compressor_rewritten_library AS lz4_compressor_own;
+INSERT INTO lz4_compressor_rewritten_own SELECT * FROM lz4_compressor_own SETTINGS use_lz4_library_compression = 1;
+INSERT INTO lz4_compressor_rewritten_library SELECT * FROM lz4_compressor_library SETTINGS use_lz4_library_compression = 0;
+
+SELECT 'own compressor rewritten by library compressor, own decoder', sum(cityHash64(id, runs, random, low, delta, text, words, numbers, fraction, category, ifNull(optional, 0), hc)) = (SELECT hash FROM lz4_compressor_expected)
+FROM lz4_compressor_rewritten_own SETTINGS use_lz4_library_decompression = 0;
+
+SELECT 'own compressor rewritten by library compressor, library decoder', sum(cityHash64(id, runs, random, low, delta, text, words, numbers, fraction, category, ifNull(optional, 0), hc)) = (SELECT hash FROM lz4_compressor_expected)
+FROM lz4_compressor_rewritten_own SETTINGS use_lz4_library_decompression = 1;
+
+SELECT 'library compressor rewritten by own compressor, own decoder', sum(cityHash64(id, runs, random, low, delta, text, words, numbers, fraction, category, ifNull(optional, 0), hc)) = (SELECT hash FROM lz4_compressor_expected)
+FROM lz4_compressor_rewritten_library SETTINGS use_lz4_library_decompression = 0;
+
+SELECT 'library compressor rewritten by own compressor, library decoder', sum(cityHash64(id, runs, random, low, delta, text, words, numbers, fraction, category, ifNull(optional, 0), hc)) = (SELECT hash FROM lz4_compressor_expected)
+FROM lz4_compressor_rewritten_library SETTINGS use_lz4_library_decompression = 1;
+
+DROP TABLE lz4_compressor_rewritten_own;
+DROP TABLE lz4_compressor_rewritten_library;
 
 -- The data must compress: a compressor that finds no matches still gives correct data.
 -- The margins are wide: the exact sizes belong to the compressor and may change.

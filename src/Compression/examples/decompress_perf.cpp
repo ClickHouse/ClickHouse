@@ -78,9 +78,9 @@ protected:
         if (size_compressed > DBMS_MAX_COMPRESSED_SIZE)
             throw Exception(ErrorCodes::TOO_LARGE_SIZE_COMPRESSED, "Too large size_compressed. Most likely corrupted data.");
 
-        /// Is whole compressed block located in 'compressed_in' buffer?
+        /// Is whole compressed block located in 'compressed_in' buffer, together with the padding that the decoder may read past its end?
         if (compressed_in->offset() >= COMPRESSED_BLOCK_HEADER_SIZE &&
-            compressed_in->position() + size_compressed - COMPRESSED_BLOCK_HEADER_SIZE <= compressed_in->buffer().end())
+            compressed_in->position() + size_compressed - COMPRESSED_BLOCK_HEADER_SIZE + LZ4::ADDITIONAL_BYTES_AT_END_OF_BUFFER <= compressed_in->buffer().end())
         {
             compressed_in->position() -= COMPRESSED_BLOCK_HEADER_SIZE;
             compressed_buffer = compressed_in->position();
