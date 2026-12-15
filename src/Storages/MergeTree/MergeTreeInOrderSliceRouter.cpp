@@ -126,6 +126,14 @@ void MergeTreeInOrderSliceRouter::pullSource(size_t source)
     /// port that is not needed, which the next pull rejects. The port is set needed again below
     /// unless the source is parked.
     Chunk chunk = input.pull(/*set_not_needed=*/ true);
+    /// A cancelled source pushes its last chunk and ends its stream in one step. The port reports the end
+    /// only after the pull, and no update comes for it afterwards.
+    if (input.isFinished())
+    {
+        source_ended = true;
+        return;
+    }
+
     const auto info = chunk.getChunkInfos().extract<MergeTreeSliceInfo>();
     if (!info)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Got a chunk without slice info from a source of the sliced pool");
