@@ -32,7 +32,7 @@ struct DeltaTimestampColumn
     bool nullable;
 };
 
-/// Top-level `timestamp` / `timestamp_ntz` columns by logical name, partition columns included.
+/// Top-level `timestamp` / `timestamp_ntz` columns of the data files by logical name.
 using DeltaTimestampColumns = std::unordered_map<String, DeltaTimestampColumn>;
 
 struct TableSchemaResult

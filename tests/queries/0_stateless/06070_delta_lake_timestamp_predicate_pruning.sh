@@ -5,7 +5,7 @@
 
 # Comparisons of a Delta `timestamp` / `timestamp_ntz` column (ClickHouse `DateTime64(6)`) with a
 # constant are handed to delta-kernel as timestamp literals, so it can skip files by their min/max
-# statistics and partition values. Rows with the engine predicate on must match the rows with it off.
+# statistics. Rows with the engine predicate on must match the rows with it off.
 # Only a constant strictly between the epoch and the end of the `DateTime64(6)` range, no finer than microseconds,
 # is translated: elsewhere the values read can differ from the statistics.
 
@@ -291,7 +291,8 @@ make_table millis timestamp millis data false '2026-01-01 00:00:00.123456' '2026
 check millis "ts > '2026-01-01 00:00:00.123400'"
 check millis "ts = '2026-01-01 00:00:00.123456'"
 
-# Partition values are exact: no millisecond allowance, and the bounds are tight.
+# Comparisons with a partition column stay untranslated, so every file is scanned: delta-kernel fails the scan on a
+# partition value it cannot parse, such as '-9999-12-31 23:59:59.999999' written by Databricks.
 PARTITION_FILES=(
     '1969-12-31 23:59:59.999999'
     '1970-01-01 00:00:00.000000'
