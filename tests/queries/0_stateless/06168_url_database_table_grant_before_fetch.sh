@@ -98,15 +98,15 @@ for M in definer none empty; do
 done
 
 echo '--- a definer without a grant on the TO table is refused before any request'
-provider_requests() {
-    ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS query_log"
-    ${CLICKHOUSE_CLIENT} -q "
-    SELECT count() FROM system.query_log
-    WHERE event_date >= yesterday() AND current_database = currentDatabase() AND user = '${PROVIDER}' AND query LIKE '%AS mv_no_grant %'"
-}
-BEFORE=$(provider_requests)
-OUT=$(${CLICKHOUSE_CLIENT} --user "${INSERTER}" -q "INSERT INTO src_no_grant VALUES (7)" 2>&1)
-echo "denied as the definer: $(echo "${OUT}" | grep -q "${NO_GRANT_DEFINER}: Not enough privileges" && echo yes || echo no), requests: $(( $(provider_requests) - BEFORE ))"
+# The requests are counted on the INSERT itself, not on the provider: a concurrent query that reads the
+# metadata of the view (e.g. `system.completions` in another test) resolves its TO table too. A synchronous
+# INSERT pushes to the view in its own query, an asynchronous one in a flush.
+OUT=$(${CLICKHOUSE_CLIENT} --user "${INSERTER}" --query_id "${CLICKHOUSE_DATABASE}_no_grant" --async_insert 0 -q "INSERT INTO src_no_grant VALUES (7)" 2>&1)
+${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS query_log"
+REQUESTS=$(${CLICKHOUSE_CLIENT} -q "
+SELECT ProfileEvents['ReadWriteBufferFromHTTPRequestsSent'] FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND query_id = '${CLICKHOUSE_DATABASE}_no_grant' AND type != 'QueryStart'")
+echo "denied as the definer: $(echo "${OUT}" | grep -q "${NO_GRANT_DEFINER}: Not enough privileges" && echo yes || echo no), requests: ${REQUESTS}"
 
 ${CLICKHOUSE_CLIENT} -q "
 DROP TABLE mv_definer SYNC;
