@@ -1991,8 +1991,14 @@ static void collectJoinGraphRelationHeaders(
     /// Peeling must match `addChildQueryGraph`, see `canFlattenThroughExpression`.
     const auto * effective = node;
     ActionsDAG::NodeRawConstPtrs peeled_outputs;
-    if (const auto * expression_step = typeid_cast<const ExpressionStep *>(effective->step.get());
-        expression_step && effective->children.size() == 1
+    const auto * expression_step = typeid_cast<const ExpressionStep *>(effective->step.get());
+    if (expression_step && effective->children.size() == 1 && isPassthroughActions(expression_step->getExpression()))
+    {
+        /// A trivial expression is skipped, so a filter below it is peeled too.
+        effective = effective->children[0];
+        expression_step = nullptr;
+    }
+    if (expression_step && effective->children.size() == 1
         && canFlattenThroughExpression(expression_step->getExpression(), optimization_settings.merge_expression_into_join, below_null_supplying))
     {
         effective = effective->children[0];
