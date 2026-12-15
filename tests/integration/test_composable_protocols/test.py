@@ -37,7 +37,7 @@ def setup_nodes():
         cluster.shutdown()
 
 
-def execute_query_https(host, port, query, version=None):
+def execute_query_https(host, port, query, version=None, ciphers=None):
     url = f"https://{host}:{port}/?query={urllib.parse.quote(query)}"
 
     ctx = ssl.create_default_context()
@@ -46,6 +46,8 @@ def execute_query_https(host, port, query, version=None):
     if version:
         ctx.minimum_version = version
         ctx.maximum_version = version
+    if ciphers:
+        ctx.set_ciphers(ciphers)
 
     request = urllib.request.Request(url)
     response = urllib.request.urlopen(request, context=ctx).read()
@@ -63,6 +65,20 @@ def execute_query_https_unsupported(host, port, query, version=None):
             return True
         raise
     return False
+
+
+def query_https_at_seclevel0(port, version):
+    """Run `SELECT 1` with the client's OpenSSL security level lowered to 0; return the response or the error."""
+    try:
+        return execute_query_https(
+            server.ip_address,
+            port,
+            "SELECT 1",
+            version=version,
+            ciphers="DEFAULT@SECLEVEL=0",
+        )
+    except Exception as e:
+        return str(e)
 
 
 def execute_query_http(host, port, query, headers=None):
@@ -233,6 +249,30 @@ def test_tls13_cipher_suites_per_endpoint():
     assert offer_single_tls13_suite(8445, EXCLUDED_TLS13_SUITE)
     assert offer_single_tls13_suite(8446, ALLOWED_TLS13_SUITE)
     assert not offer_single_tls13_suite(8446, EXCLUDED_TLS13_SUITE)
+
+
+def test_minimum_tls_version():
+    warnings.filterwarnings("ignore", category=DeprecationWarning)
+
+    # 8448 and 8449 lower the OpenSSL security level to 0, which alone allows TLSv1 and TLSv1.1.
+    # The client offers TLSv1.1 and the endpoint that requires only TLSv1.1 accepts it.
+    assert query_https_at_seclevel0(8449, ssl.TLSVersion.TLSv1_1) == "1\n"
+
+    # The server's alert, not a refusal by the client itself (`NO_PROTOCOLS_AVAILABLE`).
+    for version in (ssl.TLSVersion.TLSv1, ssl.TLSVersion.TLSv1_1):
+        assert "TLSV1_ALERT_PROTOCOL_VERSION" in query_https_at_seclevel0(8448, version)
+    for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
+        assert query_https_at_seclevel0(8448, version) == "1\n"
+
+    assert "TLSV1_ALERT_PROTOCOL_VERSION" in query_https_at_seclevel0(
+        8449, ssl.TLSVersion.TLSv1
+    )
+
+    # The server's default client context, also at security level 0.
+    error = server.query_and_get_error(
+        "SELECT * FROM url('https://127.0.0.1:8449/?query=SELECT%201', RawBLOB)"
+    )
+    assert "alert protocol version" in error, error
 
 
 @pytest.mark.parametrize(
