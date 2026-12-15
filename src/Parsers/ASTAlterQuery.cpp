@@ -486,6 +486,7 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
             require(sample_by, "sample_by");
             break;
         case ASTAlterCommand::ADD_INDEX:
+        case ASTAlterCommand::ADD_LOOKUP_INDEX:
             require(index_decl, "index_decl");
             /// The parser produces either `FIRST` or `AFTER <index>`, never both. `formatImpl` prints
             /// only `FIRST`, but `AlterCommand::apply` lets `after_index_name` override the `first`
@@ -493,10 +494,18 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
             /// inserting after another index. Reject the parser-impossible combination.
             if (first && index)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "`ADD INDEX` cannot set both 'first' (FIRST) and 'column' (AFTER) during AST JSON deserialization");
+                    "`ADD INDEX`/`ADD LOOKUP INDEX` cannot set both 'first' (FIRST) and 'column' (AFTER) during AST JSON deserialization");
+            /// `part_of_create_index_query` is parser-private state of `CREATE INDEX` (cleared when it is converted
+            /// to an `ALTER` command). It makes `formatImpl` omit the index name, so the DDL replayed by `ON CLUSTER`
+            /// or a `Replicated` database, and the persisted metadata, would become unparsable.
+            if (const auto * index_declaration = index_decl->as<ASTIndexDeclaration>();
+                index_declaration && index_declaration->part_of_create_index_query)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "`ADD INDEX`/`ADD LOOKUP INDEX` cannot set 'part_of_create_index_query' during AST JSON deserialization");
             break;
         case ASTAlterCommand::DROP_INDEX:
         case ASTAlterCommand::MATERIALIZE_INDEX:
+        case ASTAlterCommand::DROP_LOOKUP_INDEX:
             require(index, "index");
             break;
         case ASTAlterCommand::ADD_STATISTICS:
@@ -819,6 +828,20 @@ void ASTAlterCommand::formatImpl(WriteBuffer & ostr, const FormatSettings & sett
             index->format(ostr, settings, state, frame);
         }
     }
+    else if (type == ASTAlterCommand::ADD_LOOKUP_INDEX)
+    {
+        ostr << "ADD LOOKUP INDEX " << (if_not_exists ? "IF NOT EXISTS " : "")
+                     ;
+        index_decl->format(ostr, settings, state, frame);
+
+        if (first)
+            ostr << " FIRST ";
+        else if (index) /// AFTER
+        {
+            ostr << " AFTER ";
+            index->format(ostr, settings, state, frame);
+        }
+    }
     else if (type == ASTAlterCommand::DROP_INDEX)
     {
         ostr << (clear_index ? "CLEAR " : "DROP ") << "INDEX "
@@ -829,6 +852,11 @@ void ASTAlterCommand::formatImpl(WriteBuffer & ostr, const FormatSettings & sett
             ostr << " IN PARTITION ";
             partition->format(ostr, settings, state, frame);
         }
+    }
+    else if (type == ASTAlterCommand::DROP_LOOKUP_INDEX)
+    {
+        ostr << "DROP LOOKUP INDEX " << (if_exists ? "IF EXISTS " : "");
+        index->format(ostr, settings, state, frame);
     }
     else if (type == ASTAlterCommand::MATERIALIZE_INDEX)
     {
