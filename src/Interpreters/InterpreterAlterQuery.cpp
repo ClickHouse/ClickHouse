@@ -525,12 +525,13 @@ void checkStatisticsMutationsAreAllowed(const MutationCommands & commands, const
 /// read in the server time zone, not in `session_timezone`: make its time zone explicit in each `MODIFY TTL`, as for the
 /// mutations. The type of a column in the `TTL` is the one that the preceding commands give it, such as
 /// `MODIFY COLUMN event DateTime('UTC')`, so `metadata` is the metadata committed when the locks of the commands are held, and
-/// the preceding commands that change columns are applied to a copy of it by `AlterCommand::apply`, as `alter` applies them:
-/// with the flattening of `Nested` and the commands that `prepare` marked to ignore, such as `ADD COLUMN IF NOT EXISTS` of an
-/// existing column. The `TTL` commands are applied too, because a later command is checked against the `TTL` they leave:
-/// in `MODIFY TTL ..., RENAME COLUMN c TO x` the rename is checked against the new `TTL`, not the replaced one. The commands
-/// after the last `MODIFY TTL` are not applied, nothing is rewritten after them. The other commands do not change the
-/// columns, and are left to `checkAlterIsPossible`, which also rejects those that the storage does not support.
+/// the preceding commands are applied to a copy of it by `AlterCommand::apply`, in order, as `AlterCommands::apply` applies
+/// them: with the flattening of `Nested` and the commands that `prepare` marked to ignore, such as `ADD COLUMN IF NOT EXISTS`
+/// of an existing column. All of them are applied, not only those that change columns, because a later command is checked
+/// against what they leave: in `DROP INDEX idx, RENAME COLUMN c TO x, MODIFY TTL ...` or `MODIFY TTL ..., RENAME COLUMN c TO x`
+/// the rename is checked against the metadata without the dropped index or the replaced `TTL`. The commands after the last
+/// `MODIFY TTL` are not applied, nothing is rewritten after them. `checkAlterIsPossible` still rejects the commands that the
+/// storage does not support.
 void rewriteDateTimeLiteralsInTTL(
     AlterCommands & commands, const StorageInMemoryMetadata & metadata, bool share_nested, const ContextPtr & context)
 {
@@ -553,10 +554,7 @@ void rewriteDateTimeLiteralsInTTL(
             if (auto * command_ast = command.ast ? command.ast->as<ASTAlterCommand>() : nullptr; command_ast && command_ast->ttl)
                 rewriteDateTimeLiteralsWithTimezone(command_ast->ttl->ptr(), working_metadata.columns, session_timezone, context);
         }
-        if (!command.ignore
-            && (command.type == AlterCommand::ADD_COLUMN || command.type == AlterCommand::DROP_COLUMN
-                || command.type == AlterCommand::MODIFY_COLUMN || command.type == AlterCommand::RENAME_COLUMN
-                || command.type == AlterCommand::MODIFY_TTL || command.type == AlterCommand::REMOVE_TTL))
+        if (!command.ignore)
             command.apply(working_metadata, context, share_nested, &metadata.columns);
     }
 }
