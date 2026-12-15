@@ -8,6 +8,7 @@
 #include <Core/Field.h>
 #include <Core/IResolvedFunction.h>
 #include <Core/ValuesWithType.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <Interpreters/Context_fwd.h>
 #include <base/defines.h>
 #include <base/types.h>
@@ -40,7 +41,6 @@ class WriteBuffer;
 class IColumn;
 class IDataType;
 
-using DataTypePtr = std::shared_ptr<const IDataType>;
 using DataTypes = VectorWithMemoryTracking<DataTypePtr>;
 
 struct AggregateFunctionProperties;
@@ -329,7 +329,7 @@ public:
     virtual void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> version = std::nullopt) const = 0; /// NOLINT
 
     /// Devirtualize serialize call.
-    virtual void serializeBatch(const PaddedPODArray<AggregateDataPtr> & data, size_t start, size_t size, WriteBuffer & buf, std::optional<size_t> version = std::nullopt) const = 0; /// NOLINT
+    virtual void serializeBatch(PaddedSpan<const AggregateDataPtr> data, size_t start, size_t size, WriteBuffer & buf, std::optional<size_t> version = std::nullopt) const = 0; /// NOLINT
 
     /// An upper bound on the bytes `serialize` writes, if one exists. When it does, `serializeBatch`
     /// fills the destination buffer with states back to back through `serializeToMemory` instead of
@@ -504,6 +504,7 @@ public:
 
     /** Row `i` of [row_begin, row_end) goes to the state at `place + (i - row_begin) * place_stride`.
       * Used by -ForEach, whose nested states for one array are consecutive.
+      * With `place_stride` 0, all the rows go to one state, in order (used by `arrayReduceInRanges`).
       */
     virtual void addBatchConsecutivePlaces(
         size_t row_begin,
@@ -612,6 +613,17 @@ public:
         return true;
     }
 
+    /** Throws if the settings of the query scope that uses the function forbid what the function does,
+      * e.g. `estimateCompressionRatio` with a codec whose enable setting is disabled. It is called where a query
+      * uses the function, not by the factory: the factory also reconstructs the types of already stored states
+      * (`Dynamic`, `Native`), and these must stay readable. Combinators forward to the wrapped function.
+      */
+    virtual void checkAllowedBySettings(const Settings & settings) const
+    {
+        if (auto nested = getNestedFunction())
+            nested->checkAllowedBySettings(settings);
+    }
+
     const DataTypePtr & getResultType() const override { return result_type; }
     const DataTypes & getArgumentTypes() const override { return argument_types; }
 
@@ -664,7 +676,7 @@ private:
     /// run instead of being reloaded from the WriteBuffer for every field.
     void ALWAYS_INLINE serializeBatchToMemory(
         const Derived * function,
-        const PaddedPODArray<AggregateDataPtr> & data,
+        PaddedSpan<const AggregateDataPtr> data,
         size_t start,
         size_t end,
         WriteBuffer & buf,
@@ -771,7 +783,7 @@ public:
         }
     }
 
-    void serializeBatch(const PaddedPODArray<AggregateDataPtr> & data, size_t start, size_t size, WriteBuffer & buf, std::optional<size_t> version) const final // NOLINT
+    void serializeBatch(PaddedSpan<const AggregateDataPtr> data, size_t start, size_t size, WriteBuffer & buf, std::optional<size_t> version) const final // NOLINT
     {
         if (start >= size)
             return;

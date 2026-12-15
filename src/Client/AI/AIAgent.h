@@ -75,6 +75,10 @@ private:
     /// the session state stops or starts allowing it.
     bool query_log_access_enabled = true;
 
+    /// The system prompt and the tools of the last model call (see `conversationFrame`), kept for
+    /// a provider that ties the reasoning of a turn to them.
+    String sent_frame;
+
     /// Whether the session was replaced under the running turn (see `AIAgentHooks`), in which case
     /// the user is told that the turn stops here.
     bool stopTurnIfSessionWasReplaced();
@@ -112,6 +116,25 @@ private:
     [[nodiscard]] String systemPrompt() const;
     void refreshToolSet();
     void pushUserMessage(const String & text);
+
+    /// What a model call is made with besides the messages: the system prompt, and what the
+    /// provider gets of every tool. Two calls with the same frame differ in the messages only.
+    [[nodiscard]] String conversationFrame(const String & system_prompt) const;
+
+    /// Remove from the conversation what only the provider understands (`AIAgentStep::provider_turn`).
+    /// The conversation is whole without these parts: they add nothing to the text, the tool calls
+    /// and their results.
+    ///
+    /// Besides a change of the model, this is what the agent does before it changes anything that
+    /// it has already sent to a provider that ties the reasoning of a turn to the conversation
+    /// (see `IAIAgentTransport::bindsReasoningToConversation`): a turn that is dropped or cut to
+    /// fit the size budget, another system prompt, another set of tools. Every block of reasoning
+    /// after such a change is invalid, and a request that carries one can be refused, so all of
+    /// them go, which is a change that the provider accepts: the model goes on from the text, the
+    /// calls and the results. The reasoning that it writes from then on is made from the
+    /// conversation as it is now, and is sent back.
+    void forgetProviderParts();
+
     void trimHistory();
     /// Replace the payload of the oldest tool results of the history until `total_bytes` (the
     /// size of the history at the call) is within the byte budget. The results of the newest
@@ -143,7 +166,7 @@ private:
     static ai::JsonValue truncateOversizedToolCallArguments(ai::JsonValue arguments);
     /// The message that the conversation keeps for a step of the model: its text and its tool
     /// calls, and what only the provider understands of it (`AIAgentStep::provider_turn`).
-    static ai::Message makeAssistantMessage(const AIAgentStep & step);
+    [[nodiscard]] ai::Message makeAssistantMessage(const AIAgentStep & step) const;
     ai::ToolResult executeToolCall(const ai::ToolCall & call);
 };
 

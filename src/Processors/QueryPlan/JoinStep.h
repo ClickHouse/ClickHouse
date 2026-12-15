@@ -83,6 +83,9 @@ public:
     struct PrimaryKeySharding : VectorWithMemoryTracking<PrimaryKeyNamesPair>
     {
         bool is_reverse_order = false;
+
+        /// The number of streams of each shard in both inputs. Empty: every shard is one stream.
+        VectorWithMemoryTracking<size_t> shard_streams;
     };
 
     /// Set names of PK columns for optimized for JOIN sharder by PK ranges.

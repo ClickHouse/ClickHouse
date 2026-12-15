@@ -62,7 +62,11 @@ include (cmake/utils.cmake)
 macro (export)
 endmacro ()
 
-set(CMAKE_EXPORT_COMPILE_COMMANDS 1) # Write compile_commands.json
+# Write compile_commands.json, unless it is disabled with -DCMAKE_EXPORT_COMPILE_COMMANDS=OFF to generate faster.
+# CMake always defines the variable in the cache, empty if it is not given.
+if ("${CMAKE_EXPORT_COMPILE_COMMANDS}" STREQUAL "")
+    set(CMAKE_EXPORT_COMPILE_COMMANDS 1)
+endif()
 set(CMAKE_LINK_DEPENDS_NO_SHARED 1) # Do not relink all depended targets on .so
 
 # Enable the ability to organize targets into hierarchies of "folders" for capable GUI-based IDEs.
@@ -75,6 +79,8 @@ if (NOT EXISTS "${ClickHouse_SOURCE_DIR}/contrib/sysroot/README.md")
 endif ()
 
 option(ENABLE_CHECK_HEAVY_BUILDS "Don't allow C++ translation units to compile too long or to take too much memory while compiling." OFF)
+# The compiler launchers as a program instead of scripts (sets COMPILER_LAUNCHER_DIR).
+include (cmake/compiler_launcher.cmake)
 if (ENABLE_CHECK_HEAVY_BUILDS)
     enable_heavy_build_check_if_needed()
 endif ()
@@ -261,6 +267,12 @@ option(OMIT_HEAVY_DEBUG_SYMBOLS
     "Do not generate debugger info for heavy modules (ClickHouse functions and dictionaries, some contrib)"
     ${OMIT_HEAVY_DEBUG_SYMBOLS_DEFAULT})
 
+# The option works by putting `-g1` on those modules, which is a *reduction* only when the build
+# has fuller debug info to begin with. Where there is none it is an increase, so it is off there.
+if (DISABLE_ALL_DEBUG_SYMBOLS OR OS_WINDOWS)
+    set (OMIT_HEAVY_DEBUG_SYMBOLS OFF)
+endif ()
+
 option(BUILD_STANDALONE_KEEPER "Deprecated: build keeper as a separate binary instead of a symlink to clickhouse" OFF)
 if (BUILD_STANDALONE_KEEPER)
     message (WARNING "BUILD_STANDALONE_KEEPER is deprecated and will be removed: `clickhouse-keeper` is a symlink to the `clickhouse` binary, "
@@ -360,8 +372,12 @@ if (ENABLE_BUILD_PATH_MAPPING)
     # the source directory through the link `.clickhouse-source` (see the script): the same wherever the build directory is.
     file (REMOVE "${CMAKE_BINARY_DIR}/.clickhouse-source")
     file (CREATE_LINK "${PROJECT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/.clickhouse-source" SYMBOLIC)
-    set (RELATIVE_SOURCE_PATH_LAUNCHER "${PROJECT_SOURCE_DIR}/cmake/relative_source_path.sh")
-    if (NOT USING_DUMMY_LAUNCHERS AND NOT CMAKE_CXX_COMPILER_LAUNCHER MATCHES "/cmake/relative_source_path.sh")
+    if (COMPILER_LAUNCHER_DIR)
+        set (RELATIVE_SOURCE_PATH_LAUNCHER "${COMPILER_LAUNCHER_DIR}/relative_source_path")
+    else ()
+        set (RELATIVE_SOURCE_PATH_LAUNCHER "${PROJECT_SOURCE_DIR}/cmake/relative_source_path.sh")
+    endif ()
+    if (NOT USING_DUMMY_LAUNCHERS AND NOT CMAKE_CXX_COMPILER_LAUNCHER MATCHES "/relative_source_path(\\.sh)?(;|$)")
         set (CMAKE_CXX_COMPILER_LAUNCHER "${RELATIVE_SOURCE_PATH_LAUNCHER}" ${CMAKE_CXX_COMPILER_LAUNCHER})
         set (CMAKE_C_COMPILER_LAUNCHER "${RELATIVE_SOURCE_PATH_LAUNCHER}" ${CMAKE_C_COMPILER_LAUNCHER})
         # The heavy build check (ENABLE_CHECK_HEAVY_BUILDS, on in CI) is already on and restores the launcher it saved
@@ -376,7 +392,9 @@ option (ENABLE_BUILD_PROFILING "Enable profiling of build time" OFF)
 if (ENABLE_BUILD_PROFILING)
     set (COMPILER_FLAGS "${COMPILER_FLAGS} -ftime-trace")
 
-    if (LINKER_IS_LLD)
+    # lld's MinGW driver does not implement `--time-trace` (only the ELF driver does),
+    # so the Windows link would fail with "unknown argument".
+    if (LINKER_IS_LLD AND NOT OS_WINDOWS)
         set (LINK_TIME_TRACE_GRANULARITY 50000 CACHE STRING "Minimum duration in microseconds of an event recorded in the linker time trace (lld --time-trace-granularity)")
         set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--time-trace -Wl,--time-trace-granularity=${LINK_TIME_TRACE_GRANULARITY}")
         set (CMAKE_MODULE_LINKER_FLAGS "${CMAKE_MODULE_LINKER_FLAGS} -Wl,--time-trace -Wl,--time-trace-granularity=${LINK_TIME_TRACE_GRANULARITY}")
@@ -481,9 +499,11 @@ list (APPEND RUSTFLAGS_ADD "-C" "overflow-checks=yes")
 
 # Probe every page of a large stack allocation (big frames, `alloca`, VLAs) so that it cannot jump over
 # the guard page into another mapping. Only functions with frames larger than a page pay for it.
-# Clang ignores it (and `-Werror` turns the warning into an error) on Darwin, SunOS, WebAssembly and LoongArch.
+# Clang ignores it (and `-Werror` turns the warning into an error) on Darwin, SunOS, Windows, WebAssembly and
+# LoongArch. Windows does not need it: there the compiler already calls `__chkstk` to probe every page
+# of a frame larger than one.
 # Note: it's not enabled on RISC-V64 due to bugs in LLVM.
-if (NOT OS_DARWIN AND NOT OS_SUNOS AND (ARCH_AMD64 OR ARCH_AARCH64 OR ARCH_PPC64LE OR ARCH_S390X))
+if (NOT OS_DARWIN AND NOT OS_SUNOS AND NOT OS_WINDOWS AND (ARCH_AMD64 OR ARCH_AARCH64 OR ARCH_PPC64LE OR ARCH_S390X))
     set (COMPILER_FLAGS "${COMPILER_FLAGS} -fstack-clash-protection")
 endif ()
 
@@ -549,6 +569,12 @@ endif ()
 set (DEBUG_INFO_FLAGS "-g")
 if (DISABLE_ALL_DEBUG_SYMBOLS)
     set (DEBUG_INFO_FLAGS "-g0")
+elseif (OS_WINDOWS)
+    # No debug info in the PE image. A PE image cannot exceed 4 GiB - the field that holds its size
+    # is 32 bits - and DWARF for a binary this large runs to several times that on its own; PE also
+    # has no equivalent of the `.gnu_debuglink` arrangement the Linux packages use to carry it in a
+    # separate file. A crash therefore symbolizes to module and offset rather than to file and line.
+    set (DEBUG_INFO_FLAGS "-g0")
 endif()
 
 # OMIT_HEAVY_DEBUG_SYMBOLS gives the heavy targets -g1, which comes after the build type's flags. In a build
@@ -564,7 +590,9 @@ if (OS_DARWIN)
 endif()
 
 # generate ranges for fast "addr2line" search
-if (NOT CMAKE_BUILD_TYPE_UC STREQUAL "RELEASE")
+# Not when there is no debug info to index: `-gdwarf-aranges` is in the `-g` family and puts the
+# debug level back to its default, undoing an earlier `-g0`.
+if (NOT CMAKE_BUILD_TYPE_UC STREQUAL "RELEASE" AND NOT DEBUG_INFO_FLAGS STREQUAL "-g0")
     # NOTE: that clang has a bug because of it does not emit .debug_aranges
     # with ThinLTO, so custom ld.lld wrapper is shipped in docker images.
     set(DEBUG_INFO_FLAGS "${DEBUG_INFO_FLAGS} -gdwarf-aranges")
@@ -723,20 +751,19 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
         # The cost in diagnostics is the one of `--icf=all`: a stack trace or a profile attributes a merged function
         # to the remaining copy, or to no function in the last case.
         option (ENABLE_MERGE_FUNCTIONS "Merge identical functions in the ThinLTO backend of lld" ON)
-        if (ENABLE_MERGE_FUNCTIONS)
+        # With `-mergefunc-use-aliases` the pass makes a merged function an alias of the remaining copy instead
+        # of a jump to it, when the address of the function is not significant: constructors, destructors and
+        # virtual methods. That removes most of the jumps (124 thousand functions -> 17 thousand), and the jumps
+        # are not free: each one is one more line of the instruction cache in the code that runs once per block.
+        # On aarch64 (Neoverse V2), in the queries with cheap blocks that the performance tests flagged, the binary
+        # with the jumps needed 16-24% more cycles than the one without the merging for the same number of
+        # instructions, and the binary with aliases 0-9%.
+        # But lld 23 crashes in the pass with this option (https://github.com/ClickHouse/ClickHouse/issues/137457):
+        # in the x86-64 build, and in the aarch64 build as well, where it failed every `Build (arm_release)` of
+        # master and a third of the builds of pull requests. So the option is not used: x86-64 merges with the
+        # jumps, and aarch64, where the jumps cost that much, does not merge until the crash is solved.
+        if (ENABLE_MERGE_FUNCTIONS AND NOT ARCH_AARCH64)
             set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,-mllvm,-enable-merge-functions")
-            # With `-mergefunc-use-aliases` the pass makes a merged function an alias of the remaining copy instead
-            # of a jump to it, when the address of the function is not significant: constructors, destructors and
-            # virtual methods. That removes most of the jumps (124 thousand functions -> 17 thousand), and the jumps
-            # are not free: each one is one more line of the instruction cache in the code that runs once per block.
-            # On aarch64 (Neoverse V2), in the queries with cheap blocks that the performance tests flagged, the binary
-            # with the jumps needed 16-24% more cycles than the one without the merging for the same number of
-            # instructions, and the binary with aliases 0-9%.
-            # lld 23 crashes in the pass with this option in the x86-64 build
-            # (https://github.com/ClickHouse/ClickHouse/issues/137457), so it is used on aarch64 only.
-            if (ARCH_AARCH64)
-                set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,-mllvm,-mergefunc-use-aliases")
-            endif ()
         endif ()
         # lld caches the native object of each ThinLTO backend job, so a later link optimizes only the modules whose inputs changed.
         option (ENABLE_THINLTO_CACHE "Cache the ThinLTO backend results of lld between links" ON)
@@ -762,7 +789,7 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
         else ()
             set (CFI_FLAGS "-fsanitize=cfi -fno-sanitize-recover=cfi -fsanitize-trap=cfi")
         endif ()
-        set (CFI_FLAGS "${CFI_FLAGS} -fsanitize-ignorelist=${PROJECT_SOURCE_DIR}/cmake/cfi-ignorelist.txt")
+        set (CFI_FLAGS "${CFI_FLAGS} -fno-sanitize-ignorelist -fsanitize-ignorelist=${PROJECT_SOURCE_DIR}/cmake/cfi-ignorelist.txt")
         # Encode integer types by size, as `-Zsanitizer-cfi-normalize-integers` does for Rust: the type ids of an
         # indirect call between C or C++ and Rust then match (the Rust code is checked in the same link, see
         # contrib/corrosion-cmake).
@@ -905,6 +932,8 @@ elseif (OS_FREEBSD)
     include(cmake/freebsd/default_libs.cmake)
 elseif (OS_SUNOS)
     include(cmake/sunos/default_libs.cmake)
+elseif (OS_WINDOWS)
+    include(cmake/windows/default_libs.cmake)
 elseif (OS_WASM)
     include(cmake/wasm/default_libs.cmake)
 endif ()
@@ -951,7 +980,8 @@ endif ()
 # only against libc, and we forbid dlopen (see programs/main.cpp).
 # Not on Darwin: ld64 does not accept '-z' options.
 # The native SunOS linker supports '-z now' but not '-z relro'; LLD supports both.
-if (NOT OS_DARWIN)
+# Not on Windows either: '-z' is an ELF concept, and the PE/COFF driver of lld rejects it outright.
+if (NOT OS_DARWIN AND NOT OS_WINDOWS)
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,now")
     if (NOT LINKER_IS_SOLARIS)
         set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,relro")
@@ -959,15 +989,16 @@ if (NOT OS_DARWIN)
 endif ()
 
 # Keep read-only data out of executable pages, so its bytes cannot serve as ROP gadgets.
-# Not on Darwin (no '-z' options in ld64) and not on WebAssembly (no ELF segments).
+# Not on Darwin (no '-z' options in ld64), not on WebAssembly (no ELF segments), and not on Windows
+# (the PE/COFF driver of lld rejects '-z').
 # The native SunOS linker does not support '-z separate-code'.
-if (NOT OS_DARWIN AND NOT OS_WASM AND NOT LINKER_IS_SOLARIS)
+if (NOT OS_DARWIN AND NOT OS_WASM AND NOT OS_WINDOWS AND NOT LINKER_IS_SOLARIS)
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,separate-code")
 endif ()
 
 # Keep the stack non-executable even if an input object asks for an executable one (for GNU ld, an assembly source
 # without a `.note.GNU-stack` section does), and forbid loading the executable with `dlopen`. Same exclusions as above.
-if (NOT OS_DARWIN AND NOT OS_WASM AND NOT LINKER_IS_SOLARIS)
+if (NOT OS_DARWIN AND NOT OS_WASM AND NOT OS_WINDOWS AND NOT LINKER_IS_SOLARIS)
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,noexecstack -Wl,-z,nodlopen")
 endif ()
 
@@ -975,7 +1006,7 @@ endif ()
 # their own groups instead of next to their translation units all over `.text`. Startup then reads a few
 # hundred contiguous pages instead of thousands scattered over the binary, which matters most when the
 # binary is not in the page cache. Supported by lld and mold; same exclusions as above.
-if (NOT OS_DARWIN AND NOT OS_WASM)
+if (NOT OS_DARWIN AND NOT OS_WASM AND NOT OS_WINDOWS)
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,keep-text-section-prefix")
 endif ()
 
@@ -1179,7 +1210,7 @@ if (FUZZER)
                 # `Dwarf` reader skips them, which only costs line numbers in ClickHouse's own traces.
                 # Unlike the compiler, a linker built without zlib does not ignore the option, it fails:
                 # configure the fuzzers with -DCOMPRESS_DEBUG_SECTIONS=OFF for such a toolchain.
-                if (LINKER_IS_LLD AND COMPRESS_DEBUG_SECTIONS)
+                if (LINKER_IS_LLD AND COMPRESS_DEBUG_SECTIONS AND NOT STRIP_DEBUG_SYMBOLS_AT_LINK)
                     target_link_options(${target} PRIVATE "-Wl,--compress-debug-sections=zlib")
                 endif ()
                 # Add to fuzzers bundle
@@ -1251,4 +1282,11 @@ if (NATIVE_BUILD_TARGETS
         COMMAND_ECHO STDOUT
         COMMAND_ERROR_IS_FATAL ANY
     )
+endif ()
+
+if (OS_WINDOWS)
+    # Defines the `clickhouse-windows-ported` aggregate target that CI builds while the
+    # Windows port is in progress. Must come after every `add_subdirectory` so that it can
+    # see the targets.
+    include (cmake/windows/ported_targets.cmake)
 endif ()
