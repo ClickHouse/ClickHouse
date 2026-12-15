@@ -11,7 +11,7 @@
 #include <Parsers/parseIdentifierOrStringLiteral.h>
 #include <Access/Common/RowPolicyDefs.h>
 #include <base/range.h>
-#include <boost/container/flat_set.hpp>
+#include <flat_set>
 #include <base/insertAtEnd.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -85,7 +85,7 @@ namespace
     }
 
 
-    void addAllCommands(boost::container::flat_set<std::string_view> & commands)
+    void addAllCommands(std::flat_set<std::string_view> & commands)
     {
         for (auto filter_type : collections::range(RowPolicyFilterType::MAX))
         {
@@ -96,9 +96,9 @@ namespace
 
 
     bool parseCommands(IParserBase::Pos & pos, Expected & expected,
-                       boost::container::flat_set<std::string_view> & commands)
+                       std::flat_set<std::string_view> & commands)
     {
-        boost::container::flat_set<std::string_view> res_commands;
+        std::flat_set<std::string_view> res_commands;
 
         auto parse_command = [&]
         {
@@ -136,7 +136,7 @@ namespace
 
         auto parse_for_clause = [&]
         {
-            boost::container::flat_set<std::string_view> commands;
+            std::flat_set<std::string_view> commands;
 
             if (ParserKeyword{Keyword::FOR}.ignore(pos, expected))
             {

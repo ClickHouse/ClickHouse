@@ -280,7 +280,7 @@ QuotaCache::~QuotaCache() = default;
 std::shared_ptr<const EnabledQuota> QuotaCache::getEnabledQuota(
     const UUID & user_id,
     const String & user_name,
-    const boost::container::flat_set<UUID> & enabled_roles,
+    const std::flat_set<UUID> & enabled_roles,
     const std::shared_ptr<Poco::Net::IPAddress> & client_address,
     const String & forwarded_address,
     const String & client_key)

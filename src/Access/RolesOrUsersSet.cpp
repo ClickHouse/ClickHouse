@@ -105,7 +105,9 @@ void RolesOrUsersSet::init(const ASTRolesOrUsersSet & ast, const AccessControl *
 
     if (const auto all_names = ast.names ? ast.names->toStrings() : Strings{}; !all_names.empty() && !all)
     {
-        ids.reserve(all_names.size());
+        auto ids_container = std::move(ids).extract();
+        ids_container.reserve(all_names.size());
+        ids.replace(std::move(ids_container));
         for (const String & name : all_names)
             ids.insert(name_to_id(name));
     }
@@ -118,7 +120,9 @@ void RolesOrUsersSet::init(const ASTRolesOrUsersSet & ast, const AccessControl *
 
     if (const auto all_except_names = ast.except_names ? ast.except_names->toStrings() : Strings{}; !all_except_names.empty())
     {
-        except_ids.reserve(all_except_names.size());
+        auto except_ids_container = std::move(except_ids).extract();
+        except_ids_container.reserve(all_except_names.size());
+        except_ids.replace(std::move(except_ids_container));
         for (const String & name : all_except_names)
             except_ids.insert(name_to_id(name));
     }
@@ -260,7 +264,7 @@ bool RolesOrUsersSet::match(const UUID & id) const
 }
 
 
-bool RolesOrUsersSet::match(const UUID & user_id, const boost::container::flat_set<UUID> & enabled_roles) const
+bool RolesOrUsersSet::match(const UUID & user_id, const std::flat_set<UUID> & enabled_roles) const
 {
     if (!all && !ids.contains(user_id))
     {

@@ -10,8 +10,8 @@
 #include <IO/WriteHelpers.h>
 #include <Parsers/Access/ASTSettingsProfileElement.h>
 #include <base/removeDuplicates.h>
-#include <boost/container/flat_map.hpp>
-#include <boost/container/flat_set.hpp>
+#include <flat_map>
+#include <flat_set>
 
 
 namespace DB
@@ -362,8 +362,9 @@ void SettingsProfileElements::normalize()
     /// For example, [pr_A, pr_B, pr_A, pr_C] is always the same as [pr_B, pr_A, pr_C], but can be not the same as [pr_A, pr_B, pr_C]
     /// if pr_A and pr_B give different values to same settings.
     {
-        boost::container::flat_set<UUID> profile_ids;
-        profile_ids.reserve(profiles_end - profiles_begin);
+        std::vector<UUID> profile_ids_container;
+        profile_ids_container.reserve(profiles_end - profiles_begin);
+        std::flat_set<UUID> profile_ids(std::sorted_unique, std::move(profile_ids_container));
         auto it = profiles_end;
         while (it != profiles_begin)
         {
@@ -377,8 +378,12 @@ void SettingsProfileElements::normalize()
     /// Remove duplicates among settings.
     /// We keep the first position of any used setting, and merge settings with the same name to that first element.
     {
-        boost::container::flat_map<std::string_view, SettingsProfileElements::iterator> setting_name_to_first_encounter;
-        setting_name_to_first_encounter.reserve(settings_end - settings_begin);
+        std::vector<std::string_view> setting_names_container;
+        std::vector<SettingsProfileElements::iterator> first_encounters_container;
+        setting_names_container.reserve(settings_end - settings_begin);
+        first_encounters_container.reserve(settings_end - settings_begin);
+        std::flat_map<std::string_view, SettingsProfileElements::iterator> setting_name_to_first_encounter(
+            std::sorted_unique, std::move(setting_names_container), std::move(first_encounters_container));
         for (auto it = settings_begin; it != settings_end; ++it)
         {
             auto & element = *it;

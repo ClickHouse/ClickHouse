@@ -1,7 +1,7 @@
 #include <Access/MemoryAccessStorage.h>
 #include <Access/AccessChangesNotifier.h>
 #include <base/scope_guard.h>
-#include <boost/container/flat_set.hpp>
+#include <flat_set>
 #include <boost/range/adaptor/map.hpp>
 
 
@@ -246,10 +246,10 @@ void MemoryAccessStorage::removeAllExcept(const std::vector<UUID> & ids_to_keep)
 
 void MemoryAccessStorage::removeAllExceptNoLock(const std::vector<UUID> & ids_to_keep)
 {
-    removeAllExceptNoLock(boost::container::flat_set<UUID>{ids_to_keep.begin(), ids_to_keep.end()});
+    removeAllExceptNoLock(std::flat_set<UUID>{ids_to_keep.begin(), ids_to_keep.end()});
 }
 
-void MemoryAccessStorage::removeAllExceptNoLock(const boost::container::flat_set<UUID> & ids_to_keep)
+void MemoryAccessStorage::removeAllExceptNoLock(const std::flat_set<UUID> & ids_to_keep)
 {
     for (auto it = entries_by_id.begin(); it != entries_by_id.end();)
     {
@@ -286,8 +286,9 @@ void MemoryAccessStorage::setAll(const std::vector<std::pair<UUID, AccessEntityP
     clearConflictsInEntitiesList(entities_without_conflicts, getLogger());
 
     /// Remove entities which are not used anymore.
-    boost::container::flat_set<UUID> ids_to_keep;
-    ids_to_keep.reserve(entities_without_conflicts.size());
+    std::vector<UUID> ids_to_keep_container;
+    ids_to_keep_container.reserve(entities_without_conflicts.size());
+    std::flat_set<UUID> ids_to_keep(std::sorted_unique, std::move(ids_to_keep_container));
     for (const auto & [id, _] : entities_without_conflicts)
         ids_to_keep.insert(id);
     removeAllExceptNoLock(ids_to_keep);

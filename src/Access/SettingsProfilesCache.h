@@ -3,6 +3,7 @@
 #include <Access/EnabledSettings.h>
 #include <Common/CacheBase.h>
 #include <base/scope_guard.h>
+#include <flat_set>
 #include <map>
 
 
@@ -25,7 +26,7 @@ public:
     std::shared_ptr<const EnabledSettings> getEnabledSettings(
         const UUID & user_id,
         const SettingsProfileElements & settings_from_user_,
-        const boost::container::flat_set<UUID> & enabled_roles,
+        const std::flat_set<UUID> & enabled_roles,
         const SettingsProfileElements & settings_from_enabled_roles_);
 
     std::shared_ptr<const SettingsProfilesInfo> getSettingsProfileInfo(const UUID & profile_id);
