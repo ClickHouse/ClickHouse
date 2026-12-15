@@ -6348,10 +6348,8 @@ void ClientBase::checkNamedTablesForAIReadOnlyTool(
 
     /// The filters of the row policies, which the server adds to the query. A temporary table has
     /// none. Every policy of the table is checked, not only those of the current user: which ones
-    /// apply is resolved by the server. `system.row_policies` shows a policy only to a user with the
-    /// `SHOW ROW POLICIES` grant on its scope, so the check needs that grant on the whole database of
-    /// every table whose policies are checked (see the end of this function); without it the check
-    /// fails, and the query has to go through the confirmed tool.
+    /// apply is resolved by the server. Without the `SHOW ROW POLICIES` grant on the whole database of
+    /// the table, the check fails, and the query has to go through the confirmed tool.
     auto add_row_policy_lookup = [&](const String & database_expression, const String & name_literal)
     {
         add_branch(fmt::format(
@@ -6589,9 +6587,8 @@ void ClientBase::checkNamedTablesForAIReadOnlyTool(
         check_stored_expressions(database, reference.table);
     }
 
-    /// `system.row_policies` lists only the policies the user may `SHOW`, at the scope of each policy: one on `db.*` is
-    /// hidden from a grant on `db.t`, and all of them from a user without the grant. So the filters above are all the
-    /// server adds only when the user has `SHOW ROW POLICIES` on each whole database whose policies were looked up.
+    /// `system.row_policies` hides a policy from a user without `SHOW ROW POLICIES` on its scope (one on `db.*` from a
+    /// grant on `db.t`), so the filters above are complete only with that grant on each whole database looked up.
     if (!policy_databases.empty())
     {
         VectorWithMemoryTracking<String> elements;
