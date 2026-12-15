@@ -45,6 +45,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/TypeTree.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/ColumnNullable.h>
@@ -1334,6 +1335,14 @@ static bool hasFixedString(const DataTypePtr & type)
     return false;
 }
 
+/// A declared type that holds a `JSON` or a `Dynamic`: the index renders such a value as a whole, at its own format
+/// settings and with the paths of the INSERT session. The type of an undeclared path is not known here.
+static bool typeHoldsJSONOrDynamic(const std::optional<DataTypePtr> & type)
+{
+    const auto holds = [](const IDataType & nested) { return WhichDataType(nested).isObject() || WhichDataType(nested).isDynamic(); };
+    return type && anyInTypeTree(**type, holds);
+}
+
 /// Values of the types a format setting takes part in rendering, parsed by their types; empty if they did not parse.
 static const std::vector<std::pair<DataTypePtr, MutableColumnPtr>> & renderingProbes()
 {
@@ -1497,6 +1506,8 @@ static bool conversionOfJSONPathIsSafeToPrune(
         return false;
     if (!isStringConversionOfJSONPath(argument, node))
         return true;
+    if (typeHoldsJSONOrDynamic(path_type))
+        return false;
     if (formatSettingsChangeRendering(context))
         return false;
     /// The index keeps the trailing zero bytes of a `FixedString` that the conversion drops.
