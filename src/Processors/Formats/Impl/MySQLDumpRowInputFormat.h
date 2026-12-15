@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/BlockNameMap.h>
 #include <Processors/Formats/IRowInputFormat.h>
@@ -29,6 +30,7 @@ private:
     DataTypes types;
     BlockNameMap column_indexes_by_names;
     VectorWithMemoryTracking<bool> is_bit_column;
+    PaddedPODArray<UInt8> quoted_value;
     const FormatSettings format_settings;
 };
 

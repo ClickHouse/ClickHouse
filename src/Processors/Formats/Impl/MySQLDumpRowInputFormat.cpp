@@ -6,8 +6,10 @@
 #include <Processors/Formats/Impl/ValuesBlockInputFormat.h>
 #include <IO/ReadHelpers.h>
 #include <IO/PeekableReadBuffer.h>
+#include <DataTypes/Serializations/SerializationFixedString.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
@@ -41,6 +43,7 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int EMPTY_DATA_PASSED;
     extern const int UNKNOWN_TYPE;
+    extern const int CANNOT_PARSE_QUOTED_STRING;
 }
 
 namespace
@@ -439,17 +442,22 @@ static void skipBinaryIntroducerIfAny(ReadBuffer & in)
         skipWhitespaceIfAny(in);
 }
 
-/// Read a quoted string as raw bytes. Besides the usual escapes, mysqldump writes the byte 0x1A as `\Z`.
-static String readQuotedBytes(ReadBuffer & in)
+/// Read a quoted string as raw bytes with MySQL escapes: mysqldump writes the byte 0x1A as `\Z`, and `\%` and `\_` keep the backslash.
+static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool is_bit_value)
 {
-    String bytes;
+    auto check_size = [is_bit_value](size_t size)
+    {
+        if (is_bit_value && size > sizeof(UInt64))
+            throw Exception(ErrorCodes::INCORRECT_DATA, "A BIT value has more than {} bytes", sizeof(UInt64));
+    };
+
+    bytes.clear();
     assertChar('\'', in);
     while (!in.eof())
     {
         char * pos = find_first_symbols<'\\', '\''>(in.position(), in.buffer().end());
-        if (bytes.size() + (pos - in.position()) > sizeof(UInt64))
-            throw Exception(ErrorCodes::INCORRECT_DATA, "A BIT value has more than {} bytes", sizeof(UInt64));
-        bytes.append(in.position(), pos - in.position());
+        check_size(bytes.size() + (pos - in.position()));
+        bytes.insert(in.position(), pos);
         in.position() = pos;
         if (pos == in.buffer().end())
             continue;
@@ -459,20 +467,22 @@ static String readQuotedBytes(ReadBuffer & in)
         if (c == '\'')
         {
             if (in.eof() || *in.position() != '\'')
-                return bytes;
+                return;
             bytes.push_back('\'');
         }
         else
         {
             if (in.eof())
                 break;
-            bytes.push_back(*in.position() == 'Z' ? '\x1A' : parseEscapeSequence(*in.position()));
+            char escaped = *in.position();
+            if (escaped == '%' || escaped == '_')
+                bytes.push_back('\\');
+            bytes.push_back(escaped == 'Z' ? '\x1A' : parseEscapeSequence(escaped));
         }
         ++in.position();
-        if (bytes.size() > sizeof(UInt64))
-            throw Exception(ErrorCodes::INCORRECT_DATA, "A BIT value has more than {} bytes", sizeof(UInt64));
+        check_size(bytes.size());
     }
-    throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected EOF while parsing a quoted BIT value in MySQLDump format");
+    throw Exception(ErrorCodes::CANNOT_PARSE_QUOTED_STRING, "Cannot parse quoted string: expected closing quote");
 }
 
 static void skipEndOfInsertQueryIfNeeded(ReadBuffer & in, String & table_name)
@@ -632,12 +642,25 @@ bool MySQLDumpRowInputFormat::readField(IColumn & column, size_t column_idx)
     /// mysqldump writes a `BIT` value as the bytes of a big-endian number, e.g. `_binary 'A'` for 65.
     if (!in->eof() && *in->position() == '\'' && is_bit_column[column_idx])
     {
-        String bytes = readQuotedBytes(*in);
+        readQuotedBytes(*in, quoted_value, /*is_bit_value=*/ true);
         UInt64 value = 0;
-        for (unsigned char byte : bytes)
+        for (UInt8 byte : quoted_value)
             value = (value << 8) | byte;
         column.insert(value);
         return true;
+    }
+
+    if (!in->eof() && *in->position() == '\'')
+    {
+        const DataTypePtr nested_type = removeLowCardinalityAndNullable(type);
+        if (isStringOrFixedString(nested_type))
+        {
+            readQuotedBytes(*in, quoted_value, /*is_bit_value=*/ false);
+            if (const auto * fixed_string_type = typeid_cast<const DataTypeFixedString *>(nested_type.get()))
+                SerializationFixedString::alignStringLength(fixed_string_type->getN(), quoted_value, 0);
+            column.insertData(reinterpret_cast<const char *>(quoted_value.data()), quoted_value.size());
+            return true;
+        }
     }
 
     if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type))

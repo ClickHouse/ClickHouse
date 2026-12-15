@@ -22,3 +22,29 @@ $$);
 -- The introducer is case-insensitive, and the quote can follow it with no space.
 SELECT id, hex(b) FROM format(MySQLDump, 'id Int32, b String', $$INSERT INTO `t` VALUES (1,_BINARY 'A\0B'),(2,_Binary'C');
 $$) ORDER BY id;
+
+-- mysqldump writes the byte 0x1A as \Z; a backslash followed by Z is \\Z.
+SELECT id, hex(s), hex(n), hex(l), hex(ln) FROM format(MySQLDump, 'id Int32, s String, n Nullable(String), l LowCardinality(String), ln LowCardinality(Nullable(String))', $$INSERT INTO `t` VALUES (1,_binary 'A\ZB',_binary 'A\ZB',_binary 'A\ZB',_binary 'A\ZB'),(2,'A\ZB','A\ZB','A\ZB','A\ZB'),(3,'A\\ZB','A\\ZB','A\\ZB','A\\ZB');
+$$) ORDER BY id;
+
+SELECT id, hex(f), hex(nf), hex(lf) FROM format(MySQLDump, 'id Int32, f FixedString(3), nf Nullable(FixedString(3)), lf LowCardinality(FixedString(3))', $$INSERT INTO `t` VALUES (1,_binary 'A\ZB',_binary 'A\ZB',_binary 'A\ZB'),(2,'\Z\Z','\Z\Z','\Z\Z'),(3,'\Z\Z','\Z\Z','\Z\Z');
+$$) ORDER BY id;
+
+SELECT toTypeName(b), toTypeName(f), hex(b), hex(f) FROM format(MySQLDump, $$CREATE TABLE `t` (`b` BLOB NOT NULL, `f` BINARY(3) NOT NULL);
+INSERT INTO `t` VALUES (_binary 'A\Z',_binary '\Z\0\Z');
+$$);
+
+SELECT c1, hex(c2) FROM format(MySQLDump, $$INSERT INTO `t` VALUES (1,_binary 'A\ZB');
+$$);
+
+SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', $$INSERT INTO `t` VALUES (1,'\0\n\r\t\b\f\\\'\"'),(2,'100\%\_'),(3,'''');
+$$) ORDER BY id;
+
+SELECT n IS NULL, n FROM format(MySQLDump, 'n Nullable(String)', $$INSERT INTO `t` VALUES ('NULL');
+$$);
+
+SELECT hex(s) FROM format(MySQLDump, 's String', $$INSERT INTO `t` VALUES ('\x41\N\q');
+$$);
+
+SELECT hex(f) FROM format(MySQLDump, 'f FixedString(3)', $$INSERT INTO `t` VALUES ('\Z\Z\Z\Z');
+$$); -- { serverError TOO_LARGE_STRING_SIZE }
