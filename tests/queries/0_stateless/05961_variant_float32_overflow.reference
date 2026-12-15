@@ -48,3 +48,6 @@ inf	Float32
 [NULL,1.5]	Array(Nullable(Float32))
 (1e100,16777216)	Tuple(Nullable(Float64), Float32)
 (NULL,16777217)	Tuple(Nullable(Float32), UInt64)
+[NULL,1.5]	Array(LowCardinality(Nullable(Float32)))
+(1e100,16777216)	Tuple(Nullable(Float64), Float32)
+(NULL,16777217)	Tuple(LowCardinality(Nullable(Float32)), UInt64)

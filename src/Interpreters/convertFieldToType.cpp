@@ -625,7 +625,7 @@ bool isNarrowFloatOverflow(const Field & src, const Field & res, const IDataType
 {
     if (!format_settings.reject_narrow_float_overflow || src.isNull() || !res.isNull())
         return false;
-    const WhichDataType which(removeNullable(type.getPtr()));
+    const WhichDataType which(removeLowCardinalityAndNullable(type.getPtr()));
     return which.isFloat32() || which.isBFloat16();
 }
 }
