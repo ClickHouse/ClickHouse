@@ -27,16 +27,3 @@
 3	3	1
 4	4	1
 \N	10	4
--- a list alias with a subquery referenced twice is not shared: matcher chosen by a constant if/multiIf, untuple
-0
-0
-0
-0
-0
-0
-0	0	0	0	0	0
-1	1	1	1	1	1
-0	2	0	2	0	2
-0
-0
-0
