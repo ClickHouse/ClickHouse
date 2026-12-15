@@ -2068,6 +2068,24 @@ public:
                 func(buf[offset - 1]);
     }
 
+    /// Calls `func(cell, hash_value)` for each occupied cell whose hash satisfies `keep(hash_value)`. A cell's emptiness
+    /// is tested only after `keep` accepts its hash, so the walk reads no mapped value of a cell whose hash `keep` rejects.
+    template <typename Keep, typename Func>
+    requires CellWithImplicitZeroMapped<Cell>
+    void forEachCellWithHashIf(Keep && keep, Func && func)
+    {
+        if (!buf)
+            return;
+        const size_t buf_size = grower.bufSize();
+        for (size_t i = 0; i < buf_size; ++i)
+        {
+            Cell & cell = buf[i];
+            const size_t hash_value = cell.getHash(*this);
+            if (keep(hash_value) && !cell.isZero(*this))
+                func(cell, hash_value);
+        }
+    }
+
 #ifdef DBMS_HASH_MAP_COUNT_COLLISIONS
     size_t getCollisions() const
     {

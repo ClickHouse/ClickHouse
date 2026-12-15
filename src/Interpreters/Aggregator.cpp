@@ -327,6 +327,14 @@ concept HasPrefetchMemberFunc = requires
     {std::declval<HashTable>().prefetch(std::declval<KeyHolder>())};
 };
 
+/// Whether a zero mapped value marks the empty cells of the table `Data` (see `ImplicitZeroHashMapCell`).
+template <typename Data>
+concept TableWithImplicitZeroCells = requires
+{
+    typename Data::cell_type;
+    requires CellWithImplicitZeroMapped<typename Data::cell_type>;
+};
+
 size_t getMinBytesForPrefetch()
 {
     /// Enable prefetch once the hash table no longer fits in L2; below that it
@@ -1043,9 +1051,23 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
     if (params.shared_kept_keys_for_overflow_any && uses_fixed_hash_map)
         shared_kept_keys_cutoff_inert = true;
 
-    /// The `ANY` overflow mode inserts its kept keys with empty states, and an inline count of zero would make
-    /// such a cell of an implicit-zero hash table empty.
-    if (params.max_rows_to_group_by && params.group_by_overflow_mode == OverflowMode::ANY && !uses_fixed_hash_map)
+    const bool uses_implicit_zero_cells = [&]
+    {
+        switch (method_chosen)
+        {
+#define M(NAME, IS_TWO_LEVEL) \
+            case AggregatedDataVariants::Type::NAME: \
+                return TableWithImplicitZeroCells<decltype(AggregatedDataVariants::NAME)::element_type::Data>;
+            APPLY_FOR_AGGREGATED_VARIANTS(M)
+#undef M
+            default:
+                return false;
+        }
+    }();
+
+    /// The `ANY` overflow mode inserts its kept keys with empty states. In a table whose empty cells are the zero
+    /// mapped values, an inline count of zero would make such a cell empty.
+    if (params.max_rows_to_group_by && params.group_by_overflow_mode == OverflowMode::ANY && uses_implicit_zero_cells)
     {
         is_simple_count = false;
         if (bucket_top_k_rank == BucketTopKRank::InlineCount)
@@ -5105,12 +5127,24 @@ void NO_INLINE Aggregator::mergeSingleLevelPartitionsImpl(
 
                 if constexpr (IterableCells<Table>)
                 {
-                    for (auto it = src.begin(); it != src.end(); ++it)
+                    const auto in_partition = [&](size_t hash_value)
+                    { return (TwoLevelMethod::Data::getBucketFromHash(hash_value) & partition_mask) == partition_index; };
+
+                    if constexpr (CellWithImplicitZeroMapped<typename Table::cell_type>)
                     {
-                        const size_t hash_value = it.getHash();
-                        if ((TwoLevelMethod::Data::getBucketFromHash(hash_value) & partition_mask) != partition_index)
-                            continue;
-                        merge_cell(std::decay_t<decltype(*it)>::getKey(it->getValue()), it->getMapped(), hash_value);
+                        /// Other workers null the mapped values of their partitions' cells meanwhile, which mark the empty cells here.
+                        src.forEachCellWithHashIf(in_partition, [&](auto & cell, size_t hash_value)
+                            { merge_cell(std::decay_t<decltype(cell)>::getKey(cell.getValue()), cell.getMapped(), hash_value); });
+                    }
+                    else
+                    {
+                        for (auto it = src.begin(); it != src.end(); ++it)
+                        {
+                            const size_t hash_value = it.getHash();
+                            if (!in_partition(hash_value))
+                                continue;
+                            merge_cell(std::decay_t<decltype(*it)>::getKey(it->getValue()), it->getMapped(), hash_value);
+                        }
                     }
                 }
                 else if constexpr (requires { std::decay_t<decltype(src)>::forEachSubMapPair(src, src, [](auto &, auto &) {}); })

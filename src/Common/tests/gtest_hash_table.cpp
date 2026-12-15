@@ -904,6 +904,59 @@ TEST(HashTableImplicitZero, TwoLevelConversionAndOffsets)
     ASSERT_EQ(num_cells, num_keys);
 }
 
+TEST(HashTableImplicitZero, WalkByHashPartition)
+{
+    using Map = ImplicitZeroHashMap<UInt64, UInt64, HashCRC32<UInt64>>;
+    constexpr UInt64 num_keys = 10000;
+    constexpr size_t num_partitions = 4;
+
+    Map map;
+    for (UInt64 key = 0; key < num_keys; ++key)
+    {
+        Map::LookupResult it = nullptr;
+        bool inserted = false;
+        map.emplace(key, it, inserted);
+        ASSERT_TRUE(inserted);
+        it->getMapped() = key + 1;
+    }
+
+    const auto walk = [&](size_t partition)
+    {
+        std::vector<UInt64> keys;
+        map.forEachCellWithHashIf(
+            [&](size_t hash_value) { return hash_value % num_partitions == partition; },
+            [&](auto & cell, size_t hash_value)
+            {
+                EXPECT_EQ(hash_value, map.hash(cell.getKey()));
+                EXPECT_EQ(map.hash(cell.getKey()) % num_partitions, partition);
+                keys.push_back(cell.getKey());
+            });
+        std::ranges::sort(keys);
+        return keys;
+    };
+
+    std::vector<size_t> times_collected(num_keys);
+    for (size_t partition = 0; partition < num_partitions; ++partition)
+    {
+        for (UInt64 key : walk(partition))
+        {
+            ASSERT_LT(key, num_keys);
+            ++times_collected[key];
+        }
+    }
+    ASSERT_EQ(times_collected[0], 1);
+    for (UInt64 key = 0; key < num_keys; ++key)
+        ASSERT_EQ(times_collected[key], 1) << key;
+
+    const std::vector<UInt64> keys_of_partition_2 = walk(2);
+    ASSERT_FALSE(keys_of_partition_2.empty());
+    for (UInt64 key = 0; key < num_keys; ++key)
+        if (map.hash(key) % num_partitions == 1)
+            map.find(key)->getMapped() = 0;
+    ASSERT_TRUE(walk(1).empty());
+    ASSERT_EQ(walk(2), keys_of_partition_2);
+}
+
 TEST(HashTableRobinHood, GrowerSwitchesInPlace)
 {
     HashTableGrowerWithPrecalculationAndRobinHood<4, 23, 8> grower;
