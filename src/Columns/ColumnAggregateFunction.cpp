@@ -510,8 +510,8 @@ void ColumnAggregateFunction::computeHashInto(size_t row_begin, size_t row_end, 
 void ColumnAggregateFunction::updateHashFast(SipHash & hash) const
 {
     WriteBufferFromOwnString wbuf;
-    const ColumnAggregateFunction::Container & vec = getData();
-    func->serializeBatch(vec, 0, size(), wbuf);
+    ColumnAggregateFunction::ContainerView vec = getData();
+    func->serializeBatch(vec, 0, size(), wbuf, version);
     hash.update(wbuf.str().c_str(), wbuf.str().size());
 }
 

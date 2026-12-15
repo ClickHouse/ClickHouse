@@ -1107,11 +1107,11 @@ def test_plain_optimize_rejected_with_catalog(started_cluster):
     assert node.query(f"SELECT symbol, bid, ask FROM {table_ref} ORDER BY ALL") == rows_before
 
 
-def test_optimize_deduplicate_rejected_with_catalog(started_cluster):
+def test_optimize_modifiers_rejected_with_catalog(started_cluster):
     node1 = started_cluster.instances["node1"]
     node2 = started_cluster.instances["node2"]
 
-    test_ref = f"test_optimize_deduplicate_{uuid.uuid4()}"
+    test_ref = f"test_optimize_modifiers_{uuid.uuid4()}"
     table_name = f"{test_ref}_table"
     root_namespace = f"{test_ref}_namespace"
 
@@ -1143,14 +1143,18 @@ def test_optimize_deduplicate_rejected_with_catalog(started_cluster):
     }
     # Without parallel replicas the table is a `StorageObjectStorage`, with them a `StorageObjectStorageCluster`.
     for extra_settings in [{}, parallel_replicas_settings]:
-        with pytest.raises(QueryRuntimeException) as exc_info:
-            node1.query(
-                f"OPTIMIZE TABLE {table_ref} DEDUPLICATE",
-                settings={"allow_experimental_iceberg_compaction": 1, **extra_settings},
-            )
-        error = str(exc_info.value)
-        assert "DEDUPLICATE cannot be specified when optimizing table of type" in error, error
-        assert "NOT_IMPLEMENTED" in error, error
+        for modifiers, message in [
+            ("DEDUPLICATE", "DEDUPLICATE cannot be specified when optimizing table of type"),
+            ("PARTITION tuple() FINAL", "Partition cannot be specified when optimizing table of type"),
+        ]:
+            with pytest.raises(QueryRuntimeException) as exc_info:
+                node1.query(
+                    f"OPTIMIZE TABLE {table_ref} {modifiers}",
+                    settings={"allow_experimental_iceberg_compaction": 1, **extra_settings},
+                )
+            error = str(exc_info.value)
+            assert message in error, error
+            assert "NOT_IMPLEMENTED" in error, error
 
     assert catalog_state() == state_before
     assert node1.query(f"SELECT symbol, bid, ask FROM {table_ref} ORDER BY ALL") == rows_before
@@ -1770,6 +1774,19 @@ def test_create_without_engine_arguments(started_cluster, engine_clause):
     create_clickhouse_iceberg_database(
         started_cluster, node, CATALOG_NAME, additional_settings={"storage_endpoint": "http://minio1:9001"}
     )
+
+    # A refused definition must not create the table in the catalog, so the corrected definition below succeeds.
+    error = node.query_and_get_error(
+        f"CREATE TABLE {CATALOG_NAME}.`{root_namespace}.{table_name}` (x String, vec Array(Float32) CODEC(Quantized('int8', 8))){engine_clause}",
+        settings={
+            "allow_experimental_database_iceberg": 1,
+            "write_full_path_in_iceberg_metadata": 1,
+            "enable_quantized_codec": 1,
+        },
+    )
+    assert "ILLEGAL_COLUMN" in error, error
+    assert node.query(f"SHOW TABLES FROM {CATALOG_NAME} LIKE '%{table_name}%'") == ""
+
     node.query(
         f"CREATE TABLE {CATALOG_NAME}.`{root_namespace}.{table_name}` (x String){engine_clause}",
         settings={
