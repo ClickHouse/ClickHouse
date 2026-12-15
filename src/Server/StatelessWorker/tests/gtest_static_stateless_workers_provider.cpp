@@ -542,6 +542,7 @@ TEST(StatelessWorkersProviderRegistry, LogNameIsAliasOnlyWhenTheAliasSelectsTheC
             <a><alias>b</alias><host>host-a</host></a>
             <b><host>host-b</host></b>
             <c><alias>C</alias><host>host-c</host></c>
+            <d><alias>C</alias><host>host-d</host></d>
         </clusters>
     </stateless_worker_client>
 )");
@@ -549,6 +550,7 @@ TEST(StatelessWorkersProviderRegistry, LogNameIsAliasOnlyWhenTheAliasSelectsTheC
     EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "a"), "a");
     EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "b"), "b");
     EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "c"), "C");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "d"), "d");
 }
 
 TEST(StatelessWorkersProviderRegistry, LogNameIgnoresAliasEqualToDefaultClusterName)
