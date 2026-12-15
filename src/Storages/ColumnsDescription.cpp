@@ -1759,4 +1759,36 @@ bool canPushDownRowPolicyFilter(const IStorage & storage, const ColumnsDescripti
     return true;
 }
 
+bool targetShadowsSubcolumns(const ColumnsDescription & target_columns, const ColumnsDescription & columns)
+{
+    auto is_shadowed = [&](const String & name)
+    {
+        auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        if (!column || !column->isSubcolumn())
+            return false;
+
+        auto target_column = target_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        return target_column && target_column->getNameInStorage() != column->getNameInStorage()
+            && target_columns.has(column->getNameInStorage());
+    };
+
+    /// A shadowing name is a column of the target or one of its static subcolumns (that is where our dynamic paths can
+    /// collide), or one of our static subcolumns.
+    for (const auto & target_column : target_columns)
+    {
+        if (is_shadowed(target_column.name))
+            return true;
+        for (const auto & subcolumn : target_columns.getSubcolumns(target_column.name))
+            if (is_shadowed(subcolumn.name))
+                return true;
+    }
+
+    for (const auto & column : columns)
+        for (const auto & subcolumn : columns.getSubcolumns(column.name))
+            if (is_shadowed(subcolumn.name))
+                return true;
+
+    return false;
+}
+
 }
