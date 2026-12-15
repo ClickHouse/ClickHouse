@@ -22,6 +22,7 @@
 #include <IO/ZstdInflatingReadBuffer.h>
 #include <base/errnoToString.h>
 #include <base/scope_guard.h>
+#include <unistd.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <Common/ErrnoException.h>

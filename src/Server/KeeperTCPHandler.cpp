@@ -14,6 +14,7 @@
 #    include <IO/WriteBufferFromPocoSocket.h>
 #    include <IO/LimitReadBuffer.h>
 #    include <base/defines.h>
+#    include <unistd.h>
 #    include <Common/Hex.h>
 #    include <Poco/Net/NetException.h>
 #    include <Poco/Util/AbstractConfiguration.h>

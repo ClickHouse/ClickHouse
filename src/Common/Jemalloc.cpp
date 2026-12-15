@@ -10,6 +10,8 @@
 #    include <Common/TraceSender.h>
 #    include <Common/logger_useful.h>
 
+#    include <unistd.h>
+
 #    if defined(OS_DARWIN)
 #        include <execinfo.h>
 #    endif

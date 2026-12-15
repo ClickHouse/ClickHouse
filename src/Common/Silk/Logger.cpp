@@ -6,6 +6,7 @@
 #include <Common/logger_useful.h>
 
 #include <silk/util/logger.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cstdarg>

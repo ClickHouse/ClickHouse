@@ -8,6 +8,7 @@
 #include <pcg_random.hpp>
 #include <filesystem>
 #include <city.h>
+#include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <absl/container/flat_hash_map.h>

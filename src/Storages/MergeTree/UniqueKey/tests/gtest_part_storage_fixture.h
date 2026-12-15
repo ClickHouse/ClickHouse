@@ -6,6 +6,7 @@
 #include <Storages/MergeTree/UniqueKey/DeleteBitmap.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapFileOps.h>
 
+#include <unistd.h>
 #include <filesystem>
 #include <memory>
 #include <string>

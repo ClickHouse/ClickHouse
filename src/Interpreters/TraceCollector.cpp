@@ -72,6 +72,7 @@ void TraceCollector::run()
 #include <base/EnumReflection.h>
 #include <base/errnoToString.h>
 #include <base/scope_guard.h>
+#include <unistd.h>
 #include <Common/logger_useful.h>
 #include <Common/StackTrace.h>
 
