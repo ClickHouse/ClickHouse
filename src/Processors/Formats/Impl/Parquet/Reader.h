@@ -864,6 +864,14 @@ struct Reader
     /// is not called again for the moved-out columns.
     MutableColumnPtr formOutputColumn(RowSubgroup & row_subgroup, size_t output_column_idx, size_t num_rows);
     ColumnPtr & getOrFormOutputColumn(const RowGroup & row_group, RowSubgroup & row_subgroup, size_t idx_in_output_block);
+    /// Whether `getOrFormOutputColumn` would copy rows out of a chunk of the columns cache to form the column:
+    /// the column is served from the cache, is not formed yet, and the rows of the subgroup that passed the
+    /// filters are not a whole chunk, which is shared with the cache instead.
+    bool copiesOutputColumnFromColumnsCache(const RowGroup & row_group, const RowSubgroup & row_subgroup, size_t idx_in_output_block) const;
+    /// How much memory the rows of the subgroup that passed the filters take in a column served from the columns
+    /// cache: by the size of the cached chunk that holds them, which, unlike `estimateColumnMemoryBytesPerRow`,
+    /// does not depend on what the metadata of the file tells.
+    double estimateCachedColumnMemoryBytes(const RowGroup & row_group, const RowSubgroup & row_subgroup, size_t idx_in_output_block) const;
     /// The columns of `sample_block` for the rows of the subgroup that passed.
     Chunk formChunk(const RowGroup & row_group, RowSubgroup & row_subgroup);
     /// The compressed bytes of the columns read, for `num_rows` rows of the row group.
