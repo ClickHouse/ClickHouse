@@ -210,13 +210,25 @@ version 25.5 or later: earlier versions don't have the `source` and `create_quer
 3. Back up the server configuration files with the `<named_collections>` section, for example in
    `/etc/clickhouse-server/config.d/`. They define the `CONFIG` collections.
 
-4. On the restoring server, add the `<named_collections>` section from step 3 to the server
-   configuration. For example, copy the files back into `/etc/clickhouse-server/config.d/`. Then
-   reload the configuration, or restart the server:
+   Values that the section takes from elsewhere are not in these files. Back up their sources too:
+
+   - the environment variables of the server, for `from_env`;
+   - the Keeper nodes, for `from_zk`;
+   - the substitutions file, for `incl`;
+   - the encryption codec keys, for `encrypted_by`.
+
+   A missing `from_env` variable or `incl` substitution leaves the value empty, without an error.
+   See [Configuration files](/concepts/features/configuration/server-config/configuration-files).
+
+4. On the restoring server, restore the sources from step 3 and add the `<named_collections>`
+   section to the server configuration. For example, copy the files back into
+   `/etc/clickhouse-server/config.d/`. Then reload the configuration, or restart the server:
 
    ```sql
    SYSTEM RELOAD CONFIG
    ```
+
+   A changed environment variable takes effect only after a restart.
 
 5. Create the DDL-created collections. This needs the
    [`CREATE NAMED COLLECTION`](/reference/statements/grant#named-collection-admin) privilege on the
