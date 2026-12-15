@@ -1,4 +1,8 @@
 #include <Storages/System/IStorageSystemOneBlock.h>
+// #include <Core/NamesAndAliases.h>
+// #include <DataTypes/DataTypeString.h>
+// #include <Storages/ColumnsDescription.h>
+// #include <Storages/IStorage.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <Storages/SelectQueryInfo.h>
@@ -16,7 +20,7 @@ namespace DB
 class ReadFromSystemOneBlock : public SourceStepWithFilter
 {
 public:
-    [[nodiscard]] std::string getName() const override { return "ReadFromSystemOneBlock"; }
+    std::string getName() const override { return "ReadFromSystemOneBlock"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
     ReadFromSystemOneBlock(

@@ -1,9 +1,6 @@
-import os
-
 import pytest
 
-from helpers.cluster import CLICKHOUSE_ROOT_DIR, ClickHouseCluster, is_arm
-from helpers.test_tools import wait_condition
+from helpers.cluster import ClickHouseCluster, is_arm
 
 cluster = ClickHouseCluster(__file__)
 node1 = cluster.add_instance("node1", main_configs=["configs/config_with_hosts.xml"])
@@ -24,9 +21,6 @@ node5 = cluster.add_instance(
     user_configs=["configs/allow_server_credentials.xml"],
 )
 node6 = cluster.add_instance("node6", main_configs=["configs/config_for_remote.xml"])
-node8 = cluster.add_instance(
-    "node8", main_configs=["configs/config_with_pinned_port.xml"]
-)  # Allows only 127.0.0.1:3306 (port-pinned entry).
 
 if not is_arm():
     node7 = cluster.add_instance(
@@ -98,10 +92,6 @@ def test_config_with_hosts(start_cluster):
             "pw_azure_url_sas_canary",
         ),
         (
-            "SELECT * FROM s3('http://host:123/bucket/k.csv?%73ig=pw_s3_encoded_name_canary', NOSIGN, CSV, 'x UInt8')",
-            "pw_s3_encoded_name_canary",
-        ),
-        (
             "SELECT * FROM url('http://host:123/v1/chat?access_token=pw_access_token_canary', CSV, 'x UInt8')",
             "pw_access_token_canary",
         ),
@@ -117,7 +107,6 @@ def test_config_with_hosts(start_cluster):
         "s3_presigned_in_path",
         "azure_connection_string_sas",
         "azure_url_sas_with_account_key",
-        "s3_encoded_name_in_path",
         "access_token",
         "secret_in_path",
     ],
@@ -142,9 +131,6 @@ def test_rejected_url_credentials_masked(start_cluster, query, secret):
         "'http://127.0.0.1:1', 'container', 'data.csv', 'account', 'YQ==', 'CSV')",
         "INSERT INTO TABLE FUNCTION azureBlobStorage("
         "'http://127.0.0.1:1', 'container', 'data.csv', 'account', 'YQ==', 'CSV', 'x UInt8') VALUES (1)",
-        "CREATE TABLE azure_blocked_disk (x UInt8) ENGINE = MergeTree ORDER BY x "
-        "SETTINGS disk = disk(type = azure_blob_storage, storage_account_url = 'http://127.0.0.1:1', "
-        "container_name = 'container', account_name = 'account', account_key = 'YQ==')",
     ],
 )
 def test_azure_host_filter_before_client_creation(start_cluster, query):
@@ -157,42 +143,6 @@ def test_azure_host_filter_before_client_creation(start_cluster, query):
     assert "UNACCEPTABLE_URL" in error
     # The host check must run before even a container existence probe.
     assert node5.query(container_requests) == before
-
-
-@pytest.mark.parametrize(
-    "endpoint, rejected_url",
-    [
-        (
-            "storage_account_url = 'https://onelake.blob.fabric.microsoft.com', "
-            "account_name = 'account', account_key = 'YQ=='",
-            "onelake.dfs.fabric.microsoft.com:443",
-        ),
-        (
-            "connection_string = 'BlobEndpoint=https://onelake.blob.fabric.microsoft.com/;"
-            "DfsEndpoint=http://127.0.0.1:1;SharedAccessSignature=sv=2022&sig=c2FzY2FuYXJ5'",
-            "127.0.0.1:1",
-        ),
-        (
-            "endpoint = 'BlobEndpoint=http://host:80/account/container', "
-            "connection_string = 'BlobEndpoint=http://127.0.0.1:1'",
-            "127.0.0.1:1",
-        ),
-    ],
-)
-def test_azure_disk_client_host(start_cluster, endpoint, rejected_url):
-    # Each disk names a host that node2 allows, but sends requests to one that node2 does not allow.
-    container_requests = (
-        "SELECT sum(value) FROM system.events "
-        "WHERE event IN ('AzureGetProperties', 'AzureCreateContainer')"
-    )
-    before = node2.query(container_requests)
-    error = node2.query_and_get_error(
-        "CREATE TABLE azure_client_host_disk (x UInt8) ENGINE = MergeTree ORDER BY x "
-        f"SETTINGS disk = disk(type = azure_blob_storage, {endpoint}, container_name = 'container')",
-        settings={"azure_sdk_max_retries": 0},
-    )
-    assert f'URL "{rejected_url}" is not allowed' in error
-    assert node2.query(container_requests) == before
 
 
 def test_object_storage_queue_move_destination_host_filter(start_cluster):
@@ -428,136 +378,6 @@ def test_mysql_dictionary_replica_host_filter(start_cluster):
     node5.query("DROP DICTIONARY IF EXISTS default.test_mysql_replica_filter")
 
 
-def test_mysql_dictionary_replica_inherited_port_host_filter(start_cluster):
-    """A REPLICA(...) without its own PORT connects to the top-level PORT (mysqlxx::Pool
-    falls back to the parent prefix), so the host filter must validate that effective
-    port, not the 3306 default."""
-    # node8 allows only 127.0.0.1:3306 and 127.0.0.1:3308. 127.0.0.1 (instead of the
-    # unroutable 10.0.0.1 used above) makes any dial that passes the filter fail
-    # instantly with connection-refused instead of hanging until the connect timeout.
-    node8.query("DROP DICTIONARY IF EXISTS default.test_mysql_inherited_port")
-    node8.query(
-        """
-        CREATE DICTIONARY default.test_mysql_inherited_port (id UInt64, val String)
-        PRIMARY KEY id
-        SOURCE(MYSQL(
-            PORT 3307 USER 'root' PASSWORD 'pass' DB 'test' TABLE 'tbl'
-            REPLICA(PRIORITY 1 HOST '127.0.0.1')
-        ))
-        LAYOUT(FLAT()) LIFETIME(MIN 0 MAX 1)
-        """
-    )
-    # The replica inherits the denied top-level port 3307; before the fix the filter
-    # checked the 3306 default, passed, and dialed 127.0.0.1:3307 anyway.
-    error = node8.query_and_get_error(
-        "SELECT dictGet('default.test_mysql_inherited_port', 'val', toUInt64(1))"
-    )
-    assert "not allowed" in error, f"Expected host filter error, got: {error}"
-    node8.query("DROP DICTIONARY IF EXISTS default.test_mysql_inherited_port")
-
-    # A replica's own PORT takes precedence over the top-level PORT: 127.0.0.1:3308 is
-    # allowed, so the filter must pass and the failure is a plain connection error.
-    # 3308 differs from both the denied parent port 3307 and the 3306 default, so a
-    # regression that validated either of those instead of the replica's own port
-    # would fail this case.
-    node8.query("DROP DICTIONARY IF EXISTS default.test_mysql_own_port")
-    node8.query(
-        """
-        CREATE DICTIONARY default.test_mysql_own_port (id UInt64, val String)
-        PRIMARY KEY id
-        SOURCE(MYSQL(
-            PORT 3307 USER 'root' PASSWORD 'pass' DB 'test' TABLE 'tbl'
-            REPLICA(PRIORITY 1 HOST '127.0.0.1' PORT 3308)
-        ))
-        LAYOUT(FLAT()) LIFETIME(MIN 0 MAX 1)
-        """
-    )
-    error = node8.query_and_get_error(
-        "SELECT dictGet('default.test_mysql_own_port', 'val', toUInt64(1))"
-    )
-    assert "not allowed" not in error, f"Filter rejected an allowed replica: {error}"
-    node8.query("DROP DICTIONARY IF EXISTS default.test_mysql_own_port")
-
-
-def test_mongodb_discovered_member_host_filter(start_cluster):
-    """The members of a MongoDB replica set that the client learns about from the given server
-    are checked with the host filter before the client connects to them."""
-    # A fake replica set of a primary and a secondary runs in the container of the node,
-    # which allows only 127.0.0.1:3306 and 127.0.0.1:3308.
-    script = "/tmp/fake_mongodb_server.py"
-    node8.copy_file_to_container(
-        os.path.join(
-            CLICKHOUSE_ROOT_DIR,
-            "tests/queries/0_stateless/helpers/fake_mongodb_server.py",
-        ),
-        script,
-    )
-
-    def start(name, ports):
-        prefix = f"/tmp/{name}"
-        node8.exec_in_container(
-            [
-                "bash",
-                "-c",
-                f"rm -f {prefix}.ports {prefix}.log; "
-                f"python3 {script} --topology replica_set --ports {ports} --log-connections"
-                f" --port-file {prefix}.ports --log {prefix}.log"
-                f" > /var/log/clickhouse-server/{name}.out 2>&1 & echo $! > {prefix}.pid",
-            ],
-            detach=True,
-        )
-        # The port file appears when both servers listen.
-        wait_condition(
-            lambda: node8.exec_in_container(
-                ["bash", "-c", f"cat {prefix}.ports 2>/dev/null"], nothrow=True
-            ).split(),
-            lambda listening: len(listening) == 2,
-            max_attempts=40,
-            delay=0.5,
-        )
-
-    def stop(name):
-        # Waits for the process to exit, so that its ports are free for the next one.
-        node8.exec_in_container(
-            [
-                "bash",
-                "-c",
-                f"kill $(cat /tmp/{name}.pid) && tail --pid=$(cat /tmp/{name}.pid) -f /dev/null",
-            ],
-            nothrow=True,
-        )
-
-    def log(name):
-        return node8.exec_in_container(["bash", "-c", f"cat /tmp/{name}.log"])
-
-    def select(read_preference):
-        return (
-            "SELECT count() FROM mongodb("
-            f"'mongodb://127.0.0.1:3306/db?replicaSet=rs&readPreference={read_preference}',"
-            " 'numbers', 'x Int32')"
-        )
-
-    try:
-        # Both members are allowed: the secondary is learned from the primary, and it serves the query.
-        start("mongodb_allowed", "3306,3308")
-        assert node8.query(select("secondary")) == "10\n"
-        assert '"server": "secondary", "command": {"find"' in log("mongodb_allowed")
-    finally:
-        stop("mongodb_allowed")
-
-    try:
-        # The secondary listens on a port that is not allowed: nothing connects to it.
-        start("mongodb_not_allowed", "3306,3307")
-        error = node8.query_and_get_error(select("secondary"))
-        assert "127.0.0.1:3307" in error and "not allowed" in error, error
-        assert node8.query(select("secondaryPreferred")) == "10\n"
-        received = log("mongodb_not_allowed")
-        assert '"server": "primary", "command": {"find"' in received
-        assert '"server": "secondary"' not in received
-    finally:
-        stop("mongodb_not_allowed")
-
-
 def test_table_function_remote(start_cluster):
     assert "not allowed in configuration file" not in node6.query_and_get_error(
         "SELECT * FROM remoteSecure('example01-01-{1|2}', system, events)",
@@ -778,44 +598,12 @@ def test_ai_functions_host_filter(start_cluster):
         drop_ai_collections(node5)
 
 
-def test_kafka_oidc_token_endpoint_host_filter(start_cluster):
-    # The server sends the OIDC token request to `sasl.oauthbearer.token.endpoint.url`, so a named
-    # collection created with SQL can set it only to a host that the filter allows.
-    # `node1` allows `host:80` (the broker) and the hosts of `allowed.example`. No broker is needed:
-    # `CREATE TABLE` does not connect.
-    def create_table(url):
-        node1.query("DROP TABLE IF EXISTS kafka_oidc")
-        node1.query("DROP NAMED COLLECTION IF EXISTS kafka_oidc")
-        node1.query(
-            "CREATE NAMED COLLECTION kafka_oidc AS kafka_broker_list = 'host:80', "
-            "kafka_topic_list = 'topic', kafka_group_name = 'group', kafka_format = 'JSONEachRow', "
-            f"`kafka.sasl_oauthbearer_token_endpoint_url` = '{url}'"
-        )
-        return node1.query_and_get_answer_with_error(
-            "CREATE TABLE kafka_oidc (x UInt64) ENGINE = Kafka(kafka_oidc)"
-        )[1]
-
-    try:
-        error = create_table("https://user:secret@mydomain.com/token")
-        assert "UNACCEPTABLE_URL" in error, error
-        assert "mydomain.com:443" in error, error
-        # Only the host and port are printed: the rest of the URL can carry credentials.
-        assert "secret" not in error, error
-
-        # Control: an allowed host passes the check, so the filter did not reject everything.
-        error = create_table("https://mydomain.allowed.example/token")
-        assert "Exception" not in error, error
-    finally:
-        node1.query("DROP TABLE IF EXISTS kafka_oidc")
-        node1.query("DROP NAMED COLLECTION IF EXISTS kafka_oidc")
-
-
 def test_hive_catalog_host_filter(start_cluster):
     query = (
         "CREATE DATABASE test_hive_host_filter ENGINE = DataLakeCatalog('thrift://localhost:1') "
         "SETTINGS catalog_type = 'hive', warehouse = 'test_warehouse'"
     )
-    settings = {"enable_database_hms_catalog": 1}
+    settings = {"allow_experimental_database_hms_catalog": 1}
     try:
         # Control first: `node4` declares no `remote_url_allow_hosts` at all, so its filter stays
         # uninitialized and allows everything - the same statement gets past the check and fails at
@@ -840,7 +628,7 @@ def test_hive_catalog_host_filter_rejects_nul(start_cluster):
         return node1.query_and_get_error(
             f"CREATE DATABASE test_hive_host_filter_nul ENGINE = DataLakeCatalog('{url}') "
             "SETTINGS catalog_type = 'hive', warehouse = 'test_warehouse'",
-            settings={"enable_database_hms_catalog": 1},
+            settings={"allow_experimental_database_hms_catalog": 1},
         )
 
     try:

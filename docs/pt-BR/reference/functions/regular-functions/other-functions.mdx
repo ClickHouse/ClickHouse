@@ -27,8 +27,6 @@ import { DeprecatedBadge } from "/snippets/pt-BR/components/DeprecatedBadge/Depr
 Introduzido em: v20.1.0
 
 Retorna o nome de domínio totalmente qualificado do servidor ClickHouse.
-Se a função for executada no contexto de uma tabela distribuída, ela gera uma coluna normal com valores específicos de cada shard.
-Caso contrário, produz um valor constante.
 
 <Note>
   Esta função é não determinística: pode retornar resultados diferentes para os mesmos argumentos.
@@ -861,7 +859,7 @@ Veja também a [instrução `SET`](/pt-BR/reference/statements/use).
 currentDatabase()
 ```
 
-**Aliases**: `current_schema`, `current_database`, `DATABASE`, `SCHEMA`
+**Aliases**: `current_database`, `DATABASE`, `SCHEMA`
 
 **Argumentos**
 
@@ -899,7 +897,7 @@ SELECT CURRENT_DATABASE
 
 ## currentHandler {#currentHandler}
 
-Introduzido em: v26.8.0
+Introduzido em: v26.6.0
 
 Retorna o nome do handler HTTP definido em SQL (criado com `CREATE HANDLER`) que invocou a consulta.
 Retorna uma string vazia se a consulta não tiver sido invocada por esse handler.
@@ -1010,7 +1008,7 @@ SELECT currentQueryID();
 
 ## currentRequestURL {#currentRequestURL}
 
-Introduzido em: v26.8.0
+Introduzida na versão: v26.6.0
 
 Retorna a URL da requisição HTTP (caminho e string de consulta) que invocou a consulta.
 Retorna uma string vazia se a consulta não tiver sido invocada por HTTP.
@@ -1181,43 +1179,6 @@ SELECT CURRENT_USER
 ┌─CURRENT_USER─┐
 │ default      │
 └──────────────┘
-```
-
-## current_setting {#current_setting}
-
-Introduzido em: v26.8.0
-
-Função de compatibilidade com o PostgreSQL. Retorna o valor de um parâmetro de configuração de tempo de execução. Apenas um pequeno conjunto de parâmetros read-only usados para introspecção do cliente é emulado.
-
-<Note>
-  Esta função é não determinística: ela pode retornar resultados diferentes para os mesmos argumentos.
-</Note>
-
-**Sintaxe**
-
-```sql
-current_setting(name [, missing_ok])
-```
-
-**Argumentos**
-
-* `name` — O nome do parâmetro de configuração. [`String`](/pt-BR/reference/data-types/string)
-* `missing_ok` — Retorna `NULL` em vez de lançar uma exceção quando o parâmetro é desconhecido. [`UInt8`](/pt-BR/reference/data-types/int-uint)
-
-**Valor retornado**
-
-O valor do parâmetro de configuração ou `NULL` para um parâmetro desconhecido quando `missing_ok` é true. [`Nullable(String)`](/pt-BR/reference/data-types/nullable)
-
-**Exemplos**
-
-**Exemplo**
-
-```sql title=Query
-SELECT current_setting('server_version_num')
-```
-
-```response title=Response
-120000
 ```
 
 ## defaultProfiles {#defaultProfiles}
@@ -2389,39 +2350,6 @@ SELECT formatReadableTimeDelta(INTERVAL 12345 SECOND) AS time_delta
 └────────────────────────────────────┘
 ```
 
-## format_type {#format_type}
-
-Introduzido em: v26.8.0
-
-Função de compatibilidade com o PostgreSQL. Retorna o nome SQL de um tipo a partir do seu OID. Para `numeric`, o modificador de tipo é decodificado em precisão e escala (`numeric(p, s)`); para todos os outros tipos, o modificador é ignorado. Um modificador de tipo `NULL` indica que nenhum modificador é conhecido, assim como `-1`, e um OID de tipo `NULL` retorna `NULL`.
-
-**Sintaxe**
-
-```sql
-format_type(type_oid, typemod)
-```
-
-**Argumentos**
-
-* `type_oid` — O OID do tipo. [`(U)Int*`](/pt-BR/reference/data-types/int-uint)
-* `typemod` — O modificador de tipo ou `NULL`. [`(U)Int*`](/pt-BR/reference/data-types/int-uint) ou [`NULL`](/pt-BR/reference/syntax#null)
-
-**Valor retornado**
-
-O nome SQL do tipo. [`String`](/pt-BR/reference/data-types/string)
-
-**Exemplos**
-
-**Exemplo**
-
-```sql title=Query
-SELECT format_type(23, -1)
-```
-
-```response title=Response
-integer
-```
-
 ## fuzzQuery {#fuzzQuery}
 
 Introduzido em: v26.2.0
@@ -2664,7 +2592,6 @@ As macros são definidas na seção [`<macros>`](/pt-BR/reference/settings/serve
 Se a função for executada no contexto de uma tabela distribuída, ela gerará uma coluna normal com valores correspondentes a cada shard.
 
 Requer o privilégio `SELECT` em `system.macros`, assim como para ler essa tabela.
-Requer que não haja nenhuma política de linha em `system.macros` ou que haja uma cuja condição seja a constante `1` (`true`); caso contrário, será retornado um erro `ACCESS_DENIED`.
 
 <Note>
   Esta função é não determinística: pode retornar resultados diferentes para os mesmos argumentos.
@@ -2739,7 +2666,6 @@ Introduzido em: v25.6.0
 Retorna o valor atual de uma configuração do MergeTree.
 
 Exige o privilégio `SELECT` em `system.merge_tree_settings`, assim como a leitura dessa tabela.
-Exige que não haja nenhuma política de linha em `system.merge_tree_settings` ou que a política existente tenha como condição a constante `1` (`true`); caso contrário, é retornado um erro `ACCESS_DENIED`.
 
 <Note>
   Esta função é não determinística: pode retornar resultados diferentes para os mesmos argumentos.
@@ -2856,7 +2782,6 @@ Introduzido em: v25.6.0
 Retorna o valor definido no momento para a configuração do servidor informada.
 
 Requer o privilégio `SELECT` em `system.server_settings`, assim como para ler essa tabela.
-Requer que não exista nenhuma política de linha em `system.server_settings` ou que exista uma cuja condição seja a constante `1` (`true`); caso contrário, será retornado um erro `ACCESS_DENIED`.
 
 <Note>
   Esta função é não determinística: pode retornar resultados diferentes para os mesmos argumentos.
@@ -3780,73 +3705,6 @@ SELECT finalizeAggregation(state), toTypeName(state) FROM (SELECT initializeAggr
 └────────────────────────────┴───────────────────────────────┘
 ```
 
-## intersectAggregations {#intersectAggregations}
-
-Introduzido em: v26.12.0
-
-Recebe vários estados da mesma função de agregação e retorna o estado que a função teria
-se fossem agregados apenas os valores presentes em todos eles, ou seja, a interseção dos conjuntos de valores agregados.
-
-Ela generaliza [`bitmapAnd`](/pt-BR/reference/functions/regular-functions/bitmap-functions#bitmapAnd)
-e [`uniqThetaIntersect`](/pt-BR/reference/functions/regular-functions/uniqtheta-functions#uniqthetaintersect)
-para todas as funções de agregação que oferecem suporte à interseção de estados:
-
-* [`uniqExact`](/pt-BR/reference/functions/aggregate-functions/uniqExact), [`groupUniqArray`](/pt-BR/reference/functions/aggregate-functions/groupUniqArray) (sem o parâmetro `max_size`) e [`groupBitmap`](/pt-BR/reference/functions/aggregate-functions/groupBitmap) mantêm o conjunto exato de valores, portanto o resultado é exato;
-* [`uniq`](/pt-BR/reference/functions/aggregate-functions/uniq) mantém uma amostra determinística de hashes dos valores, e a interseção é feita sobre os hashes, não sobre os valores. O resultado usa a amostragem mais grosseira entre os dois estados, portanto pode ser menos preciso do que um estado agregado diretamente a partir da interseção. Valores diferentes com o mesmo hash de 32 bits também são considerados comuns, de modo que o resultado pode indicar uma pequena sobreposição entre conjuntos sem nenhum valor em comum: dois conjuntos disjuntos de 60 mil valores cada geram cerca de uma correspondência falsa, e dois conjuntos disjuntos de um milhão de valores cada geram algumas centenas. A estimativa não é confiável quando a interseção é pequena em relação às entradas: nesse caso, use `uniqExact` ou `uniqTheta`;
-* [`uniqTheta`](/pt-BR/reference/functions/aggregate-functions/uniqthetasketch) aplica a interseção de sketches Theta.
-
-Os estados podem ser produzidos com combinadores que preservam o estado da função aninhada, como `-If` ou `-Array`,
-ou com argumentos `Nullable`. Não é possível fazer a interseção dos estados de [`uniqCombined`](/pt-BR/reference/functions/aggregate-functions/uniqCombined)
-e [`uniqHLL12`](/pt-BR/reference/functions/aggregate-functions/uniqHLL12):
-um sketch HyperLogLog não tem como saber quais valores contém.
-
-**Sintaxe**
-
-```sql
-intersectAggregations(state1[, state2, ...])
-```
-
-**Argumentos**
-
-* `state1[, state2, ...]` — Estados da mesma função de agregação ou de funções com a mesma representação de estado, por exemplo, `uniqState` e `uniqIfState` aplicadas aos mesmos tipos. [`AggregateFunction`](/pt-BR/reference/data-types/aggregatefunction)
-
-**Valor retornado**
-
-Retorna o estado da interseção, do mesmo tipo do primeiro argumento. [`AggregateFunction`](/pt-BR/reference/data-types/aggregatefunction)
-
-**Exemplos**
-
-**Interseção exata**
-
-```sql title=Query
-SELECT finalizeAggregation(intersectAggregations(
-    uniqExactStateIf(number, number % 2 = 0),
-    uniqExactStateIf(number, number % 3 = 0),
-    uniqExactStateIf(number, number % 5 = 0))) AS divisible_by_30
-FROM numbers(1000);
-```
-
-```response title=Response
-┌─divisible_by_30─┐
-│              34 │
-└─────────────────┘
-```
-
-**Interseção dos conjuntos de valores**
-
-```sql title=Query
-SELECT arraySort(finalizeAggregation(intersectAggregations(
-    groupUniqArrayStateIf(number % 10, number < 50),
-    groupUniqArrayStateIf(number % 10, number % 4 = 0)))) AS res
-FROM numbers(100);
-```
-
-```response title=Response
-┌─res─────────┐
-│ [0,2,4,6,8] │
-└─────────────┘
-```
-
 ## isConstant {#isConstant}
 
 Introduzido em: v20.3.0
@@ -4314,8 +4172,8 @@ minSampleSizeConversion(baseline, mde, power, alpha)
 
 **Argumentos**
 
-* `baseline` — Conversão de referência. [`Float*`](/pt-BR/reference/data-types/float)
-* `mde` — Efeito mínimo detectável (MDE), em pontos percentuais (por exemplo, para uma conversão de referência de 0.25, um MDE de 0.03 significa uma mudança esperada para 0.25 ± 0.03). [`Float*`](/pt-BR/reference/data-types/float)
+* `baseline` — Conversão de base. [`Float*`](/pt-BR/reference/data-types/float)
+* `mde` — Efeito mínimo detectável (MDE), em pontos percentuais (por exemplo, para uma conversão de base de 0.25, um MDE de 0.03 significa uma mudança esperada para 0.25 ± 0.03). [`Float*`](/pt-BR/reference/data-types/float)
 * `power` — Poder estatístico exigido para um teste (1 - probabilidade de erro Tipo II). [`Float*`](/pt-BR/reference/data-types/float)
 * `alpha` — Nível de significância exigido para um teste (probabilidade de erro Tipo I). [`Float*`](/pt-BR/reference/data-types/float)
 
@@ -4332,7 +4190,7 @@ SELECT minSampleSizeConversion(0.25, 0.03, 0.80, 0.05) AS sample_size
 ```
 
 ```response title=Response
-(3396.077603219162,0.22,0.28)
+(3396.077603219163,0.22,0.28)
 ```
 
 ## neighbor {#neighbor}
@@ -5143,8 +5001,7 @@ Introduzido em: v26.8.0
 
 Função de compatibilidade para o protocolo wire do PostgreSQL, equivalente a `pg_catalog.pg_table_is_visible`.
 Clientes PostgreSQL (por exemplo, o comando `\d` no `psql`) a usam para filtrar tabelas visíveis no caminho de busca.
-Fora de uma sessão do protocolo wire do PostgreSQL, não há um catálogo emulado com base no qual resolver o oid, por isso a função retorna `1`.
-Dentro de uma sessão desse tipo, o handler do PostgreSQL reescreve a chamada como uma verificação do caminho de busca no catálogo emulado, já que este expõe cada banco de dados como um schema.
+Como a view `pg_class` emulada pelo ClickHouse expõe apenas as tabelas do banco de dados atual, que são todas visíveis, a função sempre retorna `1`.
 
 **Sintaxe**
 
@@ -5174,73 +5031,6 @@ SELECT pg_table_is_visible(0)
 ┌─pg_table_is_visible(0)─┐
 │                      1 │
 └────────────────────────┘
-```
-
-## planToASCII {#planToASCII}
-
-Introduzido em: v26.12.0
-
-Renderiza um plano de consulta, conforme gravado na coluna `query_plan` de [`system.query_log`](/pt-BR/reference/system-tables/query_log) quando a configuração [`log_query_plans`](/pt-BR/reference/settings/session-settings/log-query#log_query_plans) está habilitada, como a árvore de texto exibida por `EXPLAIN ANALYZE`.
-
-A renderização é feita com base no melhor esforço: ela mostra as etapas, seus detalhes, os índices, as projeções e as estatísticas por etapa contidas no plano. As projeções são sempre exibidas, assim como faz `EXPLAIN ANALYZE projections = 1`. O resumo da consulta que `EXPLAIN ANALYZE` exibe acima da árvore não é mostrado, pois o tempo de planejamento, as linhas e os bytes lidos e o pico de uso de memória não fazem parte do plano. Essas informações ficam em outras colunas de `system.query_log`.
-
-Um plano vazio, como o de uma linha `QueryStart`, é renderizado como uma string vazia. Um plano que não pôde ser registrado é renderizado como `Error: ` seguido do motivo, assim como um plano de uma versão que este servidor não consegue ler. Dessa forma, uma única linha desse tipo não faz falhar uma consulta que abrange muitas linhas.
-
-**Sintaxe**
-
-```sql
-planToASCII(query_plan)
-```
-
-**Argumentos**
-
-* `query_plan` — O plano de consulta em JSON, conforme armazenado na coluna `query_plan` de `system.query_log`. [`JSON`](/pt-BR/reference/data-types/newjson) ou [`String`](/pt-BR/reference/data-types/string)
-
-**Valor retornado**
-
-O plano de consulta como uma árvore de texto. [`String`](/pt-BR/reference/data-types/string)
-
-**Exemplos**
-
-**Renderizar o plano da última consulta que teve um plano registrado**
-
-```sql title=Query
-SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
-SYSTEM FLUSH LOGS query_log;
-
-SELECT planToASCII(query_plan)
-FROM system.query_log
-WHERE type = 'QueryFinish' AND query_plan::String != '{}'
-ORDER BY event_time_microseconds DESC
-LIMIT 1
-FORMAT TSVRaw
-```
-
-```response title=Response
-Output: count()
-
-Expression ((Project names + Projection))
-│  I/O: rows 1 → 1 · 8 B → 8 B
-│    time 1.15 us (0.27%) · parallelism 0.95/1
-└──Aggregating
-   │  Keys:
-   │  Aggregates: count()
-   │  Skip merging: 0
-   │  Memory: bytes 4.10 KB
-   │  I/O: rows 334 → 1 (0.30%) · 0 B → 8 B
-   │    Stage (partial aggregation): time 48.86 us (11.48%) · parallelism 1.00/1
-   │    Stage (final aggregation): time 6.38 us (1.50%) · parallelism 0.98/1
-   └──Expression (Before GROUP BY)
-      │  I/O: rows 334 → 334
-      │    time 1.09 us (0.26%) · parallelism 0.95/1
-      └──Filter ((WHERE + Change column names to column identifiers))
-         │  Filter column: number MOD 3 = 0
-         │  I/O: rows 1.00 thousand → 334 (33.40%) · 8.00 KB → 0 B
-         │    time 13.05 us (3.07%) · parallelism 0.99/1
-         └──ReadFromSystemNumbers
-               Output: number
-               I/O: rows 0 → 1.00 thousand · 0 B → 8.00 KB
-                 time 17.52 us (4.12%) · parallelism 0.99/1
 ```
 
 ## queryID {#queryID}
@@ -6302,10 +6092,6 @@ Retorna o snapshot mais recente (Commit Sequence Number) de uma [transação](/p
   Para mais informações, consulte a página [Suporte transacional (ACID)](/pt-BR/concepts/features/operations/insert/transactions#transactions-commit-and-rollback).
 </Note>
 
-<Note>
-  Esta função é não determinística: ela pode retornar resultados diferentes para os mesmos argumentos.
-</Note>
-
 **Sintaxe**
 
 ```sql
@@ -6356,10 +6142,6 @@ Retorna o snapshot mais antigo (Commit Sequence Number) visível para alguma [tr
   ```
 
   Para mais informações, consulte a página [suporte transacional (ACID)](/pt-BR/concepts/features/operations/insert/transactions#transactions-commit-and-rollback).
-</Note>
-
-<Note>
-  Esta função é não determinística: pode retornar resultados diferentes para os mesmos argumentos.
 </Note>
 
 **Sintaxe**
@@ -6500,11 +6282,11 @@ uniqThetaIntersect(uniqThetaSketch,uniqThetaSketch)
 
 **Argumentos**
 
-* `uniqThetaSketch` — objeto uniqThetaSketch. [`AggregateFunction(uniqTheta, T)`](/pt-BR/reference/data-types/aggregatefunction). [`AggregateFunction(uniqTheta, T)`](/pt-BR/reference/data-types/aggregatefunction)
+* `uniqThetaSketch` — objeto uniqThetaSketch. [`Tuple`](/pt-BR/reference/data-types/tuple) ou [`Array`](/pt-BR/reference/data-types/array) ou [`Date`](/pt-BR/reference/data-types/date) ou [`DateTime`](/pt-BR/reference/data-types/datetime) ou [`String`](/pt-BR/reference/data-types/string) ou [`(U)Int*`](/pt-BR/reference/data-types/int-uint) ou [`Float*`](/pt-BR/reference/data-types/float) ou [`Decimal`](/pt-BR/reference/data-types/decimal)
 
 **Valor retornado**
 
-Um novo uniqThetaSketch contendo o resultado da interseção. [`AggregateFunction(uniqTheta, T)`](/pt-BR/reference/data-types/aggregatefunction)
+Um novo uniqThetaSketch contendo o resultado da interseção. [`UInt64`](/pt-BR/reference/data-types/int-uint)
 
 **Exemplos**
 
@@ -6536,11 +6318,11 @@ uniqThetaNot(uniqThetaSketch,uniqThetaSketch)
 
 **Argumentos**
 
-* `uniqThetaSketch` — objeto uniqThetaSketch. [`AggregateFunction(uniqTheta, T)`](/pt-BR/reference/data-types/aggregatefunction). [`AggregateFunction(uniqTheta, T)`](/pt-BR/reference/data-types/aggregatefunction)
+* `uniqThetaSketch` — objeto do tipo uniqThetaSketch. [`Tuple`](/pt-BR/reference/data-types/tuple) ou [`Array`](/pt-BR/reference/data-types/array) ou [`Date`](/pt-BR/reference/data-types/date) ou [`DateTime`](/pt-BR/reference/data-types/datetime) ou [`String`](/pt-BR/reference/data-types/string) ou [`(U)Int*`](/pt-BR/reference/data-types/int-uint) ou [`Float*`](/pt-BR/reference/data-types/float) ou [`Decimal`](/pt-BR/reference/data-types/decimal)
 
 **Valor retornado**
 
-Retorna um novo uniqThetaSketch contendo o resultado de a&#95;not&#95;b. [`AggregateFunction(uniqTheta, T)`](/pt-BR/reference/data-types/aggregatefunction)
+Retorna um novo uniqThetaSketch contendo o resultado de a&#95;not&#95;b. [`UInt64`](/pt-BR/reference/data-types/int-uint)
 
 **Exemplos**
 
@@ -6572,11 +6354,11 @@ uniqThetaUnion(uniqThetaSketch,uniqThetaSketch)
 
 **Argumentos**
 
-* `uniqThetaSketch` — objeto uniqThetaSketch. [`AggregateFunction(uniqTheta, T)`](/pt-BR/reference/data-types/aggregatefunction). [`AggregateFunction(uniqTheta, T)`](/pt-BR/reference/data-types/aggregatefunction)
+* `uniqThetaSketch` — objeto uniqThetaSketch. [`Tuple`](/pt-BR/reference/data-types/tuple) ou [`Array`](/pt-BR/reference/data-types/array) ou [`Date`](/pt-BR/reference/data-types/date) ou [`DateTime`](/pt-BR/reference/data-types/datetime) ou [`String`](/pt-BR/reference/data-types/string) ou [`(U)Int*`](/pt-BR/reference/data-types/int-uint) ou [`Float*`](/pt-BR/reference/data-types/float) ou [`Decimal`](/pt-BR/reference/data-types/decimal)
 
 **Valor retornado**
 
-Retorna um novo uniqThetaSketch com o resultado da união. [`AggregateFunction(uniqTheta, T)`](/pt-BR/reference/data-types/aggregatefunction)
+Retorna um novo uniqThetaSketch com o resultado da união. [`UInt64`](/pt-BR/reference/data-types/int-uint)
 
 **Exemplos**
 

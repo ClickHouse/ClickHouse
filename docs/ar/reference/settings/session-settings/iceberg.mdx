@@ -22,15 +22,58 @@ import { ExperimentalBadge } from "/snippets/ar/components/ExperimentalBadge/Exp
 
 تحديد ما إذا كان سيتم حذف جميع ملفات Iceberg عند تنفيذ عملية الحذف أم لا.
 
-## iceberg_list_only_v_prefixed_metadata_files {#iceberg_list_only_v_prefixed_metadata_files}
+## iceberg_file_entries_queue_size {#iceberg_file_entries_queue_size}
 
-<SettingsInfoBlock type="Bool" default_value="0" />
+<SettingsInfoBlock type="NonZeroUInt64" default_value="100" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "إعداد جديد لسرد بادئة المفتاح `metadata\/v` فقط عند البحث عن أحدث ملف بيانات وصفية لجدول Iceberg تتم قراءته عبر المسار."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "100"},{"label": "إعداد جديد للسعة التي كانت مثبّتة سابقًا في الشيفرة للطابور الواقع بين مهام فك ترميز manifest بيانات Iceberg والاستعلام."}]}]} />
 
-يبحث عن أحدث ملف بيانات وصفية لجدول Iceberg تتم قراءته عبر المسار على S3 أو Azure بسرد بادئة المفتاح `metadata/v` فقط، كي لا تُسرد ملفات البيان المخزَّنة في دليل `metadata` نفسه. إذا احتوت هذه البادئة على ملفات `.metadata.json`، فإنها وحدها تُعدّ مرشّحة؛ وإلا فيُسرد الدليل بأكمله. لا ينطبق هذا الإعداد عند استخدام `iceberg_use_version_hint` أو `iceberg_metadata_file_path` أو `iceberg_metadata_table_uuid` أو `iceberg_recent_metadata_file_by_last_updated_ms_field`، ولا على جداول قاعدة بيانات كتالوج بحيرة البيانات.
+سعة الطابور الواقع بين مهام فك ترميز manifest بيانات Iceberg والاستعلام، مُقدَّرة بعدد مُدخلات ملف البيانات.
 
-لا تُمكّنه إلا للجداول التي تحمل جميع ملفات البيانات الوصفية فيها أسماءً بالصيغة `v<N>...` (وفق طريقة التسمية التي تتبعها كتالوجات ClickHouse وHadoop): ففي الدليل الذي يحتوي أيضًا على ملفات `<N>-<uuid>.metadata.json`، لا تكون هذه الملفات مرشّحة أبدًا، ومن ثَمّ لا تظهر عمليات التثبيت التي أجراها كاتبها.
+تتوقف مهام فك الترميز مؤقتًا عند امتلاء الطابور وتوقّف الاستعلام عن استهلاك البيانات، ومن ثمّ فإن هذا يحدّ أيضًا من القراءة المسبقة.
+
+يجب أن تكون القيمة أكبر من الصفر.
+
+## iceberg_manifest_decode_concurrency {#iceberg_manifest_decode_concurrency}
+
+**الأسماء البديلة**: `iceberg_delete_manifest_decode_concurrency`
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="4" />
+
+<VersionHistory
+  rows={[
+{
+  id: "row-1",
+  items: [
+    { label: "26.9" },
+    { label: "4" },
+    {
+      label:
+        "إعداد جديد يحدّد عدد ملفات manifest الخاصة بـ Iceberg التي يجري فك ترميزها بالتوازي، سواء أكانت manifests حذف أم بيانات. وهو يحل محل `iceberg_delete_manifest_decode_concurrency` (المحتفظ به كاسم بديل). تقارب القيمة `2` مسار البيانات السابق للإصدار 26.9، الذي كان يفك ترميز manifest واحد في كل مرة بينما يكون جلب التالي قيد الإرسال بالفعل؛ وفي ظل `compatibility` عند 26.8 أو أقل، يعمل فك ترميز الحذف أيضًا عند 2 بدلًا من قيمته الافتراضية المُصدَرة 4، مما يحافظ على غلاف ذاكرة مسار البيانات الأقدم مقابل بعض التداخل في فك ترميز الحذف."
+    }
+  ]
+},
+{
+  id: "row-2",
+  items: [
+    { label: "26.8" },
+    { label: "4" },
+    {
+      label:
+        "إعداد جديد يحدّد عدد ملفات manifest الحذف الخاصة بـ Iceberg التي يجري فك ترميزها بالتوازي قبل قراءة الصف الأول. قبل الإصدار 26.8، كان يُفكّ ترميز manifest واحد في كل مرة بينما يكون جلب التالي قيد الإرسال بالفعل، لذا فإن `2` هي أقرب قيمة مكافئة للسلوك السابق، الذي كان يضع مجموع رحلات الذهاب والعودة إلى تخزين الكائنات لهذه الملفات على المسار الحرج قبل قراءة الصف الأول. كان الإعداد يُسمّى حينها `iceberg_delete_manifest_decode_concurrency`، وهو الآن اسم بديل له."
+    }
+  ]
+}
+]}
+/>
+
+الحد الأقصى لعدد ملفات manifest الخاصة بـ Iceberg التي يجري فك ترميزها بالتوازي أثناء قراءة جدول.
+
+يُفكّ ترميز جميع manifests الحذف قبل قراءة أي ملف بيانات؛ أما manifests البيانات فيُفكّ ترميزها أثناء إنتاج قائمة ملفات البيانات الخاصة بالاستعلام، ولا يُفكّ ترميز ملفات جديدة إلا بمقدار ما يستهلكه الاستعلام من المدخلات التي فُكّ ترميزها بالفعل. ويؤدي فك ترميز عدة manifests في وقت واحد إلى تداخل رحلات الذهاب والعودة إلى تخزين الكائنات مع عمل التشذيب لكل مدخلة.
+
+ترفع القيم الأعلى ذروة الذاكرة عندما تكون ذاكرة التخزين المؤقت لملفات البيانات الوصفية الخاصة بـ Iceberg معطّلة أو ممتلئة، إذ يحتفظ عندئذٍ كل manifest قيد الإرسال بمحتوياته المفكوكة الخاصة به.
+
+يجب أن تكون القيمة أكبر من صفر؛ فالقيمة `1` تفك ترميز manifests واحدًا تلو الآخر.
 
 ## iceberg_manifest_min_count_to_compact {#iceberg_manifest_min_count_to_compact}
 
@@ -49,22 +92,11 @@ import { ExperimentalBadge } from "/snippets/ar/components/ExperimentalBadge/Exp
 
 ## iceberg_max_number_datafiles_to_compact {#iceberg_max_number_datafiles_to_compact}
 
-<SettingsInfoBlock type="UInt64" default_value="100" />
+<SettingsInfoBlock type="UInt64" default_value="1000" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.5"},{"label": "1000"},{"label": "إعداد جديد"}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "100"},{"label": "مماثل لـ `max_parts_to_merge_at_once` في `MergeTree`: تقرأ عملية الدمج جميع مدخلاتها دفعة واحدة، ويحتفظ اختيار عمليات الدمج بالنطاقات المرشّحة لكل تقسيم."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.5"},{"label": "1000"},{"label": "إعداد جديد"}]}]} />
 
-الحد الأقصى لعدد ملفات البيانات التي تُدمج في عملية دمج واحدة من عمليات الدمج (compaction) لجدول Iceberg، وهو مماثل لـ `max_parts_to_merge_at_once` في `MergeTree`.
-تقرأ عملية الدمج جميع ملفات الإدخال الخاصة بها دفعة واحدة، لذا يزداد استهلاكها للذاكرة بازدياد عدد المدخلات.
-
-## iceberg_orphan_files_min_retention_seconds {#iceberg_orphan_files_min_retention_seconds}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="UInt64" default_value="86400" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "86400"},{"label": "إعداد جديد. يرفض `remove_orphan_files` أي قيمة `older_than` تقل عن هذا العدد من الثواني قبل اللحظة الحالية، وبذلك يُبقي على ملفات عملية الكتابة التي بدأت قبل مدة أقصر من ذلك ولم تُثبَّت بعد. يؤدي ضبط `compatibility` على إصدار أقدم من 26.10 إلى استعادة السلوك السابق (دون حد أدنى)."}]}]} />
-
-الحد الأدنى لعمر الملفات، بالثواني، التي يجوز للأمر `ALTER TABLE ... EXECUTE remove_orphan_files` حذفها من جدول Iceberg. تُرفض أي قيمة `older_than` (سواء حُدِّدت صراحةً أو اشتُقَّت من `iceberg_orphan_files_older_than_seconds`) تكون أقرب إلى اللحظة الحالية من هذه القيمة، لأن ملفات عملية الكتابة التي لم تُثبَّت بعد لا تشير إليها البيانات الوصفية للجدول، فستُحذف، مما يُتلف الجدول عند تثبيت عملية الكتابة. احرص على أن تبقى هذه القيمة أكبر من أطول مدة قد تستغرقها عملية الكتابة إلى الجدول حتى تُثبَّت. تؤدي القيمة 0 إلى تعطيل هذا الفحص.
+العتبة الخاصة بملفات بيانات الدمج في Iceberg.
 
 ## iceberg_orphan_files_older_than_seconds {#iceberg_orphan_files_older_than_seconds}
 
@@ -96,22 +128,10 @@ import { ExperimentalBadge } from "/snippets/ar/components/ExperimentalBadge/Exp
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1"},{"label": "إعداد جديد: عندما تحمل ترويسة ملف البيان في Iceberg مخططًا يتعارض مع المخطط المسجَّل لنفس schema-id المأخوذ من metadata.json، يُعتمد مخطط metadata.json بدلًا من إفشال الاستعلام، بما يطابق سلوك محركات الاستعلام الأخرى. وضبط `compatibility` على إصدار أقل من 26.8 يُعيد السلوك الصارم السابق."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "1"},{"label": "نُقل هذا التغيير إلى الإصدار 26.8 وهو مُسجَّل هناك."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "إعداد جديد: عندما تحمل ترويسة ملف manifest في Iceberg مخططًا يتعارض مع المخطط المسجَّل لنفس schema-id المأخوذ من metadata.json، يُعتمد مخطط metadata.json بدلًا من إفشال الاستعلام، بما يطابق سلوك محركات الاستعلام الأخرى. وضبط `compatibility` على إصدار أقل من 26.10 يُعيد السلوك الصارم السابق."}]}]} />
 
-عند التفعيل، إذا كان schema-id الخاص بملف البيان في Iceberg مسجَّلًا مسبقًا من metadata.json، فسيُعتمد مخطط metadata.json وتُتجاهَل النسخة الموجودة في المفتاح `schema` في ترويسة ملف البيان دون مقارنتها. أما عند التعطيل، فتُقارَن النسخة الموجودة في ترويسة ملف البيان بمخطط metadata.json، ويؤدي أي تعارض إلى إفشال الاستعلام بخطأ ICEBERG&#95;SPECIFICATION&#95;VIOLATION.
+عند التفعيل، إذا كان schema-id الخاص بملف manifest في Iceberg مسجَّلًا مسبقًا من metadata.json، فسيُعتمد مخطط metadata.json وتُتجاهَل النسخة الموجودة في المفتاح `schema` في ترويسة ملف manifest دون مقارنتها. أما عند التعطيل، فتُقارَن النسخة الموجودة في ترويسة manifest بمخطط metadata.json، ويؤدي أي تعارض إلى إفشال الاستعلام بخطأ ICEBERG&#95;SPECIFICATION&#95;VIOLATION.
 
-ليس مخطط ترويسة ملف البيان سوى نسخة من مخطط الجدول وقت كتابة ملف البيان، وقد لوحظ أن بعض أدوات الكتابة (مثل مهام صيانة AWS S3 Tables) تخزّن فيها نسخًا منقوصة. وتستخرج محركات الاستعلام الأخرى المخططات من metadata.json وتتجاهل نسخ الترويسة المخالفة، لذا يسير السلوك الافتراضي على نهجها. أما التعارض بين تعريفَي مخطط داخل metadata.json فيظل دائمًا يؤدي إلى إفشال الاستعلام.
-
-## iceberg_write_table_statistics_ndv {#iceberg_write_table_statistics_ndv}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد."}]}]} />
-
-عند تثبيت تغييرات في جدول Iceberg، يُسجَّل عدد القيم المميزة لكل عمود ضمن إحصاءات الجدول في اللقطة الخاصة به،
-وذلك لاستخدامها مع [`use_iceberg_table_statistics_ndv`](/ar/reference/settings/session-settings/use-iceberg#use_iceberg_table_statistics_ndv). أما التثبيت في جدول ضمن catalog من نوع REST
-أو Unity catalog فيُطلق استثناءً.
+ليس مخطط ترويسة manifest سوى نسخة من مخطط الجدول وقت كتابة الـ manifest، وقد لوحظ أن بعض أدوات الكتابة (مثل مهام صيانة AWS S3 Tables) تخزّن فيها نسخًا منقوصة. وتستخرج محركات الاستعلام الأخرى المخططات من metadata.json وتتجاهل نسخ الترويسة المخالفة، لذا يسير السلوك الافتراضي على نهجها. أما التعارض بين تعريفَي مخطط داخل metadata.json فيظل دائمًا يؤدي إلى إفشال الاستعلام.
 
 {/*AUTOGENERATED_END*/}
