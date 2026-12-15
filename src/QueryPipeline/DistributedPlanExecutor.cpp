@@ -122,6 +122,17 @@ namespace FailPoints
     extern const char distributed_plan_runtime_filter_receive_branch_fails_before_connect[];
 }
 
+/// The payloads that the `worker_payload_builders` of `stage` build for `tasks`, the tasks of the stage on one worker.
+static WorkerPayloadsPtr buildWorkerPayloads(const DistributedQueryStage & stage, const VectorWithMemoryTracking<DistributedQueryTask *> & tasks)
+{
+    if (stage.worker_payload_builders.empty())
+        return nullptr;
+    auto payloads = std::make_shared<WorkerPayloads>();
+    for (const auto & builder : stage.worker_payload_builders)
+        builder->build(tasks, *payloads);
+    return payloads;
+}
+
 class TaskParameters : public IParameterLookup
 {
 public:
@@ -954,6 +965,7 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     auto pipeline_settings = BuildQueryPipelineSettings(context);
     pipeline_settings.temporary_file_lookup = temporary_files;
     pipeline_settings.parameter_lookup = std::make_shared<TaskParameters>(task.parameters);
+    pipeline_settings.worker_payloads = task_description.worker_payloads;
     pipeline_settings.exchange_lookup = createExchangeLookup(
         distributed_query_id,
         task_description.exchanges,
@@ -1297,15 +1309,26 @@ protected:
         task_description.serialized_query_plan = std::make_shared<const String>(serializeQueryPlan(stage.query_plan_fragment, context));
         task_description.exchanges = distributed_query_plan.exchange_descriptions; /// TODO: add only exchanges for this stage
 
+        /// All tasks run in this process, as on one worker, so they share one set of payloads.
+        VectorWithMemoryTracking<DistributedQueryTask> tasks = stage.tasks;
+        if (!stage.worker_payload_builders.empty())
+        {
+            VectorWithMemoryTracking<DistributedQueryTask *> task_pointers;
+            task_pointers.reserve(tasks.size());
+            for (auto & task : tasks)
+                task_pointers.push_back(&task);
+            task_description.worker_payloads = buildWorkerPayloads(stage, task_pointers);
+        }
+
         /// Owned by the members before the first thread starts, so `cleanup` joins it if anything below throws.
         auto & started_tasks = stage_tasks[stage_name];
         auto & started_threads = stage_threads[stage_name];
-        started_tasks.reserve(stage.tasks.size());
-        started_threads.reserve(stage.tasks.size());
+        started_tasks.reserve(tasks.size());
+        started_threads.reserve(tasks.size());
 
-        for (const auto & task : stage.tasks)
+        for (auto & task : tasks)
         {
-            task_description.task = task;
+            task_description.task = std::move(task);
             started_tasks.emplace_back(startTask(task_description, started_threads).share());
             /// Fails the stage once its first task has started (05407).
             fiu_do_on(FailPoints::distributed_plan_local_start_stage_fails_after_first_task,
@@ -1604,6 +1627,19 @@ protected:
             batch_stage.name = stage_name;
             batch_stage.serialized_query_plan = serialized_query_plan;
             batch_stage.tasks.push_back({task, getExchangeStreamSources(task)});
+        }
+
+        /// Each worker gets what the tasks of the stage share there, built from the copies of its tasks.
+        if (!stage.worker_payload_builders.empty())
+        {
+            for (auto & [worker_index, batch_stage] : stage_per_worker)
+            {
+                VectorWithMemoryTracking<DistributedQueryTask *> tasks;
+                tasks.reserve(batch_stage.tasks.size());
+                for (auto & batch_task : batch_stage.tasks)
+                    tasks.push_back(&batch_task.task);
+                batch_stage.worker_payloads = buildWorkerPayloads(stage, tasks);
+            }
         }
         return stage_per_worker;
     }
