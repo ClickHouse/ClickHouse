@@ -5,6 +5,7 @@ import argparse
 import json
 import logging
 import os
+import queue
 import random
 import re
 import shlex
@@ -1151,6 +1152,32 @@ def make_query_command(query: str) -> str:
     )
 
 
+def detach_databases_in_background(
+    databases: List[str], max_clients: int
+) -> List[threading.Thread]:
+    """`DETACH DATABASE` each of `databases` in daemon threads, with at most `max_clients` clients at a
+    time: each client is a whole `clickhouse` process, charged to the memory of the server's container."""
+    pending: "queue.SimpleQueue[str]" = queue.SimpleQueue()
+    for database in databases:
+        pending.put(database)
+
+    def detach() -> None:
+        while True:
+            try:
+                database = pending.get_nowait()
+            except queue.Empty:
+                return
+            call(make_query_command(f"DETACH DATABASE {database}"), shell=True)
+
+    workers = [
+        threading.Thread(target=detach, daemon=True)
+        for _ in range(min(max_clients, len(databases)))
+    ]
+    for worker in workers:
+        worker.start()
+    return workers
+
+
 def serving_server_pid() -> str:
     """The PID of the process that serves. With the filesystem isolation and `CAP_SYS_ADMIN`, the pid file has the PID
     of its supervisor, whose child is the init of the PID namespace, whose child is the watchdog or the server."""
@@ -1169,7 +1196,7 @@ def serving_server_pid() -> str:
     return pid
 
 
-def prepare_for_hung_check(drop_databases: bool) -> bool:
+def prepare_for_hung_check(drop_databases: bool, max_clients: int) -> bool:
     # FIXME this function should not exist, but...
 
     # We attach gdb to clickhouse-server before running tests
@@ -1238,6 +1265,7 @@ def prepare_for_hung_check(drop_databases: bool) -> bool:
         )
     )
 
+    detach_workers: List[threading.Thread] = []
     if drop_databases:
         for i in range(5):
             try:
@@ -1255,13 +1283,6 @@ def prepare_for_hung_check(drop_databases: bool) -> bool:
                     .strip()
                     .split()
                 )
-                for db in databases:
-                    if db in KEEP_DATABASES:
-                        continue
-                    command = make_query_command(f"DETACH DATABASE {db}")
-                    # we don't wait for drop
-                    # pylint:disable-next=consider-using-with
-                    Popen(command, shell=True)
                 break
             except Exception as ex:
                 logging.error(
@@ -1273,6 +1294,9 @@ def prepare_for_hung_check(drop_databases: bool) -> bool:
                 "Cannot drop databases after stress tests. Probably server consumed "
                 "too much memory and cannot execute simple queries"
             )
+        detach_workers = detach_databases_in_background(
+            [db for db in databases if db not in KEEP_DATABASES], max_clients
+        )
 
     # Wait for last queries to finish if any, not longer than 300 seconds
     cutoff_time = time.time() + 300
@@ -1289,7 +1313,7 @@ def prepare_for_hung_check(drop_databases: bool) -> bool:
             .decode("utf-8")
             .strip()
         )
-        if queries == 0:
+        if queries == 0 and not any(worker.is_alive() for worker in detach_workers):
             break
         time.sleep(1)
 
@@ -1465,7 +1489,9 @@ def run_stress_test(args: argparse.Namespace) -> None:
     if args.hung_check:
         server_died = False
         try:
-            have_long_running_queries = prepare_for_hung_check(args.drop_databases)
+            have_long_running_queries = prepare_for_hung_check(
+                args.drop_databases, args.num_parallel
+            )
         except ServerDied:
             server_died = True
             status_message = "Server died\tFAIL\t\\N\t\n"
