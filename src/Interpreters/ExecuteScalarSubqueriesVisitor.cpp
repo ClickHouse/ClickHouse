@@ -13,7 +13,6 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/ProcessList.h>
-#include <Interpreters/ProcessorsProfileLog.h>
 #include <Interpreters/QueryLogAggregations.h>
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Interpreters/misc.h>
@@ -285,7 +284,7 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
             {
                 auto types = interpreter->getSampleBlock()->getDataTypes();
                 if (types.size() != 1)
-                    types = {std::make_shared<DataTypeTuple>(types)};
+                    types = {make_intrusive<DataTypeTuple>(types)};
 
                 auto & type = types[0];
                 if (!type->isNullable())
@@ -323,8 +322,6 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
             if (tmp_block.rows() != 0)
                 throw Exception(ErrorCodes::INCORRECT_RESULT_OF_SCALAR_SUBQUERY, "Scalar subquery returned more than one row");
 
-            logProcessorProfile(data.getContext(), io.pipeline);
-
             /// Finalize write in query cache to save scalar subquery result (no-op if no cache writers exist in the pipeline)
             io.pipeline.finalizeWriteInQueryResultCache();
         }
@@ -349,7 +346,7 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
         {
             scalar.insert({
                 ColumnTuple::create(block.getColumns()),
-                std::make_shared<DataTypeTuple>(block.getDataTypes()),
+                make_intrusive<DataTypeTuple>(block.getDataTypes()),
                 "tuple"});
         }
     }
