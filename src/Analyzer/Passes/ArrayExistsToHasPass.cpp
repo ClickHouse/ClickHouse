@@ -199,11 +199,9 @@ public:
         if (!types_compatible)
             return;
 
-        auto has_function = createInternalFunctionHasOverloadResolver();
-
         array_exists_function_arguments_nodes[0] = std::move(array_exists_function_arguments_nodes[1]);
         array_exists_function_arguments_nodes[1] = std::move(has_constant_element_argument);
-        array_exists_function_node->resolveAsFunction(has_function->build(array_exists_function_node->getArgumentColumns()));
+        array_exists_function_node->resolveAsFunction(createInternalFunctionHasOverloadResolver());
     }
 };
 

@@ -264,8 +264,7 @@ public:
 
         /// Re-resolve function with the rewritten arguments.
         function_node->getArguments().getNodes() = std::move(new_args);
-        auto function_builder = FunctionFactory::instance().get(function_name, getContext());
-        function_node->resolveAsFunction(function_builder->build(function_node->getArgumentColumns()));
+        function_node->resolveAsFunction(FunctionFactory::instance().get(function_name, getContext()));
 
         /// The rewrite must preserve the result type of the call. The distance function always returns Float64, wrapped
         /// in Nullable exactly when one of its arguments is Nullable; the rewrite carries that nullability onto the

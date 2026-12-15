@@ -3133,16 +3133,7 @@ private:
         auto original_node = node;
 
         if (negate)
-        {
-            auto not_resolver = FunctionFactory::instance().get("not", getContext());
-            const auto not_node = std::make_shared<FunctionNode>("not");
-            not_node->markAsOperator();
-            auto & arguments = not_node->getArguments().getNodes();
-            arguments.reserve(1);
-            arguments.push_back(replacement_function);
-            not_node->resolveAsFunction(not_resolver->build(not_node->getArgumentColumns()));
-            node = not_node;
-        }
+            node = FunctionNode::operator_from_args("not", getContext(), replacement_function);
         else
             node = replacement_function;
 

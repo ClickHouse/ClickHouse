@@ -241,9 +241,7 @@ public:
         }
 
         function_arguments.insert(function_arguments.end(), state_arguments.begin(), state_arguments.end());
-
-        auto grouping_function_resolver = FunctionFactory::instance().get(specialization_name, getContext());
-        function_node->resolveAsFunction(grouping_function_resolver->build(function_node->getArgumentColumns()));
+        function_node->resolveAsFunction(FunctionFactory::instance().get(specialization_name, getContext()));
     }
 
     static bool needChildVisit(const QueryTreeNodePtr &, const QueryTreeNodePtr & child_node)

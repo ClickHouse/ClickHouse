@@ -99,10 +99,11 @@ public:
             return;
 
         const auto & arguments = function_node->getArguments().getNodes();
-        const auto & dropped_node = arguments[condition_boolean_value ? 2 : 1];
 
         /// Aggregate functions and `arrayJoin` decide the number of rows, so a branch with them must not be dropped.
-        if (!isQueryOrUnionNode(dropped_node) && (hasAggregateFunctionNodes(dropped_node) || hasFunctionNode(dropped_node, "arrayJoin")))
+        if (const auto &dropped_node = arguments[condition_boolean_value ? 2 : 1];
+            !isQueryOrUnionNode(dropped_node) && (hasAggregateFunctionNodes(dropped_node) || hasFunctionNode(
+                                                      dropped_node, "arrayJoin")))
             return;
 
         QueryTreeNodePtr argument_node = arguments[condition_boolean_value ? 1 : 2];

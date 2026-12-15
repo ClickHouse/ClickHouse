@@ -1120,7 +1120,7 @@ void rerunFunctionResolve(FunctionNode * function_node, ContextPtr context)
         if (!function)
             function = FunctionFactory::instance().get(name, context);
 
-        function_node->resolveAsFunction(function->build(function_node->getArgumentColumns()));
+        function_node->resolveAsFunction(function);
     }
     else if (function_node->getFunctionKind() == FunctionKind::AGGREGATE)
     {
@@ -1556,8 +1556,7 @@ void removeExpressionsThatDoNotDependOnTableIdentifiers(
     function->getArguments().getNodes().clear();
     std::ranges::move(conjunctions, std::back_inserter(function->getArguments().getNodes()));
 
-    const auto function_impl = FunctionFactory::instance().get("and", context);
-    function->resolveAsFunction(function_impl->build(function->getArgumentColumns()));
+    function->resolveAsFunction(FunctionFactory::instance().get("and", context));
 }
 
 namespace
