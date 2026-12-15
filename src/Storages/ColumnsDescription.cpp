@@ -1761,6 +1761,10 @@ bool canPushDownRowPolicyFilter(const IStorage & storage, const ColumnsDescripti
 
 bool targetShadowsSubcolumns(const ColumnsDescription & target_columns, const ColumnsDescription & columns)
 {
+    /// Every shadowing name involves a column of the target whose name contains a dot.
+    if (std::none_of(target_columns.begin(), target_columns.end(), [](const auto & column) { return column.name.contains('.'); }))
+        return false;
+
     auto is_shadowed = [&](const String & name)
     {
         auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
@@ -1772,10 +1776,12 @@ bool targetShadowsSubcolumns(const ColumnsDescription & target_columns, const Co
             && target_columns.has(column->getNameInStorage());
     };
 
-    /// A shadowing name is a column of the target or one of its static subcolumns (that is where our dynamic paths can
-    /// collide), or one of our static subcolumns.
+    /// A shadowing name is a dotted column of the target or one of its static subcolumns (that is where our dynamic paths
+    /// can collide), or one of our static subcolumns.
     for (const auto & target_column : target_columns)
     {
+        if (!target_column.name.contains('.'))
+            continue;
         if (is_shadowed(target_column.name))
             return true;
         for (const auto & subcolumn : target_columns.getSubcolumns(target_column.name))
@@ -1784,9 +1790,24 @@ bool targetShadowsSubcolumns(const ColumnsDescription & target_columns, const Co
     }
 
     for (const auto & column : columns)
+    {
         for (const auto & subcolumn : columns.getSubcolumns(column.name))
             if (is_shadowed(subcolumn.name))
                 return true;
+
+        /// Our dynamic subcolumns of `j.a` are not enumerable: the target resolves them through a shorter column `j`
+        /// that we do not have, or have with another type.
+        if (column.type->hasDynamicSubcolumns() && target_columns.has(column.name))
+        {
+            for (const auto & pair : Nested::getAllColumnAndSubcolumnPairs(column.name))
+            {
+                const auto * target_prefix = target_columns.tryGet(String(pair.first));
+                const auto * own_prefix = columns.tryGet(String(pair.first));
+                if (target_prefix && (!own_prefix || !own_prefix->type->equals(*target_prefix->type)))
+                    return true;
+            }
+        }
+    }
 
     return false;
 }

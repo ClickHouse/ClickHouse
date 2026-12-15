@@ -21,6 +21,12 @@ SELECT 'materialized view';
 SELECT id, s.size, length(s), n.null, isNull(n), a.size0, length(a), empty(a), j.a FROM mv ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
 SELECT id, s.size, length(s), n.null, isNull(n), a.size0, length(a), empty(a), j.a FROM mv ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
 SELECT count(n), countIf(isNull(n)), sumIf(id, isNotNull(n)) FROM mv;
+SELECT 'refreshable materialized view';
+CREATE MATERIALIZED VIEW rmv REFRESH EVERY 1 YEAR APPEND TO dst (id UInt32, s String, n Nullable(UInt8), a Array(UInt8), j JSON)
+    EMPTY AS SELECT * FROM src;
+SELECT id, s.size, length(s), n.null, isNull(n), a.size0, length(a), empty(a), j.a FROM rmv ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT id FROM rmv WHERE n.null = 0;
+SELECT id FROM rmv PREWHERE n.null = 0;
 
 SELECT 'Filters';
 SELECT id FROM buf WHERE n.null = 0 SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
@@ -142,6 +148,17 @@ SELECT 'buf', countIf(trimLeft(explain) = 'Header: n Nullable(UInt8)') > 0 FROM 
 SELECT 'mv', countIf(trimLeft(explain) = 'Header: n Nullable(UInt8)') > 0 FROM (EXPLAIN header = 1 SELECT n.null FROM mv);
 SELECT 'buf', countIf(trimLeft(explain) = 'Header: s.size UInt64') > 0 FROM (EXPLAIN header = 1 SELECT length(s) FROM buf SETTINGS optimize_functions_to_subcolumns = 1);
 SELECT 'mv', countIf(trimLeft(explain) = 'Header: s.size UInt64') > 0 FROM (EXPLAIN header = 1 SELECT length(s) FROM mv SETTINGS optimize_functions_to_subcolumns = 1);
+
+SELECT 'Dynamic paths of a dotted column';
+CREATE TABLE dst_j (id UInt32, j JSON, `j.a` JSON) ENGINE = MergeTree ORDER BY id;
+INSERT INTO dst_j VALUES (1, '{"a":{"b":111}}', '{"b":222}');
+CREATE TABLE buf_j (id UInt32, `j.a` JSON)
+    ENGINE = Buffer(currentDatabase(), dst_j, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+CREATE TABLE src_j (id UInt32, `j.a` JSON) ENGINE = Null;
+CREATE MATERIALIZED VIEW mv_j TO dst_j (id UInt32, `j.a` JSON) AS SELECT * FROM src_j;
+SELECT id, j.a.b FROM buf_j;
+SELECT id, j.a.b FROM mv_j;
+SELECT id FROM buf_j WHERE j.a.b = 222;
 
 -- Last: before the fix, this one aborted a debug build.
 SELECT 'PREWHERE on a JSON path through the materialized view';

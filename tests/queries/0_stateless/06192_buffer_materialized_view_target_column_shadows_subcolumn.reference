@@ -10,6 +10,11 @@ materialized view
 1	1	1	1	1	0	0	1	x1
 2	3	3	0	0	2	2	0	x2
 1	1	2
+refreshable materialized view
+1	1	1	1	1	0	0	1	x1
+2	3	3	0	0	2	2	0	x2
+2
+2
 Filters
 2
 2
@@ -90,5 +95,9 @@ buf	1
 mv	1
 buf	0
 mv	0
+Dynamic paths of a dotted column
+1	222
+1	222
+1
 PREWHERE on a JSON path through the materialized view
 2
