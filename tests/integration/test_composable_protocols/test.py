@@ -12,7 +12,7 @@ import warnings
 
 import pytest
 
-from helpers.client import Client
+from helpers.client import Client, CommandRequest
 from helpers.cluster import ClickHouseCluster
 from helpers.proxy1 import Proxy1
 from helpers.test_tools import assert_eq_with_retry
@@ -109,6 +109,22 @@ def query_https_at_seclevel0(port, version):
     )
     assert result.returncode == 0, result.stderr
     return result.stdout
+
+
+def query_native_tls_at_seclevel0(port, config):
+    """Run `SELECT 1` with `clickhouse-client` and a client config from `configs/`; return the result or the error."""
+    client = Client(
+        server.ip_address,
+        port,
+        command=cluster.client_bin_path,
+        secure=True,
+        config=f"{SCRIPT_DIR}/configs/{config}",
+    )
+    # Without the runner's OpenSSL configuration, as `SECLEVEL0_CLIENT`.
+    stdout, stderr = CommandRequest(
+        client.command, stdin="SELECT 1", timeout=60, env={"OPENSSL_CONF": "/dev/null"}
+    ).get_answer_and_error()
+    return stdout or stderr
 
 
 def execute_query_http(host, port, query, headers=None):
@@ -282,7 +298,7 @@ def test_tls13_cipher_suites_per_endpoint():
 
 
 def test_minimum_tls_version():
-    # 8448-8451 lower the OpenSSL security level to 0, which alone allows TLSv1 and TLSv1.1.
+    # 8448-8452, 9442 and 9443 lower the OpenSSL security level to 0, which alone allows TLSv1 and TLSv1.1.
     # The client offers TLSv1.1 and the endpoint that requires only TLSv1.1 accepts it.
     result = query_https_at_seclevel0(8449, "TLSv1_1")
     assert result == "1\n", result
@@ -304,6 +320,13 @@ def test_minimum_tls_version():
     for version in ("TLSv1", "TLSv1_1", "TLSv1_2", "TLSv1_3"):
         result = query_https_at_seclevel0(8451, version)
         assert result == "1\n", result
+    # `requireTLSv1_2` sets the default minimum.
+    for version in ("TLSv1", "TLSv1_1"):
+        result = query_https_at_seclevel0(8452, version)
+        assert "TLSV1_ALERT_PROTOCOL_VERSION" in result, result
+    for version in ("TLSv1_2", "TLSv1_3"):
+        result = query_https_at_seclevel0(8452, version)
+        assert result == "1\n", result
 
     # The server's default client context, also at security level 0.
     error = server.query_and_get_error(
@@ -311,6 +334,14 @@ def test_minimum_tls_version():
         "SETTINGS http_max_tries = 1"
     )
     assert "alert protocol version" in error, error
+
+    # The client's `requireTLSv1_1` and `requireTLSv1` lower its minimum; `requireTLSv1_1` still sets one.
+    result = query_native_tls_at_seclevel0(9443, "client_tls1_1.xml")
+    assert result == "1\n", result
+    result = query_native_tls_at_seclevel0(9442, "client_tls1_1.xml")
+    assert "alert protocol version" in result, result
+    result = query_native_tls_at_seclevel0(9442, "client_tls1.xml")
+    assert result == "1\n", result
 
 
 @pytest.mark.parametrize(
