@@ -95,4 +95,21 @@ bool isJSONPathFilterSafe(
     const Field & value_field,
     const DataTypePtr & value_type);
 
+/// The value that the key expression `node`, matched by `tryMatchNodeToJSONIndex`, takes in a row where
+/// the JSON path is absent, as a single-row column of the result type of `node`. The subcolumn is filled
+/// with `IColumn::insertDefault` (`NULL` for `Dynamic`), and an unwrapped `CAST` converts that value, so
+/// `CAST(j.x.:Array(Int64), 'String')` gives `'[]'` and `j.a::Date32` gives `1970-01-01`, which are not
+/// the default of the result type. Returns `nullptr` when the value cannot be determined, e.g. when the
+/// conversion of a `NULL` to a non-nullable type throws.
+ColumnPtr tryGetJSONPathMissingValue(const RPNBuilderTreeNode & node);
+
+/// Like `isJSONPathFilterSafe`, but compares against `missing_value` from `tryGetJSONPathMissingValue`:
+/// the filter `key = value` may skip a granule where the path is absent only if `missing_value` is `NULL`
+/// or differs from `value`.
+bool isJSONPathFilterSafe(
+    const ColumnPtr & missing_value,
+    const DataTypePtr & key_expression_type,
+    const Field & value_field,
+    const DataTypePtr & value_type);
+
 }

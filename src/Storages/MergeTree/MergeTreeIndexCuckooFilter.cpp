@@ -155,13 +155,18 @@ Field getMissingValueField(const DataTypePtr & type)
 /// Whether the value of a missing map key or an absent JSON path of type `type` may be in the set.
 /// A set over several key columns (`x IN ((1, 2))` where `x` is a tuple) is not probed with a single column,
 /// so it is conservatively treated as containing the value.
-bool setMayContainMissingValue(const ConstSetPtr & prepared_set, const DataTypePtr & type)
+bool setMayContainMissingValue(const ConstSetPtr & prepared_set, const ColumnPtr & missing_value, const DataTypePtr & type)
 {
     if (prepared_set->getDataTypes().size() != 1)
         return true;
 
-    auto result = prepared_set->execute({ColumnWithTypeAndName{createMissingValueColumn(type), type, ""}}, false /*negative*/);
+    auto result = prepared_set->execute({ColumnWithTypeAndName{missing_value, type, ""}}, false /*negative*/);
     return assert_cast<const ColumnUInt8 &>(*result).getData()[0];
+}
+
+bool setMayContainMissingValue(const ConstSetPtr & prepared_set, const DataTypePtr & type)
+{
+    return setMayContainMissingValue(prepared_set, createMissingValueColumn(type), type);
 }
 
 /// SQL equality treats `0.0` and `-0.0` as the same value, but `BloomFilterHash` hashes the bit pattern of
@@ -542,9 +547,11 @@ bool MergeTreeIndexConditionCuckooFilter::traverseFunction(const RPNBuilderTreeN
         auto arg = function.getArgumentAt(0);
         if (auto json_info = tryMatchNodeToJSONIndex(arg, json_index_columns, "JSONAllPaths", json_argument_types, is_shadowing_json_subcolumn))
         {
-            auto arg_type = arg.getDAGNode()->result_type;
-            /// It doesn't make sense to use cuckoo filter for isNotNull on non-Nullable type, as isNotNull will be always true.
-            if (!canContainNull(*arg_type))
+            /// Granules where the path is absent can be skipped only if the argument is `NULL` there. It is not
+            /// for a non-nullable type, where `isNotNull` is always true, nor for a `CAST` of a non-nullable
+            /// subcolumn to a nullable type, e.g. `CAST(j.x.:Array(Int64), 'Nullable(String)')` gives `'[]'`.
+            auto missing_value = tryGetJSONPathMissingValue(arg);
+            if (!missing_value || !missing_value->isNullAt(0))
                 return false;
 
             fillJSONPathCuckooPredicate(*json_info, header, out);
@@ -624,10 +631,14 @@ bool MergeTreeIndexConditionCuckooFilter::traverseFunction(const RPNBuilderTreeN
 /// top-level `Nullable` or `LowCardinality`, or when both are integers (a value-preserving conversion).
 /// The comparison is strict below the top level: a set of `Array(Nullable(UInt64))` holding `[NULL]`
 /// cannot even be cast to an `Array(UInt64)` key.
+/// `Bool` counts as an integer and even equals `UInt8`, but the conversion to it is not injective:
+/// every nonzero `UInt8` key converts to `true` and matches a `Bool` set holding `true`.
 static bool setTypeIsHashCompatibleWithIndexType(const DataTypePtr & set_type, const DataTypePtr & index_type)
 {
     const auto set_nested_type = removeLowCardinalityAndNullable(set_type);
     const auto index_nested_type = removeLowCardinalityAndNullable(index_type);
+    if (isBool(set_nested_type) != isBool(index_nested_type))
+        return false;
     if (set_nested_type->equals(*index_nested_type))
         return true;
     return isInteger(set_nested_type) && isInteger(index_nested_type);
@@ -713,18 +724,23 @@ bool MergeTreeIndexConditionCuckooFilter::traverseTreeIn(
 
         auto key_type = key_node.getDAGNode()->result_type;
 
-        /// Check safety: in a granule where the path is absent the key evaluates to the default
-        /// value of its type, so we cannot skip such a granule when the set matches that value.
-        if (canContainNull(*key_type))
+        /// Check safety: we cannot skip a granule where the path is absent when the set matches the
+        /// value the key takes there. It is not always the default of the key type: a `CAST` around
+        /// the subcolumn converts the missing value of the subcolumn.
+        auto missing_value = tryGetJSONPathMissingValue(key_node);
+        if (!missing_value)
+            return false;
+
+        if (missing_value->isNullAt(0))
         {
-            /// The default is `NULL`, and `NULL IN (NULL, ...)` is false unless `transform_null_in`
-            /// is enabled. `hasNull` accounts for that setting, returning false when it is disabled.
+            /// `NULL IN (NULL, ...)` is false unless `transform_null_in` is enabled.
+            /// `hasNull` accounts for that setting, returning false when it is disabled.
             if (prepared_set->hasNull())
                 return false;
         }
         else
         {
-            if (setMayContainMissingValue(prepared_set, key_type))
+            if (setMayContainMissingValue(prepared_set, missing_value, key_type))
                 return false;
         }
 
@@ -1177,7 +1193,8 @@ bool MergeTreeIndexConditionCuckooFilter::traverseTreeEquals(
             return false;
 
         auto key_type = key_node.getDAGNode()->result_type;
-        if (!isJSONPathFilterSafe(key_type, value_field, value_type))
+        auto missing_value = tryGetJSONPathMissingValue(key_node);
+        if (!missing_value || !isJSONPathFilterSafe(missing_value, key_type, value_field, value_type))
             return false;
 
         out.function = RPNElement::FUNCTION_EQUALS;
