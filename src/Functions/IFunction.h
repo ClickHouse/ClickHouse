@@ -201,6 +201,7 @@ protected:
 
 private:
 
+    template <bool with_profile>
     [[nodiscard]] ColumnPtr defaultImplementationForConstantArguments(
             const ColumnsWithTypeAndName & args,
             const DataTypePtr & result_type,
@@ -208,6 +209,7 @@ private:
             bool dry_run,
             FunctionExecutionProfile * profile) const;
 
+    template <bool with_profile>
     [[nodiscard]] ColumnPtr defaultImplementationForNulls(
             const ColumnsWithTypeAndName & args,
             const DataTypePtr & result_type,
@@ -218,6 +220,7 @@ private:
     [[nodiscard]] ColumnPtr defaultImplementationForNothing(
             const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count) const;
 
+    template <bool with_profile>
     [[nodiscard]] ColumnPtr executeWithoutLowCardinalityColumns(
             const ColumnsWithTypeAndName & args,
             const DataTypePtr & result_type,
@@ -228,6 +231,7 @@ private:
     /// The function and every lambda passed to it are deterministic in the scope of the query.
     [[nodiscard]] bool isCallDeterministicInScopeOfQuery(const ColumnsWithTypeAndName & arguments) const;
 
+    template <bool with_profile>
     [[nodiscard]] ColumnPtr executeWithoutSparseColumns(
             const ColumnsWithTypeAndName & arguments,
             const DataTypePtr & result_type,
@@ -236,6 +240,7 @@ private:
             FunctionExecutionProfile * profile) const;
 
     /// `execute` without overriding `FunctionExecutionProfile::executed_rows` with the logical rows of the call.
+    template <bool with_profile>
     [[nodiscard]] ColumnPtr executeWithoutProfiledRows(
             const ColumnsWithTypeAndName & arguments,
             const DataTypePtr & result_type,
@@ -243,6 +248,7 @@ private:
             bool dry_run,
             FunctionExecutionProfile * profile) const;
 
+    template <bool with_profile>
     [[nodiscard]] ColumnPtr executeWithoutReplicatedColumns(
             const ColumnsWithTypeAndName & arguments,
             const DataTypePtr & result_type,

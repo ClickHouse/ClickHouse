@@ -171,6 +171,23 @@ bool IExecutableFunction::isNullPropagating(const DataTypePtr & result_type) con
     return useDefaultImplementationForNulls() && isNullableOrLowCardinalityNullable(result_type);
 }
 
+namespace
+{
+
+/// The profile to pass down to the next wrapper of `IExecutableFunction::execute`. The instantiation
+/// without a profile passes a constant null instead of its argument, so it never has to keep it alive.
+template <bool with_profile>
+FunctionExecutionProfile * passProfile(FunctionExecutionProfile * profile)
+{
+    if constexpr (with_profile)
+        return profile;
+    else
+        return nullptr;
+}
+
+}
+
+template <bool with_profile>
 ColumnPtr IExecutableFunction::defaultImplementationForConstantArguments(
     const ColumnsWithTypeAndName & args,
     const DataTypePtr & result_type,
@@ -219,7 +236,7 @@ ColumnPtr IExecutableFunction::defaultImplementationForConstantArguments(
             "Number of arguments for function {} doesn't match: the function requires more arguments",
             getName());
 
-    ColumnPtr result_column = executeWithoutLowCardinalityColumns(temporary_columns, result_type, 1, dry_run, profile);
+    ColumnPtr result_column = executeWithoutLowCardinalityColumns<with_profile>(temporary_columns, result_type, 1, dry_run, passProfile<with_profile>(profile));
 
     /// extremely rare case, when we have function with completely const arguments
     /// but some of them produced by non isDeterministic function
@@ -313,6 +330,7 @@ void patchNullSlots(
 
 }
 
+template <bool with_profile>
 ColumnPtr IExecutableFunction::defaultImplementationForNulls(
     const ColumnsWithTypeAndName & args,
     const DataTypePtr & result_type,
@@ -355,7 +373,7 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
                     if (materialized_arg.type->isNullable())
                         materialized_arg.column = materialized_arg.column->convertToFullColumnIfReplicated();
                 }
-                return defaultImplementationForNulls(materialized_args, result_type, input_rows_count, dry_run, profile);
+                return defaultImplementationForNulls<with_profile>(materialized_args, result_type, input_rows_count, dry_run, passProfile<with_profile>(profile));
             }
         }
 
@@ -374,7 +392,7 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
             patchNullSlots(args, patched_columns, input_rows_count, /*only_enum_containing_types=*/ false);
             auto temporary_result_type = removeNullable(result_type);
 
-            return executeWithoutLowCardinalityColumns(patched_columns, temporary_result_type, input_rows_count, dry_run, profile);
+            return executeWithoutLowCardinalityColumns<with_profile>(patched_columns, temporary_result_type, input_rows_count, dry_run, passProfile<with_profile>(profile));
         }
 
         /// A function that declines execution on default arguments must not be executed on the rows
@@ -425,7 +443,7 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
             patchNullSlots(args, temporary_columns, input_rows_count, /*only_enum_containing_types=*/ true);
             auto temporary_result_type = removeNullable(result_type);
 
-            auto res = executeWithoutLowCardinalityColumns(temporary_columns, temporary_result_type, input_rows_count, dry_run, profile);
+            auto res = executeWithoutLowCardinalityColumns<with_profile>(temporary_columns, temporary_result_type, input_rows_count, dry_run, passProfile<with_profile>(profile));
             return wrapInNullable(res, args, result_type, input_rows_count);
         }
 
@@ -482,7 +500,7 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
         if (!should_short_circuit)
         {
             /// Each row should be evaluated if there are no nulls or short circuiting is disabled.
-            auto res = executeWithoutLowCardinalityColumns(temporary_columns, temporary_result_type, input_rows_count, dry_run, profile);
+            auto res = executeWithoutLowCardinalityColumns<with_profile>(temporary_columns, temporary_result_type, input_rows_count, dry_run, passProfile<with_profile>(profile));
             auto new_res = wrapInNullable(res, std::move(result_null_map));
             return new_res;
         }
@@ -500,7 +518,7 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
             for (auto & col : temporary_columns)
                 col.column = col.column->filter(filter_mask, rows_without_nulls);
 
-            auto res = executeWithoutLowCardinalityColumns(temporary_columns, temporary_result_type, rows_without_nulls, dry_run, profile);
+            auto res = executeWithoutLowCardinalityColumns<with_profile>(temporary_columns, temporary_result_type, rows_without_nulls, dry_run, passProfile<with_profile>(profile));
             auto mutable_res = IColumn::mutate(std::move(res));
             mutable_res->expand(filter_mask, false);
 
@@ -538,6 +556,7 @@ ColumnPtr IExecutableFunction::defaultImplementationForNothing(
     return ColumnNothing::create(0);
 }
 
+template <bool with_profile>
 ColumnPtr IExecutableFunction::executeWithoutLowCardinalityColumns(
     const ColumnsWithTypeAndName & args,
     const DataTypePtr & result_type,
@@ -548,16 +567,16 @@ ColumnPtr IExecutableFunction::executeWithoutLowCardinalityColumns(
     if (auto res = defaultImplementationForNothing(args, result_type, input_rows_count))
         return res;
 
-    if (auto res = defaultImplementationForConstantArguments(args, result_type, input_rows_count, dry_run, profile))
+    if (auto res = defaultImplementationForConstantArguments<with_profile>(args, result_type, input_rows_count, dry_run, passProfile<with_profile>(profile)))
         return res;
 
-    if (auto res = defaultImplementationForNulls(args, result_type, input_rows_count, dry_run, profile))
+    if (auto res = defaultImplementationForNulls<with_profile>(args, result_type, input_rows_count, dry_run, passProfile<with_profile>(profile)))
         return res;
 
     ColumnPtr res;
     if (dry_run)
         res = executeDryRunImpl(args, result_type, input_rows_count);
-    else if (profile)
+    else if constexpr (with_profile)
         res = executeImplWithProfile(args, result_type, input_rows_count, profile);
     else
         /// Keep the unprofiled path, which is used by almost every expression, as cheap as it was:
@@ -607,6 +626,7 @@ bool IExecutableFunction::isCallDeterministicInScopeOfQuery(const ColumnsWithTyp
     });
 }
 
+template <bool with_profile>
 ColumnPtr IExecutableFunction::executeWithoutSparseColumns(
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & result_type,
@@ -654,7 +674,7 @@ ColumnPtr IExecutableFunction::executeWithoutSparseColumns(
             }
             checkFunctionArgumentSizes(columns_without_low_cardinality, new_input_rows_count);
 
-            auto res = executeWithoutLowCardinalityColumns(columns_without_low_cardinality, dictionary_type, new_input_rows_count, dry_run, profile);
+            auto res = executeWithoutLowCardinalityColumns<with_profile>(columns_without_low_cardinality, dictionary_type, new_input_rows_count, dry_run, passProfile<with_profile>(profile));
             bool res_is_constant = isColumnConst(*res);
 
             auto keys = res_is_constant ? res->cloneResized(1)->convertToFullColumnIfConst() : res;
@@ -691,15 +711,15 @@ ColumnPtr IExecutableFunction::executeWithoutSparseColumns(
             }
 
             if (!has_low_cardinality)
-                return executeWithoutLowCardinalityColumns(arguments, result_type, input_rows_count, dry_run, profile);
+                return executeWithoutLowCardinalityColumns<with_profile>(arguments, result_type, input_rows_count, dry_run, passProfile<with_profile>(profile));
 
             ColumnsWithTypeAndName columns_without_low_cardinality = arguments;
             convertLowCardinalityColumnsToFull(columns_without_low_cardinality);
-            result = executeWithoutLowCardinalityColumns(columns_without_low_cardinality, result_type, input_rows_count, dry_run, profile);
+            result = executeWithoutLowCardinalityColumns<with_profile>(columns_without_low_cardinality, result_type, input_rows_count, dry_run, passProfile<with_profile>(profile));
         }
     }
     else
-        result = executeWithoutLowCardinalityColumns(arguments, result_type, input_rows_count, dry_run, profile);
+        result = executeWithoutLowCardinalityColumns<with_profile>(arguments, result_type, input_rows_count, dry_run, passProfile<with_profile>(profile));
 
     return result;
 }
@@ -731,16 +751,23 @@ ColumnPtr IExecutableFunction::execute(
     bool dry_run,
     FunctionExecutionProfile * profile) const
 {
-    auto res = executeWithoutProfiledRows(arguments, result_type, input_rows_count, dry_run, profile);
+    /// Almost every expression is executed without a profile. Its wrappers below are a separate
+    /// instantiation which does not carry the profile at all, so they keep the stack frames and the
+    /// code of the plain execution: even an always-null pointer passed through them was measurably
+    /// slower for the functions sensitive to the stack layout (e.g. the `Decimal256` conversions).
+    if (!profile)
+        return executeWithoutProfiledRows<false>(arguments, result_type, input_rows_count, dry_run, nullptr);
+
+    auto res = executeWithoutProfiledRows<true>(arguments, result_type, input_rows_count, dry_run, profile);
     /// The default implementations execute the function on fewer rows than the caller passed: on the dictionary
     /// of a `LowCardinality` column, on the values of a sparse column, on the nested column of a replicated column,
     /// on a single row of constants or on the rows without NULLs. The callers measure the elapsed time of the whole
     /// call and extrapolate it to the other rows, so record the logical rows of the call here, not the compacted ones.
-    if (profile)
-        profile->executed_rows = input_rows_count;
+    profile->executed_rows = input_rows_count;
     return res;
 }
 
+template <bool with_profile>
 ColumnPtr IExecutableFunction::executeWithoutProfiledRows(
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & result_type,
@@ -765,7 +792,7 @@ ColumnPtr IExecutableFunction::executeWithoutProfiledRows(
         }
 
         if (!has_replicated_column)
-            return executeWithoutReplicatedColumns(arguments, result_type, input_rows_count, dry_run, profile);
+            return executeWithoutReplicatedColumns<with_profile>(arguments, result_type, input_rows_count, dry_run, passProfile<with_profile>(profile));
 
         /// If we have only constants and replicated columns with the same indexes
         /// we can execute function on nested columns and create replicated column
@@ -799,7 +826,7 @@ ColumnPtr IExecutableFunction::executeWithoutProfiledRows(
         if (has_full_columns || !common_replicated_indexes || !isCallDeterministicInScopeOfQuery(arguments))
         {
             convertReplicatedColumnsToFull(arguments_without_replicated);
-            return executeWithoutReplicatedColumns(arguments_without_replicated, result_type, input_rows_count, dry_run, profile);
+            return executeWithoutReplicatedColumns<with_profile>(arguments_without_replicated, result_type, input_rows_count, dry_run, passProfile<with_profile>(profile));
         }
 
         /// In case the function might throw an exception replicated columns must be compacted
@@ -824,7 +851,7 @@ ColumnPtr IExecutableFunction::executeWithoutProfiledRows(
                 argument.column = ColumnConst::create(column_const->getDataColumnPtr(), nested_column_size);
         }
 
-        auto result = executeWithoutReplicatedColumns(arguments_without_replicated, result_type, nested_column_size, dry_run, profile);
+        auto result = executeWithoutReplicatedColumns<with_profile>(arguments_without_replicated, result_type, nested_column_size, dry_run, passProfile<with_profile>(profile));
 
         if (isLazyReplicationUseful(result))
             return ColumnReplicated::create(result, common_replicated_indexes);
@@ -832,9 +859,10 @@ ColumnPtr IExecutableFunction::executeWithoutProfiledRows(
         return result->index(*common_replicated_indexes, 0);
     }
 
-    return executeWithoutReplicatedColumns(arguments, result_type, input_rows_count, dry_run, profile);
+    return executeWithoutReplicatedColumns<with_profile>(arguments, result_type, input_rows_count, dry_run, passProfile<with_profile>(profile));
 }
 
+template <bool with_profile>
 ColumnPtr IExecutableFunction::executeWithoutReplicatedColumns(
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & result_type,
@@ -874,7 +902,7 @@ ColumnPtr IExecutableFunction::executeWithoutReplicatedColumns(
         /// Fast path: with no sparse columns there is nothing to convert, so skip copying the
         /// (potentially very wide) argument list and pass it straight through.
         if (!has_any_sparse_column)
-            return executeWithoutSparseColumns(arguments, result_type, input_rows_count, dry_run, profile);
+            return executeWithoutSparseColumns<with_profile>(arguments, result_type, input_rows_count, dry_run, passProfile<with_profile>(profile));
 
         auto columns_without_sparse = arguments;
         if (num_sparse_columns == 1 && num_full_columns == 0 && isCallDeterministicInScopeOfQuery(arguments))
@@ -897,7 +925,7 @@ ColumnPtr IExecutableFunction::executeWithoutReplicatedColumns(
                 columns_without_sparse[i].column = columns_without_sparse[i].column->cloneResized(values_size);
             }
 
-            auto res = executeWithoutSparseColumns(columns_without_sparse, result_type, values_size, dry_run, profile);
+            auto res = executeWithoutSparseColumns<with_profile>(columns_without_sparse, result_type, values_size, dry_run, passProfile<with_profile>(profile));
 
             if (isColumnConst(*res))
                 return res->cloneResized(input_rows_count);
@@ -915,15 +943,15 @@ ColumnPtr IExecutableFunction::executeWithoutReplicatedColumns(
         }
 
         convertSparseColumnsToFull(columns_without_sparse);
-        return executeWithoutSparseColumns(columns_without_sparse, result_type, input_rows_count, dry_run, profile);
+        return executeWithoutSparseColumns<with_profile>(columns_without_sparse, result_type, input_rows_count, dry_run, passProfile<with_profile>(profile));
     }
     if (use_default_implementation_for_sparse_columns)
     {
         auto columns_without_sparse = arguments;
         convertSparseColumnsToFull(columns_without_sparse);
-        return executeWithoutSparseColumns(columns_without_sparse, result_type, input_rows_count, dry_run, profile);
+        return executeWithoutSparseColumns<with_profile>(columns_without_sparse, result_type, input_rows_count, dry_run, passProfile<with_profile>(profile));
     }
-    return executeWithoutSparseColumns(arguments, result_type, input_rows_count, dry_run, profile);
+    return executeWithoutSparseColumns<with_profile>(arguments, result_type, input_rows_count, dry_run, passProfile<with_profile>(profile));
 }
 
 ColumnPtr IFunctionBase::execute(
