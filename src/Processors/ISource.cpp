@@ -1,5 +1,8 @@
 #include <Processors/ISource.h>
 #include <QueryPipeline/StreamLocalLimits.h>
+#include <base/arithmeticOverflow.h>
+
+#include <limits>
 
 
 namespace DB
@@ -75,8 +78,11 @@ void ISource::progress(size_t read_rows, size_t read_bytes)
     //std::cerr << "========= Progress " << read_rows << " from " << getName() << std::endl << StackTrace().toString() << std::endl;
     read_progress_was_set = true;
     std::lock_guard lock(read_progress_mutex);
-    read_progress.read_rows += read_rows;
-    read_progress.read_bytes += read_bytes;
+    /// Saturates: the progress reported by a remote source can be arbitrarily large.
+    if (common::addOverflow(read_progress.read_rows, static_cast<uint64_t>(read_rows), read_progress.read_rows))
+        read_progress.read_rows = std::numeric_limits<uint64_t>::max();
+    if (common::addOverflow(read_progress.read_bytes, static_cast<uint64_t>(read_bytes), read_progress.read_bytes))
+        read_progress.read_bytes = std::numeric_limits<uint64_t>::max();
 }
 
 std::optional<ISource::ReadProgress> ISource::getReadProgress()

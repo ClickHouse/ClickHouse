@@ -203,6 +203,7 @@ public:
     explicit ParquetFullyCachedInputFormat(SharedHeader header_);
 
     /// nullptr unless the caches hold the footer and every column of `header` in every row group the footer statistics select.
+    /// Also nullptr if the column index can prune the pages of such a row group: the index is in the file.
     static std::shared_ptr<ParquetFullyCachedInputFormat> tryCreate(
         SharedHeader header,
         const FormatSettings & format_settings,
