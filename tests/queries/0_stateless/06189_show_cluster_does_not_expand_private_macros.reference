@@ -1,0 +1,6 @@
+private macro
+No macro 'test'
+public macro
+cluster = 's1'
+private macro with the grant on system.macros
+cluster = 'Hello, world!'

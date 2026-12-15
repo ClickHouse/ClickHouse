@@ -91,7 +91,22 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
         rewritten_query
             << "SELECT cluster, shard_num, replica_num, host_name, host_address, port FROM system.clusters";
 
-        auto cluster_name_expanded = getContext()->getMacros()->expand(query.cluster_str);
+        /// The expanded name is in the query text, which is logged before the access checks, and in the result. So a user
+        /// who cannot read every macro gets only the public ones expanded.
+        auto macros = getContext()->getMacros();
+        String cluster_name_expanded;
+        if (getContext()->canReadAllMacros())
+        {
+            cluster_name_expanded = macros->expand(query.cluster_str);
+        }
+        else
+        {
+            Macros::MacroMap public_macros;
+            for (const auto & name : macros->getPublicMacros())
+                if (auto value = macros->tryGetValue(name))
+                    public_macros.emplace(name, std::move(*value));
+            cluster_name_expanded = Macros(std::move(public_macros)).expand(query.cluster_str);
+        }
 
         rewritten_query << " WHERE cluster = " << DB::quote << cluster_name_expanded;
 
