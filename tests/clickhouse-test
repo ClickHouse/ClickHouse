@@ -2954,6 +2954,8 @@ class TestCase:
         args = self.testcase_args
         settings = [(name, str(value)) for name, value in self.effective_settings.items()]
         settings += [option.split("=", 1) for option in args.client_option or []]
+        if any(n == "use_query_cache" and v == "1" for n, v in settings) and self.has_non_throw_overflow_mode_in_test():
+            settings.append(("use_query_cache", "0"))
         settings += [(name, str(value)) for name, value in self.feature_tag_override_settings().items()]
         settings.append(("log_comment", f"{args.testcase_basename}-{database}"))
 
