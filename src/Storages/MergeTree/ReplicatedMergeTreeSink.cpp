@@ -1329,7 +1329,7 @@ void ReplicatedMergeTreeSink::onStart()
     /// here would include the parts committed by the sibling sinks of this very insert.
     storage.delayInsertOrThrowIfNeeded(&storage.partial_shutdown_event, context, /*allow_throw=*/ false);
 
-    /// A materialized view target is written after the source table of the INSERT, so it checks before any data flows.
+    /// A sink written after another table of the same INSERT (a materialized view target) checks before any data flows.
     if (is_materialized_view_target && isQuorumEnabled())
     {
         auto component_guard = Coordination::setCurrentComponent("ReplicatedMergeTreeSink::onStart");

@@ -44,9 +44,19 @@ $CLICKHOUSE_CLIENT -q "CREATE MATERIALIZED VIEW quorum_precondition_mv TO quorum
 $CLICKHOUSE_CLIENT -q "INSERT INTO quorum_precondition_src SETTINGS insert_quorum = 4, insert_quorum_parallel = 1, async_insert = 0, wait_for_part_commit_in_dependent_materialized_views = 1, materialized_views_ignore_errors = 0, insert_keeper_fault_injection_probability = 0 VALUES (3, 'c')" 2>&1 | grep -q "TOO_FEW_LIVE_REPLICAS" && echo "TOO_FEW_LIVE_REPLICAS"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM quorum_precondition_src"
 
+# A materialized view target behind an Alias table also rejects the INSERT before the source table writes anything.
+$CLICKHOUSE_CLIENT -q "CREATE TABLE quorum_precondition_alias ENGINE = Alias('quorum_precondition_r1')"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE quorum_precondition_alias_src (k UInt64, v String) ENGINE = MergeTree ORDER BY k"
+$CLICKHOUSE_CLIENT -q "CREATE MATERIALIZED VIEW quorum_precondition_alias_mv TO quorum_precondition_alias AS SELECT k, v FROM quorum_precondition_alias_src"
+$CLICKHOUSE_CLIENT -q "INSERT INTO quorum_precondition_alias_src SETTINGS insert_quorum = 4, insert_quorum_parallel = 1, async_insert = 0, wait_for_part_commit_in_dependent_materialized_views = 1, materialized_views_ignore_errors = 0, insert_keeper_fault_injection_probability = 0 VALUES (4, 'd')" 2>&1 | grep -q "TOO_FEW_LIVE_REPLICAS" && echo "TOO_FEW_LIVE_REPLICAS"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM quorum_precondition_alias_src"
+
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS zookeeper_log"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.zookeeper_log WHERE event_date >= yesterday() AND query_id = '$empty_query_id' AND type = 'Request' AND op_num = 'List' AND path = '$replicas_path'"
 
+$CLICKHOUSE_CLIENT -q "DROP TABLE quorum_precondition_alias_mv"
+$CLICKHOUSE_CLIENT -q "DROP TABLE quorum_precondition_alias_src"
+$CLICKHOUSE_CLIENT -q "DROP TABLE quorum_precondition_alias"
 $CLICKHOUSE_CLIENT -q "DROP TABLE quorum_precondition_mv"
 $CLICKHOUSE_CLIENT -q "DROP TABLE quorum_precondition_src"
 

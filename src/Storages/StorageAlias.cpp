@@ -239,6 +239,8 @@ public:
 
     String getName() const override { return "AliasSink"; }
 
+    void setIsMaterializedViewTarget(bool is_view_target) override { is_materialized_view_target = is_view_target; }
+
     void onStart() override
     {
         StoragePtr target = storage.getTargetTable();
@@ -278,6 +280,13 @@ public:
             /* async_insert */ async_insert);
 
         block_io = interpreter.execute();
+
+        /// The nested INSERT is written after the source table of the outer one, so its sinks check before any data flows.
+        if (is_materialized_view_target)
+            for (const auto & processor : block_io.pipeline.getProcessors())
+                if (auto * sink = dynamic_cast<SinkToStorage *>(processor.get()))
+                    sink->setIsMaterializedViewTarget(true);
+
         executor = std::make_unique<PushingPipelineExecutor>(block_io.pipeline);
         executor->start();
     }
@@ -337,6 +346,7 @@ private:
     StorageAlias & storage;
     Block non_materialized_header;
     bool async_insert;
+    bool is_materialized_view_target = false;
     BlockIO block_io;
     std::unique_ptr<PushingPipelineExecutor> executor;
     /// Memoizes the deduplication data hashes across the sibling chunks of one source block, so a
