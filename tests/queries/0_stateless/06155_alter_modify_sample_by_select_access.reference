@@ -8,7 +8,7 @@ column-level, remove: OK
 revoked column: the grant SELECT(secret)
 table-level: OK
 secret
-on cluster, key column: the grant SELECT(secret)
+on cluster, key column: the grant SELECT
 on cluster, granted column: the grant SELECT
 on cluster, no local table: the grant SELECT
 on cluster, table-level: OK

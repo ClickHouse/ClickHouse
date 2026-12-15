@@ -856,11 +856,6 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 
                 /// The hosts would analyze the new query of a view with full access, so it is analyzed here as the user.
                 checkModifiedQueryPermissions(captured_alter, table, default_database, context);
-
-                /// The hosts apply a new sampling key without the user, so `SELECT` is required on the whole table here.
-                if (std::ranges::any_of(captured_alter.command_list->children,
-                        [](const auto & child) { return child->template as<ASTAlterCommand &>().type == ASTAlterCommand::MODIFY_SAMPLE_BY; }))
-                    context->checkAccess(AccessType::SELECT, default_database, captured_alter.getTable());
             }
         };
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
@@ -1162,7 +1157,13 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
             addRequiredAccessForModifyQuerySQLSecurity(required_access, storage);
 
         if (command.type == ASTAlterCommand::MODIFY_SAMPLE_BY)
-            addRequiredSelectForSamplingKey(required_access, command, alter.getDatabase(), alter.getTable(), storage, getContext());
+        {
+            /// The hosts of `ON CLUSTER` may apply the key without the user, depending on their own server settings.
+            if (alter.cluster.empty())
+                addRequiredSelectForSamplingKey(required_access, command, alter.getDatabase(), alter.getTable(), storage, getContext());
+            else
+                required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
+        }
     }
 
     if (!alter.cluster.empty() && DiskFromAST::usesCustomDisk(alter.command_list->ptr(), getContext()))

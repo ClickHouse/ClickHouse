@@ -6,7 +6,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # `SAMPLE ... OFFSET` filters rows by the sampling key, so `ALTER TABLE ... MODIFY SAMPLE BY` requires `SELECT` on the columns
 # the new sampling expression reads.
-# With `ON CLUSTER` the hosts apply the statement without the user, so it needs `SELECT` on the whole table.
+# With `ON CLUSTER` the hosts may apply the statement without the user, so it needs `SELECT` on the whole table.
 
 db="${CLICKHOUSE_DATABASE}"
 db_atomic="${CLICKHOUSE_DATABASE}_atomic"
