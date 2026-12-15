@@ -27,6 +27,15 @@ query="SELECT number FROM numbers(10) WHERE ${prefix}number % 3 = 0 ORDER BY num
 filter_count "$query"
 $CLICKHOUSE_CLIENT --query "$query"
 
+# `number % 20` is also an argument of `sum`, so the filter computes it for every row it receives, before any condition
+# of the same filter rejects the row. It ends the group before it, and it is not combined into the final filter.
+# Eight filters with one condition each, one with `number % 19`, one with the next fifteen, and the final filter.
+prefix=$(seq 11 18 | sed 's/.*/number % & AND /' | tr -d '\n')
+rest=$(seq 19 35 | sed 's/.*/number % & AND /' | tr -d '\n')
+query="SELECT sum(number % 20) FROM numbers(10) WHERE ${prefix}${rest% AND } $settings"
+filter_count "$query"
+$CLICKHOUSE_CLIENT --query "$query"
+
 # The first eight filters admit zero. The ninth must discard it before `intDiv` runs.
 prefix=$(seq 11 18 | sed 's/.*/number % & < 2 AND /' | tr -d '\n')
 query="SELECT number FROM numbers(2) WHERE ${prefix}number % 2 AND intDiv(10, number) $settings"

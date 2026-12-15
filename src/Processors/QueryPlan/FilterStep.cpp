@@ -513,6 +513,29 @@ static ActionsAndName splitAndFilterGroup(
     return splitSingleAndFilter(dag, same_type ? &group : atoms.front());
 }
 
+/// Nodes that the outputs of the step other than the filter need. Each filter computes such a node for every row
+/// it receives, even if a condition of the same filter rejects the row, so they decide which conditions can be grouped.
+static std::unordered_set<const ActionsDAG::Node *> findNodesUsedByOtherOutputs(const ActionsDAG & dag, const ActionsDAG::Node & filter_output)
+{
+    ActionsDAG::NodeRawConstPtrs other_outputs;
+    for (const auto * output : dag.getOutputs())
+        if (output != &filter_output)
+            other_outputs.push_back(output);
+    return findReachableNodes(other_outputs);
+}
+
+/// Is the node computed by an expression, rather than being an input or a constant?
+static bool isComputedNode(const ActionsDAG::Node * node)
+{
+    return (node->type == ActionsDAG::ActionType::FUNCTION || node->type == ActionsDAG::ActionType::ARRAY_JOIN) && !node->column;
+}
+
+/// Does the atom compute something that another output needs? It is then computed for every row the filter receives.
+static bool usesNodesOfOtherOutputs(const ActionsDAG::Node * atom, const std::unordered_set<const ActionsDAG::Node *> & used_by_other_outputs)
+{
+    return anyReachableNode({atom}, [&](const ActionsDAG::Node * node) { return isComputedNode(node) && used_by_other_outputs.contains(node); });
+}
+
 /// With `reorder`, `trySplitSingleAndFilter` may split an atom before the heavy atoms in front of it.
 /// Returns how many leading atoms, at most `limit`, it would split one by one in the written order,
 /// so that grouping them does not change the order of evaluation.
@@ -573,19 +596,36 @@ static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters
             auto atoms = arguments;
             std::erase_if(atoms, isTrivialSubtree);
 
+            const auto used_by_other_outputs = findNodesUsedByOtherOutputs(dag, output);
+
+            size_t limit = max_atoms_per_filter;
             if (atoms.size() <= max_atoms_per_filter)
             {
-                if (canCombineRemainingAndFilters(dag))
+                /// The final filter computes the other outputs for every row it receives. Before combining, make sure
+                /// they compute nothing, so that no expression runs on rows a later condition would have discarded.
+                if (canCombineRemainingAndFilters(dag) && std::ranges::none_of(used_by_other_outputs, isComputedNode))
                     break;
+                /// Keep the last condition for the final filter.
+                limit = atoms.empty() ? 0 : atoms.size() - 1;
             }
-            else
+
+            atoms.resize(reorder ? countAtomsSplitInWrittenOrder(atoms, limit) : std::min(limit, atoms.size()));
+
+            /// A condition after the first one in a group may run on rows the first one rejects. Its arguments
+            /// are evaluated lazily, unless another output needs them: then end the group before it.
+            for (size_t i = 1; i < atoms.size(); ++i)
             {
-                atoms.resize(reorder ? countAtomsSplitInWrittenOrder(atoms, max_atoms_per_filter) : max_atoms_per_filter);
-                if (atoms.size() > 1 && canEvaluateAndAtomsTogether(atoms))
+                if (usesNodesOfOtherOutputs(atoms[i], used_by_other_outputs))
                 {
-                    res.push_back(splitAndFilterGroup(dag, output, std::move(arguments), atoms));
-                    continue;
+                    atoms.resize(i);
+                    break;
                 }
+            }
+
+            if (atoms.size() > 1 && canEvaluateAndAtomsTogether(atoms))
+            {
+                res.push_back(splitAndFilterGroup(dag, output, std::move(arguments), atoms));
+                continue;
             }
         }
 
