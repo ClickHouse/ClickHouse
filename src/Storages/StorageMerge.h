@@ -409,6 +409,7 @@ private:
         const RowPolicyDataOpt & row_policy_data_opt,
         ContextPtr context,
         ChildPlan & child,
+        QueryProcessingStage::Enum processed_stage,
         bool is_smallest_column_requested,
         const Names & column_names_read);
 

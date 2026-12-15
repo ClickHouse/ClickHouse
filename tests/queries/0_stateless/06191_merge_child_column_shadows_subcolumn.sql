@@ -130,6 +130,8 @@ SELECT id, t.a FROM dm ORDER BY id SETTINGS prefer_localhost_replica = 0;
 SELECT id, t.a FROM dm ORDER BY id SETTINGS prefer_localhost_replica = 1;
 SELECT sum(t.a) FROM dm SETTINGS prefer_localhost_replica = 0;
 SELECT sum(t.a) FROM dm SETTINGS prefer_localhost_replica = 1;
+-- A JOIN reads the `Distributed` child at `FetchColumns`.
+SELECT d.id, d.t, d.t.a FROM dm AS d INNER JOIN (SELECT toUInt32(number) AS id FROM numbers(3)) AS r ON d.id = r.id ORDER BY d.id; -- { serverError NOT_IMPLEMENTED }
 
 DROP TABLE dm;
 DROP TABLE d2;
