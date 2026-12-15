@@ -15,7 +15,7 @@ namespace DB
   * A step is a row of `Nodes`, `Joins` or `Aggregations`, by its kind (`CapturedStepKind`). What every
   * step reports is the one element of its `Statistics`, and its stages are the elements of its
   * `Stages`, named by a `StageName`; a join has its stages as the fields of its row of the same names,
-  * `Main`, `Build` and `Probe`. What only a join reports are fields of its row in `Joins`, and
+  * `Main`, `Build` and `Probe`, and an aggregation as `Main`, `Partial` and `Final`. What only a join reports are fields of its row in `Joins`, and
   * what only an aggregation reports, of its row in `Aggregations`. A runtime filter is a row of its own
   * in `RuntimeFilters`, keyed by the `NodeId` of the step that built it.
   *
@@ -75,6 +75,9 @@ const StagePlacement & placementOfStage(std::string_view name);
 /// The side of a join that a stage of it belongs to, `Build` or `Probe`: what the join reported about
 /// the stage, such as the time it spent sorting in it, goes to that side. Empty for any other stage.
 std::string_view joinSideOfStage(std::string_view name);
+/// The field of a row of `Aggregations` that a stage of an aggregation goes to: `Main` for a step
+/// without named stages, `Partial` and `Final` for those of an `AggregatingStep`. Empty for any other stage.
+std::string_view aggregationFieldOfStage(std::string_view name);
 
 /// Whether the metric is one a reader can compute from the stored values, and so is not stored: a
 /// share of time, a rate or a q-error, and the output rows of a join, which its `IO` has.

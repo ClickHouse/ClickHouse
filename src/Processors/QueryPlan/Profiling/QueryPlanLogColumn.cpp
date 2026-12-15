@@ -31,7 +31,7 @@ namespace
 {
 
 /// The type of the column. `{step}` is what every step has, whichever array it is in, `{stages}` the
-/// stages of a step other than a join, which has its stages as named fields, `{stage_fields}` the
+/// stages of a step other than a join or an aggregation, which have their stages as named fields, `{stage_fields}` the
 /// fields of a stage, and the `{..._enum}` the `Enum` types, built from the C++ enums of their values.
 constexpr std::string_view type_template =
     "Tuple("
@@ -75,7 +75,11 @@ constexpr std::string_view type_template =
 
         "Aggregations Array(Tuple("
             "{step}, "
-            "{stages}, "
+            /// The stage of a step without named stages: `MergingAggregatedStep`.
+            "Main Tuple({stage_fields}), "
+            /// The stages of an `AggregatingStep`: aggregating the input into states, and merging them.
+            "Partial Tuple({stage_fields}), "
+            "Final Tuple({stage_fields}), "
             "MemoryBytes UInt64)), "
 
         /// One row per index a `ReadFromMergeTree` applied, in the order it applied them.
@@ -610,10 +614,20 @@ private:
     }
 
     /// A join has its stages as named fields: `Main`, and those of its sides, `Build` and `Probe`, which
-    /// they share with what it reported about the side. Any other step has an element of `Stages` each.
+    /// they share with what it reported about the side. An aggregation too: `Main`, `Partial` and `Final`.
+    /// Any other step has an element of `Stages` each.
     PlanValue & stageTarget(StepTargets & targets, const AnalyzedStage & stage)
     {
         const auto & placement = placementOfStage(stage.name);
+        if (targets.step.kind == CapturedStepKind::Aggregation)
+        {
+            const auto field = aggregationFieldOfStage(stage.name);
+            if (field.empty())
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "The aggregation step `{}` reports a stage `{}`, which the query plan column has no place for", targets.step.type, stage.name);
+            return targets.row.at(field);
+        }
+
         if (targets.step.kind != CapturedStepKind::Join)
         {
             auto & target = targets.row.append(PlanJSONKeys::stages);

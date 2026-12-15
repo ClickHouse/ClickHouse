@@ -172,6 +172,17 @@ std::string_view joinSideOfStage(std::string_view name)
     return {};
 }
 
+std::string_view aggregationFieldOfStage(std::string_view name)
+{
+    if (name.empty())
+        return "Main";
+    if (name == "partial aggregation")
+        return "Partial";
+    if (name == "final aggregation")
+        return "Final";
+    return {};
+}
+
 bool isDerivedMetric(MetricGroupKey group, MetricKey key)
 {
     switch (key)

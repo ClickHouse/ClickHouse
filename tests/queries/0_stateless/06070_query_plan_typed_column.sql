@@ -3,7 +3,7 @@
 -- `system.query_log.query_plan` is a typed `Tuple`: the fields of a step are reached as subcolumns, a
 -- join and an aggregation are rows of `Joins` and `Aggregations` with the fields of their kind, every
 -- other step is a row of `Nodes`. The stages of a step that ran are the elements of its `Stages`; those of
--- a join are its fields `Main`, `Build` and `Probe`.
+-- a join are its fields `Main`, `Build` and `Probe`, and those of an aggregation `Main`, `Partial` and `Final`.
 
 DROP TABLE IF EXISTS t_left;
 DROP TABLE IF EXISTS t_right;
@@ -74,9 +74,9 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 SELECT '-- the aggregation reports its memory and its two stages, and is not a join';
 SELECT
     a.MemoryBytes > 0,
-    arrayFirst(s -> s.Name = 'PartialAggregation', a.Stages).Processors > 0,
-    arrayFirst(s -> s.Name = 'FinalAggregation', a.Stages).Processors > 0,
-    arraySort(a.Stages.Name),
+    a.Partial.Processors > 0,
+    a.Final.Processors > 0,
+    a.Main.Processors,
     has(query_plan.Joins.NodeId, a.NodeId)
 FROM system.query_log ARRAY JOIN query_plan.Aggregations AS a
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06070_join' AND a.NodeType = 'Aggregating';

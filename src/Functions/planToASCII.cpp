@@ -454,26 +454,39 @@ private:
     }
 
     /// The stages of a step that ran, by the name `IQueryPlanStep::getStepGroupName` gives them. A join
-    /// has them as named fields, which hold zeros for a stage that did not run.
+    /// and an aggregation have them as named fields, which hold zeros for a stage that did not run.
     static VectorWithMemoryTracking<std::pair<std::string_view, PlanView>> stagesOf(const StepRow & step)
     {
         VectorWithMemoryTracking<std::pair<std::string_view, PlanView>> result;
-        if (step.array != PlanStatisticsTarget::join)
+        if (step.array == PlanStatisticsTarget::join)
+        {
+            for (const auto & placement : stagePlacements())
+            {
+                if (placement.value != PlanJSONKeys::main_stage && joinSideOfStage(placement.name).empty())
+                    continue;
+                appendIfRan(result, placement.name, step.row.at(placement.value));
+            }
+        }
+        else if (step.array == PlanStatisticsTarget::aggregation)
+        {
+            for (const auto & placement : stagePlacements())
+            {
+                if (const auto field = aggregationFieldOfStage(placement.name); !field.empty())
+                    appendIfRan(result, placement.name, step.row.at(field));
+            }
+        }
+        else
         {
             for (const auto & stage : step.row.at(PlanJSONKeys::stages).elements())
                 result.emplace_back(stageName(stage), stage);
-            return result;
-        }
-
-        for (const auto & placement : stagePlacements())
-        {
-            if (placement.value != PlanJSONKeys::main_stage && joinSideOfStage(placement.name).empty())
-                continue;
-            const auto stage = step.row.at(placement.value);
-            if (stage.at(PlanJSONKeys::processors).unsignedNumber() != 0)
-                result.emplace_back(placement.name, stage);
         }
         return result;
+    }
+
+    static void appendIfRan(VectorWithMemoryTracking<std::pair<std::string_view, PlanView>> & stages, std::string_view name, const PlanView & stage)
+    {
+        if (stage.at(PlanJSONKeys::processors).unsignedNumber() != 0)
+            stages.emplace_back(name, stage);
     }
 
     /// The name a step gives a stage, from its value of `StageName`.
