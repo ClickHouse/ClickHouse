@@ -59,7 +59,6 @@ struct StoragesInfo
     MergeTreeData::DataPartsVector getParts(MergeTreeData::DataPartStateVector & state, bool has_state_column, const std::shared_ptr<QueryStatus> & query_status) const;
     MergeTreeData::ProjectionPartsVector getProjectionParts(MergeTreeData::DataPartStateVector & state, bool has_state_column, const std::shared_ptr<QueryStatus> & query_status) const;
 
-    /// Whether a row or masking policy hides some rows of the table from the user.
     bool hasRowOrMaskingPolicy(const ContextPtr & context) const;
 };
 
@@ -154,8 +153,7 @@ protected:
 
     virtual RowSource getRowSource() const { return RowSource::DataParts; }
 
-    /// Called once per storage before its rows. Returns nullptr to skip the storage: if the query ran into its time
-    /// limit in the 'break' mode, or if the user may not see its rows.
+    /// Called once per storage before its rows. Returns nullptr to skip the storage.
     virtual StorageProcessingStatePtr prepareStorage(ContextPtr /*context*/, const StoragesInfo & /*info*/, const std::vector<UInt8> & /*columns_mask*/)
     {
         return std::make_unique<StorageProcessingState>();

@@ -94,8 +94,7 @@ struct StorageSystemProjectionPartsColumns::ColumnsProcessingState : StorageProc
 StorageSystemPartsBase::StorageProcessingStatePtr StorageSystemProjectionPartsColumns::prepareStorage(
     ContextPtr context, const StoragesInfo & info, const std::vector<UInt8> & /*columns_mask*/)
 {
-    /// A projection part may be built by an older definition of the same projection, and every row describes
-    /// whole parts, which also hold the rows a row or masking policy hides.
+    /// Parts may come from an older definition of the projection, and they also hold the rows a row or masking policy hides.
     if (!context->getAccess()->isGranted(AccessType::SHOW_COLUMNS, info.database, info.table) || info.hasRowOrMaskingPolicy(context))
         return nullptr;
 
