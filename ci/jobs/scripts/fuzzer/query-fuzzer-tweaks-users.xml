@@ -84,8 +84,10 @@
             <allow_suspicious_variant_types>1</allow_suspicious_variant_types>
             <allow_url_wildcard_from_index_pages>1</allow_url_wildcard_from_index_pages>
             <enable_cleanup_old_data_files_compaction>1</enable_cleanup_old_data_files_compaction>
+            <enable_database_cluster>1</enable_database_cluster>
             <enable_database_hms_catalog>1</enable_database_hms_catalog>
             <enable_database_materialized_postgresql>1</enable_database_materialized_postgresql>
+            <enable_database_overlay>1</enable_database_overlay>
             <enable_database_paimon_rest_catalog>1</enable_database_paimon_rest_catalog>
             <enable_elasticsearch>1</enable_elasticsearch>
             <enable_eval_table_function>1</enable_eval_table_function>
