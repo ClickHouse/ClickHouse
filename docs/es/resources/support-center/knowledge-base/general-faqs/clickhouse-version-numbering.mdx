@@ -1,0 +1,95 @@
+---
+title: '¿Cómo funcionan los números de versión de ClickHouse?'
+sidebarTitle: 'Números de versión de ClickHouse'
+slug: /resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering
+description: 'Qué significan los cuatro números de una versión de ClickHouse (año, mes, parche, build), en qué se diferencian las versiones estables y LTS, qué versiones tienen soporte y qué es la revisión.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Concepts', 'Server Admin', 'Deployments and Scaling']
+keywords: ['versión', 'control de versiones', 'LTS', 'estable', 'versión', 'versión de parche', 'revisión', 'versiones con soporte']
+---
+
+Una versión de ClickHouse consta de cuatro números, `YY.M.patch.build`, y los dos primeros corresponden a una fecha. La etiqueta de versión `v26.8.2.7-lts` pertenece a la versión `26.8`, publicada en agosto de 2026, y corresponde a su versión de parche número 2. El sufijo de la etiqueta indica el tipo de versión.
+
+## Las partes de una versión {#the-parts-of-a-version}
+
+```text
+v26.8.2.7-lts
+ │  │ │ │ └── type: stable or lts
+ │  │ │ └──── build: number of commits since the previous release of this version
+ │  │ └────── patch: patch release within the version, starting at 1
+ │  └──────── M: month of the release, 1 to 12, without a leading zero
+ └─────────── YY: last two digits of the year of the release
+```
+
+* `YY.M` identifica una versión, por ejemplo `26.8`. Aproximadamente una vez al mes se publica una nueva versión, y es el único lugar donde aparecen nuevas funcionalidades. También puede contener cambios incompatibles con versiones anteriores, que se enumeran al principio de su entrada en el [registro de cambios](/es/resources/changelogs/oss/2026).
+* `patch` aumenta con cada versión de parche de esa versión. Las versiones de parche contienen correcciones de errores y de seguridad aplicadas mediante backport desde la rama de desarrollo, y no introducen cambios incompatibles con versiones anteriores. No siguen una programación fija: se publica una versión de parche cuando se han aplicado correcciones mediante backport a esa versión.
+* `build` cuenta los commits entre dos versiones, por lo que se reinicia con cada versión de parche. La primera versión de una versión tiene un número de build alto porque abarca todo el ciclo de desarrollo (`v26.8.1.2041-lts`); las versiones de parche posteriores tienen números bajos (`v26.8.2.7-lts`). Por sí mismo no tiene ningún significado: para ordenar dos versiones, compare `YY`, `M` y `patch`.
+
+La [guía de actualización](/es/guides/oss/update) denomina actualización de versión menor a una actualización dentro del mismo `YY.M`; en este artículo se denomina versión de parche.
+
+## Versiones estables y LTS {#stable-and-lts-releases}
+
+Existen dos tipos de versión:
+
+* `stable`: las versiones mensuales regulares, por ejemplo `v26.11.1.2942-stable`.
+* `lts` (soporte a largo plazo): las versiones publicadas en marzo y agosto, es decir, `YY.3` y `YY.8`, por ejemplo `v26.8.2.7-lts`.
+
+Una versión LTS es simplemente la versión mensual regular de marzo o agosto. La diferencia está en el tiempo durante el que una versión recibe versiones de parche:
+
+* las tres versiones más recientes reciben versiones de parche, lo que supone unos tres meses de soporte para una versión estable;
+* las dos versiones LTS más recientes también reciben versiones de parche, cada una durante al menos 12 meses.
+
+La lista actualizada de versiones con soporte se encuentra en [`SECURITY.md`](https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md), en el repositorio de ClickHouse. Una versión que ya no figura en esa lista deja de recibir correcciones, incluidas las de seguridad. Para obtener recomendaciones sobre cómo elegir entre ambos tipos, consulte [¿Qué versión de ClickHouse usar en producción?](/es/resources/support-center/knowledge-base/setup-installation/production).
+
+Los servicios de ClickHouse Cloud se actualizan automáticamente; la programación se describe en [Actualizaciones](/es/products/cloud/features/admin-features/upgrades).
+
+## Consultar la versión de su servidor {#find-the-version-of-your-server}
+
+```sql
+SELECT version();
+```
+
+```text
+   ┌─version()────┐
+1. │ 26.12.1.1315 │
+   └──────────────┘
+```
+
+La etiqueta completa, incluido el tipo de versión, se encuentra en [`system.build_options`](/es/reference/system-tables/build_options):
+
+```sql
+SELECT
+    name,
+    value
+FROM system.build_options
+WHERE name IN ('VERSION_DESCRIBE', 'GIT_HASH')
+ORDER BY name;
+```
+
+```text
+   ┌─name─────────────┬─value────────────────────────────────────┐
+1. │ GIT_HASH         │ 87018c8b9f5587c2176975180c2b63e09d57ee33 │
+2. │ VERSION_DESCRIBE │ v26.12.1.1315-testing                    │
+   └──────────────────┴──────────────────────────────────────────┘
+```
+
+Esta salida proviene de un build de desarrollo, cuyo tipo es `testing` en lugar de `stable` o `lts`. `GIT_HASH` es el commit a partir del cual se compiló el binary.
+
+## La versión y la revisión son números distintos {#version-and-revision-are-different-numbers}
+
+El servidor también tiene una revisión:
+
+```sql
+SELECT
+    version(),
+    revision();
+```
+
+```text
+   ┌─version()────┬─revision()─┐
+1. │ 26.12.1.1315 │      54517 │
+   └──────────────┴────────────┘
+```
+
+La revisión es un contador interno independiente que se incrementa cada vez que cambia el número de versión. No forma parte de la cadena de versión y no guarda relación con el número de build. La encontrará en la columna `revision` de `system.query_log` y de otras tablas de registros, donde indica qué binary escribió la fila. Para indicar a los usuarios o al equipo de Soporte qué versión ejecuta, utilice `version()`.

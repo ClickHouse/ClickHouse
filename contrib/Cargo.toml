@@ -1,0 +1,65 @@
+# The root of the cargo workspace of the Rust libraries. Its package, `_ch_rust_workspace`, and the wrapper crates of the
+# libraries are in `rust-contrib-workspace` and `<lib>-cmake`.
+#
+# The root is here, in `contrib`, and not next to the package, so that every path package (the members, and the crates of
+# the submodules they depend on, such as `wasmtime/crates/c-api`) is inside the directory of the workspace. Cargo hashes
+# the source of a path package by its path relative to the workspace root only for packages inside it, and by the absolute
+# path otherwise. The hash goes into `-C metadata`, which is a part of the symbol names, type ids and file names of the
+# crate, so with a package outside the root the binary would depend on the directory of the checkout, and the builds of
+# one commit would not be reproducible.
+[workspace]
+members = [
+    "rust-contrib-workspace",
+    "prql-cmake",
+    "polyglot-cmake",
+    "vortex-cmake",
+    "pcodec-cmake",
+    "wasmtime-cmake",
+    "delta-kernel-rs-cmake",
+    "chdig-cmake",
+    "dwarf-cmake",
+]
+# Path dependencies inside the workspace directory become members automatically; these are the libraries themselves, with
+# their own workspaces.
+exclude = [
+    "chdig",
+    "delta-kernel-rs",
+    "pcodec",
+    "wasmtime",
+]
+resolver = "2"
+
+# The C Data Interface structs of arrow-rs are encoded by their C names in Clang CFI type ids (see ENABLE_CFI). Every
+# arrow-rs crate comes from the fork: they depend on each other through the fork's workspace.
+[patch.crates-io]
+arrow        = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-arith  = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-array  = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-buffer = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-cast   = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-csv    = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-data   = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-ipc    = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-json   = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-ord    = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-row    = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-schema = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-select = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-string = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+parquet      = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+# Avoids calling an `Fn` closure through `dyn FnMut`, which fails CFI: https://github.com/rust-lang/rust/issues/166062
+ipnet        = { git = "https://github.com/ClickHouse/ipnet", branch = "ClickHouse/2.12.2" }
+# Builds only the `rlib`. Cargo builds every crate type of a dependency, and the unused shared library fails to link in
+# cross builds, see https://github.com/rust-lang/cargo/issues/11232
+crc-fast     = { git = "https://github.com/ClickHouse/crc-fast-rust", branch = "ClickHouse/1.10.0" }
+
+# Debug builds use Cargo's default `dev` profile (`opt-level = 0`); keep the DWARF parser and its
+# parsing dependencies at `opt-level = 2` so Debug stateless tests (`02896`, `03641`) do not time out.
+[profile.dev.package._ch_rust_dwarf]
+opt-level = 2
+[profile.dev.package.gimli]
+opt-level = 2
+[profile.dev.package.object]
+opt-level = 2
+[profile.dev.package.memchr]
+opt-level = 2

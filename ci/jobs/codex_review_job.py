@@ -5,13 +5,17 @@ AI-based automated PR code review job, backed by the OpenAI Codex CLI
 Codex shells out to `gh` with `GH_CONFIG_DIR` unset (`GH_PREFIX`), so it runs as
 the app the job requires to be authenticated up front (`enable_gh_auth=True`).
 
-The agent writes a free-form Markdown summary to `REVIEW_FILE`. The job script
-then posts that summary via `python3 -m ci.praktika.gh post-or-update --tag review`
-so the top-level comment is always authored by the pre-authenticated app, not
-the agent's account. When the summary's Final Verdict is `✅ Approve`, the job also
+The agent writes a free-form Markdown summary to `REVIEW_FILE`. The job posts it into
+the `review` section of praktika's combined report comment (via
+`post_updateable_comment`), so it is always authored by the pre-authenticated app, not
+the agent's account, and embeds a hidden review-state marker in it (the hash of the
+reviewed change and the gate verdict) that `filter_job` and this job read to skip the
+whole job, or just the model pass, when the change was already reviewed. When the
+summary's Final Verdict is `✅ Approve`, the job also
 submits an `APPROVE` review on the reviewed commit, so the approval is recorded
 on GitHub (needed for compliance); any other verdict dismisses the app's earlier
-approvals of the PR.
+approvals of the PR. A review whose sessions the provider stopped as a cybersecurity risk does not
+approve: its summary comes from the fallback model and can miss a finding.
 
 The agent occasionally hits transient GitHub authorization errors mid-run
 ("Authorization error, you may need to run /login"). The whole attempt is
@@ -25,13 +29,25 @@ import os
 import re
 import shlex
 import subprocess
-import sys
 import tempfile
 import time
 import traceback
 import urllib.parse
 
+from ci.jobs.scripts.workflow_hooks.review_threads import (
+    REVIEW_COMMENT_TAG,
+    REVIEW_STATE_BLOCKED,
+    REVIEW_STATE_GREEN,
+    ai_review_bot_login,
+    ai_review_bot_rest_login,
+    fetch_live_labels,
+    fetch_review_state,
+    get_unresolved_review_threads_count,
+    review_state_marker,
+    review_threads_gate_bypassed,
+)
 from ci.praktika import Secret
+from ci.praktika._environment import _Environment
 from ci.praktika.gh import GH
 from ci.praktika.info import Info
 from ci.praktika.result import Result
@@ -45,6 +61,9 @@ GH_PREFIX = "env -u GH_CONFIG_DIR"
 # Retrying the whole sequence is the only reliable way to recover.
 MAX_ATTEMPTS = 3
 
+# Attempts at recording the verdict as a GitHub review, see `_update_approval`.
+APPROVAL_ATTEMPTS = 7
+
 # OpenAI API key for the Codex CLI, written into `$CODEX_HOME/auth.json`
 # via `codex login --with-api-key`.
 OPENAI_KEY_SECRET = "/ci/llm/openai_api_key"
@@ -57,6 +76,19 @@ FALLBACK_MODEL = "gpt-5.4"
 CYBER_RISK_FLAG = "flagged for possible cybersecurity risk"
 MODEL_AT_CAPACITY = "Selected model is at capacity"
 REVIEW_HEADER = "#### AI Review"
+STATUS_PREFIX = "Status:"
+VERDICT_APPROVE = "✅ Approve"
+VERDICT_REQUEST_CHANGES = "⚠️ Request changes"
+VERDICT_BLOCK = "❌ Block"
+# Nothing to change in the PR, but pre-existing issues it found have no GitHub issue yet.
+VERDICT_COMMENT = "💬 Comment"
+# The emoji variation selector and the spacing are optional, the words are matched case-insensitively.
+_VERDICT_PATTERNS = {
+    VERDICT_APPROVE: r"✅\s*(?i:approve)",
+    VERDICT_REQUEST_CHANGES: r"⚠\ufe0f?\s*(?i:request\s+changes)",
+    VERDICT_BLOCK: r"❌\s*(?i:block)",
+    VERDICT_COMMENT: r"💬\s*(?i:comment)",
+}
 
 
 def _join_prompt(*sections):
@@ -81,9 +113,9 @@ Review instructions:
 - Repo is checked out at PR head.
 - Post findings as individual inline review comments on specific lines.
 - Start the body of every new inline comment with its severity tag: `[Blocker]` for a `❌ Blockers`
-  finding, `[Major]` for a `⚠️ Majors` finding. The CI review-threads gate holds the full test suite
-  and the merge only on unresolved threads that are not tagged as non-blocking (`[Major]`, `[P2]`,
-  `[P3]`, `[Nit]`), see `ci/jobs/scripts/workflow_hooks/review_threads.py`.
+  finding, `[Major]` for a `⚠️ Majors` finding. This `Code Review` job turns red and holds the full
+  test suite and the merge only on unresolved threads that are not tagged as non-blocking (`[Major]`,
+  `[P2]`, `[P3]`, `[Nit]`), see `ci/jobs/scripts/workflow_hooks/review_threads.py`.
 """
 
 
@@ -99,7 +131,7 @@ Review target:
 """
 
 
-def _pre_review_tools(pr_number, repo_name):
+def _pre_review_tools(pr_number, repo_name, pr_url):
     return f"""\
 Tools:
 - Prefix every `gh` call with `{GH_PREFIX}`.
@@ -134,15 +166,36 @@ Tools:
 - Resolve or unresolve bot-authored review threads with:
   `{GH_PREFIX} python3 -m ci.praktika.gh resolve-pr-review-thread --thread-id <thread_node_id>`
   `{GH_PREFIX} python3 -m ci.praktika.gh unresolve-pr-review-thread --thread-id <thread_node_id>`.
+- List the issues, open and closed, that already link to this PR, including the ones earlier review runs
+  created for it, with:
+  `{GH_PREFIX} python3 -m ci.praktika.gh list-pr-referencing-issues --pr {pr_number} --repo {repo_name}`.
+  Unlike the search API, it also returns issues created seconds ago.
+- Look for an existing issue about each pre-existing defect, open and closed, with
+  `{GH_PREFIX} python3 -m ci.praktika.gh search-issues --term <name> [--term <name> ...] --repo {repo_name}`,
+  adding `--repo ClickHouse/ClickHouse` for `ClickHouse/ClickHouse-private`. All terms must match, so run several
+  short searches, one or two names each. Do NOT call `gh search issues`: it turns a quoted string into one exact
+  phrase and misses names written with punctuation. The search API allows 30 requests per minute.
+- Create an issue with:
+  `{GH_PREFIX} python3 -m ci.praktika.gh create-issue --title-file <title.txt> --body-file <body.md> --related {pr_url} --repo {repo_name}`,
+  adding `--label <label>` for each label. It prints the URL of the new issue. Do NOT call `gh issue create`
+  directly: a title passed on the command line has lost its backticks to the shell before.
+- To reproduce a finding, download a CI binary as described in
+  `.claude/skills/review/references/binaries.md` into `./ci/tmp`, and run it there.
+- Do NOT run `python3 -m ci.praktika run ...` (for example to run tests): you are inside a CI job, and
+  a nested local run replaces the state of this job in `ci/tmp` (the PR number, the job name), which
+  breaks the `ci.praktika.gh` wrappers above and the publishing of this review. Rely on the CI reports
+  of the PR for the test results.
 """
 
 
-def _pre_review_procedure(pr_url):
+def _pre_review_procedure(pr_url, repo_name):
+    login = ai_review_bot_login(repo_name)
+    rest_login = ai_review_bot_rest_login(repo_name)
     return f"""\
 Procedure:
-1. In GitHub discussions, "you" are the `clickhouse-gh` GitHub App. Its identity appears in two
-   forms depending on which GraphQL field returns it: `clickhouse-gh` in `author.login` (comments,
-   reviews) and `clickhouse-gh[bot]` in `resolvedBy.login` (review threads). Treat both as you.
+1. In GitHub discussions, "you" are the `{login}` GitHub App. Its identity appears in two
+   forms depending on which GraphQL field returns it: `{login}` in `author.login` (comments,
+   reviews) and `{rest_login}` in `resolvedBy.login` (review threads). Treat both as you.
 2. Fetch all prior discussion on this PR before reviewing.
 3. Provide a thorough review of {pr_url}. Read the current code and PR diff, not only the discussion.
 4. Read every reply on every thread. Treat each reply as a deliberate engineering decision by the
@@ -153,8 +206,9 @@ Procedure:
 5. Apply the same judgment to your own prior summary: drop findings that have been addressed, keep
    or sharpen the rest. Verify by reading the current code, not by trusting the author's reply.
    Findings the author dismissed but you still consider real STAY in the summary's `Findings`
-   section, marked `[dismissed by author -- <thread URL>]` with a one-line note on why you still
-   consider it real. Do NOT migrate them back to the inline thread.
+   section, after the other findings, with their thread link and location as usual. Their first
+   nested line is `- **Dismissed by author.**`, and the second is `- **Still open:**` followed by one
+   sentence on why the issue is still present in the current code. Nothing else. Do NOT migrate them back to the inline thread.
 6. On existing threads, post a new comment only in these two cases:
    (a) The author asked you a direct, answerable question (e.g. "what would the fix look like?",
        "do you have a repro?"). Answer it once and stop -- do not restate the original finding.
@@ -164,10 +218,11 @@ Procedure:
        "by design", "pathological", "no", a silent thread resolution are NOT fixed claims.
    In every other case, do not reply on the thread.
 7. Resolve and re-open only threads you created yourself: that means threads whose first entry in
-   `comments.nodes` has `author.login == "clickhouse-gh"`. Resolve such a thread when the issue no
-   longer holds in the current code. Re-open such a thread only when it is resolved AND the issue
-   is still present AND either:
-   (a) the thread's `resolvedBy.login` is `"clickhouse-gh[bot]"` (whether you resolved it
+   `comments.nodes` has `author.login == "{login}"`. Resolve such a thread when the issue no
+   longer holds in the current code, or when it is now listed in `Pre-existing issues`. Re-open such
+   a thread only when it is resolved AND the issue is still present AND it is not listed in
+   `Pre-existing issues` AND either:
+   (a) the thread's `resolvedBy.login` is `"{rest_login}"` (whether you resolved it
        prematurely or a later commit reintroduced the issue). Re-open silently, no reply needed.
    (b) case 6(b) fires -- re-open AND post the 6(b) reply in the same run.
    Never resolve or unresolve threads whose first comment was authored by anyone else.
@@ -182,18 +237,39 @@ Procedure:
    blockers in this review context: the build and Style Check jobs surface them with full toolchain
    output, so a review comment is pure noise. If you want to mention them, include them only as
    `💡 Nits` in the summary file, never as inline comments or as `❌ Blockers` / `⚠️ Majors`.
+10. Track every pre-existing defect that the PR does not claim to fix, so that it does not hold the approval.
+   This review runs in CI, so you create the missing issues yourself; a local review leaves them to the author.
+   (a) Look for an issue that tracks it, as described under ATTRIBUTION in the review skill, starting
+       with `list-pr-referencing-issues`.
+   (b) If there is none, run `list-pr-referencing-issues` once more right before creating it, because
+       another review run of this PR may have created it in the meantime, then create it with
+       `create-issue` in `{repo_name}`, following the rules for issues in `.claude/CLAUDE.md`. Create one
+       issue per cause and never create an issue twice: fix a wrong title or body with
+       `{GH_PREFIX} gh issue edit <number> --repo {repo_name} --title "$(cat <title.txt>)" --body-file <body.md>`
+       instead, where `<body.md>` ends with the line `Related: {pr_url}`, which `create-issue` added.
+   (c) List the defect in `Pre-existing issues` with `Tracked: <issue URL>`. Leave it `Not tracked` only
+       when creating the issue failed.
 """
 
 
-def _pre_review_output():
+def _pre_review_output(pr_url):
     return f"""\
 Output:
 Write a self-contained summary of ALL findings, regardless of previous summaries, as plain Markdown
 to {REVIEW_FILE} using the REQUESTED OUTPUT FORMAT from .claude/skills/review/SKILL.md:
 start with `---
 {REVIEW_HEADER}`, then use ##### for section headers.
+In the summary, every finding that has a review thread starts with a link to that thread, before its
+location, as in this line:
+    - [Link to the thread]({pr_url}#discussion_r<databaseId>) `<path>:<line>` <Impact>
+`<databaseId>` is the one of the first comment of the thread. After posting the batched review,
+fetch the threads again to get the ids of the new ones. A finding without a thread starts with its
+`<path>:<line>`.
 Do NOT post the summary yourself: the job script will post it after you finish.
-A Final Verdict of `✅ Approve` makes the job submit a GitHub approval of the PR on your behalf.
+The first line of the Final Verdict section must be exactly one of these lines, copied verbatim with no
+bold, list marker or other text on it: `{STATUS_PREFIX} {VERDICT_APPROVE}`, `{STATUS_PREFIX} {VERDICT_REQUEST_CHANGES}`,
+`{STATUS_PREFIX} {VERDICT_BLOCK}`, `{STATUS_PREFIX} {VERDICT_COMMENT}`. The job reads the verdict from this line, and `{STATUS_PREFIX} {VERDICT_APPROVE}`
+makes it submit a GitHub approval of the PR on your behalf.
 """
 
 
@@ -202,21 +278,24 @@ def _pre_review_prompt(info):
     return _join_prompt(
         _pre_review_instructions(),
         _review_target(info),
-        _pre_review_tools(info.pr_number, repo_name),
-        _pre_review_procedure(info.pr_url),
-        _pre_review_output(),
+        _pre_review_tools(info.pr_number, repo_name, info.pr_url),
+        _pre_review_procedure(info.pr_url, repo_name),
+        _pre_review_output(info.pr_url),
     )
 
 
-def _post_review():
-    """Post REVIEW_FILE as a PR comment. Raises on failure, failing the job."""
-    subprocess.run(
-        [
-            sys.executable, "-m", "ci.praktika.gh",
-            "post-or-update", "--tag", "review", "--file", REVIEW_FILE,
-        ],
-        check=True,
-    )
+def _post_review_comment(diff_hash, verdict):
+    """Write the review into the `review` section of praktika's combined report comment:
+    the agent's summary from REVIEW_FILE followed by the hidden review-state marker (the
+    change hash and the gate `verdict`), which `filter_job` and this job read on the next
+    run. This replaces any pending note the `review_state.py` pre-hook had added.
+
+    `native_jobs.py` reserves the `review` section with `None` (preserve), so it exists
+    for this update and is not wiped on a config re-run. Raises on failure."""
+    with open(REVIEW_FILE, encoding="utf-8") as f:
+        body = f"{f.read()}\n\n{review_state_marker(diff_hash, verdict)}\n"
+    if not GH.post_updateable_comment(comment_tags_and_bodies={REVIEW_COMMENT_TAG: body}):
+        raise RuntimeError("Failed to post the review comment")
 
 
 _APPROVED_REVIEWS_QUERY = """
@@ -236,25 +315,38 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
 
 
 def _review_approves():
-    """True if the `Status:` line of the last `Final Verdict` section in REVIEW_FILE is `✅ Approve`,
-    see the REQUESTED OUTPUT FORMAT in .claude/skills/review/SKILL.md. A summary without a status line,
-    or with the template's list of all statuses, is not an approval."""
+    """True if the last `Final Verdict` section in REVIEW_FILE states `✅ Approve` and no other verdict,
+    see the REQUESTED OUTPUT FORMAT in .claude/skills/review/SKILL.md. The section starts at the last line that is
+    only a `Final Verdict` heading. Its first `Status:` line is read if it has a verdict, otherwise the whole section, so a summary that drops the prefix or adds bold still counts.
+    No verdict, or more than one (such as the template's list of all statuses), is not an approval."""
     with open(REVIEW_FILE, encoding="utf-8") as f:
-        _, found, verdict = f.read().rpartition("Final Verdict")
-    status = re.search(r"Status:(.*)", verdict) if found else None
-    if not status:
-        print(f"WARNING: No Final Verdict status in {REVIEW_FILE}")
+        text = f.read()
+    # A rationale can mention "Final Verdict" or quote a `Status:` line, so match whole lines only.
+    headings = list(re.finditer(r"^\W*Final Verdict\W*$", text, re.MULTILINE))
+    if not headings:
+        print(f"WARNING: No Final Verdict in {REVIEW_FILE}")
         return False
-    status = status.group(1)
-    return "✅ Approve" in status and not re.search(r"Request changes|Block", status)
+
+    def find_verdicts(text):
+        text = text.replace("*", "")
+        return [verdict for verdict, pattern in _VERDICT_PATTERNS.items() if re.search(pattern, text)]
+
+    section = text[headings[-1].end():]
+    status = re.search(rf"^\W*{STATUS_PREFIX}(.*)", section, re.MULTILINE)
+    verdicts = find_verdicts(status.group(1)) if status else []
+    if not verdicts:
+        verdicts = find_verdicts(section)
+    if verdicts != [VERDICT_APPROVE]:
+        print(f"Final Verdict in {REVIEW_FILE} is not an approval, found verdicts: {verdicts}")
+        return False
+    return True
 
 
-def _update_approval(info):
+def _update_approval_once(info, cyber_risk_flagged):
     """Record the verdict as a GitHub review of the app: approve the reviewed commit on `✅ Approve`,
     otherwise dismiss the app's approvals left by earlier runs, so that a PR which needs changes does not
     keep an approval. A run for a commit that is no longer the PR head changes nothing: overlapping runs
-    for different commits may finish in any order, and only the head commit's verdict is current.
-    Raises on failure, failing the job."""
+    for different commits may finish in any order, and only the head commit's verdict is current."""
     repo = _pr_repository(info)
     owner, name = repo.split("/")
     variables = {"owner": owner, "name": name, "number": int(info.pr_number)}
@@ -275,7 +367,9 @@ def _update_approval(info):
         print(f"Commit {info.sha} is superseded by the PR head {pr['headRefOid']}, keeping the approval state")
         return
 
-    if _review_approves():
+    if cyber_risk_flagged:
+        print("Not approving: a review session was stopped as a cybersecurity risk")
+    elif _review_approves():
         if any((r.get("commit") or {}).get("oid") == info.sha for r in own_approvals):
             print(f"Commit {info.sha} is already approved")
             return
@@ -288,6 +382,7 @@ def _update_approval(info):
                 "event": "APPROVE",
             },
             strict=True,
+            retries=1,
         )
         return
 
@@ -301,7 +396,23 @@ def _update_approval(info):
                 "message": "AI review of a later commit does not approve the PR, see the `AI Review` comment.",
             },
             strict=True,
+            retries=1,
         )
+
+
+def _update_approval(info, cyber_risk_flagged):
+    """Run `_update_approval_once` until it succeeds. Each attempt re-reads the reviews, so a write that GitHub
+    applied but answered with an error is not sent again. Raises on persistent failure, failing the job."""
+    for attempt in range(1, APPROVAL_ATTEMPTS + 1):
+        try:
+            _update_approval_once(info, cyber_risk_flagged)
+            return
+        except Exception as e:  # noqa: BLE001 - a GitHub 5xx burst can outlast the retries of one call
+            if attempt == APPROVAL_ATTEMPTS:
+                raise
+            delay = min(15 * 2 ** (attempt - 1), 120)
+            print(f"WARNING: Approval update attempt {attempt}/{APPROVAL_ATTEMPTS} failed: {e}, retrying in {delay}s")
+            time.sleep(delay)
 
 
 def _add_cyber_risk_note(flagged_sessions, review_model):
@@ -390,7 +501,25 @@ def _run_codex_once(prompt, model):
         )
 
 
-def _run(prompt):
+def _restore_job_state(path, saved):
+    """Restore the state file of this job if the agent has replaced it.
+
+    The agent sometimes starts a nested local run (`python3 -m ci.praktika run ...`), which writes the
+    environment of a local run - without the PR number and with another job name - over the one of
+    this job. The review then cannot be posted, and the job result is reported under a wrong name.
+    """
+    current = None
+    if os.path.isfile(path):
+        with open(path, "r", encoding="utf-8") as f:
+            current = f.read()
+    if current == saved:
+        return
+    print(f"WARNING: the agent has changed {path}, restoring it")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(saved)
+
+
+def _run(prompt, flagged_sessions):
     """Run the Codex agent with retries, then post the review comment.
 
     Each attempt re-fetches secrets and re-runs the agent. The attempt counts
@@ -400,11 +529,18 @@ def _run(prompt):
     last_error = None
     model = MODEL
     review_model = model
-    flagged_sessions = []
+    # Make sure that the environment of this job is on disk before the agent can touch it.
+    _Environment.get()
+    environment_file = _Environment.file_name_static()
+    with open(environment_file, "r", encoding="utf-8") as f:
+        environment = f.read()
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
             review_model = model
-            result = _run_codex_once(prompt, model)
+            try:
+                result = _run_codex_once(prompt, model)
+            finally:
+                _restore_job_state(environment_file, environment)
             if CYBER_RISK_FLAG in result.info:
                 flagged_sessions.append((attempt, model))
                 print(f"WARNING: {model} flagged the review as a cybersecurity risk")
@@ -445,32 +581,119 @@ def _run(prompt):
 
     if flagged_sessions:
         _add_cyber_risk_note(flagged_sessions, review_model)
+    # The summary is posted by `review`, after the approval is reconciled, so its
+    # completion marker is written only once the whole review has finished.
 
-    # Post the summary from the job script so the job fails loudly if anything is broken.
-    _post_review()
+
+def _review_threads_gate(info, bypass):
+    """(blocked, description, verdict) of the review-threads gate from live state.
+
+    The job turns red while the PR has unresolved blocking AI review threads,
+    unless the `ignore-unresolved-threads` label bypasses the gate, or `bypass`
+    is set. `bypass` is true on a re-run of an already-reviewed commit: re-running
+    the job (manually, or by the reconciliation workflow after the threads were
+    resolved) is an explicit decision to proceed, so the gate goes green and only
+    records in the description that the threads were bypassed.
+
+    `verdict` is the recorded review state, and reflects the findings only
+    (`REVIEW_STATE_GREEN` iff there is no unresolved blocking thread), not the label
+    or re-run bypass: a verdict recorded under the bypass must not let a later run
+    without it skip the gate. Raises on API failure (the caller fails open)."""
+    count = get_unresolved_review_threads_count(pr=info.pr_number, repo=info.repo_name)
+    verdict = REVIEW_STATE_GREEN if count == 0 else REVIEW_STATE_BLOCKED
+    if review_threads_gate_bypassed(fetch_live_labels(info)):
+        return False, "review threads gate bypassed by CI label", verdict
+    if count == 0:
+        return False, "all review threads resolved", verdict
+    if bypass:
+        return False, f"{count} unresolved review thread(s) bypassed by re-run", verdict
+    return True, f"{count} unresolved review thread(s)", verdict
 
 
-def review():
-    info = Info()
-    if not info.pr_number:
-        print("Not a PR, skipping")
-        return
-
+def review(info, skip_model):
+    """Review the current change, unless `skip_model` - its change was already
+    reviewed (same `Info.change_diff_hash`), so the model pass is skipped and only the
+    live thread gate below applies. The review comment (summary + state marker) is
+    posted by the caller when the model ran; on a skip it keeps the previous one."""
     os.makedirs("./ci/tmp", exist_ok=True)
+    if skip_model:
+        print("This change was already reviewed - skipping the codex pass, evaluating the review threads only")
+        return
     prompt = _pre_review_prompt(info)
-    _run(prompt)
-    _update_approval(info)
+    flagged_sessions = []
+    try:
+        _run(prompt, flagged_sessions)
+    except Exception:
+        # A stopped session must not leave an earlier approval behind when the retries then fail.
+        if flagged_sessions:
+            _update_approval(info, cyber_risk_flagged=True)
+        raise
+    _update_approval(info, bool(flagged_sessions))
 
 
 if __name__ == "__main__":
     status = Result.Status.OK
-    info = ""
-    try:
-        review()
-    except Exception as e:
-        info = f"ERROR: {e}"
-        print(info)
-        traceback.print_exc()
-        status = Result.Status.FAIL
+    info_str = ""
+    # The job is not `allow_failure` (see `job_configs.py`), so any non-OK status
+    # turns `Mergeable Check` red and blocks the merge - a PR cannot be merged
+    # without a passing review. `do_not_block_pipeline_on_failure` is a separate
+    # axis: it keeps `pipeline_status` at "success" so the failure does not drop
+    # the jobs that `run_after` this one. Left off for a real blocking verdict (so
+    # the downstream matrix is dropped too), on for an infrastructure failure (the
+    # build/test matrix still runs while the merge stays blocked).
+    do_not_block = False
+    pr_info = Info()
+    if not pr_info.pr_number:
+        print("Not a PR, skipping")
+    else:
+        try:
+            diff_hash = pr_info.change_diff_hash()  # cached in kv, stable for the change
+            # The review state is read live, not from kv: a `rerun --failed` keeps the
+            # successful Config Workflow's kv snapshot, which predates the verdict this
+            # job recorded, so the cached state would be stale and make a re-run review
+            # the change again. The kv copy is for `filter_job` at config time only.
+            state = fetch_review_state(pr_info)  # (hash, verdict) or None
+            # The exact change was already reviewed if the recorded hash matches the
+            # current one: skip the model pass and only re-check the live threads.
+            reviewed_this_change = (
+                diff_hash is not None and bool(state) and state[0] == diff_hash
+            )
+            review(pr_info, skip_model=reviewed_this_change)
+            # A re-run of an already-reviewed change (a new attempt of the same run:
+            # the reconciliation workflow, or a manual re-run) is an explicit decision
+            # to proceed, so the gate goes green even if blocking threads remain. A
+            # fresh run of a new change (attempt 1) never bypasses, so an empty merge
+            # or any other push still gates on the threads.
+            is_rerun = str(pr_info.run_attempt or "1").isdigit() and int(pr_info.run_attempt) > 1
+            blocked, description, verdict = _review_threads_gate(
+                pr_info, bypass=reviewed_this_change and is_rerun
+            )
+            print(f"Review threads gate: blocked [{blocked}] ({description})")
+            info_str = description
+            # When the model ran, post the review comment with the summary and the
+            # state marker (the change hash and this verdict), which the next run reads
+            # to skip the model pass, or the whole job once the verdict is green. On a
+            # skip the previous comment and its marker are kept. The summary is posted
+            # even without a change hash (the diff was not stored) - then the marker
+            # just never matches and the change is reviewed again next time.
+            if not reviewed_this_change:
+                _post_review_comment(diff_hash, verdict)
+            if blocked:
+                status = Result.Status.FAIL
+        except Exception as e:
+            # An infrastructure failure (the model/provider or a GitHub API error)
+            # blocks the merge but must not drop the downstream matrix; the review
+            # is re-run on the next push or by the reconciliation workflow, and
+            # `retry_infra_failures.yml` leaves this failure alone.
+            info_str = f"ERROR: {e}"
+            print(info_str)
+            traceback.print_exc()
+            status = Result.Status.ERROR
+            do_not_block = True
 
-    Result.create_from(status=status, info=info).complete_job()
+    # `complete_job` exits non-zero on any non-OK status, so the GH check is red on
+    # both a block and an infra error; only the `do_not_block` flag above decides
+    # whether that failure also drops the downstream jobs.
+    Result.create_from(status=status, info=info_str).complete_job(
+        do_not_block_pipeline_on_failure=do_not_block
+    )

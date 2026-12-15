@@ -37,7 +37,7 @@ static_assert(!std::is_same_v<ColumnsHashing::SubRangeState<NullableWholeBlockSt
 constexpr size_t num_rows = 64;
 /// Long enough to hold sub-ranges on both sides of `min_rows_to_batch_pack_sub_range`.
 constexpr size_t num_long_rows = 1024;
-constexpr size_t min_batched_rows = PreparedState::min_rows_to_batch_pack_sub_range;
+constexpr size_t min_batched_rows = ColumnsHashing::min_rows_to_batch_pack_sub_range;
 
 struct KeyColumns
 {
@@ -129,7 +129,7 @@ struct NullableKeyColumns
 
         auto nullable = ColumnNullable::create(std::move(values), std::move(nulls));
         const ColumnNullable * nullable_column = nullable.get();
-        null_map = nullable_column->getNullMapData().data();
+        null_map = nullable->getNullMapData().data();
         nested.push_back(&nullable_column->getNestedColumn());
         holders.emplace_back(std::move(nullable));
         columns.push_back(holders.back().get());

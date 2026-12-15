@@ -1,0 +1,23 @@
+-- two metrics in one selector: no single metric range, so no range condition
+1
+2
+3
+0	1
+-- the metric selected by a regex of one alternative: the range is emitted
+1
+2
+1	1
+-- a second matcher on __name__ that no series of the metric fails: the range is still emitted
+1
+2
+1	1
+-- a second matcher on __name__ that every series of the metric fails: the probe falls back
+0
+0	1
+-- samples `id` of an equal but differently named type: no range condition, same rows
+1
+2
+1
+2
+1	1
+0	1
