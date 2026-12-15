@@ -636,6 +636,8 @@ bool optimizeVectorSearchWithVectorIndexSecondPass(QueryPlan::Node & /*root*/, S
                 {
                     auto new_filter_step = std::make_unique<FilterStep>(read_from_mergetree_step->getOutputHeader(), std::move(*pruned_filter_expression), filter_step->getFilterColumnName(), filter_step->removesFilterColumn());
                     new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
+                    if (filter_step->isRowLevelFilterAfterRead())
+                        new_filter_step->markAsRowLevelFilterAfterRead();
                     new_step = std::move(new_filter_step);
                 }
                 new_step->setStepDescription(*filter_or_prewhere_node->step);

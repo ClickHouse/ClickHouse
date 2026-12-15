@@ -1,0 +1,22 @@
+prewhere	2
+where	2
+throwIf	3
+movable condition in prewhere	1
+alias	55
+log	2
+policy then filter	2
+policy and filter steps	1	1
+array join	2
+array join lowered	2
+array join where	2
+array join where lowered	2
+pushable filter keeps prewhere	1
+merge	2
+distributed	2
+serialized plan	2
+serialized plan merge tree	2
+projection	20	1
+projection	30	1
+projection not used	0
+policy reads alias	10
+filter reads alias	10

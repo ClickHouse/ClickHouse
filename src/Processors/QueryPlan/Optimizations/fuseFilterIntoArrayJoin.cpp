@@ -24,6 +24,10 @@ size_t tryFuseFilterIntoArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Node
     if (!filter || parent_node->children.size() != 1)
         return 0;
 
+    /// The element filter would no longer be a step that the filters above cannot be moved below.
+    if (filter->isRowLevelFilterAfterRead())
+        return 0;
+
     auto * child_node = parent_node->children.front();
     auto * array_join = typeid_cast<ArrayJoinStep *>(child_node->step.get());
     if (!array_join || array_join->hasElementFilter())
