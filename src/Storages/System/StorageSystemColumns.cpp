@@ -17,6 +17,7 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/System/extractTablesFilter.h>
 #include <Storages/System/getQueriedColumnsMaskAndHeader.h>
+#include <Storages/System/StorageSystemTables.h>
 #include <Access/ContextAccess.h>
 #include <Databases/IDatabase.h>
 #include <Processors/Sources/NullSource.h>
@@ -143,11 +144,6 @@ protected:
             const std::string database_name = (*databases)[db_table_num].safeGet<std::string>();
             const std::string table_name = (*tables)[db_table_num].safeGet<std::string>();
             ++db_table_num;
-
-            /// A shortcut: if we don't allow to list this table in SHOW TABLES, also exclude it from system.columns.
-            /// Checked before the storage is touched: resolving an `Alias` may contact the remote server of its target.
-            if (need_to_check_access_for_tables && !access->isGranted(AccessType::SHOW_TABLES, database_name, table_name))
-                continue;
 
             ColumnsDescription columns;
             Names cols_required_for_partition_key;
@@ -513,11 +509,17 @@ void ReadFromSystemColumns::initializePipeline(QueryPipelineBuilder & pipeline, 
         const auto databases = DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{
             .with_datalake_catalogs = settings[Setting::show_data_lake_catalogs_in_system_tables],
             .with_remote_databases = settings[Setting::show_remote_databases_in_system_tables]});
+        const auto access = context->getAccess();
+        const bool need_to_check_access_for_databases = !access->isGranted(AccessType::SHOW_DATABASES);
+        const bool show_tables_granted_globally = access->isGranted(AccessType::SHOW_TABLES);
         for (const auto & [database_name, database] : databases)
         {
             if (database_name == DatabaseCatalog::TEMPORARY_DATABASE)
                 continue; /// We don't want to show the internal database for temporary tables in system.columns
             if (database_name_filter && !database_name_filter(database_name))
+                continue;
+            /// Names the user may not SHOW never reach the query's condition.
+            if (need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, database_name))
                 continue;
             database_column_mut->insert(database_name);
         }
@@ -555,9 +557,12 @@ void ReadFromSystemColumns::initializePipeline(QueryPipelineBuilder & pipeline, 
             const std::string database_name = (*database_column)[i].safeGet<std::string>();
             if (database_name.empty())
             {
+                detail::ShowTablesAccess external_tables_access(context, "", show_tables_granted_globally);
                 for (auto & [table_name, table] : external_tables)
                 {
                     if (table_name_filter && !table_name_filter(table_name))
+                        continue;
+                    if (!external_tables_access.isGranted(table_name))
                         continue;
                     storages[{"", table_name}] = table;
                     table_column_mut->insert(table_name);
@@ -566,14 +571,18 @@ void ReadFromSystemColumns::initializePipeline(QueryPipelineBuilder & pipeline, 
             else
             {
                 const DatabasePtr & database = databases.at(database_name);
+                detail::ShowTablesAccess show_tables_access(context, database_name, show_tables_granted_globally);
                 /// Enumerating a table means resolving its storage, so let the database skip the
                 /// names the query cannot ask for instead of walking everything it holds.
-                auto iterator = database->getTablesIterator(context, table_name_filter, /* skip_not_loaded */ false);
+                auto iterator = database->getTablesIterator(context, show_tables_access.narrowFilter(table_name_filter), /* skip_not_loaded */ false);
                 for (; iterator->isValid(); iterator->next())
                 {
+                    const String & table_name = iterator->name();
+                    /// Names the user may not SHOW never reach the query's condition.
+                    if (!show_tables_access.isGranted(table_name))
+                        continue;
                     if (const auto & table = iterator->table())
                     {
-                        const String & table_name = iterator->name();
                         storages[{database_name, table_name}] = table;
                         table_column_mut->insert(table_name);
                     }

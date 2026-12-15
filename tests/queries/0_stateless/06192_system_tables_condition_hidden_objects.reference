@@ -1,0 +1,45 @@
+system.databases
+3
+3
+0
+system.tables
+3
+3
+1
+1
+0
+3
+system.columns
+1
+1
+3
+3
+system.detached_tables
+1
+1
+0
+0
+visible objects
+	visible
+_col	c
+_wild	abc
+	visible	x
+_col	c	x
+_wild	abc	x
+3
+same name in two databases
+_wild	abc	Memory
+1
+_wild	abc	x
+_wild	abd
+c
+hidden tables are not enumerated
+c
+c
+enum_columns	1
+enum_tables	2
+full access
+1
+1
+2
+1
