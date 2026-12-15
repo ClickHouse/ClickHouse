@@ -2349,8 +2349,8 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             {
                 /// The column name in the tuple type keeps two missing columns apart: an `arrayJoin` over each expands on its own.
                 auto tuple_type = DataTypeTuple::hasValidElementNames({column_name})
-                    ? std::make_shared<DataTypeTuple>(DataTypes{merge_column->type}, Strings{column_name})
-                    : std::make_shared<DataTypeTuple>(DataTypes{merge_column->type});
+                    ? make_intrusive<DataTypeTuple>(DataTypes{merge_column->type}, Strings{column_name})
+                    : make_intrusive<DataTypeTuple>(DataTypes{merge_column->type});
                 missing_column_defaults.emplace(column_name, foldConstantCast(createCastFunction(
                     std::make_shared<ConstantNode>(Tuple{default_value}, tuple_type), tuple_type, modified_context)));
             }
