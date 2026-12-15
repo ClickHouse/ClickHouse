@@ -132,7 +132,7 @@ bool isSnapshotSketch(const PuffinBlob & blob, Int64 snapshot_id, const std::uno
 /// Nothing for a malformed schema id.
 std::optional<Int64> parseSchemaId(const String & value)
 {
-    Int64 schema_id;
+    Int64 schema_id = 0;
     if (!tryParse(schema_id, value))
         return {};
     return schema_id;
