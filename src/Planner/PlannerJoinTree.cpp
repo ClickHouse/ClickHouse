@@ -2625,7 +2625,6 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 {
                     appendSetsFromActionsDAG(additional_filters_info->actions, useful_sets);
 
-                    /// The read cannot take the filter, so it runs after the read like such a row policy: only what is safe on its rejected rows runs first.
                     const bool additional_filters_after_read_needed = !typeid_cast<const StorageDistributed *>(storage.get())
                         && (select_query_options.build_logical_plan || row_policy_filter_after_read.has_value()
                             || !canApplyAdditionalTableFiltersInRead(*storage, storage_snapshot, additional_filters_info->actions));

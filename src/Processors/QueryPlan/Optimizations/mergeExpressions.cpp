@@ -163,11 +163,10 @@ size_t tryMergeFilters(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const 
 
         const auto & child_filter_node = child_actions.findInOutputs(child_filter->getFilterColumnName());
 
-        /// A row policy and `additional_table_filters` applied after the read stay independent steps.
         if (child_filter->isRowLevelFilterAfterRead() && parent_filter->isRowLevelFilterAfterRead())
             return 0;
 
-        /// The merged filter is not always split back into its AND chain, so over a late row-level filter merge only what is safe on the rows it rejects.
+        /// Over a late row-level filter, merge only what is safe on the rows it rejects.
         if (isOverReadWithRowLevelFilterAfterIt(*child_node))
         {
             const auto & upper_filter_node = parent_actions.findInOutputs(parent_filter->getFilterColumnName());

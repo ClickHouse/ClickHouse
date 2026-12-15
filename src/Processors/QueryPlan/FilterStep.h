@@ -177,9 +177,8 @@ private:
     std::optional<bool> optimize_constant_columns_after_filter;
 };
 
-/// Does the atom contain stateful functions, functions with observable side effects (like `sleep`),
-/// or functions that are not deterministic in the scope of the query (like `rand` or `rowNumberInBlock`)?
-/// Such an atom must not be evaluated on fewer rows than in the original order, so no atom can be moved in front of it.
+/// Does the atom contain a stateful, side-effecting (`sleep`) or query-nondeterministic (`rand`, `rowNumberInBlock`) function?
+/// No atom can be moved in front of such an atom, which must not be evaluated on fewer rows.
 bool hasOrderSensitiveFunctions(const ActionsDAG::Node * atom);
 
 /// Does the AND chain have a column or constant atom? Such an atom is never split off, so it is evaluated in the last filter of the chain.
