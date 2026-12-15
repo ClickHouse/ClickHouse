@@ -20,7 +20,7 @@ SharedHeader makeHeader(const Names & names)
     Block header;
     for (const auto & name : names)
     {
-        auto type = std::make_shared<DataTypeUInt64>();
+        auto type = DB::make_intrusive<DataTypeUInt64>();
         header.insert({type->createColumn(), type, name});
     }
     return std::make_shared<const Block>(std::move(header));

@@ -7,7 +7,7 @@
 -- the buckets and the zero bucket of an integer histogram add up to count_int, or to at most count_int when sum is NaN
 -- custom buckets: finite increasing bounds covering the positive side, no negative side, no zero bucket; exponential buckets have no bounds
 -- nothing of a rejected insert is written
-0	0	0
+0	0
 -- the accepted histograms are stored as sent (one per timestamp)
 100000	false	unknown	0	0	0	0	0	[]	[]	0	[]	[]
 101000	false	gauge	0	0	0	0	0	[]	[]	0	[]	[]

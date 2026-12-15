@@ -10,6 +10,11 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# `compatibility` in a subquery would also change `parallel_replicas_plan_based`, and a subquery with another
+# implementation of parallel replicas than the query is rejected, so pin it for the whole test.
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --parallel_replicas_plan_based 0"
+CLICKHOUSE_URL="${CLICKHOUSE_URL}&parallel_replicas_plan_based=0"
+
 # Settings profiles are server-global, so the name carries the test database.
 PROFILE="p_compat_05175_${CLICKHOUSE_DATABASE}"
 
