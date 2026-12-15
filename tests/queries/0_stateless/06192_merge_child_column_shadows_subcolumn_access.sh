@@ -44,8 +44,30 @@ $CLICKHOUSE_CLIENT -q "GRANT SELECT(id, \`t.a\`) ON $CLICKHOUSE_DATABASE.src TO 
 run "SELECT(id, \`t.a\`) does not"
 $CLICKHOUSE_CLIENT -q "REVOKE SELECT ON $CLICKHOUSE_DATABASE.src FROM $user;"
 
+# A `Distributed` child whose `t` is an `ALIAS` runs the query itself.
+$CLICKHOUSE_CLIENT -q "
+DROP TABLE IF EXISTS dsrc;
+DROP TABLE IF EXISTS dist;
+DROP TABLE IF EXISTS dmrg;
+
+CREATE TABLE dsrc (id UInt32, \`t.a\` UInt8) ENGINE = Memory;
+INSERT INTO dsrc VALUES (2, 99);
+CREATE TABLE dist (id UInt32, t Tuple(a UInt8) ALIAS tuple(toUInt8(id)), \`t.a\` UInt8) ENGINE = Distributed(test_shard_localhost, currentDatabase(), dsrc);
+CREATE TABLE dmrg (id UInt32, t Tuple(a UInt8)) ENGINE = Merge(currentDatabase(), '^dist\$');
+
+GRANT SELECT ON $CLICKHOUSE_DATABASE.dmrg TO $user;
+GRANT SELECT(id, t) ON $CLICKHOUSE_DATABASE.dist TO $user;
+"
+
+echo "=== SELECT(id, t) on a Distributed child does not read its t.a ==="
+$CLICKHOUSE_CLIENT --user "$user" -q "SELECT id FROM dmrg WHERE t.a = 99 SETTINGS prefer_localhost_replica = 0"
+$CLICKHOUSE_CLIENT --user "$user" -q "SELECT id, t.a FROM dmrg WHERE t.a = 2 SETTINGS prefer_localhost_replica = 0"
+
 $CLICKHOUSE_CLIENT -q "
 DROP USER $user;
+DROP TABLE dmrg;
+DROP TABLE dist;
+DROP TABLE dsrc;
 DROP TABLE mrg;
 DROP TABLE src;
 "

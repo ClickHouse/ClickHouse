@@ -542,6 +542,24 @@ std::optional<NameSet> StorageMerge::supportedPrewhereColumns() const
                 if (auto merge_column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column.name);
                     merge_column && merge_column->isSubcolumn())
                     supported_columns.erase(merge_column->getNameInStorage());
+
+            /// Or its subcolumn `t.a.b` of `t` for the subcolumn `t.a.b` of the `Merge` column `t.a`.
+            for (const auto & subcolumn : table_columns.getSubcolumns(column.name))
+                if (auto merge_column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, subcolumn.name);
+                    merge_column && merge_column->isSubcolumn() && merge_column->getNameInStorage() != column.name)
+                    supported_columns.erase(merge_column->getNameInStorage());
+
+            /// Or a path `j.a.b` of the `Merge` column `j.a` through its column `j` with dynamic subcolumns.
+            if (const auto * merge_column = columns.tryGet(column.name);
+                column.type->hasDynamicSubcolumns() && (!merge_column || !merge_column->type->hasDynamicSubcolumns()))
+            {
+                const String prefix = column.name + ".";
+                std::erase_if(supported_columns, [&](const auto & name)
+                {
+                    const auto * shadowed_column = name.starts_with(prefix) ? columns.tryGet(name) : nullptr;
+                    return shadowed_column && shadowed_column->type->hasDynamicSubcolumns();
+                });
+            }
         }
 
         /// A column the child does not declare at all fails the same way: it is stripped from the
@@ -2163,7 +2181,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                 continue;
 
             /// The child can produce this value, so it must not be replaced by a default.
-            if (isSubcolumnOfAliasColumn(storage_columns, column_name))
+            if (!is_shadowed && isSubcolumnOfAliasColumn(storage_columns, column_name))
                 continue;
 
             auto merge_column = merge_storage_snapshot->tryGetColumn(
@@ -3271,7 +3289,7 @@ void ReadFromMerge::convertAndFilterSourceStream(
                 String name_in_storage(name_in_storage_view);
                 String subcolumn_name(subcolumn_name_view);
 
-                if (!child_header.has(name_in_storage))
+                if (!child_header.has(name_in_storage) || (is_shadowed && name_in_storage != *shadowed_column))
                     continue;
 
                 auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::All, name_in_storage);

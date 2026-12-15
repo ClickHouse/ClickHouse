@@ -57,6 +57,35 @@ CREATE TABLE rm (id UInt32, t Tuple(a Tuple(b UInt8))) ENGINE = Merge(currentDat
 SELECT '-- nested';
 SELECT id, t.a.b, t.a FROM rm ORDER BY id;
 
+DROP TABLE IF EXISTS o1;
+DROP TABLE IF EXISTS om;
+
+-- Here the `Merge` table's `t.a` is declared before `t` and owns `t.a.b`, while the child's `t` does.
+CREATE TABLE o1 (id UInt32, t Tuple(a Tuple(b UInt8)), `t.a` Tuple(b UInt8)) ENGINE = Memory;
+INSERT INTO o1 VALUES (1, tuple(tuple(99)), tuple(2));
+CREATE TABLE om (id UInt32, `t.a` Tuple(b UInt8), t Tuple(a Tuple(b UInt8))) ENGINE = Merge(currentDatabase(), '^o1$');
+
+SELECT '-- merge column order';
+SELECT t.a.b FROM om;
+SELECT t, t.a.b FROM om;
+SELECT t.a.b, t.a, t FROM om;
+SELECT t.a.b FROM om PREWHERE t.a.b = 2; -- { serverError ILLEGAL_PREWHERE }
+
+DROP TABLE IF EXISTS jc;
+DROP TABLE IF EXISTS jm;
+
+-- The child reads the path `j.a.b` of the `Merge` column `j.a` from its own `JSON` column `j`.
+CREATE TABLE jc (id UInt32, j JSON, `j.a` JSON, `j.x` UInt8) ENGINE = MergeTree ORDER BY id;
+INSERT INTO jc VALUES (1, '{"a":{"b":99}}', '{"b":2}', 7);
+CREATE TABLE jm (id UInt32, `j.a` JSON, `j.x` UInt8) ENGINE = Merge(currentDatabase(), '^jc$');
+
+SELECT '-- json path';
+SELECT id, j.a.b FROM jm;
+SELECT id FROM jm WHERE j.a.b = 2 SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
+SELECT id FROM jm PREWHERE j.a.b = 2; -- { serverError ILLEGAL_PREWHERE }
+-- `j.x` has no subcolumns, so the child reads it as is.
+SELECT id, j.x FROM jm PREWHERE j.x = 7;
+
 DROP TABLE IF EXISTS q1;
 DROP TABLE IF EXISTS q2;
 DROP TABLE IF EXISTS qm;
@@ -133,6 +162,24 @@ SELECT sum(t.a) FROM dm SETTINGS prefer_localhost_replica = 1;
 -- A JOIN reads the `Distributed` child at `FetchColumns`.
 SELECT d.id, d.t, d.t.a FROM dm AS d INNER JOIN (SELECT toUInt32(number) AS id FROM numbers(3)) AS r ON d.id = r.id ORDER BY d.id; -- { serverError NOT_IMPLEMENTED }
 
+DROP TABLE IF EXISTS e1;
+DROP TABLE IF EXISTS de;
+DROP TABLE IF EXISTS em;
+
+-- The `Distributed` child's `t` is an `ALIAS`.
+CREATE TABLE e1 (id UInt32, `t.a` UInt8) ENGINE = Memory;
+INSERT INTO e1 VALUES (2, 99);
+CREATE TABLE de (id UInt32, t Tuple(a UInt8) ALIAS tuple(toUInt8(id)), `t.a` UInt8) ENGINE = Distributed(test_shard_localhost, currentDatabase(), e1);
+CREATE TABLE em (id UInt32, t Tuple(a UInt8)) ENGINE = Merge(currentDatabase(), '^de$');
+
+SELECT '-- distributed alias';
+SELECT id, t, t.a FROM em SETTINGS prefer_localhost_replica = 0;
+SELECT id, t.a FROM em WHERE t.a = 2 SETTINGS prefer_localhost_replica = 0;
+SELECT id FROM em WHERE t.a = 99 SETTINGS prefer_localhost_replica = 0;
+
+DROP TABLE em;
+DROP TABLE de;
+DROP TABLE e1;
 DROP TABLE dm;
 DROP TABLE d2;
 DROP TABLE d1;
@@ -147,6 +194,10 @@ DROP TABLE g1;
 DROP TABLE qm;
 DROP TABLE q2;
 DROP TABLE q1;
+DROP TABLE jm;
+DROP TABLE jc;
+DROP TABLE om;
+DROP TABLE o1;
 DROP TABLE rm;
 DROP TABLE r2;
 DROP TABLE r1;

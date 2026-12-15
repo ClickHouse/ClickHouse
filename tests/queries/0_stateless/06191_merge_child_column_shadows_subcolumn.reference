@@ -25,6 +25,14 @@
 -- nested
 1	1	(1)
 2	2	(2)
+-- merge column order
+2
+((99))	2
+2	(2)	((99))
+-- json path
+1	2
+1
+1	7
 -- qbit
 1	00
 2	00
@@ -53,3 +61,6 @@
 2	2
 3
 3
+-- distributed alias
+2	(2)	2
+2	2
