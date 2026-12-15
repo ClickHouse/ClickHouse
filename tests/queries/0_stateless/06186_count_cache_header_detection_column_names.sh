@@ -12,7 +12,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 DATA_FILE="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 trap 'rm -f "${DATA_FILE}"_*' EXIT
 
-SETTINGS="use_cache_for_count_from_files = 1, optimize_count_from_files = 1, schema_inference_use_cache_for_file = 1, input_format_csv_detect_header = 1, input_format_tsv_detect_header = 1, input_format_custom_detect_header = 1"
+# `count()` uses the cache only with `optimize_count_from_files` and `optimize_trivial_count_query`,
+# which the runner turns off at random.
+SETTINGS="use_cache_for_count_from_files = 1, optimize_count_from_files = 1, optimize_trivial_count_query = 1, schema_inference_use_cache_for_file = 1, input_format_csv_detect_header = 1, input_format_tsv_detect_header = 1, input_format_custom_detect_header = 1"
 STRUCTURE="'c1 String, c2 String'"
 
 # The file is aged with `touch -d`, because a cache entry is dropped when the file is not older than the entry.
@@ -74,7 +76,7 @@ SELECT count() FROM system.schema_inference_cache WHERE endsWith(source, '$(base
 
 echo "-- s3 and url"
 S3_URL="http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}"
-REMOTE_SETTINGS="use_cache_for_count_from_files = 1, optimize_count_from_files = 1, schema_inference_use_cache_for_s3 = 1, schema_inference_use_cache_for_url = 1, input_format_csv_detect_header = 1"
+REMOTE_SETTINGS="use_cache_for_count_from_files = 1, optimize_count_from_files = 1, optimize_trivial_count_query = 1, schema_inference_use_cache_for_s3 = 1, schema_inference_use_cache_for_url = 1, input_format_csv_detect_header = 1"
 for i in 1 2; do
     ${CLICKHOUSE_CLIENT} --query "INSERT INTO FUNCTION s3('${S3_URL}_${i}.csv', 'test', 'testtest', 'CSVWithNames', 'a UInt64, b UInt64') SELECT number, number FROM numbers(2) SETTINGS s3_truncate_on_insert = 1"
 done
