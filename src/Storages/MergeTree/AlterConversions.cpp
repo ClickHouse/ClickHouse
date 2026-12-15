@@ -505,7 +505,14 @@ PrewhereExprSteps AlterConversions::getMutationSteps(
             ? header.findByName(column.getNameInStorage())
             : nullptr;
         if (column_in_storage)
-            subcolumns_dag = ActionsDAG::merge(std::move(subcolumns_dag), createSubcolumnsExtractionActions(Block{*column_in_storage}, {column.name}, context));
+        {
+            /// The mutation's `_CAST` produces the logical type without its custom serialization.
+            /// Derive subcolumns such as `vec.quantized` from the new values using the storage type.
+            auto input = *column_in_storage;
+            if (input.type->equals(*column.getTypeInStorage()))
+                input.type = column.getTypeInStorage();
+            subcolumns_dag = ActionsDAG::merge(std::move(subcolumns_dag), createSubcolumnsExtractionActions(Block{input}, {column.name}, context));
+        }
     }
 
     if (!subcolumns_dag.getOutputs().empty())
