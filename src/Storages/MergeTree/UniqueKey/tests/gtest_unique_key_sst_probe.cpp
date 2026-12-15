@@ -8,7 +8,12 @@
 #include <Storages/MergeTree/UniqueKey/UniqueKeyEncoding.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeySSTProbe.h>
 
+#include <Common/CurrentMemoryTracker.h>
+#include <Common/CurrentThread.h>
+#include <Common/MemoryTracker.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ThreadStatus.h>
+#include <Common/scope_guard_safe.h>
 
 #include <Disks/DiskLocal.h>
 #include <Disks/SingleDiskVolume.h>
@@ -51,6 +56,7 @@ namespace ProfileEvents
 
 namespace DB::ErrorCodes
 {
+    extern const int MEMORY_LIMIT_EXCEEDED;
     extern const int SUPPORT_IS_DISABLED;
 }
 
@@ -112,7 +118,7 @@ namespace
     /// `writeFromBlock` callers. Keys are inserted in input order.
     Block makeUInt64Block(const std::vector<UInt64> & keys)
     {
-        auto type_u64 = std::make_shared<DataTypeUInt64>();
+        auto type_u64 = make_intrusive<DataTypeUInt64>();
         auto col = type_u64->createColumn();
         auto * typed = typeid_cast<ColumnUInt64 *>(col.get());
         for (UInt64 k : keys)
@@ -355,7 +361,7 @@ TEST_F(SSTFixture, RowNumbersMonotonic)
 /// memory sort + `_part_offset` row_number derivation.
 TEST_F(SSTFixture, UnsortedBlockSortedBeforeWrite)
 {
-    auto type_u64 = std::make_shared<DataTypeUInt64>();
+    auto type_u64 = make_intrusive<DataTypeUInt64>();
     auto col = type_u64->createColumn();
     auto * typed = typeid_cast<ColumnUInt64 *>(col.get());
     std::vector<UInt64> values{500, 100, 900, 200, 300, 800, 400, 700, 600, 1000};
@@ -411,7 +417,7 @@ TEST_F(SSTFixture, UnsortedBlockSortedBeforeWrite)
 /// `SstFileWriter::Put` would reject it.
 TEST_F(SSTFixture, UnsortedNullableSortsConsistently)
 {
-    auto type_nullable_u64 = makeNullable(std::make_shared<DataTypeUInt64>());
+    auto type_nullable_u64 = makeNullable(make_intrusive<DataTypeUInt64>());
     auto col = type_nullable_u64->createColumn();
 
     /// Mix: non-null 50, NULL, non-null 10, non-null 30. Insert order
@@ -457,7 +463,7 @@ TEST_F(SSTFixture, UnsortedNullableSortsConsistently)
 /// permutation), not the source-row index.
 TEST_F(SSTFixture, UnsortedWithCallerPermutationStoresPartOffset)
 {
-    auto type_u64 = std::make_shared<DataTypeUInt64>();
+    auto type_u64 = make_intrusive<DataTypeUInt64>();
     auto col = type_u64->createColumn();
     auto * typed = typeid_cast<ColumnUInt64 *>(col.get());
     /// Source-order UKs: 500, 100, 900, 200, 300.
@@ -504,7 +510,7 @@ TEST_F(SSTFixture, UnsortedWithCallerPermutationStoresPartOffset)
 /// the expected SST shape (sorted keys + monotonic row_numbers).
 TEST_F(SSTFixture, WriteFromBlockProducesSortedSST)
 {
-    auto type_u64 = std::make_shared<DataTypeUInt64>();
+    auto type_u64 = make_intrusive<DataTypeUInt64>();
     auto col = type_u64->createColumn();
     auto * typed = typeid_cast<ColumnUInt64 *>(col.get());
     constexpr size_t N = 64;
@@ -537,7 +543,7 @@ TEST_F(SSTFixture, WriteFromBlockProducesSortedSST)
 /// (encoder static_casts based on getDataType(), UB on ColumnConst).
 TEST_F(SSTFixture, WriteFromBlockConstUKColumnAccepted)
 {
-    auto type_u64 = std::make_shared<DataTypeUInt64>();
+    auto type_u64 = make_intrusive<DataTypeUInt64>();
     auto inner = type_u64->createColumn();
     typeid_cast<ColumnUInt64 *>(inner.get())->insertValue(42);
     ColumnPtr const_col = ColumnConst::create(std::move(inner), 1);
@@ -597,7 +603,7 @@ TEST_F(SSTFixture, DuplicateKeyInBlockRejected)
 /// and every key round-trips.
 TEST_F(SSTFixture, WriteDenseIndexDescPrefixFallsBackToUnsorted)
 {
-    auto type_u64 = std::make_shared<DataTypeUInt64>();
+    auto type_u64 = make_intrusive<DataTypeUInt64>();
     auto col = type_u64->createColumn();
     auto * typed = typeid_cast<ColumnUInt64 *>(col.get());
     /// DESC physical layout, as a part ordered by `k DESC` would store it.
@@ -672,6 +678,59 @@ TEST_F(SSTFixture, MidStreamFailurePropagatesCleanly)
     EXPECT_FALSE(std::filesystem::exists(finalPath()));
 }
 
+/// Red if finishing a build whose Bloom filter exceeds the memory limit allocates it anyway
+/// instead of failing with `MEMORY_LIMIT_EXCEEDED`.
+TEST_F(SSTFixture, FinishRefusesBloomFilterPastMemoryLimit)
+{
+    constexpr UInt32 num_keys = 1'000'000;
+    constexpr auto filter_bytes = static_cast<Int64>(num_keys * SSTIndexWriter::BLOOM_BITS_PER_KEY / 8);
+
+    SSTIndexWriter writer(*storage, getContext().context);
+    std::string key(sizeof(UInt64), '\0');
+    for (UInt32 i = 0; i < num_keys; ++i)
+    {
+        const UInt64 big_endian = __builtin_bswap64(i);
+        std::memcpy(key.data(), &big_endian, sizeof(big_endian));
+        writer.addEncoded(key, i);
+    }
+
+    MainThreadStatus::getInstance();
+    auto & thread_tracker = CurrentThread::get().memory_tracker;
+    const Int64 saved_untracked_limit = CurrentThread::get().untracked_memory_limit;
+    const Int64 saved_hard_limit = thread_tracker.getHardLimit();
+    const UInt64 saved_min_alloc_to_throw = CurrentMemoryTracker::getMinAllocationSizeBytesToThrow();
+    auto lift_limits = [&]
+    {
+        thread_tracker.setHardLimit(saved_hard_limit);
+        CurrentThread::get().untracked_memory_limit = saved_untracked_limit;
+        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(saved_min_alloc_to_throw);
+    };
+    SCOPE_EXIT_SAFE(lift_limits());
+
+    /// Track every allocation, never refuse one in `operator new` (the production default), and set a limit
+    /// that fits only half the filter.
+    CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(0);
+    CurrentThread::get().untracked_memory_limit = 0;
+    CurrentThread::flushUntrackedMemory();
+    thread_tracker.resetCounters();
+    thread_tracker.setHardLimit(filter_bytes / 2);
+
+    int code = 0;
+    try
+    {
+        writer.finish(checksums, /*fsync=*/false);
+    }
+    catch (const Exception & e)
+    {
+        code = e.code();
+    }
+    /// Lift the limits before the assertions, which allocate.
+    lift_limits();
+
+    EXPECT_EQ(code, ErrorCodes::MEMORY_LIMIT_EXCEEDED);
+    EXPECT_FALSE(checksums.files.contains(SSTIndexWriter::FILE_NAME));
+}
+
 #endif  // USE_ROCKSDB
 
 /// ---------------------------------------------------------------------------
@@ -716,7 +775,7 @@ TEST(UniqueKeyNoRocksDB, StaticWritersThrowSupportIsDisabled)
     col->insert(Field(UInt64(1)));
     col->insert(Field(UInt64(2)));
     Block block{
-        {col->getPtr(), std::make_shared<DataTypeUInt64>(), "a"}
+        {col->getPtr(), make_intrusive<DataTypeUInt64>(), "a"}
     };
 
     Names uk_names{"a"};
@@ -779,7 +838,7 @@ TEST(UniqueKeyNoRocksDB, WriteDenseIndexOnInsertThrowsSupportIsDisabled)
     col->insert(Field(UInt64(1)));
     col->insert(Field(UInt64(2)));
     Block block{
-        {col->getPtr(), std::make_shared<DataTypeUInt64>(), "a"}
+        {col->getPtr(), make_intrusive<DataTypeUInt64>(), "a"}
     };
 
     auto metadata = std::make_shared<StorageInMemoryMetadata>();

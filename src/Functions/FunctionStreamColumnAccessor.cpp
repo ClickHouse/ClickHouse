@@ -126,4 +126,52 @@ ORDER BY x;
     factory.registerAlias("rowTime", getStreamColumnAccessorName(StreamColumn::TimeAttribute));
 }
 
+REGISTER_FUNCTION(WindowStart)
+{
+    FunctionDocumentation::Description description = R"(
+Returns the start of the window of the current row of a stream. The start belongs to the window.
+
+A stream has windows when it is read with `STREAM ... WATERMARK ... TUMBLE` or `STREAM ... WATERMARK ... HOP`.
+Only the rows that a window aggregation returns have a window. For other rows the function throws an exception.
+    )";
+    FunctionDocumentation::Syntax syntax = "windowStart()";
+    FunctionDocumentation::Arguments arguments = {};
+    FunctionDocumentation::ReturnedValue returned_value = {
+        "Returns the start of the window of the current row, of the type of the `WATERMARK FOR` column.",
+        {"Date", "Date32", "DateTime", "DateTime64"}};
+    FunctionDocumentation::Examples examples = {};
+    FunctionDocumentation::IntroducedIn introduced_in = {26, 12};
+    FunctionDocumentation::Category category = FunctionDocumentation::Category::Other;
+    FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
+
+    factory.registerFunction(
+        getStreamColumnAccessorName(StreamColumn::WindowStart),
+        [](ContextPtr) -> FunctionPtr { return std::make_shared<FunctionStreamColumnAccessor>(StreamColumn::WindowStart, nullptr); },
+        documentation);
+}
+
+REGISTER_FUNCTION(WindowEnd)
+{
+    FunctionDocumentation::Description description = R"(
+Returns the end of the window of the current row of a stream. The end does not belong to the window.
+
+A stream has windows when it is read with `STREAM ... WATERMARK ... TUMBLE` or `STREAM ... WATERMARK ... HOP`.
+Only the rows that a window aggregation returns have a window. For other rows the function throws an exception.
+    )";
+    FunctionDocumentation::Syntax syntax = "windowEnd()";
+    FunctionDocumentation::Arguments arguments = {};
+    FunctionDocumentation::ReturnedValue returned_value = {
+        "Returns the end of the window of the current row, of the type of the `WATERMARK FOR` column.",
+        {"Date", "Date32", "DateTime", "DateTime64"}};
+    FunctionDocumentation::Examples examples = {};
+    FunctionDocumentation::IntroducedIn introduced_in = {26, 12};
+    FunctionDocumentation::Category category = FunctionDocumentation::Category::Other;
+    FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
+
+    factory.registerFunction(
+        getStreamColumnAccessorName(StreamColumn::WindowEnd),
+        [](ContextPtr) -> FunctionPtr { return std::make_shared<FunctionStreamColumnAccessor>(StreamColumn::WindowEnd, nullptr); },
+        documentation);
+}
+
 }

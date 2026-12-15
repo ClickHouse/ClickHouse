@@ -30,6 +30,7 @@
 #include <Common/HashTable/HashMap.h>
 #include <Common/TargetSpecific.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/TimeSeries/TimeSeriesTimestampLimits.h>
 
 
 namespace DB
@@ -874,8 +875,8 @@ private:
         /// The start of bucket #0 is always representable in Int64 (the width is shortened when bucket #0 is clamped
         /// at the type minimum), so `end - (width - 1)` can't overflow.
         const Int64 grid_scale_start_time = toInt64(first_bucket_end) - (static_cast<Int64>(first_bucket_width) - 1);
-        const Int64 start_time = std::max(divideRoundingUp(grid_scale_start_time, column_to_grid_multiplier), static_cast<Int64>(minRepresentableTime()));
-        const Int64 end_time = std::min(divideRoundingDown(toInt64(grid_end), column_to_grid_multiplier), static_cast<Int64>(maxRepresentableTime()));
+        const Int64 start_time = std::max(divideRoundingUp(grid_scale_start_time, column_to_grid_multiplier), static_cast<Int64>(min_representable_time));
+        const Int64 end_time = std::min(divideRoundingDown(toInt64(grid_end), column_to_grid_multiplier), static_cast<Int64>(max_representable_time));
         if (start_time > end_time)
             return emptyBucketTimeRange();
         return {static_cast<TimestampType>(start_time), static_cast<TimestampType>(end_time)};
@@ -883,7 +884,7 @@ private:
 
     static BucketTimeRange emptyBucketTimeRange()
     {
-        return {maxRepresentableTime(), minRepresentableTime()};
+        return {max_representable_time, min_representable_time};
     }
 
     /// Integer division by a positive divisor rounding towards negative infinity.
@@ -933,9 +934,9 @@ private:
             if constexpr (return_index)
                 return NO_BUCKET;
             else if (bucket_count == 0)
-                return {NO_BUCKET, {minRepresentableTime(), maxRepresentableTime()}};  /// A grid without buckets rejects every sample.
+                return {NO_BUCKET, {min_representable_time, max_representable_time}};  /// A grid without buckets rejects every sample.
             else
-                return {NO_BUCKET, {static_cast<TimestampType>(buckets_end_time + 1), maxRepresentableTime()}};  /// `buckets_end_time < column_time`, so no overflow
+                return {NO_BUCKET, {static_cast<TimestampType>(buckets_end_time + 1), max_representable_time}};  /// `buckets_end_time < column_time`, so no overflow
         }
 
         /// A sample before bucket #0's start is out of window for every grid point (samples older than
@@ -946,9 +947,9 @@ private:
             if constexpr (return_index)
                 return NO_BUCKET;
             else if (bucket_count == 0)
-                return {NO_BUCKET, {minRepresentableTime(), maxRepresentableTime()}};  /// A grid without buckets rejects every sample.
+                return {NO_BUCKET, {min_representable_time, max_representable_time}};  /// A grid without buckets rejects every sample.
             else
-                return {NO_BUCKET, {minRepresentableTime(), static_cast<TimestampType>(buckets_start_time - 1)}};  /// The check passed, so no underflow
+                return {NO_BUCKET, {min_representable_time, static_cast<TimestampType>(buckets_start_time - 1)}};  /// The check passed, so no underflow
         }
 
         /// The sample is inside `all_buckets_time_range`, which is converted from the scale of the grid, so the multiplication can't overflow.
@@ -1155,8 +1156,8 @@ private:
             min_time = divideByColumnToGridMultiplierRoundingUp(grid_scale_min_time);
             max_time = divideByColumnToGridMultiplierRoundingDown(grid_scale_max_time);
         }
-        constexpr Int64 min_representable = static_cast<Int64>(minRepresentableTime());
-        constexpr Int64 max_representable = static_cast<Int64>(maxRepresentableTime());
+        constexpr Int64 min_representable = static_cast<Int64>(min_representable_time);
+        constexpr Int64 max_representable = static_cast<Int64>(max_representable_time);
         return {static_cast<TimestampType>(std::clamp(min_time, min_representable, max_representable)),
                 static_cast<TimestampType>(std::clamp(max_time, min_representable, max_representable))};
     }
@@ -1178,21 +1179,8 @@ private:
     }
 
     /// The smallest and the largest timestamps representable in the input columns.
-    static constexpr TimestampType minRepresentableTime()
-    {
-        if constexpr (std::is_unsigned_v<TimestampType>)
-            return 0;
-        else
-            return static_cast<TimestampType>(std::numeric_limits<Int64>::min());
-    }
-
-    static constexpr TimestampType maxRepresentableTime()
-    {
-        if constexpr (std::is_unsigned_v<TimestampType>)
-            return std::numeric_limits<TimestampType>::max();
-        else
-            return static_cast<TimestampType>(std::numeric_limits<Int64>::max());
-    }
+    static constexpr TimestampType min_representable_time = timeSeriesMinRepresentableTime<TimestampType>();
+    static constexpr TimestampType max_representable_time = timeSeriesMaxRepresentableTime<TimestampType>();
 
     /// Returns the number of leading samples of `timestamps[0, count)` (timestamps from the input columns) with timestamps in `range`.
     /// Checked in blocks so that the loop vectorizes; the samples of a partial block are re-checked one by one.
