@@ -21,9 +21,8 @@ enum class ObjectStorageType : uint8_t
     HDFS = 3,
     Web = 4,
     Local = 5,
-    GCS = 6,
 
-    Max = 7,
+    Max = 6,
 };
 
 enum class MetadataStorageType : uint8_t
@@ -54,12 +53,12 @@ struct DataSourceDescription
     String zookeeper_name;
 
     bool operator==(const DataSourceDescription & other) const;
-    [[nodiscard]] bool sameKind(const DataSourceDescription & other) const;
+    bool sameKind(const DataSourceDescription & other) const;
 
-    [[nodiscard]] String name() const;
+    String name() const;
 
     /// Returns a string with the name and all the fields of the DataSourceDescription
-    [[nodiscard]] String toString() const;
+    String toString() const;
 };
 
 class IDisk;
