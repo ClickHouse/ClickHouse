@@ -7,6 +7,8 @@
 namespace DB
 {
 
+struct ColumnDescription;
+
 /// The range of values the statistics describe, with the NULL sentinel when nullable; std::nullopt when unbounded.
 std::optional<Range> createRangeFromEstimate(const Estimate & estimate, bool is_nullable);
 
@@ -19,6 +21,9 @@ class StatisticsPartPruner
 {
 public:
     StatisticsPartPruner(const StorageMetadataPtr & metadata, const ActionsDAG::Node & filter_node, ContextPtr context);
+
+    /// Whether the column has statistics that can be used for part pruning.
+    static bool hasStatisticsForPartPruning(const ColumnDescription * column);
 
     /// Check if the part can potentially match the filter condition based on statistics.
     /// Returns BoolMask with the same semantics as KeyCondition::checkInHyperrectangle:
