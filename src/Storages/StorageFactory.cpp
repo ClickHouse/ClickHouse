@@ -221,7 +221,8 @@ public:
         return scope && scope->binding.contains(identifier.name());
     }
 
-    /// On the right side of `IN`, an alias of a name is resolved like that name, in the scope of the alias.
+    /// On the right side of `IN`, an alias of a name is resolved like that name, in the scope of the alias. A member `a.x` that the
+    /// alias `a` does not have is the table `x` of the database `a`.
     [[nodiscard]] bool bindsValue(const ASTIdentifier & identifier) const
     {
         UnorderedSetWithMemoryTracking<const IAST *> checked;
@@ -230,12 +231,13 @@ public:
         {
             auto [from, name] = to_check.back();
             to_check.pop_back();
-            if (from->bound.contains(firstNamePart(*name)))
+            const String & alias = firstNamePart(*name);
+            if (from->bound.contains(alias))
                 continue;
-            if (!from->binds(*name))
+            const auto * scope = from->findScope(alias);
+            if (!scope || !scope->binding.contains(alias) || (name->compound() && DatabaseCatalog::instance().isDatabaseExist(alias)))
                 return false;
-            const auto * scope = from->findScope(name->name());
-            for (const auto * node : scope->expressions.at(name->name()))
+            for (const auto * node : scope->expressions.at(alias))
             {
                 if (node->as<ASTTableIdentifier>())
                     return false;

@@ -24,6 +24,7 @@ CREATE TABLE t_set (x UInt8) ENGINE = Set;
 CREATE TABLE t_in_table (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(1 IN t_set)), CSV); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_in_table_qualified (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(1 IN {CLICKHOUSE_DATABASE:Identifier}.t_set)), CSV); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_in_outer_alias (x UInt8) ENGINE = GenerateRandom(tupleElement(((t_set AS a), arrayCount(t_set -> 1 IN a, [[1]])), 2)); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_in_alias_database (x UInt8) ENGINE = GenerateRandom(tupleElement((tuple(5) AS system, 1 IN system.t_set_06134), 2)); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_remote_table (x UInt8) ENGINE = Remote('127.0.0.1', currentDatabase(), getMacro('replica')); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_remote_nc (x UInt8) ENGINE = Remote(remote2, database = 'default', user = 'default', concat('pass', 'word') = getMacro('replica')); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_replica_name (x UInt8) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_replica_name', toString(today())) ORDER BY x; -- { serverError BAD_ARGUMENTS }
@@ -66,6 +67,7 @@ CREATE TABLE t_lambda (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toStr
 CREATE TABLE t_lambda_body (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(today -> today, [1]))), CSV);
 CREATE TABLE t_in_lambda (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(t_set -> 1 IN t_set, [[1, 2]]))), CSV);
 CREATE TABLE t_in_lambda_member (x UInt8) ENGINE = GenerateRandom(arrayCount(t -> 1 IN t.items, [CAST(tuple([1]), 'Tuple(items Array(UInt8))')]));
+CREATE TABLE t_alias_in_member (x UInt8) ENGINE = GenerateRandom(tupleElement((CAST(tuple([1]), 'Tuple(items Array(UInt8))') AS t_tuple, 1 IN t_tuple.items), 2));
 CREATE TABLE t_alias (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString((toDate('2000-01-01') AS today) = today)), CSV);
 CREATE TABLE t_alias_in (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(([1, 2] AS t_set, 1 IN t_set))), CSV);
 CREATE TABLE t_alias_in_root (x UInt8) ENGINE = GenerateRandom(length([1] AS t_set) IN t_set);
