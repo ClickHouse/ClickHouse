@@ -8,6 +8,7 @@
 #include <Columns/IColumn.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Core/Field.h>
+#include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
@@ -295,6 +296,22 @@ inline __attribute__((always_inline)) bool dictionaryIndexForConstant(
     }
 
     auto value_type_without_low_cardinality = recursiveRemoveLowCardinality(value_type);
+
+    /// A `FixedString` and a `String` meet as `String`, which keeps all bytes of the `FixedString` value,
+    /// including the zero bytes that pad it, so a `String` needle equals an element only if its length is
+    /// exactly that of the `FixedString`. The cast below would pad a shorter needle or reject a longer one.
+    if (isString(removeNullable(value_type_without_low_cardinality)))
+    {
+        if (const auto * fixed_string_type = typeid_cast<const DataTypeFixedString *>(removeNullable(target_type).get()))
+        {
+            const IColumn * needle = value.get();
+            if (const auto * nullable_needle = checkAndGetColumn<ColumnNullable>(needle))
+                needle = &nullable_needle->getNestedColumn();
+            if (needle->getDataAt(0).size() != fixed_string_type->getN())
+                return false;
+        }
+    }
+
     auto original_value = value;
     auto cast_type = target_type;
     value = castColumn({value, value_type_without_low_cardinality, ""}, target_type);
@@ -318,14 +335,7 @@ inline __attribute__((always_inline)) bool dictionaryIndexForConstant(
     /// not survive the cast equals no element, whichever slot its image happens to hit -- the default
     /// one, which holds its value whether or not any row references it, as much as any other -- so
     /// decline before looking it up.
-    /// A String needle the cast accepted reached the dictionary zero-padded, which is how the
-    /// comparison pads it too, so nothing was lost. The round trip cannot tell that padding from a
-    /// zero byte of the needle's own, because a String and a FixedString meet as String.
-    const bool cast_only_padded = isString(removeNullable(value_type_without_low_cardinality))
-        && isFixedString(removeNullable(cast_type));
-
-    if (!cast_only_padded
-        && !target_type->equals(*value_type_without_low_cardinality)
+    if (!target_type->equals(*value_type_without_low_cardinality)
         && !targetTypeRepresentsValue(original_value, value_type_without_low_cardinality, value, cast_type))
         return false;
 
