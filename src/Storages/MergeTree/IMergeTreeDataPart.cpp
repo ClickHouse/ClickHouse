@@ -234,16 +234,17 @@ Range MergeTreePartMinMaxIndex::readRange(const IDataType & type, ReadBuffer & i
 }
 
 MergeTreePartMinMaxIndex::WrittenFiles MergeTreePartMinMaxIndex::store(
-    StorageMetadataPtr metadata_snapshot, IDataPartStorage & part_storage, Checksums & out_checksums, const MergeTreeSettingsPtr & storage_settings) const
+    StorageMetadataPtr metadata_snapshot, IDataPartStorage & part_storage, Checksums & out_checksums, const MergeTreeSettingsPtr & storage_settings, const WriteSettings & settings) const
 {
-    return store(MergeTreeData::getMinMaxColumns(*metadata_snapshot, storage_settings), part_storage, out_checksums, storage_settings);
+    return store(MergeTreeData::getMinMaxColumns(*metadata_snapshot, storage_settings), part_storage, out_checksums, storage_settings, settings);
 }
 
 MergeTreePartMinMaxIndex::WrittenFiles MergeTreePartMinMaxIndex::store(
     const NamesAndTypesList & columns_to_write,
     IDataPartStorage & part_storage,
     Checksums & out_checksums,
-    const MergeTreeSettingsPtr & storage_settings) const
+    const MergeTreeSettingsPtr & storage_settings,
+    const WriteSettings & settings) const
 {
     if (!initialized)
         throw Exception(
@@ -291,7 +292,7 @@ MergeTreePartMinMaxIndex::WrittenFiles MergeTreePartMinMaxIndex::store(
             continue;
         }
 
-        auto out = part_storage.writeFile(file_name, 4096, {});
+        auto out = part_storage.writeFile(file_name, 4096, settings);
         HashingWriteBuffer out_hashing(*out);
         writeRange(hyperrectangle[i], *column_type, out_hashing);
         out_hashing.finalize();
@@ -1117,12 +1118,12 @@ void IMergeTreeDataPart::removeIndexMarksFromCache(MarkCache * index_mark_cache)
 
     for (const auto & index_description : secondary_indices)
     {
-        auto skip_index = MergeTreeIndexFactory::instance().get(metadata_snapshot, index_description, *storage.getSettings());
-        auto index_name = skip_index->getFileName();
+        /// Do not build the index: it may analyze its expressions, and a part may outlive the global context shutdown.
+        auto index_name = getIndexFileName(index_description.name, index_description.escape_filenames);
 
         /// Not what this part holds: resolving that needs I/O, which must not run during part
         /// destruction. Evicting an absent key is a no-op, so the superset is free.
-        for (const auto & substream : skip_index->getPotentialSubstreams())
+        for (const auto & substream : MergeTreeIndexFactory::instance().getPotentialSubstreams(index_description.type))
         {
             auto full_stream_name = index_name + substream.suffix;
             auto stream_name_opt = getStreamNameOrHash(full_stream_name, substream.extension, checksums);
@@ -1787,6 +1788,22 @@ bool IMergeTreeDataPart::areStatisticsCached(const NameSet & required_columns, c
     }
 
     return true;
+}
+
+bool IMergeTreeDataPart::mayHaveStatistics(const NameSet & columns) const
+{
+    if (columns.empty())
+        return false;
+
+    const PackedFilesReader * packed_reader = nullptr;
+    if (checksums.has(String(ColumnsStatistics::FILENAME)))
+    {
+        std::lock_guard lock(statistics_reader_mutex);
+        if (!statistics_reader)
+            return true;
+        packed_reader = statistics_reader.get();
+    }
+    return !getStatisticsFilesToLoad(columns, packed_reader).empty();
 }
 
 std::optional<ColumnsStatistics> IMergeTreeDataPart::tryLoadStatisticsFromCache(const NameSet & required_columns, StatisticsCache * cache) const

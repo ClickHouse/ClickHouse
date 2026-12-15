@@ -16,6 +16,7 @@ db=${CLICKHOUSE_DATABASE}
 user="u_05564_${CLICKHOUSE_DATABASE}"
 ufp=${USER_FILES_PATH%/}
 s3="http://localhost:11111"
+http="http://localhost:${CLICKHOUSE_PORT_HTTP}"
 container="cont-05564-$(echo "${CLICKHOUSE_DATABASE}" | tr _ -)"
 azure_key="Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
 
@@ -46,6 +47,8 @@ GRANT READ ON URL('$s3/esc/a%2Cb.tsv') TO $user;
 GRANT WRITE ON AZURE('$db/arc/ok.tar') TO $user;
 GRANT READ ON S3('$s3/exact/report.csv') TO $user;
 GRANT READ ON URL('$s3/exact/report.csv') TO $user;
+GRANT READ ON URL('$http/p.*') TO $user;
+GRANT READ ON URL('$http/sample[^2]*') TO $user;
 GRANT READ ON AZURE('$db/exact/report.csv') TO $user;
 "
 
@@ -109,6 +112,27 @@ echo "file empty segment: $(check 'READ ON FILE' "SELECT * FROM icebergLocal('$u
 echo "azure empty segment: $(check 'WRITE ON AZURE' "BACKUP TABLE $db.t TO $(azure "$db/backups//z")")"
 echo "url raw character against an escaped filter: $(check 'READ ON URL' "SELECT * FROM url('$s3/esc/a!b.tsv', 'TSV')")"
 echo "url raw comma against an escaped filter: $(check 'READ ON URL' "SELECT * FROM url('$s3/esc/a,b.tsv', 'TSV')")"
+
+# `/ping` is a working first option. A later option must pass the grant even when schema inference,
+# a path predicate or `LIMIT` would otherwise finish before reaching it.
+for analyzer in 0 1; do
+    echo "expanded URLs, enable_analyzer = $analyzer"
+    ${CLICKHOUSE_CLIENT} --user "$user" --parallel_replicas_for_cluster_engines 0 --multiquery <<SQL || exit 1
+SET enable_analyzer = $analyzer;
+SELECT line FROM url('$http/ping|unused', 'TSV', 'line String'); -- { serverError ACCESS_DENIED }
+DESCRIBE TABLE url('$http/ping|unused', 'TSV'); -- { serverError ACCESS_DENIED }
+SELECT line FROM url('$http/p/{/,/}tail', 'TSV', 'line String') WHERE _file = 'absent'; -- { serverError ACCESS_DENIED }
+SELECT line FROM url('$http/p/{,}/tail', 'TSV', 'line String') WHERE _file = 'absent'; -- { serverError ACCESS_DENIED }
+SELECT line FROM url('$http/sample{1..3}', 'TSV', 'line String') WHERE _file = 'absent'; -- { serverError ACCESS_DENIED }
+SELECT line FROM url('$http/p{ing,ing},unused', 'TSV', 'line String') LIMIT 1; -- { serverError ACCESS_DENIED }
+SELECT line FROM urlCluster('test_cluster_interserver_secret', '$http/ping|unused', 'TSV', 'line String') WHERE _file = 'absent'; -- { serverError ACCESS_DENIED }
+SELECT line FROM url('$http/p{ing|ing}', 'TSV', 'line String');
+SELECT line FROM urlCluster('test_cluster_interserver_secret', '$http/p{ing|ing}', 'TSV', 'line String');
+DESCRIBE TABLE url('$http/p{ing|ing}', 'TSV') FORMAT Null;
+SELECT countIf(line = 'Ok.') FROM url('$http/p{ing,ing}', 'TSV', 'line String');
+SELECT line FROM url('$http/ping,unused{a|b}', 'TSV', 'line String') LIMIT 1 SETTINGS glob_expansion_max_elements = 2, max_threads = 1;
+SQL
+done
 
 ${CLICKHOUSE_CLIENT} -q "GRANT READ ON S3 TO $user"
 echo "s3 dot segment with the whole-source grant: $(check 'READ ON S3' "SELECT * FROM s3('$s3/other/../test/a.tsv', 'TSV')")"

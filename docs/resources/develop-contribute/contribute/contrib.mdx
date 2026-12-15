@@ -47,3 +47,8 @@ Once the submodule has been updated, bump the submodule in ClickHouse to point t
 
 Create patches of third-party libraries with the official repository in mind and consider contributing the patch back to the upstream repository.
 This makes sure that others will also benefit from the patch and it will not be a maintenance burden for the ClickHouse team.
+
+Third-party libraries cannot read environment variables: in the libc that ClickHouse links on Linux (`contrib/musl`), `getenv` and `secure_getenv` answer that no variable is set.
+If a feature of ClickHouse depends on a variable that a library reads (for example, `MALLOC_CONF` of jemalloc, or the credentials that the SDK of a cloud takes from the environment), prefer to read the variable in the code of ClickHouse with `clickhouseGetEnv` and to pass the value to the library.
+When that is not possible, name the source file of the library that reads the environment in `clickhouse_allow_getenv` in the CMake file of the library, with a comment that says which variables are read and why: inside such a file, `getenv` works.
+Choose the narrowest place, usually the one function through which the library reads all its variables.
