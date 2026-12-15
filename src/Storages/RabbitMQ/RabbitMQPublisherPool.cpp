@@ -54,6 +54,9 @@ void RabbitMQPublisherPool::release(RabbitMQPublisherPtr publisher)
         if (!is_shutdown && idle_publishers.size() < max_idle_publishers)
         {
             idle_publishers.push_back({std::move(publisher), std::chrono::steady_clock::now(), {}});
+
+            /// `acquire` may be waiting for a publisher that is being checked, and can take this one instead.
+            pool_changed.notify_one();
             return;
         }
     }
@@ -110,7 +113,7 @@ void RabbitMQPublisherPool::cleanupIdlePublishers()
                 std::lock_guard lock(mutex);
                 --num_publishers_being_checked;
             }
-            publishers_checked.notify_all();
+            pool_changed.notify_all();
         });
 
         const bool is_usable = idle->publisher->isReusable();
@@ -154,7 +157,7 @@ std::optional<RabbitMQPublisherPool::IdlePublisher> RabbitMQPublisherPool::popId
 
     /// See the comment on `num_publishers_being_checked`. It is the check that `acquire` does itself
     /// for the publisher it takes, so waiting for it takes no longer than taking that publisher would.
-    publishers_checked.wait(lock, [this] { return !idle_publishers.empty() || !num_publishers_being_checked; });
+    pool_changed.wait(lock, [this] { return !idle_publishers.empty() || !num_publishers_being_checked; });
 
     if (idle_publishers.empty())
         return {};

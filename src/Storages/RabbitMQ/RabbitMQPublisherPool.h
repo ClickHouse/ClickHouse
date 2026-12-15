@@ -71,7 +71,9 @@ private:
     /// If there are no other idle publishers, `acquire` waits for it: otherwise an `INSERT` that coincides with
     /// the cleanup would find the pool empty and open one more connection.
     size_t num_publishers_being_checked = 0;
-    std::condition_variable publishers_checked;
+
+    /// Notified when a publisher comes into `idle_publishers` and when a check is over.
+    std::condition_variable pool_changed;
 };
 
 using RabbitMQPublisherPoolPtr = std::shared_ptr<RabbitMQPublisherPool>;
