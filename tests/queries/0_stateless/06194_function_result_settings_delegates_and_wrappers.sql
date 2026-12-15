@@ -277,6 +277,55 @@ SETTINGS force_primary_key = 1, session_timezone = 'Pacific/Kiritimati';
 SELECT 'float to json', count() FROM t_float_to_json WHERE toJSONString(f) = '1'
 SETTINGS force_primary_key = 1, output_format_always_write_decimal_point_in_float_and_decimal = 1;
 
+CREATE TABLE t_parse_empty_zone (s String) ENGINE = MergeTree ORDER BY toUInt32(parseDateTime(s, '%F %T', ''))
+SETTINGS index_granularity = 1;
+INSERT INTO t_parse_empty_zone VALUES ('2024-01-02 00:00:00');
+CREATE TABLE t_age_days (d Date, e Date) ENGINE = MergeTree ORDER BY age('day', d, e) SETTINGS index_granularity = 1;
+INSERT INTO t_age_days VALUES ('2024-09-08', '2024-09-09');
+CREATE TABLE t_sample_conditional_concat (s String) ENGINE = MergeTree
+ORDER BY cityHash64(s, if(1, concat(true), 'x')) SAMPLE BY cityHash64(s, if(1, concat(true), 'x')) SETTINGS index_granularity = 1;
+INSERT INTO t_sample_conditional_concat SELECT toString(number) FROM numbers(100);
+CREATE TABLE t_map_float_key_to_json (f Float64) ENGINE = MergeTree ORDER BY toJSONString(map(f, 0)) SETTINGS index_granularity = 1;
+INSERT INTO t_map_float_key_to_json VALUES (1);
+CREATE TABLE t_json_extract_bool_key (s String) ENGINE = MergeTree ORDER BY JSONExtractBool(s, 'a');
+INSERT INTO t_json_extract_bool_key VALUES ('{"a":true}');
+CREATE TABLE t_dynamic_bloom (d Dynamic, INDEX ix (d = 'x') TYPE bloom_filter GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 1;
+INSERT INTO t_dynamic_bloom VALUES ('x'), ('z');
+CREATE TABLE t_variant_bloom (d Variant(String, UInt64), INDEX ix (d = 'x') TYPE bloom_filter GRANULARITY 1) ENGINE = MergeTree
+ORDER BY tuple() SETTINGS index_granularity = 1;
+INSERT INTO t_variant_bloom VALUES ('x'), ('z');
+CREATE TABLE t_nullable_to_timezone (dt Nullable(DateTime('UTC'))) ENGINE = MergeTree ORDER BY toTimezone(dt, 'UTC')
+SETTINGS allow_nullable_key = 1, index_granularity = 1;
+INSERT INTO t_nullable_to_timezone VALUES (1), (2), (NULL);
+
+SELECT 'parse with an empty zone expected', count() FROM t_parse_empty_zone
+WHERE toUInt32(parseDateTime(s, '%F %T', '')) = toUInt32(toDateTime('2024-01-02 00:00:00', 'Pacific/Kiritimati'))
+SETTINGS session_timezone = 'Pacific/Kiritimati', use_primary_key = 0, optimize_time_filter_with_preimage = 0;
+SELECT 'parse with an empty zone', count() FROM t_parse_empty_zone
+WHERE toUInt32(parseDateTime(s, '%F %T', '')) = toUInt32(toDateTime('2024-01-02 00:00:00', 'Pacific/Kiritimati'))
+SETTINGS session_timezone = 'Pacific/Kiritimati', optimize_time_filter_with_preimage = 0;
+SELECT 'age in days expected', count() FROM t_age_days WHERE age('day', d, e) = 0
+SETTINGS session_timezone = 'America/Santiago', use_primary_key = 0;
+SELECT 'age in days', count() FROM t_age_days WHERE age('day', d, e) = 0 SETTINGS session_timezone = 'America/Santiago';
+SELECT 'sample of a conditional concat expected', count() FROM t_sample_conditional_concat
+WHERE cityHash64(s, if(1, concat(true), 'x')) < 9223372036854775808 SETTINGS bool_true_representation = 'y', use_primary_key = 0;
+SELECT 'sample of a conditional concat', count() FROM t_sample_conditional_concat SAMPLE 0.5 SETTINGS bool_true_representation = 'y';
+SELECT 'map float key to json expected', count() FROM t_map_float_key_to_json WHERE toJSONString(map(f, 0)) = '{"1.":0}'
+SETTINGS output_format_always_write_decimal_point_in_float_and_decimal = 1, output_format_json_map_as_array_of_tuples = 0,
+    use_primary_key = 0;
+SELECT 'map float key to json', count() FROM t_map_float_key_to_json WHERE toJSONString(map(f, 0)) = '{"1.":0}'
+SETTINGS output_format_always_write_decimal_point_in_float_and_decimal = 1, output_format_json_map_as_array_of_tuples = 0;
+
+SELECT 'json extract bool key', count() FROM t_json_extract_bool_key WHERE JSONExtractBool(s, 'a') = 1
+SETTINGS force_primary_key = 1, precise_float_parsing = 1;
+SELECT 'dynamic bloom filter', count() FROM t_dynamic_bloom WHERE d = 'x'
+SETTINGS force_data_skipping_indices = 'ix', session_timezone = 'Pacific/Kiritimati';
+SELECT 'variant bloom filter', count() FROM t_variant_bloom WHERE d = 'x'
+SETTINGS force_data_skipping_indices = 'ix', session_timezone = 'Pacific/Kiritimati';
+SELECT 'nullable to timezone', count() FROM t_nullable_to_timezone WHERE toTimezone(dt, 'UTC') = toDateTime(1, 'UTC')
+SETTINGS force_primary_key = 1, session_timezone = 'Pacific/Kiritimati';
+
 DROP TABLE t_concat_one_argument;
 DROP TABLE t_tuple_to_json_parser;
 DROP TABLE t_tuple_to_json_time;
@@ -314,3 +363,11 @@ DROP TABLE t_sample_nested_concat;
 DROP TABLE t_comparison_variant_bool;
 DROP TABLE t_comparison_json_null;
 DROP TABLE t_float_to_json;
+DROP TABLE t_parse_empty_zone;
+DROP TABLE t_age_days;
+DROP TABLE t_sample_conditional_concat;
+DROP TABLE t_map_float_key_to_json;
+DROP TABLE t_json_extract_bool_key;
+DROP TABLE t_dynamic_bloom;
+DROP TABLE t_variant_bloom;
+DROP TABLE t_nullable_to_timezone;

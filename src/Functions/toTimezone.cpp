@@ -1,5 +1,7 @@
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
@@ -78,7 +80,7 @@ public:
     {
         if (!(setting == FunctionResultSetting(Setting::session_timezone)))
             return true;
-        const auto * time_zone = dynamic_cast<const TimezoneMixin *>(return_type.get());
+        const auto * time_zone = dynamic_cast<const TimezoneMixin *>(removeNullable(removeLowCardinality(return_type)).get());
         return !time_zone || !time_zone->hasExplicitTimeZone();
     }
 

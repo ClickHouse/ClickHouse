@@ -736,11 +736,26 @@ namespace
         static constexpr FunctionResultSettings result_settings
             = parse_syntax == ParseSyntax::MySQL ? FunctionResultSettings(mysql_result_settings) : FunctionResultSettings(joda_result_settings);
 
-        /// A time zone argument, after the text and the format, places the parsed time instead of the session.
-        [[nodiscard]] bool resultDependsOnSetting(
-            const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+        /// A nonempty time zone argument, after the text and the format, places the parsed time instead of the session, unless a Joda
+        /// format reads the time zone from the text, which can be empty.
+        [[nodiscard]] bool resultSettingsDependOnConstants() const override { return true; }
+
+        [[nodiscard]] bool resultDependsOnSettingOfConstants(
+            const FunctionResultSetting & setting, const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/) const override
         {
-            return !(setting == FunctionResultSetting(Setting::session_timezone)) || arguments.size() < 3;
+            if (!(setting == FunctionResultSetting(Setting::session_timezone)) || arguments.size() < 3 || !arguments[2].column)
+                return true;
+            const Field time_zone = (*arguments[2].column)[0];
+            if (time_zone.getType() != Field::Types::String || time_zone.safeGet<String>().empty())
+                return true;
+            if constexpr (parse_syntax == ParseSyntax::Joda)
+            {
+                if (!arguments[1].column)
+                    return true;
+                const Field format = (*arguments[1].column)[0];
+                return format.getType() != Field::Types::String || format.safeGet<String>().contains('z');
+            }
+            return false;
         }
 
         explicit FunctionParseDateTimeImpl(ContextPtr context)

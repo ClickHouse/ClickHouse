@@ -67,6 +67,7 @@ namespace Setting
     extern const SettingsBool input_format_read_datetime_number_as_raw_value;
     extern const SettingsBool input_format_try_infer_dates;
     extern const SettingsBool input_format_try_infer_integers;
+    extern const SettingsBool input_format_try_infer_exponent_floats;
     extern const SettingsBool input_format_try_infer_variants;
     extern const SettingsBool input_format_try_infer_datetimes;
     extern const SettingsBool input_format_try_infer_datetimes_only_datetime64;
@@ -847,8 +848,8 @@ public:
             auto may_hold_any = [](const IDataType & type) { return isDynamic(type) || isVariant(type) || isObject(type); };
             return anyInTypeTree(*arguments[0], [&](const IDataType & type) { return isStringOrFixedString(type) || may_hold_any(type); })
                 && anyInTypeTree(*getResultType(), [&](const IDataType & type)
-                    { return (isNumber(type) && (!isWrittenAsBool(type) || std::string_view(Name::name) != "JSONExtractBool"))
-                        || isDecimal(type) || may_hold_any(type); });
+                    { return isNumber(type) || isDecimal(type) || may_hold_any(type); })
+                && std::string_view(Name::name) != "JSONExtractBool" && std::string_view(Name::name) != "JSONExtractBoolCaseInsensitive";
         }
         if (setting == FunctionResultSetting(Setting::json_extract_use_cast_string_to_date_time_mode))
             return anyInTypeTree(*getResultType(), [](const IDataType & type)
@@ -1919,7 +1920,7 @@ constexpr FunctionResultSetting json_typed_settings[] = {
     Setting::input_format_try_infer_dates, Setting::input_format_try_infer_datetimes,
     Setting::input_format_try_infer_datetimes_only_datetime64, Setting::schema_inference_make_columns_nullable,
     Setting::input_format_json_infer_incomplete_types_as_strings, Setting::input_format_json_infer_array_of_dynamic_from_array_of_different_types,
-    Setting::input_format_try_infer_integers, Setting::input_format_try_infer_variants,
+    Setting::input_format_try_infer_integers, Setting::input_format_try_infer_variants, Setting::input_format_try_infer_exponent_floats,
     JSON_INFERENCE_RESULT_SETTINGS(LIST_RESULT_SETTING) Setting::precise_float_parsing, Setting::date_time_input_format, Setting::cast_string_to_date_time_mode,
     Setting::json_extract_use_cast_string_to_date_time_mode, Setting::json_extract_named_tuples_as_objects,
     Setting::session_timezone, Setting::date_time_overflow_behavior, Setting::allow_simdjson};

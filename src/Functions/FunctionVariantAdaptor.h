@@ -78,6 +78,9 @@ public:
 
     bool isShortCircuit(ShortCircuitSettings & settings, size_t number_of_arguments) const override { return function_overload_resolver->isShortCircuit(settings, number_of_arguments); }
 
+    /// `session_timezone` only for alternatives with a date or a time without an explicit time zone.
+    [[nodiscard]] bool resultDependsOnSetting(const FunctionResultSetting & setting) const override;
+
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
 
     bool isSpatialPredicate() const override { return function_overload_resolver->isSpatialPredicate(); }

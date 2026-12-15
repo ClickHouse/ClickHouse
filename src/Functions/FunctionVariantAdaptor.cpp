@@ -1,3 +1,4 @@
+#include <Core/Settings.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -6,6 +7,9 @@
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeVariant.h>
+#include <DataTypes/TimezoneMixin.h>
+#include <DataTypes/TypeTree.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/FunctionVariantAdaptor.h>
 #include <Functions/TypeMismatchStrictness.h>
 #include <Functions/castNestedResult.h>
@@ -18,6 +22,22 @@
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsTimezone session_timezone;
+}
+
+bool FunctionBaseVariantAdaptor::resultDependsOnSetting(const FunctionResultSetting & setting) const
+{
+    if (!(setting == FunctionResultSetting(Setting::session_timezone)))
+        return true;
+    auto has_date_or_implicit_time_zone = [](const IDataType & type)
+    {
+        const auto * time_zone = dynamic_cast<const TimezoneMixin *>(&type);
+        return isDateOrDate32(type) || (time_zone && !time_zone->hasExplicitTimeZone());
+    };
+    return std::ranges::any_of(arguments, [&](const DataTypePtr & type) { return anyInTypeTree(*type, has_date_or_implicit_time_zone); });
+}
 
 namespace ErrorCodes
 {

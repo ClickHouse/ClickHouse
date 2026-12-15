@@ -327,7 +327,7 @@ class FunctionDateDiff final : public IFunction
 {
 public:
     FunctionDateDiff(const char * name_, bool is_relative_)
-        : function_name(name_), impl{function_name, is_relative_} {}
+        : function_name(name_), is_relative(is_relative_), impl{function_name, is_relative_} {}
 
     static FunctionPtr create(const char * name, bool is_relative)
     {
@@ -354,8 +354,9 @@ public:
             if (time_zone.getType() == Field::Types::String && !time_zone.safeGet<String>().empty())
                 return false;
         }
-        /// Two dates differ by whole days, weeks, months, quarters and years without a time zone.
-        if (arguments.size() >= 3 && arguments[0].column && isDateOrDate32(removeNullable(arguments[1].type))
+        /// Two dates differ by whole days, weeks, months, quarters and years without a time zone. `age` counts full units by the time
+        /// of day, which a skipped midnight changes.
+        if (is_relative && arguments.size() >= 3 && arguments[0].column && isDateOrDate32(removeNullable(arguments[1].type))
             && isDateOrDate32(removeNullable(arguments[2].type)))
         {
             const Field unit = (*arguments[0].column)[0];
@@ -434,6 +435,8 @@ public:
     }
 private:
     const char * function_name;
+    /// `dateDiff` rather than `age`.
+    const bool is_relative;
     DateDiffImpl impl;
 };
 

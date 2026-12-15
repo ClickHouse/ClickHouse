@@ -1,6 +1,7 @@
 #include <Columns/ColumnString.h>
 #include <Formats/FormatSettings.h>
 #include <Columns/ColumnStringHelpers.h>
+#include <Functions/CastOverloadResolver.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
@@ -19,11 +20,6 @@
 
 namespace DB
 {
-namespace Setting
-{
-    extern const SettingsTimezone session_timezone;
-}
-
 
 using namespace GatherUtils;
 
@@ -212,8 +208,6 @@ class ConcatOverloadResolver final : public IFunctionOverloadResolver
 {
 public:
     static constexpr auto name = "concat";
-    /// `session_timezone`: a time without an explicit time zone is written as text in the time zone of the session.
-    static constexpr FunctionResultSetting result_settings[] = {Setting::session_timezone};
     static FunctionOverloadResolverPtr create(ContextPtr context) { return std::make_unique<ConcatOverloadResolver>(context); }
 
     explicit ConcatOverloadResolver(ContextPtr context_)
@@ -345,9 +339,12 @@ SELECT concatAssumeInjective(key1, key2) AS key, sum(value) FROM key_val GROUP B
     };
     FunctionDocumentation documentation_injective = {description_injective, syntax_injective, arguments_injective, {}, returned_value_injective, examples_injective, introduced_in, category};
 
-    factory.registerFunction<ConcatOverloadResolver>(documentation, FunctionFactory::Case::Insensitive);
+    /// A single argument is written by `toString`, a time without an explicit time zone in the time zone of the session.
+    factory.registerFunction(
+        ConcatOverloadResolver::name, &ConcatOverloadResolver::create, documentation, FunctionFactory::Case::Insensitive,
+        getConversionResultSettings(ConversionResultKind::String));
     factory.registerFunction("concatAssumeInjective", [](ContextPtr ctx){ return ConcatImpl::create(ctx, "concatAssumeInjective", true); }, documentation_injective,
-        FunctionFactory::Case::Sensitive, ConcatOverloadResolver::result_settings);
+        FunctionFactory::Case::Sensitive, getConversionResultSettings(ConversionResultKind::String));
 }
 
 }

@@ -57,3 +57,15 @@ comparison json null	1
 date diff in days	1
 relative second with an explicit zone	1
 float to json	1
+parse with an empty zone expected	1
+parse with an empty zone	1
+age in days expected	1
+age in days	1
+sample of a conditional concat expected	50
+sample of a conditional concat	50
+map float key to json expected	1
+map float key to json	1
+json extract bool key	1
+dynamic bloom filter	1
+variant bloom filter	1
+nullable to timezone	1

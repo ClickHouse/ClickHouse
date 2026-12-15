@@ -40,6 +40,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool enable_lazy_columns_replication;
+    extern const SettingsTimezone session_timezone;
 }
 
 namespace ErrorCodes
@@ -70,7 +71,7 @@ public:
     [[nodiscard]] bool resultDependsOnSetting(
         const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
     {
-        return commonTypeResultDependsOnSetting(setting, arguments, result_type);
+        return setting == FunctionResultSetting(Setting::session_timezone) && commonTypeResultDependsOnSetting(setting, arguments, result_type);
     }
 
     explicit FunctionMapToArrayAdapter(const ContextPtr & context)

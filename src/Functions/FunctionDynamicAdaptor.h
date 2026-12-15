@@ -72,6 +72,10 @@ public:
 
     bool isShortCircuit(ShortCircuitSettings & settings, size_t number_of_arguments) const override { return function_overload_resolver->isShortCircuit(settings, number_of_arguments); }
 
+    /// A `Dynamic` value can hold a time in the time zone of the session, which is not counted, as for conversions: keys on
+    /// `d = 'x'` would not be used by any session with a time zone.
+    [[nodiscard]] bool resultDependsOnSetting(const FunctionResultSetting & setting) const override;
+
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
 
     bool isSpatialPredicate() const override { return function_overload_resolver->isSpatialPredicate(); }

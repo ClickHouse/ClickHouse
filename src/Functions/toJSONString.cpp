@@ -135,9 +135,14 @@ namespace
             if (setting == FunctionResultSetting(Setting::output_format_json_quote_decimals)
                 || setting == FunctionResultSetting(Setting::output_format_decimal_trailing_zeros))
                 return is([](const IDataType & type) { return isDecimal(type); });
-            /// `JSON` numbers are written without it.
+            /// `JSON` numbers are written without it, but a key of a map as text with it.
             if (setting == FunctionResultSetting(Setting::output_format_always_write_decimal_point_in_float_and_decimal))
-                return is([](const IDataType &) { return false; });
+                return is([&](const IDataType & type)
+                {
+                    const auto * map = typeid_cast<const DataTypeMap *>(&type);
+                    return map && !format_settings.json.write_map_as_array_of_tuples
+                        && anyInTypeTree(*map->getKeyType(), [](const IDataType & key) { return isFloat(key) || isDecimal(key); });
+                });
             if (setting == FunctionResultSetting(Setting::output_format_trim_fixed_string))
                 return is([](const IDataType & type) { return isFixedString(type); });
             /// Names of tuple elements and keys of maps are text too.
