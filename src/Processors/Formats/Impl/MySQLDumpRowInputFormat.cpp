@@ -1,6 +1,10 @@
 #include <Processors/Formats/Impl/MySQLDumpRowInputFormat.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 
+#include <Columns/ColumnFixedString.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnString.h>
 #include <Common/assert_cast.h>
 #include <Core/Names.h>
 #include <Processors/Formats/Impl/ValuesBlockInputFormat.h>
@@ -63,6 +67,18 @@ MySQLDumpRowInputFormat::MySQLDumpRowInputFormat(ReadBuffer & in_, SharedHeader 
     , format_settings(format_settings_)
 {
     column_indexes_by_names = getNamesToIndexesMap(getPort().getHeader());
+
+    string_column_sizes.reserve(types.size());
+    for (const auto & type : types)
+    {
+        const DataTypePtr nested_type = removeLowCardinalityAndNullable(type);
+        if (isString(nested_type))
+            string_column_sizes.emplace_back(0);
+        else if (const auto * fixed_string_type = typeid_cast<const DataTypeFixedString *>(nested_type.get()))
+            string_column_sizes.emplace_back(fixed_string_type->getN());
+        else
+            string_column_sizes.emplace_back(std::nullopt);
+    }
 }
 
 
@@ -442,16 +458,16 @@ static void skipBinaryIntroducerIfAny(ReadBuffer & in)
         skipWhitespaceIfAny(in);
 }
 
-/// Read a quoted string as raw bytes with MySQL escapes: mysqldump writes the byte 0x1A as `\Z`, and `\%` and `\_` keep the backslash.
+/// Read a quoted string as raw bytes, with the escapes of ClickHouse's quoted strings and `\Z` for the byte 0x1A, which mysqldump writes.
 static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool is_bit_value)
 {
-    auto check_size = [is_bit_value](size_t size)
+    const size_t start = bytes.size();
+    auto check_size = [&](size_t size)
     {
-        if (is_bit_value && size > sizeof(UInt64))
+        if (is_bit_value && size - start > sizeof(UInt64))
             throw Exception(ErrorCodes::INCORRECT_DATA, "A BIT value has more than {} bytes", sizeof(UInt64));
     };
 
-    bytes.clear();
     assertChar('\'', in);
     while (!in.eof())
     {
@@ -462,24 +478,25 @@ static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool
         if (pos == in.buffer().end())
             continue;
 
-        char c = *in.position();
-        ++in.position();
-        if (c == '\'')
+        if (*in.position() == '\'')
         {
+            ++in.position();
             if (in.eof() || *in.position() != '\'')
                 return;
             bytes.push_back('\'');
+            ++in.position();
         }
         else
         {
-            if (in.eof())
-                break;
-            char escaped = *in.position();
-            if (escaped == '%' || escaped == '_')
-                bytes.push_back('\\');
-            bytes.push_back(escaped == 'Z' ? '\x1A' : parseEscapeSequence(escaped));
+            const size_t escape_start = bytes.size();
+            parseComplexEscapeSequenceInto(bytes, in);
+            /// ClickHouse keeps the backslash of `\Z`.
+            if (bytes.size() == escape_start + 2 && bytes[escape_start] == '\\' && bytes[escape_start + 1] == 'Z')
+            {
+                bytes.pop_back();
+                bytes.back() = '\x1A';
+            }
         }
-        ++in.position();
         check_size(bytes.size());
     }
     throw Exception(ErrorCodes::CANNOT_PARSE_QUOTED_STRING, "Cannot parse quoted string: expected closing quote");
@@ -642,6 +659,7 @@ bool MySQLDumpRowInputFormat::readField(IColumn & column, size_t column_idx)
     /// mysqldump writes a `BIT` value as the bytes of a big-endian number, e.g. `_binary 'A'` for 65.
     if (!in->eof() && *in->position() == '\'' && is_bit_column[column_idx])
     {
+        quoted_value.clear();
         readQuotedBytes(*in, quoted_value, /*is_bit_value=*/ true);
         UInt64 value = 0;
         for (UInt8 byte : quoted_value)
@@ -650,17 +668,10 @@ bool MySQLDumpRowInputFormat::readField(IColumn & column, size_t column_idx)
         return true;
     }
 
-    if (!in->eof() && *in->position() == '\'')
+    if (!in->eof() && *in->position() == '\'' && string_column_sizes[column_idx])
     {
-        const DataTypePtr nested_type = removeLowCardinalityAndNullable(type);
-        if (isStringOrFixedString(nested_type))
-        {
-            readQuotedBytes(*in, quoted_value, /*is_bit_value=*/ false);
-            if (const auto * fixed_string_type = typeid_cast<const DataTypeFixedString *>(nested_type.get()))
-                SerializationFixedString::alignStringLength(fixed_string_type->getN(), quoted_value, 0);
-            column.insertData(reinterpret_cast<const char *>(quoted_value.data()), quoted_value.size());
-            return true;
-        }
+        readQuotedString(column, *string_column_sizes[column_idx]);
+        return true;
     }
 
     if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type))
@@ -668,6 +679,41 @@ bool MySQLDumpRowInputFormat::readField(IColumn & column, size_t column_idx)
 
     serialization->deserializeTextQuoted(column, *in, format_settings);
     return true;
+}
+
+void MySQLDumpRowInputFormat::readQuotedString(IColumn & column, size_t fixed_string_size)
+{
+    if (auto * low_cardinality_column = typeid_cast<ColumnLowCardinality *>(&column))
+    {
+        quoted_value.clear();
+        readQuotedBytes(*in, quoted_value, /*is_bit_value=*/ false);
+        if (fixed_string_size)
+            SerializationFixedString::alignStringLength(fixed_string_size, quoted_value, 0);
+        low_cardinality_column->insertData(reinterpret_cast<const char *>(quoted_value.data()), quoted_value.size());
+        return;
+    }
+
+    auto * nullable_column = typeid_cast<ColumnNullable *>(&column);
+    IColumn & nested_column = nullable_column ? nullable_column->getNestedColumn() : column;
+    auto & chars = fixed_string_size ? assert_cast<ColumnFixedString &>(nested_column).getChars()
+                                     : assert_cast<ColumnString &>(nested_column).getChars();
+    const size_t old_size = chars.size();
+    try
+    {
+        readQuotedBytes(*in, chars, /*is_bit_value=*/ false);
+        if (fixed_string_size)
+            SerializationFixedString::alignStringLength(fixed_string_size, chars, old_size);
+    }
+    catch (...)
+    {
+        chars.resize_assume_reserved(old_size);
+        throw;
+    }
+
+    if (!fixed_string_size)
+        assert_cast<ColumnString &>(nested_column).getOffsets().push_back(chars.size());
+    if (nullable_column)
+        nullable_column->getNullMapData().push_back(false);
 }
 
 void MySQLDumpRowInputFormat::skipField()

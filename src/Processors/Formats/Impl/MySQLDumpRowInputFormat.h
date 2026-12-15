@@ -7,6 +7,8 @@
 #include <Processors/Formats/ISchemaReader.h>
 #include <Formats/FormatSettings.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -21,6 +23,7 @@ public:
 private:
     bool readRow(MutableColumns & columns, RowReadExtension &) override;
     bool readField(IColumn & column, size_t column_idx);
+    void readQuotedString(IColumn & column, size_t fixed_string_size);
     void skipField();
 
     bool supportsCountRows() const override { return true; }
@@ -30,6 +33,8 @@ private:
     DataTypes types;
     BlockNameMap column_indexes_by_names;
     VectorWithMemoryTracking<bool> is_bit_column;
+    /// 0 for a String column, N for a FixedString(N) column, under any Nullable / LowCardinality wrapper; empty otherwise.
+    VectorWithMemoryTracking<std::optional<size_t>> string_column_sizes;
     PaddedPODArray<UInt8> quoted_value;
     const FormatSettings format_settings;
 };

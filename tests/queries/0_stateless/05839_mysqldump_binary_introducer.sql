@@ -27,7 +27,10 @@ $$) ORDER BY id;
 SELECT id, hex(s), hex(n), hex(l), hex(ln) FROM format(MySQLDump, 'id Int32, s String, n Nullable(String), l LowCardinality(String), ln LowCardinality(Nullable(String))', $$INSERT INTO `t` VALUES (1,_binary 'A\ZB',_binary 'A\ZB',_binary 'A\ZB',_binary 'A\ZB'),(2,'A\ZB','A\ZB','A\ZB','A\ZB'),(3,'A\\ZB','A\\ZB','A\\ZB','A\\ZB');
 $$) ORDER BY id;
 
-SELECT id, hex(f), hex(nf), hex(lf) FROM format(MySQLDump, 'id Int32, f FixedString(3), nf Nullable(FixedString(3)), lf LowCardinality(FixedString(3))', $$INSERT INTO `t` VALUES (1,_binary 'A\ZB',_binary 'A\ZB',_binary 'A\ZB'),(2,'\Z\Z','\Z\Z','\Z\Z'),(3,'\Z\Z','\Z\Z','\Z\Z');
+SELECT id, hex(f), hex(nf), hex(lf), hex(lnf) FROM format(MySQLDump, 'id Int32, f FixedString(3), nf Nullable(FixedString(3)), lf LowCardinality(FixedString(3)), lnf LowCardinality(Nullable(FixedString(3)))', $$INSERT INTO `t` VALUES (1,_binary 'A\ZB',_binary 'A\ZB',_binary 'A\ZB',_binary 'A\ZB'),(2,'\Z\Z','\Z\Z','\Z\Z','\Z\Z'),(3,'','','','');
+$$) ORDER BY id;
+
+SELECT id, hex(nf), hex(lnf) FROM format(MySQLDump, 'id Int32, nf Nullable(FixedString(3)), lnf LowCardinality(Nullable(FixedString(3)))', $$INSERT INTO `t` VALUES (1,NULL,NULL),(2,'',''),(3,'\Z','\Z');
 $$) ORDER BY id;
 
 SELECT toTypeName(b), toTypeName(f), hex(b), hex(f) FROM format(MySQLDump, $$CREATE TABLE `t` (`b` BLOB NOT NULL, `f` BINARY(3) NOT NULL);
@@ -43,8 +46,13 @@ $$) ORDER BY id;
 SELECT n IS NULL, n FROM format(MySQLDump, 'n Nullable(String)', $$INSERT INTO `t` VALUES ('NULL');
 $$);
 
+-- The other escapes read as in ClickHouse's quoted strings.
 SELECT hex(s) FROM format(MySQLDump, 's String', $$INSERT INTO `t` VALUES ('\x41\N\q');
 $$);
+
+-- In a Shift-JIS or Big5 dump, 0x5C can be the second byte of a character; a backslash before a byte that is not an escape is kept.
+SELECT hex(s) FROM format(MySQLDump, 's String', concat($$INSERT INTO `t` VALUES ('$$, unhex('955C8EA6'), $$'),('$$, unhex('B35CA569'), $$');
+$$)) ORDER BY s;
 
 SELECT hex(f) FROM format(MySQLDump, 'f FixedString(3)', $$INSERT INTO `t` VALUES ('\Z\Z\Z\Z');
 $$); -- { serverError TOO_LARGE_STRING_SIZE }
