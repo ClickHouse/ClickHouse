@@ -16,10 +16,20 @@
 #include <DataTypes/Native.h>
 
 #include <Interpreters/JIT/CHJIT.h>
+#include <Interpreters/JIT/AsmJITCompileDAG.h>
+#include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
 #include <Interpreters/JIT/CompileDAG.h>
 #include <Interpreters/JIT/compileFunction.h>
 #include <Interpreters/JIT/CompiledExpressionCache.h>
 #include <Interpreters/ActionsDAG.h>
+
+namespace ProfileEvents
+{
+    extern const Event CompileFunction;
+    extern const Event CompileExpressionsMicroseconds;
+    extern const Event CompileExpressionsBytes;
+}
 
 namespace DB
 {
@@ -27,6 +37,15 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+}
+
+static bool useAsmJIT()
+{
+#if USE_ASMJIT
+    return AsmJIT::isEnabled();
+#else
+    return false;
+#endif
 }
 
 namespace
@@ -80,10 +99,25 @@ public:
         , jit_owner(std::move(jit_owner_))
     {}
 
+#if USE_ASMJIT
+    explicit CompiledFunctionHolder(AsmJIT::CompiledExpression asmjit_expression_)
+        : CompiledExpressionCacheEntry(asmjit_expression_.code_size)
+        , compiled_function{.compiled_function = asmjit_expression_.function, .compiled_module = {}}
+        , asmjit_expression(asmjit_expression_)
+    {}
+#endif
+
     ~CompiledFunctionHolder() override
     {
         try
         {
+#if USE_ASMJIT
+            if (!jit_owner)
+            {
+                AsmJIT::release(asmjit_expression);
+                return;
+            }
+#endif
             /// Use the JIT instance that compiled this module (see `CompiledAggregateFunctionsHolder`).
             jit_owner->deleteCompiledModule(compiled_function.compiled_module);
         }
@@ -97,6 +131,9 @@ public:
 
 private:
     std::shared_ptr<CHJIT> jit_owner;
+#if USE_ASMJIT
+    AsmJIT::CompiledExpression asmjit_expression;
+#endif
 };
 
 class LLVMExecutableFunction : public IExecutableFunction
@@ -334,6 +371,31 @@ static FunctionBasePtr compile(
 
     auto llvm_function = std::make_shared<LLVMFunction>(dag);
 
+#if USE_ASMJIT
+    if (useAsmJIT())
+    {
+        auto compile_with_asmjit = [&]
+        {
+            LOG_TRACE(getLogger(), "Compile expression {} with asmjit", llvm_function->getName());
+            Stopwatch watch;
+            auto expression = AsmJIT::compile(dag);
+            ProfileEvents::increment(ProfileEvents::CompileExpressionsMicroseconds, watch.elapsedMicroseconds());
+            ProfileEvents::increment(ProfileEvents::CompileExpressionsBytes, expression.code_size);
+            ProfileEvents::increment(ProfileEvents::CompileFunction);
+            return std::make_shared<CompiledFunctionHolder>(expression);
+        };
+
+        std::shared_ptr<CompiledFunctionHolder> holder;
+        if (auto * compilation_cache = CompiledExpressionCacheFactory::instance().tryGetCache())
+            holder = std::static_pointer_cast<CompiledFunctionHolder>(compilation_cache->getOrSet(hash_key, compile_with_asmjit).first);
+        else
+            holder = compile_with_asmjit();
+
+        llvm_function->setCompiledFunction(std::move(holder));
+        return llvm_function;
+    }
+#endif
+
     if (auto * compilation_cache = CompiledExpressionCacheFactory::instance().tryGetCache())
     {
         auto [compiled_function_cache_entry, _] = compilation_cache->getOrSet(hash_key, [&] ()
@@ -361,6 +423,10 @@ static FunctionBasePtr compile(
 
 static bool isCompilableConstant(const ActionsDAG::Node & node)
 {
+#if USE_ASMJIT
+    if (useAsmJIT() && !AsmJIT::isSupportedType(*node.result_type))
+        return false;
+#endif
     return node.column && canBeNativeType(*node.result_type);
 }
 
@@ -419,6 +485,24 @@ static bool isCompilableFunction(const ActionsDAG::Node & node, const UnorderedS
             return false;
         }
     }
+
+#if USE_ASMJIT
+    if (useAsmJIT())
+    {
+        if (!AsmJIT::isSupportedType(*node.result_type) || !AsmJIT::isSupportedFunction(function, argument_types))
+            return false;
+        /// The same for a conversion of the result to `Bool`, see `AsmJIT::isSupportedFunction`.
+        if (AsmJIT::isConversionToBool(function.getResultType(), node.result_type))
+            return false;
+        for (size_t i = 0; i < node.children.size(); ++i)
+        {
+            if (std::find(skip_arguments.begin(), skip_arguments.end(), i) != skip_arguments.end())
+                continue;
+            if (!AsmJIT::isSupportedType(*removeAliasIfNecessary(node.children[i])->result_type))
+                return false;
+        }
+    }
+#endif
 
     return function.isCompilable();
 }
