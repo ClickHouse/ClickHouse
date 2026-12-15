@@ -24,6 +24,7 @@
 #include <Processors/QueryPlan/DistributedPlanSets.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/ExtremesStep.h>
+#include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/GatherExchangeStep.h>
 #include <Processors/QueryPlan/IntersectOrExceptStep.h>
@@ -32,6 +33,7 @@
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
+#include <Processors/QueryPlan/ObjectFilterStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeFilterExchangeWiring.h>
@@ -225,7 +227,7 @@ Strings makeListOfShardsForReadStep(const IQueryPlanStep * read_step);
 String dumpQueryPlanShort(const QueryPlan & query_plan);
 DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes nodes, QueryPlan::Node * root, const QueryPlanOptimizationSettings & optimization_settings);
 std::optional<PreformattedMessage> getReasonAggregationCannotBeDistributed(QueryPlan::Node & node, bool enable_cascades_optimizer);
-std::optional<PreformattedMessage> getReasonOutputCannotBeShipped(const IQueryPlanStep & step);
+std::optional<PreformattedMessage> getReasonStateCannotBeShipped(const IQueryPlanStep & step);
 std::optional<PreformattedMessage> getReasonCascadesCannotDistribute(const IQueryPlanStep & step);
 std::optional<PreformattedMessage> getReasonStepCannotBeDistributed(const IQueryPlanStep & step);
 std::optional<PreformattedMessage>
@@ -333,30 +335,78 @@ std::optional<PreformattedMessage> getReasonAggregationCannotBeDistributed(Query
     return {};
 }
 
-/// True if the output of the step holds an aggregate function state that cannot be serialized, e.g. a `-State`
-/// result or the result of a window function: an exchange may ship that column.
-std::optional<PreformattedMessage> getReasonOutputCannotBeShipped(const IQueryPlanStep & step)
+static AggregateFunctionPtr findUnserializableState(const IDataType & type)
 {
-    if (!step.hasOutputHeader())
+    AggregateFunctionPtr function;
+    anyInTypeTree(type, [&](const IDataType & subtype)
+    {
+        if (const auto * state_type = typeid_cast<const DataTypeAggregateFunction *>(&subtype);
+            state_type && !state_type->getFunction()->isStateSerializable())
+            function = state_type->getFunction();
+        return function != nullptr;
+    });
+    return function;
+}
+
+/// Looks at the constants only: the fragment carries their values, the other nodes are computed by the worker.
+static AggregateFunctionPtr findUnserializableStateInConstants(const ActionsDAG & dag)
+{
+    for (const auto & node : dag.getNodes())
+        if (node.column)
+            if (auto function = findUnserializableState(*node.result_type))
+                return function;
+    return nullptr;
+}
+
+/// The `ActionsDAG`s that `serialize` of the step writes.
+static VectorWithMemoryTracking<const ActionsDAG *> getSerializedActionsDAGs(const IQueryPlanStep & step)
+{
+    if (const auto * expression = typeid_cast<const ExpressionStep *>(&step))
+        return {&expression->getExpression()};
+    if (const auto * filter = typeid_cast<const FilterStep *>(&step))
+        return {&filter->getExpression()};
+    if (const auto * join = typeid_cast<const JoinStepLogical *>(&step))
+        return {&join->getActionsDAG()};
+    if (const auto * array_join = typeid_cast<const ArrayJoinStep *>(&step); array_join && array_join->getElementFilter())
+        return {&*array_join->getElementFilter()};
+    if (const auto * limit_range = typeid_cast<const LimitRangeStep *>(&step))
+        return {&limit_range->getConditions()};
+    if (const auto * object_filter = typeid_cast<const ObjectFilterStep *>(&step))
+        return {&object_filter->getExpression()};
+    if (const auto * filling = typeid_cast<const FillingStep *>(&step); filling && filling->getInterpolateDescription())
+        return {&filling->getInterpolateDescription()->actions};
+    if (const auto * source = dynamic_cast<const SourceStepWithFilterBase *>(&step))
+    {
+        VectorWithMemoryTracking<const ActionsDAG *> dags;
+        if (const auto prewhere_info = source->getPrewhereInfo())
+            dags.push_back(&prewhere_info->prewhere_actions);
+        if (const auto row_level_filter = source->getRowLevelFilter())
+            dags.push_back(&row_level_filter->actions);
+        return dags;
+    }
+    return {};
+}
+
+/// True if the step ships an aggregate function state that cannot be serialized: in its output (e.g. a `-State`
+/// result or a window function), which an exchange may send, or as a constant of its expressions.
+std::optional<PreformattedMessage> getReasonStateCannotBeShipped(const IQueryPlanStep & step)
+{
+    AggregateFunctionPtr function;
+    if (step.hasOutputHeader())
+        for (const auto & column : *step.getOutputHeader())
+            if ((function = findUnserializableState(*column.type)))
+                break;
+
+    if (!function)
+        for (const auto * dag : getSerializedActionsDAGs(step))
+            if ((function = findUnserializableStateInConstants(*dag)))
+                break;
+
+    if (!function)
         return {};
 
-    for (const auto & column : *step.getOutputHeader())
-    {
-        AggregateFunctionPtr function;
-        anyInTypeTree(*column.type, [&](const IDataType & type)
-        {
-            if (const auto * state_type = typeid_cast<const DataTypeAggregateFunction *>(&type);
-                state_type && !state_type->getFunction()->isStateSerializable())
-                function = state_type->getFunction();
-            return function != nullptr;
-        });
-        if (function)
-            return PreformattedMessage::create(
-                "make_distributed_plan does not support the aggregate function {}: its state cannot be serialized",
-                function->getName());
-    }
-
-    return {};
+    return PreformattedMessage::create(
+        "make_distributed_plan does not support the aggregate function {}: its state cannot be serialized", function->getName());
 }
 
 std::optional<PreformattedMessage> getReasonCascadesCannotDistribute(const IQueryPlanStep & step)
@@ -445,7 +495,7 @@ getReasonNodeCannotBeDistributed(QueryPlan::Node & node, const QueryPlanOptimiza
     if (auto reason = getReasonAggregationCannotBeDistributed(node, optimization_settings.enable_cascades_optimizer); reason.has_value())
         return reason;
 
-    if (auto reason = getReasonOutputCannotBeShipped(step); reason.has_value())
+    if (auto reason = getReasonStateCannotBeShipped(step); reason.has_value())
         return reason;
 
     if (optimization_settings.enable_cascades_optimizer)
