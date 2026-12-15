@@ -7,42 +7,42 @@
       "versionId": "0f9b91265b0dfbb4de975eca2322968762cda0420e553134dbdf77c1bac90f8d",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-15T12:53:40.330Z",
+          "updatedAt": "2026-12-15T12:57:20.687Z",
           "fileName": "docs.json",
           "postProcessHash": "e319aff2c08a93a2a00cbf0d43361ddee19474e6946a0fb6a9a9c03fb2511549"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-15T12:53:39.772Z",
+          "updatedAt": "2026-12-15T12:57:20.100Z",
           "fileName": "docs.json",
           "postProcessHash": "e319aff2c08a93a2a00cbf0d43361ddee19474e6946a0fb6a9a9c03fb2511549"
         },
         "ja": {
-          "updatedAt": "2026-12-15T12:53:39.471Z",
+          "updatedAt": "2026-12-15T12:57:19.788Z",
           "fileName": "docs.json",
           "postProcessHash": "e319aff2c08a93a2a00cbf0d43361ddee19474e6946a0fb6a9a9c03fb2511549"
         },
         "zh": {
-          "updatedAt": "2026-12-15T12:53:40.053Z",
+          "updatedAt": "2026-12-15T12:57:20.394Z",
           "fileName": "docs.json",
           "postProcessHash": "e319aff2c08a93a2a00cbf0d43361ddee19474e6946a0fb6a9a9c03fb2511549"
         },
         "ko": {
-          "updatedAt": "2026-12-15T12:53:39.615Z",
+          "updatedAt": "2026-12-15T12:57:19.944Z",
           "fileName": "docs.json",
           "postProcessHash": "e319aff2c08a93a2a00cbf0d43361ddee19474e6946a0fb6a9a9c03fb2511549"
         },
         "es": {
-          "updatedAt": "2026-12-15T12:53:39.317Z",
+          "updatedAt": "2026-12-15T12:57:19.629Z",
           "fileName": "docs.json",
           "postProcessHash": "e319aff2c08a93a2a00cbf0d43361ddee19474e6946a0fb6a9a9c03fb2511549"
         },
         "ru": {
-          "updatedAt": "2026-12-15T12:53:39.912Z",
+          "updatedAt": "2026-12-15T12:57:20.247Z",
           "fileName": "docs.json",
           "postProcessHash": "e319aff2c08a93a2a00cbf0d43361ddee19474e6946a0fb6a9a9c03fb2511549"
         },
         "ar": {
-          "updatedAt": "2026-12-15T12:53:40.192Z",
+          "updatedAt": "2026-12-15T12:57:20.539Z",
           "fileName": "docs.json",
           "postProcessHash": "e319aff2c08a93a2a00cbf0d43361ddee19474e6946a0fb6a9a9c03fb2511549"
         }
@@ -71434,51 +71434,50 @@
     },
     {
       "fileId": "76deaba1a2d68555c59ff30be8c9921f64cd9a996117b9c5355b6b8ff3011a4a",
-      "versionId": "0a243f5510171522273a27c9b3015f07e1e4dda3c822052fb69782b38b058419",
+      "versionId": "15e20d8ff1535f540e795f2ce9b09a9b114a2739fefa620ecb4fc900f1656a97",
       "translations": {
-        "es": {
-          "updatedAt": "2026-08-14T10:41:07.838Z",
-          "fileName": "es/concepts/features/configuration/settings/memory-overcommit.mdx",
-          "postProcessHash": "95198fe5d5f9a803763c4d2e0728bff114cb4c6830c8ae094962d2013d2b48d5"
-        },
-        "ja": {
-          "updatedAt": "2026-08-14T10:41:07.839Z",
-          "fileName": "ja/concepts/features/configuration/settings/memory-overcommit.mdx",
-          "postProcessHash": "231d7b8e69690c55e18370a81cbdccfc12cc2c435a8f13f2d778b27770d0000d"
-        },
-        "ko": {
-          "updatedAt": "2026-08-14T10:41:07.839Z",
-          "fileName": "ko/concepts/features/configuration/settings/memory-overcommit.mdx",
-          "postProcessHash": "9f846f2de3bc4a8b4164f5af85bb1aa97d7626e600225cf7266f5d957bf0cc11"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-08-14T10:41:07.839Z",
-          "fileName": "pt-BR/concepts/features/configuration/settings/memory-overcommit.mdx",
-          "postProcessHash": "4263dd7a2739eb23b27cedd94c8f27352f8b22bea97cd4503669d8938911b7f3"
+        "zh": {
+          "updatedAt": "2026-12-15T12:57:26.291Z",
+          "fileName": "zh/concepts/features/configuration/settings/memory-overcommit.mdx",
+          "postProcessHash": "c920bea61db678bfbc2c3170b71524dff667f4e820b0694f0d571eb42a4429d1"
         },
         "ru": {
-          "updatedAt": "2026-08-14T10:41:07.839Z",
+          "updatedAt": "2026-12-15T12:57:26.291Z",
           "fileName": "ru/concepts/features/configuration/settings/memory-overcommit.mdx",
-          "postProcessHash": "7145aaa88ab833c6023227c3d03e4731f3d02c2e412dfbcfa6496a755a4d9319"
+          "postProcessHash": "db8dba46701190424de5733fcbef60bb965a94942718978975fd37afa81d6b2e"
         },
-        "zh": {
-          "updatedAt": "2026-08-14T10:41:07.839Z",
-          "fileName": "zh/concepts/features/configuration/settings/memory-overcommit.mdx",
-          "postProcessHash": "b504d60651ee951180d977927956cbce4a0059e7edb2df69fc1e8877b5d424d4"
+        "ko": {
+          "updatedAt": "2026-12-15T12:57:26.292Z",
+          "fileName": "ko/concepts/features/configuration/settings/memory-overcommit.mdx",
+          "postProcessHash": "fcf137c6ef61744d7c311adad059f32a5dd5626f029e0182a29610b64e31e8bd"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-15T12:57:26.293Z",
+          "fileName": "pt-BR/concepts/features/configuration/settings/memory-overcommit.mdx",
+          "postProcessHash": "5795f767fc784d3b92125f690b42165aaa2bf218316c866f33aacd8d58649327"
+        },
+        "ja": {
+          "updatedAt": "2026-12-15T12:57:26.293Z",
+          "fileName": "ja/concepts/features/configuration/settings/memory-overcommit.mdx",
+          "postProcessHash": "23032ec77e3a41d2823cc6e1ee823c0db7ce504d5f86f077df919896f6ca69fe"
         },
         "ar": {
-          "updatedAt": "2026-08-14T10:41:07.839Z",
+          "updatedAt": "2026-12-15T12:57:26.293Z",
           "fileName": "ar/concepts/features/configuration/settings/memory-overcommit.mdx",
-          "postProcessHash": "46017bbeed5de53ac377893b179ad70781337a928717a03e16214fe42d69eb35"
+          "postProcessHash": "3e07a8404211f55fb0cca85af2f7c968278f5f6377047205f82a31b8a65b698a"
+        },
+        "es": {
+          "updatedAt": "2026-12-15T12:57:26.294Z",
+          "fileName": "es/concepts/features/configuration/settings/memory-overcommit.mdx",
+          "postProcessHash": "99b3bd3a832d115d1476721f5afe7b3e8ab8073b7e54a4d705defd6b61bd5a47"
         },
         "fr": {
-          "updatedAt": "2026-08-14T10:41:07.839Z",
+          "updatedAt": "2026-12-15T12:57:26.294Z",
           "fileName": "fr/concepts/features/configuration/settings/memory-overcommit.mdx",
-          "postProcessHash": "5642c01a510e7ff6f7952867bb573a38eb0b85232a2bcecc720410c5b03f8b5f"
+          "postProcessHash": "932db94b3b88eaae5a509f02fde57ed015f063986c7e366bfcf24a3b7f19038e"
         }
       },
-      "fileName": "concepts/features/configuration/settings/memory-overcommit.mdx",
-      "staged": false
+      "fileName": "concepts/features/configuration/settings/memory-overcommit.mdx"
     },
     {
       "fileId": "4d163406f23ed4edcd5e947f5db3504c0de525f6ae31df344c4214088ec59269",
