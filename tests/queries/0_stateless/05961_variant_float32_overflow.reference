@@ -45,3 +45,6 @@ inf	Float32
 1e100	Float64
 [1e100]	Array(Float64)
 1e100	Float64
+[NULL,1.5]	Array(Nullable(Float32))
+(1e100,16777216)	Tuple(Nullable(Float64), Float32)
+(NULL,16777217)	Tuple(Nullable(Float32), UInt64)

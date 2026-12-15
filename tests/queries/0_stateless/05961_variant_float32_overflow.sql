@@ -58,3 +58,11 @@ SET input_format_values_deduce_templates_of_expressions = 0;
 INSERT INTO t_variant_float_overflow VALUES (concat('1e', '100'));
 SELECT v, variantType(v) FROM t_variant_float_overflow;
 DROP TABLE t_variant_float_overflow;
+
+CREATE TABLE t_variant_float_nullable (v Variant(Array(Nullable(Float32)))) ENGINE = Memory;
+INSERT INTO t_variant_float_nullable VALUES ([1e100]); -- { serverError TYPE_MISMATCH }
+INSERT INTO t_variant_float_nullable VALUES ([NULL, 1.5]);
+SELECT v, variantType(v) FROM t_variant_float_nullable;
+DROP TABLE t_variant_float_nullable;
+SELECT v, variantType(v) FROM values('v Variant(Tuple(Nullable(Float32), UInt64), Tuple(Nullable(Float64), Float32))', (1e100, 16777217));
+SELECT v, variantType(v) FROM values('v Variant(Tuple(Nullable(Float32), UInt64), Tuple(Nullable(Float64), Float32))', (NULL, 16777217));

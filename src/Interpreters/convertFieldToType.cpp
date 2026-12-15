@@ -618,6 +618,18 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
     return which.isUInt256() ? nullptr : make_intrusive<DataTypeUInt256>();
 }
 
+namespace
+{
+/// A finite value that does not fit a `Float32` or `BFloat16` element is not a NULL element of a `Variant` alternative.
+bool isNarrowFloatOverflow(const Field & src, const Field & res, const IDataType & type, const FormatSettings & format_settings)
+{
+    if (!format_settings.reject_narrow_float_overflow || src.isNull() || !res.isNull())
+        return false;
+    const WhichDataType which(removeNullable(type.getPtr()));
+    return which.isFloat32() || which.isBFloat16();
+}
+}
+
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
 {
     /// A non-Null constant of `Nullable(T)` / `LowCardinality(T)` is a plain value of `T`, and the caller only unwraps
@@ -1212,7 +1224,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             {
                 res[i] = convertFieldToType(src_arr[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
                 /// Strict: a value that is not representable is not a NULL element.
-                if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_arr[i].isNull())))
+                if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_arr[i].isNull()) || isNarrowFloatOverflow(src_arr[i], res[i], element_type, format_settings)))
                 {
                     // See the comment for Tuples below.
                     have_unconvertible_element = true;
@@ -1244,7 +1256,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             {
                 const auto & element_type = *(type_tuple->getElements()[i]);
                 res[i] = convertFieldToType(src_tuple[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
-                if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_tuple[i].isNull())))
+                if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_tuple[i].isNull()) || isNarrowFloatOverflow(src_tuple[i], res[i], element_type, format_settings)))
                 {
                     /*
                      * Either the source element was Null, or the conversion did not
@@ -1441,7 +1453,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                     have_unconvertible_element = true;
 
                 updated_entry[1] = convertFieldToType(value, value_type, nullptr, format_settings, strict, convert_inexact_floats);
-                if (updated_entry[1].isNull() && (!canContainNull(value_type) || (strict && !value.isNull())))
+                if (updated_entry[1].isNull() && (!canContainNull(value_type) || (strict && !value.isNull()) || isNarrowFloatOverflow(value, updated_entry[1], value_type, format_settings)))
                     have_unconvertible_element = true;
 
                 res[i] = updated_entry;
