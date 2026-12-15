@@ -10,7 +10,6 @@
 #include <boost/algorithm/string/trim.hpp>
 #include <Poco/URI.h>
 #include <aws/core/utils/crypto/Hash.h>
-#include <Poco/MD5Engine.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Stopwatch.h>

@@ -6,6 +6,7 @@
 /// The bufferless decompression API is not in the stable ABI of zstd, which is linked statically from contrib.
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
+#include <Common/CacheLine.h>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/LockMemoryExceptionInThread.h>
@@ -15,7 +16,6 @@
 #include <Common/PerCPU.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/memory.h>
-#include <base/scope_guard.h>
 #include <base/unit.h>
 #include <Parsers/IAST.h>
 #include <Parsers/ASTLiteral.h>
@@ -26,6 +26,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 namespace CurrentMetrics
@@ -50,7 +51,9 @@ uint8_t CompressionCodecZSTD::getMethodByte() const
 
 void CompressionCodecZSTD::updateHash(SipHash & hash) const
 {
-    getCodecDescription()->updateTreeHash(hash, /*ignore_aliases=*/ true);
+    /// The hash orders the streams in the checksums of a Compact part, which replicas of different versions compare,
+    /// so it must not change: a negative level is still hashed as `UInt64`.
+    makeDescription(Field(static_cast<UInt64>(level)))->updateTreeHash(hash, /*ignore_aliases=*/ true);
 }
 
 UInt32 CompressionCodecZSTD::getMaxCompressedDataSize(UInt32 uncompressed_size) const
@@ -142,42 +145,46 @@ void chargeQuery(Int64 bytes)
     total_memory_tracker.adjustWithUntrackedMemory(-bytes);
 }
 
-std::atomic<size_t> num_decompression_contexts = 0;
+/// Two slots per CPU, each holding an idle decompression context or null: idle memory is bounded and no thread waits for another.
+struct alignas(CH_CACHE_LINE_SIZE) DecompressionContextSlots
+{
+    std::atomic<ZSTD_DCtx *> slots[2] = {nullptr, nullptr};
+};
 
-/// Each frame in progress in `ZstdIncrementalDecompressor` holds a context of about 100 KiB.
-std::atomic<size_t> num_incremental_frames = 0;
+DecompressionContextSlots & decompressionContextSlots()
+{
+    static const size_t num_pools = PerCPU::getNumPossibleCPUs();
+    static auto * pools = new DecompressionContextSlots[num_pools];
+    return pools[static_cast<size_t>(PerCPU::getCurrentCPU()) % num_pools];
+}
 
-constexpr size_t max_incremental_frames_per_core = 4;
+/// The caller blocks the query memory tracker (contexts are not charged to queries) and `MEMORY_LIMIT_EXCEEDED` of the global one.
+ZSTD_DCtx * takeDecompressionContext(DecompressionContextSlots & pool)
+{
+    for (auto & slot : pool.slots)
+    {
+        if (ZSTD_DCtx * ctx = slot.exchange(nullptr, std::memory_order_acquire))
+            return ctx;
+    }
+
+    ZSTD_DCtx * ctx = ZSTD_createDCtx();
+    if (!ctx)
+        throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ZSTD-encoded data: failed to create decompression context");
+    return ctx;
+}
+
+void returnDecompressionContext(DecompressionContextSlots & pool, ZSTD_DCtx * ctx)
+{
+    for (auto & slot : pool.slots)
+    {
+        ZSTD_DCtx * expected = nullptr;
+        if (slot.compare_exchange_strong(expected, ctx, std::memory_order_release, std::memory_order_relaxed))
+            return;
+    }
+    ZSTD_freeDCtx(ctx);
+}
 
 constexpr size_t max_frames_to_decompress_at_once = 64;
-
-/// The caller blocks the query memory tracker (contexts are not charged to queries) and `MEMORY_LIMIT_EXCEEDED` of the
-/// global one (a context may be returned to its pool in a destructor).
-ContextPools<ZstdDCtxPtr>::Holder getDecompressionContext()
-{
-    return getPooledContext<ZstdDCtxPtr>([]
-    {
-        ZstdDCtxPtr ctx(ZSTD_createDCtx());
-        if (!ctx)
-            throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ZSTD-encoded data: failed to create decompression context");
-        auto * context = new ZstdDCtxPtr(std::move(ctx));
-        ++num_decompression_contexts;
-        return context;
-    });
-}
-
-/// Same bound as for compression, so that a burst of concurrent reads does not stay resident in the pools.
-/// Contexts held by frames in progress are not counted.
-void releaseDecompressionContext(ContextPools<ZstdDCtxPtr>::Holder & holder)
-{
-    if (num_decompression_contexts > 2 * getNumberOfCPUCoresToUse() + num_incremental_frames)
-    {
-        delete holder.release();
-        --num_decompression_contexts;
-    }
-    else
-        holder = nullptr;
-}
 
 }
 
@@ -229,9 +236,10 @@ UInt32 CompressionCodecZSTD::doDecompressData(const char * source, UInt32 source
 {
     ServerOwnedMemoryScope blocker;
     LockMemoryExceptionInThread lock(VariableContext::Global);
-    auto holder = getDecompressionContext();
-    size_t res = ZSTD_decompressDCtx(holder->get(), dest, uncompressed_size, source, source_size);
-    releaseDecompressionContext(holder);
+    auto & pool = decompressionContextSlots();
+    ZSTD_DCtx * ctx = takeDecompressionContext(pool);
+    size_t res = ZSTD_decompressDCtx(ctx, dest, uncompressed_size, source, source_size);
+    returnDecompressionContext(pool, ctx);
 
     if (ZSTD_isError(res))
         throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ZSTD-encoded data: {}", std::string(ZSTD_getErrorName(res)));
@@ -240,7 +248,7 @@ UInt32 CompressionCodecZSTD::doDecompressData(const char * source, UInt32 source
 
 struct ZstdIncrementalDecompressor::Impl
 {
-    ContextPools<ZstdDCtxPtr>::Holder context;
+    ZSTD_DCtx * context = nullptr;
     const char * source = nullptr;
     size_t source_size = 0;
     size_t source_pos = 0;
@@ -272,10 +280,9 @@ void ZstdIncrementalDecompressor::reset()
     if (impl->decompressed && impl->decompressed < impl->dest_size)
         impl->next_frames_to_decompress_at_once = 1;
 
-    --num_incremental_frames;
     ServerOwnedMemoryScope blocker;
     LockMemoryExceptionInThread lock(VariableContext::Global);
-    releaseDecompressionContext(impl->context);
+    returnDecompressionContext(decompressionContextSlots(), std::exchange(impl->context, nullptr));
 }
 
 bool ZstdIncrementalDecompressor::start(const char * source, size_t source_size, char * dest, size_t dest_size)
@@ -295,23 +302,13 @@ bool ZstdIncrementalDecompressor::start(const char * source, size_t source_size,
     if (ZSTD_getFrameContentSize(source, source_size) != dest_size)
         return false;
 
-    if (num_incremental_frames.fetch_add(1) >= max_incremental_frames_per_core * getNumberOfCPUCoresToUse())
-    {
-        --num_incremental_frames;
-        return false;
-    }
-
-    bool context_taken = false;
-    SCOPE_EXIT({ if (!context_taken) --num_incremental_frames; });
-
     if (!impl)
         impl = std::make_unique<Impl>();
     {
         ServerOwnedMemoryScope blocker;
         LockMemoryExceptionInThread lock(VariableContext::Global);
-        impl->context = getDecompressionContext();
+        impl->context = takeDecompressionContext(decompressionContextSlots());
     }
-    context_taken = true;
 
     impl->source = source;
     impl->source_size = source_size;
@@ -320,7 +317,7 @@ bool ZstdIncrementalDecompressor::start(const char * source, size_t source_size,
     impl->dest_size = dest_size;
     impl->decompressed = 0;
 
-    ZSTD_DCtx * dctx = impl->context->get();
+    ZSTD_DCtx * dctx = impl->context;
     bool ok = !ZSTD_isError(ZSTD_decompressBegin(dctx));
     while (ok && ZSTD_nextInputType(dctx) == ZSTDnit_frameHeader)
     {
@@ -345,7 +342,7 @@ size_t ZstdIncrementalDecompressor::decompressAtLeast(size_t min_bytes)
 
     CurrentMetrics::Increment metric_increment(CurrentMetrics::Decompressing);
 
-    ZSTD_DCtx * dctx = impl->context->get();
+    ZSTD_DCtx * dctx = impl->context;
     const size_t decompressed_before = impl->decompressed;
     /// When the destination is full, the frame may still have stages without output (the content checksum).
     size_t src_size = 0;
@@ -397,7 +394,13 @@ CompressionCodecZSTD::CompressionCodecZSTD(int level_)
 
 ASTPtr CompressionCodecZSTD::getCodecDescription() const
 {
-    ASTs arguments{make_intrusive<ASTLiteral>(static_cast<UInt64>(level))};
+    /// The parser reads a negative number as `Int64` and the others as `UInt64`.
+    return makeDescription(level < 0 ? Field(static_cast<Int64>(level)) : Field(static_cast<UInt64>(level)));
+}
+
+ASTPtr CompressionCodecZSTD::makeDescription(const Field & level_field) const
+{
+    ASTs arguments{make_intrusive<ASTLiteral>(level_field)};
     if (enable_long_range)
         arguments.push_back(make_intrusive<ASTLiteral>(static_cast<UInt64>(window_log)));
     return makeCodecDescription("ZSTD", arguments);
