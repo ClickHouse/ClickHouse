@@ -2,6 +2,8 @@ import http.client
 import os
 import socket
 import ssl
+import subprocess
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -20,6 +22,29 @@ SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 ALLOWED_TLS13_SUITE = "TLS_AES_256_GCM_SHA384"
 EXCLUDED_TLS13_SUITE = "TLS_CHACHA20_POLY1305_SHA256"
 
+# Runs without the runner's OpenSSL configuration, whose FIPS provider cannot do TLSv1 and TLSv1.1.
+SECLEVEL0_CLIENT = r"""
+import socket, ssl, sys, warnings
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+host, port, version = sys.argv[1], int(sys.argv[2]), getattr(ssl.TLSVersion, sys.argv[3])
+context = ssl.create_default_context()
+context.check_hostname = False
+context.verify_mode = ssl.CERT_NONE
+context.set_ciphers("DEFAULT@SECLEVEL=0")
+context.minimum_version = version
+context.maximum_version = version
+try:
+    with socket.create_connection((host, port), timeout=30) as connection:
+        with context.wrap_socket(connection) as tls:
+            tls.sendall(b"GET /?query=SELECT%201 HTTP/1.0\r\nHost: localhost\r\n\r\n")
+            response = b""
+            while chunk := tls.recv(65536):
+                response += chunk
+    print(response.split(b"\r\n\r\n", 1)[1].decode(), end="")
+except Exception as e:
+    print(e, end="")
+"""
+
 cluster = ClickHouseCluster(__file__)
 server = cluster.add_instance(
     "server",
@@ -37,7 +62,7 @@ def setup_nodes():
         cluster.shutdown()
 
 
-def execute_query_https(host, port, query, version=None, ciphers=None):
+def execute_query_https(host, port, query, version=None):
     url = f"https://{host}:{port}/?query={urllib.parse.quote(query)}"
 
     ctx = ssl.create_default_context()
@@ -46,8 +71,6 @@ def execute_query_https(host, port, query, version=None, ciphers=None):
     if version:
         ctx.minimum_version = version
         ctx.maximum_version = version
-    if ciphers:
-        ctx.set_ciphers(ciphers)
 
     request = urllib.request.Request(url)
     response = urllib.request.urlopen(request, context=ctx).read()
@@ -69,16 +92,23 @@ def execute_query_https_unsupported(host, port, query, version=None):
 
 def query_https_at_seclevel0(port, version):
     """Run `SELECT 1` with the client's OpenSSL security level lowered to 0; return the response or the error."""
-    try:
-        return execute_query_https(
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            SECLEVEL0_CLIENT,
             server.ip_address,
-            port,
-            "SELECT 1",
-            version=version,
-            ciphers="DEFAULT@SECLEVEL=0",
-        )
-    except Exception as e:
-        return str(e)
+            str(port),
+            version,
+        ],
+        env=dict(os.environ, OPENSSL_CONF="/dev/null"),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
 
 
 def execute_query_http(host, port, query, headers=None):
@@ -252,25 +282,26 @@ def test_tls13_cipher_suites_per_endpoint():
 
 
 def test_minimum_tls_version():
-    warnings.filterwarnings("ignore", category=DeprecationWarning)
-
     # 8448 and 8449 lower the OpenSSL security level to 0, which alone allows TLSv1 and TLSv1.1.
     # The client offers TLSv1.1 and the endpoint that requires only TLSv1.1 accepts it.
-    assert query_https_at_seclevel0(8449, ssl.TLSVersion.TLSv1_1) == "1\n"
+    result = query_https_at_seclevel0(8449, "TLSv1_1")
+    assert result == "1\n", result
 
     # The server's alert, not a refusal by the client itself (`NO_PROTOCOLS_AVAILABLE`).
-    for version in (ssl.TLSVersion.TLSv1, ssl.TLSVersion.TLSv1_1):
-        assert "TLSV1_ALERT_PROTOCOL_VERSION" in query_https_at_seclevel0(8448, version)
-    for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
-        assert query_https_at_seclevel0(8448, version) == "1\n"
+    for version in ("TLSv1", "TLSv1_1"):
+        result = query_https_at_seclevel0(8448, version)
+        assert "TLSV1_ALERT_PROTOCOL_VERSION" in result, result
+    for version in ("TLSv1_2", "TLSv1_3"):
+        result = query_https_at_seclevel0(8448, version)
+        assert result == "1\n", result
 
-    assert "TLSV1_ALERT_PROTOCOL_VERSION" in query_https_at_seclevel0(
-        8449, ssl.TLSVersion.TLSv1
-    )
+    result = query_https_at_seclevel0(8449, "TLSv1")
+    assert "TLSV1_ALERT_PROTOCOL_VERSION" in result, result
 
     # The server's default client context, also at security level 0.
     error = server.query_and_get_error(
-        "SELECT * FROM url('https://127.0.0.1:8449/?query=SELECT%201', RawBLOB)"
+        "SELECT * FROM url('https://127.0.0.1:8449/?query=SELECT%201', RawBLOB) "
+        "SETTINGS http_max_tries = 1"
     )
     assert "alert protocol version" in error, error
 
