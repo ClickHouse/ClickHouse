@@ -2374,11 +2374,9 @@ private:
                 /// and sorts after every non-NULL value.
                 const bool left_is_null = left_nullable && left_nullable->isNullAt(left_position);
                 const bool right_is_null = right_nullable && right_nullable->isNullAt(right_position);
-                int cmp;
-                if (left_is_null || right_is_null)
-                    cmp = left_is_null && right_is_null ? 0 : (left_is_null ? 1 : -1);
-                else
-                    cmp = left_column->compareAt(left_position, right_position, *right_column, /*nan_direction_hint=*/ 1);
+                const int cmp = (left_is_null || right_is_null)
+                    ? (left_is_null && right_is_null ? 0 : (left_is_null ? 1 : -1))
+                    : left_column->compareAt(left_position, right_position, *right_column, /*nan_direction_hint=*/ 1);
                 verdict[row] = cmp == 0 ? 0 : ((order_is_less ? cmp < 0 : cmp > 0) ? 1 : -1);
             }
             return;
