@@ -20,6 +20,7 @@
 #include <base/arithmeticOverflow.h>
 #include <Common/re2.h>
 #include <Core/Settings.h>
+#include <Poco/Exception.h>
 #include <Poco/String.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Interpreters/Context.h>
@@ -334,7 +335,19 @@ String ConnectionParams::getContainerURLWithoutSAS() const
             auto parts = Azure::Storage::_internal::ParseConnectionString(std::get<ConnectionString>(auth_method).toUnderType());
             const String container = Azure::Storage::_internal::UrlEncodePath(endpoint.container_name);
             parts.BlobServiceUrl.AppendPath(container);
-            if (isAdlsGen2Endpoint(endpoint))
+            const bool is_adls_gen2 = [&]
+            {
+                try
+                {
+                    return isAdlsGen2Endpoint(endpoint);
+                }
+                catch (const Poco::URISyntaxException &)
+                {
+                    /// It parses the whole connection string, which fails e.g. when a port is not followed by `/`.
+                    return false;
+                }
+            }();
+            if (is_adls_gen2)
             {
                 /// Writes go to the DFS endpoint, which a connection string names apart from the blob endpoint.
                 parts.DataLakeServiceUrl.AppendPath(container);

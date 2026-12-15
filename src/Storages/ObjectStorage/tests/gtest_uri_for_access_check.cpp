@@ -213,6 +213,12 @@ TEST(URIForAccessCheck, AzureConnectionStringSAS)
         "http://localhost:10000/devstoreaccount1/cont");
 }
 
+/// A port that is not followed by `/`.
+TEST(URIForAccessCheck, AzureConnectionStringPort)
+{
+    EXPECT_EQ(azureContainerURL("BlobEndpoint=http://localhost:10000;" + credentials), "http://localhost:10000/cont");
+}
+
 /// Writes to a OneLake host go to the DFS endpoint, so the URL is empty when the DFS endpoint is not the one of the blob endpoint.
 TEST(URIForAccessCheck, AzureOneLakeDfsEndpoint)
 {
