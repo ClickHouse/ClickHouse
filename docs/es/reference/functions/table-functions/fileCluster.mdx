@@ -20,23 +20,24 @@ Permite el procesamiento simultáneo de archivos que coinciden con una ruta espe
   Si estos archivos difieren entre nodos, el valor de retorno no puede determinarse de antemano y depende del orden en que los nodos worker soliciten tareas al iniciador.
 </Note>
 
-## Sintaxis
+## Sintaxis {#syntax}
 
 ```sql
-fileCluster(cluster_name, path[, format, structure, compression_method])
+fileCluster(cluster_name, [path_to_archive ::] path[, format, structure, compression_method])
 ```
 
-## Argumentos
+## Argumentos {#arguments}
 
-| Argumento            | Descripción                                                                                                                                                                                                                                                                                                                                               |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cluster_name`       | Nombre de un clúster que se utiliza para construir un conjunto de direcciones y parámetros de conexión para servidores remotos y locales.                                                                                                                                                                                                                 |
-| `path`               | Ruta relativa al archivo desde [user&#95;files&#95;path](/es/reference/settings/server-settings/settings/user#user_files_path). La ruta del archivo también admite [globs](#globs-in-path).                                                                                                                                                                  |
-| `format`             | [Formato](/es/reference/formats/index) de los archivos. Tipo: [String](/es/reference/data-types/string).                                                                                                                                                                                                                                                        |
+| Argumento            | Descripción                                                                                                                                                                                                                                                                                                                                                  |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `cluster_name`       | Nombre de un clúster que se utiliza para construir un conjunto de direcciones y parámetros de conexión para servidores remotos y locales.                                                                                                                                                                                                                    |
+| `path`               | Ruta relativa al archivo desde [user&#95;files&#95;path](/es/reference/settings/server-settings/settings/user#user_files_path). La ruta del archivo también admite [patrones glob](#globs-in-path).                                                                                                                                                                  |
+| `path_to_archive`    | Ruta relativa a un archivo comprimido zip/tar/7z. Admite los mismos patrones glob que `path`. Cada archivo comprimido que coincida lo lee un único nodo.                                                                                                                                                                                                     |
+| `format`             | [Formato](/es/reference/formats/index) de los archivos. Tipo: [String](/es/reference/data-types/string).                                                                                                                                                                                                                                                     |
 | `structure`          | Estructura de la tabla en el formato `'UserID UInt64, Name String'`. Determina los nombres y tipos de las columnas. Tipo: [String](/es/reference/data-types/string).                                                                                                                                                                                         |
 | `compression_method` | Método de compresión. Los valores admitidos son `none` (sin compresión), `gzip/gz`, `deflate`, `brotli/br`, `lzma/xz`, `zstd/zst`, `lz4`, `bz2` y `snappy`. Para `snappy`, el formato de transmisión se selecciona mediante la configuración [snappy&#95;mode](/es/reference/settings/session-settings/other#snappy_mode) (`basic` de forma predeterminada). |
 
-## Valor devuelto
+## Valor devuelto {#returned-value}
 
 Una tabla con el formato y la estructura especificados, que contiene datos de los archivos que coinciden con la ruta especificada.
 
@@ -85,11 +86,17 @@ SELECT * FROM fileCluster('my_cluster', 'file{1,2}.csv', 'CSV', 'i UInt32, s Str
 └────┴────────┘
 ```
 
-## Globs en la ruta
+Lectura de `table.csv` desde `archive1.zip` y `archive2.zip`, con cada archivo comprimido en un nodo distinto:
+
+```sql
+SELECT * FROM fileCluster('my_cluster', 'archive{1,2}.zip :: table.csv', 'CSV', 'i UInt32, s String')
+```
+
+## Globs en la ruta {#globs-in-path}
 
 Todos los patrones admitidos por la función de tabla [File](/es/reference/functions/table-functions/file#globs-in-path) son compatibles con FileCluster.
 
-## Relacionados
+## Relacionados {#related}
 
 * [Función de tabla File](/es/reference/functions/table-functions/file)
 
