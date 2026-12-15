@@ -307,9 +307,18 @@ struct RowSelection
         }
         else
         {
+            /// `passed` has a value only for a row that was left before: the position in it moves only for such a row.
             size_t pos = 0;
             for (size_t i = 0; i < rows_to_read; ++i)
-                left[i] = mask[i] && passed[pos++];
+            {
+                left[i] = 0;
+                if (mask[i])
+                {
+                    left[i] = passed[pos] != 0;
+                    ++pos;
+                }
+            }
+            chassert(pos == rows);
         }
 
         RowRanges new_ranges;
