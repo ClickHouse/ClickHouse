@@ -16,7 +16,18 @@ cdefg
 ['a','b','c']
 ['a']
 1
+['b']
+['a']
+['c']
+[]
+[]
+['']
+['abc']
+1
 b
+['a']
+['d']
+[]
 -- strcat renders every argument and treats null as empty --
 abc
 a1b
