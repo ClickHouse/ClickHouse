@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.h"
+#include <base/clickhouseGetEnv.h>
 
 #if USE_NURAFT
 
@@ -65,7 +66,7 @@ public:
     bool use_lsmt_storage = false;
 
     /// A fully-operational fixture context (logs already preprocessed).
-    DB::KeeperContextPtr makeKeeperContext(std::shared_ptr<DB::CoordinationSettings> settings = nullptr) const
+    [[nodiscard]] DB::KeeperContextPtr makeKeeperContext(std::shared_ptr<DB::CoordinationSettings> settings = nullptr) const
     {
         auto context = ::makeKeeperContext(use_lsmt_storage, std::move(settings));
         context->setLocalLogsPreprocessed();
@@ -76,7 +77,7 @@ public:
     {
         Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
         Poco::Logger::root().setChannel(channel);
-        const char * log_level = std::getenv("TEST_LOG_LEVEL"); // NOLINT(concurrency-mt-unsafe)
+        const char * log_level = clickhouseGetEnv("TEST_LOG_LEVEL");
         Poco::Logger::root().setLevel(log_level ? log_level : "none");
         keeper_context = makeKeeperContext();
     }
