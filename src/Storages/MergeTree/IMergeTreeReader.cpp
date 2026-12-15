@@ -25,7 +25,6 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>
-#include <Columns/validateColumnType.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/SipHash.h>
@@ -403,7 +402,7 @@ ColumnsDescription IMergeTreeReader::buildCombinedColumnsForDefaultExpressions()
     return combined_columns;
 }
 
-void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns & res_columns) const
+void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns & res_columns, const NameSet & unconverted_columns) const
 {
     try
     {
@@ -420,8 +419,10 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         /// Defaults should be executed on full columns to get correct values for subcolumns.
         /// TODO: rewrite with columns interface. It will be possible after changes in ExpressionActions.
 
+        NameSet unconverted_names;
         auto it = original_requested_columns.begin();
-        for (size_t pos = 0; pos < num_columns; ++pos, ++it)
+        auto column_to_read = getColumns().begin();
+        for (size_t pos = 0; pos < num_columns; ++pos, ++it, ++column_to_read)
         {
             if (res_columns[pos])
             {
@@ -430,6 +431,8 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
                     full_requested_columns.emplace_back(it->name, it->type);
 
                 additional_columns.insert({res_columns[pos], it->type, it->name});
+                if (unconverted_columns.contains(column_to_read->getNameInStorage()))
+                    unconverted_names.insert(it->name);
             }
             else
             {
@@ -452,12 +455,13 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         if (dag)
         {
             /// A default may read a subcolumn of which only the parent column is in the block, see `injectRequiredColumnsRecursively`.
-            /// A parent whose data is not in its type (left unconverted for an on-fly mutation step) is not extracted from.
+            /// A column that is not converted to the table's type yet is not extracted from.
             Block parents;
             for (const auto & column : additional_columns)
-                if (column.column && columnMatchesType(*column.column, *column.type))
+                if (column.column && !unconverted_names.contains(column.name))
                     parents.insert(column);
-            auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(parents, dag->getRequiredColumnsNames(), context_copy);
+            auto extracting_subcolumns_dag
+                = createSubcolumnsExtractionActions(parents, dag->getRequiredColumnsNames(), context_copy, &combined_columns);
             dag = ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(*dag));
             dag->addMaterializingOutputActions(/*materialize_sparse=*/ false);
             auto actions = std::make_shared<ExpressionActions>(

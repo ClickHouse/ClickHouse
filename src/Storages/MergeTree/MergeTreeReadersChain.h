@@ -68,11 +68,13 @@ private:
         size_t num_read_rows) const;
 
     /// Evaluates default expressions for columns that are absent in part.
+    /// `unconverted_columns`: see `IMergeTreeReader::evaluateMissingDefaults`.
     void evaluateMissingDefaults(
         MergeTreeRangeReader & range_reader,
         const ReadResult & result,
         const Block & previous_header,
-        Columns & columns) const;
+        Columns & columns,
+        const NameSet & unconverted_columns) const;
 
     void executePrewhereActions(
         MergeTreeRangeReader & reader,

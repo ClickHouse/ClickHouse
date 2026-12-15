@@ -8,6 +8,7 @@ DROP TABLE IF EXISTS t_null;
 DROP TABLE IF EXISTS t_variant;
 DROP TABLE IF EXISTS t_marker;
 DROP TABLE IF EXISTS t_on_fly;
+DROP TABLE IF EXISTS t_on_fly_rename;
 
 -- A Tuple element added by a MODIFY COLUMN whose mutation has not run yet.
 CREATE TABLE t_pending_compact (a UInt64, tp Tuple(p UInt64)) ENGINE = MergeTree ORDER BY a SETTINGS min_bytes_for_wide_part = 10000000000;
@@ -94,6 +95,18 @@ SELECT count() > 0 FROM system.mutations WHERE database = currentDatabase() AND 
 SELECT id, x, d FROM t_on_fly ORDER BY id SETTINGS apply_mutations_on_fly = 1, optimize_functions_to_subcolumns = 1; -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
 SELECT id, x, d FROM t_on_fly ORDER BY id SETTINGS apply_mutations_on_fly = 1, optimize_functions_to_subcolumns = 0; -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
 
+-- The same with a renamed Tuple element: the part's data has the structure of the new type.
+CREATE TABLE t_on_fly_rename (id UInt8, x Tuple(a UInt8)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_on_fly_rename VALUES (1, tuple(1));
+SYSTEM STOP MERGES t_on_fly_rename;
+ALTER TABLE t_on_fly_rename UPDATE x = tuple(5) WHERE 1 SETTINGS mutations_sync = 0;
+ALTER TABLE t_on_fly_rename MODIFY COLUMN x Tuple(b UInt8) SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_on_fly_rename ADD COLUMN d UInt8 DEFAULT x.b + 10;
+SELECT type FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_on_fly_rename' AND column = 'x' AND active;
+SELECT count() > 0 FROM system.mutations WHERE database = currentDatabase() AND table = 't_on_fly_rename' AND NOT is_done;
+SELECT id, x, d FROM t_on_fly_rename ORDER BY id SETTINGS apply_mutations_on_fly = 1; -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
+SELECT id, x, d FROM t_on_fly_rename ORDER BY id SETTINGS apply_mutations_on_fly = 0;
+
 DROP TABLE t_pending_compact;
 DROP TABLE t_pending_wide;
 DROP TABLE t_metadata_only;
@@ -101,3 +114,20 @@ DROP TABLE t_null;
 DROP TABLE t_variant;
 DROP TABLE t_marker;
 DROP TABLE t_on_fly;
+DROP TABLE t_on_fly_rename;
+
+-- A part whose `a.x` lacks `y`, next to a `JSON` column `a` with the typed path `x.y` (the full `ATTACH` emulates an older version).
+SET allow_deprecated_database_ordinary = 1;
+SET send_logs_level = 'error'; -- The full `ATTACH` logs a warning
+DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Ordinary;
+CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t (id UInt64, `a.x` Tuple(z UInt64), a JSON(x.y UInt64)) ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.t VALUES (1, tuple(1), '{"x":{"y":7}}');
+DETACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t;
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t (id UInt64, `a.x` Tuple(z UInt64, y UInt64), a JSON(x.y UInt64), d UInt64 DEFAULT `a.x.y` + 10) ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SELECT d FROM {CLICKHOUSE_DATABASE_1:Identifier}.t;
+SELECT toJSONString(a), d FROM {CLICKHOUSE_DATABASE_1:Identifier}.t;
+SELECT `a.x`, d FROM {CLICKHOUSE_DATABASE_1:Identifier}.t;
+OPTIMIZE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t FINAL;
+SELECT toJSONString(a), `a.x`, d FROM {CLICKHOUSE_DATABASE_1:Identifier}.t;
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
