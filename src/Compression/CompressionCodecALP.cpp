@@ -427,29 +427,23 @@ private:
         UInt8 fraction;
     };
 
-    struct EncodingException
-    {
-        UInt16 index;
-        T value;
-    };
-
     struct BlockState
     {
         EncodingParams params;
 
         alignas(ALP_BUFFER_ALIGNMENT) Int64 encoded_floats[ALP_BLOCK_MAX_FLOAT_COUNT];
-        UInt32 encoded_float_count;
 
         UInt8 bits;
         Int64 frame_of_reference;
         UInt32 bitpacked_bytes;
 
-        EncodingException exceptions[ALP_BLOCK_MAX_FLOAT_COUNT];
+        UInt8 is_exception[ALP_BLOCK_MAX_FLOAT_COUNT];
+        UInt16 exception_indices[ALP_BLOCK_MAX_FLOAT_COUNT];
         UInt32 exceptions_count;
     };
 
     VectorWithMemoryTracking<EncodingParams> param_candidates;
-    /// `BlockState` contains tens of KiB of buffers (`encoded_floats`, `exceptions`) that
+    /// `BlockState` contains tens of KiB of buffers (`encoded_floats`, `exception_indices`) that
     /// are overwritten by `encodeBlockToState` before being read. Default-initialization here would
     /// zero them on every chunk on the compression hot path; skip it deliberately.
     BlockState block; /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
@@ -508,9 +502,9 @@ private:
         /// Write Exceptions
         for (UInt32 i = 0; i < block.exceptions_count; ++i)
         {
-            const EncodingException & exception = block.exceptions[i];
-            unalignedStoreLittleEndian<UInt16>(dest, exception.index);
-            unalignedStoreLittleEndian<T>(dest + sizeof(UInt16), exception.value);
+            const UInt16 index = block.exception_indices[i];
+            unalignedStoreLittleEndian<UInt16>(dest, index);
+            unalignedStoreLittleEndian<T>(dest + sizeof(UInt16), unalignedLoadLittleEndian<T>(source + index * sizeof(T)));
             dest += sizeof(UInt16) + sizeof(T);
         }
 
@@ -521,40 +515,38 @@ private:
     {
         block.params = selectBlockParams(source, float_count);
 
-        block.encoded_float_count = 0;
-        block.exceptions_count = 0;
-
-        Int64 min = std::numeric_limits<Int64>::max();
-        Int64 max = std::numeric_limits<Int64>::min();
-
         for (UInt16 i = 0; i < float_count; ++i, source += sizeof(T))
         {
             const T value = unalignedLoadLittleEndian<T>(source);
             const Int64 value_enc = ALPFloatUtils::encodeValue(value, block.params.exponent, block.params.fraction);
             const T value_dec = ALPFloatUtils::decodeValue<T>(value_enc, block.params.exponent, block.params.fraction);
 
-            block.encoded_floats[block.encoded_float_count++] = value_enc;
+            block.encoded_floats[i] = value_enc;
+            block.is_exception[i] = value != value_dec;
+        }
 
-            if (likely(value == value_dec))
-            {
-                min = std::min(value_enc, min);
-                max = std::max(value_enc, max);
-            }
-            else
-                block.exceptions[block.exceptions_count++] = {i, value};
+        /// An exception is replaced with the identity of min/max, so that the loop has no branches
+        Int64 min = std::numeric_limits<Int64>::max();
+        Int64 max = std::numeric_limits<Int64>::min();
+        for (UInt16 i = 0; i < float_count; ++i)
+        {
+            min = std::min(min, block.is_exception[i] ? std::numeric_limits<Int64>::max() : block.encoded_floats[i]);
+            max = std::max(max, block.is_exception[i] ? std::numeric_limits<Int64>::min() : block.encoded_floats[i]);
         }
 
         block.frame_of_reference = min;
         block.bits = calculateEncodeBits(min, max);
         block.bitpacked_bytes = Compression::FFOR::calculateBitpackedBytes<ALP_BLOCK_MAX_FLOAT_COUNT>(block.bits);
 
+        std::fill(block.is_exception + float_count, block.is_exception + ALP_BLOCK_MAX_FLOAT_COUNT, 0);
+        block.exceptions_count = ALPUtils<T>::collectExceptionIndices(block.is_exception, block.exception_indices);
+
         /// Fill exceptions positions with frame_of_reference value, it becomes zero after FOR encoding
         for (UInt32 i = 0; i < block.exceptions_count; ++i)
-            block.encoded_floats[block.exceptions[i].index] = block.frame_of_reference;
+            block.encoded_floats[block.exception_indices[i]] = block.frame_of_reference;
 
         /// Fill remaining positions with min value (if any), FFOR always encodes 1024 values even if block is partial
-        std::fill(
-            block.encoded_floats + block.encoded_float_count, block.encoded_floats + ALP_BLOCK_MAX_FLOAT_COUNT, block.frame_of_reference);
+        std::fill(block.encoded_floats + float_count, block.encoded_floats + ALP_BLOCK_MAX_FLOAT_COUNT, block.frame_of_reference);
 
         return source;
     }
