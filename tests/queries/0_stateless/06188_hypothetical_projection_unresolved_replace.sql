@@ -96,3 +96,17 @@ SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_subcolumn ORDER BY a)
 WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';
 ALTER TABLE t_subcolumn ADD PROJECTION p_real (SELECT COLUMNS('^(a|a\\.x)$') REPLACE (c + 1 AS `a.x`) ORDER BY a);
 DROP TABLE t_subcolumn;
+
+SELECT 'a regexp target that names an EPHEMERAL column, and one that names an ALIAS column';
+DROP TABLE IF EXISTS t_kinds;
+CREATE TABLE t_kinds (a UInt64, e UInt64 EPHEMERAL, al UInt64 ALIAS a, c UInt64) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 10, index_granularity_bytes = 0, add_minmax_index_for_numeric_columns = 0;
+INSERT INTO t_kinds (a, c) SELECT number, number FROM numbers(100);
+CREATE HYPOTHETICAL PROJECTION p_regexp_ephemeral ON t_kinds (SELECT COLUMNS('^(a|e)$') REPLACE (c + 1 AS e) ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_regexp_alias ON t_kinds (SELECT COLUMNS('^(a|al)$') REPLACE (c + 1 AS al) ORDER BY a);
+ALTER TABLE t_kinds DROP COLUMN c;
+SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_kinds ORDER BY a)
+WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';
+ALTER TABLE t_kinds ADD PROJECTION p_real (SELECT COLUMNS('^(a|e)$') REPLACE (c + 1 AS e) ORDER BY a);
+ALTER TABLE t_kinds ADD PROJECTION p_real2 (SELECT COLUMNS('^(a|al)$') REPLACE (c + 1 AS al) ORDER BY a); -- { serverError UNKNOWN_IDENTIFIER }
+DROP TABLE t_kinds;

@@ -75,3 +75,9 @@ reason:       Hypothetical projection no longer matches the table: column `c` wa
 a regexp target that names a subcolumn
 With p_regexp_subcolumn (normal projection, hypothetical):
 status:       applicable
+a regexp target that names an EPHEMERAL column, and one that names an ALIAS column
+With p_regexp_ephemeral (normal projection, hypothetical):
+status:       applicable
+With p_regexp_alias (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `c` was UInt64, now absent. Run CREATE HYPOTHETICAL PROJECTION again
