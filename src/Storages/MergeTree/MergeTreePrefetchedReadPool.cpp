@@ -484,7 +484,7 @@ void MergeTreePrefetchedReadPool::fillPerPartStatistics()
             }
 
             size_t column_size = 0;
-            if (auto column = part_info.tryGetColumn(column_name))
+            if (auto column = part_info.tryGetColumnForTable(column_name, storage_snapshot->metadata->getColumns()))
             {
                 if (column->isSubcolumn() && settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading])
                     column_size = part_info.getSubcolumnSize(column_name).data_compressed;
