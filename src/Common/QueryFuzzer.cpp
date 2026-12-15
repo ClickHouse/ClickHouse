@@ -121,9 +121,17 @@
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/Access/ASTSetRoleQuery.h>
 #include <Parsers/Access/ASTSettingsProfileElement.h>
+#include <Parsers/ParserAlterQuery.h>
+#include <Parsers/ParserCheckQuery.h>
+#include <Parsers/ParserCreateIndexQuery.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/ParserDataType.h>
+#include <Parsers/ParserDeleteQuery.h>
+#include <Parsers/ParserDropIndexQuery.h>
+#include <Parsers/ParserOptimizeQuery.h>
 #include <Parsers/ParserQuery.h>
+#include <Parsers/ParserSystemQuery.h>
+#include <Parsers/ParserUpdateQuery.h>
 #include <Parsers/ParserSelectWithUnionQuery.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/SyncReplicaMode.h>
@@ -263,148 +271,234 @@ static const String azurite_connection_string = "DefaultEndpointsProtocol=http;A
                                                "BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1;";
 static const String azurite_container = "clickhouse-tests";
 
-/// The formats that can be read and written, and need no schema file or template setting
+/// The formats that can be read and written, and need no schema file or template setting. With some aliases, like `JSONL`,
+/// for the alias resolution of the format factory
 static const Strings & insertFormats()
 {
     static const Strings insert_formats = {
-        "Values",
+        "Arrow",
+        "ArrowStream",
+        "Avro",
+        "AvroConfluent",
+        "BSONEachRow",
+        "Buffers",
         "CSV",
         "CSVWithNames",
         "CSVWithNamesAndTypes",
-        "TSV",
-        "TSVWithNames",
-        "TSVWithNamesAndTypes",
-        "TabSeparated",
-        "TabSeparatedRaw",
-        "TabSeparatedRawWithNames",
-        "TabSeparatedRawWithNamesAndTypes",
-        "TSKV",
+        "CustomSeparated",
+        "CustomSeparatedWithNames",
+        "CustomSeparatedWithNamesAndTypes",
+        "GeoJSON",
+        "HiveText",
         "JSON",
-        "JSONCompact",
         "JSONColumns",
         "JSONColumnsWithMetadata",
-        "JSONEachRow",
-        "JSONStringsEachRow",
-        "JSONLines",
+        "JSONCompact",
+        "JSONCompactColumns",
         "JSONCompactEachRow",
         "JSONCompactEachRowWithNames",
         "JSONCompactEachRowWithNamesAndTypes",
         "JSONCompactStringsEachRow",
         "JSONCompactStringsEachRowWithNames",
         "JSONCompactStringsEachRowWithNamesAndTypes",
+        "JSONEachRow",
+        "JSONL",
+        "JSONLines",
         "JSONObjectEachRow",
-        "JSONCompactColumns",
-        "BSONEachRow",
+        "JSONStringsEachRow",
+        "LineAsString",
+        "MsgPack",
         "Native",
+        "NDJSON",
+        "Npy",
+        "ORC",
+        "Parquet",
+        "Puffin",
+        "Raw",
+        "RawBLOB",
+        "RawWithNames",
+        "RawWithNamesAndTypes",
         "RowBinary",
         "RowBinaryWithNames",
         "RowBinaryWithNamesAndTypes",
-        "MsgPack",
-        "LineAsString",
-        "RawBLOB",
-        "Parquet",
-        "Arrow",
-        "ArrowStream",
-        "ORC",
-        "Avro",
-        "AvroConfluent",
-        "CustomSeparated",
-        "CustomSeparatedWithNames",
-        "CustomSeparatedWithNamesAndTypes",
-        "HiveText",
-        "Npy",
-        "Buffers",
         "SQLite",
+        "TabSeparated",
+        "TabSeparatedRaw",
+        "TabSeparatedRawWithNames",
+        "TabSeparatedRawWithNamesAndTypes",
+        "TabSeparatedWithNames",
+        "TabSeparatedWithNamesAndTypes",
+        "TSKV",
+        "TSV",
+        "TSVRaw",
+        "TSVRawWithNames",
+        "TSVRawWithNamesAndTypes",
+        "TSVWithNames",
+        "TSVWithNamesAndTypes",
+        "Values",
         "Vortex",
+        "XLSX",
     };
     return insert_formats;
+}
+
+static const Strings & compressionMethods()
+{
+    static const Strings compression_methods
+        = {"auto", "br", "brotli", "bz2", "bzip2", "deflate", "gz", "gzip", "lz4", "lzma", "none", "snappy", "xz", "zst", "zstd"};
+    return compression_methods;
+}
+
+/// The table functions reading other servers through a host descriptor
+static const std::unordered_set<String> & remoteFuncs()
+{
+    static const std::unordered_set<String> remote_funcs = {"remote", "remoteSecure"};
+    return remote_funcs;
+}
+
+/// The table functions reading a named cluster
+static const std::unordered_set<String> & clusterNameFuncs()
+{
+    static const std::unordered_set<String> cluster_name_funcs = {"cluster", "clusterAllReplicas"};
+    return cluster_name_funcs;
+}
+
+/// The database argument of a table function: `currentDatabase()` when the query names none
+static ASTPtr makeDatabaseArgument(const String & database)
+{
+    if (database.empty())
+        return makeASTFunction("currentDatabase");
+    return make_intrusive<ASTLiteral>(database);
+}
+
+/// `expr ASC` or `expr DESC`, with the NULLs placement the parser gives by default
+static ASTPtr makeOrderByElement(ASTPtr expr, const int direction = 1)
+{
+    auto elem = make_intrusive<ASTOrderByElement>();
+    elem->children.push_back(std::move(expr));
+    elem->direction = direction;
+    elem->nulls_direction = direction;
+    return elem;
+}
+
+/// Append `expr` to the `ORDER BY` of `select`, adding the clause when there is none
+static void addOrderBy(ASTSelectQuery & select, ASTPtr expr, const int direction)
+{
+    auto elem = makeOrderByElement(std::move(expr), direction);
+    if (ASTPtr order_by = select.orderBy())
+    {
+        order_by->children.push_back(std::move(elem));
+    }
+    else
+    {
+        auto list = make_intrusive<ASTExpressionList>();
+        list->children.push_back(std::move(elem));
+        select.setExpression(ASTSelectQuery::Expression::ORDER_BY, std::move(list));
+    }
 }
 
 /// The output formats: the ones above and the output-only ones
 static const Strings & dataFormats()
 {
     static const Strings data_formats = {
-        "Values",
+        "Arrow",
+        "ArrowStream",
+        "Avro",
+        "AvroConfluent",
+        "BSONEachRow",
+        "Buffers",
         "CSV",
         "CSVWithNames",
         "CSVWithNamesAndTypes",
-        "TSV",
-        "TSVWithNames",
-        "TSVWithNamesAndTypes",
-        "TabSeparated",
-        "TabSeparatedRaw",
-        "TabSeparatedRawWithNames",
-        "TabSeparatedRawWithNamesAndTypes",
-        "TSKV",
-        "JSON",
-        "JSONCompact",
-        "JSONColumns",
-        "JSONColumnsWithMetadata",
-        "JSONEachRow",
-        "JSONStringsEachRow",
-        "JSONLines",
-        "JSONCompactEachRow",
-        "JSONCompactEachRowWithNames",
-        "JSONCompactEachRowWithNamesAndTypes",
-        "JSONCompactStringsEachRow",
-        "JSONCompactStringsEachRowWithNames",
-        "JSONCompactStringsEachRowWithNamesAndTypes",
-        "JSONObjectEachRow",
-        "JSONCompactColumns",
-        "BSONEachRow",
-        "Native",
-        "RowBinary",
-        "RowBinaryWithNames",
-        "RowBinaryWithNamesAndTypes",
-        "MsgPack",
-        "LineAsString",
-        "RawBLOB",
-        "Parquet",
-        "Arrow",
-        "ArrowStream",
-        "ORC",
-        "Avro",
-        "AvroConfluent",
         "CustomSeparated",
         "CustomSeparatedWithNames",
         "CustomSeparatedWithNamesAndTypes",
+        "GeoJSON",
+        "Hash",
         "HiveText",
-        "Npy",
-        "Buffers",
-        "SQLite",
-        "Vortex",
-        "JSONEachRowWithProgress",
+        "JSON",
+        "JSONColumns",
+        "JSONColumnsWithMetadata",
+        "JSONCompact",
+        "JSONCompactColumns",
+        "JSONCompactEachRow",
+        "JSONCompactEachRowWithNames",
+        "JSONCompactEachRowWithNamesAndTypes",
         "JSONCompactEachRowWithProgress",
-        "JSONStringsEachRowWithProgress",
-        "JSONCompactStringsEachRowWithProgress",
-        "JSONStrings",
         "JSONCompactStrings",
+        "JSONCompactStringsEachRow",
+        "JSONCompactStringsEachRowWithNames",
+        "JSONCompactStringsEachRowWithNamesAndTypes",
+        "JSONCompactStringsEachRowWithProgress",
+        "JSONEachRow",
+        "JSONEachRowWithProgress",
+        "JSONL",
+        "JSONLines",
+        "JSONObjectEachRow",
+        "JSONStrings",
+        "JSONStringsEachRow",
+        "JSONStringsEachRowWithProgress",
+        "LineAsString",
         "LineAsStringWithNames",
         "LineAsStringWithNamesAndTypes",
         "LaTeX",
         "Markdown",
+        "MD",
+        "MsgPack",
+        "MySQLWire",
+        "Native",
+        "NDJSON",
+        "Npy",
+        "Null",
+        "ODBCDriver2",
+        "ORC",
+        "Parquet",
+        "PNG",
+        "PostgreSQLWire",
         "Pretty",
         "PrettyCompact",
         "PrettyCompactMonoBlock",
         "PrettyCompactNoEscapes",
         "PrettyCompactNoEscapesMonoBlock",
+        "PrettyJSONEachRow",
+        "PrettyJSONLines",
         "PrettyMonoBlock",
+        "PrettyNDJSON",
         "PrettyNoEscapes",
         "PrettyNoEscapesMonoBlock",
         "PrettySpace",
         "PrettySpaceMonoBlock",
         "PrettySpaceNoEscapes",
         "PrettySpaceNoEscapesMonoBlock",
-        "PrettyJSONEachRow",
-        "Vertical",
-        "SQLInsert",
-        "XML",
-        "MySQLWire",
-        "PostgreSQLWire",
-        "ODBCDriver2",
         "Prometheus",
-        "Hash",
-        "Null",
+        "Puffin",
+        "Raw",
+        "RawBLOB",
+        "RawWithNames",
+        "RawWithNamesAndTypes",
+        "RowBinary",
+        "RowBinaryWithNames",
+        "RowBinaryWithNamesAndTypes",
+        "SQLInsert",
+        "SQLite",
+        "TabSeparated",
+        "TabSeparatedRaw",
+        "TabSeparatedRawWithNames",
+        "TabSeparatedRawWithNamesAndTypes",
+        "TabSeparatedWithNames",
+        "TabSeparatedWithNamesAndTypes",
+        "TSKV",
+        "TSV",
+        "TSVRaw",
+        "TSVRawWithNames",
+        "TSVRawWithNamesAndTypes",
+        "TSVWithNames",
+        "TSVWithNamesAndTypes",
+        "Values",
+        "Vertical",
+        "Vortex",
+        "XLSX",
+        "XML",
     };
     return data_formats;
 }
@@ -416,16 +510,18 @@ static const Strings & inputOnlyFormats()
         "CustomSeparatedIgnoreSpaces",
         "CustomSeparatedIgnoreSpacesWithNames",
         "CustomSeparatedIgnoreSpacesWithNamesAndTypes",
+        "DWARF",
+        "Form",
+        "Freeform",
         "JSONAsObject",
         "JSONAsString",
         "MySQLDump",
         "One",
         "ParquetMetadata",
+        "PuffinMetadata",
+        "Regexp",
         "RowBinaryWithDefaults",
         "RowBinaryWithNamesAndTypesAndDefaults",
-        "Regexp",
-        "Form",
-        "Freeform",
     };
     return input_only_formats;
 }
@@ -457,10 +553,13 @@ static String fieldToNumericString(const Field & f)
         case Field::Types::UInt128: return toString(f.safeGet<UInt128>());
         case Field::Types::Int256: return toString(f.safeGet<Int256>());
         case Field::Types::UInt256: return toString(f.safeGet<UInt256>());
+        case Field::Types::Int512: return toString(f.safeGet<Int512>());
+        case Field::Types::UInt512: return toString(f.safeGet<UInt512>());
         case Field::Types::Decimal32: return decimalFieldToString<Decimal32>(f);
         case Field::Types::Decimal64: return decimalFieldToString<Decimal64>(f);
         case Field::Types::Decimal128: return decimalFieldToString<Decimal128>(f);
         case Field::Types::Decimal256: return decimalFieldToString<Decimal256>(f);
+        case Field::Types::Decimal512: return decimalFieldToString<Decimal512>(f);
         case Field::Types::String: return f.safeGet<String>();
         default: return "0";
     }
@@ -606,7 +705,7 @@ Field QueryFuzzer::getRandomField(int type)
                     res -= one;
                 return negative ? -res : res;
             };
-            switch (fuzz_rand() % 4)
+            switch (fuzz_rand() % 5)
             {
                 case 0: {
                     static constexpr UInt32 scales[] = {0, 1, 9};
@@ -627,12 +726,21 @@ Field QueryFuzzer::getRandomField(int type)
                                                               : Int128(mantissa) * 1000000000000000000LL;
                     return DecimalField<Decimal128>(wide_mantissa, scales[fuzz_rand() % std::size(scales)]);
                 }
-                default: {
+                case 3: {
                     static constexpr UInt32 scales[] = {0, 2, 39, 76};
                     const Int256 wide_mantissa = at_precision ? precision_boundary(Int256(1), 76)
                         : fuzz_rand() % 2 == 0                ? Int256(mantissa)
                                                               : Int256(mantissa) * Int256(1000000000000000000LL) * Int256(1000000000000000000LL);
                     return DecimalField<Decimal256>(wide_mantissa, scales[fuzz_rand() % std::size(scales)]);
+                }
+                default: {
+                    static constexpr UInt32 scales[] = {0, 2, 77, 153};
+                    Int512 wide_mantissa = at_precision ? precision_boundary(Int512(1), 153) : Int512(mantissa);
+                    /// Optionally push the mantissa beyond the Int256 range
+                    if (!at_precision && fuzz_rand() % 2 == 0)
+                        for (size_t i = 0; i < 6; ++i)
+                            wide_mantissa *= Int512(1000000000000000000LL);
+                    return DecimalField<Decimal512>(wide_mantissa, scales[fuzz_rand() % std::size(scales)]);
                 }
             }
         }
@@ -743,7 +851,7 @@ Field QueryFuzzer::getRandomField(int type)
         }
         case 10: {
             /// Boundary values at the top of the UInt64 range and wide integer ones beyond the Int64/UInt64 range
-            switch (fuzz_rand() % 11)
+            switch (fuzz_rand() % 14)
             {
                 case 0: return Int128(std::numeric_limits<Int64>::min()) - 1;
                 case 1: return UInt128(std::numeric_limits<UInt64>::max()) + 1;
@@ -753,8 +861,11 @@ Field QueryFuzzer::getRandomField(int type)
                 case 5: return std::numeric_limits<Int256>::min();
                 case 6: return std::numeric_limits<Int256>::max();
                 case 7: return std::numeric_limits<UInt256>::max();
-                case 8: return UInt64(1) << 63;
-                case 9: return std::numeric_limits<UInt64>::max() - 1;
+                case 8: return std::numeric_limits<Int512>::min();
+                case 9: return std::numeric_limits<Int512>::max();
+                case 10: return std::numeric_limits<UInt512>::max();
+                case 11: return UInt64(1) << 63;
+                case 12: return std::numeric_limits<UInt64>::max() - 1;
                 default: return std::numeric_limits<UInt64>::max();
             }
         }
@@ -808,7 +919,9 @@ Field QueryFuzzer::fuzzField(Field field)
         /// Keep Bool as Bool (getRandomField case 11) instead of folding it into an integer.
         type_index = 11;
     }
-    else if (type == Field::Types::Int128 || type == Field::Types::UInt128 || type == Field::Types::Int256 || type == Field::Types::UInt256)
+    else if (
+        type == Field::Types::Int128 || type == Field::Types::UInt128 || type == Field::Types::Int256 || type == Field::Types::UInt256
+        || type == Field::Types::Int512 || type == Field::Types::UInt512)
     {
         type_index = 10;
     }
@@ -1093,7 +1206,24 @@ ASTPtr QueryFuzzer::getRandomColumnLike()
                 return param_ident;
         }
     }
+    /// Or through a scalar subquery, correlated when the column comes from the outer query
+    if (fuzz_rand() % 100 == 0 && current_ast_depth < 80)
+        return makeScalarSubquery(new_ast);
     return new_ast;
+}
+
+/// A column of the pool when it is a plain identifier, otherwise nullptr
+const ASTIdentifier * QueryFuzzer::getRandomColumnIdentifier()
+{
+    return column_like.empty() ? nullptr : typeid_cast<const ASTIdentifier *>(column_like[fuzz_rand() % column_like.size()].second.get());
+}
+
+/// The name of a column of the pool, or `c0` .. `c3` when the pool is empty
+String QueryFuzzer::getRandomColumnName()
+{
+    if (!column_like.empty())
+        return column_like[fuzz_rand() % column_like.size()].first;
+    return "c" + std::to_string(fuzz_rand() % 4);
 }
 
 ASTPtr QueryFuzzer::makeFuzzedColumnTransformers()
@@ -1102,13 +1232,6 @@ ASTPtr QueryFuzzer::makeFuzzedColumnTransformers()
     /// exercising forms like `* EXCEPT (...) REPLACE (...)` and `* LIKE 'pat' ...`
     /// The fuzz() cases for these transformer nodes mutate them further (toggle strictness, recurse
     /// into the inner expressions).
-    auto random_column_name = [&]() -> String
-    {
-        if (!column_like.empty())
-            return column_like[fuzz_rand() % column_like.size()].first;
-        return "c" + std::to_string(fuzz_rand() % 4);
-    };
-
     auto list = make_intrusive<ASTColumnsTransformerList>();
 
     /// APPLY <func>  or  APPLY (x -> <func>(x))
@@ -1146,20 +1269,18 @@ ASTPtr QueryFuzzer::makeFuzzedColumnTransformers()
                        "(?i)C.*", "\\d+", "[[:alpha:]]", "a'b", "\\\\"};
                 /// Half the time anchor on a column that is really there, so the transformer removes
                 /// something. The name is escaped because the pool holds formatted expressions too.
-                const auto * ident = column_like.empty()
-                    ? nullptr
-                    : typeid_cast<const ASTIdentifier *>(column_like[fuzz_rand() % column_like.size()].second.get());
+                const auto * ident = getRandomColumnIdentifier();
                 if (ident && fuzz_rand() % 2 == 0)
                     except->setPattern("^" + re2::RE2::QuoteMeta(ident->shortName()) + "$");
                 else
                     except->setPattern(except_regexps[fuzz_rand() % except_regexps.size()]);
                 break;
             }
-            case 1: except->children.push_back(make_intrusive<ASTIdentifier>(random_column_name())); break;
+            case 1: except->children.push_back(make_intrusive<ASTIdentifier>(getRandomColumnName())); break;
             default:
                 /// Multiple columns -> rendered as `EXCEPT (c1, c2[, c3])`.
                 for (size_t i = 0, n = 2 + fuzz_rand() % 2; i < n; ++i)
-                    except->children.push_back(make_intrusive<ASTIdentifier>(random_column_name()));
+                    except->children.push_back(make_intrusive<ASTIdentifier>(getRandomColumnName()));
                 break;
         }
         list->children.push_back(except);
@@ -1167,7 +1288,7 @@ ASTPtr QueryFuzzer::makeFuzzedColumnTransformers()
     /// REPLACE (<expr> AS <col>)
     {
         auto replacement = make_intrusive<ASTColumnsReplaceTransformer::Replacement>();
-        replacement->name = random_column_name();
+        replacement->name = getRandomColumnName();
         replacement->children.push_back(make_intrusive<ASTLiteral>(fuzz_rand() % 100));
         auto replace = make_intrusive<ASTColumnsReplaceTransformer>();
         replace->children.push_back(replacement);
@@ -1211,11 +1332,7 @@ ASTPtr QueryFuzzer::makeFuzzedAsteriskLikeMatcher()
     {
         auto col_list = make_intrusive<ASTExpressionList>();
         for (size_t i = 0, n = 1 + fuzz_rand() % 3; i < n; ++i)
-        {
-            const String name
-                = !column_like.empty() ? column_like[fuzz_rand() % column_like.size()].first : "c" + std::to_string(fuzz_rand() % 4);
-            col_list->children.push_back(make_intrusive<ASTIdentifier>(name));
-        }
+            col_list->children.push_back(make_intrusive<ASTIdentifier>(getRandomColumnName()));
         return col_list;
     };
 
@@ -1448,14 +1565,7 @@ void QueryFuzzer::fuzzOrderByList(IAST * ast, const size_t nproj)
         const auto col = nproj && (fuzz_rand() % 4 == 0) ? make_intrusive<ASTLiteral>((fuzz_rand() % nproj) + 1) : getRandomColumnLike();
         if (col)
         {
-            auto elem = make_intrusive<ASTOrderByElement>();
-            elem->children.emplace_back(col);
-            elem->direction = 1;
-            elem->nulls_direction = 1;
-            elem->nulls_direction_was_explicitly_specified = false;
-            elem->with_fill = false;
-
-            list->children.insert(pos, elem);
+            list->children.insert(pos, makeOrderByElement(col));
         }
         else
         {
@@ -1532,24 +1642,17 @@ NullsAction QueryFuzzer::fuzzNullsAction(NullsAction action)
 
 void QueryFuzzer::fuzzWindowDefinition(ASTWindowDefinition & def)
 {
-    auto removeChild = [](ASTWindowDefinition & wdef, ASTPtr & member)
-    {
-        auto & ch = wdef.children;
-        ch.erase(std::remove(ch.begin(), ch.end(), member), ch.end());
-        member = nullptr;
-    };
-
     if (def.partition_by)
     {
         if (fuzz_rand() % 50 == 0)
-            removeChild(def, def.partition_by);
+            def.reset(def.partition_by);
         else
             fuzzColumnLikeExpressionList(def.partition_by.get());
     }
     if (def.order_by)
     {
         if (fuzz_rand() % 50 == 0)
-            removeChild(def, def.order_by);
+            def.reset(def.order_by);
         else
             fuzzOrderByList(def.order_by.get(), 0);
     }
@@ -1661,18 +1764,23 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
 
     auto & engine_name = storage.engine->name;
 
-    /// Replace ReplicatedMergeTree to ordinary MergeTree
-    /// to avoid inconsistency of metadata in zookeeper.
-    if (startsWith(engine_name, "Replicated"))
+    /// Replace ReplicatedMergeTree to ordinary MergeTree to avoid inconsistency of metadata in zookeeper.
+    /// A `Shared` engine stays shared, on the default path: the original's would make the copy one of its replicas
+    const bool is_replicated = startsWith(engine_name, "Replicated");
+    if (is_replicated || (startsWith(engine_name, "Shared") && endsWith(engine_name, "MergeTree")))
     {
-        engine_name = engine_name.substr(strlen("Replicated"));
+        if (is_replicated)
+            engine_name = engine_name.substr(strlen("Replicated"));
+        /// Drop the Keeper path and replica name only when given: without them (default path), the arguments
+        /// are the engine's own (version, sign, columns to sum), which the plain engine needs too
         auto * engine = storage.engine;
-        if (engine->arguments)
+        if (engine->arguments && engine->arguments->children.size() >= 2 && engine->arguments->children[0]->as<ASTLiteral>()
+            && engine->arguments->children[1]->as<ASTLiteral>())
         {
-            if (engine->arguments->children.size() <= 2)
+            auto & children = engine->arguments->children;
+            children.erase(children.begin(), children.begin() + 2);
+            if (children.empty())
                 engine->reset(engine->arguments);
-            else
-                engine->arguments->children.erase(engine->arguments->children.begin(), engine->arguments->children.begin() + 2);
         }
     }
 
@@ -1724,16 +1832,11 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
             "SummingMergeTree",
             "ReplacingMergeTree",
         };
-        /// A `Shared` engine stays shared and keeps its Keeper path and replica name
-        const bool shared = startsWith(engine_name, "Shared");
-        engine_name = (shared ? "Shared" : "") + pickRandomly(fuzz_rand, safe_mergetree_engines);
+        /// A `Shared` engine stays shared
+        engine_name = (startsWith(engine_name, "Shared") ? "Shared" : "") + pickRandomly(fuzz_rand, safe_mergetree_engines);
         /// Clear engine arguments to avoid arity mismatches with the new engine
         if (auto & arguments = storage.engine->arguments)
-        {
-            auto & children = arguments->children;
-            const bool keep_path = shared && children.size() >= 2 && children[0]->as<ASTLiteral>() && children[1]->as<ASTLiteral>();
-            children.resize(keep_path ? 2 : 0);
-        }
+            arguments->children.clear();
     }
 
     /// Swap a MergeTree-family engine for `CollapsingMergeTree(sign)` or
@@ -1861,7 +1964,6 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
             auto arguments = make_intrusive<ASTExpressionList>();
             ASTPtr primary_key;
             SettingsChanges changes;
-            static const Strings compression_methods = {"none", "gzip", "zstd", "lz4", "bz2", "xz", "brotli", "snappy"};
             const String format = insertFormats()[fuzz_rand() % insertFormats().size()];
             /// A pool of object names shared between tables, so tables sometimes read each other's data
             auto object_name = [&](const String & prefix)
@@ -1876,7 +1978,7 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
                 {
                     arguments->children.push_back(make_intrusive<ASTLiteral>(object_name("fuzz_file_engine_")));
                     if (fuzz_rand() % 2 == 0)
-                        arguments->children.push_back(make_intrusive<ASTLiteral>(pickRandomly(fuzz_rand, compression_methods)));
+                        arguments->children.push_back(make_intrusive<ASTLiteral>(pickRandomly(fuzz_rand, compressionMethods())));
                 }
             }
             else if (new_engine == "S3")
@@ -1891,7 +1993,7 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
                     arguments->children.push_back(makeASTFunction(
                         "equals",
                         make_intrusive<ASTIdentifier>("compression_method"),
-                        make_intrusive<ASTLiteral>(pickRandomly(fuzz_rand, compression_methods))));
+                        make_intrusive<ASTLiteral>(pickRandomly(fuzz_rand, compressionMethods()))));
             }
             else if (new_engine == "AzureBlobStorage")
             {
@@ -1900,7 +2002,7 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
                 arguments->children.push_back(make_intrusive<ASTLiteral>(object_name("fuzz_azure_engine_")));
                 arguments->children.push_back(make_intrusive<ASTLiteral>(format));
                 if (fuzz_rand() % 2 == 0)
-                    arguments->children.push_back(make_intrusive<ASTLiteral>(pickRandomly(fuzz_rand, compression_methods)));
+                    arguments->children.push_back(make_intrusive<ASTLiteral>(pickRandomly(fuzz_rand, compressionMethods())));
             }
             else if (new_engine == "S3Queue" || new_engine == "AzureQueue")
             {
@@ -2047,25 +2149,7 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
             }
             else if (args.size() == 3 || slot3_is_sharding_key)
             {
-                ASTPtr sharding_key;
-                switch (fuzz_rand() % 4)
-                {
-                    case 0: sharding_key = makeASTFunction("rand"); break;
-                    case 1: sharding_key = makeASTFunction("rand64"); break;
-                    case 2: sharding_key = make_intrusive<ASTLiteral>(UInt64(fuzz_rand() % 16)); break; /// constant sharding
-                    default: {
-                        /// A non-cryptographic hash function (from swapFuncs) over an argument of the
-                        /// type it expects: CRC* take a String, the rest an integer.
-                        const String & hashfn = pickRandomly(fuzz_rand, noncryptoHashFunctions());
-                        ASTPtr arg;
-                        if (startsWith(hashfn, "CRC"))
-                            arg = make_intrusive<ASTLiteral>(String("shard_key"));
-                        else
-                            arg = make_intrusive<ASTLiteral>(UInt64(fuzz_rand()));
-                        sharding_key = makeASTFunction(hashfn, arg);
-                        break;
-                    }
-                }
+                ASTPtr sharding_key = makeShardingKey();
                 if (slot3_is_sharding_key)
                     args[3] = sharding_key; /// replace the existing sharding key, keep any policy_name
                 else
@@ -2329,11 +2413,10 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
         else if (fuzz_rand() % (engine_name == "Replicated" ? 5 : 30) == 0)
         {
             /// `Replicated(zookeeper_path[, shard_name[, replica_name]])`, missing arguments take the server
-            /// defaults. The path is always given: its default uses `{uuid}`, which a plain CREATE rejects.
-            /// A pool of paths, so databases sometimes share one; colliding replicas are rejected.
+            /// defaults. The path is a placeholder, every `Replicated` database gets a unique one when renamed below.
             auto arguments = make_intrusive<ASTExpressionList>();
             const size_t nargs = (fuzz_rand() % 3) + 1;
-            arguments->children.push_back(make_intrusive<ASTLiteral>("/clickhouse/databases/fuzz_" + std::to_string(fuzz_rand() % 1000)));
+            arguments->children.push_back(make_intrusive<ASTLiteral>(String()));
             if (nargs > 1)
                 arguments->children.push_back(make_intrusive<ASTLiteral>(String(fuzz_rand() % 2 == 0 ? "{shard}" : "s1")));
             if (nargs > 2)
@@ -2444,27 +2527,108 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
     /// Fuzz CREATE DICTIONARY: swap layout type and fuzz lifetime
     if (create.is_dictionary && create.dictionary)
     {
-        /// Swap layout among parameter-free layout types. `direct` is the odd one out: it rejects a
-        /// `LIFETIME` clause as redundant, while every other layout requires one, so the clause has to
-        /// move with the layout or the swap is rejected whichever way it goes.
+        /// Swap layout among parameter-free layout types, to a `range_hashed` one with a `RANGE` clause, or among the
+        /// polygon ones. `direct` is the odd one out: it rejects a `LIFETIME` clause as redundant, while every other
+        /// layout requires one, so the clause has to move with the layout or the swap is rejected whichever way it goes.
         if (create.dictionary->layout && fuzz_rand() % 5 == 0)
         {
             static const Strings simple_layouts = {"flat", "hashed", "sparse_hashed", "hashed_array", "cache", "direct"};
+            static const Strings polygon_layouts = {"polygon", "polygon_index_cell", "polygon_index_each", "polygon_simple"};
             auto & layout = *create.dictionary->layout;
             auto & layout_type = layout.layout_type;
-            layout_type = simple_layouts[fuzz_rand() % simple_layouts.size()];
-
-            if (layout_type == "cache")
+            /// Space-separated like the parser's list: `LAYOUT(X(a 1 b 2))`, a comma is a syntax error
+            auto params = make_intrusive<ASTExpressionList>('\0');
+            const auto add_param = [&](const String & name, const Field & value)
             {
-                /// `cache` requires `SIZE_IN_CELLS`
-                auto params = make_intrusive<ASTExpressionList>();
                 auto pair = make_intrusive<ASTPair>();
-
-                pair->first = "size_in_cells";
-                pair->set(pair->second, make_intrusive<ASTLiteral>(static_cast<UInt64>(fuzz_rand() % 100000)));
+                pair->first = name;
+                pair->set(pair->second, make_intrusive<ASTLiteral>(value));
                 params->children.push_back(pair);
+            };
+
+            /// The `RANGE(MIN a MAX b)` candidates: non-key attributes of a type a range accepts, or any one 1/10 of the time,
+            /// with the type without `Nullable`, since both bounds must have the same one
+            std::vector<std::pair<String, String>> range_attributes;
+            if (create.dictionary_attributes_list && fuzz_rand() % 4 == 0)
+            {
+                std::unordered_set<String> key_names;
+                if (create.dictionary->primary_key)
+                    for (const auto & key : create.dictionary->primary_key->children)
+                        if (const auto * ident = key->as<ASTIdentifier>())
+                            key_names.insert(ident->name());
+
+                const bool any_type = fuzz_rand() % 10 == 0;
+                for (const auto & child : create.dictionary_attributes_list->children)
+                {
+                    const auto * attr = child->as<ASTDictionaryAttributeDeclaration>();
+                    if (!attr || key_names.contains(attr->name))
+                        continue;
+                    const auto * type = attr->type ? attr->type->as<ASTDataType>() : nullptr;
+                    if (type && type->name == "Nullable" && type->getArguments() && !type->getArguments()->children.empty())
+                        type = type->getArguments()->children[0]->as<ASTDataType>();
+                    if (any_type
+                        || (type && !startsWith(type->name, "Interval")
+                            && (startsWith(type->name, "Int") || startsWith(type->name, "UInt") || startsWith(type->name, "Float")
+                                || startsWith(type->name, "Decimal") || startsWith(type->name, "Date") || startsWith(type->name, "Enum"))))
+                        range_attributes.emplace_back(attr->name, type ? type->formatWithSecretsOneLine() : "");
+                }
+            }
+
+            if (startsWith(Poco::toLower(layout_type), "polygon") && fuzz_rand() % 4 != 0)
+            {
+                /// Polygon layouts need a single polygon-typed key, so only swap among them
+                layout_type = pickRandomly(fuzz_rand, polygon_layouts);
+                if (fuzz_rand() % 2 == 0)
+                    add_param("store_polygon_key_column", UInt64(fuzz_rand() % 2));
+                if (layout_type != "polygon_simple")
+                {
+                    /// Each level splits a cell into 16: depth 10 with `min_intersections 0` takes over 25 GB for 200 polygons
+                    if (fuzz_rand() % 2 == 0)
+                        add_param("max_depth", UInt64(fuzz_rand() % 7));
+                    if (fuzz_rand() % 2 == 0)
+                        add_param("min_intersections", UInt64(std::array{0, 1, 2, 5, 10}[fuzz_rand() % 5]));
+                }
+                create.dictionary->reset(create.dictionary->range);
+            }
+            else if (!range_attributes.empty())
+            {
+                /// A composite key needs the complex-key variant
+                const bool composite_key = create.dictionary->primary_key && create.dictionary->primary_key->children.size() > 1;
+                layout_type = composite_key ? "complex_key_range_hashed" : "range_hashed";
+                if (fuzz_rand() % 2 == 0)
+                    add_param("range_lookup_strategy", String(fuzz_rand() % 2 == 0 ? "min" : "max"));
+                if (fuzz_rand() % 2 == 0)
+                    add_param("convert_null_range_bound_to_open", UInt64(fuzz_rand() % 2));
+
+                /// The upper bound has the type of the lower one when possible. Otherwise it is another type, or the same
+                /// attribute (`MIN a MAX a`), and both are rejected
+                std::shuffle(range_attributes.begin(), range_attributes.end(), fuzz_rand);
+                const String & min_type = range_attributes[0].second;
+                const auto same_type = std::find_if(
+                    range_attributes.begin() + 1, range_attributes.end(), [&](const auto & attr) { return attr.second == min_type; });
+                auto range = make_intrusive<ASTDictionaryRange>();
+                range->min_attr_name = range_attributes[0].first;
+                range->max_attr_name = same_type != range_attributes.end() ? same_type->first : range_attributes.back().first;
+                create.dictionary->setOrReplace(create.dictionary->range, range);
+            }
+            else
+            {
+                layout_type = simple_layouts[fuzz_rand() % simple_layouts.size()];
+                /// `cache` requires `SIZE_IN_CELLS`
+                if (layout_type == "cache")
+                    add_param("size_in_cells", static_cast<UInt64>(fuzz_rand() % 100000));
+                /// Only the `range_hashed` layouts accept a `RANGE` clause
+                create.dictionary->reset(create.dictionary->range);
+            }
+            if (!params->children.empty())
+            {
                 layout.setOrReplace(layout.parameters, params);
                 layout.has_brackets = true;
+            }
+            else if (layout.parameters && (startsWith(layout_type, "polygon") || endsWith(layout_type, "range_hashed")))
+            {
+                /// A polygon or range layout rejects the parameters of another layout, like `SIZE_IN_CELLS`
+                layout.reset(layout.parameters);
             }
             if (layout_type == "direct")
             {
@@ -2571,6 +2735,13 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
     if (!create.replace_table && !create.create_or_replace && !create.replace_view && fuzz_rand() % 30 == 0)
         create.if_not_exists = !create.if_not_exists;
 
+    const auto random_uuid = [&]
+    {
+        UUID new_uuid;
+        UUIDHelpers::getHighBytes(new_uuid) = fuzz_rand();
+        UUIDHelpers::getLowBytes(new_uuid) = fuzz_rand();
+        return new_uuid;
+    };
     /// Toggle the explicit UUID clause (add a random UUID or drop it); not valid for TEMPORARY.
     if (!create.isTemporary() && fuzz_rand() % 30 == 0)
     {
@@ -2582,14 +2753,21 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
         }
         else
         {
-            UUID new_uuid;
-            UUIDHelpers::getHighBytes(new_uuid) = fuzz_rand();
-            UUIDHelpers::getLowBytes(new_uuid) = fuzz_rand();
-            create.uuid = new_uuid;
+            create.uuid = random_uuid();
             create.has_uuid = true;
             create.has_uuid_clause = true;
         }
     }
+    /// Otherwise redraw it: the query is renamed below, and a copy keeping the original's UUID is rejected (`Code: 57`)
+    else if (create.uuid != UUIDHelpers::Nil)
+    {
+        create.uuid = random_uuid();
+    }
+    /// The inner target tables of a CREATE too. An ATTACH names inner tables that exist, so it keeps them
+    if (create.targets && !create.attach)
+        for (const auto kind : create.targets->getKinds())
+            if (create.targets->hasInnerUUID(kind))
+                create.targets->setInnerUUID(kind, random_uuid());
 
     /// ATTACH ... AS [NOT] REPLICATED: plain-table ATTACH only, mutually exclusive with FROM 'path';
     /// cleared on CREATE so a toggled-out query does not emit a stray AS REPLICATED.
@@ -2886,8 +3064,7 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
     {
         const auto & targets = wrap_targets->second;
         const String & target_name = *std::next(targets.begin(), fuzz_rand() % targets.size());
-        const String & db = create.getDatabase();
-        ASTPtr db_arg = db.empty() ? ASTPtr(makeASTFunction("currentDatabase")) : ASTPtr(make_intrusive<ASTLiteral>(db));
+        ASTPtr db_arg = makeDatabaseArgument(create.getDatabase());
         ASTPtr table_arg = make_intrusive<ASTLiteral>(target_name);
         ASTPtr new_engine;
         switch (fuzz_rand() % 6)
@@ -2954,6 +3131,18 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
 
     if (is_database)
     {
+        /// A unique Keeper path, as for tables: a copy keeping the original's collides with its replica (`REPLICA_ALREADY_EXISTS`,
+        /// which the BuzzHouse health check reports). Without arguments, the default path's `{uuid}` is rejected
+        if (auto * engine = create.storage ? create.storage->engine : nullptr; engine && engine->name == "Replicated")
+        {
+            ASTPtr path = make_intrusive<ASTLiteral>("/clickhouse/databases/fuzz_" + std::to_string(fuzz_rand()));
+            if (!engine->arguments)
+                engine->set(engine->arguments, make_intrusive<ASTExpressionList>());
+            if (engine->arguments->children.empty())
+                engine->arguments->children.push_back(std::move(path));
+            else
+                engine->arguments->children.front() = std::move(path);
+        }
         create.setDatabase(new_name);
         return;
     }
@@ -3006,6 +3195,7 @@ void QueryFuzzer::fuzzCodecFunction(ASTFunction & codec_fn, bool always)
            "ALP",
            "PCO",
            "SZ3",
+           "Wallaby",
            "Quantized"};
 
     /// `Quantized` is declarative: it changes the serialization, so `FirstApplicable` rejects it.
@@ -3053,9 +3243,9 @@ void QueryFuzzer::fuzzCodecFunction(ASTFunction & codec_fn, bool always)
             return makeASTFunction("GDeflate", make_intrusive<ASTLiteral>(UInt64(fuzz_rand() % 12 + 1)));
         else if (chosen == "MinLZ" && fuzz_rand() % 2 == 0)
         {
-            /// Optional compression level: -1, 1 or 2; default is 1.
-            const UInt64 level = fuzz_rand() % 3;
-            return makeASTFunction("MinLZ", level == 0 ? make_intrusive<ASTLiteral>(Int64(-1)) : make_intrusive<ASTLiteral>(level));
+            /// Optional compression level: -1, 1 or 2 for classic blocks, 4 to 7 add entropy coding; default is 1.
+            static const Int64 minlz_levels[] = {-1, 1, 2, 4, 5, 6, 7};
+            return makeASTFunction("MinLZ", make_intrusive<ASTLiteral>(minlz_levels[fuzz_rand() % std::size(minlz_levels)]));
         }
         else if (chosen == "MISA77" && fuzz_rand() % 2 == 0)
         {
@@ -3075,7 +3265,11 @@ void QueryFuzzer::fuzzCodecFunction(ASTFunction & codec_fn, bool always)
                 make_intrusive<ASTLiteral>(UInt64(fuzz_rand() % 28 + 1)),
                 make_intrusive<ASTLiteral>(UInt64(fuzz_rand() % 2 == 0 ? 4 : 8)));
         else if (chosen == "T64" && fuzz_rand() % 2 == 0)
-            return makeASTFunction("T64", make_intrusive<ASTLiteral>(String(fuzz_rand() % 2 == 0 ? "bit" : "byte")));
+        {
+            /// Transposition variant; the `_mask` ones keep only the bits that differ in a block
+            static const char * t64_variants[] = {"bit", "byte", "bit_mask", "byte_mask"};
+            return makeASTFunction("T64", make_intrusive<ASTLiteral>(String(t64_variants[fuzz_rand() % std::size(t64_variants)])));
+        }
         else if (chosen == "ALP" && fuzz_rand() % 2 == 0)
         {
             /// Optional encoding variant; must be a bare identifier, not a literal.
@@ -3928,13 +4122,7 @@ void QueryFuzzer::fuzzProjectionDeclaration(ASTProjectionDeclaration & projectio
             const auto col = getRandomColumnLike();
             if (col)
             {
-                auto elem = make_intrusive<ASTOrderByElement>();
-                elem->children.emplace_back(col);
-                elem->direction = 1;
-                elem->nulls_direction = 1;
-                elem->nulls_direction_was_explicitly_specified = false;
-                elem->with_fill = false;
-                select->setExpression(ASTProjectionSelectQuery::Expression::ORDER_BY, std::move(elem));
+                select->setExpression(ASTProjectionSelectQuery::Expression::ORDER_BY, makeOrderByElement(col));
             }
         }
     }
@@ -3968,17 +4156,24 @@ void QueryFuzzer::fuzzProjectionDeclarationList(ASTExpressionList & projections)
         [&](ASTProjectionDeclaration & projection, ASTPtr &) { fuzzProjectionDeclaration(projection); });
 }
 
+/// With some aliases, like `max_by` and `array_agg`, for the alias resolution of the factory under combinators
 const std::map<size_t, Strings> & QueryFuzzer::swapAggregateNames()
 {
     static const std::map<size_t, Strings> swapAggrs
         = {{1,
             {"any",
+             "any_value",
              "anyHeavy",
              "anyLast",
              "anyLastRespectNulls",
              "anyRespectNulls",
              "approx_top_k",
+             "arbitrary",
+             "array_agg",
              "avg",
+             "bitwise_xor_agg",
+             "bool_and",
+             "bool_or",
              "count",
              "deltaSum",
              "distinctDynamicTypes",
@@ -3987,25 +4182,32 @@ const std::map<size_t, Strings> & QueryFuzzer::swapAggregateNames()
              "entropy",
              "estimateCompressionRatio",
              "first_value",
+             "flameGraph",
              "gini",
+             "group_concat",
              "groupArray",
              "groupArrayIntersect",
              "groupArrayMovingAvg",
              "groupArrayMovingSum",
              "groupBitAnd",
-             "groupBitOr",
-             "groupBitXor",
              "groupBitmap",
              "groupBitmapAnd",
              "groupBitmapOr",
              "groupBitmapXor",
+             "groupBitOr",
+             "groupBitXor",
              "groupConcat",
+             "groupConvexHull",
+             "groupPolygonIntersection",
+             "groupPolygonUnion",
              "groupUniqArray",
              "kurtPop",
              "kurtSamp",
              "last_value",
              "max",
              "median",
+             "medianExact",
+             "medianTDigest",
              "min",
              "quantile",
              "quantileBFloat16",
@@ -4016,9 +4218,14 @@ const std::map<size_t, Strings> & QueryFuzzer::swapAggregateNames()
              "quantileExactLow",
              "quantileTDigest",
              "quantileTiming",
+             "retention",
              "singleValueOrNull",
              "skewPop",
              "skewSamp",
+             "ST_ConvexHull",
+             "ST_Intersection",
+             "ST_Union",
+             "STDDEV_POP",
              "stddevPop",
              "stddevPopStable",
              "stddevSamp",
@@ -4035,12 +4242,14 @@ const std::map<size_t, Strings> & QueryFuzzer::swapAggregateNames()
              "uniqHLL12",
              "uniqTheta",
              "uniqUpTo",
+             "VAR_SAMP",
              "varPop",
              "varPopStable",
              "varSamp",
              "varSampStable"}},
            {2,
             {"analysisOfVariance",
+             "anova",
              "approx_top_sum",
              "argAndMax",
              "argAndMin",
@@ -4048,10 +4257,12 @@ const std::map<size_t, Strings> & QueryFuzzer::swapAggregateNames()
              "argMin",
              "avgWeighted",
              "boundingRatio",
+             "categoricalInformationValue",
              "contingency",
              "corr",
              "corrMatrix",
              "corrStable",
+             "COVAR_SAMP",
              "covarPop",
              "covarPopMatrix",
              "covarPopStable",
@@ -4065,10 +4276,13 @@ const std::map<size_t, Strings> & QueryFuzzer::swapAggregateNames()
              "intervalLengthSum",
              "kolmogorovSmirnovTest",
              "mannWhitneyUTest",
+             "max_by",
              "maxIntersections",
              "maxIntersectionsPosition",
              "maxMappedArrays",
+             "medianExactWeighted",
              "mergedJSONPatch",
+             "min_by",
              "minMappedArrays",
              "quantileBFloat16Weighted",
              "quantileDeterministic",
@@ -4089,6 +4303,8 @@ const std::map<size_t, Strings> & QueryFuzzer::swapAggregateNames()
              "regr_sxx",
              "regr_sxy",
              "regr_syy",
+             "regrSlope",
+             "retention",
              "simpleLinearRegression",
              "stochasticLinearRegression",
              "stochasticLogisticRegression",
@@ -4114,7 +4330,10 @@ static const std::map<size_t, Strings> & swapParametricAggregateNames()
             {"groupArrayLast",
              "groupArraySample",
              "groupArraySorted",
+             "groupFormat",
+             "hierarchicalKMeans",
              "histogram",
+             "MVTEncode",
              "quantileDD",
              "quantileGK",
              "quantiles",
@@ -4129,7 +4348,11 @@ static const std::map<size_t, Strings> & swapParametricAggregateNames()
              "quantilesTDigest",
              "quantilesTiming"}},
            {2,
-            {"largestTriangleThreeBuckets",
+            {"exponentialMovingAverage",
+             "groupFormat",
+             "largestTriangleThreeBuckets",
+             "meanZTest",
+             "MVTEncode",
              "quantilesBFloat16Weighted",
              "quantilesDeterministic",
              "quantilesExactWeighted",
@@ -4138,7 +4361,13 @@ static const std::map<size_t, Strings> & swapParametricAggregateNames()
              "quantilesPrometheusHistogram",
              "quantilesTDigestWeighted",
              "quantilesTimingWeighted",
-             "sparkbar"}}};
+             "sequenceCount",
+             "sequenceMatch",
+             "sequenceMatchEvents",
+             "sparkbar",
+             "sumMapFiltered",
+             "sumMapFilteredWithOverflow",
+             "windowFunnel"}}};
     return swapAggrs;
 }
 
@@ -4233,13 +4462,13 @@ void QueryFuzzer::fuzzTableFunctionName(ASTPtr & table_function)
         /// MergeTree introspection
         {"mergeTreeAnalyzeIndexes", "mergeTreeIndex", "mergeTreeProjection", "mergeTreeTextIndex", "mergeTreeCodecBlockCounts"},
         /// External relational databases (host, port, db, table, user, password)
-        {"mysql", "postgresql"},
+        {"mssql", "mysql", "postgresql"},
         /// External document stores (connection-style args)
         {"mongodb", "redis"},
         /// Remote ClickHouse clusters
-        {"remote", "remoteSecure"},
+        remoteFuncs(),
         /// Named cluster table functions
-        {"cluster", "clusterAllReplicas"},
+        clusterNameFuncs(),
         /// XDBC connectors
         {"jdbc", "odbc"},
         /// Fuzzer generators
@@ -4279,8 +4508,6 @@ void QueryFuzzer::fuzzStorageArguments(ASTFunction & fn, ASTSetQuery * engine_se
     if (fuzz_rand() % 10 != 0)
         return;
 
-    static const Strings compressions
-        = {"auto", "none", "gzip", "gz", "deflate", "br", "brotli", "xz", "lzma", "zstd", "zst", "lz4", "bz2", "bzip2", "snappy"};
     static const Strings partition_strategies = {"wildcard", "hive", "none"};
     static const auto to_lower_set = [](const Strings & names)
     {
@@ -4295,7 +4522,7 @@ void QueryFuzzer::fuzzStorageArguments(ASTFunction & fn, ASTSetQuery * engine_se
         res.merge(to_lower_set(inputOnlyFormats()));
         return res;
     }();
-    static const std::unordered_set<String> lower_compressions = to_lower_set(compressions);
+    static const std::unordered_set<String> lower_compressions = to_lower_set(compressionMethods());
     /// Mostly formats that can be read and written; now and then an output-only or an input-only one
     auto random_format = [&]
     {
@@ -4367,7 +4594,7 @@ void QueryFuzzer::fuzzStorageArguments(ASTFunction & fn, ASTSetQuery * engine_se
             if (is_format)
                 *value = make_intrusive<ASTLiteral>(random_format());
             else if (is_compression)
-                *value = make_intrusive<ASTLiteral>(pickRandomly(fuzz_rand, compressions));
+                *value = make_intrusive<ASTLiteral>(pickRandomly(fuzz_rand, compressionMethods()));
             else if (is_partition_strategy)
                 *value = make_intrusive<ASTLiteral>(pickRandomly(fuzz_rand, partition_strategies));
             else if (maybe_structure)
@@ -4419,6 +4646,119 @@ String QueryFuzzer::fuzzQueryText(const String & text, const bool is_expression)
     ast = ast->clone();
     fuzz(ast);
     return ast->formatWithSecretsOneLine();
+}
+
+/// The `SELECT`s of `selects` joined by `mode`
+static ASTPtr makeSelectWithUnion(ASTs selects, SelectUnionMode mode = SelectUnionMode::UNION_ALL)
+{
+    auto union_query = make_intrusive<ASTSelectWithUnionQuery>();
+    union_query->union_mode = mode;
+    union_query->list_of_modes.assign(selects.size() - 1, mode);
+    union_query->list_of_selects = make_intrusive<ASTExpressionList>();
+    union_query->list_of_selects->children = std::move(selects);
+    union_query->children.push_back(union_query->list_of_selects);
+    return union_query;
+}
+
+/// The `FROM` clause reading `table_expression`
+static ASTPtr makeTablesInSelectQuery(ASTPtr table_expression)
+{
+    auto element = make_intrusive<ASTTablesInSelectQueryElement>();
+    element->set(element->table_expression, std::move(table_expression));
+    auto tables = make_intrusive<ASTTablesInSelectQuery>();
+    tables->children.push_back(std::move(element));
+    return tables;
+}
+
+/// `SELECT * FROM (select)`
+static ASTPtr wrapSelectInSubquery(ASTPtr select)
+{
+    auto table_expression = make_intrusive<ASTTableExpression>();
+    table_expression->set(table_expression->subquery, make_intrusive<ASTSubquery>(std::move(select)));
+
+    auto select_list = make_intrusive<ASTExpressionList>();
+    select_list->children.push_back(make_intrusive<ASTAsterisk>());
+    auto outer = make_intrusive<ASTSelectQuery>();
+    outer->setExpression(ASTSelectQuery::Expression::SELECT, std::move(select_list));
+    outer->setExpression(ASTSelectQuery::Expression::TABLES, makeTablesInSelectQuery(std::move(table_expression)));
+
+    return makeSelectWithUnion({std::move(outer)});
+}
+
+static const std::unordered_set<String> & comparisonComparators()
+{
+    static const std::unordered_set<String> comparison_comparators
+        = {"equals", "notEquals", "greater", "greaterOrEquals", "less", "lessOrEquals", "isDistinctFrom", "isNotDistinctFrom"};
+    return comparison_comparators;
+}
+
+/// A scalar subquery returning `expr`: without `FROM`, reading `numbers` or a table of the pool with `LIMIT 1` or an aggregate,
+/// filtered by a column of the outer query (correlated), with no row (the default value) or with more than one row (an exception).
+/// `DISTINCT`, `WHERE`, `OFFSET` and `UNION` are added by the generic `SELECT` mutations.
+ASTPtr QueryFuzzer::makeScalarSubquery(ASTPtr expr)
+{
+    static const Strings aggregates = {"any", "anyLast", "max", "min"};
+    auto select_list = make_intrusive<ASTExpressionList>();
+    auto select_query = make_intrusive<ASTSelectQuery>();
+    const auto read_numbers
+        = [&](const UInt64 rows) { select_query->addTableFunction(makeASTFunction("numbers", make_intrusive<ASTLiteral>(rows))); };
+    /// Now and then a table, table function or subquery of the pool, as `numbers` only gives a few small integers
+    const auto read_rows = [&](const UInt64 rows)
+    {
+        if (!table_like.empty() && fuzz_rand() % 4 == 0)
+        {
+            const ASTPtr & table = table_like[fuzz_rand() % table_like.size()].second;
+            if (table->as<ASTFunction>())
+            {
+                select_query->addTableFunction(table);
+                return;
+            }
+            ASTPtr table_expression = table->clone();
+            if (table_expression->as<ASTSubquery>())
+            {
+                auto wrapped = make_intrusive<ASTTableExpression>();
+                wrapped->set(wrapped->subquery, std::move(table_expression));
+                table_expression = std::move(wrapped);
+            }
+            if (table_expression->as<ASTTableExpression>())
+            {
+                select_query->setExpression(ASTSelectQuery::Expression::TABLES, makeTablesInSelectQuery(std::move(table_expression)));
+                return;
+            }
+        }
+        read_numbers(rows);
+    };
+    const auto kind = fuzz_rand() % 5;
+    /// Cases 2 and 3 read through an aggregate
+    if (kind == 2 || kind == 3)
+        expr = makeASTFunction(pickRandomly(fuzz_rand, aggregates), std::move(expr));
+    select_list->children.push_back(std::move(expr));
+    switch (kind)
+    {
+        case 0:
+            break;
+        case 1:
+            read_rows(1 + fuzz_rand() % 10);
+            select_query->setExpression(ASTSelectQuery::Expression::LIMIT_LENGTH, make_intrusive<ASTLiteral>(UInt64(1)));
+            break;
+        case 2:
+            read_rows(fuzz_rand() % 10);
+            break;
+        case 3:
+            /// Correlated: the outer column is taken from the pool as is, `getRandomColumnLike` can nest another subquery
+            read_numbers(1 + fuzz_rand() % 10);
+            if (!column_like.empty())
+                select_query->setExpression(
+                    ASTSelectQuery::Expression::WHERE,
+                    makeASTFunction(
+                        "equals", make_intrusive<ASTIdentifier>("number"), column_like[fuzz_rand() % column_like.size()].second->clone()));
+            break;
+        default:
+            read_rows(fuzz_rand() % 3);
+            break;
+    }
+    select_query->setExpression(ASTSelectQuery::Expression::SELECT, std::move(select_list));
+    return make_intrusive<ASTSubquery>(std::move(select_query));
 }
 
 /// Layout parameters such as `SIZE_IN_CELLS`, `SHARDS` or `INITIAL_ARRAY_SIZE`, from degenerate to large.
@@ -4659,12 +4999,9 @@ void QueryFuzzer::fuzzExistingEngineParameters(ASTStorage & storage)
 /// take a named cluster as their first argument.
 void QueryFuzzer::fuzzClusterFunctionArguments(ASTFunction & fn)
 {
-    static const std::unordered_set<String> remote_funcs = {"remote", "remoteSecure"};
-    static const std::unordered_set<String> cluster_name_funcs = {"cluster", "clusterAllReplicas"};
-
-    const bool is_remote = remote_funcs.contains(fn.name);
+    const bool is_remote = remoteFuncs().contains(fn.name);
     /// Every `*Cluster` table function (`s3Cluster`, `icebergCluster` ...) takes the cluster name first too
-    const bool is_cluster_name = cluster_name_funcs.contains(fn.name) || fn.name.ends_with("Cluster");
+    const bool is_cluster_name = clusterNameFuncs().contains(fn.name) || fn.name.ends_with("Cluster");
     if ((!is_remote && !is_cluster_name) || !fn.arguments || fn.arguments->children.empty() || fuzz_rand() % 5 != 0)
         return;
 
@@ -4902,15 +5239,31 @@ void QueryFuzzer::replaceTableExpressionWithFunction(ASTTableExpression & table,
     ch.emplace_back(std::move(wrapped));
 }
 
-/// Rewrite a plain local table reference into a self-referential distributed read over loopback
-/// (remote/cluster-family); a subquery is distributed via view(<subquery>). Skips FINAL and table functions.
-void QueryFuzzer::wrapTableAsDistributed(ASTTableExpression & table)
+/// A sharding key for `Distributed` or a `remote` / `cluster` INSERT: `rand`, `rand64`, a constant (one shard),
+/// or a non-cryptographic hash over an argument of the type it expects (CRC* take a String, the rest an integer)
+ASTPtr QueryFuzzer::makeShardingKey()
 {
-    /// Wrap only plain tables and derived tables (subqueries).
-    /// and a table function is already a table expression.
-    if ((!table.database_and_table_name && !table.subquery) || table.table_function || fuzz_rand() % 40 != 0)
-        return;
+    switch (fuzz_rand() % 4)
+    {
+        case 0:
+            return makeASTFunction("rand");
+        case 1:
+            return makeASTFunction("rand64");
+        case 2:
+            return make_intrusive<ASTLiteral>(UInt64(fuzz_rand() % 16));
+        default:
+        {
+            const String & hashfn = pickRandomly(fuzz_rand, noncryptoHashFunctions());
+            ASTPtr arg = startsWith(hashfn, "CRC") ? ASTPtr(make_intrusive<ASTLiteral>(String("shard_key")))
+                                                   : ASTPtr(make_intrusive<ASTLiteral>(UInt64(fuzz_rand())));
+            return makeASTFunction(hashfn, arg);
+        }
+    }
+}
 
+/// `remote`, `remoteSecure`, `cluster` or `clusterAllReplicas` over loopback, on `args`: a database and a table, or a `view`
+ASTPtr QueryFuzzer::makeLoopbackTableFunction(const ASTs & args)
+{
     /// Choose the wrapper and its connection argument (all share the "connection, table..." shape).
     String fn_name;
     ASTPtr connection;
@@ -4926,10 +5279,25 @@ void QueryFuzzer::wrapTableAsDistributed(ASTTableExpression & table)
             break;
         default:
             /// cluster() and clusterAllReplicas() share the same signature.
-            fn_name = fuzz_rand() % 2 == 0 ? "cluster" : "clusterAllReplicas";
+            fn_name = pickRandomly(fuzz_rand, clusterNameFuncs());
             connection = make_intrusive<ASTLiteral>(String(pickRandomly(fuzz_rand, distributedClusterNames())));
             break;
     }
+
+    auto function = makeASTFunction(fn_name, std::move(connection));
+    for (const auto & arg : args)
+        function->arguments->children.push_back(arg);
+    return function;
+}
+
+/// Rewrite a plain local table reference into a self-referential distributed read over loopback
+/// (remote/cluster-family); a subquery is distributed via view(<subquery>). Skips FINAL and table functions.
+void QueryFuzzer::wrapTableAsDistributed(ASTTableExpression & table)
+{
+    /// Wrap only plain tables and derived tables (subqueries).
+    /// and a table function is already a table expression.
+    if ((!table.database_and_table_name && !table.subquery) || table.table_function || fuzz_rand() % 40 != 0)
+        return;
 
     ASTPtr wrapped;
     ASTPtr replaced;
@@ -4941,12 +5309,8 @@ void QueryFuzzer::wrapTableAsDistributed(ASTTableExpression & table)
         const auto table_id = identifier->getTableId();
         if (table_id.getTableName().empty())
             return;
-        ASTPtr db_arg;
-        if (table_id.database_name.empty())
-            db_arg = makeASTFunction("currentDatabase");
-        else
-            db_arg = make_intrusive<ASTLiteral>(table_id.database_name);
-        wrapped = makeASTFunction(fn_name, connection, db_arg, make_intrusive<ASTLiteral>(table_id.getTableName()));
+        wrapped = makeLoopbackTableFunction(
+            {makeDatabaseArgument(table_id.database_name), make_intrusive<ASTLiteral>(table_id.getTableName())});
         replaced = table.database_and_table_name;
     }
     else
@@ -4955,7 +5319,7 @@ void QueryFuzzer::wrapTableAsDistributed(ASTTableExpression & table)
         const auto * subquery = table.subquery->as<ASTSubquery>();
         if (!subquery || subquery->children.empty())
             return;
-        wrapped = makeASTFunction(fn_name, connection, makeASTFunction("view", subquery->children[0]->clone()));
+        wrapped = makeLoopbackTableFunction({makeASTFunction("view", subquery->children[0]->clone())});
         replaced = table.subquery;
     }
 
@@ -5186,10 +5550,10 @@ void QueryFuzzer::fuzzExplainSettings(ASTSetQuery & settings_ast, ASTExplainQuer
 
 ASTs QueryFuzzer::getDropQueriesForFuzzedTables(const ASTDropQuery & drop_query)
 {
-    if (drop_query.kind != ASTDropQuery::Drop)
+    if (drop_query.kind == ASTDropQuery::Detach)
         return {};
 
-    /// `DROP DATABASE db` drops the fuzzed `db__fuzz_N` databases too.
+    /// `DROP DATABASE db` drops the fuzzed `db__fuzz_N` databases too, `TRUNCATE` truncates them.
     const bool is_database = drop_query.database && !drop_query.table;
     auto table_name = is_database ? drop_query.getDatabase() : drop_query.getTable();
     auto it = index_of_fuzzed_table.find(table_name);
@@ -5211,9 +5575,40 @@ ASTs QueryFuzzer::getDropQueriesForFuzzedTables(const ASTDropQuery & drop_query)
         drop.if_exists = true;
     }
 
-    index_of_fuzzed_table.erase(it);
-    original_table_name_to_fuzzed.erase(table_name);
+    if (drop_query.kind == ASTDropQuery::Drop)
+    {
+        index_of_fuzzed_table.erase(it);
+        original_table_name_to_fuzzed.erase(table_name);
+    }
+    return queries;
+}
 
+/// A statement kept in sync with the fuzzed copies of its table, and its parser
+template <typename ParsedAST, typename Parser>
+struct FuzzedTableStatement
+{
+};
+
+ASTs QueryFuzzer::getQueriesForFuzzedTables(const IAST & ast, std::string_view full_query)
+{
+    if (const auto * drop = ast.as<ASTDropQuery>())
+        return getDropQueriesForFuzzedTables(*drop);
+
+    ASTs queries;
+    const auto try_statement = [&]<typename ParsedAST, typename Parser>(FuzzedTableStatement<ParsedAST, Parser>)
+    {
+        if (ast.as<ParsedAST>())
+            queries = getQueriesForFuzzedTables<ParsedAST, Parser>(full_query);
+    };
+    try_statement(FuzzedTableStatement<ASTAlterQuery, ParserAlterQuery>{});
+    try_statement(FuzzedTableStatement<ASTCheckTableQuery, ParserCheckQuery>{});
+    try_statement(FuzzedTableStatement<ASTCreateIndexQuery, ParserCreateIndexQuery>{});
+    try_statement(FuzzedTableStatement<ASTDeleteQuery, ParserDeleteQuery>{});
+    try_statement(FuzzedTableStatement<ASTDropIndexQuery, ParserDropIndexQuery>{});
+    try_statement(FuzzedTableStatement<ASTInsertQuery, ParserInsertQuery>{});
+    try_statement(FuzzedTableStatement<ASTOptimizeQuery, ParserOptimizeQuery>{});
+    try_statement(FuzzedTableStatement<ASTSystemQuery, ParserSystemQuery>{});
+    try_statement(FuzzedTableStatement<ASTUpdateQuery, ParserUpdateQuery>{});
     return queries;
 }
 
@@ -5336,16 +5731,20 @@ ASTPtr QueryFuzzer::fuzzLiteralUnderExpressionList(ASTPtr child)
         /// finalizing it back, exercising `AggregateFunction` states in scalar expressions.
         /// NULL literals are skipped: over `Nullable(Nothing)` the state collapses to a plain value.
         static const Strings state_aggregates
-            = {"anyState",
-               "anyLastState",
-               "minState",
-               "maxState",
-               "uniqState",
-               "uniqExactState",
-               "groupArrayState",
+            = {"anyLastState",
+               "anyState",
                "countState",
+               "groupArrayState",
+               "groupUniqArrayState",
+               "maxState",
+               "minState",
+               "uniqExactState",
+               "uniqState",
                "uniqThetaState"};
-        const String & agg = pickRandomly(fuzz_rand, state_aggregates);
+        String agg = pickRandomly(fuzz_rand, state_aggregates);
+        /// `groupBitmap` takes only integers
+        if ((type == Field::Types::Which::UInt64 || type == Field::Types::Which::Int64) && fuzz_rand() % 4 == 0)
+            agg = "groupBitmapState";
         child = makeASTFunction("initializeAggregation", make_intrusive<ASTLiteral>(String(agg)), child);
         /// Combine two theta sketches with a set operation; both sides get the same
         /// argument type, which the theta functions require.
@@ -5354,10 +5753,16 @@ ASTPtr QueryFuzzer::fuzzLiteralUnderExpressionList(ASTPtr child)
             static const Strings theta_ops = {"uniqThetaUnion", "uniqThetaIntersect", "uniqThetaNot"};
             child = makeASTFunction(pickRandomly(fuzz_rand, theta_ops), child, child->clone());
         }
-        /// Intersect two states of a function that supports it; both sides have the same type.
-        else if ((agg == "uniqState" || agg == "uniqExactState" || agg == "uniqThetaState") && fuzz_rand() % 3 == 0)
+        /// Intersect two or three states of a function that supports it; all have the same type.
+        else if (
+            (agg == "uniqState" || agg == "uniqExactState" || agg == "uniqThetaState" || agg == "groupUniqArrayState"
+             || agg == "groupBitmapState")
+            && fuzz_rand() % 3 == 0)
         {
-            child = makeASTFunction("intersectAggregations", child, child->clone());
+            auto intersect = makeASTFunction("intersectAggregations", child, child->clone());
+            if (fuzz_rand() % 3 == 0)
+                intersect->arguments->children.push_back(child->clone());
+            child = intersect;
         }
         if (fuzz_rand() % 3 == 0)
             child = makeASTFunction("finalizeAggregation", child);
@@ -5562,12 +5967,8 @@ void QueryFuzzer::fuzzExpressionList(ASTExpressionList & expr_list)
             }
             else if (fuzz_rand() % 1500 == 0 && current_ast_depth < 80)
             {
-                /// Wrap child in a scalar subquery (SELECT child)
-                auto sel_list = make_intrusive<ASTExpressionList>();
-                sel_list->children.emplace_back(child->clone());
-                auto select_query = make_intrusive<ASTSelectQuery>();
-                select_query->setExpression(ASTSelectQuery::Expression::SELECT, std::move(sel_list));
-                new_child = make_intrusive<ASTSubquery>(std::move(select_query));
+                /// Wrap child in a scalar subquery
+                new_child = makeScalarSubquery(child->clone());
             }
             else if (fuzz_rand() % 1000 == 0)
             {
@@ -5707,13 +6108,6 @@ void QueryFuzzer::checkIterationLimit()
 {
     if (++iteration_count > iteration_limit)
         throw Exception(ErrorCodes::TOO_DEEP_RECURSION, "AST complexity limit exceeded while fuzzing ({})", iteration_count);
-}
-
-static const std::unordered_set<String> & comparisonComparators()
-{
-    static const std::unordered_set<String> comparison_comparators
-        = {"equals", "notEquals", "greater", "greaterOrEquals", "less", "lessOrEquals", "isDistinctFrom", "isNotDistinctFrom"};
-    return comparison_comparators;
 }
 
 ASTPtr QueryFuzzer::fuzzPredicate(const ASTPtr & pred, const int negProb)
@@ -6034,6 +6428,78 @@ void QueryFuzzer::fuzzMandatoryPredicate(ASTPtr & predicate, ASTs & children)
             if (child == predicate)
                 child = new_pred;
         predicate = new_pred;
+    }
+}
+
+void QueryFuzzer::addStreamTimeAttribute(ASTSelectQuery & select)
+{
+    bool has_stream = false;
+    if (const auto * tables = select.tables() ? select.tables()->as<ASTTablesInSelectQuery>() : nullptr)
+    {
+        for (const auto & child : tables->children)
+        {
+            const auto * elem = child->as<ASTTablesInSelectQueryElement>();
+            const auto * table_expr = elem && elem->table_expression ? elem->table_expression->as<ASTTableExpression>() : nullptr;
+            has_stream |= table_expr && table_expr->stream_settings;
+        }
+    }
+    /// Without a STREAM clause the function is always rejected, so keep that error path rare
+    if (fuzz_rand() % (has_stream ? 5 : 1000) != 0)
+        return;
+
+    const auto make_time_attribute = [&]() -> ASTPtr
+    {
+        auto fn = makeASTFunction(fuzz_rand() % 2 == 0 ? "timeAttribute" : "rowTime");
+        /// The function takes no arguments
+        if (fuzz_rand() % 30 == 0)
+        {
+            if (auto arg = getRandomColumnLike())
+                fn->arguments->children.push_back(arg);
+        }
+        return fn;
+    };
+    const auto make_predicate = [&]() -> ASTPtr
+    {
+        if (fuzz_rand() % 2 == 0)
+            return makeASTFunction("isNotNull", make_time_attribute());
+        return makeASTFunction(
+            fuzz_rand() % 2 == 0 ? "greaterOrEquals" : "less", make_time_attribute(), makeASTFunction("toDateTime", make_intrusive<ASTLiteral>(UInt64(0))));
+    };
+    const auto add_predicate = [&](const ASTSelectQuery::Expression expr)
+    {
+        ASTPtr pred = make_predicate();
+        if (ASTPtr old_pred = select.getExpression(expr, false))
+            pred = makeASTFunction("and", old_pred, pred);
+        select.setExpression(expr, std::move(pred));
+    };
+
+    switch (fuzz_rand() % 7)
+    {
+        case 0:
+        case 1:
+        case 2: {
+            static const Strings wrappers = {"any", "max", "min", "toStartOfMinute", "toUnixTimestamp"};
+            ASTPtr expr = make_time_attribute();
+            if (fuzz_rand() % 3 == 0)
+                expr = makeASTFunction(pickRandomly(fuzz_rand, wrappers), expr);
+            if (select.select())
+                select.select()->children.push_back(expr);
+            break;
+        }
+        case 3:
+            add_predicate(ASTSelectQuery::Expression::WHERE);
+            break;
+        case 4:
+            addOrderBy(select, make_time_attribute(), fuzz_rand() % 2 == 0 ? 1 : -1);
+            break;
+        case 5:
+            /// Only extend an existing plain key list: a new GROUP BY breaks every non-aggregated column
+            if (ASTPtr group_by = select.groupBy(); group_by && !select.group_by_with_grouping_sets)
+                group_by->children.push_back(make_time_attribute());
+            break;
+        default:
+            /// Rejected in PREWHERE
+            add_predicate(ASTSelectQuery::Expression::PREWHERE);
     }
 }
 
@@ -6373,6 +6839,20 @@ static const std::unordered_set<String> & arrayPackBitsWidthFuncs()
     return array_pack_bits_width_funcs;
 }
 
+/// Window ranking functions (no arguments, window clause required)
+static const std::unordered_set<String> & windowRankingFuncs()
+{
+    static const std::unordered_set<String> window_ranking_funcs = {"cume_dist", "dense_rank", "percent_rank", "rank", "row_number"};
+    return window_ranking_funcs;
+}
+
+/// Window lag/lead functions (expr[, offset[, default]])
+static const std::unordered_set<String> & windowLagLeadFuncs()
+{
+    static const std::unordered_set<String> window_lag_lead_funcs = {"lag", "lagInFrame", "lead", "leadInFrame"};
+    return window_lag_lead_funcs;
+}
+
 /// Higher-order map functions (same idea, for Map-typed arguments).
 static const std::unordered_set<String> & higherOrderMapFuncs()
 {
@@ -6426,16 +6906,17 @@ static const std::unordered_set<String> & lambdaAcceptingFuncs()
 static const std::unordered_set<String> & patternMatchFunctions()
 {
     static const std::unordered_set<String> pattern_match_functions
-        = {"ilike",
+        = {"fullMatch",
+           "ilike",
            "like",
-           "similarTo",
            "match",
            "matchCaseInsensitive",
-           "notMatch",
-           "notMatchCaseInsensitive",
            "notILike",
            "notLike",
-           "notSimilarTo"};
+           "notMatch",
+           "notMatchCaseInsensitive",
+           "notSimilarTo",
+           "similarTo"};
     return pattern_match_functions;
 }
 
@@ -6865,7 +7346,11 @@ static const std::vector<std::unordered_set<String>> & swapFuncs()
             /// URL query-parameter access (url, parameter name -> String)
             {"extractURLParameter", "cutURLParameter"},
             /// URL strip functions (url → url with component removed)
-            {"cutFragment", "cutQueryString", "cutQueryStringAndFragment", "cutWWW"},
+            {"cutFragment", "cutQueryString", "cutQueryStringAndFragment", "cutWWW", "removeGarbageParametersFromURL"},
+            /// Concatenation with a separator (separator, values... → String)
+            {"concat_ws", "concatWithSeparator", "concatWithSeparatorAssumeInjective", "concatWithSeparatorIgnoreNulls"},
+            /// CSS-selector extraction from HTML (html, selector → String / Array(String))
+            {"extractHTMLAll", "extractHTMLOne"},
             /// Float classification (arity mismatch intentional: ifNotFinite takes (x, alternative))
             {"isNaN", "isInfinite", "isFinite", "ifNotFinite"},
             /// Map accessors (map → array)
@@ -7075,6 +7560,10 @@ static const std::vector<std::unordered_set<String>> & swapFuncs()
             {"timeSeriesTopKMasks", "timeSeriesBottomKMasks", "timeSeriesLimitKMasks"},
             /// Time-series aggregates over sample pairs (timestamp, value → samples)
             {"timeSeriesGroupArray", "timeSeriesLastTwoSamples"},
+            /// Aggregates over geometries (geometry[, correct_geometry] → Polygon/MultiPolygon)
+            {"groupConvexHull", "groupPolygonIntersection", "groupPolygonUnion"},
+            /// Event-pattern aggregates ((pattern)(timestamp, cond1, ...))
+            {"sequenceCount", "sequenceMatch", "sequenceMatchEvents"},
             /// Series analysis over a numeric array (array[, extra params] → Array/number)
             {"seriesDecomposeSTL", "seriesOutliersDetectTukey", "seriesPeriodDetectFFT"},
             /// Tumbling time windows (time_attr, interval[, timezone] → Tuple/DateTime)
@@ -7123,10 +7612,8 @@ static const std::vector<std::unordered_set<String>> & swapFuncs()
             higherOrderArrayFuncs(),
             /// arrayPackBits/Groups with a positional width arg (lambda, int, array...) — PR #123478
             arrayPackBitsWidthFuncs(),
-            /// Window ranking functions (no arguments, window clause required)
-            {"rank", "dense_rank", "row_number", "percent_rank", "cume_dist"},
-            /// Window lag/lead functions (expr[, offset[, default]])
-            {"lag", "lagInFrame", "lead", "leadInFrame"},
+            windowRankingFuncs(),
+            windowLagLeadFuncs(),
             /// Array search / index (array, value → UInt64)
             {"indexOf", "array_position", "countEqual", "indexOfAssumeSorted"},
             /// The n-th point of a line or the n-th inner ring of a polygon (geometry, n → geometry)
@@ -7435,27 +7922,38 @@ static const std::vector<std::unordered_set<String>> & swapFuncs()
     return swapFuncs;
 }
 
-/// Turn `IN PARTITION p` into the list `IN PARTITION p, p`, and a list back into its first partition.
-/// The parser keeps a one-element list as `partition`, so a list always has two or more.
+/// Drop `IN PARTITION` of a DELETE / UPDATE (both carriers), widening the mutation to the whole table, or turn
+/// `IN PARTITION p` into the list `p, p` and a list back into its first partition (a one-element list parses as `partition`).
+/// `IAST::set` / `IAST::reset` handle both the `ASTPtr` fields of the lightweight queries and the raw ones of `ASTAlterCommand`.
 template <typename Query>
-static void togglePartitionList(Query & query)
+static void fuzzInPartition(Query & query, pcg64 & rand)
 {
-    auto & ch = query.children;
-    if (query.partition && !query.partitions)
+    if ((query.partition || query.partitions) && rand() % 20 == 0)
+    {
+        query.reset(query.partition);
+        query.reset(query.partitions);
+    }
+    else if (query.partition && !query.partitions && rand() % 20 == 0)
     {
         auto list = make_intrusive<ASTExpressionList>();
-        list->children = {query.partition, query.partition->clone()};
-        ch.erase(std::remove(ch.begin(), ch.end(), query.partition), ch.end());
-        query.partition = {};
-        query.partitions = ch.emplace_back(std::move(list));
+        list->children = {ASTPtr(query.partition), query.partition->clone()};
+        query.reset(query.partition);
+        query.set(query.partitions, list);
     }
-    else if (query.partitions && !query.partitions->children.empty())
+    else if (query.partitions && !query.partitions->children.empty() && rand() % 20 == 0)
     {
         ASTPtr first = query.partitions->children.front();
-        ch.erase(std::remove(ch.begin(), ch.end(), query.partitions), ch.end());
-        query.partitions = {};
-        query.partition = ch.emplace_back(std::move(first));
+        query.reset(query.partitions);
+        query.set(query.partition, first);
     }
+}
+
+static ASTPtr makeAssignment(const String & column, ASTPtr expr)
+{
+    auto assignment = make_intrusive<ASTAssignment>();
+    assignment->column_name = column;
+    assignment->children.push_back(std::move(expr));
+    return assignment;
 }
 
 /// Rewrite a lightweight `DELETE FROM` / `UPDATE` into the equivalent `ALTER TABLE` mutation,
@@ -7472,14 +7970,15 @@ static ASTPtr lightweightToAlterMutation(
 {
     auto command = make_intrusive<ASTAlterCommand>();
     command->type = type;
-    if (predicate)
-        command->predicate = command->children.emplace_back(predicate->clone()).get();
-    if (partition)
-        command->partition = command->children.emplace_back(partition->clone()).get();
-    if (partitions)
-        command->partitions = command->children.emplace_back(partitions->clone()).get();
-    if (assignments)
-        command->update_assignments = command->children.emplace_back(assignments->clone()).get();
+    const auto fill_member = [&](IAST *& member, const ASTPtr & source_member)
+    {
+        if (source_member)
+            command->set(member, source_member->clone());
+    };
+    fill_member(command->predicate, predicate);
+    fill_member(command->partition, partition);
+    fill_member(command->partitions, partitions);
+    fill_member(command->update_assignments, assignments);
 
     auto command_list = make_intrusive<ASTExpressionList>();
     command_list->children.push_back(command);
@@ -7494,10 +7993,7 @@ static ASTPtr lightweightToAlterMutation(
     alter->uuid = source.uuid;
     alter->cluster = cluster;
     if (source.settings_ast)
-    {
-        alter->settings_ast = source.settings_ast->clone();
-        alter->children.push_back(alter->settings_ast);
-    }
+        alter->set(alter->settings_ast, source.settings_ast->clone());
     return alter;
 }
 
@@ -7516,10 +8012,8 @@ static ASTPtr alterMutationToLightweight(const ASTAlterQuery & alter)
 
     const auto fill_member = [](auto & query, const IAST * member, ASTPtr & target)
     {
-        if (!member)
-            return;
-        target = member->clone();
-        query->children.push_back(target);
+        if (member)
+            query->set(target, member->clone());
     };
 
     const auto fill_table = [&](auto & query)
@@ -7555,6 +8049,53 @@ static ASTPtr alterMutationToLightweight(const ASTAlterQuery & alter)
     }
 
     return nullptr;
+}
+
+/// Remove, add, duplicate (a repeated column is rejected) or shuffle the `SET` assignments of an UPDATE
+void QueryFuzzer::fuzzAssignments(ASTs & assignments)
+{
+    if (assignments.size() > 1 && fuzz_rand() % 50 == 0)
+        assignments.erase(assignments.begin() + fuzz_rand() % assignments.size());
+    if (fuzz_rand() % 50 == 0)
+        if (const auto * col = getRandomColumnIdentifier())
+            assignments.push_back(makeAssignment(col->name(), getRandomColumnLike()));
+    if (!assignments.empty() && fuzz_rand() % 50 == 0)
+    {
+        auto copy = assignments[fuzz_rand() % assignments.size()]->clone();
+        assignments.insert(assignments.begin() + fuzz_rand() % (assignments.size() + 1), std::move(copy));
+    }
+    if (assignments.size() > 1 && fuzz_rand() % 50 == 0)
+        std::shuffle(assignments.begin(), assignments.end(), fuzz_rand);
+}
+
+/// Turn an UPDATE mutation into a DELETE with the same predicate and partitions, or a DELETE into a self-assigning UPDATE
+void QueryFuzzer::swapDeleteUpdate(ASTAlterCommand & command)
+{
+    if (command.type == ASTAlterCommand::UPDATE)
+    {
+        command.reset(command.update_assignments);
+        command.type = ASTAlterCommand::DELETE;
+    }
+    else if (const auto * col = getRandomColumnIdentifier())
+    {
+        auto list = make_intrusive<ASTExpressionList>();
+        list->children.push_back(makeAssignment(col->name(), col->clone()));
+        command.set(command.update_assignments, list);
+        command.type = ASTAlterCommand::UPDATE;
+    }
+}
+
+/// A lightweight mutation rewritten into `ALTER`: sometimes swap DELETE ↔ UPDATE, then half of the time go back to the lightweight form
+ASTPtr QueryFuzzer::fuzzMutationForm(ASTPtr alter)
+{
+    if (fuzz_rand() % 3 != 0)
+        return alter;
+    auto & query = alter->as<ASTAlterQuery &>();
+    swapDeleteUpdate(query.command_list->children.front()->as<ASTAlterCommand &>());
+    if (fuzz_rand() % 2 == 0)
+        if (auto lightweight = alterMutationToLightweight(query))
+            return lightweight;
+    return alter;
 }
 
 /// Access-entity queries accept IF EXISTS only on ALTER and IF NOT EXISTS / OR REPLACE only on
@@ -7702,16 +8243,8 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             if (fuzz_rand() % 3 == 0)
             {
                 /// UNION: wrap both operands into a new ASTSelectWithUnionQuery
-                auto list = make_intrusive<ASTExpressionList>();
-                list->children.push_back(ast);
-                list->children.push_back(extra);
-
-                auto union_query = make_intrusive<ASTSelectWithUnionQuery>();
-                union_query->union_mode = fuzz_rand() % 2 == 0 ? SelectUnionMode::UNION_ALL : SelectUnionMode::UNION_DISTINCT;
-                union_query->list_of_modes.assign(1, union_query->union_mode);
-                union_query->is_normalized = false;
-                union_query->list_of_selects = list;
-                union_query->children.push_back(union_query->list_of_selects);
+                const auto mode = fuzz_rand() % 2 == 0 ? SelectUnionMode::UNION_ALL : SelectUnionMode::UNION_DISTINCT;
+                auto union_query = makeSelectWithUnion({ast, extra}, mode);
 
                 debug_visited_nodes.erase(ast.get());
                 ast = union_query;
@@ -7844,8 +8377,37 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             auto expr = getRandomColumnLike();
             if (!expr)
                 return nullptr;
+            /// Shapes that a watermark expression must not have: it is evaluated per row while reading
+            switch (fuzz_rand() % 16)
+            {
+                case 0:
+                    expr = makeASTFunction("arrayJoin", makeASTFunction("array", expr, expr->clone()));
+                    break;
+                case 1:
+                case 2: {
+                    static const Strings aggregates = {"any", "argMax", "max", "min"};
+                    const String & name = pickRandomly(fuzz_rand, aggregates);
+                    auto agg = name == "argMax" ? makeASTFunction(name, expr, expr->clone()) : makeASTFunction(name, expr);
+                    if (fuzz_rand() % 2 == 0)
+                    {
+                        agg->setIsWindowFunction(true);
+                        agg->window_definition = make_intrusive<ASTWindowDefinition>();
+                        agg->children.push_back(agg->window_definition);
+                    }
+                    expr = agg;
+                    break;
+                }
+                case 3:
+                    expr = makeScalarSubquery(expr);
+                    break;
+                case 4:
+                    expr = makeASTFunction(fuzz_rand() % 2 == 0 ? "timeAttribute" : "rowTime");
+                    break;
+                default:
+                    break;
+            }
             auto watermark = std::make_shared<WatermarkSettings>();
-            watermark->time_attribute_column = column_like.empty() ? ("c" + std::to_string(fuzz_rand() % 4)) : column_like[fuzz_rand() % column_like.size()].first;
+            watermark->time_attribute_column = getRandomColumnName();
             watermark->expression = expr;
             if (fuzz_rand() % 2 == 0)
                 watermark->idle_timeout = std::chrono::milliseconds((fuzz_rand() % 1000 + 1) * 1000);
@@ -7985,6 +8547,33 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 }
                 if (fuzz_rand() % 30 == 0)
                 {
+                    /// The same-signature aggregate groups of `swapFuncs`, like the `timeSeries*ToGrid` family:
+                    /// the function-name swap below only runs for non-aggregates
+                    for (const auto & entry : swapFuncs())
+                    {
+                        if (entry.contains(fn->name))
+                        {
+                            fn->name = pickRandomly(fuzz_rand, entry);
+                            break;
+                        }
+                    }
+                }
+                if (fuzz_rand() % 30 == 0)
+                {
+                    /// `fMerge(state)` to `merge(state)`, which takes the function and its parameters from the state type.
+                    /// The combinators after `Merge` stay, like `sumMergeIf` to `mergeIf`
+                    if (const auto pos = fn->name.rfind("Merge"); pos != String::npos && pos > 0)
+                    {
+                        fn->name = "merge" + fn->name.substr(pos + 5);
+                        if (fn->parameters)
+                        {
+                            fn->children.erase(std::remove(fn->children.begin(), fn->children.end(), fn->parameters), fn->children.end());
+                            fn->parameters = nullptr;
+                        }
+                    }
+                }
+                if (fuzz_rand() % 30 == 0)
+                {
                     /// Add or remove distinct to aggregate
                     static constexpr std::string_view distinctSuffix = "Distinct";
 
@@ -7999,18 +8588,31 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                     /// Deliberately a subset of `aggregateCombinatorSuffixes`
                     /// (QueryFuzzer.h): each entry here has matching
                     /// argument-fixup logic below (`If` appends a condition,
-                    /// `ArgMin`/`ArgMax` a key, `Tuple` wraps arguments), and
+                    /// `ArgMin`/`ArgMax`/`Resample` a key, `Tuple` wraps arguments), and
                     /// combinators without such logic would only produce
                     /// unresolvable names.
                     static const Strings combinators
-                        = {"If", "Array", "State", "SimpleState", "Merge", "ForEach", "ArgMin", "ArgMax", "Map", "Tuple"};
+                        = {"If", "Array", "State", "SimpleState", "Merge", "ForEach", "ArgMin", "ArgMax", "Map", "Tuple", "Resample"};
                     const String & combo = combinators[fuzz_rand() % combinators.size()];
                     if (endsWith(fn->name, combo))
                     {
                         fn->name = fn->name.substr(0, fn->name.size() - combo.size());
-                        /// When removing If/ArgMin/ArgMax: drop the last argument
-                        if ((combo == "If" || combo == "ArgMin" || combo == "ArgMax") && fn->arguments && !fn->arguments->children.empty())
+                        /// When removing If/ArgMin/ArgMax/Resample: drop the last argument
+                        if ((combo == "If" || combo == "ArgMin" || combo == "ArgMax" || combo == "Resample") && fn->arguments
+                            && !fn->arguments->children.empty())
                             fn->arguments->children.pop_back();
+                        /// `Resample` also appended its `(start, end, step)` parameters. An empty list would format as `f()(x)`
+                        if (combo == "Resample" && fn->parameters)
+                        {
+                            auto & params = fn->parameters->children;
+                            params.resize(params.size() > 3 ? params.size() - 3 : 0);
+                            if (params.empty())
+                            {
+                                fn->children.erase(
+                                    std::remove(fn->children.begin(), fn->children.end(), fn->parameters), fn->children.end());
+                                fn->parameters = nullptr;
+                            }
+                        }
                     }
                     else
                     {
@@ -8021,15 +8623,30 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                             /// countTuple(), so skip -Tuple entirely when there are no arguments.
                             if (c == "Tuple" && (!fn->arguments || fn->arguments->children.empty()))
                                 return;
-                            /// If appends a random predicate as the condition, ArgMin/ArgMax a random column-like as
+                            /// If appends a random predicate as the condition, ArgMin/ArgMax/Resample a random column-like as
                             /// the key. Without that argument the suffix only gives a wrong number of arguments.
-                            const bool needs_extra_argument = c == "If" || c == "ArgMin" || c == "ArgMax";
+                            const bool needs_extra_argument = c == "If" || c == "ArgMin" || c == "ArgMax" || c == "Resample";
                             ASTPtr extra_argument;
                             if (needs_extra_argument && fn->arguments)
                                 extra_argument = c == "If" ? generatePredicate() : getRandomColumnLike();
                             if (needs_extra_argument && !extra_argument)
                                 return;
                             fn->name += c;
+                            if (c == "Resample")
+                            {
+                                /// `Resample(start, end, step)` parameters come after the nested function's own ones
+                                if (!fn->parameters)
+                                {
+                                    fn->parameters = make_intrusive<ASTExpressionList>();
+                                    fn->children.push_back(fn->parameters);
+                                }
+                                /// Mostly non-negative: a negative start over an unsigned key is always an empty range
+                                const Int64 start = static_cast<Int64>(fuzz_rand() % 11) - (fuzz_rand() % 5 == 0 ? 10 : 0);
+                                fn->parameters->children.push_back(make_intrusive<ASTLiteral>(start));
+                                const Int64 end = start + static_cast<Int64>(fuzz_rand() % 100);
+                                fn->parameters->children.push_back(make_intrusive<ASTLiteral>(end));
+                                fn->parameters->children.push_back(make_intrusive<ASTLiteral>(UInt64(fuzz_rand() % 10)));
+                            }
                             if (extra_argument)
                             {
                                 fn->arguments->children.push_back(std::move(extra_argument));
@@ -8078,6 +8695,9 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                     if (auto * lit = p->as<ASTLiteral>())
                         lit->value = fuzzField(lit->value);
             }
+            /// The parameter of `groupFormat(format)(...)` is an output format name
+            if (startsWith(fn->name, "groupFormat") && fn->parameters && !fn->parameters->children.empty() && fuzz_rand() % 4 == 0)
+                fn->parameters->children[0] = make_intrusive<ASTLiteral>(pickRandomly(fuzz_rand, dataFormats()));
             fn->setNullsAction(fuzzNullsAction(fn->getNullsAction()));
         }
         else if (fuzz_rand() % 30 == 0)
@@ -8175,6 +8795,34 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             }
         }
 
+        /// Swap between aggregate and window functions: drop the `OVER` clause or rename a window function to an aggregate,
+        /// add `OVER ()` to an aggregate or also rename it to a window-only function
+        if (fuzz_rand() % 50 == 0)
+        {
+            if (fn->isWindowFunction())
+            {
+                if (fuzz_rand() % 2 == 0)
+                {
+                    fn->reset(fn->window_definition);
+                    fn->window_name.clear();
+                    fn->setIsWindowFunction(false);
+                    fn->setKind(ASTFunction::Kind::ORDINARY_FUNCTION);
+                }
+                else
+                {
+                    fn->name = pickRandomly(fuzz_rand, swapAggregateNames().at(nargs == 2 ? 2 : 1));
+                }
+            }
+            else if (AggregateUtils::isAggregateFunction(*fn))
+            {
+                if (fuzz_rand() % 2 == 0)
+                    fn->name = pickRandomly(fuzz_rand, fuzz_rand() % 2 == 0 ? windowRankingFuncs() : windowLagLeadFuncs());
+                fn->setIsWindowFunction(true);
+                fn->setKind(ASTFunction::Kind::WINDOW_FUNCTION);
+                fn->set(fn->window_definition, make_intrusive<ASTWindowDefinition>());
+            }
+        }
+
         if (fn->isWindowFunction() && fn->window_definition)
         {
             auto & def = fn->window_definition->as<ASTWindowDefinition &>();
@@ -8184,12 +8832,60 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         fuzzCodecFunction(*fn);
         fuzz(fn->children);
 
-        /// Wrap `-State` aggregate and window calls in `finalizeAggregation`, materializing the
-        /// state into its final value inside the expression itself. `-SimpleState` is excluded:
-        /// `finalizeAggregation` rejects `SimpleAggregateFunction` arguments.
+        /// Use the state of a `-State` aggregate or window call inside the expression itself: finalize it,
+        /// intersect or merge it with copies of itself, or multiply it. `-SimpleState` is excluded:
+        /// these functions reject `SimpleAggregateFunction` arguments.
         if (endsWith(fn->name, "State") && !endsWith(fn->name, "SimpleState") && fuzz_rand() % 20 == 0
             && AggregateUtils::isAggregateFunction(*fn))
-            ast = makeASTFunction("finalizeAggregation", ast);
+        {
+            bool can_finalize = true;
+            switch (fuzz_rand() % 6)
+            {
+                case 0: {
+                    /// Exact for the set-like states (`uniqExact`, `groupUniqArray`, `groupBitmap` ...), `NOT_IMPLEMENTED` otherwise
+                    auto intersect = makeASTFunction("intersectAggregations", ast, ast->clone());
+                    if (fuzz_rand() % 3 == 0)
+                        intersect->arguments->children.push_back(ast->clone());
+                    ast = intersect;
+                    break;
+                }
+                case 1:
+                    /// `+` merges two states of the same type
+                    ast = makeASTFunction("plus", ast, ast->clone());
+                    break;
+                case 2: {
+                    /// `*` merges the state with itself that many times, 0 gives the empty state
+                    static const std::array<UInt64, 5> multipliers = {0, 1, 2, 3, 10};
+                    ast = makeASTFunction("multiply", ast, make_intrusive<ASTLiteral>(pickRandomly(fuzz_rand, multipliers)));
+                    break;
+                }
+                case 3:
+                    ast = makeASTFunction("runningAccumulate", ast);
+                    can_finalize = false;
+                    break;
+                default:
+                    break;
+            }
+            if (can_finalize && fuzz_rand() % 2 == 0)
+                ast = makeASTFunction("finalizeAggregation", ast);
+        }
+        /// `f(x, ...)` as `arrayReduce('f', groupArray(x), ...)`, or `arrayReduceInRanges` over one range of it.
+        /// The parameters, the NULLS action and the window have no place in the function name string.
+        else if (
+            fn->arguments && !fn->arguments->children.empty() && !fn->parameters && !fn->isWindowFunction()
+            && fn->getNullsAction() == NullsAction::EMPTY && fuzz_rand() % 50 == 0 && AggregateUtils::isAggregateFunction(*fn))
+        {
+            const bool in_ranges = fuzz_rand() % 3 == 0;
+            auto reduce = makeASTFunction(in_ranges ? "arrayReduceInRanges" : "arrayReduce", make_intrusive<ASTLiteral>(fn->name));
+            if (in_ranges)
+            {
+                const UInt64 start = 1 + fuzz_rand() % 3;
+                reduce->arguments->children.push_back(make_intrusive<ASTLiteral>(Array{Tuple{start, UInt64(fuzz_rand() % 5)}}));
+            }
+            for (const auto & arg : fn->arguments->children)
+                reduce->arguments->children.push_back(makeASTFunction("groupArray", arg));
+            ast = reduce;
+        }
     }
     else if (auto * aj = typeid_cast<ASTArrayJoin *>(ast.get()))
     {
@@ -8798,6 +9494,10 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             }
         }
 
+        /// The topmost query shape is what the oracles compare, so leave it alone in oracle mode
+        if (!oracle_mode || current_select_nesting > 1)
+            addStreamTimeAttribute(*select);
+
         fuzz(select->children);
     }
     else if (auto * set = typeid_cast<ASTSetQuery *>(ast.get()))
@@ -8923,10 +9623,19 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         /// DROP SYNC: wait for all mutations/merges to finish before returning
         if (drop_query->kind == ASTDropQuery::Drop && fuzz_rand() % 20 == 0)
             drop_query->sync = !drop_query->sync;
+        /// Empty the table with `ALTER TABLE ... DELETE WHERE 1` or the lightweight `DELETE FROM ... WHERE 1` instead
+        if (drop_query->kind == ASTDropQuery::Truncate && drop_query->table && !drop_query->has_tables && fuzz_rand() % 30 == 0)
+        {
+            debug_visited_nodes.erase(ast.get());
+            auto alter = lightweightToAlterMutation(
+                *drop_query, drop_query->cluster, ASTAlterCommand::DELETE, make_intrusive<ASTLiteral>(1), nullptr, nullptr, nullptr);
+            auto lightweight = fuzz_rand() % 2 == 0 ? alterMutationToLightweight(alter->as<ASTAlterQuery &>()) : nullptr;
+            ast = lightweight ? lightweight : alter;
+        }
         /// Turn a single-table DROP into UNDROP TABLE for the same target. Exercises the Atomic
         /// database delayed-cleanup / UUID-resurrection path (undrop only makes sense right after a
         /// drop, so replacing an emitted DROP is a natural place to probe it).
-        if (drop_query->kind == ASTDropQuery::Drop && !drop_query->is_dictionary && !drop_query->is_view && !drop_query->isTemporary()
+        else if (drop_query->kind == ASTDropQuery::Drop && !drop_query->is_dictionary && !drop_query->is_view && !drop_query->isTemporary()
             && drop_query->table && !drop_query->database_and_tables && fuzz_rand() % 50 == 0)
         {
             auto undrop = make_intrusive<ASTUndropQuery>();
@@ -8960,14 +9669,143 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
     }
     else if (auto * insert_query = typeid_cast<ASTInsertQuery *>(ast.get()))
     {
-        /// Only the table name moves, so the inlined-data pointers into the original query text
-        /// stay valid; the per-table copies `getQueriesForFuzzedTables` emits are unfuzzed.
+        /// The inline data is never rewritten, so its pointers into the original query text stay valid;
+        /// the per-table copies `getQueriesForFuzzedTables` emits are unfuzzed.
         fuzzTableName(*insert_query);
+        /// Insert through `remote` or `cluster` over loopback, with a sharding key so that several shards can be
+        /// written, or back into the table such a function names
+        if (const auto * table_ident = insert_query->table ? insert_query->table->as<ASTIdentifier>() : nullptr;
+            table_ident && !table_ident->isParam() && !insert_query->table_function && fuzz_rand() % 40 == 0)
+        {
+            const auto * database_ident = insert_query->database ? insert_query->database->as<ASTIdentifier>() : nullptr;
+            if (!insert_query->database || (database_ident && !database_ident->isParam()))
+            {
+                ASTs args = {makeDatabaseArgument(insert_query->getDatabase()), make_intrusive<ASTLiteral>(insert_query->getTable())};
+                if (fuzz_rand() % 2 == 0)
+                    args.push_back(makeShardingKey());
+                insert_query->setDatabase("");
+                insert_query->setTable("");
+                insert_query->set(insert_query->table_function, makeLoopbackTableFunction(args));
+            }
+        }
+        else if (insert_query->table_function && fuzz_rand() % 40 == 0)
+        {
+            const auto name_of = [](const ASTPtr & arg) -> std::optional<String>
+            {
+                if (const auto * lit = arg->as<ASTLiteral>(); lit && lit->value.getType() == Field::Types::String)
+                    return lit->value.safeGet<String>();
+                if (const auto * ident = arg->as<ASTIdentifier>(); ident && !ident->isParam())
+                    return ident->name();
+                return {};
+            };
+            const auto * table_fn = insert_query->table_function->as<ASTFunction>();
+            /// `remote(addresses, database, table[, ...])` or `cluster(name, database, table[, ...])`
+            if (table_fn && (remoteFuncs().contains(table_fn->name) || clusterNameFuncs().contains(table_fn->name)) && table_fn->arguments
+                && table_fn->arguments->children.size() >= 3)
+            {
+                const auto & args = table_fn->arguments->children;
+                const auto database = tryGetFunctionName(args[1]) == "currentDatabase" ? std::optional<String>(String()) : name_of(args[1]);
+                const auto table = name_of(args[2]);
+                if (database && table && !table->empty())
+                {
+                    /// `PARTITION BY` is only accepted after a table function
+                    insert_query->reset(insert_query->table_function);
+                    insert_query->reset(insert_query->partition_by);
+                    insert_query->setDatabase(*database);
+                    insert_query->setTable(*table);
+                }
+            }
+        }
+        /// A `SELECT` of the inserted `SELECT ... UNION ...` with a non-empty list, or nullptr
+        const auto random_inserted_select = [&]() -> ASTSelectQuery *
+        {
+            const auto * select_union = insert_query->select ? insert_query->select->as<ASTSelectWithUnionQuery>() : nullptr;
+            if (!select_union || !select_union->list_of_selects || select_union->list_of_selects->children.empty())
+                return nullptr;
+            const auto & selects = select_union->list_of_selects->children;
+            auto * select_query = selects[fuzz_rand() % selects.size()]->as<ASTSelectQuery>();
+            return select_query && select_query->select() && !select_query->select()->children.empty() ? select_query : nullptr;
+        };
+        /// Wrap a value of the `SELECT` list in a scalar subquery, keeping its alias outside
+        if (fuzz_rand() % 10 == 0)
+        {
+            if (auto * select_query = random_inserted_select())
+            {
+                auto & value = select_query->select()->children[fuzz_rand() % select_query->select()->children.size()];
+                /// Asterisks and column matchers have no alias and can't be a scalar subquery
+                if (const auto * with_alias = dynamic_cast<const ASTWithAlias *>(value.get()))
+                {
+                    const String alias = with_alias->alias;
+                    auto inner = value->clone();
+                    inner->setAlias("");
+                    value = makeScalarSubquery(std::move(inner));
+                    value->setAlias(alias);
+                }
+            }
+        }
         /// Remove a column from the explicit column list (exercises DEFAULT filling)
         if (insert_query->columns && insert_query->columns->children.size() > 1 && fuzz_rand() % 100 == 0)
         {
             insert_query->columns->children.erase(
                 insert_query->columns->children.begin() + fuzz_rand() % insert_query->columns->children.size());
+        }
+        /// Drop the column list, repeat a column, add a column of the pool that the table may lack, or put a matcher such as
+        /// `*`, `* EXCEPT (c)` or `COLUMNS('re')` in it
+        if (insert_query->columns && !insert_query->columns->children.empty() && fuzz_rand() % 50 == 0)
+        {
+            auto & listed = insert_query->columns->children;
+            switch (fuzz_rand() % 4)
+            {
+                case 0:
+                    insert_query->reset(insert_query->columns);
+                    break;
+                case 1:
+                    listed.push_back(listed[fuzz_rand() % listed.size()]->clone());
+                    break;
+                case 2:
+                    if (const auto * column = getRandomColumnIdentifier())
+                        listed.insert(listed.begin() + fuzz_rand() % (listed.size() + 1), column->clone());
+                    break;
+                default:
+                    listed[fuzz_rand() % listed.size()] = makeFuzzedAsteriskLikeMatcher();
+                    break;
+            }
+        }
+        else if (!insert_query->columns && fuzz_rand() % 50 == 0)
+        {
+            auto listed = make_intrusive<ASTExpressionList>();
+            if (fuzz_rand() % 2 == 0)
+            {
+                listed->children.push_back(makeFuzzedAsteriskLikeMatcher());
+            }
+            else
+            {
+                for (size_t i = 0, n = 1 + fuzz_rand() % 3; i < n; ++i)
+                    if (const auto * column = getRandomColumnIdentifier())
+                        listed->children.push_back(column->clone());
+            }
+            if (!listed->children.empty())
+                insert_query->set(insert_query->columns, listed);
+        }
+        /// Read the `SELECT` through a subquery, or sort one of its `SELECT`s by a position: both change the inserted blocks
+        if (insert_query->select && fuzz_rand() % 30 == 0)
+        {
+            if (fuzz_rand() % 2 == 0)
+            {
+                insert_query->replace(insert_query->select, wrapSelectInSubquery(insert_query->select));
+            }
+            else if (auto * select_query = random_inserted_select())
+            {
+                const UInt64 position = 1 + fuzz_rand() % select_query->select()->children.size();
+                addOrderBy(*select_query, make_intrusive<ASTLiteral>(position), fuzz_rand() % 2 == 0 ? 1 : -1);
+            }
+        }
+        /// `FROM INFILE`: swap the compression method, or drop `COMPRESSION` so it is taken from the file extension
+        if (insert_query->infile && fuzz_rand() % 10 == 0)
+        {
+            insert_query->reset(insert_query->compression);
+            if (fuzz_rand() % 4 != 0)
+                insert_query->set(insert_query->compression, make_intrusive<ASTLiteral>(pickRandomly(fuzz_rand, compressionMethods())));
         }
         /// Swap format string — only safe when there is no inline data
         if (!insert_query->hasInlinedData() && !insert_query->format.empty() && fuzz_rand() % 20 == 0)
@@ -8977,9 +9815,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         /// Occasionally drop inline SETTINGS
         if (insert_query->settings_ast && fuzz_rand() % 100 == 0)
         {
-            auto & ch = insert_query->children;
-            ch.erase(std::remove(ch.begin(), ch.end(), insert_query->settings_ast), ch.end());
-            insert_query->settings_ast = {};
+            insert_query->reset(insert_query->settings_ast);
         }
         /// Shuffle the explicit column list (permutes the column <-> value mapping)
         if (insert_query->columns && insert_query->columns->children.size() > 1 && fuzz_rand() % 50 == 0)
@@ -8987,9 +9823,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         /// Drop `RETURNING (SELECT ...)`, or add one reading `*`, `count()` or a listed column of the target table
         if (insert_query->returning && fuzz_rand() % 20 == 0)
         {
-            auto & ch = insert_query->children;
-            ch.erase(std::remove(ch.begin(), ch.end(), insert_query->returning), ch.end());
-            insert_query->returning = {};
+            insert_query->reset(insert_query->returning);
         }
         else if (!insert_query->returning && insert_query->table && fuzz_rand() % 30 == 0)
         {
@@ -9006,19 +9840,12 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             select_query->setExpression(ASTSelectQuery::Expression::SELECT, std::move(select_list));
             select_query->replaceDatabaseAndTable(insert_query->getDatabase(), insert_query->getTable());
 
-            auto union_query = make_intrusive<ASTSelectWithUnionQuery>();
-            union_query->list_of_selects = make_intrusive<ASTExpressionList>();
-            union_query->list_of_selects->children.push_back(std::move(select_query));
-            union_query->children.push_back(union_query->list_of_selects);
-            insert_query->returning = union_query;
-            insert_query->children.push_back(insert_query->returning);
+            insert_query->set(insert_query->returning, makeSelectWithUnion({std::move(select_query)}));
         }
         /// INSERT INTO FUNCTION: drop `PARTITION BY`, or add a listed column, a column-like or a stateful expression
         if (insert_query->table_function && insert_query->partition_by && fuzz_rand() % 20 == 0)
         {
-            auto & ch = insert_query->children;
-            ch.erase(std::remove(ch.begin(), ch.end(), insert_query->partition_by), ch.end());
-            insert_query->partition_by = {};
+            insert_query->reset(insert_query->partition_by);
         }
         else if (insert_query->table_function && !insert_query->partition_by && fuzz_rand() % 30 == 0)
         {
@@ -9027,14 +9854,16 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
 
             if (option == 0 && insert_query->columns && !insert_query->columns->children.empty())
                 expr = insert_query->columns->children[fuzz_rand() % insert_query->columns->children.size()]->clone();
-            else
+            /// A listed matcher is no expression
+            if (!dynamic_cast<const ASTWithAlias *>(expr.get()))
                 expr = getRandomColumnLike();
+            if (expr && fuzz_rand() % 5 == 0)
+                expr = makeScalarSubquery(expr);
             if (expr)
             {
                 /// Printed in parentheses, otherwise `c0 (c0, c1)` parses back as a call
                 expr->setParenthesized(true);
-                insert_query->partition_by = expr;
-                insert_query->children.push_back(insert_query->partition_by);
+                insert_query->set(insert_query->partition_by, expr);
             }
             /// Without `{_partition_id}` in the path, `file` and `url` ignore the clause. Add it to the first
             /// path argument, positional or `filename`/`url`/`path`/`blob_path` key-value, when it has no glob
@@ -9092,70 +9921,42 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
     {
         fuzzTableName(*delete_query);
         fuzzMandatoryPredicate(delete_query->predicate, delete_query->children);
-        /// Drop IN PARTITION (both the single- and multi-partition carriers), widening the mutation to the whole table
-        if ((delete_query->partition || delete_query->partitions) && fuzz_rand() % 20 == 0)
-        {
-            auto & ch = delete_query->children;
-            ch.erase(std::remove(ch.begin(), ch.end(), delete_query->partition), ch.end());
-            ch.erase(std::remove(ch.begin(), ch.end(), delete_query->partitions), ch.end());
-            delete_query->partition = {};
-            delete_query->partitions = {};
-        }
-        else if (fuzz_rand() % 20 == 0)
-        {
-            togglePartitionList(*delete_query);
-        }
+        fuzzInPartition(*delete_query, fuzz_rand);
         fuzz(delete_query->children);
         /// Occasionally rewrite into the equivalent `ALTER TABLE ... DELETE` mutation
         if (delete_query->table && delete_query->predicate && fuzz_rand() % 10 == 0)
         {
             debug_visited_nodes.erase(ast.get());
-            ast = lightweightToAlterMutation(
+            ast = fuzzMutationForm(lightweightToAlterMutation(
                 *delete_query,
                 delete_query->cluster,
                 ASTAlterCommand::DELETE,
                 delete_query->predicate,
                 delete_query->partition,
                 delete_query->partitions,
-                nullptr);
+                nullptr));
         }
     }
     else if (auto * update_query = typeid_cast<ASTUpdateQuery *>(ast.get()))
     {
         fuzzTableName(*update_query);
         fuzzMandatoryPredicate(update_query->predicate, update_query->children);
-        /// Fuzz SET assignments: remove a column assignment if multiple exist
-        if (update_query->assignments && update_query->assignments->children.size() > 1 && fuzz_rand() % 50 == 0)
-        {
-            update_query->assignments->children.erase(
-                update_query->assignments->children.begin() + fuzz_rand() % update_query->assignments->children.size());
-        }
-        /// Drop IN PARTITION (both the single- and multi-partition carriers), widening the mutation to the whole table
-        if ((update_query->partition || update_query->partitions) && fuzz_rand() % 20 == 0)
-        {
-            auto & ch = update_query->children;
-            ch.erase(std::remove(ch.begin(), ch.end(), update_query->partition), ch.end());
-            ch.erase(std::remove(ch.begin(), ch.end(), update_query->partitions), ch.end());
-            update_query->partition = {};
-            update_query->partitions = {};
-        }
-        else if (fuzz_rand() % 20 == 0)
-        {
-            togglePartitionList(*update_query);
-        }
+        if (update_query->assignments)
+            fuzzAssignments(update_query->assignments->children);
+        fuzzInPartition(*update_query, fuzz_rand);
         fuzz(update_query->children);
         /// Occasionally rewrite into the equivalent `ALTER TABLE ... UPDATE` mutation
         if (update_query->table && update_query->predicate && update_query->assignments && fuzz_rand() % 10 == 0)
         {
             debug_visited_nodes.erase(ast.get());
-            ast = lightweightToAlterMutation(
+            ast = fuzzMutationForm(lightweightToAlterMutation(
                 *update_query,
                 update_query->cluster,
                 ASTAlterCommand::UPDATE,
                 update_query->predicate,
                 update_query->partition,
                 update_query->partitions,
-                update_query->assignments);
+                update_query->assignments));
         }
     }
     else if (auto * alter_query = typeid_cast<ASTAlterQuery *>(ast.get()))
@@ -9235,11 +10036,10 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                     }
                 }
                 if (alter_cmd->type == ASTAlterCommand::UPDATE && alter_cmd->update_assignments)
-                {
-                    auto & asgns = alter_cmd->update_assignments->children;
-                    if (asgns.size() > 1 && fuzz_rand() % 50 == 0)
-                        asgns.erase(asgns.begin() + fuzz_rand() % asgns.size());
-                }
+                    fuzzAssignments(alter_cmd->update_assignments->children);
+                fuzzInPartition(*alter_cmd, fuzz_rand);
+                if (fuzz_rand() % 30 == 0)
+                    swapDeleteUpdate(*alter_cmd);
                 break;
             case ASTAlterCommand::ADD_COLUMN:
             case ASTAlterCommand::MODIFY_COLUMN:
@@ -9714,15 +10514,21 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
     else if (auto * assignment = typeid_cast<ASTAssignment *>(ast.get()))
     {
         /// Point the assigned column at another known column (self-assign, or a column that resolves
-        /// to an ALIAS / MATERIALIZED expression — fertile ground for the mutation analyzer paths).
+        /// to an ALIAS / MATERIALIZED expression — fertile ground for the mutation analyzer paths), or at a virtual column.
         if (fuzz_rand() % 20 == 0)
-            if (ASTPtr col = getRandomColumnLike())
-                if (const auto * id = col->as<ASTIdentifier>())
-                    assignment->column_name = id->name();
+        {
+            if (fuzz_rand() % 4 == 0)
+                assignment->column_name = pickRandomly(fuzz_rand, virtualColumns());
+            else if (const auto * id = getRandomColumnIdentifier())
+                assignment->column_name = id->name();
+        }
         /// Replace the RHS expression with a random column-like expression.
         if (!assignment->children.empty() && fuzz_rand() % 20 == 0)
             if (ASTPtr rhs = getRandomColumnLike())
                 assignment->children[0] = std::move(rhs);
+        /// Or compute the RHS in a scalar subquery
+        if (!assignment->children.empty() && fuzz_rand() % 20 == 0)
+            assignment->children[0] = makeScalarSubquery(assignment->children[0]);
         fuzz(assignment->children);
     }
     else if (auto * sample_ratio = typeid_cast<ASTSampleRatio *>(ast.get()))
@@ -10802,10 +11608,8 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                     query_with_output->setIsIntoOutfileWithStdout(!query_with_output->isIntoOutfileWithStdout());
                 if (fuzz_rand() % 20 == 0)
                 {
-                    static const Strings compressions
-                        = {"none", "gzip", "deflate", "br", "brotli", "xz", "lzma", "zstd", "zst", "lz4", "bz2", "snappy"};
                     query_with_output->set(
-                        query_with_output->compression, make_intrusive<ASTLiteral>(compressions[fuzz_rand() % compressions.size()]));
+                        query_with_output->compression, make_intrusive<ASTLiteral>(pickRandomly(fuzz_rand, compressionMethods())));
                 }
                 if (fuzz_rand() % 20 == 0)
                 {
@@ -10818,6 +11622,11 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                     query_with_output->set(query_with_output->format_ast, fmt);
                 }
             }
+        }
+        else if (query_with_output->format_ast && fuzz_rand() % 30 == 0)
+        {
+            /// Swap the output format of a query that prints its result
+            query_with_output->set(query_with_output->format_ast, make_intrusive<ASTIdentifier>(pickRandomly(fuzz_rand, dataFormats())));
         }
         else if (fuzz_rand() % 50 == 0)
         {
@@ -10906,6 +11715,8 @@ ASTPtr QueryFuzzer::makeLimitExpression(const Field & value)
         if (param)
             return param;
     }
+    if (fuzz_rand() % 20 == 0 && current_ast_depth < 80)
+        return makeScalarSubquery(make_intrusive<ASTLiteral>(value));
     return make_intrusive<ASTLiteral>(value);
 }
 
