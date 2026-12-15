@@ -58,6 +58,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int DECIMAL_OVERFLOW;
     extern const int ILLEGAL_COLUMN;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int LOGICAL_ERROR;
@@ -1717,9 +1718,10 @@ private:
             /// The peeled types are not comparable, which the comparison subsystem alone can decide:
             /// its String arms are admitted by type and then converted per value, and a supertype it
             /// does accept may still have no conversion. Decline, so the existing dispatch answers
-            /// exactly as it does today.
+            /// exactly as it does today. A `Decimal` side may also overflow when the other is scaled to
+            /// it, as an out-of-range integer needle does, which the existing dispatch answers as no match.
             if (e.code() != ErrorCodes::NO_COMMON_TYPE && e.code() != ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT
-                && e.code() != ErrorCodes::NOT_IMPLEMENTED)
+                && e.code() != ErrorCodes::NOT_IMPLEMENTED && e.code() != ErrorCodes::DECIMAL_OVERFLOW)
                 throw;
             return {};
         }
@@ -1879,7 +1881,7 @@ private:
 
         /// Elements of several alternatives decline as a whole, so do not pay for replicating the needle
         /// over every element first.
-        if (!peelSurelyDeclines(array.getData(), element_type, needle_type))
+        if (!peelSurelyDeclines(array.getData(), element_type, needle_type, nullptr, full_needle.get()))
         {
             if (auto matches = evaluateElementwiseEquality(
                     {array.getDataPtr(), element_type, "elements"},
@@ -2003,8 +2005,15 @@ private:
     /// and a position that declines makes the whole Tuple decline. The rows a Nullable hides are those
     /// the peel ignores (see tryPeelErased), so an alternative they retain does not count. An evaluation
     /// over the whole column can then be skipped, as it would give no answer anyway.
+    /// A column holding one alternative the peel exposes, such as a Tuple(Dynamic), is looked into when
+    /// `needle_column`, the needles of `needle_type`, peels into a Tuple of the same size as well: the
+    /// evaluation decomposes both after peeling, so a position of that alternative declining decides it.
     static bool peelSurelyDeclines(
-        const IColumn & column, const DataTypePtr & type, const DataTypePtr & needle_type, ColumnPtr hidden_rows = nullptr)
+        const IColumn & column,
+        const DataTypePtr & type,
+        const DataTypePtr & needle_type,
+        ColumnPtr hidden_rows = nullptr,
+        const IColumn * needle_column = nullptr)
     {
         checkStackSize();
 
@@ -2026,8 +2035,24 @@ private:
                 || needle_tuple_type->getElements().size() != size)
                 return false;
 
+            const ColumnTuple * needle_tuple_column = nullptr;
+            if (needle_column)
+            {
+                const IColumn * bare_needle_column = needle_column;
+                if (const auto * nullable_needle_column = checkAndGetColumn<ColumnNullable>(bare_needle_column))
+                    bare_needle_column = &nullable_needle_column->getNestedColumn();
+                needle_tuple_column = checkAndGetColumn<ColumnTuple>(bare_needle_column);
+                if (needle_tuple_column && needle_tuple_column->tupleSize() != size)
+                    needle_tuple_column = nullptr;
+            }
+
             for (size_t i = 0; i < size; ++i)
-                if (peelSurelyDeclines(tuple_column->getColumn(i), tuple_type->getElement(i), needle_tuple_type->getElement(i), hidden_rows))
+                if (peelSurelyDeclines(
+                        tuple_column->getColumn(i),
+                        tuple_type->getElement(i),
+                        needle_tuple_type->getElement(i),
+                        hidden_rows,
+                        needle_tuple_column ? &needle_tuple_column->getColumn(i) : nullptr))
                     return true;
 
             return false;
@@ -2039,7 +2064,36 @@ private:
 
         auto discriminator = erased->variant_column->getGlobalDiscriminatorOfOneNoneEmptyVariant();
         if (discriminator && discriminator != erased->shared_variant_discriminator)
-            return false;
+        {
+            /// The rows an enclosing Nullable hides may hold what makes the alternative decline, which the
+            /// peel would then ignore, so look into it only when nothing is hidden.
+            if (!needle_column || isFlatAlternative(*erased, *discriminator)
+                || (hidden_rows && !memoryIsZero(assert_cast<const ColumnUInt8 &>(*hidden_rows).getData().data(), 0, hidden_rows->size())))
+                return false;
+
+            const auto & alternative_type = erased->alternative_types[*discriminator];
+            if (!isTuple(alternative_type))
+                return false;
+
+            /// The needles must peel into one alternative too, or the evaluation declines on their side.
+            const IColumn * peeled_needle_column = needle_column;
+            DataTypePtr peeled_needle_type = needle_type;
+            if (auto needle_erased = getPlainErasedColumn(*needle_column, needle_type))
+            {
+                auto needle_discriminator = needle_erased->variant_column->getGlobalDiscriminatorOfOneNoneEmptyVariant();
+                if (!needle_discriminator || needle_discriminator == needle_erased->shared_variant_discriminator)
+                    return false;
+                peeled_needle_column = &needle_erased->variant_column->getVariantByGlobalDiscriminator(*needle_discriminator);
+                peeled_needle_type = needle_erased->alternative_types[*needle_discriminator];
+            }
+
+            return peelSurelyDeclines(
+                erased->variant_column->getVariantByGlobalDiscriminator(*discriminator),
+                alternative_type,
+                peeled_needle_type,
+                nullptr,
+                peeled_needle_column);
+        }
 
         if (!hidden_rows)
             return true;
