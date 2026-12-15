@@ -25,6 +25,12 @@ SELECT if(y > 1e290, intDivOrZero(1e300, y), 0) FROM (SELECT arrayJoin([1e299, 1
 SELECT if(y > 0.5, intDivOrZero(x, y), 0) FROM (SELECT materialize(toInt64(5)) AS x, arrayJoin([2., 1e-300]) AS y);
 SELECT if(y > 0.5, intDivOrNull(x, y), 0) FROM (SELECT materialize(toInt64(5)) AS x, arrayJoin([2., 1e-300]) AS y);
 
+SELECT 'values that no row uses';
+SELECT if(isFinite(x), intDivOrZero(x, 2), 0) FROM (SELECT toLowCardinality(arrayJoin([5., inf, nan, -5.])) AS x);
+SELECT if(x < 100, intDivOrZero(x, 0.5), 0) FROM (SELECT toLowCardinality(arrayJoin([toInt64(3), toInt64(9223372036854775807)])) AS x);
+SELECT if(y > 0.5, intDivOrZero(1000, y), 0) FROM (SELECT toLowCardinality(arrayJoin([2., 1e-300])) AS y);
+SELECT intDivOrZero(nullIf(x, inf), 2) FROM (SELECT arrayJoin([5., inf]) AS x);
+
 SELECT 'other consumers';
 SELECT countIf(isFinite(x) AND intDiv(x, 2) >= 0) FROM (SELECT arrayJoin([5., inf, nan, -5.]) AS x);
 SELECT countIf(NOT isFinite(x) OR intDiv(x, 2) >= 0) FROM (SELECT arrayJoin([5., inf, nan, -5.]) AS x);

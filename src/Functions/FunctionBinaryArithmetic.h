@@ -4386,8 +4386,18 @@ template <typename LeftColumnType, typename A, typename B>
 
     /// A date and interval operation that throws for some rows can throw for the default values too.
     /// Neither can a tuple operation be executed on default arguments, it is delegated to an `ITupleFunction`.
-    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & /*arguments*/) const override
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
     {
+        /// `intDivOrZero` that throws for some rows can throw for a value that no row uses: an unreferenced
+        /// `LowCardinality` dictionary entry or a value behind a NULL.
+        if constexpr (IsOperation<Op>::int_div_or_zero)
+        {
+            DataTypesWithConstInfo types;
+            for (const auto & argument : arguments)
+                types.push_back({argument.type, argument.column && isColumnConst(*argument.column)});
+            if (types.size() == 2 && isSuitableForShortCircuitArgumentsExecution(types))
+                return false;
+        }
         return canBeExecutedOnDefaultArguments() && !prepared_tuple_function && !prepared_tuple_and_number_function
             && !interval_function_can_throw;
     }
