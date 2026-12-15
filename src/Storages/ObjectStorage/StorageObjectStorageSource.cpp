@@ -3,6 +3,7 @@
 #include <base/pathToString.h>
 
 #include <algorithm>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <unordered_set>

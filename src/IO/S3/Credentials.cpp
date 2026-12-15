@@ -1,3 +1,4 @@
+#include <iterator>
 #include <atomic>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>

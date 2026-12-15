@@ -1,4 +1,5 @@
 #include <base/pathToString.h>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <DataTypes/DataTypesNumber.h>

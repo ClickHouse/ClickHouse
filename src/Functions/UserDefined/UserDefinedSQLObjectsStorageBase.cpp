@@ -12,6 +12,7 @@
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
 #include <Common/quoteString.h>
 
+#include <iterator>
 #include <optional>
 
 namespace DB

@@ -13,6 +13,7 @@
 #include <Common/StringUtils.h>
 #include <fmt/ranges.h>
 
+#include <iterator>
 #include <limits>
 #include <unistd.h>
 

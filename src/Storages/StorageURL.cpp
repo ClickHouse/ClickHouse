@@ -73,6 +73,7 @@
 #include <IO/parseURI.h>
 
 #include <algorithm>
+#include <iterator>
 #include <Common/StringUtils.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>

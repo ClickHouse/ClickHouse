@@ -70,6 +70,7 @@
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
 
+#include <iterator>
 #include <span>
 
 

@@ -59,6 +59,7 @@
 #include <Common/StringUtils.h>
 
 
+#include <iterator>
 #include <memory>
 #include <stack>
 

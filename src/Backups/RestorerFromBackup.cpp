@@ -53,6 +53,7 @@
 #include <Poco/String.h>
 
 #include <future>
+#include <iterator>
 #include <ranges>
 
 #if CLICKHOUSE_CLOUD

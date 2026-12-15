@@ -53,6 +53,7 @@
 #    include <flat_set>
 #    include <boost/numeric/conversion/cast.hpp>
 #    include <boost/range/algorithm.hpp>
+#    include <iterator>
 #    include <memory>
 #    include <fmt/ranges.h>
 #    include <google/protobuf/descriptor.h>

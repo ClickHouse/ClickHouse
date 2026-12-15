@@ -54,6 +54,7 @@
 #include <Common/FailPoint.h>
 #include <Common/FileChecker.h>
 #include <Common/formatReadable.h>
+#include <iterator>
 
 
 namespace DB

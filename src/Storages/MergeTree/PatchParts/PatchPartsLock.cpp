@@ -19,6 +19,7 @@
 #include <Common/Stopwatch.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Interpreters/ProcessList.h>
+#include <iterator>
 #include <thread>
 
 namespace ProfileEvents

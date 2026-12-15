@@ -14,6 +14,7 @@
 
 #include <Common/StringUtils.h>
 #include <cstddef>
+#include <iterator>
 
 namespace DB
 {
