@@ -13,6 +13,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# The failpoint is global, so it must not stay enabled if the script stops early.
+trap '$CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT serialization_spill_fail_part_disk"' EXIT
+
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE IF EXISTS t_mem;
     CREATE TABLE t_mem (x UInt64, json JSON(a UInt64, b String, c Array(UInt8))) ENGINE = Memory;

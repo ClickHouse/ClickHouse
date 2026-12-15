@@ -390,13 +390,14 @@ public:
     /// The written bytes already count in the disk's free space, so the reservations go whole.
     void releaseUnusedReservation() override { reservations.clear(); }
 
-    /// For the same reason, as merges do with their reservation.
+    /// For the same reason, as merges do with their reservation. The first one is resized before the others are
+    /// released, so that the kept bytes stay reserved meanwhile.
     void shrinkReservation(size_t unused) override
     {
         if (reservations.empty())
             return;
-        reservations.resize(1);
         reservations.front()->update(unused);
+        reservations.resize(1);
     }
 
     [[nodiscard]] String describeFilePath() const override

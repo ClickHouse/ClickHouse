@@ -21,10 +21,16 @@ $CLICKHOUSE_CLIENT -m -q "
         FROM numbers(1000);
 "
 
-# The log lines of the marks files a query loads.
+# The log lines of the marks files a query loads. The logs come in stderr, so a failure of the query is reported
+# apart from them.
 function loaded_marks()
 {
-    $CLICKHOUSE_CLIENT_TEST_LOGS -q "$1 FORMAT Null" |& grep -o 'Loading marks from path .*'
+    local output
+    if ! output=$($CLICKHOUSE_CLIENT_TEST_LOGS -q "$1 FORMAT Null" 2>&1); then
+        echo "Query failed: $1: $output" >&2
+        return
+    fi
+    echo "$output" | grep -o 'Loading marks from path .*'
 }
 
 whole=$(loaded_marks "SELECT * FROM t_metadata_marks")

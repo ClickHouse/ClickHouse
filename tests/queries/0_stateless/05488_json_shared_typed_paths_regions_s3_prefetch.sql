@@ -34,6 +34,7 @@ CREATE TEMPORARY TABLE src AS SELECT number AS x, concat('{',
 
 INSERT INTO t_mem SELECT x, json FROM src;
 -- Several parts, read by several threads.
+SYSTEM STOP MERGES t_s3;
 INSERT INTO t_s3 SELECT x, json FROM src WHERE x < 700;
 INSERT INTO t_s3 SELECT x, json FROM src WHERE x >= 700 AND x < 1400;
 INSERT INTO t_s3 SELECT x, json FROM src WHERE x >= 1400;
