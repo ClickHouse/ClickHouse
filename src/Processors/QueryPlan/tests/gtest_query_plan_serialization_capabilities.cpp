@@ -10,6 +10,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
+#include <Processors/QueryPlan/tests/gtest_register_query_plan_steps.h>
 #include <Common/Exception.h>
 #include <Common/tests/gtest_global_context.h>
 
@@ -21,7 +22,6 @@ namespace ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
 }
-void registerReadNothingStep(QueryPlanStepRegistry & registry);
 }
 
 namespace
@@ -49,20 +49,7 @@ void expectNoCommonSerialization(const QueryPlanSerializationCapabilities & capa
 
 QueryPlan makeSourcePlan()
 {
-    /// `registerStep` rejects duplicate names, and other tests in this binary register overlapping subsets.
-    static const bool registered = []
-    {
-        try
-        {
-            registerReadNothingStep(QueryPlanStepRegistry::instance());
-        }
-        catch (const Exception &) // NOLINT(bugprone-empty-catch)
-        {
-            /// Another test of this binary has registered it.
-        }
-        return true;
-    }();
-    (void)registered;
+    tryRegisterReadNothingStep();
 
     auto type = make_intrusive<DataTypeUInt64>();
     auto header = std::make_shared<const Block>(Block({ColumnWithTypeAndName(type->createColumn(), type, "k")}));
