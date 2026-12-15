@@ -475,6 +475,7 @@ Block NativeReader::read()
 
             if (block_missing_values && header_position)
             {
+                /// `setBitsFromNullMap` overwrites the bits of the column, so the NULLs go into the mask first.
                 if (nulls_taken_as_default.getNumColumns() && nulls_taken_as_default.hasDefaultBits(0))
                     addColumnRowsToDefaultsMask(nulls_taken_as_default.getDefaultsBitmask(0), defaults_mask);
                 block_missing_values->setBitsFromNullMap(*header_position, defaults_mask);
