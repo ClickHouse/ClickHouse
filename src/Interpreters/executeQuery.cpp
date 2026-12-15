@@ -3312,6 +3312,10 @@ static BlockIO executeQueryImpl(
                 return io;
             }
 
+            /// Only the HTTP response of a foreground query is framed; check the name before the query runs.
+            if (client_interface == ClientInfo::Interface::HTTP && !internal && !flags.background)
+                checkFramingFormatName(settings[Setting::framing_output_format].value);
+
             /// Apply the query-construction settings (`select`/`filter`/`order`/`sort`/`page`) on the
             /// parsed AST. Doing it here — rather than by rewriting the query text in the HTTP handler
             /// — avoids a parse/serialize/parse round-trip and makes these first-class settings on
