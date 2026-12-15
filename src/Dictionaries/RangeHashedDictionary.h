@@ -98,10 +98,8 @@ namespace impl
 
     [[noreturn]] void throwRangeColumnSizeMismatch(size_t size, size_t written);
 
-    /// The reverse of `toRangeStorageValues`, without an array of the stored values: writes the stored values one after
-    /// another into the memory of a column of the range (see `IColumn::insertRawUninitialized`). `ColumnValue` is the
-    /// stored floating point type, or a signed integer of the size of a value of the column: the stored value cut to it
-    /// is the value of the column. It is copied as bytes, because the column can be of another type of the same size.
+    /// The reverse of `toRangeStorageValues` without an array of stored values: writes them into the memory of a range column.
+    /// The stored value is cut to `ColumnValue` (the size of a column value) and copied as bytes, as the column type can differ.
     template <typename ColumnValue, typename RangeStorageType>
     class RangeColumnWriter
     {
@@ -129,7 +127,6 @@ namespace impl
             pos += sizeof(ColumnValue);
         }
 
-        /// Checks that every value of the column is written.
         void finish() const
         {
             if (pos != data.size())
