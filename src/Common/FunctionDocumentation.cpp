@@ -1,8 +1,7 @@
 #include <Common/FunctionDocumentation.h>
 
 #include <Common/Exception.h>
-#include <boost/algorithm/string/predicate.hpp>
-#include <boost/algorithm/string/trim.hpp>
+#include <Common/StringUtils.h>
 #include <unordered_map>
 
 namespace DB
@@ -172,11 +171,12 @@ String FunctionDocumentation::parametersAsString() const
 
 String FunctionDocumentation::syntaxAsString() const
 {
-    String trimmed_syntax = boost::algorithm::trim_copy(syntax);
+    String trimmed_syntax = String(trimWhitespace(syntax));
 
     /// It is tempting to write 'SELECT someFunction(arg1, arg2)' in the syntax field but we
     /// really want 'someFunction(arg1, arg2)'.
-    if (boost::algorithm::istarts_with(trimmed_syntax, "SELECT "))
+    static constexpr std::string_view select_prefix = "SELECT ";
+    if (equalsCaseInsensitive(std::string_view(trimmed_syntax).substr(0, select_prefix.size()), select_prefix))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Syntax field must not start with 'SELECT': {}", syntax);
 
     if (syntax.ends_with(";"))
@@ -193,7 +193,7 @@ String FunctionDocumentation::returnedValueAsString() const
     /// able to handle special cases which cannot be represented by the type mapping in mapTypesToTypesWithLinks.
     if (!returned_value.types.empty())
         result += mapTypesToTypesWithLinks(returned_value.types, syntax);
-    return boost::algorithm::trim_copy(result);
+    return String(trimWhitespace(result));
 }
 
 String FunctionDocumentation::examplesAsString() const
@@ -203,13 +203,13 @@ String FunctionDocumentation::examplesAsString() const
     {
         res += "**" + name + "**" + "\n\n";
 
-        const String trimmed_query = boost::algorithm::trim_copy(query);
+        const String trimmed_query = String(trimWhitespace(query));
         if (!trimmed_query.empty())
             res += "```sql title=""Query""\n" + trimmed_query + "\n```\n\n";
 
         /// Only emit the response block when there is a response; otherwise an empty example
         /// (e.g. for some internal functions) would render as an empty code box.
-        const String trimmed_result = boost::algorithm::trim_copy(result);
+        const String trimmed_result = String(trimWhitespace(result));
         if (!trimmed_result.empty())
             res += "```response title=""Response""\n" + trimmed_result + "\n```\n\n";
     }

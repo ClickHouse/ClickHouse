@@ -9,9 +9,7 @@
 #include <IO/WriteBufferFromFileBase.h>
 #include <IO/WriteHelpers.h>
 #include <Storages/MergeTree/MergeTreeDeduplicationLog.h>
-#include <boost/algorithm/string/join.hpp>
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/trim.hpp>
+#include <Common/StringUtils.h>
 
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
@@ -88,7 +86,7 @@ size_t getLogNumber(const std::string & path_str)
     std::filesystem::path path(path_str);
     std::string filename = pathToGenericString(path.stem());
     Strings filename_parts;
-    boost::split(filename_parts, filename, boost::is_any_of("_"));
+    splitByAnyOf(filename_parts, filename, "_");
 
     return parse<size_t>(filename_parts[2]);
 }

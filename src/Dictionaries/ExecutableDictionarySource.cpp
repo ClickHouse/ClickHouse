@@ -2,11 +2,10 @@
 
 #include <filesystem>
 
-#include <boost/algorithm/string/split.hpp>
-
 #include <Common/logger_useful.h>
 #include <Common/LocalDateTime.h>
 #include <Common/filesystemHelpers.h>
+#include <Common/StringUtils.h>
 
 #include <Processors/Sources/ShellCommandSource.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
@@ -263,7 +262,7 @@ void registerDictionarySourceExecutable(DictionarySourceFactory & factory)
 
         if (execute_direct)
         {
-            boost::split(command_arguments, command_value, [](char c) { return c == ' '; });
+            splitByAnyOf(command_arguments, command_value, " ");
 
             command_value = std::move(command_arguments[0]);
             command_arguments.erase(command_arguments.begin());

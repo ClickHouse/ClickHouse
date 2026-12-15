@@ -29,7 +29,7 @@
 #include <Common/isValidUTF8.h>
 #include <Poco/String.h>
 #include <Poco/UTF8String.h>
-#include <boost/algorithm/string.hpp>
+#include <Common/StringUtils.h>
 #include <base/find_symbols.h>
 
 
@@ -170,7 +170,7 @@ static bool skipUntilRowStartedWithOneOfKeywords(const UnorderedSetWithMemoryTra
         {
             String keyword;
             readStringUntilWhitespace(keyword, in);
-            boost::to_lower(keyword);
+            toLowerASCII(keyword);
             if (keywords.contains(keyword))
             {
                 if (keyword_out)

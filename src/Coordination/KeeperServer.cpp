@@ -17,7 +17,6 @@
 #include <Disks/DiskLocal.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <boost/algorithm/string.hpp>
 #include <libnuraft/callback.hxx>
 #include <libnuraft/cluster_config.hxx>
 #include <libnuraft/log_val_type.hxx>
@@ -34,6 +33,7 @@
 #include <Common/FailPoint.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/Stopwatch.h>
+#include <Common/StringUtils.h>
 #include <Common/saturatedWaitDuration.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/getMultipleKeysFromConfig.h>
@@ -282,7 +282,7 @@ std::string checkAndGetSuperdigest(const String & user_and_digest)
         return "";
 
     std::vector<std::string> scheme_and_id;
-    boost::split(scheme_and_id, user_and_digest, [](char c) { return c == ':'; });
+    splitByAnyOf(scheme_and_id, user_and_digest, ":");
     if (scheme_and_id.size() != 2 || scheme_and_id[0] != "super")
         throw Exception(
             ErrorCodes::INVALID_CONFIG_PARAMETER, "Incorrect superdigest in keeper_server config. Must be 'super:base64string'");

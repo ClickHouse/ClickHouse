@@ -33,8 +33,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
-#include <boost/algorithm/string/join.hpp>
-#include <boost/algorithm/string.hpp>
+#include <Common/StringUtils.h>
 #include <algorithm>
 #include <vector>
 
@@ -195,7 +194,7 @@ public:
                 zookeeper_name = zkutil::DEFAULT_ZOOKEEPER_NAME;
 
             std::vector<String> path_vec;
-            boost::split(path_vec, path, boost::is_any_of("/"));
+            splitByAnyOf(path_vec, path, "/");
             path_vec.push_back(name);
             auto zookeeper = getZooKeeper(zookeeper_name);
             auto & cache = caches[zookeeper_name];

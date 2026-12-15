@@ -37,7 +37,7 @@
 #include <Core/Settings.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
-#include <boost/algorithm/string.hpp>
+#include <Common/StringUtils.h>
 
 #include "config.h"
 
@@ -317,7 +317,7 @@ String DataTypeObject::doGetName() const
         if (shared_typed_paths.contains(path))
             out << "SHARED ";
         /// A path that reads as a keyword of the type arguments must be quoted to stay a path.
-        auto upper_path = boost::to_upper_copy(path);
+        auto upper_path = toUpperCopyASCII(path);
         if (upper_path == "SKIP" || upper_path == "SHARED")
             out << backQuote(path) << " " << type->getName();
         else

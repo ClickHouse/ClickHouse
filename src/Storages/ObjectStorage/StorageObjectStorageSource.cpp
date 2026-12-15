@@ -64,8 +64,6 @@
 #include <Storages/ObjectStorage/StorageObjectStorageSource.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <Storages/VirtualColumnUtils.h>
-#include <boost/algorithm/string/predicate.hpp>
-#include <boost/operators.hpp>
 #include <boost/functional/hash.hpp>
 #include <Common/FailPoint.h>
 #include <Poco/String.h>
@@ -1078,7 +1076,7 @@ std::optional<ObjectMetadata> StorageObjectStorageSource::tryMakeObjectMetadataF
     if (!configuration.dataFilesAreImmutable()
         || storage_id.uuid == UUIDHelpers::Nil
         || !size_from_table
-        || !(boost::iequals(file_format, "Parquet") || boost::iequals(file_format, "ORC")))
+        || !(equalsCaseInsensitive(file_format, "Parquet") || equalsCaseInsensitive(file_format, "ORC")))
         return std::nullopt;
 
     return ObjectMetadata::fromTableRecords(
@@ -1946,7 +1944,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         /// files of other formats (e.g. ORC in Iceberg). Such a file is read as without TopN, so it keeps
         /// using the query condition cache.
         const auto file_format = object->getFileFormat().value_or(configuration->format);
-        if (!boost::iequals(file_format, "Parquet") && !boost::iequals(file_format, "Vortex"))
+        if (!equalsCaseInsensitive(file_format, "Parquet") && !equalsCaseInsensitive(file_format, "Vortex"))
             return false;
         if (object->data_lake_metadata && object->data_lake_metadata->schema_transform)
             return false;

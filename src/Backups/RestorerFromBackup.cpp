@@ -48,14 +48,12 @@
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
 
-#include <boost/algorithm/string/join.hpp>
 #include <boost/range/adaptor/map.hpp>
+#include <fmt/ranges.h>
 #include <Poco/String.h>
 
 #include <future>
 #include <ranges>
-
-#include <boost/algorithm/string.hpp>
 
 #if CLICKHOUSE_CLOUD
 #include <Backups/BackupsHelper.h>
@@ -164,6 +162,15 @@ namespace
             return create.storage->engine->name;
 
         return {};
+    }
+
+    /// Replace the first occurrence of `what` in `str` with `with`.
+    void replaceFirst(String & str, std::string_view what, std::string_view with)
+    {
+        if (what.empty())
+            return;
+        if (size_t pos = str.find(what); pos != String::npos)
+            str.replace(pos, what.size(), with);
     }
  }
 
@@ -1393,12 +1400,12 @@ void RestorerFromBackup::createTable(const QualifiedTableName & table_name)
             LOG_INFO(log, "`restore_replicated_merge_tree_to_shared_merge_tree` enabled, will try to replace Replicated engine with Shared");
             ASTStorage * storage = create_table_query->storage;
             if (storage != nullptr && storage->engine != nullptr)
-                boost::replace_first(storage->engine->name, "Replicated", "Shared");
+                replaceFirst(storage->engine->name, "Replicated", "Shared");
             else if (create_table_query->is_materialized_view_with_inner_table())
             {
                 storage = create_table_query->targets->getInnerEngine(ViewTarget::To);
                 if (storage != nullptr && storage->engine != nullptr)
-                    boost::replace_first(storage->engine->name, "Replicated", "Shared");
+                    replaceFirst(storage->engine->name, "Replicated", "Shared");
             }
         }
 

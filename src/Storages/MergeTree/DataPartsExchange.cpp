@@ -24,7 +24,7 @@
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <base/scope_guard.h>
 #include <base/sort.h>
-#include <boost/algorithm/string/join.hpp>
+#include <fmt/ranges.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/FailPoint.h>
@@ -518,7 +518,7 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> Fetcher::fetchSelected
     {
         ::sort(capability.begin(), capability.end());
         capability.erase(std::unique(capability.begin(), capability.end()), capability.end());
-        const String & remote_fs_metadata = boost::algorithm::join(capability, ", ");
+        const String & remote_fs_metadata = fmt::format("{}", fmt::join(capability, ", "));
         uri.addQueryParameter("remote_fs_metadata", remote_fs_metadata);
     }
     else

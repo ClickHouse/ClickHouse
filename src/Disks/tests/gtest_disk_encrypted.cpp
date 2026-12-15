@@ -18,7 +18,7 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDisk.h>
 #include <Poco/TemporaryFile.h>
 #include <Poco/Util/XMLConfiguration.h>
-#include <boost/algorithm/string/join.hpp>
+#include <fmt/ranges.h>
 
 using namespace DB;
 
@@ -60,7 +60,7 @@ protected:
     {
         Strings file_names;
         encrypted_disk->listFiles("", file_names);
-        return boost::algorithm::join(file_names, ", ");
+        return fmt::format("{}", fmt::join(file_names, ", "));
     }
 
     String getDirectory()

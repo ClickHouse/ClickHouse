@@ -30,7 +30,7 @@
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/typeid_cast.h>
 
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
 
 #include <unordered_map>
 
@@ -734,21 +734,21 @@ Block buildAllowedFilterInputs(
 
 bool formatNeedsEagerKeyConditionSets(const String & format_name)
 {
-    return boost::iequals(format_name, "Parquet")
-        || boost::iequals(format_name, "ORC")
-        || boost::iequals(format_name, "Vortex");
+    return equalsCaseInsensitive(format_name, "Parquet")
+        || equalsCaseInsensitive(format_name, "ORC")
+        || equalsCaseInsensitive(format_name, "Vortex");
 }
 
 bool formatSkipsDataByStatistics(const String & format_name, const FormatSettings & format_settings)
 {
-    return boost::iequals(format_name, "Parquet") && format_settings.parquet.filter_push_down;
+    return equalsCaseInsensitive(format_name, "Parquet") && format_settings.parquet.filter_push_down;
 }
 
 bool formatSupportsTopKDynamicFilter(const String & format_name, const DataTypePtr & sort_column_type, const FormatSettings & format_settings)
 {
-    if (boost::iequals(format_name, "Parquet"))
+    if (equalsCaseInsensitive(format_name, "Parquet"))
         return true;
-    return boost::iequals(format_name, "Vortex") && format_settings.vortex.filter_push_down
+    return equalsCaseInsensitive(format_name, "Vortex") && format_settings.vortex.filter_push_down
         && (isNativeInteger(sort_column_type) || isDateOrDate32OrDateTimeOrDateTime64(sort_column_type));
 }
 

@@ -9,8 +9,8 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/EnumReflection.h>
 #include <base/clickhouseGetEnv.h>
-#include <boost/algorithm/string/join.hpp>
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
+#include <fmt/ranges.h>
 #include <Server/CloudPlacementInfo.h>
 
 namespace DB
@@ -75,8 +75,6 @@ namespace S3
 
 #    include <fstream>
 
-#    include <boost/algorithm/string/split.hpp>
-#    include <boost/algorithm/string/classification.hpp>
 #    include <Poco/Exception.h>
 #    include <Poco/URI.h>
 #    include <Poco/Net/HTTPClientSession.h>
@@ -541,7 +539,7 @@ static String getGCPAvailabilityZoneOrException()
     String response_data;
     readStringUntilEOF(response_data, *response_body);
     Strings zone_info;
-    boost::split(zone_info, response_data, boost::is_any_of("/"));
+    splitByAnyOf(zone_info, response_data, "/");
     /// We expect GCP returns a string as "projects/123456789/zones/us-central1a".
     if (zone_info.size() != 4)
         throw DB::Exception(ErrorCodes::GCP_ERROR, "Invalid format of GCP zone information, expect projects/<project-number>/zones/<zone-value>");
@@ -586,7 +584,7 @@ String getRunningAvailabilityZone(AZFacilities az_facility)
             }
         }
         throw DB::Exception(ErrorCodes::UNSUPPORTED_METHOD,
-            "Failed to find the availability zone. Errors: {}", boost::algorithm::join(ex_msgs, ", "));
+            "Failed to find the availability zone. Errors: {}", fmt::join(ex_msgs, ", "));
     }
     else
     {
@@ -1187,7 +1185,7 @@ S3CredentialsProviderChain::S3CredentialsProviderChain(
     auto logger = getLogger("S3CredentialsProviderChain");
 
     /// we don't provide any credentials to avoid signing
-    if (credentials_configuration.no_sign_request || boost::iequals(configuration.http_client, "gcp_oauth"))
+    if (credentials_configuration.no_sign_request || equalsCaseInsensitive(configuration.http_client, "gcp_oauth"))
         return;
 
     /// add explicit credentials to the front of the chain
@@ -1647,7 +1645,7 @@ std::shared_ptr<Aws::Auth::AWSCredentialsProvider> getCredentialsProvider(
 
         /// `gcp_oauth` mints a bearer token from an explicit ADC triple if given, otherwise from the server's
         /// GCP metadata service. Matched case-insensitively, the same as PocoHTTPClientFactory.
-        const bool uses_gcp_oauth = boost::iequals(configuration.http_client, "gcp_oauth");
+        const bool uses_gcp_oauth = equalsCaseInsensitive(configuration.http_client, "gcp_oauth");
         const bool has_explicit_gcp_adc = (!configuration.google_adc_client_id.empty()
             && !configuration.google_adc_client_secret.empty()
             && !configuration.google_adc_refresh_token.empty())
@@ -1717,7 +1715,7 @@ std::shared_ptr<Aws::Auth::AWSCredentialsProvider> getCredentialsProvider(
     std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider;
     /// Match `gcp_oauth` case-insensitively (as PocoHTTPClientFactory does), so a differently-cased value
     /// cannot build the AWS provider chain here while the HTTP layer still sends a GCP OAuth token.
-    if (credentials_configuration.no_sign_request || force_anonymous_fallback || boost::iequals(configuration.http_client, "gcp_oauth"))
+    if (credentials_configuration.no_sign_request || force_anonymous_fallback || equalsCaseInsensitive(configuration.http_client, "gcp_oauth"))
     {
         credentials_provider = Aws::MakeShared<Aws::Auth::AnonymousAWSCredentialsProvider>("S3Credentials");
     }
@@ -1730,7 +1728,7 @@ std::shared_ptr<Aws::Auth::AWSCredentialsProvider> getCredentialsProvider(
     /// Skip the STS assume-role wrapper for anonymous / `gcp_oauth` / fallback clients, so a stray `role_arn`
     /// alongside them does not trigger credential resolution on top of the anonymous provider.
     if (!credentials_configuration.no_sign_request && !force_anonymous_fallback
-        && !boost::iequals(configuration.http_client, "gcp_oauth")
+        && !equalsCaseInsensitive(configuration.http_client, "gcp_oauth")
         && !credentials_configuration.role_arn.empty())
     {
         credentials_provider = AwsAuthSTSAssumeRoleCredentialsProvider::create(

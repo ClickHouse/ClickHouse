@@ -5,8 +5,7 @@
 #    include <fstream>
 #endif
 
-#include <boost/algorithm/string/trim.hpp>
-#include <boost/algorithm/string/split.hpp>
+#include <Common/StringUtils.h>
 #include <base/cgroupsv2.h>
 #include <base/range.h>
 
@@ -29,12 +28,12 @@ std::optional<uint32_t> countCPUsInList(const std::string & cpu_list)
     };
 
     std::vector<std::string> cpu_ranges;
-    boost::split(cpu_ranges, cpu_list, boost::is_any_of(","));
+    splitByAnyOf(cpu_ranges, cpu_list, ",");
     uint32_t cpus_count = 0;
     for (const std::string & cpu_number_or_range : cpu_ranges)
     {
         std::vector<std::string> cpu_range;
-        boost::split(cpu_range, cpu_number_or_range, boost::is_any_of("-"));
+        splitByAnyOf(cpu_range, cpu_number_or_range, "-");
 
         int start = 0;
         int end = 0;

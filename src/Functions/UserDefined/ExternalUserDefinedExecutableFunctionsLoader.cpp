@@ -3,7 +3,6 @@
 #include <Core/UUID.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
-#include <boost/algorithm/string/split.hpp>
 #include <Common/StringUtils.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -219,7 +218,7 @@ ExternalLoader::LoadableMutablePtr ExternalUserDefinedExecutableFunctionsLoader:
 
     if (execute_direct)
     {
-        boost::split(command_arguments, command_value, [](char c) { return c == ' '; });
+        splitByAnyOf(command_arguments, command_value, " ");
 
         command_value = std::move(command_arguments[0]);
         command_arguments.erase(command_arguments.begin());

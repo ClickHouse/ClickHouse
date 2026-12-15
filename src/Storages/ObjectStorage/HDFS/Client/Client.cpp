@@ -10,7 +10,7 @@
 #include <Common/thread_local_rng.h>
 #include <base/sleep.h>
 
-#include <boost/algorithm/string/split.hpp>
+#include <Common/StringUtils.h>
 #include <fmt/ranges.h>
 
 #include <limits>
@@ -237,7 +237,7 @@ String Client::normalizePath(const String & path) const
 
     VectorWithMemoryTracking<String> parts;
     VectorWithMemoryTracking<String> components;
-    boost::split(parts, absolute, [](char c) { return c == '/'; });
+    splitByPredicate(parts, absolute, [](char c) { return c == '/'; });
     for (auto & part : parts)
     {
         if (part.empty() || part == ".")

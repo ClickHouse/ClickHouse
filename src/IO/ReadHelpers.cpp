@@ -16,7 +16,6 @@
 #include <cstdlib>
 #include <bit>
 #include <utility>
-#include <boost/algorithm/string/replace.hpp>
 
 #include <base/simd.h>
 
@@ -2667,12 +2666,16 @@ void readTSVFieldCRLF(String & s, ReadBuffer & buf)
 
 String escapeDotInJSONKey(const String & key)
 {
-    return boost::replace_all_copy(key, ".", "%2E");
+    String result = key;
+    replaceAll(result, ".", "%2E");
+    return result;
 }
 
 String unescapeDotInJSONKey(const String & key)
 {
-    return boost::replace_all_copy(key, "%2E", ".");
+    String result = key;
+    replaceAll(result, "%2E", ".");
+    return result;
 }
 
 namespace

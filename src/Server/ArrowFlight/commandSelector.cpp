@@ -13,8 +13,8 @@
 #include <Formats/FormatFactory.h>
 #include <Processors/Formats/Impl/ArrowIPC/FlatBuffersCommon.h>
 
-#include <boost/algorithm/string/join.hpp>
 #include <boost/range/adaptor/transformed.hpp>
+#include <fmt/ranges.h>
 
 #include <arrow/flight/sql/FlightSql.pb.h>
 
@@ -603,7 +603,7 @@ static SQLSet commandGetTables(const arrow::flight::protocol::sql::CommandGetTab
             "]"
         );
     }
-    auto where_expression = where.empty() ? "" : " WHERE " + boost::algorithm::join(where, " AND ");
+    auto where_expression = where.empty() ? "" : fmt::format(" WHERE {}", fmt::join(where, " AND "));
 
     if (!command.include_schema())
     {

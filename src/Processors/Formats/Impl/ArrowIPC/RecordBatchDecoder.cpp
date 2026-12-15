@@ -39,8 +39,7 @@
 #include <Core/UUID.h>
 #include <base/scope_guard.h>
 #include <base/unaligned.h>
-#include <boost/algorithm/string/case_conv.hpp>
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
 
 #include <algorithm>
 #include <limits>
@@ -2681,7 +2680,7 @@ String RecordBatchDecoder::normalizedName(const String & name) const
 {
     String normalized = name;
     if (settings.arrow.case_insensitive_column_matching)
-        boost::to_lower(normalized);
+        toLowerASCII(normalized);
     return normalized;
 }
 
@@ -3136,7 +3135,7 @@ UnorderedMapWithMemoryTracking<String, DataTypePtr> RecordBatchDecoder::bindRequ
         std::optional<String> match;
         for (const String & field : fields)
         {
-            if (field.size() != exact.size() || !field.starts_with(prefix) || !boost::iequals(std::string_view(field).substr(prefix.size()), name))
+            if (field.size() != exact.size() || !field.starts_with(prefix) || !equalsCaseInsensitive(std::string_view(field).substr(prefix.size()), name))
                 continue;
             if (match)
                 return {};

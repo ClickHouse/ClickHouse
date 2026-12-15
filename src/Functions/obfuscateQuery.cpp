@@ -23,10 +23,10 @@
 #include <Common/thread_local_rng.h>
 #include <Common/typeid_cast.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Poco/String.h>
-#include <boost/algorithm/string/split.hpp>
 #include <string_view>
 #include <optional>
 #include <unordered_set>
@@ -70,7 +70,7 @@ const KnownIdentifierFunc & getKnownIdentifierFunc()
         for (const auto * it = auto_time_zones; *it; ++it)
         {
             VectorWithMemoryTracking<std::string> split;
-            boost::split(split, std::string(*it), [](char c) { return c == '/'; });
+            splitByAnyOf(split, *it, "/");
             for (const auto & word : split)
                 if (!word.empty())
                     names->insert(word);

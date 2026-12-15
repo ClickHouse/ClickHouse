@@ -1,5 +1,5 @@
 #include <DataTypes/EnumValues.h>
-#include <boost/algorithm/string.hpp>
+#include <Common/StringUtils.h>
 #include <base/sort.h>
 #include <Core/Field.h>
 #include <IO/ReadHelpers.h>
@@ -253,7 +253,7 @@ std::unordered_set<String> EnumValues<T>::getSetOfAllNames(bool to_lower) const
 {
     std::unordered_set<String> result;
     for (const auto & value : values)
-        result.insert(to_lower ? boost::algorithm::to_lower_copy(value.first) : value.first);
+        result.insert(to_lower ? toLowerCopyASCII(value.first) : value.first);
     return result;
 }
 

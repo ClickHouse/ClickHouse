@@ -20,8 +20,8 @@
 #include <IO/WriteHelpers.h>
 #include <Poco/Logger.h>
 #include <Common/logger_useful.h>
-#include <boost/algorithm/string/join.hpp>
 #include <boost/range/algorithm/set_algorithm.hpp>
+#include <fmt/ranges.h>
 #include <unordered_set>
 
 
@@ -543,8 +543,8 @@ void ContextAccess::calculateAccessRights() const
         if (roles_info && !roles_info->getCurrentRolesNames().empty())
         {
             LOG_TRACE(trace_log, "Current_roles: {}, enabled_roles: {}",
-                boost::algorithm::join(roles_info->getCurrentRolesNames(), ", "),
-                boost::algorithm::join(roles_info->getEnabledRolesNames(), ", "));
+                fmt::join(roles_info->getCurrentRolesNames(), ", "),
+                fmt::join(roles_info->getEnabledRolesNames(), ", "));
         }
         LOG_TRACE(trace_log, "Settings: readonly = {}, allow_ddl = {}, allow_introspection_functions = {}", params.readonly, params.allow_ddl, params.allow_introspection);
         if (params.authentication_grants)
@@ -669,7 +669,7 @@ RowPolicyFilterPtr ContextAccess::getRowPolicyFilter(const String & database, co
         if (!unknown_current_roles_of_initial_user.empty())
             throw Exception(ErrorCodes::ACCESS_DENIED,
                 "Not all of the current roles of the initial user are known on this node: [{}]",
-                boost::algorithm::join(unknown_current_roles_of_initial_user, ", "));
+                fmt::join(unknown_current_roles_of_initial_user, ", "));
 
         if (enabled_row_policies)
             filter = enabled_row_policies->getFilter(database, table_name, filter_type);

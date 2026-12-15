@@ -4,7 +4,6 @@
 #include <base/pathToString.h>
 
 #include <boost/program_options.hpp>
-#include <boost/algorithm/string/split.hpp>
 #include <filesystem>
 #include <iostream>
 
@@ -93,7 +92,7 @@ Recursive create traverses input directory and subdirectories, collects all file
     {
         auto file_order_hint_str = options.contains("file-order") ? options.at("file-order").as<String>() : String();
         Strings files_order_hint;
-        boost::split(files_order_hint, file_order_hint_str, isWhitespaceASCII);
+        splitByPredicate(files_order_hint, file_order_hint_str, isWhitespaceASCII);
 
         if (recursive)
             createPackedRecursive(disk, input_path, disk, output_path, files_order_hint);

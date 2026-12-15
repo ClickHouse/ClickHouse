@@ -8,6 +8,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <Common/CacheLine.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/StringUtils.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -21,8 +22,6 @@
 #include <Interpreters/Context.h>
 
 #include <IO/WriteHelpers.h>
-
-#include <boost/algorithm/string/case_conv.hpp>
 
 #include <base/sanitizer_defs.h>
 
@@ -1152,7 +1151,7 @@ namespace
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 3, "mysqlDayOfWeekTextShort requires size >= 3", fragment))
 
                 String text(cur, 3);
-                boost::to_lower(text);
+                toLowerASCII(text);
                 auto it = dayOfWeekMap().find(text);
                 if (it == dayOfWeekMap().end())
                     RETURN_ERROR(
@@ -1172,7 +1171,7 @@ namespace
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 3, "mysqlMonthOfYearTextShort requires size >= 3", fragment))
 
                 String text(cur, 3);
-                boost::to_lower(text);
+                toLowerASCII(text);
                 auto it = monthMap().find(text);
                 if (it == monthMap().end())
                     RETURN_ERROR(
@@ -1192,7 +1191,7 @@ namespace
             {
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 3, "mysqlMonthOfYearTextLong requires size >= 3", fragment))
                 String text1(cur, 3);
-                boost::to_lower(text1);
+                toLowerASCII(text1);
                 auto it = monthMap().find(text1);
                 if (it == monthMap().end())
                     RETURN_ERROR(
@@ -1210,7 +1209,7 @@ namespace
                         std::string_view(cur, end - cur),
                         expected_remaining_size)
                 String text2(cur, expected_remaining_size);
-                boost::to_lower(text2);
+                toLowerASCII(text2);
                 if (text2 != it->second.first)
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
@@ -1395,7 +1394,7 @@ namespace
             {
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 6, "mysqlDayOfWeekTextLong requires size >= 6", fragment))
                 String text1(cur, 3);
-                boost::to_lower(text1);
+                toLowerASCII(text1);
                 auto it = dayOfWeekMap().find(text1);
                 if (it == dayOfWeekMap().end())
                     RETURN_ERROR(
@@ -1415,7 +1414,7 @@ namespace
                         std::string_view(cur, end - cur),
                         expected_remaining_size)
                 String text2(cur, expected_remaining_size);
-                boost::to_lower(text2);
+                toLowerASCII(text2);
                 if (text2 != it->second.first)
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
@@ -1492,7 +1491,7 @@ namespace
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 2, "mysqlAMPM requires size >= 2", fragment))
 
                 String text(cur, 2);
-                boost::to_lower(text);
+                toLowerASCII(text);
                 RETURN_ERROR_IF_FAILED(parsed_value.setAMPM(text))
                 cur += 2;
                 return cur;
@@ -1740,7 +1739,7 @@ namespace
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 2, "jodaEra requires size >= 2", fragment))
 
                 String era(cur, 2);
-                boost::to_lower(era);
+                toLowerASCII(era);
                 RETURN_ERROR_IF_FAILED(parsed_value.setEra(era))
                 cur += 2;
                 return cur;
@@ -1799,7 +1798,7 @@ namespace
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 3, "jodaDayOfWeekText requires size >= 3", fragment))
 
                 String text1(cur, 3);
-                boost::to_lower(text1);
+                toLowerASCII(text1);
                 auto it = dayOfWeekMap().find(text1);
                 if (it == dayOfWeekMap().end())
                     RETURN_ERROR(
@@ -1815,7 +1814,7 @@ namespace
                 if (cur + expected_remaining_size <= end)
                 {
                     String text2(cur, expected_remaining_size);
-                    boost::to_lower(text2);
+                    toLowerASCII(text2);
                     if (text2 == it->second.first)
                     {
                         cur += expected_remaining_size;
@@ -1858,7 +1857,7 @@ namespace
             {
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 3, "jodaMonthOfYearText requires size >= 3", fragment))
                 String text1(cur, 3);
-                boost::to_lower(text1);
+                toLowerASCII(text1);
                 auto it = monthMap().find(text1);
                 if (it == monthMap().end())
                     RETURN_ERROR(
@@ -1874,7 +1873,7 @@ namespace
                 if (cur + expected_remaining_size <= end)
                 {
                     String text2(cur, expected_remaining_size);
-                    boost::to_lower(text2);
+                    toLowerASCII(text2);
                     if (text2 == it->second.first)
                     {
                         cur += expected_remaining_size;
@@ -1901,7 +1900,7 @@ namespace
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 2, "jodaHalfDayOfDay requires size >= 2", fragment))
 
                 String text(cur, 2);
-                boost::to_lower(text);
+                toLowerASCII(text);
                 RETURN_ERROR_IF_FAILED(parsed_value.setAMPM(text))
                 cur += 2;
                 return cur;
