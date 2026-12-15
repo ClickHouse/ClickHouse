@@ -2776,7 +2776,7 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
 
             /// The size is evaluated by `evaluateSizesOfMutations` before this mutex is taken: stop before a mutation without it.
             const auto & commands_size = it->second.commands_size;
-            if (!commands_size || commands_size->first != metadata_snapshot->getMetadataVersion())
+            if (!commands_size || commands_size->first != metadata_snapshot)
                 break;
 
             if (current_ast_elements + commands_size->second >= max_ast_elements)
@@ -2799,13 +2799,16 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
         }
 
         /// Drop the last mutations while the batch is known to fail the check of the mutate task, see `checkSizeOfSelectedMutations`.
-        while (!batch.empty())
+        if (mutations_begin_it->second.batch_fits_metadata == metadata_snapshot)
         {
             const auto & batch_fits = mutations_begin_it->second.batch_fits;
-            auto fits = batch_fits.find({batch.back()->first, metadata_snapshot->getMetadataVersion()});
-            if (fits == batch_fits.end() || fits->second)
-                break;
-            batch.pop_back();
+            while (!batch.empty())
+            {
+                auto fits = batch_fits.find(batch.back()->first);
+                if (fits == batch_fits.end() || fits->second)
+                    break;
+                batch.pop_back();
+            }
         }
 
         /// Add commands to the list and remember which mutation each command comes from to count the rows it affects.
@@ -2875,14 +2878,13 @@ void StorageMergeTree::evaluateSizesOfMutations()
 {
     auto metadata_handle = getInMemoryMetadataPtr(getContext(), false);
     const StorageMetadataPtr metadata_snapshot = metadata_handle;
-    const Int32 metadata_version = metadata_snapshot->getMetadataVersion();
 
     std::vector<std::pair<UInt64, std::shared_ptr<MutationCommands>>> mutations_to_evaluate;
     {
         std::lock_guard lock(currently_processing_in_background_mutex);
         /// Done mutations too: `is_done` can be set while a transaction hides parts that its rollback brings back.
         for (const auto & [version, entry] : current_mutations_by_version)
-            if (!entry.commands_size || entry.commands_size->first != metadata_version)
+            if (!entry.commands_size || entry.commands_size->first != metadata_snapshot)
                 mutations_to_evaluate.emplace_back(version, entry.commands);
     }
 
@@ -2913,7 +2915,8 @@ void StorageMergeTree::evaluateSizesOfMutations()
         try
         {
             if (!commands_for_size_validation.empty())
-                commands_size += evaluateMutationCommandsSizeInBatch(commands_for_size_validation, shared_from_this(), background_context);
+                commands_size += evaluateMutationCommandsSizeInBatch(
+                    commands_for_size_validation, shared_from_this(), metadata_snapshot, background_context);
         }
         catch (...)
         {
@@ -2932,14 +2935,13 @@ void StorageMergeTree::evaluateSizesOfMutations()
 
         std::lock_guard lock(currently_processing_in_background_mutex);
         if (auto it = current_mutations_by_version.find(version); it != current_mutations_by_version.end())
-            it->second.commands_size.emplace(metadata_version, commands_size);
+            it->second.commands_size.emplace(metadata_snapshot, commands_size);
     }
 }
 
 bool StorageMergeTree::checkSizeOfSelectedMutations(const MergeMutateSelectedEntry & entry, const StorageMetadataPtr & metadata_snapshot)
 {
     const UInt64 last_version = entry.future_part->part_info.mutation;
-    const Int32 metadata_version = metadata_snapshot->getMetadataVersion();
     UInt64 first_version = 0;
     {
         std::lock_guard lock(currently_processing_in_background_mutex);
@@ -2947,23 +2949,35 @@ bool StorageMergeTree::checkSizeOfSelectedMutations(const MergeMutateSelectedEnt
         if (first == current_mutations_by_version.end())
             return false;
 
-        const auto & batch_fits = first->second.batch_fits;
-        if (auto fits = batch_fits.find({last_version, metadata_version}); fits != batch_fits.end())
-            return fits->second;
+        if (first->second.batch_fits_metadata == metadata_snapshot)
+        {
+            const auto & batch_fits = first->second.batch_fits;
+            if (auto fits = batch_fits.find(last_version); fits != batch_fits.end())
+                return fits->second;
+        }
         first_version = first->first;
     }
 
     /// The check that `isStorageTouchedByMutations` does in the mutate task.
     const auto background_context = getContext()->getBackgroundContext();
     const size_t max_ast_elements = background_context->getSettingsRef()[Setting::max_expanded_ast_elements];
-    const bool fits = evaluateMutationCommandsSize(*entry.commands, shared_from_this(), background_context) <= max_ast_elements;
+    const bool fits
+        = evaluateMutationCommandsSize(*entry.commands, shared_from_this(), metadata_snapshot, background_context) <= max_ast_elements;
     if (!fits)
         LOG_INFO(log, "Mutations of part {} up to {} do not fit into max_expanded_ast_elements ({}) together, will apply fewer of them",
             entry.future_part->parts.front()->name, last_version, max_ast_elements);
 
     std::lock_guard lock(currently_processing_in_background_mutex);
     if (auto first = current_mutations_by_version.find(first_version); first != current_mutations_by_version.end())
-        first->second.batch_fits[{last_version, metadata_version}] = fits;
+    {
+        MergeTreeMutationEntry & first_entry = first->second;
+        if (first_entry.batch_fits_metadata != metadata_snapshot)
+        {
+            first_entry.batch_fits.clear();
+            first_entry.batch_fits_metadata = metadata_snapshot;
+        }
+        first_entry.batch_fits[last_version] = fits;
+    }
     return fits;
 }
 

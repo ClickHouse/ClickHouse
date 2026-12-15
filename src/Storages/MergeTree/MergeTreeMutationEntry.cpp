@@ -226,6 +226,7 @@ MergeTreeMutationEntry::MergeTreeMutationEntry(MergeTreeMutationEntry && other) 
     , csn(other.csn)
     , commands_size(std::move(other.commands_size))
     , batch_fits(std::move(other.batch_fits))
+    , batch_fits_metadata(std::move(other.batch_fits_metadata))
 {
 }
 
