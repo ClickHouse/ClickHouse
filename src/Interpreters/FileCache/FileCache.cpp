@@ -2840,10 +2840,16 @@ IFileCachePriority::Type FileCache::getEvictionPolicyType()
     return main_priority->getType();
 }
 
-std::unordered_map<std::string, FileCache::UsageStat> FileCache::getUsageStatPerClient()
+std::unordered_map<FileCache::UserID, FileCache::UsageStat> FileCache::getUsageStatPerClient()
 {
     assertInitialized();
     return main_priority->getUsageStatPerClient();
+}
+
+std::optional<FileCache::UsageStat> FileCache::tryGetUsageStat(const UserID & user_id)
+{
+    assertInitialized();
+    return main_priority->tryGetUsageStat(user_id);
 }
 
 std::vector<String> FileCache::tryGetCachePaths(const Key & key)
