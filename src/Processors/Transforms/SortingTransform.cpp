@@ -272,9 +272,9 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
     /// Runs of rows that are not inserted into `other_columns` yet. Each column inserts them with one call.
     struct OtherColumnsRun
     {
-        const ColumnRawPtrs * columns;
-        size_t start;
-        size_t length;
+        const ColumnRawPtrs * columns = nullptr;
+        size_t start = 0;
+        size_t length = 0;
     };
     static constexpr size_t max_other_columns_runs = 256;
     std::array<OtherColumnsRun, max_other_columns_runs> other_columns_runs;
