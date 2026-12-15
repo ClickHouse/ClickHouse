@@ -26,6 +26,7 @@
 #include <Common/maskURIPassword.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -114,40 +115,36 @@ String formatExceptionJSON(
     if (max_size == 0 || result.size() <= max_size)
         return result;
 
-    /// Shorten the longest of `query` and `formatted_message`, which are the only fields of unbounded length
-    /// in practice, until the result fits. Every step removes at least as many source bytes as the result
-    /// exceeds the limit by (each source byte produces at least one output byte), so the loop terminates.
+    /// Shorten the longest of `query`, `formatted_message` and `query_id`, which are the only fields of unbounded
+    /// length (the query id is set by the client), until the result fits. Every step removes at least as many source
+    /// bytes as the result exceeds the limit by (each source byte produces at least one output byte), so the loop
+    /// terminates.
     static constexpr std::string_view truncated_suffix = "... (truncated)";
-    const std::string_view query = query_info.query;
-    size_t query_length = query.size();
-    size_t message_length = formatted_message.size();
+    const std::array<std::string_view, 3> sources{query_info.query, formatted_message, query_info.query_id};
+    std::array<size_t, 3> lengths{sources[0].size(), sources[1].size(), sources[2].size()};
 
-    auto shorten = [](std::string_view s, size_t length) -> String
+    auto shorten = [&](size_t i) -> String
     {
-        if (length == s.size())
-            return String(s);
-        if (length == 0)
+        if (lengths[i] == sources[i].size())
+            return String(sources[i]);
+        if (lengths[i] == 0)
             return String(truncated_suffix);
-        return String(s.substr(0, length)) + String(truncated_suffix);
+        return String(sources[i].substr(0, lengths[i])) + String(truncated_suffix);
     };
 
     while (result.size() > max_size)
     {
-        const bool shorten_query = query_length >= message_length;
-        size_t & length = shorten_query ? query_length : message_length;
-        const std::string_view source = shorten_query ? query : formatted_message;
-        if (length == 0)
+        const size_t i = static_cast<size_t>(std::max_element(lengths.begin(), lengths.end()) - lengths.begin());
+        if (lengths[i] == 0)
             break;
 
         const size_t excess = result.size() - max_size + truncated_suffix.size();
-        length = length > excess ? alignToUTF8Boundary(source, length - excess) : 0;
+        lengths[i] = lengths[i] > excess ? alignToUTF8Boundary(sources[i], lengths[i] - excess) : 0;
 
-        result = formatExceptionJSONImpl(
-            code, name, query_info.code_name, query_info.query_id,
-            shorten(query, query_length), shorten(formatted_message, message_length));
+        result = formatExceptionJSONImpl(code, name, query_info.code_name, shorten(2), shorten(0), shorten(1));
     }
 
-    /// If the result still does not fit (only the short fields are left), the caller cuts it.
+    /// The result can still exceed the limit only if the fixed fields alone do not fit, which a sane limit excludes.
     return result;
 }
 

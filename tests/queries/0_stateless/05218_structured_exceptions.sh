@@ -40,7 +40,7 @@ fields = {'code', 'name', 'code_name', 'query_id', 'query', 'formatted_message'}
 
 def http(query, params=None, structured=True, get=False, compressed=False):
     params = dict(params or {})
-    params['query_id'] = query_id
+    params.setdefault('query_id', query_id)
     args = curl + ['-sS', '--max-time', '30', '-D', '-']
     if structured:
         args += ['-H', 'X-ClickHouse-Exception-Format: JSON']
@@ -165,6 +165,18 @@ assert set(obj) == fields and obj['code'] == 395 and obj['query_id'] == query_id
 assert obj['formatted_message'].startswith('Code: 395.'), obj
 assert obj['query'].endswith('... (truncated)'), obj['query'][-100:]
 assert long_query.startswith(obj['query'].removesuffix('... (truncated)')), obj['query'][:100]
+# A query id set by the client is not limited in length either, and it is shortened the same way.
+long_query_id = query_id + '-' + 'y' * 20000
+_, body, status = http(query, dict(settings, query_id=long_query_id))
+assert status == 18, (status, body)
+parts = body.split(b'__exception__\r\n')
+assert len(parts) == 3, body
+message = parts[1].split(b'\r\n', 1)[1].split(b'\n', 1)[0]
+assert len(message) <= 16 * 1024, len(message)
+obj = json.loads(message)
+assert set(obj) == fields and obj['code'] == 395 and obj['query'] == query, obj
+assert obj['query_id'].endswith('... (truncated)'), obj['query_id'][-100:]
+assert long_query_id.startswith(obj['query_id'].removesuffix('... (truncated)')), obj['query_id'][:100]
 # With `JSONEachRow` the exception object cannot be mistaken for a row: the marker and tag lines,
 # which are not JSON, precede it, and line breaks (including U+2028 and U+2029) and ASCII NUL
 # in its strings are escaped, so it is a single line.

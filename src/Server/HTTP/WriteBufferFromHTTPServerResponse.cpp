@@ -379,8 +379,9 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(
             writeString(exception_tag, out);
             writeCString("\r\n", out);
 
-            /// A JSON exception is fitted into the block by shortening its longest fields, so that it stays a valid object.
-            /// If that is not enough, it is cut like a plain text message: the tag and the length still delimit it.
+            /// A JSON exception is fitted into the block by shortening its longest fields (`query`, `formatted_message`,
+            /// `query_id`), so that it stays a valid object.
+            /// Only a plain text message can still be longer than the block, and it is cut.
             std::string limited_message = structured_exception
                 ? formatExceptionJSON(exception_code_, structured_exception->name, *structured_exception, message, max_exception_message_size)
                 : message;

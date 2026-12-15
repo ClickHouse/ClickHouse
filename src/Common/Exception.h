@@ -42,8 +42,8 @@ struct ExceptionQueryInfo
 };
 
 /// Format an exception as a JSON object. If `max_size` is not zero and the object would be larger, the longest of
-/// `query` and `formatted_message` are shortened (with a `... (truncated)` suffix) until it fits. The result can still
-/// exceed `max_size` if the other fields alone do not fit.
+/// `query`, `formatted_message` and `query_id` are shortened (with a `... (truncated)` suffix) until it fits. The result
+/// can still exceed `max_size` only if the other fields (code, names) alone do not fit.
 String formatExceptionJSON(
     int code, std::string_view name, const ExceptionQueryInfo & query_info, std::string_view formatted_message, size_t max_size = 0);
 
