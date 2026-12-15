@@ -126,7 +126,7 @@ struct QueryPlanStepDeserialization
     {
     }
 
-    /// Only references are stored, so temporary headers would dangle right after the initialization.
+    /// The input headers are stored by reference, so temporary headers would dangle right after the initialization.
     QueryPlanStepDeserialization(
         ReadBuffer &, DeserializedSetsRegistry &, const ContextPtr &, SharedHeaders &&, const SharedHeader &,
         const QueryPlanSerializationSettings &, QueryPlanSerializationVersion = {}, UInt64 = 0, size_t = 0, bool = false) = delete;
@@ -135,10 +135,11 @@ struct QueryPlanStepDeserialization
     DeserializedSetsRegistry & registry;
     VectorWithMemoryTracking<StoragePtr> storage_holders;    /// Storages that are referenced by the step and need to be kept alive
 
-    const ContextPtr & context;
+    /// A copy: a caller can pass a `ContextMutablePtr`, which converts to a temporary `ContextPtr`.
+    const ContextPtr context;
 
     DeserializedInputHeaders input_headers;
-    const SharedHeader & output_header;
+    const SharedHeader output_header;
     const QueryPlanSerializationSettings & settings;
 
     /// Binary type-decoding complexity limit resolved once at the deserialization entry point (0 == unlimited).
