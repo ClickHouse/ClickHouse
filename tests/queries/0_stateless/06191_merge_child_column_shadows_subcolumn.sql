@@ -177,6 +177,47 @@ SELECT id, t, t.a FROM em SETTINGS prefer_localhost_replica = 0;
 SELECT id, t.a FROM em WHERE t.a = 2 SETTINGS prefer_localhost_replica = 0;
 SELECT id FROM em WHERE t.a = 99 SETTINGS prefer_localhost_replica = 0;
 
+DROP TABLE IF EXISTS y2;
+DROP TABLE IF EXISTS ym;
+DROP TABLE IF EXISTS yd;
+DROP TABLE IF EXISTS ydm;
+
+-- The child's `t` is an `ALIAS` over its own column `t.a`.
+CREATE TABLE y2 (id UInt32, `t.a` UInt8, t Tuple(a UInt8) ALIAS tuple(`t.a`)) ENGINE = Memory;
+INSERT INTO y2 VALUES (2, 7);
+CREATE TABLE ym (id UInt32, t Tuple(a UInt8)) ENGINE = Merge(currentDatabase(), '^y2$');
+CREATE TABLE yd (id UInt32, `t.a` UInt8, t Tuple(a UInt8) ALIAS tuple(`t.a`)) ENGINE = Distributed(test_shard_localhost, currentDatabase(), y2);
+CREATE TABLE ydm (id UInt32, t Tuple(a UInt8)) ENGINE = Merge(currentDatabase(), '^yd$');
+
+SELECT '-- alias over the shadowing column';
+SELECT id, t, t.a FROM ym;
+SELECT id FROM ym WHERE t.a = 7;
+SELECT id, t, t.a FROM ydm SETTINGS prefer_localhost_replica = 0;
+SELECT id FROM ydm WHERE t.a = 7 SETTINGS prefer_localhost_replica = 0;
+
+DROP TABLE IF EXISTS z1;
+DROP TABLE IF EXISTS zd;
+DROP TABLE IF EXISTS zm;
+
+-- An `ALIAS` of a `Distributed` child reads the child's own `t.a`.
+CREATE TABLE z1 (id UInt32, t Tuple(a UInt8), `t.a` UInt8) ENGINE = Memory;
+INSERT INTO z1 VALUES (2, tuple(2), 99);
+CREATE TABLE zd (id UInt32, t Tuple(a UInt8), `t.a` UInt8, x UInt16 ALIAS `t.a` + 1) ENGINE = Distributed(test_shard_localhost, currentDatabase(), z1);
+CREATE TABLE zm (id UInt32, t Tuple(a UInt8), x UInt16) ENGINE = Merge(currentDatabase(), '^zd$');
+
+SELECT '-- distributed alias of the shadowing column';
+SELECT id, x, t.a FROM zm SETTINGS prefer_localhost_replica = 0;
+SELECT id, x, t.a FROM zm SETTINGS prefer_localhost_replica = 1;
+SELECT id, x FROM zm WHERE t.a = 2 SETTINGS prefer_localhost_replica = 0;
+SELECT id FROM zm WHERE x = 100 SETTINGS prefer_localhost_replica = 0;
+
+DROP TABLE zm;
+DROP TABLE zd;
+DROP TABLE z1;
+DROP TABLE ydm;
+DROP TABLE yd;
+DROP TABLE ym;
+DROP TABLE y2;
 DROP TABLE em;
 DROP TABLE de;
 DROP TABLE e1;

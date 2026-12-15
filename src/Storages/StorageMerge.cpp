@@ -2170,13 +2170,15 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
         }
 
         std::unordered_map<std::string, QueryTreeNodePtr> column_name_to_node;
+        std::unordered_map<std::string, QueryTreeNodePtr> shadowed_column_to_node;
         for (const auto & column_name : column_names_to_replace)
         {
-            if (column_name_to_node.contains(column_name))
+            if (column_name_to_node.contains(column_name) || shadowed_column_to_node.contains(column_name))
                 continue;
 
             const auto shadowed_column = shadowed_columns.find(column_name);
             const bool is_shadowed = shadowed_column != shadowed_columns.end();
+            auto & replacements = is_shadowed ? shadowed_column_to_node : column_name_to_node;
             if (!is_shadowed && storage_snapshot_->tryGetColumn(get_column_options, column_name))
                 continue;
 
@@ -2214,7 +2216,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                     get_subcolumn_node->resolveAsFunction(
                         FunctionFactory::instance().get("getSubcolumn", modified_context)->build(get_subcolumn_node->getArgumentColumns()));
 
-                    column_name_to_node.emplace(column_name, std::move(get_subcolumn_node));
+                    replacements.emplace(column_name, std::move(get_subcolumn_node));
                     continue;
                 }
             }
@@ -2232,7 +2234,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             /// The child re-analyzes the printed query, so the default must print as `_CAST` to keep its type and name.
             auto default_node = foldConstantCast(createCastFunction(
                 std::make_shared<ConstantNode>(std::move(default_value), merge_column->type), merge_column->type, modified_context));
-            column_name_to_node.emplace(column_name, std::move(default_node));
+            replacements.emplace(column_name, std::move(default_node));
         }
 
         bool with_aliases = /* common_processed_stage == QueryProcessingStage::FetchColumns && */ !storage_columns.getAliases().empty();
@@ -2337,6 +2339,10 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                 castColumnsToMergeTypes(modified_query_info.query_tree, replacement_table_expression, types, modified_context, casts);
             }
         }
+
+        /// First, so that the child's own column `t.a` in an inserted `ALIAS` expression is not taken for the shadowed `t.a`.
+        if (!shadowed_column_to_node.empty())
+            replaceColumns(modified_query_info.query_tree, replacement_table_expression, shadowed_column_to_node);
 
         if (!column_name_to_node.empty())
         {
@@ -3162,6 +3168,8 @@ void ReadFromMerge::convertAndFilterSourceStream(
 
     auto pipe_columns = before_block_header->getNamesAndTypesList();
 
+    /// A child that processed the query further has evaluated its `ALIAS` columns from its own columns.
+    if (processed_stage == QueryProcessingStage::FetchColumns)
     {
         for (const auto & alias : aliases)
         {

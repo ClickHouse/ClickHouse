@@ -64,3 +64,13 @@
 -- distributed alias
 2	(2)	2
 2	2
+-- alias over the shadowing column
+2	(7)	7
+2
+2	(7)	7
+2
+-- distributed alias of the shadowing column
+2	100	2
+2	100	2
+2	100
+2
