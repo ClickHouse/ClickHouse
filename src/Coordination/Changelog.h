@@ -715,8 +715,8 @@ private:
     void removeAllLogFilesBefore(uint64_t remove_before_log_start_index);
     /// Remove all logs from disk
     void removeAllLogs();
-    /// Remove the empty changelog files after `start_index`: a run without appends leaves one. A later `rotate` at its start
-    /// index would reuse its description, with the encoding of its name and not of `compress_logs`.
+    /// Remove the empty changelog files after `start_index`: a run without appends leaves one, and a later `rotate` into a file
+    /// that exists does not get the prefilled spare.
     void removeEmptyLogsAfter(uint64_t start_index);
     /// Init writer for existing log with some entries already written
     void initWriter(ChangelogFileDescriptionPtr description);

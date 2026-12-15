@@ -5544,7 +5544,7 @@ TYPED_TEST(CoordinationChangelogTest, ZeroTailAfterTornRecord)
 }
 
 /// A zero tail before a gap in the sequence of files means lost records, as a clean end before a gap does: the start throws
-/// `CORRUPTED_DATA` and removes nothing.
+/// `CORRUPTED_DATA` and removes nothing. A torn record before the gap is a read error: the files after the gap are removed.
 TYPED_TEST(CoordinationChangelogTest, ZeroTailBeforeGap)
 {
     if (this->enable_compression)
@@ -5552,27 +5552,50 @@ TYPED_TEST(CoordinationChangelogTest, ZeroTailBeforeGap)
 
     for (const bool force_serial : {true, false})
     {
-        SCOPED_TRACE(serialOrParallelTrace(force_serial));
-
-        ChangelogDirTest test("./logs");
-        this->setLogDirectory("./logs");
-        const auto settings = zeroTailSettings(/*rotate_interval=*/5);
-
-        /// changelog_1_5.bin, changelog_6_10.bin, changelog_11_15.bin; changelog_6_10.bin is lost
-        writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 12);
-        fs::remove("./logs/changelog_6_10.bin");
-        appendZeroBytes("./logs/changelog_1_5.bin", 1024 * 1024);
-
-        try
+        for (const bool torn_record : {false, true})
         {
-            openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
-            ADD_FAILURE() << "the start did not throw";
+            SCOPED_TRACE(serialOrParallelTrace(force_serial) + (torn_record ? ", torn record" : ", zeros"));
+
+            ChangelogDirTest test("./logs");
+            this->setLogDirectory("./logs");
+            const auto settings = zeroTailSettings(/*rotate_interval=*/5);
+
+            /// changelog_1_5.bin, changelog_6_10.bin, changelog_11_15.bin; changelog_6_10.bin is lost
+            writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 12);
+            fs::remove("./logs/changelog_6_10.bin");
+            const std::string first_file = "./logs/changelog_1_5.bin";
+            if (torn_record)
+                appendBytes(first_file, readFirstBytes(first_file, 20));
+            appendZeroBytes(first_file, 1024 * 1024);
+
+            if (!torn_record)
+            {
+                try
+                {
+                    openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
+                    ADD_FAILURE() << "the start did not throw";
+                }
+                catch (const DB::Exception & e)
+                {
+                    EXPECT_EQ(e.code(), DB::ErrorCodes::CORRUPTED_DATA);
+                }
+                EXPECT_TRUE(fs::exists("./logs/changelog_11_15.bin"));
+                continue;
+            }
+
+            {
+                auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
+                expectZeroTailEntries(*changelog, 5);
+                EXPECT_FALSE(fs::exists("./logs/changelog_11_15.bin"));
+                const auto status = changelogStatus(*changelog, "changelog_1_5.bin");
+                ASSERT_TRUE(status.has_value());
+                EXPECT_TRUE(status->is_broken);
+                appendZeroTailEntries(*changelog, 6, 6);
+            }
+
+            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
+            expectZeroTailEntries(*changelog, 6);
         }
-        catch (const DB::Exception & e)
-        {
-            EXPECT_EQ(e.code(), DB::ErrorCodes::CORRUPTED_DATA);
-        }
-        EXPECT_TRUE(fs::exists("./logs/changelog_11_15.bin"));
     }
 }
 
@@ -5666,6 +5689,7 @@ TYPED_TEST(CoordinationChangelogTest, EmptyFileThenCompressLogs)
     expectZeroTailEntries(*changelog, 7);
 }
 
+/// A zero-only spare whose zero tail could not be cut, then `compress_logs` on: the rotation must not reuse its `.bin` file.
 TYPED_TEST(CoordinationChangelogTest, ZeroTailOnlyFileThenCompressLogsAfterTruncateFailure)
 {
     if (this->enable_compression)

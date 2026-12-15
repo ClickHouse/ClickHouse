@@ -355,7 +355,6 @@ public:
 #endif
     }
 
-
     /// The start of the changelog: waits for the first spare, for a bounded time, and returns whether it is ready. The wait is bounded
     /// because a startup waits (writing the zeros of a spare takes a time that depends on the disk), and the usual way is always
     /// possible. Only the start waits: a rotation at run time never does, the writer is on the commit path of requests.
@@ -629,19 +628,16 @@ public:
             new_start_log_index + log_file_settings.rotate_interval - 1,
             new_description->extension);
 
-        /// A leftover for this index with another encoding (a zero-only file whose zero tail could not be cut) would get records of
-        /// the setting's encoding, which its name does not tell the reader: remove it durably, as `Changelog::writeAt` does.
+        /// A leftover for this index with another encoding (e.g. a zero-only file whose zero tail could not be cut) would get records
+        /// of the setting's encoding, which its name does not tell the reader: remove it durably, as `Changelog::writeAt` does.
         if (auto stale_it = existing_changelogs.find(new_start_log_index);
             stale_it != existing_changelogs.end() && stale_it->second->is_compressed != new_description->is_compressed)
         {
             const auto stale = stale_it->second;
-            LOG_WARNING(log, "Removing the leftover changelog {}: its encoding is not the one of compress_logs", stale->path);
             stale->waitAllAsyncOperations();
-            if (stale->disk->existsFile(stale->path))
-            {
-                stale->disk->removeFile(stale->path);
-                syncParentDirectory(stale->disk, stale->path);
-            }
+            LOG_WARNING(log, "Removing the leftover changelog {}: its encoding is not the one of compress_logs", stale->path);
+            stale->disk->removeFileIfExists(stale->path);
+            syncParentDirectory(stale->disk, stale->path);
             existing_changelogs.erase(stale_it);
         }
 
@@ -711,7 +707,8 @@ private:
             const auto * file_buffer = tryGetFileBuffer();
             if (file_buffer && truncateFile(file_buffer->getFD(), 0) != 0)
             {
-                LOG_WARNING(log, "Could not ftruncate the prefilled file that has no records. Error: {}, errno: {}", errnoToString(), errno);
+                LOG_WARNING(
+                    log, "Could not ftruncate the prefilled file that has no records. Error: {}, errno: {}", errnoToString(), errno);
                 current_file_description->broken_at_end = true;
             }
         }
@@ -3141,7 +3138,7 @@ try
             case CursorOutcome::Restart: continue;
             case CursorOutcome::Eof: {
                 /// The held buffer does not see records appended after it was opened (a prefilled file shows stale zeros instead), and
-                /// `ensureOpenAt` does not seek at the same position. Files on other disks do not change: a reopen there can be an expensive GET.
+                /// `ensureOpenAt` does not seek at the same position. Only a local disk is reopened: elsewhere it can be an expensive GET.
                 if (reader->opened_disk && reader->opened_disk == keeper_context->getLatestLogDisk()
                     && dynamic_cast<const DiskLocal *>(reader->opened_disk.get()))
                     reader->closeHeld();
@@ -4369,9 +4366,9 @@ void Changelog::finalizeChangelogsAfterRead(
         chassert(last_log_read_outcome != std::nullopt);
         chassert(!existing_changelogs.empty());
 
-        /// A file after the last file with records can only be an empty one (a run that did not append). It is not a gap of the log,
-        /// and a rotation that finds it would reuse its description with another encoding than the setting. Removed in all the cases
-        /// where the writer starts: continues this file, or goes on in a new file.
+        /// A file after the last file with records has none (a run that did not append, or a spare whose zeros were not cut). It is not
+        /// a gap of the log, and a rotation into an empty file that exists gets no prefilled spare. Removed in all the cases where the
+        /// writer starts: continues this file, or goes on in a new file.
         removeEmptyLogsAfter(last_log_read_outcome->log_start_index);
 
         /// Continue to write into incomplete existing log if it didn't finish with error
