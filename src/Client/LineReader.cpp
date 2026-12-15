@@ -348,7 +348,10 @@ void convertHistoryFile(const std::string & path, DB::LineEditor::Editor & line_
 
     /// This is the marker of the date, no need to convert.
     static constexpr std::string_view timestamp_pattern = "### dddd-dd-dd dd:dd:dd.ddd";
-    const std::string_view first_line = std::string_view(content).substr(0, content.find('\n'));
+    /// The file is read in binary mode, so a line written with the CRLF line ending still has the carriage return.
+    std::string_view first_line = std::string_view(content).substr(0, content.find('\n'));
+    if (first_line.ends_with('\r'))
+        first_line.remove_suffix(1);
     if (first_line.empty() || (first_line.starts_with("### ") && first_line.size() == timestamp_pattern.size()))
         return;
 
@@ -359,7 +362,10 @@ void convertHistoryFile(const std::string & path, DB::LineEditor::Editor & line_
         const size_t line_end = content.find('\n', line_begin);
         if (line_end == std::string::npos)
             break;
-        lines.emplace_back(content, line_begin, line_end - line_begin);
+        size_t line_size = line_end - line_begin;
+        if (line_size && content[line_end - 1] == '\r')
+            --line_size;
+        lines.emplace_back(content, line_begin, line_size);
         line_begin = line_end + 1;
     }
 
@@ -376,17 +382,26 @@ void convertHistoryFile(const std::string & path, DB::LineEditor::Editor & line_
     }
     SCOPE_EXIT({ [[maybe_unused]] int err = ::close(fd); });
 
+    /// A failure to write (e.g. no space left on the device) is reported, and the client starts anyway,
+    /// as on a failure to open or to read the file.
     const std::string timestamp = DB::LineEditor::History::currentTimestamp();
-    DB::WriteBufferFromFileDescriptor out(fd);
-    for (const auto & out_line : lines)
+    try
     {
-        DB::writeString("### ", out);
-        DB::writeString(timestamp, out);
-        DB::writeChar('\n', out);
-        DB::writeString(out_line, out);
-        DB::writeChar('\n', out);
+        DB::WriteBufferFromFileDescriptor out(fd);
+        for (const auto & out_line : lines)
+        {
+            DB::writeString("### ", out);
+            DB::writeString(timestamp, out);
+            DB::writeChar('\n', out);
+            DB::writeString(out_line, out);
+            DB::writeChar('\n', out);
+        }
+        out.finalize();
     }
-    out.finalize();
+    catch (const DB::ErrnoException & e)
+    {
+        line_editor.print(fmt::format("Cannot write to {} (for conversion): {}\n", path, errnoToString(e.getErrno())));
+    }
 }
 
 }
