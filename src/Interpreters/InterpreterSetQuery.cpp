@@ -95,9 +95,8 @@ BlockIO InterpreterSetQuery::execute()
     /// Checked before anything is applied, so that a violation leaves the whole statement without effect.
     getContext()->checkSettingsConstraintsForSettingsReset(ast.default_settings, changes, SettingSource::QUERY);
     auto session_context = getContext()->getSessionContext();
-    /// An invalid value would fail every later HTTP query of the session, including the `SET` that resets it.
-    if (getContext()->getClientInfo().interface == ClientInfo::Interface::HTTP
-        && (changes.tryGet("http_response_headers") || changes.tryGet("profile")))
+    /// An invalid value would fail every later HTTP query of the session.
+    if (getContext()->getClientInfo().interface == ClientInfo::Interface::HTTP && changesHTTPResponseHeaders(ast))
     {
         auto scratch_context = Context::createCopy(session_context);
         scratch_context->applySettingsChanges(changes);
@@ -110,6 +109,12 @@ BlockIO InterpreterSetQuery::execute()
     session_context->resetSettingsToDefaultValue(ast.default_settings);
     session_context->reportObsoleteSettingsReset(ast.default_settings);
     return {};
+}
+
+bool InterpreterSetQuery::changesHTTPResponseHeaders(const ASTSetQuery & ast)
+{
+    return ast.changes.tryGet("http_response_headers") || ast.changes.tryGet("profile")
+        || std::ranges::contains(ast.default_settings, "http_response_headers");
 }
 
 

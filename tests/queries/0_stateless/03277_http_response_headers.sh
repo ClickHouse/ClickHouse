@@ -58,4 +58,14 @@ profile="${CLICKHOUSE_DATABASE}_03277"
 ${CLICKHOUSE_CLIENT} -q "CREATE SETTINGS PROFILE ${profile} SETTINGS http_response_headers = \$\${'X Y':'z'}\$\$"
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}${session}" -d "SET profile = '${profile}'" | grep -o -F 'BAD_ARGUMENTS'
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}${session}" -d "SELECT 4"
+
+echo "A SET repairs a session whose user has an invalid value:"
+user="u_${CLICKHOUSE_DATABASE}_03277"
+${CLICKHOUSE_CLIENT} -q "CREATE USER ${user} SETTINGS PROFILE ${profile}"
+user_session="${CLICKHOUSE_URL}&user=${user}&session_id=${CLICKHOUSE_DATABASE}_03277_user"
+${CLICKHOUSE_CURL} -sS "${user_session}" -d "SELECT 5" | grep -o -F 'BAD_ARGUMENTS'
+${CLICKHOUSE_CURL} -sS "${user_session}" -d "SET http_response_headers = \$\${'X Y':'w'}\$\$" | grep -o -F 'BAD_ARGUMENTS'
+${CLICKHOUSE_CURL} -sS "${user_session}" -d "SET http_response_headers = DEFAULT"
+${CLICKHOUSE_CURL} -sS "${user_session}" -d "SELECT 6"
+${CLICKHOUSE_CLIENT} -q "DROP USER ${user}"
 ${CLICKHOUSE_CLIENT} -q "DROP SETTINGS PROFILE ${profile}"

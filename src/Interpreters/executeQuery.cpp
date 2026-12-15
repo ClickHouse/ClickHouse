@@ -3277,7 +3277,11 @@ static BlockIO executeQueryImpl(
                     context->setSetting("framing_output_format", String("None"));
             }
 
-            if (client_interface == ClientInfo::Interface::HTTP && !internal)
+            /// A `SET` that replaces the value is checked against the new value instead, so that it can repair
+            /// a session with an invalid one.
+            const auto * set_query = out_ast->as<ASTSetQuery>();
+            if (client_interface == ClientInfo::Interface::HTTP && !internal
+                && !(set_query && InterpreterSetQuery::changesHTTPResponseHeaders(*set_query)))
                 fillHTTPResponseHeaders(settings[Setting::http_response_headers].value, result_details);
 
             const bool run_query_in_background = settings[Setting::run_query_in_background].value;
