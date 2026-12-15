@@ -513,6 +513,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 max_named_collection_num_to_throw;
     extern const ServerSettingsBool allow_experimental_webassembly_udf;
     extern const ServerSettingsString webassembly_udf_engine;
+    extern const ServerSettingsBool webassembly_udf_signals_based_traps;
     extern const ServerSettingsBool allow_experimental_executable_udf_drivers;
 }
 
@@ -5237,7 +5238,9 @@ WasmModuleManager * Context::initWasmModuleManager()
 
     auto user_scripts_disk = std::make_shared<DiskLocal>("user_scripts", shared->user_scripts_path);
     user_scripts_disk->startup(/* skip_access_check */ true);
-    shared->wasm_module_manager = std::make_unique<WasmModuleManager>(std::move(user_scripts_disk), /* user_scripts_path_ */ "wasm", engine_name);
+    shared->wasm_module_manager = std::make_unique<WasmModuleManager>(
+        std::move(user_scripts_disk), /* user_scripts_path_ */ "wasm", engine_name,
+        shared->server_settings[ServerSetting::webassembly_udf_signals_based_traps]);
 
     return shared->wasm_module_manager.get();
 #endif
