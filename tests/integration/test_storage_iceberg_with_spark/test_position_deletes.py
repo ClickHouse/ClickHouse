@@ -6,6 +6,7 @@ from typing import Optional
 import pytest
 
 from helpers.iceberg_utils import (
+    default_download_directory,
     default_upload_directory,
     get_uuid_str,
     create_iceberg_table,
@@ -326,11 +327,21 @@ def test_v3_deletion_vectors_named_local_table(started_cluster_iceberg_with_spar
     instance.query(f"DROP TABLE {TABLE_NAME}")
 
 
-def test_v3_deletion_vectors_reject_clickhouse_mutations(started_cluster_iceberg_with_spark):
+@pytest.mark.parametrize("with_deletion_vectors", [True, False])
+def test_v3_spark_table_clickhouse_mutations(started_cluster_iceberg_with_spark, with_deletion_vectors):
+    """`DELETE` and `UPDATE` of a format-version 3 table written by Spark: the deletion vector ClickHouse writes
+    replaces the one Spark wrote for the same data file, and Spark reads the result."""
     storage_type = "local"
     instance = started_cluster_iceberg_with_spark.instances["node1"]
-    TABLE_NAME = "test_v3_deletion_vectors_mutations_" + get_uuid_str()
-    create_spark_v3_deletion_vector_table(started_cluster_iceberg_with_spark, TABLE_NAME)
+    spark = started_cluster_iceberg_with_spark.spark_session
+    TABLE_NAME = "test_v3_spark_table_mutations_" + get_uuid_str()
+    table_path = f"/var/lib/clickhouse/user_files/iceberg_data/default/{TABLE_NAME}"
+    if with_deletion_vectors:
+        create_spark_v3_deletion_vector_table(started_cluster_iceberg_with_spark, TABLE_NAME)
+        ids = list(range(10, 90))
+    else:
+        create_spark_v3_table_without_deletion_vectors(started_cluster_iceberg_with_spark, TABLE_NAME)
+        ids = list(range(0, 100))
 
     default_upload_directory(
         started_cluster_iceberg_with_spark,
@@ -346,49 +357,28 @@ def test_v3_deletion_vectors_reject_clickhouse_mutations(started_cluster_iceberg
         started_cluster_iceberg_with_spark,
         format_version=3)
 
-    settings = {
-        "allow_insert_into_iceberg": 1,
-    }
-    for mutation in [
-        f"ALTER TABLE {TABLE_NAME} DELETE WHERE id = 10",
-        f"ALTER TABLE {TABLE_NAME} UPDATE data = 'updated' WHERE id = 10",
-    ]:
-        error = instance.query_and_get_error(mutation, settings=settings)
-        assert "Iceberg DELETE and UPDATE are not supported for format-version 3 tables" in error
+    settings = {"allow_insert_into_iceberg": 1, "mutations_sync": 1}
+    instance.query(f"ALTER TABLE {TABLE_NAME} DELETE WHERE id IN (10, 50)", settings=settings)
+    instance.query(f"ALTER TABLE {TABLE_NAME} UPDATE data = 'updated' WHERE id IN (11, 60)", settings=settings)
 
-    assert int(instance.query(f"SELECT count() FROM {TABLE_NAME}", settings=settings)) == 80
-    instance.query(f"DROP TABLE {TABLE_NAME}")
-
-
-def test_v3_tables_without_deletion_vectors_reject_clickhouse_mutations(started_cluster_iceberg_with_spark):
-    storage_type = "local"
-    instance = started_cluster_iceberg_with_spark.instances["node1"]
-    TABLE_NAME = "test_v3_tables_without_deletion_vectors_mutations_" + get_uuid_str()
-    create_spark_v3_table_without_deletion_vectors(started_cluster_iceberg_with_spark, TABLE_NAME)
-
-    default_upload_directory(
-        started_cluster_iceberg_with_spark,
-        storage_type,
-        f"/iceberg_data/default/{TABLE_NAME}/",
-        f"/iceberg_data/default/{TABLE_NAME}/",
+    expected = [(i, "updated" if i in (11, 60) else chr(i + ord("a"))) for i in ids if i not in (10, 50)]
+    assert instance.query(f"SELECT id, data FROM {TABLE_NAME} ORDER BY id FORMAT TSV") == "".join(
+        f"{i}\t{data}\n" for i, data in expected
     )
 
-    create_iceberg_table(
-        storage_type,
-        instance,
-        TABLE_NAME,
-        started_cluster_iceberg_with_spark,
-        format_version=3)
+    default_download_directory(started_cluster_iceberg_with_spark, storage_type, f"{table_path}/", f"{table_path}/")
 
-    settings = {"allow_insert_into_iceberg": 1}
-    for mutation in [
-        f"ALTER TABLE {TABLE_NAME} DELETE WHERE id = 10",
-        f"ALTER TABLE {TABLE_NAME} UPDATE data = 'updated' WHERE id = 10",
-    ]:
-        error = instance.query_and_get_error(mutation, settings=settings)
-        assert "Iceberg DELETE and UPDATE are not supported for format-version 3 tables" in error
+    rows = spark.read.format("iceberg").load(table_path).select("id", "data").orderBy("id").collect()
+    assert [(row["id"], row["data"]) for row in rows] == expected
 
-    assert int(instance.query(f"SELECT count() FROM {TABLE_NAME}")) == 100
+    delete_files = (
+        spark.read.format("iceberg").load(f"{table_path}#delete_files")
+        .select("file_format", "referenced_data_file").collect()
+    )
+    assert delete_files and all(row["file_format"] == "PUFFIN" for row in delete_files)
+    referenced = [row["referenced_data_file"] for row in delete_files]
+    assert len(referenced) == len(set(referenced))
+
     instance.query(f"DROP TABLE {TABLE_NAME}")
 
 
@@ -712,7 +702,8 @@ def test_position_deletes_bounds_logging(started_cluster_iceberg_with_spark, sto
             parsed_log_entries.append(parse_log_entry(log_line))
             has_processing_logs = True
 
-    assert has_skipping_logs, "No skipping logs found"
+    #  Delete files bounded by one data file are looked up by path, so no pair of this query is skipped one by one.
+    assert not has_skipping_logs, "A delete file bounded by one data file was checked against another data file"
     assert has_processing_logs, "No processing logs found"
 
     #  Parse manifest file entries from system.iceberg_metadata_log.
@@ -771,3 +762,58 @@ def test_position_deletes_bounds_logging(started_cluster_iceberg_with_spark, sto
                 f"Data file {data_file_path} was processed but is NOT within bounds [{lower}, {upper}]"
 
     assert get_matching_info_from_profile_events(instance, query_id) == (3, 6)
+
+
+@pytest.mark.parametrize("file_format", ["orc", "avro"])
+def test_position_deletes_and_deletion_vectors_orc_avro_data_files(started_cluster_iceberg_with_spark, file_format):
+    storage_type = "local"
+    instance = started_cluster_iceberg_with_spark.instances["node1"]
+    spark = started_cluster_iceberg_with_spark.spark_session
+    TABLE_NAME = f"test_position_deletes_{file_format}_" + get_uuid_str()
+
+    spark.sql(
+        f"""
+        CREATE TABLE {TABLE_NAME} (id bigint, data string) USING iceberg PARTITIONED BY (bucket(5, id))
+        TBLPROPERTIES (
+            'format-version' = '2',
+            'write.format.default' = '{file_format}',
+            'write.delete.mode' = 'merge-on-read',
+            'write.update.mode' = 'merge-on-read',
+            'write.merge.mode' = 'merge-on-read'
+        )
+        """
+    )
+    spark.sql(f"INSERT INTO {TABLE_NAME} select id, char(id + ascii('a')) from range(0, 100)")
+    spark.sql(f"DELETE FROM {TABLE_NAME} WHERE id < 10")
+
+    default_upload_directory(
+        started_cluster_iceberg_with_spark,
+        storage_type,
+        f"/iceberg_data/default/{TABLE_NAME}/",
+        f"/iceberg_data/default/{TABLE_NAME}/",
+    )
+
+    table_path = Path(f"/var/lib/clickhouse/user_files/iceberg_data/default/{TABLE_NAME}")
+    assert any(table_path.rglob(f"*-deletes.{file_format}")), f"Spark did not write position delete files in {file_format}"
+
+    expression = get_creation_expression(storage_type, TABLE_NAME, started_cluster_iceberg_with_spark, table_function=True)
+    for use_roaring_bitmaps in [0, 1]:
+        settings = {"use_roaring_bitmap_iceberg_positional_deletes": use_roaring_bitmaps}
+        assert get_array(instance.query(f"SELECT id FROM {expression}", settings=settings)) == list(range(10, 100))
+
+    spark.sql(f"ALTER TABLE {TABLE_NAME} SET TBLPROPERTIES ('format-version' = '3')")
+    spark.sql(f"DELETE FROM {TABLE_NAME} WHERE id >= 90")
+    verify_puffin_deletion_vector_exists(
+        TABLE_NAME, "Spark Iceberg runtime did not produce Puffin deletion vector files after v3 upgrade")
+
+    default_upload_directory(
+        started_cluster_iceberg_with_spark,
+        storage_type,
+        f"/iceberg_data/default/{TABLE_NAME}/",
+        f"/iceberg_data/default/{TABLE_NAME}/",
+    )
+
+    expression = get_creation_expression(
+        storage_type, TABLE_NAME, started_cluster_iceberg_with_spark, format_version=3, table_function=True)
+    assert get_array(instance.query(f"SELECT id FROM {expression}")) == list(range(10, 90))
+    assert int(instance.query(f"SELECT count() FROM {expression}")) == 80

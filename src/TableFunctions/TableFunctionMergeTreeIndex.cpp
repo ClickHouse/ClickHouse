@@ -205,9 +205,8 @@ ColumnsDescription TableFunctionMergeTreeIndex::getColumns(const ResolvedSource 
 
     if (with_minmax)
     {
-        const auto & partition_key = metadata_snapshot->getPartitionKey();
-        for (const auto & column : MergeTreeData::getMinMaxColumns(partition_key, merge_tree->getSettings()))
-            columns.add({fmt::format("minmax_{}", column.name), std::make_shared<DataTypeTuple>(DataTypes{makeNullableSafe(column.type), makeNullableSafe(column.type)})});
+        for (const auto & column : MergeTreeData::getMinMaxColumns(*metadata_snapshot, merge_tree->getSettings()))
+            columns.add({fmt::format("minmax_{}", column.name), make_intrusive<DataTypeTuple>(DataTypes{makeNullableSafe(column.type), makeNullableSafe(column.type)})});
     }
 
     for (const auto & column : metadata_snapshot->getPrimaryKey().sample_block)
@@ -215,8 +214,8 @@ ColumnsDescription TableFunctionMergeTreeIndex::getColumns(const ResolvedSource 
 
     if (with_marks)
     {
-        auto element_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
-        auto mark_type = std::make_shared<DataTypeTuple>(
+        auto element_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>());
+        auto mark_type = make_intrusive<DataTypeTuple>(
             DataTypes{element_type, element_type},
             Names{"offset_in_compressed_file", "offset_in_decompressed_block"});
 
@@ -280,6 +279,7 @@ mergeTreeIndex(database, table [, with_marks = true] [, with_minmax = true])
 | `with_minmax` | Whether include min-max index to the result.      |
 
 Resolving the structure of the result, for example with `DESCRIBE`, requires the `SHOW COLUMNS` privilege on the source table, and reading from it requires `SELECT` on the columns being read.
+A key expression column needs `SELECT` on the columns it is computed from, and the marks columns need `SELECT` on all physical columns of the table.
 
 ## Returned value {#returned-value}
 

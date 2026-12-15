@@ -5,6 +5,7 @@
 #include <Processors/Formats/RowInputFormatWithNamesAndTypes.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <IO/PeekableReadBuffer.h>
+#include <IO/ReadHelpers.h>
 
 
 namespace DB
@@ -49,12 +50,14 @@ public:
     bool readField(IColumn & column, const DataTypePtr & type,
                    const SerializationPtr & serialization, bool is_last_file_column, const String & column_name, size_t column_index) override;
 
+    void setDataTypes(const DataTypes & types) override;
+
     void skipField(size_t /*file_column*/) override { skipField(); }
     void skipField();
     void skipHeaderRow();
     void skipNames() override { skipHeaderRow(); }
     void skipTypes() override { skipHeaderRow(); }
-    void skipFieldDelimiter() override;
+    void skipFieldDelimiter() override { assertChar('\t', *buf); }
     void skipRowEndDelimiter() override;
     void skipPrefixBeforeHeader() override;
 
@@ -74,7 +77,7 @@ public:
 
     bool parseFieldDelimiterWithDiagnosticInfo(WriteBuffer & out) override;
     bool parseRowEndWithDiagnosticInfo(WriteBuffer & out) override;
-    FormatSettings::EscapingRule getEscapingRule() const override
+    [[nodiscard]] FormatSettings::EscapingRule getEscapingRule() const override
     {
         return is_raw ? FormatSettings::EscapingRule::Raw : FormatSettings::EscapingRule::Escaped;
     }
@@ -91,6 +94,10 @@ private:
     PeekableReadBuffer * buf;
     bool is_raw;
     bool first_row = true;
+
+    /// Whether a `NULL` is read as the default value of the type (`input_format_null_as_default` for a column that is not
+    /// `Nullable`), for every column of the header.
+    VectorWithMemoryTracking<UInt8> null_as_default_for_field;
 };
 
 class TabSeparatedSchemaReader final : public FormatWithNamesAndTypesSchemaReader
@@ -99,7 +106,7 @@ public:
     TabSeparatedSchemaReader(ReadBuffer & in_, bool with_names_, bool with_types_, bool is_raw_, const FormatSettings & format_settings);
 
 private:
-    bool allowVariableNumberOfColumns() const override { return format_settings.tsv.allow_variable_number_of_columns; }
+    [[nodiscard]] bool allowVariableNumberOfColumns() const override { return format_settings.tsv.allow_variable_number_of_columns; }
 
     std::optional<DataTypes> readRowAndGetDataTypesImpl() override;
     std::optional<std::pair<VectorWithMemoryTracking<String>, DataTypes>> readRowAndGetFieldsAndDataTypes() override;

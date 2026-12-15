@@ -41,7 +41,7 @@ public:
         std::optional<FinishedColumns> finished_columns = {},
         std::unordered_map<String, size_t> low_cardinality_raised_max_dictionary_size_by_column = {});
 
-    Block getHeader() const { return metadata_snapshot->getSampleBlock(); }
+    [[nodiscard]] Block getHeader() const { return metadata_snapshot->getSampleBlock(); }
 
     /// If the data is pre-sorted.
     void write(const Block & block) override;
