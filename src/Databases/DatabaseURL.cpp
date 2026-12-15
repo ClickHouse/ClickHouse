@@ -18,8 +18,13 @@
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/StringUtils.h>
 #include <Common/filesystemHelpers.h>
+#include <Common/parseGlobs.h>
+#include <Common/parseRemoteDescription.h>
 #include <Common/maskURIPassword.h>
 #include <Common/quoteString.h>
+
+#include <Poco/String.h>
+#include <Poco/URI.h>
 
 #include <filesystem>
 #include <mutex>
@@ -31,6 +36,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_archive_path_syntax;
+    extern const SettingsUInt64 glob_expansion_max_elements;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
 }
@@ -40,10 +46,117 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int FILE_DOESNT_EXIST;
     extern const int UNKNOWN_TABLE;
+    extern const int UNACCEPTABLE_URL;
 }
 
 namespace
 {
+
+/// The parts of a URL that decide where it leads. A `file://` URL has no authority: everything after
+/// `://` is a local path, relative to `user_files` unless it starts with `/`.
+struct URLLocation
+{
+    String scheme;
+    String authority;
+    String path;
+};
+
+std::optional<URLLocation> splitURLLocation(const String & url)
+{
+    const size_t scheme_end = url.find("://");
+    if (scheme_end == String::npos)
+        return {};
+
+    URLLocation location;
+    location.scheme = Poco::toLower(url.substr(0, scheme_end));
+    const size_t rest = scheme_end + 3;
+    if (location.scheme == "file")
+    {
+        location.path = url.substr(rest);
+        return location;
+    }
+
+    const size_t authority_end = std::min(url.find_first_of("/?#", rest), url.size());
+    const size_t path_end = std::min(url.find_first_of("?#", authority_end), url.size());
+    location.authority = url.substr(rest, authority_end - rest);
+    location.path = url.substr(authority_end, path_end - authority_end);
+    return location;
+}
+
+/// The segments of `path` as a server may resolve them: percent-decoded, with `\` taken as a separator.
+/// Nothing if a segment is `..`.
+std::optional<Strings> splitPathSegments(const String & path)
+{
+    String decoded;
+    Poco::URI::decode(path, decoded);
+    std::replace(decoded.begin(), decoded.end(), '\\', '/');
+
+    Strings segments;
+    for (const auto & segment : fs::path(decoded))
+    {
+        const String name = segment.string();
+        if (name.empty() || name == "/" || name == ".")
+            continue;
+        if (name == "..")
+            return {};
+        segments.push_back(name);
+    }
+    return segments;
+}
+
+/// Whether every URL that `url` expands into stays under the base URL `base`: the same scheme and authority,
+/// and a path inside the directory of the base path. The `{a,b}` groups and `|` alternatives are expanded
+/// as the `url` table function and its delegates do, and a `..` segment that survives is refused.
+bool isURLInsideBase(const String & url, const String & base, const ContextPtr & context)
+{
+    const auto base_location = splitURLLocation(base);
+    if (!base_location)
+        return false;
+
+    const size_t base_directory_end = base_location->path.rfind('/');
+    const String base_directory = base_directory_end == String::npos ? String{} : base_location->path.substr(0, base_directory_end + 1);
+    const auto base_segments = splitPathSegments(base_directory);
+    if (!base_segments)
+        return false;
+
+    auto is_inside = [&](const String & expanded)
+    {
+        const auto location = splitURLLocation(expanded);
+        if (!location || location->scheme != base_location->scheme || location->authority != base_location->authority)
+            return false;
+
+        const auto segments = splitPathSegments(location->path);
+        if (!segments)
+            return false;
+        if (base_location->path.empty())
+            return true;
+
+        /// A relative `file://` path is resolved against `user_files`, an absolute one is not.
+        if (location->path.starts_with('/') != base_location->path.starts_with('/'))
+            return false;
+        return segments->size() >= base_segments->size() && std::equal(base_segments->begin(), base_segments->end(), segments->begin());
+    };
+
+    Strings alternatives;
+    if (urlWithGlobs(url))
+    {
+        const size_t max_addresses = context->getSettingsRef()[Setting::glob_expansion_max_elements];
+        const auto caller = globCaller("Database engine 'URL'");
+        RemoteDescriptionGenerator shards(url, 0, url.size(), ',', max_addresses, caller, '|');
+        String shard;
+        while (shards.next(shard))
+            for (auto & replica : parseReplicasOfShard(shard, url, max_addresses, caller))
+                alternatives.push_back(std::move(replica));
+    }
+    else
+        alternatives.push_back(url);
+
+    for (const auto & alternative : alternatives)
+        for (const auto & expanded : expandSelectionGlob(alternative))
+            if (!is_inside(expanded))
+                return false;
+    return true;
+}
 
 /// A table of a `URL` database is a thin wrapper over the `url` table function, which dispatches
 /// the URL to the matching backend (`file`, `s3`, `azureBlobStorage`, ...).
@@ -268,6 +381,14 @@ String DatabaseURL::getTableURL(const String & name) const
     return resolved;
 }
 
+bool DatabaseURL::isInsideBaseURL(const String & url, ContextPtr context_) const
+{
+    /// `clickhouse-local` has no boundary to keep: its default database resolves names against the current directory.
+    if (base_url.empty() || context_->getApplicationType() == Context::ApplicationType::LOCAL)
+        return true;
+    return isURLInsideBase(url, base_url, context_);
+}
+
 bool DatabaseURL::checkFileURLExists(const String & url, ContextPtr context_, bool throw_on_error) const
 {
     if (classifyURLScheme(url) != URLSchemeTarget::File)
@@ -352,6 +473,15 @@ StoragePtr DatabaseURL::getTableImpl(const String & name, ContextPtr context_, b
         return {};
     }
 
+    if (!isInsideBaseURL(url, context_))
+    {
+        /// Not echoed back: the base URL can carry a credential.
+        if (throw_on_error)
+            throw Exception(ErrorCodes::UNACCEPTABLE_URL, "Table {}.{} is outside of the base URL of the database",
+                            backQuoteIfNeed(getDatabaseName()), backQuoteIfNeed(name));
+        return {};
+    }
+
     if (!checkFileURLExists(url, context_, throw_on_error))
         return {};
 
@@ -377,7 +507,7 @@ bool DatabaseURL::isTableExist(const String & name, ContextPtr context_) const
     /// resource would require a network request, which is too heavy (and has side effects)
     /// for this method. For `file://` URLs the existence of the file is checked.
     const String url = getTableURL(name);
-    return !url.empty() && checkFileURLExists(url, context_, /* throw_on_error */ false);
+    return !url.empty() && isInsideBaseURL(url, context_) && checkFileURLExists(url, context_, /* throw_on_error */ false);
 }
 
 StoragePtr DatabaseURL::getTable(const String & name, ContextPtr context_) const
@@ -480,7 +610,7 @@ ENGINE = URL('https://example.com/data/');
 SELECT * FROM web_data.`daily.csv`;
 ```
 
-The database owns no table definitions. Each table is resolved from its URL when it is used, so its schema is inferred from the current data. Table names can also use a full URL, for example `web_data.`s3://bucket/data/events.parquet``.
+The database owns no table definitions. Each table is resolved from its URL when it is used, so its schema is inferred from the current data. Without a base URL, table names are full URLs, for example `web_data.`s3://bucket/data/events.parquet``. With a base URL, a table must stay under it: a full URL must have the same scheme and authority, and its path, like the path of a relative name, must be inside the directory of the base URL; a `..` segment is not allowed.
 
 ## Access control {#access-control}
 

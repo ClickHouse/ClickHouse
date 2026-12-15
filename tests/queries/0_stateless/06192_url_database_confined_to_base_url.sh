@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+# A table of a `URL` database with a base URL must stay under that base URL.
+
+SERVER_URL="http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}"
+web_db="${CLICKHOUSE_DATABASE}_web"
+sub_db="${CLICKHOUSE_DATABASE}_web_sub"
+file_db="${CLICKHOUSE_DATABASE}_file"
+
+base="${USER_FILES_PATH}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
+mkdir -p "$base/db/sub" "$base/other"
+echo 'inner' > "$base/db/inner.csv"
+echo 'nested' > "$base/db/sub/nested.csv"
+echo 'secret' > "$base/other/secret.csv"
+
+${CLICKHOUSE_CLIENT} -q "
+    CREATE DATABASE $web_db ENGINE = URL('${SERVER_URL}/');
+    CREATE DATABASE $sub_db ENGINE = URL('${SERVER_URL}/sub/');
+    CREATE DATABASE $file_db ENGINE = URL('file://${CLICKHOUSE_TEST_UNIQUE_NAME}/db/');
+"
+
+function query()
+{
+    local out
+    out=$(${CLICKHOUSE_CLIENT} -q "$1" 2>&1)
+    if [[ "$out" == *"Code: "* ]]; then echo 'denied'; else echo "$out"; fi
+}
+
+echo '-- inside'
+query "SELECT * FROM $web_db.\`ping\`"
+query "SELECT * FROM $web_db.\`${SERVER_URL}/ping\`"
+query "SELECT * FROM $web_db.\`?query=SELECT+1\`"
+query "SELECT * FROM $file_db.\`inner.csv\`"
+query "SELECT * FROM $file_db.\`sub/nested.csv\`"
+query "EXISTS TABLE $file_db.\`inner.csv\`"
+
+echo '-- another authority or scheme'
+query "SELECT * FROM $web_db.\`http://localhost:${CLICKHOUSE_PORT_HTTP}/ping\`"
+query "SELECT * FROM $web_db.\`//localhost:${CLICKHOUSE_PORT_HTTP}/ping\`"
+query "SELECT * FROM $web_db.\`file://${CLICKHOUSE_TEST_UNIQUE_NAME}/other/secret.csv\`"
+query "SELECT * FROM $sub_db.\`x|${SERVER_URL}/ping\`"
+
+echo '-- outside of the base path'
+query "SELECT * FROM $sub_db.\`../ping\`"
+query "SELECT * FROM $sub_db.\`/ping\`"
+query "SELECT * FROM $sub_db.\`%2e%2e/ping\`"
+query "SELECT * FROM $sub_db.\`${SERVER_URL}/ping\`"
+query "SELECT * FROM $file_db.\`../other/secret.csv\`"
+query "SELECT * FROM $file_db.\`{..,sub}/other/secret.csv\`"
+query "SELECT * FROM $file_db.\`//${base}/other/secret.csv\`"
+query "EXISTS TABLE $file_db.\`../other/secret.csv\`"
+query "EXISTS TABLE $file_db.\`../other/missing.csv\`"
+
+${CLICKHOUSE_CLIENT} -q "DROP DATABASE $web_db; DROP DATABASE $sub_db; DROP DATABASE $file_db"
+rm -rf "$base"

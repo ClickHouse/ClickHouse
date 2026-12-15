@@ -57,6 +57,9 @@ protected:
 
     std::string getTablePath(const std::string & table_name) const;
 
+    /// Whether a table name stays on the HDFS host of the database. A database without a host, or in `clickhouse-local`, is not confined.
+    bool isOnSourceHost(const std::string & table_name, ContextPtr context) const;
+
 private:
     const String source;
 

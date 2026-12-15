@@ -7,6 +7,7 @@
 
 #include <Common/Logger.h>
 #include <Common/RemoteHostFilter.h>
+#include <Common/parseGlobs.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
@@ -88,9 +89,27 @@ bool DatabaseS3::checkUrl(const std::string & url, ContextPtr context_, bool thr
     return true;
 }
 
+bool DatabaseS3::isInsidePrefix(const std::string & name, ContextPtr context_) const
+{
+    if (config.url_prefix.empty() || context_->getApplicationType() == Context::ApplicationType::LOCAL)
+        return true;
+
+    /// A name with a root replaces the prefix in `getFullUrl`. A key is literal for S3, but a server or proxy
+    /// in between may resolve a `..` segment, also one that a `{a,b}` group expands into.
+    for (const auto & expanded : expandSelectionGlob(name))
+    {
+        if (expanded.starts_with('/'))
+            return false;
+        for (const auto & segment : fs::path(expanded))
+            if (segment == "..")
+                return false;
+    }
+    return true;
+}
+
 bool DatabaseS3::isTableExist(const String & name, ContextPtr context_) const
 {
-    return checkUrl(getFullUrl(name), context_, false);
+    return isInsidePrefix(name, context_) && checkUrl(getFullUrl(name), context_, false);
 }
 
 StoragePtr DatabaseS3::getTableImpl(const String & name, ContextPtr context_) const
@@ -98,6 +117,11 @@ StoragePtr DatabaseS3::getTableImpl(const String & name, ContextPtr context_) co
     /// Not cached across sessions: the built S3 client depends on the per-session
     /// `s3_allow_server_credentials_in_user_queries`, so reuse could let an allowed session prime a client for a
     /// restricted one. Rebuild every time. Caching can return once it keys on the credential mode.
+    /// Not echoed back: the prefix can carry a credential.
+    if (!isInsidePrefix(name, context_))
+        throw Exception(ErrorCodes::UNACCEPTABLE_URL, "Table {}.{} is outside of the URL prefix of the database",
+                        backQuoteIfNeed(getDatabaseName()), backQuoteIfNeed(name));
+
     auto url = getFullUrl(name);
     checkUrl(url, context_, /* throw_on_error */true);
 
@@ -356,7 +380,7 @@ The engine can also take a named collection. Supported configuration keys are `u
 
 ## Usage {#usage}
 
-With a base URL, table names are object paths relative to that URL:
+With a base URL, table names are object paths relative to that URL. A name cannot start with `/` or contain a `..` segment:
 
 ```sql
 CREATE DATABASE s3_data
