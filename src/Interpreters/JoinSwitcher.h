@@ -26,6 +26,9 @@ public:
     std::string getName() const override { return "JoinSwitcher"; }
 
     std::string getAlgorithm() const override { return join->getAlgorithm(); }
+
+    /// The join the switcher runs now: the in-memory one, or the one it switched to.
+    const IJoin & getCurrentJoin() const { return *join; }
     const TableJoin & getTableJoin() const override { return *table_join; }
     bool anyTakeLastRow() const override { return join->anyTakeLastRow(); }
 

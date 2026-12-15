@@ -1,7 +1,9 @@
 #include <Storages/MergeTree/SealGatedReadTransform.h>
 
+#include <Processors/Transforms/CopyTransform.h>
 #include <Processors/Transforms/JoiningTransform.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
+#include <Common/typeid_cast.h>
 
 namespace DB
 {
@@ -19,6 +21,25 @@ SealGatedReadTransform::SealGatedReadTransform(
 }
 
 SealGatedReadTransform::~SealGatedReadTransform() = default;
+
+bool SealGatedReadTransform::isSealInput(const InputPort & port)
+{
+    const IProcessor & processor = port.getProcessor();
+    if (const auto * gated_read = typeid_cast<const SealGatedReadTransform *>(&processor))
+        return &gated_read->inputs.front() == &port;
+
+    /// A read by a pool of streams copies the seal to the gated read of every stream.
+    if (typeid_cast<const CopyTransform *>(&processor))
+    {
+        const auto & outputs = processor.getOutputs();
+        return !outputs.empty() && std::ranges::all_of(outputs, [](const OutputPort & output)
+        {
+            return output.isConnected() && isSealInput(output.getInputPort());
+        });
+    }
+
+    return false;
+}
 
 IProcessor::Status SealGatedReadTransform::prepare()
 {

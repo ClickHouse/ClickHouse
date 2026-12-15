@@ -847,6 +847,8 @@ protected:
 
     ResetOnCopy<QueryMetadataCacheWeakPtr> query_metadata_cache;
     ResetOnCopy<QueryPlanLogCapturePtr> query_plan_log_capture;
+    /// Registered joins of the query for `system.query_log.joins`, set when the query logs them.
+    ResetOnCopy<QueryJoinsCollectorPtr> joins_collector;
 
     NameToNameMap query_parameters;   /// Dictionary with query parameters for prepared statements.
                                                      /// (key=name, value)
@@ -1027,6 +1029,12 @@ public:
     /// Captures the plan of this query for `system.query_log`, collecting what `collected` asks for.
     void enablePlanLogCapture(const CollectedStatistics & collected);
     QueryPlanLogCapturePtr getPlanLogCapture() const;
+
+    /// Makes the query collect the statistics of its joins for `system.query_log.joins`: the joins it builds
+    /// register themselves in the collector, and the joins count their matches where it is cheap.
+    void enableJoinsCollector();
+    /// The collector of the query this context belongs to, or nullptr when the query does not log its joins.
+    QueryJoinsCollectorPtr getQueryJoinsCollector() const;
 
     /// With `fallback_policy_name`, the temporary data that the cache has no space for is written to the volume of that policy.
     void setTemporaryStorageInCache(const String & cache_disk_name, size_t max_size, const String & fallback_policy_name = {});

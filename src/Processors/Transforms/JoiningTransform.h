@@ -185,6 +185,13 @@ public:
 
     std::span<ISpillable * const> getSpillables() override { return {&spillable, spillable ? 1uz : 0uz}; }
 
+    const JoinPtr & getJoin() const { return join; }
+
+    /// Time spent in `IJoin::onBuildPhaseFinish`, which runs in `prepare`, so the time of `work` that
+    /// the pipeline executor measures does not include it. Zero for every transform but the one that
+    /// completed the build.
+    UInt64 getBuildPhaseFinishNs() const { return build_phase_finish_ns; }
+
 private:
     /// Emit the seal (if this transform completed the build and emit is allowed) and finish
     /// the seal port.
@@ -204,6 +211,7 @@ private:
     SealPayloadGetter seal_payload_getter;
     bool seal_done = false;
     bool completed_the_build = false;
+    UInt64 build_phase_finish_ns = 0;
 };
 
 class DelayedBlocksTask : public ChunkInfoCloneable<DelayedBlocksTask>

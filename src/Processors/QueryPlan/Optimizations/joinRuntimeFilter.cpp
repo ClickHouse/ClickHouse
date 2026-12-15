@@ -25,6 +25,7 @@
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
@@ -200,6 +201,9 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
         join_step.getJoinOperator().shared_runtime_filter_descriptors.push_back(
             SharedRuntimeFilterDescriptor{id.key, join_key_build_side.name, common_type});
     }
+
+    join_step.getJoinOperator().runtime_filters.push_back(
+        JoinRuntimeFilterLogInfo{id.key, id.name, join_key_build_side.name, join_key_probe_side.name});
 
     return filter_condition;
 }
@@ -611,6 +615,13 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
             new_build_filter_node->step->setStepDescription("Build runtime join filter on key tuple", 200);
             new_build_filter_node->children = {build_filter_node};
             build_filter_node = new_build_filter_node;
+
+            Names probe_key_names;
+            probe_key_names.reserve(join_keys_probe_side.size());
+            for (const auto & probe_key : join_keys_probe_side)
+                probe_key_names.push_back(probe_key.name);
+            join_step->getJoinOperator().runtime_filters.push_back(
+                JoinRuntimeFilterLogInfo{id.key, filter_name, tuple_column_name, fmt::format("tuple({})", fmt::join(probe_key_names, ", "))});
 
             /// Strip the temporary tuple column so the join step sees only the original columns
             ActionsDAG strip_tuple_dag(build_filter_node->step->getOutputHeader()->getColumnsWithTypeAndName(), false);

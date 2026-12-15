@@ -168,6 +168,7 @@
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/StorageID.h>
 #include <Interpreters/SystemLog.h>
+#include <Interpreters/QueryJoinsCollector.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Analyzer/Utils.h>
 #include <Interpreters/AsynchronousInsertQueue.h>
@@ -11024,6 +11025,21 @@ QueryPlanLogCapturePtr Context::getPlanLogCapture() const
     if (!hasQueryContext())
         return nullptr;
     return getQueryContext()->query_plan_log_capture;
+}
+
+void Context::enableJoinsCollector()
+{
+    joins_collector = std::make_shared<QueryJoinsCollector>();
+    /// `Derived` counts only what the probe produces anyway. `EXPLAIN ANALYZE` and plan capture may ask for more.
+    if (join_analyze_mode == JoinAnalyzeMode::None)
+        setJoinAnalyzeMode(JoinAnalyzeMode::Derived);
+}
+
+QueryJoinsCollectorPtr Context::getQueryJoinsCollector() const
+{
+    if (!hasQueryContext())
+        return nullptr;
+    return getQueryContext()->joins_collector;
 }
 
 ServerSettings Context::getServerSettingsCopy() const

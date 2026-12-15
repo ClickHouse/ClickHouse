@@ -31,6 +31,14 @@ void MatchedRowsStats::collectProbeBlock(UInt64 probed_block_size, std::optional
         left_matched_available.store(false, std::memory_order_relaxed);
 }
 
+void MatchedRowsStats::collectProbeOutputRight(std::optional<UInt64> output_right)
+{
+    if (output_right)
+        probe_output_right_rows.fetch_add(*output_right, std::memory_order_relaxed);
+    else
+        probe_output_right_available.store(false, std::memory_order_relaxed);
+}
+
 static size_t rowsAddressableBySelector(const ScatteredBlock::Selector & selector)
 {
     if (selector.isContinuousRange())
@@ -89,6 +97,10 @@ std::optional<UInt64> MatchedRowsStats::getMatchedRight(UInt64 right_rows_total)
             if (!non_joined_finished.load(std::memory_order_relaxed))
                 return std::nullopt;
             return right_rows_total - non_joined_right_rows.load(std::memory_order_relaxed);
+        case RightMatchedSource::ProbeOutput:
+            if (!probe_output_right_available.load(std::memory_order_relaxed))
+                return std::nullopt;
+            return probe_output_right_rows.load(std::memory_order_relaxed);
         case RightMatchedSource::Unsupported:
             return std::nullopt;
     }
