@@ -16,8 +16,9 @@
 namespace SIMD
 {
 
-/// `table[indices[i]]` in lane `i`, with every index below 16: `pshufb` or `tbl`. A shuffle with a variable mask in vector
-/// code (`__builtin_shufflevector(table, indices)`) masks the indices with 15 first, which these do not need.
+/// `table[indices[i]]` in lane `i` for an index below 16, and 0 for an index with the high bit set: `pshufb` or `tbl`.
+/// Other indices differ between the two. A shuffle with a variable mask in vector code
+/// (`__builtin_shufflevector(table, indices)`) masks the indices with 15 first, which these do not need.
 ALWAYS_INLINE inline UInt8x16 shuffleBytes(const UInt8x16 & table, const UInt8x16 & indices) noexcept
 {
 #if CH_SIMD_ARM
@@ -28,7 +29,7 @@ ALWAYS_INLINE inline UInt8x16 shuffleBytes(const UInt8x16 & table, const UInt8x1
     /// A variable shuffle in vector code would mask the indices with 15 first.
     UInt8x16 res{};
     for (size_t i = 0; i < 16; ++i)
-        res[i] = table[indices[i]];
+        res[i] = (indices[i] & 0x80) ? 0 : table[indices[i] & 15];
     return res;
 #endif
 }
