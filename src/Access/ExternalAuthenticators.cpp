@@ -564,10 +564,19 @@ HTTPAuthClientParams ExternalAuthenticators::getHTTPAuthenticationParams(const S
 bool ExternalAuthenticators::checkHTTPBasicCredentials(
     const String & server, const BasicCredentials & credentials, const ClientInfo & client_info, SettingsChanges & settings) const
 {
+    /// The server splits Basic credentials at the first colon (RFC 7617), so it would check a user name
+    /// with a colon as another user.
+    if (credentials.getUserName().contains(':'))
+        return false;
+
     auto params = getHTTPAuthenticationParams(server);
     HTTPBasicAuthClient<SettingsAuthResponseParser> client(params);
 
-    auto [is_ok, settings_from_auth_server] = client.authenticate(credentials.getUserName(), credentials.getPassword(), client_info.http_headers);
+    auto [is_ok, settings_from_auth_server, settings_error]
+        = client.authenticate(credentials.getUserName(), credentials.getPassword(), client_info.http_headers);
+
+    if (settings_error)
+        std::rethrow_exception(settings_error);
 
     if (is_ok)
         std::ranges::move(settings_from_auth_server, std::back_inserter(settings));
