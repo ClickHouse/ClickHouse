@@ -847,6 +847,8 @@ protected:
 
     ResetOnCopy<QueryMetadataCacheWeakPtr> query_metadata_cache;
     ResetOnCopy<QueryPlanLogCapturePtr> query_plan_log_capture;
+    /// The aggregations of the query for the `aggregations` column of `system.query_log`, set when the query logs them.
+    ResetOnCopy<QueryLogAggregationsCollectorPtr> query_log_aggregations_collector;
 
     NameToNameMap query_parameters;   /// Dictionary with query parameters for prepared statements.
                                                      /// (key=name, value)
@@ -1027,6 +1029,11 @@ public:
     /// Captures the plan of this query for `system.query_log`, collecting what `collected` asks for.
     void enablePlanLogCapture(const CollectedStatistics & collected);
     QueryPlanLogCapturePtr getPlanLogCapture() const;
+
+    /// Makes the query log the aggregations it executed in the `aggregations` column of `system.query_log`. Call on the query context.
+    void enableQueryLogAggregations();
+    /// The collector of the query this context belongs to, or nullptr when the query does not log its aggregations.
+    QueryLogAggregationsCollectorPtr getQueryLogAggregationsCollector() const;
 
     /// With `fallback_policy_name`, the temporary data that the cache has no space for is written to the volume of that policy.
     void setTemporaryStorageInCache(const String & cache_disk_name, size_t max_size, const String & fallback_policy_name = {});

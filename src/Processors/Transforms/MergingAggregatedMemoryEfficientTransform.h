@@ -130,6 +130,7 @@ public:
         const SortDescription & required_sort_description_ = {},
         RuntimeDataflowStatisticsCacheUpdaterPtr dataflow_cache_updater_ = nullptr);
     String getName() const override { return "MergingAggregatedBucketTransform"; }
+    const AggregatingTransformParams & getParams() const { return *params; }
 
 protected:
     void transform(Chunk & chunk) override;

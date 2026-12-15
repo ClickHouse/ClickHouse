@@ -451,7 +451,7 @@ void MergingAggregatedBucketTransform::transform(Chunk & chunk)
     res_info->out_of_order_buckets = chunks_to_merge->out_of_order_buckets;
     chunk.getChunkInfos().add(std::move(res_info));
 
-    auto agg_chunk = params->aggregator.mergeBlocks(chunks_list, params->final, is_cancelled, dataflow_cache_updater);
+    auto agg_chunk = params->aggregator.mergeBlocks(chunks_list, params->final, is_cancelled, dataflow_cache_updater, /* record_table = */ true);
 
     if (!required_sort_description.empty() && agg_chunk.chunk)
     {

@@ -168,6 +168,7 @@
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/StorageID.h>
 #include <Interpreters/SystemLog.h>
+#include <Interpreters/QueryLogAggregations.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Analyzer/Utils.h>
 #include <Interpreters/AsynchronousInsertQueue.h>
@@ -11024,6 +11025,18 @@ QueryPlanLogCapturePtr Context::getPlanLogCapture() const
     if (!hasQueryContext())
         return nullptr;
     return getQueryContext()->query_plan_log_capture;
+}
+
+void Context::enableQueryLogAggregations()
+{
+    query_log_aggregations_collector = std::make_shared<QueryLogAggregationsCollector>();
+}
+
+QueryLogAggregationsCollectorPtr Context::getQueryLogAggregationsCollector() const
+{
+    if (!hasQueryContext())
+        return nullptr;
+    return getQueryContext()->query_log_aggregations_collector;
 }
 
 ServerSettings Context::getServerSettingsCopy() const

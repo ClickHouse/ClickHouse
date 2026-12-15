@@ -86,6 +86,7 @@
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
 #include <Interpreters/QueryConstructionSettings.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/QueryLogAggregations.h>
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
 #include <Processors/QueryPlan/Profiling/Render/FlatJSONPlanRenderer.h>
@@ -212,6 +213,7 @@ namespace Setting
     extern const SettingsUInt64 log_queries_cut_to_length;
     extern const SettingsUInt64 log_query_plans_max_size;
     extern const SettingsBool log_queries;
+    extern const SettingsBool log_aggregations;
     extern const SettingsMilliseconds log_queries_min_query_duration_ms;
     extern const SettingsLogQueriesType log_queries_min_type;
     extern const SettingsFloat log_queries_probability;
@@ -795,13 +797,18 @@ static QueryPipelineFinalizedInfo finalizeQueryPipelineBeforeLogging(QueryPipeli
     if (auto plan_log_capture = context->getPlanLogCapture())
         plan_log_capture->captureStatistics(query_pipeline);
 
+    /// The aggregators and the processors that ran them are gone once the pipeline is reset.
+    QueryLogAggregations aggregations;
+    if (auto aggregations_collector = context->getQueryLogAggregationsCollector())
+        aggregations = aggregations_collector->take(collectQueryLogAggregations(query_pipeline.getProcessors(), context));
+
     /// Reset pipeline before fetching profile counters
     query_pipeline.reset();
 
     /// Update performance counters before logging to query_log
     CurrentThread::finalizePerformanceCounters();
 
-    return QueryPipelineFinalizedInfo{.result_progress = std::move(result_progress)};
+    return QueryPipelineFinalizedInfo{.result_progress = std::move(result_progress), .aggregations = std::move(aggregations)};
 }
 
 static bool isAsyncInsertFlush(const ASTPtr & query_ast)
@@ -1148,6 +1155,7 @@ static void logQueryFinishImpl(
             if (auto query_log = context->getQueryLog())
             {
                 attachQueryPlan(context, elem);
+                elem.aggregations = query_pipeline_finalized_info.aggregations;
                 query_log->add([&](QueryLogElement & e) { e = elem; });
                 logSQLSecurityOverriddenBodies(*query_log, elem, *context->getQueryAccessInfoPtr(), settings[Setting::log_queries_cut_to_length]);
             }
@@ -1155,6 +1163,7 @@ static void logQueryFinishImpl(
 
         /// Already logged; `elem` lives on in a `BlockIO` callback and this snapshot would outlive the query.
         elem.profile_counters.reset();
+        elem.aggregations = {};
     }
 
     if (query_span && query_span->isTraceEnabled())
@@ -1496,6 +1505,10 @@ void logExceptionBeforeStart(
                     " (the setting was changed for the query).");
 
             attachQueryPlan(context, elem);
+            /// The aggregations of the pipelines that ran before the failure, as the ones of scalar subqueries
+            /// evaluated during the analysis of the query.
+            if (auto aggregations_collector = context->getQueryLogAggregationsCollector())
+                elem.aggregations = aggregations_collector->take({});
             query_log->add([&](QueryLogElement & e) { e = elem; });
             logSQLSecurityOverriddenBodies(*query_log, elem, *context->getQueryAccessInfoPtr(), settings[Setting::log_queries_cut_to_length]);
         }
@@ -3738,6 +3751,10 @@ static BlockIO executeQueryImpl(
                     context->setQueryMetadataCache(query_metadata_cache);
                 }
 
+                /// The aggregations are logged in the `system.query_log` row, so without that row there is nothing to collect.
+                if (settings[Setting::log_aggregations] && settings[Setting::log_queries] && !internal && context->getQueryLog())
+                    context->enableQueryLogAggregations();
+
                 if (QueryPlanLogCapture::canCapturePlan(context, out_ast, query, internal))
                     context->enablePlanLogCapture(QueryPlanLogCapture::collectedStatisticsFromSettings(settings));
 
@@ -4034,7 +4051,7 @@ static BlockIO executeQueryImpl(
             };
 
             auto exception_callback =
-                [start_watch, elem, context, out_ast, internal, log_as_internal, my_quota(quota), quota_ignored, quota_profile_events_charged, normalized_query_hash, implicit_tcl_executor, query_span](bool log_error, const QueryPipeline & /*query_pipeline*/) mutable
+                [start_watch, elem, context, out_ast, internal, log_as_internal, my_quota(quota), quota_ignored, quota_profile_events_charged, normalized_query_hash, implicit_tcl_executor, query_span](bool log_error, const QueryPipeline & query_pipeline) mutable
             {
                 if (implicit_tcl_executor->transactionRunning())
                 {
@@ -4052,10 +4069,14 @@ static BlockIO executeQueryImpl(
                         my_quota->usedForQuery(normalized_query_hash, QuotaType::ERRORS, 1, /* check_exceeded = */ false);
                 }
 
+                /// The aggregations that ran, for the `system.query_log` row of the exception.
+                elem.aggregations = collectQueryLogAggregationsOfFailedQuery(query_pipeline, context);
+
                 /// Also charges the quotas over profile events with what the failed query consumed.
                 logQueryException(elem, context, start_watch, out_ast, query_span, internal, log_as_internal, log_error,
                     /* charge_quota_profile_events = */ (!quota_ignored || chargesExemptQueryProfileEvents(context->getProcessListElementSafe()))
                         && !quota_profile_events_charged->exchange(true));
+                elem.aggregations = {};
             };
 
             res.finalize_query_pipeline = std::move(finish_callback_finalize_pipeline);

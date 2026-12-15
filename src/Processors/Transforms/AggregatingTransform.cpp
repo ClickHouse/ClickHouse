@@ -2087,6 +2087,9 @@ void AggregatingTransform::initGenerate()
         elapsed_seconds, static_cast<double>(src_rows) / elapsed_seconds,
         ReadableSize(static_cast<double>(src_bytes) / elapsed_seconds));
 
+    /// Before the table is converted to two-level for the spill or written to disk below.
+    params->aggregator.recordFinishedTable(variants);
+
     /// Only a table restricted to the kept keys may be flushed to a temporary file while the
     /// cutoff holds, so apply it before the flush below (see ManyAggregatedData::SharedKeptKeys).
     /// A spill under the cutoff can only happen after the freeze, so whenever there is temporary
@@ -2110,7 +2113,10 @@ void AggregatingTransform::initGenerate()
     /// Hand this thread's staged records and count bins over before the finish barrier below: the
     /// last finisher assembles the merge assuming the session holds every producer's contribution.
     if (adaptive_context)
+    {
+        params->aggregator.recordAdaptiveStagedRecords(adaptive_context->total_staged_records);
         params->aggregator.finishAdaptiveProducer(variants, *adaptive_context);
+    }
 
     if (many_data->num_finished.fetch_add(1) + 1 < many_data->num_producers)
     {
@@ -2145,6 +2151,8 @@ void AggregatingTransform::initGenerate()
     }
 
     const bool adaptive_engaged = adaptive_context && adaptive_context->session->engaged();
+    if (adaptive_engaged)
+        params->aggregator.recordAdaptiveEngaged();
 
     /// In the case of two different aggregators existing simultaneously due to a mixed pipeline of aggregate projections,
     /// it is necessary to check whether any of the aggregators contains temporary data.

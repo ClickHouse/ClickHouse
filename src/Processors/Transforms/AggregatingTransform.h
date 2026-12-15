@@ -177,6 +177,7 @@ public:
     ~AggregatingTransform() override;
 
     const Aggregator & getAggregator() const { return params->aggregator; }
+    const AggregatingTransformParams & getParams() const { return *params; }
 
     String getName() const override { return "AggregatingTransform"; }
     Status prepare() override;

@@ -57,6 +57,7 @@
 #include <Interpreters/Cluster.h>
 #include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/QueryLogAggregations.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/QuerySchedulingGroup.h>
 #include <Interpreters/ProcessorsProfileLog.h>
@@ -93,6 +94,8 @@ namespace Setting
 {
     extern const SettingsBool distributed_plan_execute_locally;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
+    extern const SettingsBool log_aggregations;
+    extern const SettingsBool log_queries;
     extern const SettingsUInt64 distributed_plan_workers_num;
     extern const SettingsUInt64 distributed_plan_exchange_max_held_state_packet_bytes;
     extern const SettingsString distributed_plan_worker_cluster;
@@ -981,6 +984,10 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     /// whole part per bucket. Keep it off so counts read the bucket's mark ranges.
     optimization_settings.optimize_use_implicit_projections = false;
 
+    /// As in `executeQuery`: the aggregations are logged by `logQueryFinish` in the `system.query_log` row of the task.
+    if (context->getSettingsRef()[Setting::log_aggregations] && context->getSettingsRef()[Setting::log_queries] && context->getQueryLog())
+        context->enableQueryLogAggregations();
+
     QueryPipeline pipeline;
 
     {
@@ -1084,6 +1091,9 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     }
     catch (...)
     {
+        /// The aggregations that ran, for the `system.query_log` row of the task. A pipeline that `logQueryFinish`
+        /// received has been moved from and has no processors.
+        query_log_elem.aggregations = collectQueryLogAggregationsOfFailedQuery(pipeline, context);
         logQueryException(query_log_elem, context, execute_task_watch, no_ast, query_span, false, /*log_as_internal*/ false, true);
         if (on_failure)
         {
