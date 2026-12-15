@@ -985,7 +985,7 @@ GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/[$]logs/.*') TO
 ```
 
 An `abfss://` URL is matched as the URL of the blob endpoint of its account.
-For example, `url('abfss://sales@ouraccount.dfs.core.windows.net/data/a.csv')` is matched as `https://ouraccount.blob.core.windows.net/sales/data/a.csv`.
+For example, `url('abfss://sales@<account>.dfs.core.windows.net/data/a.csv')` is matched as `https://<account>.blob.core.windows.net/sales/data/a.csv`.
 
 A storage account URL or a container with a character other than an ASCII letter, a digit, `-`, `.`, `_`, `:`, `/` or `$`, or with a dot or empty segment, needs the grant on the whole source.
 So does a blob path that starts with `/` or has a `\`, a dot segment or an empty segment.
