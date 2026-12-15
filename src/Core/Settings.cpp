@@ -7063,7 +7063,7 @@ by any reference (so they are not calculated).
 
 Works independently of the setting `enable_materialized_cte`.
 )", 0, \
-        {"26.12", false, true, "New setting"}) \
+        {"27.1", false, true, "New setting"}) \
     DECLARE(Bool, analyzer_inline_views, false, R"(
 When enabled, the analyzer substitutes ordinary (non-materialized, non-parameterized) views with their defining subqueries, enabling cross-boundary optimizations such as predicate pushdown and column pruning.
 )", EXPERIMENTAL, \
