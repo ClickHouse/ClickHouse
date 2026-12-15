@@ -39,6 +39,7 @@ public:
         const ConstraintsDescription & constraints_,
         const String & comment,
         const ASTPtr & partition_by,
+        const ASTPtr & order_by,
         ContextPtr context);
 
     [[nodiscard]] std::string getName() const override { return "KDB"; }
@@ -74,6 +75,7 @@ public:
 
     /// Checks what a new table with `PARTITION BY` has to have whatever files there are:
     /// the name of the table in the database and the column of the partitions.
+    /// Checks the key of a new table with `ORDER BY`: its columns have an order in the files.
     void checkDefinitionOfNewTable(ContextPtr context) const;
 
 private:

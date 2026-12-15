@@ -104,6 +104,25 @@ public:
     /// of the objects: by `max_repeated_objects_size` bytes at most, if it is not zero.
     ColumnPtr read(UInt64 offset, UInt64 count, UInt64 max_repeated_objects_size);
 
+    /// True if the rows are values of a fixed-width type or symbols, one after another in the file.
+    /// Only such a column has an attribute and an order of its rows.
+    [[nodiscard]] bool hasPlainRows() const { return info.layout == ColumnLayout::Values || info.layout == ColumnLayout::Enum; }
+    /// The attribute of the column (see `Attribute`), as it was when the file was opened.
+    [[nodiscard]] UInt8 getAttribute() const { return hasPlainRows() ? info.attribute : Attribute::None; }
+
+    /// The index of a column with the attribute `p#`: the rows with the same value are together, and the file tells where.
+    struct PartedIndex
+    {
+        /// The value of every group of rows, in the order of the groups: a column of the type of `getType`.
+        ColumnPtr values;
+        /// The first row of every group, and the number of the rows of the column after them.
+        PODArray<UInt64> starts;
+    };
+
+    /// Reads the index. Nothing, if the column does not have the attribute `p#`, or does not have it anymore:
+    /// an `INSERT` removes it with the index.
+    std::optional<PartedIndex> readPartedIndex();
+
 private:
     struct ArenaObject
     {
@@ -119,6 +138,11 @@ private:
 
     ColumnPtr readValues(UInt64 offset, UInt64 count);
     ColumnPtr readEnum(UInt64 offset, UInt64 count);
+    /// Makes a column out of `count` indices of symbols in `buffer`. `what` and `first` tell what the indices are, for a message:
+    /// the rows from `first`, or the groups of the index.
+    ColumnPtr makeEnumColumn(UInt64 count, std::string_view what, UInt64 first);
+    /// Fills `index` from the file. Returns what is wrong with the index, if something is.
+    std::optional<String> readPartedIndexImpl(PartedIndex & index);
     ColumnPtr readNested(UInt64 offset, UInt64 count);
     ColumnPtr readAnyMap(UInt64 offset, UInt64 count, UInt64 max_repeated_objects_size);
 

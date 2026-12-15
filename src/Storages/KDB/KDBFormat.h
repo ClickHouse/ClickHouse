@@ -56,14 +56,14 @@ constexpr UInt64 file_header_size = 16;
 /// Reads the header of the file of a column. For `Serialized`, only the layout is filled.
 ColumnFileInfo readColumnFileInfo(FileReader & file);
 
-/// The headers that new files get.
-String makeValuesFileHeader(UInt8 type, UInt64 rows);
-String makeEnumFileHeader(const String & domain, UInt64 rows);
+/// The headers that new files get. `attribute` is the attribute of the column: the ones without an index can be set.
+String makeValuesFileHeader(UInt8 type, UInt64 rows, UInt8 attribute = Attribute::None);
+String makeEnumFileHeader(const String & domain, UInt64 rows, UInt8 attribute = Attribute::None);
 String makeAnyMapFileHeader(UInt64 rows);
 String makeAnyMapArenaHeader();
 /// The headers of the formats of kdb+ before 3.6, for the new partitions of a table that is in these formats:
 /// an enumeration with indices of 4 bytes, and a column of lists of values of `type` (see `ColumnLayout::Nested`).
-String makeOldEnumFileHeader(const String & domain, UInt64 rows);
+String makeOldEnumFileHeader(const String & domain, UInt64 rows, UInt8 attribute = Attribute::None);
 String makeNestedFileHeader(UInt8 type, UInt64 rows);
 
 

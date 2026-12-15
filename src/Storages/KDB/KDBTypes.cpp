@@ -497,6 +497,112 @@ void appendValues(UInt8 type, const char * data, size_t count, IColumn & column,
     }
 }
 
+namespace
+{
+
+/// The order of integers is the order of kdb+: its null is the smallest number of the type.
+template <typename Raw>
+int compareIntegers(const char * left, const char * right)
+{
+    Raw x = unalignedLoadLittleEndian<Raw>(left);
+    Raw y = unalignedLoadLittleEndian<Raw>(right);
+    return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+/// The null of a float is a NaN, and it is before every number.
+template <typename Bits, typename Raw>
+int compareFloats(const char * left, const char * right)
+{
+    Raw x = std::bit_cast<Raw>(unalignedLoadLittleEndian<Bits>(left));
+    Raw y = std::bit_cast<Raw>(unalignedLoadLittleEndian<Bits>(right));
+    bool x_is_null = std::isnan(x);
+    bool y_is_null = std::isnan(y);
+    if (x_is_null || y_is_null)
+        return static_cast<int>(y_is_null) - static_cast<int>(x_is_null);
+    return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+}
+
+bool hasKnownOrder(UInt8 type)
+{
+    return valueSize(type) && type != TypeCode::Char && type != TypeCode::GUID;
+}
+
+bool keepsOrder(const DataTypePtr & natural, const DataTypePtr & declared)
+{
+    DataTypePtr from = removeLowCardinalityAndNullable(natural);
+    DataTypePtr to = removeLowCardinalityAndNullable(declared);
+    if (from->equals(*to))
+        return true;
+
+    WhichDataType which_from(from);
+    WhichDataType which_to(to);
+
+    /// An integer type that has all values of the type that is read.
+    if (which_from.isNativeInteger() && which_to.isNativeInteger())
+    {
+        size_t from_size = from->getSizeOfValueInMemory();
+        size_t to_size = to->getSizeOfValueInMemory();
+        if (which_from.isNativeUInt())
+            return to_size > from_size || (to_size == from_size && which_to.isNativeUInt());
+        return which_to.isNativeInt() && to_size >= from_size;
+    }
+
+    if (which_from.isFloat32() && which_to.isFloat64())
+        return true;
+
+    /// The time zone does not change the values, and a smaller scale does not change their order.
+    if (which_from.isDateTime64() && which_to.isDateTime64())
+        return assert_cast<const DataTypeDateTime64 &>(*to).getScale() <= assert_cast<const DataTypeDateTime64 &>(*from).getScale();
+
+    return false;
+}
+
+bool canBeOrdered(const ColumnKind & kind)
+{
+    return kind.depth == 0 && (kind.type == TypeCode::Symbol || hasKnownOrder(kind.type));
+}
+
+int compareValues(UInt8 type, const char * left, const char * right)
+{
+    switch (type)
+    {
+        case TypeCode::Boolean:
+        case TypeCode::Byte:
+            return compareIntegers<UInt8>(left, right);
+        case TypeCode::Short:
+            return compareIntegers<Int16>(left, right);
+        case TypeCode::Int:
+        case TypeCode::Month:
+        case TypeCode::Date:
+        case TypeCode::Minute:
+        case TypeCode::Second:
+        case TypeCode::Time:
+            return compareIntegers<Int32>(left, right);
+        case TypeCode::Long:
+        case TypeCode::Timestamp:
+        case TypeCode::Timespan:
+            return compareIntegers<Int64>(left, right);
+        case TypeCode::Real:
+            return compareFloats<UInt32, Float32>(left, right);
+        case TypeCode::Float:
+        case TypeCode::DateTime:
+            return compareFloats<UInt64, Float64>(left, right);
+        default:
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The order of the values of the kdb+ type {} is not known", typeName(type));
+    }
+}
+
+bool areValuesSorted(UInt8 type, const char * data, size_t count)
+{
+    size_t size = valueSize(type);
+    for (size_t i = 1; i < count; ++i)
+        if (compareValues(type, data + (i - 1) * size, data + i * size) > 0)
+            return false;
+    return true;
+}
+
 void serializeValues(UInt8 type, const IColumn & column, const UInt8 * null_map, size_t offset, size_t count, PODArray<char> & out)
 {
     switch (type)

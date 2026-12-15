@@ -26,6 +26,8 @@ constexpr size_t max_object_depth = 64;
 /// In the files of enumerations of kdb+ before 3.6, the name of the list of symbols is in the header,
 /// and the place of the attribute is known only for a name that is not longer than this.
 constexpr size_t max_old_enum_domain_length = 9;
+/// Where the header of such an enumeration has the attribute.
+constexpr size_t old_enum_attribute_offset = 11;
 
 UInt64 countRows(const FileReader & file, const ColumnFileInfo & info)
 {
@@ -159,7 +161,7 @@ Object parseObject(std::string_view & in, size_t depth, const String & path)
 }
 
 /// A page of 4096 bytes, which describes the file in its last 16 bytes.
-String makeFilePage(UInt8 flag, UInt8 type, UInt64 rows, const String & name)
+String makeFilePage(UInt8 flag, UInt8 type, UInt64 rows, const String & name, UInt8 attribute = Attribute::None)
 {
     String page(file_page_size, '\0');
     page[0] = static_cast<char>(0xFD);
@@ -169,6 +171,7 @@ String makeFilePage(UInt8 flag, UInt8 type, UInt64 rows, const String & name)
     description[0] = static_cast<char>(0xFD);
     description[1] = static_cast<char>(flag);
     description[2] = static_cast<char>(type);
+    description[3] = static_cast<char>(attribute);
     unalignedStoreLittleEndian<UInt64>(description + 8, rows);
     return page;
 }
@@ -286,8 +289,8 @@ ColumnFileInfo readColumnFileInfo(FileReader & file)
         info.type = TypeCode::EnumFirst;
         info.item_size = 4;
         info.enum_domain = String(name_area.substr(0, name_length));
-        info.attribute = static_cast<UInt8>(head[11]);
-        info.attribute_offset = 11;
+        info.attribute = static_cast<UInt8>(head[old_enum_attribute_offset]);
+        info.attribute_offset = old_enum_attribute_offset;
         info.count_offset = file_header_size;
         char count_buffer[8];
         file.read(file_header_size, count_buffer, sizeof(count_buffer));
@@ -303,19 +306,20 @@ ColumnFileInfo readColumnFileInfo(FileReader & file)
     throw Exception(ErrorCodes::INCORRECT_DATA, "The file {} is not a file of a kdb+ table, or it is in a format that is not supported", path);
 }
 
-String makeValuesFileHeader(UInt8 type, UInt64 rows)
+String makeValuesFileHeader(UInt8 type, UInt64 rows, UInt8 attribute)
 {
     String header(file_header_size, '\0');
     header[0] = static_cast<char>(0xFE);
     header[1] = 0x20;
     header[2] = static_cast<char>(type);
+    header[3] = static_cast<char>(attribute);
     unalignedStoreLittleEndian<UInt64>(header.data() + 8, rows);
     return header;
 }
 
-String makeEnumFileHeader(const String & domain, UInt64 rows)
+String makeEnumFileHeader(const String & domain, UInt64 rows, UInt8 attribute)
 {
-    return makeFilePage(0, TypeCode::EnumFirst, rows, domain);
+    return makeFilePage(0, TypeCode::EnumFirst, rows, domain, attribute);
 }
 
 String makeAnyMapFileHeader(UInt64 rows)
@@ -328,7 +332,7 @@ String makeAnyMapArenaHeader()
     return makeFilePage(0, TypeCode::Byte, 0, {});
 }
 
-String makeOldEnumFileHeader(const String & domain, UInt64 rows)
+String makeOldEnumFileHeader(const String & domain, UInt64 rows, UInt8 attribute)
 {
     /// The name comes from the header of a file in this format, so it fits.
     if (domain.empty() || domain.size() > max_old_enum_domain_length)
@@ -338,6 +342,7 @@ String makeOldEnumFileHeader(const String & domain, UInt64 rows)
     String header(file_header_size + 8, '\0');
     header[0] = static_cast<char>(0xFE);
     memcpy(header.data() + 1, domain.data(), domain.size());
+    header[old_enum_attribute_offset] = static_cast<char>(attribute);
     unalignedStoreLittleEndian<UInt64>(header.data() + file_header_size, rows);
     return header;
 }

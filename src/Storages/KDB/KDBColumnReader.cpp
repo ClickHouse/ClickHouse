@@ -478,14 +478,18 @@ ColumnPtr ColumnReader::readValues(UInt64 offset, UInt64 count)
 
 ColumnPtr ColumnReader::readEnum(UInt64 offset, UInt64 count)
 {
+    buffer.resize(count * info.item_size);
+    file.read(info.data_offset + offset * info.item_size, buffer.data(), buffer.size());
+    return makeEnumColumn(count, "row", offset);
+}
+
+ColumnPtr ColumnReader::makeEnumColumn(UInt64 count, std::string_view what, UInt64 first)
+{
     if (!domain)
     {
         domain = domains.get(pathToString(pathFromString(root) / info.enum_domain));
         domain_positions.resize_fill(domain->size());
     }
-
-    buffer.resize(count * info.item_size);
-    file.read(info.data_offset + offset * info.item_size, buffer.data(), buffer.size());
 
     /// The dictionary of the result has only the symbols that the rows have.
     const ColumnString & names = domain->getNames();
@@ -527,8 +531,8 @@ ColumnPtr ColumnReader::readEnum(UInt64 offset, UInt64 count)
 
             if (index < 0 || static_cast<UInt64>(index) >= domain_size)
                 throw Exception(ErrorCodes::INCORRECT_DATA,
-                    "The row {} of the column {} refers to the symbol {}, and the file {} has {} symbols",
-                    offset + i, path, index, domain->getPath(), domain_size);
+                    "The {} {} of the column {} refers to the symbol {}, and the file {} has {} symbols",
+                    what, first + i, path, index, domain->getPath(), domain_size);
 
             UInt32 & position = domain_positions[index];
             if (!position)
@@ -553,6 +557,93 @@ ColumnPtr ColumnReader::readEnum(UInt64 offset, UInt64 count)
     auto res = getDataType(kind, true)->createColumn();
     assert_cast<ColumnLowCardinality &>(*res).insertRangeFromDictionaryEncodedColumn(*keys, *positions);
     return res;
+}
+
+std::optional<ColumnReader::PartedIndex> ColumnReader::readPartedIndex()
+{
+    if (getAttribute() != Attribute::Parted)
+        return {};
+
+    PartedIndex index;
+    std::optional<String> error = readPartedIndexImpl(index);
+
+    /// An `INSERT` removes the attribute before it writes its rows in place of the index, so what was read is the index
+    /// if the attribute is still there. Rows are not appended to a compressed file with an index.
+    char attribute = 0;
+    file.read(info.attribute_offset, &attribute, 1);
+    if (static_cast<UInt8>(attribute) != Attribute::Parted)
+        return {};
+
+    if (error)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "The column {} has the attribute `p#`, and its index is not what kdb+ writes: {}. "
+            "To read the table without the index, set `use_kdb_sort_order` to 0", path, *error);
+    return index;
+}
+
+std::optional<String> ColumnReader::readPartedIndexImpl(PartedIndex & index)
+{
+    /// After the rows, at a multiple of 8 bytes (in the format of kdb+ 3.6 and newer, 8 more bytes later),
+    /// there is a vector of the values of the groups with the attribute `u#`: a header of 8 bytes (the type is the third byte,
+    /// the attribute is the fourth), the number of the values, and the values, of the same size as the rows are.
+    /// What follows is the hash table of that vector, which is not needed here. The file ends with a vector
+    /// of `long` with a header of the same form: the first row of every group, and the number of the rows.
+    constexpr UInt64 vector_header_size = 16;
+    UInt64 file_size = file.size();
+    UInt64 end_of_rows = info.data_offset + num_rows * info.item_size;
+    UInt64 values_header_offset = (end_of_rows + 7) / 8 * 8 + (info.data_offset == file_page_size ? 8 : 0);
+    if (values_header_offset > file_size || file_size - values_header_offset < 2 * vector_header_size + 8)
+        return "the file ends before the index";
+
+    char header[vector_header_size];
+    file.read(values_header_offset, header, sizeof(header));
+    UInt8 type = static_cast<UInt8>(header[2]);
+    bool type_is_expected = info.layout == ColumnLayout::Enum
+        ? (type >= TypeCode::EnumFirst && type <= TypeCode::EnumLast)
+        : type == info.type;
+    if (!type_is_expected || static_cast<UInt8>(header[3]) != Attribute::Unique)
+        return "there is no vector of the values of the groups after the rows";
+
+    UInt64 groups = unalignedLoadLittleEndian<UInt64>(header + 8);
+    if (groups > num_rows || (groups == 0) != (num_rows == 0))
+        return fmt::format("it has {} groups for {} rows", groups, num_rows);
+
+    /// Not more than the rows take, so the sizes do not overflow.
+    UInt64 values_offset = values_header_offset + vector_header_size;
+    UInt64 values_size = groups * info.item_size;
+    UInt64 starts_size = (groups + 1) * 8;
+    if (file_size - values_offset < values_size || file_size - values_offset - values_size < vector_header_size + starts_size)
+        return "the file ends before the end of the index";
+
+    UInt64 starts_header_offset = file_size - starts_size - vector_header_size;
+    file.read(starts_header_offset, header, sizeof(header));
+    if (static_cast<UInt8>(header[2]) != TypeCode::Long || unalignedLoadLittleEndian<UInt64>(header + 8) != groups + 1)
+        return "the file does not end with the first rows of the groups";
+
+    buffer.resize(starts_size);
+    file.read(starts_header_offset + vector_header_size, buffer.data(), buffer.size());
+    index.starts.resize(groups + 1);
+    for (UInt64 i = 0; i <= groups; ++i)
+        index.starts[i] = unalignedLoadLittleEndian<UInt64>(buffer.data() + i * 8);
+    if (index.starts[0] != 0 || index.starts[groups] != num_rows)
+        return "the groups are not all rows of the column";
+    for (UInt64 i = 0; i < groups; ++i)
+        if (index.starts[i] >= index.starts[i + 1])
+            return "the groups are not one after another";
+
+    buffer.resize(values_size);
+    file.read(values_offset, buffer.data(), buffer.size());
+    if (info.layout == ColumnLayout::Enum)
+    {
+        index.values = makeEnumColumn(groups, "group of the index", 0);
+    }
+    else
+    {
+        ColumnBuilder builder(kind);
+        builder.appendValues(buffer.data(), groups);
+        index.values = builder.finish();
+    }
+    return {};
 }
 
 ColumnPtr ColumnReader::readNested(UInt64 offset, UInt64 count)

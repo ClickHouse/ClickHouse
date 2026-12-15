@@ -112,6 +112,26 @@ void appendValues(UInt8 type, const char * data, size_t count, IColumn & column,
 /// `column` has the type of `getValueDataType`. A row with a non-zero byte in `null_map`, if there is one, is written as a null.
 void serializeValues(UInt8 type, const IColumn & column, const UInt8 * null_map, size_t offset, size_t count, PODArray<char> & out);
 
+/// True if the order of the values of the type in kdb+ is known to be the order of the values that they are read as,
+/// so the rows of a column of the type can be looked for by the order: for the attribute `s#` and for the key of a table.
+/// A null is the first value in this order. `char` and `guid` are not such types: nothing tells how kdb+ orders them.
+bool hasKnownOrder(UInt8 type);
+
+/// True if the rows of a column of the kind can be in an order that is known: values of a type with a known order, or symbols,
+/// which are in the order of their names.
+bool canBeOrdered(const ColumnKind & kind);
+
+/// True if the values of a column that are read as `natural` (see `getDataType`) are in the same order
+/// after they are converted to `declared`, the type of the column in a table of ClickHouse: the types are the same,
+/// or `declared` is a wider one. `Nullable` and `LowCardinality` do not matter.
+bool keepsOrder(const DataTypePtr & natural, const DataTypePtr & declared);
+
+/// Compares two values of a fixed-width type with a known order, in the form of the file.
+int compareValues(UInt8 type, const char * left, const char * right);
+
+/// True if `count` values of such a type at `data` do not decrease.
+bool areValuesSorted(UInt8 type, const char * data, size_t count);
+
 /// The partition kinds of a partitioned database: the name of the virtual column tells the kind.
 enum class PartitionKind : uint8_t
 {

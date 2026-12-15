@@ -15,6 +15,7 @@
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
+#include <Core/SortDescription.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -22,6 +23,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/PlatformFileIO.h>
 #include <Interpreters/castColumn.h>
+#include <Interpreters/sortBlock.h>
 
 #include <base/pathToString.h>
 #include <base/scope_guard.h>
@@ -130,7 +132,8 @@ String serializeUInt64(UInt64 value)
 
 /// Before rows are appended to a file: removes the attribute, which the new rows can break,
 /// and sets the number of rows in the header, if the header has it.
-void prepareHeaderForAppend(FileWriter & writer, const ColumnFileInfo & info, UInt64 new_rows)
+/// `keeps_order` tells that the values do not decrease after the new rows either, so the attribute `s#` stays, as it does in kdb+.
+void prepareHeaderForAppend(FileWriter & writer, const ColumnFileInfo & info, UInt64 new_rows, bool keeps_order = false)
 {
     UInt64 end_of_rows = info.data_offset + info.rows * info.item_size;
     if (info.attribute == Attribute::Unique || info.attribute == Attribute::Parted || info.attribute == Attribute::Grouped)
@@ -146,7 +149,7 @@ void prepareHeaderForAppend(FileWriter & writer, const ColumnFileInfo & info, UI
                 "Cannot append to the file {}: it has {} bytes after its last row, and a row takes {} bytes",
                 writer.getPath(), writer.size() - end_of_rows, static_cast<UInt32>(info.item_size));
 
-        if (info.attribute != Attribute::None)
+        if (info.attribute != Attribute::None && !(keeps_order && info.attribute == Attribute::Sorted))
         {
             char no_attribute = 0;
             writer.overwrite(info.attribute_offset, &no_attribute, 1);
@@ -366,6 +369,53 @@ void lockFile(int fd, const String & path)
 #endif
 }
 
+/// The name of the symbol that an index of an enumeration refers to: an empty one for the null.
+/// Nothing, if the list does not have such a symbol.
+std::optional<std::string_view> getSymbolOfIndex(const char * index, size_t index_size, const SymbolsFileWriter & symbols)
+{
+    Int64 position = 0;
+    bool is_null = false;
+    if (index_size == 8)
+    {
+        position = unalignedLoadLittleEndian<Int64>(index);
+        is_null = position == std::numeric_limits<Int64>::min();
+    }
+    else
+    {
+        position = unalignedLoadLittleEndian<Int32>(index);
+        is_null = position == std::numeric_limits<Int32>::min();
+    }
+
+    if (is_null)
+        return std::string_view();
+    if (position < 0)
+        return {};
+    return symbols.tryGetName(position);
+}
+
+/// True if the symbols that the indices refer to do not decrease: kdb+ orders the symbols by their names, and the null is the first.
+bool areSymbolsSorted(const PODArray<char> & data, size_t index_size, const SymbolsFileWriter & symbols)
+{
+    size_t rows = data.size() / index_size;
+    if (!rows)
+        return true;
+
+    auto previous = getSymbolOfIndex(data.data(), index_size, symbols);
+    if (!previous)
+        return false;
+    for (size_t i = 1; i < rows; ++i)
+    {
+        const char * index = data.data() + i * index_size;
+        if (0 == memcmp(index, index - index_size, index_size))
+            continue;
+        auto name = getSymbolOfIndex(index, index_size, symbols);
+        if (!name || *name < *previous)
+            return false;
+        previous = name;
+    }
+    return true;
+}
+
 }
 
 
@@ -524,6 +574,13 @@ void SymbolsFileWriter::enumerate(const VectorWithMemoryTracking<std::string_vie
     }
 }
 
+std::optional<std::string_view> SymbolsFileWriter::tryGetName(UInt64 position) const
+{
+    if (position >= domain.size())
+        return {};
+    return domain.getNames().getDataAt(position);
+}
+
 void SymbolsFileWriter::keepChanges()
 {
     created_file = false;
@@ -653,6 +710,7 @@ TableWriter::TableWriter(
     std::optional<PartitionKind> requested_partition_kind_,
     std::optional<PartitionKind> partition_kind_,
     const Block & header_,
+    const Names & sorting_key_,
     const CompressionParams & compression_,
     const PathPolicy & policy_)
     : target_path(path_)
@@ -660,6 +718,7 @@ TableWriter::TableWriter(
     , requested_partition_kind(requested_partition_kind_)
     , partition_kind(partition_kind_)
     , header(header_)
+    , sorting_key(sorting_key_)
     , compression(compression_)
     , policy(policy_)
 {
@@ -997,11 +1056,103 @@ void TableWriter::prepareAppend(TableAppend & append, const String & table_path,
         old_rows = countSplayedTableRows(table_path);
     }
 
+    /// A table with a key gets the rows of a block in the order of the key.
+    Block sorted_block;
+    const Block * rows = &block;
+    if (!sorting_key.empty())
+    {
+        sorted_block = sortRowsByKey(block, table_path, append.is_new_table);
+        rows = &sorted_block;
+    }
+
     /// The files that a column got are undone if what follows fails, also before the column gets into the list:
     /// a file that was neither finished nor undone undoes itself.
     for (const auto & name : append.names)
+    {
+        std::optional<size_t> key_position;
+        if (auto it = std::find(sorting_key.begin(), sorting_key.end(), name); it != sorting_key.end())
+            key_position = it - sorting_key.begin();
         append.columns.push_back(
-            appendColumn(pathToString(append.directory / name), block.getByName(name), old_rows, append.is_new_table));
+            appendColumn(pathToString(append.directory / name), rows->getByName(name), old_rows, append.is_new_table, key_position));
+    }
+
+    /// The rows of the table are in the order of the key, and rows are only appended to it,
+    /// so the first of the new rows must not be before the last row that the table has.
+    if (!sorting_key.empty() && !append.is_new_table && old_rows && block.rows())
+    {
+        for (const auto & name : sorting_key)
+        {
+            size_t position = std::find(append.names.begin(), append.names.end(), name) - append.names.begin();
+            const auto & order = append.columns[position]->last_row_vs_new_rows;
+            if (!order)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "The column {} of the key of the kdb+ table {} is not compared with the rows to insert", name, table_path);
+            if (*order > 0)
+                throwRowsAreBeforeLastRow(table_path, name);
+            if (*order < 0)
+                break;
+        }
+    }
+}
+
+void TableWriter::throwRowsAreBeforeLastRow(const String & table_path, const String & column_name) const
+{
+    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+        "Cannot insert into the kdb+ table {}: its rows are in the order of its key ({}), and the rows to insert are before "
+        "its last row in this order (in the column `{}`). Rows are only appended to a kdb+ table, so they have to be inserted "
+        "in the order of the key: by one query, in one thread, with `ORDER BY` in its `SELECT`",
+        table_path, fmt::join(sorting_key, ", "), column_name);
+}
+
+Block TableWriter::sortRowsByKey(const Block & block, const String & table_path, bool is_new_table)
+{
+    /// The rows are compared as kdb+ compares the values that the files get: after the conversion to what a file holds,
+    /// with the nulls before the other values. The values of every type of ClickHouse that a column of a key is converted to
+    /// are in the order of kdb+.
+    Block key;
+    SortDescription description;
+    for (const auto & name : sorting_key)
+    {
+        if (!block.has(name))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The column `{}` of the key (ORDER BY) of the kdb+ table {} is not among the columns to insert", name, table_path);
+        const auto & column = block.getByName(name);
+
+        /// What the file of the column holds, if there is one, as `appendColumn` finds it.
+        std::optional<ColumnKind> kind;
+        if (!is_new_table)
+        {
+            FileReader reader(pathToString(pathFromString(table_path) / name));
+            ColumnFileInfo info = readColumnFileInfo(reader);
+            if (info.layout == ColumnLayout::Values)
+                kind = ColumnKind{info.type, 0};
+            else if (info.layout == ColumnLayout::Enum)
+                kind = ColumnKind{TypeCode::Symbol, 0};
+            else if (info.layout != ColumnLayout::Serialized)
+                kind = ColumnKind{info.type, 1};
+        }
+        if (!kind)
+            kind = getKindForNewColumn(column);
+
+        if (!canBeOrdered(*kind))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The column `{}` of the kdb+ table {} cannot be in the key (ORDER BY): its values are {} in kdb+, "
+                "and the columns of a key are symbols, numbers, dates or times",
+                name, table_path, kind->depth == 0 ? typeName(kind->type) : "lists");
+
+        key.insert({castForWrite(column, *kind), getWriteDataType(*kind), name});
+        description.emplace_back(name, 1, -1);
+    }
+
+    if (isAlreadySorted(key, description))
+        return block;
+
+    IColumn::Permutation permutation;
+    stableGetPermutation(key, description, permutation);
+    Block res = block.cloneEmpty();
+    for (size_t i = 0; i < block.columns(); ++i)
+        res.getByPosition(i).column = block.getByPosition(i).column->permute(permutation, 0);
+    return res;
 }
 
 void TableWriter::finishAppend(TableAppend & append)
@@ -1045,10 +1196,12 @@ void TableWriter::undoAppend(TableAppend & append)
 }
 
 std::unique_ptr<ColumnFiles> TableWriter::appendColumn(
-    const String & column_path, const ColumnWithTypeAndName & column, UInt64 old_rows, bool is_new_table)
+    const String & column_path, const ColumnWithTypeAndName & column, UInt64 old_rows, bool is_new_table, std::optional<size_t> key_position)
 {
+    bool is_first_in_key = key_position && *key_position == 0;
     if (is_new_table)
-        return createColumn(column_path, getKindForNewColumn(column), column, false, getFormatForNewColumn(column.name));
+        return createColumn(
+            column_path, getKindForNewColumn(column), column, false, getFormatForNewColumn(column.name), is_first_in_key);
 
     ColumnFileInfo info;
     {
@@ -1063,7 +1216,7 @@ std::unique_ptr<ColumnFiles> TableWriter::appendColumn(
         if (reader.rows() || old_rows)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Cannot append to the column {}: it is stored as a serialized object, which cannot be appended to", column_path);
-        return createColumn(column_path, getKindForNewColumn(column), column, true, nullptr);
+        return createColumn(column_path, getKindForNewColumn(column), column, true, nullptr, is_first_in_key);
     }
 
     if (info.rows != old_rows)
@@ -1075,10 +1228,10 @@ std::unique_ptr<ColumnFiles> TableWriter::appendColumn(
     switch (info.layout)
     {
         case ColumnLayout::Values:
-            appendValuesColumn(*files, column_path, info, column);
+            appendValuesColumn(*files, column_path, info, column, key_position);
             break;
         case ColumnLayout::Enum:
-            appendEnumColumn(*files, column_path, info, column);
+            appendEnumColumn(*files, column_path, info, column, key_position);
             break;
         case ColumnLayout::Nested:
             appendNestedColumn(*files, column_path, info, column);
@@ -1093,7 +1246,8 @@ std::unique_ptr<ColumnFiles> TableWriter::appendColumn(
 }
 
 std::unique_ptr<ColumnFiles> TableWriter::createColumn(
-    const String & column_path, const ColumnKind & kind, const ColumnWithTypeAndName & column, bool replace, const ColumnFileInfo * like)
+    const String & column_path, const ColumnKind & kind, const ColumnWithTypeAndName & column, bool replace, const ColumnFileInfo * like,
+    bool set_sorted)
 {
     auto files = std::make_unique<ColumnFiles>();
     size_t rows = column.column->size();
@@ -1117,9 +1271,10 @@ std::unique_ptr<ColumnFiles> TableWriter::createColumn(
             check_old_format_is_not_compressed();
 
         PODArray<char> data;
-        serializeEnum(column, domain, index_size, like_enum && like->rows, data);
+        const SymbolsFileWriter & symbols = serializeEnum(column, domain, index_size, like_enum && like->rows, data);
+        UInt8 attribute = set_sorted && areSymbolsSorted(data, index_size, symbols) ? Attribute::Sorted : Attribute::None;
         auto & file = files->files.emplace_back(std::make_unique<FileWriter>(column_path, compression, replace));
-        String file_header = index_size == 8 ? makeEnumFileHeader(domain, rows) : makeOldEnumFileHeader(domain, rows);
+        String file_header = index_size == 8 ? makeEnumFileHeader(domain, rows, attribute) : makeOldEnumFileHeader(domain, rows, attribute);
         file->append(file_header.data(), file_header.size());
         file->append(data);
         return files;
@@ -1131,9 +1286,10 @@ std::unique_ptr<ColumnFiles> TableWriter::createColumn(
         const auto & nullable = assert_cast<const ColumnNullable &>(*values);
         PODArray<char> data;
         serializeValues(kind.type, nullable.getNestedColumn(), nullable.getNullMapData().data(), 0, rows, data);
+        bool is_sorted = set_sorted && hasKnownOrder(kind.type) && areValuesSorted(kind.type, data.data(), rows);
 
         auto & file = files->files.emplace_back(std::make_unique<FileWriter>(column_path, compression, replace));
-        String file_header = makeValuesFileHeader(kind.type, rows);
+        String file_header = makeValuesFileHeader(kind.type, rows, is_sorted ? Attribute::Sorted : Attribute::None);
         file->append(file_header.data(), file_header.size());
         file->append(data);
         return files;
@@ -1182,7 +1338,8 @@ std::unique_ptr<ColumnFiles> TableWriter::createColumn(
 }
 
 void TableWriter::appendValuesColumn(
-    ColumnFiles & files, const String & column_path, const ColumnFileInfo & info, const ColumnWithTypeAndName & column)
+    ColumnFiles & files, const String & column_path, const ColumnFileInfo & info, const ColumnWithTypeAndName & column,
+    std::optional<size_t> key_position)
 {
     size_t rows = column.column->size();
     ColumnPtr values = castForWrite(column, {info.type, 0});
@@ -1190,12 +1347,30 @@ void TableWriter::appendValuesColumn(
     PODArray<char> data;
     serializeValues(info.type, nullable.getNestedColumn(), nullable.getNullMapData().data(), 0, rows, data);
 
+    /// The attribute `s#` stays if the values do not decrease with the new rows either.
+    bool keeps_order = false;
+    if (hasKnownOrder(info.type) && (key_position || info.attribute == Attribute::Sorted))
+    {
+        if (info.rows && rows)
+        {
+            char last_value[16];
+            FileReader reader(column_path);
+            reader.read(info.data_offset + (info.rows - 1) * info.item_size, last_value, info.item_size);
+            files.last_row_vs_new_rows = compareValues(info.type, last_value, data.data());
+            if (key_position == 0uz && *files.last_row_vs_new_rows > 0)
+                throwRowsAreBeforeLastRow(pathToString(pathFromString(column_path).parent_path()), column.name);
+        }
+        keeps_order = info.attribute == Attribute::Sorted
+            && (!files.last_row_vs_new_rows || *files.last_row_vs_new_rows <= 0)
+            && areValuesSorted(info.type, data.data(), rows);
+    }
+
     auto & file = files.files.emplace_back(std::make_unique<FileWriter>(column_path));
-    prepareHeaderForAppend(*file, info, info.rows + rows);
+    prepareHeaderForAppend(*file, info, info.rows + rows, keeps_order);
     file->append(data);
 }
 
-void TableWriter::serializeEnum(
+SymbolsFileWriter & TableWriter::serializeEnum(
     const ColumnWithTypeAndName & column, const String & domain_name, size_t index_size, bool domain_is_in_use, PODArray<char> & data)
 {
     /// The name of the file is taken from the header of a file, so it cannot be trusted.
@@ -1241,7 +1416,8 @@ void TableWriter::serializeEnum(
     }
 
     PODArray<UInt64> positions;
-    getSymbolsFileWriter(domain_path, true).enumerate(names, positions);
+    SymbolsFileWriter & symbols = getSymbolsFileWriter(domain_path, true);
+    symbols.enumerate(names, positions);
 
     data.resize(rows * index_size);
     for (size_t i = 0; i < rows; ++i)
@@ -1261,16 +1437,44 @@ void TableWriter::serializeEnum(
             unalignedStoreLittleEndian<Int32>(data.data() + i * 4, index);
         }
     }
+
+    return symbols;
 }
 
 void TableWriter::appendEnumColumn(
-    ColumnFiles & files, const String & column_path, const ColumnFileInfo & info, const ColumnWithTypeAndName & column)
+    ColumnFiles & files, const String & column_path, const ColumnFileInfo & info, const ColumnWithTypeAndName & column,
+    std::optional<size_t> key_position)
 {
+    size_t rows = column.column->size();
     PODArray<char> data;
-    serializeEnum(column, info.enum_domain, info.item_size, info.rows != 0, data);
+    const SymbolsFileWriter & symbols = serializeEnum(column, info.enum_domain, info.item_size, info.rows != 0, data);
+
+    /// The attribute `s#` stays if the symbols do not decrease with the new rows either.
+    bool keeps_order = false;
+    if (key_position || info.attribute == Attribute::Sorted)
+    {
+        if (info.rows && rows)
+        {
+            char last_index[8];
+            FileReader reader(column_path);
+            reader.read(info.data_offset + (info.rows - 1) * info.item_size, last_index, info.item_size);
+            auto last_name = getSymbolOfIndex(last_index, info.item_size, symbols);
+            auto first_new_name = getSymbolOfIndex(data.data(), info.item_size, symbols);
+            if (!last_name || !first_new_name)
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "The last row of the column {} refers to a symbol that the list of symbols {} does not have",
+                    column_path, pathToString(pathFromString(location.root) / info.enum_domain));
+            files.last_row_vs_new_rows = last_name->compare(*first_new_name);
+            if (key_position == 0uz && *files.last_row_vs_new_rows > 0)
+                throwRowsAreBeforeLastRow(pathToString(pathFromString(column_path).parent_path()), column.name);
+        }
+        keeps_order = info.attribute == Attribute::Sorted
+            && (!files.last_row_vs_new_rows || *files.last_row_vs_new_rows <= 0)
+            && areSymbolsSorted(data, info.item_size, symbols);
+    }
 
     auto & file = files.files.emplace_back(std::make_unique<FileWriter>(column_path));
-    prepareHeaderForAppend(*file, info, info.rows + column.column->size());
+    prepareHeaderForAppend(*file, info, info.rows + rows, keeps_order);
     file->append(data);
 }
 

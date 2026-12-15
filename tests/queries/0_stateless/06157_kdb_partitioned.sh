@@ -95,7 +95,6 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT '--- What cannot be done';
     CREATE TABLE bad (date Date32, x Int64) ENGINE = KDB('$DIR/db', 'bad') PARTITION BY toYYYYMM(date); -- { serverError BAD_ARGUMENTS }
     CREATE TABLE bad (d Date32, x Int64) ENGINE = KDB('$DIR/db', 'bad') PARTITION BY d; -- { serverError BAD_ARGUMENTS }
-    CREATE TABLE bad (date Date32, x Int64) ENGINE = KDB('$DIR/db', 'bad') ORDER BY x; -- { serverError BAD_ARGUMENTS }
     -- The partitions of a database are all of one kind.
     INSERT INTO FUNCTION kdb('$DIR/db', 'bad') PARTITION BY month SELECT today()::Date32 AS month, 1 AS x; -- { serverError BAD_ARGUMENTS }
     INSERT INTO FUNCTION kdb('$DIR/db', 'trade') PARTITION BY month VALUES ('2024-01-05', 'TSLA', 252, 800); -- { serverError BAD_ARGUMENTS }

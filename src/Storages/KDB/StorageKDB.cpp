@@ -20,6 +20,7 @@
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/KDB/KDBColumnReader.h>
+#include <Storages/KDB/KDBRowSelector.h>
 #include <Storages/KDB/KDBSettings.h>
 #include <Storages/KDB/KDBWriter.h>
 #include <Storages/StorageFactory.h>
@@ -30,6 +31,7 @@
 
 #include <fmt/ranges.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <mutex>
 
@@ -43,6 +45,7 @@ namespace Setting
 {
     extern const SettingsBool enable_kdb;
     extern const SettingsUInt64Auto schema_inference_make_columns_nullable;
+    extern const SettingsBool use_kdb_sort_order;
 }
 
 namespace KDBSetting
@@ -93,33 +96,54 @@ struct ReadState
         UInt64 rows = 0;
     };
 
-    ReadState(TableLocation location_, const Block & header_, size_t max_block_size_, UInt64 max_repeated_objects_size_)
+    ReadState(
+        TableLocation location_,
+        const Block & header_,
+        size_t max_block_size_,
+        UInt64 max_repeated_objects_size_,
+        std::shared_ptr<const RowSelector> row_selector_)
         : location(std::move(location_))
         , header(header_)
         , max_block_size(std::max<size_t>(max_block_size_, 1))
         , max_repeated_objects_size(max_repeated_objects_size_)
+        , row_selector(std::move(row_selector_))
     {
     }
 
     /// The next rows to read. The number of rows of a table is the number of rows of its first column
     /// at the moment when the first of the rows are asked for: what is appended later is not read.
+    /// If the order of the rows tells which of them the conditions of the query can hold for, only these rows are read.
     std::optional<Task> getTask()
     {
         std::lock_guard lock(mutex);
-        while (current_offset >= current_rows)
+        while (current_range == current_ranges.size() || current_ranges[current_range].begin == current_ranges[current_range].end)
         {
+            if (current_range < current_ranges.size())
+            {
+                ++current_range;
+                continue;
+            }
+
             if (next_part >= location.parts.size())
                 return {};
             current_part = next_part++;
-            current_rows = countSplayedTableRows(location.parts[current_part].path);
-            current_offset = 0;
+            current_range = 0;
+            current_ranges.clear();
+
+            const String & path = location.parts[current_part].path;
+            UInt64 rows = countSplayedTableRows(path);
+            if (row_selector)
+                current_ranges = row_selector->select(path, location.root, domains, rows);
+            else if (rows)
+                current_ranges.push_back({0, rows});
         }
 
+        RowRange & range = current_ranges[current_range];
         Task task;
         task.part = current_part;
-        task.offset = current_offset;
-        task.rows = std::min<UInt64>(max_block_size, current_rows - current_offset);
-        current_offset += task.rows;
+        task.offset = range.begin;
+        task.rows = std::min<UInt64>(max_block_size, range.end - range.begin);
+        range.begin += task.rows;
         return task;
     }
 
@@ -130,11 +154,14 @@ struct ReadState
     SymbolDomainCache domains;
 
 private:
+    const std::shared_ptr<const RowSelector> row_selector;
+
     std::mutex mutex;
     size_t next_part = 0;
     size_t current_part = 0;
-    UInt64 current_rows = 0;
-    UInt64 current_offset = 0;
+    /// The rows of the current part that are not read yet.
+    RowRanges current_ranges;
+    size_t current_range = 0;
 };
 
 class KDBSource final : public ISource
@@ -300,11 +327,67 @@ public:
             return;
 
         locate();
-        if (location->form != TableForm::Partitioned)
+        /// A table in one file is loaded as a whole.
+        if (location->form == TableForm::Flat)
             return;
 
-        /// The partitions are chosen by the conditions on the column of the partition, if the table has this column.
-        String partition_column_name = partitionColumnName(location->partition_kind);
+        String partition_column_name;
+        if (location->form == TableForm::Partitioned)
+        {
+            partition_column_name = partitionColumnName(location->partition_kind);
+            choosePartitions(partition_column_name);
+        }
+
+        if (context->getSettingsRef()[Setting::use_kdb_sort_order])
+        {
+            auto selector = std::make_shared<RowSelector>(
+                *filter_actions_dag,
+                storage_snapshot->metadata->getColumns(),
+                storage_snapshot->metadata->getSortingKeyColumns(),
+                partition_column_name,
+                context);
+            row_selector = nullptr;
+            if (selector->isUseful())
+                row_selector = std::move(selector);
+        }
+    }
+
+    void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
+    {
+        locate();
+        const Block & header = *getOutputHeader();
+
+        Pipe pipe;
+        if (location->form == TableForm::Flat)
+        {
+            pipe = Pipe(std::make_shared<KDBFlatSource>(header, location->path, max_block_size));
+        }
+        else
+        {
+            /// Every source opens the files that it reads, so there is no use of more sources than partitions,
+            /// unless the table is one directory that all sources read.
+            auto state = std::make_shared<ReadState>(
+                std::move(*location), header, max_block_size, configuration.max_repeated_objects_size, row_selector);
+            location.reset();
+
+            Pipes pipes;
+            size_t streams = std::max<size_t>(num_streams, 1);
+            for (size_t i = 0; i < streams; ++i)
+                pipes.emplace_back(std::make_shared<KDBSource>(state));
+            pipe = Pipe::unitePipes(std::move(pipes));
+        }
+
+        /// The limits on what a query reads (`max_rows_to_read` and the like).
+        for (const auto & processor : pipe.getProcessors())
+            processor->setStorageLimits(query_info.storage_limits);
+
+        pipeline.init(std::move(pipe));
+    }
+
+private:
+    /// The partitions are chosen by the conditions on the column of the partition, if the table has this column.
+    void choosePartitions(const String & partition_column_name)
+    {
         const auto & columns = storage_snapshot->metadata->getColumns();
         if (!columns.hasPhysical(partition_column_name))
             return;
@@ -344,30 +427,6 @@ public:
         location->parts = std::move(parts);
     }
 
-    void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
-    {
-        locate();
-        const Block & header = *getOutputHeader();
-
-        if (location->form == TableForm::Flat)
-        {
-            pipeline.init(Pipe(std::make_shared<KDBFlatSource>(header, location->path, max_block_size)));
-            return;
-        }
-
-        /// Every source opens the files that it reads, so there is no use of more sources than partitions,
-        /// unless the table is one directory that all sources read.
-        auto state = std::make_shared<ReadState>(std::move(*location), header, max_block_size, configuration.max_repeated_objects_size);
-        location.reset();
-
-        Pipes pipes;
-        size_t streams = std::max<size_t>(num_streams, 1);
-        for (size_t i = 0; i < streams; ++i)
-            pipes.emplace_back(std::make_shared<KDBSource>(state));
-        pipeline.init(Pipe::unitePipes(std::move(pipes)));
-    }
-
-private:
     void locate()
     {
         if (location)
@@ -381,6 +440,7 @@ private:
     size_t max_block_size;
     size_t num_streams;
     std::optional<TableLocation> location;
+    std::shared_ptr<const RowSelector> row_selector;
 };
 
 class KDBSink final : public SinkToStorage
@@ -418,6 +478,7 @@ StorageKDB::StorageKDB(
     const ConstraintsDescription & constraints_,
     const String & comment,
     const ASTPtr & partition_by,
+    const ASTPtr & order_by,
     ContextPtr context)
     : IStorage(table_id_)
     , configuration(configuration_)
@@ -428,6 +489,8 @@ StorageKDB::StorageKDB(
     metadata.setColumns(columns_.empty() ? getTableStructureFromData(configuration, context) : columns_);
     metadata.setConstraints(constraints_);
     metadata.setComment(comment);
+    if (order_by)
+        metadata.sorting_key = KeyDescription::getKeyFromAST(order_by, metadata.columns, {}, context);
     setInMemoryMetadata(metadata);
 }
 
@@ -458,6 +521,60 @@ void StorageKDB::checkDefinitionOfNewTable(ContextPtr context) const
     /// What is wrong with the path or with the name of the table is found as every query to the table would find it.
     TableLocation location = locateTable(configuration);
 
+    /// The key is the columns that the rows are in the order of in the files, so it is made of the columns that are files.
+    Names key_columns = metadata->getSortingKeyColumns();
+    const auto & reverse_flags = metadata->getSortingKey().reverse_flags;
+    if (std::find(reverse_flags.begin(), reverse_flags.end(), true) != reverse_flags.end())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The rows of a kdb+ table are in the ascending order of its key: DESC is not supported in ORDER BY");
+    for (size_t i = 0; i < key_columns.size(); ++i)
+    {
+        const String & name = key_columns[i];
+        if (!columns.hasPhysical(name))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The key of a kdb+ table (ORDER BY) is a list of columns that the table stores, and `{}` is not such a column", name);
+        if (name == partition_column_name)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The key of a kdb+ table (ORDER BY) is the order of the rows inside of every partition, "
+                "so the column of the partitions `{}` is not a part of it", name);
+        if (std::find(key_columns.begin(), key_columns.begin() + i, name) != key_columns.begin() + i)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The key of a kdb+ table (ORDER BY) has the column `{}` twice", name);
+    }
+    if (!key_columns.empty() && location.exists && location.form == TableForm::Flat)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The kdb+ table {} is a table in one file, which is loaded as a whole, so a key (ORDER BY) is of no use for it", location.path);
+
+    /// A column of the key has to have an order that kdb+ and ClickHouse agree on, and to be read with a type that keeps it:
+    /// otherwise the key would be of no use for the queries, and nothing would tell that.
+    auto check_key_column = [&](const String & name, const ColumnKind & kind)
+    {
+        DataTypePtr type = columns.getPhysical(name).type;
+        if (!canBeOrdered(kind))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The column `{}` cannot be in the key of a kdb+ table (ORDER BY): its values are {} in kdb+, "
+                "and the columns of a key are symbols, numbers, dates or times. The symbols are `LowCardinality(String)`",
+                name, kind.depth == 0 ? typeName(kind.type) : kindName(kind));
+        if (!keepsOrder(getDataType(kind, true), type))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The column `{}` cannot be in the key of a kdb+ table (ORDER BY) with the type {}: its values are {} in kdb+, "
+                "and they are not in the same order when they are converted to this type. Declare the column as {}",
+                name, type->getName(), typeName(kind.type), getDataType(kind, false)->getName());
+    };
+
+    if (!key_columns.empty() && location.exists)
+    {
+        /// The files of the latest partition tell what the columns are, as they tell the columns of the table.
+        SymbolDomainCache domains;
+        TableColumns table_columns = readSplayedTableColumns(location.parts.back().path, location.root, domains);
+        for (const auto & name : key_columns)
+        {
+            auto it = std::find_if(table_columns.begin(), table_columns.end(), [&](const TableColumn & column) { return column.name == name; });
+            if (it == table_columns.end())
+                throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,
+                    "The kdb+ table in the directory {} does not have the column {} of the key (ORDER BY)", location.parts.back().path, name);
+            check_key_column(name, it->kind);
+        }
+    }
+
     /// The rest is what `write` requires of a table that it creates, so that a table that no `INSERT` can write is not created.
     /// A table with files can be read with other types of its columns, with any type of the column of its partitions
     /// and with only this column, so this is only for a table that does not exist yet: inserting into it is the only use it has.
@@ -474,6 +591,8 @@ void StorageKDB::checkDefinitionOfNewTable(ContextPtr context) const
         stored_columns.remove_if([&](const NameAndTypePair & column) { return column.name == partition_column_name; });
     }
     checkColumnsOfNewTable(stored_columns, location.path);
+    for (const auto & name : key_columns)
+        check_key_column(name, getKindForDataType(columns.getPhysical(name).type));
 
     /// The directory of a table that is not partitioned is known now, so it is checked as the first `INSERT` would check it.
     /// The directories of a partitioned table are created in the directory of the database, when the rows tell the partitions.
@@ -673,7 +792,7 @@ SinkToStoragePtr StorageKDB::write(const ASTPtr &, const StorageMetadataPtr & me
         std::make_shared<const Block>(header),
         std::make_unique<TableWriter>(
             configuration.path, configuration.table_name, requested_partition_kind, partition_kind,
-            header, configuration.compression, configuration.policy));
+            header, metadata_snapshot->getSortingKeyColumns(), configuration.compression, configuration.policy));
 }
 
 std::optional<UInt64> StorageKDB::totalRows(ContextPtr) const
@@ -699,8 +818,9 @@ void registerStorageKDB(StorageFactory & factory)
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                 "The `KDB` table engine is experimental. Set the setting `enable_kdb` to enable it");
 
-        if (args.storage_def->order_by || args.storage_def->primary_key || args.storage_def->sample_by)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The `KDB` table engine does not support ORDER BY, PRIMARY KEY and SAMPLE BY");
+        if (args.storage_def->primary_key || args.storage_def->sample_by)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The `KDB` table engine does not support PRIMARY KEY and SAMPLE BY. The order of the rows of a table is told by ORDER BY");
 
         KDBSettings settings;
         settings.loadFromQuery(*args.storage_def);
@@ -718,6 +838,7 @@ void registerStorageKDB(StorageFactory & factory)
             args.constraints,
             args.comment,
             args.storage_def->partition_by ? args.storage_def->partition_by->ptr() : nullptr,
+            args.storage_def->order_by ? args.storage_def->order_by->ptr() : nullptr,
             args.getContext());
 
         /// Like the check of the path: a table that exists is loaded anyway, and its queries tell what is wrong with it.
@@ -729,7 +850,7 @@ void registerStorageKDB(StorageFactory & factory)
     SecretArgumentsSpec{},
     {
         .supports_settings = true,
-        /// For `PARTITION BY`.
+        /// For `PARTITION BY` and `ORDER BY`.
         .supports_sort_order = true,
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::FILE,
@@ -758,6 +879,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name
     ...
 ) ENGINE = KDB(path[, table])
 [PARTITION BY date | month | year | int]
+[ORDER BY name | (name1, name2, ...)]
 [SETTINGS name=value, ...]
 ```
 
@@ -774,6 +896,8 @@ If the columns are listed:
 
 - `path` — The path to a table or to a database (see [Tables on disk](#tables-on-disk)). On a server it has to be inside of [user_files_path](/reference/settings/server-settings/settings/user#user_files_path), and a path that is not absolute is a path in that directory. `clickhouse-local` uses any path. A symbolic link inside of `user_files_path` is followed, as it is for the [file](/reference/functions/table-functions/file) table function, so a database can be on another disk. A `..` after a link is taken from where the link leads to, and the path that it gives has to be inside of `user_files_path`. If `user_files_path` itself is a symbolic link, or goes through one, an absolute path can be written both ways: as it is in the configuration, and with the links followed.
 - `table` — The name of a table of the database at `path`. Optional.
+
+`ORDER BY` tells the columns that the rows of the table are in the order of: see [Sorted tables](#sorted-tables). `PRIMARY KEY` and `SAMPLE BY` are not supported.
 
 The files do not belong to the table of ClickHouse: `DROP TABLE` does not remove them, and several tables can be created over the same files.
 
@@ -915,8 +1039,9 @@ An `INSERT` appends rows to the files of the columns, and creates the table, the
 - An `INSERT` into the `kdb` table function of a table that exists gives the columns of the query to the columns of the table by position, and converts the values as every `INSERT ... SELECT` does: an integer that does not fit into the type of the column wraps around. Insert the values of the types of the table, or insert into a `KDB` table whose columns are declared with the types of the query: then such a value is not inserted, and the query fails.
 - The files of a column keep their format: a table that was written by an old version of kdb+ stays readable by it. New tables are written in the format of kdb+ 3.6 and newer versions.
 - A new partition of a table is written like its latest partition. A column of symbols is enumerated over the same list of symbols, which can be another file than `sym`, and a column that is in a format of kdb+ before 3.6 there (an enumeration with indices of 32 bits, lists with their values in one file) gets the same format. A partition with a column in such a format cannot be created compressed.
-- The attributes of the columns that have rows appended (`s#`, `u#`, `p#`, `g#`) are removed, with their indices, because the new rows can break them. Set them again in kdb+ if needed.
-- Rows cannot be appended to a compressed column that has an attribute (`s#`, `u#`, `p#`, `g#`), to a compressed column in the format of kdb+ before 3.6, to a column that is stored as a serialized list, and to a table in one file. Rows are not appended to a file of a column that does not end where its last row ends either, such as a file that was cut in the middle of a row.
+- The attribute `s#` of a column stays if its values do not decrease with the new rows, as it does in kdb+. Otherwise it is removed, and the attributes `u#`, `p#` and `g#` of the columns that have rows appended are always removed, with their indices, because the new rows can break them. Set them again in kdb+ if needed.
+- Rows cannot be appended to a compressed column whose attribute has to be removed (`u#`, `p#`, `g#`, and `s#` if the new values break the order), to a compressed column in the format of kdb+ before 3.6, to a column that is stored as a serialized list, and to a table in one file. Rows are not appended to a file of a column that does not end where its last row ends either, such as a file that was cut in the middle of a row.
+- A table with a key gets the rows of every block in the order of the key, and only the rows that are not before its last row: see [Sorted tables](#sorted-tables).
 - A block of rows is written to all its partitions or to none. The columns of the block are converted and checked for all partitions before the files are changed, so the usual reasons of a failure, such as a value that cannot be converted or the limit of memory, leave the table as it was, with the attributes of its columns: the files and the directories that the block created are removed, and so is a list of symbols that it created. Only the new symbols stay in a list of symbols that was there before, where no row refers to them: a list of symbols only grows, as it does in kdb+, because another program can refer to its symbols at any time. But an `INSERT` is not atomic: the blocks that were written before a failure stay. If writing itself fails in the middle of a block, ClickHouse cuts the files back, in the partitions of the block that were already written as well; this can fail too, and the attributes with an index (`u#`, `p#`, `g#`) of the columns that were already written are not brought back.
 - If the server is stopped in the middle of an `INSERT` that creates a table or a partition, the directory of the table can stay with files of columns and without the file `.d`. It is not a table: the queries that read the other partitions do not see it, and an `INSERT` there fails until the directory is removed. The files are not synced to the disk, so after a failure of the machine the last tables that were written can be incomplete.
 - The inserts of one server into kdb+ tables are done one after another, and every block of rows is checked against the table and the database as they are when the block is written. So if two inserts create a table or its partitions at the same time, and their columns or the kinds of their partitions differ, the one that writes second fails, as it does when they are run one after another. Nothing coordinates the inserts with the other programs: do not insert into a table while kdb+ or another server writes to it. A kdb+ process that has a table mapped sees the new rows after it loads the database again.
@@ -925,9 +1050,54 @@ An `INSERT` appends rows to the files of the columns, and creates the table, the
 ## Reading {#reading}
 
 - Only the files of the columns that a query needs are read, and only the partitions that the conditions on the column of the partition allow.
+- If a column has the attribute `s#` or `p#`, or the table has a key, only the rows that the conditions of the query can hold for are read: see [Sorted tables](#sorted-tables).
 - A table is read by several threads, and the rows of different parts of it come in any order. Use `ORDER BY`, or [max_threads](/reference/settings/session-settings/max-threads#max_threads) `= 1` to get the rows in the order of the table.
 - kdb+ appends to a list in a file without changing the number of the items in the header of the file: the lists of symbols and the logs of a tickerplant are such files. So in a file with a serialized list, what follows the items of the list is more items of it, and they are read. What follows an object of another kind, such as a table in one file, is not a part of it: the file is incorrect, and the query fails.
 - The files that kdb+ 3 and 4 and KDB-X write are read, compressed or not. The files in the format of kdb+ 2 are not supported, and an enumeration in the format of kdb+ before 3.6 is supported only if the name of its list of symbols is short, as `sym` is.
+
+## Sorted tables {#sorted-tables}
+
+kdb+ finds the rows of a query quickly in a table that is sorted, and it marks the columns that it can rely on with attributes: `s#` on a column whose values do not decrease, and `p#` on a column where equal values are together, with the first row of every group of them in the file. A table of trades is usually kept with `p#` on the symbols and with the times sorted in every symbol. ClickHouse uses both attributes, and the order that a table is declared with.
+
+### The attributes `s#` and `p#` {#sorted-and-parted-attributes}
+
+A query reads only the rows that its conditions can hold for:
+
+- In a column with `s#`, the rows are searched for by halving: the values of the first and of the last row of a range tell what is between them. The search stops at ranges of 8192 rows, which are read as a whole.
+- In a column with `p#`, the conditions on the column are calculated for the value of every group, and the rows of the groups that they hold for are read. The conditions can be any expressions of the column.
+- The conditions on several columns leave the rows that all of them leave.
+
+This is done in every partition of a table, for compressed files as well, by the `KDB` table engine and by the `kdb` table function. The conditions are still checked for the rows that are read, so the result of a query is the same with and without the attributes.
+
+- The attributes are used for the columns of symbols and of the types of a fixed size, except `char` and `guid`.
+- `s#` is used if the type of the column in ClickHouse keeps the order of the values of the file: the type that corresponds to the type in kdb+, with or without `Nullable` and `LowCardinality`, a wider integer, `Float64` for `real`, a `DateTime64` of a smaller precision. `p#` is used with every type.
+- The nulls of kdb+ are the first in the order. If the column is not `Nullable`, they are read as other values, such as zeros, which are elsewhere in the order: the rows around the nulls are read as well then, so these values are found.
+- The symbols are in the order of the bytes of their text.
+
+The attributes are a promise of the program that wrote the files. ClickHouse checks the index of `p#`, and it checks the order of the rows that it looks at during a search: if the index is not what kdb+ writes, or these rows are not in the order, the query fails. It does not look at the other rows, so a column that has `s#` and is not sorted can give a result without some of its rows. The setting [use_kdb_sort_order](/reference/settings/session-settings/use#use_kdb_sort_order) `= 0` reads all rows of the partitions of a query, without the attributes and without the key.
+
+### `ORDER BY` {#order-by}
+
+```sql
+CREATE TABLE trade (date Date32, sym LowCardinality(String), time DateTime64(9, 'UTC'), price Float64, size Int64)
+ENGINE = KDB('db', 'trade') PARTITION BY date ORDER BY (sym, time);
+```
+
+The key of a table is a list of its columns: the rows of the table, or of every partition of it, are in the order of the first column, then of the second one, and so on, as kdb+ orders the values. The columns of the key are columns of symbols, numbers, dates and times, with the types that keep the order of the values of the files (see above); the column of the partitions is not one of them. Expressions and `DESC` are not supported, and neither is a key for a table in one file.
+
+When rows are inserted into a table with a key:
+
+- The rows of every block are sorted by the key before they are written. The rows that are equal in the key stay in the order of the block.
+- Rows are only appended to a kdb+ table. So the rows of a block must not be before the last row of the table, or of the partition, in the order of the key: the `INSERT` fails otherwise, and nothing of the block is written. Insert the rows in the order of the key by one query: `INSERT INTO trade SELECT ... ORDER BY sym, time`.
+- The first column of the key gets the attribute `s#` when its file is created, and keeps it: kdb+ finds the rows by this column quickly too. ClickHouse does not write `p#`; set it in kdb+ if needed.
+
+When the table is read, the key is used in the partitions where the file of its first column has an attribute that certifies the order:
+
+- With `s#`, the rows are searched for by the conditions on the first columns of the key together: on `sym` and `time` in the table above.
+- With `p#`, the groups of the first column are chosen by the conditions on it, and the rows are searched for in every group by the conditions on the next columns of the key. This is how the tables that kdb+ writes are usually laid out.
+- Without an attribute, the key is not used, and all rows of the partition are read: rows can be appended by the `kdb` table function, by a table without the key, and by kdb+, and the attribute is what tells that the order was not broken. An `INSERT` of rows that are not in the order of the first column removes `s#`.
+
+For the files that another program wrote, the key is a promise of the one who declares it: that in every group of equal values of the first columns of the key, the values of the next one do not decrease. As with the attributes, the query fails if the rows that a search looks at are not in the order.
 
 ## Settings {#settings}
 
@@ -986,6 +1156,17 @@ ENGINE = KDB('db', 'quote') PARTITION BY date
 SETTINGS compression_method = 'lz4';
 
 INSERT INTO quote SELECT toDate32(time), time, sym, bid, ask FROM quotes_in_clickhouse;
+```
+
+Writing a table that is sorted by the symbol and the time in every partition, and finding the rows of a symbol in it:
+
+```sql
+CREATE TABLE trade_by_sym (date Date32, sym LowCardinality(String), time DateTime64(9, 'UTC'), price Float64, size Int64)
+ENGINE = KDB('db', 'trade_by_sym') PARTITION BY date ORDER BY (sym, time);
+
+INSERT INTO trade_by_sym SELECT toDate32(time), sym, time, price, size FROM trades_in_clickhouse ORDER BY sym, time;
+
+SELECT max(price) FROM trade_by_sym WHERE date = '2024-01-02' AND sym = 'AAPL' AND time >= '2024-01-02 14:30:00';
 ```
 
 ## See also {#see-also}

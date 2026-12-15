@@ -64,6 +64,7 @@ StoragePtr TableFunctionKDB::executeImpl(
         ConstraintsDescription{},
         String{},
         partition_by,
+        nullptr,
         context);
 
     result->startup();
@@ -145,6 +146,10 @@ The [settings of the `KDB` table engine](/reference/engines/table-engines/integr
 ## Returned value {#returned-value}
 
 A table object with the columns that are found in the files of the kdb+ table. See the [`KDB` table engine](/reference/engines/table-engines/integrations/kdb#data-types) for the types of the columns, for the nulls, and for what can and what cannot be read and written.
+
+## Reading {#reading}
+
+Only the files of the columns that a query needs are read, and only the partitions that the conditions on the column of the partitions allow. If a column has the attribute `s#` or `p#` of kdb+, only the rows that the conditions on the column can hold for are read: see [Sorted tables](/reference/engines/table-engines/integrations/kdb#sorted-tables). The table function does not know the key of a table: declare it with `ORDER BY` in a `KDB` table.
 
 ## Inserting {#inserting}
 

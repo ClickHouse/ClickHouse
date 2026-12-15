@@ -42,6 +42,9 @@ public:
     /// Nothing is done if the file has more than this writer has put there. The writer cannot be used after that.
     void undoChanges();
 
+    /// The name that the list has at the position, among the names that this writer has seen. Nothing, if there is no such one.
+    [[nodiscard]] std::optional<std::string_view> tryGetName(UInt64 position) const;
+
 private:
     void indexLoadedNames();
 
@@ -67,6 +70,11 @@ struct ColumnFiles
 {
     /// In the order of writing: the file of the column itself is the last one.
     VectorWithMemoryTracking<std::unique_ptr<FileWriter>> files;
+
+    /// How the last row that the column had compares to the first of the new rows, in the order of kdb+: negative if it is before,
+    /// positive if it is after, zero if they are the same. It is found for a column that has rows and gets rows,
+    /// if it is in the key of the table or has the attribute `s#`.
+    std::optional<int> last_row_vs_new_rows;
 
     void finish();
     void undo();
@@ -102,12 +110,15 @@ public:
     /// `path`, `table_name` and `requested_partition_kind` are what `locateTable` takes.
     /// `partition_kind` is what `getPartitionKindForInsert` told when the `INSERT` started. It is set if the table is partitioned:
     /// the block has the column of the partition then.
+    /// `sorting_key` is the columns that the rows of the table, or of every partition of it, are in the order of, if there are such:
+    /// the rows of a block are sorted by them, and they are appended only if they are not before the rows that the table has.
     TableWriter(
         const String & path_,
         const String & table_name_,
         std::optional<PartitionKind> requested_partition_kind_,
         std::optional<PartitionKind> partition_kind_,
         const Block & header_,
+        const Names & sorting_key_,
         const CompressionParams & compression_,
         const PathPolicy & policy_);
 
@@ -149,22 +160,38 @@ private:
     /// Brings the files of the table back to what they were, also after `finishAppend`.
     void undoAppend(TableAppend & append);
 
+    /// The rows of the block in the order of the key of the table, as kdb+ orders the values that the files get.
+    /// The rows that are the same in the key stay in the order of the block.
+    Block sortRowsByKey(const Block & block, const String & table_path, bool is_new_table);
+
+    /// `key_position` is the place of the column in the key of the table, if it is there.
+    /// The first column of the key gets the attribute `s#` when its file is created: its values do not decrease.
     std::unique_ptr<ColumnFiles> appendColumn(
-        const String & column_path, const ColumnWithTypeAndName & column, UInt64 old_rows, bool is_new_table);
+        const String & column_path, const ColumnWithTypeAndName & column, UInt64 old_rows, bool is_new_table, std::optional<size_t> key_position);
 
     /// `like` is the file of the column in the latest partition of the table, if the column is created for a new partition:
     /// the new file refers to the same list of symbols and is in the same format.
+    /// With `set_sorted`, the file gets the attribute `s#` if its values do not decrease.
     std::unique_ptr<ColumnFiles> createColumn(
-        const String & column_path, const ColumnKind & kind, const ColumnWithTypeAndName & column, bool replace, const ColumnFileInfo * like);
+        const String & column_path, const ColumnKind & kind, const ColumnWithTypeAndName & column, bool replace, const ColumnFileInfo * like,
+        bool set_sorted);
 
-    void appendValuesColumn(ColumnFiles & files, const String & column_path, const ColumnFileInfo & info, const ColumnWithTypeAndName & column);
-    void appendEnumColumn(ColumnFiles & files, const String & column_path, const ColumnFileInfo & info, const ColumnWithTypeAndName & column);
+    /// For a column of the key, the last row of the file is compared to the first of the new ones: see `ColumnFiles`.
+    /// The first column of the key tells by itself that the new rows are before the last one, and the file is not touched then.
+    void appendValuesColumn(
+        ColumnFiles & files, const String & column_path, const ColumnFileInfo & info, const ColumnWithTypeAndName & column,
+        std::optional<size_t> key_position);
+    void appendEnumColumn(
+        ColumnFiles & files, const String & column_path, const ColumnFileInfo & info, const ColumnWithTypeAndName & column,
+        std::optional<size_t> key_position);
+    [[noreturn]] void throwRowsAreBeforeLastRow(const String & table_path, const String & column_name) const;
     void appendNestedColumn(ColumnFiles & files, const String & column_path, const ColumnFileInfo & info, const ColumnWithTypeAndName & column);
     void appendAnyMapColumn(ColumnFiles & files, const String & column_path, const ColumnFileInfo & info, const ColumnWithTypeAndName & column);
 
     /// Fills `data` with the indices of the symbols of the rows, of `index_size` bytes each.
     /// `domain_is_in_use` tells that the table has rows with the symbols of the list, so the list has to be there.
-    void serializeEnum(
+    /// Returns the writer of the list: it has the names of the symbols.
+    SymbolsFileWriter & serializeEnum(
         const ColumnWithTypeAndName & column, const String & domain_name, size_t index_size, bool domain_is_in_use, PODArray<char> & data);
 
     /// What a column that a new directory gets is written as.
@@ -194,6 +221,7 @@ private:
     TableLocation location;
     std::optional<PartitionKind> partition_kind;
     Block header;
+    Names sorting_key;
     CompressionParams compression;
     PathPolicy policy;
 
