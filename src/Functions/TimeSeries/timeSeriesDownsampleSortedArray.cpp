@@ -133,23 +133,22 @@ private:
         const auto & source_tuples = samples_column.getData();
         const auto & offsets = samples_column.getOffsets();
 
-        /// The interval `(start, end]` of a timestamp. `end` is the timestamp rounded up to a multiple of the interval,
-        /// as `getTimeSeriesBucket` computes the bucket of a row.
+        /// The first and the last tick of the interval of a timestamp.
         auto get_interval = [interval_ticks](Int64 ticks)
         {
-            Int64 end = DateLUTImpl::roundUpToMultiple(ticks, interval_ticks);
-            Int64 start = 0;
-            if (end < ticks)
+            Int64 last = DateLUTImpl::roundUpToMultiple(ticks, interval_ticks);
+            Int64 first = 0;
+            if (last < ticks)
             {
                 /// The rounding saturated near the maximum of `Int64`.
-                start = end;
-                end = std::numeric_limits<Int64>::max();
+                first = last + 1;
+                last = std::numeric_limits<Int64>::max();
             }
-            else if (common::subOverflow(end, interval_ticks, start))
+            else if (common::subOverflow(last, interval_ticks - 1, first))
             {
-                start = std::numeric_limits<Int64>::min();
+                first = std::numeric_limits<Int64>::min();
             }
-            return std::pair{start, end};
+            return std::pair{first, last};
         };
 
         /// A sample is kept if the next sample is in another interval or there is none.
@@ -166,16 +165,15 @@ private:
             const size_t end = offsets[i];
             if (begin < end)
             {
-                /// The timestamps and `interval_ticks` are in the units of the timestamp type, e.g. milliseconds for `DateTime64(3)`.
-                auto [interval_start, interval_end] = get_interval(static_cast<Int64>(timestamps_data[begin]));
+                auto [interval_first, interval_last] = get_interval(static_cast<Int64>(timestamps_data[begin]));
                 for (size_t j = begin; j + 1 < end; ++j)
                 {
                     const Int64 next = static_cast<Int64>(timestamps_data[j + 1]);
-                    const bool keep = (next <= interval_start) || (next > interval_end);
+                    const bool keep = (next < interval_first) || (next > interval_last);
                     filter[j] = keep;
                     res_size += keep;
                     if (keep)
-                        std::tie(interval_start, interval_end) = get_interval(next);
+                        std::tie(interval_first, interval_last) = get_interval(next);
                 }
                 filter[end - 1] = 1;
                 ++res_size;
@@ -198,7 +196,7 @@ private:
         return ColumnArray::create(res_tuples, std::move(res_offsets));
     }
 
-    /// The check of `TimeSeriesHistogramsColumns::tryGetTimestampType` without building the types on every call.
+    /// Whether the tuples are the samples of the `histograms` column.
     static bool isHistogramsTuple(const DataTypeTuple & tuple_type)
     {
         const auto & payload_type = assert_cast<const DataTypeTuple &>(*TimeSeriesHistogramsColumns::getPayloadTupleType());
@@ -220,8 +218,7 @@ private:
         return true;
     }
 
-    /// Detects the counter reset hint again for each kept sample whose predecessor was removed, as `timeSeriesGroupArray` does.
-    /// `histograms` holds the kept samples, `filter` and `offsets` belong to the source arrays.
+    /// Detects the counter reset hint again for each kept sample whose predecessor was removed.
     static void updateCounterResetHints(
         ColumnTuple & histograms, const IColumn::Filter & filter, ColumnArray::OffsetsView offsets, size_t input_rows_count)
     {

@@ -142,8 +142,7 @@ namespace TimeSeriesVersion
     /// The buckets of the earlier versions include their start, stored in the column `bucket`.
     constexpr UInt64 MIN_WITH_END_INCLUSIVE_BUCKETS = 14;
 
-    /// The first version with the `samples_downsampling_periods` setting. The setting needs the `histograms` column
-    /// and end-inclusive buckets, which put each interval in one row.
+    /// The first version with the `samples_downsampling_periods` setting.
     constexpr UInt64 MIN_WITH_SAMPLES_DOWNSAMPLING = 15;
 
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.

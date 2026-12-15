@@ -35,6 +35,10 @@ SELECT arrayMap(x -> x.2, timeSeriesDownsampleSortedArray(arrayMap((t, v) -> (fr
     [-9223372036854775808, -9223372036854775807, -9223369200000000000, -9223369199999999999], [1., 2., 3., 4.]), 3600));
 SELECT arrayMap(x -> x.2, timeSeriesDownsampleSortedArray(arrayMap((t, v) -> (fromUnixTimestamp64Nano(t), v),
     [9223369200000000000, 9223369200000000001, 9223372036854775807], [1., 2., 3.]), 3600));
+SELECT arrayMap(x -> x.2, timeSeriesDownsampleSortedArray(arrayMap((t, v) -> (fromUnixTimestamp64Nano(t), v),
+    [-9223372036854775808, -9223372036854775808], [1., 2.]), 1));
+SELECT arrayMap(x -> x.2, timeSeriesDownsampleSortedArray(arrayMap((t, v) -> (fromUnixTimestamp64Nano(t), v),
+    [9223372036854775807, 9223372036854775807], [1., 2.]), 1));
 
 SELECT '-- one array per row, a constant array';
 SELECT number, arrayMap(x -> x.2, timeSeriesDownsampleSortedArray(arrayMap(i -> (toUInt32(i), i), range(number)), 3)) FROM numbers(8);

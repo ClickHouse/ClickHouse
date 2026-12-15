@@ -20,6 +20,8 @@ empty_array:   []
 -- the intervals of the timestamps next to the limits of Int64 go beyond them
 [3,4]
 [1,3]
+[2]
+[2]
 -- one array per row, a constant array
 0	[]
 1	[0]

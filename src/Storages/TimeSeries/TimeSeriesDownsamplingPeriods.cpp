@@ -20,8 +20,7 @@ namespace
 
 UInt64 parseDurationSeconds(std::string_view text, std::string_view level_text)
 {
-    /// Parsed in milliseconds, the precision of the durations in PromQL and VictoriaMetrics, so that a duration with
-    /// milliseconds is rejected instead of truncated to whole seconds.
+    /// Parsed in milliseconds, so that a duration with milliseconds is rejected instead of truncated to whole seconds.
     constexpr UInt32 milliseconds_scale = 3;
     constexpr Int64 milliseconds_per_second = 1000;
 
