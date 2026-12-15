@@ -9389,6 +9389,10 @@ When `readBigAt` populates the userspace page cache, consecutive cache misses ar
 A higher value reduces the number of HTTP requests for cold scans on object storage; a lower value reduces peak transient memory.
 )", 0, \
         {"26.5", 16777216, 16777216, "New setting to bound the size of a single coalesced read used to populate the userspace page cache on cache miss."}) \
+    DECLARE(UInt64, page_cache_max_blocks_per_read, 256, R"(
+The maximum number of consecutive userspace page cache blocks that one read or prefetch loads when a file is read sequentially. A read right after a seek loads one block, and each following sequential read loads twice as many, up to this number and up to the size of the read buffer. With 0 or 1 every read or prefetch loads one block.
+)", 0, \
+        {"26.12", 1, 256, "New setting. A sequential read through the userspace page cache loads several blocks with one read or prefetch."}) \
     \
     DECLARE(Bool, load_marks_asynchronously, true, R"(
 Load MergeTree marks asynchronously in a background thread pool (see the server setting `load_marks_threadpool_pool_size`), so that the marks of all streams are loaded in parallel. Otherwise, marks are loaded synchronously, one stream after another, which is slow on remote disks for columns with many substreams, such as `JSON`.

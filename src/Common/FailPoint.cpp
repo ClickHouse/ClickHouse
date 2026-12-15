@@ -136,6 +136,7 @@ namespace DB
     ONCE(distributed_cache_server_fail_metrics_request) \
     ONCE(distributed_cache_server_fail_show_request) \
     ONCE(distributed_cache_server_fail_show_streaming) \
+    ONCE(distributed_cache_server_fail_usage_request) \
     ONCE(distributed_cache_fail_show_row_insert) \
     ONCE(distributed_cache_server_reply_slow_down) \
     ONCE(distributed_cache_server_refuse_over_connection_limit) \
